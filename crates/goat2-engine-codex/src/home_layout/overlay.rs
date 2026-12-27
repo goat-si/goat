@@ -378,9 +378,10 @@ pub(super) fn materialize_overlay_with_ops(
     Ok(out)
 }
 
-/// Removes the links and untouched copies of the shared databases that older setups made. A database
-/// the instance made itself stays. Windows does not remove a name of a file that a running Codex
-/// holds open: that link does no harm meanwhile (nothing opens it) and a later setup removes it.
+/// Removes the links to the shared databases that older setups made. A database the instance made
+/// itself stays, and so does a copy: the log beside it may hold what only this account wrote. Windows
+/// does not remove a name of a file that a running Codex holds open, the first account's included.
+/// Such a link waits for a later setup, since no Codex started from now on opens it.
 fn release_database_links(
     shared: &Path,
     effective: &Path,
@@ -402,16 +403,11 @@ fn release_database_links(
         let removed = match &state {
             LinkState::Symlink { .. } => ops.remove_link(&link, &state),
             LinkState::PlainFile
-                if {
-                    private_fs::same_file_identity(&link, &target).map_err(fs_error(
-                        "readLink",
-                        &link,
-                        Some(&target),
-                    ))? || manifest.entries.get(&key).is_some_and(|recorded| {
-                        recorded.kind == ManagedKind::Copy
-                            && sha256_file(&link).is_ok_and(|hash| hash == recorded.sha256)
-                    })
-                } =>
+                if private_fs::same_file_identity(&link, &target).map_err(fs_error(
+                    "readLink",
+                    &link,
+                    Some(&target),
+                ))? =>
             {
                 std::fs::remove_file(&link)
             }

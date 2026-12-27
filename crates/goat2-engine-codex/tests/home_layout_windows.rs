@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 
 use goat2_engine_api::{private_fs, verbatim, windows_junction};
 use goat2_engine_codex::home_layout::{
-    FallbackMode, HomeLayout, HomeLayoutError, materialize_overlay_simulated, resolve,
+    FallbackMode, HomeLayout, HomeLayoutError, OVERLAY_MANIFEST_NAME,
+    materialize_overlay_simulated, resolve,
 };
 
 const FIRST_SIGN_IN: &str = "{\"account\": \"first\"}";
@@ -403,7 +404,39 @@ fn older_database_links_are_let_go_even_while_the_first_account_runs() {
     assert_eq!(fs::read_to_string(&database).unwrap(), "shared pages");
 }
 
-/// A shared folder that became a file (or the reverse) is linked again as what it is now.
+/// An older setup across drives copied a database, and Codex then wrote to the log beside the copy. The
+/// copy still has its recorded bytes, but only the two files together hold the second account's data.
+#[test]
+fn an_older_database_copy_is_kept_with_its_log() {
+    use sha2::Digest as _;
+    let homes = homes();
+    fs::write(homes.shared.join("state_5.sqlite"), "shared pages").unwrap();
+    fs::create_dir_all(&homes.second).unwrap();
+    fs::write(homes.second.join("state_5.sqlite"), "copied").unwrap();
+    fs::write(homes.second.join("state_5.sqlite-wal"), "own log").unwrap();
+    let digest = sha2::Sha256::digest(b"copied");
+    let digest: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let manifest = serde_json::json!({"version": 1, "entries": {
+        "state_5.sqlite": {"kind": "copy", "sha256": digest, "filename": "state_5.sqlite"}
+    }});
+    fs::write(
+        homes.second.join(OVERLAY_MANIFEST_NAME),
+        manifest.to_string(),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        homes.layout().materialize().unwrap();
+        let read = |name: &str| fs::read_to_string(homes.second.join(name)).unwrap();
+        assert_eq!(read("state_5.sqlite"), "copied");
+        assert_eq!(read("state_5.sqlite-wal"), "own log");
+    }
+    assert_eq!(
+        fs::read_to_string(homes.shared.join("state_5.sqlite")).unwrap(),
+        "shared pages"
+    );
+}
+
+/// A shared folder that became a file is linked again as what it is now.
 #[test]
 fn a_shared_folder_that_became_a_file_is_linked_again() {
     let homes = homes();

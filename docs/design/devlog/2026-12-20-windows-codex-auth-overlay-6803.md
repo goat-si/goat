@@ -49,7 +49,11 @@ Decisions:
 
 - Databases are neither linked nor copied on Windows. `HomeLayout::push_env` sets `CODEX_SQLITE_HOME` to the shared home
   for an overlay. Checked with Codex 0.180.0: `sqlite_home` in `config.toml` wins over it, and a `CODEX_SQLITE_HOME` the
-  person set is kept. Older links go at the next setup, or at a later one while a running Codex holds the file.
+  person set is kept. Older links go at the next setup, or at a later one while a running Codex holds the file. Older
+  copies and databases a second account made itself stay on disk but are no longer opened by default.
+- Conversations do not depend on those databases: Codex 0.180.0 read, listed and resumed a thread from its file in
+  `sessions` with fresh databases and with databases that were already complete. Rows that are only in such a database
+  (goals, for example) are not merged into the shared one.
 - The folders Codex makes for itself are created in the shared home and linked. State an account already holds is kept.
   `config.toml`, `AGENTS.md` and any other entry still conflict instead of being replaced.
 - Folders now try `symlink_dir` first and fall back to a junction (requested in the lane brief). Existing junctions stay.
@@ -59,7 +63,11 @@ Verification on Windows x64:
 
 - RED on the baseline: 4 of the first 10 tests in `tests/home_layout_windows.rs` failed, and the state test failed before
   its fix. The real Codex test failed on `.sandbox` before its fix.
-- GREEN: `cargo test --locked -p goat2-engine-codex` 617 passed, 0 failed, 5 ignored.
+- GREEN: `cargo test --locked -p goat2-engine-codex` 618 passed, 0 failed, 5 ignored.
+- Review round 1 (`gpt-6.1-terra`, xhigh) on `0edd974815`: 0 P0, 3 P1. Fixed: an unchanged copy of a database was deleted
+  although its log could hold the account's own data (test failed first). Not changed, with the evidence above: a
+  database of the account's own is kept but not migrated, and a file in use does not stop the setup, because that
+  would lock the second account out whenever the first one runs. GOAT's own Codex processes end with the host (job object).
 - `real_codex_runs_a_second_account_on_windows` (opt-in, Codex 0.180.0, temporary homes): passed.
 - A shared home on `\\localhost` and on a mapped drive: `DirectoryLinkRefused`, nothing left behind.
 
