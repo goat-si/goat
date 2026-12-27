@@ -528,7 +528,7 @@ fn a_workspace_or_program_on_a_share_or_a_git_bash_drive_is_refused() {
     let build = |extra: &[PathBuf], config: &HostSandboxConfig| {
         field(build_workspace_policy(dir.path(), &[], extra, config).unwrap_err())
     };
-    assert_eq!(build(&[share.clone()], &config), "write_paths");
+    assert_eq!(build(std::slice::from_ref(&share), &config), "write_paths");
     let with_temp = HostSandboxConfig {
         sandbox_temp_dir: Some(share.clone()),
         ..config.clone()

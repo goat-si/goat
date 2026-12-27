@@ -87,13 +87,8 @@ async fn a_browser_that_starts_too_late_is_ended_as_well() {
     let (tell, told) = tokio::sync::oneshot::channel();
     let start = move || {
         let process = BrowserProcess::start(&spec)?;
-        // Its whole tree runs, and the caller is gone, before the start is over.
-        let ran = (0..400).any(|_| {
-            std::thread::sleep(Duration::from_millis(25));
-            held.exists()
-        });
         let _ = wait_for_it.recv_timeout(Duration::from_secs(10));
-        let _ = tell.send(ran);
+        let _ = tell.send(());
         Ok(process)
     };
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -101,8 +96,17 @@ async fn a_browser_that_starts_too_late_is_ended_as_well() {
         .await
         .unwrap_err();
     assert!(matches!(error, LaunchError::Timeout), "{error}");
+    // The caller is gone and the whole tree runs before the start is over.
+    let mut tick = tokio::time::interval(Duration::from_millis(50));
+    for _ in 0..160 {
+        if held.exists() {
+            break;
+        }
+        tick.tick().await;
+    }
+    assert!(held.exists(), "the fake browser never ran");
     given_up.send(()).unwrap();
-    assert!(told.await.unwrap(), "the fake browser never ran");
+    told.await.unwrap();
     assert_nothing_is_left(dir.path()).await;
 }
 
