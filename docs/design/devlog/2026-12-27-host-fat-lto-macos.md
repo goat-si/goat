@@ -123,38 +123,56 @@ Paired by round, with a 95% bootstrap range of the median:
   on the host.
 - Start, search and the card index rebuild show no difference between fat and thin.
 
+## The thin fallback
+
+Measured on the same Mac without the unwind flags, by giving the script a false pressure level of 2. The real compiler ran. Only the
+`goat2-host` package was compiled, which is what a fallback does in a release.
+
+| Cargo jobs | Time | Largest process |
+|---|---:|---:|
+| 15 | 149 s | 25.5 GB |
+| 4, chosen | 255 s | 14.6 GB |
+| 2 | 469 s | 13.2 GB |
+
+- The host has 243,022,864 bytes each time, 45.9 MB more than the fat one built the same way.
+- With 15 jobs the fallback would need almost as much memory as the fat step. Four jobs need as much as the thin build shipped today.
+
 ## Time against the job limit
 
-The macOS job may take 120 minutes since #7548. The last six successful nightlies took 29 to 45 minutes.
+The macOS job may take 120 minutes since #7548. The last six successful nightlies took 29 to 45 minutes. In three of them the release
+Mac needed 23 to 26 minutes for the cargo step and 5.1 to 5.5 for the Pen node. This Mac took 11 and 2.4. Cache states are not known
+to be equal. The table multiplies this Mac's slowest times by 2.3, which is a cautious estimate and no measurement:
 
-| Case, from the slowest nightly | Minutes |
+| Case | Minutes |
 |---|---:|
-| Fat LTO, no wait | about 59 |
-| Fat LTO after the full wait of 10 minutes | about 69 |
-| Full wait, fat step stopped at its end after 20 minutes, thin fallback | about 80 |
+| Today, slowest of those nightlies | 45 |
+| Fat LTO, no wait | up to about 85 |
+| Fat LTO after the full wait of 10 minutes | up to about 95 |
+| Full wait, fat step stopped at its end, thin fallback | up to about 110 |
 
-The added minutes come from this Mac. The release Mac is not measured. Today the Linux x64 job is the longest, with up to 52 minutes,
-so the macOS job would then decide how long a release takes.
+- The fallback starts only when 25 of the 120 minutes are left: 10 for the thin build and 15 for the rest of the job, which took 12 to
+  14 minutes. Otherwise the build fails and says so.
+- The job start is the creation time of `_github_workflow` in the runner's temp folder. The runner empties that folder for each job, and the
+  first step creates this one. The event file inside is written again in every step, so its own time is wrong for this.
+- The fat step has no time limit of its own. If the release Mac is slower than estimated, the job limit ends it.
+- The macOS job would become the longest. Today that is Linux x64 with up to 52 minutes. The first Nightly shows the real times.
 
-## Open decision: Stable when memory stays short
+## Stable when memory stays short
 
-Without the fallback Stable stops today. The choices:
+Stable stops with a message after 10 minutes of waiting. The owner has not confirmed this yet. The other choices:
 
-| Choice | Cost | Risk |
-|---|---|---|
-| Stop after 10 minutes, as built | A failed macOS job. Someone runs it again, up to an hour | A release waits for a person |
-| Wait up to 30 minutes, then stop | Up to 20 minutes more, about 100 of 120 in the worst case | The same, less often |
-| Fall back to thin like Nightly | None in time. `goat2-host` is about 82 MB larger (266.5 MB, measured by the unwind lane, against 184.2 MB, both with the unwind flags) | Users get a form that no Nightly tested, unless that Nightly also fell back |
+- Wait up to 30 minutes, then stop. With the estimate above the worst case comes to about 115 of 120 minutes, which is too close.
+- Fall back to thin like Nightly. `goat2-host` is then about 46 MB larger, and users get a form that no Nightly tested.
 
-Recommendation: wait up to 30 minutes, then stop. In every case, look at the summary of the Nightly that Stable is cut from. If that
-one fell back to thin, a fat Stable is the untested form.
+In every case, look at the summary of the Nightly that Stable is cut from. If that one fell back to thin, a fat Stable is the
+untested form.
 
 ## Open
 
 - NOT RUN: a build on the release Mac, Developer ID signing, notarization, Linux and Windows.
 - NOT RUN: `sample` and the debugger check of the ONNX exception. Developer mode is off on the measuring Mac.
 - NOT RUN: the whole `build-dev-app.sh` with packaging, the release script together with the unwind flags, and a real stop under
-  memory pressure. The tests cover the stop with fake tools.
+  memory pressure. The tests cover the stop with fake tools. The job start time was not read in a real GitHub job.
 - CI does not run `scripts/release/build-mac-host.test.ts` until `ci.yml` names it.
 - The macOS ceiling stays at 800 MiB. A ceiling near the fat size would reject the thin fallback.
 - The missing line numbers in the dSYM come before or together with this change.

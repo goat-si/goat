@@ -20,6 +20,8 @@ type Fakes = {
   /** What the fake cargo rustc does after it has started. */
   readonly fat?: string;
   readonly env?: Record<string, string>;
+  /** A GitHub job that started this many minutes ago. "?" is a job whose start cannot be read. */
+  readonly jobMinutes?: number | "?";
 };
 
 function run(fakes: Fakes) {
@@ -31,6 +33,9 @@ function run(fakes: Fakes) {
     fake("sysctl", 'case "$2" in\n*pressure_level) ' + (fakes.level ?? "echo 1") + " ;;\nvm.swapusage) mb=100; " + (fakes.swap ?? ":") +
       '; echo "total = 9000.00M  used = $mb.00M  free = 1.00M  (encrypted)" ;;\nesac');
     fake("memory_pressure", 'echo "System-wide memory free percentage: 42%"');
+    // Birth time of the runner's event folder, as macOS prints it. The script must ask for that folder and not for the file.
+    const born = typeof fakes.jobMinutes === "number" ? Math.floor(Date.now() / 1000) - fakes.jobMinutes * 60 : 0;
+    fake("stat", 'if [ "$*" = "-f %B $W/_github_workflow" ]; then echo ' + born + "; else exit 1; fi");
     // Like cargo and the compiler wrapper: the compiler is a child of its own, which must end with the build.
     fake("cargo", 'echo "$*" >> "$W/calls"\necho "$RUSTFLAGS" >> "$W/flags"\nmkdir -p target/release\nif [ "$1" = rustc ]; then\n  sleep 300 & echo $! > "$W/compiler"\n  touch "$W/started"\n  ' +
       (fakes.fat ?? "echo fat > target/release/goat2-host") + '\n  rc=$?\n  kill "$(cat "$W/compiler")"\n  exit $rc\nfi\necho thin > target/release/goat2-host');
@@ -40,7 +45,8 @@ function run(fakes: Fakes) {
       cwd: work, encoding: "utf8", timeout: 60_000,
       env: {
         PATH: bin + ":/usr/bin:/bin", HOME: work, W: work, RUSTFLAGS: "-Cunwind-example", GITHUB_STEP_SUMMARY: NodePath.join(work, "summary"),
-        GOAT2_FAT_LTO_POLL_SECONDS: "0.05", GOAT2_FAT_LTO_WAIT_SECONDS: "1", GOAT2_FAT_LTO_WINDOW_SECONDS: "1", ...fakes.env,
+        GOAT2_FAT_LTO_POLL_SECONDS: "0.05", GOAT2_FAT_LTO_WAIT_SECONDS: "1", GOAT2_FAT_LTO_WINDOW_SECONDS: "1",
+        ...(fakes.jobMinutes === undefined ? {} : { GITHUB_ACTIONS: "true", GITHUB_EVENT_PATH: NodePath.join(work, "_github_workflow/event.json") }), ...fakes.env,
       },
     });
     const file = (name: string) => (NodeFS.existsSync(NodePath.join(work, name)) ? NodeFS.readFileSync(NodePath.join(work, name), "utf8").trim() : null);
@@ -61,7 +67,7 @@ function alive(pid: number): boolean {
 
 const COMMON = "--release --locked -p goat2-host --bin goat2-host --config profile.release.codegen-units=1";
 const FAT = "rustc " + COMMON + " -- -C lto=fat";
-const THIN = "build " + COMMON;
+const THIN = "build -j 4 " + COMMON;
 const RUNNING = '[ -e "$W/started" ]';
 const skip = process.platform === "win32" ? "bash on POSIX" : false;
 
@@ -144,6 +150,34 @@ NodeTest.test("a warning level that lasts longer than the critical limit does no
   NodeAssert.deepEqual(built.calls, [FAT]);
   NodeAssert.equal(built.host, "fat");
   NodeAssert.match(built.out, /memory pressure level 1 at the start and 2 at most/);
+});
+
+NodeTest.test("the thin fallback starts only with enough of the job left, and says so when it does not", { skip }, () => {
+  const late = run({ level: "echo 2", jobMinutes: 97 });
+  NodeAssert.equal(late.status, 1, late.out);
+  NodeAssert.deepEqual(late.calls, []);
+  NodeAssert.equal(late.host, null);
+  NodeAssert.match(late.out, /::error::goat2-host was not built: memory pressure did not become normal .* too little time is left for the thin build\. The job has run 9[78] of 120 minutes/);
+  const afterStop = run({ level: RUNNING + " && echo 4 || echo 1", fat: "sleep 300", jobMinutes: 97 });
+  NodeAssert.equal(afterStop.status, 1, afterStop.out);
+  NodeAssert.deepEqual(afterStop.calls, [FAT]);
+  NodeAssert.match(afterStop.out, /::error::goat2-host was not built: memory pressure stayed critical/);
+  const early = run({ level: "echo 2", jobMinutes: 90 });
+  NodeAssert.equal(early.status, 0, early.out);
+  NodeAssert.deepEqual(early.calls, [THIN]);
+  const unknown = run({ level: "echo 2", jobMinutes: "?" });
+  NodeAssert.equal(unknown.status, 0, unknown.out);
+  NodeAssert.deepEqual(unknown.calls, [THIN]);
+  NodeAssert.match(unknown.out, /::warning::The start of this job is unknown/);
+  NodeAssert.equal(run({ jobMinutes: 97 }).host, "fat", "the check is only for the fallback");
+});
+
+NodeTest.test("the job limit is the one of the macOS release job", () => {
+  const workflow = read(".github/workflows/goat2-release.yml");
+  const job = workflow.slice(workflow.indexOf("\n  desktop_mac:\n"));
+  const limit = /\n    timeout-minutes: (\d+)\n/.exec(job)?.[1];
+  NodeAssert.ok(workflow.includes("\n  desktop_mac:\n") && limit !== undefined);
+  NodeAssert.ok(read("scripts/release/build-mac-host.sh").includes("\nJOB_LIMIT_MINUTES=" + limit + "\n"));
 });
 
 NodeTest.test("a compile error fails every channel and never falls back", { skip }, () => {

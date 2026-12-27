@@ -9,20 +9,31 @@
 # gives -C lto=fat to the last compile only, which reads the LLVM bitcode the dependencies carry.
 #
 # One rustc needs about 32 GB here. macOS fills memory on purpose, so the kernel's memory pressure level decides and never
-# the amount of free memory (1 normal, 2 warning, 4 critical):
-#   before  level 1 starts at once. Any other level waits up to 10 minutes for level 1.
-#   during  the build stops when the level stays 4 for 60 s, or when swap grows by more than 4 GB within 60 s. Builds that
-#           finished well grew it by at most 1.9 GB.
-#   then    Nightly builds goat2-host with thin LTO, larger but working, and prints a warning. Stable fails, because it
-#           must not ship another kind of build than the Nightly that was tested.
+# the amount of free memory (1 normal, 2 warning, 4 critical). The step waits for level 1 and stops when memory gets short.
+# Nightly then builds goat2-host with thin LTO, larger but working, and prints a warning. Stable fails, because it must not
+# ship another kind of build than the Nightly that was tested. The limits and their reasons are below.
 # A compile error is never a reason to fall back: it fails the build on every channel.
 # The last line, also in the job summary, names the form and the size, so a fallback never looks like a size regression.
 set -euo pipefail
 
+# Before the step: how long level 2 or 4 may take to become 1. Long enough for another build on this Mac to end, and small
+# against JOB_LIMIT_MINUTES.
 WAIT_SECONDS="${GOAT2_FAT_LTO_WAIT_SECONDS:-600}"
+# During the step: it stops when level 4 lasts this long without a break, or when swap grows by more than SWAP_LIMIT_MB within
+# this time. A judgement, not a measurement: a short spike passes, and a minute of it hurts the other work on this Mac. The
+# builds whose level was recorded stayed at 1. Level 2 alone never stops the step.
 WINDOW_SECONDS="${GOAT2_FAT_LTO_WINDOW_SECONDS:-60}"
-POLL_SECONDS="${GOAT2_FAT_LTO_POLL_SECONDS:-5}"
+# About twice the most that swap grew in a build that finished well: 1.9 GB, within 30 s.
 SWAP_LIMIT_MB=4096
+POLL_SECONDS="${GOAT2_FAT_LTO_POLL_SECONDS:-5}"
+# The thin fallback runs because memory is short. Measured peak and time: 25.5 GB and 149 s with 15 jobs, 14.6 GB and 255 s
+# with 4, 13.2 GB and 469 s with 2. The binary has the same size each time.
+FALLBACK_JOBS=4
+# timeout-minutes of desktop_mac in goat2-release.yml (build-mac-host.test.ts compares them).
+JOB_LIMIT_MINUTES=120
+# What must be left of it to start the fallback: 10 for the build (255 s here, and the release Mac took up to 2.4 times as long
+# as the measuring Mac) and 15 for the rest of the job (12 to 14 in three nightlies).
+FALLBACK_MINUTES=25
 
 channel=''
 extra=()
@@ -56,13 +67,31 @@ report_form() {
   [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- $line" >> "$GITHUB_STEP_SUMMARY"
 }
 
+# job_minutes: how long this GitHub job has run, "unknown", or nothing outside GitHub Actions. The runner empties its temp
+# folder for each job, and the first step makes the folder of the event file there. The file itself is new in every step.
+job_minutes() {
+  local born now
+  [ "${GITHUB_ACTIONS:-}" = true ] || return 0
+  now="$(date +%s)"
+  born="$(stat -f %B "$(dirname "${GITHUB_EVENT_PATH:-/nonexistent/event.json}")" 2>/dev/null || true)"
+  if [[ "$born" =~ ^[1-9][0-9]*$ ]] && [ "$born" -le "$now" ]; then echo $(((now - born) / 60)); else echo unknown; fi
+}
+
 thin_or_fail() {
+  local ran
   if [ "$channel" != nightly ]; then
     echo "::error::goat2-host was not built with fat LTO: $1. Stable does not ship the thin build: run it again when this Mac is less busy." >&2
     exit 1
   fi
+  ran="$(job_minutes)"
+  if [ "$ran" = unknown ]; then
+    echo "::warning::The start of this job is unknown, so the time left for the thin build is not checked."
+  elif [ -n "$ran" ] && [ $((ran + FALLBACK_MINUTES)) -gt "$JOB_LIMIT_MINUTES" ]; then
+    echo "::error::goat2-host was not built: $1, and too little time is left for the thin build. The job has run $ran of $JOB_LIMIT_MINUTES minutes, and the thin build with the rest of the job needs about $FALLBACK_MINUTES. Run it again when this Mac is less busy." >&2
+    exit 1
+  fi
   echo "::warning::goat2-host is built with thin LTO: $1. This Nightly works, but its goat2-host is larger."
-  cargo build "${common[@]}"
+  cargo build -j "$FALLBACK_JOBS" "${common[@]}"
   report_form "thin LTO, the fallback because $1"
   exit 0
 }

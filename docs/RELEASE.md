@@ -277,7 +277,7 @@ Panics unwind: the host recovers from a panic in one task, and `panic = "abort"`
 - macOS arm64 Nightly and Stable link `goat2-host` with fat LTO in a second step, `scripts/release/build-mac-host.sh`. The other
   binaries, Dev builds, Linux and Windows keep their LTO mode. One rustc needs about 32 GB, so the step waits up to 10 minutes
   for normal memory pressure and stops when pressure stays critical or swap grows fast. Nightly then builds the host with thin
-  LTO and prints a warning, and Stable fails. Keep the macOS ceiling above the thin size, or that Nightly fails the size check
+  LTO and prints a warning, if enough of the job's time is left. Stable fails. Keep the macOS ceiling above the thin size, or that Nightly fails the size check
   (devlog `2026-12-27-host-fat-lto-macos`).
 
 ## Repository Variables, Secrets, and Hardening (`goat-si/goat`)
