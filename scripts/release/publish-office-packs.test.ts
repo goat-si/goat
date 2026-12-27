@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { gzipSync } from "node:zlib";
 import type { GitHubRelease, GitHubReleaseAsset } from "./publish-release.ts";
-import { checkOfficePackFile, officePackDownloader, publishOfficePacks, readOfficePackFolders, type OfficePackFolder } from "./publish-office-packs.ts";
+import { checkOfficePackFile, expectedOfficePacks, officePackDownloader, publishOfficePacks, readOfficePackFolders, type OfficePackFolder } from "./publish-office-packs.ts";
 import { RELEASE_YML_URL } from "./release-workflow-yaml.ts";
 
 const TAG = "office-pack-office-0123456789abcdef";
@@ -20,7 +20,7 @@ const byName = (files: { readonly name: string; readonly bytes: Uint8Array }[]) 
 const pack = (level?: number): OfficePackFolder => ({ tag: TAG, files: byName([file("engine ".repeat(500), level), file("font ".repeat(500), level)]) });
 
 /** GitHub as far as the publisher uses it. */
-function fakeGitHub(options: { readonly failUploadAfter?: number; readonly latestAfterPublish?: string } = {}) {
+function fakeGitHub(options: { readonly failUploadAfter?: number; readonly latestAfterPublish?: string; readonly store?: (bytes: Uint8Array) => Uint8Array; readonly state?: string } = {}) {
   const releases: GitHubRelease[] = [{ id: 1, tag_name: "goat2-v0.1.0", draft: false, prerelease: false }];
   const assets = new Map<number, (GitHubReleaseAsset & { readonly bytes: Uint8Array })[]>([[1, []]]);
   const calls: string[] = [];
@@ -31,7 +31,7 @@ function fakeGitHub(options: { readonly failUploadAfter?: number; readonly lates
   const client = {
     listReleases: async () => [...releases],
     listAssets: async (id: number) => assets.get(id) ?? [],
-    getRelease: async (id: number) => releases.find((entry) => entry.id === id)!,
+    getRelease: async (id: number) => github.getRelease ?? releases.find((entry) => entry.id === id)!,
     createDraft: async (input: { readonly tag: string; readonly prerelease: boolean }) => {
       calls.push("create " + input.tag);
       const release = { id: nextId++, tag_name: input.tag, draft: true, prerelease: input.prerelease };
@@ -52,7 +52,7 @@ function fakeGitHub(options: { readonly failUploadAfter?: number; readonly lates
     uploadAsset: async (id: number, name: string, bytes: Uint8Array) => {
       if (++uploads > limits.failUploadAfter) throw new Error("upload failed");
       calls.push("upload");
-      const asset = { id: nextId++, name, size: bytes.length, state: "uploaded", bytes };
+      const asset = { id: nextId++, name, size: bytes.length, state: options.state ?? "uploaded", bytes: options.store?.(bytes) ?? bytes };
       assets.get(id)!.push(asset);
       return asset;
     },
@@ -65,7 +65,8 @@ function fakeGitHub(options: { readonly failUploadAfter?: number; readonly lates
     return asset.bytes;
   };
   const publish = (...packs: OfficePackFolder[]) => publishOfficePacks({ packs, client, download, latestTag: async () => latest, log: () => undefined });
-  return { releases, assets, calls, limits, publish };
+  const github = { releases, assets, calls, limits, publish, getRelease: undefined as GitHubRelease | undefined };
+  return github;
 }
 
 describe("publishOfficePacks", () => {
@@ -103,6 +104,26 @@ describe("publishOfficePacks", () => {
     NodeAssert.deepEqual(github.calls, ["delete asset", "upload", "upload", "publish prerelease=true latest=false"]);
   });
 
+  it("does not publish what GitHub stored wrongly, and repairs it on the next run", async () => {
+    let damage = true;
+    const github = fakeGitHub({ store: (bytes) => (damage ? bytes.map((byte) => byte ^ 1) : bytes) });
+    await NodeAssert.rejects(github.publish(pack()), /was not stored correctly/);
+    NodeAssert.equal(github.calls.some((call) => call.startsWith("publish")), false);
+    damage = false;
+    await github.publish(pack());
+    NodeAssert.equal(github.releases.at(-1)?.draft, false);
+    await NodeAssert.rejects(fakeGitHub({ state: "starter" }).publish(pack()), /was not stored correctly/);
+  });
+
+  it("does not touch a draft another run published in the meantime", async () => {
+    const github = fakeGitHub();
+    github.releases.push({ id: 5, tag_name: TAG, draft: true, prerelease: true });
+    github.assets.set(5, [{ id: 6, name: "other", size: 1, bytes: new Uint8Array(1) }]);
+    github.getRelease = { id: 5, tag_name: TAG, draft: false, prerelease: true };
+    await NodeAssert.rejects(github.publish(pack()), /published by another run/);
+    NodeAssert.deepEqual(github.calls, []);
+  });
+
   it("refuses a public release with other files or other content and leaves it alone", async () => {
     for (const damage of ["missing", "changed"]) {
       const github = fakeGitHub();
@@ -137,16 +158,32 @@ describe("the files of a pack", () => {
     NodeAssert.throws(() => checkOfficePackFile("engine.wasm", bytes), /Not an office pack file/);
   });
 
-  it("are read only from folders named like a pack", () => {
+  it("are named the way office-packs.ts and the app name them", () => {
+    // The tag is what officePackTag of office-packs.ts makes from the same lock.
+    const files = { "a.wasm": { sha256: "a".repeat(64), encoding: "gzip" }, "b.zst": { sha256: "b".repeat(64), encoding: "identity" } };
+    const lock = { schema: 1, packs: { office: { files: ["b.zst", "a.wasm"] } }, files };
+    NodeAssert.deepEqual([...expectedOfficePacks(JSON.stringify(lock))], [["office-pack-office-164a5738b9522449", ["a".repeat(64) + ".gz", "b".repeat(64) + ".bin"]]]);
+    NodeAssert.throws(() => expectedOfficePacks(JSON.stringify({ ...lock, schema: 2 })), /schema/);
+    NodeAssert.throws(() => expectedOfficePacks(JSON.stringify({ ...lock, packs: {} })), /no packs/);
+    NodeAssert.throws(() => expectedOfficePacks(JSON.stringify({ ...lock, files: {} })), /does not describe/);
+  });
+
+  it("have to be exactly the ones of the lock", () => {
     const dir = mkdtempSync(join(tmpdir(), "office-packs-"));
+    const names = pack().files.map((entry) => entry.name);
+    const read = (lock: readonly (readonly [string, readonly string[]])[] = [[TAG, names]]) => readOfficePackFolders(dir, new Map(lock));
     try {
-      NodeAssert.throws(() => readOfficePackFolders(dir), /No office packs/);
+      NodeAssert.throws(() => read(), /packs of the lock/);
       mkdirSync(join(dir, TAG));
-      NodeAssert.throws(() => readOfficePackFolders(dir), /has no files/);
+      NodeAssert.throws(() => read(), /files of the lock/);
       for (const { name, bytes } of pack().files) writeFileSync(join(dir, TAG, name), bytes);
-      NodeAssert.deepEqual(readOfficePackFolders(dir), [pack()]);
+      NodeAssert.deepEqual(read(), [pack()]);
+      // A valid pack in place of the expected one, one pack too few, one file too many, and an extra folder.
+      NodeAssert.throws(() => read([["office-pack-office-ffffffffffffffff", names]]), /packs of the lock/);
+      NodeAssert.throws(() => read([[TAG, names], ["office-pack-hangul-ffffffffffffffff", names]]), /packs of the lock/);
+      NodeAssert.throws(() => read([[TAG, names.slice(1)]]), /files of the lock/);
       mkdirSync(join(dir, "goat2-v0.1.1"));
-      NodeAssert.throws(() => readOfficePackFolders(dir), /Not an office pack tag/);
+      NodeAssert.throws(() => read(), /packs of the lock/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -179,6 +216,7 @@ describe("goat2-release.yml", () => {
     NodeAssert.match(publish, /needs: \[prepare, assemble, office_packs\]/);
     NodeAssert.match(publish, /needs\.office_packs\.result == 'success' &&/);
     const packs = publish.indexOf("publish-office-packs.ts --repo goat-si/goat2-releases");
+    NodeAssert.match(publish, /--lock apps\/web\/office-packs\.lock\.json/);
     NodeAssert.ok(packs > 0 && packs < publish.indexOf("scripts/release/publish-release.ts"));
   });
 
