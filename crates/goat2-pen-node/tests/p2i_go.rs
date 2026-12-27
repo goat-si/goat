@@ -132,7 +132,12 @@ async fn the_dashboard_answers_as_go_does() {
         .prefix("p2i-rs-")
         .tempdir_in("/tmp")
         .unwrap();
+    let suite = "p2i_dashboard";
+    if let Some(seed) = previous_recording(suite) {
+        restore_home(&g.path().join("pen"), &seed["home"]);
+    }
     let _go = GoDaemon::start(g.path(), &["--name", "t3node", "--relay", RELAY], &[]);
+    let mut recording = json!({"home": capture_home(&g.path().join("pen"))});
     std::fs::create_dir_all(r.path().join("pen")).unwrap();
     for f in ["channel", "identity.json", "config.json", "mesh.json"] {
         std::fs::copy(g.path().join("pen").join(f), r.path().join("pen").join(f)).unwrap();
@@ -150,7 +155,9 @@ async fn the_dashboard_answers_as_go_does() {
 
     // the ops: the same answers once the port, token, folder and clock are masked
     let stop = b"{\"op\":\"dashboard-stop\"}\n";
-    assert_eq!(ask_go(&gsock, stop), call_verified(&s.sock(), stop).await);
+    let stopped = ask_go(&gsock, stop);
+    assert_eq!(stopped, call_verified(&s.sock(), stop).await);
+    recording["stopBeforeOpen"] = String::from_utf8(stopped).unwrap().into();
     let open = b"{\"op\":\"dashboard\"}\n";
     let (ga, ra) = (ask_go(&gsock, open), call_verified(&s.sock(), open).await);
     let page = |a: &[u8], root: &Path| {
@@ -176,6 +183,11 @@ async fn the_dashboard_answers_as_go_does() {
         rp.mask(&std::fs::read(s.path("dashboard.html")).unwrap()),
         "the redirect page"
     );
+
+    recording["open"] = zero(&gp.mask(&ga), "expiresAt").into();
+    recording["redirect"] = gp
+        .mask(&std::fs::read(g.path().join("pen/dashboard.html")).unwrap())
+        .into();
 
     // requests before a session
     let before: Vec<Req<'_>> = vec![
@@ -210,6 +222,7 @@ async fn the_dashboard_answers_as_go_does() {
         Req::post("/api/session", r#"{"token":"x"}"#)
             .header("Content-Type", "application/json; charset=utf-8"),
     ];
+    let mut before_answers = Vec::new();
     for req in before {
         let what = format!("{} {} {:?}", req.method, req.path, req.headers);
         fn fix<'a>(req: &Req<'a>, port: u16) -> Req<'a> {
@@ -229,7 +242,16 @@ async fn the_dashboard_answers_as_go_does() {
             http(rp.port, fix(&req, rp.port)).await,
         );
         assert_eq!(shape(&rr, &rp), shape(&gr, &gp), "{what}");
+        before_answers.push(json!([
+            req.method,
+            req.path,
+            req.headers,
+            req.body,
+            shape(&gr, &gp)
+        ]));
     }
+    recording["before"] = json!(before_answers);
+    let mut files = serde_json::Map::new();
     // the served files are Go's, byte for byte
     for path in ["/", "/app.js", "/style.css"] {
         let (gr, rr) = (
@@ -238,7 +260,14 @@ async fn the_dashboard_answers_as_go_does() {
         );
         assert_eq!(rr.body, gr.body, "{path}");
         assert!(gr.body.len() > 1000, "{path}");
+        use sha2::{Digest as _, Sha256};
+        files.insert(
+            path.to_owned(),
+            format!("{:x}", Sha256::digest(&gr.body)).into(),
+        );
     }
+
+    recording["fileSha256"] = files.into();
 
     // a session on each
     let (gb, gs) = login(gp.port, &gp.token).await;
@@ -260,6 +289,10 @@ async fn the_dashboard_answers_as_go_does() {
             .collect::<Vec<_>>()
     };
     assert_eq!(keys(&rst), keys(&gst), "the same members");
+
+    recording["sessionLengths"] = json!([gb.len(), gs.len()]);
+    recording["state"] = steady(gst.json());
+    recording["stateKeys"] = json!(keys(&gst));
 
     // actions: refusals and the ops both pages run
     let ttl = r#"{"ttlMs":120000}"#;
@@ -294,6 +327,7 @@ async fn the_dashboard_answers_as_go_does() {
         ("/api/relays", r#"{"relays":["a",1]}"#.into()),
         ("/api/relays", r#"{"relays":{}}"#.into()),
     ];
+    let mut action_answers = Vec::new();
     for (path, body) in &actions {
         let (gr, rr) = (
             http(gp.port, Req::post(path, body).bearer(&gb)).await,
@@ -301,7 +335,14 @@ async fn the_dashboard_answers_as_go_does() {
         );
         let cut = body.len().min(80);
         assert_eq!(shape(&rr, &rp), shape(&gr, &gp), "{path} {}", &body[..cut]);
+        use sha2::{Digest as _, Sha256};
+        action_answers.push(json!([
+            path,
+            format!("{:x}", Sha256::digest(body)),
+            shape(&gr, &gp)
+        ]));
     }
+    recording["actions"] = json!(action_answers);
     let (gi, ri) = (
         http(gp.port, Req::post("/api/invite", ttl).bearer(&gb)).await,
         http(rp.port, Req::post("/api/invite", ttl).bearer(&rb)).await,
@@ -320,6 +361,8 @@ async fn the_dashboard_answers_as_go_does() {
         zero(&gi.text().replace(&gt, "T"), "expiresAt")
     );
 
+    recording["invite"] = json!([gi.code, zero(&gi.text().replace(&gt, "T"), "expiresAt")]);
+
     // logout, then the stop op closes both pages
     let (gl, rl) = (
         http(gp.port, Req::post("/api/logout", "").bearer(&gb)).await,
@@ -327,7 +370,11 @@ async fn the_dashboard_answers_as_go_does() {
     );
     assert_eq!(shape(&rl, &rp), shape(&gl, &gp));
     assert_eq!(rl.json(), json!({"ok": true}));
-    assert_eq!(ask_go(&gsock, stop), b"{\"stopped\":true}\n");
+    recording["logout"] = json!(shape(&gl, &gp));
+    let stopped = ask_go(&gsock, stop);
+    assert_eq!(stopped, b"{\"stopped\":true}\n");
+    recording["stopAfterLogout"] = String::from_utf8(stopped).unwrap().into();
+    save_recording(suite, &recording);
     assert_eq!(
         call_verified(&s.sock(), stop).await,
         b"{\"stopped\":true}\n"

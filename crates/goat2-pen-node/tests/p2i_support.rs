@@ -368,3 +368,53 @@ pub fn ask_go(sock: &Path, line: &[u8]) -> Vec<u8> {
         .unwrap();
     out
 }
+
+pub const HOME_FILES: &[&str] = &["channel", "identity.json", "config.json", "mesh.json"];
+
+pub fn capture_home(home: &Path) -> serde_json::Value {
+    let mut files = serde_json::Map::new();
+    for &name in HOME_FILES {
+        if let Ok(contents) = std::fs::read_to_string(home.join(name)) {
+            files.insert(name.into(), contents.into());
+        }
+    }
+    files.into()
+}
+
+pub fn restore_home(home: &Path, files: &serde_json::Value) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::create_dir_all(home).unwrap();
+    std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for (name, contents) in files.as_object().unwrap() {
+        assert!(HOME_FILES.contains(&name.as_str()));
+        let path = home.join(name);
+        std::fs::write(&path, contents.as_str().unwrap()).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+pub fn recording_path(suite: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/go_recorded")
+        .join(format!("{suite}.json"))
+}
+
+pub fn save_recording(suite: &str, value: &serde_json::Value) {
+    if std::env::var_os("PEN_GO_RECORD").is_some() {
+        std::fs::write(
+            recording_path(suite),
+            serde_json::to_vec_pretty(value).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+pub fn previous_recording(suite: &str) -> Option<serde_json::Value> {
+    if std::env::var_os("PEN_GO_RECORD").is_some() {
+        std::fs::read(recording_path(suite))
+            .ok()
+            .map(|bytes| serde_json::from_slice(&bytes).unwrap())
+    } else {
+        None
+    }
+}

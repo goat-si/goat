@@ -98,18 +98,21 @@ fn go_reads(lines: &[String]) -> Vec<Option<String>> {
         .find_map(|l| l.strip_prefix("P2H3-RESULT "))
         .unwrap_or_else(|| panic!("Go oracle output: {stdout}"));
     let rows: Vec<Value> = serde_json::from_str(result).unwrap();
+    if let Some(path) = std::env::var_os("PEN_GO_RECORD") {
+        let recording = json!({"lines": lines, "verdicts": rows});
+        std::fs::write(
+            std::path::PathBuf::from(path).with_extension("verdicts.json"),
+            serde_json::to_vec_pretty(&recording).unwrap(),
+        )
+        .unwrap();
+    }
     rows.into_iter()
         .map(|r| r["out"].as_str().map(str::to_owned))
         .collect()
 }
 
-fn phone_key() -> ([u8; 32], PenIdentity) {
-    let k: [u8; 32] = rand::random();
-    (k, PenIdentity::from_phone_noise_key(k).unwrap())
-}
-
 fn grant(h: &H, phone: &PenIdentity, browser: &PenIdentity, n: usize) -> TempWebGrantV1 {
-    let now = u64::try_from(now_ms()).unwrap();
+    let now = u64::try_from(h.node.core.now_ms()).unwrap();
     let mut g = TempWebGrantV1 {
         v: 1,
         grant_id: format!("g-{n}"),
@@ -155,8 +158,8 @@ enum Go {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn grant_lines_go_admits_reach_the_desk_and_lines_go_refuses_close_4400() {
-    let h = H::start().await;
-    let phone = PenIdentity::generate().unwrap();
+    let h = H::start_seeded([88; 32], 1_782_000_000_000).await;
+    let phone = PenIdentity::from_phone_noise_key([75; 32]).unwrap();
     h.regs.list(vec![H::entry(&phone)]);
     type Shape = fn(&str) -> String;
     let shapes: [(&str, Shape, Go, Outcome); 8] = [
@@ -212,7 +215,8 @@ async fn grant_lines_go_admits_reach_the_desk_and_lines_go_refuses_close_4400() 
     let mut lines = Vec::new();
     let mut browsers = Vec::new();
     for (n, (name, shape, _, _)) in shapes.iter().enumerate() {
-        let (k, browser) = phone_key();
+        let k = [u8::try_from(10 + n).unwrap(); 32];
+        let browser = PenIdentity::from_phone_noise_key(k).unwrap();
         let g = serde_json::to_string(&grant(&h, &phone, &browser, n)).unwrap();
         // The earlier grant of the review's shape is a case variant, so this node's decoder reads only the last one.
         let member = if name.starts_with("a case-variant grant of the wrong type") {

@@ -9,10 +9,58 @@ use std::path::Path;
 use goat2_pen_proto::identity::PenIdentity;
 use goat2_pen_proto::wire::ChannelTag;
 use goat2_pen_store::Home;
+use serde_json::{Value, json};
 
 use super::harness::*;
 
 const RELAY: &str = "https://relay.example";
+
+fn capture_home(root: &Path) -> Value {
+    let mut files = serde_json::Map::new();
+    for f in [
+        "channel",
+        "identity.json",
+        "config.json",
+        "mesh.json",
+        "offers.json",
+    ] {
+        if let Ok(contents) = std::fs::read_to_string(root.join("pen").join(f)) {
+            files.insert(f.into(), contents.into());
+        }
+    }
+    files.into()
+}
+
+fn restore_home(root: &Path, files: &Value) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let pen = root.join("pen");
+    std::fs::create_dir_all(&pen).unwrap();
+    std::fs::set_permissions(&pen, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for (name, contents) in files.as_object().unwrap() {
+        let path = pen.join(name);
+        std::fs::write(&path, contents.as_str().unwrap()).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+fn path(suite: &str) -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/go_recorded")
+        .join(format!("codes_{suite}.json"))
+}
+
+fn previous(suite: &str) -> Option<Value> {
+    std::env::var_os("PEN_GO_RECORD")?;
+    std::fs::read(path(suite))
+        .ok()
+        .map(|bytes| serde_json::from_slice(&bytes).unwrap())
+}
+
+fn save(suite: &str, value: Value) {
+    if std::env::var_os("PEN_GO_RECORD").is_some() {
+        std::fs::write(path(suite), serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    }
+}
 
 fn now_ms() -> i64 {
     i64::try_from(
@@ -57,7 +105,8 @@ struct Pair<'a> {
     rs: &'a Path,
     go_ids: Vec<(String, &'static str)>,
     rs_ids: Vec<(String, &'static str)>,
-    answers: Vec<String>,
+    answers: Vec<Value>,
+    ordinary: usize,
 }
 
 impl Pair<'_> {
@@ -67,7 +116,8 @@ impl Pair<'_> {
         let rs = call(self.rs, line.as_bytes()).await;
         let (g, r) = (norm(&go, &self.go_ids), norm(&rs, &self.rs_ids));
         assert_eq!(r, g, "line {line}");
-        self.answers.push(g.clone());
+        self.answers.push(json!([line, g]));
+        self.ordinary += 1;
         g
     }
 
@@ -79,6 +129,7 @@ impl Pair<'_> {
         let rs = call(self.rs, line.replace("ID", &rid).as_bytes()).await;
         let (g, r) = (norm(&go, &self.go_ids), norm(&rs, &self.rs_ids));
         assert_eq!(r, g, "line {line}");
+        self.answers.push(json!([line, g]));
         g
     }
 
@@ -94,6 +145,7 @@ impl Pair<'_> {
             (g, r) = (mask_num(&g, "expiresAt"), mask_num(&r, "expiresAt"));
         }
         assert_eq!(r, g, "line {line}");
+        self.answers.push(json!([line, g]));
         g
     }
 }
@@ -104,11 +156,16 @@ async fn bound_invite_lines_answer_as_go_does() {
         .prefix("p2g-go-")
         .tempdir_in("/tmp")
         .unwrap();
+    let seed = previous("bound");
+    if let Some(seed) = &seed {
+        restore_home(g.path(), &seed["home"]);
+    }
     let _go = GoChild::daemon(g.path(), &["--name", "node-a", "--relay", RELAY]);
+    let home = capture_home(g.path());
     let s = open(g.path());
     let rust = start(&s, Setup::default()).await;
     let gsock = g.path().join("pen/control.sock");
-    let j = PenIdentity::generate().unwrap();
+    let j = PenIdentity::from_seeds([32; 32], [33; 32]).unwrap();
     let sub = subject(&j, "j");
     let mut p = Pair {
         go: &gsock,
@@ -116,8 +173,12 @@ async fn bound_invite_lines_answer_as_go_does() {
         go_ids: Vec::new(),
         rs_ids: Vec::new(),
         answers: Vec::new(),
+        ordinary: 0,
     };
-    let soon = now_ms() + 60_000;
+    let at = seed
+        .as_ref()
+        .map_or_else(now_ms, |v| v["at"].as_i64().unwrap());
+    let soon = at + 3_600_000;
     // a subject on a ttl invite: the answer carries the id; its expiry is each node's own clock
     let a = p
         .create(
@@ -211,7 +272,7 @@ async fn bound_invite_lines_answer_as_go_does() {
     p.same("{\"op\":\"invite.ack\",\"mintId\":\"m2\"}\n").await;
     p.create(&m2, "m2").await;
     // every refusal of boundExpiry and the references, making and fencing nothing
-    let now = now_ms();
+    let now = at;
     let far = now + 25 * 3600 * 1000;
     for line in [
         format!("{{\"op\":\"invite\",\"mintId\":\"m3\",\"expiresAt\":{now},\"subject\":{sub}}}\n"),
@@ -275,9 +336,18 @@ async fn bound_invite_lines_answer_as_go_does() {
         mask_num(&norm(&rfirst, &p.rs_ids), "expiresAt"),
         mask_num(&norm(&gfirst, &p.go_ids), "expiresAt")
     );
+    p.answers.push(json!([
+        wait_line,
+        mask_num(&norm(&gfirst, &p.go_ids), "expiresAt")
+    ]));
     p.same_by_id("{\"op\":\"invite.cancel\",\"inviteId\":\"ID\"}\n", "w")
         .await;
-    assert_eq!(rw.line().await, gw.line());
+    let cancelled = gw.line();
+    assert_eq!(rw.line().await, cancelled);
+    p.answers.push(json!([
+        "cancelled wait",
+        String::from_utf8(cancelled).unwrap()
+    ]));
     // a wait past its expiry answers expired
     let short = format!("{{\"op\":\"invite\",\"wait\":true,\"ttlMs\":1500,\"subject\":{sub}}}\n");
     let mut gw = GoConn::open(&gsock, short.as_bytes());
@@ -287,6 +357,8 @@ async fn bound_invite_lines_answer_as_go_does() {
     let (g, r) = (gw.line(), rw.line().await);
     assert_eq!(r, g);
     assert_eq!(g, b"{\"t\":\"expired\"}\n");
+    p.answers
+        .push(json!([short, String::from_utf8(g).unwrap()]));
     // the features the status answer names
     let status = call(&rust.sock, b"{\"op\":\"status\"}\n").await;
     let st: serde_json::Value = serde_json::from_slice(&status).unwrap();
@@ -306,7 +378,11 @@ async fn bound_invite_lines_answer_as_go_does() {
         !features.contains(&super::CODE_JOIN_RELAY_FEATURE),
         "no sessions lane, no rendezvous"
     );
-    assert!(p.answers.len() > 50);
+    assert!(p.ordinary > 50);
+    save(
+        "bound",
+        json!({"home": home, "at": at, "answers": p.answers}),
+    );
 }
 
 /// offers.json Go -> Rust -> Go on one home.
@@ -317,26 +393,36 @@ async fn offers_round_trip_go_rust_go() {
         .tempdir_in("/tmp")
         .unwrap();
     let sock = g.path().join("pen/control.sock");
-    let j = PenIdentity::generate().unwrap();
+    let seed = previous("offers");
+    let j = PenIdentity::from_seeds([32; 32], [33; 32]).unwrap();
     let sub = subject(&j, "j");
-    let soon = now_ms() + 3_600_000;
+    let at = seed
+        .as_ref()
+        .map_or_else(now_ms, |v| v["at"].as_i64().unwrap());
+    let soon = at + 3_600_000;
     let mint = |m: &str| {
         format!("{{\"op\":\"invite\",\"mintId\":\"{m}\",\"expiresAt\":{soon},\"subject\":{sub}}}\n")
     };
     let status = |m: &str| format!("{{\"op\":\"invite.status\",\"mintId\":\"{m}\"}}\n");
     let refs = ["g1", "g2", "g3", "r1"];
     // Go writes a live mint, a cancelled one and a fence
+    if let Some(seed) = &seed {
+        restore_home(g.path(), &seed["home"]);
+    }
     let mut go = GoChild::daemon(g.path(), &["--name", "node-a", "--relay", RELAY]);
-    assert!(ask_go(&sock, mint("g1").as_bytes()).starts_with(b"{\"token\""));
-    assert!(ask_go(&sock, mint("g2").as_bytes()).starts_with(b"{\"token\""));
-    ask_go(&sock, b"{\"op\":\"invite.cancel\",\"mintId\":\"g2\"}\n");
-    ask_go(&sock, b"{\"op\":\"invite.cancel\",\"mintId\":\"g3\"}\n");
+    if seed.is_none() {
+        assert!(ask_go(&sock, mint("g1").as_bytes()).starts_with(b"{\"token\""));
+        assert!(ask_go(&sock, mint("g2").as_bytes()).starts_with(b"{\"token\""));
+        ask_go(&sock, b"{\"op\":\"invite.cancel\",\"mintId\":\"g2\"}\n");
+        ask_go(&sock, b"{\"op\":\"invite.cancel\",\"mintId\":\"g3\"}\n");
+    }
     let go_said: Vec<Vec<u8>> = refs
         .iter()
         .map(|m| ask_go(&sock, status(m).as_bytes()))
         .collect();
     ask_go(&sock, b"{\"op\":\"stop\"}\n");
     assert_eq!(go.wait_end(), Some(0));
+    let initial = capture_home(g.path());
     // Rust serves the same home: it reads Go's book as Go answered it, then changes it
     let home =
         Home::open_dir_with(ChannelTag::Release, &g.path().join("pen"), Some(g.path())).unwrap();
@@ -374,6 +460,7 @@ async fn offers_round_trip_go_rust_go() {
     rust.stop().await;
     // Go reads the book Rust wrote
     let _go = GoChild::daemon(g.path(), &[]);
+    let mut after = Vec::new();
     for (m, said) in refs.iter().zip(&rust_said) {
         let got = ask_go(&sock, status(m).as_bytes());
         assert_eq!(
@@ -381,7 +468,17 @@ async fn offers_round_trip_go_rust_go() {
             String::from_utf8_lossy(said),
             "{m}"
         );
+        let got = String::from_utf8(got).unwrap();
+        after.push(if *m == "r1" {
+            mask_str(&got, "inviteId")
+        } else {
+            got
+        });
     }
+    save(
+        "offers",
+        json!({"home": initial, "at": at, "before": go_said.into_iter().map(|b| String::from_utf8(b).unwrap()).collect::<Vec<_>>(), "after": after}),
+    );
 }
 
 /// `join.code`'s refusals (every address of Go's blocked table, a bad name or rendezvous), `join.code.watch`'s first
@@ -392,7 +489,11 @@ async fn code_join_ops_answer_as_go_does() {
         .prefix("p2g-go-")
         .tempdir_in("/tmp")
         .unwrap();
+    if let Some(seed) = previous("join_ops") {
+        restore_home(g.path(), &seed["home"]);
+    }
     let _go = GoChild::daemon(g.path(), &["--name", "node-a"]);
+    let initial = capture_home(g.path());
     let s = open(g.path());
     let rust = start(
         &s,
@@ -423,6 +524,7 @@ async fn code_join_ops_answer_as_go_does() {
         ]
         .map(str::to_owned),
     );
+    let mut answers = Vec::new();
     for line in &lines {
         let go = ask_go(&gsock, line.as_bytes());
         let rs = call(&rust.sock, line.as_bytes()).await;
@@ -431,6 +533,8 @@ async fn code_join_ops_answer_as_go_does() {
             String::from_utf8_lossy(&go),
             "line {line}"
         );
+        answers.push(json!([line, String::from_utf8(go).unwrap()]));
     }
+    save("join_ops", json!({"home": initial, "answers": answers}));
     rust.stop().await;
 }

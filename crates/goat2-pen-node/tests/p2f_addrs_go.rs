@@ -25,7 +25,7 @@ use goat2_pen_node::discovery::{
 use goat2_pen_node::runtime::direct::DirectRequest;
 use goat2_pen_proto::wire::ChannelTag;
 use goat2_pen_store::mesh_file::MeshFile;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const READY_WAIT: Duration = Duration::from_secs(60);
 
@@ -192,16 +192,50 @@ fn recorded(s: &Scratch) -> SignedAddrs {
     SignedAddrs::from_value(&s.home.read_json(ADDRS_FILE).unwrap().unwrap()).unwrap()
 }
 
+fn capture(s: &Scratch) -> Value {
+    let mut files = serde_json::Map::new();
+    for f in [
+        "channel",
+        "identity.json",
+        "config.json",
+        "mesh.json",
+        ADDRS_FILE,
+    ] {
+        if let Ok(contents) = std::fs::read_to_string(s.path(f)) {
+            files.insert(f.into(), contents.into());
+        }
+    }
+    files.into()
+}
+
+fn install(s: &Scratch, files: &Value) {
+    use std::os::unix::fs::PermissionsExt as _;
+    for (name, contents) in files.as_object().unwrap() {
+        let path = s.path(name);
+        std::fs::write(&path, contents.as_str().unwrap()).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_signed_addrs_record_crosses_between_rust_and_go() {
-    let s = scratch(&[]);
+    let mut s = scratch(&[]);
+    let record = std::env::var_os("PEN_GO_RECORD").map(PathBuf::from);
+    if let Some(previous) = record.as_ref().and_then(|p| std::fs::read(p).ok()) {
+        let previous: Value = serde_json::from_slice(&previous).unwrap();
+        install(&s, &previous["home"]);
+        s.id = s.home.load_identity().unwrap().unwrap();
+    }
+    let home = capture(&s);
     let node = s.id.node_id();
     let me = s.id.sign_pub_b64();
 
     // Rust signs; Go loads (verifying every record) and lists it.
     let (addr, n) = rust_signs(&s).await;
     assert!(addr.starts_with("127.0.0.1:"));
-    assert_eq!(go_lists(&s, &node), (Value::from(vec![addr.clone()]), n));
+    let first_list = go_lists(&s, &node);
+    assert_eq!(first_list, (Value::from(vec![addr.clone()]), n));
+    let rust_first = capture(&s);
     assert_eq!(recorded(&s).n, n);
 
     // Go runs with no listener: it withdraws the list (counter n+1) and records that in addrs.json.
@@ -216,6 +250,7 @@ async fn the_signed_addrs_record_crosses_between_rust_and_go() {
         .is_some_and(|r| r.n > n)
     });
     let go_rec = recorded(&s);
+    let withdrawal = capture(&s);
     assert_eq!(
         (go_rec.addrs.is_empty(), go_rec.n, go_rec.key.as_str()),
         (true, n + 1, me.as_str())
@@ -240,7 +275,13 @@ async fn the_signed_addrs_record_crosses_between_rust_and_go() {
             key: me
         }
     );
-    assert_eq!(go_lists(&s, &node), (Value::from(vec![addr2]), n2));
+    let second_list = go_lists(&s, &node);
+    assert_eq!(second_list, (Value::from(vec![addr2]), n2));
+    if let Some(path) = record {
+        let recording = json!({"home": home, "rustFirst": rust_first, "goWithdrawal": withdrawal,
+            "rustSecond": capture(&s), "goFirstList": first_list, "goSecondList": second_list});
+        std::fs::write(path, serde_json::to_vec_pretty(&recording).unwrap()).unwrap();
+    }
 }
 
 /// A child killed and reaped when dropped (a failed assertion or deadline in the test).

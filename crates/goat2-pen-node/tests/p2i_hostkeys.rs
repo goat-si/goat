@@ -36,7 +36,8 @@ fn has_keys(v: &Value) -> bool {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_keys_and_known_hosts_match_go() {
     // SAFETY: getuid has no preconditions.
-    let root_user = unsafe { libc::getuid() } == 0;
+    let read_both = std::env::var_os("PEN_GO_RECORD_READABLE").is_some();
+    let root_user = unsafe { libc::getuid() } == 0 || read_both;
     let keys = tempfile::Builder::new()
         .prefix("p2i-keys-")
         .tempdir_in("/tmp")
@@ -53,7 +54,7 @@ async fn host_keys_and_known_hosts_match_go() {
     .unwrap();
     std::fs::set_permissions(
         keys.path().join("ssh_host_rsa_key.pub"),
-        std::fs::Permissions::from_mode(0o000),
+        std::fs::Permissions::from_mode(if read_both { 0o644 } else { 0o000 }),
     )
     .unwrap();
     let glob = format!("{}/ssh_host_*_key.pub", keys.path().display());
@@ -68,14 +69,24 @@ async fn host_keys_and_known_hosts_match_go() {
         .unwrap();
     let home =
         Home::open_dir_with(ChannelTag::Release, &g.path().join("pen"), Some(g.path())).unwrap();
-    let (id, _) = home.ensure_identity().unwrap();
-    let mut c = Config {
-        name: "hk".into(),
-        ..Config::default()
+    let suite = if root_user {
+        "p2i_hostkeys_root"
+    } else {
+        "p2i_hostkeys"
     };
-    c.set_relays(&["https://relay.example".to_owned()]);
-    home.save_config(&c).unwrap();
-    MeshFile::found(&home, record::EPOCH_SHARED, &id, "hk", 1_700_000_000_000).unwrap();
+    if let Some(seed) = previous_recording(suite) {
+        restore_home(&g.path().join("pen"), &seed["home"]);
+    } else {
+        let (id, _) = home.ensure_identity().unwrap();
+        let mut c = Config {
+            name: "hk".into(),
+            ..Config::default()
+        };
+        c.set_relays(&["https://relay.example".to_owned()]);
+        home.save_config(&c).unwrap();
+        MeshFile::found(&home, record::EPOCH_SHARED, &id, "hk", 1_700_000_000_000).unwrap();
+    }
+    let before = capture_home(&g.path().join("pen"));
     std::fs::create_dir_all(r.path().join("pen")).unwrap();
     for f in ["channel", "identity.json", "config.json", "mesh.json"] {
         std::fs::copy(g.path().join("pen").join(f), r.path().join("pen").join(f)).unwrap();
@@ -164,6 +175,18 @@ async fn host_keys_and_known_hosts_match_go() {
         .mode()
         & 0o777;
     assert_eq!(mode, 0o600);
+    let expected = |key| gl["members"][0][key].clone();
+    let mask = |s: String| {
+        s.replace(go_pen().to_str().unwrap(), "EXE")
+            .replace(keys.path().to_str().unwrap(), "KEYS")
+    };
+    save_recording(
+        suite,
+        &serde_json::json!({"home": before,
+        "hostKeys": expected("hostKeys"), "user": expected("user"), "name": expected("name"),
+        "nodeId": expected("nodeId"), "hostKeysError": gl["hostKeysError"].as_str().map(|s| mask(s.to_owned())),
+        "knownHosts": kh(g.path()), "config": mask(cfg(g.path()))}),
+    );
     rust.core.stop(goat2_pen_node::StopReason::Signal);
 }
 

@@ -435,15 +435,74 @@ impl H {
     }
 
     pub async fn start_with(f: impl FnOnce(&mut ClientsConfig)) -> H {
-        let s = p2d::scratch("node-a", &[]);
-        s.found("node-a");
+        Self::start_on(p2d::scratch("node-a", &[]), None, f).await
+    }
+
+    pub async fn start_seeded(noise: [u8; 32], at: u64) -> H {
+        let mut s = p2d::scratch("node-a", &[]);
+        s.id = PenIdentity::from_phone_noise_key(noise).unwrap();
+        let mut identity: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(s.home.path("identity.json")).unwrap()).unwrap();
+        identity["signSeed"] = serde_json::json!(encode_b64url(s.id.sign_seed()));
+        identity["noisePriv"] = serde_json::json!(encode_b64url(s.id.noise_priv()));
+        std::fs::write(
+            s.home.path("identity.json"),
+            serde_json::to_vec(&identity).unwrap(),
+        )
+        .unwrap();
+        use goat2_pen_proto::mesh::{record, set::RecordSet};
+        use goat2_pen_store::mesh_file::MeshFile;
+
+        let ch = ChannelTag::Release;
+        let fields = record::RecordFields {
+            card: Some(
+                record::Card::make(
+                    &s.id,
+                    ch,
+                    "-",
+                    "-",
+                    &encode_b64url(&[88; record::NONCE_BYTES]),
+                    "node-a",
+                )
+                .unwrap(),
+            ),
+            ..record::RecordFields::default()
+        };
+        let found = record::sign_v(
+            record::EPOCH_SHARED,
+            &s.id,
+            ch,
+            "-",
+            record::TYPE_FOUND,
+            1,
+            None,
+            1_700_000_000_000,
+            &fields,
+        )
+        .unwrap();
+        let mut set = RecordSet::new(ch, &record::mesh_id_of(&found));
+        set.self_key = s.id.sign_pub_b64();
+        set.self_n = 1;
+        set.self_last.clone_from(&found.hash);
+        set.merge(&[found]);
+        MeshFile::new(set).save(&s.home).unwrap();
+        Self::start_on(s, Some(at), |_| {}).await
+    }
+
+    async fn start_on(s: p2d::Scratch, at: Option<u64>, f: impl FnOnce(&mut ClientsConfig)) -> H {
+        if at.is_none() {
+            s.found("node-a");
+        }
         let mesh = goat2_pen_store::mesh_file::MeshFile::load(&s.home)
             .unwrap()
             .unwrap()
             .set
             .compute_view()
             .mesh_id;
-        let (o, log) = p2d::options(&s, PqMode::Prefer);
+        let (mut o, log) = p2d::options(&s, PqMode::Prefer);
+        if let Some(at) = at {
+            o.now = Arc::new(move || std::time::UNIX_EPOCH + Duration::from_millis(at));
+        }
         let program = Program::start().await;
         let regs = Arc::new(FakeRegs {
             st: Mutex::new(RegState {
@@ -685,101 +744,7 @@ impl RustPhone {
 
 // ---- the Go reference phone ----
 
-const OVERLAY: &str = r#"package main
-
-import (
-	"context"
-	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
-	"fmt"
-	"os"
-	"time"
-
-	"github.com/goat-si/goat/apps/pen/internal/ident"
-	"github.com/goat-si/goat/apps/pen/internal/phoneoracle"
-	"github.com/goat-si/goat/apps/pen/internal/relay"
-	"github.com/goat-si/goat/apps/pen/internal/session"
-)
-
-func init() {
-	if os.Getenv("P2H_PHONE") == "" {
-		return
-	}
-	os.Exit(p2hPhone())
-}
-
-func p2hPhone() int {
-	var s spec
-	if err := json.Unmarshal([]byte(os.Getenv("P2H_CASE")), &s); err != nil {
-		fmt.Fprintln(os.Stderr, "p2h:", err)
-		return 1
-	}
-	priv, _ := hex.DecodeString(os.Getenv("P2H_NOISE_PRIV"))
-	id, err := phoneoracle.IdentityFromNoiseKey(priv)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "p2h:", err)
-		return 1
-	}
-	noisePub, err := ident.DecodeKey(s.NoisePub)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "p2h:", err)
-		return 1
-	}
-	mode, _ := session.ParsePQMode(s.PQ)
-	session.SetPQMode(mode)
-	fmt.Fprintf(os.Stderr, "initiator-ready %s\n", base64.RawURLEncoding.EncodeToString(id.NoisePub))
-	conn := newPipeConn(os.Stdin, os.Stdout)
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	out := map[string]any{}
-	if os.Getenv("P2H_PHONE") == "admit" {
-		label := phoneoracle.AdmitLabel(os.Getenv("P2H_LABEL"))
-		assertion, err := phoneoracle.AdmitAssertion(os.Getenv("P2H_ASSERTION"))
-		var sec *session.Secure
-		if err == nil {
-			var p *session.Pending
-			p, err = session.InitiateHandshake(ctx, conn, session.KindAccount, s.NodeID, noisePub, id, nil, phoneoracle.AccountPhonePayload(label))
-			if err == nil {
-				sec, err = p.Confirm()
-			}
-		}
-		var rep *phoneoracle.AdmitReply
-		if err == nil {
-			out["handshakeHash"] = hex.EncodeToString(sec.HandshakeHash)
-			rep, err = phoneoracle.ExchangeAccountPhoneAdmit(ctx, sec, assertion, label, phoneoracle.AdmitPlatform(os.Getenv("P2H_PLATFORM")))
-			sec.Close(1000)
-		}
-		if err != nil {
-			out["error"] = err.Error()
-			out["code"] = relay.CodeOf(err)
-		} else {
-			out["ok"] = true
-			out["requestId"] = rep.RequestID
-			out["pairCode"] = rep.Code
-			out["machineName"] = rep.MachineName
-			out["nodeId"] = rep.NodeID
-			out["noisePub"] = rep.NoisePub
-			out["expiresAt"] = rep.ExpiresAt
-		}
-	} else {
-		var payload any = s.Payload
-		if len(s.RawPayload) > 0 {
-			payload = s.RawPayload
-		}
-		var psk []byte
-		if s.PSK != "" {
-			psk, _ = hex.DecodeString(s.PSK)
-		}
-		r := handshake(ctx, conn, s, noisePub, id, psk, payload)
-		b, _ := json.Marshal(r)
-		json.Unmarshal(b, &out)
-	}
-	b, _ := json.Marshal(out)
-	fmt.Fprintf(os.Stderr, "initiator-result %s\n", b)
-	return 0
-}
-"#;
+const OVERLAY: &str = include_str!("p2h_phone_record_overlay.txt");
 
 /// The Go initiator with the P2-H overlay, built once per test binary.
 pub fn go_phone_bin() -> PathBuf {
@@ -957,6 +922,14 @@ impl GoPhone {
             loop {
                 let line = stderr.recv_timeout(WAIT).expect("Go phone result line");
                 if let Some(json) = line.strip_prefix("initiator-result ") {
+                    if let Some(path) = std::env::var_os("PEN_GO_RECORD") {
+                        let mut file = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(path)
+                            .unwrap();
+                        writeln!(file, "{json}").unwrap();
+                    }
                     return serde_json::from_str(json).unwrap();
                 }
             }

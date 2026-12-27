@@ -1,0 +1,22 @@
+{
+  "after": [
+    "{\"t\":\"invite-status\",\"inviteId\":\"a2K5KBaatUjmQCPu\",\"mintId\":\"g1\",\"state\":\"cancelled\"}\n",
+    "{\"t\":\"invite-status\",\"mintId\":\"g2\",\"state\":\"absent\"}\n",
+    "{\"t\":\"invite-status\",\"mintId\":\"g3\",\"state\":\"cancelled\"}\n",
+    "{\"t\":\"invite-status\",\"inviteId\":\"inviteId\",\"mintId\":\"r1\",\"state\":\"live\",\"expiresAt\":1798333772664}\n"
+  ],
+  "at": 1798330172664,
+  "before": [
+    "{\"t\":\"invite-status\",\"inviteId\":\"a2K5KBaatUjmQCPu\",\"mintId\":\"g1\",\"state\":\"live\",\"expiresAt\":1798333772664}\n",
+    "{\"t\":\"invite-status\",\"inviteId\":\"wbWNou-XUInJL0TV\",\"mintId\":\"g2\",\"state\":\"cancelled\"}\n",
+    "{\"t\":\"invite-status\",\"mintId\":\"g3\",\"state\":\"cancelled\"}\n",
+    "{\"t\":\"invite-status\",\"mintId\":\"r1\",\"state\":\"absent\"}\n"
+  ],
+  "home": {
+    "channel": "release\n",
+    "config.json": "{\n  \"relay\": \"https://relay.example\",\n  \"relays\": [\n    \"https://relay.example\"\n  ],\n  \"name\": \"node-a\"\n}\n",
+    "identity.json": "{\n  \"signSeed\": \"aSEJzriQtqt4MCsP12_OFjXtP9PTkPVoh3YWhFkvQ-Q\",\n  \"noisePriv\": \"2lyGr8IEjTorB6P9VJGTfN2UneznXlFFWg8y8S9KLVo\"\n}\n",
+    "mesh.json": "{\n  \"meshId\": \"daypu2d2ojhpc6hpt3xra2eqau\",\n  \"records\": [\n    {\n      \"body\": \"eyJ2IjoyLCJtZXNoIjoiLSIsInR5cGUiOiJmb3VuZCIsImJ5IjoiakxoS0JqdnlXWG5aRWdZOVljYjBqd1lHemNVeU9QU1NvZEFfak1IYlpVdyIsIm4iOjEsInByZXYiOltdLCJhdCI6MTc5ODMzMDE3MjY2OSwiY2FyZCI6eyJib2R5IjoiZXlKMklqb3hMQ0p0WlhOb0lqb2lMU0lzSW1sdWRtbDBaWElpT2lJdElpd2libTl1WTJVaU9pSnhaa2w2Y1RsalUyZEpZME5WZVZsVVFXWlVNVlJuSWl3aWJtOWtaVWxrSWpvaVpYaG9abXB1Y21wbk5uVjRObU5uYjNFMmRuUTNibVl5ZG1VaUxDSnphV2R1VUhWaUlqb2lha3hvUzBKcWRubFhXRzVhUldkWk9WbGpZakJxZDFsSGVtTlZlVTlRVTFOdlpFRmZhazFJWWxwVmR5SXNJbTV2YVhObFVIVmlJam9pWjNOa2VWRnFWMVp5WlVGc05sbDVhVzVzWjFGbVFrbExNV1F3VFhGS1NVVnNTVkU0VFcxRGNVRXlieUlzSW01aGJXVWlPaUp1YjJSbExXRWlmUSIsInNpZyI6Il93OC12alNHOHpsWDlMRmpHdE1mZFdPMHBSanZhMkxhTDNrZmNrLUViS1dJM29qc1VLRXFCRTBmODRtcnFKMUUzemM0dW9EaHhRdXI2WTh0SnA3LUR3In19\",\n      \"sig\": \"jPvcRWnHkZpCgw8meMlER2uiBH-V3tJOrMF2SD5qZERTSHYjAbIRFIaEfHMnk4fxbr4gba0SCQF98McPMkaaCw\"\n    }\n  ],\n  \"pool\": [],\n  \"selfN\": 1,\n  \"selfLast\": \"GDD6aHpyTvF4757vEGiQBUwlSU1gW50Xln6HH12kfxI\",\n  \"shares\": true\n}\n",
+    "offers.json": "[\n  {\n    \"id\": \"a2K5KBaatUjmQCPu\",\n    \"subject\": {\n      \"signPub\": \"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\n      \"noisePub\": \"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\n      \"name\": \"j\"\n    },\n    \"mintId\": \"g1\",\n    \"boundSecret\": \"Uo82K1SzBfTIyHFbXje0O8zxDBdPy5KN9VLzOXOQC2k=\",\n    \"boundExpiresAt\": 1798333772664\n  },\n  {\n    \"id\": \"wbWNou-XUInJL0TV\",\n    \"subject\": {\n      \"signPub\": \"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\n      \"noisePub\": \"fTSkgV-muYJTXmCvO9m0lVaBYIDxZB_4HSt8iugmikQ\",\n      \"name\": \"j\"\n    },\n    \"mintId\": \"g2\",\n    \"state\": \"cancelled\",\n    \"at\": 1798330172674\n  },\n  {\n    \"mintId\": \"g3\",\n    \"state\": \"cancelled\",\n    \"at\": 1798330172675\n  }\n]\n"
+  }
+}

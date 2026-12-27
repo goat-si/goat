@@ -19,7 +19,23 @@ use goat2_pen_proto::mesh::record::{self, RecordFields, TYPE_HOST_KEYS};
 use goat2_pen_proto::wire::ChannelTag;
 use goat2_pen_store::Home;
 use goat2_pen_store::mesh_file::MeshFile;
-use p2i_support::go_pen;
+use p2i_support::{capture_home, go_pen, previous_recording, restore_home, save_recording};
+use serde_json::json;
+
+const SUITE: &str = "p2i_sshconfig";
+
+fn normalized(outcome: Outcome, root: &Path) -> Outcome {
+    let mask = |s: String| {
+        s.replace(root.to_str().unwrap(), "ROOT")
+            .replace(go_pen().to_str().unwrap(), "EXE")
+    };
+    (
+        outcome.0,
+        mask(outcome.1),
+        mask(outcome.2),
+        outcome.3.into_iter().map(|(p, s)| (p, mask(s))).collect(),
+    )
+}
 
 /// What one run left: exit code, stdout, stderr, and the files under the watched folders.
 type Outcome = (i32, String, String, BTreeMap<String, String>);
@@ -187,9 +203,17 @@ fn ssh_config_prints_writes_installs_and_uninstalls_as_go_does() {
         .unwrap();
     let root = std::fs::canonicalize(tmp.path()).unwrap();
     let meshed = root.join("pen");
-    founded(&meshed, &root);
     let default_home = root.join(".goat2/pen");
-    founded(&default_home, &root);
+    if let Some(seed) = previous_recording(SUITE) {
+        restore_home(&meshed, &seed["home"]);
+        restore_home(&default_home, &seed["defaultHome"]);
+    } else {
+        founded(&meshed, &root);
+        founded(&default_home, &root);
+    }
+    let mut recording =
+        json!({"home": capture_home(&meshed), "defaultHome": capture_home(&default_home)});
+    let mut answers = Vec::new();
     let empty = root.join("empty");
     let scenarios = [
         Scenario {
@@ -293,6 +317,7 @@ fn ssh_config_prints_writes_installs_and_uninstalls_as_go_does() {
         let r = rust(&root, s, home);
         assert_eq!(r, g, "{}", s.name);
         assert_eq!(g.0, 0, "{}: {}", s.name, g.2);
+        answers.push(json!([s.name, normalized(g, &root)]));
         compared += 1;
     }
     assert_eq!(compared, scenarios.len());
@@ -329,6 +354,7 @@ fn ssh_config_prints_writes_installs_and_uninstalls_as_go_does() {
     let (g, r) = (go(&root, &s, &empty), rust(&root, &s, &empty));
     assert_eq!(r, g);
     assert_eq!(g.1.matches("Host ").count(), 1, "{}", g.1);
+    answers.push(json!([s.name, normalized(g, &root)]));
     std::fs::write(empty.join("mesh.json"), "{").unwrap();
     let s = Scenario {
         name: "write, broken mesh",
@@ -352,6 +378,9 @@ fn ssh_config_prints_writes_installs_and_uninstalls_as_go_does() {
         r.2,
         g.2
     );
+    answers.push(json!([s.name, normalized(g, &root)]));
+    recording["scenarios"] = json!(answers);
+    save_recording(SUITE, &recording);
 }
 
 #[test]

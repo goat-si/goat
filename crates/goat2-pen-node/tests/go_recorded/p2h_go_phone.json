@@ -1,0 +1,46 @@
+{
+  "fixedPhoneNoisePub": "sweuhmDvrtTWpl9mQIlokupKHwB1VVxInRMSouFnfCg",
+  "results": [
+    {
+      "handshakeHash": "<handshake hash>",
+      "hybrid": true,
+      "ok": true
+    },
+    {
+      "handshakeHash": "<handshake hash>",
+      "hybrid": true,
+      "ok": true
+    },
+    {
+      "code": 4401,
+      "error": "session: the node refused this key (4401): unlisted",
+      "ok": false,
+      "refused": "unlisted"
+    },
+    {
+      "handshakeHash": "<handshake hash>",
+      "hybrid": true,
+      "ok": true
+    },
+    {
+      "code": 4401,
+      "error": "closed 4401",
+      "ok": false
+    },
+    {
+      "expiresAt": "<expiresAt>",
+      "handshakeHash": "<handshake hash>",
+      "machineName": "node-a",
+      "nodeId": "<nodeId>",
+      "noisePub": "<noisePub>",
+      "ok": true,
+      "pairCode": "<pairCode>",
+      "requestId": "<requestId>"
+    },
+    {
+      "code": 4401,
+      "error": "mobile: read phone-admit reply: closed 4401",
+      "handshakeHash": "<handshake hash>"
+    }
+  ]
+}

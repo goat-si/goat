@@ -38,6 +38,8 @@ const ORACLE: &str = r#"package mesh_test
 
 import (
 	"bufio"
+	"bytes"
+	"crypto/rand"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -88,6 +90,8 @@ func (l *p2gLink) Close(code uint16) error {
 	return err
 }
 
+var recordingTime = time.Unix(1782000000, 0)
+
 func p2gCheck(raw json.RawMessage, v *mesh.View) (mesh.Claim, error) {
 	if v.Account == nil {
 		return mesh.Claim{}, errors.New("this mesh is not bound to a Google account")
@@ -97,7 +101,7 @@ func p2gCheck(raw json.RawMessage, v *mesh.View) (mesh.Claim, error) {
 		return mesh.Claim{}, errors.New("malformed assertion")
 	}
 	b := login.Binding{LoginURL: v.Account.LoginURL, Key: login.Key{Kid: v.Account.LoginKey.Kid, Pub: v.Account.LoginKey.Pub}, Sub: v.Account.Sub}
-	if err := a.Check(b, time.Now()); err != nil {
+	if err := a.Check(b, recordingTime); err != nil {
 		return mesh.Claim{}, err
 	}
 	return mesh.Claim{SignPub: a.A.SignPub, NoisePub: a.A.NoisePub, Email: a.A.Email, Sub: a.A.Sub, Hash: a.Hash(), Kid: b.Key.Kid, Issuer: b.LoginURL}, nil
@@ -105,6 +109,7 @@ func p2gCheck(raw json.RawMessage, v *mesh.View) (mesh.Claim, error) {
 
 func TestP2GInterop(t *testing.T) {
 	out := os.Getenv("P2G_OUT")
+	rand.Reader = bytes.NewReader(bytes.Repeat([]byte{71}, 1024))
 	l := &p2gLink{r: bufio.NewReader(os.Stdin), w: os.NewFile(3, "fd3")}
 	lt := logintest.New()
 	lt.URL = "https://login.example"
@@ -114,26 +119,27 @@ func TestP2GInterop(t *testing.T) {
 	switch os.Getenv("P2G_MODE") {
 	case "member":
 		id, _ := ident.Generate(nil)
-		s, err := mesh.Found(nil, id, "go-member", time.Now().UnixMilli())
+		s, err := mesh.Found(nil, id, "go-member", recordingTime.Add(-10*time.Second).UnixMilli())
 		if err != nil {
 			t.Fatal(err)
 		}
 		k := lt.Key()
-		if _, err := s.Append(id, mesh.TypeAccount, time.Now().UnixMilli(), mesh.Fields{Bind: &mesh.Account{LoginURL: lt.URL, LoginKey: mesh.LoginKey(k), Sub: "1001"}}); err != nil {
+		if _, err := s.Append(id, mesh.TypeAccount, recordingTime.Add(-9*time.Second).UnixMilli(), mesh.Fields{Bind: &mesh.Account{LoginURL: lt.URL, LoginKey: mesh.LoginKey(k), Sub: "1001"}}); err != nil {
 			t.Fatal(err)
 		}
 		if os.Getenv("P2G_LOCKED") == "" {
-			if _, err := s.Append(id, mesh.TypeLock, time.Now().UnixMilli(), mesh.Fields{On: false}); err != nil {
+			if _, err := s.Append(id, mesh.TypeLock, recordingTime.Add(-8*time.Second).UnixMilli(), mesh.Fields{On: false}); err != nil {
 				t.Fatal(err)
 			}
 		}
 		sp, _ := ident.B64.DecodeString(os.Getenv("P2G_SIGN"))
 		np, _ := ident.B64.DecodeString(os.Getenv("P2G_NOISE"))
-		a := lt.Issue("1001", "a@example.com", sp, np, time.Now())
+		a := lt.Issue("1001", "a@example.com", sp, np, recordingTime)
 		setup, _ := json.Marshal(map[string]any{"assertion": a, "meshId": s.MeshID})
 		l.Send(setup)
+		rand.Reader = bytes.NewReader(bytes.Repeat([]byte{73}, 1024))
 		r, err := mesh.ServeAccount(ctx, l, np, mesh.AccountAdmission{
-			ID: id, Store: s, Now: time.Now, Check: p2gCheck,
+			ID: id, Store: s, Now: func() time.Time { return recordingTime }, Check: p2gCheck,
 			Queue: func(c *mesh.Card, cl mesh.Claim) (string, error) { return "GOQUEUED", nil },
 		})
 		res["err"] = ""
@@ -147,7 +153,7 @@ func TestP2GInterop(t *testing.T) {
 		res["queued"] = r.QueuedID
 	case "joiner":
 		id, _ := ident.Generate(nil)
-		a := lt.Issue("1001", "a@example.com", id.SignPub, id.NoisePub, time.Now())
+		a := lt.Issue("1001", "a@example.com", id.SignPub, id.NoisePub, recordingTime)
 		raw, _ := json.Marshal(a)
 		k := lt.Key()
 		setup, _ := json.Marshal(map[string]any{"assertion": a, "kid": k.Kid, "pub": k.Pub, "noisePub": ident.B64.EncodeToString(id.NoisePub), "signPub": ident.B64.EncodeToString(id.SignPub)})
@@ -229,6 +235,7 @@ fn build() -> PathBuf {
 struct ChildLink {
     stdin: Mutex<Option<tokio::process::ChildStdin>>,
     rx: Mutex<mpsc::UnboundedReceiver<Result<Vec<u8>, LinkError>>>,
+    frames: Mutex<Vec<J>>,
 }
 
 impl Link for ChildLink {
@@ -245,12 +252,18 @@ impl Link for ChildLink {
     }
     fn recv(&self) -> BoxFuture<'_, Result<Vec<u8>, LinkError>> {
         Box::pin(async move {
-            self.rx
+            let frame = self
+                .rx
                 .lock()
                 .await
                 .recv()
                 .await
-                .unwrap_or(Err(LinkError::closed(close_code::ABNORMAL)))
+                .unwrap_or(Err(LinkError::closed(close_code::ABNORMAL)));
+            self.frames.lock().await.push(match &frame {
+                Ok(bytes) => json!({"line": std::str::from_utf8(bytes).unwrap()}),
+                Err(error) => json!({"close": error.code()}),
+            });
+            frame
         })
     }
     fn close(&self, code: u16) -> BoxFuture<'_, ()> {
@@ -340,6 +353,7 @@ async fn start(bin: &Path, mode: &str, env: &[(&str, String)]) -> (GoChild, Arc<
     let link = Arc::new(ChildLink {
         stdin: Mutex::new(child.stdin.take()),
         rx: Mutex::new(rx),
+        frames: Mutex::new(Vec::new()),
     });
     // The child's ready signal: its setup frame (bounded generously; no test deadline runs before it).
     let setup = tokio::time::timeout(Duration::from_secs(120), link.recv())
@@ -370,6 +384,7 @@ fn assertion_value(setup: &J) -> goat2_pen_proto::strictjson::Value {
 #[tokio::test]
 async fn go_serve_account_admits_and_queues_this_initiator() {
     let bin = build_oracle();
+    let mut cases = Vec::new();
     for locked in [false, true] {
         let b = ident(2);
         let mut env = vec![
@@ -395,6 +410,7 @@ async fn go_serve_account_admits_and_queues_this_initiator() {
         link.close(close_code::NORMAL).await;
         let res = go.result().await;
         assert_eq!(res["err"], "", "{res}");
+        cases.push(json!({"locked": locked, "frames": &*link.frames.lock().await, "result": res}));
         if locked {
             assert_eq!(
                 (out.queued_id.as_str(), out.queued_by.as_str()),
@@ -415,11 +431,20 @@ async fn go_serve_account_admits_and_queues_this_initiator() {
             );
         }
     }
+    save("member", cases);
+}
+
+fn save(mode: &str, cases: Vec<J>) {
+    if let Some(path) = std::env::var_os("PEN_GO_RECORD") {
+        let path = PathBuf::from(path).with_extension(format!("{mode}.json"));
+        std::fs::write(path, serde_json::to_vec_pretty(&cases).unwrap()).unwrap();
+    }
 }
 
 #[tokio::test]
 async fn go_account_join_is_admitted_and_queued_by_this_member() {
     let bin = build_oracle();
+    let mut cases = Vec::new();
     for locked in [false, true] {
         let (go, link, setup) = start(&bin, "joiner", &[]).await;
         let binding = MeshAccount {
@@ -437,15 +462,8 @@ async fn go_account_join_is_admitted_and_queued_by_this_member() {
             unlocked: false,
             ..Setup::default()
         });
-        // Go issued its assertion on the wall clock.
-        let wall = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis();
-        fx.clock.store(
-            i64::try_from(wall).unwrap(),
-            std::sync::atomic::Ordering::SeqCst,
-        );
+        fx.clock
+            .store(1_782_000_000_000, std::sync::atomic::Ordering::SeqCst);
         fx.sign(
             TYPE_ACCOUNT,
             &RecordFields {
@@ -471,6 +489,7 @@ async fn go_account_join_is_admitted_and_queued_by_this_member() {
         link.close(close_code::NORMAL).await;
         let r = go.result().await;
         assert_eq!(r["err"], "", "{r}");
+        cases.push(json!({"locked": locked, "frames": &*link.frames.lock().await, "result": r}));
         let joiner = setup["signPub"].as_str().unwrap();
         if locked {
             assert!(res.admitted.is_none());
@@ -485,4 +504,5 @@ async fn go_account_join_is_admitted_and_queued_by_this_member() {
             assert_eq!(r["mesh"].as_str().unwrap(), fx.store.mesh_id());
         }
     }
+    save("joiner", cases);
 }

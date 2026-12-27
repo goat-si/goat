@@ -61,6 +61,13 @@ fn join_line(address: &str, name: &str) -> Vec<u8> {
         .into_bytes()
 }
 
+fn record_reference(case: &str, value: serde_json::Value) {
+    if let Some(path) = std::env::var_os("PEN_GO_RECORD") {
+        let p = std::path::PathBuf::from(path).with_extension(format!("{case}.json"));
+        std::fs::write(p, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    }
+}
+
 /// `TestCodeJoinThroughTheRelayRendezvous` between two Rust nodes, and `TestCodeJoinRendezvousOnlyWhileOpen`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rust_to_rust_through_the_rendezvous() {
@@ -164,9 +171,14 @@ async fn a_rust_joiner_joins_a_go_member_through_its_rendezvous() {
     join.send(b"{\"op\":\"confirm\"}\n").await;
     let end = join.json().await;
     assert_eq!(names(&end), ["joiner", "member"], "{end}");
-    assert_eq!(
-        names(&json(&ask_go(&gsock, b"{\"op\":\"ls\"}\n"))),
-        ["joiner", "member"]
+    let listed = names(&json(&ask_go(&gsock, b"{\"op\":\"ls\"}\n")));
+    assert_eq!(listed, ["joiner", "member"]);
+    record_reference(
+        "member",
+        serde_json::json!({
+            "open": json(&open), "watchedName": w["requests"][0]["name"],
+            "accepted": json(&a)["state"], "names": listed
+        }),
     );
     bn.stop().await;
 }
@@ -215,6 +227,12 @@ async fn a_go_joiner_joins_a_rust_member_through_its_rendezvous() {
     join.send(b"{\"op\":\"confirm\"}\n");
     let end = json(&join.line());
     assert_eq!(names(&end), ["gjoiner", "member"], "{end}");
+    record_reference(
+        "joiner",
+        serde_json::json!({
+            "path": code["path"], "type": code["t"], "names": names(&end)
+        }),
+    );
     until("the member sees the joiner", || {
         an.core.view().members.len() == 2
     })

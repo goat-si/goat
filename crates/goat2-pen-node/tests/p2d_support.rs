@@ -501,6 +501,14 @@ impl GoInitiator {
             loop {
                 let line = stderr.recv_timeout(WAIT).expect("initiator result line");
                 if let Some(json) = line.strip_prefix("initiator-result ") {
+                    if let Some(path) = std::env::var_os("PEN_GO_RECORD") {
+                        let mut file = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(path)
+                            .unwrap();
+                        writeln!(file, "{json}").unwrap();
+                    }
                     return serde_json::from_str(json).unwrap();
                 }
             }

@@ -1,0 +1,148 @@
+[
+  {
+    "ok": true,
+    "hybrid": true,
+    "handshakeHash": "<handshake hash>",
+    "records": 3
+  },
+  {
+    "ok": false,
+    "code": 4400,
+    "error": "closed 4400"
+  },
+  {
+    "ok": false,
+    "code": 4400,
+    "error": "closed 4400"
+  },
+  {
+    "ok": false,
+    "code": 4400,
+    "error": "closed 4400"
+  },
+  {
+    "ok": true,
+    "handshakeHash": "<handshake hash>",
+    "records": 1
+  },
+  {
+    "ok": true,
+    "handshakeHash": "<handshake hash>",
+    "records": 1
+  },
+  {
+    "ok": false,
+    "code": 4401,
+    "error": "closed 4401"
+  },
+  {
+    "ok": true,
+    "hybrid": true,
+    "handshakeHash": "<handshake hash>",
+    "records": 1
+  },
+  {
+    "ok": true,
+    "hybrid": true,
+    "handshakeHash": "<handshake hash>",
+    "records": 1
+  },
+  {
+    "ok": true,
+    "handshakeHash": "<handshake hash>",
+    "records": 1
+  },
+  {
+    "ok": true,
+    "hybrid": true,
+    "handshakeHash": "<handshake hash>",
+    "records": 1
+  },
+  {
+    "ok": true,
+    "hybrid": true,
+    "handshakeHash": "<handshake hash>",
+    "records": 1
+  },
+  {
+    "ok": false,
+    "code": 4400,
+    "error": "closed 4400"
+  },
+  {
+    "ok": true,
+    "handshakeHash": "<handshake hash>",
+    "records": 1
+  },
+  {
+    "ok": false,
+    "code": 4400,
+    "pqRequired": true,
+    "badMessage2": true,
+    "error": "PQ_REQUIRED: session: message 2 did not verify: closed 4400"
+  },
+  {
+    "ok": true,
+    "handshakeHash": "<handshake hash>",
+    "records": 1
+  },
+  {
+    "ok": false,
+    "code": 4401,
+    "refused": "unregistered",
+    "error": "session: the node refused this key (4401): unregistered"
+  },
+  {
+    "ok": false,
+    "code": 4401,
+    "error": "closed 4401"
+  },
+  {
+    "ok": false,
+    "code": 4401,
+    "error": "closed 4401"
+  },
+  {
+    "ok": false,
+    "code": 4401,
+    "error": "closed 4401"
+  },
+  {
+    "ok": false,
+    "code": 4404,
+    "error": "closed 4404"
+  },
+  {
+    "ok": false,
+    "code": 4401,
+    "refused": "unlisted",
+    "error": "session: the node refused this key (4401): unlisted"
+  },
+  {
+    "ok": true,
+    "hybrid": true,
+    "handshakeHash": "<handshake hash>",
+    "records": 2
+  },
+  {
+    "ok": false,
+    "code": 4400,
+    "badMessage2": true,
+    "error": "session: message 2 did not verify: closed 4400"
+  },
+  {
+    "ok": false,
+    "code": 4404,
+    "error": "closed 4404"
+  },
+  {
+    "ok": false,
+    "code": 4404,
+    "error": "closed 4404"
+  },
+  {
+    "ok": false,
+    "code": 4404,
+    "error": "closed 4404"
+  }
+]
