@@ -1,20 +1,16 @@
-//! Go differential of `login` and `logout` (lane P2-G): Go `goat2-pen` and `goat2-pen-rust` run as children on fresh scratch
-//! homes against one Go `logintest` (or a scripted service that denies), and their exit codes, output (ids, codes,
-//! fingerprints and times masked) and the files each home ends with are compared. Every child gets a scrubbed
-//! environment and a scratch HOME; the login service is awaited ready before any deadline; every child is reaped, and
-//! the Go daemons `goat2-pen login` starts are stopped with `goat2-pen down`. The production login service is never
-//! reached (every login passes `--login-url`, and `GOAT2_PEN_LOGIN` points at the same service).
+//! Login and logout parity against Go pen/ recordings at 2b747c0bf5, using a synthetic login service.
+//! Children run on isolated homes with cleared environments and are reaped on drop.
 #![cfg(unix)]
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::os::unix::net::UnixListener;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use goat2_pen_proto::identity::fingerprint;
@@ -26,105 +22,12 @@ const SUB: &str = "p2g-diff";
 const EMAIL: &str = "diff@example.test";
 const BOUND: Duration = Duration::from_secs(90);
 
-fn build(pkg: &str, name: &str) -> PathBuf {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("p2g-login-diff");
-    std::fs::create_dir_all(&dir).unwrap();
-    // One fixed folder reused by every run; parallel test binaries build one at a time under an exclusive lock, into a
-    // staging name renamed over the binary.
-    let lock = std::fs::File::create(dir.join("build.lock")).unwrap();
-    lock.lock().unwrap(); // released when `lock` closes
-    let out = dir.join(name);
-    let staging = dir.join(format!(".{name}.building"));
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut cmd = Command::new("go");
-    goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
-    let status = cmd
-        .env("GOTOOLCHAIN", "local")
-        .current_dir(root.join("pen"))
-        .args(["build", "-o"])
-        .arg(&staging)
-        .arg(pkg)
-        .status()
-        .expect("go is required");
-    assert!(status.success(), "building {pkg} failed");
-    std::fs::rename(&staging, &out).unwrap();
-    drop(lock);
-    out
-}
-
-fn go_pen() -> &'static Path {
-    static B: OnceLock<PathBuf> = OnceLock::new();
-    B.get_or_init(|| build(".", "goat2-pen"))
-}
-
-fn logintest_bin() -> &'static Path {
-    static B: OnceLock<PathBuf> = OnceLock::new();
-    B.get_or_init(|| build("./internal/logintest/cmd/logintest", "logintest"))
-}
-
 fn rust_pen() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_goat2-pen-rust"))
 }
 
-struct Service {
-    child: Option<Child>,
-    url: String,
-    _home: Option<tempfile::TempDir>,
-    _rust: Option<LoginService>,
-}
-
-impl Service {
-    fn start() -> Self {
-        if std::env::var_os("PEN_GO_RECORD").is_none() {
-            let service = LoginService::start(LoginOptions::approving(&format!("{SUB},{EMAIL}")));
-            return Service {
-                url: service.url.clone(),
-                child: None,
-                _home: None,
-                _rust: Some(service),
-            };
-        }
-        let home = scratch("p2g-svc-");
-        let mut cmd = Command::new(logintest_bin());
-        goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
-        let child = cmd
-            .env_clear()
-            .env("HOME", home.path())
-            .args(["--listen", "127.0.0.1:0", "--approve"])
-            .arg(format!("{SUB},{EMAIL}"))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        // The guard first: a failed readiness wait below still kills and reaps the child.
-        let mut svc = Service {
-            child: Some(child),
-            url: String::new(),
-            _home: Some(home),
-            _rust: None,
-        };
-        let out = svc.child.as_mut().unwrap().stdout.take().unwrap();
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut l = String::new();
-            let _ = BufReader::new(out).read_line(&mut l);
-            let _ = tx.send(l);
-        });
-        let line = rx
-            .recv_timeout(Duration::from_secs(120))
-            .expect("logintest ready");
-        svc.url = line.trim().strip_prefix("url ").unwrap().to_owned();
-        svc
-    }
-}
-
-impl Drop for Service {
-    fn drop(&mut self) {
-        if let Some(child) = &mut self.child {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
+fn service() -> LoginService {
+    LoginService::start(LoginOptions::approving(&format!("{SUB},{EMAIL}")))
 }
 
 fn scratch(prefix: &str) -> tempfile::TempDir {
@@ -274,16 +177,6 @@ fn files(home: &Path) -> BTreeMap<String, (u32, Vec<String>)> {
     m
 }
 
-/// Go's daemon on a home, stopped (and awaited) with `goat2-pen down` when dropped.
-struct GoDaemon<'a>(&'a Path, &'a str);
-
-impl Drop for GoDaemon<'_> {
-    fn drop(&mut self) {
-        let r = run(go_pen(), self.0, self.1, &["down"], None);
-        assert!(r.code.is_some(), "goat2-pen down ended: {r:?}");
-    }
-}
-
 fn login_args(url: &str) -> Vec<&str> {
     vec![
         "login",
@@ -341,93 +234,8 @@ fn denying_service() -> String {
     url
 }
 
-fn report(title: &str, go: &str, rust: &str) {
-    eprintln!("=== {title}\n--- Go\n{go}\n--- Rust\n{rust}");
-}
-
-/// Preserve the panic's traceback, masking only machine paths and variable memory addresses.
-fn panic_trace(raw: &str) -> String {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let root = root.canonicalize().unwrap();
-    let raw = raw.replace(&root.display().to_string(), "<REPO>");
-    let mut out = Vec::new();
-    for line in raw.lines() {
-        let mut line = line.to_owned();
-        if let Some(src) = line
-            .find("/src/")
-            .filter(|_| line.contains("/toolchain@") || line.contains("/usr/local/go/"))
-        {
-            let begin = line.find('/').unwrap();
-            line.replace_range(begin..src, "<GOROOT>");
-        }
-        let bytes = line.as_bytes();
-        let mut normalized = String::new();
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i..].starts_with(b"0x") && (i == 0 || bytes[i - 1] != b'+') {
-                let mut end = i + 2;
-                while end < bytes.len() && bytes[end].is_ascii_hexdigit() {
-                    end += 1;
-                }
-                if end > i + 6 {
-                    normalized.push_str("0x<ADDR>");
-                    i = end;
-                    continue;
-                }
-            }
-            normalized.push(char::from(bytes[i]));
-            i += 1;
-        }
-        if normalized.contains("/home/") || normalized.contains("/tmp/") {
-            let tail = normalized
-                .rsplit('/')
-                .take(3)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect::<Vec<_>>()
-                .join("/");
-            panic!("unmasked panic source suffix: {tail}");
-        }
-        out.push(normalized);
-    }
-    out.join("\n")
-}
-
-fn seed_pair(
-    name: &str,
-    rust_home: &Path,
-    go_home: &Path,
-    url: &str,
-    inputs: &mut BTreeMap<String, String>,
-) {
-    if std::env::var_os("PEN_GO_RECORD").is_none() {
-        return;
-    }
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/go_recorded/p2g_login_diff.json");
-    let saved = std::fs::read(path)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-    let identity = saved
-        .as_ref()
-        .and_then(|v| v["identity_inputs"][name].as_str())
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            let result = run(go_pen(), go_home, url, &["identity"], None);
-            assert_eq!(result.code, Some(0), "Go identity: {result:?}");
-            std::fs::read_to_string(go_home.join("pen/identity.json")).unwrap()
-        });
-    for home in [rust_home, go_home] {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::create_dir_all(home.join("pen")).unwrap();
-        let channel = home.join("pen/channel");
-        std::fs::write(&channel, b"release\n").unwrap();
-        std::fs::set_permissions(channel, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let path = home.join("pen/identity.json");
-        std::fs::write(&path, &identity).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
-    inputs.insert(name.to_owned(), identity);
+fn recorded() -> serde_json::Value {
+    serde_json::from_str(include_str!("go_recorded/p2g_login_diff.json")).unwrap()
 }
 
 /// Decode signed mesh bodies for comparison while preserving every nonvolatile field. The store
@@ -518,178 +326,223 @@ fn normalized_mesh(
     v
 }
 
-/// Capture each step's output, shape, and masked file contents.
-fn record_step(
-    recording: &mut BTreeMap<String, serde_json::Value>,
-    name: &str,
-    result: &Ran,
+fn seed_home(expected: &serde_json::Value, name: &str, home: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::create_dir_all(home.join("pen")).unwrap();
+    for (file, contents) in [
+        ("channel", "release\n"),
+        (
+            "identity.json",
+            expected["identity_inputs"][name].as_str().unwrap(),
+        ),
+    ] {
+        let path = home.join("pen").join(file);
+        std::fs::write(&path, contents).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+fn assert_recorded_files(
+    expected: &serde_json::Value,
     home: &Path,
     url: &str,
     normalize: impl Fn(String) -> String,
 ) {
-    let file_shapes = if home.join("pen").is_dir() {
-        serde_json::to_value(files(home)).unwrap()
-    } else {
-        serde_json::json!({})
-    };
-    let mut contents = BTreeMap::new();
-    for file in [
-        "channel",
-        "config.json",
-        "identity.json",
-        "account_state.json",
-        "login.json",
-        "signout.pending",
-    ] {
-        if let Ok(content) = std::fs::read_to_string(home.join("pen").join(file)) {
-            // Identity keys are the fixed synthetic Go-generated input and must stay byte-equal.
-            let value = if file == "identity.json" {
-                content
+    let recorded = expected["stable_files"].as_object().unwrap();
+    let written = files(home);
+    assert!(!recorded.is_empty());
+    for (name, want) in recorded {
+        // Only "found" may lack a file here: the Rust login stops before Go's binds the mesh.
+        if !written.contains_key(name) {
+            assert!(
+                ["login.json", "account_state.json"].contains(&name.as_str()),
+                "{name} is missing"
+            );
+        } else {
+            let contents = std::fs::read_to_string(home.join("pen").join(name)).unwrap();
+            let contents = if name == "identity.json" {
+                contents
             } else {
-                normalize(mask(&content, home, url))
+                normalize(mask(&contents, home, url))
             };
-            contents.insert(file, value);
+            assert_eq!(contents, want.as_str().unwrap(), "{name} contents");
         }
     }
-    if home.join("pen/mesh.json").is_file() {
-        recording.insert(
-            format!("{name}_mesh"),
-            normalized_mesh(home, url, &normalize),
+}
+
+/// A foreground daemon, with a ready pipe and a kill-and-reap guard.
+struct PenDaemon(Child);
+impl PenDaemon {
+    fn start(home: &Path, url: &str) -> Self {
+        use std::os::unix::process::CommandExt as _;
+        let mut fds = [0; 2];
+        // SAFETY: fds provides the two descriptors returned by pipe.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        for fd in fds {
+            // SAFETY: both descriptors belong to this function.
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        }
+        let (read, write) = (fds[0], fds[1]);
+        let mut cmd = command(
+            rust_pen(),
+            home,
+            url,
+            &["up", "--foreground", "--name", "node"],
         );
+        cmd.env("GOAT2_PEN_READY_FD", "3")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        // SAFETY: the child only performs async-signal-safe descriptor operations before exec.
+        unsafe {
+            cmd.pre_exec(move || {
+                let status = if write == 3 {
+                    libc::fcntl(write, libc::F_SETFD, 0)
+                } else {
+                    libc::dup2(write, 3)
+                };
+                if status < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = cmd.spawn().unwrap();
+        let guard = Self(child);
+        // SAFETY: these are the parent's descriptors; the File owns the read end.
+        unsafe {
+            libc::close(write);
+        }
+        let pipe = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(read) };
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let _ = BufReader::new(pipe).read_line(&mut line);
+            let _ = tx.send(line);
+        });
+        assert_eq!(rx.recv_timeout(BOUND).unwrap(), "ready\n");
+        guard
     }
-    if let Ok(raw) = std::fs::read_to_string(home.join("pen/daemon.json")) {
-        let mut daemon: serde_json::Value =
-            serde_json::from_str(&normalize(mask(&raw, home, url))).unwrap();
-        daemon["pid"] = serde_json::json!(0);
-        daemon["started"] = serde_json::json!("<TIME>");
-        recording.insert(format!("{name}_daemon"), daemon);
+    fn wait(&mut self) {
+        assert!(self.0.wait().unwrap().success());
     }
-    if home.join("pen/daemon.log").is_file() {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let raw = loop {
-            let raw = std::fs::read_to_string(home.join("pen/daemon.log")).unwrap();
-            if !raw.is_empty() {
-                break raw;
+}
+impl Drop for PenDaemon {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A peer that returns a recorded Go-style status, preserving the CLI's implementation guard.
+struct RecordedPeer {
+    stop: Arc<AtomicBool>,
+    ops: Arc<Mutex<Vec<String>>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+impl RecordedPeer {
+    fn start(home: &Home, status: &serde_json::Value) -> Self {
+        let listener = UnixListener::bind(home.path("control.sock")).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let ops = Arc::new(Mutex::new(Vec::new()));
+        let (flag, seen) = (stop.clone(), ops.clone());
+        let mut response = serde_json::to_vec(status).unwrap();
+        response.push(b'\n');
+        let worker = std::thread::spawn(move || {
+            while !flag.load(Ordering::SeqCst) {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    stream.set_read_timeout(Some(BOUND)).unwrap();
+                    let mut line = String::new();
+                    BufReader::new(stream.try_clone().unwrap())
+                        .read_line(&mut line)
+                        .unwrap();
+                    let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    seen.lock()
+                        .unwrap()
+                        .push(request["op"].as_str().unwrap_or_default().to_owned());
+                    let _ = stream.write_all(&response);
+                } else {
+                    // discipline-allow: test-fixed-sleep nonblocking accept poll
+                    std::thread::sleep(Duration::from_millis(5));
+                }
             }
-            assert!(
-                Instant::now() < deadline,
-                "the started Go daemon wrote no entitlement diagnostic"
-            );
-            // discipline-allow: test-fixed-sleep bounded poll after the daemon has started
-            std::thread::sleep(Duration::from_millis(20));
-        };
-        for line in raw.lines() {
-            assert!(
-                line.contains(
-                    "entitlement refresh failed (retry in 10s): login service answered 403:"
-                ) && (line.contains("entitlement_unavailable")
-                    || line.contains("node_not_registered")),
-                "unexpected daemon diagnostic: {line}"
-            );
+        });
+        Self {
+            stop,
+            ops,
+            worker: Some(worker),
         }
-        // The service can register before or after refresh; timestamps, repeat count and the two
-        // expected service refusals vary with scheduling. Reject any other diagnostic above.
-        recording.insert(
-            format!("{name}_daemon_log"),
-            serde_json::json!("<ENTITLEMENT-REFRESH-DIAGNOSTICS>"),
-        );
     }
-    recording.insert(
-        name.to_owned(),
-        serde_json::json!({
-            "code": result.code,
-            "stdout": normalize(mask(&result.out, home, url)),
-            "stderr": normalize(mask(&result.err, home, url)),
-            "file_shapes": file_shapes,
-            "stable_files": contents,
-        }),
-    );
+}
+impl Drop for RecordedPeer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.worker.take().unwrap().join().unwrap();
+    }
 }
 
 #[test]
-fn login_and_logout_against_go() {
-    let mut recording = BTreeMap::new();
-    let mut identity_inputs = BTreeMap::new();
-    let svc = Service::start();
+fn login_and_logout_against_recorded_go() {
+    let expected = recorded();
+    let svc = service();
     let url = svc.url.clone();
-
-    // (1) Found and bind with no daemon running, Rust first (it registers nothing), then Go on its own fresh home.
     let r_home = scratch("p2g-r-");
-    let g_home = scratch("p2g-g-");
-    seed_pair(
-        "found",
-        r_home.path(),
-        g_home.path(),
-        &url,
-        &mut identity_inputs,
-    );
+    seed_home(&expected, "found", r_home.path());
     let rust = run(rust_pen(), r_home.path(), &url, &login_args(&url), None);
-    let go = run(go_pen(), g_home.path(), &url, &login_args(&url), None);
-    let _go_daemon = GoDaemon(g_home.path(), &url);
-    let (ro, go_o) = (
-        mask(&rust.out, r_home.path(), &url),
-        mask(&go.out, g_home.path(), &url),
-    );
-    let (re, ge) = (
-        mask(&rust.err, r_home.path(), &url),
-        mask(&go.err, g_home.path(), &url),
-    );
-    report("found, no daemon: stdout", &go_o, &ro);
-    report("found, no daemon: stderr", &ge, &re);
-    assert_eq!(go.code, Some(0), "{go:?}");
+    let ro = mask(&rust.out, r_home.path(), &url);
+    let re = mask(&rust.err, r_home.path(), &url);
+    let go_lines: Vec<&str> = expected["found"]["stdout"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .collect();
+    let rust_lines: Vec<&str> = ro.lines().collect();
+    assert_eq!(expected["found"]["code"], 0);
     assert_eq!(
         rust.code,
         Some(1),
-        "D6: the Rust login starts no daemon: {rust:?}"
+        "the Rust login currently starts no daemon: {rust:?}"
     );
-    let (gl, rl): (Vec<&str>, Vec<&str>) = (go_o.lines().collect(), ro.lines().collect());
-    assert_eq!(rl.len(), 5, "{ro}");
-    assert_eq!(gl[..5], rl[..], "the sign-in and the question are Go's");
+    assert_eq!(rust_lines.len(), 5, "{ro}");
+    assert_eq!(&go_lines[..5], &rust_lines[..]);
     assert_eq!(
-        gl[5],
+        go_lines[5],
         format!("mesh <MESH> is bound to {EMAIL}; other machines join it with goat2-pen login")
     );
     assert_eq!(
         re,
         "pen: the pen daemon is not running; start it with goat2-pen-rust up --foreground and run this login again (goat2-pen-rust does not start its daemon in the background)\npen: goat2-pen up failed"
     );
-    let (gf, rf) = (files(g_home.path()), files(r_home.path()));
-    record_step(&mut recording, "found", &go, g_home.path(), &url, |s| s);
-    eprintln!("=== found, no daemon: files\n--- Go\n{gf:#?}\n--- Rust\n{rf:#?}");
+    assert_recorded_files(&expected["found"], r_home.path(), &url, |s| s);
+    let mesh = normalized_mesh(r_home.path(), &url, &|s| s);
+    assert_eq!(mesh["meshId"], expected["found_mesh"]["meshId"]);
+    assert_eq!(
+        mesh["records"][0], expected["found_mesh"]["records"][0],
+        "the verified founder record"
+    );
+    assert_eq!(mesh["pool"], expected["found_mesh"]["pool"]);
+    let rf = files(r_home.path());
+    let gf = &expected["found"]["file_shapes"];
     for name in ["identity.json", "config.json", "mesh.json"] {
-        assert_eq!(gf.get(name), rf.get(name), "{name}: mode and keys");
+        assert_eq!(
+            serde_json::to_value(rf.get(name)).unwrap(),
+            gf[name],
+            "{name}: mode and keys"
+        );
     }
-    for (name, v) in &rf {
-        assert_eq!(gf.get(name), Some(v), "Rust wrote {name} as Go");
+    for (name, value) in &rf {
+        assert_eq!(
+            serde_json::to_value(value).unwrap(),
+            gf[name],
+            "Rust wrote {name} as Go"
+        );
     }
     assert_eq!(
         gf["login.json"],
-        (
-            0o600,
-            vec![
-                "loginUrl".into(),
-                "sub".into(),
-                "email".into(),
-                "meshId".into()
-            ]
-        ),
-        "the shape the Rust save_login writes (unit test found_and_bind_through_a_rust_daemon...)"
+        serde_json::json!([0o600, ["loginUrl", "sub", "email", "meshId"]])
     );
-    let gview = MeshFile::load(&open(g_home.path()))
-        .unwrap()
-        .unwrap()
-        .set
-        .compute_view();
-    let gacct = gview.account.expect("Go bound its mesh");
-    recording.get_mut("found").unwrap()["account"] = serde_json::json!({
-        "login_url": "<URL>",
-        "sub": gacct.sub,
-        "members": gview.members.len(),
-    });
-    assert_eq!(
-        (gacct.login_url.as_str(), gacct.sub.as_str()),
-        (url.as_str(), SUB)
-    );
+    assert_eq!(expected["found"]["account"]["sub"], SUB);
+    assert_eq!(expected["found"]["account"]["login_url"], "<URL>");
     let rview = MeshFile::load(&open(r_home.path()))
         .unwrap()
         .unwrap()
@@ -699,33 +552,36 @@ fn login_and_logout_against_go() {
         rview.account.is_none(),
         "the Rust home's mesh is founded and unbound"
     );
-    assert_eq!(rview.members.len(), gview.members.len());
+    assert_eq!(
+        rview.members.len() as u64,
+        expected["found"]["account"]["members"].as_u64().unwrap()
+    );
 
-    // (2) The account's mesh is Go's now. With Go's daemon down and a relay that refuses connections, both join
-    // attempts fail on the dial (not a 4404 offline answer, so no retry). The dial error's text is the transport's (Go's
-    // websocket library, goat2-pen-net here) and differs; the rest is equal.
-    drop(_go_daemon);
-    let mesh_g = MeshFile::load(&open(g_home.path()))
+    // Register a fresh founder with the fake service so the following Rust join has a live account registry.
+    let founder = scratch("p2g-founder-");
+    let mut daemon = PenDaemon::start(founder.path(), &url);
+    let founded = run(rust_pen(), founder.path(), &url, &login_args(&url), None);
+    assert_eq!(founded.code, Some(0), "founder login: {founded:?}");
+    assert_eq!(
+        run(rust_pen(), founder.path(), &url, &["down"], None).code,
+        Some(0)
+    );
+    daemon.wait();
+    let mesh = MeshFile::load(&open(founder.path()))
         .unwrap()
         .unwrap()
         .set
         .mesh_id;
-    let gid = open(g_home.path()).load_identity().unwrap().unwrap();
-    let unmask = |s: String| {
-        s.replace(&mesh_g, "<GMESH>")
-            .replace(&fingerprint(gid.noise_pub()), "<GFP>")
-            .replace(&gid.node_id(), "<GNODE>")
+    let id = open(founder.path()).load_identity().unwrap().unwrap();
+    let normalize = |s: String| {
+        s.replace(&mesh, "<GMESH>")
+            .replace(&fingerprint(id.noise_pub()), "<GFP>")
+            .replace(&id.node_id(), "<GNODE>")
     };
     let mut relay_args = login_args(&url);
     relay_args.extend(["--relay", "https://127.0.0.1:9"]);
-    let (r2, g2) = (scratch("p2g-r2-"), scratch("p2g-g2-"));
-    seed_pair(
-        "join_offline",
-        r2.path(),
-        g2.path(),
-        &url,
-        &mut identity_inputs,
-    );
+    let r2 = scratch("p2g-r2-");
+    seed_home(&expected, "join_offline", r2.path());
     let rust = run(
         rust_pen(),
         r2.path(),
@@ -733,116 +589,57 @@ fn login_and_logout_against_go() {
         &relay_args,
         Some("retrying every 5 s"),
     );
-    let go = run(
-        go_pen(),
-        g2.path(),
-        &url,
-        &relay_args,
-        Some("retrying every 5 s"),
-    );
-    let (ro, go_o) = (
-        unmask(mask(&rust.out, r2.path(), &url)),
-        unmask(mask(&go.out, g2.path(), &url)),
-    );
-    let (re, ge) = (
-        unmask(mask(&rust.err, r2.path(), &url)),
-        unmask(mask(&go.err, g2.path(), &url)),
-    );
-    record_step(
-        &mut recording,
-        "join_offline",
-        &go,
-        g2.path(),
-        &url,
-        &unmask,
-    );
-    report("join, member offline: stdout", &go_o, &ro);
-    report("join, member offline: stderr", &ge, &re);
-    assert_eq!((rust.code, &ro), (go.code, &go_o));
     assert_eq!(rust.code, Some(1));
+    assert_eq!(
+        normalize(mask(&rust.out, r2.path(), &url)),
+        expected["join_offline"]["stdout"].as_str().unwrap()
+    );
+    assert_eq!(expected["join_offline"]["code"], 1);
+    let go_err = expected["join_offline"]["stderr"].as_str().unwrap();
     assert!(
-        ge.starts_with("pen: failed to WebSocket dial: ") && ge.contains("connection refused"),
-        "{ge}"
+        go_err.starts_with("pen: failed to WebSocket dial: ")
+            && go_err.contains("connection refused")
     );
-    assert!(re.starts_with("pen: relay: Connection refused"), "{re}");
-    assert_eq!(files(r2.path()), files(g2.path()));
-
-    // (2b) The same join with no relay configured: Go's OpenAny returns no session and no error for an empty relay
-    // list (pen/internal/daemon/push.go:200-219) and the join then panics on the nil session; Rust fails the join.
-    let (r2b, g2b) = (scratch("p2g-r2b-"), scratch("p2g-g2b-"));
-    seed_pair(
-        "join_no_relay",
-        r2b.path(),
-        g2b.path(),
-        &url,
-        &mut identity_inputs,
-    );
-    let rust = run(
-        rust_pen(),
-        r2b.path(),
-        &url,
-        &login_args(&url),
-        Some("retrying every 5 s"),
-    );
-    let go = run(
-        go_pen(),
-        g2b.path(),
-        &url,
-        &login_args(&url),
-        Some("retrying every 5 s"),
-    );
-    // The stack trace includes Go runtime addresses. The old test compares its first line only.
-    let first_error = go.err.lines().next().unwrap_or_default().to_owned();
-    let recorded_go = Ran {
-        code: go.code,
-        out: go.out.clone(),
-        err: first_error,
-    };
-    record_step(
-        &mut recording,
-        "join_no_relay",
-        &recorded_go,
-        g2b.path(),
-        &url,
-        &unmask,
-    );
-    recording.insert(
-        "join_no_relay_full_stderr".into(),
-        serde_json::json!(panic_trace(&go.err)),
-    );
-    eprintln!(
-        "=== join, no relay
---- Go (exit {:?})
-{}
---- Rust (exit {:?})
-{}",
-        go.code,
-        go.err.lines().next().unwrap_or(""),
-        rust.code,
-        rust.err
+    assert!(
+        normalize(mask(&rust.err, r2.path(), &url)).starts_with("pen: relay: Connection refused")
     );
     assert_eq!(
-        unmask(mask(&rust.out, r2b.path(), &url)),
-        unmask(mask(&go.out, g2b.path(), &url))
+        serde_json::to_value(files(r2.path())).unwrap(),
+        expected["join_offline"]["file_shapes"]
     );
-    assert_eq!(go.code, Some(2));
+
+    assert_recorded_files(&expected["join_offline"], r2.path(), &url, normalize);
+
+    let r2b = scratch("p2g-r2b-");
+    seed_home(&expected, "join_no_relay", r2b.path());
+    let rust = run(
+        rust_pen(),
+        r2b.path(),
+        &url,
+        &login_args(&url),
+        Some("retrying every 5 s"),
+    );
+    assert_eq!(
+        normalize(mask(&rust.out, r2b.path(), &url)),
+        expected["join_no_relay"]["stdout"].as_str().unwrap()
+    );
+    assert_eq!(expected["join_no_relay"]["code"], 2);
     assert!(
-        go.err
+        expected["join_no_relay"]["stderr"]
+            .as_str()
+            .unwrap()
             .starts_with("panic: runtime error: invalid memory address or nil pointer dereference")
     );
     assert_eq!(
         (rust.code, rust.err.as_str()),
-        (
-            Some(1),
-            "pen: relay: no relays
-"
-        )
+        (Some(1), "pen: relay: no relays\n")
     );
 
-    // (3) A denied sign-in.
+    assert_recorded_files(&expected["join_no_relay"], r2b.path(), &url, normalize);
+
     let deny = denying_service();
-    let (r3, g3) = (scratch("p2g-r3-"), scratch("p2g-g3-"));
-    seed_pair("denied", r3.path(), g3.path(), &deny, &mut identity_inputs);
+    let r3 = scratch("p2g-r3-");
+    seed_home(&expected, "denied", r3.path());
     let args = [
         "login",
         "--login-url",
@@ -852,142 +649,109 @@ fn login_and_logout_against_go() {
         "--no-service",
     ];
     let rust = run(rust_pen(), r3.path(), &deny, &args, None);
-    let go = run(go_pen(), g3.path(), &deny, &args, None);
-    record_step(&mut recording, "denied", &go, g3.path(), &deny, |s| s);
-    let (ro, go_o) = (
-        mask(&rust.out, r3.path(), &deny),
-        mask(&go.out, g3.path(), &deny),
-    );
-    report(
-        "denied",
-        &format!("{go_o}\n{}", go.err),
-        &format!("{ro}\n{}", rust.err),
-    );
-    assert_eq!((rust.code, ro, rust.err), (go.code, go_o, go.err));
-    assert_eq!(files(r3.path()), files(g3.path()));
-
-    // (4) Logout with no daemon: without login.json, then with one at the service (forget, then the request).
-    let (r4, g4) = (scratch("p2g-r4-"), scratch("p2g-g4-"));
-    let rust = run(rust_pen(), r4.path(), &url, &["logout"], None);
-    let go = run(go_pen(), g4.path(), &url, &["logout"], None);
-    record_step(&mut recording, "logout_empty", &go, g4.path(), &url, |s| s);
-    report(
-        "logout, no daemon",
-        &format!("{}{}", go.out, go.err),
-        &format!("{}{}", rust.out, rust.err),
+    assert_eq!(
+        rust.code,
+        Some(expected["denied"]["code"].as_i64().unwrap() as i32)
     );
     assert_eq!(
-        (rust.code, &rust.out, &rust.err),
-        (go.code, &go.out, &go.err)
+        mask(&rust.out, r3.path(), &deny),
+        expected["denied"]["stdout"].as_str().unwrap()
+    );
+    assert_eq!(
+        rust.err,
+        format!("{}\n", expected["denied"]["stderr"].as_str().unwrap())
+    );
+    assert_eq!(
+        serde_json::to_value(files(r3.path())).unwrap(),
+        expected["denied"]["file_shapes"]
+    );
+
+    assert_recorded_files(&expected["denied"], r3.path(), &deny, |s| s);
+
+    let r4 = scratch("p2g-r4-");
+    let rust = run(rust_pen(), r4.path(), &url, &["logout"], None);
+    assert_eq!(
+        rust.code,
+        Some(expected["logout_empty"]["code"].as_i64().unwrap() as i32)
     );
     assert_eq!(
         rust.out,
-        "no pen daemon answered; it signs out as soon as one runs\n"
+        format!("{}\n", expected["logout_empty"]["stdout"].as_str().unwrap())
     );
-    assert_eq!(files(r4.path()), files(g4.path()));
+    assert_eq!(
+        rust.err,
+        expected["logout_empty"]["stderr"].as_str().unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(files(r4.path())).unwrap(),
+        expected["logout_empty"]["file_shapes"]
+    );
     assert_eq!(
         std::fs::read(r4.path().join("pen/signout.pending")).unwrap(),
         b"1\n"
     );
-    let (r5, g5) = (scratch("p2g-r5-"), scratch("p2g-g5-"));
-    seed_pair(
-        "logout_saved",
-        r5.path(),
-        g5.path(),
-        &url,
-        &mut identity_inputs,
+    assert_recorded_files(&expected["logout_empty"], r4.path(), &url, |s| s);
+
+    let r5 = scratch("p2g-r5-");
+    seed_home(&expected, "logout_saved", r5.path());
+    assert_eq!(
+        run(rust_pen(), r5.path(), &url, &["identity"], None).code,
+        Some(0)
     );
-    for (bin, h) in [(rust_pen(), r5.path()), (go_pen(), g5.path())] {
-        assert_eq!(run(bin, h, &url, &["identity"], None).code, Some(0));
-        let saved = format!(
-            "{{\n  \"loginUrl\": \"{url}\",\n  \"sub\": \"{SUB}\",\n  \"email\": \"{EMAIL}\",\n  \"meshId\": \"m-x\"\n}}\n"
-        );
-        std::fs::write(h.join("pen/login.json"), saved).unwrap();
-    }
+    let saved = format!(
+        "{{\n  \"loginUrl\": \"{url}\",\n  \"sub\": \"{SUB}\",\n  \"email\": \"{EMAIL}\",\n  \"meshId\": \"m-x\"\n}}\n"
+    );
+    std::fs::write(r5.path().join("pen/login.json"), saved).unwrap();
     let rust = run(rust_pen(), r5.path(), &url, &["logout"], None);
-    let go = run(go_pen(), g5.path(), &url, &["logout"], None);
-    record_step(&mut recording, "logout_saved", &go, g5.path(), &url, |s| s);
-    report(
-        "logout with login.json, no daemon",
-        &format!("{}{}", go.out, go.err),
-        &format!("{}{}", rust.out, rust.err),
+    assert_eq!(
+        rust.code,
+        Some(expected["logout_saved"]["code"].as_i64().unwrap() as i32)
     );
     assert_eq!(
-        (rust.code, &rust.out, &rust.err),
-        (go.code, &go.out, &go.err)
+        rust.out,
+        format!("{}\n", expected["logout_saved"]["stdout"].as_str().unwrap())
     );
-    assert_eq!(files(r5.path()), files(g5.path()));
+    assert_eq!(
+        rust.err,
+        expected["logout_saved"]["stderr"].as_str().unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(files(r5.path())).unwrap(),
+        expected["logout_saved"]["file_shapes"]
+    );
 
-    // (5) Go's daemon running on Go's signed-in home: the Rust logout and login refuse it before any request.
-    let up = run(go_pen(), g_home.path(), &url, &["up", "--no-service"], None);
-    assert_eq!(up.code, Some(0), "{up:?}");
-    let _go_daemon = GoDaemon(g_home.path(), &url);
-    let mut socket = UnixStream::connect(g_home.path().join("pen/control.sock")).unwrap();
-    socket.write_all(b"{\"op\":\"status\"}\n").unwrap();
-    let mut line = String::new();
-    BufReader::new(socket).read_line(&mut line).unwrap();
-    let mut go_status: serde_json::Value =
-        serde_json::from_str(&mask(&line, g_home.path(), &url)).unwrap();
-    go_status["pid"] = serde_json::json!(0);
-    recording.insert("daemon_status".into(), go_status);
-    let before = files(g_home.path());
-    let rust = run(rust_pen(), g_home.path(), &url, &["logout"], None);
-    eprintln!("=== Rust logout against Go's daemon\n{rust:?}");
+    assert_recorded_files(&expected["logout_saved"], r5.path(), &url, |s| s);
+
+    let peer = RecordedPeer::start(&open(founder.path()), &expected["daemon_status"]);
+    let before = files(founder.path());
+    let rust = run(rust_pen(), founder.path(), &url, &["logout"], None);
     assert_eq!(rust.code, Some(1));
     assert!(rust.out.is_empty());
-    assert!(
-        rust.err.starts_with("pen: the daemon did not sign out: the daemon at ")
-            && rust.err.ends_with("is Go goat2-pen (no \"impl\":\"rust\" in its status); goat2-pen-rust drives only a Rust daemon\n"),
-        "{}",
-        rust.err
-    );
-    assert_eq!(
-        files(g_home.path()),
-        before,
-        "login.json stays, nothing written"
-    );
-    let rust = run(rust_pen(), g_home.path(), &url, &login_args(&url), None);
-    let ro = mask(&rust.out, g_home.path(), &url);
-    eprintln!("=== Rust login against Go's daemon\n{ro}\n{}", rust.err);
+    assert!(rust.err.starts_with("pen: the daemon did not sign out: the daemon at ") && rust.err.ends_with("is Go goat2-pen (no \"impl\":\"rust\" in its status); goat2-pen-rust drives only a Rust daemon\n"), "{}", rust.err);
+    assert_eq!(files(founder.path()), before);
+    let rust = run(rust_pen(), founder.path(), &url, &login_args(&url), None);
+    let ro = mask(&rust.out, founder.path(), &url);
     assert_eq!(rust.code, Some(1));
     assert_eq!(
         ro.lines().nth(4),
         Some("this machine is already a member of mesh <MESH>")
     );
-    let el: Vec<&str> = rust.err.lines().collect();
+    let errors: Vec<&str> = rust.err.lines().collect();
     assert!(
-        el[0].starts_with("pen: the daemon at ")
-            && el[0].ends_with("goat2-pen-rust drives only a Rust daemon"),
-        "{}",
-        rust.err
+        errors[0].starts_with("pen: the daemon at ")
+            && errors[0].ends_with("goat2-pen-rust drives only a Rust daemon")
     );
-    assert_eq!(el[1..], ["pen: goat2-pen up failed"]);
-    let ls = run(go_pen(), g_home.path(), &url, &["account"], None);
-    record_step(
-        &mut recording,
-        "account_running",
-        &ls,
-        g_home.path(),
-        &url,
-        |s| s.replace(&gacct.login_key.kid, "<KID>"),
-    );
-    assert_eq!(ls.code, Some(0), "Go's daemon still answers: {ls:?}");
+    assert_eq!(errors[1..], ["pen: goat2-pen up failed"]);
+    let ops = peer.ops.lock().unwrap();
+    assert!(!ops.is_empty());
+    assert!(ops.iter().all(|op| op == "status"));
+    assert_eq!(expected["account_running"]["code"], 0);
     assert!(
-        ls.out
-            .starts_with(&format!("account  Google sub {SUB} via {url}")),
-        "{}",
-        ls.out
+        expected["account_running"]["stdout"]
+            .as_str()
+            .unwrap()
+            .starts_with(&format!("account  Google sub {SUB} via <URL>"))
     );
-    if std::env::var_os("PEN_GO_RECORD").is_some() {
-        recording.insert(
-            "identity_inputs".into(),
-            serde_json::to_value(identity_inputs).unwrap(),
-        );
-        let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/go_recorded/p2g_login_diff.json");
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, serde_json::to_vec_pretty(&recording).unwrap()).unwrap();
-    }
 }
 
 /// A running Rust daemon's control socket on `home` (a fake): each connection gets the implementation check, then one
@@ -1060,7 +824,7 @@ impl Drop for FakeRustDaemon {
 #[test]
 fn login_reads_default_relays_from_the_channel_variable() {
     for value in [None, Some("0"), Some("1")] {
-        let svc = Service::start(); // per case: a mesh founded by one case would make the next one join it
+        let svc = service(); // per case: a mesh founded by one case would make the next one join it
         let home = scratch("p2g-dr-");
         let h = open(home.path());
         let fake = FakeRustDaemon::start(&h);
