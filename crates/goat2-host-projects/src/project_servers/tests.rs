@@ -443,7 +443,7 @@ async fn a_foreign_listener_is_left_alone() {
     let cwd = request.workspace.canonicalize().unwrap();
     let key = policy::dedup_key(&cwd, &request.command);
     let seed = port::candidates(&key).next().unwrap();
-    let foreign = TcpListener::bind(("127.0.0.1", seed)).unwrap();
+    let foreign = port::listen(([127, 0, 0, 1], seed).into()).unwrap();
     let server = servers.start(request.clone()).await.unwrap().server;
     assert_ne!(server.port, seed, "the next port is taken");
     assert_eq!(server.server.status, Status::Running);
@@ -451,7 +451,7 @@ async fn a_foreign_listener_is_left_alone() {
     // Another program takes the server's own port while it is stopped.
     let id = server.server.server_id.clone();
     servers.stop(&id, None).await.unwrap();
-    let thief = TcpListener::bind(("127.0.0.1", server.port)).unwrap();
+    let thief = port::listen(([127, 0, 0, 1], server.port).into()).unwrap();
     for refused in [
         servers.restart(&id, None).await.unwrap_err(),
         servers.start(request.clone()).await.unwrap_err(),

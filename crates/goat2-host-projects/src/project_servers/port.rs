@@ -20,11 +20,17 @@ fn fnv1a64(bytes: &[u8]) -> u64 {
     })
 }
 
+/// Under the spawn lock: on macOS a program that is started at the same moment would else inherit the socket and keep the
+/// port for its whole life.
+pub(super) fn listen(address: SocketAddr) -> std::io::Result<TcpListener> {
+    goat2_engine_api::spawn_guard::create_locked(|| TcpListener::bind(address))
+}
+
 /// Nobody listens on it. Whoever does is left alone.
 pub(super) fn is_free(port: u16) -> bool {
     let answers = |ip: IpAddr| TcpStream::connect_timeout(&(ip, port).into(), PROBE).is_ok();
     // Some systems allow this bind beside a listener on every address. The connections find that one.
-    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
+    listen((Ipv4Addr::LOCALHOST, port).into()).is_ok()
         && !answers(Ipv4Addr::LOCALHOST.into())
         && !answers(Ipv6Addr::LOCALHOST.into())
 }
