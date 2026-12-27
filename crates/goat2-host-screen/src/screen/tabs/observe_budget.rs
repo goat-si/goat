@@ -1,6 +1,7 @@
 //! Sizing observations and page reads to the cell's return budget, with deterministic
 //! `<= 14,000`-char compressed snapshot truncation and UTF-8/JSON-byte truncation helpers.
 
+use super::observation::under_scroll_line;
 use super::*;
 
 /// Deterministic character cap for compressed accessibility/DOM snapshots returned by `tab.observe()`.
@@ -11,10 +12,11 @@ pub(super) const COMPRESSED_SNAPSHOT_MAX_CHARS: usize = 14_000;
 const OMITTED_META_HEADROOM_BYTES: usize = 40;
 
 pub(super) fn safe_observe_total_chars(return_bytes: usize) -> u32 {
-    // Divide by 3 to budget for 3-byte UTF-8 (CJK), JSON escaping, and element ref overhead,
-    // capped at COMPRESSED_SNAPSHOT_MAX_CHARS (14,000) so snapshots stay compact and deterministic.
+    // Divide by 3 to budget for 3-byte UTF-8 (CJK), JSON escaping, and element ref overhead. More than
+    // COMPRESSED_SNAPSHOT_MAX_CHARS is asked for: the host makes that cut itself, so it still knows the rows
+    // it left out and the next observation can be a diff.
     let proportional = u32::try_from(return_bytes / 3).unwrap_or(u32::MAX);
-    proportional.clamp(1, COMPRESSED_SNAPSHOT_MAX_CHARS as u32)
+    proportional.clamp(1, MAX_OBSERVE_TOTAL_CHARS)
 }
 
 pub(super) fn safe_read_page_max_chars(return_bytes: usize) -> u32 {
@@ -265,6 +267,70 @@ pub(super) fn try_record_dropped_elements(obs: &mut Value, dropped: usize, max_b
     }
 }
 
+/// Fits a built observation into the reply. A diff that is too large becomes the full observation, which is cut
+/// if it is too large itself. The snapshot learns which rows the agent is shown, so the next diff can build on
+/// a cut observation. Returns whether part of the page's text was left out of a full observation.
+pub(super) fn fit_built_observation(
+    obs: &mut Value,
+    built: &mut BuiltObservation,
+    max_bytes: usize,
+) -> bool {
+    let scroll_line = built.snapshot.scroll_line.clone();
+    if obs["mode"] == "diff" {
+        let counted =
+            ["truncated", "complete", "omitted", "omittedNodes"].map(|key| (key, obs[key].clone()));
+        if built.hidden_rows > 0 {
+            obs["truncated"] = json!(true);
+            obs["complete"] = json!(false);
+            try_record_dropped_elements(obs, built.hidden_rows, usize::MAX);
+        }
+        if json_byte_len(obs) <= max_bytes && !exceeds_snapshot_char_cap(obs) {
+            return false;
+        }
+        // Fall back to full mode before truncating so the rows match `elements`.
+        for (key, value) in counted {
+            obs[key] = value;
+        }
+        obs["mode"] = json!("full");
+        if let Some(obj) = obs.as_object_mut() {
+            obj.remove("baseObservationId");
+            obj.remove("deltaOnly");
+            obj.remove("removedIndices");
+            obj.remove("elementOrder");
+        }
+        let prev_total = obs.get("totalChars").and_then(Value::as_u64).unwrap_or(0);
+        obs["totalChars"] = json!(prev_total.max(built.text.chars().count() as u64));
+        obs["elements"] = Value::Array(std::mem::take(&mut built.full_elements));
+        obs["resetReason"] = json!("budget");
+        obs["indexedText"] = json!(under_scroll_line(scroll_line.as_deref(), &built.text));
+    }
+    let text = built.text.clone();
+    let lines: Vec<&str> = built.rows.iter().map(|row| &text[row.clone()]).collect();
+    let _ = truncate_observation_to_fit(obs, scroll_line.as_deref(), &lines, max_bytes);
+    let shown_text = obs["indexedText"].as_str().unwrap_or_default();
+    let snapshot = &mut built.snapshot;
+    if !snapshot.truncated {
+        let shown: std::collections::HashSet<u64> = obs["elements"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|_| !shown_text.is_empty())
+            .filter_map(|entry| entry["index"].as_u64())
+            .collect();
+        for row in &mut snapshot.rows {
+            row.shown = shown.contains(&(row.index as u64));
+        }
+        // Nothing to build a diff on.
+        snapshot.truncated = !lines.is_empty() && shown.is_empty();
+    }
+    if snapshot.truncated {
+        snapshot.rows.clear();
+        snapshot.text = Arc::default();
+    }
+    let line_bytes = scroll_line.map_or(0, |line| line.len() + 1);
+    !lines.is_empty() && shown_text.len().saturating_sub(line_bytes) < text.len()
+}
+
 /// Shrinks an observation JSON payload in place so BOTH:
 /// 1. `obs["indexedText"].chars().count() <= COMPRESSED_SNAPSHOT_MAX_CHARS` (14,000), AND
 /// 2. serialized JSON byte length `<= max_bytes`.
@@ -274,6 +340,7 @@ pub(super) fn try_record_dropped_elements(obs: &mut Value, dropped: usize, max_b
 /// Returns `false` only if even the minimal envelope cannot fit within `max_bytes`.
 pub(super) fn truncate_observation_to_fit(
     obs: &mut Value,
+    scroll_line: Option<&str>,
     lines: &[&str],
     max_bytes: usize,
 ) -> bool {
@@ -335,7 +402,11 @@ pub(super) fn truncate_observation_to_fit(
     elements.truncate(count);
     let lines = &lines[..count];
 
-    let joined_all = lines.join("\n");
+    if lines.is_empty() {
+        try_record_dropped_elements(obs, dropped_tail, max_bytes);
+        return true;
+    }
+    let joined_all = under_scroll_line(scroll_line, &lines.join("\n"));
     obs["elements"] = Value::Array(elements.clone());
     obs["indexedText"] = Value::String(joined_all);
     if json_byte_len(obs) <= max_bytes && !exceeds_snapshot_char_cap(obs) {
@@ -346,7 +417,7 @@ pub(super) fn truncate_observation_to_fit(
     // The most rows whose head and tail fit both caps, with a line where the middle was.
     let row_cap = max_bytes.saturating_sub(OMITTED_META_HEADROOM_BYTES);
     let mut fits = |kept: usize| {
-        put_rows(obs, &elements, lines, kept, None);
+        put_rows(obs, &elements, scroll_line, lines, kept, None);
         json_byte_len(obs) <= row_cap && !exceeds_snapshot_char_cap(obs)
     };
     let (mut low, mut high) = (0usize, count.saturating_sub(1));
@@ -359,7 +430,7 @@ pub(super) fn truncate_observation_to_fit(
         }
     }
     // A row too long to fit whole (an article, a log) still shows how it begins.
-    put_rows(obs, &elements, lines, low, None);
+    put_rows(obs, &elements, scroll_line, lines, low, None);
     let mut kept = low;
     let next = &lines[head_rows(low)];
     let room = COMPRESSED_SNAPSHOT_MAX_CHARS
@@ -374,7 +445,7 @@ pub(super) fn truncate_observation_to_fit(
             OBSERVATION_TRUNCATION_MARKER,
         )
         .unwrap_or_else(|| (*next).to_owned());
-        put_rows(obs, &elements, lines, low, Some(&piece));
+        put_rows(obs, &elements, scroll_line, lines, low, Some(&piece));
         if json_byte_len(obs) <= row_cap && !exceeds_snapshot_char_cap(obs) {
             kept = low + 1;
             break;
@@ -382,7 +453,7 @@ pub(super) fn truncate_observation_to_fit(
         piece_bytes = piece_bytes * 3 / 4;
     }
     if kept == low {
-        put_rows(obs, &elements, lines, low, None);
+        put_rows(obs, &elements, scroll_line, lines, low, None);
     }
     if json_byte_len(obs) > max_bytes {
         obs["indexedText"] = json!("");
@@ -399,8 +470,15 @@ fn head_rows(kept: usize) -> usize {
     kept - kept / 4
 }
 
-/// Shows the first and last of `kept` rows, and `piece` of the row after the first ones.
-fn put_rows(obs: &mut Value, elements: &[Value], lines: &[&str], kept: usize, piece: Option<&str>) {
+/// Shows the scroll line, the first and last of `kept` rows, and `piece` of the row after the first ones.
+fn put_rows(
+    obs: &mut Value,
+    elements: &[Value],
+    scroll_line: Option<&str>,
+    lines: &[&str],
+    kept: usize,
+    piece: Option<&str>,
+) {
     let head = head_rows(kept);
     let tail = lines.len() - (kept - head);
     let first_out = head + usize::from(piece.is_some());
@@ -414,7 +492,7 @@ fn put_rows(obs: &mut Value, elements: &[Value], lines: &[&str], kept: usize, pi
     };
     rows.extend(gap.as_deref());
     rows.extend_from_slice(&lines[tail..]);
-    obs["indexedText"] = json!(rows.join("\n"));
+    obs["indexedText"] = json!(under_scroll_line(scroll_line, &rows.join("\n")));
     let shown = [&elements[..first_out], &elements[tail..]].concat();
     obs["elements"] = Value::Array(shown);
 }

@@ -3260,11 +3260,11 @@ async fn checked_click_read_back_unchanged_reaches_the_cell_as_suspected_noop() 
     );
 }
 
-/// R1-P2-2: when either the desktop or host truncates an observation, it must not be used as
-/// a diff base; the next `observe({ diff: true })` returns `"mode": "full"` with
-/// `"resetReason": "base_truncated"`.
+/// R1-P2-2: an observation the desktop truncated must not be used as a diff base; the next
+/// `observe({ diff: true })` returns `"mode": "full"` with `"resetReason": "base_truncated"`. The host still knows
+/// every row of one it cut itself, so that one is a base.
 #[tokio::test]
-async fn tab_observe_resets_to_full_with_base_truncated_after_host_or_desktop_truncation() {
+async fn tab_observe_resets_after_desktop_truncation_and_diffs_after_a_host_cut() {
     // Case A: desktop-reported truncation (`truncated: true` in payload).
     {
         let relay = relay();
@@ -3362,7 +3362,9 @@ async fn tab_observe_resets_to_full_with_base_truncated_after_host_or_desktop_tr
                 return {
                     o1Truncated: o1.truncated,
                     o2Mode: o2.mode,
-                    o2ResetReason: o2.resetReason
+                    o2ResetReason: o2.resetReason ?? null,
+                    o2Truncated: o2.truncated,
+                    o2Text: o2.text.slice(0, 26)
                 };
                 "#,
             json!({"returnBytes": 1024}),
@@ -3373,8 +3375,10 @@ async fn tab_observe_resets_to_full_with_base_truncated_after_host_or_desktop_tr
             res.frame["value"],
             json!({
                 "o1Truncated": true,
-                "o2Mode": "full",
-                "o2ResetReason": "base_truncated"
+                "o2Mode": "diff",
+                "o2ResetReason": null,
+                "o2Truncated": false,
+                "o2Text": "no change in the rows show"
             }),
             "{}",
             res.frame
@@ -6935,6 +6939,9 @@ mod leapfrog;
 
 #[path = "lean_wait_tests.rs"]
 mod lean_wait;
+
+#[path = "observe_delta_tests.rs"]
+mod observe_delta;
 
 // ---- Track 6A-2: blocked browser hosts at the tab dispatcher ----
 

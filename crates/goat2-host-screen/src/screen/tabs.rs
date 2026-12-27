@@ -114,6 +114,8 @@ struct StoredTabObservationRow {
     /// Where the row's body is in the snapshot's text.
     body: std::ops::Range<usize>,
     metadata_sig: String,
+    /// Whether the agent has been shown the row; false for one the host cut from a long page.
+    shown: bool,
 }
 
 /// Snapshot of a tab's latest observation used to compute `+`/`~`/`-` diffs safely.
@@ -127,10 +129,12 @@ struct StoredTabObservation {
     scope: Option<String>,
     frames: BTreeSet<Option<String>>,
     frame_list: Option<Value>,
+    scroll_line: Option<String>,
     /// The numbered rows, one per line. Shared, so keeping or copying a snapshot copies no row.
     text: Arc<String>,
     rows: Vec<StoredTabObservationRow>,
     next_index: usize,
+    /// The backend cut the page, or none of it could be shown: the rows cannot be a diff base.
     truncated: bool,
 }
 
@@ -1134,19 +1138,13 @@ async fn call_single_step(
             });
             let meta = observe_meta.unwrap_or(ObserveMeta {
                 interactive_only: false,
-                full_page: false,
+                full_page: true,
                 scope: None,
                 want_diff: false,
                 base_observation_id: None,
                 delta_capable: false,
             });
-            let observation::BuiltObservation {
-                shown: mut obs,
-                text,
-                rows,
-                full_elements,
-                mut snapshot,
-            } = build_observation(
+            let mut built = build_observation(
                 &ok.value,
                 &minted,
                 tab.generation,
@@ -1154,6 +1152,7 @@ async fn call_single_step(
                 &meta,
                 prev_obs.as_ref(),
             );
+            let mut obs = built.shown.take();
             if wants_observe_screenshot {
                 let region = shot_options.region;
                 if annotate_marks && region.is_some() {
@@ -1243,46 +1242,19 @@ async fn call_single_step(
             pending_site_note =
                 attach_site_note(ctx, &mut obs, ok.value.get("siteNote"), obs_url.as_deref());
             let max_obs_bytes = ctx.return_bytes.saturating_sub(RESULT_WRAPPER_BYTES);
-            if obs["mode"] == "diff"
-                && (json_byte_len(&obs) > max_obs_bytes || exceeds_snapshot_char_cap(&obs))
-            {
-                // Fall back to full mode before truncating so the rows match `elements`.
-                obs["mode"] = json!("full");
-                if let Some(obj) = obs.as_object_mut() {
-                    obj.remove("baseObservationId");
-                    obj.remove("deltaOnly");
-                    obj.remove("removedIndices");
-                    obj.remove("elementOrder");
-                }
-                let prev_total = obs.get("totalChars").and_then(Value::as_u64).unwrap_or(0);
-                obs["totalChars"] = json!(prev_total.max(text.chars().count() as u64));
-                obs["elements"] = Value::Array(full_elements);
-                obs["resetReason"] = json!("budget");
-                obs["indexedText"] = json!(text.as_str());
-            }
-            let lines: Vec<&str> = rows.iter().map(|row| &text[row.clone()]).collect();
-            let whole_text_bytes = if lines.is_empty() { 0 } else { text.len() + 1 };
-            let _ = truncate_observation_to_fit(&mut obs, &lines, max_obs_bytes);
-            let shown_bytes = obs["indexedText"].as_str().map_or(0, str::len);
-            if shown_bytes + 1 < whole_text_bytes
-                && obs["mode"] != "diff"
+            if fit_built_observation(&mut obs, &mut built, max_obs_bytes)
                 && let Some(id) = obs["observationId"].as_str()
             {
                 keep_long_read(
                     &mut tabs.lock().unwrap_or_else(|e| e.into_inner()).long_reads,
                     id,
-                    text.as_ref().clone(),
+                    built.text.as_ref().clone(),
                 );
-            }
-            if obs["truncated"] == true {
-                snapshot.truncated = true;
-                snapshot.rows.clear();
-                snapshot.text = Arc::default();
             }
             if let Some(id) = minted_id.as_deref()
                 && let Some(stored) = tabs.lock().unwrap().tabs.get_mut(id)
             {
-                stored.last_observation = Some(snapshot);
+                stored.last_observation = Some(built.snapshot);
             }
             obs
         }

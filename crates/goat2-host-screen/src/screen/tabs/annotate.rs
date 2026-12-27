@@ -4,6 +4,7 @@
 //! tab screenshot, never the raw debugger); the boxes are drawn here on the host after capture, so
 //! nothing reaches the page and the numbers are exactly that observation's `[N]` numbers.
 
+use super::observation::repeated_children;
 use base64::Engine as _;
 use image::{Rgba, RgbaImage};
 use serde_json::{Value, json};
@@ -40,29 +41,54 @@ pub(super) struct CssBox {
     pub height: f64,
 }
 
-/// The on-screen element boxes of a raw desktop observation, numbered as a full observation
-/// numbers them (element i is [i + 1]); omitted, unbounded and off-screen elements get no box.
-pub(super) fn marks_of(raw: &Value, css_width: f64, css_height: f64) -> Vec<(usize, CssBox)> {
+fn finite(object: Option<&Value>, key: &str) -> Option<f64> {
+    object?.get(key)?.as_f64().filter(|n| n.is_finite())
+}
+
+/// The part of the page the picture shows, in the coordinates of the observation's bounds.
+fn shown_area(shot: &Value, raw: &Value, css_width: f64, css_height: f64) -> CssBox {
+    // The scroll offset the bounds include: none when they already count from the viewport.
+    let scroll = raw.get("scroll");
+    let visual = shot.get("visualViewport");
+    let size = |key: &str, whole: f64| finite(visual, key).filter(|n| *n > 0.0).unwrap_or(whole);
+    let offset = |axis: &str, visual_axis: &str| {
+        finite(scroll, axis).unwrap_or(0.0) + finite(visual, visual_axis).unwrap_or(0.0)
+    };
+    CssBox {
+        x: offset("x", "offsetX"),
+        y: offset("y", "offsetY"),
+        width: size("width", css_width),
+        height: size("height", css_height),
+    }
+}
+
+/// The boxes of a raw desktop observation's elements inside `area`, counted from its corner and numbered as a
+/// full observation numbers them (element i is [i + 1]). Omitted and unbounded elements, those outside, and children
+/// the observation leaves out get no box.
+fn marks_of(raw: &Value, area: CssBox) -> Vec<(usize, CssBox)> {
     let mut marks = Vec::new();
-    for (i, element) in raw["elements"].as_array().into_iter().flatten().enumerate() {
-        if element.get("omitted").is_some() {
+    let elements = raw["elements"].as_array().map_or(&[][..], Vec::as_slice);
+    let repeated = repeated_children(elements);
+    for (i, element) in elements.iter().enumerate() {
+        if repeated[i] || element.get("omitted").is_some() {
             continue;
         }
         let Some(b) = element.get("bounds") else {
             continue;
         };
-        let num = |k: &str| b.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
+        let num = |k: &str| finite(Some(b), k);
         let (Some(x), Some(y), Some(width), Some(height)) =
             (num("x"), num("y"), num("width"), num("height"))
         else {
             continue;
         };
+        let (x, y) = (x - area.x, y - area.y);
         if width < 2.0
             || height < 2.0
             || x + width <= 0.0
             || y + height <= 0.0
-            || x >= css_width
-            || y >= css_height
+            || x >= area.width
+            || y >= area.height
         {
             continue;
         }
@@ -161,7 +187,8 @@ pub(super) fn annotate_shot(shot: &Value, raw_observation: &Value) -> Option<(Va
         .unwrap_or(pixel_width);
     let scale = pixel_width / css_width;
     let css_height = f64::from(img.height()) / scale;
-    let marks = marks_of(raw_observation, css_width, css_height);
+    let area = shown_area(shot, raw_observation, css_width, css_height);
+    let marks = marks_of(raw_observation, area);
     draw_marks(&mut img, &marks, scale);
     let mut png = Vec::new();
     image::DynamicImage::ImageRgba8(img)
@@ -199,7 +226,13 @@ mod tests {
             {"role": "textbox", "bounds": {"x": 100, "y": 900, "width": 80, "height": 30}},
             {"role": "link", "bounds": {"x": 200, "y": 100, "width": 60, "height": 20}},
         ]});
-        let marks = marks_of(&raw, 400.0, 300.0);
+        let viewport = CssBox {
+            x: 0.0,
+            y: 0.0,
+            width: 400.0,
+            height: 300.0,
+        };
+        let marks = marks_of(&raw, viewport);
         let numbers: Vec<usize> = marks.iter().map(|(n, _)| *n).collect();
         assert_eq!(
             numbers,
@@ -227,6 +260,83 @@ mod tests {
         assert_eq!(img.get_pixel(20, 70), &Rgba([r, g, b, 255]));
         // Inside the box the capture is untouched.
         assert_eq!(img.get_pixel(100, 70), &Rgba([255, 255, 255, 255]));
+    }
+
+    fn boxes(shot: &Value, raw: &Value) -> Value {
+        annotate_shot(shot, raw).expect("annotated").1
+    }
+
+    /// The desktop's boxes count from the top of the document, the picture from the top of what is on screen.
+    #[test]
+    fn marks_on_a_scrolled_page_land_where_the_picture_shows_the_element() {
+        let shot = json!({"base64": png(400, 300), "mimeType": "image/png", "cssWidth": 400, "cssHeight": 300});
+        let elements = json!([
+            {"role": "link", "bounds": {"x": 10, "y": 20, "width": 80, "height": 30}},
+            {"role": "button", "bounds": {"x": 60, "y": 1020, "width": 80, "height": 30}},
+            {"role": "button", "bounds": {"x": 60, "y": 1400, "width": 80, "height": 30}},
+        ]);
+        let scrolled = json!({"scroll": {"x": 50, "y": 1000}, "elements": elements});
+        assert_eq!(
+            boxes(&shot, &scrolled),
+            json!([{"n": 2, "box": {"x": 10.0, "y": 20.0, "width": 80.0, "height": 30.0}}])
+        );
+        // Boxes that already count from the viewport come with no scroll, or with 0, 0.
+        for raw in [
+            json!({"elements": elements}),
+            json!({"scroll": {"x": 0, "y": 0}, "elements": elements}),
+            json!({"scroll": {"x": null, "y": "1000"}, "elements": elements}),
+        ] {
+            assert_eq!(
+                boxes(&shot, &raw),
+                json!([{"n": 1, "box": {"x": 10.0, "y": 20.0, "width": 80.0, "height": 30.0}}])
+            );
+        }
+    }
+
+    /// A pinch-zoomed capture shows only the visual viewport.
+    #[test]
+    fn marks_on_a_zoomed_page_count_from_the_visual_viewport() {
+        let shot = json!({
+            "base64": png(800, 600), "mimeType": "image/png", "cssWidth": 200, "cssHeight": 150,
+            "visualViewport": {"offsetX": 100, "offsetY": 50, "width": 200, "height": 150, "scale": 2},
+        });
+        let raw = json!({"scroll": {"x": 0, "y": 1000}, "elements": [
+            {"role": "link", "bounds": {"x": 10, "y": 1010, "width": 40, "height": 20}},
+            {"role": "button", "bounds": {"x": 110, "y": 1060, "width": 40, "height": 20}},
+            {"role": "button", "bounds": {"x": 310, "y": 1060, "width": 40, "height": 20}},
+            {"role": "button", "bounds": {"x": 110, "y": 1205, "width": 40, "height": 20}},
+        ]});
+        let (out, marks) = annotate_shot(&shot, &raw).expect("annotated");
+        assert_eq!(
+            marks,
+            json!([{"n": 2, "box": {"x": 10.0, "y": 10.0, "width": 40.0, "height": 20.0}}])
+        );
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(out["base64"].as_str().unwrap())
+            .unwrap();
+        let img = image::load_from_memory(&bytes).unwrap().to_rgba8();
+        // Four pixels per CSS pixel: the left edge is at x = 40, the box runs from y = 40 to 120.
+        let [r, g, b] = PALETTE[2];
+        assert_eq!(img.get_pixel(40, 100), &Rgba([r, g, b, 255]));
+        assert_eq!(img.get_pixel(120, 80), &Rgba([255, 255, 255, 255]));
+    }
+
+    /// A child the observation leaves out has no number to click, so it gets no box either.
+    #[test]
+    fn a_child_left_out_of_the_observation_gets_no_box() {
+        let shot = json!({"base64": png(400, 300), "mimeType": "image/png", "cssWidth": 400, "cssHeight": 300});
+        let raw = json!({"elements": [
+            {"frameId": "f", "backendNodeId": 1, "role": "button", "name": "Save", "bounds": {"x": 10, "y": 20, "width": 80, "height": 30}},
+            {"frameId": "f", "backendNodeId": 2, "parentBackendNodeId": 1, "role": "text", "text": "Save", "bounds": {"x": 20, "y": 25, "width": 40, "height": 20}},
+            {"frameId": "f", "backendNodeId": 3, "role": "link", "name": "Help", "bounds": {"x": 200, "y": 20, "width": 40, "height": 20}},
+        ]});
+        let numbers: Vec<Value> = boxes(&shot, &raw)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|mark| mark["n"].clone())
+            .collect();
+        assert_eq!(numbers, [json!(1), json!(3)]);
     }
 
     #[test]
