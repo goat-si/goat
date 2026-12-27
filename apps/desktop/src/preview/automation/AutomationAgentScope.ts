@@ -27,6 +27,7 @@ export function createAgentScopeKeeper(deps: {
   readonly tabOf: (runtimeTabId: string) => ScopedTab | undefined;
   readonly tabIds: () => Iterable<string>;
   readonly egress?: AgentEgressOptions | undefined;
+  readonly maskUrl?: (runtimeTabId: string, url: string) => string | null;
 }) {
   const emulation = createAgentEmulationKeeper(deps);
   const routes = createAgentRouteKeeper(deps);
