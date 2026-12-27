@@ -142,23 +142,23 @@ impl<'a> Own<'a> {
             }
         }
         Self {
-            words: words.join("\n").to_ascii_lowercase(),
+            words: words.join("\n"),
             codes,
         }
     }
 }
 
-fn class_of(error: &PromptError) -> Option<Class> {
-    let own = Own::of(error);
+fn class_of(own: &Own<'_>) -> Option<Class> {
+    let words = own.words.to_ascii_lowercase();
     let codes = own.codes.join("\n").to_ascii_lowercase();
-    if states_account_quota(&own.words) || states_account_quota(&codes) {
+    if states_account_quota(&words) || states_account_quota(&codes) {
         return None;
     }
     CODES
         .iter()
         .find(|(_, code)| own.codes.iter().any(|own| own.eq_ignore_ascii_case(code)))
         .map(|(class, _)| *class)
-        .or_else(|| class_of_words(&own.words))
+        .or_else(|| class_of_words(&words))
 }
 
 fn user_message(class: Class, detail: &str) -> String {
@@ -182,7 +182,7 @@ pub(super) fn classify(
     error: &PromptError,
     extra_secrets: &[String],
 ) -> Option<AntigravityRecoveryPlan> {
-    let class = class_of(error)?;
+    let class = class_of(&Own::of(error))?;
     let message = sanitize_error_text(bounded_slice(&error.message, MAX_SCAN_BYTES), extra_secrets);
     let user_message = user_message(class, &message);
     Some(AntigravityRecoveryPlan {
@@ -200,9 +200,12 @@ pub(super) fn classify(
     })
 }
 
-/// Whether the error is one of these, so that its HTTP status and quota words say nothing about the account.
-pub(crate) fn spares_the_account(error: &PromptError) -> bool {
-    class_of(error).is_some()
+/// When the error is one of these: what it says itself, words and codes, which is all that can still say
+/// something about the account.
+pub(crate) fn own_text(error: &PromptError) -> Option<String> {
+    let own = Own::of(error);
+    class_of(&own)?;
+    Some(format!("{}\n{}", own.words, own.codes.join("\n")))
 }
 
 fn class_of_text(text: &str) -> Option<Class> {
@@ -356,7 +359,7 @@ mod tests {
                 message: format!("{limit}; model is overloaded"),
                 data: None,
             };
-            assert!(!spares_the_account(&error), "{limit}");
+            assert_eq!(own_text(&error), None, "{limit}");
         }
     }
 
