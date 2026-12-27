@@ -1,0 +1,113 @@
+import type { LiveWorkItem, ThreadLiveWork } from '@goat2/contracts-rs'
+import { describe, expect, it, vi } from 'vitest'
+import { derivePendingBackgroundWorkTasks } from '../composer/threadComposerBanners.ts'
+import { item, line } from '../host/fakeHost.ts'
+import { emptyState, emptyThread } from '../host/store.ts'
+import type { ThreadCard } from '../host/wire.ts'
+import { createLiveWorkCards } from '../threads/liveWorkCards.ts'
+import { loadNativeAgentDetail } from './loadNativeDetail.ts'
+import { projectAgents } from './project.ts'
+import { StopAgentsController } from './stopAgents.ts'
+import { workflowSiblings } from './workflowAgents.ts'
+
+const at = (second: number) => `2026-12-27T10:00:${String(second).padStart(2, '0')}Z`
+const counts = { total: 4, queued: 1, running: 1, completed: 1, failed: 1 }
+const workflow = {
+  taskId: 'wf', workflowName: 'Review', status: 'running', phases: [{ index: 0, title: 'Check', counts }],
+  agents: [
+    { index: 2, label: 'c', state: 'failed', agentId: 'a-2', phaseIndex: 0, error: 'Error: no table\n    at x (y.ts:1:2)' },
+    { index: 1, label: 'b', state: 'running', agentId: 'a-1', phaseIndex: 0, tokens: 10 },
+    { index: 3, label: 'd', state: 'queued', phaseIndex: 0 },
+    { index: 0, label: 'a', state: 'completed', agentId: 'a-0', phaseIndex: 0, durationMs: 4000 },
+  ],
+  unphasedCounts: { total: 0, queued: 0, running: 0, completed: 0, failed: 0 },
+}
+const work = (taskId: string, extra: Partial<LiveWorkItem> = {}): LiveWorkItem => ({ taskId, kind: 'subagent', driver: 'claudeAgent', status: 'running', runId: 'r1', startedAt: at(1), updatedAt: at(9), ...extra })
+const liveWork: ThreadLiveWork = { revision: 1, total: 4, items: [
+  work('wf', { kind: 'workflow', itemId: 'call-wf', workflow }),
+  work('a-1', { parentTaskId: 'wf', lastToolName: 'Read', lastToolSummary: 'src/b.ts', tokens: 42 }),
+  work('a-9', { parentTaskId: 'wf', title: 'not in the cut list' }),
+  work('sub', { itemId: 'call-sub', title: 'Explore' }),
+] }
+const ended = line(3, at(20), { type: 'item.completed', runId: 'r1', engineLocator: null, item: item('p', 'r1', 'call-wf', at(20), {
+  type: 'subagent', subagentId: 'wf', origin: 'provider_native', driver: 'claudeAgent', providerInstanceId: 'claudeAgent', childThreadId: null, prompt: 'export const meta', result: null,
+  workflow: { ...workflow, status: 'completed' } }) })
+const project = (extra: object) => projectAgents({
+  state: { ...emptyState(), cardsCaughtUp: true, threads: { p: { ...emptyThread('p', 'sub'), caughtUp: true, cursor: { epoch: 'e', seq: 10 }, ...extra } } },
+  parentThreadId: 'p', recoveredNative: { epoch: 'e', entries: new Map(), complete: true, truncatedCount: 0 },
+})
+const brief = (projection: ReturnType<typeof project>) => projection.entries.map(entry => [entry.key.replace('native:p:claudeAgent:', ''), entry.title, entry.lifecycle])
+
+describe('live work in the agents list', () => {
+  it('lists subagents, workflows and their agents that run after the turn, each once', () => {
+    const projection = project({ liveWork })
+    expect(brief(projection)).toEqual([
+      ['wf', 'Review', 'running'], ['sub', 'Explore', 'running'],
+      ['wf#0', 'a', 'done'], ['wf#1', 'b', 'running'], ['wf#2', 'c', 'failed'], ['wf#3', 'd', 'queued'], ['a-9', 'not in the cut list', 'running'],
+    ])
+    expect(projection.counts).toMatchObject({ total: 7, running: 4, failed: 1, done: 1 })
+    expect(projection.entries.find(entry => entry.title === 'b')).toMatchObject({ subagentId: 'a-1', runId: 'r1', canStop: true, tokens: 42, lastToolSummary: 'src/b.ts', task: 'Review · Check' })
+    expect(projection.entries.find(entry => entry.title === 'c')).toMatchObject({ error: 'Error: no table', canStop: false })
+  })
+
+  it('keeps an agent of an ended workflow, without anything to stop', () => {
+    const projection = project({ lines: [ended], liveWork })
+    expect(brief(projection).filter(([key]) => key!.startsWith('wf'))).toEqual([
+      ['wf', 'Review', 'done'], ['wf#0', 'a', 'done'], ['wf#1', 'b', 'interrupted'], ['wf#2', 'c', 'failed'], ['wf#3', 'd', 'interrupted'],
+    ])
+    expect(projection.entries.filter(entry => entry.workflowKey).some(entry => entry.canStop || entry.title === 'not in the cut list')).toBe(false)
+    // A workflow's prompt is its script, which is no task to show.
+    expect(projection.entries.find(entry => entry.isWorkflow)?.task).toBeNull()
+  })
+
+  it('steps through the agents of one workflow in start order', () => {
+    const { entries } = project({ liveWork })
+    const agent = entries.find(entry => entry.title === 'b')!
+    expect(workflowSiblings(entries, agent).map(entry => entry.title)).toEqual(['a', 'b', 'c', 'd', 'not in the cut list'])
+    expect(workflowSiblings(entries, entries.find(entry => entry.title === 'Explore')!)).toEqual([])
+  })
+
+  it('stops a workflow once, without a request for each of its agents', async () => {
+    const port = vi.fn().mockResolvedValue([])
+    await new StopAgentsController(port).stop(project({ liveWork }).entries)
+    expect(port.mock.calls[0]![0].map((request: { target: object }) => request.target)).toEqual([
+      { kind: 'native', driver: 'claudeAgent', subagentId: 'wf', expectedRunId: 'r1' }, { kind: 'native', driver: 'claudeAgent', subagentId: 'sub', expectedRunId: 'r1' },
+    ])
+  })
+
+  it('holds the composer for the workflow and the subagent only', () => {
+    const tasks = derivePendingBackgroundWorkTasks({ parentThreadId: 'p', cards: {}, agents: project({ liveWork }).entries, isParentRunning: false, fenced: false })
+    expect(tasks.map(task => [task.kind, task.description])).toEqual([['workflow', 'Review'], ['subagent', 'Explore']])
+  })
+})
+
+describe('the detail of a workflow agent', () => {
+  const agent = project({ liveWork }).entries.find(entry => entry.title === 'b')!
+  const load = (answer: object) => {
+    const command = vi.fn().mockResolvedValue(answer)
+    return loadNativeAgentDetail({ command }, 'p', agent, new AbortController().signal, undefined, 'none').then(data => ({ data, frame: command.mock.calls[0]![0] }))
+  }
+  it('asks for the transcript by the engine id of the agent', async () => {
+    const { data, frame } = await load({ ok: true, value: { turnItem: item('p', 'r1', 'a-1', at(9), { type: 'subagent', subagentId: 'a-1', origin: 'provider_native', driver: 'claudeAgent', providerInstanceId: 'x', childThreadId: null, prompt: 'Check b', result: 'ok' }) } })
+    expect(frame).toMatchObject({ type: 'get_turn_item', threadId: 'p', itemId: 'a-1' })
+    expect(data).toMatchObject({ kind: 'available', finalResponse: 'ok', task: 'Check b' })
+  })
+  it('falls back to the snapshot when the host cannot read it, without an error', async () => {
+    expect((await load({ ok: false, error: { reason: 'request_not_found', message: 'no item' } })).data).toEqual({ kind: 'unavailable', reason: 'none' })
+  })
+})
+
+describe('live work on the sidebar cards', () => {
+  it('marks the thread and gives the same objects while only progress moves', () => {
+    const cards = { p: { id: 'p' } as ThreadCard, q: { id: 'q' } as ThreadCard }
+    const read = createLiveWorkCards()
+    const state = (extra: object) => ({ cards, threads: { p: { ...emptyThread('p', 'sub'), ...extra } } })
+    expect(read(state({}))).toBe(cards)
+    const first = read(state({ liveWork }))
+    expect(first['p']).toMatchObject({ liveWork: [{ taskId: 'wf', kind: 'workflow', title: 'Review' }, { taskId: 'sub', kind: 'subagent', title: 'Explore' }] })
+    expect(first['q']).toBe(cards.q)
+    const progress = { ...liveWork, revision: 2, items: liveWork.items.map(entry => ({ ...entry, tokens: 99 })) }
+    expect(read(state({ liveWork: progress }))).toBe(first)
+    expect(read(state({ liveWork: null }))).toBe(cards)
+  })
+})

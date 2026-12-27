@@ -40,6 +40,13 @@ function rowStatusKey(agent: AgentEntry): WebTranslationKey {
   return 'agents.row.status.idle'
 }
 
+/** Elapsed while it runs, else how long it took. An agent of a workflow knows its duration and not when it began. */
+function AgentTime({ agent }: { agent: AgentEntry }) {
+  const running = agent.lifecycle === 'running'
+  if (!running && agent.createdAt === null && agent.durationMs != null) return <V1AgentTimeLabel startedAt={0} endedAt={agent.durationMs} live={false} />
+  return <V1AgentTimeLabel startedAt={agent.createdAt} endedAt={running ? null : agent.updatedAt} live={running} />
+}
+
 // Adapted from v1 mobile threadAgentsPresentation.ts:41-80 and SubagentStatusDot.tsx:6-18 (916b5ccc1b2).
 export function AgentRowStatus({ agent, action }: { agent: AgentEntry; action?: ReactNode }) {
   const t = useWebT()
@@ -47,6 +54,6 @@ export function AgentRowStatus({ agent, action }: { agent: AgentEntry; action?: 
   const tone = agent.lifecycle === 'failed' ? 'text-destructive' : 'text-muted-foreground'
   return <span className="flex shrink-0 items-center gap-1 whitespace-nowrap text-xs tabular-nums">
     {agent.needsYou ? <NeedsYouDot /> : <span aria-hidden="true" className={`size-1.5 rounded-full bg-current ${tone}`} />}<span className={tone}>{status}</span>
-    <span className="relative inline-grid min-w-4 place-items-center"><span className={action ? "group-hover:opacity-0 group-focus-within:opacity-0" : undefined}><V1AgentTimeLabel startedAt={agent.createdAt} endedAt={agent.lifecycle === 'running' ? null : agent.updatedAt} live={agent.lifecycle === 'running'} /></span>{action && <span className="absolute inset-0 grid place-items-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">{action}</span>}</span>
+    <span className="relative inline-grid min-w-4 place-items-center"><span className={action ? "group-hover:opacity-0 group-focus-within:opacity-0" : undefined}><AgentTime agent={agent} /></span>{action && <span className="absolute inset-0 grid place-items-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">{action}</span>}</span>
   </span>
 }

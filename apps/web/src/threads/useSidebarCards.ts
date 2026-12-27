@@ -2,6 +2,7 @@ import { createContext, useLayoutEffect, useState, useSyncExternalStore } from "
 import type { HostClient } from "../host/client.ts";
 import { cacheLast } from "../lib/cacheLast.ts";
 import { createListCardsProjector } from "./listCards.ts";
+import { createLiveWorkCards } from "./liveWorkCards.ts";
 import { changedCardKeys } from "../host/cardRevisions.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { quietCardsEqual, quietForSidebar } from "./quietCards.ts";
@@ -18,7 +19,8 @@ type Cards = Readonly<Record<string, ThreadCard>>;
 
 /** A private visual subscription. The host and its other subscribers remain live. */
 function sidebarCardsStore(client: Pick<HostClient, "subscribe" | "getSnapshot">) {
-  let shown = client.getSnapshot().state.cards;
+  const withLiveWork = createLiveWorkCards();
+  let shown = withLiveWork(client.getSnapshot().state);
   let selected = shown;
   let folded: ReadonlySet<string> = new Set();
   let pendingKeys: Set<string> | null = new Set();
@@ -41,7 +43,7 @@ function sidebarCardsStore(client: Pick<HostClient, "subscribe" | "getSnapshot">
     if (notify) listener?.();
   };
   const latestSelection = () => {
-    const cards = client.getSnapshot().state.cards;
+    const cards = withLiveWork(client.getSnapshot().state);
     if (cards === selected) return null;
     const keys = changedCardKeys(selected, cards);
     const quiet = keys ? keys.every((key) => {
