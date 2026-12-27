@@ -151,7 +151,6 @@ goat2-host-bot/src/bot/pool_backpressure.rs) would not run either.
   of the phone library. The phone proof is the unit graph.
 - Risk: Linux and Windows sizes are not measured. On macOS arm64 their LTO mode saves 28.4% (follow-up below). The ceilings in
   `scripts/release/host-size-budget.json` are unchanged, and the first nightly shows the real sizes.
-  `scripts/release/host-size-budget.json` are unchanged, and the first nightly shows the real sizes.
 
 ## Follow-up measurements
 
@@ -193,6 +192,23 @@ same features as the full one.
 - Three alternating starts each, thin against fat: start 376 and 376 ms, `/health` 61.4 and 59.8 µs, search 3.82 and 3.48 ms, CPU
   time to fill the search index 3.66 and 3.56 s. No slowdown shows.
 - Fat LTO with unwinding is smaller than thin LTO with `panic = "abort"`, and it keeps panic recovery.
+
+### Which release runners could hold fat LTO
+
+One rustc needed 29.9 GB on macOS arm64. The peak on Linux and Windows is not measured.
+
+| Release build | Runs on | Memory | Room for a 30 GB rustc |
+|---|---|---:|---|
+| macOS arm64 | Self-hosted Mac Studio | 64 GB | Yes, depending on what else runs there |
+| Linux x64, and the cross-build of Linux arm64 | Self-hosted runners labelled `lidge`, one shared machine with 32 threads | 121 GiB usable, all runners together limited to 104 GiB and slowed from 96 GiB | Yes by these numbers, to be measured |
+| Windows x64 and arm64 | GitHub-hosted `windows-2025` and `windows-11-arm` | 16 GB each | No |
+
+- The coordinator read the `lidge` numbers on the machine on 2026-12-27. 103 GiB were available while CI jobs ran. An earlier report gave
+  this machine 32 GB and ruled Linux out. That was another machine.
+- The Windows memory is GitHub's published size for public repositories. SignPath signs only what a GitHub-hosted runner built, so
+  Windows cannot move to the shared machine.
+- Linux nightlies set `CARGO_PROFILE_RELEASE_LTO=false`. Dependencies built that way carry no LLVM bitcode, and a fat step after them
+  fails with "options `-C embed-bitcode=no` and `-C lto` are incompatible" (tried on a two-crate example with Rust 1.95).
 
 ### Build time of one codegen unit
 
