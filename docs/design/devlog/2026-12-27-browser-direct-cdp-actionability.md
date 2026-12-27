@@ -77,8 +77,12 @@ the host by not answering there. A cancelled drag's clean-up now still switches 
 The third, a waiting call dropped in `chrome_bridge/broker.rs` leaving its entry behind, is older than this change and in
 a file of another lane (see Open).
 
+Round 5 on `2fe03508d2`: 0 P0, 0 P1, 2 P2 about cancelled drags, listed under Open.
+
 ## Proof
 
+- `cargo test -p goat2-host-screen --no-fail-fast` on `2fe03508d2`: 1289 passed, 1 failed (the test named below). Clippy with
+  `-D warnings` is clean. The input, navigation and upload tests passed 3 of 3 repeat runs (47 each).
 - `cargo test -p goat2-host-screen direct_cdp` on the untouched base: 363 passed, 1 failed.
   `ops_screenshot::tests::the_setting_decides_what_real_captures_hide` fails there and is unrelated.
 - The 14 browser regression tests written first all failed on the base (Chrome 157, Linux).
@@ -86,6 +90,8 @@ a file of another lane (see Open).
 
 ## Open
 
+- `ops_input/drag.rs`: a drag cancelled before its drop can stay uncancelled in the browser when the next drag of the tab
+  starts before the clean-up ran, or when the clean-up itself is cancelled before `dragCancel` was queued.
 - `apps/chrome-extension/src/debugger.ts`: `Page.handleJavaScriptDialog` should skip the tab queue and name the dialog it
   answers (the extension already numbers them). Until then an attached Chrome tab cannot accept `beforeunload` by itself,
   and `tab.dialog()` waits behind a command that its dialog blocks.
