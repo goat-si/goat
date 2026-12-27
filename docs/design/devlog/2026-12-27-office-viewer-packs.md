@@ -105,10 +105,36 @@ Proposal, not added yet: **Nanum Myeongjo Regular**, SIL Open Font License 1.1, 
 Reason: smallest, a plain book serif close in use to Batang and Myeongjo body text, and already named in rhwp's own font notices.
 To check in PR B: its licence file in the notices, its coverage of rare syllables and Hanja, and whether Bold is worth 3 MB.
 
+### PR B as built
+
+- rhwp's normal opener, not `openForViewport`: the latter refuses password files. Both draw the same page in a worker.
+- `hangul.worker.ts` answers the Word viewer's calls, so pages, fit to width, text selection and pictures are shared code.
+- `hangulFile.ts` checks the bytes before any download. `hangulEngine.ts` gives rhwp's WebAssembly a 1 GiB memory ceiling after the
+  hash check, because the module declares none. A call that takes 30 seconds ends the worker. At most 1,000 pages are shown.
+- Pictures rhwp cannot decode come back as bytes. SVG goes through the existing sanitiser, other formats through the bounded decoder.
+- Linked pictures are never fetched, and the viewer says so. DRM, distribution HWPX and old encryption get their own message.
+- Pack: `rhwp_bg.wasm`, Noto Sans KR (shared with the Office pack) and Nanum Myeongjo Regular from
+  `@expo-google-fonts/nanum-myeongjo` 0.4.1, OFL-1.1, 3,056,932 bytes (the google/fonts file named above has 3,058,408).
+  15.3 MB to download as the app shows it.
+
+Reference comparison against PDFs that Hancom Office made from the same files:
+
+| File | Source and licence | Pages here / PDF | Line ends |
+|---|---|---|---|
+| Press release, National Pension Fund, 2026-12-24 | Ministry of Health and Welfare, korea.kr, KOGL type 1 | 3 / 3 | 67 of 67 long lines |
+| Notice on remote treatment, 2026-12-27 | Ministry of Health and Welfare, korea.kr, KOGL type 1 | 14 / 14 | 291 of 294, the rest are table cells side by side |
+| Equation catalogue | rhwp's own generated file, MIT | 66 / 66 | not measured |
+
+Pages looked at side by side: 1 of the press release, 1 and 2 of the notice, 2 of the catalogue. What does not match: letter shapes of
+headings and Latin text, wider gaps around dates, slightly different letters in formulas, and text up to about 3 pixels higher. Bold
+headings look right and break where Hancom breaks them, so Bold stays out. This is three files. It is no claim of full
+compatibility with Hancom Office. The files stay outside the repository.
+
 ## Active Branches/SHAs
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
+| `goat2_hwp_viewer` | this lane | PR B, Hangul documents, stacked on PR A | `98e32dc98c` plus this commit |
 | `goat2_office_pack_hwp` | this lane | PR A, on-demand pack for docx, xlsx, pptx | `1ab0801858` plus this commit |
 
 ## Verification Proofs
@@ -184,6 +210,22 @@ packaged size and the first-page times were measured on `1271237165` and not rep
 
 After release, on the first signed Nightly that carries this: open a Word, Excel and PowerPoint file in the installed app, which
 covers the packaged app, the macOS keychain and the published pack together.
+
+### PR B on `98e32dc98c`
+
+- Office unit tests 29 passed, client and shared file type tests 86 and 97 passed, Office and Hangul browser tests 15 passed twice.
+  The Hangul ones cover both formats: table, equation, bitmap and SVG pictures, password, half a file, a damaged file, renamed files,
+  and no request for linked pictures, SVG references or scripts.
+- The exfiltration trap was one per test run, so two files running side by side could clear each other's catches. It is now one per
+  file, and the Hangul test first proves that the trap catches a request.
+- Web typecheck exit 0, `pnpm check:i18n` 0 missing keys.
+- Desktop flow 13 of 13. A Hangul file downloads 3 files. A Word file opened later downloads 9 more, because the Korean font is shared.
+- File on another machine 5 of 5 and hosted build 8 of 8, each with a `.hwpx` file.
+- Web build 1,457 files and 83,401,446 bytes. `app.asar` 85,807,496 bytes, 593,326 more than PR A: the PR A package with these web
+  files, not a second full build. No rhwp WebAssembly and no Nanum Myeongjo in the app.
+- Notices: 290 entries, two new. rhwp's entry carries its full third-party texts with PDFium, Nanum Myeongjo's the OFL.
+
+NOT RUN for PR B: a real DRM or distribution file, HWP 3 files, a document of more than 1,000 pages, Windows and Linux.
 
 ## Open Gaps
 
