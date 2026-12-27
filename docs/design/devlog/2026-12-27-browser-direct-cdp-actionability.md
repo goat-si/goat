@@ -88,6 +88,18 @@ Round 5 on `2fe03508d2`: 0 P0, 0 P1, 2 P2 about cancelled drags, listed under Op
 - The 14 browser regression tests written first all failed on the base (Chrome 157, Linux).
 - NOT RUN: macOS and Windows, an attached Chrome through the extension, chrome-headless-shell.
 
+### After merging goat2 (`7444d9056c4`)
+
+- Conflicts were in `events.rs` and `ops_input.rs`. Clicks keep the hit test here and the sensitive fields in child frames
+  that #7538 opened to them. Without that second part `ops_fill_tests` fails.
+- `packages/browser-core` got the copy of `fill_fields.js` that #7538 added on the Rust side only.
+- `a_selector_does_not_reach_into_a_frame_an_observation_withholds` failed on Chrome 157.0.8103.50, on this branch before the merge
+  too: the browser refused its `wait_for_function` as a possible side effect. The test now waits with `evaluate`.
+- On `17db17d493`: `cargo test -p goat2-host-screen` 1340 passed, 0 failed, 1 ignored. Clippy with `-D warnings`, `cargo fmt`, the
+  browser-core tests and `check-discipline` are clean.
+- `check-ratchets` fails on `host-core-src-lines` (88062 of 88000). `crates/goat2-host-core` is the same as on goat2 here, and no
+  ceiling was raised.
+
 ## Open
 
 - `ops_input/drag.rs`: a drag cancelled before its drop can stay uncancelled in the browser when the next drag of the tab
