@@ -299,6 +299,15 @@ impl McpOAuthBroker {
             Some(goat2_contracts::McpServerConfig::Http { url, .. }) => url.clone(),
             _ => return Err(format!("MCP server '{shown}' is not configured as HTTP.")),
         };
+        let is_non_oauth_managed = svc.registry.get(server).is_some_and(|rec| {
+            matches!(
+                rec.spec,
+                goat2_contracts::ConnectorTierSpec::Mcp {
+                    oauth_supported: false,
+                    ..
+                }
+            )
+        });
         let UpstreamCredential {
             authorization,
             policy,
@@ -310,7 +319,7 @@ impl McpOAuthBroker {
                 account_id,
                 allow_legacy_fallback,
                 configured,
-                false,
+                is_non_oauth_managed,
             )
             .await
             .map_err(|e| e.message().to_owned())?;
