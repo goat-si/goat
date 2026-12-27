@@ -217,10 +217,16 @@ class WarmTests(unittest.TestCase):
     def test_only_a_run_with_every_dependency_passes(self) -> None:
         crate = 'echo "    Checking alpha v0.0.0 ($PWD/crates/alpha)" >&2; '
         failed = "echo 'error: could not compile `alpha` (lib) due to 1 previous error' >&2; exit 101"
+        ring = 'echo "   Compiling ring v0.17.0" >&2; '
+        build_script = 'echo "error: failed to run custom build command for \\`{}\\`" >&2; exit 101'
         for label, cargo, code in (
             ("green", "exit 0", 0),
             ("a workspace crate is broken", crate + failed, 0),
-            ("a dependency is missing", 'echo "   Compiling ring v0.17.0" >&2; ' + crate + failed, 1),
+            # rust-cache removes it before it saves, like the workspace crates.
+            ("a vendored crate is broken", crate.replace("crates/", "vendor/") + failed, 0),
+            ("a workspace build script fails", crate + build_script.format("alpha v0.0.0 ($PWD/crates/alpha)"), 0),
+            ("a dependency's build script fails", ring + build_script.format("ring v0.17.0"), 1),
+            ("a dependency is missing", ring + crate + failed, 1),
             ("no crates.io", 'echo "error: failed to download from index.crates.io" >&2; exit 101', 1),
             ("only the first run failed", crate + '[ "$n" != 1 ] || exit 101', 0),
         ):

@@ -68,34 +68,41 @@ Tried and dropped:
 
 ## Verification Proofs
 
-Every part through the real scripts, whole workspace, warm dependencies, on the machine above. The old command took 612 there.
+Every part through the real scripts, whole workspace, warm dependencies, on the machine above. "Check" is 566d927260, which contains
+goat2 at f5326184c7. "With lints" ran just before that merge. The old command took 612 at the base.
 
 | Part | Check | With lints | Memory left (MB) |
 |---|---:|---:|---:|
-| crates | 334 | 412 | 6347 |
-| other | 340 | 363 | 6358 |
-| host-1 | 319 | 328 | 6667 |
-| host-2 | 334 | 325 | 6609 |
-| contracts | 132 | 222 | 6188 |
+| crates | 352 | 412 | 6594 |
+| other | 343 | 363 | 6358 |
+| host-1 | 325 | 328 | 6411 |
+| host-2 | 330 | 325 | 6609 |
+| contracts | 138 | 222 | 6188 |
 
 - `cargo --timings` of an earlier split: all 321 workspace units of the old command for 11 crates were in the parts, none missing.
   `scripts/ci-fast-check.test.py` checks the same for every crate as the changed one.
 - The front end fell back to the plain compiler in no measured run except one that ran out of memory, before goat2-contracts was split off.
 
 Estimate for GitHub (inferred): the old command for all crates takes 1.32 times as long there at the median, 1.60 at p90 and 1.92
-at most. With about 45 seconds of setup and the slowest part at 340 (412 with lints):
+at most. With about 45 seconds of setup and the slowest part at 352 (412 with lints):
 
 | | Median | p90 | Slowest runner seen |
 |---|---:|---:|---:|
-| Linux, all crates | 8.2 min | 9.8 min | 11.6 min |
-| Windows, all crates | 8.2 min | 9.8 min | 11.6 min |
+| Linux, all crates | 8.5 min | 10.1 min | 12.0 min |
+| Windows, all crates | 8.5 min | 10.1 min | 12.0 min |
 | Windows, all crates, with lints | 9.8 min | 11.7 min | 13.9 min |
 
 Changes that select fewer crates are faster. Windows assumes that both caches are there and that it then runs like Linux: the 200
 seconds between them above are about what the cold dependencies cost.
 
+- Independent review (gpt-6.1-terra, xhigh): round 1 found three P1 (lints dropped on reverse dependents, golden tests missed on
+  workspace fallbacks, partial warm caches), all fixed. Round 2 raised one P1 about vendor/cua-driver-contract and withdrew it after
+  reading the rust-cache source. No P0 or P1 is open.
+
 NOT RUN:
 
+- signpath-workflows.test.ts "split cross-build": it fails on that machine with and without this change, because the test runs cargo
+  with no default toolchain. The other 15 pass.
 - Any of this on GitHub: the branch could not be pushed from the machine it was written on.
 - The Windows target: that machine has no LLVM archiver, and toolchains are owner-only.
 - A save and restore of any new cache entry, and the size of the new Android entry. A save from nothing took 1.15 GB on 12-22 with one
