@@ -37,6 +37,7 @@ const OP_HEARTBEAT_ACK: u8 = 11;
 
 const INITIAL_RECONNECT_BACKOFF_MS: u64 = 1_000;
 const MAX_RECONNECT_BACKOFF_MS: u64 = 30_000;
+const MAX_QUOTED_REFERENCES: usize = 256;
 
 /// Metadata for an attachment carried on a Discord `MESSAGE_CREATE` dispatch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -695,6 +696,12 @@ impl GatewaySessionState {
 
     fn cache_message_quote(&mut self, msg: &mut DiscordGatewayMessage) {
         if let Some(reference) = msg.quoted_reference.clone() {
+            if self.quoted_references.len() >= MAX_QUOTED_REFERENCES
+                && !self.quoted_references.contains_key(&reference.message_id)
+                && let Some(oldest) = self.quoted_references.keys().next().cloned()
+            {
+                self.quoted_references.remove(&oldest);
+            }
             self.quoted_references
                 .insert(reference.message_id.clone(), reference);
         }
@@ -712,15 +719,9 @@ impl GatewaySessionState {
         author_username: Option<String>,
         author_is_bot: Option<bool>,
     ) {
-        let entry = self
-            .quoted_references
-            .entry(message_id.clone())
-            .or_insert_with(|| DiscordQuotedReference {
-                message_id,
-                content: String::new(),
-                author_username: String::new(),
-                author_is_bot: false,
-            });
+        let Some(entry) = self.quoted_references.get_mut(&message_id) else {
+            return;
+        };
         if let Some(content) = content {
             entry.content = content;
         }
@@ -736,6 +737,12 @@ impl GatewaySessionState {
         self.session_id = None;
         self.resume_gateway_url = None;
         self.last_seq = None;
+        self.quoted_references.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn quote_cache_len(&self) -> usize {
+        self.quoted_references.len()
     }
 
     /// Processes one parsed [`GatewayFrame`] and returns the next [`GatewayAction`].

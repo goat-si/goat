@@ -84,6 +84,47 @@ fn a_message_update_is_used_by_the_next_quoted_message() {
     );
 }
 
+#[test]
+fn quote_cache_is_bounded_and_ignores_unknown_updates() {
+    let mut state = GatewaySessionState::default();
+    let token = SecretToken::new("token".into());
+    for index in 0..300 {
+        let message_id = format!("quoted-{index}");
+        let frame = GatewayFrame::Dispatch {
+            seq: Some(index),
+            event: Box::new(GatewayDispatch::MessageCreate(DiscordGatewayMessage {
+                message_id: format!("reply-{index}"),
+                guild_id: None,
+                channel_id: "channel-1".into(),
+                thread_id: None,
+                author_id: "person-1".into(),
+                author_username: "person".into(),
+                author_is_bot: false,
+                content: "answer".into(),
+                attachments: Vec::new(),
+                referenced_message_id: Some(message_id.clone()),
+                quoted_reference: Some(DiscordQuotedReference {
+                    message_id,
+                    content: "quote".into(),
+                    author_username: "author".into(),
+                    author_is_bot: false,
+                }),
+            })),
+        };
+        let _ = state.on_frame(frame, &token, DISCORD_DEFAULT_INTENTS, 0.5);
+    }
+    assert_eq!(state.quote_cache_len(), 256);
+    let update = parse_gateway_frame(
+        r#"{"op":0,"t":"MESSAGE_UPDATE","s":301,"d":{"id":"unknown","content":"ignored"}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        state.on_frame(update, &token, DISCORD_DEFAULT_INTENTS, 0.5),
+        GatewayAction::None
+    );
+    assert_eq!(state.quote_cache_len(), 256);
+}
+
 pub(super) async fn spawn_axum(app: Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
