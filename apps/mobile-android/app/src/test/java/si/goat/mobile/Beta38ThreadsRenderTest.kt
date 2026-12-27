@@ -79,4 +79,15 @@ class Beta38ThreadsRenderTest {
             screen.save("b38-shelf-open-$name")
         }
     }
+
+    @Test
+    fun theMenuWithTheOrder() = each { look, language, name ->
+        show(look, language) { screen, list, _ ->
+            screen.click(if (language == "ko") "보기 및 정렬" else "View and sort")
+            assertTrue("$name ${screen.texts()}", (if (language == "ko") listOf("정렬", "최근 활동", "생성일") else listOf("Sort By", "Last activity", "Created")).all(screen::has))
+            screen.save("b38-menu-$name")
+            screen.click(if (language == "ko") "생성일" else "Created")
+            assertTrue(list.uiState.value.threadOrder == si.goat.mobile.core.ffi.RustThreadOrder.CREATED)
+        }
+    }
 }

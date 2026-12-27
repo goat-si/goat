@@ -1,5 +1,6 @@
 package si.goat.mobile.core.rpc
 
+import java.time.Instant
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -16,6 +17,9 @@ import org.robolectric.annotation.Config
 import si.goat.mobile.Beta26Computer.Companion.ENV
 import si.goat.mobile.ZeroIdleHost
 import si.goat.mobile.ZeroIdleHost.Companion.MACMINI
+import si.goat.mobile.core.ffi.RustThreadOrder
+import si.goat.mobile.core.storage.ThreadsFilterStore
+import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.list.ThreadListV2Entry
 import si.goat.mobile.features.threads.list.ThreadListV2ShelfKind
@@ -269,5 +273,35 @@ class ThreadPagesTest {
         list.sheets.openThreads(line.coordinatorId)
         host.serve()
         assertEquals(setOf("c0", "c1", "c2"), list.sheets.threads.value!!.state.value.rows.map { it.entry.thread.title }.toSet())
+    }
+
+    @Test
+    fun theChosenOrderPutsTheShelfInOrderAndIsKeptOverARestart() = runTest(UnconfinedTestDispatcher()) {
+        val host = host {
+            repeat(40) { n -> thread("t$n", minute = n) { put("createdAt", Instant.parse("2026-12-01T00:00:00Z").plusSeconds((100L - n) * 60).toString()) } }
+        }
+        host.answer()
+        val storage = InMemoryFleetKeyValueStore()
+        val list = host.list(ThreadsFilterStore(storage))
+        openAll(host, list)
+        assertEquals((39 downTo 0).map { "t$it" }, list.rows)
+        list.setThreadOrder(RustThreadOrder.CREATED)
+        testScheduler.runCurrent()
+        assertEquals((0..39).map { "t$it" }, list.rows)
+        val later = host.list(ThreadsFilterStore(storage))
+        assertEquals(RustThreadOrder.CREATED, later.uiState.value.threadOrder)
+        assertEquals("the shelf stays open too", (0..9).map { "t$it" }, later.rows)
+    }
+
+    @Test
+    fun theLastChangeOfTheCardPlacesItNotTheLastActivity() = runTest(UnconfinedTestDispatcher()) {
+        val host = host {
+            thread("renamed", minute = 5) { put("lastActivityAt", "2026-12-02T00:00:00Z") }
+            thread("used", minute = 3) { put("lastActivityAt", "2026-12-19T00:00:00Z") }
+        }
+        host.answer()
+        val list = host.list()
+        list.toggleSettledShelf()
+        assertEquals(listOf("renamed", "used"), list.rows)
     }
 }

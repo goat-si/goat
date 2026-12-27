@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.ffi.RustThreadOrder
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.transport.FleetHubClient
@@ -380,6 +381,8 @@ class ThreadsViewModel(
     fun toggleWorkingShelf() = filterStore.toggleWorkingShelf()
 
     fun toggleSnoozedShelf() = filterStore.toggleSnoozedShelf()
+
+    fun setThreadOrder(order: RustThreadOrder) = filterStore.setThreadOrder(order)
 
     /** RN `HomeScreen.tsx:644-646` (R5-05): collapsing Settled resets settled paging to initial count. */
     fun toggleSettledShelf() {

@@ -5,4 +5,8 @@
     <string name="threads_shelf_label">Conversations : %1$s</string>
     <string name="threads_shelf_open">Affiche ces conversations</string>
     <string name="threads_shelf_close">Masque ces conversations</string>
+    <string name="threads_view_menu">Affichage et tri</string>
+    <string name="threads_sort_by">Trier par</string>
+    <string name="threads_sort_activity">Dernière activité</string>
+    <string name="threads_sort_created">Création</string>
 </resources>

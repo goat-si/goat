@@ -20,6 +20,7 @@ import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -163,6 +164,7 @@ internal fun ThreadListV2PriorityHeader(
     entry: ThreadListV2Entry.PriorityHeader,
     onMarkAllRead: () -> Unit,
     onClearRead: () -> Unit,
+    view: ThreadsViewChoices? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
@@ -223,6 +225,10 @@ internal fun ThreadListV2PriorityHeader(
                                 onClearRead()
                             },
                         )
+                        if (view != null) {
+                            HorizontalDivider(color = colors.border)
+                            ThreadsViewMenuItems(view) { menuExpanded = false }
+                        }
                     }
                 }
             }

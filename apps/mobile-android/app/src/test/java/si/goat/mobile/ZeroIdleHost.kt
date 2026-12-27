@@ -14,6 +14,8 @@ import si.goat.mobile.Beta26Computer.Companion.REMOTE
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.rpc.LiveGoatCoreClientCardMetadata
+import si.goat.mobile.core.storage.ThreadsFilterStore
+import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
 import si.goat.mobile.features.threads.list.ThreadsViewModel
 
 /**
@@ -160,7 +162,7 @@ internal class ZeroIdleHost(private val scope: TestScope) {
         answered = computer.bridge.sentRawTextFrames.count { JSONObject(it.second).optJSONObject("projectPage")?.optString("kind") == "group" }
     }
 
-    fun list() = ThreadsViewModel(computer.client, scope.backgroundScope).also { model ->
+    fun list(filters: ThreadsFilterStore = ThreadsFilterStore(InMemoryFleetKeyValueStore())) = ThreadsViewModel(computer.client, scope.backgroundScope, filterStore = filters).also { model ->
         model.screenShown()
         scope.backgroundScope.launch(UnconfinedTestDispatcher(scope.testScheduler)) { model.uiState.collect {} }
         scope.testScheduler.runCurrent()

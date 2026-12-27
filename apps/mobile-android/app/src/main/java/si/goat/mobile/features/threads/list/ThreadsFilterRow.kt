@@ -78,6 +78,7 @@ internal fun ThreadsFilterRow(
     onSelectProject: (String?) -> Unit,
     onResetFilters: () -> Unit,
     modifier: Modifier = Modifier,
+    view: ThreadsViewChoices? = null,
 ) {
     val colors = GoatTheme.colors
     val navigator = LocalGoatNavigator.current
@@ -104,9 +105,13 @@ internal fun ThreadsFilterRow(
     } ?: allProjectsLabel
 
     Box(modifier = modifier.fillMaxWidth().onPlaced { row = it }) {
+        val shownView = view?.takeIf { !state.terminalsSelected && !state.isSearchOpen }
+        // Stands beside the strip, so it stays in reach however far the filters scroll.
+        if (shownView != null) ThreadsViewMenuButton(shownView, Modifier.align(Alignment.CenterEnd).padding(end = 4.dp))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(end = if (shownView != null) GoatTokens.MinTouchTarget + 4.dp else 0.dp)
                 .horizontalScroll(rememberScrollState())
                 .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(GoatPillSpec.StripGap),

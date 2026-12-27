@@ -412,6 +412,7 @@ fun ThreadsScreen(
                 immediate = immediateHubBanner,
             )
 
+            val viewChoices = ThreadsViewChoices(state.threadOrder, activeViewModel::setThreadOrder)
             ThreadsFilterRow(
                 state = state,
                 onSelectMachine = activeViewModel::selectMachine,
@@ -420,6 +421,7 @@ fun ThreadsScreen(
                 onToggleTerminals = activeViewModel::toggleTerminals,
                 onSelectProject = activeViewModel::selectProject,
                 onResetFilters = activeViewModel::resetThreadFilters,
+                view = viewChoices,
             )
 
             val shownGroups = groups.takeIf { !state.isSearchOpen }
@@ -489,11 +491,11 @@ fun ThreadsScreen(
                 }
                 val listScopeKey = remember(
                     state.selectedMachineId, state.selectedProjectKey, state.searchQuery,
-                    state.workingShelfExpanded, state.snoozedShelfExpanded, state.settledShelfExpanded, botsFoldExpanded,
+                    state.workingShelfExpanded, state.snoozedShelfExpanded, state.settledShelfExpanded, botsFoldExpanded, state.threadOrder,
                 ) {
                     listOf(
                         state.selectedMachineId, state.selectedProjectKey, state.searchQuery,
-                        state.workingShelfExpanded, state.snoozedShelfExpanded, state.settledShelfExpanded, botsFoldExpanded,
+                        state.workingShelfExpanded, state.snoozedShelfExpanded, state.settledShelfExpanded, botsFoldExpanded, state.threadOrder,
                     )
                 }
 
@@ -602,6 +604,7 @@ fun ThreadsScreen(
                                         activeViewModel.markAllPriorityRead()
                                     },
                                     onClearRead = activeViewModel::clearReadPriority,
+                                    view = viewChoices,
                                 )
 
                                 // Only a line: the shelf below is the one called Threads.
