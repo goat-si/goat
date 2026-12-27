@@ -136,12 +136,10 @@ impl AcpSession {
         let state = self.shared.state();
         let can_switch = crate::wire::find_model_config_option(&state.config_options).is_some()
             || state.setup.models.is_some();
-        // One mode is no choice: there is nothing to switch to.
+        let (modes, _) =
+            crate::registry::modes::mode_choices(state.modes.as_ref(), &state.config_options);
         let can_switch_mode = self.shared.flavor.writes_session_modes()
-            && crate::registry::modes::mode_choices(state.modes.as_ref(), &state.config_options)
-                .0
-                .len()
-                > 1;
+            && crate::capabilities::modes_can_be_switched(&modes);
         let mut caps = crate::capabilities::negotiated_capabilities(
             &self.shared.flavor.capabilities(),
             &init,

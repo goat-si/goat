@@ -60,7 +60,7 @@ pub(super) async fn get_turn_item(
             let session = live_session(host, thread).filter(|_| !running_other_run);
             let (session, card) = (session.as_deref(), host.inner.store.card(thread));
             let live = host.live_work(thread);
-            let agent = read_native_agent(session, card, id, live.as_deref());
+            let agent = read_native_agent(session, card, id, run, live.as_deref());
             let read = tokio::time::timeout(SUBAGENT_DETAIL_TIMEOUT, agent).await;
             let (item, activity) = (read.ok().flatten())
                 .ok_or_else(|| command_error(Reason::RequestNotFound, "item not found"))?;

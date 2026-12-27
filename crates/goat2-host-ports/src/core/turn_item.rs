@@ -93,15 +93,16 @@ pub fn find_completed_item(
 
 /// An agent of a native workflow: it has no item of its own, but the engine session that runs it knows it
 /// by its id. The item is made of what the session answers and, while the workflow is shown live, of what
-/// that names. None when the session knows no such agent.
+/// that names. None when the session knows no such agent, or when `run` is not the run the live workflow
+/// belongs to.
 pub async fn read_native_agent(
     session: Option<&dyn EngineSession>,
     card: Option<ThreadCard>,
     id: &ItemId,
+    run: Option<&RunId>,
     live: Option<&ThreadLiveWork>,
 ) -> Option<(TurnItem, SubagentActivity)> {
     let (session, card) = (session?, card?);
-    let detail = session.read_subagent_detail(id.as_str()).await.ok()??;
     let workflows = || live.into_iter().flat_map(|work| &work.items);
     let listed = workflows().find_map(|work| {
         let agents = &work.workflow.as_ref()?.agents;
@@ -110,6 +111,12 @@ pub async fn read_native_agent(
             .find(|agent| agent.agent_id.as_deref() == Some(id.as_str()))?;
         Some((work, agent))
     });
+    if let (Some(run), Some(of)) = (run, listed.and_then(|(work, _)| work.run_id.as_ref()))
+        && run != of
+    {
+        return None;
+    }
+    let detail = session.read_subagent_detail(id.as_str()).await.ok()??;
     let status = match listed.map(|(_, agent)| &agent.state) {
         Some(WorkflowAgentState::Queued) => TurnItemStatus::Pending,
         Some(WorkflowAgentState::Running) => TurnItemStatus::Running,

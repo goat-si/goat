@@ -410,6 +410,12 @@ async fn a_workflow_agent_without_an_item_is_read_from_the_live_session() {
     assert_eq!(model.as_deref(), Some("agent-model"));
     assert_eq!(*duration_ms, Some(1200));
 
+    let run = item.run_id.expect("the run of its workflow");
+    let own = f.item("own run", "agent-1", Some(run.as_str())).await;
+    assert!(own.unwrap().turn_item.is_some());
+    let other = f.item("other run", "agent-1", Some("run_other")).await;
+    assert_eq!(other.unwrap_err(), "item not found");
+
     // Nobody knows this one.
     let unknown = f.item("unknown", "agent-2", None).await;
     assert_eq!(unknown.unwrap_err(), "item not found");

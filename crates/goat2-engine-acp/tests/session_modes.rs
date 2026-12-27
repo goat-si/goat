@@ -155,6 +155,9 @@ async fn a_session_switches_modes_when_goat_writes_them_and_the_agent_offers_a_c
     assert!(switches(registry("some-agent"), two).await);
     assert!(!switches(registry("some-agent"), one).await);
     assert!(!switches(registry("some-agent"), "[]").await);
+    // Nothing here asks and works: from full access there is no way back in this session.
+    let no_way_back = r#"[{"id":"plan","name":"Plan"},{"id":"yolo","name":"YOLO"}]"#;
+    assert!(!switches(registry("some-agent"), no_way_back).await);
     // Grok's access mode is a launch flag, whatever modes its session lists.
     assert!(!switches(grok(), two).await);
     let asks = r#"[{"id":"ask","name":"Ask"},{"id":"code","name":"Code"}]"#;

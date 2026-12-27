@@ -40,7 +40,8 @@ Observed with the real Grok CLI (`@xai-official/grok` 1.0.116 and the alpha 1.0.
   workspace. Grok stays out of the additional folders, since a chat would silently lack them. The coordinator confirmed
   both on 2026-12-27.
 - Muse and OpenCode take additional folders: their drivers already pass them on.
-- An ACP session switches modes when GOAT writes its modes and it offers more than one.
+- An ACP session switches modes when GOAT writes its modes and it offers a choice, one of which works and asks. With
+  only a plan mode and one that never asks it could not go back from full access, so it gets a new process.
 - A rate limit that Vibe waits out is a provider error. A usage limit would end the wait. Vibe numbers no attempts, so
   they are counted per turn.
 - For an agent whose tool calls name no subagents, the first child-session frame with a task or a title opens the row.
@@ -56,6 +57,8 @@ Observed with the real Grok CLI (`@xai-official/grok` 1.0.116 and the alpha 1.0.
 The pull request lists commands and results for its head commit.
 
 ## Open Gaps
+- A registry agent that offers no mode that asks still acts in its own mode in approval-required, as in the baseline
+  (`registry_mode_write` keeps it): GOAT answers only the requests the agent sends.
 - A session that is not resumable keeps its process after a mode change, as for changed MCP servers. Grok 1.0.116
   reports `loadSession`, so its sessions resume.
 - The web composer has its own table of modes per driver (`apps/web/src/composer/providerExecutionModes.ts`) and does not
