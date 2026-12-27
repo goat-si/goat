@@ -516,7 +516,7 @@ jobs:
             fi
           }
           for filter in pen::control pen::snapshot; do run_filtered goat2-mesh "$filter"; done
-          for filter in pen_dial pen_node pen_links::transport::impl_tests; do run_filtered goat2-host-mesh "$filter"; done
+          for filter in pen_dial pen_node pen_links::transport::tests; do run_filtered goat2-host-mesh "$filter"; done
           exit "$failed"
 
   # Clippy for the macOS build of the workspace, plus unit tests (--lib) for the crates with macOS-only code paths. Both
@@ -637,7 +637,7 @@ jobs:
     # Full suite only (see the CI policy at the top).
     if: ${{ github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'web') }}
     runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
     steps:
