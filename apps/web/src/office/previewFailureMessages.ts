@@ -26,6 +26,8 @@ const PREVIEW_FAILURE_KEYS = {
   "office-timeout": "office.error.timeout",
   "office-engine-stopped": "office.error.engineStopped",
   "office-engine-unreadable": "office.error.engineUnreadable",
+  "hangul-invalid": "office.error.hangulInvalid",
+  "hangul-protected": "office.error.hangulProtected",
   "word-xml-nesting": "office.error.wordXmlNesting",
   "word-section-markup": "office.error.wordSectionMarkup",
   "word-limited-section-markup": "office.error.wordLimitedSectionMarkup",

@@ -149,6 +149,8 @@ export const GOAT_PIERRE_ICONS = {
     doc: "goat-file-icon-word",
     docx: "goat-file-icon-word",
     odt: "goat-file-icon-word",
+    hwp: "goat-file-icon-word",
+    hwpx: "goat-file-icon-word",
     rtf: "goat-file-icon-word",
     xls: "goat-file-icon-spreadsheet",
     xlsx: "goat-file-icon-spreadsheet",

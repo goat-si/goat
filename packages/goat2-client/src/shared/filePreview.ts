@@ -33,6 +33,8 @@ export type FilePreviewKind =
   | "docx"
   | "xlsx"
   | "pptx"
+  | "hwp"
+  | "hwpx"
   | "odt"
   | "ods"
   | "odp"
@@ -145,6 +147,8 @@ const OFFICE_MIME_TYPES = {
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  hwp: "application/x-hwp",
+  hwpx: "application/hwp+zip",
   odt: "application/vnd.oasis.opendocument.text",
   ods: "application/vnd.oasis.opendocument.spreadsheet",
   odp: "application/vnd.oasis.opendocument.presentation",
@@ -161,6 +165,8 @@ export function officePreviewKind(file: {
 }): OfficePreviewKind | null {
   const mime = file.mimeType?.split(";", 1)[0]?.trim().toLowerCase() ?? "";
   if (mime === "text/rtf") return "rtf";
+  if (mime === "application/haansofthwp" || mime === "application/vnd.hancom.hwp") return "hwp";
+  if (mime === "application/haansofthwpx" || mime === "application/vnd.hancom.hwpx") return "hwpx";
   for (const kind of Object.keys(OFFICE_MIME_TYPES) as OfficePreviewKind[]) {
     if (mime === OFFICE_MIME_TYPES[kind]) return kind;
     if (

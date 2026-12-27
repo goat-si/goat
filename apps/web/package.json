@@ -26,6 +26,8 @@
     "@betteroffice/fonts-cjk": "0.6.0",
     "@betteroffice/pptx": "0.7.0",
     "@betteroffice/xlsx": "0.7.0",
+    "@expo-google-fonts/nanum-myeongjo": "0.4.1",
+    "@rhwp/core": "0.9.3",
     "@daypicker/react": "10.0.3",
     "@dnd-kit/core": "6.3.1",
     "@dnd-kit/modifiers": "9.0.0",

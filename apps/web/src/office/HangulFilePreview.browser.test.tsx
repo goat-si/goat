@@ -1,0 +1,217 @@
+// Hangul documents in a real browser. rhwp writes every sample here, so no document from anywhere else is needed.
+import init, { HwpDocument } from "@rhwp/core";
+import wasmUrl from "@rhwp/core/rhwp_bg.wasm?url";
+import JSZip from "jszip";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { commands } from "vitest/browser";
+import "../app.css";
+import "../index.css";
+import { OfficeFilePreview } from "../components/files/OfficeFilePreview.tsx";
+import { V1I18n } from "../i18n.tsx";
+import { officePackFiles } from "../office-pack/officePacks.ts";
+
+(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+type Kind = "hwp" | "hwpx";
+const KINDS: readonly Kind[] = ["hwp", "hwpx"];
+const RED = [220, 38, 38] as const;
+const GREEN = [22, 163, 74] as const;
+const encoder = new TextEncoder();
+const urls: string[] = [];
+let cleanup: (() => void) | null = null;
+let trap = "";
+
+beforeAll(async () => {
+  const ports = await commands.startOfficeExfilTrap();
+  trap = `http://127.0.0.1:${ports.tcpPort}`;
+  const context = new OffscreenCanvas(1, 1).getContext("2d")!;
+  (globalThis as Record<string, unknown>).measureTextWidth = (font: string, text: string) => {
+    context.font = font;
+    return context.measureText(text).width;
+  };
+  await init({ module_or_path: wasmUrl });
+});
+
+afterEach(() => {
+  cleanup?.();
+  cleanup = null;
+  for (const url of urls.splice(0)) URL.revokeObjectURL(url);
+});
+
+afterAll(() => commands.stopOfficeExfilTrap());
+
+function sample(text: string, edit: (document: HwpDocument) => void = () => undefined): HwpDocument {
+  const document = HwpDocument.createEmpty();
+  document.createBlankDocument();
+  document.insertText(0, 0, 0, text);
+  edit(document);
+  return document;
+}
+
+const save = (document: HwpDocument, kind: Kind) => (kind === "hwp" ? document.exportHwp() : document.exportHwpx());
+
+function addPicture(document: HwpDocument, bytes: Uint8Array, extension: string) {
+  document.insertPictureEx(
+    JSON.stringify({ sectionIdx: 0, paraIdx: 0, charOffset: 0, width: 24_000, height: 16_000, naturalWidthPx: 120, naturalHeightPx: 80, extension }),
+    bytes,
+  );
+}
+
+async function redPng(): Promise<Uint8Array> {
+  const canvas = new OffscreenCanvas(120, 80);
+  const context = canvas.getContext("2d")!;
+  context.fillStyle = `rgb(${RED.join(",")})`;
+  context.fillRect(0, 0, 120, 80);
+  return new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer());
+}
+
+const svg = (body: string) =>
+  encoder.encode(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="rgb(${GREEN.join(",")})"/>${body}</svg>`,
+  );
+
+function open(bytes: Uint8Array, kind: Kind): HTMLElement {
+  cleanup?.();
+  const src = URL.createObjectURL(new Blob([new Uint8Array(bytes)]));
+  urls.push(src);
+  const container = document.createElement("div");
+  container.style.cssText = "display:flex;flex-direction:column;width:800px;height:700px";
+  document.body.append(container);
+  const root = createRoot(container);
+  act(() =>
+    root.render(
+      <V1I18n>
+        <OfficeFilePreview src={src} name={`sample.${kind}`} kind={kind} />
+      </V1I18n>,
+    ),
+  );
+  cleanup = () => {
+    act(() => root.unmount());
+    container.remove();
+  };
+  return container;
+}
+
+const text = (container: HTMLElement) => container.textContent ?? "";
+
+/** How many pixels of the first page have about this colour. */
+function pixels(container: HTMLElement, [red, green, blue]: readonly [number, number, number]): number {
+  const page = container.querySelector<HTMLCanvasElement>("[data-office-pages] canvas");
+  if (!page || page.width < 2) return 0;
+  const copy = new OffscreenCanvas(page.width, page.height);
+  const context = copy.getContext("2d")!;
+  context.drawImage(page, 0, 0);
+  const { data } = context.getImageData(0, 0, page.width, page.height);
+  let count = 0;
+  for (let index = 0; index < data.length; index += 4) {
+    if (Math.abs(data[index]! - red) < 12 && Math.abs(data[index + 1]! - green) < 12 && Math.abs(data[index + 2]! - blue) < 12 && data[index + 3]! > 200) count++;
+  }
+  return count;
+}
+
+async function storedPackFiles(): Promise<string[]> {
+  const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle("office-packs", { create: true });
+  const names: string[] = [];
+  for await (const name of (folder as unknown as { keys(): AsyncIterable<string> }).keys()) names.push(name);
+  return names.sort();
+}
+
+function submitPassword(container: HTMLElement, value: string) {
+  const input = container.querySelector<HTMLInputElement>('input[name="password"]');
+  const form = container.querySelector<HTMLFormElement>("form");
+  if (!input || !form) throw new Error("password form missing");
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+}
+
+describe("Hangul documents in the Office viewer", () => {
+  it("refuses a renamed file and half a file before any download", async () => {
+    const whole = save(sample("half"), "hwpx");
+    for (const [bytes, kind] of [
+      [encoder.encode("just text, renamed"), "hwp"],
+      [encoder.encode("just text, renamed"), "hwpx"],
+      [new Uint8Array(await new JSZip().file("word/document.xml", "<x/>").generateAsync({ type: "uint8array" })), "hwpx"],
+      [whole.slice(0, whole.length >> 1), "hwpx"],
+    ] as const) {
+      const container = open(bytes, kind);
+      await expect.poll(() => text(container), { timeout: 15_000 }).toContain("No preview for this file");
+    }
+    expect(await storedPackFiles()).toEqual([]);
+  }, 60_000);
+
+  it("draws text, a table and an equation, and downloads only the Hangul pack", async () => {
+    const document = sample("분기 보고서 Quarterly report", (it) => {
+      it.insertEquation(0, 0, 3, "x = {-b +- sqrt {b^2 -4ac}} over {2a}", 1000, 0);
+      it.createTable(0, 0, 5, 3, 3);
+    });
+    for (const kind of KINDS) {
+      const container = open(save(document, kind), kind);
+      await expect.poll(() => text(container), { timeout: 60_000 }).toContain("분기");
+      expect(text(container)).toContain("1 page · Fit to width");
+      await expect.poll(() => pixels(container, [0, 0, 0]), { timeout: 10_000 }).toBeGreaterThan(500);
+    }
+    expect(await storedPackFiles()).toEqual(officePackFiles("hangul").map((file) => file.sha256).sort());
+  }, 120_000);
+
+  it("draws bitmap and SVG pictures", async () => {
+    const png = await redPng();
+    for (const kind of KINDS) {
+      const bitmap = open(save(sample("그림", (it) => addPicture(it, png, "png")), kind), kind);
+      await expect.poll(() => pixels(bitmap, RED), { timeout: 30_000 }).toBeGreaterThan(5_000);
+      const vector = open(save(sample("그림", (it) => addPicture(it, svg(""), "svg")), kind), kind);
+      await expect.poll(() => pixels(vector, GREEN), { timeout: 30_000 }).toBeGreaterThan(5_000);
+    }
+  }, 120_000);
+
+  it("asks for a password, says when it is wrong, and opens with the right one", async () => {
+    const document = sample("비밀 문서 Secret");
+    for (const [kind, bytes] of [["hwp", document.exportHwpWithPassword("goat")], ["hwpx", document.exportHwpxWithPassword("goat")]] as const) {
+      const container = open(bytes, kind);
+      await expect.poll(() => text(container), { timeout: 30_000 }).toContain("This file requires a password.");
+      submitPassword(container, "wrong");
+      await expect.poll(() => text(container), { timeout: 30_000 }).toContain("Incorrect password. Try again.");
+      submitPassword(container, "goat");
+      await expect.poll(() => text(container), { timeout: 30_000 }).toContain("비밀");
+    }
+  }, 120_000);
+
+  it("reports a document the engine cannot read", async () => {
+    const bytes = save(sample("broken"), "hwp");
+    bytes.fill(0xff, bytes.length >> 1);
+    const container = open(bytes, "hwp");
+    await expect.poll(() => text(container), { timeout: 30_000 }).toContain("This file could not be read as a Hangul document.");
+  }, 60_000);
+
+  it("fetches nothing a document names: linked pictures, SVG references or scripts", async () => {
+    const hostile = svg(
+      `<image href="${trap}/svg-img.png" width="40" height="40"/><style>@import url(${trap}/svg.css);</style><script>fetch("${trap}/svg-script")</script>`,
+    );
+    const linked = await JSZip.loadAsync(save(sample("연결 그림", (document) => addPicture(document, encoder.encode("not a picture"), "png")), "hwpx"));
+    const manifest = await linked.file("Contents/content.hpf")!.async("string");
+    const outside = manifest.replace(/href="BinData\/[^"]+"( media-type="[^"]*") isEmbeded="1"/, `href="${trap}/linked.png"$1 isEmbeded="0"`);
+    expect(outside).not.toBe(manifest);
+    linked.file("Contents/content.hpf", outside);
+
+    const cases: readonly (readonly [string, Uint8Array, Kind])[] = [
+      ["svg hwp", save(sample("그림 문서", (document) => addPicture(document, hostile, "svg")), "hwp"), "hwp"],
+      ["svg hwpx", save(sample("그림 문서", (document) => addPicture(document, hostile, "svg")), "hwpx"), "hwpx"],
+      ["linked hwpx", await linked.generateAsync({ type: "uint8array" }), "hwpx"],
+    ];
+    for (const [name, bytes, kind] of cases) {
+      await commands.resetOfficeExfilTrap();
+      const container = open(bytes, kind);
+      await expect.poll(() => text(container), { timeout: 30_000 }).toContain("그림");
+      await expect.poll(() => pixels(container, [0, 0, 0]), { timeout: 10_000 }).toBeGreaterThan(0);
+      // discipline-allow: test-fixed-sleep proving absence: any outbound fetch would hit the loopback trap within 600ms.
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      expect(await commands.readOfficeExfilTrap(), name).toEqual({ tcp: 0, udp: 0, lines: [] });
+      expect(pixels(container, GREEN), name).toBe(0);
+      if (name === "linked hwpx") expect(text(container)).toContain("This document links to pictures stored elsewhere. They are not shown.");
+    }
+  }, 120_000);
+});

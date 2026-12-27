@@ -36,10 +36,19 @@ export type WordLayoutStep =
       readonly kept: readonly boolean[];
     };
 
+export type WordOpened = {
+  readonly pages: readonly WordPageSize[];
+  readonly loading: boolean;
+  /** The document has more pages than are shown. */
+  readonly truncated?: boolean;
+  /** The document links to pictures outside itself, which are never fetched. */
+  readonly linkedPictures?: boolean;
+};
+
 export type WordMethods = {
   readonly open: Method<
-    { readonly bytes: ArrayBuffer; readonly pack: OfficePackBlobs },
-    { readonly pages: readonly WordPageSize[]; readonly loading: boolean }
+    { readonly bytes: ArrayBuffer; readonly pack: OfficePackBlobs; readonly password?: string | undefined },
+    WordOpened
   >;
   readonly layout: Method<undefined, WordLayoutStep>;
   readonly paint: Method<

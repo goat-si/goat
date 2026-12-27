@@ -3,7 +3,7 @@ import { webT } from "~/timeline/webI18n";
 import {
   OFFICE_PREVIEW_MAX_BYTES,
   type OfficeWorkerResult,
-  type OpenXmlKind,
+  type DocumentKind,
 } from "./officePreviewProtocol";
 import { PreviewError, previewDownloadFailure, type PreviewFailure } from "./previewFailure";
 import { previewErrorText, previewFailureText } from "./previewFailureMessages";
@@ -22,7 +22,7 @@ export interface OpenXmlSessionSnapshot {
 
 export interface OpenXmlSessionDeps {
   readonly src: string;
-  readonly kind: OpenXmlKind;
+  readonly kind: DocumentKind;
   readonly sizeBytes?: number | undefined;
   readonly allowLargeFile: boolean;
 }

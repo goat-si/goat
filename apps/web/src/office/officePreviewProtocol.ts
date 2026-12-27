@@ -3,6 +3,11 @@ import type { PreviewFailure } from "./previewFailure";
 import type { PreviewPassword, PreviewUnlock } from "./previewUnlock";
 
 export type OpenXmlKind = "docx" | "xlsx" | "pptx";
+export type HangulKind = "hwp" | "hwpx";
+/** Every document the viewer opens. */
+export type DocumentKind = OpenXmlKind | HangulKind;
+
+export const isHangulKind = (kind: DocumentKind): kind is HangulKind => kind === "hwp" || kind === "hwpx";
 
 export const OFFICE_PREVIEW_MAX_BYTES = 50 * 1024 * 1024;
 export const OFFICE_PREVIEW_MAX_ROWS = 250_000;
@@ -27,13 +32,13 @@ export type WorkbookView = {
 
 export type OfficeWorkerRequest =
   | PreviewUnlock
-  | { readonly type: "open"; readonly kind: OpenXmlKind; readonly bytes: ArrayBuffer };
+  | { readonly type: "open"; readonly kind: DocumentKind; readonly bytes: ArrayBuffer };
 
 export type OfficeWorkerResult =
   | PreviewPassword
   | ({ readonly type: "error" } & PreviewFailure)
   | {
-      readonly type: OpenXmlKind;
+      readonly type: DocumentKind;
       readonly bytes: ArrayBuffer;
       readonly truncated: boolean;
       /** For a workbook; undefined for other files. */

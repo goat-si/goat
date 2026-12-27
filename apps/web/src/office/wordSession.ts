@@ -8,7 +8,7 @@ import {
 } from "./officePagesController";
 import { PreviewError } from "./previewFailure";
 import { rasterize } from "./vector-pictures";
-import type { WordMethods, WordPageSize, WordSpan } from "./word-protocol";
+import type { WordMethods, WordOpened, WordPageSize, WordSpan } from "./word-protocol";
 import { createWorkerClient } from "./worker-rpc";
 
 export interface WordSessionSnapshot {
@@ -41,6 +41,10 @@ function pageCountDetails(count: number, loading: boolean): string {
 export function createWordSession(deps: {
   readonly bytes: ArrayBuffer;
   readonly pack: OfficePackBlobs;
+  readonly password?: string | undefined;
+  /** The engine to draw with. Word when absent. */
+  readonly createWorker?: (() => Worker) | undefined;
+  readonly onOpened?: ((result: WordOpened) => void) | undefined;
   readonly onDetails: (text: string) => void;
   readonly onError: (cause: unknown) => void;
 }): WordSession {
@@ -92,7 +96,7 @@ export function createWordSession(deps: {
     bookmarks.laidOut = false;
     bookmarks.pending = undefined;
 
-    const worker = new Worker(new URL("./document.worker.ts", import.meta.url), { type: "module" });
+    const worker = deps.createWorker?.() ?? new Worker(new URL("./document.worker.ts", import.meta.url), { type: "module" });
     const activeEngine = createWorkerClient<WordMethods>(worker);
     engine = activeEngine;
 
@@ -138,9 +142,10 @@ export function createWordSession(deps: {
 
     const buffer = deps.bytes.slice(0);
     void activeEngine
-      .call("open", { bytes: buffer, pack: deps.pack }, { transfer: [buffer], signal: activeController.signal })
+      .call("open", { bytes: buffer, pack: deps.pack, password: deps.password }, { transfer: [buffer], signal: activeController.signal })
       .then(async (first) => {
         if (activeController.signal.aborted) return;
+        deps.onOpened?.(first);
         pagesController.update({ pages: first.pages, paint, onError: deps.onError });
         publish({ pages: first.pages });
         deps.onDetails(pageCountDetails(first.pages.length, first.loading));
