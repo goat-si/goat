@@ -235,9 +235,13 @@ extension LiveGoatCoreClientFrames {
 
     private func handleCardsResetFrame(_ root: [String: Any], environmentID: String) {
         let rawRemoteNode = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if rawRemoteNode.isEmpty { mainListFills.stop(environmentID: environmentID) }
+        if rawRemoteNode.isEmpty {
+            mainListFills.stop(environmentID: environmentID)
+            mainListFills.forgetRead(environmentID: environmentID)
+        }
         let kept = rowsToKeep(root, environmentID: environmentID)
         let canonicalRemote = rawRemoteNode.isEmpty ? "" : (catalog.transportEnvironmentID(forLocalNodeID: rawRemoteNode) ?? rawRemoteNode)
+        if !canonicalRemote.isEmpty, root["reason"] as? String == "thread_missing" { mainListFills.forgetMachine(canonicalRemote) }
         let (removedKeys, surviving, remainingRawCards): ([String], [(scopedID: String, record: LiveThreadCardLifecycleRecord)], [String]?) = lock.withLock {
             var removed: [String] = []
             if canonicalRemote.isEmpty {

@@ -64,6 +64,14 @@ final class LiveMainListFills: @unchecked Sendable {
         lock.withLock { machineID.map { _unreported[$0]?.rows ?? [] } ?? _unreported.sorted { $0.key < $1.key }.flatMap(\.value.rows) }
     }
 
+    /// A machine that was removed or left, and what it reported of others.
+    func forgetMachine(_ machineID: String) {
+        lock.withLock { _unreported = _unreported.filter { $0.key != machineID && $0.value.hostID != machineID } }
+    }
+
+    /// The host starts over, so it does not count as read any more.
+    func forgetRead(environmentID: String) { lock.withLock { (compared[environmentID], cleaned[environmentID], savedRows) = (nil, nil, [:]) } }
+
     /// Threads that are gone.
     func forgetUnreported(_ ids: Set<String>) {
         lock.withLock { for key in _unreported.keys { _unreported[key]?.rows.removeAll { ids.contains($0.id) } } }

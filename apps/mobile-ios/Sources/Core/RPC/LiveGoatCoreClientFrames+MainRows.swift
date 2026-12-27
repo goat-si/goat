@@ -45,8 +45,11 @@ extension LiveGoatCoreClientFrames {
         }
     }
 
-    /// Whether any thread of this host came since the app started.
-    func holdsCards(environmentID: String) -> Bool { lock.withLock { cardsByEnv[environmentID]?.isEmpty == false } }
+    /// The machines of the threads that came from these hosts since the app started.
+    func heldMachines(where isMeant: (_ hostID: String) -> Bool) -> Set<String> {
+        let hosts = lock.withLock { Array(cardsByEnv.keys) }.filter(isMeant)
+        return lock.withLock { hosts.reduce(into: Set<String>()) { result, host in cardsByEnv[host]?.values.forEach { result.insert($0.summary.machineID) } } }
+    }
 
     /// Rows whose whole group is gone. A host has no row for an empty group, so no page read says that they went.
     func rowsWithoutGroup(_ report: MainListReport) -> Set<String> {

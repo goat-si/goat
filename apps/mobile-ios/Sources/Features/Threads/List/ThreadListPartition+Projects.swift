@@ -176,8 +176,9 @@ extension ThreadListPartition {
         let isLoading = own.contains { $0.state == .reading } || (waiting && view.fill.isLoading)
 
         let limit = view.limits[section.key] ?? previewCount
-        let quiet = rows.filter { !$0.isBusy }, hidden = max(0, quiet.count - limit)
+        let quiet = rows.filter { !$0.isBusy }
         let listed = quiet.enumerated().filter { (isOpen && $0.offset < limit) || $0.element.thread.id == selectedRootID }.map(\.element)
+        let hidden = quiet.count - listed.count
         let waits = hidden == 0, hasFailed = !isLoading && own.contains { $0.state == .failed }
         var paging = ThreadListPaging(
             hidden: hidden, loading: waits && isLoading, failed: waits && hasFailed, canShowLess: limit > previewCount && quiet.count > previewCount,

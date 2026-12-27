@@ -516,6 +516,42 @@ final class MainListFillTests: XCTestCase {
         XCTAssertTrue(fills.unreported(machineID: nil).isEmpty)
     }
 
+    /// The same for a machine behind the computer: it goes offline before it was read, and the computer stays.
+    func testALinkedMachineThatWentOfflineHalfReadStillFills() async throws {
+        let host = try await connect(Script([read(1)], ends: [1]))
+        await answer(host, [card("a"), card("far").merging(["machine": ["nodeId": "node-b", "name": "b"]]) { $1 }])
+        try await host.answer(XCTUnwrap(requests(host).last), cards: [card("a")], before: nil, remaining: 0)
+        XCTAssertEqual(host.client.machinesStillFilling(connected: [Host.env]), ["node-b"])
+    }
+
+    /// A computer is paired but away, and a hub answers for it. Its threads that ended leave the saved list, as nobody else says so.
+    func testAPairedComputerThatIsAwayIsCleanedUpThroughAHub() async throws {
+        let host = try await connect(Script([], ends: []))
+        func saved(_ id: String) -> NativeShellCardRecord {
+            NativeShellCardRecord(environmentID: Host.env, threadID: id, title: id, projectName: "", previewText: "", status: "running", running: true,
+                                  needsYou: false, archived: false, pinned: false, ownedAgent: false, unreadCount: 0, updatedAtMs: 1)
+        }
+        host.fake.shellCards = [saved("ended"), saved("runs")]
+        host.client.dropUnansweredSavedCards(environmentID: "hub", answered: [], machines: [Host.env], keeping: .none)
+        XCTAssertEqual(host.fake.shellCards.count, 2, "it is connected and speaks for itself")
+        await host.goAway()
+        host.client.dropUnansweredSavedCards(environmentID: "hub", answered: [Host.scoped("runs")], machines: [Host.env], keeping: .mainList)
+        XCTAssertEqual(host.fake.shellCards.map(\.threadID), ["runs"])
+    }
+
+    /// Threads without a reported coordinator go with their machine.
+    func testUnreportedThreadsGoWithTheirMachine() async throws {
+        let host = try await connect(Script([], ends: []))
+        let fills = host.client.frames.mainListFills
+        await answer(host, [card("one")])
+        let rows = host.client.frames.liveThreads()
+        fills.setUnreported(rows, machineID: "node-b", hostID: Host.env)
+        await host.emit(["type": "cards_reset", "subId": "cards", "reason": "epoch_changed", "machine": ["nodeId": "node-b", "name": "b"]])
+        XCTAssertEqual(fills.unreported(machineID: "node-b").count, 1, "it only starts over")
+        await host.emit(["type": "cards_reset", "subId": "cards", "reason": "thread_missing", "machine": ["nodeId": "node-b", "name": "b"]])
+        XCTAssertTrue(fills.unreported(machineID: nil).isEmpty)
+    }
+
     /// With a dead connection every page fails while it is sent. That must not nest, as a list can have hundreds of groups.
     func testPagesThatCanNotBeSentDoNotNest() {
         let fills = LiveMainListFills()

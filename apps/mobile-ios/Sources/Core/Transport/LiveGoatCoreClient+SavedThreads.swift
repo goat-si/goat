@@ -30,9 +30,9 @@ extension LiveGoatCoreClient {
     /// say whether they are still there.
     func dropUnansweredSavedCards(environmentID: String, answered: Set<String>, machines: Set<String>, keeping: SavedRowsToKeep) {
         guard let saved = bridge as? any NativeSavedCardsBridge else { return }
-        let (socketID, paired) = lock.withLock { (socketIDByEnv[environmentID] ?? "", Set(pairedMachines.keys)) }
-        // A machine that is paired itself answers for its own threads.
-        for machineID in machines where machineID == environmentID || !paired.contains(machineID) {
+        let (socketID, connected) = lock.withLock { (socketIDByEnv[environmentID] ?? "", Set(socketIDByEnv.keys)) }
+        // A machine with a connection of its own answers for its threads. One that is only paired is read through this computer.
+        for machineID in machines where machineID == environmentID || !connected.contains(machineID) {
             let nodeID = machineID == environmentID ? nil : machineID, shownID = frames.catalog.transportEnvironmentID(forLocalNodeID: machineID) ?? machineID
             do {
                 var rows = keeping == .none ? [] : savedRowsWithoutCoordinator(machineID: machineID)

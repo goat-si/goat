@@ -137,12 +137,11 @@ extension LiveGoatCoreClient {
     func machinesStillFilling(connected: Set<String>) -> Set<String> {
         guard frames.mainListFills.planner != nil else { return [] }
         let fills = frames.mainListFills
-        func filling(_ hosts: Set<String>) -> Set<String> {
-            let hosts = hosts.filter { frames.fleetPages.supportsZeroIdle(for: $0) || !frames.fleetPages.hasNegotiatedHello(for: $0) }
-            return hosts.union(hosts.flatMap { frames.catalog.reachableNodeIDs(behind: $0) }.map { frames.catalog.transportEnvironmentID(forLocalNodeID: $0) ?? $0 })
-        }
-        // One that dropped out before it was read left only a part of its threads in memory.
-        let dropped = lock.withLock { Set(pairedMachines.keys) }.subtracting(connected).filter(frames.holdsCards)
-        return filling(connected).filter { !fills.isRead($0) }.union(filling(dropped).filter { !fills.isRead($0) && !fills.wasRead($0) })
+        func pages(_ hostID: String) -> Bool { frames.fleetPages.supportsZeroIdle(for: hostID) || !frames.fleetPages.hasNegotiatedHello(for: hostID) }
+        let hosts = connected.filter(pages)
+        let reachable = hosts.union(hosts.flatMap { frames.catalog.reachableNodeIDs(behind: $0) }.map { frames.catalog.transportEnvironmentID(forLocalNodeID: $0) ?? $0 })
+        // One that dropped out before it was read, or a machine behind a host that did, left only a part of its threads in memory.
+        let dropped = frames.heldMachines(where: pages).subtracting(reachable).filter { !fills.wasRead($0) }
+        return reachable.union(dropped).filter { !fills.isRead($0) }
     }
 }

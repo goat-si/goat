@@ -123,6 +123,13 @@ final class ThreadsProjectViewTests: XCTestCase {
             XCTAssertEqual(more.paging.remainingLabel, "\(left)\(state == .done ? "" : "+") left", "\(layout.rows.count) rows of \(total)")
             XCTAssertEqual(more.paging.label, "Show 20 more")
         }
+        // The open thread stands below the first ten. It is on screen, so it is not left.
+        var whole = view(["a"], [group("a", total: 302)])
+        whole.limits = [:]
+        let layout = build(threads, whole) { $0.selectedThreadID = "t200" }
+        guard case .projectHeader(let header) = layout.items[0], case .projectMore(let more) = layout.items.last else { return XCTFail("no numbers") }
+        XCTAssertTrue(layout.rows.contains { $0.id == "t200" })
+        XCTAssertEqual(more.paging.remainingLabel, "\(header.count - layout.rows.count) left")
     }
 
     func testAFailedPageShowsInItsOwnProjectOnly() {
