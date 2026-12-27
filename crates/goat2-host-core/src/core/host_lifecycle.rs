@@ -425,7 +425,11 @@ impl Host {
                 // time is killed (only those: a group that ended cleanly is never signalled again).
                 let mut set = tokio::task::JoinSet::new();
                 let mut pending: HashMap<tokio::task::Id, Option<i32>> = HashMap::new();
-                for (_, (_, session)) in sessions {
+                for (id, (_, session)) in sessions {
+                    let line = goat2_host_kit::idle_reclaim::dropped_work_line(&*session);
+                    if let Some(line) = line.filter(|_| !self.is_bot_conversation(&id)) {
+                        let _ = self.append_async(&id, vec![line]).await;
+                    }
                     let group = session.process_group_id();
                     let task = set.spawn(async move { session.shutdown().await });
                     pending.insert(task.id(), group);
