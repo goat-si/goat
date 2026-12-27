@@ -11,6 +11,8 @@ extension UniFFINativeClientBridge {
         private static let urgentFrameTypes: Set<String> = [
             "phone_hello", "command_result", "page", "error", "memory_status",
             "thread_event", "thread_event_batch", "thread_reset", "thread_caught_up",
+            // The running work of a thread belongs to the `thread_caught_up` before it, so it stays in that order.
+            "thread_live_work",
             "item_started", "text_append", "thread_status", "run.started", "item.completed",
             "run.finished", "outbox_ack", "artifact_updated", "artifact_changed",
             "phone_alert", "push_seal_key", "notification_dismissed", "temporary_web_session_alert",

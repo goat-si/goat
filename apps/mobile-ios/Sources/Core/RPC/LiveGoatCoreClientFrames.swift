@@ -68,6 +68,8 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
 
     let lock = NSLock()
     let threadList = LiveThreadListCatalogStore()
+    /// Replaced only by tests, before the first frame.
+    var threadWork = LiveThreadWorkStore.shared
     var cardsByEnv: [String: [String: CardEntry]] = [:] { didSet { invalidateLiveThreadsCacheLocked() } }
     var lifecyclesByTransportAndScoped: [String: [String: TransportLifecycleEntry]] = [:]
     var baselineRawCardJSONByEnv: [String: [String: String]] = [:]

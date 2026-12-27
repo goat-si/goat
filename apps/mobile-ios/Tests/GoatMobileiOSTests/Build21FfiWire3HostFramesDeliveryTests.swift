@@ -39,9 +39,9 @@ final class Build21FfiWire3HostFramesDeliveryTests: XCTestCase {
 
     func testHostFrameRouterCoversAll90CanonicalWireTypesAndGoldenFixtures() throws {
         let wireTypes = HostFrameRouter.knownWireTypes()
-        XCTAssertEqual(wireTypes.count, 91, "R-19C router must enumerate all 91 canonical HostFrame wire types")
-        XCTAssertEqual(Set(wireTypes).count, 91, "All 91 wire types must be unique")
-        XCTAssertEqual(HostFrameRouteKind.allCases.count, 91)
+        XCTAssertEqual(wireTypes.count, 92, "R-19C router must enumerate all 92 canonical HostFrame wire types")
+        XCTAssertEqual(Set(wireTypes).count, 92, "All 92 wire types must be unique")
+        XCTAssertEqual(HostFrameRouteKind.allCases.count, 92)
 
         // Route EVERY golden `host_frame/*.json` contract fixture on disk through `routeStrict`.
         let files = try FileManager.default.contentsOfDirectory(

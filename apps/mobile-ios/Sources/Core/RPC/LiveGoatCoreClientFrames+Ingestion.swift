@@ -139,8 +139,14 @@ extension LiveGoatCoreClientFrames {
                     registerInlineRequestTargets(in: lines, environmentID: targetEnv, rawThreadID: rawThreadID)
                 } else if frameType == "thread_reset" {
                     promptSuggestionStore.update(environmentID: targetEnv, threadID: rawThreadID, suggestion: nil)
+                } else if frameType == "thread_caught_up", let subID = root["subId"] as? String {
+                    threadWork.caughtUp(environmentID: targetEnv, transportID: environmentID, threadID: rawThreadID, subID: subID)
                 }
                 onThreadChanged?(targetEnv, rawThreadID)
+            }
+        case "thread_live_work":
+            if let (targetEnv, rawThreadID) = Self.extractThreadFrameTarget(from: root, environmentID: environmentID) {
+                threadWork.apply(frameJSON: rawJSON, environmentID: targetEnv, threadID: rawThreadID)
             }
         case "notification_dismissed":
             handleNotificationDismissedFrame(root, environmentID: environmentID, socketID: socketID)
