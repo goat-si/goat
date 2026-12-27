@@ -205,8 +205,7 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
         ]
     });
 
-    let res =
-        parse_closed_shadow_snapshot(&snapshot, "https://app.example/", &[], None, 1.0).unwrap();
+    let res = parse_closed_shadow_snapshot(&snapshot, "https://app.example/", &[], 1.0).unwrap();
     // Visible button emitted with offset + bounds + collapsed state.
     assert!(res.elements.iter().any(|e| {
         e["role"] == "button"
@@ -235,23 +234,9 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
     assert!(!res.admitted_backend_ids.contains(&93));
     assert!(res.admitted_backend_ids.contains(&41));
 
-    // The query's role narrows the elements, its name does not (ops.rs matches it on masked text). All secrets stay.
-    let filtered = parse_closed_shadow_snapshot(
-        &snapshot,
-        "https://app.example/",
-        &[],
-        Some(&json!({"role": "button", "name": "zebra"})),
-        1.0,
-    )
-    .unwrap();
-    assert_eq!(filtered.elements.len(), 1);
-    assert_eq!(filtered.elements[0]["name"], "Apply Filter");
-    assert!(filtered.secrets.iter().any(|s| s == "LiveS3cr3t!"));
-
     // Sensitive origin emits only offset omitted: closed_shadow, zero secrets, zero admitted ids.
     let fenced =
-        parse_closed_shadow_snapshot(&snapshot, "https://accounts.google.com./", &[], None, 1.0)
-            .unwrap();
+        parse_closed_shadow_snapshot(&snapshot, "https://accounts.google.com./", &[], 1.0).unwrap();
     assert_eq!(fenced.elements.len(), 1);
     assert_eq!(fenced.elements[0]["omitted"], "closed_shadow");
     assert_eq!(

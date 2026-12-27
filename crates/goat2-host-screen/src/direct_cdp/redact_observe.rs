@@ -35,8 +35,8 @@ impl Default for ObserveLimits {
 }
 
 impl ObserveLimits {
-    /// Cuts a finalized observation to lower limits, as [finalize_observation] would have: a query looks through the whole
-    /// page first, then the caller's limits apply to what it found. Returns whether the observation is cut.
+    /// Cuts an observation that was finalized without lower limits to these, as [finalize_observation] does. What the
+    /// caller's limits leave out has been there for the redaction. Returns whether the observation is cut.
     pub(crate) fn cut(&self, observation: &mut Value) -> bool {
         let limits = self;
         let mut truncated = observation["truncated"] == true;

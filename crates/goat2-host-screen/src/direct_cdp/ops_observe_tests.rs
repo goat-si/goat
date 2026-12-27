@@ -216,6 +216,63 @@ async fn a_query_never_tells_whether_a_masked_value_holds_the_guess() {
     page.port.shutdown().await;
 }
 
+/// A secret split over elements is only recognised while all of them are there, so nothing may take some away
+/// before that: what a narrower read returns is what a plain observation delivers.
+#[tokio::test]
+async fn every_narrower_read_returns_rows_of_the_plain_observation() {
+    let body = r#"<input type=password value=zebrafish><div>zebra</div><p>fish</p>
+<button><span>Save</span></button><div id=host></div>
+<script>host.attachShadow({mode: "closed"}).innerHTML = "zebra<button aria-label=fish>x</button>"</script>"#;
+    let Some(page) = Page::open(body).await else {
+        return;
+    };
+    let plain = page.observe().await;
+    assert!(
+        !mentions(&plain, "zebra") && !mentions(&plain, "fish"),
+        "{plain}"
+    );
+    for role in ["generic", "paragraph", "text", "button", "textbox"] {
+        let wanted = |e: &&Value| e["role"].as_str().unwrap().contains(role);
+        let expected: Vec<&Value> = elements(&plain).iter().filter(wanted).collect();
+        let found = page.query(json!({"role": role})).await;
+        assert_eq!(found.iter().collect::<Vec<_>>(), expected, "{role}");
+    }
+    // The other ways to ask for less.
+    for (request, count) in [
+        (json!({"scope": "div"}), 1),
+        (json!({"scope": "p"}), 1),
+        (json!({"interactiveOnly": true}), 3),
+        (json!({"fullPage": false}), elements(&plain).len()),
+        (json!({"limits": {"elements": 2}}), 2),
+    ] {
+        let mut asked = request.clone();
+        asked["op"] = json!("observe");
+        let found = page.op(asked).await;
+        assert_eq!(elements(&found).len(), count, "{request}: {found}");
+        for row in elements(&found) {
+            assert!(elements(&plain).contains(row), "{request}: {row}");
+        }
+    }
+    page.port.shutdown().await;
+}
+
+/// The parts of an editor that cannot be edited are still what a secret editor holds.
+#[tokio::test]
+async fn no_label_is_read_out_of_a_sensitive_editor() {
+    let body = r#"<div contenteditable aria-label=password><span contenteditable=false id=a>sword</span><span>fish</span>
+<label contenteditable=false for=f><b>sword</b></label></div>
+<button aria-labelledby=a>Go</button><input id=f>
+<div contenteditable aria-label=Notes><span contenteditable=false><b id=t>Table tools</b><button aria-labelledby=t>x</button></span></div>"#;
+    let Some(page) = Page::open(body).await else {
+        return;
+    };
+    let seen = page.observe().await;
+    assert!(!mentions(&seen, "sword"), "{seen}");
+    named(&seen, "Go");
+    assert_eq!(named(&seen, "Table tools")["role"], "button");
+    page.port.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_query_reads_the_whole_page_before_the_callers_limits_cut() {
     let body = "<a href=/x>filler words</a>".repeat(60)

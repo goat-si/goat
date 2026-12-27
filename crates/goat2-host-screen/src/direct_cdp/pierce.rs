@@ -305,15 +305,6 @@ fn closed_snapshot_states(
     states
 }
 
-/// The role part of an observe query. Its name and text are matched once secrets are masked (ops.rs): an answer that
-/// depends on raw page text would tell whether a masked value holds the guess.
-fn matches_observe_role(entry: &Value, query: Option<&Value>) -> bool {
-    let wanted = query.and_then(|q| q["role"].as_str()).unwrap_or("").trim();
-    let role = entry["role"].as_str().unwrap_or("");
-    role.to_ascii_lowercase()
-        .contains(&wanted.to_ascii_lowercase())
-}
-
 /// Whether the snapshot's main document holds a closed shadow root.
 fn has_closed_root(snapshot: &Value) -> bool {
     let types = &snapshot["documents"][0]["nodes"]["shadowRootType"]["value"];
@@ -349,7 +340,6 @@ pub(crate) fn parse_closed_shadow_snapshot(
     snapshot: &Value,
     page_url: &str,
     blocked_hosts: &[String],
-    query: Option<&Value>,
     scale: f64,
 ) -> Result<ClosedShadowObserveResult, ()> {
     let strings = snapshot["strings"].as_array().ok_or(())?;
@@ -786,7 +776,7 @@ pub(crate) fn parse_closed_shadow_snapshot(
         field_label_texts.insert(i, labels);
     }
 
-    // Pass 3: emit visible closed-shadow elements (deduplicated, offset-applied, of the query's role).
+    // Pass 3: emit visible closed-shadow elements (deduplicated, offset-applied).
     let mut elements = Vec::new();
     let mut admitted_backend_ids = Vec::new();
     let mut seen_bids = std::collections::HashSet::new();
@@ -992,10 +982,8 @@ pub(crate) fn parse_closed_shadow_snapshot(
         if let Some(bounds) = bounds_at(i) {
             entry["bounds"] = bounds;
         }
-        if matches_observe_role(&entry, query) {
-            elements.push(entry);
-            admitted_backend_ids.push(raw_bid);
-        }
+        elements.push(entry);
+        admitted_backend_ids.push(raw_bid);
     }
 
     Ok(ClosedShadowObserveResult {
@@ -1109,7 +1097,6 @@ pub(crate) async fn closed_shadow_node_center(
 pub(crate) async fn closed_shadow_observe_elements(
     handle: &TabHandle,
     url: &str,
-    query: Option<&Value>,
 ) -> Result<ClosedShadowObserveResult, OpError> {
     let snapshot = handle
         .cdp(
@@ -1126,7 +1113,7 @@ pub(crate) async fn closed_shadow_observe_elements(
     let metrics = handle.cdp("Page.getLayoutMetrics", json!({})).await?;
     let scale = snapshot_scale(&metrics).ok_or(OpError::Failed)?;
     let policy = (handle.browser.policy)();
-    parse_closed_shadow_snapshot(&snapshot, url, &policy.blocked_hosts, query, scale)
+    parse_closed_shadow_snapshot(&snapshot, url, &policy.blocked_hosts, scale)
         .map_err(|()| OpError::Failed)
 }
 

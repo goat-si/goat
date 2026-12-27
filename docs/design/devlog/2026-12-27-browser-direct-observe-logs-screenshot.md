@@ -16,12 +16,16 @@ Baseline `b647ab1ddfa` (2026-12-27). Observed there with the new tests, each red
   dropped transparent native inputs and visible children of hidden elements, and never reported `occluded`.
 - `sinceTimestampMs` was accepted and ignored. Canceled requests were logged as failures.
 - Text drawn as dots was unmasked where its element has no box of its own (`display: contents`) or it paints outside it.
+- Review round 1 found that a role query dropped rows before redaction, so half of a password split over two elements came
+  back unmasked. `scope`, `interactiveOnly`, `fullPage: false` and a lower element limit did the same.
+- Review round 1 found that `aria-labelledby` could read the uneditable part of a sensitive editor into a button's name.
 - Found on the way: text that sits directly in an open shadow root was never collected, so a card number there was
   visible in a screenshot. Fixed in the same collector.
 
 ## Decisions
-- Name and text of a query are compared with the finalized observation only, with the desktop's rule
-  (`filterObservationByQuery`). The caller's element and text limits apply after the query.
+- Every observation is read to the default cap and redacted whole. Filters, the query (with the desktop's rule,
+  `filterObservationByQuery`) and the caller's limits take rows away after that. The page and the closed shadow reader no
+  longer see the query, so a role query on a page past 4,096 elements finds what is among the first 4,096 and says it is cut.
 - Closed shadow boxes need the scale of `Page.getLayoutMetrics`. Without it the observation is refused: a wrong box
   would send a click elsewhere. Pages without a closed root never ask for it.
 - An attached Chrome tab does not get `Runtime.enable`. The page can see it, no history can mask what was logged before,

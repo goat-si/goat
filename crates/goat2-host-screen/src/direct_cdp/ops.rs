@@ -16,6 +16,7 @@ use super::redact;
 use super::scripts;
 use super::tab::{OpError, TabHandle, attach_dialog_location};
 use serde_json::{Map, Value, json};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -186,21 +187,19 @@ async fn observe_value_filtered(
         .with_tab(|t| (t.tab_ref(), t.surface_generation, t.dialog.clone()))
         .ok_or(OpError::Closed)?;
     let has_filters = filters.interactive_only || filters.viewport_only || filters.scope.is_some();
-    // When post-walk filters or a query are active, collect up to the default cap first so caller-lowered
-    // maxElements applies AFTER scope/interactiveOnly/fullPage/query filtering (parity with Desktop).
-    let walk_cap = if has_filters || query.is_some() {
-        redact::lower_limits(None).max_elements
-    } else {
-        limits.max_elements
+    // Everything is read up to the default cap and redacted before anything is taken away: a secret split over elements is
+    // only recognised while all of them are there. The filters, the query and the caller's limits come after.
+    let whole = redact::ObserveLimits {
+        max_text_chars: usize::MAX,
+        ..redact::lower_limits(None)
     };
+    let walk_cap = whole.max_elements;
+    let mut kept = None;
     let mut dialog = initial_dialog;
     let mut raw = if let Some(d) = &dialog {
         dialog_only_raw(d)
     } else {
-        let mut opts = json!({"maxElements": walk_cap});
-        if let Some(query) = query {
-            opts["query"] = query.clone();
-        }
+        let opts = json!({"maxElements": walk_cap});
         match race_with_dialog(handle, handle.call_world(scripts::OBSERVE_FN, &[opts])).await? {
             Some(v) => v,
             None => {
@@ -238,7 +237,7 @@ async fn observe_value_filtered(
             let raw_url = raw["url"].as_str().unwrap_or("").to_owned();
             match race_with_dialog(
                 handle,
-                super::pierce::closed_shadow_observe_elements(handle, &raw_url, query),
+                super::pierce::closed_shadow_observe_elements(handle, &raw_url),
             )
             .await?
             {
@@ -267,7 +266,7 @@ async fn observe_value_filtered(
         // A scope selects within the main document, which no cross-origin frame is part of.
         if !interrupted_by_dialog && filters.scope.is_none() {
             let merged = race_with_dialog(handle, async {
-                Ok(super::oopif::merge_frames(handle, &mut raw, query, walk_cap).await)
+                Ok(super::oopif::merge_frames(handle, &mut raw, None, walk_cap).await)
             })
             .await?;
             match merged {
@@ -275,13 +274,11 @@ async fn observe_value_filtered(
                 None => interrupted_by_dialog = true,
             }
         }
-        if !interrupted_by_dialog
-            && has_filters
-            && race_with_dialog(handle, apply_observe_filters(handle, &mut raw, filters))
-                .await?
-                .is_none()
-        {
-            interrupted_by_dialog = true;
+        if !interrupted_by_dialog && has_filters {
+            kept = race_with_dialog(handle, filtered_ids(handle, &raw, filters)).await?;
+            interrupted_by_dialog = kept.is_none();
+            // The walk's own cap counts elements the filters may not even ask for.
+            raw["omittedCap"] = json!(0);
         }
         if interrupted_by_dialog {
             let Some(d) = handle.with_tab(|t| t.dialog.clone()).flatten() else {
@@ -296,17 +293,14 @@ async fn observe_value_filtered(
     {
         secrets.sensitive_values.extend(seen);
     }
-    let whole = redact::ObserveLimits {
-        max_text_chars: usize::MAX,
-        ..redact::lower_limits(None)
-    };
-    let first_limits = if query.is_some() { &whole } else { limits };
-    let (mut observation, mut truncated) =
-        redact::finalize_observation(&raw, first_limits, &secrets);
+    let (mut observation, _) = redact::finalize_observation(&raw, &whole, &secrets);
+    if let Some(kept) = &kept {
+        keep_elements(&mut observation, kept);
+    }
     if let Some(query) = query {
         filter_observation_by_query(&mut observation, query);
-        truncated = limits.cut(&mut observation);
     }
+    let truncated = limits.cut(&mut observation);
     if let Value::Object(map) = &mut observation {
         map.insert("ref".into(), tab_ref);
         map.insert("surfaceGeneration".into(), json!(surface));
@@ -450,19 +444,16 @@ fn is_interactive_element(el: &Value) -> bool {
     )
 }
 
-async fn apply_observe_filters(
+/// The ids of the elements the filters let through.
+async fn filtered_ids(
     handle: &TabHandle,
-    raw: &mut Value,
+    raw: &Value,
     filters: &ObserveFilters<'_>,
-) -> Result<(), OpError> {
-    let Some(arr) = raw.get_mut("elements").and_then(Value::as_array_mut) else {
-        return Ok(());
-    };
-    let in_scope: Option<std::collections::HashSet<u64>> = if let Some(selector) = filters.scope {
-        let candidate_ids: Vec<u64> = arr
-            .iter()
-            .filter_map(|el| el["backendNodeId"].as_u64())
-            .collect();
+) -> Result<HashSet<u64>, OpError> {
+    let all = raw["elements"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let id_of = |el: &Value| el["backendNodeId"].as_u64();
+    let in_scope: Option<HashSet<u64>> = if let Some(selector) = filters.scope {
+        let candidate_ids: Vec<u64> = all.iter().filter_map(id_of).collect();
         match handle
             .call_world(
                 FILTER_IDS_IN_SCOPE_FN,
@@ -476,32 +467,46 @@ async fn apply_observe_filters(
     } else {
         None
     };
-    arr.retain(|el| {
-        if let Some(ref allowed) = in_scope
-            && !el["backendNodeId"]
+    let is_offscreen = |el: &Value| {
+        let states = el["states"].as_array();
+        states.is_some_and(|s| s.iter().any(|v| v.as_str() == Some("offscreen")))
+    };
+    Ok(all
+        .iter()
+        .filter(|el| !filters.interactive_only || is_interactive_element(el))
+        .filter(|el| !filters.viewport_only || !is_offscreen(el))
+        .filter_map(id_of)
+        .filter(|id| in_scope.as_ref().is_none_or(|allowed| allowed.contains(id)))
+        .collect())
+}
+
+/// Drops every other element, and what the observation counted as omitted for it.
+fn keep_elements(observation: &mut Value, kept: &HashSet<u64>) {
+    let mut dropped: Vec<String> = Vec::new();
+    if let Some(elements) = observation["elements"].as_array_mut() {
+        elements.retain(|el| {
+            let keep = el["backendNodeId"]
                 .as_u64()
-                .is_some_and(|id| allowed.contains(&id))
-        {
-            return false;
-        }
-        if filters.interactive_only && !is_interactive_element(el) {
-            return false;
-        }
-        if filters.viewport_only
-            && el["states"]
-                .as_array()
-                .is_some_and(|s| s.iter().any(|v| v.as_str() == Some("offscreen")))
-        {
-            return false;
-        }
-        true
-    });
-    // Pre-filter omittedCap reflects elements dropped outside the requested filter; finalize_observation
-    // will still count any post-filter elements exceeding limits.max_elements.
-    if filters.scope.is_some() || filters.interactive_only || filters.viewport_only {
-        raw["omittedCap"] = json!(0);
+                .is_some_and(|id| kept.contains(&id));
+            if !keep && let Some(reason) = el["omitted"].as_str() {
+                dropped.push(reason.to_owned());
+            }
+            keep
+        });
     }
-    Ok(())
+    let omitted = &mut observation["omitted"];
+    for reason in dropped {
+        let total = omitted["total"].as_u64().unwrap_or(0);
+        omitted["total"] = json!(total.saturating_sub(1));
+        match omitted["byReason"][&reason].as_u64() {
+            Some(count) if count > 1 => omitted["byReason"][&reason] = json!(count - 1),
+            _ => {
+                if let Some(reasons) = omitted["byReason"].as_object_mut() {
+                    reasons.remove(&reason);
+                }
+            }
+        }
+    }
 }
 
 fn parse_scope_selector(raw_scope: Option<&Value>) -> Result<Option<&str>, Value> {

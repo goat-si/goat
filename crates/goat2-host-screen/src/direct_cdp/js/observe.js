@@ -143,6 +143,15 @@
   function rawText(node) {
     return squash(node.textContent);
   }
+  // Whether node is part of what a sensitive editor holds. Its parts that cannot be edited count too.
+  function isInSensitiveEditor(node) {
+    for (var up = node.parentElement; up; up = up.parentElement) {
+      if (up.isContentEditable !== true) continue;
+      var info = fieldInfo(up, frame.win.getComputedStyle(up));
+      if (info && info.sensitive) return true;
+    }
+    return false;
+  }
   // The text a person sees in root, without what its fields hold. A label that is hidden as a whole still names what
   // points at it, so everything in a hidden root counts.
   function visibleText(root) {
@@ -206,7 +215,10 @@
     return texts.join(" ");
   }
 
-  // textOf reads one label: rawText to judge a field (a hidden word also tells what it holds), visibleText to name it.
+  function labelText(label) {
+    return isInSensitiveEditor(label) ? "" : visibleText(label);
+  }
+  // textOf reads one label: rawText to judge a field (a hidden word also tells what it holds), labelText to name it.
   function allLabelTextsForInput(el, textOf) {
     var collected = [];
     function collect(text) {
@@ -236,13 +248,13 @@
   }
 
   function labelForInput(el) {
-    var all = allLabelTextsForInput(el, visibleText);
+    var all = allLabelTextsForInput(el, labelText);
     return all.length > 0 ? all[0] : "";
   }
 
   // The name of an element that is no field.
   function nameOf(el, tag, role) {
-    var name = labelledByText(el, visibleText) || (el.getAttribute("aria-label") || "").trim();
+    var name = labelledByText(el, labelText) || (el.getAttribute("aria-label") || "").trim();
     if (!name && tag === "IMG") name = (el.getAttribute("alt") || "").trim();
     if (!name && (role === "button" || role === "link" || role === "heading")) {
       name = visibleText(el) || (el.shadowRoot ? visibleText(el.shadowRoot) : "");
@@ -482,14 +494,8 @@
   }
 
   var maxElements = opts.maxElements || 4096;
-  // observe({ query }): the role part is matched here, so elements of other roles never leave the page.
-  // Name and text are matched only after secret redaction (ops.rs filter_observation_by_query):
-  // matching raw page text here would tell a caller whether a redacted value contains a guess.
-  var query = opts && opts.query && typeof opts.query === "object" ? opts.query : null;
-  var qRole = query && typeof query.role === "string" && query.role.trim() ? query.role.trim().toLowerCase() : null;
-  function matchesQuery(entry) {
-    return qRole === null || String(entry.role || "").toLowerCase().indexOf(qRole) !== -1;
-  }
+  // A query is not looked at here (ops.rs filter_observation_by_query): a secret split over elements is only
+  // recognised while all of them are there, and matching raw text would tell whether a hidden value holds the guess.
   function numberOpt(value, fallback) {
     return typeof value === "number" && isFinite(value) ? value : fallback;
   }
@@ -613,7 +619,6 @@
           text: slottedText
         };
         if (textBounds) textEntry.bounds = textBounds;
-        if (!matchesQuery(textEntry)) return;
         if (elements.length >= maxElements) {
           omittedCap += 1;
           return;
@@ -712,7 +717,7 @@
         !isInteractive && role === "generic" && ownText !== "" && namesById.get(composedParentId(current, parentId)) === ownText;
 
       if (!inField && !hiddenSelf && !repeatsParent && (isInteractive || ownText)) {
-        if (!query && elements.length >= maxElements) {
+        if (elements.length >= maxElements) {
           omittedCap += 1;
         } else {
           var backendNodeId = getOrAssignId(current);
@@ -749,15 +754,9 @@
             if (tag === "A" && current.href) entry.href = current.href;
           }
 
-          if (matchesQuery(entry)) {
-            if (elements.length >= maxElements) {
-              omittedCap += 1;
-            } else {
-              elements.push(entry);
-              nextParentId = backendNodeId;
-              if (entry.name) namesById.set(backendNodeId, entry.name);
-            }
-          }
+          elements.push(entry);
+          nextParentId = backendNodeId;
+          if (entry.name) namesById.set(backendNodeId, entry.name);
         }
       }
 
