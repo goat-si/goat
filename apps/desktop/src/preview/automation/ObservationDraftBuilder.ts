@@ -686,6 +686,7 @@ export function buildObservationDraft(input: {
       url: top ? str(top.documentURL) : "",
       title: input.title,
       ...(detectedPdf ? { contentType: "application/pdf" as const } : {}),
+      ...(top?.scrollOffsetX !== undefined && top.scrollOffsetY !== undefined ? { scroll: { x: top.scrollOffsetX, y: top.scrollOffsetY } } : {}),
       frames,
       elements,
       ...(omittedCap > 0 ? { omittedCap } : {}),

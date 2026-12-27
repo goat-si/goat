@@ -8,7 +8,7 @@ use super::observation::repeated_children;
 use base64::Engine as _;
 use image::{Rgba, RgbaImage};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Most boxes drawn on one image.
 const MAX_MARKS: usize = 300;
@@ -63,15 +63,34 @@ fn shown_area(shot: &Value, raw: &Value, css_width: f64, css_height: f64) -> Css
     }
 }
 
-fn is_offscreen(element: &Value) -> bool {
+fn has_state(element: &Value, wanted: &str) -> bool {
     let states = element["states"].as_array();
-    states.is_some_and(|states| states.iter().any(|state| state == "offscreen"))
+    states.is_some_and(|states| states.iter().any(|state| state == wanted))
+}
+
+/// The layout viewport in the coordinates of the bounds: the backends judge what is off screen by it. None when a
+/// zoomed capture gives only the visual viewport's size, as the direct browser's does.
+fn layout_viewport(shot: &Value, raw: &Value, css_width: f64, css_height: f64) -> Option<CssBox> {
+    let scroll = raw.get("scroll");
+    let (width, height) = match zoomed_width(shot) {
+        None => (css_width, css_height),
+        Some(visual_width) => (
+            positive(Some(shot), "cssWidth").filter(|width| *width > visual_width + 1.0)?,
+            positive(Some(shot), "cssHeight")?,
+        ),
+    };
+    Some(CssBox {
+        x: finite(scroll, "x").unwrap_or(0.0),
+        y: finite(scroll, "y").unwrap_or(0.0),
+        width,
+        height,
+    })
 }
 
 /// Whether the boxes cannot be placed on the picture. The backends name the elements that are off screen from the real
-/// scroll position; a box that says otherwise counts from another corner than `area`. Only the main frame is judged,
-/// whose elements only the viewport hides.
-fn contradicts_picture(raw: &Value, area: CssBox, zoomed: bool) -> bool {
+/// scroll position; a box that says otherwise counts from another corner than `picture`. Only the main frame is
+/// judged, whose elements only the viewport hides.
+fn contradicts_picture(raw: &Value, picture: CssBox, layout: Option<CssBox>) -> bool {
     // A scrollbar may count as part of the picture, and boxes are rounded.
     const SCROLLBAR: f64 = 20.0;
     const ROUNDING: f64 = 2.0;
@@ -89,27 +108,24 @@ fn contradicts_picture(raw: &Value, area: CssBox, zoomed: bool) -> bool {
         let Some(b) = bounds_of(element).filter(|b| b.width > 0.0 && b.height > 0.0) else {
             continue;
         };
-        let (left, top) = (b.x - area.x, b.y - area.y);
-        let (right, bottom) = (left + b.width, top + b.height);
-        if is_offscreen(element) {
+        if has_state(element, "offscreen") {
             names_offscreen = true;
-            if right > ROUNDING
-                && bottom > ROUNDING
-                && left < area.width - SCROLLBAR
-                && top < area.height - SCROLLBAR
+            if b.x + b.width > picture.x + ROUNDING
+                && b.y + b.height > picture.y + ROUNDING
+                && b.x < picture.x + picture.width - SCROLLBAR
+                && b.y < picture.y + picture.height - SCROLLBAR
             {
                 return true;
             }
-        } else {
-            visible_outside |= right < -ROUNDING
-                || bottom < -ROUNDING
-                || left > area.width + SCROLLBAR
-                || top > area.height + SCROLLBAR;
+        } else if let Some(layout) = layout {
+            visible_outside |= b.x + b.width < layout.x - ROUNDING
+                || b.y + b.height < layout.y - ROUNDING
+                || b.x > layout.x + layout.width + SCROLLBAR
+                || b.y > layout.y + layout.height + SCROLLBAR;
         }
     }
-    // A zoomed picture shows less than the viewport the backend judged by, and a backend that names no element off
-    // screen may not have judged at all.
-    visible_outside && names_offscreen && !zoomed
+    // A backend that names no element off screen may not have judged at all.
+    visible_outside && names_offscreen
 }
 
 fn bounds_of(element: &Value) -> Option<CssBox> {
@@ -122,31 +138,51 @@ fn bounds_of(element: &Value) -> Option<CssBox> {
     })
 }
 
+/// The common part of two boxes; one side is not positive when there is none.
+fn overlap(a: CssBox, b: CssBox) -> CssBox {
+    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+    CssBox {
+        x,
+        y,
+        width: (a.x + a.width).min(b.x + b.width) - x,
+        height: (a.y + a.height).min(b.y + b.height) - y,
+    }
+}
+
 /// The boxes of a raw desktop observation's elements inside `area`, counted from its corner and numbered as a
-/// full observation numbers them (element i is [i + 1]). Omitted and unbounded elements, those off screen, and
-/// children the observation leaves out get no box.
+/// full observation numbers them (element i is [i + 1]). Omitted and unbounded elements, those off screen or covered,
+/// and children the observation leaves out get no box. A box is cut to its frame where the frame's box is known.
 fn marks_of(raw: &Value, area: CssBox) -> Vec<(usize, CssBox)> {
     let mut marks = Vec::new();
     let elements = raw["elements"].as_array().map_or(&[][..], Vec::as_slice);
     let repeated = repeated_children(elements);
+    let frames: HashMap<&str, CssBox> = raw["frames"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|frame| Some((frame["frameId"].as_str()?, bounds_of(frame)?)))
+        .collect();
     for (i, element) in elements.iter().enumerate() {
-        if repeated[i] || element.get("omitted").is_some() || is_offscreen(element) {
+        if repeated[i]
+            || element.get("omitted").is_some()
+            || has_state(element, "offscreen")
+            || has_state(element, "occluded")
+        {
             continue;
         }
-        let Some(CssBox {
+        let Some(bounds) = bounds_of(element) else {
+            continue;
+        };
+        // The part of the box on the picture.
+        let frame = element["frameId"].as_str().and_then(|id| frames.get(id));
+        let part = frame.map_or(bounds, |frame| overlap(bounds, *frame));
+        let CssBox {
             x,
             y,
             width,
             height,
-        }) = bounds_of(element)
-        else {
-            continue;
-        };
-        // The part of the box on the picture.
-        let (left, top) = (x - area.x, y - area.y);
-        let (x, y) = (left.max(0.0), top.max(0.0));
-        let width = (left + width).min(area.width) - x;
-        let height = (top + height).min(area.height) - y;
+        } = overlap(part, area);
+        let (x, y) = (x - area.x, y - area.y);
         if width < 2.0 || height < 2.0 {
             continue;
         }
@@ -269,7 +305,8 @@ impl Annotation {
         let css_height =
             positive(Some(shot), "cssHeight").unwrap_or(f64::from(img.height()) / scale);
         let area = shown_area(shot, raw_observation, css_width, css_height);
-        if contradicts_picture(raw_observation, area, zoomed_width(shot).is_some()) {
+        let layout = layout_viewport(shot, raw_observation, css_width, css_height);
+        if contradicts_picture(raw_observation, area, layout) {
             return None;
         }
         let marks = marks_of(raw_observation, area);
@@ -552,6 +589,56 @@ mod tests {
                 "{elements}"
             );
         }
+    }
+
+    /// The desktop also gives the layout viewport's size when the page is zoomed, and the backend judged by that one.
+    #[test]
+    fn a_zoomed_desktop_page_is_judged_by_its_layout_viewport() {
+        let shot = |css_width: u32, css_height: u32| {
+            json!({
+                "base64": png(800, 600), "mimeType": "image/png", "cssWidth": css_width, "cssHeight": css_height,
+                "visualViewport": {"offsetX": 0, "offsetY": 0, "width": 200, "height": 150, "scale": 2},
+            })
+        };
+        let page = |visible_y: u32| {
+            json!({"frames": [{"frameId": "f", "parentFrameId": null}], "elements": [
+                {"frameId": "f", "role": "button", "bounds": {"x": 10, "y": 20, "width": 80, "height": 30}},
+                {"frameId": "f", "role": "button", "bounds": {"x": 10, "y": visible_y, "width": 80, "height": 30}},
+                {"frameId": "f", "role": "button", "states": ["offscreen"], "bounds": {"x": 10, "y": 2000, "width": 80, "height": 30}},
+            ]})
+        };
+        // On screen, yet below the 300 pixels of the layout viewport: the page is scrolled.
+        assert!(annotate_shot(&shot(400, 300), &page(340)).is_none());
+        // Below the picture but inside the layout viewport: only zoomed.
+        assert!(annotate_shot(&shot(400, 300), &page(240)).is_some());
+        // The direct browser gives the visual viewport's size only, so there is nothing to judge by.
+        assert!(annotate_shot(&shot(200, 150), &page(240)).is_some());
+    }
+
+    /// What the picture shows at a covered element, or outside the frame an element belongs to, is something else.
+    #[test]
+    fn covered_elements_and_parts_outside_their_frame_get_no_box() {
+        let shot = json!({"base64": png(400, 300), "mimeType": "image/png", "cssWidth": 400, "cssHeight": 300});
+        let raw = json!({
+            "scroll": {"x": 0, "y": 1000},
+            "frames": [
+                {"frameId": "f", "parentFrameId": null},
+                {"frameId": "g", "parentFrameId": "f", "bounds": {"x": 100, "y": 1050, "width": 200, "height": 100}},
+            ],
+            "elements": [
+                {"frameId": "f", "role": "button", "states": ["occluded"], "bounds": {"x": 10, "y": 1020, "width": 80, "height": 30}},
+                {"frameId": "g", "role": "button", "bounds": {"x": 110, "y": 1060, "width": 80, "height": 30}},
+                {"frameId": "g", "role": "button", "bounds": {"x": 110, "y": 1130, "width": 80, "height": 50}},
+                {"frameId": "g", "role": "button", "bounds": {"x": 110, "y": 1200, "width": 80, "height": 30}},
+            ]
+        });
+        assert_eq!(
+            boxes(&shot, &raw),
+            json!([
+                {"n": 2, "box": {"x": 110.0, "y": 60.0, "width": 80.0, "height": 30.0}},
+                {"n": 3, "box": {"x": 110.0, "y": 130.0, "width": 80.0, "height": 20.0}}
+            ])
+        );
     }
 
     /// A child the observation leaves out has no number to click, so it gets no box either.
