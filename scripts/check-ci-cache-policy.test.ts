@@ -508,7 +508,7 @@ NodeTest.test("jobs that can run self-hosted use the pnpm, Go and generic GitHub
       const runsOn = /\n    runs-on: (.+)\n/.exec(jobBlock)?.[1] ?? "";
       if (!/self-hosted|lidge|mac-studio/.test(runsOn)) continue;
       for (const step of parseStepBlocks(jobBlock)) {
-        const action = /uses: (actions\/(?:setup-node|setup-go|cache(?:\/\w+)?))@/.exec(step)?.[1];
+        const action = /uses: (actions\/(?:setup-node|cache(?:\/\w+)?))@/.exec(step)?.[1];
         if (!action) continue;
         const label = file + ":" + jobId + " " + action;
         audited.push(label);
@@ -517,16 +517,14 @@ NodeTest.test("jobs that can run self-hosted use the pnpm, Go and generic GitHub
           continue;
         }
         const cache = /\n          cache: (.+)/.exec(step)?.[1]?.trim();
-        // setup-node caches nothing unless asked. setup-go caches unless told not to.
-        if (cache === undefined && action === "actions/setup-node") continue;
-        NodeAssert.ok(cache, label + " needs an explicit cache input");
+        // setup-node caches nothing unless asked.
+        if (cache === undefined) continue;
         NodeAssert.ok(cache === "false" || /^\$\{\{ runner\.environment == 'github-hosted'(?: && [^|]+)?(?: && 'pnpm' \|\| '')? \}\}$/.test(cache), label + " cache: " + cache);
       }
     }
   }
-  for (const label of ["goat2-release.yml:desktop_other actions/setup-node", "goat2-release.yml:desktop_other actions/setup-go"]) {
-    NodeAssert.ok(audited.includes(label), label + " was not audited");
-  }
+  const label = "goat2-release.yml:desktop_other actions/setup-node";
+  NodeAssert.ok(audited.includes(label), label + " was not audited");
 });
 
 const CLEANUP_YML = NodePath.join(WORKFLOWS_DIR, "pr-cache-cleanup.yml");

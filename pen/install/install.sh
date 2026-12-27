@@ -11,8 +11,7 @@ set -eu
 GOAT2_PEN_RELAY="${GOAT2_PEN_RELAY:-__PEN_RELAY__}"
 GOAT2_PEN_RELAYS="${GOAT2_PEN_RELAYS:-__PEN_RELAYS__}"
 VERSION="${GOAT2_PEN_VERSION:-__PEN_VERSION__}"
-# goat2-pen, or goat2-dev-pen for a GOAT 2 (Dev) build: the two never share an executable.
-BIN="__PEN_BIN__"
+BIN=goat2-pen-rust
 JOIN=""
 LOGIN=""
 UP=""
@@ -53,6 +52,10 @@ x86_64 | amd64) arch=amd64 ;;
 aarch64 | arm64) arch=arm64 ;;
 *) echo "install.sh: unsupported CPU $(uname -m)" >&2; exit 1 ;;
 esac
+if [ "$os-$arch" = darwin-amd64 ]; then
+	echo "install.sh: there is no build for Macs with an Intel processor" >&2
+	exit 1
+fi
 
 if command -v sha256sum >/dev/null 2>&1; then
 	sha() { sha256sum "$1" | cut -d' ' -f1; }
@@ -315,15 +318,18 @@ mkdir -p "$HOME/.local/bin"
 gunzip -c "$tmp/$file" >"$tmp/$BIN"
 chmod 0755 "$tmp/$BIN"
 mv "$tmp/$BIN" "$HOME/.local/bin/$BIN"
+# The command people type. A link, so a service it installs starts goat2-pen-rust.
+ln -s "$BIN" "$tmp/goat2-pen"
+mv -f "$tmp/goat2-pen" "$HOME/.local/bin/goat2-pen"
 # The steps below may exec pen, which skips the EXIT trap, so the download goes now.
 rm -rf "$tmp"
 trap - EXIT
 echo "installed $HOME/.local/bin/$BIN ($VERSION)"
-pen="$BIN"
+pen=goat2-pen
 case ":$PATH:" in
 *":$HOME/.local/bin:"*) ;;
 *)
-	pen="$HOME/.local/bin/$BIN"
+	pen="$HOME/.local/bin/goat2-pen"
 	# zsh reads .zshenv (in ZDOTDIR when set) in every shell; bash reads the first of its three login
 	# profiles in a login shell and ~/.bashrc in other interactive ones (a desktop terminal); fish reads
 	# none of these. Positional parameters keep paths with spaces whole under set -f.
@@ -346,15 +352,15 @@ case ":$PATH:" in
 	line='case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac'
 	mark="# added by pen install.sh (GOAT2_PEN_NO_MODIFY_PATH=1 skips this)"
 	if [ "${GOAT2_PEN_NO_MODIFY_PATH:-}" = 1 ]; then
-		echo "add $HOME/.local/bin to your PATH to run $BIN directly"
+		echo "add $HOME/.local/bin to your PATH to run goat2-pen directly"
 	elif [ $# = 0 ]; then
-		echo "add $HOME/.local/bin to your PATH to run $BIN directly (fish: fish_add_path $HOME/.local/bin)"
+		echo "add $HOME/.local/bin to your PATH to run goat2-pen directly (fish: fish_add_path $HOME/.local/bin)"
 	else
 		for profile in "$@"; do
 			if grep -qF "$mark" "$profile" 2>/dev/null || printf '\n%s %s\n' "$line" "$mark" >>"$profile" 2>/dev/null; then
 				echo "added $HOME/.local/bin to your PATH in $profile (new terminals see it)"
 			else
-				echo "could not write $profile: add $HOME/.local/bin to your PATH to run $BIN directly"
+				echo "could not write $profile: add $HOME/.local/bin to your PATH to run goat2-pen directly"
 			fi
 		done
 	fi

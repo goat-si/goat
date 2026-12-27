@@ -12,7 +12,7 @@
 #   changes skip Rust.
 # * Draft PRs (owner or contributor) skip expensive TS/Rust compiles (running only Repo Hygiene + Detect changed areas)
 #   until marked Ready for review (`ready_for_review`) or explicitly opted in via maintainer PR labels (`ci:run`,
-#   `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:pen`, `ci:full`; `ci:mobile` starts only native-ios.yml and native-android.yml).
+#   `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:full`; `ci:mobile` starts only native-ios.yml and native-android.yml).
 # * Pushes to goat2/main (owner, 2026-12-08): a PR squash/merge commit (subject has "(#N)" or starts with "Merge pull
 #   request #") already passed fast CI on its exact head, so every job skips (0 runner seconds). Force pushes and
 #   direct pushes/branch merges run the fast subset. Any other tip run is started by hand (workflow_dispatch).
@@ -26,7 +26,7 @@
 #   release cross-builds (`host_xbuild`) and native builds (`desktop_windows` / `desktop_other`) restore; stable releases restore nothing.
 #   windows-release-cache-refresh.yml dispatches lane=warm-windows-native-cache by itself when that cache is missing or out of date.
 # * PRs batch-squash into goat2; the full suite (Rust lint and 7 test shards, Cross-platform: Windows cross-lint,
-#   Windows unit tests, Windows Pen tests and macOS lint & tests; Pen, Web & Desktop, Web browser) runs only on manual
+#   Windows unit tests, Windows Pen tests and macOS lint & tests; Web & Desktop, Web browser) runs only on manual
 #   workflow_dispatch with lane=full (or one narrower lane / lane=rust-crates + crates=<csv>).
 #   A release needs a green lane=full run on its exact SHA: scripts/goat2-release.ts REQUIRED_CI_JOBS and
 #   goat2-release.yml prepare require those exact job names, which PR runs never emit. Routine: docs/RELEASE.md
@@ -47,10 +47,10 @@ on:
   workflow_dispatch:
     inputs:
       lane:
-        description: "full (every job; what a release needs), rust (with Windows and macOS), windows, macos, web, pen, fast, rust-crates, warm-fast-cache (the caches of the Fast Rust checks), warm-hosted-cache (those and, on goat2, Windows release xbuild + native caches), or warm-windows-native-cache (goat2 native Windows release cache only)"
+        description: "full (every job; what a release needs), rust (with Windows and macOS), windows, macos, web, fast, rust-crates, warm-fast-cache (the caches of the Fast Rust checks), warm-hosted-cache (those and, on goat2, Windows release xbuild + native caches), or warm-windows-native-cache (goat2 native Windows release cache only)"
         type: choice
         default: full
-        options: [full, rust, windows, macos, web, pen, fast, rust-crates, warm-fast-cache, warm-hosted-cache, warm-windows-native-cache]
+        options: [full, rust, windows, macos, web, fast, rust-crates, warm-fast-cache, warm-hosted-cache, warm-windows-native-cache]
       crates:
         description: "Optional comma-separated Rust crates for lane=rust-crates (or lane=fast), e.g. goat2-host-ws,goat2-contracts (ignored for lane=full)"
         type: string
@@ -70,7 +70,7 @@ jobs:
   # Linux jobs except the Rust gate run on the lidge pool (ephemeral JIT runners a scaler creates on the self-hosted `linux` box, one
   # per job, user ghr-goat, own HOME per slot, /opt/lidge-ci/README there) for pushes, manual runs and same-repository
   # pull requests while the repository variable LIDGE_RUNNERS is on; a fork pull request, or LIDGE_RUNNERS off, runs on
-  # ubuntu-latest (the scaler also cancels an untrusted run that asks for lidge). The box keeps pnpm, Go and cargo
+  # ubuntu-latest (the scaler also cancels an untrusted run that asks for lidge). The box keeps pnpm and cargo
   # registry caches in the slot HOME, so the GitHub caches for those are hosted-only. Self-hosted `lidge` Rust jobs
   # also skip Swatinem/rust-cache and instead keep a bounded, slot-local Cargo target dir in `$HOME/.cache/goat-ci-target`
   # (`scripts/ci-lidge-target-cache.sh`) and slot-local xwin cache in `$HOME/.cache/goat-ci/xwin-cache-v0.24.2`, so
@@ -228,12 +228,6 @@ jobs:
       # rust-cache does not restore. Rerun its build script on each fresh runner.
       - name: Refresh ONNX Runtime download
         run: cargo clean -p ort-sys
-
-      # seam_contracts runs the real Go issuer and relay (pen/); hosted images ship a Go, a lidge slot does not.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: pen/go.mod
-          cache: false
 
       # Host integration tests use the repository Node and pnpm toolchain.
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
@@ -436,13 +430,10 @@ jobs:
 
   # Native Windows tests for the Rust Pen host port (coordinator item C-2 in
   # docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md): every test target of the goat2-pen-* crates
-  # (goat2-pen-node's lib tests run here; its daemon integration tests and the G2 mixed-mesh tests are #[cfg(unix)]),
-  # plus the host-switch unit tests in goat2-mesh (pen::impl_select, pen::control, pen::snapshot) and goat2-host-mesh
-  # (pen_dial, pen_node). Lock interop with Go, the user DACL, AF_UNIX control framing and the Go-oracle builds have to
-  # run on Windows itself; Fast Windows Rust check and Windows cross-lint only compile. The Go-backed tests build
-  # goat2-pen and the conformance helpers from this checkout, so Go comes from pen/go.mod; pen/scripts/devsrc.sh (the
-  # t2_go_oracle Dev build) runs through the image's Git for Windows sh, tar and perl. #[cfg(unix)] tests compile out
-  # here and #[ignore]d live tests (multicast, the pen_dial e2e nodes) stay by hand. A branch that changes these crates
+  # (goat2-pen-node's lib tests run here; its daemon integration tests and the G2 mesh tests are #[cfg(unix)]),
+  # plus the unit tests of goat2-mesh's pen module and goat2-host-mesh (pen_dial, pen_node). Lock files, the user DACL and
+  # AF_UNIX control framing have to run on Windows itself; Fast Windows Rust check and Windows cross-lint only compile.
+  # #[cfg(unix)] tests compile out here and #[ignore]d live tests (multicast) stay by hand. A branch that changes these crates
   # gets the same run before merge with `gh workflow run ci.yml --ref <branch> -f lane=windows`.
   windows-pen-tests:
     name: Windows Pen tests
@@ -469,7 +460,7 @@ jobs:
       - name: Exclude build paths from Windows Defender
         shell: pwsh
         run: |
-          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup", "$env:LOCALAPPDATA\go-build", "$env:USERPROFILE\go") | Where-Object { $_ }
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup") | Where-Object { $_ }
           foreach ($p in $paths) {
             try {
               Add-MpPreference -ExclusionPath $p -ErrorAction Stop
@@ -494,20 +485,6 @@ jobs:
           key: windows-pen-tests
           save-if: ${{ github.ref == 'refs/heads/goat2' }}
           cache-on-failure: true
-
-      # The image's own Go may differ from pen/go.mod; the oracle and interop tests must build what the release ships.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: pen/go.mod
-          cache-dependency-path: pen/go.sum
-
-      - name: Check the Go and Git for Windows tools the tests start
-        run: |
-          set -euo pipefail
-          go version
-          for tool in sh tar perl find grep; do
-            command -v "$tool" >/dev/null || { echo "::error::$tool is missing from PATH (pen/scripts/devsrc.sh needs it)"; exit 1; }
-          done
 
       # libtest's own colour stays off, so the "test result: ok. N passed" lines below are plain text.
       - name: Run Pen crate tests
@@ -538,7 +515,7 @@ jobs:
               failed=1
             fi
           }
-          for filter in pen::impl_select pen::control pen::snapshot; do run_filtered goat2-mesh "$filter"; done
+          for filter in pen::control pen::snapshot; do run_filtered goat2-mesh "$filter"; done
           for filter in pen_dial pen_node pen_links::transport::impl_tests; do run_filtered goat2-host-mesh "$filter"; done
           exit "$failed"
 
@@ -654,57 +631,6 @@ jobs:
         run: |
           echo "Windows cross-lint: $WINDOWS_LINT_RESULT; Windows unit tests: $WINDOWS_TESTS_RESULT; Windows Pen tests: $WINDOWS_PEN_TESTS_RESULT; macOS: $MACOS_RESULT"
           [ "$WINDOWS_LINT_RESULT" = success ] && [ "$WINDOWS_TESTS_RESULT" = success ] && [ "$WINDOWS_PEN_TESTS_RESULT" = success ] && [ "$MACOS_RESULT" = success ]
-
-  pen:
-    name: Pen (Go)
-    # Full suite only (see the CI policy at the top).
-    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.lane == 'full' || inputs.lane == 'pen') }}
-    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: pen
-    steps:
-      # Self-hosted only: see "Prepare the lidge slot" above jobs.
-      - name: Prepare the lidge slot
-        if: ${{ runner.environment == 'self-hosted' }}
-        working-directory: ${{ github.workspace }}
-        run: |
-          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-          mkdir -p /tmp/t
-          echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/prepare-runner-env
-        if: ${{ runner.environment == 'self-hosted' }}
-        with:
-          slots: ${{ vars.LIDGE_RUNNER_SLOTS }}
-          cargo-build-jobs: ${{ vars.CI_CARGO_BUILD_JOBS }}
-          rust-test-threads: ${{ vars.CI_RUST_TEST_THREADS }}
-          vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
-          gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
-
-      # Matches go 1.26.0 in pen/go.mod.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: pen/go.mod
-          cache: ${{ runner.environment == 'github-hosted' }}
-          cache-dependency-path: pen/go.sum
-
-      - name: Check Go formatting
-        run: |
-          unformatted="$(gofmt -l .)"
-          if [ -n "$unformatted" ]; then
-            echo "Unformatted Go files in pen/:"
-            printf '%s\n' "$unformatted"
-            exit 1
-          fi
-
-      - name: Run go vet
-        run: go vet ./...
-
-      - name: Run Go tests
-        run: go test -count=1 ./...
 
   web-desktop:
     name: Web & Desktop
@@ -1015,7 +941,7 @@ jobs:
           node --test scripts/release/installer-ed25519.test.ts scripts/release/pen-install-trust.test.ts
           sh scripts/test-install-goat2-server.sh
 
-      # Surface parity gates across the Rust host, Go Pen 2 and Web/Desktop (Node built-ins only, about 1 s;
+      # Surface parity gates across the Rust host, Pen 2 and Web/Desktop (Node built-ins only, about 1 s;
       # docs/design/devlog/2026-12-11-surface-parity-gates.md): shared-core forks, the ClientFrame/HostFrame capability
       # manifest, golden vector registry and exhaustive switches on every event; on a pull request also the paired
       # diff of the merge commit (HEAD^1..HEAD), where a 'Parity-Waiver: <domain>: <reason>' line in a commit message
@@ -1073,33 +999,6 @@ jobs:
           else
             python3 scripts/check-frontend-layers.py
           fi
-
-      # The Go reader of the golden node id vectors (pen/internal/ident/golden_test.go reads its in-module copy) runs
-      # here when a pull request changes them or Pen's id rules; the Pen (Go) jobs are opt-in or full CI only.
-      - name: Detect golden vector changes for Go
-        id: golden_go
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          changed=false
-          if [ "$EVENT_NAME" = "pull_request" ] && git rev-parse --verify -q 'HEAD^1' >/dev/null \
-            && git diff --name-only 'HEAD^1' HEAD -- pen/internal/ident packages/goat2-client/fixtures/golden | grep -q .; then
-            changed=true
-          fi
-          echo "changed=$changed" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: ${{ steps.golden_go.outputs.changed == 'true' }}
-        with:
-          go-version-file: pen/go.mod
-          cache: false
-
-      - name: Golden wire vectors (Go)
-        if: ${{ steps.golden_go.outputs.changed == 'true' }}
-        working-directory: pen
-        run: go test -count=1 ./internal/ident/
 
       # The release script's local gate "web-flat-check" (scripts/goat2-release.ts), run on every push so a release
       # never finds it red: the GOAT 1 lift stays flattened into apps/web/src (no lift folder, v1 alias import or retired
@@ -1163,7 +1062,6 @@ jobs:
       pr_rust_clippy: ${{ steps.detect.outputs.pr_rust_clippy }}
       pr_macos: ${{ steps.detect.outputs.pr_macos }}
       pr_web: ${{ steps.detect.outputs.pr_web }}
-      pr_pen: ${{ steps.detect.outputs.pr_pen }}
       wire: ${{ steps.detect.outputs.wire }}
       golden: ${{ steps.rust_parts.outputs.golden }}
       rust_parts: ${{ steps.rust_parts.outputs.parts }}
@@ -1185,7 +1083,6 @@ jobs:
           HAS_CI_RUST_TEST: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:rust-test') || contains(github.event.pull_request.labels.*.name, 'ci:rust-full') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
           HAS_CI_MACOS: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:macos') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
           HAS_CI_WEB: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:web') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
-          HAS_CI_PEN: ${{ github.event_name == 'pull_request' && (contains(github.event.pull_request.labels.*.name, 'ci:pen') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
           HAS_CI_FULL: ${{ github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         run: |
           set -euo pipefail
@@ -1200,11 +1097,10 @@ jobs:
               echo "pr_rust_clippy=$HAS_CI_RUST_FULL"
               echo "pr_macos=$HAS_CI_MACOS"
               echo "pr_web=$HAS_CI_WEB"
-              echo "pr_pen=$HAS_CI_PEN"
               echo "wire=$5"
               echo "vectors=$6"
             } >> "$GITHUB_OUTPUT"
-            echo "changes: mode=$1 ts=$2 rust=$3 rust_full=$HAS_CI_RUST_FULL rust_deps=$4 wire=$5 vectors=$6 opt-in(rust_test=$HAS_CI_RUST_TEST clippy=$HAS_CI_RUST_FULL macos=$HAS_CI_MACOS web=$HAS_CI_WEB pen=$HAS_CI_PEN)"
+            echo "changes: mode=$1 ts=$2 rust=$3 rust_full=$HAS_CI_RUST_FULL rust_deps=$4 wire=$5 vectors=$6 opt-in(rust_test=$HAS_CI_RUST_TEST clippy=$HAS_CI_RUST_FULL macos=$HAS_CI_MACOS web=$HAS_CI_WEB)"
           }
 
           fail_open() {
@@ -1214,7 +1110,7 @@ jobs:
           }
 
           # Draft PRs skip default TS/Rust compiles unless explicitly opted in via ci:run, ci:rust-full, or ci:full.
-          # Individual slice labels (ci:rust-test, ci:web, ci:pen) still work standalone on a Draft PR!
+          # Individual slice labels (ci:rust-test, ci:web) still work standalone on a Draft PR!
           if [ "$EVENT_NAME" = "pull_request" ] && [ "$IS_DRAFT" = "true" ] && \
              [ "$HAS_CI_RUN" != "true" ] && [ "$HAS_CI_FULL" != "true" ] && [ "$HAS_CI_RUST_FULL" != "true" ]; then
             emit_outputs "draft-skip" "false" "false" "false" "false" "false"
@@ -1534,8 +1430,8 @@ jobs:
 
   # The Rust reader of the golden wire vectors (packages/goat2-client/fixtures/golden/, scripts/surface-parity.json): when
   # goat2-contracts or the vectors change, the host's serde rules must still read every vector the way @goat2/client (Fast
-  # TypeScript checks) and Pen (Repo Hygiene) do. A job of its own, because it compiles goat2-contracts to run it (over two
-  # minutes), which the check jobs do not.
+  # TypeScript checks) does. A job of its own, because it compiles goat2-contracts to run it (over two minutes), which the
+  # check jobs do not.
   fast-rust-golden:
     name: Fast Rust golden vectors
     needs: [changes]
@@ -2056,7 +1952,7 @@ jobs:
           bash scripts/release/build-pen-rust.sh --target "$RUST_TARGET" --version "$VERSION" \
             --out "target/$RUST_TARGET/release/goat2-pen-rust.exe"
 
-  # Maintainer-controlled small opt-in PR slices (labels: ci:rust-test, ci:rust-full, ci:web, ci:pen, ci:full).
+  # Maintainer-controlled small opt-in PR slices (labels: ci:rust-test, ci:rust-full, ci:web, ci:full).
   # Distinct job names from REQUIRED_CI_JOBS so PR runs never satisfy release gates and lane=full skips them cleanly.
   # They run on the lidge pool like the full-suite jobs they mirror (same fork/Dependabot fallback to ubuntu-latest).
   pr-rust-test:
@@ -2124,11 +2020,6 @@ jobs:
         if: ${{ runner.environment == 'self-hosted' }}
         run: bash scripts/ci-lidge-target-cache.sh
 
-      # Crate tests start go and node (fakes, seam fixtures); hosted images ship both, a lidge slot has neither on PATH.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: pen/go.mod
-          cache: false
       # Matches engines.node ("26.12.1") in root package.json (no pnpm cache: a lidge slot keeps its own store).
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -2381,51 +2272,6 @@ jobs:
           part="${SHARD#unit-}"
           pnpm --filter @goat2/web test --shard="${part/-of-//}"
 
-  pr-pen:
-    name: PR Pen (Go) (opt-in)
-    needs: [changes]
-    if: ${{ !failure() && !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.pr_pen == 'true' }}
-    runs-on: ${{ vars.LIDGE_RUNNERS == 'on' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')) && fromJSON('["self-hosted","linux","x64","lidge"]') || 'ubuntu-latest' }}
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: pen
-    steps:
-      # Self-hosted only: see "Prepare the lidge slot" above jobs.
-      - name: Prepare the lidge slot
-        if: ${{ runner.environment == 'self-hosted' }}
-        working-directory: ${{ github.workspace }}
-        run: |
-          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-          mkdir -p /tmp/t
-          echo TMPDIR=/tmp/t >> "$GITHUB_ENV"
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/prepare-runner-env
-        if: ${{ runner.environment == 'self-hosted' }}
-        with:
-          slots: ${{ vars.LIDGE_RUNNER_SLOTS }}
-          cargo-build-jobs: ${{ vars.CI_CARGO_BUILD_JOBS }}
-          rust-test-threads: ${{ vars.CI_RUST_TEST_THREADS }}
-          vitest-max-workers: ${{ vars.CI_VITEST_MAX_WORKERS }}
-          gomaxprocs: ${{ vars.CI_GOMAXPROCS }}
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: pen/go.mod
-          cache: ${{ runner.environment == 'github-hosted' }}
-          cache-dependency-path: pen/go.sum
-
-      - name: Check Go formatting, vet, and tests
-        run: |
-          unformatted="$(gofmt -l .)"
-          if [ -n "$unformatted" ]; then
-            echo "Unformatted Go files in pen/:"
-            printf '%s\n' "$unformatted"
-            exit 1
-          fi
-          go vet ./...
-          go test -count=1 ./...
-
   # Manual small targeted Rust crate slice on any branch (workflow_dispatch lane=rust-crates, crates=a,b).
   # Strictly fail-closed crate validation via scripts/ci-select-rust-crates.py; ignored by lane=full release runs.
   rust-crates:
@@ -2482,11 +2328,6 @@ jobs:
         if: ${{ runner.environment == 'self-hosted' }}
         run: bash scripts/ci-lidge-target-cache.sh
 
-      # Crate tests start go and node (fakes, seam fixtures); hosted images ship both, a lidge slot has neither on PATH.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: pen/go.mod
-          cache: false
       # Matches engines.node ("26.12.1") in root package.json (no pnpm here, so no pnpm cache).
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -2552,7 +2393,7 @@ jobs:
   # was asked for must succeed: skipped fails too.
   ci-pr-gate:
     name: PR Fast Gate
-    needs: [hygiene, changes, fast-typescript, fast-rust, fast-rust-more, fast-rust-golden, fast-windows, fast-windows-more, pr-rust-test, pr-rust-clippy, pr-macos, pr-web, pr-pen, wire-budget]
+    needs: [hygiene, changes, fast-typescript, fast-rust, fast-rust-more, fast-rust-golden, fast-windows, fast-windows-more, pr-rust-test, pr-rust-clippy, pr-macos, pr-web, wire-budget]
     if: ${{ always() && github.event_name == 'pull_request' && !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && (vars.DEPENDABOT_PAUSED == 'true' || (!contains(github.event.pull_request.labels.*.name, 'ci:run') && !contains(github.event.pull_request.labels.*.name, 'ci:full')))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -2573,19 +2414,18 @@ jobs:
           R_PR_RUST_CLIPPY: ${{ needs.pr-rust-clippy.result }}
           R_PR_MACOS: ${{ needs.pr-macos.result }}
           R_PR_WEB: ${{ needs.pr-web.result }}
-          R_PR_PEN: ${{ needs.pr-pen.result }}
           RUST_NEEDED: ${{ needs.changes.outputs.rust }}
           GOLDEN_NEEDED: ${{ needs.changes.outputs.golden }}
           WIRE_NEEDED: ${{ needs.changes.outputs.wire }}
           R_WIRE_BUDGET: ${{ needs.wire-budget.result }}
         run: |
           set -euo pipefail
-          echo "PR Fast Gate (mode=${PR_MODE:-unknown}): hygiene=$R_HYGIENE changes=$R_CHANGES fast-ts=$R_FAST_TS fast-rust=$R_FAST_RUST fast-rust-more=$R_FAST_RUST_MORE fast-rust-golden=$R_FAST_RUST_GOLDEN fast-windows=$R_FAST_WINDOWS fast-windows-more=$R_FAST_WINDOWS_MORE pr-rust-test=$R_PR_RUST_TEST pr-rust-clippy=$R_PR_RUST_CLIPPY pr-macos=$R_PR_MACOS pr-web=$R_PR_WEB pr-pen=$R_PR_PEN wire-budget=$R_WIRE_BUDGET (needed=${WIRE_NEEDED:-false})"
+          echo "PR Fast Gate (mode=${PR_MODE:-unknown}): hygiene=$R_HYGIENE changes=$R_CHANGES fast-ts=$R_FAST_TS fast-rust=$R_FAST_RUST fast-rust-more=$R_FAST_RUST_MORE fast-rust-golden=$R_FAST_RUST_GOLDEN fast-windows=$R_FAST_WINDOWS fast-windows-more=$R_FAST_WINDOWS_MORE pr-rust-test=$R_PR_RUST_TEST pr-rust-clippy=$R_PR_RUST_CLIPPY pr-macos=$R_PR_MACOS pr-web=$R_PR_WEB wire-budget=$R_WIRE_BUDGET (needed=${WIRE_NEEDED:-false})"
           if [ "$R_HYGIENE" != "success" ] || [ "$R_CHANGES" != "success" ]; then
             echo "ERROR: mandatory PR gate job failed (hygiene=$R_HYGIENE, changes=$R_CHANGES)"
             exit 1
           fi
-          for res in "$R_FAST_TS" "$R_FAST_RUST" "$R_FAST_RUST_MORE" "$R_FAST_RUST_GOLDEN" "$R_FAST_WINDOWS" "$R_FAST_WINDOWS_MORE" "$R_PR_RUST_TEST" "$R_PR_RUST_CLIPPY" "$R_PR_MACOS" "$R_PR_WEB" "$R_PR_PEN" "$R_WIRE_BUDGET"; do
+          for res in "$R_FAST_TS" "$R_FAST_RUST" "$R_FAST_RUST_MORE" "$R_FAST_RUST_GOLDEN" "$R_FAST_WINDOWS" "$R_FAST_WINDOWS_MORE" "$R_PR_RUST_TEST" "$R_PR_RUST_CLIPPY" "$R_PR_MACOS" "$R_PR_WEB" "$R_WIRE_BUDGET"; do
             case "$res" in
               success|skipped) ;;
               *)

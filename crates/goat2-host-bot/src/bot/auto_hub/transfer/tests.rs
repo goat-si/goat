@@ -419,6 +419,72 @@ pub(in crate::bot) async fn write_during_copy<T>(
     copy.await
 }
 
+/// Copies go off while a copy is still at receivers that do not answer (#7510). The copy ends, so
+/// `work` does not wait for those receivers, and the revision is released without a certificate.
+pub(in crate::bot::auto_hub) async fn off_during_copy(
+    owner: &Host,
+    receivers: &[&Host],
+    work: impl Future<Output = ()>,
+) {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    let write = owner.bot_runtime().begin_bot_write(owner).await.unwrap();
+    write.finish(owner).await.unwrap();
+    wait_receivers_caught_up(owner, receivers).await;
+    let all_gates = receiver_gates(receivers);
+    let blocked = lock_gates(&all_gates).await;
+    let copying = tick(owner);
+    tokio::pin!(copying);
+    tokio::select! {
+        result = &mut copying => panic!("copy finished despite blocked receivers: {result:?}"),
+        result = timeout(Duration::from_secs(15), wait_any_offered(&all_gates)) => result.expect("copy offered"),
+    }
+    super::super::tests::replicate(owner, false);
+    let (ended, ()) = tokio::join!(copying, work);
+    ended.expect("a copy nobody wants any more is no failure");
+    tick(owner).await.expect("coordinator pass");
+    let released = View::read(owner).await.unwrap().hub;
+    assert!(released.dirty.is_none() && released.clean.is_none());
+    drop(blocked);
+}
+
+/// Copies go off while a timer claim is being sealed (#7510): its occurrences are put back, and the
+/// next claim fires them without a copy.
+pub(in crate::bot::auto_hub) async fn off_during_claim(owner: &Host, receivers: &[&Host]) {
+    use std::time::Duration;
+    use tokio::time::timeout;
+    super::super::tests::clean(owner).await;
+    wait_receivers_caught_up(owner, receivers).await;
+    let all_gates = receiver_gates(receivers);
+    let blocked = lock_gates(&all_gates).await;
+    let (mut claims, mut released) = (0, Vec::new());
+    {
+        let mut claim = || claims += 1;
+        let mut release = |why: &str| released.push(why.to_owned());
+        let sealing = claim_timers(owner, &mut claim, &mut release);
+        tokio::pin!(sealing);
+        tokio::select! {
+            result = &mut sealing => panic!("timer sealed despite blocked receiver: {result:?}"),
+            result = timeout(Duration::from_secs(15), wait_any_offered(&all_gates)) => result.unwrap(),
+        }
+        super::super::tests::replicate(owner, false);
+        let ended = timeout(Duration::from_secs(5), sealing).await;
+        ended
+            .expect("a claim waited for a copy nobody wants")
+            .expect_err("an unsealed claim must not fire");
+    }
+    assert_eq!((claims, released.len()), (1, 1));
+    claim_timers(owner, &mut || claims += 1, &mut |why| {
+        panic!("released: {why}")
+    })
+    .await
+    .expect("the next claim needs no copy");
+    assert_eq!(claims, 2);
+    let hub = View::read(owner).await.unwrap().hub;
+    assert!(hub.dirty.is_none() && hub.clean.is_none());
+    drop(blocked);
+}
+
 /// Copies the pending revision to a receiver that does not answer and to a healthy one. The healthy
 /// one gets the whole copy meanwhile, and the stalled one gives up its own copy after a bound.
 pub(in crate::bot::auto_hub) async fn stalled_receiver(

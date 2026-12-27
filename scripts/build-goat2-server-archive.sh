@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds the GOAT 2 server core archive for this Linux machine, the same archive the release ships
 # (goat2-host-linux-<arch>.tar.gz: goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell, the sandbox launcher
-# goat2-sandbox-exec, the Pen 2 nodes goat2-pen and goat2-pen-rust, the engine helper, the pinned Node it runs on and
-# herdr-core hc), writes SHA256SUMS beside it and verifies it. Needs go (pen/go.mod) for goat2-pen. goat2-pen-rust is built with this machine's glibc (the release builds
+# goat2-sandbox-exec, the Pen 2 node goat2-pen-rust and its copy goat2-pen, the engine helper, the pinned Node it runs
+# on and herdr-core hc), writes SHA256SUMS beside it and verifies it. goat2-pen-rust is built with this machine's glibc (the release builds
 # it against glibc 2.28 with cargo zigbuild), so the archive runs here and on newer systems.
 # For fleet and dev installs: the cc fleet's 0.0.0+03ad00b6949b install was a hand-made tarball of goat2 and goat2-host
 # only, so those hosts had no sidecars, helpers or hc. Install the result with:
@@ -33,8 +33,8 @@ done
 PUBLIC_KEY_FILE="$(cd "$(dirname "$PUBLIC_KEY_FILE")" && pwd)/$(basename "$PUBLIC_KEY_FILE")"
 [[ "$(uname -s)" == Linux ]] || { echo "build-goat2-server-archive: Linux only (macOS builds come from the release)" >&2; exit 1; }
 case "$(uname -m)" in
-  x86_64|amd64) ARCH=x64; GOARCH=amd64 ;;
-  aarch64|arm64) ARCH=arm64; GOARCH=arm64 ;;
+  x86_64|amd64) ARCH=x64 ;;
+  aarch64|arm64) ARCH=arm64 ;;
   *) echo "unsupported architecture $(uname -m)" >&2; exit 1 ;;
 esac
 cd "$REPO"
@@ -51,10 +51,7 @@ GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked -p goat2-host --feature
 [[ -f target/release/goat2-sandbox-exec ]] || { echo "build-goat2-server-archive: goat2-sandbox-exec was not built: no archive" >&2; exit 1; }
 [[ -f target/release/aside-acp ]] || { echo "build-goat2-server-archive: aside-acp was not built: no archive" >&2; exit 1; }
 
-echo "==> goat2-pen (Pen 2 node, release channel, $VERSION)"
-bash scripts/release/build-pen.sh --goos linux --goarch "$GOARCH" --version "$VERSION" --out target/release/goat2-pen
-
-echo "==> goat2-pen-rust (Rust Pen 2 node, the default; goat2-pen is its fallback, $VERSION)"
+echo "==> goat2-pen-rust (Pen 2 node, release channel, $VERSION)"
 bash scripts/release/build-pen-rust.sh --target host --version "$VERSION" --out target/release/goat2-pen-rust
 
 echo "==> helpers (hoisted, link-free)"

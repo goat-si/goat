@@ -11,7 +11,7 @@ use goat2_engine_api::spawn_guard::{NoConsoleWindow as _, spawn_locked};
 use goat2_pen_store::Home;
 
 use super::{Answer, COMMAND_TIMEOUT, Mode, Os, Sys};
-use crate::verbs::common::{DialAnswer, dial_answer};
+use crate::verbs::common::{DialAnswer, dial_answer, dial_checked, dial_to_stop};
 
 /// `userRuntimeRoot`.
 const USER_RUNTIME_ROOT: &str = "/run/user";
@@ -110,11 +110,7 @@ pub(super) fn user_bus_dir(xdg: Option<&str>, root: &Path, uid: &str) -> Option<
     dir.join("bus").exists().then_some(dir)
 }
 
-/// `exePath`: this binary, links resolved.
-pub(super) fn exe_path() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    Ok(std::fs::canonicalize(&exe).unwrap_or(exe))
-}
+pub(super) use goat2_pen_node::dashboard::sshconfig::exe_path;
 
 /// Whether `name` is an executable file in PATH (Go's exec.LookPath for launchctl).
 fn in_path(name: &str) -> bool {
@@ -186,7 +182,13 @@ impl Sys for System {
         req: &serde_json::Value,
         within: Duration,
     ) -> Result<serde_json::Value, String> {
-        crate::verbs::revoke::call(home, req, Some(within)).map_err(|e| e.text())
+        // only down's stop may reach a Go daemon
+        let dial = if req["op"] == "stop" {
+            dial_to_stop
+        } else {
+            dial_checked
+        };
+        crate::verbs::revoke::call_on(dial(home), req, Some(within)).map_err(|e| e.text())
     }
     fn now(&self) -> Instant {
         Instant::now()

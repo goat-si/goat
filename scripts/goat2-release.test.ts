@@ -762,7 +762,7 @@ NodeTest.test("validateReleaseGates rejects a green fast-only push run and point
     () => validateReleaseGates({ sha: TARGET_SHA, channel: "nightly", dryRun: false }, fastOnly.ports),
     (error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
-      NodeAssert.match(message, /missing passing required job\(s\): Rust, Cross-platform, Pen \(Go\), Web & Desktop, Web browser\./);
+      NodeAssert.match(message, /missing passing required job\(s\): Rust, Cross-platform, Web & Desktop, Web browser\./);
       NodeAssert.ok(message.includes(FULL_CI_HINT), message);
       NodeAssert.match(message, /scripts\/ci-full\.sh/);
       return true;

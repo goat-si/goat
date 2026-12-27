@@ -1,0 +1,857 @@
+{
+  "lifecycle": {
+    "given": "c02d437ce4813ef733b0c62a6f00ddcb58d94d0407e3e73ccf5b8236988c1e93",
+    "go": [
+      [],
+      [
+        "uplink: open 1"
+      ],
+      [
+        "uplink: open 2"
+      ],
+      [
+        "uplink: open 3"
+      ],
+      [
+        "tunnel 0: data 10 \"hello-10\""
+      ],
+      [
+        "tunnel 0: data 20 \"hello-20\""
+      ],
+      [
+        "tunnel 0: data 30 \"hello-30\""
+      ],
+      [
+        "uplink: data 1 \"from-10\""
+      ],
+      [
+        "uplink: data 2 \"from-20\""
+      ],
+      [
+        "uplink: data 1 50000 bytes 11df3c25b530ef132d263ad41defc2693257ab5ccf5ac29db2abfd257a5448b5"
+      ],
+      [
+        "tunnel 0: data 30 50000 bytes b9e11990922adb72d60c1d50e12bc8f575f4e89dc1bfc8f2cca8e01fb747a7f2"
+      ],
+      [
+        "uplink: close 1 4000"
+      ],
+      [
+        "tunnel 0: close 20 4001"
+      ],
+      [
+        "uplink: data 3 \"still-alive\""
+      ],
+      [],
+      [],
+      [],
+      [],
+      [
+        "uplink: open 4"
+      ],
+      [
+        "uplink: close 4 1000"
+      ],
+      [
+        "uplink: open 5"
+      ],
+      [
+        "uplink: close 5 1001"
+      ],
+      [
+        "uplink: open 6"
+      ],
+      [
+        "uplink: close 6 1006"
+      ],
+      [
+        "uplink: open 7"
+      ],
+      [
+        "uplink: close 7 1000"
+      ],
+      [
+        "uplink: open 8"
+      ],
+      [
+        "uplink: close 8 3000"
+      ],
+      [
+        "uplink: open 9"
+      ],
+      [
+        "tunnel 0: close 50 1000"
+      ],
+      [
+        "uplink: open 10"
+      ],
+      [
+        "tunnel 0: close 51 1000"
+      ],
+      [
+        "uplink: open 11"
+      ],
+      [
+        "tunnel 0: close 52 4999"
+      ],
+      [
+        "uplink: close 3 4000"
+      ],
+      [],
+      [
+        "uplink: open 12"
+      ],
+      [
+        "uplink: open 13"
+      ],
+      [
+        "tunnel 1: data 100 \"answered\""
+      ],
+      [
+        "uplink: close 12 1006",
+        "uplink: close 13 1006"
+      ],
+      [],
+      [
+        "uplink: open 14"
+      ],
+      [
+        "uplink: open 15"
+      ],
+      [
+        "tunnel 2: closed 4404"
+      ],
+      [
+        "tunnel 3: closed 4404"
+      ]
+    ]
+  },
+  "pending evictions": {
+    "given": "501bdcf820faba2adf6991fa14c090c81552908153db04e2d94271429b8ca83c",
+    "go": [
+      [],
+      [],
+      [
+        "uplink: open 1"
+      ],
+      [
+        "uplink: open 2"
+      ],
+      [
+        "uplink: open 3"
+      ],
+      [
+        "uplink: open 4"
+      ],
+      [
+        "uplink: open 5"
+      ],
+      [
+        "uplink: open 6"
+      ],
+      [
+        "uplink: open 7"
+      ],
+      [
+        "uplink: open 8"
+      ],
+      [
+        "uplink: open 9"
+      ],
+      [
+        "uplink: open 10"
+      ],
+      [
+        "uplink: open 11"
+      ],
+      [
+        "uplink: open 12"
+      ],
+      [
+        "uplink: open 13"
+      ],
+      [
+        "uplink: open 14"
+      ],
+      [
+        "uplink: open 15"
+      ],
+      [
+        "uplink: open 16"
+      ],
+      [
+        "uplink: open 17"
+      ],
+      [
+        "uplink: open 18"
+      ],
+      [
+        "uplink: open 19"
+      ],
+      [
+        "uplink: open 20"
+      ],
+      [
+        "uplink: open 21"
+      ],
+      [
+        "uplink: open 22"
+      ],
+      [
+        "uplink: open 23"
+      ],
+      [
+        "uplink: open 24"
+      ],
+      [
+        "uplink: open 25"
+      ],
+      [
+        "uplink: open 26"
+      ],
+      [
+        "uplink: open 27"
+      ],
+      [
+        "uplink: open 28"
+      ],
+      [
+        "uplink: open 29"
+      ],
+      [
+        "uplink: open 30"
+      ],
+      [
+        "uplink: open 31"
+      ],
+      [
+        "uplink: open 32"
+      ],
+      [
+        "uplink: open 33"
+      ],
+      [
+        "uplink: open 34"
+      ],
+      [
+        "uplink: open 35"
+      ],
+      [
+        "uplink: open 36"
+      ],
+      [
+        "uplink: open 37"
+      ],
+      [
+        "uplink: open 38"
+      ],
+      [
+        "uplink: open 39"
+      ],
+      [
+        "uplink: open 40"
+      ],
+      [
+        "uplink: open 41"
+      ],
+      [
+        "uplink: open 42"
+      ],
+      [
+        "uplink: open 43"
+      ],
+      [
+        "uplink: open 44"
+      ],
+      [
+        "uplink: open 45"
+      ],
+      [
+        "uplink: open 46"
+      ],
+      [
+        "uplink: open 47"
+      ],
+      [
+        "uplink: open 48"
+      ],
+      [
+        "uplink: open 49"
+      ],
+      [
+        "uplink: open 50"
+      ],
+      [
+        "uplink: open 51"
+      ],
+      [
+        "uplink: open 52"
+      ],
+      [
+        "uplink: open 53"
+      ],
+      [
+        "uplink: open 54"
+      ],
+      [
+        "uplink: open 55"
+      ],
+      [
+        "uplink: open 56"
+      ],
+      [
+        "uplink: open 57"
+      ],
+      [
+        "uplink: open 58"
+      ],
+      [
+        "uplink: open 59"
+      ],
+      [
+        "uplink: open 60"
+      ],
+      [
+        "uplink: open 61"
+      ],
+      [
+        "uplink: open 62"
+      ],
+      [
+        "uplink: open 63"
+      ],
+      [
+        "uplink: open 64"
+      ],
+      [
+        "uplink: open 65"
+      ],
+      [
+        "uplink: open 66"
+      ],
+      [
+        "uplink: open 67"
+      ],
+      [
+        "uplink: open 68"
+      ],
+      [
+        "uplink: open 69"
+      ],
+      [
+        "uplink: open 70"
+      ],
+      [
+        "uplink: open 71"
+      ],
+      [
+        "uplink: open 72"
+      ],
+      [
+        "uplink: open 73"
+      ],
+      [
+        "uplink: open 74"
+      ],
+      [
+        "uplink: open 75"
+      ],
+      [
+        "uplink: open 76"
+      ],
+      [
+        "uplink: open 77"
+      ],
+      [
+        "uplink: open 78"
+      ],
+      [
+        "uplink: open 79"
+      ],
+      [
+        "uplink: open 80"
+      ],
+      [
+        "uplink: open 81"
+      ],
+      [
+        "uplink: open 82"
+      ],
+      [
+        "uplink: open 83"
+      ],
+      [
+        "uplink: open 84"
+      ],
+      [
+        "uplink: open 85"
+      ],
+      [
+        "uplink: open 86"
+      ],
+      [
+        "uplink: open 87"
+      ],
+      [
+        "uplink: open 88"
+      ],
+      [
+        "uplink: open 89"
+      ],
+      [
+        "uplink: open 90"
+      ],
+      [
+        "uplink: open 91"
+      ],
+      [
+        "uplink: open 92"
+      ],
+      [
+        "uplink: open 93"
+      ],
+      [
+        "uplink: open 94"
+      ],
+      [
+        "uplink: open 95"
+      ],
+      [
+        "uplink: open 96"
+      ],
+      [
+        "uplink: open 97"
+      ],
+      [
+        "uplink: open 98"
+      ],
+      [
+        "uplink: open 99"
+      ],
+      [
+        "uplink: open 100"
+      ],
+      [
+        "uplink: open 101"
+      ],
+      [
+        "uplink: open 102"
+      ],
+      [
+        "uplink: open 103"
+      ],
+      [
+        "uplink: open 104"
+      ],
+      [
+        "uplink: open 105"
+      ],
+      [
+        "uplink: open 106"
+      ],
+      [
+        "uplink: open 107"
+      ],
+      [
+        "uplink: open 108"
+      ],
+      [
+        "uplink: open 109"
+      ],
+      [
+        "uplink: open 110"
+      ],
+      [
+        "uplink: open 111"
+      ],
+      [
+        "uplink: open 112"
+      ],
+      [
+        "uplink: open 113"
+      ],
+      [
+        "uplink: open 114"
+      ],
+      [
+        "uplink: open 115"
+      ],
+      [
+        "uplink: open 116"
+      ],
+      [
+        "uplink: open 117"
+      ],
+      [
+        "uplink: open 118"
+      ],
+      [
+        "uplink: open 119"
+      ],
+      [
+        "uplink: open 120"
+      ],
+      [
+        "uplink: open 121"
+      ],
+      [
+        "uplink: open 122"
+      ],
+      [
+        "uplink: open 123"
+      ],
+      [
+        "uplink: open 124"
+      ],
+      [
+        "uplink: open 125"
+      ],
+      [
+        "uplink: open 126"
+      ],
+      [
+        "uplink: open 127"
+      ],
+      [
+        "uplink: open 128"
+      ],
+      [
+        "uplink: close 1 4429",
+        "uplink: open 129",
+        "tunnel 0: close 1 4429"
+      ],
+      [
+        "uplink: close 2 4429",
+        "uplink: open 130",
+        "tunnel 0: close 2 4429"
+      ],
+      [
+        "uplink: close 3 4429",
+        "uplink: open 131",
+        "tunnel 0: close 3 4429"
+      ],
+      [
+        "uplink: close 4 4429",
+        "uplink: open 132",
+        "tunnel 0: close 4 4429"
+      ],
+      [
+        "uplink: close 5 4429",
+        "uplink: open 133",
+        "tunnel 0: close 5 4429"
+      ],
+      [
+        "uplink: close 6 4429",
+        "uplink: open 134",
+        "tunnel 0: close 6 4429"
+      ],
+      [
+        "uplink: close 7 4429",
+        "uplink: open 135",
+        "tunnel 0: close 7 4429"
+      ],
+      [
+        "uplink: close 8 4429",
+        "uplink: open 136",
+        "tunnel 0: close 8 4429"
+      ],
+      [
+        "uplink: close 9 4429",
+        "uplink: open 137",
+        "tunnel 0: close 9 4429"
+      ],
+      [
+        "uplink: close 10 4429",
+        "uplink: open 138",
+        "tunnel 0: close 10 4429"
+      ],
+      [
+        "uplink: close 11 4429",
+        "uplink: open 139",
+        "tunnel 0: close 11 4429"
+      ],
+      [
+        "uplink: close 12 4429",
+        "uplink: open 140",
+        "tunnel 0: close 12 4429"
+      ],
+      [
+        "uplink: close 13 4429",
+        "uplink: open 141",
+        "tunnel 0: close 13 4429"
+      ],
+      [
+        "uplink: close 14 4429",
+        "uplink: open 142",
+        "tunnel 0: close 14 4429"
+      ],
+      [
+        "uplink: close 15 4429",
+        "uplink: open 143",
+        "tunnel 0: close 15 4429"
+      ],
+      [
+        "uplink: close 16 4429",
+        "uplink: open 144",
+        "tunnel 0: close 16 4429"
+      ],
+      [
+        "uplink: close 17 4429",
+        "uplink: open 145",
+        "tunnel 0: close 17 4429"
+      ],
+      [
+        "uplink: close 18 4429",
+        "uplink: open 146",
+        "tunnel 0: close 18 4429"
+      ],
+      [
+        "uplink: close 19 4429",
+        "uplink: close 20 4429",
+        "uplink: close 21 4429",
+        "uplink: close 22 4429",
+        "uplink: close 23 4429",
+        "uplink: close 24 4429",
+        "uplink: close 25 4429",
+        "uplink: close 26 4429",
+        "uplink: close 27 4429",
+        "uplink: close 28 4429",
+        "uplink: close 29 4429",
+        "uplink: close 30 4429",
+        "uplink: close 31 4429",
+        "uplink: close 32 4429",
+        "uplink: close 33 4429",
+        "uplink: close 34 4429",
+        "uplink: close 35 4429",
+        "uplink: close 36 4429",
+        "uplink: close 37 4429",
+        "uplink: close 38 4429",
+        "uplink: close 39 4429",
+        "uplink: close 40 4429",
+        "uplink: close 41 4429",
+        "uplink: close 42 4429",
+        "uplink: close 43 4429",
+        "uplink: close 44 4429",
+        "uplink: close 45 4429",
+        "uplink: close 46 4429",
+        "uplink: close 47 4429",
+        "uplink: close 48 4429",
+        "uplink: close 49 4429",
+        "uplink: close 50 4429",
+        "uplink: close 51 4429",
+        "uplink: close 52 4429",
+        "uplink: close 53 4429",
+        "uplink: close 54 4429",
+        "uplink: close 55 4429",
+        "uplink: close 56 4429",
+        "uplink: close 57 4429",
+        "uplink: close 58 4429",
+        "uplink: close 59 4429",
+        "uplink: close 60 4429",
+        "uplink: close 61 4429",
+        "uplink: close 62 4429",
+        "uplink: close 63 4429",
+        "uplink: close 64 4429",
+        "uplink: close 65 4429",
+        "uplink: close 66 4429",
+        "uplink: close 67 4429",
+        "uplink: close 68 4429",
+        "uplink: close 69 4429",
+        "uplink: close 70 4429",
+        "uplink: close 71 4429",
+        "uplink: close 72 4429",
+        "uplink: close 73 4429",
+        "uplink: close 74 4429",
+        "uplink: close 75 4429",
+        "uplink: close 76 4429",
+        "uplink: close 77 4429",
+        "uplink: close 78 4429",
+        "uplink: close 79 4429",
+        "uplink: close 80 4429",
+        "uplink: close 81 4429",
+        "uplink: close 82 4429",
+        "uplink: close 83 4429",
+        "uplink: close 84 4429",
+        "uplink: close 85 4429",
+        "uplink: close 86 4429",
+        "uplink: close 87 4429",
+        "uplink: close 88 4429",
+        "uplink: close 89 4429",
+        "uplink: close 90 4429",
+        "uplink: close 91 4429",
+        "uplink: close 92 4429",
+        "uplink: close 93 4429",
+        "uplink: close 94 4429",
+        "uplink: close 95 4429",
+        "uplink: close 96 4429",
+        "uplink: close 97 4429",
+        "uplink: close 98 4429",
+        "uplink: close 99 4429",
+        "uplink: close 100 4429",
+        "uplink: close 131 4429",
+        "uplink: close 132 4429",
+        "uplink: close 133 4429",
+        "uplink: close 134 4429",
+        "uplink: close 135 4429",
+        "uplink: close 136 4429",
+        "uplink: close 137 4429",
+        "uplink: close 138 4429",
+        "uplink: close 139 4429",
+        "uplink: close 140 4429",
+        "uplink: close 141 4429",
+        "uplink: close 142 4429",
+        "uplink: close 143 4429",
+        "uplink: close 144 4429",
+        "uplink: close 145 4429",
+        "uplink: close 146 4429",
+        "tunnel 0: close 19 4429",
+        "tunnel 0: closed 4429"
+      ],
+      [
+        "uplink: close 101 1000",
+        "uplink: close 102 1000",
+        "uplink: close 103 1000",
+        "uplink: close 104 1000",
+        "uplink: close 105 1000",
+        "uplink: close 106 1000",
+        "uplink: close 107 1000",
+        "uplink: close 108 1000",
+        "uplink: close 109 1000",
+        "uplink: close 110 1000",
+        "uplink: close 111 1000",
+        "uplink: close 112 1000",
+        "uplink: close 113 1000",
+        "uplink: close 114 1000",
+        "uplink: close 115 1000",
+        "uplink: close 116 1000",
+        "uplink: close 117 1000",
+        "uplink: close 118 1000",
+        "uplink: close 119 1000",
+        "uplink: close 120 1000",
+        "uplink: close 121 1000",
+        "uplink: close 122 1000",
+        "uplink: close 123 1000",
+        "uplink: close 124 1000",
+        "uplink: close 125 1000",
+        "uplink: close 126 1000",
+        "uplink: close 127 1000",
+        "uplink: close 128 1000",
+        "uplink: close 129 1000",
+        "uplink: close 130 1000"
+      ]
+    ]
+  },
+  "protocol errors": {
+    "given": "eb9648331bf65d994b81ea7b17a7fbaf3a8fa8df059ada86fd4b67307363120d",
+    "go": [
+      [],
+      [
+        "uplink: open 1"
+      ],
+      [
+        "uplink: open 2"
+      ],
+      [
+        "uplink: close 1 4402",
+        "uplink: close 2 4402",
+        "tunnel 0: closed 4402"
+      ],
+      [],
+      [
+        "uplink: open 3"
+      ],
+      [
+        "uplink: open 4"
+      ],
+      [
+        "uplink: close 3 4402",
+        "uplink: close 4 4402",
+        "tunnel 1: closed 4402"
+      ],
+      [],
+      [
+        "uplink: open 5"
+      ],
+      [
+        "uplink: open 6"
+      ],
+      [
+        "uplink: close 5 4402",
+        "uplink: close 6 4402",
+        "tunnel 2: closed 4402"
+      ],
+      [],
+      [
+        "uplink: open 7"
+      ],
+      [
+        "uplink: open 8"
+      ],
+      [
+        "uplink: close 7 4402",
+        "uplink: close 8 4402",
+        "tunnel 3: closed 4402"
+      ],
+      [],
+      [
+        "uplink: open 9"
+      ],
+      [
+        "uplink: open 10"
+      ],
+      [
+        "uplink: close 9 4402",
+        "uplink: close 10 4402",
+        "tunnel 4: closed 4402"
+      ],
+      [],
+      [
+        "uplink: open 11"
+      ],
+      [
+        "uplink: open 12"
+      ],
+      [
+        "uplink: close 11 4402",
+        "uplink: close 12 4402",
+        "tunnel 5: closed 4402"
+      ],
+      [],
+      [
+        "uplink: open 13"
+      ],
+      [
+        "uplink: open 14"
+      ],
+      [
+        "uplink: close 13 4402",
+        "uplink: close 14 4402",
+        "tunnel 6: closed 4402"
+      ],
+      [],
+      [
+        "uplink: open 15"
+      ],
+      [
+        "uplink: open 16"
+      ],
+      [
+        "uplink: close 15 4402",
+        "uplink: close 16 4402",
+        "tunnel 7: closed 4402"
+      ],
+      [],
+      [
+        "uplink: open 17"
+      ],
+      [
+        "uplink: open 18"
+      ],
+      [
+        "uplink: close 17 4402",
+        "uplink: close 18 4402",
+        "tunnel 8: closed 4402"
+      ]
+    ]
+  }
+}

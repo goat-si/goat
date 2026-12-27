@@ -96,6 +96,23 @@ pub(super) fn paused(host: &Host, v: &View) -> bool {
     v.hub.ready() && v.hub.grant.is_none() && (!enabled(host) || nobody_chosen(host, v))
 }
 
+/// Returns once the person turns copies off, so a copy under way ends with its locks instead of
+/// holding every roster edit and timer until its receivers answer (#7510). Never for a move or an
+/// adoption, which copy with the setting off too. One that starts after `v` was read reserves a
+/// revision for its own target, so the copy that ends here was not its copy.
+pub(super) async fn turned_off(host: &Host, v: &View) {
+    let mut settings = host.watch_settings();
+    if !v.hub.ready()
+        || v.hub.grant.is_some()
+        || settings
+            .wait_for(|s| !s.hub_standby_replication)
+            .await
+            .is_err()
+    {
+        std::future::pending::<()>().await;
+    }
+}
+
 /// Whether the person lets this machine hold a copy. An empty list lets GOAT choose.
 pub(super) fn receives(host: &Host, v: &View, peer: &str) -> bool {
     let settings = host.watch_settings();

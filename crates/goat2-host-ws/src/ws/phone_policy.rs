@@ -641,7 +641,6 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             lan_connections,
             public_webhook_base_url,
             direct_mode,
-            pen_impl,
             automatic_runtime_updates,
             automatic_server_updates,
             automatic_update_window,
@@ -726,7 +725,6 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && lan_connections.is_none()
                 && public_webhook_base_url.is_none()
                 && direct_mode.is_none()
-                && pen_impl.is_none()
                 && automatic_runtime_updates.is_none()
                 && automatic_server_updates.is_none()
                 && automatic_update_window.is_none()

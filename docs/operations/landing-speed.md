@@ -23,7 +23,7 @@ This replaces the rule of 2026-12-13 that every PR adds a `ci:*` label for each 
    | Rust code, `Cargo.toml`, `Cargo.lock` | `cargo clippy --workspace --all-targets` | `ci:rust-full` |
    | `apps/web`, `apps/desktop`, web packages | the unit tests of each touched package | `ci:web` |
    | `apps/mobile-ios`, `apps/mobile-android` | the app's own build and tests | `ci:mobile` |
-   | `pen/` | `go test ./...` in `pen/` | `ci:pen` |
+   | `pen/` (protocol vectors, installers) | `cargo test -p goat2-pen-proto -p goat2-pen-cli` | `ci:rust-test` |
 
 4. `lane=full` (`scripts/ci-full.sh`) runs on the `goat2` tip before a release cut and to recover a red base: never per PR, and not
    continuously between releases.

@@ -66,7 +66,7 @@ struct Down<'a>(&'a Node);
 
 impl Drop for Down<'_> {
     fn drop(&mut self) {
-        let _ = self.0.cmd(self.0.imp).arg("down").output();
+        let _ = self.0.cmd().arg("down").output();
     }
 }
 
@@ -77,9 +77,9 @@ fn home(n: &Node) -> Home {
 #[test]
 fn join_without_a_daemon_joins_and_starts_it() {
     let relay = RustRelay::start();
-    let mut a = Node::new(Impl::Rust, "nodea");
+    let mut a = Node::new("nodea");
     a.up(&["--relay", &relay.url]);
-    let b = Node::new(Impl::Rust, "nodeb");
+    let b = Node::new("nodeb");
     // a node that left its mesh starts again with a join
     home(&b).write_atomic("left", b"", 0o600).unwrap();
     home(&b)
@@ -143,15 +143,15 @@ fn join_without_a_daemon_joins_and_starts_it() {
 #[test]
 fn a_join_that_fails_starts_no_daemon() {
     let relay = RustRelay::start();
-    let mut a = Node::new(Impl::Rust, "nodea");
+    let mut a = Node::new("nodea");
     a.up(&["--relay", &relay.url]);
     let token = a.invite();
-    let b = Node::new(Impl::Rust, "nodeb");
+    let b = Node::new("nodeb");
     let first = b.cli(&["join", "--no-service", &token]);
     let _down = Down(&b);
     assert_eq!(first.status.code(), Some(0), "{}", text(&first));
     // the invite is used, so another machine gets nothing with it
-    let c = Node::new(Impl::Rust, "nodec");
+    let c = Node::new("nodec");
     let used = c.cli(&["join", "--no-service", &token]);
     assert_eq!(
         (
@@ -171,10 +171,10 @@ fn a_join_that_fails_starts_no_daemon() {
 #[test]
 fn a_join_whose_daemon_may_not_start_spends_no_invite() {
     let relay = RustRelay::start();
-    let mut a = Node::new(Impl::Rust, "nodea");
+    let mut a = Node::new("nodea");
     a.up(&["--relay", &relay.url]);
     let token = a.invite();
-    let mut b = Node::new(Impl::Rust, "nodeb");
+    let mut b = Node::new("nodeb");
     let default = b.path().join(".goat2").join("pen");
     b.set_env("GOAT2_PEN_HOME", default.to_str().unwrap());
     let go = "/Users/u/.local/bin/goat2-pen";
@@ -206,7 +206,7 @@ fn a_join_whose_daemon_may_not_start_spends_no_invite() {
         assert!(!default.join(name).exists(), "{name} was written");
     }
     // the same invite still admits a machine
-    let c = Node::new(Impl::Rust, "nodec");
+    let c = Node::new("nodec");
     let out = c.cli(&["join", "--no-service", &token]);
     let _down = Down(&c);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out));

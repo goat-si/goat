@@ -71,7 +71,6 @@ const CRITICAL_PERSON_ONLY_SETTINGS: &[&str] = &[
     "blockedBrowserHosts",
     "memoryEnabled",
     "memorySyncEnabled",
-    "penImpl",
     "remoteLiveAccess",
 ];
 

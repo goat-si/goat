@@ -39,8 +39,6 @@ const FINGERPRINT_FILES = [
   "Cargo.lock",
   "packages/bot-face/rig/face-rig.json",
   "packages/contracts-rs/dict/goat2-hostframe-v1.dict",
-  "pen/internal/relays/dev.txt",
-  "pen/internal/relays/release.txt",
   "rust-toolchain.toml",
   "native/goat-pen-rs/scripts/build-goat-pen-rs.sh",
   "native/goat-pen-rs/scripts/generate-bindings.sh",

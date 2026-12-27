@@ -57,7 +57,7 @@ fn check(got: Vec<Value>, expected: Vec<Value>) {
 #[test]
 fn client_generation_resets_with_registration() {
     let relay = Relay::start();
-    let mut a = Node::new(Impl::Rust, "a");
+    let mut a = Node::new("a");
     a.up(&["--relay", &relay.url]);
     check(
         ops(&a, "goat2", vec![list(5), list(5), list(4), list(6)]),
@@ -83,7 +83,7 @@ fn client_generation_resets_with_registration() {
 #[test]
 fn other_service_names_refuse_client_and_invite_ops() {
     let relay = Relay::start();
-    let mut a = Node::new(Impl::Rust, "a");
+    let mut a = Node::new("a");
     a.up(&["--relay", &relay.url]);
     for name in ["other", "goat"] {
         let id = "AAAAAAAAAAAAAAAA";
@@ -102,7 +102,7 @@ fn other_service_names_refuse_client_and_invite_ops() {
 #[test]
 fn holder_line_limit_is_4096_including_newline() {
     let relay = Relay::start();
-    let mut a = Node::new(Impl::Rust, "a");
+    let mut a = Node::new("a");
     a.up(&["--relay", &relay.url]);
     let pad = |s: String, total: usize| {
         format!(
@@ -124,7 +124,7 @@ fn holder_line_limit_is_4096_including_newline() {
 #[test]
 fn holder_answers_over_64k_of_ops() {
     let relay = Relay::start();
-    let mut a = Node::new(Impl::Rust, "a");
+    let mut a = Node::new("a");
     a.up(&["--relay", &relay.url]);
     let mut lines = Vec::new();
     let mut want = Vec::new();

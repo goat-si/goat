@@ -1,13 +1,8 @@
-//! The Go oracle: the daemon package of this checkout, with one test file added through `go test -overlay` (nothing in
-//! `pen/` is written), runs a script of pending and forget book operations on its own `pendingBook` and `forgetBook`
-//! and reports the helpers' answers; this part runs the same script, and the files and answers must be byte-equal.
-//!
-//! The oracle is built into the cargo target's `tmp` folder and run as a child with a cleared environment, a scratch
-//! `HOME` and the script's folder (a fresh temporary one); it reads and writes nothing else and exits on its own.
+//! The pending and forget books run the same scripted operations as the Go daemon at
+//! `pen/` revision `2b747c0bf5`. The recorded inputs, answers and persisted files are compared
+//! with Rust, including byte-for-byte file comparisons.
 
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::rc::Rc;
 
 use base64::Engine as _;
@@ -25,201 +20,6 @@ use super::super::pending::{
     sanitize_ip_region,
 };
 use super::fixture::*;
-
-const ORACLE: &str = r#"package daemon
-
-import (
-	"encoding/hex"
-	"encoding/json"
-	"os"
-	"path/filepath"
-	"testing"
-	"time"
-
-	"github.com/goat-si/goat/apps/pen/internal/login"
-	"github.com/goat-si/goat/apps/pen/internal/state"
-)
-
-type p2gStep struct {
-	Op   string
-	Now  int64
-	P    Pending
-	QR   bool
-	Key  string
-	Deny bool
-	Fs   []PendingForget
-	F    PendingForget
-	On   bool
-}
-
-type p2gJob struct {
-	Pending      []p2gStep
-	Forgets      []p2gStep
-	ViewsAt      int64
-	Sanitize     []string
-	Device       []string
-	Fingerprints []string
-	Args         []string
-	T            struct {
-		MeshID, AccountID, Approver, RequestID, Challenge string
-		Expires                                           uint64
-		SignPub, NoisePub                                 []byte
-		HostFP, Code, Phone                               string
-		PhoneSign                                         []byte
-		At                                                uint64
-	}
-}
-
-func errText(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
-}
-
-func TestP2GOracle(t *testing.T) {
-	raw, err := os.ReadFile(os.Getenv("P2G_JOB"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var job p2gJob
-	if err := json.Unmarshal(raw, &job); err != nil {
-		t.Fatal(err)
-	}
-	out := os.Getenv("P2G_OUT")
-	st, err := state.OpenDir(filepath.Join(out, "pen"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := loadPending(st)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res := map[string]any{}
-	var perr []string
-	var denied [][]DeniedView
-	for _, s := range job.Pending {
-		now := time.UnixMilli(s.Now)
-		switch s.Op {
-		case "add":
-			_, err = b.addWithQR(s.P, now, s.QR)
-		case "deny":
-			err = b.denyKey(s.Key, denySubject{ID: s.Key[:8], Fingerprint: s.Key[:40], Name: "phone & co", NoisePub: "noise"}, now)
-		case "denied":
-			denied = append(denied, b.deniedViews(now))
-			err = nil
-		case "undeny":
-			_, err = b.undeny(s.Key, now)
-		case "remove":
-			err = b.remove(Pending{SignPub: s.Key}, s.Deny, now)
-		case "clearqr":
-			err = b.clearQRChallenges()
-		case "clearall":
-			_, err = b.clearAll()
-		}
-		perr = append(perr, errText(err))
-	}
-	res["pendingErrs"], res["denied"] = perr, denied
-	f, err := loadForgets(st)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, s := range job.Forgets {
-		switch s.Op {
-		case "add":
-			err = f.add(s.Fs)
-		case "refused":
-			err = f.markRefused(s.F, s.On)
-		case "done":
-			err = f.done(s.F)
-		case "clearall":
-			_, err = f.clearAll()
-		}
-	}
-	res["refused"] = f.refusedList()
-	at := time.UnixMilli(job.ViewsAt)
-	res["views"] = b.views(at)
-	res["watch"] = string(pendingJSONLine(b.all(at)))
-	var san, dev, match []string
-	for _, x := range job.Sanitize {
-		san = append(san, sanitizeIPRegion(x))
-	}
-	for _, x := range job.Device {
-		dev = append(dev, sanitizeDeviceOS(x))
-	}
-	var list []Pending
-	for _, fp := range job.Fingerprints {
-		list = append(list, Pending{Fingerprint: fp})
-	}
-	for _, a := range job.Args {
-		p, err := MatchPending(list, a)
-		if err != nil {
-			match = append(match, "error: "+err.Error())
-		} else {
-			match = append(match, p.Fingerprint)
-		}
-	}
-	res["sanitize"], res["device"], res["match"] = san, dev, match
-	j := job.T
-	tr, err := login.MeshJoinApproveV1(j.MeshID, j.AccountID, j.Approver, j.RequestID, j.Challenge, j.Expires, j.SignPub, j.NoisePub, j.HostFP, j.Code, j.Phone, j.PhoneSign, j.At)
-	res["transcript"], res["transcriptErr"] = hex.EncodeToString(tr), errText(err)
-	h, err := login.DevicePubKeyHash(j.SignPub, j.NoisePub)
-	res["hash"], res["hashErr"] = h, errText(err)
-	enc, err := json.Marshal(res)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(out, "results.json"), enc, 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-"#;
-
-/// The cargo target's `tmp` folder (`CARGO_TARGET_TMPDIR` of integration tests): this test binary is
-/// `<target>/<profile>/deps/<name>`.
-fn target_tmp() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    exe.ancestors()
-        .nth(3)
-        .unwrap()
-        .join("tmp")
-        .join("p2g-admission")
-}
-
-/// Builds the oracle (the daemon package's tests with the overlay file) into the target's `tmp` folder.
-fn build_oracle() -> PathBuf {
-    let pen = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pen");
-    // Plain on Windows: Go matches overlay keys against its own (plain) file names, so a verbatim `\\?\C:\...` key
-    // never replaces anything and the oracle test is silently missing from the build.
-    let pen = goat2_engine_api::verbatim::plain_path(&pen.canonicalize().unwrap()).into_owned();
-    let dir = target_tmp();
-    std::fs::create_dir_all(&dir).unwrap();
-    let src = dir.join("zz_p2g_oracle_test.go");
-    std::fs::write(&src, ORACLE).unwrap();
-    let overlay = dir.join("overlay.json");
-    let target = pen.join("internal/daemon/zz_p2g_oracle_test.go");
-    std::fs::write(
-        &overlay,
-        serde_json::to_vec(&json!({"Replace": {target.to_str().unwrap(): src.to_str().unwrap()}}))
-            .unwrap(),
-    )
-    .unwrap();
-    let bin = dir.join("daemon-oracle.test");
-    let mut cmd = Command::new("go");
-    goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
-    let ok = cmd
-        .current_dir(&pen)
-        .args(["test", "-c", "-overlay"])
-        .arg(&overlay)
-        .arg("-o")
-        .arg(&bin)
-        .arg("./internal/daemon")
-        .status()
-        .expect("go is required")
-        .success();
-    assert!(ok, "the Go oracle did not build");
-    bin
-}
 
 fn b64std(b: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(b)
@@ -295,14 +95,11 @@ fn request(n: u8, at: i64, qr: bool) -> Pending {
 
 #[test]
 fn the_books_files_and_helpers_match_go() {
-    let bin = build_oracle();
     let work = tempfile::Builder::new()
         .prefix("p2g-oracle-")
         .tempdir()
         .unwrap();
-    let go_out = work.path().join("go");
     let rs_out = work.path().join("rs");
-    std::fs::create_dir_all(&go_out).unwrap();
     // the script
     let mut psteps = Vec::new();
     let mut rs_pending: Vec<Step> = Vec::new();
@@ -433,26 +230,12 @@ fn the_books_files_and_helpers_match_go() {
         "Pending": psteps, "Forgets": fsteps, "ViewsAt": 3000, "Sanitize": sanitize, "Device": device,
         "Fingerprints": fps, "Args": args, "T": t,
     });
-    let job_path = work.path().join("job.json");
-    std::fs::write(&job_path, serde_json::to_vec(&job).unwrap()).unwrap();
-    // Go
-    let scratch_home = work.path().join("home");
-    std::fs::create_dir_all(&scratch_home).unwrap();
-    let mut cmd = Command::new(&bin);
-    cmd.env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-        .env("HOME", &scratch_home)
-        .env("P2G_JOB", &job_path)
-        .env("P2G_OUT", &go_out)
-        .args(["-test.run", "^TestP2GOracle$", "-test.count", "1"]);
-    let out = cmd.output().unwrap();
-    assert!(
-        out.status.success(),
-        "oracle: {}",
-        String::from_utf8_lossy(&out.stdout)
-    );
-    let go: J =
-        serde_json::from_slice(&std::fs::read(go_out.join("results.json")).unwrap()).unwrap();
+    let recorded: J = serde_json::from_str(include_str!(
+        "../../../../tests/go_recorded/p2g_admission_books.json"
+    ))
+    .unwrap();
+    assert_eq!(job, recorded["job"], "the Go recording used another script");
+    let go = &recorded["results"];
     // Rust, the same script
     let home =
         Home::open_dir_with(ChannelTag::Release, &rs_out.join("pen"), Some(&rs_out)).unwrap();
@@ -473,13 +256,13 @@ fn the_books_files_and_helpers_match_go() {
     fb.mark_refused(&f2, true).unwrap();
     fb.done(&f2).unwrap();
     for name in [PENDING_FILE, "forgets.json"] {
-        let g = std::fs::read(go_out.join("pen").join(name)).unwrap();
+        let key = if name == PENDING_FILE {
+            "pending"
+        } else {
+            "forgets"
+        };
         let r = std::fs::read(rs_out.join("pen").join(name)).unwrap();
-        assert_eq!(
-            String::from_utf8(r).unwrap(),
-            String::from_utf8(g).unwrap(),
-            "{name}"
-        );
+        assert_eq!(r, recorded[key].as_str().unwrap().as_bytes(), "{name}");
     }
     let refused: Vec<J> = fb.refused_list().iter().map(fj).collect();
     assert_eq!(J::Array(refused), go["refused"]);
