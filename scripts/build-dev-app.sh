@@ -842,7 +842,7 @@ else
   echo "==> checks: test suites skipped (fast Dev build; --with-tests runs typecheck, cargo test --workspace and FSEvents)"
 fi
 
-echo "==> goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell, goat2-sandbox-exec (cargo build --release)"
+echo "==> goat2-host, goat2, goat2-acp-mcp-bridge, aside-acp, goat2-screen-cell, goat2-sandbox-exec (cargo build --release)"
 # GOAT2_BUILD_VERSION stamps release builds to the exact release tag (matching `latest` for
 # `goat2-host update` remote staging). Local Dev builds leave it empty so `server::version()`
 # keeps `0.0.0+<sha12>` via GOAT2_BUILD_COMMIT (lane R-L, PRD /lifecycle).
@@ -855,7 +855,7 @@ export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
 # Keep strip explicit here. With just the opt-level override, Cargo 1.95
 # left the full symbol table in both executables on the release Mac.
 GOAT2_BUILD_VERSION="$BUILD_VERSION_ENV" GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked \
-  -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell -p goat2-sandbox \
+  -p goat2-host -p goat2-acp-mcp-bridge -p goat2-aside-acp -p goat2-screen-cell -p goat2-sandbox \
   --config 'profile.release.package.goat2-host.opt-level="s"' \
   --config 'profile.release.package.goat2-host.strip="symbols"'
 HOST_BIN="$REPO/target/release/goat2-host"
@@ -864,6 +864,8 @@ CLI_BIN="$REPO/target/release/goat2"
 # Lane P2-B: ACP agents reach GOAT tools through this stdio<->HTTP MCP proxy; the ACP driver looks
 # for it beside the running goat2-host.
 BRIDGE_BIN="$REPO/target/release/goat2-acp-mcp-bridge"
+# Aside ACP bridge: shipped beside goat2-host so Aside works without manual binary setup.
+ASIDE_ACP_BIN="$REPO/target/release/aside-acp"
 # Lane P3-S: the per-thread screen-cell child (goat_screen_run); the host resolves it beside goat2-host
 # and answers "screen runtime unavailable" without it. Same cargo profile as the host.
 SCREEN_CELL_BIN="$REPO/target/release/goat2-screen-cell"
@@ -1120,6 +1122,7 @@ rm -rf "$APP_STAGE"
 cp "$HOST_BIN" "$RES/bin/goat2-host"
 cp "$CLI_BIN" "$RES/bin/goat2"
 cp "$BRIDGE_BIN" "$RES/bin/goat2-acp-mcp-bridge"
+cp "$ASIDE_ACP_BIN" "$RES/bin/aside-acp"
 cp "$SCREEN_CELL_BIN" "$RES/bin/goat2-screen-cell"
 install -m 755 "$SANDBOX_BIN" "$RES/bin/goat2-sandbox-exec"
 if [[ -n "$PEN_BIN" ]]; then
@@ -1392,6 +1395,9 @@ node -e '
 BRIDGE_CHECK="$(env -i "$RES/bin/goat2-acp-mcp-bridge" </dev/null 2>&1 || true)"
 [[ "$BRIDGE_CHECK" == *"requires GOAT_ACP_MCP_ENDPOINT"* ]] \
   || { echo "the bundled goat2-acp-mcp-bridge does not run: not installing $APP_NAME" >&2; exit 1; }
+ASIDE_ACP_CHECK="$(env -i "$RES/bin/aside-acp" --version 2>&1 || true)"
+[[ "$ASIDE_ACP_CHECK" == "aside-acp "* ]] \
+  || { echo "the bundled aside-acp does not run: not installing $APP_NAME" >&2; exit 1; }
 # Without a policy the sandbox launcher refuses with its own name in front: proof the signed copy runs.
 SANDBOX_CHECK="$(env -i "$RES/bin/goat2-sandbox-exec" 2>&1 || true)"
 [[ "$SANDBOX_CHECK" == "goat2-sandbox-exec: "* ]] \

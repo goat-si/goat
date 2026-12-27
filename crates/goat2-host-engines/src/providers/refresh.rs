@@ -909,6 +909,7 @@ pub fn status_only(status: ServerProviderState, message: &str) -> ProviderProbeR
         binary_path: None,
         status,
         auth: unknown_auth(),
+        provider_sources: None,
         models: Vec::new(),
         checked_at: crate::util::now_rfc3339(),
         message: Some(message.to_owned()),

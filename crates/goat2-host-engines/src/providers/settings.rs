@@ -54,6 +54,12 @@ pub const GROK_PRIVATE_ENDPOINT: &str =
 /// Optional read-only OpenCodex (`ocx`) loopback passthrough opt-in (`"true"` | `"false"`).
 pub const GROK_OCX_PASSTHROUGH: &str =
     goat2_engine_acp::agents::grok_slots::GROK_OCX_PASSTHROUGH_CONFIG_KEY;
+// Aside ACP settings (Remote Control token stored in 0600 provider-secrets.json).
+pub const ASIDE_API_TOKEN: &str = "apiToken";
+pub const ASIDE_API_URL: &str = "apiUrl";
+pub const ASIDE_ACCOUNT: &str = "asideAccount";
+pub const ASIDE_PROFILE: &str = "asideProfile";
+pub const ASIDE_HOST: &str = "asideHost";
 /// Namespace prefix inside `provider-secrets.json` (0600) for secret config values so they are
 /// never stored in `provider-instances.json` and never passed to child process environments.
 pub const SECRET_CONFIG_PREFIX: &str = "__config__:";
@@ -84,7 +90,7 @@ pub fn is_antigravity_auth_patch(driver: &str, patch: &ProviderConfigPatch) -> b
 pub fn is_secret_config_key(driver: &str, key: &str) -> bool {
     matches!(
         (driver, key),
-        ("opencode", SERVER_PASSWORD) | ("antigravity", API_KEY)
+        ("opencode", SERVER_PASSWORD) | ("antigravity", API_KEY) | ("aside", ASIDE_API_TOKEN)
     )
 }
 
@@ -132,6 +138,16 @@ fn allowed_keys(driver: &str) -> &'static [&'static str] {
             GROK_PRIVATE_INFERENCE,
             GROK_PRIVATE_ENDPOINT,
             GROK_OCX_PASSTHROUGH,
+        ],
+        "aside" => &[
+            BINARY_PATH,
+            LAUNCH_ARGS,
+            ASIDE_API_TOKEN,
+            ASIDE_API_URL,
+            ASIDE_ACCOUNT,
+            ASIDE_PROFILE,
+            ASIDE_HOST,
+            CODE_MODE,
         ],
         "acpRegistry" => &[
             BINARY_PATH,
@@ -337,6 +353,17 @@ fn validate_value(driver: &str, key: &str, value: &str) -> Result<String, String
         ("grok", GROK_PRIVATE_ENDPOINT) => {
             validate_opencode_server_url(value)
                 .map_err(|why| format!("config key {key}: {why}"))?;
+            Ok(value.to_owned())
+        }
+        ("aside", ASIDE_API_URL) => {
+            validate_opencode_server_url(value)
+                .map_err(|why| format!("config key {key}: {why}"))?;
+            Ok(value.to_owned())
+        }
+        ("aside", ASIDE_API_TOKEN | ASIDE_ACCOUNT | ASIDE_PROFILE | ASIDE_HOST) => {
+            if value.contains(['\r', '\n']) {
+                return Err(format!("config key {key}: must be a single line"));
+            }
             Ok(value.to_owned())
         }
         (_, CODE_MODE) => {

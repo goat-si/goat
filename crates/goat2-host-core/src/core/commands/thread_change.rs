@@ -14,7 +14,7 @@ pub(crate) const ADDITIONAL_FOLDERS_UNSUPPORTED: &str = "Additional workspace fo
 pub(crate) fn takes_additional_workspace_roots(driver: &str) -> bool {
     matches!(
         driver,
-        "codex" | "claudeAgent" | "antigravity" | "acpRegistry"
+        "codex" | "claudeAgent" | "antigravity" | "acpRegistry" | "aside"
     )
 }
 

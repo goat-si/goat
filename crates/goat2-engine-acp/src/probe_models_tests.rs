@@ -147,6 +147,7 @@ fn live_configuration_application_keeps_probed_list_for_lone_fallback() {
         auth: crate::probe::support::auth_status(
             goat2_contracts::ServerProviderAuthStatus::Unknown,
         ),
+        provider_sources: None,
         models: vec![a, built_in_model("b", "B")],
         catalog_freshness: None,
         catalog_fetched_at: None,
@@ -158,8 +159,12 @@ fn live_configuration_application_keeps_probed_list_for_lone_fallback() {
         models: vec![ProbeModel {
             id: "b".into(),
             name: "B".into(),
+            short_name: None,
+            sub_provider: None,
+            context_window_tokens: None,
             description: None,
             reasoning_effort: None,
+            speeds: None,
         }],
         current_model_id: Some("b".into()),
         ..Default::default()
@@ -221,4 +226,113 @@ fn live_configuration_application_keeps_probed_list_for_lone_fallback() {
             .len(),
         1
     );
+}
+
+#[test]
+fn aside_grouped_models_sources_efforts_and_speeds_parse_cleanly() {
+    let options = vec![
+        json!({
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "type": "select",
+            "currentValue": "opencodex/gpt-5.4",
+            "_meta": {
+                "providerSources": [
+                    { "id": "opencodex", "label": "Opencodex", "available": true },
+                    { "id": "aside", "label": "Aside Free", "remainingPercent": 100, "available": true },
+                    { "id": "openai-codex", "label": "ChatGPT", "status": "expired", "available": false }
+                ]
+            },
+            "options": [
+                {
+                    "group": "opencodex",
+                    "name": "Opencodex",
+                    "options": [
+                        {
+                            "value": "opencodex/gpt-5.4",
+                            "name": "GPT-5.4",
+                            "_meta": {
+                                "subProvider": "opencodex",
+                                "shortName": "GPT-5.4",
+                                "contextWindowTokens": 400000,
+                                "reasoningEfforts": ["low", "medium", "high", "xhigh", "ultrabrowse"],
+                                "speeds": ["standard", "fast", "ultrafast"]
+                            }
+                        }
+                    ]
+                },
+                {
+                    "group": "aside",
+                    "name": "Aside Free",
+                    "options": [
+                        {
+                            "value": "aside/instant",
+                            "name": "Aside Instant",
+                            "_meta": {
+                                "subProvider": "aside",
+                                "shortName": "Instant",
+                                "reasoningEfforts": ["low", "medium", "ultrabrowse"],
+                                "speeds": ["standard", "fast"]
+                            }
+                        }
+                    ]
+                }
+            ]
+        }),
+        select(
+            "thought_level",
+            "thought_level",
+            &["off", "low", "medium", "high", "xhigh", "ultrabrowse"],
+            "medium",
+        ),
+        select("serviceTier", "other", &["standard", "fast", "ultrafast"], "standard"),
+    ];
+    let live = normalize_live_configuration(&options, None, None, true);
+    assert_eq!(live.provider_sources.len(), 3);
+    assert_eq!(live.provider_sources[1].remaining_percent, Some(100));
+    assert!(!live.provider_sources[2].available);
+    assert_eq!(live.provider_sources[2].status.as_deref(), Some("expired"));
+
+    let models = models_from_discovery(Some(&live), &[], &[]);
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].slug, "opencodex/gpt-5.4");
+    assert_eq!(models[0].sub_provider.as_deref(), Some("opencodex"));
+    assert_eq!(models[0].short_name.as_deref(), Some("GPT-5.4"));
+    assert_eq!(
+        models[0].capabilities.as_ref().unwrap().context_window_tokens,
+        Some(400_000)
+    );
+    assert_eq!(models[1].slug, "aside/instant");
+    assert_eq!(models[1].sub_provider.as_deref(), Some("aside"));
+    let instant_opts = models[1]
+        .capabilities
+        .as_ref()
+        .unwrap()
+        .option_descriptors
+        .as_ref()
+        .unwrap();
+    let effort = instant_opts
+        .iter()
+        .find(|d| descriptor_id(d) == "thought_level")
+        .expect("thought_level descriptor");
+    match effort {
+        ProviderOptionDescriptor::Select { options, role, .. } => {
+            assert_eq!(*role, Some(ProviderOptionRole::Reasoning));
+            let ids: Vec<&str> = options.iter().map(|c| c.id.as_str()).collect();
+            assert_eq!(ids, ["low", "medium", "ultrabrowse"]);
+        }
+        other => panic!("expected select, got {other:?}"),
+    }
+    let speed = instant_opts
+        .iter()
+        .find(|d| descriptor_id(d) == "serviceTier")
+        .expect("serviceTier descriptor");
+    match speed {
+        ProviderOptionDescriptor::Select { options, .. } => {
+            let ids: Vec<&str> = options.iter().map(|c| c.id.as_str()).collect();
+            assert_eq!(ids, ["standard", "fast"]);
+        }
+        other => panic!("expected select, got {other:?}"),
+    }
 }

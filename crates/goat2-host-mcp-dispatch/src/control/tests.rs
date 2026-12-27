@@ -118,6 +118,7 @@ fn sample_probe(message: Option<&str>, models: Vec<ServerProviderModel>) -> Prov
         binary_path: None,
         status: ServerProviderState::Ready,
         auth: ServerProviderAuth::with_status(ServerProviderAuthStatus::Authenticated),
+        provider_sources: None,
         models,
         catalog_freshness: None,
         catalog_fetched_at: None,

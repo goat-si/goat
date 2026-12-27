@@ -24,6 +24,8 @@ use crate::registry::settings::{CustomModelSetting as CustomModel, RegistrySetti
 
 #[path = "probe_antigravity.rs"]
 pub mod antigravity;
+#[path = "probe_aside.rs"]
+pub mod aside;
 #[path = "probe_fx.rs"]
 pub mod fx;
 #[path = "probe_grok.rs"]
@@ -279,6 +281,7 @@ pub async fn probe_provider(factory: &crate::engine::AcpEngineFactory) -> Provid
     match factory.flavor().driver() {
         "grok" => grok::check_grok_provider_status(factory, &config).await,
         "fx" => fx::check_fx_provider_status(factory, &config).await,
+        "aside" => aside::check_aside_provider_status(factory, &config).await,
         "antigravity" => {
             let mut config = config;
             match antigravity::prepare_probe(factory, &mut config).await {

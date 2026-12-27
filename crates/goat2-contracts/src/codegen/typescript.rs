@@ -688,6 +688,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<BotWaitsSnapshot>(&cfg)?;
         export::<BotWaitCancelResult>(&cfg)?;
         export::<TeamRoutinesListResult>(&cfg)?;
+        export::<ProviderModelSource>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)
