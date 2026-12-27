@@ -47,6 +47,20 @@ the browser is a batch file with a child of its own.
 | Browser that never gets ready, caller waits 45 s | 45.0 s | 25.0 s, no process or profile left |
 | Port that takes the connection and says nothing | 2.0 s after the deadline | at the deadline |
 
+Two independent reviews. The first (at ca9c3c467900) found 3 P1: repository lookups before the path check, a probe that could
+outlast its call, and a late browser start. The second (at 8c4cab306661) found those solved and named one P1, a missing import of
+Future, which edition 2024 does not need: the crate compiles. Its P2, an input that went on after its driver stopped during the
+window check, is fixed with a test that failed before.
+
+Whole suites on Windows 11, with an 8 MB test stack. Some computer use tests overflow the default 2 MB, on the baseline as well.
+
+| Crate | Failing | On the baseline |
+| --- | --- | --- |
+| goat2-sandbox | 0 | |
+| goat2-host-cua | 7 | the same 7 |
+| goat2-host-projects | 3 (codex_import) | the same 3 |
+| goat2-host-screen | 10 | 5 fail every time on both. The other 5 pass on some runs, and 4 of them were not seen to fail there |
+
 NOT RUN: Linux and macOS builds and tests, a hung app in the packaged GOAT app, and an NTLM capture on a real server.
 
 ## Open Gaps
