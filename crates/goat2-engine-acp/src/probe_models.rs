@@ -15,8 +15,8 @@
 use std::collections::{BTreeMap, HashSet};
 
 use goat2_contracts::{
-    ModelCapabilities, ProviderOptionChoice, ProviderOptionDescriptor, ProviderOptionRole,
-    ProviderProbeResult, ServerProviderModel, ServerProviderState,
+    ModelCapabilities, ProviderModelSource, ProviderOptionChoice, ProviderOptionDescriptor,
+    ProviderOptionRole, ProviderProbeResult, ServerProviderModel, ServerProviderState,
 };
 use serde_json::Value;
 
@@ -34,9 +34,14 @@ pub const LEGACY_ACP_SESSION_MODE_OPTION_ID: &str = "_t3/session-mode";
 /// v1 sessionConfig.ts:9: a valid empty ACP choice as a non-empty GOAT id.
 pub const ACP_EMPTY_OPTION_VALUE: &str = "_goat2/empty";
 const MAX_OPTION_DESCRIPTORS: usize = 16;
-const MAX_OPTION_CHOICES: usize = 64;
-const MAX_TEXT_LENGTH: usize = 256;
+pub(super) const MAX_OPTION_CHOICES: usize = 64;
+pub(super) const MAX_TEXT_LENGTH: usize = 256;
 const MAX_DESCRIPTION_LENGTH: usize = 1_024;
+
+#[path = "probe_models_meta.rs"]
+mod meta;
+use meta::parse_provider_sources;
+pub use meta::{advertised_reasoning_effort, advertised_speed_option};
 
 /// v1 probe.ts:67-68, probeHelpers.ts:9.
 pub const MAX_MODELS: usize = 256;
@@ -64,18 +69,22 @@ pub fn is_thought_level_option(option: &Value) -> bool {
 }
 
 /// One choice of a select config option.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SelectChoice {
     pub value: String,
     pub name: String,
     pub description: Option<String>,
+    pub group: Option<String>,
+    pub meta: Option<Value>,
 }
 
-fn choice_of(entry: &Value) -> Option<SelectChoice> {
+fn choice_of(entry: &Value, group: Option<&str>) -> Option<SelectChoice> {
     Some(SelectChoice {
         value: str_of(entry, "value")?.to_owned(),
         name: str_of(entry, "name").unwrap_or_default().to_owned(),
         description: str_of(entry, "description").map(str::to_owned),
+        group: group.map(str::to_owned),
+        meta: entry.get("_meta").filter(|v| !v.is_null()).cloned(),
     })
 }
 
@@ -89,9 +98,10 @@ pub fn flatten_select_choices(option: &Value) -> Vec<SelectChoice> {
         .flatten()
     {
         if entry.get("value").is_some() {
-            out.extend(choice_of(entry));
+            out.extend(choice_of(entry, None));
         } else if let Some(group) = entry.get("options").and_then(Value::as_array) {
-            out.extend(group.iter().filter_map(choice_of));
+            let group_name = str_of(entry, "name").or_else(|| str_of(entry, "group"));
+            out.extend(group.iter().filter_map(|item| choice_of(item, group_name)));
         }
     }
     out
@@ -261,6 +271,8 @@ pub fn acp_provider_option_descriptors(
                     value: id.clone(),
                     name: name.clone(),
                     description: description.clone(),
+                    group: None,
+                    meta: None,
                 })
                 .collect::<Vec<_>>(),
         );
@@ -292,49 +304,31 @@ pub fn acp_provider_option_descriptors(
 pub struct ProbeModel {
     pub id: String,
     pub name: String,
+    pub short_name: Option<String>,
+    pub sub_provider: Option<String>,
+    pub context_window_tokens: Option<u64>,
     pub description: Option<String>,
     pub reasoning_effort: Option<Option<ProviderOptionDescriptor>>,
-}
-
-/// v1 `advertisedReasoningEffort` (probe.ts:79-108): the session's reasoning option with the levels
-/// a model advertises in `_meta` (Grok's shape).
-pub fn advertised_reasoning_effort(
-    option: Option<&Value>,
-    meta: Option<&Value>,
-) -> Option<Option<ProviderOptionDescriptor>> {
-    let meta = meta.filter(|m| !m.is_null())?;
-    if meta.get("supportsReasoningEffort") == Some(&Value::Bool(false)) {
-        return Some(None);
-    }
-    let option = option.filter(|o| str_of(o, "type") == Some("select"))?;
-    let levels = meta.get("reasoningEfforts")?.as_array()?;
-    let options: Vec<Value> = levels
-        .iter()
-        .filter_map(|level| {
-            let value = level.get("value")?.as_str()?;
-            let name = level.get("label").and_then(Value::as_str).unwrap_or(value);
-            Some(serde_json::json!({"value": value, "name": name}))
-        })
-        .collect();
-    let current = meta
-        .get("reasoningEffort")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let mut merged = option.clone();
-    if let Some(object) = merged.as_object_mut() {
-        object.insert("options".into(), Value::Array(options));
-        object.insert("currentValue".into(), Value::String(current.to_owned()));
-    }
-    acp_provider_option_descriptors(&[merged], None)
-        .into_iter()
-        .next()
-        .map(Some)
+    pub speeds: Option<ProviderOptionDescriptor>,
 }
 
 fn normalized_model(id: String, candidate: &ProbeModel) -> ProbeModel {
     let name = bounded_text(&candidate.name, MAX_NAME_LENGTH);
+    let short_name = candidate
+        .short_name
+        .as_deref()
+        .map(|s| bounded_text(s, MAX_NAME_LENGTH))
+        .filter(|s| !s.is_empty());
+    let sub_provider = candidate
+        .sub_provider
+        .as_deref()
+        .map(|s| bounded_text(s, MAX_NAME_LENGTH))
+        .filter(|s| !s.is_empty());
     ProbeModel {
         name: if name.is_empty() { id.clone() } else { name },
+        short_name,
+        sub_provider,
+        context_window_tokens: candidate.context_window_tokens,
         id,
         description: candidate
             .description
@@ -342,6 +336,7 @@ fn normalized_model(id: String, candidate: &ProbeModel) -> ProbeModel {
             .map(|d| bounded_text(d, MAX_DESCRIPTION_LENGTH))
             .filter(|d| !d.is_empty()),
         reasoning_effort: None,
+        speeds: None,
     }
 }
 
@@ -380,6 +375,7 @@ pub fn normalize_models(
 pub struct LiveConfiguration {
     pub prompt_audio: bool,
     pub models: Vec<ProbeModel>,
+    pub provider_sources: Vec<ProviderModelSource>,
     pub current_model_id: Option<String>,
     pub config_options: Vec<ProviderOptionDescriptor>,
     pub model_option_ids: Vec<String>,
@@ -436,25 +432,61 @@ pub fn normalize_live_configuration(
             .and_then(|state| str_of(state, "currentModelId"))
             .map(str::to_owned),
     };
+    let provider_sources = parse_provider_sources(model_option);
+    let mut choice_metas: BTreeMap<String, Value> = BTreeMap::new();
     let candidates: Vec<ProbeModel> = match model_option {
         None => session_models(model_state)
             .into_iter()
             .filter_map(|model| {
+                let meta = model.get("_meta").filter(|v| !v.is_null());
                 Some(ProbeModel {
                     id: str_of(model, "modelId")?.to_owned(),
                     name: str_of(model, "name").unwrap_or_default().to_owned(),
+                    short_name: meta.and_then(|m| str_of(m, "shortName")).map(str::to_owned),
+                    sub_provider: meta
+                        .and_then(|m| str_of(m, "subProvider").or_else(|| str_of(m, "sourceId")))
+                        .map(str::to_owned),
+                    context_window_tokens: meta
+                        .and_then(|m| m.get("contextWindowTokens"))
+                        .and_then(Value::as_u64),
                     description: str_of(model, "description").map(str::to_owned),
                     reasoning_effort: None,
+                    speeds: None,
                 })
             })
             .collect(),
         Some(option) => flatten_select_choices(option)
             .into_iter()
-            .map(|choice| ProbeModel {
-                id: choice.value,
-                name: choice.name,
-                description: choice.description,
-                reasoning_effort: None,
+            .map(|choice| {
+                let short_name = choice
+                    .meta
+                    .as_ref()
+                    .and_then(|m| str_of(m, "shortName"))
+                    .map(str::to_owned);
+                let sub_provider = choice
+                    .meta
+                    .as_ref()
+                    .and_then(|m| str_of(m, "subProvider").or_else(|| str_of(m, "sourceId")))
+                    .map(str::to_owned)
+                    .or(choice.group);
+                let context_window_tokens = choice
+                    .meta
+                    .as_ref()
+                    .and_then(|m| m.get("contextWindowTokens"))
+                    .and_then(Value::as_u64);
+                if let Some(meta) = choice.meta {
+                    choice_metas.insert(choice.value.clone(), meta);
+                }
+                ProbeModel {
+                    id: choice.value,
+                    name: choice.name,
+                    short_name,
+                    sub_provider,
+                    context_window_tokens,
+                    description: choice.description,
+                    reasoning_effort: None,
+                    speeds: None,
+                }
             })
             .collect(),
     };
@@ -463,6 +495,9 @@ pub fn normalize_live_configuration(
         .iter()
         .find(|o| str_of(o, "category") == Some("thought_level"))
         .or_else(|| config_options.iter().find(|o| is_thought_level_option(o)));
+    let speed_option = config_options
+        .iter()
+        .find(|o| config_option_id(o) == Some("serviceTier"));
     let available = session_models(model_state);
     let models: Vec<ProbeModel> = normalize_models(&candidates, bounded_current.as_deref())
         .into_iter()
@@ -470,8 +505,10 @@ pub fn normalize_live_configuration(
             let meta = available
                 .iter()
                 .find(|info| str_of(info, "modelId") == Some(model.id.as_str()))
-                .and_then(|info| info.get("_meta"));
+                .and_then(|info| info.get("_meta"))
+                .or_else(|| choice_metas.get(&model.id));
             model.reasoning_effort = advertised_reasoning_effort(effort_option, meta);
+            model.speeds = advertised_speed_option(speed_option, meta);
             model
         })
         .collect();
@@ -485,6 +522,11 @@ pub fn normalize_live_configuration(
     LiveConfiguration {
         prompt_audio: false,
         models: if include_catalog { models } else { Vec::new() },
+        provider_sources: if include_catalog {
+            provider_sources
+        } else {
+            Vec::new()
+        },
         current_model_id,
         model_option_ids: descriptors
             .iter()
@@ -533,44 +575,60 @@ pub fn models_from_discovery(
     let current = discovery.and_then(|d| d.current_model_id.as_deref());
     let capabilities_for = |model: &ProbeModel| -> ModelCapabilities {
         let is_current = Some(model.id.as_str()) == current;
-        if is_current && model.reasoning_effort.is_none() {
-            return capabilities.clone();
-        }
-        let inherited: Vec<ProviderOptionDescriptor> = if is_current {
-            capabilities.option_descriptors.clone().unwrap_or_default()
+        let mut caps = if is_current && model.reasoning_effort.is_none() && model.speeds.is_none() {
+            capabilities.clone()
         } else {
-            let previous = previous_models
-                .iter()
-                .find(|m| m.slug == model.id)
-                .and_then(|m| m.capabilities.as_ref())
-                .and_then(|c| c.option_descriptors.clone())
-                .unwrap_or_default();
-            shared
-                .iter()
-                .cloned()
-                .chain(
-                    previous
-                        .into_iter()
-                        .filter(|d| !shared_ids.contains(descriptor_id(d))),
-                )
-                .collect()
-        };
-        let descriptors: Vec<ProviderOptionDescriptor> = match &model.reasoning_effort {
-            None => inherited,
-            Some(effort) => {
-                let effort_id = effort.as_ref().map(descriptor_id);
-                inherited
-                    .into_iter()
-                    .filter(|d| Some(descriptor_id(d)) != effort_id && !is_reasoning_select(d))
-                    .chain(effort.clone())
+            let inherited: Vec<ProviderOptionDescriptor> = if is_current {
+                capabilities.option_descriptors.clone().unwrap_or_default()
+            } else {
+                let previous = previous_models
+                    .iter()
+                    .find(|m| m.slug == model.id)
+                    .and_then(|m| m.capabilities.as_ref())
+                    .and_then(|c| c.option_descriptors.clone())
+                    .unwrap_or_default();
+                shared
+                    .iter()
+                    .cloned()
+                    .chain(
+                        previous
+                            .into_iter()
+                            .filter(|d| !shared_ids.contains(descriptor_id(d))),
+                    )
                     .collect()
+            };
+            let after_effort: Vec<ProviderOptionDescriptor> = match &model.reasoning_effort {
+                None => inherited,
+                Some(effort) => {
+                    let effort_id = effort.as_ref().map(descriptor_id);
+                    inherited
+                        .into_iter()
+                        .filter(|d| Some(descriptor_id(d)) != effort_id && !is_reasoning_select(d))
+                        .chain(effort.clone())
+                        .collect()
+                }
+            };
+            let descriptors: Vec<ProviderOptionDescriptor> = match &model.speeds {
+                None => after_effort,
+                Some(speed) => {
+                    let speed_id = descriptor_id(speed);
+                    after_effort
+                        .into_iter()
+                        .filter(|d| descriptor_id(d) != speed_id)
+                        .chain(std::iter::once(speed.clone()))
+                        .collect()
+                }
+            };
+            if descriptors.is_empty() {
+                empty_capabilities()
+            } else {
+                create_model_capabilities(descriptors)
             }
         };
-        if descriptors.is_empty() {
-            empty_capabilities()
-        } else {
-            create_model_capabilities(descriptors)
+        if let Some(tokens) = model.context_window_tokens {
+            caps.context_window_tokens = Some(tokens);
         }
+        caps
     };
     let discovered = discovery.map(|d| d.models.as_slice()).unwrap_or_default();
     let built_in: Vec<ServerProviderModel> = if discovered.is_empty() {
@@ -583,6 +641,8 @@ pub fn models_from_discovery(
             .iter()
             .map(|probe_model| {
                 let mut model = built_in_model(probe_model.id.clone(), probe_model.name.clone());
+                model.short_name = probe_model.short_name.clone();
+                model.sub_provider = probe_model.sub_provider.clone();
                 if Some(probe_model.id.as_str()) == current {
                     model.is_default = Some(true);
                 }
@@ -626,8 +686,15 @@ pub fn apply_live_configuration(
                 .map(|m| ProbeModel {
                     id: m.slug.clone(),
                     name: m.name.clone(),
+                    short_name: m.short_name.clone(),
+                    sub_provider: m.sub_provider.clone(),
+                    context_window_tokens: m
+                        .capabilities
+                        .as_ref()
+                        .and_then(|c| c.context_window_tokens),
                     description: None,
                     reasoning_effort: None,
+                    speeds: None,
                 })
                 .collect(),
             current_model_id: selected.clone(),
@@ -650,6 +717,9 @@ pub fn apply_live_configuration(
         models_from_discovery(Some(&discovery), custom_models, &previous)
     };
     apply_generic_acp_audio_capabilities(&mut next.models, configuration.prompt_audio);
+    if !configuration.provider_sources.is_empty() {
+        next.provider_sources = Some(configuration.provider_sources.clone());
+    }
     next
 }
 

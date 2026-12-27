@@ -33,6 +33,7 @@ impl Host {
                             | "grok"
                             | "cursor"
                             | "fx"
+                            | "aside"
                     )
                     .then(|| instance_id.to_owned())
                 });

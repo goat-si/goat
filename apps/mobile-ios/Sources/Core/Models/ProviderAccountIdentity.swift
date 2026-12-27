@@ -10,7 +10,7 @@ public enum ProviderAccountIdentity {
 
     private static let builtInInstanceIDs: Set<String> = [
         "codex", "claudeagent", "claude", "claudecloud", "antigravity", "grok", "cursor", "cursorcloud", "pi", "opencode",
-        "muse", "fx", "omo", "mhc", "devincloud", "gemini", "acpregistry", "openai", "anthropic",
+        "muse", "fx", "omo", "mhc", "devincloud", "aside", "gemini", "acpregistry", "openai", "anthropic",
     ]
 
     static func trimmed(_ raw: String?) -> String? {

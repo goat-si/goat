@@ -90,6 +90,7 @@ pub enum EngineDriver {
     Pi,
     Omo,
     Mhc,
+    Aside,
     AcpRegistry { agent_id: String },
 }
 
@@ -108,6 +109,7 @@ impl EngineDriver {
             Self::Pi => "pi",
             Self::Omo => "omo",
             Self::Mhc => "mhc",
+            Self::Aside => "aside",
             Self::AcpRegistry { .. } => "acpRegistry",
         }
     }

@@ -24,6 +24,8 @@ use crate::registry::settings::{CustomModelSetting as CustomModel, RegistrySetti
 
 #[path = "probe_antigravity.rs"]
 pub mod antigravity;
+#[path = "probe_aside.rs"]
+pub mod aside;
 #[path = "probe_fx.rs"]
 pub mod fx;
 #[path = "probe_grok.rs"]
@@ -155,14 +157,16 @@ pub struct AcpProbeSession {
 
 impl AcpProbeSession {
     /// v1 probe.ts:493-498: delete the probe's session (agents that persist sessions would keep one
-    /// per probe), then stop the agent.
+    /// per probe), then stop the agent within bounded teardown timeouts.
     pub async fn close(self) {
         use goat2_engine_api::EngineSession;
-        let _ = self
-            .session
-            .delete_session(PROBE_SESSION_DELETE_TIMEOUT)
-            .await;
-        self.session.shutdown().await;
+        let _ = tokio::time::timeout(
+            PROBE_SESSION_DELETE_TIMEOUT + std::time::Duration::from_secs(2),
+            self.session.delete_session(PROBE_SESSION_DELETE_TIMEOUT),
+        )
+        .await;
+        let _ =
+            tokio::time::timeout(std::time::Duration::from_secs(5), self.session.shutdown()).await;
     }
 }
 
@@ -279,6 +283,7 @@ pub async fn probe_provider(factory: &crate::engine::AcpEngineFactory) -> Provid
     match factory.flavor().driver() {
         "grok" => grok::check_grok_provider_status(factory, &config).await,
         "fx" => fx::check_fx_provider_status(factory, &config).await,
+        "aside" => aside::check_aside_provider_status(factory, &config).await,
         "antigravity" => {
             let mut config = config;
             match antigravity::prepare_probe(factory, &mut config).await {

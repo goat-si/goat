@@ -79,6 +79,7 @@ export {
   sanitizeProviderCli,
   sanitizeProviderList,
   sanitizeProviderModel,
+  sanitizeProviderModelSource,
   sanitizeProviderOptionDescriptor,
   sanitizeProviderSetup,
   sanitizeProviderSkill,

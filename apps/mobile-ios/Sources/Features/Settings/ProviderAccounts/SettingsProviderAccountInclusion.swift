@@ -19,6 +19,7 @@ enum SettingsProviderAccountInclusion {
     /// Every account the person uses, also on a computer where the phone can only read them (`isAdded`, providers/view.ts).
     static func showsAccount(_ provider: SettingsProviderAccount) -> Bool {
         includes(driver: provider.driver, installed: provider.installed, canAuthenticate: provider.canAuthenticate)
+            || (provider.driver == "aside" && (provider.installed || provider.enabled))
             || (ProviderAccountIdentity.supportsSeparateAccounts(provider.driver)
                 && (provider.enabled || !ProviderAccountIdentity.isDefaultAccount(instanceID: provider.instanceID, driver: provider.driver)))
     }

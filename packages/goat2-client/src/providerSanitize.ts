@@ -13,6 +13,7 @@ import type {
   ProviderAuthSource,
   ProviderCapabilityManifest,
   ProviderLoginState,
+  ProviderModelSource,
   ProviderOptionChoice,
   ProviderOptionDescriptor,
   ProviderSetup,
@@ -677,6 +678,42 @@ export function sanitizeProviderModel(raw: unknown, dropped: DroppedProviderFiel
     ...(typeof raw.isLegacy === "boolean" ? { isLegacy: raw.isLegacy } : {}),
     ...(typeof raw.supportsTextGeneration === "boolean" ? { supportsTextGeneration: raw.supportsTextGeneration } : {}),
     capabilities,
+  };
+}
+
+export function sanitizeProviderModelSource(
+  raw: unknown,
+  dropped: DroppedProviderFields,
+): ProviderModelSource | null {
+  if (!isProviderRecord(raw)) {
+    dropped.push("providerSources");
+    return null;
+  }
+  const id = trimNonEmpty(raw.id);
+  const label = trimNonEmpty(raw.label);
+  if (id === undefined || label === undefined) {
+    dropped.push("providerSources");
+    return null;
+  }
+  if (typeof raw.available !== "boolean") {
+    dropped.push("providerSources.available");
+    return null;
+  }
+  const status = sanitizeOptionalString(raw.status, "providerSources.status", dropped);
+  let remainingPercent: number | undefined;
+  if (raw.remainingPercent !== undefined && raw.remainingPercent !== null) {
+    if (typeof raw.remainingPercent === "number" && Number.isFinite(raw.remainingPercent)) {
+      remainingPercent = Math.max(0, Math.min(100, Math.round(raw.remainingPercent)));
+    } else {
+      dropped.push("providerSources.remainingPercent");
+    }
+  }
+  return {
+    id,
+    label,
+    available: raw.available,
+    ...(status !== undefined ? { status } : {}),
+    ...(remainingPercent !== undefined ? { remainingPercent } : {}),
   };
 }
 

@@ -500,6 +500,12 @@ async function buildPlatformHostArchive(
       await copyFile(src, join(stageDir, rel));
       await chmod(join(stageDir, rel), 0o755);
     }
+    const asideAcpRel = rt.serverAsideAcpRelPath(options.platform);
+    const asideAcpSrc = join(options.binDir, asideAcpRel);
+    await assertRegularFile(asideAcpSrc, `Aside ACP bridge ${asideAcpRel} (build it with cargo build --release -p goat2-aside-acp)`);
+    await assertPlatformBinaryArch(asideAcpSrc, options.platform, options.arch, `Aside ACP bridge ${asideAcpRel}`);
+    await copyFile(asideAcpSrc, join(stageDir, asideAcpRel));
+    if (options.platform === "linux") await chmod(join(stageDir, asideAcpRel), 0o755);
 
     for (const legalFile of ["LICENSE", "NOTICE"] as const) {
       const srcLegal = join(options.repoRoot, legalFile);
@@ -515,7 +521,7 @@ async function buildPlatformHostArchive(
       commit: options.sha,
       platform: options.platform,
       arch: options.arch,
-      binaries: [...expectedBins, ...penRels, ...sandboxRels],
+      binaries: [...expectedBins, ...penRels, ...sandboxRels, asideAcpRel],
     };
     await writeFile(
       join(stageDir, "runtime-manifest.json"),
@@ -727,6 +733,13 @@ export async function packagePlatformRelease(
       await assertPlatformBinaryArch(dest, platform, arch, `desktop resource ${rel}`);
       await chmod(dest, 0o755);
     }
+    const desktopAsideAcpRel = rt.serverAsideAcpRelPath(platform);
+    const desktopAsideAcpSrc = join(binDir, desktopAsideAcpRel);
+    await assertRegularFile(desktopAsideAcpSrc, `desktop resource ${desktopAsideAcpRel}`);
+    const desktopAsideAcpDest = join(resBinDir, desktopAsideAcpRel);
+    await copyFile(desktopAsideAcpSrc, desktopAsideAcpDest);
+    await assertPlatformBinaryArch(desktopAsideAcpDest, platform, arch, `desktop resource ${desktopAsideAcpRel}`);
+    if (platform === "linux") await chmod(desktopAsideAcpDest, 0o755);
     await copyLinkFreeHelperTree(join(runtimeDir, "herdr-core"), join(resourcesDir, "herdr-core"), runtimeDir, "desktop herdr-core");
     if (platform === "windows") {
       await copyLinkFreeHelperTree(join(runtimeDir, "conpty"), join(resBinDir, "conpty"), runtimeDir, "desktop conpty");

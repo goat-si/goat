@@ -10,8 +10,8 @@ export const GOAT2_SOURCE_REPO = "goat-si/goat";
 export const GOAT2_APPLE_TEAM_ID = "U9ATA49N28";
 export const DEFAULT_ED25519_SIGNING_KEY_ENV = "GOAT2_RELEASE_ED25519_PRIVATE_KEY";
 export { LINUX_MAX_GLIBC_VERSION, LINUX_MAX_GLIBC_VERSION_STRING, LINUX_MAX_GLIBCXX_VERSION, LINUX_MAX_GLIBCXX_VERSION_STRING, LINUX_MAX_CXXABI_VERSION, LINUX_MAX_CXXABI_VERSION_STRING, MACOS_MAX_MINOS_VERSION, MACOS_MAX_MINOS_VERSION_STRING, WINDOWS_RUST_FORBIDDEN_HARD_IMPORTS, WINDOWS_ORT_FORBIDDEN_HARD_IMPORTS } from "./verify-abi-floor.ts";
-export { GOAT2_PEN_BINARY, GOAT2_PEN_RUST_BINARY, GOAT2_PEN_BINARIES, serverPenRelPath, serverPenRustRelPath, serverPenRelPaths, GOAT2_SANDBOX_BINARY, serverSandboxRelPaths, THIRD_PARTY_NOTICES_FILE, GOAT2_LINUX_CUA_ENTRIES, GOAT2_WINDOWS_CUA_ENTRIES, parseIncludeLinuxCuaEnv, serverCuaDriverBinaries, serverCuaDriverEntries, serverHcRelPath, serverOrtRelPath, SPEECH_ENGINE_DIR, speechEngineEntries, speechEngineForTarget, speechEngineLibrary, LEGACY_SPEECH_HELPER_ENTRIES, LEGACY_BROWSER_HELPER_ENTRIES, LEGACY_FORGE_HELPER_ENTRIES, legacyNodeStandInRelPath, legacyNodeStandInSource, legacyUpdateCompatEntries, type CuaDriverBundleOptions } from "./server-archive-layout.ts";
-import { THIRD_PARTY_NOTICES_FILE, serverCuaDriverEntries, serverPenRelPath, serverPenRustRelPath, serverSandboxRelPaths, serverOrtRelPath, speechEngineEntries, type CuaDriverBundleOptions } from "./server-archive-layout.ts";
+export { GOAT2_PEN_BINARY, GOAT2_PEN_RUST_BINARY, GOAT2_PEN_BINARIES, serverPenRelPath, serverPenRustRelPath, serverPenRelPaths, GOAT2_SANDBOX_BINARY, serverSandboxRelPaths, GOAT2_ASIDE_ACP_BINARY, serverAsideAcpRelPath, THIRD_PARTY_NOTICES_FILE, GOAT2_LINUX_CUA_ENTRIES, GOAT2_WINDOWS_CUA_ENTRIES, parseIncludeLinuxCuaEnv, serverCuaDriverBinaries, serverCuaDriverEntries, serverHcRelPath, serverOrtRelPath, SPEECH_ENGINE_DIR, speechEngineEntries, speechEngineForTarget, speechEngineLibrary, LEGACY_SPEECH_HELPER_ENTRIES, LEGACY_BROWSER_HELPER_ENTRIES, LEGACY_FORGE_HELPER_ENTRIES, legacyNodeStandInRelPath, legacyNodeStandInSource, legacyUpdateCompatEntries, type CuaDriverBundleOptions } from "./server-archive-layout.ts";
+import { THIRD_PARTY_NOTICES_FILE, serverAsideAcpRelPath, serverCuaDriverEntries, serverPenRelPath, serverPenRustRelPath, serverPenRelPaths, serverSandboxRelPaths, serverOrtRelPath, speechEngineEntries, type CuaDriverBundleOptions } from "./server-archive-layout.ts";
 
 export const GOAT2_CLI_BINARIES = [
   "goat2-host",
@@ -81,7 +81,7 @@ export function requiredServerArchiveEntries(platform: ReleasePlatform, arch: "x
  * [requiredServerArchiveEntries], so an older archive still installs and rolls back; they copy the whole archive folder,
  * so all of them land beside goat2-host anyway. */
 export function releaseServerArchiveEntries(platform: ReleasePlatform, arch: "x64" | "arm64", cuaOptions?: CuaDriverBundleOptions): readonly string[] {
-  return [...requiredServerArchiveEntries(platform, arch, cuaOptions), THIRD_PARTY_NOTICES_FILE, serverPenRustRelPath(platform), ...serverSandboxRelPaths(platform)];
+  return [...requiredServerArchiveEntries(platform, arch, cuaOptions), THIRD_PARTY_NOTICES_FILE, serverPenRustRelPath(platform), ...serverSandboxRelPaths(platform), serverAsideAcpRelPath(platform)];
 }
 
 export type ReleaseChannel = "nightly" | "stable";
