@@ -32,6 +32,8 @@ Save sizes in the logs of the goat2 push runs of native-android.yml (measured):
 ## Verification
 
 - The new test in scripts/check-ci-cache-policy.test.ts passes and fails on the old workflow. actionlint 1.7.12 passes.
+- The first push failed Fast Rust check (job 160880822471): scripts/ci-select-rust-crates.test.py still listed *.gradle.kts as a push path.
+  The list follows the new key now. Its rule that every cache-key file is a push path is unchanged.
 
 NOT RUN: a save with the new key. 1.15 GB is what a save from nothing took on 12-22.
 

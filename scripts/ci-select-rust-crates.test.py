@@ -280,7 +280,6 @@ class CiSelectRustCratesTests(unittest.TestCase):
         self.assertEqual(
             push_paths,
             [
-                "apps/mobile-android/**/*.gradle.kts",
                 "apps/mobile-android/gradle/libs.versions.toml",
                 "apps/mobile-android/gradle/wrapper/gradle-wrapper.properties",
                 ".github/workflows/native-android.yml",
