@@ -85,6 +85,10 @@ pub struct AsideCatalog {
     pub models: Vec<AsideModelEntry>,
     pub usage: Option<AsideUsageSummary>,
     pub transport_mode: TransportMode,
+    /// True when models/auth were verified by Remote Control or a live `aside usage` CLI call.
+    pub catalog_verified: bool,
+    /// Redacted Remote Control probe error when Remote Control failed and fell back.
+    pub remote_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -247,11 +251,14 @@ impl AsideCatalog {
             }
         }
 
+        let catalog_verified = usage.is_some();
         Self {
             sources,
             models,
             usage,
             transport_mode: TransportMode::CliFallback,
+            catalog_verified,
+            remote_error: None,
         }
     }
 
@@ -375,6 +382,7 @@ impl AsideCatalog {
         if models.is_empty() {
             let mut fallback = Self::fallback(usage, None);
             fallback.transport_mode = TransportMode::RemoteControl;
+            fallback.catalog_verified = true;
             return fallback;
         }
 
@@ -383,6 +391,8 @@ impl AsideCatalog {
             models,
             usage,
             transport_mode: TransportMode::RemoteControl,
+            catalog_verified: true,
+            remote_error: None,
         }
     }
 
@@ -507,6 +517,10 @@ impl AsideCatalog {
         let mut model_meta = Map::new();
         model_meta.insert("providerSources".to_owned(), json!(self.sources));
         model_meta.insert("transport".to_owned(), json!(self.transport_mode.as_str()));
+        model_meta.insert("catalogVerified".to_owned(), json!(self.catalog_verified));
+        if let Some(err) = &self.remote_error {
+            model_meta.insert("remoteError".to_owned(), json!(err));
+        }
         if let Some(usage) = &self.usage {
             model_meta.insert("usage".to_owned(), json!(usage));
         }
@@ -831,5 +845,30 @@ mod tests {
             "fast"
         );
         assert_eq!(clamp_speed("fast", &["standard".to_owned()]), "standard");
+    }
+
+    #[test]
+    fn fallback_marks_catalog_unverified_without_live_usage() {
+        let unverified = AsideCatalog::fallback(None, None);
+        assert!(!unverified.catalog_verified);
+        let sel = unverified.default_selection();
+        let opts = unverified.build_config_options(&sel);
+        let model_opt = opts.iter().find(|o| o["id"] == "model").unwrap();
+        assert_eq!(model_opt["_meta"]["catalogVerified"], json!(false));
+
+        let verified = AsideCatalog::fallback(
+            Some(AsideUsageSummary {
+                plan_slug: Some("pro".to_owned()),
+                plan_name: Some("Pro".to_owned()),
+                remaining_percent: Some(80),
+                resets_at: None,
+            }),
+            None,
+        );
+        assert!(verified.catalog_verified);
+        let sel2 = verified.default_selection();
+        let opts2 = verified.build_config_options(&sel2);
+        let model_opt2 = opts2.iter().find(|o| o["id"] == "model").unwrap();
+        assert_eq!(model_opt2["_meta"]["catalogVerified"], json!(true));
     }
 }

@@ -1796,11 +1796,11 @@ jobs:
           # XBUILD_PART all builds every host binary in one job. A split target builds them in two parallel jobs, host
           # (goat2-host) and aux (goat2, goat2-acp-mcp-bridge, goat2-screen-cell), with the same features.
           case "${XBUILD_PART:-}" in
-            all) packages=(-p goat2-host --features goat2-host/semantic-onnx-dynamic -p goat2-acp-mcp-bridge -p goat2-screen-cell) ;;
+            all) packages=(-p goat2-host --features goat2-host/semantic-onnx-dynamic -p goat2-acp-mcp-bridge -p goat2-aside-acp -p goat2-screen-cell) ;;
             host) packages=(-p goat2-host --bin goat2-host --features goat2-host/semantic-onnx-dynamic) ;;
             aux)
               packages=(-p goat2-host --bin goat2 --features goat2-host/semantic-onnx-dynamic
-                -p goat2-acp-mcp-bridge --bin goat2-acp-mcp-bridge -p goat2-screen-cell --bin goat2-screen-cell) ;;
+                -p goat2-acp-mcp-bridge --bin goat2-acp-mcp-bridge -p goat2-aside-acp --bin aside-acp -p goat2-screen-cell --bin goat2-screen-cell) ;;
             *) echo "::error::unknown XBUILD_PART '${XBUILD_PART:-}'"; exit 1 ;;
           esac
           # The sandbox launcher goes with aux or all. Linux only: Windows has no Vault fence.
@@ -1926,6 +1926,7 @@ jobs:
             -p goat2-host \
             --features goat2-host/semantic-onnx-dynamic \
             -p goat2-acp-mcp-bridge \
+            -p goat2-aside-acp \
             -p goat2-screen-cell
 
       - name: Build Rust Pen 2 node (goat2-pen-rust)

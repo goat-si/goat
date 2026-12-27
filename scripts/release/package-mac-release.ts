@@ -4,6 +4,7 @@
 //   - GOAT-2-<channel>-<version>-<shortSha>-darwin-arm64.dmg
 //   - goat2-host-darwin-arm64.tar.gz
 // Lifted from v1 scripts/finalize-macos-dmg.ts and CLI archive packaging concepts.
+import { existsSync } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -334,6 +335,16 @@ export async function buildCliArchive(
       await chmod(dest, 0o755);
       await verifyCodeSignature(dest, teamId, { deep: false, requireRuntime: true }, runner);
     }
+    const optionalMacSidecars: string[] = [];
+    const asideAcpSrc = join(binDir, "aside-acp");
+    if (existsSync(asideAcpSrc)) {
+      await assertRegularFile(asideAcpSrc, "Aside ACP bridge aside-acp");
+      const asideAcpDest = join(stageDir, "aside-acp");
+      await copyFile(asideAcpSrc, asideAcpDest);
+      await chmod(asideAcpDest, 0o755);
+      await verifyCodeSignature(asideAcpDest, teamId, { deep: false, requireRuntime: true }, runner);
+      optionalMacSidecars.push("aside-acp");
+    }
 
     const resourcesDir = join(appPath, "Contents", "Resources");
     for (const legalFile of ["LICENSE", "NOTICE"] as const) {
@@ -353,7 +364,7 @@ export async function buildCliArchive(
       commit: sha,
       platform: "darwin",
       arch: "arm64",
-      binaries: [...GOAT2_CLI_BINARIES, ...penRels, ...sandboxRels],
+      binaries: [...GOAT2_CLI_BINARIES, ...penRels, ...sandboxRels, ...optionalMacSidecars],
     };
     await writeFile(
       join(stageDir, "runtime-manifest.json"),

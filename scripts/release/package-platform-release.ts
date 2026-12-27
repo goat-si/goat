@@ -6,6 +6,7 @@
 //     --host-only builds just this archive (fleet and dev builds).
 //   - Desktop package:     GOAT-2-<channel>-<ver>-<sha12>-linux-<arch>.tar.gz
 //                        | GOAT-2-<channel>-<ver>-<sha12>-win-<arch>-setup.exe
+import { existsSync } from "node:fs";
 import { chmod, copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
@@ -500,6 +501,16 @@ async function buildPlatformHostArchive(
       await copyFile(src, join(stageDir, rel));
       await chmod(join(stageDir, rel), 0o755);
     }
+    const asideAcpRel = options.platform === "windows" ? "aside-acp.exe" : "aside-acp";
+    const asideAcpSrc = join(options.binDir, asideAcpRel);
+    const optionalSidecars: string[] = [];
+    if (existsSync(asideAcpSrc)) {
+      await assertRegularFile(asideAcpSrc, `Aside ACP bridge ${asideAcpRel}`);
+      await assertPlatformBinaryArch(asideAcpSrc, options.platform, options.arch, `Aside ACP bridge ${asideAcpRel}`);
+      await copyFile(asideAcpSrc, join(stageDir, asideAcpRel));
+      if (options.platform === "linux") await chmod(join(stageDir, asideAcpRel), 0o755);
+      optionalSidecars.push(asideAcpRel);
+    }
 
     for (const legalFile of ["LICENSE", "NOTICE"] as const) {
       const srcLegal = join(options.repoRoot, legalFile);
@@ -515,7 +526,7 @@ async function buildPlatformHostArchive(
       commit: options.sha,
       platform: options.platform,
       arch: options.arch,
-      binaries: [...expectedBins, ...penRels, ...sandboxRels],
+      binaries: [...expectedBins, ...penRels, ...sandboxRels, ...optionalSidecars],
     };
     await writeFile(
       join(stageDir, "runtime-manifest.json"),
@@ -726,6 +737,15 @@ export async function packagePlatformRelease(
       await copyFile(src, dest);
       await assertPlatformBinaryArch(dest, platform, arch, `desktop resource ${rel}`);
       await chmod(dest, 0o755);
+    }
+    const desktopAsideAcpRel = platform === "windows" ? "aside-acp.exe" : "aside-acp";
+    const desktopAsideAcpSrc = join(binDir, desktopAsideAcpRel);
+    if (existsSync(desktopAsideAcpSrc)) {
+      await assertRegularFile(desktopAsideAcpSrc, `desktop resource ${desktopAsideAcpRel}`);
+      const desktopAsideAcpDest = join(resBinDir, desktopAsideAcpRel);
+      await copyFile(desktopAsideAcpSrc, desktopAsideAcpDest);
+      await assertPlatformBinaryArch(desktopAsideAcpDest, platform, arch, `desktop resource ${desktopAsideAcpRel}`);
+      if (platform === "linux") await chmod(desktopAsideAcpDest, 0o755);
     }
     await copyLinkFreeHelperTree(join(runtimeDir, "herdr-core"), join(resourcesDir, "herdr-core"), runtimeDir, "desktop herdr-core");
     if (platform === "windows") {

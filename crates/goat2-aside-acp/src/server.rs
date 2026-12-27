@@ -115,9 +115,11 @@ impl ServerContext {
         let resolved = if let Some(remote) = &self.remote {
             match remote.probe_catalog().await {
                 Ok((host_id, catalog)) => (Some(host_id), catalog),
-                Err(_) => {
+                Err(err) => {
                     let usage = cli::probe_usage(&self.config).await;
-                    (None, AsideCatalog::fallback(usage, user_file.as_ref()))
+                    let mut fallback = AsideCatalog::fallback(usage, user_file.as_ref());
+                    fallback.remote_error = Some(err.to_string());
+                    (None, fallback)
                 }
             }
         } else {

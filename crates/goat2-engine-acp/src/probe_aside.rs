@@ -4,18 +4,22 @@
 //! 1. `aside-acp` bridge binary missing -> `installed: false`, `Error`.
 //! 2. Neither `aside` CLI installed nor `ASIDE_API_TOKEN` configured -> `installed: false`,
 //!    `Warning`, actionable install/token guidance.
-//! 3. Live ACP probe session opened against `aside-acp`, models + `providerSources` extracted,
-//!    probe session closed & deleted cleanly -> `Ready` (or `Warning` if no available source).
-//! 4. Probe session fails (Aside offline / unauthenticated / bridge error) -> `installed: true`,
-//!    redacted error message.
+//! 3. Live ACP probe session opened via `factory.clone().for_probe()` against `aside-acp`,
+//!    models + `providerSources` + verification metadata extracted, probe session closed cleanly
+//!    within a bounded teardown timeout -> `Ready` ONLY when verified (`remote_control` when a
+//!    token is configured, or live CLI verification otherwise).
+//! 4. Probe session fails or falls back unverified / rejects configured token -> `installed: true`,
+//!    `Warning`, `Unauthenticated`, with exact-value token + pattern redaction.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use goat2_contracts::{
     CatalogFreshness, ProviderProbeResult, ServerProviderAuth, ServerProviderAuthStatus,
     ServerProviderState,
 };
 use goat2_secret_redaction::redact_diagnostic;
+use serde_json::Value;
 
 use super::models::{models_from_discovery, normalize_live_configuration, parse_probe_modes};
 use super::registry::normalize_registry_commands;
@@ -25,8 +29,10 @@ use super::support::{
 };
 use super::{ProbeConfig, checked_at_now, effective_command, probe_spec};
 use crate::engine::AcpEngineFactory;
+use crate::wire::find_model_config_option;
 
 const ASIDE_PROBE_TIMEOUT_MS: u64 = 15_000;
+const ASIDE_PROBE_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn empty_probe(
     installed: bool,
@@ -54,16 +60,30 @@ fn empty_probe(
     }
 }
 
-fn has_aside_api_token(
+fn configured_aside_api_token(
     cmd_env: &[(String, String)],
     env_map: &std::collections::BTreeMap<String, String>,
-) -> bool {
+) -> Option<String> {
     cmd_env
         .iter()
-        .any(|(k, v)| k == "ASIDE_API_TOKEN" && !v.trim().is_empty())
-        || env_map
-            .get("ASIDE_API_TOKEN")
-            .is_some_and(|v| !v.trim().is_empty())
+        .rev()
+        .find_map(|(k, v)| (k == "ASIDE_API_TOKEN" && !v.trim().is_empty()).then(|| v.trim().to_owned()))
+        .or_else(|| {
+            env_map
+                .get("ASIDE_API_TOKEN")
+                .map(|v| v.trim())
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned)
+        })
+}
+
+/// Scrub exact configured token value first (handles opaque tokens) before pattern redaction.
+fn redact_aside_text(raw: &str, token: Option<&str>) -> String {
+    let scrubbed = match token.filter(|t| t.len() >= 4) {
+        Some(secret) => raw.replace(secret, "[REDACTED]"),
+        None => raw.to_owned(),
+    };
+    redact_diagnostic(&scrubbed)
 }
 
 pub async fn check_aside_provider_status(
@@ -88,6 +108,9 @@ pub async fn check_aside_provider_status(
         }
     };
     let environment = command_environments(&command).1;
+    let configured_token = configured_aside_api_token(&command.env, &environment);
+    let has_token = configured_token.is_some();
+
     let bridge_path = resolve_executable(&command.program, Some(&cwd), &environment);
     let Some(resolved_bridge) = bridge_path else {
         return empty_probe(
@@ -104,7 +127,6 @@ pub async fn check_aside_provider_status(
     let bridge_display = resolved_bridge.to_string_lossy().into_owned();
 
     let aside_cli = resolve_executable(std::path::Path::new("aside"), Some(&cwd), &environment);
-    let has_token = has_aside_api_token(&command.env, &environment);
     if aside_cli.is_none() && !has_token {
         return empty_probe(
             false,
@@ -120,14 +142,19 @@ pub async fn check_aside_provider_status(
 
     let timeout = resolve_provider_probe_timeout("aside", ASIDE_PROBE_TIMEOUT_MS, &environment);
     let spec = probe_spec(&cwd, config.launch.clone());
-    let probe = match tokio::time::timeout(timeout, factory.open_probe(spec)).await {
-        Ok(Ok(probe)) => probe,
-        Ok(Err(failure)) => {
+    let probe_factory = factory.clone().for_probe();
+    let mut launched = None;
+    let probe = match probe_factory
+        .open_probe_reporting_program(spec, timeout, &mut launched)
+        .await
+    {
+        Ok(probe) => probe,
+        Err(failure) => {
             let detail = if failure.timed_out {
                 "Timed out while querying Aside. Make sure Aside is running or check your Remote Control token."
                     .to_owned()
             } else {
-                redact_diagnostic(&failure.message)
+                redact_aside_text(&failure.message, configured_token.as_deref())
             };
             return empty_probe(
                 true,
@@ -137,24 +164,18 @@ pub async fn check_aside_provider_status(
                 Some(bridge_display),
             );
         }
-        Err(_) => {
-            return empty_probe(
-                true,
-                ServerProviderState::Warning,
-                auth_status(ServerProviderAuthStatus::Unauthenticated),
-                Some(
-                    "Timed out while querying Aside. Make sure Aside is running or check your Remote Control token."
-                        .to_owned(),
-                ),
-                Some(bridge_display),
-            );
-        }
     };
+
+    let actual_binary = launched
+        .as_deref()
+        .filter(|path| path.is_absolute())
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or(bridge_display);
 
     let init = probe.session.initialize_info();
     let setup = probe.session.session_setup();
     let available_commands = probe.session.available_commands().unwrap_or_default();
-    probe.close().await;
+    let _ = tokio::time::timeout(ASIDE_PROBE_CLOSE_TIMEOUT, probe.close()).await;
 
     let modes = parse_probe_modes(&setup.raw);
     let live = normalize_live_configuration(
@@ -165,6 +186,19 @@ pub async fn check_aside_provider_status(
     );
     let models = models_from_discovery(Some(&live), &config.custom_models, &[]);
     let (slash_commands, skills) = normalize_registry_commands(&available_commands).to_wire();
+
+    let model_meta = find_model_config_option(&setup.config_options)
+        .and_then(|opt| opt.get("_meta"));
+    let reported_transport = model_meta
+        .and_then(|m| m.get("transport"))
+        .and_then(Value::as_str);
+    let catalog_verified = model_meta
+        .and_then(|m| m.get("catalogVerified"))
+        .and_then(Value::as_bool);
+    let remote_error = model_meta
+        .and_then(|m| m.get("remoteError"))
+        .and_then(Value::as_str)
+        .map(|s| redact_aside_text(s, configured_token.as_deref()));
 
     let version = init
         .agent_version
@@ -179,7 +213,13 @@ pub async fn check_aside_provider_status(
         .iter()
         .find(|source| source.available)
         .or_else(|| live.provider_sources.first());
-    let mut auth = if has_available_source && !models.is_empty() {
+
+    // Fail closed on unverified static fallbacks or configured tokens that failed Remote Control.
+    let token_rejected = has_token && reported_transport != Some("remote_control");
+    let unverified_fallback = catalog_verified == Some(false);
+    let ready = has_available_source && !models.is_empty() && !token_rejected && !unverified_fallback;
+
+    let mut auth = if ready {
         auth_status(ServerProviderAuthStatus::Authenticated)
     } else {
         auth_status(ServerProviderAuthStatus::Unauthenticated)
@@ -187,20 +227,25 @@ pub async fn check_aside_provider_status(
     if let Some(source) = primary_source {
         auth.label = Some(source.label.clone());
     }
-    auth.auth_type = Some(if has_token {
+    auth.auth_type = Some(if reported_transport == Some("remote_control") {
         "remoteControl".to_owned()
     } else {
         "cli".to_owned()
     });
 
-    let status = if has_available_source && !models.is_empty() {
+    let status = if ready {
         ServerProviderState::Ready
     } else {
         ServerProviderState::Warning
     };
-    let message = if status == ServerProviderState::Warning {
+    let message = if token_rejected {
+        Some(remote_error.unwrap_or_else(|| {
+            "Aside Remote Control token could not be verified. Check your token in Settings > Providers > Aside and ensure Remote Control is enabled in Aside."
+                .to_owned()
+        }))
+    } else if unverified_fallback || status == ServerProviderState::Warning {
         Some(
-            "Aside is installed, but no active model source is ready. Enable Remote Control in Aside Settings > Developers and set ASIDE_API_TOKEN, or sign in via `aside login`."
+            "Aside is installed, but no active model source could be verified. Enable Remote Control in Aside Settings > Developers and set ASIDE_API_TOKEN, or sign in via `aside login`."
                 .to_owned(),
         )
     } else {
@@ -213,7 +258,7 @@ pub async fn check_aside_provider_status(
         version,
         installed_version: None,
         cli: None,
-        binary_path: Some(bridge_display),
+        binary_path: Some(actual_binary),
         status,
         auth,
         models,
@@ -222,8 +267,12 @@ pub async fn check_aside_provider_status(
         skills: (!skills.is_empty()).then_some(skills),
         checked_at: now.clone(),
         message,
-        catalog_freshness: Some(CatalogFreshness::Live),
-        catalog_fetched_at: Some(now),
+        catalog_freshness: Some(if ready {
+            CatalogFreshness::Live
+        } else {
+            CatalogFreshness::CuratedFallback
+        }),
+        catalog_fetched_at: ready.then_some(now),
     }
 }
 
@@ -234,6 +283,17 @@ mod tests {
     use goat2_engine_api::LaunchSpec;
     use std::collections::BTreeMap;
     use std::sync::Arc;
+
+    #[test]
+    fn redact_aside_text_scrubs_opaque_token_exact_value() {
+        let opaque = "opaque_custom_value_99887766";
+        let scrubbed = redact_aside_text(
+            &format!("remote error echoing {opaque} on stderr"),
+            Some(opaque),
+        );
+        assert!(!scrubbed.contains(opaque));
+        assert!(scrubbed.contains("[REDACTED]"));
+    }
 
     #[tokio::test]
     async fn probe_reports_missing_bridge_and_missing_cli_cleanly() {
@@ -276,5 +336,116 @@ mod tests {
             assert_eq!(res.status, ServerProviderState::Warning);
             assert!(res.message.unwrap_or_default().contains("https://aside.com"));
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn probe_fails_closed_on_unverified_fallback_and_rejected_token_with_redaction() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake_aside_cli = dir.path().join("aside");
+        std::fs::write(&fake_aside_cli, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&fake_aside_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let write_fake_bridge = |name: &str, meta_json: &str| {
+            let path = dir.path().join(name);
+            let script = format!(
+                r#"#!/bin/sh
+while IFS= read -r line; do
+  id=$(printf '%s\n' "$line" | /usr/bin/awk -F'"id":' '{{split($2,a,/[,}}]/); gsub(/^[[:space:]]+|[[:space:]]+$/,"",a[1]); print a[1]}}')
+  [ -n "$id" ] || continue
+  case "$line" in
+    *'"initialize"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentInfo":{{"name":"aside-acp","version":"0.1.0"}},"agentCapabilities":{{"loadSession":false,"sessionCapabilities":{{"delete":{{}}}}}},"authMethods":[]}}}}\n' "$id"
+      ;;
+    *'"session/new"'*)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"sessionId":"acp_probe_1","modes":{{"currentModeId":"full-access","availableModes":[{{"id":"guard","name":"Guard"}},{{"id":"full-access","name":"Full Access"}}]}},"configOptions":[{{"id":"model","name":"Model","category":"model","type":"select","currentValue":"aside/normal","options":[{{"group":"Aside","name":"Aside","options":[{{"value":"aside/normal","name":"Normal","_meta":{{"subProvider":"Aside","sourceId":"aside"}}}}]}}],"_meta":{meta_json}}}]}}}}\n' "$id"
+      ;;
+    *)
+      printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id"
+      ;;
+  esac
+done
+"#
+            );
+            std::fs::write(&path, script).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+
+        // 1. Unverified fallback without token must report Warning / Unauthenticated, never Ready.
+        let unverified_bridge = write_fake_bridge(
+            "aside-acp-unverified",
+            r#"{"providerSources":[{"id":"aside","label":"Aside","available":true}],"transport":"cli_fallback","catalogVerified":false}"#,
+        );
+        let factory = AcpEngineFactory::new(Arc::new(Aside {
+            binary_path: Some(unverified_bridge),
+            ..Aside::default()
+        }))
+        .with_advertisement_graces(Duration::ZERO, Duration::ZERO);
+        let config = ProbeConfig {
+            launch: Some(LaunchSpec {
+                binary: None,
+                args: Vec::new(),
+                env: BTreeMap::from([
+                    ("PATH".into(), format!("{}:/usr/bin:/bin", dir.path().display())),
+                    ("ASIDE_API_TOKEN".into(), String::new()),
+                ]),
+            }),
+            ..ProbeConfig::default()
+        };
+        let res = check_aside_provider_status(&factory, &config).await;
+        assert!(res.installed, "msg={:?}", res.message);
+        assert_eq!(res.status, ServerProviderState::Warning, "msg={:?}", res.message);
+        assert_eq!(res.auth.status, ServerProviderAuthStatus::Unauthenticated);
+        assert_eq!(res.catalog_freshness, Some(CatalogFreshness::CuratedFallback));
+
+        // 2. Configured opaque token that fell back to CLI must fail closed and redact the token.
+        let opaque_token = "opaque_test_token_77665544";
+        let rejected_bridge = write_fake_bridge(
+            "aside-acp-rejected",
+            &format!(
+                r#"{{"providerSources":[{{"id":"aside","label":"Aside","available":true}}],"transport":"cli_fallback","catalogVerified":true,"remoteError":"401 Unauthorized for {opaque_token}"}}"#
+            ),
+        );
+        let factory_rejected = AcpEngineFactory::new(Arc::new(Aside {
+            binary_path: Some(rejected_bridge),
+            ..Aside::default()
+        }))
+        .with_advertisement_graces(Duration::ZERO, Duration::ZERO);
+        let config_rejected = ProbeConfig {
+            launch: Some(LaunchSpec {
+                binary: None,
+                args: Vec::new(),
+                env: BTreeMap::from([
+                    ("PATH".into(), format!("{}:/usr/bin:/bin", dir.path().display())),
+                    ("ASIDE_API_TOKEN".into(), opaque_token.into()),
+                ]),
+            }),
+            ..ProbeConfig::default()
+        };
+        let res_rejected = check_aside_provider_status(&factory_rejected, &config_rejected).await;
+        assert_eq!(res_rejected.status, ServerProviderState::Warning);
+        assert_eq!(res_rejected.auth.status, ServerProviderAuthStatus::Unauthenticated);
+        let msg = res_rejected.message.unwrap_or_default();
+        assert!(!msg.contains(opaque_token), "opaque token leaked: {msg}");
+        assert!(msg.contains("[REDACTED]"), "expected redaction marker: {msg}");
+
+        // 3. Verified remote_control catalog reports Ready / Authenticated / Live + provider_sources.
+        let verified_bridge = write_fake_bridge(
+            "aside-acp-verified",
+            r#"{"providerSources":[{"id":"opencodex","label":"Opencodex","available":true}],"transport":"remote_control","catalogVerified":true}"#,
+        );
+        let factory_ok = AcpEngineFactory::new(Arc::new(Aside {
+            binary_path: Some(verified_bridge),
+            ..Aside::default()
+        }))
+        .with_advertisement_graces(Duration::ZERO, Duration::ZERO);
+        let res_ok = check_aside_provider_status(&factory_ok, &config_rejected).await;
+        assert_eq!(res_ok.status, ServerProviderState::Ready);
+        assert_eq!(res_ok.auth.status, ServerProviderAuthStatus::Authenticated);
+        assert_eq!(res_ok.catalog_freshness, Some(CatalogFreshness::Live));
+        assert_eq!(res_ok.provider_sources.as_ref().map(Vec::len), Some(1));
     }
 }
