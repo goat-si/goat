@@ -102,6 +102,8 @@ pub struct Prepared {
     pub snapshot_ref: String,
     pub snapshot_tree: String,
     pub has_changes: bool,
+    pub has_submodules: bool,
+    pub submodule_paths: Vec<String>,
 }
 
 async fn read(git: &Git, cwd: &Path, args: &[&str]) -> Option<String> {
@@ -132,6 +134,92 @@ async fn read_with_env(
     }
     complete("worktree.removal", cwd, &out).ok()?;
     Some(out.stdout.trim_end_matches('\n').to_string())
+}
+
+/// Inspect every initialized gitlink before removal. A submodule's own index, working tree,
+/// detached commits, tags, and stash are outside the superproject snapshot and must keep the
+/// worktree in place when any of them contain local work.
+async fn list_submodule_paths(
+    git: &Git,
+    worktree: &Path,
+    stage: &str,
+) -> Result<Vec<String>, String> {
+    let mut gitlinks = stage
+        .split('\0')
+        .filter_map(|entry| {
+            let (mode, rest) = entry.split_once(' ')?;
+            (mode == "160000").then(|| rest.split_once('\t').map(|(_, path)| path.to_owned()))
+        })
+        .flatten()
+        .collect::<Vec<_>>();
+    let recursive = read(git, worktree, &["submodule", "status", "--recursive"])
+        .await
+        .ok_or_else(|| "submodules could not be inspected".to_owned())?;
+    for relative in recursive.lines().filter_map(|line| {
+        line.trim_start().split_once(' ').map(|(_, path)| {
+            path.split_once(" (")
+                .map_or(path, |(path, _)| path)
+                .to_owned()
+        })
+    }) {
+        if !gitlinks.contains(&relative) {
+            gitlinks.push(relative);
+        }
+    }
+    Ok(gitlinks)
+}
+
+async fn check_submodule_paths(git: &Git, worktree: &Path, paths: &[String]) -> Result<(), String> {
+    for relative in paths {
+        let path = worktree.join(relative);
+        let top = read(git, &path, &["rev-parse", "--show-toplevel"])
+            .await
+            .ok_or_else(|| format!("submodule {relative} could not be inspected"))?;
+        let top = std::fs::canonicalize(top.trim())
+            .map_err(|_| format!("submodule {relative} could not be inspected"))?;
+        let expected = std::fs::canonicalize(&path)
+            .map_err(|_| format!("submodule {relative} could not be inspected"))?;
+        if top != expected {
+            return Err(format!(
+                "submodule {relative} is not an initialized repository"
+            ));
+        }
+        let status = read(
+            git,
+            &path,
+            &["status", "--porcelain=v1", "--untracked-files=all"],
+        )
+        .await
+        .ok_or_else(|| format!("submodule {relative} could not be inspected"))?;
+        if !status.trim().is_empty() {
+            return Err(format!("submodule {relative} has uncommitted changes"));
+        }
+        let local_commits = read(
+            git,
+            &path,
+            &["rev-list", "--count", "HEAD", "--all", "--not", "--remotes"],
+        )
+        .await
+        .ok_or_else(|| format!("submodule {relative} commits could not be inspected"))?;
+        if local_commits
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .is_none_or(|count| count > 0)
+        {
+            return Err(format!("submodule {relative} has unpushed commits"));
+        }
+        let stash = read(
+            git,
+            &path,
+            &["rev-parse", "--verify", "--quiet", "refs/stash"],
+        )
+        .await;
+        if stash.is_some() {
+            return Err(format!("submodule {relative} has a stash"));
+        }
+    }
+    Ok(())
 }
 
 fn keep(reason: impl Into<String>) -> Result<Prepared, RemovalOutcome> {
@@ -216,8 +304,32 @@ pub async fn prepare(
     else {
         return keep("its files could not be listed");
     };
-    if stage.split('\0').any(|e| e.starts_with("160000 ")) {
-        return keep("it has submodules, which cleanup does not remove yet");
+    let has_submodules = stage.split('\0').any(|e| e.starts_with("160000 "));
+    let submodule_paths = if has_submodules {
+        match list_submodule_paths(git, path, &stage).await {
+            Ok(paths) => paths,
+            Err(reason) => {
+                return keep(
+                    if reason.contains("submodule") && reason.contains("inspected") {
+                        "it has submodules, which cleanup does not remove yet".to_owned()
+                    } else {
+                        reason
+                    },
+                );
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    if has_submodules && let Err(reason) = check_submodule_paths(git, path, &submodule_paths).await
+    {
+        return keep(
+            if reason.contains("submodule") && reason.contains("inspected") {
+                "it has submodules, which cleanup does not remove yet".to_owned()
+            } else {
+                reason
+            },
+        );
     }
     let Some(status) = read_with_env(
         git,
@@ -303,6 +415,8 @@ pub async fn prepare(
         snapshot_ref: row.snapshot_ref,
         snapshot_tree: tree_sha,
         has_changes,
+        has_submodules,
+        submodule_paths,
     })
 }
 
@@ -486,6 +600,18 @@ pub(crate) async fn finish_in_trash(
     .await
 }
 
+async fn recheck_submodules(
+    git: &Git,
+    path: &Path,
+    has_submodules: bool,
+    paths: &[String],
+) -> Result<(), String> {
+    if !has_submodules {
+        return Ok(());
+    }
+    check_submodule_paths(git, path, paths).await
+}
+
 pub(crate) async fn finish_with_deleter(
     git: &Git,
     prepared: &Prepared,
@@ -499,6 +625,24 @@ pub(crate) async fn finish_with_deleter(
         recoverable_path: path,
         reason,
     };
+    if let Err(reason) = recheck_submodules(
+        git,
+        moved,
+        prepared.has_submodules,
+        &prepared.submodule_paths,
+    )
+    .await
+    {
+        return match std::fs::rename(moved, &prepared.real_path) {
+            Ok(()) => RemovalOutcome::Kept {
+                reason: format!("{reason}; the worktree was restored"),
+            },
+            Err(error) => unknown(
+                format!("{reason}; could not restore the worktree: {error}"),
+                Some(moved.to_path_buf()),
+            ),
+        };
+    }
     if let Err(reason) = forget_entry(git, prepared).await {
         return unknown(reason, Some(moved.to_path_buf()));
     }
@@ -523,7 +667,22 @@ pub(crate) async fn finish_with_deleter(
             why: RetainedWhy::Changed,
             reason: "it changed while being removed, so it was kept".into(),
         },
-        Some(_) => delete_moved(prepared, moved, bound, deleter).await,
+        Some(_) => match recheck_submodules(
+            git,
+            moved,
+            prepared.has_submodules,
+            &prepared.submodule_paths,
+        )
+        .await
+        {
+            Ok(()) => delete_moved(prepared, moved, bound, deleter).await,
+            Err(reason) => RemovalOutcome::Retained {
+                snapshot_ref: prepared.snapshot_ref.clone(),
+                recoverable_path: moved.to_path_buf(),
+                why: RetainedWhy::Changed,
+                reason: format!("{reason}; it was kept in trash"),
+            },
+        },
     }
 }
 

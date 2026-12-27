@@ -255,6 +255,22 @@ fn rejects_dangerous_cross_os_windows_file_link_targets_in_policy_paths() {
 }
 
 #[test]
+fn rejects_invisible_and_bidi_controls_in_trusted_paths() {
+    for control in [
+        '\u{202a}', '\u{202e}', '\u{2066}', '\u{200b}', '\u{200f}', '\u{feff}',
+    ] {
+        let mut policy = SandboxPolicy::default();
+        policy
+            .write_paths
+            .push(PathBuf::from(format!("/workspace/{control}name")));
+        assert!(
+            matches!(policy.validate(), Err(SandboxError::InvalidPath { .. })),
+            "{control:?}"
+        );
+    }
+}
+
+#[test]
 fn rejects_dangerous_and_malformed_env_keys() {
     let forbidden = [
         "LD_PRELOAD",
