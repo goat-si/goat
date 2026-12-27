@@ -2072,6 +2072,23 @@ async fn mcp_remote_and_local_provider_lifecycle_end_to_end() {
     let here = json!({"driver": "codex", "clientRequestId": "add-a-next"});
     let here = goat_call(&mesh.mcp_url, &token, "provider.add", here).await;
     assert_eq!(here["value"]["instanceId"], "codex-2", "{here}");
+    // Two agents that add at the same moment read the same list and still get an account each.
+    let (_, other) = mesh
+        .start_thread("provider-lifecycle-other", RuntimeMode::FullAccess)
+        .await;
+    let add = |key: &str| json!({"host": "device-b", "driver": "codex", "displayName": key, "clientRequestId": key});
+    let (one, two) = tokio::join!(
+        goat_call(&mesh.mcp_url, &token, "provider.add", add("race-one")),
+        goat_call(&mesh.mcp_url, &other, "provider.add", add("race-two")),
+    );
+    let mut ids = [&one, &two].map(|added| {
+        added["value"]["instanceId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{added}"))
+            .to_owned()
+    });
+    ids.sort();
+    assert_eq!(ids, ["codex-4", "codex-5"]);
     // Registry agents are separate programs, so an id is asked for.
     let agent =
         json!({"driver": "acpRegistry", "acpAgentId": "goose", "clientRequestId": "add-agent"});

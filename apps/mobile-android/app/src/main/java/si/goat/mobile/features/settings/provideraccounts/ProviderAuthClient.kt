@@ -83,6 +83,9 @@ interface ProviderAuthClient {
 
     companion object {
         const val METHOD_SET_PROVIDER_INSTANCE: String = "set_provider_instance"
+
+        /** A create asked for an id that another account has. */
+        const val ERROR_INSTANCE_EXISTS: String = "instance_exists"
         const val METHOD_DELETE_PROVIDER_INSTANCE: String = "delete_provider_instance"
         const val METHOD_PROVIDER_AUTH_START: String = "provider_auth_start"
         const val METHOD_PROVIDER_AUTH_RESPOND: String = "provider_auth_respond"
@@ -452,7 +455,11 @@ internal class LiveProviderAuthClient(
         if (write.driver !in SEPARATE_ACCOUNT_DRIVERS || (!write.createOnly && listed != null && (listed.driver != write.driver || listed.instanceId != write.instanceId))) {
             return CoreValueResult.Failure(MSG_PROVIDER_UNAVAILABLE, isUnavailable = true)
         }
-        return sendInstanceChange(envId, ProviderAuthClient.METHOD_SET_PROVIDER_INSTANCE, write.toParams(), write.clientRequestId ?: freshCid())
+        val sent = sendInstanceChange(envId, ProviderAuthClient.METHOD_SET_PROVIDER_INSTANCE, write.toParams(), write.clientRequestId ?: freshCid())
+        // The bridge hands over the class of a refusal, not its reason. The computer refuses a create with `conflict` when the id is
+        // taken. Its only other conflict is one request id with two bodies, and every changed create gets a new id.
+        val isTaken = write.createOnly && sent is CoreValueResult.Failure && sent.errorCode == "conflict"
+        return if (isTaken) CoreValueResult.Failure((sent as CoreValueResult.Failure).message, errorCode = ProviderAuthClient.ERROR_INSTANCE_EXISTS) else sent
     }
 
     override suspend fun deleteProviderInstance(environmentId: String, instanceId: String): CoreValueResult<Unit> {
@@ -608,7 +615,7 @@ internal class PreviewProviderAuthClient : ProviderAuthClient {
                 return if (original == write) answer else CoreValueResult.Failure("Request differs from the original.", errorCode = "idempotency_conflict")
             }
             if (snapshot(environmentId)?.providers?.any { it.instanceId.equals(write.instanceId, ignoreCase = true) } == true) {
-                val conflict = CoreValueResult.Failure("Account already exists.", errorCode = "instance_exists")
+                val conflict = CoreValueResult.Failure("Account already exists.", errorCode = ProviderAuthClient.ERROR_INSTANCE_EXISTS)
                 createAnswers[requestKey] = write to conflict
                 return conflict
             }

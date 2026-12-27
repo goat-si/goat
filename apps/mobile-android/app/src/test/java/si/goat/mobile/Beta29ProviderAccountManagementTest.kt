@@ -234,6 +234,29 @@ class Beta29ProviderAccountManagementTest {
         assertEquals("Other", host.record("codex-2").wireDisplayName)
     }
 
+    /** The refusal as it comes over the wire: the bridge gives its code and message only. */
+    @Test
+    fun aConflictFromTheComputerMovesACreateOnButStopsAnEdit() = runTest {
+        val host = Host(this)
+        host.list(entry("codex", "codex"))
+        runCurrent()
+        val answer = host.bridge.rpcResponder!!
+        host.bridge.rpcResponder = { sent ->
+            val taken = sent.method == "set_provider_instance" && JSONObject(sent.paramsJson).getString("instanceId") != "codex-3"
+            if (taken) false to """{"code":"conflict","message":"There is already an account with the id codex-2."}""" else answer(sent)
+        }
+        host.accounts.openAdd("env-1", "Mac", "codex")
+        host.accounts.save()
+        runCurrent()
+        val creates = host.bridge.sentRpcs.filter { it.method == "set_provider_instance" }
+        assertEquals(listOf("codex-2", "codex-3"), creates.map { JSONObject(it.paramsJson).getString("instanceId") })
+        assertEquals(2, creates.map { it.clientRequestId }.toSet().size)
+        assertNull(host.accounts.uiState.value.editor)
+
+        val edit = host.client.setProviderInstance("env-1", ProviderInstanceWrite("codex", "codex", true, "Office"))
+        assertEquals("conflict", (edit as CoreValueResult.Failure).errorCode)
+    }
+
     @Test
     fun lostAnswerForSomebodyElsesAccountIsNotAdopted() = runTest {
         val host = Host(this)

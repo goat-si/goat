@@ -936,6 +936,8 @@ async fn an_account_signed_out_elsewhere_does_not_get_its_name_back_when_a_check
         let row = rows.iter().find(|row| row.instance_id.as_str() == "work");
         row.unwrap().account_name.clone()
     };
+    // Only one of several accounts is named after its sign-in.
+    f.signed_in("personal", BEA).await;
     f.next("work", ANA);
     f.start("work").await;
     // The check of the account is let through, the one of the row after it is held.

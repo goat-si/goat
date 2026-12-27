@@ -134,7 +134,7 @@ class ProviderAccountsController internal constructor(
         val displayName = name.ifEmpty { null }
         var write = editor.asked?.takeIf { it.displayName == displayName }
         if (write == null) editor.asked?.let { requested += it.instanceId }
-        repeat(16) {
+        repeat(MAX_TAKEN_IDS) {
             if (write == null) {
                 val id = nextProviderInstanceId(records(environmentId), editor.driver, requested)
                 write = ProviderInstanceWrite(id, editor.driver, enabled = true, displayName = displayName, createOnly = true, clientRequestId = "crq-${UUID.randomUUID()}")
@@ -146,7 +146,7 @@ class ProviderAccountsController internal constructor(
             when (val result = client.setProviderInstance(environmentId, attempt)) {
                 is CoreValueResult.Success -> return finishAdd(editor, id)
                 is CoreValueResult.Failure -> {
-                    if (result.errorCode != "instance_exists") {
+                    if (result.errorCode != ProviderAuthClient.ERROR_INSTANCE_EXISTS) {
                         if (!result.isUnavailable && result.errorCode !in setOf("unknown_outcome", "outcome_unknown")) {
                             _uiState.update { it.copy(editor = it.editor?.copy(asked = null)) }
                         }
@@ -214,6 +214,9 @@ class ProviderAccountsController internal constructor(
         const val MSG_SIGN_IN_LATER: String = "The account was added. Sign in to it from the list when it is ready."
         const val SIGN_IN_WAIT_MS: Long = 15_000L
         private const val MAX_NAME_LENGTH = 80
+
+        /** Ids other devices took first that one add goes past. */
+        private const val MAX_TAKEN_IDS = 16
     }
 }
 
