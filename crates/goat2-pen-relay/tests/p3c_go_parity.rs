@@ -1,7 +1,6 @@
-//! P3-C Go parity: the same cases through the Go relay (`pen/internal/relayserver`, built from this checkout) and the
-//! Rust policy and accounting components, answers compared. The Go side is `p3c_oracle/oracle_test.go`, added to the
-//! Go package for one `go test` run through `-overlay` (no file under `pen/` changes); it runs with a cleared
-//! environment (PATH, HOME and the Go caches only).
+//! P3-C Go parity: the same cases through the Go relay (`pen/internal/relayserver`) and the Rust policy and accounting
+//! components, answers compared. Go's answers are recorded in `go_recorded/p3c_go_parity.json`, each with the digest of
+//! its case.
 //!
 //! What is compared: entitlement verification (claims, errors with Go's text, scope flags) on hand-built tokens with
 //! case-folded, repeated and `null` members, escapes and edge clocks; entitlement signing byte for byte; revocation and
@@ -16,9 +15,6 @@
 mod p3c_cases;
 mod p3c_support;
 mod recorded;
-
-use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use p3c_cases::steps::step_cases;
 use p3c_cases::{ent_cases, jwt_cases, misc_cases};
@@ -61,59 +57,6 @@ fn same_restore(go: &Value, rust: &Value) -> bool {
     g == r
 }
 
-fn go_oracle(cases: &[Value]) -> Value {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let root = root.canonicalize().unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("cases.json");
-    let output = dir.path().join("out.json");
-    std::fs::write(&input, serde_json::to_vec(cases).unwrap()).unwrap();
-    let oracle = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/p3c_oracle/oracle_test.go");
-    let target = root.join("pen/internal/relayserver/zz_p3c_oracle_test.go");
-    let overlay = dir.path().join("overlay.json");
-    std::fs::write(
-        &overlay,
-        serde_json::to_vec(
-            &json!({"Replace": {target.to_str().unwrap(): oracle.to_str().unwrap()}}),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let mut cmd = Command::new("go");
-    cmd.env_clear();
-    for k in [
-        "PATH",
-        "HOME",
-        "GOPATH",
-        "GOMODCACHE",
-        "GOCACHE",
-        "GOTOOLCHAIN",
-        "GOPROXY",
-        "GOFLAGS",
-        "TMPDIR",
-    ] {
-        if let Some(v) = std::env::var_os(k) {
-            cmd.env(k, v);
-        }
-    }
-    let out = cmd
-        .current_dir(root.join("pen"))
-        .args(["test", "-count=1", "-run", "^TestP3COracle$", "-overlay"])
-        .arg(&overlay)
-        .arg("./internal/relayserver")
-        .env("P3C_CASES", &input)
-        .env("P3C_OUT", &output)
-        .output()
-        .expect("go is required for the P3-C parity test");
-    assert!(
-        out.status.success(),
-        "Go oracle failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    serde_json::from_slice(&std::fs::read(PathBuf::from(&output)).unwrap()).unwrap()
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn p3c_policy_and_accounting_match_go() {
     let mut cases = Vec::new();
@@ -121,17 +64,11 @@ async fn p3c_policy_and_accounting_match_go() {
     jwt_cases(&mut cases);
     misc_cases(&mut cases);
     step_cases(&mut cases);
-    let go = go_oracle(&cases);
     let mut mismatches = Vec::new();
     for c in &cases {
         let id = c["id"].as_str().unwrap();
-        let want = &go[id];
-        recorded::record(
-            "p3c_go_parity",
-            id,
-            json!(recorded::sha256(c.to_string().as_bytes())),
-            want.clone(),
-        );
+        let given = json!(recorded::sha256(c.to_string().as_bytes()));
+        let want = &recorded::go_answer("p3c_go_parity", id, &given);
         let got = run(c).await;
         let ok = if c["kind"] == "steps" {
             let (w, g) = (want.as_array().unwrap(), got.as_array().unwrap());

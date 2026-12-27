@@ -16,10 +16,9 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 
 use g3_support::{
-    FullRelay, connect_uplink, make_ent, next_close_code, setup_keys, spawn_go_relay,
-    spawn_rust_relay,
+    FullRelay, connect_uplink, make_ent, next_close_code, setup_keys, spawn_rust_relay,
 };
-use p3a_support::{go_binary, within};
+use p3a_support::within;
 
 async fn run_metering_over_cap_scenario(relay: &FullRelay, seed: &[u8; 32]) -> Vec<String> {
     let mut out = Vec::new();
@@ -267,14 +266,13 @@ async fn g3_metering_over_cap_and_control_channel_parity_with_go() {
     let seed = [67u8; 32];
     let (key_flag, keys) = setup_keys(&seed);
 
-    let go_flags: &[String] = &[
-        "--metered-cap-mib".into(),
-        "1".into(),
-        "--entitlement-key".into(),
-        key_flag.clone(),
-        "--require-entitlement".into(),
+    let go_flags = [
+        "--metered-cap-mib",
+        "1",
+        "--entitlement-key",
+        &key_flag,
+        "--require-entitlement",
     ];
-    let go = spawn_go_relay(go_binary(), go_flags, None);
 
     let mut cfg = Config::default();
     cfg.policy.require_entitlement = true;
@@ -286,18 +284,12 @@ async fn g3_metering_over_cap_and_control_channel_parity_with_go() {
     opts.config = cfg;
     opts.entitlement = Some(EntitlementOptions {
         keys,
-        key_flags: vec![key_flag],
+        key_flags: vec![key_flag.clone()],
         ..EntitlementOptions::default()
     });
     let rust = spawn_rust_relay(opts).await;
 
-    let go_t = run_metering_over_cap_scenario(&go, &seed).await;
-    recorded::record(
-        "g3_metering_parity",
-        "metering_over_cap",
-        serde_json::json!(go_flags),
-        serde_json::json!(go_t),
-    );
+    let go_t = recorded::go_lines("g3_metering_parity", "metering_over_cap", &go_flags);
     let rust_t = run_metering_over_cap_scenario(&rust, &seed).await;
     assert_eq!(
         rust_t, go_t,

@@ -1,5 +1,5 @@
-//! P3-A Go parity: each scenario runs against the Go relay (`goat2-pen relay serve --plain` built from this checkout's
-//! `pen/`) and against the Rust relay with the same settings, and both must answer the same: HTTP statuses, headers
+//! P3-A Go parity: each scenario ran against the Go relay (`goat2-pen relay serve --plain`, recorded in
+//! `go_recorded/p3a_go_parity.json`) and runs against the Rust relay with the same settings, and both must answer the same: HTTP statuses, headers
 //! and bodies, close codes and reasons, frames, session ids and byte counts. The scenarios are Go's own relay tests
 //! (`pen/internal/relayserver/relayserver_test.go`, `part83_internal_test.go`) seen from outside, plus the refusals Go
 //! gives with no entitlement verifier, admin token, push service or tunnel.
@@ -19,21 +19,13 @@ use tokio::io::AsyncWriteExt as _;
 
 use wire::close_code::{CAPS, OFFLINE, RELAY_AUTH, RELAY_PROTOCOL, REPLACED, TIMEOUT};
 
-/// Runs `scenario` on the Go relay with `flags` and on the Rust relay with `config`; both transcripts must match.
+/// Runs `scenario` on the Rust relay with `config`; its transcript must be the Go relay's, started with `flags`.
 async fn both<F, Fut>(name: &str, flags: &[&str], config: Config, scenario: F) -> Vec<String>
 where
     F: Fn(Target) -> Fut,
     Fut: Future<Output = Vec<String>>,
 {
-    let go = start_go(flags);
-    let want = scenario(go.target.clone()).await;
-    drop(go);
-    recorded::record(
-        "p3a_go_parity",
-        name,
-        serde_json::json!(flags),
-        serde_json::json!(want),
-    );
+    let want = recorded::go_lines("p3a_go_parity", name, flags);
     let rs = start_rust(config, Wiring::default()).await;
     let got = scenario(rs.target.clone()).await;
     assert_eq!(

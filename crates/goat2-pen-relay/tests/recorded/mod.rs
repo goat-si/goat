@@ -4,9 +4,8 @@
 #![allow(dead_code)]
 
 use std::path::PathBuf;
-use std::sync::Mutex;
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 pub fn sha256(b: &[u8]) -> String {
@@ -16,24 +15,21 @@ pub fn sha256(b: &[u8]) -> String {
         .collect()
 }
 
-/// Keeps Go's answer when the test records (`PEN_RECORD_GO=1`).
-pub fn record(suite: &str, scenario: &str, given: Value, go: Value) {
-    static FILE: Mutex<()> = Mutex::new(());
-    if std::env::var_os("PEN_RECORD_GO").is_none() {
-        return;
-    }
-    let _one = FILE.lock().unwrap_or_else(|e| e.into_inner());
+/// Go's answer to `scenario`, which was given `given`.
+pub fn go_answer(suite: &str, scenario: &str, given: &Value) -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/go_recorded")
         .join(format!("{suite}.json"));
-    let mut all: Map<String, Value> = std::fs::read(&path)
-        .map(|b| serde_json::from_slice(&b).unwrap())
-        .unwrap_or_default();
-    all.insert(
-        scenario.to_owned(),
-        serde_json::json!({"given": given, "go": go}),
+    let all: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let one = &all[scenario];
+    assert_eq!(
+        &one["given"], given,
+        "{scenario}: Go was asked something else"
     );
-    let mut text = serde_json::to_string_pretty(&all).unwrap();
-    text.push('\n');
-    std::fs::write(path, text).unwrap();
+    one["go"].clone()
+}
+
+/// A transcript's lines.
+pub fn go_lines(suite: &str, scenario: &str, flags: &[&str]) -> Vec<String> {
+    serde_json::from_value(go_answer(suite, scenario, &serde_json::json!(flags))).unwrap()
 }
