@@ -134,16 +134,26 @@ fn read_regular_file_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
-            let canonical = std::fs::canonicalize(path).ok()?;
-            let lower = canonical.to_string_lossy().to_ascii_lowercase();
-            if lower.starts_with(r"\\.\") || lower.starts_with(r"\\?\pipe\") {
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            const SECURITY_SQOS_PRESENT: u32 = 0x0010_0000;
+            let lower = path.to_string_lossy().to_ascii_lowercase();
+            if lower.starts_with(r"\\.\")
+                || lower.starts_with(r"\\?\pipe\")
+                || lower.starts_with("//./")
+                || lower.starts_with("//?/pipe/")
+            {
                 return None;
             }
-            std::fs::OpenOptions::new()
+            let file = std::fs::OpenOptions::new()
                 .read(true)
-                .custom_flags(0x0010_0000)
-                .open(&canonical)
-                .ok()?
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | SECURITY_SQOS_PRESENT)
+                .open(path)
+                .ok()?;
+            let ft = file.metadata().ok()?.file_type();
+            if ft.is_symlink() || !ft.is_file() {
+                return None;
+            }
+            file
         }
         #[cfg(not(any(
             target_os = "linux",

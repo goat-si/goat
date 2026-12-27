@@ -517,26 +517,44 @@ fn is_windows_device_or_pipe_path(path: &Path) -> bool {
         })
 }
 
+/// Opens `path` on Windows without following reparse points into named pipes or devices:
+/// - Rejects device/pipe prefixes (`\\.\`, `\\?\pipe\`) and reserved DOS device stems.
+/// - Opens with `FILE_FLAG_OPEN_REPARSE_POINT | SECURITY_SQOS_PRESENT` (anonymous SQOS, never
+///   impersonates a pipe server and never traverses a swapped reparse point implicitly).
+/// - Follows regular symlinks explicitly with bounded depth (<= 8), re-checking each target.
+/// - Verifies the final opened handle via `file.metadata()` (`GetFileInformationByHandle`, which
+///   fails closed on `FILE_TYPE_PIPE`/`FILE_TYPE_CHAR`) before any `ReadFile` call.
 #[cfg(windows)]
 fn open_regular_nonblocking(path: &Path) -> Option<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const SECURITY_SQOS_PRESENT: u32 = 0x0010_0000;
-    if is_windows_device_or_pipe_path(path) {
-        return None;
+    const MAX_SYMLINK_HOPS: usize = 8;
+
+    let mut current = path.to_path_buf();
+    for _ in 0..=MAX_SYMLINK_HOPS {
+        if is_windows_device_or_pipe_path(&current) {
+            return None;
+        }
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | SECURITY_SQOS_PRESENT)
+            .open(&current)
+            .ok()?;
+        let meta = file.metadata().ok()?;
+        let ft = meta.file_type();
+        if ft.is_symlink() {
+            let target = std::fs::read_link(&current).ok()?;
+            current = if target.is_absolute() {
+                target
+            } else {
+                current.parent()?.join(target)
+            };
+            continue;
+        }
+        return ft.is_file().then_some(file);
     }
-    let canonical = std::fs::canonicalize(path).ok()?;
-    if is_windows_device_or_pipe_path(&canonical) {
-        return None;
-    }
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(SECURITY_SQOS_PRESENT)
-        .open(&canonical)
-        .ok()?;
-    if !file.metadata().ok()?.file_type().is_file() {
-        return None;
-    }
-    Some(file)
+    None
 }
 
 #[cfg(not(any(unix, windows)))]

@@ -115,26 +115,58 @@ fn open_regular_pem_file(path: &Path) -> Result<std::fs::File, Error> {
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
             const SECURITY_SQOS_PRESENT: u32 = 0x0010_0000;
-            if is_windows_device_or_pipe_path(path) {
-                return Err(Error::Config(format!(
-                    "open {}: not a regular file",
-                    path.display()
-                )));
+            const MAX_SYMLINK_HOPS: usize = 8;
+
+            let mut current = path.to_path_buf();
+            let mut opened = None;
+            for _ in 0..=MAX_SYMLINK_HOPS {
+                if is_windows_device_or_pipe_path(&current) {
+                    return Err(Error::Config(format!(
+                        "open {}: not a regular file",
+                        path.display()
+                    )));
+                }
+                let file = std::fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | SECURITY_SQOS_PRESENT)
+                    .open(&current)
+                    .map_err(|e| Error::Config(go_path_error("open", path, &e)))?;
+                let meta = file
+                    .metadata()
+                    .map_err(|e| Error::Config(go_path_error("open", path, &e)))?;
+                let ft = meta.file_type();
+                if ft.is_symlink() {
+                    let target = std::fs::read_link(&current)
+                        .map_err(|e| Error::Config(go_path_error("open", path, &e)))?;
+                    current = if target.is_absolute() {
+                        target
+                    } else {
+                        current
+                            .parent()
+                            .ok_or_else(|| {
+                                Error::Config(format!(
+                                    "open {}: not a regular file",
+                                    path.display()
+                                ))
+                            })?
+                            .join(target)
+                    };
+                    continue;
+                }
+                if !ft.is_file() {
+                    return Err(Error::Config(format!(
+                        "open {}: not a regular file",
+                        path.display()
+                    )));
+                }
+                opened = Some(file);
+                break;
             }
-            let canonical = std::fs::canonicalize(path)
-                .map_err(|e| Error::Config(go_path_error("open", path, &e)))?;
-            if is_windows_device_or_pipe_path(&canonical) {
-                return Err(Error::Config(format!(
-                    "open {}: not a regular file",
-                    path.display()
-                )));
-            }
-            std::fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(SECURITY_SQOS_PRESENT)
-                .open(&canonical)
-                .map_err(|e| Error::Config(go_path_error("open", path, &e)))?
+            opened.ok_or_else(|| {
+                Error::Config(format!("open {}: too many symlink hops", path.display()))
+            })?
         }
         #[cfg(not(any(
             target_os = "linux",

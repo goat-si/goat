@@ -473,18 +473,26 @@ async fn handle_peer_mcp_proxy_inner(
     let has_tools_call = items
         .iter()
         .any(|item| item.get("method").and_then(Value::as_str) == Some("tools/call"));
-    let bot_has_connector_access = effective_bindings
-        .connectors
-        .get(&connector_id)
-        .is_some_and(|grant| grant.access != goat2_contracts::ConnectorAccessLevel::Off);
     let oauth_api_opt = state.host.mcp_oauth_api();
+
+    // Pre-check connector enabled/reconsent status, effective access (including `default_access`),
+    // and `allowed_accounts` BEFORE any lazy upstream `tools/list` hydration (matching gateway.rs).
+    if let ScopeDecision::Deny { code, message } = BotScopeEvaluator::precheck_connector_and_account(
+        &rec,
+        active_account.as_deref(),
+        Some(&effective_bindings),
+    ) {
+        return no_store_json(
+            StatusCode::FORBIDDEN,
+            json!({ "code": code, "message": message }),
+        );
+    }
 
     // Hydrate the exact per-account tool surface (both `ToolSurfaceDescriptor`s and billable
     // markers) BEFORE `BotScopeEvaluator::evaluate_jsonrpc_body` and D5 policy evaluation when
     // this peer's cache is cold, failing closed on any pagination or upstream error.
     let mut tool_meta = svc.cached_tool_meta_for_account(&connector_id, active_account.as_deref());
     if has_tools_call
-        && bot_has_connector_access
         && (tool_meta.is_empty()
             || !svc.has_observed_tool_surface_for_account(&connector_id, active_account.as_deref()))
     {
