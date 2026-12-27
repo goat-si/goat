@@ -788,10 +788,11 @@ pub fn resolve_auto_compact_window(
         if enabled.is_some() && window.is_some() && found.iter().all(Option::is_some) {
             break;
         }
-        let Some(settings) = std::fs::read_to_string(file)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        else {
+        let Some(settings) = crate::project_mcp::read_regular_file_capped(
+            file,
+            crate::project_mcp::MAX_APPROVAL_FILE_BYTES,
+        )
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok()) else {
             continue;
         };
         for (slot, name) in found.iter_mut().zip(names) {

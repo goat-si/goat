@@ -239,6 +239,187 @@ pub fn message_text_with_attachment_notices(msg: &InboundMessage, allow: bool) -
     out
 }
 
+/// Opening marker prefix for untrusted external-app webhook/direct-chat payloads.
+pub const UNTRUSTED_EXTERNAL_APP_MARKER: &str = "GOAT_UNTRUSTED_EXTERNAL_APP_DATA";
+
+const UNTRUSTED_EXTERNAL_APP_NONCE_DOMAIN: &[u8] = b"goat2-untrusted-external-app-v1\0";
+
+fn sanitize_external_app_source(source: &str) -> String {
+    let clean: String = source
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(*c, '_' | '.' | ':' | '-'))
+        .take(64)
+        .collect();
+    if clean.is_empty() {
+        "external-app".to_owned()
+    } else {
+        clean
+    }
+}
+
+fn replace_ascii_case_insensitive(input: &str, needle_lower: &str, replacement: &str) -> String {
+    let lower = input.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut pos = 0;
+    while let Some(offset) = lower[pos..].find(needle_lower) {
+        let at = pos + offset;
+        out.push_str(&input[pos..at]);
+        out.push_str(replacement);
+        pos = at + needle_lower.len();
+    }
+    out.push_str(&input[pos..]);
+    out
+}
+
+fn neutralize_external_app_role_syntax(text: &str) -> String {
+    const MARKER: &str = "[PROMPT_INJECTION_DETECTED]";
+    let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut next_gt = vec![None; bytes.len() + 1];
+    let mut next_pipe_gt = vec![None; bytes.len() + 1];
+    for at in (0..bytes.len()).rev() {
+        next_gt[at] = if bytes[at] == b'>' {
+            Some(at)
+        } else {
+            next_gt[at + 1]
+        };
+        next_pipe_gt[at] = if bytes[at..].starts_with(b"|>") {
+            Some(at)
+        } else {
+            next_pipe_gt[at + 1]
+        };
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    let mut start = 0;
+    while i < bytes.len() {
+        let rest = &bytes[i..];
+        let literal = [
+            b"begin_untrusted_tool_output".as_slice(),
+            b"end_untrusted_tool_output".as_slice(),
+        ]
+        .iter()
+        .find(|s| rest.starts_with(s))
+        .map(|s| s.len());
+        let span = if let Some(len) = literal {
+            Some(len)
+        } else if rest.starts_with(b"<|") {
+            next_pipe_gt[i + 2].map(|p| p + 2 - i)
+        } else if rest.starts_with(b"<") {
+            let offset = if rest.starts_with(b"</") { 2 } else { 1 };
+            let tag = &rest[offset..];
+            if [
+                "user",
+                "assistant",
+                "system",
+                "developer",
+                "tool",
+                "goat",
+                "goat_memory",
+                "recalled_memories",
+                "untrusted",
+            ]
+            .iter()
+            .any(|s| tag.starts_with(s.as_bytes()))
+            {
+                next_gt[i].map(|p| p + 1 - i)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(len) = span {
+            out.push_str(&text[start..i]);
+            out.push_str(MARKER);
+            i += len;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&text[start..]);
+    out
+}
+
+fn neutralize_external_app_headers(input: &str) -> String {
+    input
+        .split_inclusive('\n')
+        .map(|line| {
+            let prefix_len = line
+                .bytes()
+                .take_while(|b| *b == b' ' || *b == b'\t')
+                .count();
+            let rest = &line[prefix_len..];
+            let lower = rest.to_ascii_lowercase();
+            if [
+                "[context",
+                "[current message",
+                "[replying to",
+                "[system",
+                "[goat:",
+                "[quick message:",
+            ]
+            .iter()
+            .any(|p| lower.starts_with(p))
+            {
+                format!("{}［{}", &line[..prefix_len], &rest[1..])
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect()
+}
+
+fn neutralize_external_app_attachment_tags(input: &str) -> String {
+    let mut text = input.to_owned();
+    for marker in ["attached-image", "attached-file", "attached-files"] {
+        for open in [format!("</{marker}"), format!("<{marker}")] {
+            let lower = text.to_ascii_lowercase();
+            let mut out = String::with_capacity(text.len());
+            let mut last = 0;
+            for (at, _) in lower.match_indices(&open) {
+                out.push_str(&text[last..at]);
+                out.push('‹');
+                out.push_str(&text[at + 1..at + open.len()]);
+                last = at + open.len();
+            }
+            out.push_str(&text[last..]);
+            text = out;
+        }
+    }
+    text
+}
+
+/// Wraps an untrusted direct-chat external-app payload in a non-spoofable nonce-delimited frame,
+/// escaping/isolating any embedded delimiters, role-control syntax, attachment tags, and host
+/// context markers before submission to an agent thread.
+pub fn frame_untrusted_external_app_payload(source: &str, payload: &str) -> String {
+    let clean_source = sanitize_external_app_source(source);
+    let mut hasher = Sha256::new();
+    hasher.update(UNTRUSTED_EXTERNAL_APP_NONCE_DOMAIN);
+    hasher.update(clean_source.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(payload.as_bytes());
+    let nonce = hex(&hasher.finalize()[..6]);
+
+    let cleaned = payload.replace('\0', "");
+    let cleaned = neutralize_external_app_role_syntax(&cleaned);
+    let cleaned = neutralize_external_app_headers(&cleaned);
+    let cleaned = neutralize_external_app_attachment_tags(&cleaned);
+    let cleaned = replace_ascii_case_insensitive(&cleaned, "goat-context:", "goat_context:");
+    let cleaned = replace_ascii_case_insensitive(&cleaned, "t3-context:", "t3_context:");
+    let cleaned = replace_ascii_case_insensitive(
+        &cleaned,
+        "goat_untrusted_external_app_data",
+        "GOAT-UNTRUSTED-EXTERNAL-APP-DATA",
+    );
+    let cleaned = cleaned.replace("<<<", "‹‹‹").replace(">>>", "›››");
+    format!(
+        "<<<{UNTRUSTED_EXTERNAL_APP_MARKER} source={clean_source} nonce={nonce}\n{cleaned}\n{UNTRUSTED_EXTERNAL_APP_MARKER} nonce={nonce}>>>"
+    )
+}
+
 /// Conversation key of a message: the sidecar's conversation id, else a direct conversation with
 /// the sender.
 pub fn conversation_key(msg: &InboundMessage) -> String {

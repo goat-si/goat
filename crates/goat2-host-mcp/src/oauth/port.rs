@@ -122,6 +122,7 @@ impl McpOAuthApi for McpOAuthBroker {
     }
 
     async fn verify_connector(&self, server: &str) -> Result<(), String> {
+        self.clear_discovery_cooldown(server);
         self.verify_and_sync_connector_surface(server, None, true, None)
             .await
             .map(|_| ())

@@ -360,6 +360,7 @@ fn validate_effect(
             if !matches!(
                 class,
                 ExternalSendClassification::ExternalMessageOrInvite
+                    | ExternalSendClassification::CreditSpendConfirmation
                     | ExternalSendClassification::HighRiskOneShot
             ) =>
         {
@@ -374,12 +375,14 @@ fn validate_effect(
     {
         return at("the name says it reaches other people, so its effect must be 'external_send'.");
     }
-    if class == ExternalSendClassification::HighRiskOneShot
-        && !matches!(
-            tool.effect,
-            ToolEffect::ExternalSend | ToolEffect::Destructive
-        )
-    {
+    if matches!(
+        class,
+        ExternalSendClassification::HighRiskOneShot
+            | ExternalSendClassification::CreditSpendConfirmation
+    ) && !matches!(
+        tool.effect,
+        ToolEffect::ExternalSend | ToolEffect::Destructive
+    ) {
         return at(
             "the name says it is high risk, so its effect must be 'external_send' or 'destructive'.",
         );

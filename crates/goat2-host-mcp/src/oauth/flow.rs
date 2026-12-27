@@ -355,12 +355,32 @@ impl McpOAuthBroker {
         }
     }
 
+    /// Explicit retry / reconnect entry point: clears any cached unreachable-endpoint cooldown for
+    /// `req.server` and then runs sign-in discovery fresh.
+    pub async fn reconnect_login(
+        &self,
+        req: McpOAuthLoginRequest,
+        redirect_uri: &str,
+    ) -> Result<McpOAuthLoginResponse, McpOAuthErrorCode> {
+        self.clear_discovery_cooldown(&req.server);
+        self.begin_login_inner(req, redirect_uri, true).await
+    }
+
     /// Starts a sign-in: discovery, client registration, PKCE, and the authorization URL the
     /// person opens. `redirect_uri` is this host's loopback callback.
     pub async fn begin_login(
         &self,
         req: McpOAuthLoginRequest,
         redirect_uri: &str,
+    ) -> Result<McpOAuthLoginResponse, McpOAuthErrorCode> {
+        self.begin_login_inner(req, redirect_uri, false).await
+    }
+
+    async fn begin_login_inner(
+        &self,
+        req: McpOAuthLoginRequest,
+        redirect_uri: &str,
+        bypass_cooldown: bool,
     ) -> Result<McpOAuthLoginResponse, McpOAuthErrorCode> {
         req.validate()?;
         let server_url = self
@@ -374,15 +394,16 @@ impl McpOAuthBroker {
         // are the only ones, and never replaced unrevoked.
         self.retire_if_stale(&req.server).await?;
         let active_challenge = self.pending_challenge(&req.server, req.account_id.as_deref());
-        let d = self
-            .discover_sign_in(
-                &req.server,
-                &server_url,
-                active_challenge
-                    .as_ref()
-                    .and_then(|c| c.resource_metadata.as_deref()),
-            )
-            .await?;
+        let hint = active_challenge
+            .as_ref()
+            .and_then(|c| c.resource_metadata.as_deref());
+        let d = if bypass_cooldown {
+            self.discover_sign_in_fresh(&req.server, &server_url, hint)
+                .await?
+        } else {
+            self.discover_sign_in(&req.server, &server_url, hint)
+                .await?
+        };
 
         let storage_key =
             goat2_contracts::oauth_storage_key(&req.server, req.account_id.as_deref());
@@ -876,6 +897,7 @@ impl McpOAuthBroker {
         }
         self.drop_server_grants(server);
         self.clear_challenges_for_server(server);
+        self.clear_discovery_cooldown(server);
         if let Some(rec) = rec {
             let pending = self.enqueue_pending_revocation(&rec)?;
             self.store.remove(server).map_err(map_store_error)?;
@@ -982,6 +1004,7 @@ impl McpOAuthBroker {
         }
         self.clear_live_secrets_for_storage_key(&storage_key);
         self.clear_challenge(&storage_key);
+        self.clear_discovery_cooldown(server);
         if let Some(svc) = self.connectors_service() {
             svc.mark_oauth_signed_out(server, Some(acct))
                 .map_err(|_| McpOAuthErrorCode::Store)?;

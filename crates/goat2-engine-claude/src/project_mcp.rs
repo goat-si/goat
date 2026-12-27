@@ -354,8 +354,9 @@ fn exit_code_within(mut child: Child, tree: &ProcessTree, limit: Duration) -> Op
 /// How long a launch waits for the `settings.local.json` tracking check.
 const GIT_CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// The server names one `.mcp.json` declares. Missing (or not a file): none. Anything Claude
-/// might still read that GOAT cannot read as a list of names: `Err`.
+/// The server names one `.mcp.json` declares. Missing or a directory: none. Special files
+/// (FIFOs, named pipes, sockets, devices) and anything Claude might still read that GOAT cannot
+/// read as a list of names fail closed (`Err`) without ever blocking.
 fn servers_in(path: &Path, disabled: &mut BTreeSet<String>) -> Result<Vec<String>, ()> {
     let meta = match std::fs::metadata(path) {
         Ok(meta) => meta,
@@ -369,8 +370,11 @@ fn servers_in(path: &Path, disabled: &mut BTreeSet<String>) -> Result<Vec<String
         }
         Err(_) => return Err(()),
     };
-    if !meta.is_file() {
+    if meta.is_dir() {
         return Ok(Vec::new());
+    }
+    if !meta.is_file() {
+        return Err(());
     }
     let text = read_capped(path, MAX_MCP_JSON_BYTES).ok_or(())?;
     let value: Value = serde_json::from_str(&text).map_err(|_| ())?;
@@ -452,19 +456,49 @@ pub(crate) fn gate_for_launch(
 }
 
 fn read_json(path: &Path) -> Option<Value> {
-    if !path.is_file() {
-        return None;
-    }
     serde_json::from_str(&read_capped(path, MAX_APPROVAL_FILE_BYTES)?).ok()
 }
 
-fn read_capped(path: &Path, cap: u64) -> Option<String> {
-    let mut text = String::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(cap + 1)
-        .read_to_string(&mut text)
+/// Opens `path` without blocking on FIFOs/named pipes and verifies via `fstat` on the opened file
+/// descriptor that it is strictly a regular file (eliminating TOCTOU races with special files).
+#[cfg(unix)]
+fn open_regular_nonblocking(path: &Path) -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
         .ok()?;
+    if !file.metadata().ok()?.file_type().is_file() {
+        return None;
+    }
+    Some(file)
+}
+
+#[cfg(not(unix))]
+fn open_regular_nonblocking(path: &Path) -> Option<std::fs::File> {
+    if !std::fs::metadata(path).ok()?.file_type().is_file() {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.file_type().is_file() {
+        return None;
+    }
+    Some(file)
+}
+
+/// Reads up to `cap` UTF-8 bytes from a regular file without blocking on FIFOs/special files.
+pub(crate) fn read_regular_file_capped(path: &Path, cap: u64) -> Option<String> {
+    read_capped(path, cap)
+}
+
+fn read_capped(path: &Path, cap: u64) -> Option<String> {
+    let file = open_regular_nonblocking(path)?;
+    if file.metadata().ok()?.len() > cap {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(cap + 1).read_to_string(&mut text).ok()?;
     (text.len() as u64 <= cap).then_some(text)
 }
 

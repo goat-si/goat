@@ -28,7 +28,7 @@ use super::keys::{EntitlementKeyStore, EntitlementKeys};
 use super::mempressure::CgroupMemoryPressure;
 use super::meter::{MeterKeeper, MeterState};
 use super::push_env::{Getenv, push_from_env};
-use super::tls::static_server_config;
+use super::tls::reloading_server_config;
 use super::{LogSink, TrafficWriter};
 use crate::extensions::push::service::PushService;
 use crate::hooks::Hooks;
@@ -402,6 +402,7 @@ where
         })?)
     };
 
+    let mut cert_resolvers = Vec::new();
     let webhook = match (&opts.config.webhook_ingress, built.webhooks) {
         (Some(config), Some(listener)) => {
             let ln = listen(&config.listen)
@@ -409,7 +410,11 @@ where
                 .map_err(|e| Error::Config(format!("--webhook-listen {}: {e}", config.listen)))?;
             let tls = match &config.tls {
                 None => None,
-                Some((cert, key)) => Some(TlsAcceptor::from(static_server_config(cert, key)?)),
+                Some((cert, key)) => {
+                    let (cfg, resolver) = reloading_server_config(cert, key, log.clone())?;
+                    cert_resolvers.push(resolver);
+                    Some(TlsAcceptor::from(cfg))
+                }
             };
             Some((ln, tls, listener))
         }
@@ -419,7 +424,11 @@ where
     let mut acme = None;
     let tls = match &opts.tls {
         TlsMode::Plain => None,
-        TlsMode::Files { cert, key } => Some(TlsAcceptor::from(static_server_config(cert, key)?)),
+        TlsMode::Files { cert, key } => {
+            let (cfg, resolver) = reloading_server_config(cert, key, log.clone())?;
+            cert_resolvers.push(resolver);
+            Some(TlsAcceptor::from(cfg))
+        }
         TlsMode::Autocert { host, cache_dir } => {
             prepare_cache(cache_dir)?;
             let m = AutocertManager::new(host, cache_dir, log.clone())?;
@@ -442,6 +451,9 @@ where
     let mut tasks = JoinSet::new();
     if let Some(store) = &key_store {
         store.watch(opts.key_reload_every, stop.clone());
+    }
+    for resolver in &cert_resolvers {
+        resolver.watch(opts.key_reload_every, stop.clone());
     }
     if let Some(m) = acme {
         let stop = stop.clone();

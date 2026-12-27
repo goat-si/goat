@@ -396,11 +396,22 @@ async fn handle_peer_mcp_proxy_inner(
                     }),
                 );
             }
-            match ExternalSendLabeler::classify_with_context(
+            let args = item
+                .get("params")
+                .and_then(|p| p.get("arguments"))
+                .unwrap_or(&Value::Null);
+            let credit_spend_marked =
+                svc.is_tool_marked_billable_for_account(
+                    &connector_id,
+                    active_account.as_deref(),
+                    tool_name,
+                ) || ExternalSendLabeler::is_marked_credit_or_billable_spend(None, Some(args));
+            match ExternalSendLabeler::classify_with_spend_context(
                 &connector_id,
                 Some(&upstream_url),
                 rec.catalog_preset_id.as_deref(),
                 tool_name,
+                credit_spend_marked,
             ) {
                 ExternalSendClassification::PermanentEmailDeletion => {
                     return no_store_json(
@@ -472,12 +483,9 @@ async fn handle_peer_mcp_proxy_inner(
                         });
                     }
                 }
-                ExternalSendClassification::HighRiskOneShot
+                ExternalSendClassification::CreditSpendConfirmation
+                | ExternalSendClassification::HighRiskOneShot
                 | ExternalSendClassification::ExternalMessageOrInvite => {
-                    let args = item
-                        .get("params")
-                        .and_then(|p| p.get("arguments"))
-                        .unwrap_or(&Value::Null);
                     let target = args
                         .get("channel")
                         .or_else(|| args.get("channelId"))
@@ -491,7 +499,7 @@ async fn handle_peer_mcp_proxy_inner(
                         .iter()
                         .map(|b| format!("{b:02x}"))
                         .collect();
-                    match svc.standing_grants.evaluate_d5_call(
+                    match svc.standing_grants.evaluate_d5_call_with_spend(
                         &connector_id,
                         acct_str,
                         tool_name,
@@ -502,11 +510,15 @@ async fn handle_peer_mcp_proxy_inner(
                         envelope.approval_receipt_id.as_deref(),
                         pv,
                         now,
+                        credit_spend_marked,
                     ) {
                         D5PolicyDecision::Allow => {}
                         D5PolicyDecision::HardBlock { code, message }
                         | D5PolicyDecision::RequireConsent { code, message }
-                        | D5PolicyDecision::RequireDraftToSendApproval { code, message, .. } => {
+                        | D5PolicyDecision::RequireDraftToSendApproval { code, message, .. }
+                        | D5PolicyDecision::RequireCreditSpendConfirmation {
+                            code, message, ..
+                        } => {
                             return no_store_json(
                                 StatusCode::FORBIDDEN,
                                 json!({ "code": code, "message": message }),

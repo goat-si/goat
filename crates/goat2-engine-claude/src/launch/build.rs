@@ -74,7 +74,11 @@ pub fn build_launch(
                     return Err("The --append-system-prompt-file launch argument has no file path. Add it after the flag in the Claude launch arguments, then send the message again.".to_string());
                 }
                 let path = resolve_path(request.cwd, &file);
-                let text = std::fs::read_to_string(&path).map_err(|_| {
+                let text = crate::project_mcp::read_regular_file_capped(
+                    &path,
+                    crate::project_mcp::MAX_APPROVAL_FILE_BYTES,
+                )
+                .ok_or_else(|| {
                     format!(
                         "Claude could not read the --append-system-prompt-file launch argument at {}. Fix the path in the Claude launch arguments, then send the message again.",
                         path.display()
@@ -97,9 +101,11 @@ pub fn build_launch(
                 } else {
                     let file = resolve_path(request.cwd, trimmed);
                     settings_files.push(file.clone());
-                    std::fs::read_to_string(file)
-                        .ok()
-                        .and_then(|text| serde_json::from_str(&text).ok())
+                    crate::project_mcp::read_regular_file_capped(
+                        &file,
+                        crate::project_mcp::MAX_APPROVAL_FILE_BYTES,
+                    )
+                    .and_then(|text| serde_json::from_str(&text).ok())
                 };
                 match parsed {
                     Some(Value::Object(map)) => settings.extend(map),

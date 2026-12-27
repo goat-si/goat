@@ -27,7 +27,7 @@ mod microsoft_365_tests;
 mod service_approvals;
 mod service_drafts;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -90,6 +90,7 @@ impl std::fmt::Display for DraftEmailBuildError {
 struct CachedAccountToolSurface {
     surface_hash: String,
     tools: BTreeMap<String, ConsentedToolMetadata>,
+    billable_tools: BTreeSet<String>,
 }
 
 pub struct ConnectorService {
@@ -568,6 +569,47 @@ impl ConnectorService {
             .get(&(connector_id.to_owned(), acct_key))
             .map(|surface| surface.tools.clone())
             .unwrap_or_default()
+    }
+
+    /// Records tool names observed with credit/billable spend markers in `tools/list` annotations
+    /// for `(connector_id, account_id)`.
+    pub fn record_billable_tools_for_account(
+        &self,
+        connector_id: &str,
+        account_id: Option<&str>,
+        tools: impl IntoIterator<Item = String>,
+    ) {
+        let acct_key = account_id.unwrap_or("default").to_owned();
+        let mut cache = self
+            .tool_meta_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let entry = cache
+            .entry((connector_id.to_owned(), acct_key))
+            .or_default();
+        entry.billable_tools = tools.into_iter().collect();
+    }
+
+    /// Returns `true` when `(connector_id, account_id)`'s observed tool surface marked `tool_name`
+    /// as credit-spending or billable.
+    pub fn is_tool_marked_billable_for_account(
+        &self,
+        connector_id: &str,
+        account_id: Option<&str>,
+        tool_name: &str,
+    ) -> bool {
+        let acct_key = account_id.unwrap_or("default").to_owned();
+        let cache = self
+            .tool_meta_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cache
+            .get(&(connector_id.to_owned(), acct_key))
+            .is_some_and(|surface| surface.billable_tools.contains(tool_name))
+            || (account_id.is_some()
+                && cache
+                    .get(&(connector_id.to_owned(), "default".to_owned()))
+                    .is_some_and(|surface| surface.billable_tools.contains(tool_name)))
     }
 
     /// Returns cached consented tool metadata for the default account slot.
