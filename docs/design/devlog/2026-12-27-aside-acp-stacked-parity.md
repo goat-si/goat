@@ -4,7 +4,8 @@
 Integrate the official `aside` CLI and official Aside Remote Control API (`ASIDE_API_TOKEN`) into GOAT 2 as a first-class ACP driver (`EngineDriver::Aside`, `aside-acp` sidecar binary) across Contracts, Host/Engine, Release Packaging & Signing, Web/Desktop 3-Column Model Picker & Settings (9 locales), `goat2-client-core`, and Native iOS/Android parity—with zero composer folder chip, dynamic 1:1 connected provider/model synchronization, official Aside orbital brand mark (`viewBox="0 0 138 138"`), and `Ultrabrowse` + `Standard`/`Fast`/`Ultrafast` controls.
 
 ## Baseline & Audit Evidence
-- **Base commit (`origin/goat2`):** `3a8c9298418b7340f64401576523bbfd2c0aa553` (2026-12-27)
+- **Stack merge-base (`git merge-base origin/goat2 HEAD`):** `7444d9056c4e4374c9d045399d173c4189f8e4c0` (2026-12-27)
+- **Reference `origin/goat2` observed at review close:** `7dde74393a98` (earlier base reference `3a8c9298418b` preceded fast-forward merges on `origin/goat2`)
 - **Architectural wiring audited (inferred from code + observed via tests):**
 
 | Layer | Boundary / Owner | Key Paths (relative to repo root) |
@@ -27,11 +28,11 @@ Integrate the official `aside` CLI and official Aside Remote Control API (`ASIDE
 ## Active Branches / SHAs
 | Stack | Branch | Scope | Tip SHA (2026-12-27) | Independent Review (`gpt-6.1-terra` xhigh) |
 |---|---|---|---|---|
-| Base | `origin/goat2` | Baseline | `3a8c9298418b` | — |
+| Base | merge-base (`origin/goat2`) | Stack branch base | `7444d9056c4e` | — |
 | Stack 1 | `feat/aside-acp-stack-1-core` | Standalone `crates/goat2-aside-acp` sidecar (dual-transport, cwd binding, catalog, approvals, cancel/delete, orphan journal, profile lock) | `67758ac42eb3` | APPROVED (0 P0 / 0 P1) |
 | Stack 2 | `feat/aside-acp-stack-2-engine` | `EngineDriver::Aside`, `ProviderModelSource` contracts, ACP flavor/probe/redaction, host settings/launch, release/signing/CI packaging | `9bdfaf309426` | APPROVED (0 P0 / 0 P1) |
 | Stack 3 | `feat/aside-acp-stack-3-ui` | Official `138x138` Aside mark, 3-column `ModelPicker` dynamic `ProviderSourceSwitcher`, `Ultrabrowse`, Settings > Providers > Aside, 9-locale i18n, `goat2-client-core` | `2450e6b09309` | APPROVED (0 P0 / 0 P1; all 4 P2s fixed) |
-| Stack 4 | `feat/aside-acp-stack-4-mobile` | Native iOS & Android 1:1 Aside identity, `Ultrabrowse` effort parity, verbatim `138x138` vector mark + parity tests + devlog | pending commit | pending review |
+| Stack 4 | `feat/aside-acp-stack-4-mobile` | Native iOS & Android 1:1 Aside identity, `Ultrabrowse` effort parity, verbatim `138x138` vector mark + parity tests + devlog | `3e5c890dc16e` (+ this devlog fix-up) | APPROVED (0 P0 / 0 P1; 2 P2s noted) |
 
 ## Verification Proofs
 All results below were **observed directly** in this worktree unless marked `NOT RUN:`:
@@ -52,7 +53,7 @@ All results below were **observed directly** in this worktree unless marked `NOT
 - Vitest Web provider suite + `providerSanitize.test.ts`: **PASS** (124/124 + 4/4 passed).
 - Browser visual QA (`?fake=aside-picker` rendered in Light & Dark at `1440x900` and `390x844`): **PASS** (verified official `138x138` Aside orbital mark, `subProvider` official glyphs, `Opencodex` / `Aside Free 100%` / disabled `ChatGPT` expired source menu, `Ultrabrowse` fader stop, `Standard`/`Fast`/`Ultrafast` footer speed control, Settings > Providers > Aside masked `apiToken` & URL validation, 0 horizontal overflow, 0 console/page errors).
 
-### Stack 4 (`feat/aside-acp-stack-4-mobile`)
+### Stack 4 (`feat/aside-acp-stack-4-mobile` @ `3e5c890dc16e`)
 - `swift test --package-path apps/mobile-ios -j 4 --filter Wave11DVerbatimSVGParityTests` (followed by `rm -rf apps/mobile-ios/.build`): **PASS** (9/9 passed in 0.045s, including `testAsideProviderAndBrowserGlyphMatchOfficialAsideIconVerbatim` and `testAll146VectorGlyphsParseCleanlyProduceBoundedPathsAndSurviveZeroRect`).
 - `cd apps/mobile-android && ./gradlew :app:testPreviewDebugUnitTest --tests "si.goat.mobile.Wave7IProviderGlyphTest" --no-daemon --max-workers=4` (with OpenJDK 21 + Android SDK, followed by `./gradlew --stop`): **PASS** (11/11 passed in 0.081s, `BUILD SUCCESSFUL`).
 
@@ -69,5 +70,6 @@ All results below were **observed directly** in this worktree unless marked `NOT
 
 ## Open Gaps
 1. **Stack 4 native PR screenshots (medium):** Before marking the Stack 4 mobile PR Ready, capture Light/Dark screenshots of the Aside provider icon/row on the shared iOS Simulator and Android emulator paired to a scratch GOAT Dev host via `scripts/mobile-paired-e2e.ts` and upload via `scripts/pr-evidence-upload.sh`.
-2. **Mobile `providerSources` sub-provider switcher (low / follow-up):** Native iOS/Android already surface `subProvider` subtitles, search, `Ultrabrowse`, and `serviceTier` (`Fast`/`Ultrafast`) automatically from descriptors, plus Aside identity and the official `138x138` mark; a dedicated native mobile `providerSources` pill dropdown can follow once Stack 3/4 land and mobile design review (`thr_f034191f9e034020b7f7ac92ae891e4c`) signs off on the sheet layout.
-3. **Live Remote Control token smoke (low):** Once `ASIDE_API_TOKEN` is entered in Settings > Providers > Aside, verify live `remote_control` multi-provider sync (`Opencodex` / `Aside Free` / `ChatGPT`) and suspension approvals end-to-end.
+2. **iOS Settings > Provider Accounts status/setup copy for `canAuthenticate=false` Aside row (P2 fix-forward):** On iOS hosts with management permissions, `SettingsProviderAccountInclusion.swift` includes installed/enabled Aside rows, while `canAuthenticate == false` hides the auth detail view (unlike Android, which renders status/external-setup text, and also lists disabled/uninstalled Aside). Fix forward during the Stack 4 Simulator QA pass alongside native PR screenshots.
+3. **Mobile `providerSources` sub-provider switcher (low / follow-up):** Native iOS/Android already surface `subProvider` subtitles, search, `Ultrabrowse`, and `serviceTier` (`Fast`/`Ultrafast`) automatically from descriptors, plus Aside identity and the official `138x138` mark; a dedicated native mobile `providerSources` pill dropdown can follow once Stack 3/4 land and mobile design review signs off on the sheet layout.
+4. **Live Remote Control token smoke (low):** Once `ASIDE_API_TOKEN` is entered in Settings > Providers > Aside, verify live `remote_control` multi-provider sync (`Opencodex` / `Aside Free` / `ChatGPT`) and suspension approvals end-to-end.
