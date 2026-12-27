@@ -140,7 +140,7 @@ compatibility with Hancom Office. The files stay outside the repository.
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `goat2_hwp_viewer` | this lane | PR B, Hangul documents, stacked on PR A | `ece5021c2c` plus this commit |
+| `goat2_hwp_viewer` | this lane | PR B, Hangul documents, stacked on PR A | `d02d6d002a` plus this commit |
 | `goat2_office_pack_hwp` | this lane | PR A, on-demand pack for docx, xlsx, pptx | `1ab0801858` plus this commit |
 
 ## Verification Proofs
@@ -287,6 +287,10 @@ those have no text. Not caught: 17 that lost more than a tenth of their text and
 has paragraphs.
 
 "Load anyway" now stops for every format when nothing arrives for 30 seconds. It goes on as long as data arrives.
+
+Results on `d02d6d002a`: Office, pack and file viewer tests 162 passed, typecheck, ratchets and discipline check pass. Desktop: Hangul 13
+of 13, Office 11 of 11, damaged files 7 of 7 with "Save file" giving back the original bytes. Web build 1,461 files, 83,479,559 bytes.
+NOT RUN on this commit: the file on another machine and the pages served with the hosted headers.
 
 ## Open Gaps
 
