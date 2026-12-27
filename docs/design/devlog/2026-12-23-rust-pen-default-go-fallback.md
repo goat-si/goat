@@ -165,7 +165,8 @@ Counted in this tree: 511 `.go` files and 35 Rust files that run `go`.
 - [ ] Move `pen/internal/relays/{release,dev}.txt`, read by `goat2-pen-proto/src/pen/wire.rs:665` and `goat2-host-mesh/src/phones.rs:392`.
 - [ ] Drop the template comparison with `pen/install/` in `os_service/tests.rs:23`.
 - [ ] Replace the `pathrace.go` source check and the issuer isolation test in `crates/goat2-host/tests/seam_contracts.rs`.
-- [ ] Replace the Go login service, relay and phone helpers that the 35 Rust files run. Prove it with a full run without `go` installed.
+- [x] Replace the Go login service, relay and phone helpers that the 35 Rust files run. Prove it with a full run without `go` installed.
+      (`2026-12-26-pen-go-retirement-4c-part2-tests.md`. `seam_contracts.rs` is the item above.)
 - [ ] Freeze `pen/protocol/`, `pen/conformance-vectors/*.json` and their state fixtures. They stay.
 - [ ] Move the `Pen (Go)` check out of the release gates first (`goat2-release.yml:314,319`, `scripts/goat2-release.ts:22`,
       `scripts/release/promotion-verify.ts:35`), then delete the `pen` and `pr-pen` jobs and the `setup-go` steps.
