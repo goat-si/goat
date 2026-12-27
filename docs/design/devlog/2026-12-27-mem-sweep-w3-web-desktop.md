@@ -58,6 +58,7 @@ branch (`b6857c063d`):
 | threads with a terminal drawer | 2,705,453 | 2,689,081 | -16,372 | 2,960,000 | 2,727,000 |
 
 On the starting base `c1a0d191f8` the worker panel state went from 2,334,780 to 2,309,482 B. The ceilings were set from that measurement.
+On the final head `6bf8f65065`, with `e7866e5738` merged in, it is 2,324,891 B and the entry is 1,190,174 B.
 
 | Ratchet | Before | After | Ceiling |
 |---|---|---|---|
@@ -75,12 +76,12 @@ On the starting base `c1a0d191f8` the worker panel state went from 2,334,780 to 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip (2026-12-27) |
 |---|---|---|---|
-| `perf/mem-sweep-w3-web-desktop` | memory sweep wave 3 lane | all of the above | `b6857c063d` plus this entry, not merged |
+| `perf/mem-sweep-w3-web-desktop` | memory sweep wave 3 lane | all of the above | `6bf8f65065` plus this entry, not merged |
 
 ## Verification Proofs
-Observed on `b6857c063d`, 2026-12-27, unless a line names another commit:
+Observed on `6bf8f65065`, 2026-12-27, unless a line names another commit:
 
-- `vitest run` in `packages/goat2-client`: 326 files, 4,418 passed.
+- `vitest run` in `packages/goat2-client`: 350 files, 4,773 passed.
 - Web unit tests of the touched areas (onboarding, composer, timeline, chat components, threads, bot home, app, forge, `src/test`):
   3,652 passed, 1 failed. `ProofTimelineCard.test.tsx` fails the same way on `b4d9f070cf`.
 - Desktop `src/preview`: 1,094 passed, 1 failed, 2 cancelled. The failure, `AutomationSecretFence.test.ts`, is the same on
@@ -91,7 +92,7 @@ Observed on `b6857c063d`, 2026-12-27, unless a line names another commit:
   `e2e/proactive-bot.spec.ts` are the same on `c1a0d191f8`.
 - Independent review (gpt-6.1-terra, xhigh): the first pass blocked with two P1 (a dock that failed to load hid a waiting request, long
   shell commands had no limit). Both are fixed. The last pass had no P0 or P1. It did not cover the later one-line import in
-  `ProactiveBriefingCard.tsx`, two test changes, or the merge of `goat2`.
+  `ProactiveBriefingCard.tsx`, two test changes, or the two merges of `goat2`.
 
 NOT RUN: all four web unit shards, the web browser tests, e2e and the full desktop suite on the merged commit. A packaged app. Heap or
 CPU of a running app: the page throttle and the input limit are proven by tests only. Rust (no Rust changed).
