@@ -58,7 +58,9 @@ Conditions from the coordinator (2026-12-27), all binding:
 | `mldsa65-publish-guard.ts:23` | `extractChannelReleaseVersion`, prefix `goat2-v` | ignored, tested |
 | `goat2-release-live.ts:169` | tags matching `goat2-*` | prefix never matches, tested |
 
-## PR C, as text only
+## PR C, the plan
+
+Built as #7551, with the publishing as two steps of the existing `publish` job, which already has the token and the lock.
 
 Not to be applied before the coordinator says `goat2-release.yml` may be edited. A job `office-packs` after `prepare`, on
 `ubuntu-latest`, with the releases app token, that the publishing job `needs`:
@@ -270,6 +272,22 @@ and have not been reviewed again.
 Results: the four new tests fail on `1c9545ab49` and pass now. Office, Hangul and pack tests 59 passed, 17 of them in a browser.
 251 real Hangul files get the same answer before and after, in at most 6 ms each. Typecheck and ratchets exit 0.
 
+### Damaged Hangul files and stalled downloads
+
+rhwp puts an empty section in place of one it cannot read, and reports nothing (`src/parser/mod.rs`, `parse_sections_strict`). A sound
+document has at least one section, and every section has a paragraph, also when the document is empty. The viewer now checks both:
+
+- A section without a paragraph: the pages open, with a notice that the file may be damaged and a button to save it.
+- No section at all: rhwp fails when it is asked for a page. Before this, the person saw the word "unreachable". Now the same message
+  and button take the place of the pages. Any other failure inside the engine gets the usual "could not be read" message.
+
+Measured with rhwp alone in a browser: 12 real `.hwp` files, 652 damaged places. 125 were refused, 441 opened whole. All 60 that opened
+without any text are caught, 38 by the first check and 22 by the second. None of the 185 sound files that open is flagged, and 13 of
+those have no text. Not caught: 17 that lost more than a tenth of their text and 9 that differ slightly, because every section still
+has paragraphs.
+
+"Load anyway" now stops for every format when nothing arrives for 30 seconds. It goes on as long as data arrives.
+
 ## Open Gaps
 
 1. The packs are not published, so PR A must not ship in a Nightly before PR C.
@@ -278,5 +296,5 @@ Results: the four new tests fail on `1c9545ab49` and pass now. Office, Hangul an
 3. In GOAT's built-in browser (host `goat2-v0.1.0-nightly.20261223.1`), the Office viewer ends with "took too long to preview". The
    base build does the same, and both builds work in Chromium at the same address. Filed in `docs/backlog/P1.md`. The page fetches the document and
    `officePreview.worker` completely, then the worker never answers. The cause is not known. Outside PR A.
-4. rhwp can open a damaged `.hwp` file as blank pages without a warning: 4 of 82 damaged places in one sample. Not detected yet.
-5. "Load anyway" for Word, Excel and PowerPoint has no size limit. Older than this work.
+4. A damaged `.hwp` file that still has paragraphs in every section opens with less text and no warning: 26 of 652 damaged places.
+5. "Load anyway" for Word, Excel and PowerPoint has a stall limit and no size limit. Older than this work.
