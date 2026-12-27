@@ -37,37 +37,6 @@ pub(super) fn parse_launch_args(args: &[String]) -> Vec<(String, Option<String>,
     out
 }
 
-/// Validates a single `--mcp-config` argument (inline JSON object or path) without blocking on
-/// FIFOs/special files, and returns an inline JSON string so the spawned Claude CLI never re-opens
-/// a filesystem path (eliminating stat-then-spawn TOCTOU races).
-fn snapshot_mcp_config_arg(cwd: &str, raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("The --mcp-config launch argument is empty. Fix it in the Claude launch arguments, then send the message again.".to_string());
-    }
-    if trimmed.starts_with('{') {
-        return match serde_json::from_str::<Value>(trimmed) {
-            Ok(Value::Object(_)) => Ok(trimmed.to_string()),
-            _ => Err("Claude could not parse the inline --mcp-config launch argument as a JSON object. Fix it in the Claude launch arguments, then send the message again.".to_string()),
-        };
-    }
-    let resolved = resolve_path(cwd, trimmed);
-    let parsed = crate::project_mcp::read_regular_file_capped(
-        &resolved,
-        crate::project_mcp::MAX_APPROVAL_FILE_BYTES,
-    )
-    .and_then(|text| serde_json::from_str::<Value>(&text).ok());
-    match parsed {
-        Some(val @ Value::Object(_)) => serde_json::to_string(&val).map_err(|_| {
-            "Claude could not serialize the --mcp-config launch argument.".to_string()
-        }),
-        _ => Err(format!(
-            "Claude could not read the --mcp-config launch argument at {} as a regular JSON object file. Fix the path in the Claude launch arguments, then send the message again.",
-            resolved.display()
-        )),
-    }
-}
-
 /// Build the process launch. Errors carry v1's wording and mean nothing was started.
 pub fn build_launch(
     options: &LaunchOptions,
@@ -92,7 +61,7 @@ pub fn build_launch(
                 let Some(raw) = value else {
                     return Err("The --mcp-config launch argument has no JSON object or file path. Fix it in the Claude launch arguments, then send the message again.".to_string());
                 };
-                let inline = snapshot_mcp_config_arg(request.cwd, &raw)?;
+                let inline = crate::project_mcp::snapshot_mcp_config_arg(request.cwd, &raw)?;
                 passthrough.push("--mcp-config".to_string());
                 passthrough.push(inline);
             }
@@ -101,7 +70,7 @@ pub fn build_launch(
                 // validated inline JSON so Claude never opens an untrusted path (eliminating TOCTOU
                 // FIFO/special-file races between validation and child spawn).
                 for raw in words {
-                    let inline = snapshot_mcp_config_arg(request.cwd, &raw)?;
+                    let inline = crate::project_mcp::snapshot_mcp_config_arg(request.cwd, &raw)?;
                     passthrough.push(inline);
                 }
             }

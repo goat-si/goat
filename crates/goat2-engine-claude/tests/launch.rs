@@ -311,6 +311,10 @@ fn launch_args_fold_like_v1() {
 /// merged settings, directories, the person's launch arguments) and drops the stream-json flags.
 #[test]
 fn terminal_resume_keeps_configuration_and_drops_stream_json_flags() {
+    let mcp_dir = tempfile::tempdir().unwrap();
+    let mcp_file = mcp_dir.path().join("mcp.json");
+    std::fs::write(&mcp_file, r#"{"mcpServers":{}}"#).unwrap();
+    let mcp_arg = mcp_file.to_string_lossy().into_owned();
     let options = LaunchOptions {
         launch_args: [
             "--output-format",
@@ -320,7 +324,7 @@ fn terminal_resume_keeps_configuration_and_drops_stream_json_flags() {
             "--thinking-display",
             "omitted",
             "--mcp-config",
-            "/opt/mcp.json",
+            mcp_arg.as_str(),
             "--settings",
             r#"{"cleanupPeriodDays":3}"#,
             "--append-system-prompt",
@@ -360,7 +364,7 @@ fn terminal_resume_keeps_configuration_and_drops_stream_json_flags() {
             "--tools",
             "Bash,Read",
             "--mcp-config",
-            "/opt/mcp.json",
+            r#"{"mcpServers":{}}"#,
             "--settings",
             // v1 compiles Fast Mode off for a model that offers it (claudeModelOptions.ts).
             r#"{"cleanupPeriodDays":3,"fastMode":false}"#,

@@ -567,6 +567,34 @@ pub(crate) fn read_regular_file_capped(path: &Path, cap: u64) -> Option<String> 
     read_capped(path, cap)
 }
 
+/// Validates a single `--mcp-config` argument (inline JSON object or file path) without blocking
+/// on FIFOs/special files, returning an inline JSON string so the spawned Claude CLI never
+/// re-opens a filesystem path (eliminating stat-then-spawn TOCTOU races).
+pub(crate) fn snapshot_mcp_config_arg(cwd: &str, raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("The --mcp-config launch argument is empty. Fix it in the Claude launch arguments, then send the message again.".to_string());
+    }
+    if trimmed.starts_with('{') {
+        return match serde_json::from_str::<Value>(trimmed) {
+            Ok(Value::Object(_)) => Ok(trimmed.to_string()),
+            _ => Err("Claude could not parse the inline --mcp-config launch argument as a JSON object. Fix it in the Claude launch arguments, then send the message again.".to_string()),
+        };
+    }
+    let resolved = crate::launch::parse::resolve_path(cwd, trimmed);
+    let parsed = read_regular_file_capped(&resolved, MAX_APPROVAL_FILE_BYTES)
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    match parsed {
+        Some(val @ Value::Object(_)) => serde_json::to_string(&val).map_err(|_| {
+            "Claude could not serialize the --mcp-config launch argument.".to_string()
+        }),
+        _ => Err(format!(
+            "Claude could not read the --mcp-config launch argument at {} as a regular JSON object file. Fix the path in the Claude launch arguments, then send the message again.",
+            resolved.display()
+        )),
+    }
+}
+
 fn read_capped(path: &Path, cap: u64) -> Option<String> {
     let file = open_regular_nonblocking(path)?;
     if file.metadata().ok()?.len() > cap {
