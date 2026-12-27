@@ -9,7 +9,7 @@
 // 2. In each frame's isolated world install the default-mask stylesheet (document + every shadow root found with
 //    DOM.getDocument({depth: -1, pierce: true}), closed roots included via DOM.resolveNode + Runtime.callFunctionOn).
 // 3. Collect fields (attributes + live value) and text, at most 256 KiB of text per capture; past it, every
-//    text-bearing element is masked.
+//    text-bearing element is masked. A frame the setting shows is screened then too, once GOAT filled any value.
 // 4. Decide here: a field is shown iff !isSensitiveField(attrs) && redactText(value) === value; a text node whose
 //    redactText differs masks its parent. A frame-hosting element (DOM.getFrameOwner) is shown only after its frame
 //    was masked and verified; late or unmatched frames stay hidden (fail closed).
@@ -34,8 +34,9 @@ import {
 } from "./captureRedactionPage.ts";
 import { captureRedactionChanges } from "./captureRedactionChanges.ts";
 import type { DomNode, FrameRecord, FrameTreeNode } from "./captureRedactionFrame.ts";
+import { shownArea, topViewportRects } from "./captureRedactionRects.ts";
 import { PreviewCaptureRedactionError, type CaptureRefusalDiagnostic, type PreviewCaptureRedactionSubreason } from "./ManagerErrors.ts";
-import { showFrame, textsOf, type CaptureExemption } from "./captureRedactionPolicy.ts";
+import { mayHideFilled, showFrame, textsOf, type CaptureExemption } from "./captureRedactionPolicy.ts";
 import { redactPngBuffer, type RedactCssRect } from "./pngRedaction.ts";
 import { mergeDriftedGeometry } from "./redactionDrift.ts";
 import { isSensitiveOriginHost } from "./sensitiveOriginHosts.ts";
@@ -592,7 +593,7 @@ export const prepareCaptureRedaction = async (input: {
         continue;
       }
       const exempt = frame.exemptOrigin !== undefined;
-      if (exempt && !exemption?.frame(frame.exemptOrigin))
+      if (exempt && (!exemption?.frame(frame.exemptOrigin) || mayHideFilled(exemption, frame.unread)))
         throw refuse("verification-mismatch", new Error("a frame shown as it is must be screened now"), { subreason: "mask-broken", rule: "page_changed", frame });
       if (result?.ok && result.takenOut && !exempt) {
         try {
@@ -648,6 +649,7 @@ export const prepareCaptureRedaction = async (input: {
       if (typeof result.viewportHeight === "number" && Number.isFinite(result.viewportHeight) && result.viewportHeight > 0) {
         frame.viewportHeight = result.viewportHeight;
       }
+      frame.pinch = result.pinch;
       frame.hiddenOwners = result.hiddenOwners ?? 0;
       if (frame.hiddenOwners > 0) frame.hid ??= ["hidden_frame", "iframe"];
       frame.state = "verified";
@@ -766,6 +768,8 @@ export const prepareCaptureRedaction = async (input: {
           hid: undefined,
           changed: false,
           early: false,
+          unread: false,
+          pinch: undefined,
         });
         for (const child of node.childFrames ?? []) walk(child, node.frame.id, false);
       };
@@ -807,7 +811,8 @@ export const prepareCaptureRedaction = async (input: {
       try {
         const collected = await callHelper<CollectedFrame>(frame, "collect", budget);
         budget = Math.max(0, budget - collected.used);
-        if (exemption?.frame(collected.origin) && !exemption.holdsFilled(textsOf(collected))) frame.exemptOrigin = collected.origin;
+        frame.unread = collected.overflow;
+        if (exemption?.frame(collected.origin) && !exemption.holdsFilled(textsOf(collected)) && !mayHideFilled(exemption, collected.overflow)) frame.exemptOrigin = collected.origin;
         const decision = frame.exemptOrigin !== undefined
           ? showFrame(collected)
           : decideFrame(collected, { filledSecrets: filledSecrets() });
@@ -871,77 +876,6 @@ export const prepareCaptureRedaction = async (input: {
     throw error instanceof PreviewCaptureRedactionError ? error : refuse("mask-failed", error);
   }
 
-  const collectTopViewportRects = (): {
-    readonly rects: RedactCssRect[];
-    readonly dpr: number | undefined;
-    readonly cssWidth: number | undefined;
-    readonly cssHeight: number | undefined;
-  } => {
-    const top = topFrameId !== undefined ? frames.get(topFrameId) : undefined;
-    const translated: RedactCssRect[] = [];
-    for (const frame of frames.values()) {
-      if (frame.state !== "verified" || frame.paintRects.length === 0) continue;
-      if (frame.isTop) {
-        for (const r of frame.paintRects) translated.push(r);
-        continue;
-      }
-      if (!frame.ownerShown) continue;
-      // Walk up the parent chain to translate child-frame CSS coords into top-frame viewport coords
-      // and clip to each enclosing iframe content box; fail closed if any ancestor offset is missing.
-      let offsetX = 0;
-      let offsetY = 0;
-      let scaleX = 1;
-      let scaleY = 1;
-      // How far the enclosing iframes moved together: every box inside grows by it on each side.
-      let pad = 0;
-      let clipX0 = -Infinity;
-      let clipY0 = -Infinity;
-      let clipX1 = Infinity;
-      let clipY1 = Infinity;
-      let cur: FrameRecord | undefined = frame;
-      const seen = new Set<string>();
-      while (cur && !cur.isTop) {
-        if (seen.has(cur.frameId) || cur.parentId === undefined) {
-          throw refuse("mask-failed", new Error(`cannot resolve iframe offset chain for ${frame.frameId}`), { rule: "image_masking", frame });
-        }
-        seen.add(cur.frameId);
-        const parent = frames.get(cur.parentId);
-        const ownerBox = parent?.childFrameRects[cur.frameId];
-        if (!parent || !ownerBox) {
-          throw refuse("mask-failed", new Error(`missing iframe offset for frame ${cur.frameId}`), { rule: "image_masking", frame });
-        }
-        const scale = cur.frameId in parent.childFrameScale ? parent.childFrameScale[cur.frameId] : { x: 1, y: 1 };
-        // A turned, skewed or 3D iframe: where its boxes are drawn is not known.
-        if (!scale) throw refuse("mask-failed", new Error(`no plain scale for frame ${cur.frameId}`), { rule: "frame_transform", frame });
-        offsetX = ownerBox.x + offsetX * scale.x;
-        offsetY = ownerBox.y + offsetY * scale.y;
-        scaleX *= scale.x;
-        scaleY *= scale.y;
-        pad = pad * Math.max(scale.x, scale.y) + (parent.childFramePad[cur.frameId] ?? 0);
-        clipX0 = Math.max(ownerBox.x + clipX0 * scale.x, ownerBox.x);
-        clipY0 = Math.max(ownerBox.y + clipY0 * scale.y, ownerBox.y);
-        clipX1 = Math.min(ownerBox.x + clipX1 * scale.x, ownerBox.x + ownerBox.width);
-        clipY1 = Math.min(ownerBox.y + clipY1 * scale.y, ownerBox.y + ownerBox.height);
-        cur = parent;
-      }
-      for (const r of frame.paintRects) {
-        const x0 = Math.max(r.x * scaleX + offsetX, clipX0) - pad;
-        const y0 = Math.max(r.y * scaleY + offsetY, clipY0) - pad;
-        const x1 = Math.min((r.x + r.width) * scaleX + offsetX, clipX1) + pad;
-        const y1 = Math.min((r.y + r.height) * scaleY + offsetY, clipY1) + pad;
-        if (x1 > x0 && y1 > y0) {
-          translated.push({ x: x0, y: y0, width: x1 - x0, height: y1 - y0 });
-        }
-      }
-    }
-    return {
-      rects: translated,
-      dpr: top?.dpr,
-      cssWidth: top?.viewportWidth,
-      cssHeight: top?.viewportHeight,
-    };
-  };
-
   let framesPainted = false;
   /** Waits until every frame has painted since the first check froze its page: pixels from before would not match it. */
   const waitForPaint = async (): Promise<void> => {
@@ -974,10 +908,13 @@ export const prepareCaptureRedaction = async (input: {
     redactPng: (png, options) => {
       phase = "mask";
       try {
-        const { rects, dpr, cssWidth, cssHeight } = collectTopViewportRects();
+        const top = topFrameId !== undefined ? frames.get(topFrameId) : undefined;
+        const rects = topViewportRects(frames, (rule, message, frame) => refuse("mask-failed", new Error(message), { rule, frame }));
         if (rects.length === 0) return png;
+        const { dpr, viewportWidth: cssWidth, viewportHeight: cssHeight } = top ?? {};
+        const cropRect = shownArea(top, options?.cropRect) ?? options?.cropRect;
         return redactPngBuffer(png, rects, {
-          ...(options?.cropRect ? { cropRect: options.cropRect } : {}),
+          ...(cropRect ? { cropRect } : {}),
           ...(options?.cssWidth !== undefined ? { cssWidth: options.cssWidth } : cssWidth !== undefined ? { cssWidth } : {}),
           ...(options?.cssHeight !== undefined ? { cssHeight: options.cssHeight } : cssHeight !== undefined ? { cssHeight } : {}),
           ...(dpr !== undefined ? { dpr } : {}),
