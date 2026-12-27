@@ -5,7 +5,7 @@
 # starts. This script only says it sooner, and refuses inputs prepare would silently ignore.
 #
 # Reads the environment prepare's "Validate release trigger and metadata" step reads (EVENT_NAME, REF_NAME, EVENT_SHA,
-# INPUT_*, GOAT2_STABLE_HOLD, GH_TOKEN) and GOAT2_RELEASES_PUBLISH. Needs bash and gh. The one network call, the
+# INPUT_*, GOAT2_STABLE_HOLD, GOAT_STABLE_HOLD, GH_TOKEN) and GOAT2_RELEASES_PUBLISH. Needs bash, node and gh. The one network call, the
 # ancestry compare, ends after GOAT2_PREFLIGHT_API_SECONDS (default 3). Tests: release-input-preflight.test.ts.
 set -uo pipefail
 
@@ -157,12 +157,10 @@ if [ "$dry_run" = false ]; then
   if [ "${GOAT2_RELEASES_PUBLISH:-}" != true ]; then
     problem "this run would build everything and publish nothing: the repository variable GOAT2_RELEASES_PUBLISH is not 'true'"
   fi
-  hold="$(printf '%s' "${GOAT2_STABLE_HOLD:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
   if [ "$channel" = stable ]; then
-    case "$hold" in
-      ""|false|0|off) ;;
-      *) problem "stable releases are on hold (repository variable GOAT2_STABLE_HOLD)" ;;
-    esac
+    if ! hold="$(node "$(dirname "$0")/stable-hold.ts" 2>&1)"; then
+      problem "stable hold check failed: $(shown "$hold")"
+    fi
   fi
 fi
 

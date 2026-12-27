@@ -928,3 +928,10 @@ NodeTest.test("live runLocalGate passes a gate that prints more than 1 MiB", asy
   });
   NodeAssert.deepEqual(result, { ok: true });
 });
+
+NodeTest.test("a legacy hold blocks a Stable cut even when the canonical flag is off", async () => {
+  const held = makePassingPorts({
+    getRepoVariable: async (name) => name === "GOAT_STABLE_HOLD" ? "yes" : "off",
+  });
+  await NodeAssert.rejects(() => planReleaseCut(makeInput({ channel: "stable" }), held.ports), /GOAT_STABLE_HOLD/);
+});

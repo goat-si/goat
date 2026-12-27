@@ -549,3 +549,35 @@ NodeTest.test("a promotion to stable starts its own rollout window, and a pre-si
   const manifestSignature = sign(null, createCanonicalManifestPayload(resigned), KEYS.ed25519PrivatePem).toString("base64");
   await NodeAssert.rejects(() => accept(JSON.stringify({ ...resigned, manifestSignature, manifestSignatureAlgorithm: "ed25519" })), /rollout window/iu);
 });
+
+NodeTest.test("a legacy hold blocks a hotfix and a hold applied after planning stops all writes", async () => {
+  for (const activeOnRead of [1, 2]) {
+    const fixture = makeCanaryToStableFixture();
+    let reads = 0;
+    await NodeAssert.rejects(
+      executePromotion({ ...fixture.input, execute: true, hotfixOverride: "INC-123 urgent fix" }, {
+        ...fixture.ports,
+        getRepoVariable: async (name) => name === "GOAT_STABLE_HOLD" && ++reads >= activeOnRead ? "unknown" : "0",
+      }),
+      /GOAT_STABLE_HOLD/,
+    );
+    NodeAssert.equal(reads, activeOnRead);
+    NodeAssert.deepEqual(fixture.releasePatches, []);
+    NodeAssert.deepEqual(fixture.syncedFiles, []);
+  }
+});
+
+NodeTest.test("each forward workflow gate binds both repository holds and rechecks before token creation", () => {
+  for (const name of ["release", "promote"]) {
+    const yml = NodeFS.readFileSync(new URL(`../../.github/workflows/goat2-${name}.yml`, import.meta.url), "utf8");
+    const steps = yml.split("\n      - name: ").filter((step) => step.includes("GOAT2_STABLE_HOLD:"));
+    NodeAssert.equal(steps.length, 4, name);
+    for (const step of steps) {
+      for (const key of ["GOAT2_STABLE_HOLD", "GOAT_STABLE_HOLD"]) {
+        NodeAssert.ok(step.includes(key + ": ${{ vars." + key + " }}"), step.split("\n")[0]);
+      }
+    }
+    const gate = name === "release" ? "node trusted-policy/scripts/release/stable-hold.ts" : "node scripts/release/stable-hold.ts";
+    NodeAssert.ok(yml.indexOf(gate) >= 0 && yml.indexOf(gate) < yml.indexOf("uses: actions/create-github-app-token@"));
+  }
+});

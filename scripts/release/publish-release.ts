@@ -6,6 +6,7 @@
  * Adapted from v1 scripts/publish-nightly-release.ts & scripts/lib/github-releases.ts
  * into standalone Node 26 native TypeScript with zero external dependencies.
  */
+import { environmentHold } from "./stable-hold.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -943,6 +944,10 @@ export function parsePublishCliArgs(
   }
 
   if (channel !== "nightly" && channel !== "stable") throw new PublishReleaseError("--channel must be nightly or stable.");
+  if (channel === "stable" && !dryRun) {
+    const hold = environmentHold(env);
+    if (hold) throw new PublishReleaseError(`Stable publication blocked: ${hold} is active.`);
+  }
   const rawHighlights = highlights ?? env.GOAT2_RELEASE_HIGHLIGHTS;
   const trimmedHighlights = rawHighlights !== undefined && rawHighlights.trim().length > 0 ? rawHighlights : undefined;
 
