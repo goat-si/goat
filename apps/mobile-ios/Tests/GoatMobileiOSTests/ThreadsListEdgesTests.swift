@@ -33,7 +33,7 @@ final class ThreadsListEdgesTests: XCTestCase {
         func lastRow(of list: UICollectionView) -> UICollectionViewCell? {
             list.visibleCells.filter { $0.frame.height > 20 }.max { $0.frame.maxY < $1.frame.maxY }
         }
-        let isListed = await screen.wait { (list()?.contentSize.height ?? 0) > 1_200 }
+        let isListed = await screen.wait { list().map { $0.contentSize.height > $0.bounds.height + 100 } == true }
         XCTAssertTrue(isListed, "the list is longer than the screen")
         let scroll = try XCTUnwrap(list())
         let isAtTheEnd = await screen.wait {

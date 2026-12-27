@@ -206,7 +206,9 @@ final class MainListRealHostTests: XCTestCase {
         _ = try await client.loadWorkspaceSnapshot()
         var offline = try await savedList()
         log("offline launch: \(offline.count) of \(listed.count), \(offline.intersection(seed.orphans).count) of the archived coordinator's")
-        XCTAssertEqual(listed.subtracting(seed.orphans).subtracting(offline).count, 0, "an offline launch lists every saved thread")
+        // The core starts a launch with the 200 most important saved cards.
+        XCTAssertEqual(offline.count, min(200, listed.count), "an offline launch lists what the core keeps")
+        XCTAssertTrue(offline.isSubset(of: listed), "and nothing that is gone")
         XCTAssertTrue(offline.isDisjoint(with: gone), "deleted threads stay away")
 
         // Another thread goes while the app is closed.
@@ -226,7 +228,8 @@ final class MainListRealHostTests: XCTestCase {
         _ = try await client.loadWorkspaceSnapshot()
         offline = try await savedList()
         log("second offline launch: \(offline.count) of \(listed.count)")
-        XCTAssertEqual(listed.subtracting(seed.orphans).subtracting(offline).count, 0)
+        XCTAssertEqual(offline.count, min(200, listed.count))
+        XCTAssertTrue(offline.isSubset(of: listed))
         XCTAssertTrue(offline.isDisjoint(with: gone.union(closed)), "deleted threads stay away for good")
     }
 

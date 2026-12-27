@@ -290,12 +290,13 @@ final class MainListFillCoreTests: XCTestCase {
         func clear() { lock.withLock { sets = [] } }
     }
 
-    private func record(_ id: String, running: Bool = false, launcher: String? = nil) -> NativeShellCardRecord {
+    /// As saved from the card that the host sent, with its project.
+    private func record(_ id: String, running: Bool = false, launcher: String? = nil, project: String = "p0") -> NativeShellCardRecord {
         var record = NativeShellCardRecord(
             environmentID: Host.env, threadID: id, title: id, projectName: "", previewText: "", status: running ? "running" : "idle", running: running,
             needsYou: false, archived: false, pinned: false, ownedAgent: false, unreadCount: 0, updatedAtMs: 1
         )
-        record.readFold(from: Host.card(id, running: running, launcher: launcher))
+        record.readFold(from: Host.card(id, running: running, launcher: launcher).merging(["projectId": project]) { $1 })
         return record
     }
 
@@ -326,13 +327,10 @@ final class MainListFillCoreTests: XCTestCase {
         store.add(project: "p1", count: 2)
         store.failing = ["project:p1 0"]
         let host = try await Host.connect()
-        func saved(_ id: String, project: String?) -> NativeShellCardRecord {
-            var record = record(id)
-            record.readFold(from: Store.card(id, index: 1, project: project))
-            return record
-        }
+        var loose = record("loose")
+        loose.place = nil
         host.fake.shellCards = [
-            saved("p0-0", project: "p0"), saved("deleted", project: "p0"), saved("p1-0", project: "p1"), saved("last", project: "emptied"), record("loose"),
+            record("p0-0"), record("deleted"), record("p1-0", project: "p1"), record("last", project: "emptied"), loose,
         ]
         await store.hello(host)
         try await store.serve(host)

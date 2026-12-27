@@ -45,6 +45,8 @@ for the rest, so the list ended there without Show more, and there was no way to
 
 - A host names at most 500 groups. Beyond that, threads of a deleted coordinator may be missing, and the plus stays.
 - A saved thread without its project on the card is removed only once its whole machine was read.
+- A launch starts with the 200 most important saved cards of all computers together (#7319, `MAX_OFFLINE_CARDS`). Without a
+  connection the list has no more than those, and its number has no plus.
 - Offline, threads whose coordinator is gone may be missing until the computer answers.
 - A thread that moved to a project beyond the limit of 500 is missing until Show more reaches it. The plus stays meanwhile.
 - A thread that moved or became active while the end of its old page was on the way is listed, but can be missing from the saved
