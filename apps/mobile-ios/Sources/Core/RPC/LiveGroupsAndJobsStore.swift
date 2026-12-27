@@ -199,6 +199,9 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
         lock.withLock { hosts[environmentID]?.answer?.ids.formUnion(ids) }
     }
 
+    /// The cards that came since the host was asked for its list.
+    func answeredIDs(environmentID: String) -> Set<String> { lock.withLock { hosts[environmentID]?.answer?.ids ?? [] } }
+
     /// The cards the answer had so far, and which of these machines are complete only now. Nil when none is.
     func completeAnswer(environmentID: String, machines: Set<String>, subID: String?) -> (ids: Set<String>, machines: Set<String>)? {
         lock.withLock {

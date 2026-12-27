@@ -101,7 +101,7 @@ extension LiveGoatCoreClientFrames {
         case "card_changed":
             if let card = root["card"] as? [String: Any] {
                 groupsAndJobs.noteAnswered(scopedCardIDs([card], environmentID: environmentID), environmentID: environmentID)
-                mainListFills.reads.note([card], subID: root["subId"] as? String, scopedIDs: scopedCardIDs([card], environmentID: environmentID), environmentID: environmentID)
+                mainListFills.reads.note([card], subID: root["subId"] as? String, scopedIDs: scopedCardIDs([card], environmentID: environmentID))
                 let outcome = upsertCardsWithChangeStatus([card], environmentID: environmentID, machineNameLookup: machineNameLookup)
                 changedThreadsToNotify = outcome.changedThreads
                 if outcome.didMutateWorkspace { workspaceChanged = true }
@@ -109,7 +109,7 @@ extension LiveGoatCoreClientFrames {
         case "cards_changed":
             if let cards = root["cards"] as? [[String: Any]], !cards.isEmpty {
                 groupsAndJobs.noteAnswered(scopedCardIDs(cards, environmentID: environmentID), environmentID: environmentID)
-                mainListFills.reads.note(cards, subID: root["subId"] as? String, scopedIDs: scopedCardIDs(cards, environmentID: environmentID), environmentID: environmentID)
+                mainListFills.reads.note(cards, subID: root["subId"] as? String, scopedIDs: scopedCardIDs(cards, environmentID: environmentID))
                 let outcome = upsertCardsWithChangeStatus(cards, environmentID: environmentID, machineNameLookup: machineNameLookup)
                 changedThreadsToNotify = outcome.changedThreads
                 if outcome.didMutateWorkspace { workspaceChanged = true }

@@ -47,7 +47,12 @@ final class MainListFillTests: XCTestCase {
         func status() -> FfiFillStatus {
             FfiFillStatus(isComplete: fill.isComplete, isLoading: fill.isLoading, hasFailed: fill.hasFailed, canLoadMore: fill.canLoadMore)
         }
-        func groupStates() -> [FfiFillGroupState] { [] }
+        func groupStates() -> [FfiFillGroupState] {
+            lock.withLock {
+                let done = Set(reads.filter { ends.contains($0.token) && pages[$0.token] != nil }.map(\.id))
+                return groups.map { FfiFillGroupState(id: $0.id, state: done.contains($0.id) ? .done : .open) }
+            }
+        }
     }
 
     static func read(_ token: UInt64, group: String = "project:p1", before: String? = nil) -> FfiFillRead {
@@ -139,6 +144,33 @@ final class MainListFillTests: XCTestCase {
         XCTAssertEqual(page.oldestMs, LiveGoatCoreClientFrames.parseRFC3339Ms("2026-12-23T07:00:00Z"))
     }
 
+    /// The number keeps its plus sign while a computer with known threads is away.
+    func testAHostThatWentAwayKeepsItsLastCounts() async throws {
+        let script = Script([read(1)], ends: [1])
+        let host = try await connect(script)
+        await answer(host, [])
+        await host.goAway()
+        XCTAssertEqual(script.given.map(\.isStale), [true])
+        XCTAssertFalse(script.hasEveryRow)
+    }
+
+    func testAKeptThreadStandsAboveTheShelfAndNotInPriority() async throws {
+        let host = try await connect(Script([], ends: []))
+        await answer(host, [card("run", running: true), card("kept").merging(["settledOverride": "active"]) { $1 }])
+        let name = "MainListFillTests-\(UUID().uuidString)"
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: name) }
+        let viewModel = ThreadsViewModel(preferences: ThreadListPreferencesStore(defaults: UserDefaults(suiteName: name)!), tabFilter: ThreadsTabFilterStore())
+        for _ in 0..<2 {
+            viewModel.syncMainListFill(client: host.client)
+            await viewModel.loadPage { try await host.client.searchThreads(query: $0) }
+            let threads = viewModel.listedThreads(workspaceThreads: host.client.frames.liveThreads())
+            await viewModel.loadLifecycle(threads: threads, client: host.client)
+            let life = viewModel.lifecycle.lifecycle(for: Host.scoped("kept"))
+            XCTAssertEqual(viewModel.layout(threads: threads, selectedThreadID: nil).priorityThreadIDs, [Host.scoped("run")],
+                           "woke \(life.isWoke) marked \(life.isMarkedUnread) kept \(life.isKeptActive) holds \(viewModel.priorityHolds)")
+        }
+    }
+
     func testAHostThatCutItsRowsOffIsNotWhole() async throws {
         let script = Script([], ends: [])
         let host = try await connect(script)
@@ -171,6 +203,32 @@ final class MainListFillTests: XCTestCase {
         try await host.answer(XCTUnwrap(requests(host).first), cards: (0..<154).map { Host.card("child-\($0)", launcher: "boss") } + [Host.card("first", launcher: "boss"), task], before: nil, remaining: 0)
         XCTAssertEqual(roots().count, 155 + (roots().contains("task") ? 1 : 0))
         XCTAssertFalse(roots().contains("task"), "a delegated task has no row")
+    }
+
+    /// Page two comes later than page one, and a thread of page two changed in between. It moved up and is on no page now.
+    func testAThreadThatChangesBetweenTwoPagesIsStillThere() {
+        let reads = LiveMainListReads(), group = Self.read(1).id
+        reads.begin(subID: "main-list-1", group: group, held: { ["a", "b", "c"] }, finish: { _ in })
+        reads.note([["id": "a"]], subID: "main-list-1", scopedIDs: ["a"])
+        XCTAssertTrue(reads.take("card_page", root: ["subId": "main-list-1", "pages": [["before": "c1"]]]))
+        reads.note([["id": "c"]], subID: "cards", scopedIDs: ["c"])
+        reads.begin(subID: "main-list-2", group: group, held: { XCTFail("the first page took them"); return [] }, finish: { _ in })
+        XCTAssertTrue(reads.take("card_page", root: ["subId": "main-list-2", "pages": [["before": NSNull()]]]))
+        XCTAssertEqual(reads.missing(from: group), ["b"])
+    }
+
+    /// A computer is paired and also linked to a hub. Its thread is held twice, and both copies go.
+    func testARowGoesFromEveryComputerThatSentIt() async throws {
+        let host = try await connect(Script([], ends: []))
+        let frames = host.client.frames
+        await answer(host, [card("twice"), card("open")])
+        frames.handleInboundFrame(environmentID: "hub", socketID: "s", rawJSON: LiveGoatCoreClientProjections.encodeJSON([
+            "type": "cards_changed", "subId": "cards", "cards": [card("twice").merging(["machine": ["nodeId": Host.env, "name": "Studio"]]) { $1 }],
+        ]), machineNameLookup: { $0 })
+        XCTAssertEqual(frames.lock.withLock { frames.cardsByEnv["hub"]?.count }, 1)
+        let gone = frames.dropMainRows([Host.scoped("twice")])
+        XCTAssertEqual(Set(gone.keys), [Host.env, "hub"])
+        XCTAssertEqual(shown(host), ["open"])
     }
 
     func testAResetOfOneMachineLeavesTheOthersAlone() async throws {

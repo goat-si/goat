@@ -234,7 +234,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         frames.onHostStatusPoolOwnerUpdated = { [weak self] envID, owner in self?.handleHostStatusPoolOwnerUpdated(environmentID: envID, owner: owner) }
         frames.onProvidersUpdated = { [weak self] envID in self?.handleRemoteProvidersUpdated(environmentID: envID) }
         frames.groupsAndJobs.onJobsSupported = { [weak self] envID, socketID in self?.subscribeExternalJobs(environmentID: envID, socketID: socketID) }
-        frames.groupsAndJobs.onAnswerComplete = { [weak self] in self?.dropUnansweredSavedCards(environmentID: $0, answered: $1, machines: $2) }
+        frames.groupsAndJobs.onAnswerComplete = { [weak self] in self?.dropUnansweredSavedCards(environmentID: $0, answered: $1, machines: $2, keepsMainRows: self?.frames.fleetPages.supportsZeroIdle(for: $0) == true) }
         frames.botSettings.onTerminalStateChanged = { [weak self] envID, termID, status, exitCode in
             self?.updateCachedTerminalStatus(environmentID: envID, sessionID: termID, status: status, exitCode: exitCode)
             self?.notifyTerminalsChanged()
@@ -411,6 +411,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         var candidates: [ThreadSummary], crossMachinePool: [ThreadSummary], bridgeHasMore = false
         if !liveThreads.isEmpty {
             candidates = appendingUncoveredHotShell(to: liveThreads, machineFilter: machineFilter, caughtUpEnvs: caughtUpEnvs).combined
+            if query.rootOnly, !hasStateFilter, needle.isEmpty { candidates += savedRowsToRead(machineFilter: machineFilter, besides: candidates) }
             crossMachinePool = (machineFilter != nil && query.rootOnly && hasStateFilter)
                 ? appendingUncoveredHotShell(to: allLive, machineFilter: nil, caughtUpEnvs: caughtUpEnvs).combined : candidates
         } else {

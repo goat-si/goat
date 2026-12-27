@@ -1,4 +1,6 @@
-#if !canImport(GoatClientCore)
+#if canImport(GoatClientCore)
+import GoatClientCore
+#else
 import Foundation
 
 // Stands in for the records of thread_list_ffi.rs where the Rust core is not linked, which is only "swift test" on a Mac. The app

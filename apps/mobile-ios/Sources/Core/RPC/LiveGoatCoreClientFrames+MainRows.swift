@@ -12,32 +12,48 @@ extension LiveGoatCoreClientFrames {
             && (!isBots || mainListFills.showsBots) && ![.approval, .input, .working, .waiting].contains(thread.status)
     }
 
-    /// The rows that the phone holds of one group.
-    func heldMainRows(environmentID: String, machineID: String, group: FfiMainGroup) -> Set<String> {
-        let held = lock.withLock { Array((cardsByEnv[environmentID] ?? [:]).mapValues(\.summary)) }
-        return Set(held.filter { _, thread in
-            guard thread.machineID == machineID, isQuietMainRow(thread) else { return false }
-            let isBots = thread.botSession == true || thread.botID != nil
-            let ownerID = groupsAndJobs.markingOwnerGone(thread).isOwnerGone ? LiveGroupsAndJobsStore.ownerThreadID(of: thread) : nil
-            switch group.kind {
-            case .ownerMissing: return ownerID == group.ownerThreadId
-            case .bot: return ownerID == nil && isBots && thread.botID == group.botId
-            case .project, .other: return ownerID == nil && !isBots && thread.projectID == group.projectId ?? ""
-            }
-        }.map(\.key))
+    /// The quiet rows of one machine, whichever computer they came through: its own copy and the one of a hub.
+    private func quietMainRows(machineID: String) -> [String: ThreadSummary] {
+        let held = lock.withLock { cardsByEnv.values.flatMap { $0.filter { $0.value.summary.machineID == machineID }.map { ($0.key, $0.value.summary) } } }
+        return Dictionary(held, uniquingKeysWith: { first, _ in first }).filter { isQuietMainRow($0.value) }
     }
 
-    /// Removes rows that their group no longer has, except a pinned, running or open one. The ones that went.
-    func dropMainRows(_ missing: Set<String>, environmentID: String) -> Set<String> {
-        let held = lock.withLock { missing.compactMap { id in (cardsByEnv[environmentID]?[id]?.summary).map { (id, $0) } } }
-        let gone = held.filter { id, thread in
-            isQuietMainRow(thread) && !thread.isPinned && shouldNotifyCardThreadChanged?(
-                HostScopedThreadID.environmentID(from: id) ?? environmentID, HostScopedThreadID.rawThreadID(from: id)
-            ) != true
-        }.map(\.0)
-        guard !gone.isEmpty else { return [] }
-        removeHeldCards(gone, environmentID: environmentID)
-        return Set(gone)
+    /// The host's key of the group that a row under no other thread is in (rollups/group.rs).
+    private static func topLevelGroupKey(_ thread: ThreadSummary) -> String {
+        if let botID = thread.botID { return "bot:\(botID)" }
+        return thread.projectID.isEmpty ? "other" : "project:\(thread.projectID)"
+    }
+
+    /// The rows that the phone holds of one group.
+    func heldMainRows(machineID: String, group: FfiMainGroup) -> Set<String> {
+        Set(quietMainRows(machineID: machineID).filter { _, thread in
+            guard groupsAndJobs.markingOwnerGone(thread).isOwnerGone else { return Self.topLevelGroupKey(thread) == group.groupKey }
+            return group.kind == .ownerMissing && LiveGroupsAndJobsStore.ownerThreadID(of: thread) == group.ownerThreadId
+        }.keys)
+    }
+
+    /// Rows whose whole group is gone. A host has no row for an empty group, so no page read says that they went.
+    func rowsWithoutGroup(_ report: MainListReport) -> Set<String> {
+        let answered = groupsAndJobs.answeredIDs(environmentID: report.hostID)
+        return Set(quietMainRows(machineID: report.machineID).filter { id, thread in
+            !answered.contains(id) && !groupsAndJobs.markingOwnerGone(thread).isOwnerGone && !report.keys.contains(Self.topLevelGroupKey(thread))
+        }.keys)
+    }
+
+    /// Removes rows that their group no longer has, except a pinned, running or open one. The ones that went, by the computer they came
+    /// through.
+    func dropMainRows(_ missing: Set<String>) -> [String: Set<String>] {
+        guard !missing.isEmpty else { return [:] }
+        let held = lock.withLock { cardsByEnv.mapValues { cards in missing.compactMap { id in (cards[id]?.summary).map { (id, $0) } } } }
+        return held.compactMapValues { rows in
+            let gone = rows.filter { id, thread in
+                isQuietMainRow(thread) && !thread.isPinned && shouldNotifyCardThreadChanged?(thread.machineID, HostScopedThreadID.rawThreadID(from: id)) != true
+            }.map(\.0)
+            return gone.isEmpty ? nil : Set(gone)
+        }.reduce(into: [:]) { result, entry in
+            removeHeldCards(Array(entry.value), environmentID: entry.key)
+            result[entry.key] = entry.value
+        }
     }
 
     /// Every group of the main list, of the hosts that send only their active threads first. A machine that is paired and also
@@ -48,8 +64,10 @@ extension LiveGoatCoreClientFrames {
         for hostID in hosts {
             // An older host answers with its whole list. A connected one that said nothing yet may miss some, and one that never
             // connected has reported nothing that the list could wait for.
-            guard fleetPages.supportsZeroIdle(for: hostID) else {
-                if connected.contains(hostID), !fleetPages.hasNegotiatedHello(for: hostID) { result.hasEveryRow = false }
+            let hostGroups = groupsAndJobs.mainGroups(environmentID: hostID), hasHello = fleetPages.hasNegotiatedHello(for: hostID)
+            // One that went away keeps its last counts, so the list knows that it may miss some.
+            guard fleetPages.supportsZeroIdle(for: hostID) || (!hasHello && !hostGroups.isEmpty) else {
+                if connected.contains(hostID), !hasHello { result.hasEveryRow = false }
                 continue
             }
             needed.insert(hostID)
@@ -58,7 +76,7 @@ extension LiveGoatCoreClientFrames {
                 needed.formUnion(catalog.reachableNodeIDs(behind: hostID).map { catalog.transportEnvironmentID(forLocalNodeID: $0) ?? $0 })
             }
             let isReady = mainListFills.socketID(for: hostID) != nil
-            for groups in groupsAndJobs.mainGroups(environmentID: hostID) where groups.isKnown {
+            for groups in hostGroups where groups.isKnown {
                 let isStale = groups.isStale || !isReady
                 let machineID = groups.nodeId.map { catalog.transportEnvironmentID(forLocalNodeID: $0) ?? $0 } ?? hostID
                 reports.append(((isStale ? 2 : 0) + (groups.nodeId == nil ? 0 : 1), hostID, machineID, isStale, groups))
@@ -66,6 +84,11 @@ extension LiveGoatCoreClientFrames {
         }
         for report in reports.enumerated().sorted(by: { ($0.element.rank, $0.offset) < ($1.element.rank, $1.offset) }).map(\.element) {
             if report.groups.hasEveryGroup, !report.isStale { result.whole.insert(report.machineID) }
+            if report.groups.hasAllTopLevel, !report.isStale, !result.topLevel.contains(where: { $0.machineID == report.machineID }) {
+                result.topLevel.append(MainListReport(
+                    hostID: report.hostID, nodeID: report.groups.nodeId, machineID: report.machineID, keys: Set(report.groups.groups.map(\.groupKey))
+                ))
+            }
             for group in report.groups.groups where group.kind != .bot || mainListFills.showsBots {
                 let id = FfiFillGroupId(hostId: report.hostID, nodeId: report.groups.nodeId, groupKey: group.groupKey)
                 result.rows[id] = group

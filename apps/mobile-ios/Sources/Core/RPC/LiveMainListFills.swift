@@ -9,7 +9,14 @@ struct MainListGroups: Sendable {
     var rows: [FfiFillGroupId: FfiMainGroup] = [:]
     /// Machines that reported every group, by the ids the phone uses.
     var whole: Set<String> = []
+    /// The reports that hold every group under no thread, with their keys.
+    var topLevel: [MainListReport] = []
     var hasEveryRow = true
+}
+
+/// Which groups one machine has now.
+struct MainListReport: Sendable {
+    let hostID: String, nodeID: String?, machineID: String, keys: Set<String>
 }
 
 /// The one planner of the list, over all paired hosts, and the sockets it fills through. The rules are in the core.
@@ -22,6 +29,8 @@ final class LiveMainListFills: @unchecked Sendable {
     private var sockets: [String: String] = [:]
     private var groups = MainListGroups()
     private var _showsBots = false
+    /// By host, the machines whose rows were compared with their groups since the connection began.
+    private var compared: [String: Set<String>] = [:], cleaned: [String: Set<String>] = [:]
 
     init() {
         #if canImport(GoatClientCore)
@@ -57,6 +66,7 @@ final class LiveMainListFills: @unchecked Sendable {
         guard !socketID.isEmpty, let planner, lock.withLock({
             guard sockets[environmentID] != socketID else { return false }
             sockets[environmentID] = socketID
+            (compared[environmentID], cleaned[environmentID]) = (nil, nil)
             return true
         }) else { return false }
         reads.forget { $0.hostId == environmentID }
@@ -72,8 +82,24 @@ final class LiveMainListFills: @unchecked Sendable {
         reads.disconnect(environmentID: environmentID)
     }
 
+    /// The machines whose rows can be compared with their groups now, each once for a connection.
+    func reportsToCompare() -> [MainListReport] {
+        lock.withLock {
+            groups.topLevel.filter { sockets[$0.hostID] != nil && compared[$0.hostID, default: []].insert($0.machineID).inserted }
+        }
+    }
+
+    /// The machines that were read whole now, each once for a connection.
+    func machinesReadWhole() -> [MainListReport] {
+        let reports = lock.withLock { groups.topLevel.filter { sockets[$0.hostID] != nil && cleaned[$0.hostID]?.contains($0.machineID) != true } }
+        return reports.filter { report in
+            state(machineID: report.machineID).isComplete && lock.withLock { cleaned[report.hostID, default: []].insert(report.machineID).inserted }
+        }
+    }
+
     /// For a reset of one linked machine.
     func restart(environmentID: String, nodeID: String) {
+        lock.withLock { (compared[environmentID], cleaned[environmentID]) = (nil, nil) }
         reads.forget { $0.hostId == environmentID && $0.nodeId == nodeID }
         planner?.restartMachine(hostId: environmentID, nodeId: nodeID)
     }
@@ -94,6 +120,14 @@ final class LiveMainListFills: @unchecked Sendable {
             isComplete: groups.whole.contains(machineID) && !isStale && states.allSatisfy { $0.state == .done },
             isLoading: isLoading, hasFailed: states.contains { $0.state == .failed }, canLoadMore: isOpen && !isLoading && !isStale, isUsed: true
         )
+    }
+
+    /// The machines with groups that are not read to their end.
+    func machinesToRead() -> [String] {
+        let groups = lock.withLock { self.groups }
+        guard let planner, !groups.fill.isEmpty else { return [] }
+        let done = Set(planner.groupStates().filter { $0.state == .done }.map(\.id))
+        return Array(Set(groups.fill.filter { !done.contains($0.id) }.map(\.machineId)))
     }
 
     /// The next page of the group with the newest unread threads, or of one machine's groups.

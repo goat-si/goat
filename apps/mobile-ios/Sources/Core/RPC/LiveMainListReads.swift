@@ -52,12 +52,12 @@ final class LiveMainListReads: @unchecked Sendable {
         }
     }
 
-    /// Notes cards of a page, and live ones: a thread that changed meanwhile is there, whatever page it is on now.
-    func note(_ cards: [[String: Any]], subID: String?, scopedIDs: @autoclosure () -> [String], environmentID: String) {
-        let keys = lock.withLock { Set(open.values.filter { $0.environmentID == environmentID }.map(\.group)) }
-        guard !keys.isEmpty else { return }
+    /// Notes cards of a page, and live ones: a thread that changed meanwhile is there, whatever page it is on now. That also counts
+    /// between two pages, and when another computer sent the card.
+    func note(_ cards: [[String: Any]], subID: String?, scopedIDs: @autoclosure () -> [String]) {
+        guard lock.withLock({ !groups.isEmpty }) else { return }
         let ids = scopedIDs()
-        lock.withLock { for key in keys { groups[key]?.present.formUnion(ids) } }
+        lock.withLock { for key in groups.keys { groups[key]?.present.formUnion(ids) } }
         guard let subID, subID.hasPrefix(Self.subIDPrefix) else { return }
         let threadIDs = cards.compactMap { LiveHostCatalogStore.nonEmpty($0["id"]) }
         let oldest = cards.compactMap { LiveGoatCoreClientFrames.parseRFC3339Ms($0["updatedAt"] as? String) }.min()
@@ -93,7 +93,7 @@ final class LiveMainListReads: @unchecked Sendable {
         lock.withLock { groups.removeValue(forKey: group) }.map { $0.held.subtracting($0.present) } ?? []
     }
 
-    /// A read that failed or began again says nothing about the rows it did not reach.
+    /// For groups that are read again from their first page. A page that failed is asked for again, and the ones before it still count.
     func forget(where isMeant: (FfiFillGroupId) -> Bool) { lock.withLock { groups = groups.filter { !isMeant($0.key) } } }
 
     func disconnect(environmentID: String) {

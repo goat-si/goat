@@ -23,7 +23,9 @@ extension LiveGoatCoreClient {
         let (hosts, active, connected) = lock.withLock { (machineOrder, activeMachineID, Set(socketIDByEnv.keys)) }
         let homeID = socketGovernor.currentHomeEnvironmentID ?? active ?? hosts.first
         fills.update { frames.mainListGroups(hosts: hosts, connected: connected, homeID: homeID) }
+        for report in fills.reportsToCompare() { drop(frames.rowsWithoutGroup(report)) }
         for read in planner.nextReads() { send(read, planner: planner) }
+        for report in fills.machinesReadWhole() { dropUnreadSavedRows(report) }
     }
 
     func retryMainListFill() {
@@ -58,7 +60,7 @@ extension LiveGoatCoreClient {
         }
         reads.begin(
             subID: subID, group: read.id,
-            held: { [frames] in frames.heldMainRows(environmentID: environmentID, machineID: machineID, group: group) },
+            held: { [frames] in frames.heldMainRows(machineID: machineID, group: group) },
             finish: { [weak self] result in
                 timeout.cancel()
                 self?.finish(read, result, planner: planner, socketID: socketID, subID: subID)
@@ -79,12 +81,10 @@ extension LiveGoatCoreClient {
         case .success(let page):
             sendFleetPageOneShotUnsubscribe(environmentID: environmentID, socketID: socketID, subID: subID)
             if planner.finishRead(token: read.token, threadIds: page.threadIDs, nextCursor: page.nextCursor, oldestMs: page.oldestMs) != nil {
-                let gone = frames.dropMainRows(reads.missing(from: read.id), environmentID: environmentID)
-                if !gone.isEmpty { removeSavedRows(gone, nodeID: read.id.nodeId, environmentID: environmentID, socketID: socketID) }
+                drop(reads.missing(from: read.id))
             }
         case .failure(let error):
             planner.failRead(token: read.token)
-            reads.forget { $0 == read.id }
             GoatCoreLog.warning("A page of the thread list failed env=\(environmentID): \(error)")
         }
         frames.bumpWorkspaceDataRevision()
@@ -92,14 +92,23 @@ extension LiveGoatCoreClient {
         continueMainListFill()
     }
 
-    private func removeSavedRows(_ scopedIDs: Set<String>, nodeID: String?, environmentID: String, socketID: String) {
-        guard let saved = bridge as? any NativeSavedCardsBridge else { return }
-        for id in scopedIDs {
-            do {
-                try saved.removeSavedCard(
-                    threadID: HostScopedThreadID.rawThreadID(from: id), nodeID: nodeID, environmentID: environmentID, socketID: socketID
-                )
-            } catch { GoatCoreLog.warning("A saved thread could not be removed env=\(environmentID): \(error)") }
+    /// Takes rows out of the list and out of the saved list of every computer that sent them.
+    private func drop(_ missing: Set<String>) {
+        guard let saved = bridge as? any NativeSavedCardsBridge else { _ = frames.dropMainRows(missing); return }
+        for (environmentID, ids) in frames.dropMainRows(missing) {
+            let socketID = lock.withLock { socketIDByEnv[environmentID] } ?? ""
+            for id in ids {
+                let machineID = HostScopedThreadID.environmentID(from: id) ?? environmentID
+                let nodeID = machineID == environmentID ? nil : frames.catalog.localNodeID(forTransport: machineID) ?? machineID
+                do {
+                    try saved.removeSavedCard(threadID: HostScopedThreadID.rawThreadID(from: id), nodeID: nodeID, environmentID: environmentID, socketID: socketID)
+                } catch { GoatCoreLog.warning("A saved thread could not be removed env=\(environmentID): \(error)") }
+            }
         }
+    }
+
+    /// The machine was read whole, so a saved row that did not come is gone.
+    private func dropUnreadSavedRows(_ report: MainListReport) {
+        dropUnansweredSavedCards(environmentID: report.hostID, answered: [], machines: [report.nodeID ?? report.hostID], keepsMainRows: false)
     }
 }

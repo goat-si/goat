@@ -20,6 +20,8 @@ extension LiveGoatCoreClientFrames {
         groupsAndJobs.disconnect(environmentID: environmentID, catalog: catalog)
         mainListFills.stop(environmentID: environmentID)
         groupCountsChanged()
+        // Nothing more comes from there, so the list does not wait for it.
+        onMainListDue?(environmentID, false)
     }
 
     /// Drops the held cards that the answer did not have, except a thread that is open. True when a card went. The first

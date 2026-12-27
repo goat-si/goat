@@ -11,15 +11,15 @@ final class MainListFillCoreTests: XCTestCase {
 
     /// Answers group pages as the host does: newest first, at most what the phone asks for.
     @MainActor
-    private final class Store {
+    final class Store {
         var groups: [(row: [String: Any], cards: [[String: Any]])] = []
-        /// Groups whose next page fails, once.
+        /// Pages that fail once, by group and first thread.
         var failing: Set<String> = []
         private(set) var limits: [Int] = [], mostAtOnce = 0
         private var answered: Set<String> = []
 
         static func card(_ id: String, index: Int, project: String?, launcher: String? = nil) -> [String: Any] {
-            var card = Host.card(id, launcher: launcher)
+            var card = LaunchedHost.card(id, launcher: launcher)
             card["projectId"] = project
             let time = Date(timeIntervalSince1970: 1_798_000_000 - Double(index) * 60)
             card["updatedAt"] = ISO8601DateFormatter().string(from: time)
@@ -37,13 +37,13 @@ final class MainListFillCoreTests: XCTestCase {
                            (0..<count).map { Self.card("\(goneOwner)-\($0)", index: 5000 + $0, project: "p0", launcher: goneOwner) }))
         }
 
-        func hello(_ host: Host) async {
-            await host.sayHello(Host.newHost)
+        func hello(_ host: LaunchedHost) async {
+            await host.sayHello(LaunchedHost.newHost)
             await host.emit(MainListFillTests.rollups(groups.map(\.row)))
             await host.emit(["type": "cards_caught_up", "subId": "cards"])
         }
 
-        func serve(_ host: Host) async throws {
+        func serve(_ host: LaunchedHost) async throws {
             while true {
                 let open = host.frames("subscribe_cards").filter {
                     guard let id = $0["subId"] as? String else { return false }
@@ -54,12 +54,12 @@ final class MainListFillCoreTests: XCTestCase {
                 mostAtOnce = max(mostAtOnce, open.count)
                 limits.append(limit)
                 answered.insert(id)
-                if failing.remove(key) != nil {
+                let cards = groups.first { $0.row["groupKey"] as? String == key }?.cards ?? []
+                let start = (page["before"] as? String).flatMap(Int.init) ?? 0, end = min(cards.count, start + limit)
+                if failing.remove("\(key) \(start)") != nil {
                     await host.emit(["type": "error", "subId": id, "code": "bad_frame", "message": "no"])
                     continue
                 }
-                let cards = groups.first { $0.row["groupKey"] as? String == key }?.cards ?? []
-                let start = (page["before"] as? String).flatMap(Int.init) ?? 0, end = min(cards.count, start + limit)
                 try await host.answer(request, cards: Array(cards[start..<end]), before: end < cards.count ? String(end) : nil, remaining: cards.count - end)
             }
         }
@@ -159,21 +159,74 @@ final class MainListFillCoreTests: XCTestCase {
         XCTAssertEqual(Set(rows).count, 605)
     }
 
-    func testAFailedGroupKeepsItsRowsAndRetryFinishesIt() async throws {
+    /// Whichever page fails, the ones before it still count.
+    func testAFailedPageKeepsItsRowsAndRetryFinishesTheGroup() async throws {
+        for failing in [0, 100] {
+            let store = Store()
+            store.add(project: "p0", count: 120)
+            store.add(project: "p1", count: 5)
+            store.failing = ["project:p0 \(failing)"]
+            let host = try await Host.connect()
+            await store.hello(host)
+            try await store.serve(host)
+            XCTAssertTrue(host.client.mainListFill(machineID: nil).hasFailed)
+            let viewModel = makeViewModel()
+            let failed = await layout(viewModel, host)
+            XCTAssertEqual(failed.settledCount, 5 + failing, "what came is there")
+            host.client.retryMainListFill()
+            try await store.serve(host)
+            let rows = try await rowsToTheEnd(viewModel, host, store)
+            XCTAssertEqual(Set(rows).count, 125, "page at \(failing)")
+            XCTAssertTrue(host.client.mainListFill(machineID: nil).isComplete)
+        }
+    }
+
+    /// The last thread of a project goes while the phone is away. The host has no row for an empty group.
+    func testAThreadWhoseWholeGroupWentAwayLeavesTheList() async throws {
         let store = Store()
-        store.add(project: "p0", count: 120)
-        store.add(project: "p1", count: 5)
-        store.failing = ["project:p0"]
+        store.add(project: "p0", count: 3)
+        store.add(project: "p1", count: 1)
         let host = try await Host.connect()
         await store.hello(host)
         try await store.serve(host)
-        XCTAssertTrue(host.client.mainListFill(machineID: nil).hasFailed)
-        let viewModel = makeViewModel()
-        let failed = await layout(viewModel, host)
-        XCTAssertEqual(failed.settledCount, 5, "the other group is there")
-        XCTAssertEqual(viewModel.paging(layout: failed)?.failed, true)
-        let rows = try await rowsToTheEnd(viewModel, host, store)
-        XCTAssertEqual(Set(rows).count, 125)
+        XCTAssertEqual(host.client.frames.liveThreads().count, 4)
+        await host.goAway()
+        let away = host.client.mainListFill(machineID: nil)
+        XCTAssertFalse(away.isLoading, "nothing loads while the computer is away")
+        XCTAssertFalse(away.isComplete)
+        store.groups.removeLast()
+        let next = await host.connectAgain()
+        await store.hello(next)
+        try await store.serve(next)
+        XCTAssertEqual(Set(next.client.frames.liveThreads().map { HostScopedThreadID.rawThreadID(from: $0.id) }), ["p0-0", "p0-1", "p0-2"])
+    }
+
+    /// After a launch the saved idle threads stay listed until their pages came, and only the ones that are gone leave the saved list.
+    func testSavedThreadsStayUntilTheirPagesCame() async throws {
+        func record(_ id: String, running: Bool = false) -> NativeShellCardRecord {
+            var record = NativeShellCardRecord(
+                environmentID: Host.env, threadID: id, title: id, projectName: "", previewText: "", status: running ? "running" : "idle", running: running,
+                needsYou: false, archived: false, pinned: false, ownedAgent: false, unreadCount: 0, updatedAtMs: 1
+            )
+            record.readFold(from: Host.card(id, running: running))
+            return record
+        }
+        let store = Store()
+        store.add(project: "p0", count: 2)
+        let host = try await Host.connect()
+        host.fake.shellCards = [record("p0-0"), record("p0-1"), record("deleted"), record("finished", running: true)]
+        await host.sayHello(Host.newHost)
+        await host.emit(["type": "cards_changed", "subId": "cards", "cards": [Host.card("busy", running: true)]])
+        await host.emit(MainListFillTests.rollups(store.groups.map(\.row)))
+        await host.emit(["type": "cards_caught_up", "subId": "cards"])
+        XCTAssertEqual(Set(host.fake.shellCards.map(\.threadID)), ["p0-0", "p0-1", "deleted"], "a run that ended says nothing any more")
+        let query = ThreadSearchQuery(query: "", limit: 100, rootOnly: true)
+        let during = try await host.client.searchThreads(query: query)
+        XCTAssertEqual(Set(during.items.map { HostScopedThreadID.rawThreadID(from: $0.id) }), ["busy", "p0-0", "p0-1", "deleted"])
+        try await store.serve(host)
+        let after = try await host.client.searchThreads(query: query)
+        XCTAssertEqual(Set(after.items.map { HostScopedThreadID.rawThreadID(from: $0.id) }), ["busy", "p0-0", "p0-1"])
+        XCTAssertFalse(host.fake.shellCards.contains { $0.threadID == "deleted" })
     }
 
     /// A coordinator that only the fill brought has its line in the shelf, with the host's count, and the line opens its sheet.
