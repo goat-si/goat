@@ -383,7 +383,9 @@ fn credit_spend_action_is_never_allowed_without_one_shot_confirmation() {
             "_meta": { "creditSpend": true }
         }))
     ));
-    // Explicit billable marker must NOT be superseded by Gmail/Outlook Draft->Send classification.
+    // Billable Gmail/Outlook send preserves GmailDraftToSend classification (so draft resolution,
+    // canonicalization, and draft-bound receipts still run) AND independently requires
+    // CreditSpendConfirmation!
     assert_eq!(
         ExternalSendLabeler::classify_with_spend_context(
             "gmail",
@@ -392,19 +394,48 @@ fn credit_spend_action_is_never_allowed_without_one_shot_confirmation() {
             "gmail_send_draft",
             true
         ),
-        ExternalSendClassification::CreditSpendConfirmation
+        ExternalSendClassification::GmailDraftToSend
     );
-    // Persisted billable tool surface survives ConnectorService restarts.
+    assert!(ExternalSendLabeler::requires_credit_spend_confirmation(
+        "gmail",
+        None,
+        Some("gmail"),
+        "gmail_send_draft",
+        true
+    ));
+    assert!(matches!(
+        store.evaluate_d5_call_with_spend(
+            "gmail",
+            "work",
+            "gmail_send_draft",
+            None,
+            "sha256:draft-billable",
+            true,
+            true,
+            None,
+            1,
+            1_000,
+            true,
+        ),
+        D5PolicyDecision::RequireCreditSpendConfirmation {
+            code: "credit_spend_confirmation_required",
+            ..
+        }
+    ));
+    // Persisted billable tool surface survives ConnectorService restarts and stays isolated per
+    // exact account slot (never treating `default` as observed for a distinct named account).
     let persist_dir = tempfile::tempdir().unwrap();
     {
         let svc1 = crate::ConnectorService::open(persist_dir.path()).unwrap();
         svc1.record_billable_tools_for_account("acme-cloud", Some("work"), ["run_action".into()]);
         assert!(svc1.has_observed_tool_surface_for_account("acme-cloud", Some("work")));
+        assert!(!svc1.has_observed_tool_surface_for_account("acme-cloud", Some("personal")));
         assert!(svc1.is_tool_marked_billable_for_account("acme-cloud", Some("work"), "run_action"));
     }
     {
         let svc2 = crate::ConnectorService::open(persist_dir.path()).unwrap();
         assert!(svc2.has_observed_tool_surface_for_account("acme-cloud", Some("work")));
+        assert!(!svc2.has_observed_tool_surface_for_account("acme-cloud", Some("personal")));
         assert!(
             svc2.is_tool_marked_billable_for_account("acme-cloud", Some("work"), "run_action"),
             "persisted billable tool marker must survive host restart"

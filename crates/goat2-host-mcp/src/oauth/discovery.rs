@@ -752,16 +752,32 @@ mod tests {
 
     #[tokio::test]
     async fn offline_hinted_protected_resource_metadata_triggers_cooldown() {
+        use std::sync::Arc;
+
         use axum::http::StatusCode;
         use axum::routing::{get, post};
 
-        // Reserve and immediately drop a loopback port to simulate an offline hinted PRM host.
-        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let closed_addr = closed.local_addr().unwrap();
-        drop(closed);
-        let offline_prm = format!("http://{closed_addr}/.well-known/oauth-protected-resource");
+        use super::super::net_guard::Resolve;
 
-        // Reachable MCP server that returns 404 on its own well-known paths while pointing
+        struct OfflinePrmResolver;
+        #[async_trait::async_trait]
+        impl Resolve for OfflinePrmResolver {
+            async fn resolve(
+                &self,
+                host: &str,
+                _port: u16,
+            ) -> std::io::Result<Vec<std::net::SocketAddr>> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("offline host: {host}"),
+                ))
+            }
+        }
+
+        // Deterministic offline hinted PRM host (DNS resolution fails cleanly with no port-reuse race).
+        let offline_prm = "https://offline-prm.example/.well-known/oauth-protected-resource";
+
+        // Reachable loopback MCP server that returns 404 on its own well-known paths while pointing
         // `resource_metadata_hint` to the offline endpoint.
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let server_addr = listener.local_addr().unwrap();
@@ -773,18 +789,13 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
+        let guard = NetGuard::new(Arc::new(OfflinePrmResolver));
         let cache = DiscoveryCooldownCache::new(Duration::from_secs(60), 16);
         let t0 = Instant::now();
-        let err = discover_with_hint_cached_at(
-            &NetGuard::system(),
-            &server_url,
-            Some(&offline_prm),
-            &cache,
-            false,
-            t0,
-        )
-        .await
-        .unwrap_err();
+        let err =
+            discover_with_hint_cached_at(&guard, &server_url, Some(offline_prm), &cache, false, t0)
+                .await
+                .unwrap_err();
         assert_eq!(err, McpOAuthErrorCode::Discovery);
         assert_eq!(
             cache.check_at(&server_url, t0 + Duration::from_secs(5)),

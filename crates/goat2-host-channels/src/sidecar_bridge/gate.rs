@@ -391,9 +391,31 @@ fn neutralize_external_app_attachment_tags(input: &str) -> String {
     text
 }
 
+/// Normalizes line breaks (`\r\n` / `\r` -> `\n`) and strips non-whitespace control characters
+/// plus Unicode BiDi override/isolate controls so untrusted payloads cannot spoof line boundaries,
+/// terminal escapes, or visual direction inside the external-app frame.
+fn strip_untrusted_control_chars(input: &str) -> String {
+    let normalized = input.replace("\r\n", "\n").replace('\r', "\n");
+    normalized
+        .chars()
+        .filter(|&c| {
+            if c == '\n' || c == '\t' {
+                return true;
+            }
+            if c.is_control() {
+                return false;
+            }
+            !matches!(
+                c,
+                '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            )
+        })
+        .collect()
+}
+
 /// Wraps an untrusted direct-chat external-app payload in a non-spoofable nonce-delimited frame,
-/// escaping/isolating any embedded delimiters, role-control syntax, attachment tags, and host
-/// context markers before submission to an agent thread.
+/// escaping/isolating any embedded delimiters, control characters, role-control syntax, attachment
+/// tags, and host context markers before submission to an agent thread.
 pub fn frame_untrusted_external_app_payload(source: &str, payload: &str) -> String {
     let clean_source = sanitize_external_app_source(source);
     let mut hasher = Sha256::new();
@@ -403,7 +425,7 @@ pub fn frame_untrusted_external_app_payload(source: &str, payload: &str) -> Stri
     hasher.update(payload.as_bytes());
     let nonce = hex(&hasher.finalize()[..6]);
 
-    let cleaned = payload.replace('\0', "");
+    let cleaned = strip_untrusted_control_chars(payload);
     let cleaned = neutralize_external_app_role_syntax(&cleaned);
     let cleaned = neutralize_external_app_headers(&cleaned);
     let cleaned = neutralize_external_app_attachment_tags(&cleaned);

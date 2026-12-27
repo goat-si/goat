@@ -656,8 +656,9 @@ impl ConnectorService {
         persist_billable_tools(&self.data_dir, &cache);
     }
 
-    /// Returns `true` when `(connector_id, account_id)` already has an observed tool surface (in
-    /// memory or loaded from disk) so billable tool metadata is known without a fresh `tools/list`.
+    /// Returns `true` when the exact `(connector_id, account_id)` slot already has an observed
+    /// tool surface (in memory or loaded from disk). Never treats `"default"` as observed for a
+    /// distinct named account.
     pub fn has_observed_tool_surface_for_account(
         &self,
         connector_id: &str,
@@ -671,14 +672,10 @@ impl ConnectorService {
         cache
             .get(&(connector_id.to_owned(), acct_key))
             .is_some_and(|s| s.billable_surface_loaded || !s.tools.is_empty())
-            || (account_id.is_some()
-                && cache
-                    .get(&(connector_id.to_owned(), "default".to_owned()))
-                    .is_some_and(|s| s.billable_surface_loaded || !s.tools.is_empty()))
     }
 
-    /// Returns `true` when `(connector_id, account_id)`'s observed tool surface marked `tool_name`
-    /// as credit-spending or billable.
+    /// Returns `true` when the exact `(connector_id, account_id)` slot's observed tool surface
+    /// marked `tool_name` as credit-spending or billable.
     pub fn is_tool_marked_billable_for_account(
         &self,
         connector_id: &str,
@@ -693,10 +690,6 @@ impl ConnectorService {
         cache
             .get(&(connector_id.to_owned(), acct_key))
             .is_some_and(|surface| surface.billable_tools.contains(tool_name))
-            || (account_id.is_some()
-                && cache
-                    .get(&(connector_id.to_owned(), "default".to_owned()))
-                    .is_some_and(|surface| surface.billable_tools.contains(tool_name)))
     }
 
     /// Returns cached consented tool metadata for the default account slot.

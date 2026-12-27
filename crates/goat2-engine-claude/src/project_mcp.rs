@@ -487,18 +487,6 @@ fn open_regular_nonblocking(path: &Path) -> Option<std::fs::File> {
     Some(file)
 }
 
-/// Returns `true` without blocking when `path` exists (following symlinks) and is NOT a regular
-/// file (for example a FIFO/named pipe, Unix socket, device node, or directory).
-pub(crate) fn is_non_regular_special_file(path: &Path) -> bool {
-    if let Ok(meta) = std::fs::metadata(path) {
-        return !meta.file_type().is_file();
-    }
-    if let Ok(meta) = std::fs::symlink_metadata(path) {
-        return !meta.file_type().is_file() && !meta.file_type().is_symlink();
-    }
-    false
-}
-
 /// Reads up to `cap` UTF-8 bytes from a regular file without blocking on FIFOs/special files.
 pub(crate) fn read_regular_file_capped(path: &Path, cap: u64) -> Option<String> {
     read_capped(path, cap)

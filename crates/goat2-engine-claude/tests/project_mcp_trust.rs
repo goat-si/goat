@@ -578,7 +578,14 @@ fn external_disabled_in_user_and_imported_configs_keeps_existing_denials() {
         r#"{"mcpServers":{"second-off":{"command":"fixture","disabled":true}}}"#.into(),
         r#"--mcp-config={"mcpServers":{"inline-off":{"url":"https://example.test","disabled":true}}}"#.into(),
     ];
-    let settings = flag_settings(&argv(&options, &s.path("proj")));
+    let out = argv(&options, &s.path("proj"));
+    // Regular imported `--mcp-config` files must be snapshotted into inline JSON so Claude CLI
+    // never re-opens a mutable filesystem path (eliminating stat-then-spawn TOCTOU FIFO races).
+    assert!(
+        !out.iter().any(|a| a == "import.json"),
+        "imported --mcp-config path must be snapshotted inline: {out:?}"
+    );
+    let settings = flag_settings(&out);
     assert_eq!(
         settings["deniedMcpServers"],
         json!([

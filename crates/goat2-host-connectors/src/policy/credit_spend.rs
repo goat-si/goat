@@ -10,9 +10,11 @@ use super::{
 impl ExternalSendLabeler {
     /// Classifies `(connector_id, upstream_url, catalog_preset_id, tool_name)` with an explicit
     /// `credit_spend_or_billable` marker (from tool metadata/annotations/schema or call payload).
-    /// Actions marked as credit/billable spend ALWAYS escalate to
-    /// [`ExternalSendClassification::CreditSpendConfirmation`] (unless already hard-blocked as
-    /// permanent email deletion), even for Gmail/Outlook send tools and even at `FullAccess`.
+    ///
+    /// Preserves `PermanentEmailDeletion` (hard block) and `GmailDraftToSend` (so draft
+    /// resolution, canonicalization, and draft-bound receipts are never skipped); callers MUST
+    /// also check [`Self::requires_credit_spend_confirmation`] to enforce mandatory one-shot
+    /// `CreditSpendConfirmation` independently on billable Gmail/Outlook sends.
     pub fn classify_with_spend_context(
         connector_id: &str,
         upstream_url: Option<&str>,
@@ -23,10 +25,27 @@ impl ExternalSendLabeler {
         let base =
             Self::classify_with_context(connector_id, upstream_url, catalog_preset_id, tool_name);
         match base {
-            ExternalSendClassification::PermanentEmailDeletion => base,
+            ExternalSendClassification::PermanentEmailDeletion
+            | ExternalSendClassification::GmailDraftToSend => base,
             _ if credit_spend_or_billable => ExternalSendClassification::CreditSpendConfirmation,
             other => other,
         }
+    }
+
+    /// Returns `true` when the action requires mandatory one-shot `CreditSpendConfirmation` even
+    /// at `FullAccess`, independently of whether it also requires `GmailDraftToSend` handling.
+    pub fn requires_credit_spend_confirmation(
+        connector_id: &str,
+        upstream_url: Option<&str>,
+        catalog_preset_id: Option<&str>,
+        tool_name: &str,
+        credit_spend_or_billable: bool,
+    ) -> bool {
+        let base =
+            Self::classify_with_context(connector_id, upstream_url, catalog_preset_id, tool_name);
+        base != ExternalSendClassification::PermanentEmailDeletion
+            && (credit_spend_or_billable
+                || base == ExternalSendClassification::CreditSpendConfirmation)
     }
 
     /// Returns `true` when tool metadata annotations, tool descriptor (`_meta`, `meta`,
@@ -201,6 +220,12 @@ impl StandingGrantStore {
                     "Permanent email deletion ({tool_name}) is forbidden; use trash or archive instead."
                 ),
             },
+            ExternalSendClassification::GmailDraftToSend if credit_spend_or_billable => {
+                D5Peek::HumanReceiptRequired {
+                    class: ExternalSendClassification::CreditSpendConfirmation,
+                    has_valid_receipt: has_receipt,
+                }
+            }
             ExternalSendClassification::GmailDraftToSend => D5Peek::DraftToSend,
             ExternalSendClassification::CreditSpendConfirmation => D5Peek::HumanReceiptRequired {
                 class: ExternalSendClassification::CreditSpendConfirmation,
@@ -256,6 +281,28 @@ impl StandingGrantStore {
                         code: "draft_content_unverified",
                         message: "Gmail draftId send requires resolving exact draft contents (To/Cc/Bcc/Subject/Body/Attachments) before approval."
                             .to_owned(),
+                    };
+                }
+                if credit_spend_or_billable {
+                    if let Some(rid) = receipt_id
+                        && self.consume_receipt_atomic(
+                            rid,
+                            account_id,
+                            connector_id,
+                            "credit_spend_confirmation",
+                            effective_payload_hash,
+                            policy_version,
+                            now_ms,
+                        )
+                    {
+                        return D5PolicyDecision::Allow;
+                    }
+                    return D5PolicyDecision::RequireCreditSpendConfirmation {
+                        code: "credit_spend_confirmation_required",
+                        message: format!(
+                            "Billable email send '{tool_name}' on '{connector_id}' requires an explicit one-shot CreditSpendConfirmation in addition to Draft->Send verification, even at Full Access."
+                        ),
+                        effective_payload_hash: effective_payload_hash.to_owned(),
                     };
                 }
                 if let Some(rid) = receipt_id

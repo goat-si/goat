@@ -290,11 +290,7 @@ impl BootExitPolicy {
 }
 
 fn read_bounded_json(path: &Path) -> Option<Value> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_SETTINGS_READ_BYTES {
-        return None;
-    }
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = crate::project_mcp::read_regular_file_capped(path, MAX_SETTINGS_READ_BYTES)?;
     serde_json::from_str(&text).ok()
 }
 

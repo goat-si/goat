@@ -7,6 +7,7 @@
 use std::future::Future;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -36,17 +37,80 @@ pub fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
-fn read_pem_file(path: &Path) -> Result<Vec<u8>, Error> {
-    let meta =
-        std::fs::metadata(path).map_err(|e| Error::Config(go_path_error("open", path, &e)))?;
-    if !meta.is_file() {
+#[cfg(target_os = "linux")]
+const UNIX_O_NONBLOCK: i32 = 0o4000;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const UNIX_O_NONBLOCK: i32 = 0x0004;
+
+/// Opens `path` without blocking on FIFOs/special files and verifies via `fstat` on the opened
+/// file descriptor that it is strictly a regular file (eliminating stat-then-open TOCTOU races).
+fn open_regular_pem_file(path: &Path) -> Result<std::fs::File, Error> {
+    let file = {
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(UNIX_O_NONBLOCK)
+                .open(path)
+                .map_err(|e| Error::Config(go_path_error("open", path, &e)))?
+        }
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        )))]
+        {
+            let pre_meta = std::fs::metadata(path)
+                .map_err(|e| Error::Config(go_path_error("open", path, &e)))?;
+            if !pre_meta.file_type().is_file() {
+                return Err(Error::Config(format!(
+                    "open {}: not a regular file",
+                    path.display()
+                )));
+            }
+            std::fs::File::open(path).map_err(|e| Error::Config(go_path_error("open", path, &e)))?
+        }
+    };
+    let meta = file
+        .metadata()
+        .map_err(|e| Error::Config(go_path_error("open", path, &e)))?;
+    if !meta.file_type().is_file() {
         return Err(Error::Config(format!(
             "open {}: not a regular file",
             path.display()
         )));
     }
-    let file =
-        std::fs::File::open(path).map_err(|e| Error::Config(go_path_error("open", path, &e)))?;
+    if meta.len() > MAX_TLS_PEM_BYTES {
+        return Err(Error::Config(format!(
+            "tls: {} exceeds maximum PEM size",
+            path.display()
+        )));
+    }
+    Ok(file)
+}
+
+fn read_pem_file(path: &Path) -> Result<Vec<u8>, Error> {
+    let file = open_regular_pem_file(path)?;
     let mut buf = Vec::new();
     file.take(MAX_TLS_PEM_BYTES + 1)
         .read_to_end(&mut buf)
@@ -125,15 +189,18 @@ struct ReloadState {
 
 /// Thread-safe hot-reloading TLS certificate resolver for `--cert`/`--key` files.
 ///
-/// Serves the currently active valid certificate to every client and reloads updated cert/key
-/// files automatically when their contents change (or on explicit [`Self::reload`] / SIGHUP).
-/// If a reload encounters missing, partial, malformed, or mismatched files, the last valid
-/// certificate remains active so in-flight and new connections never fail.
+/// Serves the currently active valid certificate to every client using wait-free double-buffered
+/// slot reads (`try_read` across two slots; the serialized writer only ever mutates the inactive
+/// slot), and reloads updated cert/key files off the handshake thread via `watch()` (periodic
+/// `spawn_blocking` + SIGHUP) or explicit [`Self::reload`]. If a reload encounters missing,
+/// partial, malformed, non-regular (e.g. FIFO), or mismatched files, the last valid certificate
+/// remains active so in-flight and new connections never fail.
 pub struct ReloadingCertResolver {
     cert_file: PathBuf,
     key_file: PathBuf,
     log: Option<LogSink>,
-    current: RwLock<Arc<CertifiedKey>>,
+    slots: [RwLock<Arc<CertifiedKey>>; 2],
+    active: AtomicUsize,
     reload_state: Mutex<ReloadState>,
 }
 
@@ -158,7 +225,8 @@ impl ReloadingCertResolver {
             cert_file: cert_file.to_path_buf(),
             key_file: key_file.to_path_buf(),
             log,
-            current: RwLock::new(ck),
+            slots: [RwLock::new(Arc::clone(&ck)), RwLock::new(ck)],
+            active: AtomicUsize::new(0),
             reload_state: Mutex::new(ReloadState {
                 loaded_digests: digests,
                 last_failed_digests: None,
@@ -173,19 +241,29 @@ impl ReloadingCertResolver {
         }
     }
 
-    /// Return the currently active validated certificate.
+    /// Return the currently active validated certificate without blocking on any writer lock.
     pub fn current_cert(&self) -> Arc<CertifiedKey> {
-        match self.current.read() {
-            Ok(ck) => Arc::clone(&ck),
-            Err(poisoned) => Arc::clone(&poisoned.into_inner()),
+        loop {
+            let idx = self.active.load(Ordering::Acquire);
+            if let Ok(guard) = self.slots[idx].try_read() {
+                return Arc::clone(&guard);
+            }
+            if let Ok(guard) = self.slots[1 - idx].try_read() {
+                return Arc::clone(&guard);
+            }
+            std::hint::spin_loop();
         }
     }
 
     fn store_cert(&self, ck: Arc<CertifiedKey>) {
-        match self.current.write() {
+        // Always called under `self.reload_state` mutex, so only one writer mutates the inactive
+        // slot before publishing via `Release` store.
+        let next = 1 - self.active.load(Ordering::Acquire);
+        match self.slots[next].write() {
             Ok(mut guard) => *guard = ck,
             Err(poisoned) => *poisoned.into_inner() = ck,
         }
+        self.active.store(next, Ordering::Release);
     }
 
     /// Check the certificate and key files on disk and swap in the new pair when their content
@@ -270,7 +348,10 @@ impl ReloadingCertResolver {
         tokio::spawn(super::sighup::watch_reload_signal(
             stop.clone(),
             move || {
-                let _ = me.reload();
+                let me2 = Arc::clone(&me);
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = me2.reload();
+                });
             },
         ));
         let me = Arc::clone(self);
