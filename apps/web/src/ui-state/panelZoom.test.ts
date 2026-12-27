@@ -30,7 +30,7 @@ function panel(content: string): HTMLElement {
   document.body.append(host);
   return host;
 }
-const BROWSER = '<div data-preview-view data-goat2-browser-tab="tab-1"><input id="address"></div>';
+const BROWSER = '<div data-preview-view data-browser-runtime-tab="tab-1" data-goat2-browser-tab="tab-1"><input id="address"></div>';
 const ARTIFACT = `<div data-artifact-viewer data-artifact-zoom-key="${KEY.replaceAll('"', "&quot;")}"><button id="more">More</button><div id="body" tabindex="-1"></div><iframe id="frame"></iframe></div>`;
 
 function press(target: Element | null, init: Partial<KeyboardEventInit> & { key: string }): boolean {
@@ -132,24 +132,32 @@ describe("installPanelZoom", () => {
     expect(request?.("in")).toBe(true);
     expect(artifactZooms.read(KEY).level).toBe(1.1);
     host.remove();
-    const page = document.createElement("webview");
-    page.tabIndex = 0;
-    document.body.append(page);
-    page.focus();
+    document.body.insertAdjacentHTML("beforeend", '<div data-preview-viewport="tab-1"><webview id="page" tabindex="0"></webview></div>');
+    focus("page");
     expect(request?.("out")).toBe(true);
     expect(actions).toEqual(["zoom-out"]);
   });
 
   it("names the one Browser tab the chord is for when two are on screen", () => {
     install();
-    panel(BROWSER.replace("data-preview-view", 'data-preview-view data-browser-runtime-tab="left"'));
-    panel(BROWSER.replace("data-preview-view", 'data-preview-view data-browser-runtime-tab="right"').replace('id="address"', 'id="other"'));
+    panel(BROWSER.replace('runtime-tab="tab-1"', 'runtime-tab="left"'));
+    panel(BROWSER.replace('runtime-tab="tab-1"', 'runtime-tab="right"').replace('id="address"', 'id="other"'));
     document.body.insertAdjacentHTML("beforeend", '<div data-preview-viewport="page"><webview id="page" tabindex="0"></webview></div>');
     press(focus("address"), { key: "=" });
     press(focus("other"), { key: "=" });
     focus("page");
     request?.("in");
     expect(tabs).toEqual(["left", "right", "page"]);
+  });
+
+  it("zooms nothing from a new Browser tab, and leaves a deleted artifact's chord to the window", () => {
+    install();
+    const host = panel(BROWSER.replace('data-browser-runtime-tab="tab-1" ', ""));
+    expect(press(focus("address"), { key: "=" })).toBe(true);
+    expect(actions).toEqual([]);
+    host.remove();
+    panel('<div data-artifact-viewer><button id="gone">Deleted</button></div>');
+    expect(press(focus("gone"), { key: "=" })).toBe(false);
   });
 
   it("keeps the tab while a menu it opened holds the focus, and the window while the chat's does", () => {

@@ -61,6 +61,7 @@ function mountBrowserPanel() {
   const view = document.createElement("div");
   view.setAttribute("data-preview-view", "");
   view.setAttribute("data-goat2-browser-tab", "tab-1");
+  view.setAttribute("data-browser-runtime-tab", "runtime-1");
   const address = document.createElement("input");
   address.setAttribute("data-preview-url-input", "");
   const refresh = document.createElement("button");

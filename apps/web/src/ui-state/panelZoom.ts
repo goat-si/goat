@@ -59,11 +59,14 @@ export function installPanelZoom(options: PanelZoomOptions): () => void {
     const target = zoomTargetOf(active === null || active === document.body || active.closest(MENU) ? last : active);
     if (target === null || (target.kind === "browser" && !options.browserZoom)) return false;
     if (target.kind === "browser") {
-      dispatchPreviewAction(direction === "in" ? "zoom-in" : direction === "out" ? "zoom-out" : "reset-zoom", target.tab);
+      // A new tab has no page yet: the chord is still the tab's, with nothing to zoom.
+      if (target.tab !== undefined) dispatchPreviewAction(direction === "in" ? "zoom-in" : direction === "out" ? "zoom-out" : "reset-zoom", target.tab);
       return true;
     }
     const key = target.viewer.getAttribute("data-artifact-zoom-key");
-    if (key !== null) artifactZooms.step(key, direction, target.viewer.hasAttribute("data-artifact-zoom-canvas"));
+    // A deleted artifact's tab shows nothing to zoom.
+    if (key === null) return false;
+    artifactZooms.step(key, direction, target.viewer.hasAttribute("data-artifact-zoom-canvas"));
     return true;
   };
   const onKeyDown = (event: KeyboardEvent) => {
