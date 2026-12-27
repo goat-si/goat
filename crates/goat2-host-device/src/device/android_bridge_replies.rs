@@ -129,6 +129,7 @@ mod tests {
             code: "timeout".to_owned(),
             maybe_sent: true,
             retryable: false,
+            cause: None,
         })
     }
 

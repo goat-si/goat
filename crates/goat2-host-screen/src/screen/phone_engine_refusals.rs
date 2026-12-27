@@ -787,9 +787,20 @@ pub(super) fn refusal(raw: &str) -> PhoneError {
         .with_detail(token)
 }
 
+/// The refusal for a phone, or a service on it, that is away: what happened and what brings it back.
+fn disconnect_refusal(cause: goat2_phone::DisconnectCause) -> PhoneError {
+    PhoneError::new(cause.error_code(), cause.message(), Effect::NotSent)
+        .with_next_step(cause.next_step())
+        .with_raw_code(SafeRefusalCode::parse_or_unknown(cause.error_code()))
+        .with_detail(SafeRefusalCode::parse_or_unknown(cause.subcode()))
+}
+
 /// The refusal of a call whose receipt `detail` may name why the surface could not be checked. Only
 /// the fixed texts of [goat2_phone::surface_cause] reach the agent, never text from the receipt.
 pub(super) fn surface_refusal(raw: &str, detail: &Value) -> PhoneError {
+    if let Some(cause) = goat2_phone::DisconnectCause::of_detail(detail) {
+        return disconnect_refusal(cause);
+    }
     let err = refusal(raw);
     let named = |key: &str| detail.get(key).and_then(Value::as_str);
     let Some(cause) = named("surfaceCause").and_then(goat2_phone::surface_cause) else {
@@ -890,8 +901,16 @@ pub(super) fn map_adapter_error(err: &AdapterError, default_effect: Effect) -> P
     {
         return launch_rejected_refusal(Some(reason), default_effect);
     }
+    if let AdapterError::Disconnected { cause } = err
+        && !default_effect.may_have_landed()
+    {
+        return disconnect_refusal(*cause);
+    }
     let raw = match err {
-        AdapterError::StaleControlEpoch { .. } => "stale_control_epoch",
+        AdapterError::Disconnected { cause } => cause.error_code(),
+        AdapterError::StaleControlEpoch { .. } | AdapterError::StalePauseEpoch { .. } => {
+            "stale_control_epoch"
+        }
         AdapterError::ControlLocked(_) => "control_locked",
         AdapterError::TaintedSession { .. } => "tainted_session",
         AdapterError::StaleSnapshot { .. } => "stale_snapshot",
@@ -928,4 +947,46 @@ pub(super) fn map_adapter_error(err: &AdapterError, default_effect: Effect) -> P
         .with_next_step(next_step)
         .with_raw_code(token.clone())
         .with_detail(token)
+}
+
+#[cfg(test)]
+mod disconnect_tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_phone_or_service_reaches_the_agent_with_its_cause_and_next_step() {
+        for cause in goat2_phone::DisconnectCause::ALL {
+            let detail = json!({
+                "method": "phone.tap",
+                "disconnectDiagnostics": cause.diagnostics(),
+            });
+            for err in [
+                surface_refusal(cause.error_code(), &detail),
+                map_adapter_error(&AdapterError::Disconnected { cause }, Effect::NotSent),
+            ] {
+                assert_eq!(err.code(), cause.error_code());
+                assert_eq!(err.message(), cause.message());
+                assert_eq!(err.next_step(), Some(cause.next_step()));
+            }
+        }
+    }
+
+    #[test]
+    fn text_in_the_diagnostics_never_reaches_the_agent() {
+        let detail =
+            json!({ "disconnectDiagnostics": { "subcode": "hunter2", "nextStep": "hunter2" } });
+        let err = surface_refusal("device_not_found", &detail);
+        assert_eq!(err.message(), refusal("device_not_found").message());
+        assert!(!format!("{err:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn a_command_from_before_a_pause_asks_for_control_again() {
+        let stale = AdapterError::StalePauseEpoch {
+            given_at: 1,
+            current: 2,
+        };
+        let err = map_adapter_error(&stale, Effect::NotSent);
+        assert_eq!(err.code(), refusal("stale_control_epoch").code());
+    }
 }

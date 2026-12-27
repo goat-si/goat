@@ -1,5 +1,6 @@
 package ai.trygoat.bridge.rpc
 
+import ai.trygoat.bridge.access.BoundedPass
 import ai.trygoat.bridge.access.PasswordFields
 import ai.trygoat.bridge.access.ScreenPolicy
 import ai.trygoat.bridge.access.ScreenRead
@@ -44,6 +45,7 @@ class BridgeRpcDispatcher(
     private val notifications: () -> NotificationPort?,
     private val health: () -> HealthInfo,
     private val files: FileOperations,
+    private val passes: BoundedPass = BoundedPass(),
     private val onActivity: () -> Unit = {},
 ) {
     private class Snapshot(val id: String, val packageName: String, val nodes: Map<String, UiNode>)
@@ -100,7 +102,7 @@ class BridgeRpcDispatcher(
     private suspend fun health(): JSONObject {
         val info = health.invoke()
         val before = control.snapshot()
-        val read = if (before.paused || before.revoked) null else runCatching { device()?.readScreen(checkSecure = false) }.getOrNull()
+        val read = if (before.paused || before.revoked) null else runCatching { readForHealth() }.getOrNull()
         val state = control.snapshot()
         val active = if (state.generation == before.generation) read?.active else null
         // The name of a protected app is private too.
@@ -146,10 +148,10 @@ class BridgeRpcDispatcher(
     private suspend fun observe(generation: Long): JSONObject {
         val port = requireDevice()
         val locked = port.isLocked()
-        val read = port.readScreen(checkSecure = true)
+        val (read, protected) = readGuarded(port, checkSecure = true, policy::hidesObserve)
         val active = policy.requireActive(read)
-        val hidden = locked || policy.hidesObserve(read)
-        val tree = if (hidden) ScreenTree(emptyList(), emptyList(), emptyList()) else extractor.extract(read)
+        val hidden = locked || protected
+        val tree = if (hidden) ScreenTree(emptyList(), emptyList(), emptyList()) else extract(read)
         val snapshot = Snapshot(UUID.randomUUID().toString(), active.packageName.orEmpty(), tree.elements.associate { it.ref to it.node })
         val result = JSONObject()
             .put("snapshotId", snapshot.id)
@@ -196,16 +198,16 @@ class BridgeRpcDispatcher(
         val port = requireDevice()
         // Asked before anything on the display changes for the picture.
         if (!port.canCapture) throw BridgeException(ErrorCode.SCREENSHOT_UNSUPPORTED, "Screenshots need Android 11 or later.")
-        val before = port.readScreen(checkSecure = true)
-        if (port.isLocked() || policy.hidesScreenshot(before)) return secureScreen(before)
+        val (before, protectedBefore) = readGuarded(port, checkSecure = true, policy::hidesScreenshot)
+        if (port.isLocked() || protectedBefore) return secureScreen(before)
         val covered = presence()?.isScreenCovered == true
         val image = if (covered) captureBelowCover(port, before, generation) else captureWithoutOverlay(port, generation)
         try {
             // Another app can come to the front while the picture is taken, so the screen is judged again afterwards.
-            val after = port.readScreen(checkSecure = true)
-            if (port.isLocked() || policy.hidesScreenshot(after)) return secureScreen(after)
-            val treeBefore = extractor.extract(before)
-            val treeAfter = extractor.extract(after)
+            val (after, protectedAfter) = readGuarded(port, checkSecure = true, policy::hidesScreenshot)
+            if (port.isLocked() || protectedAfter) return secureScreen(after)
+            val treeBefore = extract(before)
+            val treeAfter = extract(after)
             if (image.isBlank() && treeAfter.elements.isNotEmpty()) return secureScreen(after)
             val jpeg = image.toJpeg(treeBefore.hiddenAreas + treeAfter.hiddenAreas, BridgeProtocol.MAX_SCREENSHOT_BYTES)
                 ?: throw BridgeException(ErrorCode.SCREENSHOT_FAILED, "The picture is too large.", retryable = false)
@@ -258,7 +260,7 @@ class BridgeRpcDispatcher(
         presence()?.keepClear(TouchPath(x, y, x, y))
         presence()?.glideTo(x, y)
         recheckAfterGlide(port, generation, start, listOf(x to y))
-        if (node != null && node.refreshed()?.bounds?.contains(x, y) != true) {
+        if (node != null && refreshed(node)?.bounds?.contains(x, y) != true) {
             throw BridgeException(ErrorCode.STALE_SNAPSHOT, "The element moved. Observe again.")
         }
         presence()?.showTouch(x, y)
@@ -276,13 +278,15 @@ class BridgeRpcDispatcher(
         val y2 = params.requiredInt("y2")
         val duration = params.requiredInt("durationMs")
         if (duration !in 1..MAX_SWIPE_MS) throw BridgeException(ErrorCode.INVALID_PARAMS, "durationMs is out of range.")
+        val hold = params.optionalInt("holdMs") ?: 0
+        if (hold !in 0..MAX_HOLD_MS) throw BridgeException(ErrorCode.INVALID_PARAMS, "holdMs is out of range.")
         requireOnScreen(start, x1, y1)
         requireOnScreen(start, x2, y2)
         presence()?.keepClear(TouchPath(x1, y1, x2, y2))
         presence()?.glideTo(x1, y1)
         recheckAfterGlide(port, generation, start, listOf(x1 to y1, x2 to y2))
         val fence = control.touchFence(generation)
-        if (!port.swipe(x1, y1, x2, y2, duration, fence)) throw unfinished(fence, "swipe")
+        if (!port.swipe(x1, y1, x2, y2, duration, hold, fence)) throw unfinished(fence, "swipe")
         return JSONObject()
     }
 
@@ -299,7 +303,7 @@ class BridgeRpcDispatcher(
         val text = params.requiredString("text", MAX_TYPED)
         val submit = params.flag("submit")
         val fromVault = params.flag("vaultSecret")
-        val node = resolve(params, params.optionalString("ref", 32)) ?: port.focusedInput()
+        val node = resolve(params, params.optionalString("ref", 32)) ?: focusedInput(port)
             ?: throw BridgeException(ErrorCode.ELEMENT_NOT_FOUND, "No text field has the focus.")
         if (!node.isEditable) throw BridgeException(ErrorCode.INVALID_PARAMS, "The element is not a text field.")
         requireTypingAllowed(node, fromVault)
@@ -307,7 +311,7 @@ class BridgeRpcDispatcher(
         val y = node.bounds.centerY
         presence()?.glideTo(x, y)
         recheckAfterGlide(port, generation, start, emptyList())
-        val now = node.refreshed() ?: throw BridgeException(ErrorCode.STALE_SNAPSHOT, "The text field is gone. Observe again.")
+        val now = refreshed(node) ?: throw BridgeException(ErrorCode.STALE_SNAPSHOT, "The text field is gone. Observe again.")
         requireTypingAllowed(now, fromVault)
         // Remembered before it is typed, so no later answer can show it.
         if (fromVault) matcher.rememberSecret(text)
@@ -336,10 +340,11 @@ class BridgeRpcDispatcher(
         requireUnlocked(port)
         // Leaving a protected app or closing the shade is always fine. Going back acts inside the app.
         if (key != DeviceKey.HOME) {
-            val read = port.readScreen(checkSecure = false)
-            val active = policy.requireActive(read)
-            val closesShade = key == DeviceKey.BACK && policy.isNotificationSurface(active, read.size)
-            if (!closesShade) policy.requireControl(active, read.size)
+            readGuarded(port, checkSecure = false) { read ->
+                val active = policy.requireActive(read)
+                val closesShade = key == DeviceKey.BACK && policy.isNotificationSurface(active, read.size)
+                if (!closesShade) policy.requireControl(active, read.size)
+            }
         }
         control.requireActive(generation)
         if (!port.press(key)) throw BridgeException(ErrorCode.INPUT_FAILED, "The phone did not take the key.")
@@ -360,7 +365,13 @@ class BridgeRpcDispatcher(
         var shown: String? = null
         for (attempt in 0 until OPEN_CHECKS) {
             delay(OPEN_CHECK_MS)
-            shown = port.readScreen(checkSecure = false).active?.packageName
+            shown = try {
+                readGuarded(port, checkSecure = false) { it.active?.packageName }.second
+            } catch (error: BridgeException) {
+                // The app is open already, so a screen that cannot be read is no reason to say that nothing happened.
+                if (error.code != ErrorCode.DEADLINE_EXCEEDED) throw error
+                break
+            }
             if (shown == target) break
         }
         control.requireActive(generation)
@@ -451,15 +462,40 @@ class BridgeRpcDispatcher(
 
     private fun notFound() = BridgeException(ErrorCode.NOTIFICATION_NOT_FOUND, "The notification is gone.")
 
-    private fun requireDevice(): DevicePort = device()
-        ?: throw BridgeException(ErrorCode.ACCESSIBILITY_UNAVAILABLE, "Screen control is off on the phone.", retryable = false)
+    private fun requireDevice(): DevicePort = device() ?: throw BridgeException(
+        ErrorCode.ACCESSIBILITY_UNAVAILABLE,
+        "Screen control is off on the phone.",
+        retryable = false,
+        disconnectReason = health.invoke().accessibilityDisconnect?.wire,
+    )
 
-    private fun requireNotifications(): NotificationPort = notifications()
-        ?: throw if (health.invoke().notificationDisconnect == NotificationDisconnect.LISTENER_UNBOUND) {
-            BridgeException(ErrorCode.NOTIFICATION_LISTENER_UNBOUND, "Android has not connected the notification listener.")
-        } else {
-            BridgeException(ErrorCode.NOTIFICATION_ACCESS_UNAVAILABLE, "Notification access is off on the phone.", retryable = false)
+    private fun requireNotifications(): NotificationPort = notifications() ?: throw notificationsAway(health.invoke().notificationDisconnect)
+
+    private fun notificationsAway(why: NotificationDisconnect?) = if (why == NotificationDisconnect.LISTENER_UNBOUND) {
+        val message = "Android has not connected the notification listener."
+        BridgeException(ErrorCode.NOTIFICATION_LISTENER_UNBOUND, message, disconnectReason = why.wire)
+    } else {
+        val message = "Notification access is off on the phone."
+        BridgeException(ErrorCode.NOTIFICATION_ACCESS_UNAVAILABLE, message, retryable = false, disconnectReason = why?.wire)
+    }
+
+    /** Reads the windows and judges them in one bounded pass. */
+    private suspend fun <T> readGuarded(port: DevicePort, checkSecure: Boolean, judge: (ScreenRead) -> T): Pair<ScreenRead, T> =
+        passes.run(READ_PASS_MS) { deadline ->
+            val read = port.readScreen(checkSecure, deadline)
+            deadline.check()
+            read to judge(read)
         }
+
+    /** Health has to answer also when the app in front does not, or the host takes the phone for gone. */
+    private suspend fun readForHealth(): ScreenRead? =
+        device()?.let { port -> passes.run(HEALTH_PASS_MS) { port.readScreen(checkSecure = false, it) } }
+
+    private suspend fun extract(read: ScreenRead): ScreenTree = passes.run(TREE_PASS_MS) { extractor.extract(read, it) }
+
+    private suspend fun refreshed(node: UiNode): UiNode? = passes.run(NODE_PASS_MS) { node.refreshed() }
+
+    private suspend fun focusedInput(port: DevicePort): UiNode? = passes.run(NODE_PASS_MS) { port.focusedInput() }
 
     private fun requireUnlocked(port: DevicePort) {
         if (port.isLocked()) throw BridgeException(ErrorCode.DEVICE_LOCKED, "The phone is locked.")
@@ -477,9 +513,7 @@ class BridgeRpcDispatcher(
 
     private suspend fun startControl(port: DevicePort): ScreenRead {
         requireUnlocked(port)
-        val read = port.readScreen(checkSecure = false)
-        policy.requireControl(policy.requireActive(read), read.size)
-        return read
+        return readGuarded(port, checkSecure = false) { policy.requireControl(policy.requireActive(it), it.size) }.first
     }
 
     /**
@@ -496,7 +530,7 @@ class BridgeRpcDispatcher(
                 ?: throw BridgeException(ErrorCode.ACCESSIBILITY_UNAVAILABLE, "The screen is changing. Try again.")
             if (window.kind == WindowKind.INPUT_METHOD) {
                 // Keys of the on-screen keyboard must not be a way around the rule for password fields.
-                val field = port.focusedInput()
+                val field = focusedInput(port)
                     ?: throw BridgeException(ErrorCode.ACCESSIBILITY_UNAVAILABLE, "The field for this keyboard is not known yet. Try again.")
                 if (PasswordFields.isPassword(field) || field.isDataSensitive) {
                     throw BridgeException(ErrorCode.PASSWORD_FIELD_PROTECTED, "This field only takes a secret from the vault.")
@@ -508,7 +542,7 @@ class BridgeRpcDispatcher(
         control.requireActive(generation)
     }
 
-    private fun resolve(params: JSONObject, ref: String?): UiNode? {
+    private suspend fun resolve(params: JSONObject, ref: String?): UiNode? {
         val snapshot = latest
         val wanted = params.optionalString("snapshotId", 64)
         if (wanted != null && wanted != snapshot?.id) {
@@ -517,7 +551,7 @@ class BridgeRpcDispatcher(
         if (ref == null) return null
         if (snapshot == null) throw BridgeException(ErrorCode.STALE_SNAPSHOT, "Observe the screen first.")
         val node = snapshot.nodes[ref] ?: throw BridgeException(ErrorCode.ELEMENT_NOT_FOUND, "ref is not in the snapshot.")
-        return node.refreshed()?.takeIf { it.isVisible }
+        return refreshed(node)?.takeIf { it.isVisible }
             ?: throw BridgeException(ErrorCode.STALE_SNAPSHOT, "The element is gone. Observe again.")
     }
 
@@ -530,6 +564,15 @@ class BridgeRpcDispatcher(
         val IMMEDIATE_OPS = setOf("health", "control_state")
         const val OVERLAY_SETTLE_MS = 40L
         const val MAX_SWIPE_MS = 3000
+        const val MAX_HOLD_MS = 3000
+
+        /** Every operation is made of a few passes, and its host waits 10 seconds for a look and 15 for a touch. */
+        const val READ_PASS_MS = 4000L
+        const val TREE_PASS_MS = 2000L
+        const val NODE_PASS_MS = 1500L
+
+        /** A host waits 5 seconds for health. */
+        const val HEALTH_PASS_MS = 1500L
         private const val MAX_TYPED = 10_000
         private const val MAX_URL = 4096
         private const val OPEN_CHECKS = 10

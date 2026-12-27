@@ -146,6 +146,113 @@ fn transcript_respects_24kib_utf8_cap_and_double_scrub() {
     assert_eq!(tr.turns.last().unwrap().seq, 30);
 }
 
+/// What the log lines, fields and messages of a report can hold about a person's devices, network and chats.
+const PRIVATE_IDS: &[&str] = &[
+    "00008140-001A2B3C4D5E001E",
+    "4D5E001E",
+    "00008140",
+    "7F48C86F-2ED9-4006-9172-0D77F2046F44",
+    "R5CT10ABCDE",
+    "192.168.1.24",
+    "fe80::1c3e:aff:fe12:9b",
+    "2001:db8::17",
+    "a4:83:e7:12:9b:0c",
+    "a483e7129b0c",
+    "1001234567890",
+    "C01ABCDEF23",
+    "U01ABCDEF23",
+    "821012345678",
+    "98765",
+];
+
+fn report_with_private_ids() -> ProblemReportBundle {
+    build_problem_report(ProblemReportInput {
+        request: ProblemReportRequest {
+            category: ProblemReportCategory::Broken,
+            summary: "My iPhone …001E at 192.168.1.24 and chat 98765 stopped".into(),
+            thread_id: None,
+            include_diagnostics: true,
+            include_thread_outline: true,
+            include_redacted_transcript: true,
+        },
+        diagnostics: Some(json!({
+            "serverVersion": "0.1.0-nightly",
+            "uptimeSec": 42,
+            "chatId": -1001234567890_i64,
+            "recentLogs": [
+                { "level": "error", "message": "dial tcp [fe80::1c3e:aff:fe12:9b%en0]:443: refused for 4D5E001E" },
+                { "level": "warn", "message": "serial R5CT10ABCDE left", "fields": { "serial": "R5CT10ABCDE", "udid": "00008140-001A2B3C4D5E001E" } },
+                { "level": "warn", "message": "slack failed", "fields": { "channel_id": "C01ABCDEF23", "user_id": "U01ABCDEF23" } },
+                { "level": "warn", "message": "bssid a4:83:e7:12:9b:0c (a483e7129b0c), simulator 7F48C86F-2ED9-4006-9172-0D77F2046F44" }
+            ]
+        })),
+        thread_outline: Some(ThreadOutline {
+            thread_kind: "user".into(),
+            turn_count: 1,
+            user_message_count: 1,
+            assistant_message_count: 0,
+            tool_outcomes: Vec::new(),
+            recent_stop_reasons: vec!["connect [2001:db8::17]:443 refused".into()],
+            crash_classes: Vec::new(),
+        }),
+        transcript_turns: vec![RawTranscriptTurn {
+            role: "user".into(),
+            seq: 1,
+            text: "write to 821012345678@s.whatsapp.net or +821012345678, http://[2001:db8::17]:80/a?token=xyz".into(),
+        }],
+        private_literals: PrivateLiterals::default(),
+    })
+}
+
+#[test]
+fn device_network_chat_and_person_ids_never_reach_any_file_of_a_report() {
+    let bundle = report_with_private_ids();
+    let mut texts =
+        zip_entries(&crate::problem_report_zip::build_problem_report_zip(&bundle).unwrap());
+    let (share, share_zip) =
+        crate::support_share::build_support_share(bundle.clone(), None, &[], str::to_owned)
+            .unwrap();
+    texts.extend(zip_entries(&share_zip));
+    texts.push(("preview".into(), serde_json::to_string(&share).unwrap()));
+    assert!(texts.len() >= 10);
+    for (name, text) in &texts {
+        for id in PRIVATE_IDS {
+            assert!(
+                !text.to_lowercase().contains(&id.to_lowercase()),
+                "{id} is left in {name}: {text}"
+            );
+        }
+        assert!(!text.contains("token=xyz"), "{name}");
+    }
+    // The report stays useful: one phone has one name, from the summary to the log.
+    let logs = &bundle.diagnostics.as_ref().unwrap()["recentLogs"];
+    let phone = logs[1]["fields"]["udid"].as_str().unwrap();
+    assert!(phone.starts_with("[DEVICE_"), "{phone}");
+    assert!(
+        bundle.summary.contains(&format!("…{phone}")),
+        "{}",
+        bundle.summary
+    );
+    let refused = logs[0]["message"].as_str().unwrap();
+    assert!(
+        refused.ends_with(&format!("]:443: refused for {phone}")),
+        "{refused}"
+    );
+    assert_eq!(bundle.diagnostics.as_ref().unwrap()["uptimeSec"], 42);
+    assert!(bundle.redaction_summary.private_context >= 12);
+}
+
+#[test]
+fn a_support_share_with_an_id_that_was_not_replaced_is_refused() {
+    let mut bundle = report_with_private_ids();
+    bundle.thread_outline.as_mut().unwrap().recent_stop_reasons = vec!["lost 10.1.2.3".into()];
+    let refused = crate::support_share::build_support_share(bundle, None, &[], str::to_owned);
+    assert_eq!(
+        refused.err(),
+        Some(crate::support_share::SupportShareError::RedactionVerificationFailed)
+    );
+}
+
 fn zip_entries(bytes: &[u8]) -> Vec<(String, String)> {
     use std::io::Read as _;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();

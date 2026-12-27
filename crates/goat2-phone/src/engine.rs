@@ -85,6 +85,13 @@ impl EngineState {
         }
     }
 
+    /// The refusal for a companion phone that is away, with the cause.
+    fn away(&self, device_id: &str) -> Option<PhoneError> {
+        let session = self.sessions.get(device_id)?;
+        let cause = session.driver.disconnect_cause()?;
+        Some(PhoneError::Disconnected { cause })
+    }
+
     fn sync_all_fences(&self) {
         for id in self.sessions.keys() {
             self.sync_fence(id);
@@ -525,6 +532,7 @@ impl CommandEngine {
         let (epoch, driver) = {
             let mut state = self.state.lock().await;
             let epoch = state.locks.pause(device_id)?;
+            self.privacy_curtain.count_stop(Some(device_id));
             state.sync_fence(device_id);
             self.note_device_paused(device_id, true);
             let driver = state.sessions.get(device_id).map(|s| Arc::clone(&s.driver));

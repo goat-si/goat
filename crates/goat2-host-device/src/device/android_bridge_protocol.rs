@@ -7,6 +7,7 @@
 
 use std::fmt;
 
+use goat2_phone::DisconnectCause;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -96,6 +97,9 @@ pub enum BridgeCommand {
         x2: f64,
         y2: f64,
         duration_ms: u64,
+        /// How long the finger stays at the start before it moves, so that the app picks the element up.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hold_ms: Option<u64>,
     },
     Type {
         text: BridgeText,
@@ -182,12 +186,24 @@ pub struct BridgeRequest {
 
 /// The phone's refusal. `message` is never shown or logged: it could repeat typed text.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BridgeWireError {
     pub code: String,
     #[serde(default)]
     pub message: String,
     #[serde(default)]
     pub retryable: bool,
+    /// Why the service this needs is away, in the words of [HealthResult].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disconnect_reason: Option<String>,
+}
+
+impl BridgeWireError {
+    pub fn missing_service(&self) -> Option<DisconnectCause> {
+        self.disconnect_reason
+            .as_deref()
+            .map(DisconnectCause::from_phone)
+    }
 }
 
 impl fmt::Debug for BridgeWireError {
@@ -267,6 +283,7 @@ const REFUSED_CODES: &[&str] = &[
     "paused",
     "revoked",
     "busy",
+    "deadline_exceeded",
     "accessibility_unavailable",
     "notification_access_unavailable",
     "notification_listener_unbound",
@@ -335,37 +352,20 @@ pub struct HealthResult {
     pub screen_covered: bool,
 }
 
-/// Why the phone can not show its screen or its notifications, as it says it.
-const ACCESSIBILITY_REASONS: &[&str] = &[
-    "turned_off",
-    "service_unbound",
-    "service_destroyed",
-    "not_connected_yet",
-];
-const NOTIFICATION_REASONS: &[&str] = &["notification_access_off", "notification_listener_unbound"];
-
 /// The services the phone misses: screen control, then notifications. None while one is there.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MissingServices {
-    pub accessibility: Option<&'static str>,
-    pub notifications: Option<&'static str>,
+    pub accessibility: Option<DisconnectCause>,
+    pub notifications: Option<DisconnectCause>,
 }
 
 impl HealthResult {
     /// A reason outside the protocol reads as `other`, so no text of the phone is passed on.
     pub fn missing_services(&self) -> MissingServices {
-        let known = |reason: &Option<String>, all: &[&'static str]| {
-            let reason = reason.as_deref()?;
-            Some(
-                all.iter()
-                    .find(|r| **r == reason)
-                    .copied()
-                    .unwrap_or("other"),
-            )
-        };
+        let cause = |reason: &Option<String>| reason.as_deref().map(DisconnectCause::from_phone);
         MissingServices {
-            accessibility: known(&self.accessibility_disconnect_reason, ACCESSIBILITY_REASONS),
-            notifications: known(&self.notification_disconnect_reason, NOTIFICATION_REASONS),
+            accessibility: cause(&self.accessibility_disconnect_reason),
+            notifications: cause(&self.notification_disconnect_reason),
         }
     }
 }

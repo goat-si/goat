@@ -9,6 +9,7 @@ pub struct MockPhoneDriver {
     locked: AtomicBool,
     inject_unknown_next: AtomicBool,
     snapshot_seq: AtomicU64,
+    command_count: AtomicU64,
     release_hid_count: AtomicU64,
     release_hid_transport_fault: AtomicBool,
     stop_streams_count: AtomicU64,
@@ -46,6 +47,7 @@ impl MockPhoneDriver {
             locked: AtomicBool::new(true),
             inject_unknown_next: AtomicBool::new(false),
             snapshot_seq: AtomicU64::new(0),
+            command_count: AtomicU64::new(0),
             release_hid_count: AtomicU64::new(0),
             release_hid_transport_fault: AtomicBool::new(false),
             stop_streams_count: AtomicU64::new(0),
@@ -196,6 +198,11 @@ impl MockPhoneDriver {
             .lock()
             .map(|g| g.clone())
             .unwrap_or_default()
+    }
+
+    /// How many commands reached the device.
+    pub fn command_count(&self) -> u64 {
+        self.command_count.load(Ordering::SeqCst)
     }
 
     pub fn release_hid_count(&self) -> u64 {
@@ -385,6 +392,7 @@ impl PhoneDriver for MockPhoneDriver {
         if device_id != self.device_id {
             return Err(PhoneError::DeviceNotFound(device_id.to_owned()));
         }
+        self.command_count.fetch_add(1, Ordering::SeqCst);
         if command.is_mutating() && self.inject_unknown_next.swap(false, Ordering::SeqCst) {
             return Ok(ActionEffect::Unknown);
         }

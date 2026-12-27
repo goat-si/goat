@@ -35,6 +35,7 @@ impl CommandEngine {
         let started = Instant::now();
         let (stopped_devices, target) = {
             let mut state = self.state.lock().await;
+            self.privacy_curtain.count_stop(Some(device_id));
             self.privacy_curtain.set_device_curtain(device_id, true);
             if let Some(session) = state.sessions.get_mut(device_id) {
                 session.emergency_stopped = true;
@@ -95,6 +96,7 @@ impl CommandEngine {
         let (stopped_devices, targets) = {
             let mut state = self.state.lock().await;
             state.emergency_stopped = true;
+            self.privacy_curtain.count_stop(None);
             for (id, session) in state.sessions.iter_mut() {
                 session.emergency_stopped = true;
                 self.privacy_curtain.set_device_curtain(id, true);

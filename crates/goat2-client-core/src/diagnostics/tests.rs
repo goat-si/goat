@@ -282,3 +282,47 @@ fn truncates_oversized_multibyte_messages_safely() {
     assert!(entry.message.len() <= MAX_MESSAGE_BYTES);
     assert!(entry.message.chars().all(|c| c == '🚀'));
 }
+
+#[test]
+fn an_exported_bundle_names_no_device_network_chat_or_person() {
+    let mut collector = DiagnosticsCollector::new();
+    let udid = "00008140-001A2B3C4D5E001E";
+    collector.record(
+        1,
+        DiagnosticSeverity::Warn,
+        "net",
+        "…001E: dial tcp [fe80::1c3e:aff:fe12:9b%en0]:443 and 192.168.1.24 refused",
+        BTreeMap::from([
+            ("udid".to_owned(), udid.to_owned()),
+            ("chat_id".to_owned(), "98765".to_owned()),
+            ("attempt".to_owned(), "3".to_owned()),
+        ]),
+    );
+    collector.record(
+        2,
+        DiagnosticSeverity::Info,
+        "net",
+        "bssid a4:83:e7:12:9b:0c, chat 98765, phone 00008140-001a2b3c4d5e001e",
+        BTreeMap::new(),
+    );
+    let json = collector
+        .export_support_bundle_json("2.5.0", "ios", 999)
+        .expect("export");
+    for id in ["001e", "fe80", "192.168", "98765", "a4:83", "00008140"] {
+        assert!(!json.to_lowercase().contains(id), "{id} is left in {json}");
+    }
+    let bundle = collector.export_support_bundle("2.5.0", "ios", 999);
+    assert_eq!(bundle.entries[0].fields["udid"], "[DEVICE_1]");
+    assert_eq!(bundle.entries[0].fields["attempt"], "3");
+    assert!(
+        bundle.entries[0]
+            .message
+            .starts_with("…[DEVICE_1]: dial tcp [IP_")
+    );
+    assert!(
+        bundle.entries[1]
+            .message
+            .ends_with("chat [CHAT_1], phone [DEVICE_1]")
+    );
+    assert_eq!(bundle.app_version, "2.5.0");
+}

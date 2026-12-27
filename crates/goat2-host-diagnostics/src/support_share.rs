@@ -352,7 +352,7 @@ pub fn build_support_share(
 
 /// Fail-closed leak verifier run on final serialized UTF-8 text.
 /// Returns `true` ONLY when zero residual secret patterns, forbidden needles, credential URLs,
-/// or OS home path prefixes remain.
+/// OS home path prefixes, or device, network, chat and person ids remain.
 pub fn verify_no_residual_leaks(
     text: &str,
     forbidden_needles: &[String],
@@ -405,6 +405,9 @@ fn verify_text_no_residual_leaks(
         return false;
     }
     if redact_dynamic(text) != text {
+        return false;
+    }
+    if goat2_secret_redaction::has_identifiers(text) {
         return false;
     }
     for needle in forbidden_needles {

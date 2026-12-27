@@ -32,6 +32,8 @@ pub struct PhoneScript {
     pub paused_on_phone: bool,
     /// Operations answered with this error code.
     pub refuse: HashMap<&'static str, &'static str>,
+    /// Why the service is away, in every refusal.
+    pub disconnect_reason: Option<&'static str>,
     /// The app the phone opens web addresses with.
     pub url_handler: &'static str,
     /// Operations that get no answer until [FakeBridgePhone::release].
@@ -106,6 +108,7 @@ impl PhoneScript {
             paused: false,
             paused_on_phone: false,
             refuse: HashMap::new(),
+            disconnect_reason: None,
             url_handler: "com.example.browser",
             hold: HashSet::new(),
             requests: Vec::new(),
@@ -119,7 +122,7 @@ impl PhoneScript {
         let id = request["id"].clone();
         let op = request["op"].as_str().unwrap_or_default();
         let params = &request["params"];
-        let refuse = |code: &str| json!({ "id": id, "ok": false, "error": { "code": code, "message": format!("echo {params}"), "retryable": false } });
+        let refuse = |code: &str| json!({ "id": id, "ok": false, "error": { "code": code, "message": format!("echo {params}"), "retryable": false, "disconnectReason": self.disconnect_reason } });
         if let Some(code) = self.refuse.get(op) {
             return refuse(code);
         }

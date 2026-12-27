@@ -21,7 +21,7 @@ impl CommandEngine {
         command: PhoneCommand,
         secret_override: Option<Arc<dyn SecretProvider>>,
     ) -> CommandReceipt {
-        let target = target.into();
+        let target = target.into().fenced(&self.privacy_curtain);
         let device_id = target.device_id.as_str();
         let method = command.method_name();
 
@@ -169,9 +169,17 @@ impl CommandEngine {
             {
                 return refused(None, "emergency_stopped", json!({ "method": method }));
             }
+            if let Some(err) = state.away(device_id) {
+                return refused_by(None, method, &err);
+            }
             let Some(lock) = state.locks.get(device_id).cloned() else {
                 return refused(None, "device_not_found", json!({ "method": method }));
             };
+            if !lock.paused
+                && let Err(err) = target.check_pause()
+            {
+                return refused_by(None, method, &err);
+            }
             let active_epoch = if let Some(expected) = target.control_epoch {
                 if let Err(denied) = state.locks.validate_epoch_detailed(device_id, expected) {
                     return refused(
@@ -252,13 +260,7 @@ impl CommandEngine {
         // surfaces appearing after the last observe() never slip past in-process dispatch.
         let live_obs = match driver.peek_observation(device_id).await {
             Ok(obs) => obs,
-            Err(_) => {
-                return refused(
-                    active_snapshot,
-                    "foreground_app_unknown",
-                    json!({ "method": method, "code": "foreground_app_unknown" }),
-                );
-            }
+            Err(err) => return screen_unknown(active_snapshot, method, &err),
         };
         if live_obs.secure_screen_detected {
             let code = match command {
@@ -761,7 +763,7 @@ impl CommandEngine {
         target: impl Into<CommandTarget>,
         request: BatchActionRequest,
     ) -> BatchActionReceipt {
-        let target = target.into();
+        let target = target.into().fenced(&self.privacy_curtain);
         crate::batch::run_batch_steps(request.steps, request.stop_on_failure, |step| {
             self.execute_one(target.clone(), step)
         })

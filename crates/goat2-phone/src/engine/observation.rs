@@ -159,10 +159,7 @@ impl CommandEngine {
             ));
         }
 
-        let lifts_touch = matches!(
-            event,
-            LiveInputEvent::TouchEnd { .. } | LiveInputEvent::TouchCancel { .. }
-        );
+        let lifts_touch = event.lifts_touch();
         let is_cancel = matches!(event, LiveInputEvent::TouchCancel { .. });
 
         let (driver, platform, last_obs, call_id) = {
@@ -471,11 +468,7 @@ impl CommandEngine {
                     detail,
                 }
             }
-            Err(err) => refused(
-                None,
-                error_code_for(&err),
-                json!({ "method": method, "reason": err.to_string() }),
-            ),
+            Err(err) => refused_by(None, method, &err),
         }
     }
 }

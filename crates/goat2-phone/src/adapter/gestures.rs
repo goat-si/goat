@@ -43,6 +43,7 @@ impl Goat2PhoneAdapter {
         hold_ms: Option<u64>,
         after_cover_recheck: bool,
     ) -> Option<CommandReceipt> {
+        let target = target.fenced(&self.privacy_curtain);
         if !self.use_sidecar_for(&target.device_id).await {
             return None;
         }

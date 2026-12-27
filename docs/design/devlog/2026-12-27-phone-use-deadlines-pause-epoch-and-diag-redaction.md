@@ -1,0 +1,47 @@
+# Phone Use: bounded screen passes, pause epoch, disconnect causes and private exports
+
+## Goal
+An app that hangs never hangs GOAT Bridge. An input given before a pause never runs after the resume. A phone that is away says why.
+A problem report names no device, network, chat or person.
+
+## Baseline & Audit Evidence
+Baseline `33da927b80` (2026-12-27). Read from the code:
+
+- `DeviceControlAccessibilityService.readScreen` and `ScreenTreeExtractor.collect` asked other apps for windows and elements without
+  a limit of time. Only the number of visited elements was bounded.
+- The bridge protocol had no hold, so a long press could not turn into a drag.
+- The host's bridge fence counted pauses, but a waiting frame was compared with the control lease only
+  (`android_bridge_client.rs`, `Fence::check`). A pause and a resume in between let it out.
+- `CommandEngine` took the lease that was live when a step ran for a command that named none, so the rest of a batch went on after a
+  pause, a resume and a new claim.
+- A companion phone that left gave `control_locked` or `foreground_app_unknown`, because its lease ends with the connection.
+- `problem_report.rs` replaced secrets, paths, emails and URL parameters. Device ids, IP and MAC addresses and chat ids went out as
+  they were, and a query after a bracketed IPv6 host was kept.
+
+## Decisions
+- A pass runs on a thread of its own and is left behind at its deadline, because a call into another app cannot be interrupted. It
+  answers `deadline_exceeded` and never a part of the screen, since a part cannot be checked for codes and password fields.
+- `deadline_exceeded` of the phone becomes `ax_timeout` for an agent. The host's own `deadline_exceeded` speaks about the time left in a
+  screen cell.
+- The pause epoch is the existing count of stops plus pauses that nobody explains. The second count is kept apart, because the
+  automatic resume of an emulator must only yield to a pause somebody made.
+- A command is stamped when it comes in, before it waits for the device. The check sits where every acting sidecar call gets its
+  parameters. The refusal keeps the code `stale_control_epoch`, whose advice (claim again) is right, with `stale_pause_epoch` in the detail.
+- A finger always goes up: `TouchEnd`, `TouchCancel` and `phone.releaseHid` are not held back.
+- Disconnect causes are a closed list with fixed texts, so no words of the phone reach an agent or a log. The first cause counts.
+- Exports use numbered markers (`[DEVICE_1]`) and one numbering per report. The local log keeps the real values, because the person
+  needs them there. The scanner lives in `goat2-secret-redaction`, so the host and the mobile bundle share it.
+- Loopback addresses stay. Commit ids, versions and the ids of this app stay.
+
+## Active Branches/SHAs
+| Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
+|---|---|---|---|
+| `fix/phone-use-deadlines-pause-epoch-and-diag-redaction` | Stage-2 S2-3 | bridge app, phone engine, device host, exports | see the pull request |
+
+## Verification Proofs
+Results for the exact head are in the pull request.
+
+## Open Gaps
+1. A companion app older than this ignores `holdMs` and moves at once. Next step: none until the first release of the app.
+2. The offline report of the web client holds only what the person typed, and does not run through the scanner.
+3. NOT RUN: a physical phone. The two-part drag relies on how Android continues a stroke.

@@ -2,7 +2,8 @@
 //! pause and revoke, and the phone's notifications. No USB and no adb.
 
 use goat2_phone::{
-    CompanionDriverRegistrar, DeviceDescriptor, Orientation, PhoneGuardToggles, Platform,
+    CompanionDriverRegistrar, DeviceDescriptor, DisconnectCause, Orientation, PhoneGuardToggles,
+    Platform,
 };
 
 use super::android_bridge_client::{BridgeError, FenceLevel, FenceMark, FrameSink, FrameStream};
@@ -31,6 +32,8 @@ pub(super) struct AndroidBridges {
     toggles: Arc<PhoneGuardToggles>,
     /// The service these phones belong to, for work that outlives the call that asked for it.
     service: std::sync::OnceLock<std::sync::Weak<DeviceService>>,
+    /// Why each phone that was here is away.
+    away: StdMutex<HashMap<String, DisconnectCause>>,
     /// The replies each phone was sent, kept while it is away.
     replies: StdMutex<HashMap<String, ReplyLedger>>,
     /// One phone connects, is replaced, leaves, is unpaired or gets another control choice at a time.
@@ -47,6 +50,7 @@ impl AndroidBridges {
             registrar: StdRwLock::new(None),
             toggles: Arc::default(),
             service: std::sync::OnceLock::new(),
+            away: StdMutex::new(HashMap::new()),
             replies: StdMutex::new(HashMap::new()),
             change: AsyncMutex::new(()),
         }
@@ -72,6 +76,10 @@ impl AndroidBridges {
         self.sessions().get(device_id).cloned()
     }
 
+    fn away(&self) -> std::sync::MutexGuard<'_, HashMap<String, DisconnectCause>> {
+        self.away.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
     fn replies(&self) -> std::sync::MutexGuard<'_, HashMap<String, ReplyLedger>> {
         self.replies.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -89,7 +97,7 @@ struct CloseOnDrop(Arc<AndroidBridgeSession>);
 
 impl Drop for CloseOnDrop {
     fn drop(&mut self) {
-        self.0.close();
+        self.0.close(DisconnectCause::ClosedByHost);
     }
 }
 
@@ -132,7 +140,16 @@ fn paused_on_phone() -> DeviceError {
     )
 }
 
+/// The phone, or the service on it that a call needs, is away.
+fn away_error(cause: DisconnectCause) -> DeviceError {
+    let message = format!("{} {}", cause.message(), cause.next_step());
+    DeviceError::operation_failed("companion phone", cause.subcode(), message, true)
+}
+
 fn bridge_error(err: &BridgeError) -> DeviceError {
+    if let (Some(cause), false) = (err.cause, err.maybe_sent) {
+        return away_error(cause);
+    }
     let message = if err.maybe_sent {
         "The companion phone may have done this, but its answer did not arrive. Look at the phone before trying again."
     } else {
@@ -251,7 +268,7 @@ impl DeviceService {
                 () = &mut cancelled => {}
             }
         }
-        session.close();
+        session.close(DisconnectCause::ClosedByHost);
         // Whatever ended the connection, what the phone said before it still holds.
         if session.is_revoked() {
             self.forget_android_bridge(&id).await;
@@ -324,8 +341,9 @@ impl DeviceService {
                 return false;
             }
             if let Some(old) = bridges.sessions().insert(id.to_owned(), session.clone()) {
-                old.close();
+                old.close(DisconnectCause::Replaced);
             }
+            bridges.away().remove(id);
             guard.android_bridge_rows.retain(|d| d.id != id);
             guard.android_bridge_rows.push(row.clone());
             let key = (LOCAL_DEVICE_HOST_ID.to_owned(), id.to_owned());
@@ -374,6 +392,10 @@ impl DeviceService {
                 return;
             }
             sessions.remove(id);
+            bridges.away().insert(
+                id.to_owned(),
+                session.cause().unwrap_or(DisconnectCause::LinkDropped),
+            );
             guard.android_bridge_rows.retain(|d| d.id != id);
             guard
                 .android_control_grants
@@ -383,7 +405,8 @@ impl DeviceService {
             registrar.unregister_companion(id).await;
         }
         self.publish(true, |cur, _| cur.clone());
-        tracing::info!(device = %id, "companion phone disconnected");
+        let cause = session.cause().unwrap_or(DisconnectCause::LinkDropped);
+        tracing::info!(device = %id, cause = cause.subcode(), "companion phone disconnected");
     }
 
     /// Ends the pairing: the phone cannot connect again until a person pairs it again.
@@ -391,7 +414,7 @@ impl DeviceService {
         let _change = self.android_bridges.change.lock().await;
         // Another connection with the same pairing ends with it.
         if let Some(session) = self.android_bridges.session(id) {
-            session.close();
+            session.close(DisconnectCause::RevokedOnPhone);
         }
         self.android_bridges.replies().remove(id);
         if let Err(err) = self.android_bridges.pairings.remove(id) {
@@ -431,8 +454,9 @@ impl DeviceService {
             (session, known, removed)
         };
         if let Some(session) = session {
+            session.will_end(DisconnectCause::Unpaired);
             let _ = session.send_revoke_all().await;
-            session.close();
+            session.close(DisconnectCause::Unpaired);
         }
         if !known {
             return Err(DeviceError::not_found(LOCAL_DEVICE_HOST_ID, device_id));
@@ -478,7 +502,7 @@ impl DeviceService {
             .android_bridge_rows
             .clear();
         for session in sessions {
-            session.close();
+            session.close(DisconnectCause::ClosedByHost);
         }
     }
 
@@ -639,9 +663,14 @@ impl DeviceService {
 
     fn bridge_session(&self, device_id: &str) -> Result<Arc<AndroidBridgeSession>, DeviceError> {
         self.require_bridge_support()?;
-        self.android_bridges
-            .session(device_id)
-            .ok_or_else(|| DeviceError::not_found(LOCAL_DEVICE_HOST_ID, device_id))
+        let bridges = &self.android_bridges;
+        bridges.session(device_id).ok_or_else(|| {
+            let cause = bridges.away().get(device_id).copied();
+            cause.map_or_else(
+                || DeviceError::not_found(LOCAL_DEVICE_HOST_ID, device_id),
+                away_error,
+            )
+        })
     }
 
     /// What every notification call of an agent needs: agents may use devices in this project, the
@@ -791,7 +820,7 @@ async fn heartbeat(session: Arc<AndroidBridgeSession>) {
         match session.health().await {
             Ok(health) => note_missing(&mut missing, health.missing_services()),
             Err(err) if err.code != "busy" => {
-                session.close();
+                session.close(DisconnectCause::HeartbeatLost);
                 return;
             }
             _ => {}
@@ -803,8 +832,12 @@ async fn heartbeat(session: Arc<AndroidBridgeSession>) {
 fn note_missing(known: &mut MissingServices, now: MissingServices) {
     if *known != now {
         tracing::info!(
-            accessibility = now.accessibility.unwrap_or("connected"),
-            notifications = now.notifications.unwrap_or("connected"),
+            accessibility = now
+                .accessibility
+                .map_or("connected", DisconnectCause::subcode),
+            notifications = now
+                .notifications
+                .map_or("connected", DisconnectCause::subcode),
             "companion phone services changed"
         );
         *known = now;

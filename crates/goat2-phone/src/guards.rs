@@ -39,6 +39,7 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 
 mod auth;
 mod control;
+mod pause_fence;
 mod policy;
 mod surface_cause;
 mod surface_leak;
@@ -47,6 +48,7 @@ mod vault;
 
 pub use auth::*;
 pub use control::*;
+pub use pause_fence::PauseFence;
 pub use policy::*;
 pub(crate) use surface_cause::{
     FOREGROUND_MISMATCH_KEY, cause_of, malformed_field, security_finding_cause,

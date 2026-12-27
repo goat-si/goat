@@ -22,6 +22,7 @@ enum class ErrorCode(val wire: String, val retryable: Boolean = false) {
     PAUSED("paused"),
     REVOKED("revoked"),
     BUSY("busy", true),
+    DEADLINE_EXCEEDED("deadline_exceeded", true),
     ACCESSIBILITY_UNAVAILABLE("accessibility_unavailable", true),
     NOTIFICATION_ACCESS_UNAVAILABLE("notification_access_unavailable", true),
     NOTIFICATION_LISTENER_UNBOUND("notification_listener_unbound", true),
@@ -47,11 +48,15 @@ enum class ErrorCode(val wire: String, val retryable: Boolean = false) {
     INTERNAL("internal"),
 }
 
-/** [message] goes to the host, so it never contains text from the screen, a notification or a request. */
+/**
+ * [message] goes to the host, so it never contains text from the screen, a notification or a request. [disconnectReason] says why a
+ * service is away, in the words that health uses.
+ */
 class BridgeException(
     val code: ErrorCode,
     override val message: String,
     val retryable: Boolean = code.retryable,
+    val disconnectReason: String? = null,
 ) : Exception(message)
 
 class BridgeRequest(val id: String, val op: String, val operationId: String?, val params: JSONObject)
@@ -107,7 +112,11 @@ object BridgeWire {
         .put("ok", false)
         .put(
             "error",
-            JSONObject().put("code", error.code.wire).put("message", error.message).put("retryable", error.retryable),
+            JSONObject()
+                .put("code", error.code.wire)
+                .put("message", error.message)
+                .put("retryable", error.retryable)
+                .putOpt("disconnectReason", error.disconnectReason),
         )
         .toString()
 

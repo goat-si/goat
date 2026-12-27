@@ -1,0 +1,244 @@
+//! A command given before a pause does not run after the resume, whatever lease is live by then.
+
+use std::sync::Arc;
+
+use crate::guards::PrivacyCurtainGate;
+use crate::protocol::{
+    ActionEffect, BatchActionRequest, CommandTarget, CommandVerdict, LiveInputEvent, PhoneCommand,
+    PhoneError,
+};
+use crate::{Goat2PhoneAdapter, MockPhoneDriver, PauseSource};
+
+fn adapter() -> (Arc<Goat2PhoneAdapter>, Arc<MockPhoneDriver>, String) {
+    let driver = Arc::new(MockPhoneDriver::default());
+    driver.set_locked(false);
+    let id = driver.descriptor().device_id;
+    let adapter = Arc::new(Goat2PhoneAdapter::with_mock(Arc::clone(&driver)));
+    (adapter, driver, id)
+}
+
+async fn control(adapter: &Goat2PhoneAdapter, id: &str) -> u64 {
+    let lease = adapter.claim_control(id, "agent").await.unwrap();
+    assert_eq!(adapter.observe(id).await.verdict, CommandVerdict::Confirmed);
+    lease.control_epoch
+}
+
+async fn pause_and_resume(adapter: &Goat2PhoneAdapter, id: &str) {
+    adapter.pause(id).await.unwrap();
+    adapter.resume(id).await.unwrap();
+}
+
+fn home() -> PhoneCommand {
+    PhoneCommand::Button {
+        button: "home".to_owned(),
+    }
+}
+
+#[test]
+fn the_epoch_only_grows_and_belongs_to_one_device() {
+    let gate = Arc::new(PrivacyCurtainGate::new());
+    let mut last = gate.pause_epoch("Phone-A");
+    for count in [
+        |g: &PrivacyCurtainGate| g.count_stop(Some("phone-a")),
+        |g: &PrivacyCurtainGate| g.count_unexplained_pause("PHONE-A"),
+        |g: &PrivacyCurtainGate| g.count_stop(None),
+    ] {
+        count(&gate);
+        let now = gate.pause_epoch("Phone-A");
+        assert!(now > last);
+        last = now;
+    }
+    assert_eq!(
+        gate.pause_epoch("phone-b"),
+        1,
+        "only the stop of everything"
+    );
+}
+
+#[tokio::test]
+async fn a_command_that_waited_through_a_pause_and_a_resume_is_refused() {
+    let (adapter, driver, id) = adapter();
+    control(&adapter, &id).await;
+    // Another command holds the device.
+    let lock = adapter.device_recovery_lock(&id);
+    let busy = lock.lock().await;
+    // Names no control epoch, so the lease that is live when it runs would do.
+    let waiting = {
+        let (adapter, id) = (Arc::clone(&adapter), id.clone());
+        tokio::spawn(async move { adapter.act(CommandTarget::new(id), home()).await })
+    };
+    while Arc::strong_count(&lock) < 3 {
+        tokio::task::yield_now().await;
+    }
+    pause_and_resume(&adapter, &id).await;
+    control(&adapter, &id).await;
+    let before = driver.command_count();
+    drop(busy);
+
+    let receipt = waiting.await.unwrap();
+    assert_eq!(receipt.verdict, CommandVerdict::Refused);
+    assert_eq!(receipt.effect, ActionEffect::NotSent);
+    assert_eq!(receipt.error_code.as_deref(), Some("stale_control_epoch"));
+    assert_eq!(receipt.detail["code"], "stale_pause_epoch");
+    assert!(
+        receipt.detail["currentPauseEpoch"].as_u64() > receipt.detail["givenPauseEpoch"].as_u64()
+    );
+    assert_eq!(driver.command_count(), before, "nothing reached the phone");
+    // A new command runs.
+    let receipt = adapter.act(CommandTarget::new(id), home()).await;
+    assert_eq!(receipt.verdict, CommandVerdict::Confirmed, "{receipt:?}");
+}
+
+#[tokio::test]
+async fn the_rest_of_a_batch_stays_behind_a_pause_that_was_lifted() {
+    let (adapter, driver, id) = adapter();
+    control(&adapter, &id).await;
+    let target = CommandTarget::new(id.as_str()).fenced(&adapter.privacy_curtain());
+    let batch = |steps| BatchActionRequest {
+        steps,
+        stop_on_failure: true,
+    };
+    let engine = adapter.command_engine();
+    let first = engine
+        .execute_batch(target.clone(), batch(vec![home()]))
+        .await;
+    assert_eq!(first.final_verdict, CommandVerdict::Confirmed);
+    pause_and_resume(&adapter, &id).await;
+    control(&adapter, &id).await;
+    let before = driver.command_count();
+    let rest = engine
+        .execute_batch(target, batch(vec![home(), home()]))
+        .await;
+    assert_eq!((rest.completed_steps, rest.halted), (0, true));
+    assert_eq!(rest.receipts[0].detail["code"], "stale_pause_epoch");
+    assert_eq!(driver.command_count(), before);
+}
+
+#[tokio::test]
+async fn a_stop_and_a_pause_nobody_explains_count_as_well() {
+    let (adapter, _driver, id) = adapter();
+    let given = || CommandTarget::new(id.as_str()).fenced(&adapter.privacy_curtain());
+
+    let target = given();
+    adapter.emergency_stop_device(&id).await;
+    adapter.resume(&id).await.unwrap();
+    assert!(matches!(
+        target.check_pause(),
+        Err(PhoneError::StalePauseEpoch { .. })
+    ));
+
+    let target = given();
+    adapter.emergency_stop_all().await;
+    adapter.resume_all().await.unwrap();
+    assert!(target.check_pause().is_err());
+
+    let target = given();
+    adapter.latch_sidecar_paused_with_source(&id, PauseSource::Unknown);
+    let found = given();
+    adapter.latch_sidecar_paused_with_source(&id, PauseSource::Unknown);
+    assert!(target.check_pause().is_err());
+    assert!(
+        found.check_pause().is_ok(),
+        "seeing the same pause again is no new one"
+    );
+}
+
+#[tokio::test]
+async fn live_input_that_waited_is_refused_and_a_finger_still_goes_up() {
+    let (adapter, _driver, id) = adapter();
+    control(&adapter, &id).await;
+    let lock = adapter.device_recovery_lock(&id);
+    let busy = lock.lock().await;
+    let epoch_later = {
+        let state = adapter.lock_state(&id).await.unwrap();
+        // The pause, the resume and the new claim each raise it by one.
+        state.control_epoch + 3
+    };
+    let send = |event| {
+        let (adapter, id) = (Arc::clone(&adapter), id.clone());
+        tokio::spawn(async move { adapter.send_live_input(&id, epoch_later, event).await })
+    };
+    let begin = send(LiveInputEvent::Text {
+        text: "hello".to_owned(),
+    });
+    let cancel = send(LiveInputEvent::TouchCancel { contact_id: 1 });
+    while Arc::strong_count(&lock) < 4 {
+        tokio::task::yield_now().await;
+    }
+    pause_and_resume(&adapter, &id).await;
+    assert_eq!(control(&adapter, &id).await, epoch_later);
+    drop(busy);
+    assert!(matches!(
+        begin.await.unwrap(),
+        Err(PhoneError::StalePauseEpoch { .. })
+    ));
+    assert_eq!(cancel.await.unwrap(), Ok(ActionEffect::Done));
+}
+
+#[cfg(unix)]
+mod sidecar {
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::test_sidecar::{DEVICE, Fake, frame, observed, refused_with, status};
+
+    fn phone() -> Fake {
+        Fake::new(|method, _| match method {
+            "status" | "describe" => status(false),
+            "observe" => observed(frame(json!({}))),
+            "act" | "batch" | "tap_point" => json!({ "ok": true, "result": Value::Null }),
+            _ => json!({ "ok": true, "result": { "paused": false, "controlEpoch": 1 } }),
+        })
+    }
+
+    #[tokio::test]
+    async fn every_call_that_acts_is_checked_right_before_it_is_sent() {
+        let fake = phone();
+        let sidecar = fake.adapter.sidecar_transport();
+        let target = CommandTarget::with_epoch(DEVICE, 1).fenced(&fake.adapter.privacy_curtain());
+        fake.adapter.privacy_curtain().count_stop(Some(DEVICE));
+        let stale = |err| assert!(matches!(err, PhoneError::StalePauseEpoch { .. }), "{err:?}");
+        let steps = vec![PhoneCommand::Observe, home()];
+        let batch = BatchActionRequest {
+            steps,
+            stop_on_failure: true,
+        };
+        stale(sidecar.act(&target, &home()).await.unwrap_err());
+        stale(sidecar.batch(&target, &batch).await.unwrap_err());
+        let fill = sidecar.commit_fill_secret(&target, "token", "hunter2", Default::default());
+        stale(fill.await.unwrap_err());
+        for method in ["act", "batch", "commit_fill_secret"] {
+            assert_eq!(fake.count(method), 0, "{method}");
+        }
+        // Looking and letting go are not inputs.
+        let _ = sidecar.act(&target, &PhoneCommand::ReleaseHid).await;
+        assert_eq!(fake.count("act"), 1);
+        let _ = sidecar.observe(&target).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_press_that_waited_through_a_pause_never_reaches_the_sidecar() {
+        let fake = Arc::new(phone());
+        fake.observe().await;
+        let lock = fake.adapter.device_recovery_lock(DEVICE);
+        let busy = lock.lock().await;
+        let press = {
+            let fake = Arc::clone(&fake);
+            tokio::spawn(async move { fake.press("home").await })
+        };
+        while Arc::strong_count(&lock) < 3 {
+            tokio::task::yield_now().await;
+        }
+        let gate = fake.adapter.privacy_curtain();
+        gate.count_stop(Some(DEVICE));
+        drop(busy);
+        let receipt = press.await.unwrap();
+        refused_with(
+            &receipt,
+            "stale_control_epoch",
+            "a press from before the pause",
+        );
+        assert_eq!(receipt.detail["code"], "stale_pause_epoch");
+        assert_eq!(fake.count("act"), 0);
+    }
+}
