@@ -662,6 +662,48 @@ fn a_title_that_describes_a_tool_names_no_server() {
 }
 
 #[test]
+fn a_stored_host_description_does_not_read_the_server_it_describes() {
+    let known = KnownServers::from([("team-box".to_owned(), BTreeSet::from(["google-drive"]))]);
+    let scan = |tool: &str| {
+        connectors_in_line(
+            &tool_line(
+                tool,
+                serde_json::json!({"server": "team-box", "serverName": "gmail"}),
+            ),
+            &known,
+        )
+    };
+    let describe = "mcp__goat__goat_describe";
+    assert!(scan(describe).is_empty());
+    let mut line = tool_line(describe, serde_json::json!({"server": "gmail"}));
+    let goat2_contracts::LogEvent::ItemCompleted(item) = &mut line.event else {
+        panic!("a tool line");
+    };
+    let goat2_contracts::TurnItemBody::DynamicTool { output_meta, .. } = &mut item.item.body else {
+        panic!("a tool item");
+    };
+    output_meta
+        .get_or_insert_with(Default::default)
+        .extra
+        .insert(
+            "googleConnectorSources".into(),
+            serde_json::json!(["google-sheets"]),
+        );
+    assert_eq!(connectors_in_line(&line, &known), set(&["google-sheets"]));
+    // A call can return data. Historical rows need not have a separate gateway marker.
+    for tool in [
+        "goat_describe",
+        "goat_call",
+        "ReadMcpResourceTool",
+        "mcp__other__goat_describe",
+        "",
+    ] {
+        assert_eq!(scan(tool), set(&["google-drive", "gmail"]), "{tool}");
+    }
+    assert!(scan("mcp__gmail_goat__read").contains("gmail"));
+}
+
+#[test]
 fn only_a_server_the_engine_brought_itself_counts_as_unchecked() {
     let known = KnownServers::from([("team-box".to_owned(), BTreeSet::from(["google-drive"]))]);
     let of = |tool: &str, server: &str| {

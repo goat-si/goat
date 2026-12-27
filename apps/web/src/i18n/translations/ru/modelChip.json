@@ -19,6 +19,8 @@
   "modelChip.effort.ultrafast": "Сверхбыстрый",
   "modelChip.effort.xhigh": "Очень высокий",
   "modelChip.error.changeFailed": "Не удалось сменить модель.",
+  "modelChip.error.workspaceBlocked": "Модель не изменилась. Этот аккаунт не может получать данные Google Workspace. Новый чат откроется без этой истории.",
+  "modelChip.error.workspaceConsent": "Модель не изменилась. Для передачи данных Google Workspace этому аккаунту нужно согласие. Новый чат откроется без этой истории.",
   "modelChip.noReasoning": "У этой модели нет уровней рассуждения",
   "modelChip.off": "Выкл",
   "modelChip.on": "Вкл",

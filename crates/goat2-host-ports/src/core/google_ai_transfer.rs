@@ -59,8 +59,8 @@ impl TransferRefusal {
     pub fn message(&self) -> String {
         match self {
             Self::Blocked { .. } => "This AI account cannot receive Google Workspace data. Choose another provider for this chat.".into(),
-            Self::ConsentRequired { .. } => "Allow Google Workspace data for this AI account in Settings > Connectors, then try again.".into(),
-            Self::FingerprintStale => "The AI account, plan or key changed since you allowed Google Workspace data. Review it in Settings > Connectors, then try again.".into(),
+            Self::ConsentRequired { .. } => "This AI account needs permission to receive Google Workspace data. Review App Connections or open a new chat without this history.".into(),
+            Self::FingerprintStale => "The AI account, plan or key changed since you allowed Google Workspace data. Review App Connections or open a new chat without this history.".into(),
             Self::Unavailable => "GOAT could not check whether Google Workspace data may go to this AI account. Try again.".into(),
         }
     }
@@ -469,6 +469,33 @@ pub fn workspace_data_event(connectors: &WorkspaceSet, history_checked: bool) ->
     })
 }
 
+type DeliveryTime = chrono::DateTime<chrono::Utc>;
+
+/// Only compare times assigned by this host. A checkpoint, a gap, a missing timestamp
+/// or a clock reversal makes the whole log unsuitable for excluding later calls.
+fn delivery_times(lines: &[goat2_contracts::LogLine]) -> Option<Vec<DeliveryTime>> {
+    if !matches!(lines.first()?.event, LogEvent::ThreadCreated(_)) {
+        return None;
+    }
+    let mut times = Vec::with_capacity(lines.len());
+    let mut runs = BTreeSet::new();
+    for (i, line) in lines.iter().enumerate() {
+        match &line.event {
+            LogEvent::Checkpoint(_) => return None,
+            LogEvent::RunStarted(run) if !runs.insert(run.run_id.as_str()) => return None,
+            _ => {}
+        }
+        let at = chrono::DateTime::parse_from_rfc3339(&line.at)
+            .ok()?
+            .to_utc();
+        if line.seq != i as u64 + 1 || times.last().is_some_and(|prev| *prev > at) {
+            return None;
+        }
+        times.push(at);
+    }
+    Some(times)
+}
+
 /// Looks through a thread older than the recorded set, with the threads its content came from.
 pub fn scan_workspace_data(
     store: &dyn ThreadStore,
@@ -477,42 +504,107 @@ pub fn scan_workspace_data(
     id: &ThreadId,
 ) -> Result<WorkspaceSet, TaintUnavailable> {
     let mut found = WorkspaceSet::new();
+    // A later delivery may carry more data from the same sender. Visit the widest
+    // boundary first so cycles and repeated messages don't rescan a sender's log.
     let mut seen = BTreeSet::new();
-    let mut waiting = vec![id.clone()];
-    while let Some(id) = waiting.pop() {
-        if !seen.insert(id.as_str().to_owned()) {
+    let all = DeliveryTime::MAX_UTC;
+    let mut waiting = std::collections::BinaryHeap::from([(all, id.as_str().to_owned())]);
+    while let Some((through, key)) = waiting.pop() {
+        if !seen.insert(key.clone()) {
             continue;
         }
+        let id = ThreadId::from(key.as_str());
         let Some(card) = store.card(&id) else {
             continue;
         };
         let recorded = store
             .fold(&id)
             .and_then(|fold| fold.google_workspace_connectors);
-        if let Some(recorded) = recorded {
-            found.extend(recorded);
+        if let Some(recorded) = &recorded
+            && (through == all || recorded.is_empty())
+        {
+            found.extend(recorded.iter().cloned());
             continue;
         }
         // Calls the gateway let through before this policy, whatever is left of their rows.
         let called = connectors.map(|svc| svc.google_access.called_by(&id));
         found.extend(called.into_iter().flatten().map(str::to_owned));
         let lines = store.read_after(&id, 0).map_err(|_| TaintUnavailable)?;
-        for line in &lines {
+        let times = delivery_times(&lines).filter(|times| times[0] <= through);
+        // A whole-history scan cache has no timestamp for individual sources. Only
+        // narrow it for a legacy sender with no earlier runs or inherited history,
+        // and only for calls observed before the cache was written. Explicit access
+        // notes, initial sets and gateway audit records remain authoritative.
+        let isolated = card.parent.is_none()
+            && card.side_chat_of.is_none()
+            && card.forked_from.is_none()
+            && times.as_ref().is_some_and(|times| {
+                lines.iter().zip(times).all(|(line, at)| match &line.event {
+                    LogEvent::ChildReported(_) => false,
+                    LogEvent::InputAccepted(input) => input.sender_thread_id.is_none(),
+                    LogEvent::RunStarted(_) | LogEvent::ItemCompleted(_) => *at > through,
+                    _ => true,
+                })
+            });
+        let mut later_runs = BTreeSet::new();
+        let mut later_sources = WorkspaceSet::new();
+        let mut explained = WorkspaceSet::new();
+        for (i, line) in lines.iter().enumerate() {
+            let at = times.as_ref().map(|times| times[i]);
+            if at.is_some_and(|at| at > through) {
+                match &line.event {
+                    LogEvent::RunStarted(run) => {
+                        later_runs.insert(run.run_id.as_str());
+                    }
+                    // A completion time alone is insufficient: a running tool may
+                    // already have supplied data when the message was delivered.
+                    LogEvent::ItemCompleted(item) if later_runs.contains(item.run_id.as_str()) => {
+                        if isolated {
+                            later_sources.extend(connectors_in_line(line, known));
+                        }
+                        continue;
+                    }
+                    LogEvent::GoogleWorkspaceData(note) if isolated && note.history_checked => {
+                        for source in &note.connectors {
+                            if later_sources.contains(source) {
+                                explained.insert(source.clone());
+                            } else {
+                                found.insert(source.clone());
+                            }
+                        }
+                        continue;
+                    }
+                    LogEvent::InputAccepted(_) => continue,
+                    _ => {}
+                }
+            }
             found.extend(connectors_in_line(line, known));
             // Content that came from another thread leaves no tool call here.
             match &line.event {
                 LogEvent::ChildReported(report) => {
-                    waiting.push(report.child_thread_id.clone());
+                    waiting.push((through, report.child_thread_id.as_str().to_owned()));
                 }
                 LogEvent::InputAccepted(input) => {
-                    waiting.extend(input.sender_thread_id.clone());
+                    if let Some(sender) = &input.sender_thread_id {
+                        waiting.push((through.min(at.unwrap_or(all)), sender.as_str().to_owned()));
+                    }
                 }
                 _ => {}
             }
         }
-        waiting.extend(card.forked_from.map(|from| from.thread_id));
-        waiting.extend(card.side_chat_of);
-        waiting.extend(card.parent.map(|parent| parent.thread_id));
+        if let Some(recorded) = recorded {
+            found.extend(recorded.into_iter().filter(|s| !explained.contains(s)));
+        }
+        for source in [
+            card.forked_from.map(|from| from.thread_id),
+            card.side_chat_of,
+            card.parent.map(|parent| parent.thread_id),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            waiting.push((through, source.as_str().to_owned()));
+        }
     }
     Ok(found)
 }

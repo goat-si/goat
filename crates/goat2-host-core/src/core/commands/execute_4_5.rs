@@ -501,6 +501,17 @@ pub(super) async fn execute_5(
                 )
                 .into());
             }
+            // Same-provider changes and unstarted threads can bypass SwitchProvider. Check
+            // before persisting any part of this pick, including a bundled interaction mode.
+            // The actor and the send gate still recheck at the point of use.
+            if let Some(selection) = &model_selection
+                && store
+                    .card(&thread_id)
+                    .is_some_and(|card| card.engine.model_selection != *selection)
+                && let Some(refusal) = host.thread_transfer_refusal(&thread_id, selection)
+            {
+                return Err(Refused::from(goat2_contracts::CommandError::from(refusal)));
+            }
             if let Some(bot) = crate::bot::registry::primary_bot_of_thread(host, &thread_id) {
                 if bot.archived_at.is_some() {
                     return Err(command_error(

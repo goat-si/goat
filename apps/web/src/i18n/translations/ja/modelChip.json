@@ -19,6 +19,8 @@
   "modelChip.effort.ultrafast": "超高速",
   "modelChip.effort.xhigh": "最高",
   "modelChip.error.changeFailed": "モデルを変更できませんでした。",
+  "modelChip.error.workspaceBlocked": "モデルは変更されませんでした。このアカウントでは Google Workspace のデータを受け取れません。新しいチャットにはこの履歴は引き継がれません。",
+  "modelChip.error.workspaceConsent": "モデルは変更されませんでした。このアカウントに Google Workspace のデータを送るには同意が必要です。新しいチャットにはこの履歴は引き継がれません。",
   "modelChip.noReasoning": "このモデルには推論レベルがありません",
   "modelChip.off": "オフ",
   "modelChip.on": "オン",

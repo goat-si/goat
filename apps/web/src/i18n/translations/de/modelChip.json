@@ -19,6 +19,8 @@
   "modelChip.effort.ultrafast": "Ultraschnell",
   "modelChip.effort.xhigh": "Extrahoch",
   "modelChip.error.changeFailed": "Das Modell konnte nicht geändert werden.",
+  "modelChip.error.workspaceBlocked": "Modell unverändert. Dieses Konto kann keine Google Workspace-Daten empfangen. Ein neuer Chat übernimmt diesen Verlauf nicht.",
+  "modelChip.error.workspaceConsent": "Modell unverändert. Dieses Konto benötigt Ihre Zustimmung zum Empfang von Google Workspace-Daten. Ein neuer Chat übernimmt diesen Verlauf nicht.",
   "modelChip.noReasoning": "Dieses Modell hat keine Denkstufen",
   "modelChip.off": "Aus",
   "modelChip.on": "Ein",

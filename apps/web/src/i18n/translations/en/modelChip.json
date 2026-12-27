@@ -19,6 +19,8 @@
   "modelChip.effort.ultrafast": "Ultrafast",
   "modelChip.effort.xhigh": "Extra high",
   "modelChip.error.changeFailed": "Could not change the model.",
+  "modelChip.error.workspaceBlocked": "Model unchanged. This account cannot receive Google Workspace data. New chat opens without this history.",
+  "modelChip.error.workspaceConsent": "Model unchanged. This account needs permission to receive Google Workspace data. New chat opens without this history.",
   "modelChip.noReasoning": "This model has no reasoning levels",
   "modelChip.off": "Off",
   "modelChip.on": "On",

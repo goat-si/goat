@@ -19,6 +19,8 @@
   "modelChip.effort.ultrafast": "Ultrarapide",
   "modelChip.effort.xhigh": "Très élevé",
   "modelChip.error.changeFailed": "Impossible de changer le modèle.",
+  "modelChip.error.workspaceBlocked": "Modèle inchangé. Ce compte ne peut pas recevoir de données Google Workspace. Une nouvelle discussion s’ouvre sans cet historique.",
+  "modelChip.error.workspaceConsent": "Modèle inchangé. Ce compte doit avoir votre accord pour recevoir des données Google Workspace. Une nouvelle discussion s’ouvre sans cet historique.",
   "modelChip.noReasoning": "Ce modèle n’a pas de niveaux de raisonnement",
   "modelChip.off": "Non",
   "modelChip.on": "Oui",

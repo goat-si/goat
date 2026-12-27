@@ -117,6 +117,44 @@ pub(crate) fn consent(host: &Host, connector: &str, on: bool) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn same_provider_pick_is_checked_before_updating_the_thread() {
+    let r = rig(None).await;
+    let id = thread(&r.host, "thr_pick", &["google-drive"], None);
+    let original = r.host.inner.store.card(&id).unwrap().engine.model_selection;
+    let pick = |key: &str| {
+        serde_json::from_value(serde_json::json!({
+            "type": "change_thread", "reqId": key, "clientRequestId": key, "threadId": id,
+            "modelSelection": {"instanceId": "codex", "model": "gpt-6.1-sol"}
+        }))
+        .unwrap()
+    };
+    assert_ne!(original.model, "gpt-6.1-sol");
+    let error = r.host.command(pick("denied")).await.unwrap_err();
+    assert_eq!(error.reason, "google_ai_transfer_consent_required");
+    assert_eq!(
+        r.host.inner.store.card(&id).unwrap().engine.model_selection,
+        original
+    );
+    assert_eq!(session_starts(&r.fake, &id), 0);
+
+    consent(&r.host, "google-drive", true);
+    r.host.command(pick("allowed")).await.unwrap();
+    assert_eq!(
+        r.host
+            .inner
+            .store
+            .card(&id)
+            .unwrap()
+            .engine
+            .model_selection
+            .model,
+        "gpt-6.1-sol"
+    );
+    assert!(r.fake.turn_texts(&id).is_empty());
+    r.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_ordinary_chat_runs_and_a_workspace_chat_waits_for_consent() {
     let r = rig(None).await;
     let plain = thread(&r.host, "thr_plain", &[], None);
@@ -307,6 +345,15 @@ async fn a_steer_and_a_model_switch_are_checked_too() {
         .await
         .unwrap_err();
         assert_eq!(refused.code, Reason::NotAllowed);
+        assert_eq!(
+            refused.details,
+            Some(serde_json::json!({"googleAiTransfer": "google_ai_transfer_consent_required"}))
+        );
+        assert_ne!(
+            r.host.inner.store.card(&id).unwrap().engine.model_selection,
+            selection
+        );
+        assert_eq!(r.fake.turn_texts(&id).len(), 1);
     }
     r.host.shutdown().await;
 }

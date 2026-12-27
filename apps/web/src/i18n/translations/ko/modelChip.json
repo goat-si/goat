@@ -19,6 +19,8 @@
   "modelChip.effort.ultrafast": "초고속",
   "modelChip.effort.xhigh": "매우 높음",
   "modelChip.error.changeFailed": "모델을 변경할 수 없어요.",
+  "modelChip.error.workspaceBlocked": "모델을 변경하지 못했습니다. 이 계정은 Google Workspace 데이터를 받을 수 없습니다. 새 대화를 열면 이 대화 기록은 옮겨지지 않습니다.",
+  "modelChip.error.workspaceConsent": "모델을 변경하지 못했습니다. 이 계정으로 Google Workspace 데이터를 보내려면 동의가 필요합니다. 새 대화를 열면 이 대화 기록은 옮겨지지 않습니다.",
   "modelChip.noReasoning": "이 모델은 추론 단계가 없습니다",
   "modelChip.off": "끔",
   "modelChip.on": "켬",

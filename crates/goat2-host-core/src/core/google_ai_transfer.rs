@@ -13,7 +13,7 @@ use super::Host;
 use super::workspace_taint::WorkspaceSet;
 
 /// The reason of a turn the policy stopped at the provider write.
-pub(crate) const REFUSED_AT_SEND: &str = "Google Workspace data is no longer allowed for this AI account. Review it in Settings > Connectors, then try again.";
+pub(crate) const REFUSED_AT_SEND: &str = "Google Workspace data is no longer allowed for this AI account. Review App Connections or open a new chat without this history.";
 
 fn unnamed_model(receiver: &str) -> ModelSelection {
     ModelSelection {

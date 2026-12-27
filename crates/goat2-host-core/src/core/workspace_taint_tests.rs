@@ -40,6 +40,10 @@ fn thread(host: &Host, id: &str, edit: impl FnOnce(&mut ThreadCreated)) -> Threa
 
 /// One finished tool call, as an engine stored it before this feature.
 fn tool_call(host: &Host, id: &ThreadId, tool: &str) {
+    host.append(id, tool_events(id, tool)).unwrap();
+}
+
+fn tool_events(id: &ThreadId, tool: &str) -> Vec<LogEvent> {
     let run = format!("run_{}", id.as_str());
     let line: LogEvent = serde_json::from_value(serde_json::json!({
         "type": "item.completed", "runId": run,
@@ -52,19 +56,15 @@ fn tool_call(host: &Host, id: &ThreadId, tool: &str) {
         }
     }))
     .unwrap();
-    host.append(
-        id,
-        vec![
-            LogEvent::RunStarted(RunStarted {
-                run_id: RunId::from(run.as_str()),
-                input_ids: Vec::new(),
-                generation: 1,
-                engine_ref: None,
-            }),
-            line,
-        ],
-    )
-    .unwrap();
+    vec![
+        LogEvent::RunStarted(RunStarted {
+            run_id: RunId::from(run.as_str()),
+            input_ids: Vec::new(),
+            generation: 1,
+            engine_ref: None,
+        }),
+        line,
+    ]
 }
 
 fn lines(host: &Host, id: &ThreadId) -> usize {
@@ -140,6 +140,65 @@ fn a_new_thread_starts_empty_grows_and_survives_a_clear_and_a_restart() {
         fold.google_workspace_connectors,
         Some(vec!["gmail".to_owned(), "google-docs".to_owned()])
     );
+}
+
+#[test]
+fn legacy_delivery_only_carries_data_available_to_the_sender_then() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = LaneAStore::open(dir.path()).unwrap().0;
+    let log = store.raw_store();
+    let at = |second: u8| format!("2026-12-23T00:00:{second:02}Z");
+    let make = |name: &str| {
+        let id = ThreadId::from(name);
+        log.create_thread_at(Some(id.clone()), created(), &at(0))
+            .unwrap();
+        id
+    };
+    let deliver = |from: &ThreadId, to: &ThreadId, second: u8| {
+        let key = format!("in_{second}");
+        let event: LogEvent = serde_json::from_value(serde_json::json!({
+            "type": "input.accepted", "inputId": key, "clientRequestId": key,
+            "from": {"kind": "system"}, "mode": "followup", "text": "ready",
+            "senderThreadId": from, "createdBy": "agent", "creationSource": "mcp"
+        }))
+        .unwrap();
+        log.append_at(to, vec![event], &at(second)).unwrap();
+    };
+    let scan = |id| scan_workspace_data(&store, &KnownServers::default(), None, id);
+    let drive = set(&["google-drive"]);
+    let call = |id| tool_events(id, "mcp__google-drive_goat__get_file_metadata");
+    let a = make("thr_a");
+    let b = make("thr_b");
+    let c = make("thr_c");
+    let d = make("thr_d");
+    deliver(&a, &b, 1);
+    deliver(&b, &c, 2);
+    log.append_at(&a, call(&a), &at(3)).unwrap();
+    assert_eq!(scan(&c), Ok(set(&[])));
+    assert_eq!(scan(&a), Ok(drive.clone()));
+    log.append_at(&a, vec![workspace_data_event(&drive, true)], &at(4))
+        .unwrap();
+    assert_eq!(scan(&c), Ok(set(&[])), "sender scanned first");
+    deliver(&a, &b, 5);
+    deliver(&b, &d, 6);
+    assert_eq!(scan(&c), Ok(set(&[])), "later input at an intermediate hop");
+    assert_eq!(scan(&d), Ok(drive.clone()), "widest of two deliveries");
+    assert_eq!(scan(&a), Ok(drive.clone()), "sender cache untouched");
+
+    let early = make("thr_early");
+    let receiver = make("thr_receiver");
+    let mut events = call(&early);
+    let completed = events.pop().unwrap();
+    log.append_at(&early, events, &at(1)).unwrap();
+    deliver(&early, &receiver, 2);
+    log.append_at(&early, vec![completed], &at(3)).unwrap();
+    assert_eq!(scan(&receiver), Ok(drive.clone()), "run spans delivery");
+    let tied = make("thr_tied");
+    deliver(&a, &tied, 3);
+    assert_eq!(scan(&tied), Ok(drive.clone()), "equal time is ambiguous");
+    log.append_at(&a, vec![workspace_data_event(&drive, false)], &at(7))
+        .unwrap();
+    assert_eq!(scan(&c), Ok(drive), "explicit marker is authoritative");
 }
 
 #[test]

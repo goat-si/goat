@@ -6,7 +6,7 @@ import { HostErrorText } from "../i18n/HostErrorText";
 // (ComposerEffortPopover.tsx). A provider that needs you offers its sign-in in place of its list (principle 8: pickers
 // pick; the flow continues in Settings > Providers). The choice applies from the thread's next turn through
 // change_thread (docs/part2/provider-wire.md); a composer without a thread yet keeps it for start_thread.
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useClient } from "../host/HostProvider.tsx";
 import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
 import { resolveModelShortName } from "@goat2/client/model-short-name";
@@ -53,6 +53,20 @@ export function useModelChangePending(threadId: string | null | undefined): bool
     () => modelChangePending(threadId), () => false);
 }
 
+type SwitchError = { readonly message?: string; readonly reason?: string; readonly details?: unknown };
+
+function workspaceRefusal(error?: SwitchError): "blocked" | "consent" | null {
+  const details = error?.details;
+  const code = details && typeof details === "object" && "googleAiTransfer" in details
+    ? details.googleAiTransfer : error?.reason;
+  switch (code) {
+    case "google_ai_transfer_blocked": return "blocked";
+    case "google_ai_transfer_consent_required":
+    case "google_ai_transfer_fingerprint_stale": return "consent";
+    default: return null;
+  }
+}
+
 /**
  * Queued model change helper shared by thread and bot pickers. Changes go out one at a time in order. The latest pick
  * shows until every queued change has its answer and the card/profile reports it, so a second pick builds on the first
@@ -61,26 +75,32 @@ export function useModelChangePending(threadId: string | null | undefined): bool
 function useQueuedModelChange(
   queueKey: string | null,
   current: Selection | undefined,
-  send: ((selection: Selection) => Promise<{ readonly ok: boolean; readonly applied?: Selection | undefined; readonly error?: { readonly message?: string } }>) | null,
+  send: ((selection: Selection) => Promise<{ readonly ok: boolean; readonly applied?: Selection | undefined; readonly error?: SwitchError }>) | null,
+  onAccepted?: (selection: Selection) => void,
 ) {
   // The pick and its error belong to one queue. Another queueKey starts a new epoch during render, so the new queue shows
   // neither, and an answer that arrives for an earlier epoch (even after switching back to the same key) is dropped.
-  const [queued, setQueued] = useState<{ readonly key: string | null; readonly epoch: number; readonly pending: Selection | null; readonly error: string | null }>(
+  const [queued, setQueued] = useState<{ readonly key: string | null; readonly epoch: number; readonly pending: Selection | null; readonly error: SwitchError | null }>(
     () => ({ key: queueKey, epoch: 0, pending: null, error: null }),
   );
   const fresh = queued.key === queueKey ? queued : { key: queueKey, epoch: queued.epoch + 1, pending: null, error: null };
   if (fresh !== queued) setQueued(fresh);
   const { epoch, pending, error } = fresh;
   const latest = useRef(0);
+  // A late acknowledgement must not overwrite another chat's saved model.
+  useLayoutEffect(() => () => { latest.current++; }, [queueKey]);
   const change = queueKey === null || send === null ? null : (selection: Selection) => {
     setQueued((s) => (s.epoch === epoch ? { ...s, pending: selection, error: null } : s));
     const mine = ++latest.current;
-    const settle = (patch: { readonly pending?: Selection; readonly error: string | null } | { readonly pending: null; readonly error: string }) =>
+    const settle = (patch: { readonly pending?: Selection; readonly error: null } | { readonly pending: null; readonly error: SwitchError }) =>
       setQueued((s) => (s.epoch === epoch && mine === latest.current ? { ...s, ...patch } : s));
     const next = (inflight.get(queueKey) ?? Promise.resolve(true)).then(async (tookSoFar) => {
       const r = await send(selection);
-      if (!r.ok) settle({ pending: null, error: r.error?.message ?? webT("modelChip.error.changeFailed") });
-      else settle(r.applied ? { pending: r.applied, error: null } : { error: null });
+      if (!r.ok) settle({ pending: null, error: r.error ?? {} });
+      else {
+        settle(r.applied ? { pending: r.applied, error: null } : { error: null });
+        if (mine === latest.current) onAccepted?.(r.applied ?? selection);
+      }
       return tookSoFar && r.ok;
     });
     inflight.set(queueKey, next);
@@ -92,11 +112,15 @@ function useQueuedModelChange(
   // The queued pick matches the card and nothing is still in flight: drop it during render (the pending hook above
   // re-renders when inflight changes). Same committed state as the effect that used to clear it after paint.
   if (pending && current && modelSelectionsEqual(pending, current) && !(queueKey && inflight.has(queueKey))) setQueued((s) => (s.epoch === epoch ? { ...s, pending: null } : s));
-  return { change, error, selection: pending ?? current ?? null, applying };
+  return {
+    change, selection: pending ?? current ?? null, applying,
+    error: error ? error.message ?? webT("modelChip.error.changeFailed") : null,
+    workspaceRefusal: error ? workspaceRefusal(error) : null,
+  };
 }
 
 /** change_thread on a thread (null when none); on another machine a lost answer is retried with the same key. */
-export function useThreadModelChange(threadId: string | null, current?: Selection, machine?: { readonly nodeId: string; readonly name: string }) {
+export function useThreadModelChange(threadId: string | null, current?: Selection, machine?: { readonly nodeId: string; readonly name: string }, onAccepted?: (selection: Selection) => void) {
   const client = useClient();
   return useQueuedModelChange(
     threadId,
@@ -110,6 +134,7 @@ export function useThreadModelChange(threadId: string | null, current?: Selectio
         ...(selection.options?.length ? { options: selection.options } : {}),
       },
     }, machine !== undefined),
+    onAccepted,
   );
 }
 

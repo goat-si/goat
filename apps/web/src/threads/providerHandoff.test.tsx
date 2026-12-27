@@ -6,6 +6,8 @@
 // - Rollback with clear error notice on refusal
 // - Legacy host (omitted `providerHandoff`) preserves the started-thread provider lock
 import { act } from "react";
+import { readPersistedLastUsedModel, writePersistedLastUsedModel } from "../newThreadDraft.ts";
+import { installPalettePort, type PaletteHostPort } from "../palette/palettePort.ts";
 import { createRoot } from "react-dom/client";
 import { beforeAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ModelPicker as DeferredModelPicker } from "../providers/deferredModelPicker.ts";
@@ -370,6 +372,49 @@ describe("ThreadColumn cross-provider handoff flow (G16)", () => {
     expect(document.body.textContent).not.toContain("Applying model…");
     expect(document.querySelector("[data-handoff-ready]")?.textContent).toBe("Context carries on next message");
   });
+
+  it.each(["google_ai_transfer_blocked", "google_ai_transfer_consent_required"])(
+    "keeps the last accepted model and offers an unsent draft on %s",
+    async (reason) => {
+      const previous = readPersistedLastUsedModel();
+      const openNewThread = vi.fn();
+      installPalettePort({ openNewThread } as unknown as PaletteHostPort);
+      try {
+        writePersistedLastUsedModel(null);
+        const { transport, changeCommands } = mountThreadColumn({ providerHandoff: true });
+        const trigger = document.querySelector<HTMLButtonElement>('[data-model-chip] button[aria-haspopup="dialog"]')!;
+        act(() => trigger.click());
+        act(() => document.querySelector<HTMLButtonElement>('button[aria-label="Claude"]')!.click());
+        await act(async () => {
+          [...document.querySelectorAll<HTMLButtonElement>("button[data-model-row]")]
+            .find((b) => b.textContent?.includes("Claude Opus 5.5"))!.click();
+        });
+        const cmd = changeCommands()[0]!;
+        await act(async () => {
+          transport.emit({
+            type: "command_result", reqId: cmd.reqId, ok: false,
+            error: {
+              code: "permission_denied", message: "Switch refused", retryable: false,
+              ...(reason === "google_ai_transfer_blocked"
+                ? { reason: "not_allowed", details: { googleAiTransfer: reason } }
+                : { reason }),
+            },
+          });
+        });
+        expect(trigger.textContent).toContain("6.1 Sol");
+        expect(readPersistedLastUsedModel()).toBeNull();
+        expect(openNewThread).not.toHaveBeenCalled();
+        const recovery = document.querySelector<HTMLElement>("[data-workspace-switch-refusal]")!;
+        expect(recovery.textContent).toContain(reason === "google_ai_transfer_blocked" ? "cannot receive" : "permission");
+        const before = transport.sent.length;
+        act(() => recovery.querySelector("button")!.click());
+        expect(openNewThread).toHaveBeenCalledExactlyOnceWith({ intent: "default" });
+        expect(transport.sent).toHaveLength(before);
+      } finally {
+        act(() => { installPalettePort(null); writePersistedLastUsedModel(previous); });
+      }
+    },
+  );
 
   it("rolls back optimistically updated chip with clear error notice when host rejects change_thread", async () => {
     const { transport, changeCommands } = mountThreadColumn({ providerHandoff: true });

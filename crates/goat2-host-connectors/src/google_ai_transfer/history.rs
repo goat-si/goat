@@ -40,7 +40,19 @@ fn connectors_in_item(item: &TurnItem, known: &KnownServers) -> BTreeSet<String>
         .into_iter()
         .chain(connector_disconnect_tombstone(item).and_then(google_workspace_connector))
         .map(str::to_owned);
-    labels(item)
+    let mut names = labels(item);
+    // A description on the host server names the subject of a lookup, not the server
+    // that supplied the result. Require its qualified tool name, never a display title.
+    // Keep all recorded sources, actual calls and unqualified or third-party tools.
+    if let TurnItemBody::DynamicTool {
+        tool_name: Some(name),
+        ..
+    } = &item.body
+        && name == "mcp__goat__goat_describe"
+    {
+        names.truncate(1);
+    }
+    names
         .iter()
         .flat_map(|label| connectors_of_label(label, known))
         .chain(noted)

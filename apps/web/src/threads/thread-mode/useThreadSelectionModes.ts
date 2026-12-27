@@ -22,7 +22,6 @@ export function useThreadModelSelection({ card, newTarget, providerEntries }: {
   readonly newTarget: ReturnType<typeof useNewThreadTarget>;
   readonly providerEntries: ThreadProviderEntries;
 }) {
-  const modelChange = useThreadModelChange(card?.id ?? null, card?.engine.modelSelection, card?.machine);
   // Gap G9 / G16: once the thread has started, its provider is locked unless the host advertises `providerHandoff: true`
   // and both providers support context handoff; a new thread picks freely.
   const providerLock = useProviderLock(card);
@@ -49,17 +48,14 @@ export function useThreadModelSelection({ card, newTarget, providerEntries }: {
   const newSelection =
     selectionForMachine(pickedNewSelection, selectionMachine, providerEntries, !card && newTarget.machine !== null, localNewChatFallback ?? savedDefault) ??
     (newTarget.machine ? null : localNewChatFallback);
-  const displayedSelection = card ? modelChange.selection ?? card.engine.modelSelection : newSelection;
   // New chats start from the model an open thread uses, but not on a costly account that was taken for that thread.
   const rememberFromThread = (used: Selection) => {
     if (card && !card.machine && !takenForThread(providerEntries, used.instanceId, accountView)) writePersistedLastUsedModel(used);
   };
-  const handleThreadModelChange = modelChange.change
-    ? (next: Selection) => {
-        rememberFromThread(next);
-        modelChange.change?.(next);
-      }
-    : null;
+  // A refused switch must not become the default for the next chat.
+  const modelChange = useThreadModelChange(card?.id ?? null, card?.engine.modelSelection, card?.machine, rememberFromThread);
+  const displayedSelection = card ? modelChange.selection ?? card.engine.modelSelection : newSelection;
+  const handleThreadModelChange = modelChange.change;
   return { modelChange, providerLock, setNewSelection, newSelection, displayedSelection, handleThreadModelChange, rememberFromThread, usageMachine: (card ? card.machine : newTarget.machine) ?? null };
 }
 

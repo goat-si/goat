@@ -19,6 +19,8 @@
   "modelChip.effort.ultrafast": "极速",
   "modelChip.effort.xhigh": "超高",
   "modelChip.error.changeFailed": "无法更改模型。",
+  "modelChip.error.workspaceBlocked": "模型未更改。此账号无法接收 Google Workspace 数据。新对话不会带入当前对话记录。",
+  "modelChip.error.workspaceConsent": "模型未更改。此账号需要您的同意才能接收 Google Workspace 数据。新对话不会带入当前对话记录。",
   "modelChip.noReasoning": "此模型没有推理档位",
   "modelChip.off": "关",
   "modelChip.on": "开",
