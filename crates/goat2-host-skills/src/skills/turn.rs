@@ -321,8 +321,7 @@ impl GlobalSkills {
         struct Prepared {
             name: String,
             dir: Option<PathBuf>,
-            builtin: bool,
-            workspace: bool,
+            source: SkillSource,
             block: Option<BoundedSkillBlock>,
         }
         let prepared: Vec<Prepared> = resolved
@@ -334,8 +333,7 @@ impl GlobalSkills {
                     Prepared {
                         name,
                         dir: None,
-                        builtin: true,
-                        workspace: false,
+                        source: SkillSource::Builtin,
                         block: Some(block),
                     }
                 }
@@ -357,12 +355,11 @@ impl GlobalSkills {
                             });
                     Prepared {
                         name,
-                        workspace: ordered_roots.iter().any(|root| {
-                            root.source == SkillSource::Workspace
-                                && dir.parent() == Some(root.path.as_path())
-                        }),
+                        source: ordered_roots
+                            .iter()
+                            .find(|root| dir.parent() == Some(root.path.as_path()))
+                            .map_or(SkillSource::Goat, |root| root.source),
                         dir: Some(dir),
-                        builtin: false,
                         block,
                     }
                 }
@@ -381,19 +378,19 @@ impl GlobalSkills {
             let mut custom_used = 0usize;
             let selected = super::budget::select_skills(
                 &prepared,
-                |item| item.workspace,
+                |item| item.source,
                 |item| {
                     let Some(bounded) = &item.block else {
                         return false;
                     };
                     // Each block costs its length plus the separator before the next block or notice.
                     let cost = bounded.units + 2;
-                    if (item.builtin && builtin_used + cost > builtin_cap)
+                    if (item.source == SkillSource::Builtin && builtin_used + cost > builtin_cap)
                         || builtin_used + custom_used + cost + notice_units > MAX_TOTAL
                     {
                         return false;
                     }
-                    if item.builtin {
+                    if item.source == SkillSource::Builtin {
                         builtin_used += cost;
                     } else {
                         custom_used += cost;

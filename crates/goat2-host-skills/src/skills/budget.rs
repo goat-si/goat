@@ -101,21 +101,30 @@ fn omission_line(omitted: usize, label: &str) -> String {
     format!("\n({omitted} additional {label} skills omitted due to pool budget)")
 }
 
-/// Give workspace entries first choice of space. Return decisions in input
-/// order so precedence affects eviction only, never the order of instructions.
+/// Reorder only custom candidates for admission. Built-ins retain their
+/// original slots and their own budget. Render survivors in input order.
 /// MCP definitions are served separately and never charged to a skill pool.
 pub(super) fn select_skills<T>(
     items: &[T],
-    workspace: impl Fn(&T) -> bool,
+    scope: impl Fn(&T) -> SkillSource + Copy,
     mut admit: impl FnMut(&T) -> bool,
 ) -> Vec<bool> {
+    let custom = |workspace: bool| {
+        items.iter().enumerate().filter_map(move |(index, item)| {
+            let source = scope(item);
+            (source != SkillSource::Builtin && (source == SkillSource::Workspace) == workspace)
+                .then_some(index)
+        })
+    };
+    let mut order = custom(true).chain(custom(false));
     let mut selected = vec![false; items.len()];
-    for priority in [true, false] {
-        for (item, keep) in items.iter().zip(&mut selected) {
-            if workspace(item) == priority {
-                *keep = admit(item);
-            }
-        }
+    for (index, item) in items.iter().enumerate() {
+        let slot = if scope(item) == SkillSource::Builtin {
+            index
+        } else {
+            order.next().expect("one position per custom skill")
+        };
+        selected[slot] = admit(&items[slot]);
     }
     selected
 }
@@ -141,7 +150,7 @@ fn pack_section(
         .iter()
         .map(|entry| {
             (
-                entry.source == Some(SkillSource::Workspace),
+                entry.source.unwrap_or(SkillSource::Goat),
                 format_index_line(entry, home_dir, trigger_max_chars),
             )
         })
@@ -162,7 +171,7 @@ fn pack_section(
     let mut remaining = max_units.saturating_sub(utf16_len(header) + reserve);
     let selected = select_skills(
         &all_lines,
-        |(workspace, _)| *workspace,
+        |(source, _)| *source,
         |(_, line)| {
             let cost = 1 + utf16_len(line);
             if cost > remaining {

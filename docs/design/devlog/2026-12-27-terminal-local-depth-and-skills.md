@@ -80,3 +80,10 @@ dispatch tests that ran passed. Local worker creation now reserves the same
 numeric depth before publishing its card. The regression covers both task
 entry points, detachment and reopening the persisted ledger. Two review rounds
 used. NOT RUN: a third review, per the repository limit.
+
+The primary suites passed on 65682a1841e0c0e59b67abef00b521387ea7e54a, including
+the detached-worker regression (1,591 passed, five ignored). The additional skills
+suite found that moving workspace entries across built-in slots could starve
+built-in guidance. Restricting scope ordering to custom slots fixed that case.
+Four focused skill tests passed together, covering built-in isolation, workspace
+priority, presentation order and oversized omissions.
