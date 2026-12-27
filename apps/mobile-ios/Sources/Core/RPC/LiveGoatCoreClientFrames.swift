@@ -187,6 +187,8 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     var shouldNotifyCardThreadChanged: (@Sendable (_ environmentID: String, _ rawThreadID: String) -> Bool)?
     var onThreadChanged: (@Sendable (_ environmentID: String, _ rawThreadID: String) -> Void)?
     var onCardsCaughtUp: (@Sendable (_ environmentID: String) -> Void)?
+    /// A thread is gone, also one that only the saved list has.
+    var onCardsRemoved: (@Sendable (_ scopedIDs: Set<String>) -> Void)?
     /// The main list may have more to read: a first answer is complete (`isAnswer`), or the counts of the groups changed.
     var onMainListDue: (@Sendable (_ environmentID: String, _ isAnswer: Bool) -> Void)?
     var onHostStatusPoolOwnerUpdated: (@Sendable (_ environmentID: String, _ owner: LivePoolOwnerRecord?) -> Void)?

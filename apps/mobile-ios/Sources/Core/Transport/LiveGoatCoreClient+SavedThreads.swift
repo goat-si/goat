@@ -48,6 +48,11 @@ extension LiveGoatCoreClient {
         }
     }
 
+    /// The saved first screen keeps the threads of a computer until it was read. Not one that is gone.
+    func forgetOnSavedScreen(_ scopedIDs: Set<String>) {
+        lock.withLock { cachedHotShellSnapshot?.cards.removeAll { scopedIDs.contains($0.id) } }
+    }
+
     private func savedRows(machineID: String) -> [ThreadSummary] {
         savedThreads((try? bridge.queryShellCardsPage(environmentID: machineID, rootOnly: false, limit: 100_000))?.cards ?? [])
     }

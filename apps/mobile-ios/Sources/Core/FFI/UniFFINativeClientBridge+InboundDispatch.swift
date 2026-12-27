@@ -48,8 +48,8 @@ extension UniFFINativeClientBridge {
             }
             if let t = env.type {
                 if t == "ping" { return ClassifiedEnvelope(lane: .ping, frameType: t, reqID: env.reqID) }
-                // The page that ends a sheet's answer stays behind the cards of that answer, which take the bulk lane.
-                if t == "card_page", rawJSON.contains("\"\(LiveGroupsAndJobsStore.sheetSubIDPrefix)") {
+                // The end of a page of a sheet or of the main list stays behind its cards, which take the bulk lane.
+                if t == "card_page", [LiveGroupsAndJobsStore.sheetSubIDPrefix, LiveMainListReads.subIDPrefix].contains(where: { rawJSON.contains("\"\($0)") }) {
                     return ClassifiedEnvelope(lane: .bulk, frameType: t, reqID: env.reqID)
                 }
                 if urgentFrameTypes.contains(t) { return ClassifiedEnvelope(lane: .urgent, frameType: t, reqID: env.reqID) }

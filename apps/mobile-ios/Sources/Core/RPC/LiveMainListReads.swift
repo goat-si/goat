@@ -39,6 +39,10 @@ final class LiveMainListReads: @unchecked Sendable {
     private let lock = NSLock()
     private var open: [String: Open] = [:]
     private var groups: [FfiFillGroupId: Group] = [:]
+    /// By host, the threads it sent live or removed since it began to read a group. A page that was made before that is older.
+    private var changed: [String: Set<String>] = [:]
+    /// The same from the thread's own computer, whose word also counts for pages of a computer that links to it.
+    private var changedByOwner: Set<String> = []
 
     /// Later pages of a group go on with what its first page began.
     func begin(
@@ -54,11 +58,15 @@ final class LiveMainListReads: @unchecked Sendable {
 
     /// Notes cards of a page, and live ones: a thread that changed meanwhile is there, whatever page it is on now. That also counts
     /// between two pages, and when another computer sent the card.
-    func note(_ cards: [[String: Any]], subID: String?, scopedIDs: @autoclosure () -> [String]) {
-        guard lock.withLock({ !groups.isEmpty }) else { return }
+    /// Returns the cards for the list.
+    func note(_ cards: [[String: Any]], subID: String?, environmentID: String, scopedIDs: @autoclosure () -> [String]) -> [[String: Any]] {
+        guard lock.withLock({ !groups.isEmpty }) else { return cards }
         let ids = scopedIDs()
         lock.withLock { for key in groups.keys { groups[key]?.present.formUnion(ids) } }
-        guard let subID, subID.hasPrefix(Self.subIDPrefix) else { return }
+        guard let subID, subID.hasPrefix(Self.subIDPrefix) else {
+            noteChanged(ids, environmentID: environmentID)
+            return cards
+        }
         let threadIDs = cards.compactMap { LiveHostCatalogStore.nonEmpty($0["id"]) }
         let oldest = cards.compactMap { LiveGoatCoreClientFrames.parseRFC3339Ms($0["updatedAt"] as? String) }.min()
         lock.withLock {
@@ -67,6 +75,26 @@ final class LiveMainListReads: @unchecked Sendable {
             page.oldestMs = [page.oldestMs, oldest].compactMap { $0 }.min()
             open[subID]?.page = page
         }
+        let newer = lock.withLock { changedByOwner.union(changed[environmentID] ?? []) }
+        guard !newer.isEmpty, ids.count == cards.count else { return cards }
+        return zip(cards, ids).filter { !newer.contains($0.1) }.map(\.0)
+    }
+
+    /// A page that is on its way may still have the thread. It stays away until the host sends it again, which is live.
+    func noteRemoved(_ scopedID: String, environmentID: String) { noteChanged([scopedID], environmentID: environmentID) }
+
+    private func noteChanged(_ ids: [String], environmentID: String) {
+        lock.withLock {
+            guard !groups.isEmpty else { return }
+            changedByOwner.formUnion(ids.filter { HostScopedThreadID.environmentID(from: $0) == environmentID })
+            if groups.keys.contains(where: { $0.hostId == environmentID }) { changed[environmentID, default: []].formUnion(ids) }
+        }
+    }
+
+    private func clearChangesLocked() {
+        let hosts = Set(groups.keys.map(\.hostId))
+        changed = changed.filter { hosts.contains($0.key) }
+        if hosts.isEmpty { changedByOwner = [] }
     }
 
     /// Takes the end of a page, and what still comes of one that nobody waits for: it was asked for before a reset or gave up, and
@@ -92,11 +120,19 @@ final class LiveMainListReads: @unchecked Sendable {
 
     /// The rows that a group read to its end no longer has.
     func missing(from group: FfiFillGroupId) -> Set<String> {
-        lock.withLock { groups.removeValue(forKey: group) }.map { $0.held.subtracting($0.present) } ?? []
+        lock.withLock {
+            defer { clearChangesLocked() }
+            return groups.removeValue(forKey: group)
+        }.map { $0.held.subtracting($0.present) } ?? []
     }
 
     /// For groups that are read again from their first page. A page that failed is asked for again, and the ones before it still count.
-    func forget(where isMeant: (FfiFillGroupId) -> Bool) { lock.withLock { groups = groups.filter { !isMeant($0.key) } } }
+    func forget(where isMeant: (FfiFillGroupId) -> Bool) {
+        lock.withLock {
+            groups = groups.filter { !isMeant($0.key) }
+            clearChangesLocked()
+        }
+    }
 
     /// Ends the open pages of these groups, which are read again from their first one.
     func end(where isMeant: (FfiFillGroupId) -> Bool) {

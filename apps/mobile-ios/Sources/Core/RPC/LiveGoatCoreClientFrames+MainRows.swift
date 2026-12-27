@@ -92,6 +92,7 @@ extension LiveGoatCoreClientFrames {
             }
         }
         for report in reports.enumerated().sorted(by: { ($0.element.rank, $0.offset) < ($1.element.rank, $1.offset) }).map(\.element) {
+            result.reported.insert(report.machineID)
             if report.groups.hasEveryGroup, !report.isStale { result.whole.insert(report.machineID) }
             if report.groups.hasAllTopLevel, !report.isStale, !result.topLevel.contains(where: { $0.machineID == report.machineID }) {
                 result.topLevel.append(MainListReport(

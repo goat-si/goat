@@ -102,6 +102,7 @@ extension LiveGoatCoreClient {
 
     /// Takes rows out of the list and out of the saved list of every computer that sent them.
     private func drop(_ missing: Set<String>) {
+        defer { forgetOnSavedScreen(missing.filter { frames.threadList.lifecycleRecord(forScopedID: $0) == nil }) }
         guard let saved = bridge as? any NativeSavedCardsBridge else { _ = frames.dropMainRows(missing); return }
         for (environmentID, ids) in frames.dropMainRows(missing) {
             let socketID = lock.withLock { socketIDByEnv[environmentID] } ?? ""

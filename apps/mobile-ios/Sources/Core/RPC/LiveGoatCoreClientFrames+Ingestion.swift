@@ -101,16 +101,18 @@ extension LiveGoatCoreClientFrames {
         case "card_changed":
             if let card = root["card"] as? [String: Any] {
                 groupsAndJobs.noteAnswered(scopedCardIDs([card], environmentID: environmentID), environmentID: environmentID)
-                mainListFills.reads.note([card], subID: root["subId"] as? String, scopedIDs: scopedCardIDs([card], environmentID: environmentID))
-                let outcome = upsertCardsWithChangeStatus([card], environmentID: environmentID, machineNameLookup: machineNameLookup)
+                let cards = mainListFills.reads.note([card], subID: root["subId"] as? String, environmentID: environmentID,
+                                                     scopedIDs: scopedCardIDs([card], environmentID: environmentID))
+                let outcome = upsertCardsWithChangeStatus(cards, environmentID: environmentID, machineNameLookup: machineNameLookup)
                 changedThreadsToNotify = outcome.changedThreads
                 if outcome.didMutateWorkspace { workspaceChanged = true }
             }
         case "cards_changed":
             if let cards = root["cards"] as? [[String: Any]], !cards.isEmpty {
                 groupsAndJobs.noteAnswered(scopedCardIDs(cards, environmentID: environmentID), environmentID: environmentID)
-                mainListFills.reads.note(cards, subID: root["subId"] as? String, scopedIDs: scopedCardIDs(cards, environmentID: environmentID))
-                let outcome = upsertCardsWithChangeStatus(cards, environmentID: environmentID, machineNameLookup: machineNameLookup)
+                let current = mainListFills.reads.note(cards, subID: root["subId"] as? String, environmentID: environmentID,
+                                                       scopedIDs: scopedCardIDs(cards, environmentID: environmentID))
+                let outcome = upsertCardsWithChangeStatus(current, environmentID: environmentID, machineNameLookup: machineNameLookup)
                 changedThreadsToNotify = outcome.changedThreads
                 if outcome.didMutateWorkspace { workspaceChanged = true }
             }
@@ -288,6 +290,8 @@ extension LiveGoatCoreClientFrames {
         let rawTargetEnv = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue
         let canonicalEnv = rawTargetEnv.flatMap { catalog.transportEnvironmentID(forLocalNodeID: $0) } ?? rawTargetEnv ?? environmentID
         let scoped = HostScopedThreadID.format(environmentID: canonicalEnv, threadID: threadID)
+        mainListFills.reads.noteRemoved(scoped, environmentID: environmentID)
+        defer { if lock.withLock({ !cardsByEnv.values.contains { $0[scoped] != nil } }) { onCardsRemoved?([scoped]) } }
         let survivingWinner: LiveThreadCardLifecycleRecord? = lock.withLock {
             _ = cardsByEnv[environmentID]?.removeValue(forKey: scoped)
             _ = lifecyclesByTransportAndScoped[environmentID]?.removeValue(forKey: scoped)

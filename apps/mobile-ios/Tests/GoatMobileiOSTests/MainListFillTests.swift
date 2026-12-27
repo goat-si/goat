@@ -209,9 +209,9 @@ final class MainListFillTests: XCTestCase {
     func testAThreadThatChangesBetweenTwoPagesIsStillThere() {
         let reads = LiveMainListReads(), group = Self.read(1).id
         reads.begin(subID: "main-list-1", group: group, held: { ["a", "b", "c"] }, finish: { _ in })
-        reads.note([["id": "a"]], subID: "main-list-1", scopedIDs: ["a"])
+        _ = reads.note([["id": "a"]], subID: "main-list-1", environmentID: Host.env, scopedIDs: ["a"])
         XCTAssertTrue(reads.take("card_page", root: ["subId": "main-list-1", "pages": [["before": "c1"]]]))
-        reads.note([["id": "c"]], subID: "cards", scopedIDs: ["c"])
+        _ = reads.note([["id": "c"]], subID: "cards", environmentID: Host.env, scopedIDs: ["c"])
         reads.begin(subID: "main-list-2", group: group, held: { XCTFail("the first page took them"); return [] }, finish: { _ in })
         XCTAssertTrue(reads.take("card_page", root: ["subId": "main-list-2", "pages": [["before": NSNull()]]]))
         XCTAssertEqual(reads.missing(from: group), ["b"])
@@ -396,8 +396,36 @@ final class MainListFillTests: XCTestCase {
         client.frames.groupCountsChanged()
         await host.emit(["type": "card_changed", "subId": "cards", "card": card("busy", running: true)])
         XCTAssertEqual(saved(), ["old", "gone", "busy"])
-        try await host.answer(XCTUnwrap(requests(host).first), cards: [card("old"), card("busy", running: true)], before: nil, remaining: 0)
+        let failed = try XCTUnwrap(requests(host).first?["subId"] as? String)
+        await host.emit(["type": "error", "subId": failed, "code": "bad_frame", "message": "no"])
+        XCTAssertEqual(saved(), ["old", "gone", "busy"], "also when a page failed")
+        client.retryMainListFill()
+        try await host.answer(XCTUnwrap(requests(host).last), cards: [card("old"), card("busy", running: true)], before: nil, remaining: 0)
         XCTAssertEqual(saved(), ["old", "busy"], "now it was read")
+    }
+
+    /// The saved screen has a thread that never came in this launch. It is deleted, and must not be saved again. The same after low memory.
+    func testAThreadDeletedBeforeItCameLeavesTheSavedScreen() async throws {
+        let host = try await connect(Script([read(1)], ends: [1]))
+        let client = host.client
+        await answer(host, [card("old"), card("deleted")])
+        client.lock.withLock { client.hotShellLastPersistAt = .distantPast }
+        _ = client.buildWorkspaceSnapshot()
+        client.frames.lock.withLock { client.frames.cardsByEnv = [:] }
+        client.frames.groupCountsChanged()
+        await host.emit(["type": "card_removed", "subId": "cards", "threadId": "deleted", "cardSeq": 9])
+        await host.emit(["type": "card_changed", "subId": "cards", "card": card("busy", running: true)])
+        func saved() -> Set<String> {
+            client.lock.withLock { client.hotShellLastPersistAt = .distantPast }
+            _ = client.buildWorkspaceSnapshot()
+            return Set(client.lock.withLock { client.cachedHotShellSnapshot?.cards ?? [] }.map(\.threadID))
+        }
+        XCTAssertEqual(saved(), ["old", "busy"])
+        client.hotShellStore.writeSync(try XCTUnwrap(client.lock.withLock { client.cachedHotShellSnapshot }))
+        _ = client.trimVolatileCachesWithReport()
+        XCTAssertNil(client.lock.withLock { client.cachedHotShellSnapshot })
+        await host.emit(["type": "card_changed", "subId": "cards", "card": card("next", running: true)])
+        XCTAssertEqual(saved(), ["old", "busy", "next"])
     }
 
     func testTheChosenOrderIsThereAfterARestart() throws {
@@ -408,5 +436,47 @@ final class MainListFillTests: XCTestCase {
         XCTAssertEqual(launch().sort, .lastActivity)
         launch().sort = .created
         XCTAssertEqual(launch().sort, .created)
+    }
+
+    /// The end of a page waits in the same line as its cards. In the other one it would come first, and the page would look empty.
+    func testTheEndOfAPageStaysBehindItsCards() {
+        typealias Lanes = UniFFINativeClientBridge.InboundFrameLaneClassifier
+        func lane(_ type: String, _ subID: String) -> UniFFINativeClientBridge.InboundFrameLane {
+            Lanes.classify(rawJSON: LiveGoatCoreClientProjections.encodeJSON(["type": type, "subId": subID, "pages": [["before": NSNull()]]]))
+        }
+        let subID = LiveMainListReads.subIDPrefix + "x"
+        for type in ["card_page", "cards_changed", "card_removed", "cards_reset", "cards_caught_up", "group_rollups"] { XCTAssertEqual(lane(type, subID), .bulk, type) }
+        XCTAssertEqual(lane("card_page", "other"), .urgent)
+    }
+
+    /// The page was made before the thread was deleted, and before another one changed.
+    func testAThreadRemovedWhileItsPageIsOnTheWayStaysAway() async throws {
+        let host = try await connect(Script([read(1), read(2)], ends: [1, 2]))
+        await answer(host, [card("deleted"), card("changed")])
+        await host.emit(["type": "card_removed", "subId": "cards", "threadId": "deleted", "cardSeq": 9])
+        await host.emit(["type": "card_changed", "subId": "cards", "card": card("changed", title: "New name")])
+        try await host.answer(XCTUnwrap(requests(host).first), cards: [card("deleted"), card("changed", title: "Old name"), card("other")], before: nil, remaining: 0)
+        XCTAssertEqual(shown(host), ["changed", "other"])
+        XCTAssertEqual(host.client.frames.liveThreads().first { $0.id == Host.scoped("changed") }?.title, "New name")
+        await host.emit(["type": "card_changed", "subId": "cards", "card": card("deleted")])
+        XCTAssertEqual(shown(host), ["changed", "other", "deleted"], "the host sent it again")
+    }
+
+    /// Which pages a removal counts for.
+    func testARemovalCountsForThePagesOfItsComputer() {
+        let reads = LiveMainListReads(), group = Self.read(1).id
+        reads.begin(subID: "main-list-1", group: group, held: { [] }, finish: { _ in })
+        func listed(_ id: String, from environmentID: String, page: String = "main-list-1") -> Bool {
+            !reads.note([["id": id]], subID: page, environmentID: environmentID, scopedIDs: [id]).isEmpty
+        }
+        let own = Host.scoped("a"), other = Host.scoped("b")
+        reads.noteRemoved(own, environmentID: "hub")
+        XCTAssertTrue(listed(own, from: Host.env), "a computer that links to it speaks for its own pages only")
+        reads.noteRemoved(other, environmentID: Host.env)
+        XCTAssertFalse(listed(other, from: Host.env))
+        XCTAssertFalse(listed(other, from: "hub"), "the thread's own computer speaks for every page")
+        _ = reads.missing(from: group)
+        reads.begin(subID: "main-list-2", group: group, held: { [] }, finish: { _ in })
+        XCTAssertTrue(listed(other, from: Host.env, page: "main-list-2"), "a new read starts over")
     }
 }

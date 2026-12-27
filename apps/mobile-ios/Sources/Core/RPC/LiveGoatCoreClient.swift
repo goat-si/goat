@@ -228,6 +228,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             }
             if notify { self.notifyTerminalsChanged() }
         }
+        frames.onCardsRemoved = { [weak self] in self?.forgetOnSavedScreen($0) }
         frames.onMainListDue = { [weak self] envID, isAnswer in
             if isAnswer { self?.startMainListFill(environmentID: envID) } else { self?.continueMainListFill() }
         }

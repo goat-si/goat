@@ -229,6 +229,18 @@ final class MainListFillCoreTests: XCTestCase {
         XCTAssertFalse(host.client.mainListFill(machineID: nil).isComplete, "so the number has a plus")
     }
 
+    /// The answer is complete, and the host has not named a group yet. The saved threads stay, in the list and on disk.
+    func testSavedThreadsStayBeforeTheComputerNamedItsGroups() async throws {
+        let host = try await Host.connect()
+        host.fake.shellCards = [record("one"), record("two")]
+        await host.sayHello(Host.newHost)
+        await host.emit(["type": "cards_changed", "subId": "cards", "cards": [Host.card("busy", running: true)]])
+        await host.emit(["type": "cards_caught_up", "subId": "cards"])
+        XCTAssertEqual(Set(host.fake.shellCards.map(\.threadID)), ["one", "two"])
+        let listed = try await host.client.searchThreads(query: ThreadSearchQuery(query: "", limit: 100, rootOnly: true))
+        XCTAssertEqual(Set(listed.items.map { HostScopedThreadID.rawThreadID(from: $0.id) }), ["busy", "one", "two"])
+    }
+
     /// After a launch the saved idle threads stay listed until their pages came, and only the ones that are gone leave the saved list.
     func testSavedThreadsStayUntilTheirPagesCame() async throws {
         let store = Store()

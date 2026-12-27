@@ -32,7 +32,9 @@ extension LaunchedSheetSnapshotTests {
         store.groups.append((["groupKey": "thread:p0-2", "kind": "thread", "ownerThreadId": "p0-2", "total": 148], []))
         let host = try await LaunchedHost.connect()
         await host.sayHello(LaunchedHost.newHost)
-        await host.emit(["type": "projects", "projects": [["id": "p0", "title": "storefront"], ["id": "p1", "title": "help-pages"]]])
+        await host.emit(["type": "projects", "projects": [
+            ["id": "p0", "title": "storefront", "workspaceRoot": "/work/storefront"], ["id": "p1", "title": "help-pages", "workspaceRoot": "/work/help-pages"],
+        ]])
         await host.emit(["type": "cards_changed", "subId": "cards", "cards": [
             card("run", "Rebuild the storefront", running: true, minutesAgo: 1).merging(["projectId": "p0"]) { $1 },
             ask, kept,
@@ -62,6 +64,23 @@ extension LaunchedSheetSnapshotTests {
                     name: "shelf-\(isOpen ? "open" : "closed")-\(language)", height: isOpen ? 1240 : 844, to: directory
                 )
             }
+        }
+        viewModel.byProject = true
+        viewModel.syncMainListFill(client: host.client)
+        for (scheme, language) in [(ColorScheme.light, "en"), (.dark, "en"), (.light, "ko"), (.dark, "ko")] {
+            try await render(
+                ThreadsTabView(workspace: workspace, viewModel: viewModel), scheme: scheme, locale: Locale(identifier: language),
+                name: "projects-\(language)", height: 1240, to: directory
+            )
+            // The system draws the menu itself, so this shows its choices in a list.
+            try await render(
+                List {
+                    ThreadListOrganizeChoices(
+                        locale: Locale(identifier: language), sort: Binding(get: { viewModel.sort }, set: { viewModel.sort = $0 }),
+                        byProject: .constant(true)
+                    )
+                }, scheme: scheme, locale: Locale(identifier: language), name: "menu-choices-\(language)", height: 420, to: directory
+            )
         }
     }
 }

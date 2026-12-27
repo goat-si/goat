@@ -14,6 +14,8 @@ struct MainListGroups: Sendable {
     var hasEveryRow = true
     /// The machines whose threads come group by group.
     var machines: Set<String> = []
+    /// Those of them that named groups, even if not all of them.
+    var reported: Set<String> = []
 }
 
 /// Which groups one machine has now.
@@ -155,12 +157,12 @@ final class LiveMainListFills: @unchecked Sendable {
 
     func loadMore(groups: [FfiFillGroupId]) { if !groups.isEmpty { planner?.loadMore(only: groups) } }
 
-    /// The machines with groups that are not read to their end.
+    /// The machines with groups that are not read to their end, and those that named none yet.
     func machinesToRead() -> [String] {
         let groups = lock.withLock { self.groups }
-        guard let planner, !groups.fill.isEmpty else { return [] }
+        guard let planner, !groups.machines.isEmpty else { return [] }
         let done = Set(planner.groupStates().filter { $0.state == .done }.map(\.id))
-        return Array(Set(groups.fill.filter { !done.contains($0.id) }.map(\.machineId)))
+        return Array(Set(groups.fill.filter { !done.contains($0.id) }.map(\.machineId)).union(groups.machines.subtracting(groups.reported)))
     }
 
     /// The next page of the group with the newest unread threads, or of one machine's groups.
