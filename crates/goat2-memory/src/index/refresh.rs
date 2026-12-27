@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use goat2_contracts::MemoryIndexState;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, ErrorCode, params};
 
 use super::{IndexDoc, MemoryIndex};
 use crate::MemoryError;
@@ -22,18 +22,59 @@ impl MemoryIndex {
     ///
     /// Rebuilds from scratch when the index is missing, unreadable or not ready, when SQLite or the
     /// full-text integrity check reports damage, and when so many texts changed that a rebuild costs less.
+    /// Any other error (another writer, a full disk) is returned and leaves the index as it was.
     pub fn refresh(&mut self, docs: &[IndexDoc]) -> Result<(u32, u64), MemoryError> {
         let start = Instant::now();
         if self.state() == MemoryIndexState::Ready
             && let Some(conn) = self.conn.as_mut()
-            && let Ok(Some(changed)) = write_differences(conn, docs)
         {
-            for _ in 0..changed {
-                self.record_write();
+            match write_differences(conn, docs) {
+                Ok(Some(changed)) => {
+                    for _ in 0..changed {
+                        self.record_write();
+                    }
+                    return Ok((docs.len() as u32, start.elapsed().as_millis() as u64));
+                }
+                Ok(None) => {}
+                Err(err) if shows_damage(&err) => {}
+                // Another writer or a full disk: a rebuild would delete a good index, under that writer too.
+                Err(err) => return Err(err.into()),
             }
-            return Ok((docs.len() as u32, start.elapsed().as_millis() as u64));
         }
         self.rebuild(docs)
+    }
+}
+
+impl MemoryError {
+    /// Whether another connection holds the index: the same call can work a moment later.
+    pub fn is_index_locked(&self) -> bool {
+        let Self::Sqlite(err) = self else {
+            return false;
+        };
+        matches!(
+            err.sqlite_error_code(),
+            Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+        )
+    }
+}
+
+/// Whether the index itself is wrong: damaged pages, tables or columns that are not there, values of another
+/// type, or a database file that was moved away.
+fn shows_damage(err: &rusqlite::Error) -> bool {
+    match err.sqlite_error() {
+        None => true,
+        Some(code) => {
+            code.extended_code == rusqlite::ffi::SQLITE_READONLY_DBMOVED
+                || matches!(
+                    code.code,
+                    ErrorCode::DatabaseCorrupt
+                        | ErrorCode::NotADatabase
+                        | ErrorCode::Unknown
+                        | ErrorCode::SchemaChanged
+                        | ErrorCode::TypeMismatch
+                        | ErrorCode::ConstraintViolation
+                )
+        }
     }
 }
 

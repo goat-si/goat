@@ -391,3 +391,32 @@ async fn a_search_beside_a_build_keeps_half_its_budget() {
     assert!(vectors.is_none());
     assert!(spent >= budget / 2 && spent < budget, "{spent:?}");
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_refresh_that_finds_another_writer_runs_again_a_few_times() {
+    use crate::memory::service::background::retry_while_index_locked;
+    fn sqlite(code: i32) -> MemoryError {
+        MemoryError::Sqlite(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(code),
+            None,
+        ))
+    }
+    use rusqlite::ffi::{SQLITE_BUSY, SQLITE_FULL};
+    for (code, failures, tries) in [
+        (SQLITE_BUSY, 2, 3),
+        (SQLITE_BUSY, 99, 4),
+        (SQLITE_FULL, 99, 1),
+    ] {
+        let mut calls = 0;
+        let done = retry_while_index_locked(|| {
+            calls += 1;
+            std::future::ready(if calls > failures {
+                Ok(())
+            } else {
+                Err(sqlite(code))
+            })
+        })
+        .await;
+        assert_eq!((done.is_ok(), calls), (failures < 99, tries));
+    }
+}

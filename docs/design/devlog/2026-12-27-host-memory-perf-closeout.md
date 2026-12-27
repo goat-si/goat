@@ -36,6 +36,8 @@ Read in the code at the baseline:
    none of the old text.
    One more case comes from the measurement below: when more than 8 texts and more than one in 20 must be replaced, a
    rebuild costs less, because the secure delete takes each old text out of the terms in place.
+   Another writer, a full disk or any other error that does not show damage never rebuilds: a rebuild deletes the
+   database file, also under that writer. When another writer holds the index, the refresh runs again after 1, 5 and 30 s.
 3. **Integrity check on every refresh.** It costs about 20 ms per MB of text and writes nothing. Without it, a damaged
    term index with intact rows would stay until someone presses Rebuild, which the old code repaired by accident.
 
@@ -47,9 +49,12 @@ Read in the code at the baseline:
    the 2 KiB floor of `peer_ws.zstd/1`, so it uses the pinned dictionary of the phone codec. That codec moved from
    `goat2-host-ws` to `goat2-host-peer`, where both ends can use it. An older peer on either side keeps text.
    `/mesh/mux` stays as it is: it already sends status hashes and deltas.
+   A compressed card that does not decode ends the connection, and that link asks for text from then on. Otherwise the
+   replay of the same card would end every new connection.
 7. **Idle channel loops.** The managed outbox worker backs off to 30 s, and stops renewing leases, only on a host with no
    managed connection and nothing pending. The sidecar loop rests without a slot and without unread replies. A new
-   connection, a new slot, an enqueued reply and the end of a sign-in wake them.
+   connection, a new slot, an enqueued reply and the end of a sign-in wake them. An unfinished sign-in holds back only the
+   wake of its own connection.
 8. **Remembered diff ranges** have a bound over all threads (200,000 paths, about 20 MB), least recently used first. The patch
    of an evicted range asks for the list again, as it does after a host restart. The checkpoint lock tables drop locks
    nobody holds.
@@ -94,5 +99,11 @@ Remote compression and idle work:
 
 The two idle tests failed on the old code with the numbers in the table (paused clock).
 
+Final review (gpt-6.1-terra xhigh, 1c3e740c8d): 0 P0, 0 P1, 3 P2. All three are fixed: a locked index was rebuilt, one
+sign-in held back the wake of every connection, and a bad compressed card came back on every new connection. The four
+tests for them (`refresh_tests.rs` two, `managed_slack_tests.rs`, `remote_links_tests.rs`) fail without the fixes.
+No second review ran after these fixes.
+
 ## Open Gaps
-In progress.
+- The items under decision 9 stay without a bound or keep their interval, for the reasons given there.
+- NOT RUN: a check in the packaged app and with two real machines.

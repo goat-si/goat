@@ -389,6 +389,8 @@ pub struct PenCardSource {
     device: String,
     link_gen: u64,
     pen_links: Weak<PenLinks>,
+    /// See [CardsAsk::text_only].
+    text_only: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Per-peer relay/direct transport telemetry state.

@@ -232,3 +232,47 @@ fn many_changed_texts_are_rebuilt_and_a_few_are_not() {
     assert!(was_rebuilt(&index));
     assert_like_a_rebuild(&index, &docs);
 }
+
+#[test]
+fn an_index_another_connection_writes_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut index = built(dir.path());
+    conn(&index)
+        .busy_timeout(std::time::Duration::from_millis(20))
+        .unwrap();
+    let writer = Connection::open(dir.path().join(INDEX_DIR).join(INDEX_DB_FILE)).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut edited = docs();
+    edited[2] = doc("concepts/c2.md", "a rewritten paragraph");
+    assert!(index.refresh(&edited).unwrap_err().is_index_locked());
+    assert_eq!(index.state(), MemoryIndexState::Ready);
+    writer.execute_batch("ROLLBACK").unwrap();
+
+    index.refresh(&edited).unwrap();
+    assert!(!was_rebuilt(&index));
+    assert_like_a_rebuild(&index, &edited);
+}
+
+#[test]
+fn a_full_disk_leaves_the_index_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut index = built(dir.path());
+    let pages: i64 = conn(&index)
+        .query_row("PRAGMA page_count", [], |r| r.get(0))
+        .unwrap();
+    let limit = |index: &MemoryIndex, pages: i64| {
+        conn(index)
+            .query_row(&format!("PRAGMA max_page_count = {pages}"), [], |_| Ok(()))
+            .unwrap();
+    };
+    limit(&index, pages);
+    let mut edited = docs();
+    edited[2] = doc("concepts/c2.md", &"a much longer paragraph ".repeat(20_000));
+    let err = index.refresh(&edited).unwrap_err();
+    assert!(!err.is_index_locked(), "{err}");
+    assert_like_a_rebuild(&index, &docs());
+
+    limit(&index, 1_000_000);
+    index.refresh(&edited).unwrap();
+    assert_like_a_rebuild(&index, &edited);
+}

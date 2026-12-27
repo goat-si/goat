@@ -352,3 +352,44 @@ async fn managed_connections_keep_the_short_outbox_interval() {
     assert!(passes >= 25, "{passes} outbox passes in a minute");
     mgr.shutdown().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_changed_connection_wakes_the_worker_unless_its_own_sign_in_is_unfinished() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = unused_manager(dir.path());
+    mgr.start(Arc::new(UnexpectedInbound));
+    pass_time(Duration::from_secs(120)).await;
+    let mut ticks = mgr.supervisor().subscribe_managed_flush_ticks();
+    ticks.borrow_and_update();
+    mgr.supervisor().notify_outbox();
+    ticks.changed().await.unwrap();
+    ticks.borrow_and_update();
+
+    let sign_in = mgr
+        .pending_oauth()
+        .issue(
+            ChannelPlatform::Discord,
+            "signing-in",
+            None,
+            "settings",
+            false,
+        )
+        .unwrap();
+    mgr.pending_oauth()
+        .mark_committed_ack(
+            &sign_in.state,
+            crate::bridge_client::PendingOAuthAck {
+                connection_id: "signing-in".into(),
+                handoff_code: "code".into(),
+                ack_state: "state".into(),
+            },
+        )
+        .unwrap();
+    let wait = Duration::from_millis(100);
+    let supervisor = mgr.supervisor();
+    supervisor.sync_connection(ChannelPlatform::Discord, "signing-in");
+    assert!(tokio::time::timeout(wait, ticks.changed()).await.is_err());
+    supervisor.sync_connection(ChannelPlatform::Discord, "other");
+    assert!(tokio::time::timeout(wait, ticks.changed()).await.is_ok());
+    mgr.shutdown().await;
+}

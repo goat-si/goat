@@ -617,9 +617,17 @@ impl UnifiedChannelSupervisor {
                 self.deps.slack_agent.forget_refusals(cid);
             }
         }
-        // The managed worker may rest. While a sign-in still waits for its acknowledgement the manager wakes
-        // it after that: the worker would send the same acknowledgement beside it.
-        if self.deps.pending_oauth.pending_acks().is_empty() {
+        // The managed worker may rest. The manager itself wakes it for a connection whose sign-in still waits
+        // for its acknowledgement: until then the worker would send the same acknowledgement beside it.
+        let signing_in =
+            |(_, _, ack): &(_, _, crate::bridge_client::PendingOAuthAck)| ack.connection_id == cid;
+        if !self
+            .deps
+            .pending_oauth
+            .pending_acks()
+            .iter()
+            .any(signing_in)
+        {
             self.deps.managed_outbox_notify.notify_one();
         }
         self.sync_bridge_runner();

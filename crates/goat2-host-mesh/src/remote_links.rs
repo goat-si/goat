@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures_util::{SinkExt, StreamExt};
@@ -387,22 +388,26 @@ where
 
 /// What a card subscription asks for besides the cards. Only of a peer whose hello offers it: an older one
 /// refuses the whole subscription for a field or a frame it does not know.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct CardsAsk {
     /// The peer's group rows ([goat2_contracts::CardsOptions::group_rollups]).
     pub group_rollups: bool,
     /// Compressed cards ([goat2_host_peer::cards_zstd]).
     pub compressed: bool,
+    /// Set when a compressed card did not decode: the next connection of this link asks for text, or the
+    /// same card would end it again.
+    pub text_only: Arc<AtomicBool>,
 }
 
 impl CardsAsk {
-    pub fn of(hello: &goat2_contracts::MeshHello) -> Self {
+    pub fn of(hello: &goat2_contracts::MeshHello, text_only: &Arc<AtomicBool>) -> Self {
         Self {
             group_rollups: hello
                 .capabilities
                 .iter()
                 .any(|c| c == goat2_host_peer::peer::MESH_CAP_GROUP_ROLLUPS),
-            compressed: cards_zstd::offered(hello),
+            compressed: cards_zstd::offered(hello) && !text_only.load(Ordering::SeqCst),
+            text_only: Arc::clone(text_only),
         }
     }
 }
@@ -518,7 +523,8 @@ where
                     match cards_zstd::decode(&bytes) {
                         Ok(text) => serde_json::from_str(&text),
                         Err(err) => {
-                            tracing::warn!(%err, "a compressed peer card did not decode: closing the link");
+                            tracing::warn!(%err, "a compressed peer card did not decode: the link opens again with text");
+                            self.ask.text_only.store(true, Ordering::SeqCst);
                             return None;
                         }
                     }

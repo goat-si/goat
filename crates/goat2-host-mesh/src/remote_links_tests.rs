@@ -347,11 +347,12 @@ async fn a_peer_link_starts_only_after_a_valid_mesh_hello() {
 #[tokio::test]
 async fn compressed_cards_are_asked_for_when_offered_and_read() {
     let mut hello = goat2_host_peer::hello::this_hello();
-    assert!(!CardsAsk::of(&hello).compressed);
+    let text_only = Arc::default();
+    assert!(!CardsAsk::of(&hello, &text_only).compressed);
     hello
         .capabilities
         .push(cards_zstd::PEER_CARDS_ZSTD.to_owned());
-    let ask = CardsAsk::of(&hello);
+    let ask = CardsAsk::of(&hello, &text_only);
     assert!(ask.compressed);
 
     let (client, mut server) = ws_pair().await;
@@ -382,6 +383,8 @@ async fn compressed_cards_are_asked_for_when_offered_and_read() {
         }
     }
     assert!(conn.next().await.is_none());
+    // The same card would not decode again either: the next connection asks for text.
+    assert!(!CardsAsk::of(&hello, &text_only).compressed);
 }
 
 /// After the hello: a frame type this build cannot read is skipped (logged once) and the link goes on; a second
