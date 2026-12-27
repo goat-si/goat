@@ -493,10 +493,10 @@ async fn an_account_is_added_without_a_name_in_the_next_free_slot() {
         people.contains("NAME") && people.contains("j•••@example.com"),
         "{people}"
     );
-    let paused = host
-        .json(&["provider", "pause", "codex:J•••@example.com", "--on"])
+    host.json(&["provider", "pause", "codex:J•••@example.com", "--on"])
         .await;
-    assert_eq!(paused["account"]["instanceId"], "CODEX-2", "{paused}");
+    let edits = host.sent("patch_provider_accounts");
+    assert_eq!(edits[0]["edit"]["instanceId"], "CODEX-2", "{edits:?}");
 }
 
 /// An older host does not know the account edit, and takes frames for other machines as its own when it does not
