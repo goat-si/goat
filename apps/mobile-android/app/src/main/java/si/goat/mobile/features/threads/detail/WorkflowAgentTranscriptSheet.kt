@@ -45,10 +45,13 @@ import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.designsystem.components.GoatModalSheet
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.usage.UsageFormatting
 
 private sealed interface AgentWork {
     data object Loading : AgentWork
+    /** It works, and nothing of it is recorded yet. */
+    data object Awaited : AgentWork
     data object None : AgentWork
     data class Ready(val transcript: SubagentTranscript) : AgentWork
     data class Failed(val message: String) : AgentWork
@@ -78,24 +81,33 @@ internal fun WorkflowAgentTranscriptSheet(
     // A waiting agent gets its id when it starts, and then there is work to read. While it works, more comes all the time.
     LaunchedEffect(index, agent.agentId, isWorking, attempt) {
         val agentId = agent.agentId ?: return@LaunchedEffect
-        var item = live?.findAgent(agentId)
-        // An agent that works records its item a moment later, among the newest lines.
-        while (item == null && isWorking && live != null) {
+        var item: WorkflowAgentItem? = null
+        while (item == null && live != null) {
+            when (val search = live.findAgent(agentId)) {
+                is CoreValueResult.Failure -> {
+                    if (work !is AgentWork.Ready) work = AgentWork.Failed(search.message)
+                    return@LaunchedEffect
+                }
+                is CoreValueResult.Success -> item = search.value
+            }
+            if (item != null || !isWorking) break
+            work = AgentWork.Awaited
             delay(refreshMs)
-            item = live.findAgent(agentId, pages = 1)
         }
         if (item == null || fetch == null) {
             work = AgentWork.None
             return@LaunchedEffect
         }
         do {
-            val answered = CompletableDeferred<Unit>()
+            // The read goes on when this effect ends, and its answer is then older than the next one's.
+            val answered = CompletableDeferred<AgentWork>()
             fetch(
                 item.itemId, item.runId,
-                { message -> if (work !is AgentWork.Ready) work = AgentWork.Failed(message); answered.complete(Unit) },
-                { answer -> work = AgentWork.Ready(SubagentTranscript.of(answer)); answered.complete(Unit) },
+                { message -> answered.complete(AgentWork.Failed(message)) },
+                { answer -> answered.complete(AgentWork.Ready(SubagentTranscript.of(answer))) },
             )
-            answered.await()
+            val answer = answered.await()
+            if (answer is AgentWork.Ready || work !is AgentWork.Ready) work = answer
             delay(refreshMs)
         } while (isWorking)
     }
@@ -108,6 +120,7 @@ internal fun WorkflowAgentTranscriptSheet(
             note = when {
                 agent.agentId == null -> stringResource(R.string.wf_not_started)
                 shown is AgentWork.Loading -> stringResource(R.string.b24f_subagent_loading)
+                shown is AgentWork.Awaited -> stringResource(R.string.wf_no_steps_yet)
                 shown is AgentWork.Failed -> shown.message
                 shown is AgentWork.Ready && shown.transcript.steps.isNotEmpty() -> null
                 else -> stringResource(R.string.b24f_subagent_no_steps)

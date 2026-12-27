@@ -166,14 +166,13 @@ extension ThreadDetailViewModel {
     func workflowTranscript(_ agent: FfiWorkflowAgent, isWorking: Bool) -> ThreadSubagentTranscriptModel? {
         guard let agentID = agent.agentId else { return nil }
         let environmentID = resolvedComposerEnvironmentID, threadID = inlineDiffScopedThreadID
-        var known: ThreadSubagentItemRef?, hasSearched = false
+        var known: ThreadSubagentItemRef?, searchedTo: UInt64 = 0
         return ThreadSubagentTranscriptModel(title: agent.label, modelLabel: nil) { [client] in
             let live = try await mobileLiveClient(client)
             if known == nil {
-                known = try await live.subagentItem(
-                    environmentID: environmentID, threadID: threadID, subagentID: agentID, newestPageOnly: hasSearched
+                (known, searchedTo) = try await live.searchSubagentItem(
+                    environmentID: environmentID, threadID: threadID, subagentID: agentID, after: searchedTo
                 )
-                hasSearched = true
             }
             guard let item = known else {
                 if isWorking { throw ThreadSubagentNotRecordedYet() }

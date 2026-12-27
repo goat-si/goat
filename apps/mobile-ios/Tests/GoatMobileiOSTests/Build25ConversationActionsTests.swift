@@ -245,6 +245,27 @@ final class Build25ConversationActionsTests: XCTestCase {
         XCTAssertNil(none)
     }
 
+    func testARepeatedSearchForAnAgentLeavesNoLineOut() async throws {
+        let host = try await SlowNetHost()
+        let log = [Feed.start] + SlowNetHost.messages(2...700)
+        host.bridge.setLog(log)
+        func search(after: UInt64) async throws -> (item: ThreadSubagentItemRef?, newestSeq: UInt64) {
+            try await host.client.searchSubagentItem(environmentID: "env-1", threadID: SlowNetHost.threadID, subagentID: "sub-late", after: after)
+        }
+        let first = try await search(after: 0)
+        XCTAssertNil(first.item)
+        XCTAssertEqual(first.newestSeq, 700)
+        let before = sent(host, "read_page").count
+        let second = try await search(after: first.newestSeq)
+        XCTAssertNil(second.item)
+        XCTAssertEqual(sent(host, "read_page").count, before + 1, "Nothing is new")
+        // More than a page came after the item.
+        let late = Feed.item(701, ["id": "item-late", "type": "subagent", "subagentId": "sub-late", "status": "completed", "title": "Explore"])
+        host.bridge.setLog(log + [late] + SlowNetHost.messages(702...2_000))
+        let third = try await search(after: second.newestSeq)
+        XCTAssertEqual(third.item?.itemID, "item-late")
+    }
+
     // MARK: Huge diffs
 
     func testDiffRowsKeepTheirOrderAndTheirLimit() throws {

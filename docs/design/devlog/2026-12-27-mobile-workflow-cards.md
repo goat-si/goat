@@ -45,10 +45,10 @@ Run on 2026-12-27 with base 2d0452f744f merged in.
   take a missing entry.
 - 19 focused Swift tests pass on macOS with the Rust core linked. One reads the host's contract fixtures through the core.
   Without the core that test is skipped.
-- Swift without the core: 136 focused tests, 1 skipped, 0 failures. In an earlier selection
+- Swift without the core: 137 focused tests, 1 skipped, 0 failures. In an earlier selection
   Build23ThreadDetailSteerSyncTransportTests.testReplyAfterASilentMarkerAndLeakedEchoShowsOnlyTheAnswer failed. It also
   fails on the untouched base b647ab1ddf.
-- Android: 606 focused tests pass without the core. The app compiles against the generated bindings.
+- Android: 610 focused tests pass without the core. The app compiles against the generated bindings.
 - check-ratchets passes and check-discipline has 0 findings.
 - Review round 1 (ce598351f2) found one P1: iOS cast its client to the live one, but the app hands screens a wrapped client,
   so no Stop button showed. Stop now resolves the client when it is pressed. Its test uses the client the app's own startup
@@ -56,10 +56,15 @@ Run on 2026-12-27 with base 2d0452f744f merged in.
 - The same round found four P2, all fixed: Android read a run and an agent's item from a store shared by all threads, a sheet
   opened early stayed empty (also on iOS), Android showed no running work before the feed had a row, and both apps did not
   say how many running tasks the host left out.
+- Review round 2 (b816a95371) passed with no P0 or P1 and four P2 on the agent sheet, all handled after it: a repeated search
+  now covers every line since the last one (both apps), Android says why a search failed and offers to try again, a late
+  answer cannot replace a newer one on Android, and a sheet without recorded work says so. These last changes had no review.
 - NOT RUN: an iOS app linked with the Rust core on a simulator or device. The Rust simulator target is not installed on the
   build machine.
 - NOT RUN: Android tests with the native library loaded, and either app paired to a live host.
 
 ## Open Gaps
+- The host records an agent that only live updates announce when it ends (`on_subagent_update` in
+  `crates/goat2-host-core/src/core/actor/live_work.rs`). Until then its sheet has its numbers and no steps.
 - A thread shown from another machine gets no live work: peers do not get the frame. Its finished workflow still has a card.
 - A run that can be resumed says why it ended. No command resumes it yet.

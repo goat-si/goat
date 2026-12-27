@@ -32,12 +32,15 @@ import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
+import si.goat.mobile.features.threads.SubagentCallPayload
+import si.goat.mobile.features.threads.SubagentRunStatus
+import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadMessageKind
 import si.goat.mobile.features.threads.detail.ThreadContentPresentation
 import si.goat.mobile.features.threads.detail.ThreadFeedActions
 import si.goat.mobile.features.threads.detail.ThreadFeedExtrasController
 import si.goat.mobile.features.threads.detail.ThreadFeedList
 import si.goat.mobile.features.threads.detail.ThreadLiveWorkActions
-import si.goat.mobile.features.threads.detail.WorkflowAgentItem
 import si.goat.mobile.features.threads.detail.WorkflowAgentTranscriptSheet
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
@@ -49,28 +52,40 @@ import si.goat.mobile.preview.PreviewGoatCoreClient
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "en-rUS-w390dp-h1400dp-xhdpi")
 class ThreadLiveWorkSectionTest {
-    /** Answers "read_page" with the item each thread has for "agent-1". The first page has older lines behind it. */
-    private class Host(base: PreviewGoatCoreClient = PreviewGoatCoreClient(), val itemOf: (threadId: String) -> String?) :
+    /** One line of a log: a message, or the item with the work of "agent-1". */
+    private class Line(val seq: Long, val itemId: String? = null) {
+        val json: String get() {
+            val item = if (itemId == null) """{"id":"m$seq","type":"assistant_message","text":"Hello"}""" else """{"id":"$itemId","type":"subagent",
+                "subagentId":"agent-1","origin":"provider_native","status":"completed","prompt":"Look","title":"Look"}"""
+            return """{"seq":$seq,"type":"item.completed","runId":"run-1","at":"2026-12-27T10:00:00Z","item":$item}"""
+        }
+    }
+
+    /** Pages through the log of each thread as a computer does. */
+    private class Host(base: PreviewGoatCoreClient = PreviewGoatCoreClient(), val logOf: (threadId: String) -> List<Line>?) :
         GoatCoreClient by base, LiveViewHostRpc {
-        val before = mutableListOf<Long>()
+        var reads = 0
 
         override suspend fun performLiveViewRpc(
             environmentId: String?, method: String, params: JSONObject, clientRequestId: String?,
         ): CoreValueResult<String> {
             if (method != "read_page") return CoreValueResult.Failure(method)
-            before += params.getLong("before")
-            val isNewest = before.last() > OLDEST_OF_FIRST_PAGE
+            reads += 1
             val threadId = params.getString("threadId")
-            val item = itemOf(threadId)
-            val line = if (item == null) "" else """,{"seq":950,"type":"item.completed","runId":"run-$item","at":"2026-12-27T10:00:00Z","item":{"id":"$item",
-                "type":"subagent","subagentId":"agent-1","origin":"provider_native","status":"running","prompt":"Look","title":"Look"}}"""
-            val seq = if (isNewest) OLDEST_OF_FIRST_PAGE else 1
-            val message = """{"seq":$seq,"type":"item.completed","at":"2026-12-27T10:00:00Z","item":{"id":"m$seq","type":"assistant_message","text":"Hello"}}"""
-            return CoreValueResult.Success("""{"threadId":"$threadId","hasMore":$isNewest,"lines":[$message$line]}""")
+            val log = logOf(threadId) ?: return CoreValueResult.Failure("The computer is away")
+            val older = log.filter { it.seq < params.getLong("before") }
+            val page = older.takeLast(params.getInt("limit"))
+            return CoreValueResult.Success("""{"threadId":"$threadId","hasMore":${older.size > page.size},"lines":[${page.joinToString(",") { it.json }}]}""")
         }
 
         override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) = Unit
     }
+
+    private fun messages(seqs: LongRange) = seqs.map { Line(it) }
+
+    private fun live(host: Host, threadKey: String = "env::t") = ThreadLiveWorkActions(host, threadKey, LiveThreadWorkStore { Reader(emptyList(), 0) })
+
+    private fun itemOf(live: ThreadLiveWorkActions): String? = runBlocking { (live.findAgent("agent-1") as CoreValueResult.Success).value?.itemId }
 
     private class Reader(private val shown: List<RustLiveWork>, private val hidden: Int) : RustLiveWorkReader {
         override fun subscribed(subId: String) = Unit
@@ -135,48 +150,112 @@ class ThreadLiveWorkSectionTest {
     }
 
     @Test
-    fun anAgentIsFoundInItsOwnThreadOnly() = runBlocking {
-        val host = Host { thread -> mapOf("one" to "item-one", "two" to "item-two")[thread] }
-        fun live(threadKey: String) = ThreadLiveWorkActions(host, threadKey, LiveThreadWorkStore { Reader(emptyList(), 0) })
-        assertEquals(WorkflowAgentItem("item-one", "run-item-one"), live("env::one").findAgent("agent-1"))
-        assertEquals(WorkflowAgentItem("item-two", "run-item-two"), live("env::two").findAgent("agent-1"))
-        assertNull("Another thread's agent is no answer", live("env::three").findAgent("agent-1"))
+    fun anAgentIsFoundInItsOwnThreadOnly() {
+        val host = Host { thread -> mapOf("one" to listOf(Line(1, "item-one")), "two" to listOf(Line(1, "item-two")))[thread] ?: messages(1L..5L) }
+        assertEquals("item-one", itemOf(live(host, "env::one")))
+        assertEquals("item-two", itemOf(live(host, "env::two")))
+        assertNull("Another thread's agent is no answer", itemOf(live(host, "env::three")))
     }
 
     @Test
-    fun aWorkingAgentIsLookedForUntilItsItemArrives() {
-        var asked = 0
-        val host = Host { if (++asked < 4) null else "item-late" }
-        val live = ThreadLiveWorkActions(host, "env::t", LiveThreadWorkStore { Reader(emptyList(), 0) })
-        val agent = RustWorkflowAgent(
-            0, "Review", RustWorkflowAgentState.RUNNING, agentId = "agent-1", phaseIndex = null, model = null,
-            error = null, lastToolSummary = null, tokens = null, toolCalls = null, durationMs = null,
+    fun aRepeatedSearchReadsEveryNewLineAndNoOldOne() {
+        var log = messages(1L..450L)
+        val host = Host { log }
+        val live = live(host)
+        assertNull(itemOf(live))
+        assertEquals("The whole thread once", 5, host.reads)
+        assertNull(itemOf(live))
+        assertEquals("Then only what is new", 6, host.reads)
+        // More than a page came after the item.
+        log = log + Line(451, "item-late") + messages(452L..800L)
+        assertEquals("item-late", itemOf(live))
+        assertEquals(10, host.reads)
+    }
+
+    @Test
+    fun anAgentTheThreadShowsNeedsNoSearch() {
+        val host = Host { null }
+        val live = live(host)
+        live.items = listOf(
+            ThreadFeedItem(
+                "item-live", ThreadMessageKind.SUBAGENT, "Look", "", "", runId = "run-1",
+                subagent = SubagentCallPayload("agent-1", "Look", SubagentRunStatus.RUNNING),
+            ),
         )
-        val run = RustWorkflowRun(
-            taskId = "task-1", name = "Review", status = RustWorkflowRunStatus.RUNNING, isActive = true, currentPhase = null, phases = emptyList(),
-            counts = RustWorkflowAgentCounts(1, 0, 1, 0, 0), autoOpen = true, visibleAgents = listOf(agent), moreAgents = emptyList(), hiddenCount = 0,
-            failureCount = 0, inlineFailures = emptyList(), stopTarget = null, usageLimitResetsAt = null, interruptionReason = null,
-        )
-        val fetched = mutableListOf<String>()
+        assertEquals("item-live", itemOf(live))
+        assertEquals(0, host.reads)
+    }
+
+    // ---- the sheet of one agent ----
+
+    private val agent = RustWorkflowAgent(
+        0, "Review", RustWorkflowAgentState.RUNNING, agentId = "agent-1", phaseIndex = null, model = null,
+        error = null, lastToolSummary = null, tokens = null, toolCalls = null, durationMs = null,
+    )
+
+    private fun run(state: RustWorkflowAgentState) = RustWorkflowRun(
+        taskId = "task-1", name = "Review", status = RustWorkflowRunStatus.RUNNING, isActive = true, currentPhase = null, phases = emptyList(),
+        counts = RustWorkflowAgentCounts(1, 0, 1, 0, 0), autoOpen = true, visibleAgents = listOf(agent.copy(state = state)), moreAgents = emptyList(),
+        hiddenCount = 0, failureCount = 0, inlineFailures = emptyList(), stopTarget = null, usageLimitResetsAt = null, interruptionReason = null,
+    )
+
+    private fun sheet(host: Host, fetch: (itemId: String, onLoaded: (JSONObject) -> Unit) -> Unit, check: (Beta22TestScreen, (RustWorkflowAgentState) -> Unit) -> Unit) {
+        val state = mutableStateOf(RustWorkflowAgentState.RUNNING)
+        val live = live(host)
         val screen = Beta22TestScreen {
             GoatNativeTheme(darkTheme = false) {
                 WorkflowAgentTranscriptSheet(
-                    run, 0, live, fetch = { itemId, _, _, onLoaded -> fetched += itemId; onLoaded(JSONObject("""{"turnItem":{"prompt":"Look"}}""")) },
-                    onSelect = {}, onClose = {}, refreshMs = 20L,
+                    run(state.value), 0, live, fetch = { itemId, _, _, onLoaded -> fetch(itemId, onLoaded) }, onSelect = {}, onClose = {}, refreshMs = 20L,
                 )
             }
         }
         try {
-            screen.settleUntil { fetched.isNotEmpty() }
-            assertEquals("item-late", fetched.first())
-            // The whole thread once, then only its newest page.
-            assertEquals(listOf(true, false, true, true), host.before.take(4).map { it > OLDEST_OF_FIRST_PAGE })
+            check(screen) { state.value = it }
         } finally {
             screen.close()
         }
     }
 
-    private companion object {
-        const val OLDEST_OF_FIRST_PAGE = 900L
+    private fun answer(prompt: String) = JSONObject("""{"turnItem":{"type":"subagent","status":"completed","prompt":"$prompt"}}""")
+
+    @Test
+    fun aWorkingAgentWithoutAnItemSaysSoUntilItArrives() {
+        var log = messages(1L..5L)
+        sheet(Host { log }, fetch = { itemId, onLoaded -> onLoaded(answer("Task of $itemId")) }) { screen, _ ->
+            screen.settleUntil { "No recorded steps yet." in screen.texts() }
+            assertTrue("${screen.texts()}", "No recorded steps yet." in screen.texts())
+            log = log + Line(6, "item-late")
+            screen.settleUntil { "Task of item-late" in screen.texts() }
+            assertTrue("${screen.texts()}", "Task of item-late" in screen.texts())
+        }
+    }
+
+    @Test
+    fun aFailedSearchSaysWhyAndCanBeRetried() {
+        var log: List<Line>? = null
+        sheet(Host { log }, fetch = { itemId, onLoaded -> onLoaded(answer("Task of $itemId")) }) { screen, _ ->
+            screen.settleUntil { "The computer is away" in screen.texts() }
+            assertTrue("${screen.texts()}", "The computer is away" in screen.texts())
+            log = listOf(Line(1, "item-1"))
+            screen.click(RuntimeEnvironment.getApplication().getString(R.string.b24f_retry))
+            screen.settleUntil { "Task of item-1" in screen.texts() }
+            assertTrue("${screen.texts()}", "Task of item-1" in screen.texts())
+        }
+    }
+
+    @Test
+    fun aLateAnswerDoesNotReplaceANewerOne() {
+        val waiting = mutableListOf<(JSONObject) -> Unit>()
+        sheet(Host { listOf(Line(1, "item-1")) }, fetch = { _, onLoaded -> waiting += onLoaded }) { screen, become ->
+            screen.settleUntil { waiting.size == 1 }
+            become(RustWorkflowAgentState.COMPLETED)
+            screen.settleUntil { waiting.size == 2 }
+            waiting[1](answer("The end"))
+            screen.settleUntil { "The end" in screen.texts() }
+            waiting[0](answer("The beginning"))
+            screen.settle()
+            assertTrue("${screen.texts()}", "The end" in screen.texts())
+            assertFalse("${screen.texts()}", "The beginning" in screen.texts())
+        }
     }
 }

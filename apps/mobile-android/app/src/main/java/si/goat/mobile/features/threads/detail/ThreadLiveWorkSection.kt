@@ -45,6 +45,7 @@ import si.goat.mobile.core.rpc.ThreadWakeTrigger
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.threads.ThreadFeedItem
 import si.goat.mobile.features.threads.ThreadFeedSubagent
 import si.goat.mobile.features.threads.agents.NativeStopProblem
 import si.goat.mobile.features.threads.agents.nativeStopProblem
@@ -68,23 +69,41 @@ internal class ThreadLiveWorkActions(private val coreClient: GoatCoreClient, pri
         }
     }
 
+    /** The items the open thread shows, running ones too. */
+    @Volatile var items: List<ThreadFeedItem> = emptyList()
     private val found = ConcurrentHashMap<String, WorkflowAgentItem>()
+    /** The newest line a search for an agent has seen. The next one reads only what came after. */
+    private val searchedTo = ConcurrentHashMap<String, Long>()
 
-    /** Reads pages of this thread, newest first, until one holds the item that recorded [agentId]'s work. */
-    suspend fun findAgent(agentId: String, pages: Int = MAX_PAGES): WorkflowAgentItem? {
-        found[agentId]?.let { return it }
+    private fun itemOf(agentId: String, items: List<ThreadFeedItem>): WorkflowAgentItem? =
+        items.lastOrNull { it.subagent?.subagentId == agentId }?.let { WorkflowAgentItem(it.id, it.runId) }
+
+    /**
+     * The item with [agentId]'s work: one the open thread shows, or one on an older page of this thread. Null when none is recorded.
+     * The host records some agents only when they end.
+     */
+    suspend fun findAgent(agentId: String): CoreValueResult<WorkflowAgentItem?> {
+        (found[agentId] ?: itemOf(agentId, items))?.let { return CoreValueResult.Success(it) }
+        val after = searchedTo[agentId] ?: 0L
+        var newest = after
         var before = NEWEST
-        repeat(pages) {
-            val answer = callThreadHost(coreClient, threadKey, "read_page", JSONObject().put("before", before).put("limit", PAGE_LINES))
-            val page = LiveGoatCoreClientFeedParser.parseThreadPage((answer as? CoreValueResult.Success ?: return null).value.toString())
-            page.items.lastOrNull { it.subagent?.subagentId == agentId }?.let { item ->
-                return WorkflowAgentItem(item.id, item.runId).also { found[agentId] = it }
+        for (count in 1..MAX_PAGES) {
+            val params = JSONObject().put("before", before).put("limit", PAGE_LINES)
+            val page = when (val answer = callThreadHost(coreClient, threadKey, "read_page", params)) {
+                is CoreValueResult.Failure -> return answer
+                is CoreValueResult.Success -> LiveGoatCoreClientFeedParser.parseThreadPage(answer.value.toString())
             }
+            itemOf(agentId, page.items)?.let { item ->
+                found[agentId] = item
+                return CoreValueResult.Success(item)
+            }
+            newest = maxOf(newest, page.maxSeq)
             val oldest = page.oldestSeq ?: page.minSeq.takeIf { it > 0L }
-            if (!page.hasMore || oldest == null || oldest !in 2 until before) return null
+            if (!page.hasMore || oldest == null || oldest !in (after + 2) until before) break
             before = oldest
         }
-        return null
+        searchedTo[agentId] = newest
+        return CoreValueResult.Success(null)
     }
 
     private companion object {

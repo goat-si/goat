@@ -98,6 +98,7 @@ internal class ThreadFeedExtrasController(
      * The rows it takes out were answered by that run.
      */
     fun settlePreparations(snapshot: ThreadDetailSnapshot): ThreadDetailSnapshot {
+        liveWork.items = snapshot.items
         val failures = snapshot.items.filter { it.toolCall?.itemType == PREPARATION && it.toolCall.isSevereError }
         val latest = failures.firstOrNull()
         val open = latest?.takeUnless { isAnswered(it, snapshot) }

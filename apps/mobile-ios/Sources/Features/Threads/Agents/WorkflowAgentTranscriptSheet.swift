@@ -77,6 +77,11 @@ struct WorkflowAgentTranscriptSheet: View {
                 .padding(20)
         } else if let model {
             switch model.state {
+            case .loading where model.isAwaited:
+                Text(ThreadConversationL10n.agentNoActivity(effectiveLocale))
+                    .font(.footnote)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .padding(20)
             case .loading:
                 ProgressView().frame(maxWidth: .infinity).padding(.top, 32)
             case .failed(let message):

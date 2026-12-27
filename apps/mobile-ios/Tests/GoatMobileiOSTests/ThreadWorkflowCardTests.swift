@@ -136,13 +136,17 @@ final class ThreadWorkflowCardTests: XCTestCase, ThreadFeedEvidenceRendering {
 
     func testAWorkingAgentIsLookedForUntilItsItemArrives() async {
         var asked = 0
+        weak var follower: ThreadSubagentTranscriptModel?
         let model = ThreadSubagentTranscriptModel(title: "Review", modelLabel: nil, pollInterval: .milliseconds(1)) {
             asked += 1
             if asked < 4 { throw ThreadSubagentNotRecordedYet() }
+            XCTAssertEqual(follower?.isAwaited, true, "The sheet says that nothing is recorded yet")
             return #"{"turnItem":{"type":"subagent","status":"completed","prompt":"Look","result":"Done"}}"#
         }
+        follower = model
         await model.follow()
         XCTAssertEqual(asked, 4)
+        XCTAssertFalse(model.isAwaited)
         guard case .loaded(let transcript) = model.state else { return XCTFail("\(model.state)") }
         XCTAssertEqual(transcript.result, "Done")
     }

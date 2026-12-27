@@ -104,6 +104,8 @@ final class ThreadSubagentTranscriptModel: Identifiable {
     let title: String
     let modelLabel: String?
     private(set) var state: State = .loading
+    /// The agent works and nothing of it is recorded yet. The model goes on looking.
+    private(set) var isAwaited = false
     @ObservationIgnored private let load: @MainActor () async throws -> String
     @ObservationIgnored private let pollInterval: Duration
 
@@ -116,7 +118,7 @@ final class ThreadSubagentTranscriptModel: Identifiable {
 
     func follow() async {
         while !Task.isCancelled {
-            let isAwaited = await reload()
+            await reload()
             if !isAwaited {
                 guard case .loaded(let transcript) = state, transcript.status.isActive else { return }
             }
@@ -124,25 +126,24 @@ final class ThreadSubagentTranscriptModel: Identifiable {
         }
     }
 
-    /// True when the agent works and its item has still to come.
-    @discardableResult
-    func reload() async -> Bool {
+    func reload() async {
         do {
             let raw = try await load()
-            guard !Task.isCancelled else { return false }
+            guard !Task.isCancelled else { return }
             guard let transcript = ThreadSubagentTranscript(answer: raw) else {
                 throw GoatCoreError.rpcFailure(message: ThreadConversationL10n.agentLoadFailed(GoatL10n.activeLocale))
             }
+            isAwaited = false
             state = .loaded(transcript)
         } catch is ThreadSubagentNotRecordedYet {
-            return true
+            isAwaited = !Task.isCancelled
         } catch {
             // What is on the screen stays when only a later read fails.
-            if Task.isCancelled || ThreadDetailViewModel.isCancellation(error) { return false }
-            if case .loaded = state { return false }
+            if Task.isCancelled || ThreadDetailViewModel.isCancellation(error) { return }
+            isAwaited = false
+            if case .loaded = state { return }
             state = .failed(GoatCoreError.userFacingMessage(for: error))
         }
-        return false
     }
 
     func retry() async {

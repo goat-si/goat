@@ -185,9 +185,14 @@ extension LiveGoatCoreClient {
 
     /// Where a provider's own agent recorded its work: among the running items, the lines this device holds, or older lines
     /// read for this alone. The roster names every agent of the thread, and a first open holds only the newest lines.
-    func subagentItem(
-        environmentID: String, threadID: String, subagentID: String, newestPageOnly: Bool = false
-    ) async throws -> ThreadSubagentItemRef? {
+    func subagentItem(environmentID: String, threadID: String, subagentID: String) async throws -> ThreadSubagentItemRef? {
+        try await searchSubagentItem(environmentID: environmentID, threadID: threadID, subagentID: subagentID, after: 0).item
+    }
+
+    /// Reads only lines newer than `after`, and says how far it got, so a repeated search leaves no line out.
+    func searchSubagentItem(
+        environmentID: String, threadID: String, subagentID: String, after: UInt64
+    ) async throws -> (item: ThreadSubagentItemRef?, newestSeq: UInt64) {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: environmentID.isEmpty ? nil : environmentID)
         func matches(_ item: [String: Any]) -> Bool {
             (item["type"] as? String)?.lowercased() == "subagent" && (item["subagentId"] as? String ?? item["id"] as? String) == subagentID
@@ -201,11 +206,16 @@ extension LiveGoatCoreClient {
         }
         let running = frames.botSettings.runtimeStore
             .runningToolItems(environmentID: target.remoteMachineNodeID ?? target.logicalEnvironmentID, rawThreadID: target.wireThreadID)
-        if let tool = running.last(where: { matches($0.item) }) { return ThreadSubagentItemRef(itemID: tool.itemID, runID: tool.runID) }
+        if let tool = running.last(where: { matches($0.item) }) {
+            return (ThreadSubagentItemRef(itemID: tool.itemID, runID: tool.runID), after)
+        }
         let held = historyPages.cachedParsedPage(scopedThreadID: target.cacheScopedID)
-        if let item = found(in: held?.lines ?? []) { return item }
-        var before = (newestPageOnly ? nil : held?.oldestSeq) ?? UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger)
-        while before > 1 {
+        if let item = found(in: held?.lines ?? []) { return (item, after) }
+        // The first search goes on where the held lines end.
+        let start = after == 0 ? held : nil
+        var newest = max(after, start?.newestSeq ?? 0)
+        var before = start?.oldestSeq ?? UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger)
+        while before > after + 1 {
             try Task.checkCancellation()
             let page = ThreadHistoryPageMerger.extractPageMeta(from: try await performCanonicalRPC(
                 environmentID: target.transportEnvironmentID, method: "read_page",
@@ -213,11 +223,12 @@ extension LiveGoatCoreClient {
                     target: target, before: before, limit: largestPage(environmentID: target.transportEnvironmentID)
                 )
             ))
-            if let item = found(in: page.lines) { return item }
-            guard !newestPageOnly, page.hasMore, let oldest = page.oldestSeq, oldest < before else { return nil }
+            newest = max(newest, page.newestSeq ?? 0)
+            if let item = found(in: page.lines) { return (item, newest) }
+            guard page.hasMore, let oldest = page.oldestSeq, oldest < before else { break }
             before = oldest
         }
-        return nil
+        return (nil, newest)
     }
 
     public func subscribeThreadAgents(environmentID: String, threadID: String) -> AsyncThrowingStream<ThreadAgentRoster, any Error> {

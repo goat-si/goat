@@ -16,6 +16,7 @@
     <string name="wf_show_more">Show %1$d more</string>
     <string name="wf_show_less">Show less</string>
     <string name="wf_not_listed">Agents not listed: %1$d</string>
+    <string name="wf_no_steps_yet">No recorded steps yet.</string>
     <string name="wf_other_tasks">Other running tasks: %1$d</string>
     <string name="wf_stop_named">Stop %1$s</string>
     <string name="wf_no_reason">No reason given</string>

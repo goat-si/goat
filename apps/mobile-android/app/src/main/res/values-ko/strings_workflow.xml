@@ -16,6 +16,7 @@
     <string name="wf_show_more">%1$d개 더 보기</string>
     <string name="wf_show_less">접기</string>
     <string name="wf_not_listed">목록에 없는 에이전트 %1$d개</string>
+    <string name="wf_no_steps_yet">아직 기록된 단계가 없습니다.</string>
     <string name="wf_other_tasks">그 밖에 실행 중인 작업 %1$d개</string>
     <string name="wf_stop_named">%1$s 중지</string>
     <string name="wf_no_reason">이유를 알 수 없음</string>
