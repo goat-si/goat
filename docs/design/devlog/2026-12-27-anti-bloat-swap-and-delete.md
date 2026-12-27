@@ -46,19 +46,28 @@ Reading the dead code before deleting it showed five places where the swap had d
 - **Model picker state in the terminal drawer** read a counter nobody raised. It now looks for the open picker.
 - **`ProtectedSecretValue`** used a Tailwind class that was generated only because a deleted file also used it. It is registered.
 
+## Round 2: decisions carried out
+
+The coordinator settled the open items after #7582 landed (`27d6b18c795`).
+
+| Item | What the code showed | Result |
+|---|---|---|
+| Tray residency: `trayResidency.ts`, `trayIcons.ts`, `residencyNotice.ts`, `MenuBarResidencyPrompts.tsx`, `residencyStore.ts`, the switch in Settings > General | The desktop app never offered the bridge, so the switch could not appear | deleted with 39 texts in nine languages; `residencyQuit` stays, the startup error dialog uses it |
+| `HomeOfflineDockPrompt.tsx` | no caller | deleted |
+| `wsBridgeAuth.ts` in the Chrome extension | the extension talks only through native messaging | deleted; the URL guard tests from the same file stay |
+| Expired Discord and Telegram dedup keys | nothing removed them until the connection was deleted, so the tables only grew | fixed: removed every 128 dedup writes, as Slack does, on a counter of their own |
+| `keychain_write.rs` | the vault writes through `keyring_macos.rs`, under a new random name for each key, so a failed write cannot lose a key in use | deleted |
+| `with_bridge_unbinder`, `consume_approved_draft_send_atomic`, `with_redact_rects` and six more helpers | shipped code does the job another way | deleted |
+| `consume_install_receipt_atomic` | an install receipt only lets an untrusted turn ask again; activating a connector always needs its own approval | deleted, and the comment that called receipts single-use is corrected |
+| CI labels in `AGENTS.md`, `MAINTAINERS.md`, `landing-speed.md` | they still asked for `ci:*` labels on every PR | PRs merge on the hosted fast checks |
+
 ## Left for a decision or a later change
 
-- Closing the window to the tray: `apps/desktop/src/tray/trayResidency.ts`, `trayIcons.ts`, `residencyNotice.ts`,
-  `onboarding/MenuBarResidencyPrompts.tsx`. Wiring it changes what closing a window does.
-- `onboarding/HomeOfflineDockPrompt.tsx`: no caller.
-- `apps/chrome-extension/src/wsBridgeAuth.ts` and the two `ForeignExtensionIframesInDocument` functions: security code nothing
-  shipped calls. Kept until someone confirms where that check happens.
-- Rust functions nothing calls that look like missing wiring: `prune_expired_dedup_keys`, `prune_expired_dedup`,
-  `with_bridge_unbinder`, `consume_install_receipt_atomic`, `consume_approved_draft_send_atomic`, `with_redact_rects`, and
-  `write_keychain_item_with_default_backoff` (the retry for a failed keychain write). Native screen
-  recording (`start_native_recording`, `stop_native_recording` in `cua/engine/reliability_rpc.rs`) has checks and tests but no caller.
-- iOS and Android: name-scan candidates only. Open pull requests touch the same screens, and a native change needs a build and
-  screenshots.
+- Native screen recording (`start_native_recording`, `stop_native_recording`): the macOS helper has the other half. Ship it or remove both.
+- 204 public Rust items whose name appears nowhere but at their definition. Some have security names, so each needs a check for missing
+  wiring first. A first pass over the second half confirmed no missing wiring and left most rows undecided.
+- The two `ForeignExtensionIframesInDocument` functions.
+- `cards_query` and `ShellCardQuery` in `goat2-client-cache`: unused, but marked as a frozen layout.
 - `packages/channels-bridge` first looked unused. It is the Cloudflare worker behind the channel sign-in, so it is an entry point.
 - Files in open pull requests, client parity pairs, wire contracts, and TypeScript that native code cites as its reference.
 
