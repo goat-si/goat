@@ -22,10 +22,14 @@ fn the_language_reaches_the_command_line_only_when_one_is_known() {
         launch_args(&spec, Path::new("/p"))
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
-            .filter(|a| a.starts_with("--lang"))
+            .filter(|a| a.contains("lang"))
             .collect()
     };
-    assert_eq!(langs(Some("ko-KR")), ["--lang=ko-KR"]);
+    assert_eq!(
+        langs(Some("ko-KR")),
+        ["--lang=ko-KR", "--accept-lang=ko-KR,ko"]
+    );
+    assert_eq!(langs(Some("de")), ["--lang=de", "--accept-lang=de"]);
     assert!(langs(None).is_empty());
 }
 
@@ -136,10 +140,10 @@ async fn evaluate_in_a_real_page(
 
 #[tokio::test]
 async fn a_real_headless_page_has_the_language_it_was_started_with() {
-    for language in ["ko-KR", "de-DE"] {
-        let shown = evaluate_in_a_real_page("navigator.language", Some(language)).await;
+    for (language, accepted) in [("ko-KR", "ko-KR,ko"), ("de", "de")] {
+        let shown = evaluate_in_a_real_page("navigator.languages.join()", Some(language)).await;
         let Some(shown) = shown else { return };
-        assert_eq!(shown, language);
+        assert_eq!(shown, accepted);
     }
 }
 

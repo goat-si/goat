@@ -1,4 +1,5 @@
-//! The language a headless browser starts with ("--lang"): the one of this computer's user.
+//! The language a headless browser starts with ("--lang" and "--accept-lang"): the one of this computer's
+//! user.
 //!
 //! A host started by a service manager or the desktop often has neither LC_ALL nor LANG, and Chromium
 //! then falls back to English, so sites answer in another language than in the person's own browser.
@@ -7,6 +8,14 @@
 /// not), else of the operating system.
 pub(super) fn browser_language() -> Option<String> {
     language_of(&|key| std::env::var(key).ok(), &os_locale)
+}
+
+/// What pages accept: the language, then the same language of any region.
+pub(super) fn accept_languages(language: &str) -> String {
+    match language.split_once('-') {
+        Some((any_region, _)) => format!("{language},{any_region}"),
+        None => language.to_owned(),
+    }
 }
 
 fn language_of(

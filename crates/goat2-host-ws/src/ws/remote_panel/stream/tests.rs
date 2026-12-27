@@ -520,6 +520,8 @@ async fn a_frame_cap_is_relayed_to_the_threads_machine() {
         rpc_calls: Arc::default(),
     });
     let (raw_tx, _rx) = mpsc::unbounded_channel();
+    // Dropping them would end the subscription.
+    let (mut conn, mut subs) = (RemotePanelConn::default(), HashMap::new());
     let mut subscribe = serde_json::json!({
         "type": "subscribe_preview_frames", "subId": "pf", "threadId": "t", "machine": remote_machine(),
         "surface": "browser", "maxWidth": 1920, "frameCap": {"dpr": 2.0, "maxWidth": 1920, "maxBytes": 204800},
@@ -528,8 +530,8 @@ async fn a_frame_cap_is_relayed_to_the_threads_machine() {
         serde_json::from_value(subscribe.clone()).unwrap(),
         &host,
         &Tx::new(raw_tx, 1 << 20),
-        &mut RemotePanelConn::default(),
-        &mut HashMap::new(),
+        &mut conn,
+        &mut subs,
     );
     let relayed = tokio::time::timeout(Duration::from_secs(10), async {
         loop {

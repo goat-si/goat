@@ -221,6 +221,8 @@ pub(crate) fn launch_args(spec: &LaunchSpec, profile_dir: &Path) -> Vec<std::ffi
     ]);
     if let Some(language) = &spec.language {
         args.push(format!("--lang={language}").into());
+        // --lang is the language of the browser itself; pages and servers see this one.
+        args.push(format!("--accept-lang={}", locale::accept_languages(language)).into());
     }
     args.extend(webgl_args(std::env::consts::OS).iter().map(Into::into));
     if !spec.sandbox {

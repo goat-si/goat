@@ -40,9 +40,10 @@ Each point was observed as a failing test before the change.
    simultaneous opens wait for the shared context. An open that fails or is cancelled takes back its tab, page and
    context.
 7. **Emulation** is sent again to the new session. When a part fails, the rest is undone and the record is cleared.
-8. **Language.** --lang is LC_ALL, then LANG, else the operating system's: the preferred language on macOS, LocaleName on
-   Windows, /etc/locale.conf or /etc/default/locale on Linux. C and POSIX count as not set. Only a well-formed language
-   tag reaches the command line.
+8. **Language.** --lang alone changed nothing a page can see, in chrome-headless-shell and in full Chrome (measured), so
+   --accept-lang goes with it: it sets navigator.language and the Accept-Language header. The language is LC_ALL, then
+   LANG, else the operating system's: the preferred language on macOS, LocaleName on Windows, /etc/locale.conf or
+   /etc/default/locale on Linux. C and POSIX count as not set. Only a well-formed language tag reaches the command line.
 
 ## Review
 
