@@ -151,6 +151,11 @@ fn report(n: &Node, m: &Masker, mint: Option<&str>) -> Vec<String> {
     t
 }
 
+fn now_ms() -> i64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    i64::try_from(now.unwrap().as_millis()).unwrap()
+}
+
 fn recording() -> Value {
     serde_json::from_str(include_str!("go_recorded/g2b_state.json")).unwrap()
 }
@@ -206,11 +211,7 @@ fn restored_case(name: &str) {
         let at = pending["pending"][0]["at"]
             .as_i64()
             .expect("a queued request");
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis() as i64;
-        let delta = now - at;
+        let delta = now_ms() - at;
         shift_expiry_times(&mut seed, delta, false);
         shift_expiry_times(&mut after_go, delta, false);
     }
@@ -273,6 +274,7 @@ fn restored_case(name: &str) {
         (seed, "go_report", "go_files"),
         (after_go, "go_after_rust_report", "go_after_rust_files"),
     ] {
+        let started = now_ms();
         let mut node = Node::new("nodea");
         write_home(&node, &input);
         node.up(&[]);
@@ -284,11 +286,40 @@ fn restored_case(name: &str) {
         node.down();
         t.push(format!("files {:?}", account_files(&node)));
         assert_eq!(told(t), case[report_key], "{name}: {report_key}");
+        let left = left(&node);
         assert_eq!(
-            json!(masked_files(left(&node))),
+            json!(masked_files(left.clone())),
             case[files_key],
             "{name}: {files_key}"
         );
+        if files_key == "go_files" {
+            // Go then opened these files of Rust's, and gave the "go_after_rust" answers from them.
+            assert_eq!(
+                json!(masked_files(left.clone())),
+                case["rust_files"],
+                "{name}"
+            );
+        }
+        // The recorded files have no times in them. Rust keeps the times of requests and invites, and a grant
+        // revoked again stays refused for four hours from then.
+        let given = moved(&input, &relay.url, &recorded_url);
+        for file in ["pending.json", "offers.json"] {
+            let text = |files: &BTreeMap<String, Vec<u8>>| {
+                files
+                    .get(file)
+                    .map(|b| String::from_utf8(b.clone()).unwrap())
+            };
+            assert_eq!(text(&left), text(&given), "{name}: {file} with its times");
+        }
+        if let Some(raw) = left.get("temp-web-revocations.json") {
+            let v: Value = serde_json::from_slice(raw).unwrap();
+            let grants = v["revokedGrants"].as_object().unwrap();
+            assert!(!grants.is_empty());
+            for until in grants.values() {
+                let revoked = until.as_i64().unwrap() - 4 * 3_600_000;
+                assert!((started..=now_ms()).contains(&revoked), "{name}: {until}");
+            }
+        }
     }
 }
 
