@@ -103,8 +103,8 @@ impl BrowserLiveFramesHub {
             };
         }
 
-        // Viewers of one tab share one capture tick. Those that negotiated HD frames get their own: a
-        // viewer that did not is never sent a frame above its 960 px.
+        // Viewers of one tab share one capture tick. HD viewers share it only at the same width, so
+        // nobody is sent an HD frame they did not ask for.
         let mut grouped: HashMap<CaptureKey, GroupedTarget> = HashMap::new();
         let mut earliest_wake: Option<Instant> = None;
 
@@ -112,7 +112,7 @@ impl BrowserLiveFramesHub {
             let key = (
                 entry.watch.thread_id.as_str().to_owned(),
                 entry.watch.tab_id.clone(),
-                entry.watch.ask.max_width > LEGACY_BROWSER_MAX_WIDTH,
+                hd_width(entry.watch.ask.max_width),
             );
             if in_flight.contains(&key) {
                 continue;
@@ -369,8 +369,12 @@ pub(super) struct CapturePlan {
     next_wake: Option<Instant>,
 }
 
-/// What one capture serves: a thread, its tab, and whether its viewers negotiated HD frames.
-pub(super) type CaptureKey = (String, Option<String>, bool);
+/// What one capture serves: a thread, its tab, and the width its viewers negotiated when it is HD.
+pub(super) type CaptureKey = (String, Option<String>, Option<u32>);
+
+fn hd_width(max_width: u32) -> Option<u32> {
+    (max_width > LEGACY_BROWSER_MAX_WIDTH).then_some(max_width)
+}
 
 pub(super) struct GroupedTarget {
     thread_id: ThreadId,
@@ -384,8 +388,11 @@ pub(super) struct GroupedTarget {
 
 impl GroupedTarget {
     fn key(&self) -> CaptureKey {
-        let hd = self.max_width > LEGACY_BROWSER_MAX_WIDTH;
-        (self.thread_id.as_str().to_owned(), self.tab_id.clone(), hd)
+        (
+            self.thread_id.as_str().to_owned(),
+            self.tab_id.clone(),
+            hd_width(self.max_width),
+        )
     }
 
     /// Grows the capture to what this viewer asked for as well.

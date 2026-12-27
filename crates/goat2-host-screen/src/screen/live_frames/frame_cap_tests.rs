@@ -322,7 +322,7 @@ impl BrowserLiveFramePort for RecordingPort {
 }
 
 #[tokio::test]
-async fn an_hd_viewer_gets_hd_frames_and_a_viewer_beside_it_keeps_its_960_px() {
+async fn viewers_of_one_tab_each_get_at_most_the_width_they_asked_for() {
     let port = Arc::new(RecordingPort::default());
     let hub = BrowserLiveFramesHub::new(port.clone());
     let watch = |max_width: u32, frame_cap: Option<PreviewFrameCap>| BrowserPreviewWatch {
@@ -337,7 +337,8 @@ async fn an_hd_viewer_gets_hd_frames_and_a_viewer_beside_it_keeps_its_960_px() {
     };
     let mut plain = hub.subscribe(watch(1920, None));
     let mut hd = hub.subscribe(watch(1920, Some(cap)));
-    for (viewer, expected) in [(&mut plain, 960), (&mut hd, 1920)] {
+    let mut mid = hub.subscribe(watch(1440, Some(cap)));
+    for (viewer, expected) in [(&mut plain, 960), (&mut hd, 1920), (&mut mid, 1440)] {
         let next = tokio::time::timeout(Duration::from_secs(2), viewer.next_stamped());
         let (event, ..) = next.await.expect("frame timeout").expect("stream ended");
         let PreviewFrameEvent::Frame {
@@ -351,17 +352,12 @@ async fn an_hd_viewer_gets_hd_frames_and_a_viewer_beside_it_keeps_its_960_px() {
         assert_eq!((width, viewport_width), (expected, Some(960)));
     }
     let requests = port.0.lock().unwrap().clone();
-    let of = |hd: bool| {
-        let mut named = requests.iter();
-        named.find(|r| r.get("frameCap").is_some() == hd).unwrap()
-    };
-    assert_eq!(of(false)["maxWidth"], 960);
+    let plain = requests.iter().find(|r| r.get("frameCap").is_none());
+    assert_eq!(plain.unwrap()["maxWidth"], 960);
     // A width above 960 travels only inside the cap: a desktop before it would refuse the request.
-    assert!(of(true).get("maxWidth").is_none());
-    assert_eq!(
-        of(true)["frameCap"],
-        json!({"maxWidth": 1920, "dpr": 2.0, "maxBytes": 200 * 1024})
-    );
+    let hd_cap = json!({"maxWidth": 1920, "dpr": 2.0, "maxBytes": 200 * 1024});
+    let hd = requests.iter().find(|r| r["frameCap"] == hd_cap);
+    assert!(hd.expect("an HD request").get("maxWidth").is_none());
 }
 
 #[test]

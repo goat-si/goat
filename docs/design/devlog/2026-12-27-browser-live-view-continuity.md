@@ -29,19 +29,26 @@ Each point was observed as a failing test before the change.
 2. **Address bar.** human_navigate needs the person's hold on the tab, renews its lease and goes through
    ops_nav::navigate, so address checks and blocked hosts are the agent's. It answers the viewport size.
 3. **frameCap.** One optional field on subscribe_preview_frames, the media ticket and live_frame. The host clamps every
-   number. A viewer without it is captured separately from an HD viewer of the same tab and never gets a frame above
-   960 px.
+   number. HD viewers of one tab share a capture only at the same width, and never with a viewer without the field, so
+   nobody gets a wider frame than they asked for.
 4. **Older versions.** A host or peer before the field ignores it and stays at 960 px. A desktop before it refuses a
    maxWidth above 960, so the host then sends the width only inside frameCap, and that desktop answers 960 px.
 5. **Desktop frames** have the page's CSS width times the viewer's DPR, at most the captured pixels and maxWidth. The CSS
    viewport is still reported apart, and pointer positions map onto it.
 6. **Opening tabs.** A place is held under the state lock before the first await, in the table that popups being adopted
    already use. It also names the context, so another open that fails cannot dispose it. One lock per thread lets
-   simultaneous opens wait for the shared context.
+   simultaneous opens wait for the shared context. An open that fails or is cancelled takes back its tab, page and
+   context.
 7. **Emulation** is sent again to the new session. When a part fails, the rest is undone and the record is cleared.
 8. **Language.** --lang is LC_ALL, then LANG, else the operating system's: the preferred language on macOS, LocaleName on
    Windows, /etc/locale.conf or /etc/default/locale on Linux. C and POSIX count as not set. Only a well-formed language
    tag reaches the command line.
+
+## Review
+
+Independent review of 3b30006840: 0 P0, 1 P1, 2 P2. Each finding was reproduced by a failing test and fixed: a cancelled
+open left its page and context behind (P1, already so before this change), a 1440 px viewer got the 1920 px frames of
+another viewer, and LC_ALL=C hid a LANG that names a language.
 
 ## Verification
 

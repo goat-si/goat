@@ -3,7 +3,8 @@
 //! A host started by a service manager or the desktop often has neither LC_ALL nor LANG, and Chromium
 //! then falls back to English, so sites answer in another language than in the person's own browser.
 
-/// The BCP-47 language of the environment (LC_ALL, then LANG), else of the operating system.
+/// The BCP-47 language of the environment (the first of LC_ALL and LANG that names one: C and POSIX do
+/// not), else of the operating system.
 pub(super) fn browser_language() -> Option<String> {
     language_of(&|key| std::env::var(key).ok(), &os_locale)
 }
@@ -15,8 +16,7 @@ fn language_of(
     ["LC_ALL", "LANG"]
         .into_iter()
         .filter_map(env)
-        .find(|value| !value.is_empty())
-        .and_then(|value| bcp47(&value))
+        .find_map(|value| bcp47(&value))
         .or_else(|| os().and_then(|value| bcp47(&value)))
 }
 
@@ -182,6 +182,9 @@ mod tests {
         assert_eq!(with(&[("LANG", "fr_FR.UTF-8")]).as_deref(), Some("fr-FR"));
         let both = &[("LANG", "fr_FR.UTF-8"), ("LC_ALL", "ja_JP.UTF-8")];
         assert_eq!(with(both).as_deref(), Some("ja-JP"));
+        // Services often set LC_ALL=C.UTF-8 for stable output: it names no language.
+        let neutral = &[("LC_ALL", "C.UTF-8"), ("LANG", "fr_FR.UTF-8")];
+        assert_eq!(with(neutral).as_deref(), Some("fr-FR"));
         assert_eq!(language_of(&|_| None, &|| None), None);
     }
 

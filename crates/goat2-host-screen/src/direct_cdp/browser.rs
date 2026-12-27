@@ -55,19 +55,26 @@ pub(crate) struct Browser {
 }
 
 /// A tab that is being opened. It holds one of its thread's places from before its context is chosen until
-/// the tab is registered, or until this is dropped, so tabs opened at once cannot pass the limits
-/// together; and it keeps its context from being disposed when another open there fails.
+/// the tab is registered, so tabs opened at once cannot pass the limits together, and it keeps its context
+/// from being disposed when another open there fails. An open that ends without its tab, also because
+/// nobody waits for it any more, takes back what it made.
 pub(crate) struct OpeningTab {
     browser: Arc<Browser>,
     thread_key: String,
     /// Its entry in [State::adopting]: a name of its own, then the id of its page.
     place: String,
+    context: Option<Arc<Context>>,
+    /// The page the browser made for it.
+    page: Option<String>,
+    /// The tab is open, or everything was taken back.
+    settled: bool,
 }
 
 impl OpeningTab {
-    fn uses(&self, state: &mut State, context_id: &str) {
-        let held = (self.thread_key.clone(), context_id.to_owned());
+    fn uses(&mut self, state: &mut State, context: &Arc<Context>) {
+        let held = (self.thread_key.clone(), context.id.clone());
         state.adopting.insert(self.place.clone(), held);
+        self.context = Some(context.clone());
     }
 
     /// The page exists: registering the tab under its id gives the place back.
@@ -77,13 +84,58 @@ impl OpeningTab {
             state.adopting.insert(target_id.to_owned(), held);
         }
         self.place = target_id.to_owned();
+        self.page = Some(target_id.to_owned());
+    }
+
+    /// Gives the place back, and forgets the page and its tab unless the tab is open.
+    fn give_back(&self) {
+        let mut state = self.browser.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.adopting.remove(&self.place);
+        let Some(page) = self.page.as_ref().filter(|_| !self.settled) else {
+            return;
+        };
+        state.new_pages.forget(page);
+        let tab = state.tabs.values().find(|t| t.target_id == *page);
+        if let Some(tab_id) = tab.map(|t| t.tab_id.clone()) {
+            state.drop_tab(&tab_id);
+        }
+    }
+
+    /// Ends an open that failed: nothing it made stays.
+    async fn undo(mut self) {
+        self.give_back();
+        let (context, page) = (self.context.clone(), self.page.clone());
+        take_back(&self.browser, context, page).await;
+        self.settled = true;
     }
 }
 
 impl Drop for OpeningTab {
     fn drop(&mut self) {
-        let mut state = self.browser.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.adopting.remove(&self.place);
+        self.give_back();
+        if self.settled || self.context.is_none() {
+            return;
+        }
+        // Without a runtime the host is stopping, and the browser goes with it.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let (browser, context, page) =
+                (self.browser.clone(), self.context.take(), self.page.take());
+            runtime.spawn(async move { take_back(&browser, context, page).await });
+        }
+    }
+}
+
+/// Closes the page of an open that failed and disposes its context when nothing else uses it.
+async fn take_back(browser: &Browser, context: Option<Arc<Context>>, page: Option<String>) {
+    let deadline = Instant::now() + std::time::Duration::from_secs(2);
+    if let Some(page) = page {
+        let params = json!({"targetId": page});
+        let _ = browser
+            .call_session(None, "Target.closeTarget", params, deadline)
+            .await;
+    }
+    if let Some(context) = context {
+        browser.release_context(&context, deadline).await;
     }
 }
 
@@ -318,6 +370,9 @@ impl Browser {
             browser: self.clone(),
             thread_key: thread_key.to_owned(),
             place: format!("opening-{}", self.next_tab.fetch_add(1, Ordering::Relaxed)),
+            context: None,
+            page: None,
+            settled: false,
         };
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let (per_thread, total) = state.tab_counts(thread_key);
@@ -326,14 +381,15 @@ impl Browser {
             drop(state);
             return None;
         }
-        opening.uses(&mut state, "");
+        let held = (thread_key.to_owned(), String::new());
+        state.adopting.insert(opening.place.clone(), held);
         drop(state);
         Some(opening)
     }
 
     async fn new_context(
         &self,
-        opening: &OpeningTab,
+        opening: &mut OpeningTab,
         ephemeral: bool,
         deadline: Instant,
     ) -> Result<Arc<Context>, OpenError> {
@@ -363,7 +419,6 @@ impl Browser {
             .and_then(Value::as_str)
             .ok_or(OpenError::Unavailable)?
             .to_owned();
-        super::ops_download::enable(self, &id, deadline).await;
         let context = Arc::new(Context {
             id: id.clone(),
             thread_key: opening.thread_key.clone(),
@@ -371,11 +426,16 @@ impl Browser {
             grants,
             _proxy: Some(proxy),
         });
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        opening.uses(&mut state, &id);
-        state.contexts.insert(id, context.clone());
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            opening.uses(&mut state, &context);
+            state.contexts.insert(id.clone(), context.clone());
+        }
+        super::ops_download::enable(self, &id, deadline).await;
         if !ephemeral {
-            state
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
                 .thread_contexts
                 .insert(opening.thread_key.clone(), context.clone());
         }
@@ -383,10 +443,10 @@ impl Browser {
     }
 
     /// The thread's shared context, kept for `opening`.
-    fn shared_context(&self, opening: &OpeningTab) -> Option<Arc<Context>> {
+    fn shared_context(&self, opening: &mut OpeningTab) -> Option<Arc<Context>> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let context = state.thread_contexts.get(&opening.thread_key).cloned()?;
-        opening.uses(&mut state, &context.id);
+        opening.uses(&mut state, &context);
         Some(context)
     }
 
@@ -406,7 +466,7 @@ impl Browser {
 
     async fn context_for(
         &self,
-        opening: &OpeningTab,
+        opening: &mut OpeningTab,
         incognito: bool,
         deadline: Instant,
     ) -> Result<Arc<Context>, OpenError> {
@@ -488,7 +548,7 @@ impl Browser {
         deadline: Instant,
     ) -> Result<String, OpenError> {
         self.touch_profile_heartbeat();
-        let context = self.context_for(&opening, incognito, deadline).await?;
+        let context = self.context_for(&mut opening, incognito, deadline).await?;
         let creating = CreateInFlight::start(self, &context.id);
         let created = create_target_with_window_fallback(
             self.transport.as_ref(),
@@ -508,8 +568,7 @@ impl Browser {
             if let Err(error) = &created {
                 creating.failed(error);
             }
-            drop(opening);
-            self.release_context(&context, deadline).await;
+            opening.undo().await;
             return Err(OpenError::Unavailable);
         };
         opening.created(&target_id);
@@ -518,24 +577,12 @@ impl Browser {
             .setup_tab(&opening.thread_key, &context, &target_id, deadline)
             .await
         {
-            Ok(tab_id) => Ok(tab_id),
+            Ok(tab_id) => {
+                opening.settled = true;
+                Ok(tab_id)
+            }
             Err(error) => {
-                let close_by = Instant::now() + std::time::Duration::from_secs(2);
-                self.state
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .new_pages
-                    .forget(&target_id);
-                let _ = self
-                    .call_session(
-                        None,
-                        "Target.closeTarget",
-                        json!({"targetId": target_id}),
-                        close_by,
-                    )
-                    .await;
-                drop(opening);
-                self.release_context(&context, close_by).await;
+                opening.undo().await;
                 Err(error)
             }
         }

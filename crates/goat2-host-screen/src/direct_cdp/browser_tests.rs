@@ -54,8 +54,9 @@ impl CdpTransport for FakeCdp {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 json!({"browserContextId": format!("ctx-{id}")})
             }
-            "Target.createTarget" => json!({"targetId": format!("page-{id}")}),
+            "Target.createTarget" => json!({"targetId": "page-made"}),
             "Target.attachToTarget" => json!({"sessionId": "attached-again"}),
+            "Page.getFrameTree" => json!({"frameTree": {"frame": {"id": "main"}}}),
             _ => json!({}),
         })
     }
@@ -142,6 +143,71 @@ async fn tabs_opened_at_once_never_pass_the_tab_limit_together() {
         );
         assert_eq!(cdp.count("Target.createTarget"), 2 * round);
     }
+}
+
+/// Nothing of an open that ended without its tab is left: no tab, no place, no page and no context.
+async fn left_nothing_behind(cdp: &FakeCdp, browser: &Browser) -> bool {
+    eventually(|| async {
+        let state = browser.state.lock().unwrap();
+        let kept = state.tab_counts(thread().as_str()) != (0, 0)
+            || !state.contexts.is_empty()
+            || !state.thread_contexts.is_empty();
+        !kept
+            && cdp.count("Target.closeTarget") == 1
+            && cdp.count("Target.disposeBrowserContext") == 1
+    })
+    .await
+}
+
+#[tokio::test]
+async fn an_open_nobody_waits_for_any_more_leaves_nothing_behind() {
+    let cdp = Arc::new(FakeCdp::default());
+    let port = port_on(&cdp, 8).await;
+    let browser = port.running_browser().await.unwrap();
+    let open = send(
+        &port,
+        json!({"op": "open", "url": "http://127.0.0.1:20001/"}),
+    );
+    let page_made = eventually(|| async { cdp.count("Target.createTarget") == 1 });
+    tokio::select! {
+        outcome = open => panic!("its page never attaches: {outcome:?}"),
+        made = page_made => assert!(made),
+    }
+    assert!(left_nothing_behind(&cdp, &browser).await);
+}
+
+#[tokio::test]
+async fn a_tab_whose_page_cannot_be_resumed_leaves_nothing_behind() {
+    use crate::direct_cdp::new_pages::WaitingPage;
+    let cdp = Arc::new(FakeCdp {
+        refuses: Some("Runtime.runIfWaitingForDebugger"),
+        ..FakeCdp::default()
+    });
+    let port = port_on(&cdp, 8).await;
+    let browser = port.running_browser().await.unwrap();
+    // The page attaches once it was asked for (what events.rs does in a real browser).
+    let attach = async {
+        assert!(eventually(|| async { cdp.count("Target.createTarget") == 1 }).await);
+        let context_id = cdp.params("Target.createTarget")[0]["browserContextId"].clone();
+        let page = WaitingPage {
+            target_id: "page-made".to_owned(),
+            session: "session".to_owned(),
+            context_id: context_id.as_str().unwrap().to_owned(),
+            blank: true,
+        };
+        let mut state = browser.state.lock().unwrap();
+        state.new_pages.attached(page, Instant::now());
+        drop(state);
+        browser.attached.notify_waiters();
+    };
+    let open = send(
+        &port,
+        json!({"op": "open", "url": "http://127.0.0.1:20001/"}),
+    );
+    let (outcome, ()) = tokio::join!(open, attach);
+    assert_eq!(refusal(outcome), "unavailable");
+    assert_eq!(cdp.count("Runtime.runIfWaitingForDebugger"), 1);
+    assert!(left_nothing_behind(&cdp, &browser).await);
 }
 
 /// A browser with the tab "t" in session "old", emulating `emulation`.
