@@ -43,7 +43,7 @@ import {
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
-import { applyServerSettingsPatch } from "@goat2/shared/serverSettings";
+import { applyServerSettingsPatch } from "@goat2/client/runtime/shared/serverSettings";
 import { officialAcpRegistryIconUrlForAgentId } from "@goat2/contracts";
 
 import { cleanupConfirmingAtom, cleanupReadyAtom, cleanupReportAtom, cleanupRunAtom, respondToCleanupPreview, writeStorageCleanupSettings } from "../worktreeCleanupStore.ts";

@@ -3,7 +3,7 @@ import {
   collectComposerContextReferences,
   formatComposerContextReference,
   replaceComposerContextReferences,
-} from "@goat2/shared/composerContextReferences";
+} from "./composerContext/composerContextReferences.ts";
 
 export interface ComposerContextReference {
   kind: ComposerContextKind;

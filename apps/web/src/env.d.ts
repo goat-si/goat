@@ -466,6 +466,8 @@ export interface Goat2DesktopBridge {
   onTrayAction?(listener: (action: DesktopTrayAction) => void): () => void;
   /** A menu action, or a chord the desktop forwarded out of a focused web page (preload.cts onMenuAction). */
   onMenuAction?(listener: (action: string) => void): () => void;
+  /** View > Zoom In, Zoom Out or Actual Size: true when the page zoomed its own panel tab, else the window zooms. */
+  onZoomRequest?(listener: (direction: "in" | "out" | "reset") => boolean): () => void;
   readonly preview?: import("../../desktop/src/preview/previewContracts.ts").DesktopPreviewBridge;
   /** Unified point-to-point MessagePort RPC bridge exposed only to trusted desktop windows. */
   readonly rpc?: {

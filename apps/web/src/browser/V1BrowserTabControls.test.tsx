@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/shared/keybindings";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/client/runtime/shared/keybindings";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -489,6 +489,50 @@ describe("V1BrowserTab controls, actions, recovery, and history", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("shows the level with minus, plus and reset in the toolbar only while the page is not at 100%", () => {
+    seedLoadedTab("tab-1", { zoomFactor: 1 });
+    const runtimeTabId = goat2RuntimeTabId(ref, "tab-1");
+    const { container } = mountBrowserTab({ tabId: "tab-1", visible: true });
+    const control = () => container.querySelector("[data-panel-zoom]");
+    expect(control()).toBeNull();
+    act(() => seedLoadedTab("tab-1", { zoomFactor: 1.25 }));
+    expect(control()?.querySelector("[data-panel-zoom-level]")?.textContent).toBe("125%");
+    act(() => {
+      for (const selector of ["[data-panel-zoom-step='in']", "[data-panel-zoom-step='out']", "[data-panel-zoom-level]"]) {
+        control()?.querySelector<HTMLButtonElement>(selector)?.click();
+      }
+    });
+    expect(bridgeCalls.filter(([name]) => /zoom/i.test(String(name)))).toEqual([["zoomIn", runtimeTabId], ["zoomOut", runtimeTabId], ["resetZoom", runtimeTabId]]);
+    act(() => seedLoadedTab("tab-1", { zoomFactor: 1 }));
+    expect(control()).toBeNull();
+  });
+
+  it("ignores a zoom meant for another visible Browser tab, from the app and from inside a page", () => {
+    seedLoadedTab("tab-1");
+    const runtimeTabId = goat2RuntimeTabId(ref, "tab-1");
+    const { container } = mountBrowserTab({ tabId: "tab-1", visible: true });
+    expect(container.querySelector("[data-preview-view]")?.getAttribute("data-browser-runtime-tab")).toBe(runtimeTabId);
+    const zooms = () => bridgeCalls.filter(([name]) => name === "zoomIn").length;
+    act(() => dispatchPreviewAction("zoom-in", "another-tab"));
+    expect(zooms()).toBe(0);
+    act(() => dispatchPreviewAction("zoom-in", runtimeTabId));
+    expect(zooms()).toBe(1);
+    const focusPage = (tab: string) => {
+      const page = document.createElement("div");
+      page.setAttribute("data-preview-viewport", tab);
+      page.innerHTML = "<webview tabindex='0'></webview>";
+      document.body.append(page);
+      cleanups.push(() => page.remove());
+      page.querySelector<HTMLElement>("webview")?.focus();
+    };
+    focusPage("another-tab");
+    act(() => emitMenuAction("preview.zoomIn"));
+    expect(zooms()).toBe(1);
+    focusPage(runtimeTabId);
+    act(() => emitMenuAction("preview.zoomIn"));
+    expect(zooms()).toBe(2);
   });
 
   it("shows ZoomIndicator when desktopOverlay zoomFactor changes", () => {

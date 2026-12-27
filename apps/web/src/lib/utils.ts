@@ -1,5 +1,5 @@
 import { MessageId, ProjectId, ThreadId } from "@goat2/contracts";
-import { isMacPlatform } from "@goat2/shared/keybindings";
+import { isMacPlatform } from "@goat2/client/runtime/shared/keybindings";
 import { type CxOptions, cx } from "class-variance-authority";
 import * as Hex from "effect/encoding/Hex";
 import { extendTailwindMerge } from "tailwind-merge";

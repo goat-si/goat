@@ -16,7 +16,8 @@ import {
 import { commandDisplayText } from "@goat2/client/work-log";
 import { computerUseDisplayInput } from "@goat2/client/runtime/work-log/computerUse";
 import { formatDiffCount } from "@goat2/client/diff-count";
-import { dynamicToolTitle, isJavaScriptReplTool } from "@goat2/shared/toolActivity";
+import { dynamicToolTitle } from "@goat2/client/runtime/shared/toolActivity";
+import { isJavaScriptReplTool } from "@goat2/client/runtime/shared/toolSurface";
 import { ExternalLinkIcon, GitBranchIcon, RotateCcwIcon } from "~/components/solar";
 import { memo, type ReactNode, Suspense, use } from "react";
 

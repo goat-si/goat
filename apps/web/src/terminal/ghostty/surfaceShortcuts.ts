@@ -1,4 +1,4 @@
-import { resolveEventKeys } from "@goat2/shared/keybindings";
+import { resolveEventKeys } from "@goat2/client/runtime/shared/keybindings";
 import { isMacPlatform } from "../../lib/utils";
 
 export function isTerminalCopyShortcut(

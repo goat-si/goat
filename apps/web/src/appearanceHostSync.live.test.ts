@@ -2,7 +2,8 @@
 // Live host appearance pushes (appearance_updated) reach the appearance store without echo writes or stale flips.
 import type { ClientAppearanceSettings, EnvironmentThemeRecord } from "@goat2/contracts-rs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { HostClient, type AppearanceReadAnswer } from "./host/client.ts";
+import { HostClient } from "./host/client.ts";
+import type { AppearanceReadAnswer } from "@goat2/client";
 import { demoWorld } from "./host/demoWorld.ts";
 import { FakeHost } from "./host/fakeHost.ts";
 import { memoryStorage } from "./host/outbox.ts";

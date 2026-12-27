@@ -1,5 +1,4 @@
-// What kind of work a tool call is, the files it names and its read and search labels. @goat2/shared/toolActivity
-// re-exports the public names.
+// What kind of work a tool call is, the files it names and its read and search labels.
 import type { ToolLifecycleItemType } from "@goat2/contracts";
 import { asRecord } from "./toolSurface.ts";
 

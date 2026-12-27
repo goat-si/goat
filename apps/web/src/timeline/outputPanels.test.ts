@@ -37,10 +37,17 @@ const FILES = [
     adapted: "    <OutputLoadError error={props.error} />", original: "    <div className=\"text-destructive\">Couldn&apos;t load output: {props.error}</div>" },
 ];
 
-// Stage 3 PR-4 renamed the lifted packages' specifiers @goat/<pkg> -> @goat2/<pkg> (packages/v1 moved to packages/);
-// map them back before comparing with the GOAT 1 bytes.
+// Stage 3 PR-4 renamed the lifted packages' specifiers @goat/<pkg> -> @goat2/<pkg> (packages/v1 moved to packages/). The modules the web alone used left
+// @goat2/shared (devlog 2026-12-27-web-v1-debt-shared-modules); map them back before
+// comparing with the GOAT 1 bytes.
 const undoPackageRename = (source: string) =>
-  source.replace(/(["'])@goat2\/(contracts|shared|client-runtime|pen-protocol)(?=["'/])/g, "$1@goat/$2");
+  source
+    .replaceAll('"../../lib/terminalOutput.ts"', '"@goat2/shared/terminalOutput"')
+    .replaceAll(
+      'import { dynamicToolTitle } from "@goat2/client/runtime/shared/toolActivity";\nimport { isJavaScriptReplTool } from "@goat2/client/runtime/shared/toolSurface";',
+      'import { dynamicToolTitle, isJavaScriptReplTool } from "@goat2/shared/toolActivity";',
+    )
+    .replace(/(["'])@goat2\/(contracts|shared|client-runtime|pen-protocol)(?=["'/])/g, "$1@goat/$2");
 
 describe("v1 output panels: OutputLoadError (recorded adaptation)", () => {
   for (const f of FILES) {

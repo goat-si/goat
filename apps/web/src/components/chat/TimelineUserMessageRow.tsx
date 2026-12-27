@@ -20,7 +20,7 @@ import { Link } from "~/npm-shims/tanstack-react-router.tsx";
 import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
-import { replaceComposerContextReferences } from "@goat2/shared/composerContextReferences";
+import { replaceComposerContextReferences } from "../../lib/composerContext/composerContextReferences.ts";
 import { memo, use, useState, type ReactNode } from "react";
 import {
   createMessageAttachmentPreviewProjector,
@@ -55,7 +55,7 @@ import {
 import {
   collectComposerContextReferences,
   formatComposerContextReference,
-} from "@goat2/shared/composerContextReferences";
+} from "../../lib/composerContext/composerContextReferences.ts";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   encodeComposerContextClipboardHtml,

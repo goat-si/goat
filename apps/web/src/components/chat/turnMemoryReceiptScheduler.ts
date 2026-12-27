@@ -1,5 +1,6 @@
 import type { TurnMemoryReceipt } from "@goat2/contracts-rs";
-import type { HostClient, HostSnapshot } from "../../host/client.ts";
+import type { HostClient } from "../../host/client.ts";
+import type { HostSnapshot } from "@goat2/client";
 import { memoryTurnReceipt } from "../../host/memoryReview.ts";
 
 type Listener = (receipt: TurnMemoryReceipt | null) => void;

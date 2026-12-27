@@ -21,7 +21,7 @@ import {
   turnItemCreatedAt,
   turnItemWorkLogEntry,
 } from "@goat2/client/runtime/work-log/turnItemEntry";
-import type { HtmlRenderReference } from "@goat2/shared/htmlRender";
+import type { HtmlRenderReference } from "@goat2/client/html-render";
 import { turnItemDetailRevision } from "@goat2/client/runtime/work-log/itemDetail";
 import type { McpAppReference } from "@goat2/shared/mcpApp";
 import {

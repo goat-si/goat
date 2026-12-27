@@ -32,7 +32,7 @@ export type SidebarThreadStatus = ThreadListStatus;
 export type SidebarPriorityHolds = ThreadPriorityHolds;
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { backgroundWorkHoldsCompletion } from "@goat2/client/runtime/shared/orchestrationV2PendingBackgroundWork";
-import { threadPullRequestSearchTerms } from "@goat2/shared/threadPullRequests";
+import { threadPullRequestSearchTerms } from "@goat2/client/thread-pull-requests";
 import * as React from "react";
 import {
   isAtomCommandInterrupted,
@@ -43,7 +43,8 @@ import {
   threadSearchSubject,
   type ThreadSearchShell,
 } from "~/threads/threadSearch.ts";
-import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@goat2/shared/paletteSearch";
+import { foldSearchQuery } from "@goat2/client/runtime/shared/paletteSearch";
+import { rankSearchItems, scoreThreadSearch } from "@goat2/client/runtime/shared/paletteRanking";
 import type { ContextMenuItem, EnvironmentId, ThreadId } from "@goat2/contracts";
 import { isSideChatThread } from "@goat2/contracts";
 import { DEFAULT_CLIENT_SETTINGS, type SidebarProjectSortOrder } from "@goat2/contracts/settings";
