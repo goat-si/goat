@@ -132,8 +132,8 @@ internal fun WorkflowAgentFacts(agent: RustWorkflowAgent, run: RustWorkflowRun, 
         agent.error?.let { Text(it, style = ThreadWorkLogMetrics.LabelStyle, color = colors.foreground) }
         facts.forEach { (name, value) ->
             Row(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(stringResource(name), style = ThreadWorkLogMetrics.LabelStyle, color = colors.foregroundMuted)
-                Text(value, style = ThreadWorkLogMetrics.LabelStyle, color = colors.foreground, textAlign = TextAlign.End, modifier = Modifier.weight(1f))
+                Text(stringResource(name), style = ThreadWorkLogMetrics.LabelStyle, color = colors.foregroundMuted, modifier = Modifier.alignByBaseline())
+                Text(value, style = ThreadWorkLogMetrics.LabelStyle, color = colors.foreground, textAlign = TextAlign.End, modifier = Modifier.weight(1f).alignByBaseline())
             }
         }
     }

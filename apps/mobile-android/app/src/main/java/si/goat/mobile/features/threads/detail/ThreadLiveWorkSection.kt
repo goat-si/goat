@@ -222,7 +222,7 @@ internal fun ThreadWakeDividerRow(trigger: ThreadWakeTrigger) {
         stringResource(R.string.wf_continued_after, trigger.workflowName ?: stringResource(R.string.wf_background_work)),
         stringResource(mark.label),
         if (trigger.failedAgents > 0) stringResource(R.string.wf_failed_count, trigger.failedAgents) else null,
-    ).joinToString(" · ")
+    ).joinToString("\u00A0· ")
     Row(
         Modifier.fillMaxWidth().padding(vertical = 10.dp).clearAndSetSemantics { contentDescription = label },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),

@@ -131,9 +131,9 @@ final class ThreadWorkflowCardTests: XCTestCase, ThreadFeedEvidenceRendering {
         for known in [messages, []] {
             let feed = try XCTUnwrap(LiveGoatCoreClientFeedProjection.projectFeedSource(json: json, messages: known, isStreamingActive: false))
             let wakes = feed.entries.compactMap { if case .message(let message) = $0 { message.item.wake } else { nil } }
-            XCTAssertEqual(wakes.map { $0.label(english) }, ["Continued after Release review · Completed · 1 failed"])
+            XCTAssertEqual(wakes.map { $0.label(english) }, ["Continued after Release review\u{00A0}· Completed\u{00A0}· 1 failed"])
         }
-        XCTAssertEqual(messages.first?.wake?.label(korean), "Release review 후 이어서 진행 · 완료 · 1개 실패")
+        XCTAssertEqual(messages.first?.wake?.label(korean), "Release review 후 이어서 진행\u{00A0}· 완료\u{00A0}· 1개 실패")
     }
 
     func testAnInputOfAPersonHasNoTrigger() {

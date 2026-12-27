@@ -30,7 +30,8 @@ struct ThreadWakeTrigger: Sendable, Equatable, Hashable {
         var parts = [ThreadWorkflowCopy.continuedAfter(workflowName ?? ThreadWorkflowCopy.backgroundWork(locale), locale)]
         parts.append(ThreadWorkflowCopy.mark(status, locale).label)
         if let failedAgents, failedAgents > 0 { parts.append(ThreadWorkflowCopy.failed(failedAgents, locale)) }
-        return parts.joined(separator: " · ")
+        // A line that wraps keeps the dot at its end.
+        return parts.joined(separator: "\u{00A0}· ")
     }
 }
 

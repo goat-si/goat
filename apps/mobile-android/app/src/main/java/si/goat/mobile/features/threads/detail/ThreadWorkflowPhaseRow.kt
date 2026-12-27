@@ -28,12 +28,12 @@ internal fun ThreadWorkflowPhaseRow(phase: RustWorkflowPhase) {
     val place = stringResource(R.string.wf_phase, phase.position, phase.count)
     val spoken = listOf(place, phase.title, stringResource(R.string.wf_agents_done, phase.done, phase.total)).joinToString(", ")
     Row(Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = spoken }, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(place, style = ThreadWorkLogMetrics.NoteStyle, color = colors.foregroundMuted, maxLines = 1)
+        Text(place, style = ThreadWorkLogMetrics.NoteStyle, color = colors.foregroundMuted, maxLines = 1, modifier = Modifier.alignByBaseline())
         Text(
             phase.title, style = ThreadWorkLogMetrics.NoteStyle, color = colors.foreground, maxLines = 2, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).alignByBaseline(),
         )
-        Text("${phase.done}/${phase.total}", style = ThreadWorkLogMetrics.NoteStyle, color = colors.foregroundMuted, maxLines = 1)
+        Text("${phase.done}/${phase.total}", style = ThreadWorkLogMetrics.NoteStyle, color = colors.foregroundMuted, maxLines = 1, modifier = Modifier.alignByBaseline())
     }
 }
 
