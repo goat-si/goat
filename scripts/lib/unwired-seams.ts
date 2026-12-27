@@ -466,9 +466,17 @@ export interface SeamEvaluation {
   readonly max: number;
   /** Items not in the baseline: each one fails the run, even when the count did not rise. */
   readonly added: readonly string[];
+  /** Known unwired code that only changed file: neither added nor removed. */
+  readonly moved: readonly string[];
   /** Baseline items no longer found. */
   readonly removed: readonly string[];
   readonly status: "pass" | "improved" | "fail";
+}
+
+/** What stays the same when an unreached module or export moves to another file: its kind and its own name. */
+function movableName(item: string): string {
+  const [path = "", name] = item.split("#");
+  return name === undefined ? "file:" + (path.split("/").pop() ?? "") : "export:" + name;
 }
 
 export function evaluateSeams(results: readonly SeamResult[], baseline: SeamBaseline): SeamEvaluation[] {
@@ -477,10 +485,21 @@ export function evaluateSeams(results: readonly SeamResult[], baseline: SeamBase
     if (entry === undefined) throw new Error("scripts/unwired-seams-baseline.json has no entry for " + id);
     const known = new Set(entry.items);
     const now = new Set(items);
-    const added = items.filter((item) => !known.has(item));
+    const added: string[] = [];
+    const moved: string[] = [];
     const removed = entry.items.filter((item) => !now.has(item));
+    for (const item of items) {
+      if (known.has(item)) continue;
+      // Each baseline item that went away can account for one item of the same name in another file.
+      const from = id === "ts-unreached-modules" ? removed.findIndex((gone) => movableName(gone) === movableName(item)) : -1;
+      if (from === -1) added.push(item);
+      else {
+        removed.splice(from, 1);
+        moved.push(item);
+      }
+    }
     const status = items.length > entry.count || added.length > 0 ? "fail" : items.length < entry.count ? "improved" : "pass";
-    return { id, current: items.length, max: entry.count, added, removed, status };
+    return { id, current: items.length, max: entry.count, added, moved, removed, status };
   });
 }
 
@@ -492,7 +511,8 @@ export function baselineFrom(results: readonly SeamResult[], baselineCommit: str
 
 /**
  * The lowered baseline for --update-baseline. It only removes items: it throws when a seam count is above its baseline
- * or a seam has an item the baseline lacks (a swap at the same count), so a new gap enters only by a hand edit.
+ * or a seam has an item the baseline lacks (a swap at the same count), so a new gap enters only by a hand edit. Unreached
+ * code that only changed file is not a new gap: its entry follows it.
  */
 export function updateBaseline(results: readonly SeamResult[], baseline: SeamBaseline): SeamBaseline {
   const raised = evaluateSeams(results, baseline).filter((e) => e.current > e.max || e.added.length > 0);
@@ -509,12 +529,13 @@ export function formatSeamReport(evaluations: readonly SeamEvaluation[], elapsed
     const label = e.status === "fail" ? "FAIL" : e.status === "improved" ? "IMPROVED" : "PASS";
     lines.push("  [" + label.padEnd(9) + "] " + e.id.padEnd(32) + " " + String(e.current).padStart(4) + " / " + e.max);
     for (const item of e.added) lines.push("      + new unwired: " + item);
+    if (verbose) for (const item of e.moved) lines.push("      ~ moved: " + item);
     if (verbose || e.status !== "fail") for (const item of e.removed) lines.push("      - wired now: " + item);
   }
   if (evaluations.some((e) => e.status === "fail")) {
     lines.push("", "A seam gained unwired items: wire them through every layer, or delete them (AGENTS.md, Swap-and-Delete). The baseline only goes down.");
-  } else if (evaluations.some((e) => e.status === "improved" || e.removed.length > 0)) {
-    lines.push("", "Tip: unwired items went away; run \x60node scripts/audit-unwired-seams.ts --update-baseline\x60 to lock in the gains.");
+  } else if (evaluations.some((e) => e.status === "improved" || e.removed.length > 0 || e.moved.length > 0)) {
+    lines.push("", "Tip: unwired items went away or moved; run \x60node scripts/audit-unwired-seams.ts --update-baseline\x60 to lock in the gains.");
   }
   return lines.join("\n");
 }

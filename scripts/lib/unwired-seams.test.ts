@@ -241,3 +241,18 @@ test("the baseline fails a rise or a swapped-in item, reports a fall, and never 
   assert.throws(() => updateBaseline(results(["prelude:B"]), baseline), /refusing to raise the baseline for phone-command-wiring \(1 -> 1, new: prelude:B\)/u);
 });
 
+test("unreached code that only moved file is not new, and each baseline item covers one move", () => {
+  const results = (items: string[]) => [{ id: "ts-unreached-modules" as const, items }];
+  const known = ["export:packages/shared/src/a.ts#dead", "file:packages/shared/src/old.ts"];
+  const baseline = baselineFrom(results(known), "abc");
+  const moved = ["export:packages/client/src/a.ts#dead", "file:packages/client/src/old.ts"];
+  const [evaluation] = evaluateSeams(results(moved), baseline);
+  assert.deepEqual([evaluation?.status, evaluation?.added, evaluation?.moved, evaluation?.removed], ["pass", [], moved, []]);
+  assert.deepEqual(updateBaseline(results(moved), baseline).seams["ts-unreached-modules"].items, moved);
+
+  const copied = [...known, "export:packages/client/src/a.ts#dead"];
+  assert.deepEqual(evaluateSeams(results(copied), baseline)[0]?.added, ["export:packages/client/src/a.ts#dead"]);
+  const renamed = ["export:packages/shared/src/a.ts#replacement", "file:packages/shared/src/old.ts"];
+  assert.equal(evaluateSeams(results(renamed), baseline)[0]?.status, "fail");
+  assert.throws(() => updateBaseline(results(renamed), baseline), /refusing to raise/u);
+});
