@@ -19,7 +19,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.preview.PreviewGoatCoreClient

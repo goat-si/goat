@@ -206,7 +206,8 @@ const SyncId = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
 
 export const ProviderSyncState = Schema.Struct({
   syncId: SyncId,
-  driver: ProviderHostSyncDriver,
+  /** Also Cursor, which GOAT retired: an older host may still report a sync of it. */
+  driver: Schema.Literals([...ProviderHostSyncDriver.literals, "cursor"]),
   /** The version requested on every host; null installs the latest release. */
   version: Schema.NullOr(Version),
   login: Schema.Boolean,

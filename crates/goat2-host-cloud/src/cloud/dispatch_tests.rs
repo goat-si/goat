@@ -451,13 +451,14 @@ async fn a_start_needs_a_usable_account_and_a_github_repository() {
             "account_not_found",
         ),
         (with("providerId", json!("claudeCloud")), "not_available"),
-        (with("providerId", json!("cursorCloud")), "not_available"),
         (with("maxCostCents", json!(500)), "not_supported"),
         (with("repos", json!([{}])), "no_github_remote"),
     ];
     for (request, reason) in cases {
         assert_eq!(lab.run(request).await.unwrap_err().reason, reason);
     }
+    let retired = with("providerId", json!("cursorCloud"));
+    assert!(serde_json::from_value::<CloudAgentRequest>(retired).is_err());
     lab.accounts.none = true;
     assert_eq!(lab.run(spawn()).await.unwrap_err().reason, "connect");
     assert_eq!(lab.driver.calls(), []);

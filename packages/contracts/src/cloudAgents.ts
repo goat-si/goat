@@ -28,6 +28,9 @@ export const CloudAgentProvider = Schema.Literals([
 ]);
 export type CloudAgentProvider = typeof CloudAgentProvider.Type;
 
+/** What a reply may name: also Cursor Cloud, which GOAT retired and older hosts still report. */
+const ReportedCloudAgentProvider = Schema.Literals([...CloudAgentProvider.literals, "cursorCloud"]);
+
 /**
  * Claude Cloud starts from a project folder, and Claude Code asks once per folder whether to
  * trust it. GOAT answers that prompt itself for its own projects; this is what a person sees.
@@ -92,7 +95,7 @@ export const CloudHolderRuntime = Schema.Literals(["current", "update_required",
 export type CloudHolderRuntime = typeof CloudHolderRuntime.Type;
 
 export const CloudHolder = Schema.Struct({
-  provider: CloudAgentProvider,
+  provider: ReportedCloudAgentProvider,
   /** Null is the environment that answered; otherwise the SSH host alias. */
   host: Schema.NullOr(SshHostAlias),
   /** The provider instance there whose sign-in launches and observes runs. */
@@ -189,7 +192,7 @@ export const CloudRunRegisterInput = Schema.Struct({
   provider: CloudAgentProvider,
   externalId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(160))).annotate({
     description:
-      "The provider's id: a Cursor agent id (bc-…), a Claude session id (session_…), or a Devin session id.",
+      "The provider's id: a Claude session id (session_…) or a Devin session id.",
   }),
   url: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2048))).annotate({
     description:
@@ -229,7 +232,7 @@ export type CloudRunRegisterResult = typeof CloudRunRegisterResult.Type;
 
 export const CloudRunSummary = Schema.Struct({
   threadId: ThreadId,
-  provider: CloudAgentProvider,
+  provider: ReportedCloudAgentProvider,
   instanceId: ProviderInstanceId,
   title: Schema.String,
   status: OrchestrationV2CloudTask.fields.status,
