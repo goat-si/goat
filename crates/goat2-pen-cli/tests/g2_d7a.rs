@@ -192,10 +192,8 @@ fn g2_d7a_lifted_a_batch_with_a_binding_and_a_revocation_is_committed_as_go_comm
     // the path class follows the address b serves on (`DirectClass`, both Pens): "lan" for a private one, "other"
     // when the default route has a public address, as on a self-hosted runner with a public interface
     let direct_url = format!("ws://{}", std::net::SocketAddr::new(ip, port));
-    assert_eq!(
-        live.err_line().trim_end(),
-        goat2_pen_node::services::path_line("direct", &direct_url)
-    );
+    let direct_path = goat2_pen_node::services::path_line("direct", &direct_url);
+    assert_eq!(live.err_line().trim_end(), direct_path);
     assert_eq!(live.echo(b"live direct session"), b"live direct session");
     assert!(b.ls().get("account").is_none());
 
@@ -203,8 +201,10 @@ fn g2_d7a_lifted_a_batch_with_a_binding_and_a_revocation_is_committed_as_go_comm
     a.up(&[]);
     let m = masker(&a, &b, &c, &relay.url);
     let rust = after_the_batch(&a, &b, &c.node_id(), live, &prog, &m);
+    // Go recorded the new session on a private LAN. Check its full path against the same address as the first.
+    let recorded = GO_TRANSCRIPTS.replace("pen-path v1 direct lan", &direct_path);
     assert_recorded(
-        GO_TRANSCRIPTS,
+        &recorded,
         "the batch during a direct session, Go b vs Rust b",
         &rust,
     );
