@@ -381,9 +381,14 @@ impl McpOAuthBroker {
             .and_then(|u| u.host_str().map(str::to_owned))
             .unwrap_or_else(|| "unknown".to_owned());
         let count = descriptors.len();
-        svc.record_observed_tools_for_account(server, account_id, &descriptors, &[host_entry])
-            .map_err(|e| e.to_string())?;
-        svc.record_billable_tools_for_account(server, account_id, billable_tools);
+        svc.record_observed_tools_with_billable_for_account(
+            server,
+            account_id,
+            &descriptors,
+            billable_tools,
+            &[host_entry],
+        )
+        .map_err(|e| e.to_string())?;
         Ok(count)
     }
 

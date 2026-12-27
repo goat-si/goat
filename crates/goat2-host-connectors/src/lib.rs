@@ -626,12 +626,15 @@ impl ConnectorService {
     }
 
     /// Records verified tool descriptors observed from `tools/list` for a specific account slot
-    /// `(connector_id, account_id)` and checks for `surface_hash` widening.
-    pub fn record_observed_tools_for_account(
+    /// `(connector_id, account_id)` atomically together with any billable/credit-spend tool
+    /// markers under a single cache lock, checking for `surface_hash` widening and persisting the
+    /// billable set across restarts.
+    pub fn record_observed_tools_with_billable_for_account(
         &self,
         connector_id: &str,
         account_id: Option<&str>,
         tools: &[ToolSurfaceDescriptor],
+        billable_tools: impl IntoIterator<Item = String>,
         allowed_hosts: &[String],
     ) -> Result<ConnectorManifestRecord, RegistryError> {
         let hash = compute_surface_hash(tools, allowed_hosts);
@@ -660,7 +663,28 @@ impl ConnectorService {
                 },
             );
         }
+        entry.billable_tools = billable_tools.into_iter().collect();
+        entry.billable_surface_loaded = true;
+        persist_billable_tools(&self.data_dir, &cache);
         Ok(updated)
+    }
+
+    /// Records verified tool descriptors observed from `tools/list` for a specific account slot
+    /// `(connector_id, account_id)` and checks for `surface_hash` widening.
+    pub fn record_observed_tools_for_account(
+        &self,
+        connector_id: &str,
+        account_id: Option<&str>,
+        tools: &[ToolSurfaceDescriptor],
+        allowed_hosts: &[String],
+    ) -> Result<ConnectorManifestRecord, RegistryError> {
+        self.record_observed_tools_with_billable_for_account(
+            connector_id,
+            account_id,
+            tools,
+            std::iter::empty::<String>(),
+            allowed_hosts,
+        )
     }
 
     /// Records verified tool descriptors observed from `tools/list` for the default account slot.
@@ -733,8 +757,8 @@ impl ConnectorService {
     }
 
     /// Returns `true` when the exact `(connector_id, account_id)` slot already has an observed
-    /// tool surface (in memory or loaded from disk). Never treats `"default"` as observed for a
-    /// distinct named account.
+    /// tool surface whose billable markers were loaded/published atomically (in memory or from
+    /// disk). Never treats `"default"` as observed for a distinct named account.
     pub fn has_observed_tool_surface_for_account(
         &self,
         connector_id: &str,
@@ -747,7 +771,7 @@ impl ConnectorService {
             .unwrap_or_else(|e| e.into_inner());
         cache
             .get(&(connector_id.to_owned(), acct_key))
-            .is_some_and(|s| s.billable_surface_loaded || !s.tools.is_empty())
+            .is_some_and(|s| s.billable_surface_loaded)
     }
 
     /// Returns `true` when the exact `(connector_id, account_id)` slot's observed tool surface

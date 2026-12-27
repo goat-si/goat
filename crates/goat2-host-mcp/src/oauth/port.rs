@@ -128,6 +128,17 @@ impl McpOAuthApi for McpOAuthBroker {
             .map(|_| ())
     }
 
+    async fn verify_peer_tool_surface(
+        &self,
+        server: &str,
+        account_id: Option<&str>,
+        allow_legacy_fallback: bool,
+    ) -> Result<(), String> {
+        self.verify_and_sync_connector_surface(server, account_id, allow_legacy_fallback, None)
+            .await
+            .map(|_| ())
+    }
+
     async fn resolve_peer_draft(
         &self,
         server: &str,

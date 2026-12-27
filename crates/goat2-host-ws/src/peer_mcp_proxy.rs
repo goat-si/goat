@@ -76,144 +76,6 @@ pub fn peer_router(host: Arc<dyn WsHost>) -> Router {
         .with_state(PeerMcpProxyState { host })
 }
 
-/// Paginates `tools/list` on a cold executing peer and records both `ToolSurfaceDescriptor`s and
-/// billable tool markers for the exact `(connector_id, account_id)` slot. Fails closed on any
-/// transport, HTTP, JSON-RPC, schema, cursor-loop, or page-limit error.
-async fn hydrate_peer_tool_surface(
-    svc: &ConnectorService,
-    oauth_api: &dyn goat2_host_ports::mcp_oauth::McpOAuthApi,
-    connector_id: &str,
-    account_id: Option<&str>,
-    allow_legacy_fallback: bool,
-    is_non_oauth_managed: bool,
-    upstream_url: &str,
-) -> Result<(), Response> {
-    const MAX_SURFACE_PAGES: usize = 32;
-    let fail = |message: String| -> Response {
-        no_store_json(
-            StatusCode::SERVICE_UNAVAILABLE,
-            json!({
-                "code": "surface_verification_failed",
-                "message": message
-            }),
-        )
-    };
-    let mut cursor: Option<String> = None;
-    let mut seen_cursors = std::collections::BTreeSet::<String>::new();
-    let mut descriptors = Vec::new();
-    let mut billable = Vec::<String>::new();
-    for page_idx in 0..MAX_SURFACE_PAGES {
-        let params = match &cursor {
-            Some(c) => json!({ "cursor": c }),
-            None => json!({}),
-        };
-        let list_req = json!({
-            "jsonrpc": "2.0",
-            "id": format!("goat-surface-hydrate-{page_idx}"),
-            "method": "tools/list",
-            "params": params
-        });
-        let (status, list_body) = oauth_api
-            .forward_peer_mcp_call(
-                connector_id,
-                account_id,
-                allow_legacy_fallback,
-                is_non_oauth_managed,
-                upstream_url,
-                &list_req,
-            )
-            .await
-            .map_err(|err| {
-                fail(format!(
-                    "Could not verify tool surface for '{connector_id}': {err}"
-                ))
-            })?;
-        if !(200..=299).contains(&status) {
-            return Err(fail(format!(
-                "Upstream tools/list returned HTTP {status} for '{connector_id}'."
-            )));
-        }
-        let val = serde_json::from_slice::<Value>(&list_body).map_err(|_| {
-            fail(format!(
-                "Upstream tools/list returned invalid JSON for '{connector_id}'."
-            ))
-        })?;
-        if val.get("error").is_some() {
-            return Err(fail(format!(
-                "Upstream tools/list returned a JSON-RPC error for '{connector_id}'."
-            )));
-        }
-        let Some(tools_arr) = val.pointer("/result/tools").and_then(Value::as_array) else {
-            return Err(fail(format!(
-                "Upstream tools/list response missing result.tools array for '{connector_id}'."
-            )));
-        };
-        for t in tools_arr {
-            let Some(name) = t.get("name").and_then(Value::as_str) else {
-                continue;
-            };
-            let ann = t.get("annotations");
-            let read_only_hint = ann
-                .and_then(|a| a.get("readOnlyHint"))
-                .and_then(Value::as_bool);
-            let destructive_hint = ann
-                .and_then(|a| a.get("destructiveHint"))
-                .and_then(Value::as_bool);
-            if ExternalSendLabeler::is_marked_credit_or_billable_spend(ann, Some(t)) {
-                billable.push(name.to_owned());
-            }
-            let schema_bytes = t
-                .get("inputSchema")
-                .and_then(|s| serde_json::to_vec(s).ok())
-                .unwrap_or_default();
-            let digest: String = Sha256::digest(&schema_bytes)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
-            descriptors.push(
-                goat2_host_ports::connectors::registry::ToolSurfaceDescriptor {
-                    name: name.to_owned(),
-                    read_only_hint,
-                    destructive_hint,
-                    schema_digest: format!("sha256:{digest}"),
-                },
-            );
-        }
-        match val
-            .pointer("/result/nextCursor")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            Some(next) => {
-                if !seen_cursors.insert(next.to_owned()) {
-                    return Err(fail(format!(
-                        "Upstream tools/list repeated a page cursor for '{connector_id}'."
-                    )));
-                }
-                if page_idx + 1 >= MAX_SURFACE_PAGES {
-                    return Err(fail(format!(
-                        "Upstream tools/list exceeded page limit for '{connector_id}'."
-                    )));
-                }
-                cursor = Some(next.to_owned());
-            }
-            None => break,
-        }
-    }
-    let host_entry = url::Url::parse(upstream_url)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_owned))
-        .unwrap_or_else(|| "unknown".to_owned());
-    svc.record_observed_tools_for_account(connector_id, account_id, &descriptors, &[host_entry])
-        .map_err(|err| {
-            fail(format!(
-                "Could not record tool surface for '{connector_id}': {err}"
-            ))
-        })?;
-    svc.record_billable_tools_for_account(connector_id, account_id, billable);
-    Ok(())
-}
-
 fn no_store_json(status: StatusCode, body: Value) -> Response {
     let mut resp = json_response(status, body);
     attach_no_store_headers(&mut resp);
@@ -488,15 +350,16 @@ async fn handle_peer_mcp_proxy_inner(
         );
     }
 
-    // Hydrate the exact per-account tool surface (both `ToolSurfaceDescriptor`s and billable
-    // markers) BEFORE `BotScopeEvaluator::evaluate_jsonrpc_body` and D5 policy evaluation when
-    // this peer's cache is cold, failing closed on any pagination or upstream error.
+    // Hydrate the exact per-account tool surface (Streamable HTTP `initialize`/sessions, SSE
+    // event-streams, pagination, descriptors, and billable markers atomically via `McpOAuthApi`)
+    // BEFORE `BotScopeEvaluator::evaluate_jsonrpc_body` and D5 policy evaluation when this peer's
+    // cache is cold, failing closed on any verification error.
     let mut tool_meta = svc.cached_tool_meta_for_account(&connector_id, active_account.as_deref());
     if has_tools_call
         && (tool_meta.is_empty()
             || !svc.has_observed_tool_surface_for_account(&connector_id, active_account.as_deref()))
     {
-        let Some(ref upstream_url) = upstream_url_opt else {
+        if upstream_url_opt.is_none() {
             return no_store_json(
                 StatusCode::SERVICE_UNAVAILABLE,
                 json!({
@@ -504,7 +367,7 @@ async fn handle_peer_mcp_proxy_inner(
                     "message": format!("Connector '{connector_id}' has no active HTTP upstream bound for remote proxy execution on this peer.")
                 }),
             );
-        };
+        }
         let Some(ref oauth_api) = oauth_api_opt else {
             return no_store_json(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -514,18 +377,21 @@ async fn handle_peer_mcp_proxy_inner(
                 }),
             );
         };
-        if let Err(err_resp) = hydrate_peer_tool_surface(
-            &svc,
-            oauth_api.as_ref(),
-            &connector_id,
-            active_account.as_deref(),
-            allow_legacy_fallback,
-            is_non_oauth_managed,
-            upstream_url,
-        )
-        .await
+        if let Err(err) = oauth_api
+            .verify_peer_tool_surface(
+                &connector_id,
+                active_account.as_deref(),
+                allow_legacy_fallback,
+            )
+            .await
         {
-            return err_resp;
+            return no_store_json(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({
+                    "code": "surface_verification_failed",
+                    "message": format!("Could not verify tool surface for '{connector_id}': {err}")
+                }),
+            );
         }
         tool_meta = svc.cached_tool_meta_for_account(&connector_id, active_account.as_deref());
     }
