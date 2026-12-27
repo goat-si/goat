@@ -234,21 +234,23 @@ extension LiveGoatCoreClientFrames {
     private func handleCardsResetFrame(_ root: [String: Any], environmentID: String) {
         let rawRemoteNode = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if rawRemoteNode.isEmpty { mainListFills.stop(environmentID: environmentID) }
-        else { mainListFills.restart(environmentID: environmentID, nodeID: rawRemoteNode) }
+        let kept = rowsToKeep(root, environmentID: environmentID)
         let canonicalRemote = rawRemoteNode.isEmpty ? "" : (catalog.transportEnvironmentID(forLocalNodeID: rawRemoteNode) ?? rawRemoteNode)
         let (removedKeys, surviving, remainingRawCards): ([String], [(scopedID: String, record: LiveThreadCardLifecycleRecord)], [String]?) = lock.withLock {
             var removed: [String] = []
             if canonicalRemote.isEmpty {
-                removed = Array((cardsByEnv.removeValue(forKey: environmentID) ?? [:]).keys)
-                lifecyclesByTransportAndScoped.removeValue(forKey: environmentID)
+                let cards = cardsByEnv.removeValue(forKey: environmentID) ?? [:]
+                removed = cards.keys.filter { !kept.contains($0) }
+                if !kept.isEmpty { cardsByEnv[environmentID] = cards.filter { kept.contains($0.key) } }
+                lifecyclesByTransportAndScoped[environmentID] = lifecyclesByTransportAndScoped[environmentID]?.filter { kept.contains($0.key) }
                 baselineRawCardJSONByEnv.removeValue(forKey: environmentID)
                 baselineRawCardBytesByEnv.removeValue(forKey: environmentID)
                 baselineOverflowedEnvs.remove(environmentID)
                 cardsCaughtUpEnvs.remove(environmentID)
             } else {
                 if let current = cardsByEnv[environmentID] {
-                    removed = current.compactMap { ($0.value.summary.machineID == canonicalRemote || $0.value.summary.machineID == rawRemoteNode) ? $0.key : nil }
-                    cardsByEnv[environmentID] = current.filter { $0.value.summary.machineID != canonicalRemote && $0.value.summary.machineID != rawRemoteNode }
+                    removed = current.filter { [canonicalRemote, rawRemoteNode].contains($0.value.summary.machineID) && !kept.contains($0.key) }.map(\.key)
+                    for key in removed { cardsByEnv[environmentID]?[key] = nil }
                 }
                 if var transportLife = lifecyclesByTransportAndScoped.removeValue(forKey: environmentID) {
                     for key in removed { transportLife.removeValue(forKey: key) }
@@ -278,6 +280,7 @@ extension LiveGoatCoreClientFrames {
         let survivorKeys = Set(surviving.map(\.scopedID))
         for key in removedKeys where !survivorKeys.contains(key) { threadList.removeLifecycle(forScopedID: key) }
         for item in surviving { threadList.recordLifecycle(item.record, forScopedID: item.scopedID) }
+        if !rawRemoteNode.isEmpty { mainListFills.restart(environmentID: environmentID, nodeID: rawRemoteNode) }
     }
 
     private func handleCardRemovedFrame(_ root: [String: Any], environmentID: String) -> Bool {

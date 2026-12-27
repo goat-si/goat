@@ -40,6 +40,15 @@ extension LiveGoatCoreClientFrames {
         }.keys)
     }
 
+    /// The quiet rows that stay on screen when the host sends its cards again, because their pages say whether they are still there.
+    /// Nothing stays of a linked machine that left (goat2-host-ws cards_remote.rs).
+    func rowsToKeep(_ reset: [String: Any], environmentID: String) -> Set<String> {
+        let hasLeft = reset["machine"] != nil && reset["reason"] as? String == "thread_missing"
+        guard !hasLeft, mainListFills.planner != nil, fleetPages.supportsZeroIdle(for: environmentID) else { return [] }
+        let held = lock.withLock { cardsByEnv[environmentID] ?? [:] }
+        return Set(held.filter { isQuietMainRow($0.value.summary) }.keys)
+    }
+
     /// Removes rows that their group no longer has, except a pinned, running or open one. The ones that went, by the computer they came
     /// through.
     func dropMainRows(_ missing: Set<String>) -> [String: Set<String>] {

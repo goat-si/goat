@@ -28,7 +28,7 @@ final class LiveMainListReads: @unchecked Sendable {
     static let subIDPrefix = "main-list-"
 
     private struct Open {
-        let environmentID: String, group: FfiFillGroupId
+        let group: FfiFillGroupId
         let finish: @Sendable (Result<MainListPage, any Error>) -> Void
         var page = MainListPage()
     }
@@ -48,7 +48,7 @@ final class LiveMainListReads: @unchecked Sendable {
         let rows = isNew ? held() : []
         lock.withLock {
             if groups[group] == nil { groups[group] = Group(held: rows) }
-            open[subID] = Open(environmentID: group.hostId, group: group, finish: finish)
+            open[subID] = Open(group: group, finish: finish)
         }
     }
 
@@ -69,10 +69,12 @@ final class LiveMainListReads: @unchecked Sendable {
         }
     }
 
-    /// Takes the end of a page. The cards before it are left to the list.
+    /// Takes the end of a page, and what still comes of one that nobody waits for: it was asked for before a reset or gave up, and
+    /// its group is read again. The cards of an open page are left to the list.
     func take(_ frameType: String, root: [String: Any]) -> Bool {
         guard let subID = root["subId"] as? String, subID.hasPrefix(Self.subIDPrefix) else { return false }
         switch frameType {
+        case "card_changed", "cards_changed": return lock.withLock { open[subID] == nil }
         case "card_page":
             guard let read = lock.withLock({ open.removeValue(forKey: subID) }) else { return true }
             var page = read.page
@@ -96,11 +98,10 @@ final class LiveMainListReads: @unchecked Sendable {
     /// For groups that are read again from their first page. A page that failed is asked for again, and the ones before it still count.
     func forget(where isMeant: (FfiFillGroupId) -> Bool) { lock.withLock { groups = groups.filter { !isMeant($0.key) } } }
 
-    func disconnect(environmentID: String) {
-        forget { $0.hostId == environmentID }
-        let lost = lock.withLock { () -> [Open] in
-            open.filter { $0.value.environmentID == environmentID }.map(\.key).compactMap { open.removeValue(forKey: $0) }
-        }
-        lost.forEach { $0.finish(.failure(GoatCoreError.environmentOffline(environmentID: environmentID))) }
+    /// Ends the open pages of these groups, which are read again from their first one.
+    func end(where isMeant: (FfiFillGroupId) -> Bool) {
+        forget(where: isMeant)
+        let lost = lock.withLock { open.filter { isMeant($0.value.group) }.map(\.key).compactMap { open.removeValue(forKey: $0) } }
+        lost.forEach { $0.finish(.failure(GoatCoreError.environmentOffline(environmentID: $0.group.hostId))) }
     }
 }

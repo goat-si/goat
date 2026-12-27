@@ -201,16 +201,36 @@ final class MainListFillCoreTests: XCTestCase {
         XCTAssertEqual(Set(next.client.frames.liveThreads().map { HostScopedThreadID.rawThreadID(from: $0.id) }), ["p0-0", "p0-1", "p0-2"])
     }
 
+    private func record(_ id: String, running: Bool = false, launcher: String? = nil) -> NativeShellCardRecord {
+        var record = NativeShellCardRecord(
+            environmentID: Host.env, threadID: id, title: id, projectName: "", previewText: "", status: running ? "running" : "idle", running: running,
+            needsYou: false, archived: false, pinned: false, ownedAgent: false, unreadCount: 0, updatedAtMs: 1
+        )
+        record.readFold(from: Host.card(id, running: running, launcher: launcher))
+        return record
+    }
+
+    /// The host cut its groups off, and the one of a deleted coordinator is not among them. Its saved threads stay after a launch,
+    /// while a thread that its project no longer has leaves.
+    func testSavedThreadsOfACoordinatorBeyondTheReportedGroupsStay() async throws {
+        let store = Store()
+        store.add(project: "p0", count: 1)
+        let host = try await Host.connect()
+        host.fake.shellCards = [record("p0-0"), record("deleted"), record("orphan", launcher: "boss"), record("child", launcher: "p0-0")]
+        await host.sayHello(Host.newHost)
+        let lead: [String: Any] = ["groupKey": "thread:p0-0", "kind": "thread", "ownerThreadId": "p0-0", "total": 1]
+        await host.emit(MainListFillTests.rollups(store.groups.map(\.row) + [lead], groupCount: 596))
+        await host.emit(["type": "cards_caught_up", "subId": "cards"])
+        XCTAssertEqual(Set(host.fake.shellCards.map(\.threadID)), ["p0-0", "deleted", "orphan"])
+        try await store.serve(host)
+        XCTAssertEqual(Set(host.fake.shellCards.map(\.threadID)), ["p0-0", "orphan"])
+        let listed = try await host.client.searchThreads(query: ThreadSearchQuery(query: "", limit: 100, rootOnly: true))
+        XCTAssertEqual(Set(listed.items.map { HostScopedThreadID.rawThreadID(from: $0.id) }), ["p0-0", "orphan"])
+        XCTAssertFalse(host.client.mainListFill(machineID: nil).isComplete, "so the number has a plus")
+    }
+
     /// After a launch the saved idle threads stay listed until their pages came, and only the ones that are gone leave the saved list.
     func testSavedThreadsStayUntilTheirPagesCame() async throws {
-        func record(_ id: String, running: Bool = false) -> NativeShellCardRecord {
-            var record = NativeShellCardRecord(
-                environmentID: Host.env, threadID: id, title: id, projectName: "", previewText: "", status: running ? "running" : "idle", running: running,
-                needsYou: false, archived: false, pinned: false, ownedAgent: false, unreadCount: 0, updatedAtMs: 1
-            )
-            record.readFold(from: Host.card(id, running: running))
-            return record
-        }
         let store = Store()
         store.add(project: "p0", count: 2)
         let host = try await Host.connect()

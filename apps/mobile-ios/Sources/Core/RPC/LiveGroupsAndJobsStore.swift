@@ -95,7 +95,10 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
         let names = nodeID.map { [$0, catalog.transportEnvironmentID(forLocalNodeID: $0) ?? $0] }
         lock.withLock {
             guard let answer = hosts[environmentID]?.answer else { return }
-            if let names { hosts[environmentID]?.answer?.complete.subtract(names) } else { hosts[environmentID]?.answer = Answer(subID: answer.subID) }
+            if let names {
+                hosts[environmentID]?.answer?.complete.subtract(names)
+                hosts[environmentID]?.answer?.ids = answer.ids.filter { !names.contains(HostScopedThreadID.environmentID(from: $0) ?? "") }
+            } else { hosts[environmentID]?.answer = Answer(subID: answer.subID) }
         }
         refreshGroups(catalog: catalog)
     }
@@ -125,15 +128,20 @@ final class LiveGroupsAndJobsStore: @unchecked Sendable {
                     }
                 }
             }
-            var gone: Set<String> = []
+            var gone: Set<String> = [], whole: Set<String> = []
             for (environmentID, host) in known {
                 for groups in host.groups.allMainGroups() {
+                    if groups.isKnown, groups.hasEveryGroup { whole.insert(scoped(groups.nodeId, environmentID)) }
                     for group in groups.groups where group.kind == .ownerMissing {
                         guard let owner = group.ownerThreadId else { continue }
                         gone.insert(HostScopedThreadID.format(environmentID: scoped(groups.nodeId, environmentID), threadID: owner))
                     }
                 }
             }
+            // A reset takes the groups away for a while, and a host reports at most 500. Only its whole report says that no thread
+            // is left without this coordinator.
+            let before = lock.withLock { goneOwners }
+            gone.formUnion(before.filter { found[$0] == nil && !whole.contains(HostScopedThreadID.environmentID(from: $0) ?? "") })
             lock.withLock { (coordinators, goneOwners) = (found, gone) }
         }
     }

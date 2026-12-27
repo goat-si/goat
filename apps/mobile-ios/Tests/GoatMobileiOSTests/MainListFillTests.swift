@@ -299,4 +299,114 @@ final class MainListFillTests: XCTestCase {
         XCTAssertFalse(host.client.mainListFill(machineID: nil).isUsed)
         XCTAssertTrue(requests(host).isEmpty)
     }
+
+    // MARK: - Resets, cut-off rows and the saved first screen
+
+    private static func reset(machine: String? = nil, reason: String) -> [String: Any] {
+        var frame: [String: Any] = ["type": "cards_reset", "subId": "cards", "reason": reason, "epoch": "e2"]
+        if let machine { frame["machine"] = ["nodeId": machine, "name": machine] }
+        return frame
+    }
+
+    /// The page was read before the reset. What it says may be out of date, and its group is read again.
+    func testAPageFromBeforeAResetIsNotApplied() async throws {
+        let script = Script([read(1)], ends: [1])
+        let host = try await connect(script)
+        await answer(host, [card("kept")])
+        let early = try XCTUnwrap(requests(host).first)
+        await host.emit(Self.reset(reason: "too_far_behind"))
+        try await host.answer(early, cards: [card("deleted")], before: nil, remaining: 0)
+        XCTAssertEqual(shown(host), ["kept"])
+        XCTAssertNil(script.page(1), "the planner does not hear of it")
+        await answer(host, [])
+        XCTAssertEqual(requests(host).count, 2, "the group is read again")
+        try await host.answer(XCTUnwrap(requests(host).last), cards: [card("kept"), card("new")], before: nil, remaining: 0)
+        XCTAssertEqual(shown(host), ["kept", "new"])
+    }
+
+    /// A page of a linked machine that is still open when that machine is reset ends with it, and another one goes on.
+    func testAResetOfAMachineEndsOnlyItsOwnPages() {
+        let reads = LiveMainListReads()
+        let own = Self.read(1).id, linked = FfiFillGroupId(hostId: Host.env, nodeId: "node-b", groupKey: "project:p1")
+        var ended: [String] = []
+        let note = { @Sendable (name: String) in { @Sendable (_: Result<MainListPage, any Error>) in MainActor.assumeIsolated { ended.append(name) } } }
+        reads.begin(subID: "main-list-own", group: own, held: { ["a"] }, finish: note("own"))
+        reads.begin(subID: "main-list-linked", group: linked, held: { ["b"] }, finish: note("linked"))
+        reads.end { $0.nodeId == "node-b" }
+        XCTAssertEqual(ended, ["linked"])
+        XCTAssertTrue(reads.take("cards_changed", root: ["subId": "main-list-linked"]), "its late cards are not for the list")
+        XCTAssertFalse(reads.take("cards_changed", root: ["subId": "main-list-own"]))
+        XCTAssertEqual(reads.missing(from: linked), [])
+        XCTAssertEqual(reads.missing(from: own), ["a"])
+    }
+
+    func testAResetKeepsTheIdleRowsUntilTheyAreReadAgain() async throws {
+        let host = try await connect(Script([], ends: []))
+        func linked(_ id: String, running: Bool = false) -> [String: Any] { Host.card(id, running: running, node: "node-b").merging(["projectId": "p1"]) { $1 } }
+        await answer(host, [card("own"), linked("idle"), linked("busy", running: true)])
+        await host.emit(Self.reset(machine: "node-b", reason: "epoch_changed"))
+        XCTAssertEqual(shown(host), ["own", "idle"], "a run may have ended, and the next answer has it if not")
+        XCTAssertNotNil(host.client.frames.threadList.lifecycleRecord(forScopedID: HostScopedThreadID.format(environmentID: "node-b", threadID: "idle")))
+        await host.emit(Self.reset(reason: "too_far_behind"))
+        XCTAssertEqual(shown(host), ["own", "idle"])
+        await answer(host, [])
+        XCTAssertEqual(shown(host), ["own", "idle"])
+        await host.emit(Self.reset(machine: "node-b", reason: "thread_missing"))
+        XCTAssertEqual(shown(host), ["own"], "a machine that left takes its rows along")
+    }
+
+    /// A host reports at most 500 groups. The one of a deleted coordinator can be missing the next time.
+    func testThreadsOfACoordinatorBeyondTheReportedGroupsStay() async throws {
+        let script = Script([Self.read(1, group: "thread:boss")], ends: [1])
+        let host = try await connect(script)
+        let boss: [String: Any] = ["groupKey": "thread:boss", "kind": "thread", "ownerThreadId": "boss", "ownerMissing": true, "total": 2]
+        await host.emit(Self.rollups([Self.project("p1", total: 1), boss]))
+        await host.emit(["type": "cards_caught_up", "subId": "cards"])
+        try await host.answer(XCTUnwrap(requests(host).first), cards: ["one", "two"].map { Host.card($0, launcher: "boss") }, before: nil, remaining: 0)
+        func rows() -> Set<String> {
+            Set(host.client.frames.liveThreads().filter { $0.isTopLevelRoot && !$0.isArchived }.map { HostScopedThreadID.rawThreadID(from: $0.id) })
+        }
+        XCTAssertEqual(rows(), ["one", "two"])
+
+        await host.goAway()
+        let next = await host.connectAgain()
+        await next.sayHello(Host.newHost)
+        await next.emit(Self.rollups([Self.project("p1", total: 1)], groupCount: 596))
+        await next.emit(["type": "cards_caught_up", "subId": "cards"])
+        XCTAssertEqual(rows(), ["one", "two"], "the host said nothing about them")
+        XCTAssertFalse(script.hasEveryRow, "so the number has a plus")
+        await next.emit(Self.rollups([Self.project("p1", total: 1)]))
+        XCTAssertEqual(rows(), [], "a whole report without the group says that they went")
+    }
+
+    /// The first screen after a launch is saved from the list. While a computer is still being read, it must not shrink to the few
+    /// threads that came first.
+    func testAHalfReadListDoesNotReplaceTheSavedFirstScreen() async throws {
+        let host = try await connect(Script([read(1)], ends: [1]))
+        let client = host.client
+        await answer(host, ["old", "gone"].map { card($0) })
+        func saved() -> Set<String> {
+            client.lock.withLock { client.hotShellLastPersistAt = .distantPast }
+            _ = client.buildWorkspaceSnapshot()
+            return Set(client.lock.withLock { client.cachedHotShellSnapshot?.cards ?? [] }.map(\.threadID))
+        }
+        XCTAssertEqual(saved(), ["old", "gone"])
+        // As after a launch: only the saved screen is there, and the host sends its active threads first.
+        client.frames.lock.withLock { client.frames.cardsByEnv = [:] }
+        client.frames.groupCountsChanged()
+        await host.emit(["type": "card_changed", "subId": "cards", "card": card("busy", running: true)])
+        XCTAssertEqual(saved(), ["old", "gone", "busy"])
+        try await host.answer(XCTUnwrap(requests(host).first), cards: [card("old"), card("busy", running: true)], before: nil, remaining: 0)
+        XCTAssertEqual(saved(), ["old", "busy"], "now it was read")
+    }
+
+    func testTheChosenOrderIsThereAfterARestart() throws {
+        let name = "MainListFillTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        func launch() -> ThreadsViewModel { ThreadsViewModel(preferences: ThreadListPreferencesStore(defaults: defaults), tabFilter: ThreadsTabFilterStore()) }
+        XCTAssertEqual(launch().sort, .lastActivity)
+        launch().sort = .created
+        XCTAssertEqual(launch().sort, .created)
+    }
 }

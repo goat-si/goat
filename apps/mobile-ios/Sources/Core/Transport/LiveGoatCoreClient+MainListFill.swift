@@ -25,7 +25,7 @@ extension LiveGoatCoreClient {
         fills.update { frames.mainListGroups(hosts: hosts, connected: connected, homeID: homeID) }
         for report in fills.reportsToCompare() { drop(frames.rowsWithoutGroup(report)) }
         for read in planner.nextReads() { send(read, planner: planner) }
-        for report in fills.machinesReadWhole() { dropUnreadSavedRows(report) }
+        for (report, isWhole) in fills.machinesRead() { dropUnreadSavedRows(report, isWhole: isWhole) }
     }
 
     func retryMainListFill() {
@@ -107,8 +107,19 @@ extension LiveGoatCoreClient {
         }
     }
 
-    /// The machine was read whole, so a saved row that did not come is gone.
-    private func dropUnreadSavedRows(_ report: MainListReport) {
-        dropUnansweredSavedCards(environmentID: report.hostID, answered: [], machines: [report.nodeID ?? report.hostID], keepsMainRows: false)
+    /// The machine was read, so a saved row that did not come is gone. A host reports at most 500 groups. The threads of a
+    /// coordinator beyond that stay, as it says nothing about them.
+    private func dropUnreadSavedRows(_ report: MainListReport, isWhole: Bool) {
+        let savedID = report.nodeID ?? report.hostID
+        frames.mainListFills.setUnreported(isWhole ? [] : savedRowsWithoutCoordinator(machineID: savedID), machineID: report.machineID)
+        dropUnansweredSavedCards(environmentID: report.hostID, answered: [], machines: [savedID], keeping: isWhole ? .none : .withoutCoordinator)
+    }
+
+    /// The machines of the hosts that send only their active threads first, whose other threads are not all here yet.
+    func machinesStillFilling(connected: Set<String>) -> Set<String> {
+        guard frames.mainListFills.planner != nil else { return [] }
+        let hosts = connected.filter { frames.fleetPages.supportsZeroIdle(for: $0) || !frames.fleetPages.hasNegotiatedHello(for: $0) }
+        let linked = hosts.flatMap { frames.catalog.reachableNodeIDs(behind: $0) }.map { frames.catalog.transportEnvironmentID(forLocalNodeID: $0) ?? $0 }
+        return hosts.union(linked).filter { !frames.mainListFills.isRead($0) }
     }
 }

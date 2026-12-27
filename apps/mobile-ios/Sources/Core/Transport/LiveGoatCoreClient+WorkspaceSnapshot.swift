@@ -307,7 +307,10 @@ extension LiveGoatCoreClient {
             return (false, key)
         }
         guard !shouldSkipEarly else { return }
-        var candidate = NativeHotShellSnapshot.build(from: snapshot)
+        // The threads of a computer that is still being read are not all here. The ones saved before stay until they are.
+        let filling = machinesStillFilling(connected: connectedEnvs), shown = Set(snapshot.threads.map(\.id))
+        let saved = filling.isEmpty ? [] : hydratedHotShellThreads(machineIDFilter: nil).filter { filling.contains($0.machineID) && !shown.contains($0.id) }
+        var candidate = NativeHotShellSnapshot.build(from: snapshot, keeping: saved)
         let shouldWrite: Bool = lock.withLock {
             let preserved = mergeCachedHotShellBots(
                 into: snapshot.bots, cachedBots: cachedHotShellSnapshot?.bots, validMachineIDs: Set(snapshot.machines.map(\.id)),
