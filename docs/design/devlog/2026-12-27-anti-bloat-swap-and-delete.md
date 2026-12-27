@@ -62,6 +62,33 @@ Reading the dead code before deleting it showed five places where the swap had d
 - `packages/channels-bridge` first looked unused. It is the Cloudflare worker behind the channel sign-in, so it is an entry point.
 - Files in open pull requests, client parity pairs, wire contracts, and TypeScript that native code cites as its reference.
 
+## After the review
+
+An independent review of `2c6e1fe378d` found no P0 or P1 and three P2 points. All three are fixed:
+
+- A use inside code nothing runs no longer counts, in the entry file too.
+- An unread constant whose value comes from a call keeps that call's import in use.
+- The check that the terminal's symbol font loads moved from the deleted component's test to `terminalPasteConfirm.browser.test.tsx`.
+
+Merging #7575 showed one more fault: code that only moved to another file was reported as new. An entry now follows a move, one
+for one, and the count still cannot rise. The list went from 599 to 505, mostly because #7575 removed the same leftovers.
+
 ## Verification
 
-See the pull request body for the commands and results at the final head.
+At `25fc7d673e3`, the merge with `goat2` `714c5fa9f4`, unless a line says otherwise. "Same on the base" means the same tests failed on
+`origin/goat2` on the same machine.
+
+| Check | Result |
+|---|---|
+| Typecheck, `check:ratchets`, unwired seams (505 / 505) | pass, at `76f32c2cb9` |
+| Client parity, discipline, web-flat, package tests, workspace Clippy | pass |
+| Web unit tests | 13562 pass, 12 fail in the full run; those two files pass when run alone (one is a 5 s timeout) |
+| Desktop tests | 2921 pass, 4 fail, same on the base |
+| Script tests | 1007 pass, 4 fail, same on the base |
+| Terminal browser tests | pass |
+| `goat2-host-cua` and `goat2-host-memory` library tests, at `fa83ee618ec` | 218 + 1 fail and one hangs, same on the base; 167 of them because macOS secure input was on |
+| End-to-end tests near the deletions, at `be64386c852` | 84 pass, 58 fail, same on the base |
+| Built CSS against the base, at `4a2c374b1b` | no class a shipped screen uses is missing |
+
+- NOT RUN: iOS and Android builds, the packaged app, Linux and Windows, CI, and Rust library tests after the last merge.
+- Open: the "Use reset" button beside the reset credits is still English in every language.
