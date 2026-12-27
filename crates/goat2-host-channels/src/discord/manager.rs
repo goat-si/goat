@@ -148,6 +148,7 @@ pub struct DiscordChannelManager {
     leases: Arc<DiscordLeaseCoordinator>,
     api: Arc<dyn DiscordApiClient>,
     statuses: Mutex<BTreeMap<String, ChannelConnectionStatus>>,
+    reconnect_attempts: Mutex<BTreeMap<String, u32>>,
 }
 
 impl DiscordChannelManager {
@@ -174,6 +175,7 @@ impl DiscordChannelManager {
             leases,
             api,
             statuses: Mutex::new(initial_statuses),
+            reconnect_attempts: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -620,6 +622,7 @@ impl DiscordChannelManager {
         record.last_error = None;
         self.store.upsert_connection(&record)?;
         self.set_status(connection_id, ChannelConnectionStatus::Reconnecting);
+        self.increment_reconnect_attempts(connection_id);
         let view = self.build_connection_view(&record)?;
         Ok((view, lease))
     }
@@ -673,6 +676,10 @@ impl DiscordChannelManager {
 
         self.store.purge_connection(connection_id)?;
         self.statuses
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(connection_id);
+        self.reconnect_attempts
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .remove(connection_id);
@@ -790,8 +797,20 @@ impl DiscordChannelManager {
             record.last_error = next_error;
             self.store.upsert_connection(&record)?;
         }
+        if status == ChannelConnectionStatus::Reconnecting {
+            self.increment_reconnect_attempts(connection_id);
+        }
         self.set_status(connection_id, status);
         Ok(())
+    }
+
+    fn increment_reconnect_attempts(&self, connection_id: &str) {
+        let mut attempts = self
+            .reconnect_attempts
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let entry = attempts.entry(connection_id.to_owned()).or_default();
+        *entry = entry.saturating_add(1);
     }
 
     fn build_connection_view(
@@ -815,6 +834,12 @@ impl DiscordChannelManager {
             mode: row.mode,
             enabled: row.enabled,
             status,
+            reconnect_attempts: self
+                .reconnect_attempts
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&row.connection_id)
+                .copied(),
             display_name: row.guild_name.clone().or_else(|| row.bot_handle.clone()),
             external_scope_id: row.guild_id.clone(),
             bot_handle: row.bot_handle.clone(),

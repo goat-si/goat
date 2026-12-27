@@ -1,6 +1,7 @@
 //! Discord Gateway v10 WebSocket frame parser, state machine (Hello/Heartbeat/Identify/Ready/
 //! Dispatch/Resume/Reconnect/InvalidSession with self-echo drop), and `tokio-tungstenite` runner.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
@@ -60,6 +61,17 @@ pub struct DiscordGatewayMessage {
     pub content: String,
     pub attachments: Vec<DiscordMessageAttachment>,
     pub referenced_message_id: Option<String>,
+    pub quoted_reference: Option<DiscordQuotedReference>,
+}
+
+/// The bounded text Discord includes with a quoted message. The session cache
+/// replaces this value when Discord later sends MESSAGE_UPDATE.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscordQuotedReference {
+    pub message_id: String,
+    pub content: String,
+    pub author_username: String,
+    pub author_is_bot: bool,
 }
 
 /// Normalized inbound `INTERACTION_CREATE` dispatch from Discord Gateway v10.
@@ -112,6 +124,12 @@ pub enum GatewayDispatch {
     },
     Resumed,
     MessageCreate(DiscordGatewayMessage),
+    MessageUpdate {
+        message_id: String,
+        content: Option<String>,
+        author_username: Option<String>,
+        author_is_bot: Option<bool>,
+    },
     InteractionCreate(DiscordGatewayInteraction),
     Other {
         event_name: String,
@@ -275,6 +293,7 @@ fn parse_dispatch_event(
         }
         "RESUMED" => Ok(GatewayDispatch::Resumed),
         "MESSAGE_CREATE" => parse_message_create(d).map(GatewayDispatch::MessageCreate),
+        "MESSAGE_UPDATE" => parse_message_update(d),
         "INTERACTION_CREATE" => parse_interaction_create(d).map(GatewayDispatch::InteractionCreate),
         _ => Ok(GatewayDispatch::Other {
             event_name: event_name.to_owned(),
@@ -323,6 +342,31 @@ fn parse_message_create(d: &Value) -> Result<DiscordGatewayMessage, GatewayError
         .and_then(|r| r.get("message_id"))
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let quoted_reference = d
+        .get("referenced_message")
+        .and_then(Value::as_object)
+        .and_then(|quoted| {
+            let id = quoted.get("id").and_then(Value::as_str)?;
+            let content = quoted
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            Some(DiscordQuotedReference {
+                message_id: id.to_owned(),
+                content: content.to_owned(),
+                author_username: quoted
+                    .get("author")
+                    .and_then(|author| author.get("username"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                author_is_bot: quoted
+                    .get("author")
+                    .and_then(|author| author.get("bot"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+        });
 
     let attachments = d
         .get("attachments")
@@ -365,6 +409,28 @@ fn parse_message_create(d: &Value) -> Result<DiscordGatewayMessage, GatewayError
         content,
         attachments,
         referenced_message_id,
+        quoted_reference,
+    })
+}
+
+fn parse_message_update(d: &Value) -> Result<GatewayDispatch, GatewayError> {
+    let message_id = d
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or(GatewayError::MissingField("d.id"))?
+        .to_owned();
+    Ok(GatewayDispatch::MessageUpdate {
+        message_id,
+        content: d.get("content").and_then(Value::as_str).map(str::to_owned),
+        author_username: d
+            .get("author")
+            .and_then(|author| author.get("username"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        author_is_bot: d
+            .get("author")
+            .and_then(|author| author.get("bot"))
+            .and_then(Value::as_bool),
     })
 }
 
@@ -554,6 +620,7 @@ pub struct GatewaySessionState {
     pub last_seq: Option<u64>,
     pub heartbeat_interval_ms: Option<u64>,
     pub awaiting_heartbeat_ack: bool,
+    quoted_references: BTreeMap<String, DiscordQuotedReference>,
 }
 
 impl GatewaySessionState {
@@ -626,6 +693,45 @@ impl GatewaySessionState {
                 .is_some_and(|id| id == inter.user_id)
     }
 
+    fn cache_message_quote(&mut self, msg: &mut DiscordGatewayMessage) {
+        if let Some(reference) = msg.quoted_reference.clone() {
+            self.quoted_references
+                .insert(reference.message_id.clone(), reference);
+        }
+        if msg.quoted_reference.is_none()
+            && let Some(message_id) = msg.referenced_message_id.as_deref()
+        {
+            msg.quoted_reference = self.quoted_references.get(message_id).cloned();
+        }
+    }
+
+    fn update_cached_quote(
+        &mut self,
+        message_id: String,
+        content: Option<String>,
+        author_username: Option<String>,
+        author_is_bot: Option<bool>,
+    ) {
+        let entry = self
+            .quoted_references
+            .entry(message_id.clone())
+            .or_insert_with(|| DiscordQuotedReference {
+                message_id,
+                content: String::new(),
+                author_username: String::new(),
+                author_is_bot: false,
+            });
+        if let Some(content) = content {
+            entry.content = content;
+        }
+        if let Some(author_username) = author_username {
+            entry.author_username = author_username;
+        }
+        if let Some(author_is_bot) = author_is_bot {
+            entry.author_is_bot = author_is_bot;
+        }
+    }
+
     pub fn clear_resume_state(&mut self) {
         self.session_id = None;
         self.resume_gateway_url = None;
@@ -694,12 +800,27 @@ impl GatewaySessionState {
                         }
                     }
                     GatewayDispatch::Resumed | GatewayDispatch::Other { .. } => GatewayAction::None,
-                    GatewayDispatch::MessageCreate(msg) => {
+                    GatewayDispatch::MessageCreate(mut msg) => {
                         if self.should_drop_message(&msg) {
                             GatewayAction::DroppedSelfEcho
                         } else {
+                            self.cache_message_quote(&mut msg);
                             GatewayAction::InboundMessage(msg)
                         }
+                    }
+                    GatewayDispatch::MessageUpdate {
+                        message_id,
+                        content,
+                        author_username,
+                        author_is_bot,
+                    } => {
+                        self.update_cached_quote(
+                            message_id,
+                            content,
+                            author_username,
+                            author_is_bot,
+                        );
+                        GatewayAction::None
                     }
                     GatewayDispatch::InteractionCreate(inter) => {
                         if self.should_drop_interaction(&inter) {

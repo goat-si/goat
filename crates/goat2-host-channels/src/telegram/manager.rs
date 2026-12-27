@@ -921,6 +921,7 @@ impl TelegramChannelManager {
             mode: stored.persisted.mode,
             enabled: stored.persisted.enabled,
             status: stored.status,
+            reconnect_attempts: None,
             display_name: stored
                 .persisted
                 .chat_title

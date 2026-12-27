@@ -309,6 +309,72 @@ fn build_fts_query(raw_lower: &str, query_tokens: &[String]) -> Option<String> {
     Some(expr)
 }
 
+fn escape_like_term(term: &str) -> String {
+    term.chars()
+        .flat_map(|ch| match ch {
+            '\\' => ['\\', '\\'],
+            '%' => ['\\', '%'],
+            '_' => ['\\', '_'],
+            other => [other, '\0'],
+        })
+        .filter(|ch| *ch != '\0')
+        .collect()
+}
+
+fn short_like_terms(raw_lower: &str, query_tokens: &[String]) -> BTreeSet<String> {
+    let mut terms = BTreeSet::new();
+    if matches!(raw_lower.chars().count(), 1 | 2) {
+        terms.insert(raw_lower.to_owned());
+    }
+    for token in query_tokens {
+        if matches!(token.chars().count(), 1 | 2) {
+            terms.insert(token.clone());
+        }
+    }
+    terms
+}
+
+fn query_like_candidates(
+    conn: &Connection,
+    bot_id: &str,
+    scope: &str,
+    raw_lower: &str,
+    query_tokens: &[String],
+) -> HashMap<u32, f64> {
+    let terms = short_like_terms(raw_lower, query_tokens);
+    if terms.is_empty() {
+        return HashMap::new();
+    }
+    let clauses = std::iter::repeat_n(
+        "(lower(text) LIKE ? ESCAPE '\\' OR lower(tokens) LIKE ? ESCAPE '\\')",
+        terms.len(),
+    )
+    .collect::<Vec<_>>()
+    .join(" OR ");
+    let sql = format!(
+        "SELECT note_index FROM bot_note_rows
+         WHERE bot_id = ? AND scope = ? AND ({clauses})
+         ORDER BY note_index ASC LIMIT 128"
+    );
+    let mut args = vec![bot_id.to_owned(), scope.to_owned()];
+    for term in terms {
+        let pattern = format!("%{}%", escape_like_term(&term));
+        args.push(pattern.clone());
+        args.push(pattern);
+    }
+    let Ok(mut stmt) = conn.prepare(&sql) else {
+        return HashMap::new();
+    };
+    let Ok(rows) = stmt.query_map(rusqlite::params_from_iter(args.iter()), |row| {
+        let idx: i64 = row.get(0)?;
+        Ok(u32::try_from(idx).unwrap_or(0))
+    }) else {
+        return HashMap::new();
+    };
+
+    rows.flatten().map(|idx| (idx, -1.0)).collect()
+}
+
 pub(super) fn query_fts_candidates(
     conn: &Connection,
     bot_id: &str,
@@ -316,28 +382,32 @@ pub(super) fn query_fts_candidates(
     raw_lower: &str,
     query_tokens: &[String],
 ) -> HashMap<u32, f64> {
-    let Some(fts_expr) = build_fts_query(raw_lower, query_tokens) else {
-        return HashMap::new();
-    };
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT note_index, bm25(bot_note_fts) AS rank
-         FROM bot_note_fts
-         WHERE bot_note_fts MATCH ?1 AND bot_id = ?2 AND scope = ?3
-         ORDER BY rank ASC
-         LIMIT 128",
-    ) else {
-        return HashMap::new();
-    };
-    let Ok(rows) = stmt.query_map(params![fts_expr, bot_id, scope], |row| {
-        let idx: i64 = row.get(0)?;
-        let rank: f64 = row.get(1)?;
-        Ok((u32::try_from(idx).unwrap_or(0), rank))
-    }) else {
-        return HashMap::new();
-    };
-
     let mut out = HashMap::new();
-    for (idx, rank) in rows.flatten() {
+    if let Some(fts_expr) = build_fts_query(raw_lower, query_tokens)
+        && let Ok(mut stmt) = conn.prepare(
+            "SELECT note_index, bm25(bot_note_fts) AS rank
+             FROM bot_note_fts
+             WHERE bot_note_fts MATCH ?1 AND bot_id = ?2 AND scope = ?3
+             ORDER BY rank ASC
+             LIMIT 128",
+        )
+        && let Ok(rows) = stmt.query_map(params![fts_expr, bot_id, scope], |row| {
+            let idx: i64 = row.get(0)?;
+            let rank: f64 = row.get(1)?;
+            Ok((u32::try_from(idx).unwrap_or(0), rank))
+        })
+    {
+        for (idx, rank) in rows.flatten() {
+            out.entry(idx)
+                .and_modify(|existing: &mut f64| {
+                    if rank.partial_cmp(existing) == Some(Ordering::Less) {
+                        *existing = rank;
+                    }
+                })
+                .or_insert(rank);
+        }
+    }
+    for (idx, rank) in query_like_candidates(conn, bot_id, scope, raw_lower, query_tokens) {
         out.entry(idx)
             .and_modify(|existing: &mut f64| {
                 if rank.partial_cmp(existing) == Some(Ordering::Less) {
@@ -347,4 +417,48 @@ pub(super) fn query_fts_candidates(
             .or_insert(rank);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_tokens_use_a_scope_isolated_like_fallback() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE bot_note_rows (
+                bot_id TEXT NOT NULL,
+                scope TEXT NOT NULL,
+                note_index INTEGER NOT NULL,
+                text TEXT NOT NULL,
+                tokens TEXT NOT NULL
+            );
+            CREATE VIRTUAL TABLE bot_note_fts USING fts5(
+                bot_id UNINDEXED,
+                scope UNINDEXED,
+                note_index UNINDEXED,
+                text,
+                tokens,
+                tokenize = 'trigram'
+            );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO bot_note_rows (bot_id, scope, note_index, text, tokens)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params!["alpha", "bot:alpha", 1, "EU deploy", "eu deploy"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO bot_note_rows (bot_id, scope, note_index, text, tokens)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params!["beta", "bot:beta", 2, "EU deploy", "eu deploy"],
+        )
+        .unwrap();
+
+        let candidates = query_fts_candidates(&conn, "alpha", "bot:alpha", "eu", &["eu".into()]);
+        assert!(candidates.contains_key(&1));
+        assert!(!candidates.contains_key(&2));
+    }
 }

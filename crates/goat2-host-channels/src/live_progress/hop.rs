@@ -38,7 +38,10 @@ impl Hop {
         let group = parse_chat_id(chat).is_ok_and(is_group_chat_id);
         let shared = self.telegram_mode(connection) == Some(ChannelConnectionMode::OAuthManaged);
         Cadence {
-            typing: Duration::from_secs(4),
+            // Telegram keeps typing visible for about five seconds. Align the
+            // keepalive with that window so calls do not arrive early enough
+            // to be coalesced or late enough to let the indicator disappear.
+            typing: Duration::from_secs(5),
             typing_with_message: !shared,
             first_message: Duration::from_secs(1),
             edit: Duration::from_millis(match (shared, group) {
