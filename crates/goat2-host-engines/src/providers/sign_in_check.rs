@@ -151,7 +151,13 @@ pub(super) fn forget_if_contradicted(
         .is_none_or(|(_, then)| match now.status {
             ServerProviderAuthStatus::Unknown => true,
             ServerProviderAuthStatus::Unauthenticated => false,
-            ServerProviderAuthStatus::Authenticated => now.email == then.auth.email,
+            // Without an address the organization or plan is all that tells two accounts apart.
+            ServerProviderAuthStatus::Authenticated => {
+                let then = &then.auth;
+                now.email == then.email
+                    && (now.email.is_some()
+                        || (&now.label, &now.plan_tier) == (&then.label, &then.plan_tier))
+            }
         });
     if !same {
         accepted.remove(instance_id);

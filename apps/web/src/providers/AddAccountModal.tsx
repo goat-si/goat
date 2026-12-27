@@ -84,7 +84,11 @@ export function AddAccountModal({ provider: source, machine, onAdded, onClose }:
       try { await call("goat2.setProviderInstance", payload); failure = null; break; }
       catch (error) { failure = error instanceof Error ? error : new Error(String(error)); if (failure instanceof ProviderRefusedError) break; }
     }
-    if (abandoned.current && failure === null) {
+    // The answer can be old: this account can be gone and its id another window's by now. This dialog began no sign-in, so
+    // an account where one runs or is done is somebody's and stays.
+    const listedNow = currentEntries(port).find((e) => e.instanceId === request.id);
+    const inUse = listedNow !== undefined && (listedNow.probe.auth.status === "authenticated" || listedNow.authFlow !== undefined);
+    if (abandoned.current && failure === null && !inUse) {
       await call("goat2.deleteProviderInstance" as Parameters<typeof call>[0], { instanceId: request.id }).catch(() => undefined);
     }
     if (failure === null || failure instanceof ProviderRefusedError) {

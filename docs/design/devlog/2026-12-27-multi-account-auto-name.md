@@ -49,6 +49,10 @@ Baseline `07156248130` (`goat2`), read 2026-12-27.
 ## Reviews
 - Round 1 on `30d8bcb3ab`: 0 P0, 3 P1 (ids picked from an old list, unsafe labels, adoption by guessing). Round 2 on `7a8d630f25`: 0 P0, the same three P1
   still open in part, and one P2 (a signed-out account could get its name back). Decisions 3, 8, 9 and 10 answer them.
+- Closing check on `104d509141`: 0 P0, 2 P1, id collisions closed. (1) A dialog closed before a late answer could delete an account another window
+  had made in the same slot since. The deletion was there before this lane. It now leaves an account alone where a sign-in runs or is done
+  (test first seen failing). (2) A key without digits, sent by a provider as its plan, would pass as a name. Not changed: the same text is
+  already in the same frame as `auth.label` and on the account card, unfiltered, so the name shows nothing that was not shown.
 
 ## Verification Proofs
 Run on macOS on the code of this entry's commit unless a commit is named.
@@ -58,7 +62,7 @@ Run on macOS on the code of this entry's commit unless a commit is named.
 | `cargo test -p goat2-host-engines --lib providers::` | 434 passed |
 | `cargo test -p goat2-host` account, CLI, MCP, lock and remote settings suites (5) | 49 passed |
 | `cargo test -p goat2-contracts`, generated files | passed |
-| Web unit tests (providers, host, onboarding, settings) | 2940 passed |
+| Web unit tests (providers, host, onboarding, settings) | 2940 passed, providers again after the last fix: 502 passed |
 | `e2e/multi-account.spec.ts`, Chrome | 18 passed |
 | iOS account suites (4), `xcodebuild test` | 36 passed |
 | Android account suites (4), `assemblePreviewDebug` | 55 passed, built |
@@ -69,6 +73,8 @@ answer and `createOnly` (4 tests), and the Android ones for `createOnly` and the
 
 ## Open Gaps
 - `goat2 provider add` and `provider.add` (MCP) add the account and leave the sign-in to `--login` and `provider.login`. The apps start it at once.
+- The host forgets its answers when it restarts. An add repeated after that is told the id is taken and makes a second account, unsigned and
+  removable.
 - An add whose answer stays lost, and whose name is then changed, can leave an account nobody signed in to. It is listed and can be removed.
 - The Android bridge hands over the code of a refusal without its reason. Android reads `conflict` on a create as "id taken".
 - NOT RUN: `swift test` (not allowed on this Mac), a phone or emulator paired to a live host, a real provider sign-in, Windows.

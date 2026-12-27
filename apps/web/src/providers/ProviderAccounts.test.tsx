@@ -217,6 +217,27 @@ describe("adding an account", () => {
     expect(host.sent("providerAuth.start")).toEqual([]);
   });
 
+  it("keeps an account another window made in the same slot when the answer to a closed add comes late", async () => {
+    vi.spyOn(window, "open").mockReturnValue(null);
+    let answer = () => {};
+    host.gate("goat2.setProviderInstance", new Promise<void>((resolve) => { answer = resolve; }));
+    host.loseAnswer("goat2.setProviderInstance");
+    host.render(<Page id="codex" />);
+    await click(buttonNamed(document, "Add another account"));
+    await submit();
+    await click(buttonNamed(dialog(), "Cancel"));
+    await act(async () => {
+      host.fake.run({ type: "delete_provider_instance", instanceId: "codex-3" });
+      host.fake.run({ type: "set_provider_instance", instanceId: "codex-3", driver: "codex", enabled: true });
+      host.fake.completeAuth("codex-3", "bea@example.com");
+    });
+    await act(async () => { answer(); await Promise.resolve(); });
+    await vi.waitFor(() => expect(host.sent("goat2.setProviderInstance")).toHaveLength(2));
+    await act(async () => { await Promise.resolve(); });
+    expect(host.sent("goat2.deleteProviderInstance")).toEqual([]);
+    expect(exists()).toBe(true);
+  });
+
   it("never lets the clean-up of an add that was left behind delete a later account", async () => {
     vi.spyOn(window, "open").mockReturnValue(null);
     let giveUp = () => {};
