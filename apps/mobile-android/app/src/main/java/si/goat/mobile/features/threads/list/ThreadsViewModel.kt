@@ -158,8 +158,9 @@ class ThreadsViewModel(
         draftsFlow,
         seams.map { it.projects }.distinctUntilChanged(),
         launchedFlow.launchedSlices(),
-    ) { metadata, drafts, projects, launched ->
-        ThreadsPartitionSeamInputs(metadata, drafts, projects, launched)
+        listClient?.mainListFill ?: MutableStateFlow(MainListFill()),
+    ) { metadata, drafts, projects, launched, fill ->
+        ThreadsPartitionSeamInputs(metadata, drafts, projects, launched, fill)
     }
 
     private val indexProjectKey: String? get() = indexProjectKey(filterStore.selectedProjectKey)
@@ -385,6 +386,7 @@ class ThreadsViewModel(
         val prefs = filterStore.shelfPreferences
         if (!prefs.preferencesLoaded) return
         if (prefs.settledShelfExpanded) resetSettledPaging()
+        else if (lastPartition.settledTotalCount < THREAD_LIST_V2_SETTLED_INITIAL_COUNT) fillMore()
         filterStore.toggleSettledShelf()
     }
 
@@ -429,6 +431,10 @@ class ThreadsViewModel(
         }
         val current = partitionLocal.value
         if (current.isLoadingMore) return
+        if (listClient?.mainListFill?.value?.isActive == true && current.indexHasMore != true && !coreClient.workspace.value.threadPagination.hasMore) {
+            loadMoreOfFill()
+            return
+        }
         val targetLimit = if (current.isLoadMoreFailed) current.settledLimit else current.settledLimit + PROJECT_THREAD_PAGE_COUNT
         scope.launch {
             partitionLocal.update { it.copy(settledLimit = targetLimit, isLoadingMore = true, isLoadMoreFailed = false) }
@@ -468,6 +474,21 @@ class ThreadsViewModel(
                 partitionLocal.update { it.copy(isLoadingMore = false, isLoadMoreFailed = true) }
             }
         }
+    }
+
+    /** The computers count their threads: more rows of what is here, and the next page where that ends. */
+    private fun loadMoreOfFill() {
+        val list = lastPartition
+        if (list.hiddenSettledCount == 0 && list.fill.hasFailed) {
+            listClient?.retryFill()
+            return
+        }
+        partitionLocal.update { it.copy(settledLimit = it.settledLimit + PROJECT_THREAD_PAGE_COUNT) }
+        if (list.hiddenSettledCount < PROJECT_THREAD_PAGE_COUNT) fillMore()
+    }
+
+    private fun fillMore() {
+        if (lastPartition.fill.canLoadMore) listClient?.fillMore(lastPartition.fill.groupIds)
     }
 
     fun showLess() = resetSettledPaging()

@@ -226,6 +226,10 @@ internal class LiveGoatCoreClientFrames(
         scopedIds.forEach(cardDigests::invalidate)
         cardsStore.markThreadsVisitedLocally(scopedIds, visitedAtEpochMs)
     }
+    /** The computer no longer has these threads. They leave the saved list too. */
+    internal fun dropCards(environmentId: String, threads: List<HostScopedThreadId>) = threads.forEach {
+        cardDigests.invalidate(it.compositeId); cardsStore.removeCard(environmentId, it.environmentId, it.threadId); firstCards?.forgetSaved(environmentId, it)
+    }
     fun onEnvironmentDisconnected(environmentId: String) {
         cardDigests.clearEnvironment(environmentId)
         cardsStore.onEnvironmentDisconnected(environmentId); groupsAndJobs.disconnect(environmentId)
@@ -420,7 +424,7 @@ internal class LiveGoatCoreClientFrames(
                 handleHostStatusFrame(environmentId, root)
                 HostLiveFeatureFrameBus.dispatch(environmentId, root)
             }
-            "cards_reset" -> { cardDigests.clearEnvironment(environmentId); cardsStore.handleCardsReset(environmentId, root) }
+            "cards_reset" -> { cardDigests.clearEnvironment(environmentId); cardsStore.handleCardsReset(environmentId, root); firstCards?.noteReset(environmentId, root) }
             "card_changed", "cards_changed" -> {
                 val list = if (type == "card_changed") listOfNotNull(root.optJSONObject("card"))
                 else collectJsonObjects(root.optJSONArray("cards") ?: return type)
@@ -434,9 +438,9 @@ internal class LiveGoatCoreClientFrames(
                 if (threadId.isNotEmpty()) { cardDigests.invalidate(HostScopedThreadId.format(targetEnv, threadId)); cardsStore.removeCard(environmentId, targetEnv, threadId) }
             }
             "cards_caught_up" -> {
-                firstCards?.leftOut(environmentId, root)?.forEach { cardDigests.invalidate(it.compositeId); cardsStore.removeCard(environmentId, it.environmentId, it.threadId); firstCards?.forgetSaved(environmentId, it) }
+                firstCards?.leftOut(environmentId, root)?.let { dropCards(environmentId, it) }
                 val showsAlready = cardsStore.handleCardsCaughtUp(environmentId, root, isOnlyActive = firstCards?.sendsOnlyActive(environmentId) == true)
-                if (showsAlready && root.isNull("machine")) firstCards?.noteAnswer(environmentId)
+                if (showsAlready && root.isNull("machine")) firstCards?.noteShown(environmentId)
             }
             "terminal_status", "terminal_exited", "terminal_opened", "terminal_closed",
             "terminal_removed", "terminal_changed", "terminals", "terminals_snapshot", "terminal_resume" -> {

@@ -292,6 +292,7 @@ internal fun computeThreadsHeavyProjection(
             botsFoldExpanded = localState.botsFoldExpanded,
             heldBotThreadIds = botsFoldHold.observe(effectiveWorkspace.threads, reconciledMetadata, nowEpochMs),
             launchPages = launchPages,
+            fill = seamInputs.fill,
         ),
     )
     holdTracker.observeAfterPartition(

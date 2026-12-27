@@ -178,6 +178,7 @@ internal object LiveGoatCoreClientCardMetadata {
             cardSequence = obj.optLong("appliedSeq", 0L),
             status = status,
             isSettled = isSettled,
+            groupKey = groupKeyOf(obj),
             isWorkingShelfCandidate = status == ThreadListStatus.WORKING || status == ThreadListStatus.WAITING,
             snoozedUntilEpochMs = snoozedUntilMs,
             snoozedUntilLabel = snoozedLabel,
@@ -250,6 +251,20 @@ internal object LiveGoatCoreClientCardMetadata {
             lineageRelationship = lineageRelationship,
             isWorkerKind = kindRaw == "worker",
         )
+    }
+
+    /** The group a host counts this card in (`GroupRef::of` in `crates/goat2-thread-store/src/rollups/group.rs`). */
+    internal fun groupKeyOf(card: JSONObject): String {
+        if (!card.isNull("organizedParentThreadId")) return "thread:" + card.optString("organizedParentThreadId")
+        if (!card.has("organizedParentThreadId")) {
+            card.optJSONObject("parent")?.let { return "thread:" + it.optNonNullString("threadId") }
+            card.optNullableString("sideChatOf")?.let { return "thread:$it" }
+            card.optJSONObject("launchedBy")?.let { launch ->
+                val node = launch.optNonNullString("environmentId").trim()
+                return "thread:" + launch.optNonNullString("threadId") + if (node.isEmpty()) "" else "@$node"
+            }
+        }
+        return card.optNullableString("botId")?.let { "bot:$it" } ?: card.optNullableString("projectId")?.let { "project:$it" } ?: "other"
     }
 
     /**

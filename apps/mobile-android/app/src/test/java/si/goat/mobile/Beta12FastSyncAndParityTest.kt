@@ -681,7 +681,7 @@ class Beta12FastSyncAndParityTest {
             """{"id":"thr_user_priority","title":"User Priority","status":"needs_you","needsYou":{"kind":"approval"},"updatedAt":"2026-12-21T00:10:00Z"}""",
         )
         val (regularActive, regularActiveMeta) = parseCard(
-            """{"id":"thr_user_active","title":"User Active","status":"idle","updatedAt":"2026-12-21T00:09:00Z"}""",
+            """{"id":"thr_user_active","title":"User Active","status":"idle","settledOverride":"active","updatedAt":"2026-12-21T00:09:00Z"}""",
         )
         val (botPrefixSession, botPrefixMeta) = parseCard(
             """{"id":"goat-bot-session:conv-1","title":"GOAT Bot","status":"running","activeRunId":"run-1","needsYou":{"kind":"approval"},"updatedAt":"2026-12-21T00:11:00Z"}""",

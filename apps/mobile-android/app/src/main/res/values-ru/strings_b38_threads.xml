@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="threads_show_more">Показать ещё %1$d</string>
+    <string name="threads_left">Осталось: %1$s</string>
+    <string name="threads_shelf_label">Треды: %1$s</string>
+    <string name="threads_shelf_open">Показывает эти треды</string>
+    <string name="threads_shelf_close">Скрывает эти треды</string>
+</resources>

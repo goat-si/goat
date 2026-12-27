@@ -246,13 +246,13 @@ class ThreadsListV2PartitionTest {
     }
 
     @Test
-    fun pagingStatesProduceExactRnLabelsInBrowseAndSearchScopes() {
+    fun pagingStatesInBrowseAndSearchScopes() {
         val settledThreads = (1..15).map { idx -> thread("s-$idx", updated = idx.toLong()) }
         val meta = settledThreads.associate {
             it.id to ThreadListItemMetadata(it.id, "host-1", isSettled = true, settledEpochMs = it.updatedEpochMs)
         }
 
-        // Browse scope with expanded Settled shelf: 15 settled, limit 10 -> Show more (5).
+        // Browse scope with expanded Settled shelf: 15 settled, limit 10 -> the next tap shows 5.
         val showMore = buildThreadListV2Partition(
             ThreadListV2Input(
                 threads = settledThreads,
@@ -261,7 +261,7 @@ class ThreadsListV2PartitionTest {
                 settledLimit = THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
             ),
         )
-        assertEquals("Show more (5)", showMore.paging.primaryLabel)
+        assertEquals(5 to null, showMore.paging.run { step to left })
         assertFalse(showMore.paging.canShowLess)
 
         // Loading state -> "Loading".
@@ -273,7 +273,7 @@ class ThreadsListV2PartitionTest {
                 isLoadingMore = true,
             ),
         )
-        assertEquals("Loading", loading.paging.primaryLabel)
+        assertTrue(loading.paging.run { canLoadMore && isLoading })
 
         // Failed state -> "Load failed · Retry".
         val failed = buildThreadListV2Partition(
@@ -284,7 +284,7 @@ class ThreadsListV2PartitionTest {
                 isLoadMoreFailed = true,
             ),
         )
-        assertEquals("Load failed · Retry", failed.paging.primaryLabel)
+        assertTrue(failed.paging.run { canLoadMore && isFailed })
 
         // After expanding limit beyond initial count -> Show less becomes available.
         val expandedLimit = buildThreadListV2Partition(
@@ -296,7 +296,7 @@ class ThreadsListV2PartitionTest {
             ),
         )
         assertTrue(expandedLimit.paging.canShowLess)
-        assertNull(expandedLimit.paging.primaryLabel)
+        assertFalse(expandedLimit.paging.canLoadMore)
 
         // Search scope failure -> "Load failed · Retry".
         val searchFailed = buildThreadListV2Partition(
@@ -306,7 +306,7 @@ class ThreadsListV2PartitionTest {
                 isSearchFailed = true,
             ),
         )
-        assertEquals("Load failed · Retry", searchFailed.paging.primaryLabel)
+        assertTrue(searchFailed.paging.run { canLoadMore && isFailed })
         assertTrue(searchFailed.paging.isSearchScope)
     }
 

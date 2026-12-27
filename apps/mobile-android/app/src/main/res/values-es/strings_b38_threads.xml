@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="threads_show_more">Mostrar %1$d más</string>
+    <string name="threads_left">Quedan %1$s</string>
+    <string name="threads_shelf_label">Hilos: %1$s</string>
+    <string name="threads_shelf_open">Muestra estos hilos</string>
+    <string name="threads_shelf_close">Oculta estos hilos</string>
+</resources>

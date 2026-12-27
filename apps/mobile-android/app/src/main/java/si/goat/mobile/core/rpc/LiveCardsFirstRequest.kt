@@ -138,6 +138,15 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
         if (!isSent) giveUp() else rt.scope.launch { delay(ROSTER_WAIT_MS); giveUp() }
     }
 
+    /** The answer of this computer is on the screen. The rest of its list follows in the background. */
+    fun noteShown(environmentId: String) {
+        noteAnswer(environmentId)
+        if (sendsOnlyActive(environmentId)) rt.threadFill.start(environmentId)
+    }
+
+    fun noteReset(environmentId: String, frame: JSONObject) =
+        rt.threadFill.reset(environmentId, frame.optJSONObject("machine")?.optNullableString("nodeId"))
+
     /** The whole list of this computer is on the screen, or nobody waits for it any more. */
     fun noteAnswer(environmentId: String) = publishUnanswered { remove(environmentId) }
 
@@ -165,6 +174,7 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
     fun endConnection(environmentId: String) {
         forgetConnection(environmentId)
         noteAnswer(environmentId)
+        rt.threadFill.stop(environmentId)
     }
 
     fun finishConnection(environmentId: String, socketId: String) {
@@ -200,19 +210,22 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
         rt.refreshCardsAndBotsInPlace(environmentId)
     }
 
-    fun noteCards(environmentId: String, cards: List<JSONObject>) = synchronized(answers) {
-        val answer = answers[environmentId] ?: return@synchronized
-        val nodes = rt.frames.localNodeIdToEnvironmentIdSnapshot()
-        for (card in cards) {
-            val node = card.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim().ifEmpty { null }
-            val owner = LiveGoatCoreClientProjections.canonicalizeMachineNodeId(node, nodes) ?: environmentId
-            answer.ids += HostScopedThreadId.format(owner, card.optNonNullString("id").trim())
+    fun noteCards(environmentId: String, cards: List<JSONObject>) {
+        val ids = synchronized(answers) {
+            val answer = answers[environmentId] ?: return
+            val nodes = rt.frames.localNodeIdToEnvironmentIdSnapshot()
+            cards.map { card ->
+                val node = card.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim().ifEmpty { null }
+                val owner = LiveGoatCoreClientProjections.canonicalizeMachineNodeId(node, nodes) ?: environmentId
+                HostScopedThreadId.format(owner, card.optNonNullString("id").trim())
+            }.also { answer.ids += it }
         }
+        rt.threadFill.noteSent(environmentId, ids)
     }
 
     /**
      * The threads that the whole list did not contain, once it is complete. A linked machine that is slow is named in a later cursor, and its
-     * threads stay until then. The thread on screen is not among them.
+     * threads stay until then. The thread on screen is not among them, nor one whose group will be read: that says whether it is gone.
      */
     fun leftOut(environmentId: String, frame: JSONObject): List<HostScopedThreadId> {
         val current = rt.rpcCoordinator.subscriptionIdForScope(environmentId, "ws:cards:$environmentId")
@@ -221,13 +234,16 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
         val remotes = frame.optJSONObject("cursor")?.optJSONArray("remotes") ?: JSONArray()
         val named = List(remotes.length()) { remotes.optJSONObject(it)?.optNullableString("nodeId") }
             .mapNotNull { node -> node?.let { LiveGoatCoreClientProjections.canonicalizeMachineNodeId(it, nodes) } }
-        return synchronized(answers) {
+        val missing = synchronized(answers) {
             val answer = answers[environmentId] ?: return emptyList()
             val now = (named + environmentId).filterTo(HashSet()) { answer.complete.add(it) }
             if (now.isEmpty()) return emptyList()
-            rt.frames.cardsStore.heldCardIds(environmentId).filter { it !in answer.ids }.map { HostScopedThreadId.parse(it, environmentId) }
-                .filter { it.environmentId in now && rt.activeThreadIdsByEnv[it.environmentId] != it.threadId }
+            rt.frames.cardsStore.heldCards(environmentId).filterKeys { it !in answer.ids }
+                .mapKeys { HostScopedThreadId.parse(it.key, environmentId) }
+                .filterKeys { it.environmentId in now && rt.activeThreadIdsByEnv[it.environmentId] != it.threadId }
         }
+        val keep = rt.threadFill.keep(environmentId, missing.mapKeys { it.key.compositeId })
+        return missing.keys.filter { it.compositeId !in keep }
     }
 
     /** Takes a thread out of the saved list too, in the way of a thread the computer removed. Else it is back after the next start. */
@@ -246,6 +262,7 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
         hellos.remove(environmentId)
         asked.remove(environmentId)
         endConnection(environmentId)
+        rt.threadFill.forget(environmentId)
         synchronized(answers) { answers.remove(environmentId) }
     }
 

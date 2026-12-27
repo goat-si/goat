@@ -98,6 +98,7 @@ internal data class HotShellCardRecord(
     val childrenFailed: Int,
     val threadStatus: String?,
     val isSettled: Boolean,
+    val restsWhenIdle: Boolean,
     val snoozedUntilEpochMs: Long?,
     val providerId: String?,
     val pullRequestState: String?,
@@ -126,6 +127,7 @@ internal data class HotShellCardRecord(
         if (childrenFailed > 0) put("childrenFailed", childrenFailed)
         threadStatus?.let { put("threadStatus", it) }
         if (isSettled) put("isSettled", true)
+        if (restsWhenIdle) put("restsWhenIdle", true)
         snoozedUntilEpochMs?.let { put("snoozedUntilEpochMs", it) }
         providerId?.let { put("providerId", it) }
         pullRequestState?.let { put("pullRequestState", it) }
@@ -166,6 +168,7 @@ internal data class HotShellCardRecord(
             childrenFailed = childrenFailed.coerceAtLeast(0),
             threadStatus = status,
             isSettled = isSettled,
+            restsWhenIdle = restsWhenIdle,
             snoozedUntilEpochMs = snoozedUntilEpochMs,
             providerId = providerId,
             externalJob = externalJob,
@@ -199,6 +202,7 @@ internal data class HotShellCardRecord(
                 childrenFailed = obj.optInt("childrenFailed", 0).coerceAtLeast(0),
                 threadStatus = obj.optString("threadStatus", "").takeIf { it.isNotBlank() && !obj.isNull("threadStatus") },
                 isSettled = obj.optBoolean("isSettled", false),
+                restsWhenIdle = obj.optBoolean("restsWhenIdle", false),
                 snoozedUntilEpochMs = obj.optLong("snoozedUntilEpochMs", 0L).takeIf { it > 0L },
                 providerId = obj.optString("providerId", "").takeIf { it.isNotBlank() && !obj.isNull("providerId") },
                 pullRequestState = obj.optString("pullRequestState", "").takeIf { it.isNotBlank() && !obj.isNull("pullRequestState") },
@@ -350,6 +354,7 @@ internal data class HotShellDiskSnapshot(
                         childrenFailed = t.childrenFailed.coerceAtLeast(0),
                         threadStatus = t.threadStatus?.name,
                         isSettled = t.isSettled,
+                        restsWhenIdle = t.restsWhenIdle,
                         snoozedUntilEpochMs = t.snoozedUntilEpochMs,
                         providerId = t.providerId,
                         pullRequestState = t.pullRequestState?.name,

@@ -12,6 +12,7 @@ import org.json.JSONObject
 import si.goat.mobile.core.ffi.DirectThreadGroupsUniFfi
 import si.goat.mobile.core.ffi.RustGroupCounts
 import si.goat.mobile.core.ffi.RustJobThreadPlace
+import si.goat.mobile.core.ffi.RustMainGroups
 import si.goat.mobile.core.ffi.ThreadGroupsFfi
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -52,11 +53,16 @@ internal class LiveGroupsAndJobs(
         @Volatile var isAway = false
     }
 
+    /** The groups of the main list that one paired computer named, by machine. */
+    class HostGroups(val environmentId: String, val isAway: Boolean, val machines: List<RustMainGroups>)
+
     private class Wait(val environmentId: String, val answer: CompletableDeferred<CoreValueResult<SheetAnswer>>) { val cards = ArrayList<JSONObject>() }
 
     private val hosts = ConcurrentHashMap<String, Host>()
     private val waits = ConcurrentHashMap<String, Wait>()
     private val nextId = AtomicLong(1L)
+    /** After the counts of a computer changed, with no lock held. */
+    @Volatile var onGroupsChanged: () -> Unit = {}
     private val sheetPrefix = rules.sheetPageSubId("")
 
     private val _groupCounts = MutableStateFlow<Map<String, CoordinatorCounts>>(emptyMap())
@@ -128,11 +134,19 @@ internal class LiveGroupsAndJobs(
         ) { job, isQuiet, isPinned -> hosts[job.environmentId]?.jobs?.place(job.jobId, isQuiet, isPinned) ?: RustJobThreadPlace.OWN_ROW }
     }
 
+    private fun refreshGroups() {
+        countCoordinators()
+        onGroupsChanged()
+    }
+
+    fun mainGroups(): List<HostGroups> =
+        hosts.entries.sortedBy { it.key }.map { (id, host) -> HostGroups(id, host.isAway, host.groups.mainGroups()) }.filter { it.machines.isNotEmpty() }
+
     /**
      * A machine that is paired itself and also linked to another computer reports its groups twice. Its own report is used, or the other one
      * while it is away itself.
      */
-    private fun refreshGroups() = synchronized(_groupCounts) {
+    private fun countCoordinators() = synchronized(_groupCounts) {
         val nodes = localNodeIds()
         val seen = HashSet<Pair<String, String>>()
         val found = LinkedHashMap<String, ArrayList<CountedGroup>>()

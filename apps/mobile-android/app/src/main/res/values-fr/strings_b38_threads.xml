@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="threads_show_more">Afficher %1$d de plus</string>
+    <string name="threads_left">Reste : %1$s</string>
+    <string name="threads_shelf_label">Conversations : %1$s</string>
+    <string name="threads_shelf_open">Affiche ces conversations</string>
+    <string name="threads_shelf_close">Masque ces conversations</string>
+</resources>

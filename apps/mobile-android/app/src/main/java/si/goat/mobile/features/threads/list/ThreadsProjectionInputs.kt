@@ -134,6 +134,7 @@ internal data class ThreadsPartitionSeamInputs(
     val drafts: List<PendingThreadDraft>,
     val projects: List<PaletteProject>,
     val launched: LaunchedSlice = LaunchedSlice(),
+    val fill: MainListFill = MainListFill(),
 )
 
 /** Everything one projection of the thread list reads. */

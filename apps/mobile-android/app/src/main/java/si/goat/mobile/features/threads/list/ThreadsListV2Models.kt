@@ -258,6 +258,8 @@ sealed interface ThreadListV2Entry {
         val count: Int,
         val expanded: Boolean,
         val disabled: Boolean,
+        /** Not every thread is on this phone yet, so there can be more than [count]. */
+        val isAtLeast: Boolean = false,
         override val key: String = "v2-${kind.name.lowercase()}-shelf",
     ) : ThreadListV2Entry
 }
@@ -273,23 +275,16 @@ data class ThreadListV2PagingState(
     val canLoadMore: Boolean = false,
     val canShowLess: Boolean = false,
     val isSearchScope: Boolean = false,
+    /** A computer holds more threads than [hiddenCount]. */
+    val isAtLeast: Boolean = false,
+    /** Some of them come only when the person asks. */
+    val canFillMore: Boolean = false,
 ) {
-    /** Exact RN copy: "Loading", "Load failed · Retry", or "Show more ({n})". */
-    val primaryLabel: String?
-        get() = when {
-            !canLoadMore -> null
-            isLoading -> "Loading"
-            isFailed -> "Load failed · Retry"
-            else -> "Show more ($hiddenCount)"
-        }
+    /** How many rows the next tap shows. */
+    val step: Int get() = if (canFillMore) PROJECT_THREAD_PAGE_COUNT else minOf(hiddenCount, PROJECT_THREAD_PAGE_COUNT)
 
-    val primaryAccessibilityHint: String?
-        get() = if (!canLoadMore || isLoading || isFailed) {
-            null
-        } else {
-            val next = minOf(hiddenCount, PROJECT_THREAD_PAGE_COUNT)
-            "Show $next more"
-        }
+    /** What is left is named only when one tap does not show it all, as on web (sidebarPaging.tsx). */
+    val left: Int? get() = hiddenCount.takeIf { canLoadMore && !isLoading && !isFailed && !isSearchScope && it > PROJECT_THREAD_PAGE_COUNT }
 
     val isVisible: Boolean
         get() = canLoadMore || canShowLess
@@ -316,6 +311,8 @@ data class ThreadListV2PartitionResult(
     val settledTotalCount: Int,
     val paging: ThreadListV2PagingState,
     val unsentDraftCount: Int = 0,
+    /** How much of what the filters leave is on this phone. */
+    val fill: MainListScope = MainListScope(),
     /** Every coordinator of the list with the threads it started, also those inside another group. */
     val groups: Map<String, LaunchedGroup> = emptyMap(),
 )

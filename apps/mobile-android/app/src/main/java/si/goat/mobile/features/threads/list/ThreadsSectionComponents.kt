@@ -246,9 +246,22 @@ internal fun ThreadListV2ShelfHeader(
     val localizedKind = when (entry.kind) {
         ThreadListV2ShelfKind.WORKING -> stringResource(R.string.threads_section_working)
         ThreadListV2ShelfKind.SNOOZED -> stringResource(R.string.threads_section_snoozed)
-        ThreadListV2ShelfKind.SETTLED -> stringResource(R.string.threads_section_settled)
+        ThreadListV2ShelfKind.SETTLED -> stringResource(R.string.threads_section_threads)
     }
     val ko = rememberGroupsKorean()
+    if (entry.kind == ThreadListV2ShelfKind.SETTLED) {
+        val count = countLabel(entry.count, entry.isAtLeast)
+        GoatListSectionHeader(
+            label = "$localizedKind $count",
+            modifier = modifier,
+            expanded = entry.expanded,
+            disabled = entry.disabled,
+            accessibilityLabel = stringResource(R.string.threads_shelf_label, count),
+            accessibilityHint = stringResource(if (entry.expanded) R.string.threads_shelf_close else R.string.threads_shelf_open),
+            onToggle = onToggle,
+        )
+        return
+    }
     val kindName = entry.kind.label.lowercase()
     val noun = if (entry.count == 1) "thread" else "threads"
     GoatListSectionHeader(
@@ -286,11 +299,16 @@ internal fun ThreadListV2ShowMoreFooter(
             .padding(top = 6.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        paging.primaryLabel?.let { label ->
+        if (paging.canLoadMore) {
             GoatDashedFooterButton(
-                label = tr(label),
+                label = when {
+                    paging.isLoading -> tr("Loading")
+                    paging.isFailed -> tr("Load failed · Retry")
+                    paging.isSearchScope -> tr("Show more")
+                    else -> stringResource(R.string.threads_show_more, paging.step)
+                },
+                trailing = paging.left?.let { stringResource(R.string.threads_left, countLabel(it, paging.isAtLeast)) },
                 busy = paging.isLoading,
-                accessibilityHint = paging.primaryAccessibilityHint,
                 onClick = onLoadMore,
             )
         }
@@ -302,3 +320,6 @@ internal fun ThreadListV2ShowMoreFooter(
         }
     }
 }
+
+/** A number that can still grow says so with a plus. */
+private fun countLabel(count: Int, isAtLeast: Boolean): String = if (isAtLeast) "$count+" else count.toString()

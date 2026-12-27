@@ -762,6 +762,10 @@ internal class CutoverGatedGoatCoreClientDelegates(
     override val threadsListMetadata: StateFlow<Map<String, ThreadListItemMetadata>> = gatedPassthroughStateFlow(emptyMap()) { (it as? ThreadsListClient)?.threadsListMetadata }
     override val pendingThreadDrafts: StateFlow<List<PendingThreadDraft>> = gatedFlow(emptyList()) { (it as? ThreadsListClient)?.pendingThreadDrafts }
     override val launchedThreads: StateFlow<si.goat.mobile.features.threads.launched.LaunchedThreadsClient?> = gatedFlow(null) { (it as? ThreadsListClient)?.launchedThreads }
+    override val mainListFill: StateFlow<si.goat.mobile.features.threads.list.MainListFill> =
+        gatedFlow(si.goat.mobile.features.threads.list.MainListFill()) { (it as? ThreadsListClient)?.mainListFill }
+    override fun fillMore(groups: List<si.goat.mobile.core.ffi.RustFillGroupId>) { currentAs<ThreadsListClient>()?.fillMore(groups) }
+    override fun retryFill() { currentAs<ThreadsListClient>()?.retryFill() }
     override fun currentLaunchPageSources() = currentAs<ThreadsListClient>()?.currentLaunchPageSources().orEmpty()
     override suspend fun loadThreadsIndexPage(request: ThreadsIndexPageRequest) = optValue<ThreadsListClient, ThreadsIndexPageResult>("Threads list unavailable.") { it.loadThreadsIndexPage(request) }
     override suspend fun markThreadsRead(threadIds: List<String>, visitedAtEpochMs: Long) = optAction<ThreadsListClient>("Threads list unavailable.") { it.markThreadsRead(threadIds, visitedAtEpochMs) }

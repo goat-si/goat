@@ -73,6 +73,9 @@ interface RustThreadGroups {
     /** Until the machine has reported its counts, a count of zero is not known to be true. */
     fun isKnown(nodeId: String?): Boolean
     fun threadGroups(nodeId: String?): List<RustThreadGroup>
+
+    /** The groups of the main list, by machine that has reported them. */
+    fun mainGroups(): List<RustMainGroups>
 }
 
 /** What orders and filters a thread in a sheet. */

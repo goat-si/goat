@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="threads_show_more">Show %1$d more</string>
+    <string name="threads_left">%1$s left</string>
+    <string name="threads_shelf_label">Threads: %1$s</string>
+    <string name="threads_shelf_open">Shows these threads</string>
+    <string name="threads_shelf_close">Hides these threads</string>
+</resources>
