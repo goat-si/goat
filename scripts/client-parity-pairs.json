@@ -759,6 +759,11 @@
       "rustPath": "crates/goat2-client-core/src/domains/thread_groups/thread_order.rs",
       "counterpart": "apps/web/src/sidebar/sidebarProjects.ts",
       "reason": "The order of settled threads and project sections is app code on the web (sortSettledSidebarThreads); goat2-client has no copy. Both run thread-order.json, the web in apps/web/src/sidebar/threadOrderGolden.test.ts."
+    },
+    {
+      "rustPath": "crates/goat2-client-core/src/domains/project_sections/mod.rs",
+      "counterpart": "apps/web/src/sidebar/projectBuckets.ts",
+      "reason": "The projects of the thread list are app code on the web (projectBucketsOf, sidebarProjectGroupsOf); goat2-client has no copy. Both run project-sections.json, the web in apps/web/src/sidebar/projectSectionsGolden.test.ts. Rust also knows the projects of linked machines, and files a thread of theirs by its project id first."
     }
   ]
 }

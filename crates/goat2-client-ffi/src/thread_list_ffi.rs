@@ -289,6 +289,15 @@ pub enum FfiThreadOrder {
     Created,
 }
 
+impl From<FfiThreadOrder> for core::ThreadOrder {
+    fn from(order: FfiThreadOrder) -> Self {
+        match order {
+            FfiThreadOrder::LastActivity => Self::LastActivity,
+            FfiThreadOrder::Created => Self::Created,
+        }
+    }
+}
+
 /// What places a thread. A time is None when the card has none.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiOrderedThread {
@@ -308,11 +317,7 @@ pub fn order_threads(threads: Vec<FfiOrderedThread>, order: FfiThreadOrder) -> V
             updated_ms: thread.updated_ms,
         })
         .collect();
-    let order = match order {
-        FfiThreadOrder::LastActivity => core::ThreadOrder::LastActivity,
-        FfiThreadOrder::Created => core::ThreadOrder::Created,
-    };
-    core::order_threads(&threads, order)
+    core::order_threads(&threads, order.into())
         .into_iter()
         .map(|place| u32::try_from(place).unwrap_or(u32::MAX))
         .collect()
