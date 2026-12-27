@@ -50,6 +50,9 @@ Independent review of 3b30006840: 0 P0, 1 P1, 2 P2. Each finding was reproduced 
 open left its page and context behind (P1, already so before this change), a 1440 px viewer got the 1920 px frames of
 another viewer, and LC_ALL=C hid a LANG that names a language.
 
+Round 2 on 29ca550db1: 0 P0, 1 P1. When closing the page of a failed open got no answer and another tab kept the context,
+the page stayed open unseen. Its close is now tried again, up to five times. A failing test came first.
+
 ## Verification
 
 See the pull request for the commands and their results on the final head.

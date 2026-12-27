@@ -8,13 +8,14 @@ use crate::direct_cdp::stability::reattach_session_once;
 use crate::direct_cdp::test_support::*;
 use async_trait::async_trait;
 use goat2_contracts::screen_relay::ScreenBrowserPolicy;
-use std::time::Duration;
 
 /// A browser that answers every call, creates pages that never attach, and may refuse one method.
 #[derive(Default)]
 struct FakeCdp {
     calls: Mutex<Vec<(String, Value)>>,
     refuses: Option<&'static str>,
+    /// How many times closing a page gets no answer.
+    unanswered_closes: AtomicU64,
     next: AtomicU64,
 }
 
@@ -45,6 +46,16 @@ impl CdpTransport for FakeCdp {
                 code: -32000,
                 message: "refused".to_owned(),
             });
+        }
+        if method == "Target.closeTarget"
+            && self
+                .unanswered_closes
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok()
+        {
+            return Err(CdpError::Timeout);
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         Ok(match method {
@@ -174,6 +185,67 @@ async fn an_open_nobody_waits_for_any_more_leaves_nothing_behind() {
         made = page_made => assert!(made),
     }
     assert!(left_nothing_behind(&cdp, &browser).await);
+}
+
+/// Another tab keeps the shared context, so only closing the page itself ends it.
+#[tokio::test]
+async fn a_page_whose_close_got_no_answer_is_closed_again() {
+    let cdp = Arc::new(FakeCdp {
+        unanswered_closes: AtomicU64::new(2),
+        ..FakeCdp::default()
+    });
+    let browser = browser_on(&cdp);
+    let mut opening = browser.reserve_tab("thread", (8, 32)).unwrap();
+    browser
+        .context_for(&mut opening, false, soon())
+        .await
+        .unwrap();
+    opening.created("page-made");
+    let mut other = browser.reserve_tab("thread", (8, 32)).unwrap();
+    browser
+        .context_for(&mut other, false, soon())
+        .await
+        .unwrap();
+    opening.undo().await;
+    assert!(eventually(|| async { cdp.count("Target.closeTarget") == 3 }).await);
+    assert_eq!(cdp.count("Target.disposeBrowserContext"), 0);
+}
+
+/// A real page that still waits for the debugger when nobody wants it any more.
+#[tokio::test]
+async fn a_paused_page_of_an_open_given_up_is_closed_beside_another_tab() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(html("<html><body>stays</body></html>")).await;
+    let tab = open(&port, &server.url("/")).await;
+    let browser = port.running_browser().await.unwrap();
+    let mut opening = browser.reserve_tab(thread().as_str(), (8, 32)).unwrap();
+    let context = browser
+        .context_for(&mut opening, false, soon())
+        .await
+        .unwrap();
+    let creating = CreateInFlight::start(&browser, &context.id);
+    let params = json!({"url": "about:blank", "browserContextId": context.id});
+    let made = browser
+        .call_session(None, "Target.createTarget", params, soon())
+        .await
+        .unwrap();
+    let page = made["targetId"].as_str().unwrap().to_owned();
+    opening.created(&page);
+    creating.created(&page);
+    let waits = eventually(|| async { browser.state.lock().unwrap().new_pages.uses(&context.id) });
+    assert!(waits.await);
+    drop(opening);
+    let gone = eventually(|| async {
+        let targets = browser
+            .call_session(None, "Target.getTargets", json!({}), soon())
+            .await
+            .unwrap();
+        let targets = targets["targetInfos"].as_array().unwrap().clone();
+        !targets.iter().any(|t| t["targetId"] == page.as_str())
+    });
+    assert!(gone.await, "the page nobody opened is still there");
+    ok_parts(send(&port, json!({"op": "status", "tabRef": tab})).await);
+    port.shutdown().await;
 }
 
 #[tokio::test]

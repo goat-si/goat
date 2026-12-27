@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -126,17 +127,36 @@ impl Drop for OpeningTab {
 }
 
 /// Closes the page of an open that failed and disposes its context when nothing else uses it.
-async fn take_back(browser: &Browser, context: Option<Arc<Context>>, page: Option<String>) {
-    let deadline = Instant::now() + std::time::Duration::from_secs(2);
-    if let Some(page) = page {
-        let params = json!({"targetId": page});
-        let _ = browser
-            .call_session(None, "Target.closeTarget", params, deadline)
-            .await;
+async fn take_back(browser: &Arc<Browser>, context: Option<Arc<Context>>, page: Option<String>) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    if let Some(page) = page
+        && close_unanswered(browser, &page, deadline).await
+    {
+        // Another tab may keep the context, and nothing else knows this page any more.
+        let browser = browser.clone();
+        tokio::spawn(async move {
+            for _ in 0..CLOSE_RETRIES {
+                if !close_unanswered(&browser, &page, Instant::now() + CLOSE_RETRY_BUDGET).await {
+                    return;
+                }
+            }
+            tracing::warn!("direct CDP: a page that was never opened could not be closed");
+        });
     }
     if let Some(context) = context {
         browser.release_context(&context, deadline).await;
     }
+}
+
+/// How often, and how long each time, a page whose close got no answer is closed again.
+const CLOSE_RETRIES: usize = 5;
+const CLOSE_RETRY_BUDGET: Duration = Duration::from_secs(10);
+
+/// Closes a page; true when the browser did not answer in time. An error it answers means the page is gone.
+async fn close_unanswered(browser: &Browser, page: &str, deadline: Instant) -> bool {
+    let params = json!({"targetId": page});
+    let closed = browser.call_session(None, "Target.closeTarget", params, deadline);
+    matches!(closed.await, Err(CdpError::Timeout))
 }
 
 impl std::fmt::Debug for Browser {
