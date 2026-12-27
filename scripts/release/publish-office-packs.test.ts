@@ -9,7 +9,7 @@ import { describe, it } from "node:test";
 import { gzipSync } from "node:zlib";
 import type { GitHubRelease, GitHubReleaseAsset } from "./publish-release.ts";
 import { checkOfficePackFile, expectedOfficePacks, officePackDownloader, publishOfficePacks, readOfficePackFolders, type OfficePackFolder } from "./publish-office-packs.ts";
-import { RELEASE_YML_URL } from "./release-workflow-yaml.ts";
+import { evalWorkflowExpression, jobField, RELEASE_YML_URL, releaseJobBlock } from "./release-workflow-yaml.ts";
 
 const TAG = "office-pack-office-0123456789abcdef";
 const file = (text: string, level = 9) => {
@@ -218,6 +218,29 @@ describe("goat2-release.yml", () => {
     const packs = publish.indexOf("publish-office-packs.ts --repo goat-si/goat2-releases");
     NodeAssert.match(publish, /--lock apps\/web\/office-packs\.lock\.json/);
     NodeAssert.ok(packs > 0 && packs < publish.indexOf("scripts/release/publish-release.ts"));
+  });
+
+  it("waits for the Windows apps on both routes before it publishes anything", () => {
+    const vars = { LIDGE_RUNNERS: "on", GOAT2_SIGNPATH_ENABLED: "off", GOAT2_RELEASES_PUBLISH: "true" };
+    const folded = /\n    if: >-\n((?:      .*\n)+)/.exec(releaseJobBlock(workflow, "publish"))?.[1] ?? "";
+    // Who started the run does not matter here, and the evaluator does not know those contexts.
+    const publishIf = folded.replace(/\s+/g, " ").replace("(github.event_name != 'workflow_dispatch' || inputs.publish == true)", "true");
+    const assembleIf = jobField(releaseJobBlock(workflow, "assemble"), "    ", "if");
+    const publishes = (route: string, results: Record<string, string>, dryRun = "false") => {
+      const context = { vars, outputs: { windows_route: route, dry_run: dryRun }, results };
+      const assemble = evalWorkflowExpression(assembleIf, context, true) === true ? "success" : "skipped";
+      return evalWorkflowExpression(publishIf, { ...context, results: { ...results, assemble } }, true);
+    };
+    // SignPath off: this run builds Windows in desktop_other and skips windows_signpath.
+    NodeAssert.equal(publishes("release-run", { windows_signpath: "skipped" }), true);
+    NodeAssert.equal(publishes("release-run", { windows_signpath: "skipped", desktop_other: "failure" }), false);
+    NodeAssert.equal(publishes("windows-run", { windows_signpath: "success" }), true);
+    NodeAssert.equal(publishes("windows-run", { windows_signpath: "failure" }), false);
+    for (const route of ["release-run", "windows-run"]) {
+      const windows = { windows_signpath: route === "release-run" ? "skipped" : "success" };
+      for (const packs of ["failure", "cancelled", "skipped"]) NodeAssert.equal(publishes(route, { ...windows, office_packs: packs }), false);
+      NodeAssert.equal(publishes(route, windows, "true"), false);
+    }
   });
 
   it("builds the packs without secrets", () => {
