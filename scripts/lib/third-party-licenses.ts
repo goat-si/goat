@@ -417,13 +417,15 @@ async function readPackageNoticeText(packageRoot: string): Promise<string | null
   );
 
   const collectNestedNoticeFiles = async (directory: string, depth: number): Promise<void> => {
+    // In a LICENSES folder every text file is a notice, whatever its name (OFL-Inter.txt, MIT-wuff.txt).
+    const isLicenseFolder = /^licen[cs]es$/i.test(NodePath.basename(directory));
     const directoryEntries = await NodeFSP.readdir(NodePath.join(packageRoot, directory), {
       withFileTypes: true,
     });
     await Promise.all(
       directoryEntries.map(async (entry) => {
         const relativePath = NodePath.join(directory, entry.name);
-        if (entry.isFile() && isNoticeTextFile(entry.name)) {
+        if (entry.isFile() && (isNoticeTextFile(entry.name) || (isLicenseFolder && /\.(?:txt|md)$/i.test(entry.name)))) {
           noticeFiles.push(relativePath);
           return;
         }
