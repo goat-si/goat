@@ -67,7 +67,7 @@ Read in the code at the baseline:
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `perf/mem-sweep-w3-host-memory` | perf-mem-sweep w3 | this entry | in progress (2026-12-27) |
+| `perf/mem-sweep-w3-host-memory` | perf-mem-sweep w3 | this entry | ready to land (2026-12-27) |
 
 ## Verification Proofs
 Model state (`state_order_tests.rs`, 7 tests): on the old code 6 of 7 failed; the reported race ended as `ready_warm` with
@@ -103,6 +103,10 @@ Final review (gpt-6.1-terra xhigh, 1c3e740c8d): 0 P0, 0 P1, 3 P2. All three are 
 sign-in held back the wake of every connection, and a bad compressed card came back on every new connection. The four
 tests for them (`refresh_tests.rs` two, `managed_slack_tests.rs`, `remote_links_tests.rs`) fail without the fixes.
 No second review ran after these fixes.
+
+Gates after merging `origin/goat2` 3a8c929841: `cargo test` for the 7 changed crates (2,787 passed, 0 failed, 7 ignored),
+`cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check`, `check-layers.py --manifests`,
+`check-discipline.ts` (0 findings) and `check-ratchets.ts`. `crates/goat2-host-core` is unchanged.
 
 ## Open Gaps
 - The items under decision 9 stay without a bound or keep their interval, for the reasons given there.
