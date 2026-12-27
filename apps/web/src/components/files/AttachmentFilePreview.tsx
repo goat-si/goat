@@ -50,6 +50,7 @@ import {
   FileSurfaceNotice,
 } from "./fileSurfaceChrome";
 import { renderedToggleLabel } from "./filePreviewMode";
+import { saveFile } from "~/timeline/saveFile";
 
 const LargeTextViewer = lazy(() => import("./LargeTextViewer"));
 
@@ -249,14 +250,7 @@ export function AttachmentFilePreview(props: {
         if (!response.ok) throw new Error(webT("files.preview.fileLoadFailed"));
         file = await response.blob();
       }
-      // Blob downloads keep desktop's custom app scheme from navigating to an external browser.
-      const downloadUrl = URL.createObjectURL(file);
-      // Scheduled before the click so the URL is revoked even if the click throws.
-      setTimeout(() => URL.revokeObjectURL(downloadUrl), 30_000);
-      const anchor = document.createElement("a");
-      anchor.href = downloadUrl;
-      anchor.download = props.name;
-      anchor.click();
+      saveFile(file, props.name);
     }).then((result) => {
       if (!AsyncResult.isSuccess(result)) {
         const cause = Cause.squash(result.cause);

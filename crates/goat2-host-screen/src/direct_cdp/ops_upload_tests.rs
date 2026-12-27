@@ -1,11 +1,18 @@
 //! upload: files under the thread's upload roots attached to a file input, re-verified and staged
 //! per tab (tabActions.ts "upload" + uploadSecurity.ts parity).
 
+use super::browser::Browser;
+use super::events::handle_transport_event;
+use super::security_fetch_webauthn_tests::{insert_tab, make_test_browser};
+use super::tab::TabHandle;
 use super::test_support::*;
+use super::transport::{CdpError, CdpTarget, CdpTransport, TransportEvent};
 use crate::screen::relay::TabSend;
 use goat2_contracts::screen_relay::ScreenTabOutcome;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use tokio::time::Instant;
 
 // Keep Chrome's automatic favicon request out of the upload network assertion.
 const UPLOAD_PAGE: &str = r#"<html><head><link rel="icon" href="data:,"></head><body>
@@ -198,4 +205,256 @@ async fn one_directory_goes_to_a_webkitdirectory_input_only() {
     let refused = upload(&port, &tab, "#dir", &[&album], &roots).await;
     assert_eq!(refusal(refused), "params_not_allowed");
     port.shutdown().await;
+}
+const CHOOSER_HOLDER: &str = r#"<!doctype html><body style="margin:0">
+<iframe src="__CROSS__/frame" style="position:absolute;left:50px;top:50px;width:400px;height:200px"></iframe>
+<iframe src="/frame?same" style="position:absolute;left:500px;top:50px;width:400px;height:200px"></iframe></body>"#;
+const CHOOSER_FRAME: &str = r#"<!doctype html><body><button onclick="file.click()"></button><input id="file" type="file" hidden
+ onchange="out.textContent = who + ' got ' + this.files[0].name"><p id="out">-</p>
+<script>var who = location.search.includes('same') ? 'Same' : 'Cross'; document.querySelector('button').textContent = who + ' pick';</script></body>"#;
+
+async fn labelled(port: &super::DirectCdpTabPort, tab: &Value, label: &str) -> Value {
+    let found = tokio::sync::Mutex::new(Value::Null);
+    let shown = eventually(|| async {
+        let seen = ok_parts(send(port, json!({"op": "observe", "tabRef": tab})).await)
+            .1
+            .unwrap();
+        let hit = seen["elements"].as_array().unwrap().iter().find(|e| {
+            [&e["name"], &e["text"]]
+                .iter()
+                .any(|v| v.as_str().is_some_and(|s| s.contains(label)))
+        });
+        let Some(hit) = hit else { return false };
+        *found.lock().await = json!({"kind": "ref", "elementRef": {
+            "frameId": hit["frameId"], "backendNodeId": hit["backendNodeId"]}});
+        true
+    })
+    .await;
+    assert!(shown, "{label} never appeared");
+    found.into_inner()
+}
+
+/// A button inside a frame opens that frame's chooser, whichever process the frame runs in.
+#[tokio::test]
+async fn a_button_in_a_child_frame_uploads_through_its_chooser() {
+    let Some(port) = port_or_skip() else { return };
+    let base = tempfile::tempdir().unwrap();
+    let file = base.path().join("report.txt");
+    std::fs::write(&file, "report").unwrap();
+    let roots = vec![base.path().to_path_buf()];
+    for own_process in [true, false] {
+        let route: Route = std::sync::Arc::new(|path: &str| {
+            let cross = path.split_once("cross=").map_or("", |(_, c)| c).to_owned();
+            let body = if path.starts_with("/frame") {
+                CHOOSER_FRAME
+            } else {
+                CHOOSER_HOLDER
+            };
+            (
+                "text/html".to_owned(),
+                Vec::new(),
+                body.replace("__CROSS__", &format!("http://{cross}")),
+            )
+        });
+        let page = Server::start(route.clone()).await;
+        let other = Server::start(route).await;
+        let cross = if own_process {
+            format!("localhost:{}", page.port)
+        } else {
+            format!("127.0.0.1:{}", other.port)
+        };
+        let tab = open(&port, &page.url(&format!("/?cross={cross}"))).await;
+        for who in ["Cross", "Same"] {
+            let target = labelled(&port, &tab, &format!("{who} pick")).await;
+            let request = json!({"op": "upload", "tabRef": tab, "target": target, "files": [file]});
+            let sent = port
+                .send(
+                    &thread(),
+                    serde_json::from_value(request).unwrap(),
+                    soon(),
+                    &roots,
+                )
+                .await;
+            let TabSend::Answered(outcome) = sent else {
+                panic!("not answered")
+            };
+            assert!(
+                matches!(outcome, ScreenTabOutcome::Ok { .. }),
+                "{who} own_process={own_process}: {outcome:?}"
+            );
+            labelled(&port, &tab, &format!("{who} got report.txt")).await;
+        }
+    }
+    port.shutdown().await;
+}
+
+const COVERED_TRIGGERS: &str = r#"<html><head><link rel="icon" href="data:,"></head><body style="margin:0">
+<div style="position:relative;width:200px;height:40px"><button id="styled" style="width:200px;height:40px">Choose</button>
+<input id="over" type="file" style="position:absolute;inset:0;opacity:0" onchange="out.textContent='over=' + this.files[0].name"></div>
+<button id="hidden" style="position:absolute;left:20px;top:100px;width:100px;height:40px" onclick="over.click()">Hidden</button>
+<div style="position:absolute;left:0;top:90px;width:200px;height:80px;background:#ccc" onclick="out.textContent='layer'"></div>
+<p id="out" style="position:absolute;top:200px">-</p></body></html>"#;
+
+/// A transparent file input over a styled button opens the button's chooser. Any other layer covers the trigger.
+#[tokio::test]
+async fn a_covered_trigger_is_refused_unless_a_file_input_covers_it() {
+    let Some(port) = port_or_skip() else { return };
+    let base = tempfile::tempdir().unwrap();
+    let file = base.path().join("a.txt");
+    std::fs::write(&file, "a").unwrap();
+    let roots = vec![base.path().to_path_buf()];
+    let server = Server::start(html(COVERED_TRIGGERS)).await;
+    let tab = open(&port, &server.url("/")).await;
+    assert_eq!(
+        refusal(upload(&port, &tab, "#hidden", &[&file], &roots).await),
+        "occluded"
+    );
+    ok_parts(upload(&port, &tab, "#styled", &[&file], &roots).await);
+    assert!(read_until(&port, &tab, "over=a.txt").await);
+    port.shutdown().await;
+}
+const SIBLING_HOLDER: &str = r#"<!doctype html><body><iframe src="/a" style="width:300px;height:100px"></iframe>
+<iframe src="/b" style="width:300px;height:100px"></iframe></body>"#;
+
+/// The files go to a chooser of the trigger's own frame, not to one the trigger opens in another frame, even of
+/// the same origin.
+#[tokio::test]
+async fn a_trigger_cannot_open_the_chooser_of_a_sibling_frame() {
+    let Some(port) = port_or_skip() else { return };
+    let base = tempfile::tempdir().unwrap();
+    let file = base.path().join("a.txt");
+    std::fs::write(&file, "a").unwrap();
+    let roots = vec![base.path().to_path_buf()];
+    let server = Server::start(std::sync::Arc::new(|path: &str| {
+        let body = match path {
+            "/a" => "<body><button onclick=\"parent.frames[1].document.querySelector('input').click()\">Pick</button></body>",
+            "/b" => "<body><input type=file hidden onchange=\"out.textContent='sibling got it'\"><p id=out>Waiting</p></body>",
+            _ => SIBLING_HOLDER,
+        };
+        ("text/html".to_owned(), Vec::new(), body.to_owned())
+    }))
+    .await;
+    let tab = open(&port, &server.url("/")).await;
+    labelled(&port, &tab, "Waiting").await;
+    let target = labelled(&port, &tab, "Pick").await;
+    let request = json!({"op": "upload", "tabRef": tab, "target": target, "files": [file]});
+    let sent = port
+        .send(
+            &thread(),
+            serde_json::from_value(request).unwrap(),
+            soon(),
+            &roots,
+        )
+        .await;
+    let TabSend::Answered(outcome) = sent else {
+        panic!("not answered")
+    };
+    assert!(
+        matches!(outcome, ScreenTabOutcome::Unknown { .. }),
+        "{outcome:?}"
+    );
+    let seen = ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await)
+        .1
+        .unwrap();
+    assert!(!seen.to_string().contains("sibling got it"));
+    port.shutdown().await;
+}
+
+/// A page whose closed-shadow button opens a chooser, first loading another document into the frame when told to.
+struct ChooserPage {
+    navigates: bool,
+    browser: OnceLock<Weak<Browser>>,
+    sent: Mutex<Vec<String>>,
+}
+
+fn page_event(browser: &Arc<Browser>, method: &str, params: Value) {
+    let event = TransportEvent::Cdp {
+        target: CdpTarget::session("sess-1"),
+        method: method.to_owned(),
+        params,
+    };
+    handle_transport_event(browser, event);
+}
+
+fn document(loader: &str) -> Value {
+    json!({"frame": {"id": "main-frame-1", "loaderId": loader, "url": "https://app.example/"}})
+}
+
+#[async_trait::async_trait]
+impl CdpTransport for ChooserPage {
+    async fn call(
+        &self,
+        _target: &CdpTarget,
+        method: &str,
+        params: Value,
+        _deadline: Instant,
+    ) -> Result<Value, CdpError> {
+        self.sent.lock().unwrap().push(method.to_owned());
+        Ok(match method {
+            "DOM.describeNode" => json!({"node": {"nodeName": "BUTTON", "attributes": []}}),
+            "DOM.getContentQuads" => json!({"quads": [[0, 0, 10, 0, 10, 10, 0, 10]]}),
+            "Input.dispatchMouseEvent" if params["type"] == "mouseReleased" => {
+                let browser = self.browser.get().and_then(Weak::upgrade).unwrap();
+                if self.navigates {
+                    page_event(&browser, "Page.frameNavigated", document("second"));
+                }
+                let chooser =
+                    json!({"frameId": "main-frame-1", "backendNodeId": 9, "mode": "selectSingle"});
+                page_event(&browser, "Page.fileChooserOpened", chooser);
+                json!({})
+            }
+            _ => json!({}),
+        })
+    }
+
+    fn is_closed(&self) -> bool {
+        false
+    }
+
+    async fn close(&self) {}
+}
+
+/// A frame keeps its id when another document loads into it: files meant for the first one never reach the second.
+#[tokio::test]
+async fn files_do_not_follow_the_trigger_into_another_document() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    let file = root.join("a.txt");
+    std::fs::write(&file, "a").unwrap();
+    for navigates in [false, true] {
+        let page = Arc::new(ChooserPage {
+            navigates,
+            browser: OnceLock::new(),
+            sent: Mutex::default(),
+        });
+        let (browser, context, _events) = make_test_browser(page.clone(), Vec::new()).await;
+        page.browser.set(Arc::downgrade(&browser)).unwrap();
+        insert_tab(&browser, &context, "https://app.example/");
+        page_event(&browser, "Page.frameNavigated", document("first"));
+        browser.with_tab("tab-1", |t| t.pierced_closed_nodes.insert(7));
+        let handle = TabHandle {
+            browser: browser.clone(),
+            tab_id: "tab-1".to_owned(),
+            session_id: "sess-1".to_owned(),
+            external_tab_id: None,
+            request_id: "req-1".to_owned(),
+            deadline: Instant::now() + std::time::Duration::from_secs(10),
+            frame: None,
+        };
+        let button = super::pierce::CLOSED_SHADOW_ID_OFFSET + 7;
+        let request = json!({
+            "target": {"kind": "ref", "elementRef": {"backendNodeId": button}},
+            "files": [file.to_string_lossy()],
+        });
+        let request = request.as_object().unwrap();
+        let outcome = super::ops_upload::run(&handle, request, std::slice::from_ref(&root)).await;
+        let sent = page
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| m == "DOM.setFileInputFiles");
+        assert_eq!(sent, !navigates, "{outcome}");
+        assert_eq!(outcome["kind"], if navigates { "unknown" } else { "ok" });
+    }
 }

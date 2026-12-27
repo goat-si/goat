@@ -1139,7 +1139,6 @@
   "src/components/chat/UserVideoAttachment.tsx",
   "src/components/chat/V2LifecycleRow.tsx",
   "src/components/chat/ViewedToolImages.tsx",
-  "src/components/chat/WorkflowOpeningBlock.tsx",
   "src/components/chat/ZoomableImage.tsx",
   "src/components/chat/__tests__/LiveVisualFrame.p1.test.tsx",
   "src/components/chat/__tests__/htmlRenderGuide.test.ts",

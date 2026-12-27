@@ -476,6 +476,8 @@ export interface Goat2DesktopBridge {
   getAvailableEditors?(): Promise<DesktopAvailableEditorsSnapshot>;
   openInEditor?(input: DesktopOpenInEditorInput): Promise<void>;
   revealInFinder?(path: string): Promise<void>;
+  /** Called when the app wrote a download the person saved; returns the unsubscribe. */
+  onDownloadSaved?(listener: (saved: { readonly url: string; readonly path: string }) => void): () => void;
   pickFolder?(options?: { readonly initialPath?: string }): Promise<string | null>;
   pickFolders?(options?: { readonly initialPath?: string }): Promise<string[]>;
   cloneRepository?(input: {

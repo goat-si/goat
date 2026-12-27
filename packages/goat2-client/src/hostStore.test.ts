@@ -169,6 +169,17 @@ describe("hostStore apply", () => {
     expect(shown(s)).toEqual(["b"]);
     expect(shown(run(s, { ...work(3, "c"), subId: "stale" } as HostFrame))).toEqual(["b"]);
     expect(shown(run(s, work(3)))).toBeNull();
+    // Work with an item of its own stays until that item is stored. "b" has none.
+    const own: HostFrame = { ...work(3, "c"), work: { revision: 3, total: 1, items: [{ taskId: "c", itemId: "i-c", runId: "r", kind: "workflow", driver: "claudeAgent", status: "running", startedAt: at, updatedAt: at }] } } as HostFrame;
+    const left = run(s, own, work(4));
+    expect(left.threads.t?.endingWork?.map((item) => item.taskId)).toEqual(["c"]);
+    expect(run(left, { type: "thread_caught_up", subId: "s1", threadId: "t", cursor: { epoch: "e", seq: 1 } }).threads.t?.endingWork).toBeNull();
+    // Its stored item lets it go for good, also when that line later leaves the window: alone or in a batch.
+    const stored = line(2, { type: "item.completed", runId: "r", item: { id: "i-c", runId: "r", type: "subagent", subagentId: "c", origin: "provider_native", driver: "claudeAgent", status: "completed", startedAt: at, updatedAt: at } });
+    const note = line(3, { type: "run.finished", runId: "r", outcome: "completed" });
+    expect(run(left, ev(note)).threads.t?.endingWork).toHaveLength(1);
+    expect(run(left, ev(stored)).threads.t?.endingWork).toBeNull();
+    expect(run(left, { type: "thread_event_batch", subId: "s1", threadId: "t", lines: [stored, note] } as unknown as HostFrame).threads.t?.endingWork).toBeNull();
     // After a reconnect the host names no work when none runs any more.
     const caughtUp: HostFrame = { type: "thread_caught_up", subId: "s1", threadId: "t", cursor: { epoch: "e", seq: 1 } };
     expect(shown(run(s, caughtUp))).toBeNull();

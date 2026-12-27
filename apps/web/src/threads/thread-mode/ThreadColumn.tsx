@@ -44,6 +44,7 @@ import { ModelChip, modelChangePending, startableSelection, selectionToSend, use
 import { useMachineProviders } from "../../providers/machineProviders.ts";
 import { useRemoteDeleteArchive, useRemoteMoreThreadCommands, useRemoteThreadCommands, useRemoteWorktreeScripts } from "../../host/remoteThreadCommands.ts";
 import { followUpModeOf, followUpSendButtonLabels } from "../../host/followUpMode.ts";
+import { runningWithLiveWork } from "@goat2/client/runtime/state/liveWork";
 import { useAgents } from "../../agents/useAgents.ts";
 import { useProviderUsage } from "../../agents/useProviderUsage.ts";
 import { ContextUsageRing } from "../ContextUsageRing.tsx";
@@ -358,7 +359,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const followUpBehavior = useFollowUpBehavior();
   const sendVisualFollowUp = useStableCallback(({ prompt }: { readonly prompt: string }) => {
     const text = prompt.trim();
-    if (!text || !card || fenced) return;
+    if (!text || !card || fenced) return false;
     // While the thread cannot take it (an open request, a queued message being edited, a model change, a Hub that does
     // not hold this bot conversation) the prompt joins what is already typed, as Bot Home's does (BotChat.tsx).
     const target = dock.active !== null || editing !== null || modelChangePending(card.id) ? null : hubSend.resolve(card);
@@ -369,9 +370,10 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         setEditingDraft(joined);
         requestAnimationFrame(() => inputRef.current?.focusAtEnd());
       } else setComposerDraftFromTimeline(joined);
-      return;
+      return false;
     }
     client.sendMessage(target, text, followUpModeOf(card, { followUpBehavior, running }));
+    return true;
   });
   const remoteThreadContextSupported = useRemoteThreadContextSupported(client);
   // A follow-up to an open thread, from this composer or from its side chat's Send to main thread: while a model change
@@ -846,7 +848,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         // v1 CSS is scoped to [data-v1] descendants, so the boundary itself is laid out inline.
         <V1Boundary data-timeline={card.id} style={{ display: "flex", flex: 1, flexDirection: "column", minHeight: 0, minWidth: 0 }}>
           <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-          <V1ThreadTimeline parentThreadLink={card.parent ? { threadId: threadKey(card.parent.threadId, card.machine), title: parentCard?.title ?? webT("thread.parentFallbackTitle", undefined, locale) } : null} forkedFromLink={!card.parent && card.forkedFrom ? { threadId: threadKey(card.forkedFrom.threadId, card.machine), title: forkedFromCard?.title ?? webT("thread.parentFallbackTitle", undefined, locale) } : null} enableFind threadId={threadKey(card.id, card.machine)} panelThreadId={panelThreadId ?? undefined} threadMachineProviders={card.machine ? threadMachineProviders.entries : null} lines={settled.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : view.running} onOpenThread={onStarted}
+          <V1ThreadTimeline parentThreadLink={card.parent ? { threadId: threadKey(card.parent.threadId, card.machine), title: parentCard?.title ?? webT("thread.parentFallbackTitle", undefined, locale) } : null} forkedFromLink={!card.parent && card.forkedFrom ? { threadId: threadKey(card.forkedFrom.threadId, card.machine), title: forkedFromCard?.title ?? webT("thread.parentFallbackTitle", undefined, locale) } : null} enableFind threadId={threadKey(card.id, card.machine)} panelThreadId={panelThreadId ?? undefined} threadMachineProviders={card.machine ? threadMachineProviders.entries : null} lines={settled.lines} streaming={fenced ? NO_STREAMING : view.streaming} stopped={fenced} streamKinds={view.streamKinds} running={fenced ? NO_RUNNING : runningWithLiveWork({ threadId: card.id, running: view.running, liveWork: view.liveWork, endingWork: view.endingWork, lines: settled.lines })} onOpenThread={onStarted}
             // A bot conversation (a bot's chat or one of its Slack conversations) beside the bot chat reads as the bot chat:
             // messages and decisions only. Its full trace stays one click away (the pane's Full button opens the thread view).
             {...(splitPane && card.kind === "bot" ? { rowsFilter: splitBotRowsFilter } : {})}

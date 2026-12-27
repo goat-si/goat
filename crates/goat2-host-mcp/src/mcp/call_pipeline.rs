@@ -506,6 +506,10 @@ impl Service {
             // S3: every answer to a keyed send, a replayed one included, passes the reply inbox (a
             // replay never reaches thread_send, so the watch a restart dropped is made again there).
             let inbox_caller = (path == "thread.send").then(|| caller.clone());
+            // Files join one run's reply: a later run that reuses the key attaches them again.
+            let run_scoped =
+                (path == "attachment.deliver").then(|| format!("{}:{id}", caller.run_id));
+            let id = run_scoped.as_deref().unwrap_or(id);
             let key = keys::key_for(caller.thread_id.as_str(), path, id);
             let keyed_args = goat2_host_ports::mcp::provider_lifecycle::sanitize_args_for_keying(
                 path,

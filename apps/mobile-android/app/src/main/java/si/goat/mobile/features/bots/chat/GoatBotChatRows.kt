@@ -140,6 +140,7 @@ internal fun GoatBotProseRow(
     onCopyFeedback: ((String) -> Unit)? = null,
     onActionError: ((String) -> Unit)? = null,
     failureDetail: String? = null,
+    attachments: List<GoatBotUserAttachment> = emptyList(),
     /** Only the last bubble of a group has the time and the "..." under it. The others open their actions with a long press. */
     hasFooter: Boolean = true,
 ) {
@@ -192,7 +193,7 @@ internal fun GoatBotProseRow(
                 )
             }
         }
-        GoatBotBubbleSurface(
+        if (text.isNotBlank()) GoatBotBubbleSurface(
             onOpenMenu = openMenu,
             menu = { if (menuOpen) GoatBotMessageMenu(messageActions, performAction, onDismiss = { menuOpen = false }) },
             modifier = Modifier
@@ -251,6 +252,9 @@ internal fun GoatBotProseRow(
                     }
                 }
             }
+        }
+        if (attachments.isNotEmpty()) {
+            GoatBotUserAttachments(attachments, Modifier.padding(top = if (text.isNotBlank()) 6.dp else 0.dp))
         }
         if (hasFooter) GoatBotMessageFooter(
             actions = messageActions,

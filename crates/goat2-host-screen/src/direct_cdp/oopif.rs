@@ -808,6 +808,20 @@ fn refused_target() -> Value {
 /// browser's current frame tree, so a frame that navigated, detached or became fenced since the
 /// observation is refused before anything is sent to it.
 pub(crate) async fn localize(handle: &TabHandle, id: u64) -> Result<(TabHandle, u64), Value> {
+    localize_with(handle, id, false).await
+}
+
+/// [localize] for an op that only puts the focus on a field or fills a saved credential into it: it
+/// may also name a sensitive field, which every other op in a child frame leaves alone.
+pub(crate) async fn localize_field(handle: &TabHandle, id: u64) -> Result<(TabHandle, u64), Value> {
+    localize_with(handle, id, true).await
+}
+
+async fn localize_with(
+    handle: &TabHandle,
+    id: u64,
+    sensitive: bool,
+) -> Result<(TabHandle, u64), Value> {
     let Some(at) = id.checked_sub(OOPIF_ID_OFFSET) else {
         return Ok((handle.clone(), id));
     };
@@ -817,7 +831,7 @@ pub(crate) async fn localize(handle: &TabHandle, id: u64) -> Result<(TabHandle, 
             t.oopif
                 .slots
                 .get(&slot)
-                .filter(|s| s.admitted.contains(&local))
+                .filter(|s| sensitive || s.admitted.contains(&local))
                 .map(|s| s.scope.clone())
         })
         .flatten()
