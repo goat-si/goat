@@ -228,21 +228,21 @@ NodeTest.test("a compile error fails every channel and never falls back", { skip
 
 NodeTest.test("build-dev-app.sh builds the release host in the fat step and Dev in one thin step", () => {
   const script = read("scripts/build-dev-app.sh");
-  const start = script.indexOf('FAT_LTO_HOST="${GOAT2_FAT_LTO_HOST:-on}"\n');
+  const start = script.indexOf("FAT_LTO_HOST=on\n");
   const section = script.slice(start, script.indexOf('HOST_BIN="$REPO/target/release/goat2-host"\n'));
   NodeAssert.ok(start > 0 && section.length > 0);
   const work = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-mac-host-"));
   try {
     NodeFS.mkdirSync(NodePath.join(work, "scripts/release"), { recursive: true });
     NodeFS.writeFileSync(NodePath.join(work, "scripts/release/build-mac-host.sh"), 'echo "host $GOAT2_BUILD_VERSION $GOAT2_BUILD_COMMIT $*"\n');
-    const calls = (channel: string, machine = "arm64", fat?: string) => {
+    const calls = (channel: string, machine = "arm64", fat?: string, committed = "on") => {
       NodeFS.mkdirSync(NodePath.join(work, "target/release"), { recursive: true });
       NodeFS.writeFileSync(NodePath.join(work, "target/release/goat2-host.form"), "fat 6\n");
-      const ran = NodeChild.spawnSync("bash", ["-euo", "pipefail", "-c", 'cargo() { echo "cargo $*"; }\nsource() { :; }\nuname() { echo "$MACHINE"; }\nadd_unwind_flags() { :; }\nunwind_host_target() { :; }\n' + section], {
+      const ran = NodeChild.spawnSync("bash", ["-euo", "pipefail", "-c", 'cargo() { echo "cargo $*"; }\nsource() { :; }\nuname() { echo "$MACHINE"; }\nadd_unwind_flags() { :; }\nunwind_host_target() { :; }\n' + section.replace("FAT_LTO_HOST=on\n", "FAT_LTO_HOST=" + committed + "\n")], {
         cwd: work, encoding: "utf8",
-        env: { PATH: process.env["PATH"] ?? "", REPO: work, CHANNEL: channel, BUILD_VERSION_ENV: "v1", SHA: "abc", MACHINE: machine, ...(fat === undefined ? {} : { GOAT2_FAT_LTO_HOST: fat }) },
+        env: { PATH: process.env["PATH"] ?? "", HOME: work, REPO: work, CHANNEL: channel, BUILD_VERSION_ENV: "v1", SHA: "abc", MACHINE: machine, ...(fat === undefined ? {} : { GOAT2_FAT_LTO_HOST: fat }) },
       });
-      if (fat === "maybe") return ran.status;
+      if (ran.status === 2) return ran.stderr.trim();
       NodeAssert.ok(!NodeFS.existsSync(NodePath.join(work, "target/release/goat2-host.form")), "no record of an earlier build stays");
       NodeAssert.equal(ran.status, 0, ran.stderr);
       return ran.stdout.trim().split("\n").filter((line) => !line.startsWith("==>")).map((line) => line.replace(/--waited \d+ /, "--waited <s> "));
@@ -250,13 +250,19 @@ NodeTest.test("build-dev-app.sh builds the release host in the fat step and Dev 
     const profile = '--config profile.release.package.goat2-host.opt-level="s" --config profile.release.package.goat2-host.strip="symbols"';
     const first = "cargo build --release --locked -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell -p goat2-sandbox " + profile;
     const one = " --config profile.release.codegen-units=1";
+    const announced = "::warning::goat2-host is built with thin LTO, because fat LTO is switched off. It is larger.";
     NodeAssert.deepEqual(calls("dev"), [first]);
     for (const channel of ["nightly", "stable"]) {
-      NodeAssert.deepEqual(calls(channel, "arm64", "off"), [first], "the switch brings back the one thin command");
+      NodeAssert.deepEqual(calls(channel, "arm64", undefined, "off"), [announced, first], "the committed switch brings back the one thin command");
       NodeAssert.deepEqual(calls(channel, "x86_64"), [first], "Apple silicon only");
     }
     NodeAssert.deepEqual(calls("dev", "arm64", "on"), [first], "Dev never builds fat");
-    NodeAssert.equal(calls("nightly", "arm64", "maybe"), 2);
+    NodeAssert.deepEqual(calls("nightly", "arm64", "off"), [announced, first]);
+    NodeAssert.match(String(calls("nightly", "arm64", "maybe")), /must be on or off/);
+    // Stable never leaves the form of its commit, in either direction.
+    NodeAssert.match(String(calls("stable", "arm64", "off")), /^::error::GOAT2_FAT_LTO_HOST=off is not for Stable/);
+    NodeAssert.match(String(calls("stable", "arm64", "on", "off")), /^::error::GOAT2_FAT_LTO_HOST=on is not for Stable/);
+    NodeAssert.deepEqual(calls("stable", "arm64", "on"), calls("stable"));
     for (const channel of ["nightly", "stable"]) {
       NodeAssert.deepEqual(calls(channel), [
         "host   --channel " + channel + " --gate-only",

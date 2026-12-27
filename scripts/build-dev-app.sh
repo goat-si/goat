@@ -854,9 +854,22 @@ fi
 # so the first step makes only the other binaries, with thin LTO. One codegen unit per crate in both steps: the host step
 # reuses these dependencies, and goat2-host is about 21 MB larger with the default. Every other build makes all binaries at
 # once with thin LTO. To turn fat LTO off, set the default below to off. That is the whole rollback.
-FAT_LTO_HOST="${GOAT2_FAT_LTO_HOST:-on}"
-[[ "$FAT_LTO_HOST" == "on" || "$FAT_LTO_HOST" == "off" ]] || { echo "GOAT2_FAT_LTO_HOST must be on or off" >&2; exit 2; }
-if [[ "$CHANNEL" == "dev" || "$(uname -m)" != "arm64" ]]; then FAT_LTO_HOST=off; fi
+FAT_LTO_HOST=on
+# The variable overrides it for one build. Stable refuses that: it rebuilds a commit that a Nightly tested, so only the
+# committed default may choose its form.
+if [[ -n "${GOAT2_FAT_LTO_HOST:-}" && "$GOAT2_FAT_LTO_HOST" != "$FAT_LTO_HOST" ]]; then
+  [[ "$GOAT2_FAT_LTO_HOST" == "on" || "$GOAT2_FAT_LTO_HOST" == "off" ]] || { echo "GOAT2_FAT_LTO_HOST must be on or off" >&2; exit 2; }
+  if [[ "$CHANNEL" == "stable" ]]; then
+    echo "::error::GOAT2_FAT_LTO_HOST=$GOAT2_FAT_LTO_HOST is not for Stable, whose goat2-host has the form its commit names ($FAT_LTO_HOST)." >&2
+    exit 2
+  fi
+  FAT_LTO_HOST="$GOAT2_FAT_LTO_HOST"
+fi
+if [[ "$CHANNEL" == "dev" || "$(uname -m)" != "arm64" ]]; then
+  FAT_LTO_HOST=off
+elif [[ "$FAT_LTO_HOST" == "off" ]]; then
+  echo "::warning::goat2-host is built with thin LTO, because fat LTO is switched off. It is larger."
+fi
 RELEASE_PROFILE_ARGS=()
 FIRST_STEP_ARGS=()
 # How an earlier build made its goat2-host (host-size.ts reads it).

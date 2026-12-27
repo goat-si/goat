@@ -72,8 +72,9 @@ is fat across all crates.
 - After a refusal or a stop, Nightly builds the host with thin LTO and warns. Stable fails. A compile error fails both.
 - The log and the job summary name the form that was built, its size and the reason for a fallback.
 
-`GOAT2_FAT_LTO_HOST=off`, or the same default in `scripts/build-dev-app.sh`, brings back the one thin command. Only Nightly and Stable on
-Apple silicon use the fat step.
+`FAT_LTO_HOST=off` in `scripts/build-dev-app.sh` brings back the one thin command, with a warning in the log. `GOAT2_FAT_LTO_HOST` does the same for one
+Nightly. Stable refuses the variable, because it has to use the form its commit names. An independent review found that the variable could
+make a thin Stable without a word. Only Nightly and Stable on Apple silicon use the fat step.
 
 The build section of `scripts/build-dev-app.sh` ran for Nightly on the same Mac at `63362751b06e`, with the unwind flags. The whole script was
 not run, because it refuses to make a Nightly without a Developer ID signature:
