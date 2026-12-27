@@ -715,9 +715,13 @@ pub fn wsl_mount_to_windows_path(wsl_path: &str, mount_root: &str) -> Result<Str
 /// `(distro, linux_path)`. Rejects all non-WSL UNC paths fail-closed.
 pub fn windows_unc_to_wsl_path(unc_path: &str) -> Result<WslUncPath, WslError> {
     validate_raw_path_chars(unc_path)?;
-    let plain = locality::plain_unc(unc_path);
-    let Some(rest) = plain.strip_prefix(r"\\") else {
+    let Some(rest) = unc_path.strip_prefix(r"\\") else {
         return Err(WslError::UnsupportedUncPath(unc_path.to_owned()));
+    };
+    // Windows returns verbatim UNC paths after resolving a link.
+    let rest = match rest.get(..6) {
+        Some(prefix) if prefix.eq_ignore_ascii_case(r"?\UNC\") => &rest[6..],
+        _ => rest,
     };
     let Some((host, after_host)) = rest.split_once('\\') else {
         return Err(WslError::UnsupportedUncPath(unc_path.to_owned()));

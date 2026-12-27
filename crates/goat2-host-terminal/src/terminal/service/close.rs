@@ -411,18 +411,28 @@ fn wsl_match_path(path: &Path) -> Option<PathBuf> {
 // Inspect local components from the root down. Once a link points to WSL,
 // append the rest lexically, before any operation can follow the link.
 fn linked_wsl_path(path: &Path) -> Option<PathBuf> {
-    let mut prefix = PathBuf::new();
-    let mut parts = path.components();
-    while let Some(part) = parts.next() {
-        prefix.push(part);
-        if matches!(part, std::path::Component::Normal(_))
-            && let Ok(target) = std::fs::read_link(&prefix)
-            && let Some(share) = wsl_unc(&target)
-        {
-            return Some(share.join(parts.as_path()));
+    let mut pending = path.to_owned();
+    // Restart at each target so a local chain cannot lead a later read_link
+    // through a share. Never fall back to probing a cycle or excessive chain.
+    'links: for _ in 0..40 {
+        let mut prefix = PathBuf::new();
+        let mut parts = pending.components();
+        while let Some(part) = parts.next() {
+            prefix.push(part);
+            if matches!(part, std::path::Component::Normal(_))
+                && let Ok(target) = std::fs::read_link(&prefix)
+            {
+                if let Some(share) = wsl_unc(&target) {
+                    return Some(share.join(parts.as_path()));
+                }
+                prefix.pop();
+                pending = prefix.join(target).join(parts.as_path());
+                continue 'links;
+            }
         }
+        return None;
     }
-    None
+    Some(path.to_owned())
 }
 
 fn wsl_unc(path: &Path) -> Option<PathBuf> {
@@ -522,5 +532,8 @@ fn wsl_link_target_is_recognized_before_following_it() {
     // Unix can store a Windows UNC target verbatim without opening that share.
     std::os::unix::fs::symlink(r"\\wsl$\Ubuntu\my project", &alias).unwrap();
     let expected = wsl_match_path(Path::new(r"\\wsl.localhost\Ubuntu\my project\src")).unwrap();
-    assert_eq!(linked_wsl_path(&alias.join("src")), Some(expected));
+    assert_eq!(linked_wsl_path(&alias.join("src")), Some(expected.clone()));
+    let second = dir.path().join("second link");
+    std::os::unix::fs::symlink("project link", &second).unwrap();
+    assert_eq!(linked_wsl_path(&second.join("src")), Some(expected));
 }
