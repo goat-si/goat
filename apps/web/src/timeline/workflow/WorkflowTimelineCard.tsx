@@ -10,10 +10,10 @@ import { useOptionalHostClient } from "../../host/HostProvider.tsx";
 import type { HostClient } from "../../host/client.ts";
 import { useWebLocale, useWebT, type WebTranslationKey } from "../../i18n/index.ts";
 import { formatUpcomingTimestamp } from "../../timestampFormat.ts";
-import { useTimelineThreadId } from "../../timeline/threadContext.ts";
-import { useOpenNativeAgent } from "../../timeline/useOpenNativeAgent.ts";
-import { useLiveVisualFollowUp } from "./liveVisualFollowUp.ts";
-import { TimelineRowCtx } from "./timelineRowContext.ts";
+import { useTimelineThreadId } from "../threadContext.ts";
+import { useOpenNativeAgent } from "../useOpenNativeAgent.ts";
+import { useLiveVisualFollowUp } from "../../components/chat/liveVisualFollowUp.ts";
+import { TimelineRowCtx } from "../../components/chat/timelineRowContext.ts";
 import { WorkflowCard, type WorkflowContinue, type WorkflowStop } from "./WorkflowCard.tsx";
 import { useWorkflowDisclosure } from "./workflowDisclosure.ts";
 

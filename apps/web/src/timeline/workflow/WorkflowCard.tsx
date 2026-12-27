@@ -4,7 +4,7 @@ import { Fragment, useId } from "react";
 import { ChevronDownIcon, SquareIcon } from "~/components/solar";
 import { Button } from "~/components/ui/button";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
-import { ElapsedDuration } from "./ElapsedDuration.tsx";
+import { ElapsedDuration } from "../../components/chat/ElapsedDuration.tsx";
 import type { WorkflowDisclosure } from "./workflowDisclosure.ts";
 import { workflowDurationText, workflowMarkText, workflowMetaParts, workflowScriptText } from "./workflowPresentation.ts";
 import { WorkflowPhaseRow } from "./WorkflowPhaseRow.tsx";

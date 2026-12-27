@@ -109,7 +109,7 @@ import {
   sliceThoughtPreviewSource,
 } from "./TimelineWorkEntryRow.logic";
 import { backgroundWakeOf } from "../../timeline/workflowItems.ts";
-import { WorkflowWakeDivider } from "./WorkflowWakeDivider.tsx";
+import { WorkflowWakeDivider } from "../../timeline/workflow/WorkflowWakeDivider.tsx";
 import "../../i18n/groups/threadView.ts";
 
 export function useThreadReadTarget(entry: TimelineWorkEntry, environmentId: EnvironmentId) {

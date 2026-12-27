@@ -68,7 +68,7 @@ import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server.ts
 import { environmentThreadDetails } from "../../state/threads.ts";
 import { useOpenNativeAgent } from "../../timeline/useOpenNativeAgent.ts";
 import { workflowOfItem } from "../../timeline/workflowItems.ts";
-import { WorkflowTimelineCard } from "./WorkflowTimelineCard.tsx";
+import { WorkflowTimelineCard } from "../../timeline/workflow/WorkflowTimelineCard.tsx";
 import { HintTooltip } from "../../HintTooltip.tsx";
 
 export type { HandoffTimelineRun } from "@goat2/client/runtime/handoff";

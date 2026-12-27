@@ -4,9 +4,9 @@ import type { ContinuationTrigger } from "@goat2/contracts-rs";
 import { use } from "react";
 import { ArrowUpIcon } from "~/components/solar";
 import { workflowCardQuote } from "../../quote/revealMessage.ts";
-import { useOpenNativeAgent } from "../../timeline/useOpenNativeAgent.ts";
+import { useOpenNativeAgent } from "../useOpenNativeAgent.ts";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
-import { TimelineRowCtx } from "./timelineRowContext.ts";
+import { TimelineRowCtx } from "../../components/chat/timelineRowContext.ts";
 import { workflowDurationText, workflowCountParts } from "./workflowPresentation.ts";
 
 /** The seam before a turn the agent began on its own: what ended, with the way back to it. */

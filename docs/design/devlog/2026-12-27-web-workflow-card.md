@@ -19,6 +19,8 @@ Baseline `b647ab1ddfa6c9874a49f7ed94cda13d7e3e19c9`, 2026-12-27. Read from code:
 - The rules of a workflow's view live in `packages/goat2-client/runtime/state/` (`workflowRun.ts`, `workflowFailure.ts`,
   `liveWork.ts`) and follow the Rust client core's `domains/workflows`. A web test reads the
   contract's own `thread_live_work` fixture.
+- The card and its parts are in `apps/web/src/timeline/workflow/`. The number of files under `apps/web/src/components` may
+  only go down.
 - Live work is merged into the running items the timeline already draws. A row stands in the turn that started it, where
   its finished item will stand, so it does not jump when the work ends. A stored end that is newer than the live row wins.
 - An engine reports the end of its work before it writes the item, up to 45 s before (`REPORT_GRACE`,
@@ -53,7 +55,8 @@ Baseline `b647ab1ddfa6c9874a49f7ed94cda13d7e3e19c9`, 2026-12-27. Read from code:
 ## Verification Proofs
 The pull request lists commands and results for its head commit.
 
-Independent reviews (gpt-6.1-terra, xhigh, read-only), all findings fixed on this branch:
+Independent reviews (gpt-6.1-terra, xhigh, read-only). All findings are fixed on this branch, but for the first
+gap below:
 
 - Round 1, `ac5243dc61`: one P1, the vanishing card above, and six P2. Rows of a reused agent id, agents of a plain
   subagent, a selected agent that lost its place, a Resume that said Sent when the words only reached the composer, a
@@ -62,9 +65,10 @@ Independent reviews (gpt-6.1-terra, xhigh, read-only), all findings fixed on thi
   turn had been cut short. Three P2, all about a reused agent id: a late end of the earlier call, its task text, its script.
   Each of these fixes has a test that fails without it, but for the script, which has none.
 
-The reviewer then checked the round 2 fixes at `3e9dfda028`: three closed, and the two about a late end and a task text not
-for two calls of one run, which is fixed after that check. It holds the first gap below open as a P1. The lane takes it as
-P2, since it needs a rare order of events, lasts seconds and loses nothing that is stored.
+The reviewer then checked the round 2 fixes at `3e9dfda028`. The returning work and the script were closed. The late end and
+the task text were not, for two calls of one run, and are fixed after that check, which no reviewer has read. The first gap
+below stays open as a P1 for the reviewer. The lane takes it as P2, since it needs a rare order of events, lasts seconds and
+loses nothing that is stored.
 
 ## Open Gaps
 - Work whose turn was cut short can still leave its card for the seconds until its item is stored. That takes a report that

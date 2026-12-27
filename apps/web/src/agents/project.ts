@@ -190,7 +190,7 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
     const driver = liveWorkDriver(work), nativeKey = keyOf(driver, work.taskId), at = time(work.updatedAt) ?? 0
     const known = candidates.get(nativeKey)
     // An engine may use an agent's id again: what the earlier call was asked and did is not this call's.
-    const old = known && isItemOfWork(work, { id: known.itemId, runId: known.runId }) ? known : undefined
+    const old = known && isItemOfWork(work, { id: known.itemId, runId: known.runId ?? null }) ? known : undefined
     if (old && terminal(old.status) && old.lastAt >= at) continue
     if (ended) ending.add(work.taskId)
     candidates.set(nativeKey, { epoch: epoch ?? '', nativeKey, itemId: work.itemId ?? old?.itemId ?? '', firstItemId: known?.firstItemId || known?.itemId, ordinal: old?.ordinal ?? null,

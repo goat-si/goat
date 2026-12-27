@@ -2,7 +2,7 @@ import type { WorkflowAgentView } from "@goat2/client/runtime/state/workflowRun"
 import { formatTokens } from "@goat2/client/runtime/shared/formatTokens";
 import { ChevronRightIcon } from "~/components/solar";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
-import { ElapsedDuration } from "./ElapsedDuration.tsx";
+import { ElapsedDuration } from "../../components/chat/ElapsedDuration.tsx";
 import { workflowDurationText, workflowMarkText } from "./workflowPresentation.ts";
 import { WorkflowStatusGlyph } from "./WorkflowStatusGlyph.tsx";
 
