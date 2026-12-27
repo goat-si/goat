@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { SkillSourceKind } from "./composer/composerCatalogTypes.ts";
+import { type SkillSourceKind, DEFAULT_FAKE_DESKTOP_APPS, parseComputerUseTargets } from "@goat2/client";
 import { LATCH_DECAY_PER_DAY } from "./composer/mentionRanking.ts";
 import {
   __resetMentionUsageStoreForTests,
@@ -13,7 +13,6 @@ import {
   subscribeMentionUsageStore,
 } from "./composer/mentionUsageStore.ts";
 import { HostClient } from "./host/client.ts";
-import { DEFAULT_FAKE_DESKTOP_APPS, parseComputerUseTargets } from "./host/composerCatalogRpc.ts";
 import { demoWorld } from "./host/demoWorld.ts";
 import { FakeHost } from "./host/fakeHost.ts";
 import { memoryStorage } from "./host/outbox.ts";

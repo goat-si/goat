@@ -53,6 +53,8 @@ import { openThreadPullRequest, rightPanelThreadRef } from "../rightPanel/rightP
 import { ThreadProjectScriptsControl } from "../terminal/ThreadProjectScriptsControl";
 import type { ComputerUseAppsSection } from "./ComputerUseAppsSection";
 import { RemoteRunContextRow } from "./RemoteRunContextRow";
+import type { ThreadServersRow } from "../project-servers/ThreadServersRow";
+import { useHostStatusFlag } from "../host/hostStatusFlag";
 import type { RemoteWorktreeRemove } from "./RemoteWorktreeRemove";
 import { MoveToProjectRow } from "../threads/MoveToProjectRow";
 import { threadMayMove } from "../sidebar/threadMenu";
@@ -79,6 +81,11 @@ const DeferredRemoteWorktreeRemove = deferredSurface<ComponentProps<typeof Remot
     pending: ({ children }) => <>{children({ action: null, notice: null })}</>,
     failed: ({ children }) => <>{children({ action: null, notice: null })}</>,
   },
+);
+
+const DeferredThreadServersRow = deferredSurface<ComponentProps<typeof ThreadServersRow>>(
+  () => import("../project-servers/ThreadServersRow").then((m) => m.ThreadServersRow),
+  { failed: () => null },
 );
 
 interface StartedThreadDetailsContextValue {
@@ -192,6 +199,7 @@ function Details({ card, threadId, agents, density, stamp }: {
   const locale = useWebLocale();
   const id = ThreadId.make(threadId);
   const client = useOptionalHostClient();
+  const servesProjectServers = useHostStatusFlag(client, (host) => host.projectServers?.()) === true;
   const navigate = useNavigate();
   const composerHandleRef = useThreadComposerHandleRef(threadId);
   const keybindings = useResolvedKeybindings();
@@ -228,6 +236,7 @@ function Details({ card, threadId, agents, density, stamp }: {
     <RemoteRunContextRow environment={remoteEnvironment(card.machine)} envMode={card.workspace?.mode === "worktree" ? "worktree" : envMode} worktreePath={worktreePath}
       workspaceRoot={card.workspace?.root || workspacePath || ""} action={action} notice={notice} />
   ) : null;
+  const openProjectSettings = !card.machine && project ? (hash?: string) => { void navigate({ to: "/settings/projects", search: { projectId: project.id }, ...(hash ? { hash } : {}) }); } : undefined;
   return <>
     <ThreadDetailsSection headingId="thread-details-workspace-heading" title={t("details.workspace")} separated={false} showHeading={false}>
       {density === "full" ? (card.machine ? (
@@ -255,6 +264,7 @@ function Details({ card, threadId, agents, density, stamp }: {
           scripts={project.scripts} preferredScriptId={null} onRunScript={undefined} onAddScript={refused}
           onUpdateScript={refused} onDeleteScript={refused} />
       ))}
+      {servesProjectServers && client && project && openProjectSettings ? <DeferredThreadServersRow client={client} projectId={project.id} onOpen={openProjectSettings} /> : null}
       {/* A thread on another machine: that machine's project scripts, read there and run in the thread's forwarded
           terminal; the control says why when they cannot be read (terminal/projectScripts.tsx). */}
       {card.machine && client ? (
@@ -286,7 +296,7 @@ function Details({ card, threadId, agents, density, stamp }: {
       ) : null}
       <GitActionsControl displayMode="panel" branchToolbarVisible={!!showBranch} gitCwd={writable.cwd} workspaceMutationId={`${card.activeRunId ?? card.latestRunCompletedAt ?? ""}`}
         onStatusChange={setGitSnapshot}
-        onOpenProjectSettings={!card.machine && project ? () => { void navigate({ to: "/settings/projects", search: { projectId: project.id } }); } : undefined}
+        onOpenProjectSettings={openProjectSettings && (() => openProjectSettings())}
         activeThreadRef={{ environmentId: GOAT2_ENVIRONMENT_ID, threadId: id }}
         onOpenChanges={() => openChangesFromThreadPanel(threadId)}
         onOpenPullRequest={(summary) => openThreadPullRequest(threadId, summary)} /></>}</div>

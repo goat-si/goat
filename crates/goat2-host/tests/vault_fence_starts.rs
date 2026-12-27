@@ -43,6 +43,13 @@ const STARTS: &[(&str, usize, Why)] = &[
         NotTheHost("the agent's program starts the bridge, behind the same fence"),
     ),
     (
+        "goat2-aside-acp/src/cli.rs",
+        1,
+        NotTheHost(
+            "aside-acp, an ACP agent, which goat2-engine-acp/src/process.rs does not start while the fence is on",
+        ),
+    ),
+    (
         "goat2-engine-acp/src/agents/antigravity_disposable.rs",
         1,
         System,
@@ -289,6 +296,11 @@ const STARTS: &[(&str, usize, Why)] = &[
         THIS_PROGRAM,
     ),
     ("goat2-host-terminal/src/bg_process.rs", 2, Asks),
+    (
+        "goat2-host-terminal/src/terminal/fake_core/programs.rs",
+        1,
+        NotTheHost("the fake herdr-core, which is built for tests only"),
+    ),
     (
         "goat2-host-terminal/src/terminal/service/hc_process.rs",
         2,

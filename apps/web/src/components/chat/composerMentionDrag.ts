@@ -1,4 +1,4 @@
-import { serializeComposerFileLink } from "@goat2/shared/composerTrigger";
+import { serializeComposerFileLink } from "@goat2/client/composer-trigger";
 
 export const COMPOSER_MENTION_DRAG_TYPE = "application/x-goat2-composer-mention";
 

@@ -6,7 +6,8 @@ import { useState } from "react";
 import type { HeatmapDay, HeatmapGrade, LedgerHeatmap } from "@goat2/usage-model";
 import { useWebLocale, useWebT } from "../i18n/index.ts";
 import { cn } from "../lib/utils";
-import { formatCount, formatTokens, formatUsd } from "./usageNumberFormat";
+import { formatCount, formatUsd } from "./usageNumberFormat";
+import { formatTokens } from "@goat2/client/runtime/shared/formatTokens";
 
 export interface UsageTokenHeatmapProps {
   readonly heatmap: LedgerHeatmap;

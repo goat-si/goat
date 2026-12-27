@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { goatVizBootstrapHtml, buildLiveVisualShellHtml } from "@goat2/client/runtime/shared/htmlRender";
 import { GOAT_VIZ_CSP, GOAT_VIZ_HANDSHAKE_TYPE, htmlRenderTheme } from "@goat2/client/html-render";
-import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "~/lib/themePalettes.ts";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "@goat2/client/theme-palettes";
 
 const DEFAULT_PALETTES = { dark: GOAT_DARK_THEME_COLORS, light: GOAT_LIGHT_THEME_COLORS };
 const GOAT_VIZ_BOOTSTRAP_HTML = goatVizBootstrapHtml(DEFAULT_PALETTES);

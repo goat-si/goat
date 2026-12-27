@@ -51,7 +51,7 @@ import { reachableBots } from "../host/botIdentity.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import type { HostState } from "../host/store.ts";
 import { threadKeyParts } from "../host/threadIdentity.ts";
-import { resolveModelShortName } from "./modelShortName";
+import { resolveModelShortName } from "@goat2/client/model-short-name";
 import type { ProviderSkillSourceKind } from "../lib/providerSkills.ts";
 import type {
   ServerProviderSkill,
@@ -68,11 +68,7 @@ import {
   ensureComputerUseTargetsLoaded,
   useComputerUseTargetsFeed,
 } from "../computerUseTargetsFeed.ts";
-import type {
-  ComposerSkillEntry,
-  ComputerUseTargets,
-  SkillSourceKind,
-} from "./composerCatalogTypes.ts";
+import type { ComposerSkillEntry, ComputerUseTargets, SkillSourceKind } from "@goat2/client";
 import {
   parseMentionQuery,
   shouldFetchComputerUseTargets,

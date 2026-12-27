@@ -3,7 +3,7 @@
 // `$name` with SkillInlineText; the phone decides the same way (enrichedSkillLinkRegex over the thread's skills).
 // An unknown `$word` is not in this list and stays plain text.
 import type { ServerProviderSkill } from "@goat2/contracts";
-import type { SkillSourceKind } from "../composer/composerCatalogTypes.ts";
+import type { SkillSourceKind } from "@goat2/client";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice.tsx";
 import { buildSkillTriggerItems } from "../composer/composerSkillSlashSources.ts";

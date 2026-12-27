@@ -15,6 +15,8 @@ import { Input } from "../components/ui/input.tsx";
 import { Kbd } from "../components/ui/kbd.tsx";
 import { confirmWithDialogFallback } from "../confirmDialog.ts";
 import { showContextMenuFallback } from "../contextMenuFallback.ts";
+import { useClientSettings } from "../hooks/useSettings.ts";
+import { cn } from "../lib/utils.ts";
 import { shortcutLabelForCommand } from "../keybindings.ts";
 import { useResolvedKeybindings } from "../keybindingsStore.ts";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../components/ui/tooltip.tsx";
@@ -23,6 +25,7 @@ import { threadKey } from "../host/threadIdentity.ts";
 import "../i18n/groups/orchestration.ts";
 import { useWebT } from "../i18n/index.ts";
 import type { Goat2SidebarCard } from "./cardShell.ts";
+import { pageButtonClass } from "./sidebarPaging.tsx";
 import { compareSettledSidebarThreads, settledSidebarTimestamp } from "./sidebarProjects.ts";
 import { TopSectionRowStatus } from "./TopSectionRowStatus.tsx";
 import { changeTopSections, type TopSection, type TopSections } from "./topSections.ts";
@@ -99,6 +102,7 @@ const iconButton = "flex size-6 shrink-0 cursor-pointer items-center justify-cen
 export function TopSectionList({ state, threads, keyOf, cardByKey, actions, active, sortOrder, onNewThread }: Props) {
   const t = useWebT();
   const [editing, setEditing] = useState<TopSection | null | undefined>(undefined);
+  const limit = useClientSettings(s => s.sidebarSectionThreadPreviewCount);
   const rows = new Map<string, { card: Goat2SidebarCard; thread: EnvironmentThreadShell }>();
   if (state.sections.length) {
     const wanted = new Set(state.sections.flatMap(section => section.members));
@@ -133,6 +137,13 @@ export function TopSectionList({ state, threads, keyOf, cardByKey, actions, acti
     if (picked === "delete" && await confirmWithDialogFallback(t("sidebar.sections.delete", { title: section.title }), { variant: "destructive" })) {
       changeTopSections({ type: "delete", id });
     }
+  }
+  /** #7555: like a project, a section keeps the open thread and those waiting on the person past its limit. Running
+   * threads do count toward it: many run at once, and a section listing them all is what the limit is for. */
+  function keptPastLimit(id: string) {
+    const row = rows.get(id);
+    return id === active || (row !== undefined
+      && (row.card.status === "needs_you" || row.card.needsYou !== null || actions?.childAttention?.(keyOf(row.thread)) !== undefined));
   }
   function shortcut(id: string) {
     const row = rows.get(id);
@@ -189,6 +200,8 @@ export function TopSectionList({ state, threads, keyOf, cardByKey, actions, acti
       </li>
       {state.sections.map((section, index) => {
         const members = present(section);
+        const short = limit ? members.filter((id, at) => at < limit || keptPastLimit(id)) : members;
+        const hidden = members.length - short.length;
         return (
           <li key={section.id} data-top-section={section.id} className="min-w-0 list-none">
             <div className="mx-0.5 flex h-8 items-center rounded-md pr-1 hover:bg-sidebar-accent">
@@ -210,7 +223,15 @@ export function TopSectionList({ state, threads, keyOf, cardByKey, actions, acti
                 aria-label={t("orchestration.section.moreActionsFor", { title: section.title })}><EllipsisIcon className="size-3.5" /></button>
             </div>
             {!section.collapsed && (members.length
-              ? <ul className="flex flex-col gap-px pl-2">{members.map(shortcut)}</ul>
+              ? <ul className="flex flex-col gap-px pl-2">
+                  {(section.showAll ? members : short).map(shortcut)}
+                  {hidden > 0 ? <li className="mx-0.5 list-none" data-thread-selection-safe="">
+                    <button type="button" data-top-show-more="" aria-expanded={section.showAll} className={cn(pageButtonClass, "px-2.5")}
+                      onClick={() => changeTopSections({ type: "showAll", id: section.id })}>
+                      {section.showAll ? t("sidebar.projects.showLess") : t("sidebar.projects.showMore", { count: hidden })}
+                    </button>
+                  </li> : null}
+                </ul>
               : <p className="px-7 py-1 text-xs text-sidebar-muted-foreground">{t("orchestration.section.empty")}</p>)}
           </li>
         );

@@ -1,4 +1,4 @@
-import { findThreadSearchOccurrences } from "@goat2/shared/threadSearch";
+import { findThreadSearchOccurrences } from "@goat2/client/thread-search";
 import { useEffect, useEffectEvent, useRef } from "react";
 import { acquireHighlightStyle } from "./highlightStyleLease";
 import { THREAD_FIND_BLOCK_TAGS } from "../../lib/markdown/threadFindText.ts";

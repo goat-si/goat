@@ -15,9 +15,9 @@ import {
   parseLiveHtmlFenceMeta,
   rewriteMutedTextColorCss,
   sanitizeInlineStyleText,
-  stepLiveVisualHeight,
   trimIncompleteHtmlTail,
 } from "~/lib/liveVisual/liveVisualShell.ts";
+import { stepLiveVisualHeight } from "@goat2/client/runtime/shared/htmlRender";
 import {
   GOAT_LIVE_VISUAL_BOOTSTRAP_HTML,
   GOAT_LIVE_VISUAL_KIT_CSS,

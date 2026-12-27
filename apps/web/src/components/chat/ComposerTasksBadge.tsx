@@ -1,7 +1,7 @@
 import { CheckIcon, CircleIcon, ListTodoIcon } from "~/components/solar";
 import { memo, type ComponentProps } from "react";
 
-import { formatDuration } from "../../session-logic";
+import { formatDuration } from "@goat2/client/orchestration-timing";
 import { useWebLocale, useWebT, type WebTranslationKey } from "~/i18n/index.ts";
 import { cn } from "~/lib/utils";
 import { ComposerBanner } from "./ComposerBanner";

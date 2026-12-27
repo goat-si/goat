@@ -95,13 +95,14 @@ export interface PhonesFeed {
   readonly unavailable: string | null;
 }
 
-const EMPTY: PhonesFeed = { known: false, capacity: null, phones: null, pairings: [], ended: [], endedInvites: [], connection: 0, machineCheck: null, unavailable: null };
+/** The feed before the host's first answer. */
+export const EMPTY_PHONES_FEED: PhonesFeed = { known: false, capacity: null, phones: null, pairings: [], ended: [], endedInvites: [], connection: 0, machineCheck: null, unavailable: null };
 const ENDED_KEPT = 8;
 // As many as the host keeps for a feed that fell behind (phones.rs INVITE_ENDS_KEPT).
 const INVITE_ENDS_KEPT = 64;
 
 export class PhonesFeedController {
-  private feed: PhonesFeed = EMPTY;
+  private feed: PhonesFeed = EMPTY_PHONES_FEED;
   private readonly watchers = new Set<(feed: PhonesFeed) => void>();
   private statusSubId: string | null = null;
   private phonesSubId: string | null = null;

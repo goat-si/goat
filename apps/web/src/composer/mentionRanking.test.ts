@@ -30,7 +30,7 @@ import {
   cuAppToCandidate,
   skillEntryToCandidate,
 } from "./mentionSections.ts";
-import type { ComposerSkillEntry, CuApp } from "./composerCatalogTypes.ts";
+import type { ComposerSkillEntry, CuApp } from "@goat2/client";
 
 const FIXED_NOW = Date.parse("2026-12-01T12:00:00Z");
 const MS_PER_DAY = 86_400_000;

@@ -30,6 +30,8 @@ export {
   DEFAULT_FAKE_COMPUTER_USE_TARGETS,
   DEFAULT_FAKE_DESKTOP_APPS,
   composerSkillToWire,
+  mergeSkillAliases,
+  mergeSkillSources,
   parseComposerSkillCatalog,
   parseComputerUseTargets,
   type ComposerSkillCatalog,
@@ -56,6 +58,7 @@ export {
   truncateCodePoints,
 } from "../composerContext.ts";
 export {
+  EMPTY_PHONES_FEED,
   PHONE_PAIRING_OUTCOME_COPY,
   PhonesFeedController,
   phoneCommandMessage,
@@ -108,6 +111,12 @@ export {
   readOnlyPullRequestViewerPermissions,
   type PullRequestCheckStatusKnown,
 } from "../pullRequestWire.ts";
+export {
+  PROJECT_SERVER_LOG_CHARS,
+  isActiveProjectServer,
+  mergeProjectServerLog,
+  withProjectServers,
+} from "../projectServers.ts";
 export {
   RemoteProjectsFeedController,
   hostOutdatedMessage,

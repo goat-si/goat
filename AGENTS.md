@@ -273,27 +273,20 @@ already known red for a recorded reason. Details: `docs/lanes/PART1.md` "Merge v
 
 ### Landing and review (owner 2026-12-07)
 
-- Squash-merge each PR as soon as fast CI and the opt-in jobs below are green on its exact head: `gh pr merge --squash --match-head-commit <head>`. No batch train branches.
+- Squash-merge each PR as soon as its fast CI (`PR Fast Gate` and `UI screenshot`) is green on its exact head: `gh pr merge --squash --match-head-commit <head>`. No batch train branches.
 - Never rebase or force-push a PR branch. On a conflict, merge `goat2` into the branch once, resolve, push, and let fast CI run again.
 - Review locally before the PR opens (Codex `gpt-6.1-terra` at xhigh, at most two rounds, only P0/P1 block). Open one final PR. On an open PR there are no review rounds and no review-fix pushes: CI is the merge gate, not the review. A review by another person is the exception.
-- **Opt-in CI for every touched area, before Ready and before merge (owner 2026-12-13).** `ci:full` 48986820367 found
-  a Clippy error, a catalog schema test, an engine race and a mobile test that the fast PR checks never ran. Before a
-  PR is marked Ready, its author adds the opt-in label for every area it touches and waits until those jobs are green
-  on the exact head: `ci:rust-test` (PR Rust tests: the changed crates), `ci:rust-full` (PR Rust clippy: workspace
-  check and Clippy), `ci:web` (PR Web & Desktop), `ci:mobile` (the full native iOS and Android jobs). A branch without
-  a PR runs the same slices with `gh workflow run ci.yml --ref <branch> -f lane=<rust|web>`. A maintainer
-  who squash-merges by hand checks that those jobs, not only PR Fast Gate, are green on the exact head SHA first.
-  Details: `docs/operations/landing-speed.md` section 0.
-- **Only the labels the diff needs (owner 2026-12-13).** Add exactly the opt-in labels of the areas the PR changes (no
-  `ci:mobile` when `apps/mobile-ios` and `apps/mobile-android` are untouched, no `ci:full` as a shortcut): every extra job holds a shared lidge slot
-  another PR waits for. The jobs are sharded (#5582): `ci:rust-test` runs one job per affected `lane=full` Rust bucket
-  (`core`, `engines`, `host-crates`, `host-lib`, and a `host-it-<i>-of-3` only for changed `goat2-host` integration
-  tests) and `ci:web` four jobs, on lidge for same-repository PRs. The Rust opt-in jobs share their
-  `rust-cache` `shared-key` with `lane=full`: runs on lidge save it, hosted PR runs only read it.
+- **PRs merge on the GitHub-hosted fast checks; no `ci:*` labels (owner 2026-12-27, replaces the opt-in rule of 2026-12-13).**
+  Authors, lanes and reviewers do not add `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:mobile` or `ci:full` to a PR. They
+  start slow jobs, mostly on the self-hosted runners, which are kept for releases and the full run of a merge freeze. A label goes
+  on only during such a freeze or when the owner or a maintainer asks for it on that PR.
+- **What the fast checks do not run, the author runs locally.** They never run the Rust tests, Clippy, or the full web and desktop
+  suites. Before the PR opens, run the affected ones on its final head and list each command and result in the PR body, with a
+  `NOT RUN:` line for everything left out. A skipped CI job is not a pass. Details: `docs/operations/landing-speed.md` section 0.
 - Fixing a failing gate on an open PR (a red check, a conflict) is pushed to that PR; it is not a review round.
 - Opus lanes give their subagents Codex `gpt-6.1-terra` at xhigh unless Terra cannot do the job; say why when another model is used.
 - A lane whose machine cannot open PRs pushes its branch and sends READY with branch, head, title and body; the coordinator opens and lands it.
-- The full suite (`lane=full` via `scripts/ci-full.sh <sha>`) is a release-cut and base-recovery gate (owner 2026-12-13): it runs on the `goat2` tip before a release cut, or to find and fix a red base. It never runs per PR, and not continuously between releases while the sharded opt-in jobs cover each merge.
+- The full suite (`lane=full` via `scripts/ci-full.sh <sha>`) is a release-cut and base-recovery gate (owner 2026-12-13): it runs on the `goat2` tip before a release cut, or to find and fix a red base. It never runs per PR, and not continuously between releases.
 
 ### Remote machines (owner 2026-12-07)
 

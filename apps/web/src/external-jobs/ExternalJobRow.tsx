@@ -9,7 +9,7 @@ import { useWebT } from "../i18n/index.ts";
 import { cn } from "../lib/utils.ts";
 import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
 import { TopSectionRowStatus } from "../sidebar/TopSectionRowStatus.tsx";
-import { textDirection } from "../textDirection.ts";
+import { textDirection } from "@goat2/client/text-direction";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { JobClientIcon } from "./JobClientIcon.tsx";
 import { loadJob, useJobThreads, type JobsHost } from "./jobsStore.ts";

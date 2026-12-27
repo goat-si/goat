@@ -147,7 +147,6 @@ pub struct DiscordChannelManager {
     secret_store: Arc<dyn SecretStore>,
     leases: Arc<DiscordLeaseCoordinator>,
     api: Arc<dyn DiscordApiClient>,
-    bridge_unbinder: Option<Arc<dyn DiscordBridgeUnbinder>>,
     statuses: Mutex<BTreeMap<String, ChannelConnectionStatus>>,
 }
 
@@ -174,7 +173,6 @@ impl DiscordChannelManager {
             secret_store,
             leases,
             api,
-            bridge_unbinder: None,
             statuses: Mutex::new(initial_statuses),
         }
     }
@@ -200,11 +198,6 @@ impl DiscordChannelManager {
         lease_backend.seed_min_fence(max_fence);
         let leases = Arc::new(DiscordLeaseCoordinator::new(lease_backend));
         Ok(Self::new(store, secret_store, leases, api))
-    }
-
-    pub fn with_bridge_unbinder(mut self, unbinder: Arc<dyn DiscordBridgeUnbinder>) -> Self {
-        self.bridge_unbinder = Some(unbinder);
-        self
     }
 
     pub fn store(&self) -> &Arc<DiscordStateStore> {
@@ -661,14 +654,6 @@ impl DiscordChannelManager {
     /// Fail-safe connection removal (§5.6): purges local secrets + SQLite rows immediately, then
     /// attempts remote bridge unbinding. If remote unbind fails, local removal STILL succeeds and
     /// surfaces a redacted non-fatal `remote_revoke_warning`.
-    pub async fn remove_connection(
-        &self,
-        connection_id: &str,
-    ) -> Result<DiscordRemoveResult, DiscordManagerError> {
-        self.remove_connection_with_unbinder(connection_id, self.bridge_unbinder.as_deref())
-            .await
-    }
-
     pub async fn remove_connection_with_unbinder(
         &self,
         connection_id: &str,

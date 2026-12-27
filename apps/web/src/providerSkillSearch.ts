@@ -1,6 +1,6 @@
 import { formatProviderSkillDisplayName } from "@goat2/client/inline-skills";
 import type { ServerProviderSkill } from "@goat2/contracts";
-import { scoreQueryMatch } from "@goat2/shared/searchRanking";
+import { scoreQueryMatch } from "@goat2/client/search-ranking";
 
 export function scoreProviderSkill(skill: ServerProviderSkill, query: string): number | null {
   const normalizedName = skill.name.toLowerCase();

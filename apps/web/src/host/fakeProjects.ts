@@ -2,94 +2,18 @@
 // in-memory projects, with the refusal tags the frames document (crates/goat2-contracts subscribe.rs CreateProject).
 // goat2-host's projects module normalizes a root on disk (crates/goat2-host/src/projects/paths.rs: real path, same
 // folder by inode); the demo has no disk, so it compares folders as v1's open-workspace client does (findProjectByPath
-// with normalizeProjectPathForComparison) and titles a new project with v1's inferProjectTitleFromPath, copied below
-// from v1 @916b5ccc1b2 (docs/PROVENANCE.md).
+// with normalizeProjectPathForComparison) and titles a new project with the same inferProjectTitleFromPath.
 // Without a disk the demo treats every folder as present, so it never answers unavailable / project_operation (a
 // missing or non-directory folder on the real host). demoFolderExists (fakeWorkspace.ts) covers paths inside the demo
 // workspace tree, not project folders, so it is not used here.
+import { normalizeProjectPathForComparison, normalizeProjectPathForDispatch } from "@goat2/client/path";
+import { inferProjectTitleFromPath } from "@goat2/client/project-paths";
 import type { Project } from "@goat2/contracts-rs";
 import type { ClientFrame, CommandError, CommandValue } from "./wire.ts";
 
 type Frame<T extends ClientFrame["type"]> = Extract<ClientFrame, { type: T }>;
 /** A command's answer; changed: the live project list differs, so the projects feed is sent again. */
 export type ProjectOutcome = { value: CommandValue; changed: boolean } | { error: CommandError };
-
-// v1 packages/shared/src/path.ts:1-7, 38-66 (verbatim).
-function isWindowsDrivePath(value: string): boolean {
-  return /^[a-zA-Z]:([/\\]|$)/.test(value);
-}
-function isUncPath(value: string): boolean {
-  return value.startsWith("\\\\");
-}
-function isRootPath(value: string): boolean {
-  // Bare C: means the current directory on C, not its root; require the drive separator.
-  return value === "/" || value === "\\" || /^[a-zA-Z]:[/\\]$/.test(value);
-}
-function trimTrailingPathSeparators(value: string): string {
-  if (value.length === 0 || isRootPath(value)) {
-    return value;
-  }
-  const trimmed = value.startsWith("/")
-    ? value.replace(/\/+$/g, "")
-    : value.replace(/[\\/]+$/g, "");
-  if (trimmed.length === 0) {
-    return value;
-  }
-  return /^[a-zA-Z]:$/.test(trimmed) ? `${trimmed}\\` : trimmed;
-}
-export function normalizeProjectPathForDispatch(value: string): string {
-  return trimTrailingPathSeparators(value.trim());
-}
-export function normalizeProjectPathForComparison(value: string): string {
-  const normalized = normalizeProjectPathForDispatch(value);
-  if (isWindowsDrivePath(normalized) || isUncPath(normalized)) {
-    return normalized.replaceAll("/", "\\").toLowerCase();
-  }
-  return normalized;
-}
-
-// v1 packages/client-runtime/src/state/projects.ts:39-41, 50-78, 149-157 (verbatim).
-function splitPathSegments(value: string, separator: "/" | "\\"): string[] {
-  return value.split(separator === "/" ? /\/+/ : /[\\/]+/).filter(Boolean);
-}
-function splitAbsolutePath(value: string): {
-  root: string;
-  separator: "/" | "\\";
-  segments: string[];
-} | null {
-  if (isWindowsDrivePath(value)) {
-    const root = `${value.slice(0, 2)}\\`;
-    const segments = splitPathSegments(value.slice(root.length), "\\");
-    return { root, separator: "\\", segments };
-  }
-  if (isUncPath(value)) {
-    const segments = splitPathSegments(value, "\\");
-    const [server, share, ...rest] = segments;
-    if (!server || !share) return null;
-    return {
-      root: `\\\\${server}\\${share}\\`,
-      separator: "\\",
-      segments: rest,
-    };
-  }
-  if (value.startsWith("/")) {
-    return {
-      root: "/",
-      separator: "/",
-      segments: splitPathSegments(value.slice(1), "/"),
-    };
-  }
-  return null;
-}
-export function inferProjectTitleFromPath(value: string): string {
-  const normalized = normalizeProjectPathForDispatch(value);
-  const absolutePath = splitAbsolutePath(normalized);
-  if (absolutePath) {
-    return absolutePath.segments.findLast(Boolean) ?? normalized;
-  }
-  const segments = normalized.split(/[/\\]/);
-  return segments.findLast(Boolean) ?? normalized;
-}
 
 // ------------------------------------------------------------ commands
 const refuse = (code: CommandError["code"], reason: string, message: string): ProjectOutcome =>

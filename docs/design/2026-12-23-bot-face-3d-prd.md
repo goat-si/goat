@@ -31,7 +31,7 @@ Not in this work: `apps/mobile` (being removed), the app icon and brand mark (st
 - Winking, sad, happy and sleeping eyes never change size.
 
 ### 3.2 Head
-- At rest the face matches today's web art for every state (`goatBotSplitEyeArt` and `apps/web/src/face/faceArt.ts`). iOS and Android move to that art. The one exception is sleeping, see 3.4. Pixel difference against the current art is at most 0.5 percent of the filled area.
+- At rest the face matches today's web art for every state (`goatBotSplitEyeArt` at GOAT's and at each member shape's eye centres). iOS and Android move to that art. The one exception is sleeping, see 3.4. Pixel difference against the current art is at most 0.5 percent of the filled area.
 - The eyes lie on a ball. Turned away, they pass the edge and disappear. The engine clips every eye contour 0.36 units inside the body outline, so a rim of the body colour stays around it. Steep sides and notches make it narrower, 0.17 units at the least (the cat, dragged to look far up or down).
 - GOAT's horns and ears are solid parts. They pass in front of and behind the head. Ears lag and flap when the head moves, jumps or lands.
 - Member shapes are treated as a puffed-up outline with a depth of 0.8 of their width. Turning narrows them, and the back shows the mirrored outline. Shapes without ears get no ear motion.

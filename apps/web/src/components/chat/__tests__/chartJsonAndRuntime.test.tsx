@@ -12,7 +12,7 @@ import ChatMarkdown from "../../ChatMarkdown.tsx";
 import { ChartJsonCard } from "../ChartJsonCard.tsx";
 import { LiveVisualFrame } from "../LiveVisualFrame.tsx";
 import { __resetWidgetViewportLruForTests } from "../../../timeline/widgetViewportLru.ts";
-import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "~/lib/themePalettes.ts";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "@goat2/client/theme-palettes";
 
 const DEFAULT_PALETTES = { dark: GOAT_DARK_THEME_COLORS, light: GOAT_LIGHT_THEME_COLORS };
 const GOAT_VIZ_BOOTSTRAP_HTML = goatVizBootstrapHtml(DEFAULT_PALETTES);

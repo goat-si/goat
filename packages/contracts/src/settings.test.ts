@@ -329,6 +329,15 @@ describe("resolveIdleCompaction", () => {
 });
 
 describe("ClientSettings notifications", () => {
+  it("shows every thread of a sidebar section until a limit from 1 to 15 is picked", () => {
+    const limit = (value: unknown) =>
+      decodeClientSettingsPatch({ sidebarSectionThreadPreviewCount: value })
+        .sidebarSectionThreadPreviewCount;
+    expect(decodeClientSettings({}).sidebarSectionThreadPreviewCount).toBeNull();
+    expect([null, 1, 15].map(limit)).toEqual([null, 1, 15]);
+    for (const invalid of [0, 16, 2.5, "all"]) expect(() => limit(invalid)).toThrow();
+  });
+
   it("defaults old settings to status and rejects unknown screen reader levels", () => {
     expect(decodeClientSettings({}).screenReaderAnnouncements).toBe("status");
     expect(

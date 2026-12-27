@@ -5,7 +5,7 @@ import { withoutPersistence } from "@goat2/client/persistence";
 import { effectiveThreadCwd } from "../threadCwd.ts";
 import type { ManagedSecretEntry } from "@goat2/contracts-rs";
 import { runFakeBotChannelOp } from "./fake-bot-channel.ts";
-import { DEFAULT_FAKE_DESKTOP_APPS } from "../composerCatalogRpc.ts";
+import { DEFAULT_FAKE_DESKTOP_APPS } from "@goat2/client";
 import type {
 BotProfile,CommandResult,DevImportReport,McpSecretSlot,McpServerConfig
 } from "../wire.ts";

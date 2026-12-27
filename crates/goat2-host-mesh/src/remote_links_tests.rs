@@ -387,6 +387,28 @@ async fn compressed_cards_are_asked_for_when_offered_and_read() {
     assert!(!CardsAsk::of(&hello, &text_only).compressed);
 }
 
+/// Bytes that decompress to something that is no JSON are the same failure.
+#[tokio::test]
+async fn a_compressed_card_that_is_no_json_makes_the_link_ask_for_text() {
+    let (client, mut server) = ws_pair().await;
+    let ask = CardsAsk {
+        compressed: true,
+        ..CardsAsk::default()
+    };
+    let text_only = Arc::clone(&ask.text_only);
+    let mut conn = start_cards_with(client, None, ask).await.unwrap();
+    let whole = serde_json::to_string(&HostFrame::CardChanged {
+        sub_id: "mesh-cards".into(),
+        card: Box::new(card("x", 3)),
+    })
+    .unwrap();
+    let packed = cards_zstd::encode(&whole[..whole.len() - 1]).expect("compressed");
+    server.send(Message::Binary(packed.into())).await.unwrap();
+    let next = tokio::time::timeout(std::time::Duration::from_secs(5), conn.next()).await;
+    assert!(matches!(next, Ok(None)));
+    assert!(text_only.load(std::sync::atomic::Ordering::SeqCst));
+}
+
 /// After the hello: a frame type this build cannot read is skipped (logged once) and the link goes on; a second
 /// mesh_hello ends it.
 #[tokio::test]

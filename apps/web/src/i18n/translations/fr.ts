@@ -94,6 +94,7 @@ import ns_prWatch from "./fr/prWatch.json";
 import ns_preview from "./fr/preview.json";
 import ns_previewSessions from "./fr/previewSessions.json";
 import ns_projectMove from "./fr/projectMove.json";
+import ns_projectServers from "./fr/projectServers.json";
 import ns_proofTimeline from "./fr/proofTimeline.json";
 import ns_providerSetup from "./fr/providerSetup.json";
 import ns_providers from "./fr/providers.json";
@@ -118,7 +119,6 @@ import ns_rail_hostPressureAgents from "./fr/rail.hostPressureAgents.json";
 import ns_relay from "./fr/relay.json";
 import ns_remote from "./fr/remote.json";
 import ns_remoteVault from "./fr/remoteVault.json";
-import ns_residency from "./fr/residency.json";
 import ns_rightPanel from "./fr/rightPanel.json";
 import ns_rollback from "./fr/rollback.json";
 import ns_routines from "./fr/routines.json";
@@ -293,6 +293,7 @@ const catalog = {
   ...ns_preview,
   ...ns_previewSessions,
   ...ns_projectMove,
+  ...ns_projectServers,
   ...ns_proofTimeline,
   ...ns_providerSetup,
   ...ns_providers,
@@ -317,7 +318,6 @@ const catalog = {
   ...ns_relay,
   ...ns_remote,
   ...ns_remoteVault,
-  ...ns_residency,
   ...ns_rightPanel,
   ...ns_rollback,
   ...ns_routines,

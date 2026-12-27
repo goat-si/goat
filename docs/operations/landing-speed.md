@@ -5,29 +5,28 @@ coordinator running the landing desk. AGENTS.md and `docs/lanes/PART1.md` ("Fast
 bullet there disagrees with this page about trains, this page wins. The safety rules (squash only, never force
 `goat2`, the merge locks, disk preflight, review by risk) are unchanged and live in PART1.
 
-## 0. Opt-in CI on the exact head (owner 2026-12-13)
+## 0. What a PR needs before it merges (owner 2026-12-27)
 
-`ci:full` 48986820367 (`goat2` at 7b0ec1c7307b, after 16 squashes that passed PR Fast Gate) failed four jobs on a
-Clippy error, a catalog schema test, an engine race and a mobile test: the fast PR subset never runs them. From now on:
+This replaces the rule of 2026-12-13 that every PR adds a `ci:*` label for each area it touches.
 
-1. **Before Ready.** The author adds the opt-in label for every area the PR touches and waits until those jobs are
-   green on the exact head; each new push runs them again.
+1. **The merge gate is the GitHub-hosted fast CI** on the exact head: `PR Fast Gate`, and `UI screenshot` for a UI change.
+   Merge with `--match-head-commit <head>`. A missing, cancelled or older-head run is not green.
+2. **No `ci:*` labels on a PR.** They start slow jobs, mostly on the self-hosted runners, which are kept for releases and the full
+   run of a merge freeze. Add one only during such a freeze, or when the owner or a maintainer asks for it on that PR.
+3. **The author runs locally what the fast checks leave out**, on the final head, and lists the commands and results in the PR
+   body with a `NOT RUN:` line for the rest. `ci:full` 48986820367 shows why: after 16 squashes that had passed PR Fast Gate it
+   found a Clippy error, a catalog schema test, an engine race and a mobile test.
 
-   | Touches | Label | Job |
+   | Touches | Run locally | Label, on request only |
    |---|---|---|
-   | Rust code or tests | `ci:rust-test` | PR Rust tests (opt-in): one job per affected `lane=full` bucket, each testing only the changed crates (#5582) |
-   | Rust code, `Cargo.toml`, `Cargo.lock` | `ci:rust-full` | PR Rust clippy (opt-in): workspace check and Clippy |
-   | `apps/web`, `apps/desktop`, web packages | `ci:web` | PR Web & Desktop (opt-in): `build-desktop` and three web Vitest shards |
-   | `apps/mobile-ios`, `apps/mobile-android` | `ci:mobile` | the full jobs of `native-ios.yml` and `native-android.yml` |
-   | `pen/` (protocol vectors, installers) | `ci:rust-test` | PR Rust tests (opt-in) |
+   | Rust code or tests | `cargo test -p <crate>` for the changed crates | `ci:rust-test` |
+   | Rust code, `Cargo.toml`, `Cargo.lock` | `cargo clippy --workspace --all-targets` | `ci:rust-full` |
+   | `apps/web`, `apps/desktop`, web packages | the unit tests of each touched package | `ci:web` |
+   | `apps/mobile-ios`, `apps/mobile-android` | the app's own build and tests | `ci:mobile` |
+   | `pen/` (protocol vectors, installers) | `cargo test -p goat2-pen-proto -p goat2-pen-cli` | `ci:rust-test` |
 
-   Add only the rows the diff matches: an extra label holds lidge slots other PRs wait for. A branch without a PR runs
-   the same slices with `gh workflow run ci.yml --ref <branch> -f lane=<rust|web>`. `lane=full`
-   (`scripts/ci-full.sh`) runs on the `goat2` tip before a release cut and to recover a red base: never per PR, and not
+4. `lane=full` (`scripts/ci-full.sh`) runs on the `goat2` tip before a release cut and to recover a red base: never per PR, and not
    continuously between releases.
-2. **Before a manual squash-merge.** The maintainer checks that the jobs from step 1 are green on the exact head SHA,
-   not only PR Fast Gate, and merges with `--match-head-commit <head>`. A missing, skipped, cancelled or older-head
-   run is not green.
 
 ## 1. What slowed us down (measured 2026-12-03)
 

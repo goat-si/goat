@@ -1,6 +1,6 @@
 //! The host's UI bearer token (`GOAT2_HOST_TOKEN`) and GOAT's own identity never reach an ACP agent
-//! started by a factory from `engine::acp` (Grok, fx, Antigravity and a registry agent), from a
-//! session or a probe. Its own test binary: it sets the variables in this process's environment,
+//! started by a factory from `engine::acp` (Grok, fx, Antigravity, Aside and a registry agent), from
+//! a session or a probe. Its own test binary: it sets the variables in this process's environment,
 //! which the agents would otherwise inherit.
 #![cfg(unix)]
 
@@ -67,13 +67,26 @@ async fn the_host_token_never_reaches_an_acp_agent() {
     let grok = stand_in(&bin, "grok", &logs("grok"));
     let fx = stand_in(&bin, "fx", &logs("fx"));
     let agy = stand_in(&bin, "agy", &logs("antigravity"));
+    let aside = stand_in(&bin, "aside-acp", &logs("aside"));
+    // `acp_factories` takes no path for Aside. Its probe starts the bridge only with a token or the `aside` CLI.
+    // SAFETY: as above.
+    unsafe {
+        std::env::set_var("GOAT2_ASIDE_ACP_BIN", &aside);
+        std::env::set_var("ASIDE_API_TOKEN", "test-token");
+    }
     let data = dir.path().join("data");
     let factories = acp_factories(&data, Some(&grok), Some(&fx), Some(&agy));
-    assert_eq!(factories.len(), 3);
+    let mut drivers: Vec<&str> = factories
+        .iter()
+        .map(|(driver, _)| driver.as_str())
+        .collect();
+    drivers.sort_unstable();
+    // A new built-in agent needs its own stand-in here.
+    assert_eq!(drivers, ["antigravity", "aside", "fx", "grok"]);
     for (driver, factory) in factories {
         let started = factory.start(spec(dir.path())).await;
         assert!(started.is_err(), "{driver}: the stand-in never answers");
-        // Grok and fx probes run their CLIs; Antigravity's resolves the runtime without it.
+        // Grok, fx and Aside probes run their CLIs; Antigravity's resolves the runtime without it.
         let _ = factory.probe().await.unwrap();
         let log = std::fs::read_to_string(logs(&driver)).unwrap();
         let lines: Vec<&str> = log.lines().collect();

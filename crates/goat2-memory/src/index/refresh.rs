@@ -25,6 +25,7 @@ impl MemoryIndex {
     /// Any other error (another writer, a full disk) is returned and leaves the index as it was.
     pub fn refresh(&mut self, docs: &[IndexDoc]) -> Result<(u32, u64), MemoryError> {
         let start = Instant::now();
+        self.reopen()?;
         if self.state() == MemoryIndexState::Ready
             && let Some(conn) = self.conn.as_mut()
         {
@@ -43,6 +44,26 @@ impl MemoryIndex {
         }
         self.rebuild(docs)
     }
+
+    /// Opens an index file that could not be opened before: another process may have held it. A file that is
+    /// damaged stays closed, and the caller rebuilds it.
+    fn reopen(&mut self) -> Result<(), MemoryError> {
+        if self.conn.is_some() || !self.db_path.exists() {
+            return Ok(());
+        }
+        let opened = super::open_and_init(&self.root, &self.db_path)
+            .and_then(|conn| Ok((super::stored_state(&conn)?, conn)));
+        match opened {
+            Ok(((state, last_error), conn)) => {
+                self.conn = Some(conn);
+                self.state = state;
+                self.last_error = last_error;
+                Ok(())
+            }
+            Err(MemoryError::Sqlite(err)) if shows_damage(&err) => Ok(()),
+            Err(err) => Err(err),
+        }
+    }
 }
 
 impl MemoryError {
@@ -60,7 +81,7 @@ impl MemoryError {
 
 /// Whether the index itself is wrong: damaged pages, tables or columns that are not there, values of another
 /// type, or a database file that was moved away.
-fn shows_damage(err: &rusqlite::Error) -> bool {
+pub(super) fn shows_damage(err: &rusqlite::Error) -> bool {
     match err.sqlite_error() {
         None => true,
         Some(code) => {

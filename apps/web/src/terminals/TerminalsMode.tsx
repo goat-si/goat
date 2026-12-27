@@ -5,7 +5,15 @@
 // folder, and the same PTY is still reachable from that thread's drawer and the Threads sidebar's TERMINALS dock.
 import "../i18n/groups/terminals.ts";
 import { useState, type ReactNode } from "react";
-import { decideRemoteSpawn, effectiveWritableThreadCwd, isMissingFolderError, splitCwd, type MuxPaneDirection, type TerminalHostReach } from "@goat2/client";
+import {
+  decideRemoteSpawn,
+  effectiveWritableThreadCwd,
+  isMissingFolderError,
+  splitCwd,
+  type MuxPaneDirection,
+  type TerminalHostReach,
+  fleetMachineOnline,
+} from "@goat2/client";
 import {
   closeMuxTerminal,
   confirmMuxTerminalClose,
@@ -24,7 +32,6 @@ import * as P from "../paper/parts.tsx";
 import type { HostClient } from "../host/client.ts";
 import type { UiState } from "../ui-state/uiState.ts";
 import { installTerminalHost } from "../state/terminal.ts";
-import { machineOnline } from "../fleet/machineState.ts";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
 import { threadKeyParts } from "../host/threadIdentity.ts";
@@ -161,8 +168,8 @@ export function TerminalsMode(props: TerminalsModeProps) {
   const fleet: FleetMachines = fleetFeed.snapshot
     ? {
         known: true,
-        online: new Set(fleetFeed.snapshot.machines.filter((m) => machineOnline(m.status)).map((m) => m.status.machine.nodeId)),
-        offline: new Set(fleetFeed.snapshot.machines.filter((m) => !machineOnline(m.status)).map((m) => m.status.machine.nodeId)),
+        online: new Set(fleetFeed.snapshot.machines.filter((m) => fleetMachineOnline(m.status)).map((m) => m.status.machine.nodeId)),
+        offline: new Set(fleetFeed.snapshot.machines.filter((m) => !fleetMachineOnline(m.status)).map((m) => m.status.machine.nodeId)),
       }
     : UNKNOWN_FLEET;
   const activeThreads = useActiveTerminalThreadIds();

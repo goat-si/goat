@@ -448,6 +448,10 @@
       "types": "./src/shared/orchestrationTiming.ts",
       "import": "./src/shared/orchestrationTiming.ts"
     },
+    "./pull-request-anchor": {
+      "types": "./src/shared/pullRequestAnchor.ts",
+      "import": "./src/shared/pullRequestAnchor.ts"
+    },
     "./preview-viewport": {
       "types": "./src/shared/previewViewport.ts",
       "import": "./src/shared/previewViewport.ts"

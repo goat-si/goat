@@ -4,7 +4,7 @@
 // workspace and out of its secrets and serve SVG under a locked CSP; the bytes are read here at most
 // PROJECT_LOGO_MAX_BYTES and shown from a blob: URL in an <img>, never inlined as markup. No logo, a refusal, a bigger
 // file or a non-image answer is null, and the row draws its neutral folder icon.
-import { findProjectLogoPath, PROJECT_LOGO_MAX_BYTES, type ProjectLogoEntry } from "@goat2/shared/projectFavicon";
+import { findProjectLogoPath, PROJECT_LOGO_MAX_BYTES, type ProjectLogoEntry } from "@goat2/client/project-favicon";
 import { resolveSafeWorkspaceRelativePath } from "@goat2/client";
 import type { HostClient } from "../host/client.ts";
 import type { MintedAssetUrl } from "../timeline/assetUrl.ts";
