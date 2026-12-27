@@ -77,25 +77,48 @@ async fn a_browser_that_never_gets_ready_ends_after_25_seconds_with_its_tree() {
     assert_nothing_is_left(dir.path()).await;
 }
 
-/// The start of the program itself goes on when nobody waits for it any more. What it brings up is ended there.
+/// The start of the program itself goes on when nobody waits for it any more. What it brought up by then is ended.
 #[tokio::test]
 async fn a_browser_that_starts_too_late_is_ended_as_well() {
     let dir = tempfile::tempdir().unwrap();
     let spec = spec(stuck_browser(dir.path(), None));
-    let error = BrowserProcess::launch(&spec, Instant::now())
+    let held = dir.path().join("held");
+    let (given_up, wait_for_it) = std::sync::mpsc::channel::<()>();
+    let (tell, told) = tokio::sync::oneshot::channel();
+    let start = move || {
+        let process = BrowserProcess::start(&spec)?;
+        // Its whole tree runs, and the caller is gone, before the start is over.
+        let ran = (0..400).any(|_| {
+            std::thread::sleep(Duration::from_millis(25));
+            held.exists()
+        });
+        let _ = wait_for_it.recv_timeout(Duration::from_secs(10));
+        let _ = tell.send(ran);
+        Ok(process)
+    };
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let error = BrowserProcess::started_by(deadline, start)
         .await
         .unwrap_err();
     assert!(matches!(error, LaunchError::Timeout), "{error}");
-    // Longer than the fake browser takes to start its child, which nothing else would end for minutes.
-    let mut tick = tokio::time::interval(Duration::from_millis(100));
-    for _ in 0..40 {
-        tick.tick().await;
-    }
-    let held = dir.path().join("held");
-    assert!(!held.exists() || std::fs::remove_file(held).is_ok());
-    if let Ok(profile) = std::fs::read_to_string(dir.path().join("profile")) {
-        assert!(!Path::new(profile.trim()).exists());
-    }
+    given_up.send(()).unwrap();
+    assert!(told.await.unwrap(), "the fake browser never ran");
+    assert_nothing_is_left(dir.path()).await;
+}
+
+/// A start that waited for a thread until its time was over does not happen any more.
+#[tokio::test]
+async fn a_start_whose_turn_comes_too_late_does_not_happen() {
+    let (tell, told) = tokio::sync::oneshot::channel::<()>();
+    let start = move || {
+        let _ = tell.send(());
+        Err(LaunchError::Spawn)
+    };
+    let error = BrowserProcess::started_by(Instant::now(), start)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, LaunchError::Timeout), "{error}");
+    assert!(told.await.is_err(), "it started");
 }
 
 /// Connecting to a browser that takes the connection and then says nothing is part of the start.

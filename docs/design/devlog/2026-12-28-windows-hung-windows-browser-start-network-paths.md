@@ -27,6 +27,10 @@ Baseline 33da927b80d256ca04b77491354ffe38920ca47f, observed on Windows 11.
 - Waiting for a window to close is not refused, because apps often hang while they close.
 - 25 seconds cover the start of the process, its port, the connection and the first command. The time to connect to a port that
   is only written in the profile folder is now part of that. Other systems keep 30 seconds, but nothing is added after it.
+- Windows cannot call off the start of a process, so a start that is still under way at the deadline ends by itself and is ended
+  there. The process joins its kill-on-close job before it runs. A start that has not begun by then does not happen.
+- The hung check asks about the live window behind a handle, as the privilege check does, even when another process owns it by
+  now. Leaving that window to the driver would let it wait there. The refusal can then name the wrong reason, and nothing is sent.
 - Shares and Git Bash drives are refused by their text, before anything looks them up. The policy checks do so on every system.
   Program and PATH checks refuse two leading slashes on Windows only, where they name a server.
 - The workspace's ".git" file can name a folder on a server, and a script can write that file. What it names is checked before it

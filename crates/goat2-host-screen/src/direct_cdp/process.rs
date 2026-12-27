@@ -353,16 +353,10 @@ impl BrowserProcess {
     ) -> Result<(Self, CdpConnection, CdpEvents), LaunchError> {
         #[cfg(not(windows))]
         let mut process = Self::start(spec)?;
-        // Windows can hold up the start of a program, a virus scanner for one, so that happens beside this task. One that
-        // starts too late is dropped where it started, and its tree ends there.
         #[cfg(windows)]
         let mut process = {
             let spec = spec.clone();
-            let started = tokio::task::spawn_blocking(move || Self::start(&spec));
-            match tokio::time::timeout_at(deadline, started).await {
-                Ok(started) => started.map_err(|_| LaunchError::Spawn)??,
-                Err(_) => return Err(LaunchError::Timeout),
-            }
+            Self::started_by(deadline, move || Self::start(&spec)).await?
         };
         let stderr = process.child.stderr.take().ok_or(LaunchError::Spawn)?;
         let mut lines = BufReader::new(stderr).lines();
@@ -425,6 +419,26 @@ impl BrowserProcess {
             CdpConnection::connect_ws_guarded(&url, deadline, ws_guard).await?;
         process.touch_profile_heartbeat();
         Ok((process, connection, events))
+    }
+
+    /// Windows can hold up the start of a program, a virus scanner for one, so that happens beside this task. A start whose
+    /// turn comes after "deadline" does not happen. One that ends after it has no taker, so the runtime drops the process it
+    /// brought up, and its tree and profile folder go with it.
+    #[cfg(windows)]
+    async fn started_by(
+        deadline: Instant,
+        start: impl FnOnce() -> Result<Self, LaunchError> + Send + 'static,
+    ) -> Result<Self, LaunchError> {
+        let started = tokio::task::spawn_blocking(move || {
+            if Instant::now() >= deadline {
+                return Err(LaunchError::Timeout);
+            }
+            start()
+        });
+        match tokio::time::timeout_at(deadline, started).await {
+            Ok(started) => started.map_err(|_| LaunchError::Spawn)?,
+            Err(_) => Err(LaunchError::Timeout),
+        }
     }
 
     /// Starts the browser in a new profile folder. It can block on Windows, see [Self::launch_guarded].
