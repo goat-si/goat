@@ -94,6 +94,8 @@ mod runtime_managed_slack;
 use runtime_managed_slack::{ensure_slack_lease, process_managed_slack_frame};
 
 const DEFAULT_OUTBOX_FLUSH_INTERVAL: Duration = Duration::from_millis(250);
+/// Longest time between two looks at an outbox nobody woke the worker for.
+const FLUSH_DELAY_MAX: Duration = Duration::from_secs(30);
 const LEASE_RENEW_INTERVAL: Duration = Duration::from_secs(5);
 const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_millis(250);
 const OUTBOX_BATCH_LIMIT: usize = 16;
@@ -544,37 +546,7 @@ impl UnifiedChannelSupervisor {
         self.sync_bridge_runner();
     }
     pub fn has_managed_connections(&self) -> bool {
-        let m = |x| x == ChannelConnectionMode::OAuthManaged;
-        self.deps
-            .discord
-            .list_connections()
-            .unwrap_or_default()
-            .iter()
-            .any(|c| c.enabled && m(c.mode))
-            || self
-                .deps
-                .telegram
-                .list_connections()
-                .unwrap_or_default()
-                .iter()
-                .any(|c| c.enabled && m(c.mode))
-            || self
-                .deps
-                .slack
-                .list_connections(now_ms())
-                .unwrap_or_default()
-                .iter()
-                .any(|c| {
-                    c.enabled
-                        && !c.has_app_token
-                        && self
-                            .deps
-                            .slack_oauth
-                            .load(&c.connection_id)
-                            .ok()
-                            .flatten()
-                            .is_some()
-                })
+        self.deps.has_managed_connections()
     }
     pub fn sync_connection(&self, platform: ChannelPlatform, cid: &str) {
         let Some(sink) = ({
@@ -645,6 +617,11 @@ impl UnifiedChannelSupervisor {
                 self.deps.live.forget_failures(cid);
                 self.deps.slack_agent.forget_refusals(cid);
             }
+        }
+        // The managed worker may rest. While a sign-in still waits for its acknowledgement the manager wakes
+        // it after that: the worker would send the same acknowledgement beside it.
+        if self.deps.pending_oauth.pending_acks().is_empty() {
+            self.deps.managed_outbox_notify.notify_one();
         }
         self.sync_bridge_runner();
     }
@@ -800,6 +777,38 @@ impl Drop for UnifiedChannelSupervisor {
     }
 }
 
+impl RuntimeDeps {
+    fn has_managed_connections(&self) -> bool {
+        let m = |x| x == ChannelConnectionMode::OAuthManaged;
+        self.discord
+            .list_connections()
+            .unwrap_or_default()
+            .iter()
+            .any(|c| c.enabled && m(c.mode))
+            || self
+                .telegram
+                .list_connections()
+                .unwrap_or_default()
+                .iter()
+                .any(|c| c.enabled && m(c.mode))
+            || self
+                .slack
+                .list_connections(now_ms())
+                .unwrap_or_default()
+                .iter()
+                .any(|c| {
+                    c.enabled
+                        && !c.has_app_token
+                        && self
+                            .slack_oauth
+                            .load(&c.connection_id)
+                            .ok()
+                            .flatten()
+                            .is_some()
+                })
+    }
+}
+
 async fn wait_backoff(backoff: &mut Duration, rx: &watch::Receiver<bool>) -> bool {
     let mut wait_rx = rx.clone();
     tokio::select! {
@@ -814,11 +823,13 @@ pub(super) enum FlushCadence {
     ActiveOrPending,
     /// Outbox and pending acks are completely empty; back off adaptively.
     Idle,
+    /// Empty, and no connection to serve either: rest until a wake-up. Leases are not renewed meanwhile.
+    Unused,
 }
 
 /// Adaptive flush delay: stays at `base` while work or retryable rows exist, and doubles up to
 /// `min(base * 8, 30s)` while completely idle (cutting idle wakeups ~85% without starving
-/// retryable 429 rows or short test windows).
+/// retryable 429 rows or short test windows), and up to 30 s while there is nothing to serve.
 pub(super) fn next_flush_delay(
     base: Duration,
     current: Duration,
@@ -830,10 +841,13 @@ pub(super) fn next_flush_delay(
         FlushCadence::Idle => {
             let max_idle = min_base
                 .saturating_mul(8)
-                .min(Duration::from_secs(30))
+                .min(FLUSH_DELAY_MAX)
                 .max(min_base);
             current.saturating_mul(2).clamp(min_base, max_idle)
         }
+        FlushCadence::Unused => current
+            .saturating_mul(2)
+            .clamp(min_base, FLUSH_DELAY_MAX.max(min_base)),
     }
 }
 
@@ -850,6 +864,7 @@ async fn run_periodic_flusher<R, F, Fut>(
 {
     let base = flush_every.max(Duration::from_millis(10));
     let mut current_delay = base;
+    let mut cadence = FlushCadence::Idle;
     let mut next_flush_at = tokio::time::Instant::now();
     let mut renew_tick = tokio::time::interval(LEASE_RENEW_INTERVAL);
     renew_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -861,9 +876,9 @@ async fn run_periodic_flusher<R, F, Fut>(
         tokio::select! {
             biased;
             _ = shutdown_rx.changed() => if *shutdown_rx.borrow() { break; },
-            _ = renew_tick.tick() => on_renew(),
+            _ = renew_tick.tick(), if cadence != FlushCadence::Unused => on_renew(),
             _ = tokio::time::sleep_until(next_flush_at) => {
-                let cadence = on_flush().await;
+                cadence = on_flush().await;
                 let woken_during_flush = std::future::poll_fn(|cx| {
                     std::task::Poll::Ready(notified.as_mut().poll(cx).is_ready())
                 })
@@ -882,7 +897,7 @@ async fn run_periodic_flusher<R, F, Fut>(
                 notified = Box::pin(notify.notified());
                 notified.as_mut().enable();
                 current_delay = base;
-                let cadence = on_flush().await;
+                cadence = on_flush().await;
                 let woken_during_flush = std::future::poll_fn(|cx| {
                     std::task::Poll::Ready(notified.as_mut().poll(cx).is_ready())
                 })

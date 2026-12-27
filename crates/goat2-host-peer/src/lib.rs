@@ -11,7 +11,10 @@
 pub mod access;
 pub mod audit;
 pub mod board_wake;
+/// Compressed card frames between two hosts.
+pub mod cards_zstd;
 pub mod client;
+pub mod client_compression;
 pub mod framing;
 pub mod hello;
 /// What a window reaches on another machine.

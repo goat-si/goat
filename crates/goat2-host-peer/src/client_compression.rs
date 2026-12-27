@@ -57,7 +57,7 @@ pub const MIN_COMPRESS_BYTES_DICT: usize = 64;
 /// Frames from this size on run zstd compression/decompression on Tokio's blocking pool.
 pub const OFFLOAD_BYTES: usize = 256 * 1024;
 /// Maximum zstd window log during both encoding and decoding (2^23 = 8 MiB).
-pub const ZSTD_WINDOW_LOG_MAX: u32 = goat2_mobile_transport::frame::ZSTD_WINDOW_LOG_MAX;
+pub const ZSTD_WINDOW_LOG_MAX: u32 = 23;
 /// Idle compression contexts kept per pool (raw and dictionary) for the next frames.
 pub const POOL_IDLE_MAX: usize = 4;
 /// Smallest window log a frame is compressed with (frames up to 128 KiB).
@@ -236,7 +236,7 @@ pub const SECRET_CLIENT_FRAME_TYPES: &[&str] = &[
 ];
 
 /// Whether a client frame that arrived compressed must be refused: its size would tell something about the value.
-pub(crate) fn refused_when_compressed(text: &str) -> bool {
+pub fn refused_when_compressed(text: &str) -> bool {
     extract_frame_type(text).is_some_and(|kind| SECRET_CLIENT_FRAME_TYPES.contains(&kind))
 }
 

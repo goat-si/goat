@@ -13,8 +13,12 @@ Read in the code at the baseline:
   mirrored gap.
 - `crates/goat2-host-memory/src/memory/service/background.rs` `handle_external_fs_changes` writes each changed file into the
   FTS index and then calls `rebuild_index`, which deletes `fts.sqlite` and inserts every document again.
-- Remote WebSocket frames are already compressed with negotiated zstd: `client_ws.zstd/1` for phones and browsers,
-  `peer_ws.zstd/1` on `/mesh/thread`. The locked tungstenite 0.28 and 0.29 have no `permessage-deflate` extension.
+- Remote WebSocket frames were already compressed with negotiated zstd in two places: `client_ws.zstd/1` for phones and
+  browsers, `peer_ws.zstd/1` on `/mesh/thread`. Two gaps: this computer's own window negotiated `client_ws.zstd/1` too,
+  and `/mesh/cards` sent plain text (row 27 of the wire budget).
+- The locked tungstenite 0.28 and 0.29 have no `permessage-deflate` extension.
+- Two read-only audits (gpt-6.1-terra xhigh) listed the fixed-interval loops and the maps without a bound. Each finding was
+  read again in the code before a change.
 
 ## Decisions
 1. **Model state.** A load, an unload, the idle reaper and the failure path change the loaded flag and the state while they
@@ -34,6 +38,26 @@ Read in the code at the baseline:
    rebuild costs less, because the secure delete takes each old text out of the terms in place.
 3. **Integrity check on every refresh.** It costs about 20 ms per MB of text and writes nothing. Without it, a damaged
    term index with intact rows would stay until someone presses Rebuild, which the old code repaired by accident.
+
+4. **`permessage-deflate` is not used.** It would need a new WebSocket stack. The negotiated zstd frames do the same job, and
+   they leave out frames that carry secrets.
+5. **This computer's window gets no compression.** `from_this_computer` already tells it from a client behind a proxy. A
+   tunnel that adds no forwarding header still looks local and now gets plain text.
+6. **`/mesh/cards` is compressed** for a peer that offers and asks for it (`peer_cards.zstd/1`). A card is about 1 KB, below
+   the 2 KiB floor of `peer_ws.zstd/1`, so it uses the pinned dictionary of the phone codec. That codec moved from
+   `goat2-host-ws` to `goat2-host-peer`, where both ends can use it. An older peer on either side keeps text.
+   `/mesh/mux` stays as it is: it already sends status hashes and deltas.
+7. **Idle channel loops.** The managed outbox worker backs off to 30 s, and stops renewing leases, only on a host with no
+   managed connection and nothing pending. The sidecar loop rests without a slot and without unread replies. A new
+   connection, a new slot, an enqueued reply and the end of a sign-in wake them.
+8. **Remembered diff ranges** have a bound over all threads (200,000 paths, about 20 MB), least recently used first. The patch
+   of an evicted range asks for the list again, as it does after a host restart. The checkpoint lock tables drop locks
+   nobody holds.
+9. **Left as they are.** The 5 s recheck of thread event routines: a routine written without the hook could miss a request
+   that opens and closes in between. `read_refreshes`, `private_cells`, `seals_ended`, the proactive `seen` map and the
+   receipt `loaded_threads` set: about 100 bytes per thread, and an early removal can break ordering or privacy or bring a
+   cleared receipt back. The 15-minute cold storage and auto-pull passes, the 30 s remote cancel retry (an empty map
+   lookup) and the 5-minute memory sync.
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip or landed SHA (date) |
@@ -57,6 +81,18 @@ written bytes from `/proc/self/io`):
 
 `an_external_edit_embeds_and_indexes_only_that_file` failed on the old code: the outside edit replaced the database file.
 `tests/index_refresh.rs` compares a refresh with a rebuild row by row for 12 kinds of change.
+
+Remote compression and idle work:
+
+| Measurement | Before | After |
+|---|---|---|
+| `/mesh/cards`, 140 cards (wire budget row 27) | 136,086 B | 46,606 B |
+| Local window, one 3.2 MB page (Node 26, same machine) | 4.3 ms to compress, 7.9 ms to decode | none |
+| Managed outbox passes in an idle hour without managed connections | 1,800 | at most 121 |
+| Sidecar retry passes in an idle hour without slots | 720 | 0 |
+| Lists of 1,000 paths kept for 1,000 threads | all | at most 200,000 paths |
+
+The two idle tests failed on the old code with the numbers in the table (paused clock).
 
 ## Open Gaps
 In progress.

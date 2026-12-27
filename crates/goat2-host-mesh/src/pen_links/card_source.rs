@@ -108,20 +108,19 @@ impl CardSource for PenCardSource {
         };
         match read_hello(&mut socket, &check).await {
             Ok(hello) => {
-                let conn =
-                    match start_cards_with(socket, after, reports_rollups(&hello.hello)).await {
-                        Ok(c) => c,
-                        Err(err) => {
-                            if let Some(links) = self.pen_links.upgrade() {
-                                links.on_card_unreachable(
-                                    &self.target.node_id,
-                                    &self.device,
-                                    self.link_gen,
-                                );
-                            }
-                            return Err(err);
+                let conn = match start_cards_with(socket, after, CardsAsk::of(&hello.hello)).await {
+                    Ok(c) => c,
+                    Err(err) => {
+                        if let Some(links) = self.pen_links.upgrade() {
+                            links.on_card_unreachable(
+                                &self.target.node_id,
+                                &self.device,
+                                self.link_gen,
+                            );
                         }
-                    };
+                        return Err(err);
+                    }
+                };
                 let Some(links) = self.pen_links.upgrade() else {
                     return Err(LinkError::Refused);
                 };
@@ -220,7 +219,7 @@ impl CardSource for PenCardSource {
                     return None;
                 }
             };
-            let inner = start_cards_with(socket, Some(after), reports_rollups(&hello.hello))
+            let inner = start_cards_with(socket, Some(after), CardsAsk::of(&hello.hello))
                 .await
                 .ok()?;
             Some(PenCardConn {
@@ -265,7 +264,7 @@ impl CardSource for PenCardSource {
                     return None;
                 }
             };
-            let inner = start_cards_with(socket, Some(after), reports_rollups(&hello.hello))
+            let inner = start_cards_with(socket, Some(after), CardsAsk::of(&hello.hello))
                 .await
                 .ok()?;
             Some(PenCardConn {
