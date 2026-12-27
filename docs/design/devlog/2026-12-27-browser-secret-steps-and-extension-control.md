@@ -42,6 +42,11 @@ Baseline: `goat2` @ `4bd4fa0f99`, 2026-12-27. Each item failed a test on the bas
 - **A tab is selected by the address the agent is shown** (review finding). The headless browser matched the real one, also
   in part, so a password that a page puts in its address could be guessed piece by piece. The desktop already did this.
   A page that a dialog blocks shows no address, so it is selected by its id.
+- **Routes count like scripts in the headless browser** (review finding). A route can answer the page's own script request
+  with one the agent wrote, and whether a route matches tells what an address holds. So a page that may hold a secret
+  takes no route, a page with a route takes no secret, and neither does a tab whose route could answer with content of
+  the agent's, until it closes. An agent that mocks requests signs in from another tab. A wait for a download is refused
+  after a fill too, as on the desktop.
 - **The press that clicks Take over does not answer for it** (review finding). It was reported as a click on the page.
 - **Checkboxes and buttons are not secret fields** (lane). "비밀번호 표시" (show password) is a control, and it holds no secret.
 - **The label pattern is a copy** (lane). The shared package does not export it. A test compares the two. "패스코드" is not in
@@ -64,6 +69,8 @@ NOT RUN: macOS and Windows, a packaged desktop app, a signed extension build, th
   five full runs of this change it failed at another place: a page whose stylesheet adds the secret gave a picture. Four
   full runs of the baseline did not show that, which is too few to tell. This change does not touch that code. Next step:
   the owner of screenshot redaction.
+- Desktop routes have neither rule: `AutomationRoutes.ts` matches the real address and does not ask the fence (read in the
+  code, not tried). Next step: give them the same rules.
 - A press the agent sends into a frame never reaches the watcher of the page. A person's press on the page in the 200 ms
   after it is taken for the agent's. The next one is noticed.
 - The extension watches the page's own document. A person's press inside a frame of the page is not noticed, as before.

@@ -6,7 +6,10 @@
 //! navigation fits in between. As on the desktop (AutomationSecretFence.ts):
 //! - a page where the agent ran a script, or another of the thread's pages on the field's origin, gets
 //!   no fill until that document is gone;
-//! - a page that may hold a secret answers no script, picture or record until it shows a new document;
+//! - the same for a tab with a route, which could test an address for the secret, and until the tab
+//!   closes for one whose route answered with the agent's own content, which can be a script;
+//! - a page that may hold a secret answers no script, picture or record and takes no route until it
+//!   shows a new document;
 //! - every value typed stays masked in all the thread's tabs.
 
 use super::browser::Browser;
@@ -77,6 +80,8 @@ struct ThreadFills {
     filled: HashMap<String, (Documents, HashSet<String>)>,
     /// Tab -> origin -> the documents the agent ran a script in, or could reach from one it did.
     scripted: HashMap<String, HashMap<String, Documents>>,
+    /// Tabs where a route may have answered with content of the agent's.
+    served: HashSet<String>,
     /// Held shared by scripts and alone by a fill, so none runs while a secret is being typed.
     gate: Arc<RwLock<()>>,
     /// When the thread last filled a secret.
@@ -161,6 +166,7 @@ fn prune(browser: &Browser, fills: &mut ThreadFills) {
     let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
     fills.filled.retain(|tab, _| state.tabs.contains_key(tab));
     fills.scripted.retain(|tab, _| state.tabs.contains_key(tab));
+    fills.served.retain(|tab| state.tabs.contains_key(tab));
 }
 
 /// Whether a filled secret may be readable from this tab: it was filled here, or into a page of the
@@ -221,6 +227,25 @@ async fn is_scripted(handle: &TabHandle, thread: &str, origin: &str) -> bool {
     false
 }
 
+/// Whether the agent's routes answer, or answered with its own content, requests of this tab or of
+/// another of the thread's pages on `origin`.
+fn is_routed(handle: &TabHandle, thread: &str, origin: &str) -> bool {
+    let served = handle.browser.fills.with(thread, |fills| {
+        prune(&handle.browser, fills);
+        fills.served.clone()
+    });
+    let state = handle
+        .browser
+        .state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    state.tabs.iter().any(|(id, tab)| {
+        let reaches = *id == handle.tab_id
+            || (tab.thread_key == thread && origin_of(&tab.url).as_deref() == Some(origin));
+        reaches && (tab.routes.len() > 0 || served.contains(id))
+    })
+}
+
 /// Notes that a script runs on this tab: its page and every open page of the thread it could reach.
 async fn note_script(handle: &TabHandle, thread: &str) {
     trim(&handle.browser);
@@ -250,10 +275,11 @@ async fn note_script(handle: &TabHandle, thread: &str) {
     }
 }
 
-/// Keeps fills away while an op that runs the agent's script is under way.
+/// Keeps fills away while an op that runs the agent's script or adds a route is under way.
 pub(crate) struct ScriptGuard {
     _gate: OwnedRwLockReadGuard<()>,
-    thread: String,
+    /// The thread of a script.
+    script: Option<String>,
 }
 
 fn runs_script(op: &str) -> bool {
@@ -264,7 +290,9 @@ fn runs_script(op: &str) -> bool {
 fn reads_page(op: &str, request: &Map<String, Value>) -> bool {
     match op {
         "evaluate" | "wait_for_function" | "fetch" | "screenshot" | "pdf" | "network"
-        | "ws_frames" | "analyze" | "export_har" => true,
+        | "ws_frames" | "analyze" | "export_har" | "wait_for_download" => true,
+        // Whether a route answers tells what an address holds.
+        "route" => true,
         // Comparing a field with a guess tells what it holds.
         "wait_for" | "verify_state" => request
             .get("condition")
@@ -307,6 +335,17 @@ pub(crate) async fn admit(
         }
         return Err(refusal);
     }
+    if op == "route" {
+        if request["route"]["action"]["kind"] == "fulfill" {
+            handle.browser.fills.with(&thread, |fills| {
+                fills.served.insert(handle.tab_id.clone());
+            });
+        }
+        return Ok(Some(ScriptGuard {
+            _gate: gate,
+            script: None,
+        }));
+    }
     let expression = request.get("expression").and_then(Value::as_str);
     let never_runs = expression.is_none_or(|expression| {
         super::evaluate_guard::check_blocked_evaluate_expression(expression).blocked
@@ -317,14 +356,14 @@ pub(crate) async fn admit(
     note_script(handle, &thread).await;
     Ok(Some(ScriptGuard {
         _gate: gate,
-        thread,
+        script: Some(thread),
     }))
 }
 
 /// Ends a script op: a script that moved the page ran in the new one too.
 pub(crate) async fn finish(handle: &TabHandle, guard: Option<ScriptGuard>) {
-    if let Some(guard) = guard {
-        note_script(handle, &guard.thread).await;
+    if let Some(thread) = guard.as_ref().and_then(|guard| guard.script.as_ref()) {
+        note_script(handle, thread).await;
     }
 }
 
@@ -472,7 +511,7 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
     else {
         return refused("expired");
     };
-    if is_scripted(handle, &thread, &origin).await {
+    if is_routed(handle, &thread, &origin) || is_scripted(handle, &thread, &origin).await {
         return refused("redaction_refused");
     }
     let Some(before) = document_of(handle, &handle.tab_id).await else {

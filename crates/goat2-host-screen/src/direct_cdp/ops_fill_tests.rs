@@ -481,3 +481,67 @@ async fn no_fill_goes_to_an_origin_a_script_ran_on_until_every_such_page_is_gone
     ok_parts(send(&port, login(&third, &at)).await);
     port.shutdown().await;
 }
+
+/// Adds a route for pattern to the tab, or the reason it was refused.
+async fn route(
+    port: &DirectCdpTabPort,
+    tab: &Value,
+    pattern: &str,
+    action: Value,
+) -> Option<String> {
+    let request =
+        json!({"op": "route", "tabRef": tab, "route": {"pattern": pattern, "action": action}});
+    match send(port, request).await {
+        ScreenTabOutcome::Ok { .. } => None,
+        other => Some(refusal(other)),
+    }
+}
+
+#[tokio::test]
+async fn after_a_fill_no_route_or_download_wait_can_test_the_address_for_the_secret() {
+    let Some(port) = port_or_skip() else { return };
+    let (server, _other, _) = site(None).await;
+    let address = server.url("/address");
+    let tab = open(&port, &address).await;
+    let fill = json!({"op": "fill_secret", "tabRef": tab, "origin": origin(&address), "kind": "secret", "value": PASSWORD,
+        "target": {"kind": "selector", "selector": "#pass"}});
+    ok_parts(send(&port, fill).await);
+    let marker = json!({"kind": "fulfill", "status": 200, "body": "marker"});
+    for action in [marker, json!({"kind": "abort"})] {
+        let refused = route(&port, &tab, "*ticket=P*", action).await;
+        assert_eq!(refused.as_deref(), Some("redaction_refused"));
+    }
+    let download = json!({"op": "wait_for_download", "tabRef": tab, "urlIncludes": "ticket=P", "timeoutMs": 100});
+    assert_eq!(refusal(send(&port, download).await), "redaction_refused");
+    port.shutdown().await;
+}
+
+#[tokio::test]
+async fn no_fill_goes_to_a_page_the_agents_routes_could_answer() {
+    let Some(port) = port_or_skip() else { return };
+    let (server, _other, _) = site(None).await;
+    let address = server.url("/login");
+    let fill = |tab: &Value| send(&port, login(tab, &origin(&address)));
+    let unroute = |tab: &Value| send(&port, json!({"op": "unroute", "tabRef": tab}));
+
+    // A route waiting for a request that names the secret: only while it is there.
+    let first = open(&port, &address).await;
+    let abort = json!({"kind": "abort"});
+    assert_eq!(route(&port, &first, "*ticket=P*", abort).await, None);
+    assert_eq!(refusal(fill(&first).await), "redaction_refused");
+    ok_parts(unroute(&first).await);
+
+    // A route that answered with the agent's own content can have put a script into any page of the tab.
+    let second = open(&port, &server.url("/home")).await;
+    let script = json!({"kind": "fulfill", "status": 200, "body": "/* the agent's */", "contentType": "text/javascript"});
+    assert_eq!(route(&port, &second, "*/app.js", script).await, None);
+    ok_parts(unroute(&second).await);
+    go(&port, &second, &address).await;
+    assert_eq!(refusal(fill(&second).await), "redaction_refused");
+    // That page could also reach the first one, until it is gone.
+    assert_eq!(refusal(fill(&first).await), "redaction_refused");
+    go(&port, &second, "about:blank").await;
+    let (_, value) = ok_parts(fill(&first).await);
+    assert_eq!(value.unwrap()["delivery"], "complete");
+    port.shutdown().await;
+}
