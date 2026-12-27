@@ -63,6 +63,8 @@ describe("desktop boot bundle", async () => {
       // Watches app windows, which open after the subsystems are installed (main.ts installSubsystems).
       "window/idleMemoryReclaim.ts",
       "window/idleMemoryReclaimWindow.ts",
+      // Reached only through the first Office or Hangul document (ElectronProtocol.ts loads it with import()).
+      "electron/officePackRelay.ts",
       // Reached only through Help › Copy Diagnostics (app/startupDiagnostics.ts loads it with import()).
       "app/desktopDiagnostics.ts",
     ]) {

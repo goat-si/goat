@@ -10,7 +10,6 @@ import {
   DOC_VIEWER_SHELL_PATH,
 } from "@goat2/client/doc-viewer-sandbox";
 import { untrustedSandboxShellPath } from "../window/rendererNavigation.ts";
-import { OFFICE_PACK_PATH_PREFIX, officePackBaseUrl, serveOfficePackAsset } from "./officePackRelay.ts";
 
 export const DESKTOP_HOST = "app";
 export const LIVE_VISUAL_SHELL_PATH = "/live-visual-shell.html";
@@ -214,13 +213,14 @@ export async function serveDesktopAsset(request: Request, assetDirectory: string
 
 /** Serves the packaged renderer from `assetDirectory` with v1's content security policy. */
 export function registerDesktopProtocol(scheme: string, assetDirectory: string, isDevChannel: boolean): void {
-  const baseUrl = officePackBaseUrl(isDevChannel, process.env.GOAT2_OFFICE_PACK_BASE_URL);
   Electron.protocol.handle(scheme, async (request) => {
     const { host, pathname } = new URL(request.url);
-    if (host === DESKTOP_HOST && pathname.startsWith(OFFICE_PACK_PATH_PREFIX)) {
+    if (host === DESKTOP_HOST && pathname.startsWith("/office-packs/")) {
+      // Loaded on first use: only an Office or Hangul document needs it.
+      const { officePackBaseUrl, serveOfficePackAsset } = await import("./officePackRelay.ts");
       const response = await serveOfficePackAsset(request, {
         assetDirectory,
-        baseUrl,
+        baseUrl: officePackBaseUrl(isDevChannel, process.env.GOAT2_OFFICE_PACK_BASE_URL),
         // No cookies or stored credentials: this is the app's own request, never the person's session.
         fetch: (url, init) => Electron.net.fetch(url, { ...init, credentials: "omit", cache: "no-store" }),
       });
