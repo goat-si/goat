@@ -42,7 +42,18 @@ The published `.4` and 20261210.3 hosts trust only the built-in release keys, so
 staging step. Their source was used, with a temporary test that calls `stage_archive`. 20261204.1 accepts a throwaway
 key through its own option.
 
-@@INSTALLERS@@
+The shell installers ran with `--no-service` on macOS arm64 and Linux x64, on the archive the packaging function wrote.
+The runs passed the archive's SHA-256, so they did not cover the signed download path.
+
+| Installer | With the stand-in | No Node entry |
+|---|---|---|
+| 20261204.1 | installed on both | refused on Linux, installed on macOS (it did not require Node there) |
+| 20261210.3 | installed on both | refused on both |
+| 20261226.4 | installed on both | refused on both |
+| this change | installed on both | installed on both |
+
+For Windows the `.4` installer's rule was read in the script: the same two files, then `node\node.exe --version` with exit
+code 0.
 
 The release verifier's `checkServerPieces` ran on the real `.4` files of all five targets. It passes the new layout and
 refuses both the full Node and the missing entry. On macOS the stand-in passes `codesign --verify --strict` with
@@ -60,7 +71,21 @@ The Node file itself was 150.3 MB on Linux arm64, 105.3 MB on Windows x64 and 91
 2.2 MB, 2.7 MB and 2.4 MB there.
 
 ## Checks
-@@CHECKS@@
+- `node --test` over `scripts/release/*.test.ts`, the third-party notice tests, `scripts/verify-electron-fuses.test.ts` and
+  `apps/desktop/scripts/standalone-node-security.test.ts`: 466 passed, 0 failed, 13 skipped.
+- `scripts/test-install-goat2-server.sh`: passed on macOS and Linux. It skips the systemd linger case on both and the
+  real `flock` case on macOS.
+- `cargo test -p goat2-host-service --lib -- update::`: 184 passed on Linux x64. macOS is described below.
+- `cargo test -p goat2-engine-api --lib working_folder_tests`: 2 passed.
+- An independent review took two rounds and ended with no P0 or P1 caused by this change.
+
+On macOS `update_run_applies_a_delta_and_rotates_the_base` fails now and then with "another update is running". It is not
+new. The binary built from the unchanged base failed it in 2 of 6 single runs and in 2 of 3 suite runs. The changed code
+passed 6 of 6 single runs and failed it in both of its first suite runs.
+
+## Known limits
+- Downgrading to an archive older than the native speech engine, such as 20261210.3, is refused for its missing
+  `speech-engine` files. That rule is older than this change. An archive with a full Node, such as `.4`, still installs.
 
 ## Not run
 - NOT RUN: any Windows run of the stand-in, the old updater, or either `install-goat2-server.ps1` (no Windows or

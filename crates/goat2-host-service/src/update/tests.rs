@@ -329,8 +329,16 @@ fn update_needs_no_node_and_never_runs_its_legacy_stand_in() {
     let stage = stage_archive(&dir.path().join("versions"), &file, Some(&sum))
         .expect("an archive with the stand-in");
     assert_eq!(stage.version().unwrap(), "8");
-    assert!(stage.root.join("version/node/bin/node").is_file());
     assert!(!ran.exists(), "the stand-in was run");
+    // The marker works: running the staged stand-in here does write it.
+    let staged = stage.root.join("version/node/bin/node");
+    let failed = run_fresh_program(
+        staged.to_str().unwrap(),
+        &["--version"],
+        std::time::Duration::from_secs(60),
+    );
+    assert!(failed.is_err());
+    assert!(ran.exists());
 }
 
 /// The same version with a program that lost its execute bit is not the same install.
