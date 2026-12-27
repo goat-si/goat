@@ -137,7 +137,7 @@ describe("prepareRecordingRedaction", () => {
         ["s1", "main"],
       ],
     );
-    assert.match(String(scripts[0]!.params["source"]), /^\(function captureRedactionPage[\s\S]*, true\)$/u);
+    assert.match(String(scripts[0]!.params["source"]), /^\(function captureRedactionPage[\s\S]*, true, undefined, undefined, function captureRedactionGenerated[\s\S]*\)$/u);
     // Later frames attach paused.
     assert.deepEqual(
       cdp.commands.filter((command) => command.method === "Target.setAutoAttach").map((command) => [command.sessionId, command.params["waitForDebuggerOnStart"]]),

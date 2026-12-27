@@ -56,6 +56,7 @@ import {
   type TurnFold,
 } from "./turnFolds";
 import type { MessagesTimelineRow, MessagesTimelineRowsInput } from "./types";
+import { workflowOfItem } from "../workflowItems.ts";
 import { runningSubagentsAtRunTail, timelineRowEntries } from "./visibleEntries";
 import {
   singleToolCallLabel,
@@ -681,6 +682,9 @@ export function deriveMessagesTimelineRows(input: MessagesTimelineRowsInput): Me
         timelineEntry.projectedItem.item.type === "subagent" &&
         previous?.kind === "event" &&
         previous.projectedItem.item.type === "subagent" &&
+        // A workflow has a card of its own.
+        workflowOfItem(timelineEntry.projectedItem.item) === undefined &&
+        workflowOfItem(previous.projectedItem.item) === undefined &&
         previous.projectedItem.item.runId === timelineEntry.projectedItem.item.runId &&
         previous.projectedItem.item.providerTurnId ===
           timelineEntry.projectedItem.item.providerTurnId

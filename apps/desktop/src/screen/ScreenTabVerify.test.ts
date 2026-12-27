@@ -7,6 +7,7 @@ import {
   captureActionSnapshot,
   capturePostActionSnapshot,
   classifyBrowserActionOutcome,
+  findElementForTarget,
   parseActiveElementProbe,
   POST_ACTION_SETTLE_MS,
   waitForPostActionSettle,
@@ -328,6 +329,17 @@ describe("BD-213: ScreenTabVerify settle, click focus transition, and activeElem
       ),
       { verdict: "confirmed", evidence: ["observed:scroll_changed"] },
     );
+  });
+
+  it("finds the element at a viewport point of a scrolled page, whose observed boxes are the document's", () => {
+    const element = (backendNodeId: number, y: number) => ({ frameId: "top", backendNodeId, parentBackendNodeId: null, role: "button", bounds: { x: 0, y, width: 100, height: 40 } });
+    const page = { elements: [element(1, 0), element(2, 1200)], frames: [], title: "", url: "https://app.example/" };
+    const at = (scroll?: { readonly x: number; readonly y: number }) =>
+      findElementForTarget({} as AutomationPort, REF, { ...page, ...(scroll ? { scroll } : {}) } as unknown as Parameters<typeof findElementForTarget>[2], { kind: "point", point: { x: 20, y: 20 } }, null)?.backendNodeId;
+    assert.equal(at({ x: 0, y: 1200 }), 2);
+    assert.equal(at({ x: 0, y: 0 }), 1);
+    assert.equal(at({ x: 500, y: 0 }), undefined, "scrolled sideways past both");
+    assert.equal(at(), 1, "an observation that does not tell its scroll is taken as unscrolled");
   });
 
   it("B097: finalizeDialogGuardedInputOutcome waits POST_ACTION_SETTLE_MS before reading the post-action snapshot", async () => {

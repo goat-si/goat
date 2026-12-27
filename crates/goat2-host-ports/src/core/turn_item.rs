@@ -4,9 +4,10 @@
 //! actor/session orchestration.
 
 use goat2_contracts::{
-    CommandError, ItemId, LogEvent, RunId, SubagentActivity, ThreadId, TurnItem, TurnItemBody,
+    CommandError, ItemId, LogEvent, RunId, SubagentActivity, SubagentOrigin, ThreadCard, ThreadId,
+    ThreadLiveWork, TurnItem, TurnItemBody, TurnItemStatus, WorkflowAgentState,
 };
-use goat2_engine_api::SubagentDetail;
+use goat2_engine_api::{EngineSession, SubagentDetail};
 use goat2_host_store::{ThreadStore, bound_item, scrub_unified_patch_with};
 use serde_json::Value;
 
@@ -65,6 +66,105 @@ pub fn bound_value(value: &mut Value, max: usize) -> usize {
     text.len()
 }
 
+/// A stored item, and where its engine can read it again.
+pub type CompletedItem = (TurnItem, Option<goat2_contracts::EngineItemLocator>);
+
+/// [read_completed_item_with_blob], where None says that no run of the thread has such an item. An item
+/// of another run than `run_id` stays an error.
+pub fn find_completed_item(
+    store: &dyn ThreadStore,
+    thread_id: &ThreadId,
+    head: u64,
+    item_id: &ItemId,
+    run_id: Option<&RunId>,
+) -> Result<Option<CompletedItem>, Box<CommandError>> {
+    let read = |run| read_completed_item_with_blob(store, thread_id, head, item_id, run);
+    let missing = |error: &CommandError| error.reason == Reason::RequestNotFound.as_str();
+    match read(run_id) {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if !missing(&error) => Err(error),
+        Err(_) if run_id.is_none() => Ok(None),
+        Err(error) => match read(None) {
+            Err(any) if missing(&any) => Ok(None),
+            _ => Err(error),
+        },
+    }
+}
+
+/// An agent of a native workflow: it has no item of its own, but the engine session that runs it knows it
+/// by its id. The item is made of what the session answers and, while the workflow is shown live, of what
+/// that names. None when the session knows no such agent, or when `run` is not the run the live workflow
+/// belongs to.
+pub async fn read_native_agent(
+    session: Option<&dyn EngineSession>,
+    card: Option<ThreadCard>,
+    id: &ItemId,
+    run: Option<&RunId>,
+    live: Option<&ThreadLiveWork>,
+) -> Option<(TurnItem, SubagentActivity)> {
+    let (session, card) = (session?, card?);
+    let workflows = || live.into_iter().flat_map(|work| &work.items);
+    let listed = workflows().find_map(|work| {
+        let agents = &work.workflow.as_ref()?.agents;
+        let agent = agents
+            .iter()
+            .find(|agent| agent.agent_id.as_deref() == Some(id.as_str()))?;
+        Some((work, agent))
+    });
+    if let (Some(run), Some(of)) = (run, listed.and_then(|(work, _)| work.run_id.as_ref()))
+        && run != of
+    {
+        return None;
+    }
+    let detail = session.read_subagent_detail(id.as_str()).await.ok()??;
+    let status = match listed.map(|(_, agent)| &agent.state) {
+        Some(WorkflowAgentState::Queued) => TurnItemStatus::Pending,
+        Some(WorkflowAgentState::Running) => TurnItemStatus::Running,
+        Some(WorkflowAgentState::Failed) => TurnItemStatus::Failed,
+        Some(WorkflowAgentState::Stopped) => TurnItemStatus::Cancelled,
+        // The list shows only some agents of a large workflow: one without an answer may still run.
+        None if detail.result.is_none() && workflows().any(|work| work.workflow.is_some()) => {
+            TurnItemStatus::Running
+        }
+        _ => TurnItemStatus::Completed,
+    };
+    let mut item = TurnItem {
+        id: id.clone(),
+        thread_id: card.id,
+        run_id: listed.and_then(|(work, _)| work.run_id.clone()),
+        provider_thread_id: None,
+        provider_turn_id: None,
+        native_item_ref: None,
+        parent_item_id: listed.and_then(|(work, _)| work.item_id.clone()),
+        ordinal: 0,
+        status,
+        title: listed.map(|(_, agent)| agent.label.clone()),
+        started_at: None,
+        completed_at: None,
+        updated_at: goat2_host_kit::util::now_rfc3339(),
+        body: TurnItemBody::Subagent {
+            subagent_id: id.to_string(),
+            origin: SubagentOrigin::ProviderNative,
+            driver: card
+                .engine_ref
+                .map_or_else(String::new, |r| r.driver.driver_kind().to_owned()),
+            provider_instance_id: card.engine.provider_instance_id.to_string(),
+            child_thread_id: None,
+            child_session_id: None,
+            model: listed.and_then(|(_, agent)| agent.model.clone()),
+            duration_ms: None,
+            prompt: String::new(),
+            progress: None,
+            result: None,
+            workflow: None,
+        },
+    };
+    let activity = apply_subagent_detail(&mut item, detail);
+    bound_item_detail(&mut item);
+    goat2_host_kit::genui_sanitize::sanitize_turn_item(&mut item);
+    Some((item, activity))
+}
+
 /// Scans `thread_id`'s log backwards from `head` for the newest matching `ItemCompleted` and
 /// restores any persisted blob body.
 pub fn read_completed_item_with_blob(
@@ -73,7 +173,7 @@ pub fn read_completed_item_with_blob(
     head: u64,
     item_id: &ItemId,
     run_id: Option<&RunId>,
-) -> Result<(TurnItem, Option<goat2_contracts::EngineItemLocator>), Box<CommandError>> {
+) -> Result<CompletedItem, Box<CommandError>> {
     let mut before = head.saturating_add(1);
     let completed = loop {
         let (lines, more, first) = store

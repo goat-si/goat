@@ -49,7 +49,7 @@ describe("@goat2/browser-core", () => {
     const rustFiles = readdirSync(rustJsDir)
       .filter((f) => f.endsWith(".js"))
       .sort();
-    expect(srcFiles).toHaveLength(20);
+    expect(srcFiles).toHaveLength(21);
     expect(srcFiles).toEqual(rustFiles);
     for (const file of srcFiles) {
       expect(sha256(readFileSync(join(pageScriptsDir, file)))).toBe(

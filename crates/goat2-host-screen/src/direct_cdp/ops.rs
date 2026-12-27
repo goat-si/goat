@@ -16,6 +16,7 @@ use super::redact;
 use super::scripts;
 use super::tab::{OpError, TabHandle, attach_dialog_location};
 use serde_json::{Map, Value, json};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::time::Instant;
@@ -184,6 +185,9 @@ pub(super) async fn race_with_dialog<T>(
     }
 }
 
+/// Elements read past the most that is delivered, so that a secret split over the edge is still recognised.
+const CONTEXT_ELEMENTS: usize = 256;
+
 async fn observe_value_filtered(
     handle: &TabHandle,
     limits: &redact::ObserveLimits,
@@ -194,21 +198,23 @@ async fn observe_value_filtered(
         .with_tab(|t| (t.tab_ref(), t.surface_generation, t.dialog.clone()))
         .ok_or(OpError::Closed)?;
     let has_filters = filters.interactive_only || filters.viewport_only || filters.scope.is_some();
-    // When post-walk filters are active, collect up to the default cap first so caller-lowered
-    // maxElements applies AFTER scope/interactiveOnly/fullPage filtering (parity with Desktop).
-    let walk_cap = if has_filters {
-        redact::lower_limits(None).max_elements
-    } else {
-        limits.max_elements
+    // Everything is read a little past the default cap and redacted before anything is taken away: a secret split over
+    // elements is only recognised while all of them are there. The filters, the query and the caller's limits come after.
+    let most = redact::ObserveLimits {
+        max_text_chars: usize::MAX,
+        ..redact::lower_limits(None)
     };
+    let whole = redact::ObserveLimits {
+        max_elements: most.max_elements + CONTEXT_ELEMENTS,
+        ..most.clone()
+    };
+    let walk_cap = whole.max_elements;
+    let mut kept = None;
     let mut dialog = initial_dialog;
     let mut raw = if let Some(d) = &dialog {
         dialog_only_raw(d)
     } else {
-        let mut opts = json!({"maxElements": walk_cap});
-        if let Some(query) = query {
-            opts["query"] = query.clone();
-        }
+        let opts = json!({"maxElements": walk_cap});
         match race_with_dialog(handle, handle.call_world(scripts::OBSERVE_FN, &[opts])).await? {
             Some(v) => v,
             None => {
@@ -220,6 +226,9 @@ async fn observe_value_filtered(
             }
         }
     };
+    if dialog.is_none() && shows_pdf(handle, &raw).await {
+        raw["contentType"] = json!("application/pdf");
+    }
     // Cookie values and sensitive field values are redacted out of everything observed (the
     // helper's dynamic redactor). A page could echo any of them in ordinary text, so an unreadable
     // cookie list or a partial field sweep withholds the observation. While a dialog is open only
@@ -243,7 +252,7 @@ async fn observe_value_filtered(
             let raw_url = raw["url"].as_str().unwrap_or("").to_owned();
             match race_with_dialog(
                 handle,
-                super::pierce::closed_shadow_observe_elements(handle, &raw_url, query),
+                super::pierce::closed_shadow_observe_elements(handle, &raw_url),
             )
             .await?
             {
@@ -252,27 +261,26 @@ async fn observe_value_filtered(
                         handle.with_tab(|t| remember_secrets(t, &closed.secrets));
                         secrets.sensitive_values.extend(closed.secrets);
                     }
-                    if filters.scope.is_none() {
-                        if !closed.admitted_backend_ids.is_empty() {
-                            handle.with_tab(|t| {
-                                t.pierced_closed_nodes =
-                                    closed.admitted_backend_ids.into_iter().collect();
-                            });
-                        }
-                        if !closed.elements.is_empty()
-                            && let Some(arr) = raw["elements"].as_array_mut()
-                        {
-                            arr.extend(closed.elements);
-                        }
+                    // A scope selects within the main document: it delivers no element of a closed root.
+                    if filters.scope.is_none() && !closed.admitted_backend_ids.is_empty() {
+                        handle.with_tab(|t| {
+                            t.pierced_closed_nodes =
+                                closed.admitted_backend_ids.into_iter().collect();
+                        });
+                    }
+                    if !closed.elements.is_empty()
+                        && let Some(arr) = raw["elements"].as_array_mut()
+                    {
+                        arr.extend(closed.elements);
                     }
                 }
                 None => interrupted_by_dialog = true,
             }
         }
-        // A scope selects within the main document, which no cross-origin frame is part of.
-        if !interrupted_by_dialog && filters.scope.is_none() {
+        // Also for a scope, which no cross-origin frame is part of: their fields hold values the page may repeat.
+        if !interrupted_by_dialog {
             let merged = race_with_dialog(handle, async {
-                Ok(super::oopif::merge_frames(handle, &mut raw, query, walk_cap).await)
+                Ok(super::oopif::merge_frames(handle, &mut raw, None, walk_cap).await)
             })
             .await?;
             match merged {
@@ -280,13 +288,11 @@ async fn observe_value_filtered(
                 None => interrupted_by_dialog = true,
             }
         }
-        if !interrupted_by_dialog
-            && has_filters
-            && race_with_dialog(handle, apply_observe_filters(handle, &mut raw, filters))
-                .await?
-                .is_none()
-        {
-            interrupted_by_dialog = true;
+        if !interrupted_by_dialog && has_filters {
+            kept = race_with_dialog(handle, filtered_ids(handle, &raw, filters)).await?;
+            interrupted_by_dialog = kept.is_none();
+            // The walk's own cap counts elements the filters may not even ask for.
+            raw["omittedCap"] = json!(0);
         }
         if interrupted_by_dialog {
             let Some(d) = handle.with_tab(|t| t.dialog.clone()).flatten() else {
@@ -301,7 +307,19 @@ async fn observe_value_filtered(
     {
         secrets.sensitive_values.extend(seen);
     }
-    let (mut observation, truncated) = redact::finalize_observation(&raw, limits, &secrets);
+    let (mut observation, _) = redact::finalize_observation(&raw, &whole, &secrets);
+    // The extra elements go before anything can pick one of them: what follows the last of those was never read.
+    most.cut(&mut observation);
+    if let Some(kept) = &kept {
+        redact::ObserveLimits::retain(&mut observation, |el| {
+            let id = el["backendNodeId"].as_u64();
+            id.is_some_and(|id| kept.contains(&id))
+        });
+    }
+    if let Some(query) = query {
+        filter_observation_by_query(&mut observation, query);
+    }
+    let truncated = limits.cut(&mut observation);
     if let Value::Object(map) = &mut observation {
         map.insert("ref".into(), tab_ref);
         map.insert("surfaceGeneration".into(), json!(surface));
@@ -314,6 +332,73 @@ async fn observe_value_filtered(
         }
     }
     Ok((observation, truncated))
+}
+
+/// Keeps the elements a query asks for (AutomationSecretFence.ts filterObservationByQuery). Name and text are only
+/// compared with what is delivered: an element that holds a secret has neither, and a masked value reads as masked.
+fn filter_observation_by_query(observation: &mut Value, query: &Value) {
+    let wanted = |key: &str| query[key].as_str().map(|w| w.trim().to_lowercase());
+    let (role, name, text) = (wanted("role"), wanted("name"), wanted("text"));
+    let has = |value: &str, wanted: &Option<String>| {
+        let wanted = wanted.as_deref();
+        wanted.is_none_or(|wanted| value.to_lowercase().contains(wanted))
+    };
+    if let Some(elements) = observation["elements"].as_array_mut() {
+        elements.retain(|e| {
+            let shown = |key: &str| e[key].as_str().unwrap_or("");
+            let named = shown("name");
+            has(shown("role"), &role)
+                && (name.is_none() && text.is_none() || e.get("omitted").is_none())
+                && has(named, &name)
+                && has(&format!("{named} {}", shown("text")), &text)
+        });
+    }
+}
+
+/// Chrome's PDF viewer: an extension whose frame sits right under the document that shows a PDF.
+const PDF_VIEWER: &str = "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/";
+/// Longest a read waits for the frame tree that may name a PDF.
+const FRAME_TREE_BUDGET: Duration = Duration::from_secs(2);
+
+/// Whether the tab shows a PDF that the page itself did not name: by the type its document was recorded with, or by
+/// the browser's frames when the page has no words, as around the viewer. A page that embeds a PDF is no PDF.
+async fn shows_pdf(handle: &TabHandle, raw: &Value) -> bool {
+    use super::ops_fetch::is_pdf_type;
+    if raw["contentType"] == "application/pdf" {
+        return true;
+    }
+    let recorded = handle.with_tab(|t| {
+        let url = super::network_record::recordable_url(&t.url)?;
+        let same =
+            |e: &&super::network_record::HttpEntry| e.resource_type == "document" && e.url == url;
+        let newest = t.network.http().filter(same).last()?;
+        newest.mime_type.as_deref().map(is_pdf_type)
+    });
+    if recorded.flatten() == Some(true) {
+        return true;
+    }
+    let has_words = |e: &Value| e["name"].is_string() || e["text"].is_string();
+    if raw["elements"]
+        .as_array()
+        .is_some_and(|all| all.iter().any(has_words))
+    {
+        return false;
+    }
+    let until = Instant::now() + FRAME_TREE_BUDGET;
+    let asked = handle.cdp_until("Page.getFrameTree", json!({}), until);
+    // Without an answer the page is just not known to be a PDF. A dialog has its own report.
+    let Ok(Some(answer)) = race_with_dialog(handle, asked).await else {
+        return false;
+    };
+    let top = &answer["frameTree"];
+    let is_viewer = |child: &Value| {
+        let url = child["frame"]["url"].as_str();
+        url.is_some_and(|url| url.starts_with(PDF_VIEWER))
+    };
+    top["frame"]["mimeType"].as_str().is_some_and(is_pdf_type)
+        || top["childFrames"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(is_viewer))
 }
 
 fn parse_limits(request: &Map<String, Value>) -> Result<redact::ObserveLimits, ()> {
@@ -378,19 +463,16 @@ fn is_interactive_element(el: &Value) -> bool {
     )
 }
 
-async fn apply_observe_filters(
+/// The ids of the elements the filters let through.
+async fn filtered_ids(
     handle: &TabHandle,
-    raw: &mut Value,
+    raw: &Value,
     filters: &ObserveFilters<'_>,
-) -> Result<(), OpError> {
-    let Some(arr) = raw.get_mut("elements").and_then(Value::as_array_mut) else {
-        return Ok(());
-    };
-    let in_scope: Option<std::collections::HashSet<u64>> = if let Some(selector) = filters.scope {
-        let candidate_ids: Vec<u64> = arr
-            .iter()
-            .filter_map(|el| el["backendNodeId"].as_u64())
-            .collect();
+) -> Result<HashSet<u64>, OpError> {
+    let all = raw["elements"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let id_of = |el: &Value| el["backendNodeId"].as_u64();
+    let in_scope: Option<HashSet<u64>> = if let Some(selector) = filters.scope {
+        let candidate_ids: Vec<u64> = all.iter().filter_map(id_of).collect();
         match handle
             .call_world(
                 FILTER_IDS_IN_SCOPE_FN,
@@ -404,32 +486,17 @@ async fn apply_observe_filters(
     } else {
         None
     };
-    arr.retain(|el| {
-        if let Some(ref allowed) = in_scope
-            && !el["backendNodeId"]
-                .as_u64()
-                .is_some_and(|id| allowed.contains(&id))
-        {
-            return false;
-        }
-        if filters.interactive_only && !is_interactive_element(el) {
-            return false;
-        }
-        if filters.viewport_only
-            && el["states"]
-                .as_array()
-                .is_some_and(|s| s.iter().any(|v| v.as_str() == Some("offscreen")))
-        {
-            return false;
-        }
-        true
-    });
-    // Pre-filter omittedCap reflects elements dropped outside the requested filter; finalize_observation
-    // will still count any post-filter elements exceeding limits.max_elements.
-    if filters.scope.is_some() || filters.interactive_only || filters.viewport_only {
-        raw["omittedCap"] = json!(0);
-    }
-    Ok(())
+    let is_offscreen = |el: &Value| {
+        let states = el["states"].as_array();
+        states.is_some_and(|s| s.iter().any(|v| v.as_str() == Some("offscreen")))
+    };
+    Ok(all
+        .iter()
+        .filter(|el| !filters.interactive_only || is_interactive_element(el))
+        .filter(|el| !filters.viewport_only || !is_offscreen(el))
+        .filter_map(id_of)
+        .filter(|id| in_scope.as_ref().is_none_or(|allowed| allowed.contains(id)))
+        .collect())
 }
 
 fn parse_scope_selector(raw_scope: Option<&Value>) -> Result<Option<&str>, Value> {
@@ -672,3 +739,7 @@ pub(crate) async fn known_and_seen_secrets(handle: &TabHandle) -> Option<Dynamic
     secrets.sensitive_values.extend(seen_secrets(handle)?);
     Some(secrets)
 }
+
+#[cfg(test)]
+#[path = "ops_observe_tests.rs"]
+pub(crate) mod observe_tests;

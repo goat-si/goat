@@ -1,6 +1,9 @@
 use super::*;
+use crate::direct_cdp::events::handle_transport_event;
 use crate::direct_cdp::ops_keys::{key_def, modifier_mask};
+use crate::direct_cdp::security_fetch_webauthn_tests::{insert_tab, make_test_browser};
 use crate::direct_cdp::test_support::*;
+use crate::direct_cdp::transport::{CdpError, CdpTarget, CdpTransport, TransportEvent};
 use goat2_contracts::screen_relay::ScreenTabOutcome;
 use std::sync::Arc;
 
@@ -926,6 +929,732 @@ async fn a_click_on_a_checkbox_or_radio_under_its_label_toggles_it() {
             true,
             "{id}"
         );
+    }
+    port.shutdown().await;
+}
+// Browser wave 3: actionability, drag and drop, form and shadow parity.
+
+fn page(body: &'static str) -> Route {
+    html(body)
+}
+
+/// Serves "/" with every __CROSS__ replaced by the address of another origin, and /frame on both.
+async fn framed(
+    cross_host: Option<&str>,
+    main: &'static str,
+    frame: &'static str,
+) -> (Vec<Server>, String) {
+    let route: Route = Arc::new(move |path: &str| {
+        let cross = path.split_once("cross=").map_or("", |(_, c)| c).to_owned();
+        let body = if path.starts_with("/frame") {
+            frame
+        } else {
+            main
+        };
+        (
+            "text/html".to_owned(),
+            Vec::new(),
+            body.replace("__CROSS__", &format!("http://{cross}")),
+        )
+    });
+    let page = Server::start(route.clone()).await;
+    let other = Server::start(route).await;
+    let cross = match cross_host {
+        Some(host) => format!("{host}:{}", page.port),
+        None => format!("127.0.0.1:{}", other.port),
+    };
+    let address = page.url(&format!("/?cross={cross}"));
+    (vec![page, other], address)
+}
+
+async fn run_op(
+    port: &crate::direct_cdp::port::DirectCdpTabPort,
+    tab: &Value,
+    mut op: Value,
+) -> ScreenTabOutcome {
+    op["tabRef"] = tab.clone();
+    send(port, op).await
+}
+
+/// The first observed element whose name or text holds the label, as a ref target.
+async fn ref_to(
+    port: &crate::direct_cdp::port::DirectCdpTabPort,
+    tab: &Value,
+    label: &str,
+) -> Value {
+    let found = tokio::sync::Mutex::new(Value::Null);
+    let shown = eventually(|| async {
+        let seen = ok_parts(run_op(port, tab, json!({"op": "observe"})).await)
+            .1
+            .unwrap();
+        let element = seen["elements"].as_array().unwrap().iter().find(|e| {
+            [&e["name"], &e["text"]]
+                .iter()
+                .any(|v| v.as_str().is_some_and(|s| s.contains(label)))
+        });
+        let Some(element) = element else { return false };
+        *found.lock().await = json!({"kind": "ref", "elementRef": {
+            "frameId": element["frameId"], "backendNodeId": element["backendNodeId"]}});
+        true
+    })
+    .await;
+    assert!(shown, "{label} never appeared");
+    found.into_inner()
+}
+
+const LAYERS: &str = r#"<!doctype html><body style="margin:0;height:4000px">
+<button id="plain" style="position:absolute;left:20px;top:300px" onclick="log.textContent+=' plain'">Plain</button>
+<button id="covered" style="position:absolute;left:300px;top:300px;width:100px;height:40px" onclick="log.textContent+=' covered'">Covered</button>
+<div id="cover" style="position:absolute;left:280px;top:280px;width:200px;height:100px;background:#ccc" onclick="log.textContent+=' cover'"></div>
+<button id="late" style="position:absolute;left:600px;top:300px;width:100px;height:40px" onclick="log.textContent+=' late'">Late</button>
+<div id="spinner" style="position:absolute;left:580px;top:280px;width:200px;height:100px;background:#ddd"></div>
+<div style="position:absolute;left:20px;top:420px;width:120px;height:40px;overflow:clip"><button id="clipped" style="position:absolute;left:400px;top:0" onclick="log.textContent+=' clipped'">Clipped</button></div>
+<button id="under-bar" style="position:absolute;left:20px;top:700px" onclick="log.textContent+=' bar'">Under the bar</button>
+<div id="bar" style="position:fixed;left:0;right:0;top:0;height:60px;background:#eee"></div>
+<div id="host" style="position:absolute;left:800px;top:300px"></div>
+<p id="log" style="position:absolute;left:20px;top:500px">log:</p>
+<script>
+const log = document.getElementById('log');
+const root = document.getElementById('host').attachShadow({mode: 'open'});
+root.innerHTML = '<div style="position:relative;width:300px;height:60px"><button id="free" style="position:absolute;left:0;top:0;width:80px;height:30px">Shadow free</button><button id="hid" style="position:absolute;left:120px;top:0;width:80px;height:30px">Shadow hid</button><i style="position:absolute;left:110px;top:0;width:120px;height:50px;background:#aaa"></i></div>';
+root.getElementById('free').onclick = () => log.textContent += ' free';
+root.getElementById('hid').onclick = () => log.textContent += ' hid';
+</script></body>"#;
+
+fn click_on(id: &str) -> Value {
+    json!({"op": "click", "target": selector(id)})
+}
+
+/// A click whose target is covered is refused before anything reaches the page, not even a scroll; one that is
+/// clipped away wherever it scrolls is refused after the scroll. Neither sends a mouse event.
+#[tokio::test]
+async fn a_covered_or_clipped_target_is_refused_and_never_clicked() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(page(LAYERS)).await;
+    let tab = open(&port, &server.url("/")).await;
+    ok_parts(run_op(&port, &tab, click_on("#plain")).await);
+    assert!(read_until(&port, &tab, "log: plain").await);
+    assert_eq!(
+        refusal(run_op(&port, &tab, click_on("#covered")).await),
+        "occluded"
+    );
+    assert_eq!(
+        refusal(run_op(&port, &tab, click_on("#clipped")).await),
+        "scrolled_not_in_viewport"
+    );
+    // The hit test walks into open shadow roots: a free button there takes the click, a covered one does not.
+    let free = ref_to(&port, &tab, "Shadow free").await;
+    ok_parts(run_op(&port, &tab, json!({"op": "click", "target": free})).await);
+    let hid = ref_to(&port, &tab, "Shadow hid").await;
+    assert_eq!(
+        refusal(run_op(&port, &tab, json!({"op": "click", "target": hid})).await),
+        "occluded"
+    );
+    assert!(read_until(&port, &tab, "log: plain free").await);
+    let text = page_text(&port, &tab).await;
+    for wrong in ["covered", "cover", "clipped", "hid"] {
+        assert!(!text.contains(&format!("free {wrong}")), "{text}");
+    }
+    port.shutdown().await;
+}
+
+/// A bar pinned to an edge of the viewport only covers what is scrolled under it, so the target is scrolled to the
+/// middle and clicked. A layer over the whole viewport still covers it there.
+#[tokio::test]
+async fn a_target_under_a_pinned_bar_is_scrolled_out_and_one_under_a_modal_is_not() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(page(LAYERS)).await;
+    let tab = open(&port, &server.url("/")).await;
+    let script = |expression: &str| json!({"op": "evaluate", "expression": expression});
+    ok_parts(run_op(&port, &tab, script("window.scrollTo(0, 690)")).await);
+    ok_parts(run_op(&port, &tab, click_on("#under-bar")).await);
+    assert!(read_until(&port, &tab, "log: bar").await);
+    ok_parts(
+        run_op(
+            &port,
+            &tab,
+            script(
+                "window.scrollTo(0, 2500); document.getElementById('bar').style.height = '100%'",
+            ),
+        )
+        .await,
+    );
+    assert_eq!(
+        refusal(run_op(&port, &tab, click_on("#under-bar")).await),
+        "scrolled_occluded"
+    );
+    port.shutdown().await;
+}
+
+/// timeoutMs waits for a layer that goes away, and answers occluded when it stays.
+#[tokio::test]
+async fn a_click_with_a_timeout_waits_for_the_covering_layer_to_leave() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(page(LAYERS)).await;
+    let tab = open(&port, &server.url("/")).await;
+    let stays = json!({"op": "click", "target": selector("#covered"), "timeoutMs": 200});
+    assert_eq!(refusal(run_op(&port, &tab, stays).await), "occluded");
+    ok_parts(
+        run_op(
+            &port,
+            &tab,
+            // discipline-allow: test-fixed-sleep the page itself takes its layer away while the click waits
+            json!({"op": "evaluate", "expression": "setTimeout(() => document.getElementById('spinner').remove(), 400)"}),
+        )
+        .await,
+    );
+    let leaves = json!({"op": "click", "target": selector("#late"), "timeoutMs": 5000});
+    ok_parts(run_op(&port, &tab, leaves).await);
+    assert!(read_until(&port, &tab, "log: late").await);
+    port.shutdown().await;
+}
+
+/// A label passes a left click on to its checkbox, and only a left one.
+#[tokio::test]
+async fn a_label_over_its_checkbox_takes_a_left_click_and_refuses_a_right_one() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(page(
+        r#"<body style="margin:0"><label style="position:relative;display:block;width:200px;height:40px">
+        <input type="checkbox" id="box" style="position:absolute;left:10px;top:10px;margin:0" onchange="out.textContent='box:'+this.checked">
+        <span style="position:absolute;inset:0;background:#ccc">Art</span></label><p id="out">-</p>"#,
+    ))
+    .await;
+    let tab = open(&port, &server.url("/")).await;
+    let right = json!({"op": "click", "target": selector("#box"), "button": "right"});
+    assert_eq!(refusal(run_op(&port, &tab, right).await), "occluded");
+    ok_parts(run_op(&port, &tab, click_on("#box")).await);
+    assert!(read_until(&port, &tab, "box:true").await);
+    port.shutdown().await;
+}
+
+const FRAME_HOLDER: &str = r#"<!doctype html><body style="margin:0">
+<iframe src="__CROSS__/frame" style="position:absolute;left:50px;top:50px;width:400px;height:200px"></iframe>
+<iframe src="/frame?name=same" style="position:absolute;left:500px;top:50px;width:400px;height:200px"></iframe>
+<div id="modal" hidden style="position:absolute;inset:0;background:rgba(0,0,0,.4)"></div></body>"#;
+const FRAME_BUTTON: &str = r#"<!doctype html><body style="margin:0"><button style="position:absolute;left:20px;top:20px;width:160px;height:40px"
+ onclick="this.textContent=who+' clicked'"></button>
+<script>var who = location.search.includes('same') ? 'Same' : 'Cross'; document.querySelector('button').textContent = who + ' go';</script></body>"#;
+
+/// A dialog of the page around a frame covers what is inside the frame, whichever process the frame runs in.
+#[tokio::test]
+async fn a_layer_of_the_parent_page_covers_targets_inside_its_frames() {
+    let Some(port) = port_or_skip() else { return };
+    for cross_host in [Some("localhost"), None] {
+        let (_servers, address) = framed(cross_host, FRAME_HOLDER, FRAME_BUTTON).await;
+        let tab = open(&port, &address).await;
+        for (label, after) in [("Same go", "Same clicked"), ("Cross go", "Cross clicked")] {
+            let target = ref_to(&port, &tab, label).await;
+            let show = |hidden: bool| json!({"op": "evaluate", "expression": format!("document.getElementById('modal').hidden = {hidden}")});
+            ok_parts(run_op(&port, &tab, show(false)).await);
+            let click = json!({"op": "click", "target": target});
+            assert_eq!(
+                refusal(run_op(&port, &tab, click.clone()).await),
+                "occluded",
+                "{label} {cross_host:?}"
+            );
+            ok_parts(run_op(&port, &tab, show(true)).await);
+            ok_parts(run_op(&port, &tab, click).await);
+            ref_to(&port, &tab, after).await;
+        }
+    }
+    port.shutdown().await;
+}
+
+const DRAG_PAGE: &str = r#"<!doctype html><body style="margin:0">
+<div id="card" draggable="true" style="position:absolute;left:20px;top:20px;width:100px;height:60px;background:#cdf">Card one</div>
+<div id="stuck" draggable="true" style="position:absolute;left:20px;top:120px;width:100px;height:60px;background:#fdc">Card two</div>
+<div id="slot" style="position:absolute;left:400px;top:20px;width:200px;height:200px;background:#eee">Slot</div>
+<button id="after" style="position:absolute;left:20px;top:220px" onclick="out.textContent+=' after-click'">After</button>
+<p id="out" style="position:absolute;left:20px;top:300px">log:</p>
+<script>
+const say = (what) => out.textContent += ' ' + what;
+addEventListener('mousedown', (e) => say('down' + e.buttons));
+card.addEventListener('dragstart', (e) => { say('start');
+  e.dataTransfer.setData('text/plain', 'card-1'); e.dataTransfer.setData('text/uri-list', 'https://secret.example/');
+  e.dataTransfer.setData('application/x-card', 'one'); });
+stuck.addEventListener('dragstart', (e) => e.preventDefault());
+slot.addEventListener('dragenter', (e) => { e.preventDefault(); say('enter'); });
+slot.addEventListener('dragover', (e) => { e.preventDefault(); });
+slot.addEventListener('drop', (e) => { e.preventDefault();
+  say('drop:' + e.dataTransfer.getData('text/plain') + ':' + e.dataTransfer.files.length + ':uri=' + e.dataTransfer.getData('text/uri-list') + ';'); });
+</script></body>"#;
+
+/// An HTML5 drag starts in the page and drops its text on the target, without the source's links or files.
+#[tokio::test]
+async fn a_drag_of_an_html5_source_drops_its_text_on_the_target() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(page(DRAG_PAGE)).await;
+    let tab = open(&port, &server.url("/")).await;
+    let drag = |from: &str| json!({"op": "drag", "from": selector(from), "to": selector("#slot")});
+    ok_parts(run_op(&port, &tab, drag("#card")).await);
+    assert!(
+        read_until(&port, &tab, "log: down1 start enter drop:card-1:0:uri=;").await,
+        "{}",
+        page_text(&port, &tab).await
+    );
+    // Nothing is held or intercepted afterwards: an ordinary click works.
+    ok_parts(run_op(&port, &tab, click_on("#after")).await);
+    assert!(read_until(&port, &tab, "after-click").await);
+    // The browser reports no drag for a source whose page cancels dragstart: its own text is dropped.
+    ok_parts(run_op(&port, &tab, drag("#stuck")).await);
+    assert!(
+        read_until(&port, &tab, "drop:Card two:0:uri=;").await,
+        "{}",
+        page_text(&port, &tab).await
+    );
+    port.shutdown().await;
+}
+
+const FORM_PAGE: &str = r#"<!doctype html><body style="margin:0">
+<input id="box" type="checkbox" value="keep"><input id="send" type="button" value="keep">
+<div class="CodeMirror"><textarea id="code" style="width:200px;height:60px"></textarea></div>
+<input id="mail" type="email" value="a@example.test"><input id="words" value="alpha beta">
+<p id="out">log:</p><script>
+code.addEventListener('keydown', (e) => { if (e.key === 'Enter') out.textContent += ' editor-enter'; });
+box.addEventListener('input', () => out.textContent += ' box-input');
+</script></body>"#;
+
+/// set_value refuses controls without a text value and types into code editors, whose textarea is only an input
+/// catcher. select_text refuses inputs without a text selection instead of losing the outcome.
+#[tokio::test]
+async fn set_value_and_select_text_refuse_what_holds_no_text() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(page(FORM_PAGE)).await;
+    let tab = open(&port, &server.url("/")).await;
+    for id in ["#box", "#send"] {
+        let set = json!({"op": "set_value", "target": selector(id), "text": "changed"});
+        assert_eq!(
+            refusal(run_op(&port, &tab, set).await),
+            "field_mismatch",
+            "{id}"
+        );
+    }
+    let typed = json!({"op": "set_value", "target": selector("#code"), "text": "one\ntwo"});
+    ok_parts(run_op(&port, &tab, typed).await);
+    assert!(read_until(&port, &tab, "editor-enter").await);
+    assert!(!page_text(&port, &tab).await.contains("box-input"));
+    let select =
+        |id: &str, text: &str| json!({"op": "select_text", "target": selector(id), "text": text});
+    assert_eq!(
+        refusal(run_op(&port, &tab, select("#mail", "example")).await),
+        "field_mismatch"
+    );
+    ok_parts(run_op(&port, &tab, select("#words", "beta")).await);
+    port.shutdown().await;
+}
+
+const CLOSED_PAGE: &str = r#"<!doctype html><body style="margin:0"><div id="host"></div><p id="out">log:</p><script>
+const root = document.getElementById('host').attachShadow({mode: 'closed'});
+root.innerHTML = '<select aria-label="Closed pick"><option value="a">Alpha</option><option value="b">Beta</option></select>'
+  + '<input type="checkbox" aria-label="Closed box"><input aria-label="Closed words" value="alpha beta">';
+root.querySelector('select').onchange = (e) => out.textContent += ' picked:' + e.target.value;
+root.querySelector('[type=checkbox]').onchange = (e) => out.textContent += ' box:' + e.target.checked;
+root.querySelector('[aria-label="Closed words"]').addEventListener('select', (e) => out.textContent += ' sel:' + e.target.selectionStart + '-' + e.target.selectionEnd);
+</script></body>"#;
+
+/// Elements of a closed shadow root take select, select_text and checked clicks like any other.
+#[tokio::test]
+async fn closed_shadow_controls_take_select_select_text_and_checked() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(page(CLOSED_PAGE)).await;
+    let tab = open(&port, &server.url("/")).await;
+    let pick = ref_to(&port, &tab, "Closed pick").await;
+    let boxed = ref_to(&port, &tab, "Closed box").await;
+    let words = ref_to(&port, &tab, "Closed words").await;
+    ok_parts(
+        run_op(
+            &port,
+            &tab,
+            json!({"op": "select", "target": pick, "label": "Beta"}),
+        )
+        .await,
+    );
+    ok_parts(
+        run_op(
+            &port,
+            &tab,
+            json!({"op": "select_text", "target": words, "text": "beta"}),
+        )
+        .await,
+    );
+    let check = json!({"op": "click", "target": boxed, "checked": true});
+    let (_, value) = ok_parts(run_op(&port, &tab, check.clone()).await);
+    let value = value.unwrap();
+    assert_eq!(
+        (&value["pressed"], &value["checked"]),
+        (&json!(true), &json!(true))
+    );
+    let (_, again) = ok_parts(run_op(&port, &tab, check).await);
+    assert_eq!(again.unwrap()["pressed"], json!(false));
+    for wanted in ["picked:b", "box:true", "sel:6-10"] {
+        assert!(read_until(&port, &tab, wanted).await, "{wanted}");
+    }
+    // A ref the last observation did not hand out stays closed.
+    let foreign = json!({"kind": "ref", "elementRef": {"backendNodeId": 1_000_000_001u64}});
+    let refused = json!({"op": "select", "target": foreign, "label": "Beta"});
+    assert_eq!(
+        refusal(run_op(&port, &tab, refused).await),
+        "field_mismatch"
+    );
+    port.shutdown().await;
+}
+
+const CHECKED_PAGE: &str = r#"<!doctype html><body style="margin:0">
+<input id="plain" type="checkbox"><input id="shy" type="checkbox"><input id="never" type="checkbox"><p id="out">log:</p><script>
+let shyClicks = 0, neverClicks = 0;
+shy.addEventListener('click', (e) => { if (++shyClicks === 1) e.preventDefault(); });
+never.addEventListener('click', (e) => { neverClicks++; e.preventDefault(); out.textContent = 'log: never:' + neverClicks; });
+</script></body>"#;
+
+/// A checked click answers the state it read back: untouched when it already matched, clicked a second time when the
+/// first click did not take, and a suspected no-op when the page keeps cancelling it.
+#[tokio::test]
+async fn a_checked_click_reads_its_state_back_and_retries_once() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(page(CHECKED_PAGE)).await;
+    let tab = open(&port, &server.url("/")).await;
+    let set = |id: &str, checked: bool| json!({"op": "click", "target": selector(id), "checked": checked});
+    for (id, checked, pressed) in [
+        ("#plain", false, false),
+        ("#plain", true, true),
+        ("#plain", true, false),
+        ("#shy", true, true),
+    ] {
+        let (_, value) = ok_parts(run_op(&port, &tab, set(id, checked)).await);
+        let value = value.unwrap_or_default();
+        assert_eq!(
+            (&value["pressed"], &value["checked"]),
+            (&json!(pressed), &json!(checked)),
+            "{id} {value}"
+        );
+        assert!(value.get("suspected_noop").is_none(), "{id} {value}");
+    }
+    let (_, value) = ok_parts(run_op(&port, &tab, set("#never", true)).await);
+    let value = value.unwrap();
+    assert_eq!(
+        (
+            &value["pressed"],
+            &value["checked"],
+            &value["suspected_noop"]
+        ),
+        (&json!(true), &json!(false), &json!(true)),
+        "{value}"
+    );
+    assert!(
+        read_until(&port, &tab, "never:2").await,
+        "one retry, no more"
+    );
+    port.shutdown().await;
+}
+
+const PIERCE_PAGE: &str = r#"<!doctype html><body style="margin:0"><div id="host"></div>
+<button class="twice" onclick="out.textContent+=' top'">Top</button>
+<iframe src="/frame" style="width:300px;height:120px"></iframe><p id="out">log:</p><script>
+const root = document.getElementById('host').attachShadow({mode: 'open'});
+root.innerHTML = '<button class="twice">Shadow twice</button><div id="deeper"></div>';
+root.querySelector('.twice').onclick = () => out.textContent += ' wrong';
+const inner = root.getElementById('deeper').attachShadow({mode: 'open'});
+inner.innerHTML = '<button id="deep">Deep</button>';
+inner.getElementById('deep').onclick = () => out.textContent += ' deep';
+</script></body>"#;
+
+/// A CSS selector finds an element of an open shadow root or a same-origin frame when the page itself has none.
+#[tokio::test]
+async fn a_selector_falls_back_to_open_shadow_roots_and_same_origin_frames() {
+    let Some(port) = port_or_skip() else { return };
+    let (_servers, address) = framed(
+        None,
+        PIERCE_PAGE,
+        r#"<body><button id="framed" onclick="parent.out.textContent+=' framed'">Framed</button></body>"#,
+    )
+    .await;
+    let tab = open(&port, &address).await;
+    for id in [".twice", "#deep", "#framed"] {
+        let click = json!({"op": "click", "target": selector(id), "timeoutMs": 5000});
+        ok_parts(run_op(&port, &tab, click).await);
+    }
+    assert!(
+        read_until(&port, &tab, "log: top deep framed").await,
+        "{}",
+        page_text(&port, &tab).await
+    );
+    assert_eq!(
+        refusal(run_op(&port, &tab, click_on("#nowhere")).await),
+        "field_mismatch"
+    );
+    assert_eq!(
+        refusal(run_op(&port, &tab, click_on("<<bad")).await),
+        "field_mismatch"
+    );
+    port.shutdown().await;
+}
+const WINDING_PAGE: &str = r#"<!doctype html><html style="scroll-behavior:smooth"><body style="margin:0;height:5000px">
+<p style="width:120px;margin:20px">Read <a id="wrapped" href="javascript:void 0" onclick="log.textContent+=' wrapped'">a link that wraps over several short lines of text</a> now</p>
+<div style="pointer-events:none;position:absolute;left:0;top:0;width:400px;height:400px"></div>
+<button id="icon" style="position:absolute;left:20px;top:250px;width:40px;height:40px" onclick="log.textContent+=' icon'"><svg width="24" height="24"><rect width="24" height="24"/></svg></button>
+<button id="far" style="position:absolute;left:20px;top:3000px" onclick="log.textContent+=' far'">Far</button>
+<div id="list" style="position:absolute;left:300px;top:200px;width:200px;height:120px;overflow:auto">
+<div style="position:sticky;top:0;height:40px;background:#eee">Head</div>
+<button id="row" style="display:block;margin-top:0;height:30px;width:100px" onclick="log.textContent+=' row'">Row</button><div style="height:900px"></div></div>
+<div id="from" draggable="true" style="position:absolute;left:20px;top:1500px;width:80px;height:40px;background:#cdf">Low card</div>
+<div id="to" style="position:absolute;left:300px;top:1800px;width:80px;height:40px;background:#eee">Low slot</div>
+<div id="log" style="position:fixed;right:0;bottom:0">log:</div><script>
+to.ondragover = (e) => e.preventDefault();
+to.ondrop = (e) => { e.preventDefault(); log.textContent += ' dropped:' + e.dataTransfer.getData('text/plain') + ';'; };
+from.ondragstart = (e) => e.dataTransfer.setData('text/plain', 'low');
+list.scrollTop = 20;
+</script></body></html>"#;
+
+/// Ordinary targets the hit test must let through: wrapped links, icons, a layer without pointer events, a page
+/// that scrolls smoothly, a row under its list's sticky head. A drag starts where the source is once both ends
+/// were scrolled.
+#[tokio::test]
+async fn ordinary_targets_still_take_clicks_and_drags_after_scrolling() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(page(WINDING_PAGE)).await;
+    let tab = open(&port, &server.url("/")).await;
+    for id in ["#wrapped", "#icon", "#row", "#far"] {
+        let clicked = run_op(&port, &tab, click_on(id)).await;
+        assert!(
+            matches!(clicked, ScreenTabOutcome::Ok { .. }),
+            "{id}: {clicked:?}"
+        );
+    }
+    let drag = json!({"op": "drag", "from": selector("#from"), "to": selector("#to")});
+    ok_parts(run_op(&port, &tab, drag).await);
+    assert!(
+        read_until(&port, &tab, "log: wrapped icon row far dropped:low;").await,
+        "{}",
+        page_text(&port, &tab).await
+    );
+    port.shutdown().await;
+}
+
+/// A selector reaches into a same-origin frame only when an observation shows that frame. A sign-in host's frames
+/// are withheld there.
+#[tokio::test]
+async fn a_selector_does_not_reach_into_a_frame_an_observation_withholds() {
+    let Some(port) = port_or_skip() else { return };
+    let (servers, _) = framed(
+        None,
+        r#"<body><iframe src="/frame"></iframe><p>Page</p></body>"#,
+        r#"<body><button id="inside">Inside</button></body>"#,
+    )
+    .await;
+    for (host, wanted) in [
+        ("app.localhost", None),
+        ("login.localhost", Some("field_mismatch")),
+    ] {
+        let tab = open(&port, &format!("http://{host}:{}/", servers[0].port)).await;
+        // Asked with evaluate: Chrome may count reading a frame's document as a side effect, which wait_for_function refuses.
+        let framed = json!({"op": "evaluate", "expression": "document.querySelector('iframe')?.contentDocument?.getElementById('inside') ? 'frame-loaded' : ''"});
+        let loaded = eventually(|| async {
+            let (_, value) = ok_parts(run_op(&port, &tab, framed.clone()).await);
+            value.is_some_and(|value| value.to_string().contains("frame-loaded"))
+        });
+        assert!(loaded.await, "{host}: the frame did not load");
+        let clicked = run_op(&port, &tab, click_on("#inside")).await;
+        match wanted {
+            None => drop(ok_parts(clicked)),
+            Some(reason) => assert_eq!(refusal(clicked), reason, "{host}"),
+        }
+    }
+    port.shutdown().await;
+}
+/// A closed shadow root's button is hit-tested too, against layers inside its root and over it.
+#[tokio::test]
+async fn a_covered_button_of_a_closed_shadow_root_is_refused() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(page(
+        r#"<!doctype html><body style="margin:0;height:3000px"><div id="host"></div><p id="out" style="position:fixed;bottom:0">log:</p><script>
+const root = document.getElementById('host').attachShadow({mode: 'closed'});
+root.innerHTML = '<button id="a" style="position:absolute;left:20px;top:20px;width:120px;height:40px">Shut inside</button>'
+ + '<i style="position:absolute;left:0;top:0;width:160px;height:80px;background:#ccc"></i>'
+ + '<button id="b" style="position:absolute;left:20px;top:200px;width:120px;height:40px">Shut free</button>'
+ + '<button id="c" style="position:absolute;left:20px;top:2000px;width:120px;height:40px">Shut far</button>';
+for (const id of ['a', 'b', 'c']) root.getElementById(id).onclick = () => out.textContent += ' ' + id;
+</script></body>"#,
+    ))
+    .await;
+    let tab = open(&port, &server.url("/")).await;
+    for (label, reason) in [
+        ("Shut inside", Some("occluded")),
+        ("Shut free", None),
+        ("Shut far", None),
+    ] {
+        let target = ref_to(&port, &tab, label).await;
+        let clicked = run_op(&port, &tab, json!({"op": "click", "target": target})).await;
+        match reason {
+            Some(reason) => assert_eq!(refusal(clicked), reason, "{label}"),
+            None => drop(ok_parts(clicked)),
+        }
+    }
+    assert!(read_until(&port, &tab, "log: b c").await);
+    port.shutdown().await;
+}
+/// What a checked click cannot read back it does not claim: a control that leads to another page says nothing about
+/// a control of that page with the same selector.
+#[tokio::test]
+async fn a_checked_click_that_leaves_the_page_reads_nothing_from_the_next_one() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(Arc::new(|path: &str| {
+        let body = if path == "/next" {
+            r#"<body><input id="box" type="checkbox" onclick="out.textContent='touched'"><p id="out">Next</p></body>"#
+        } else {
+            r#"<body><input id="box" type="checkbox" onclick="event.preventDefault(); location.href='/next'"></body>"#
+        };
+        ("text/html".to_owned(), Vec::new(), body.to_owned())
+    }))
+    .await;
+    let tab = open(&port, &server.url("/")).await;
+    let set = json!({"op": "click", "target": selector("#box"), "checked": true});
+    let (_, value) = ok_parts(run_op(&port, &tab, set).await);
+    let value = value.unwrap();
+    assert_eq!(value["pressed"], json!(true), "{value}");
+    assert!(
+        value.get("checked").is_none() && value.get("suspected_noop").is_none(),
+        "{value}"
+    );
+    assert!(read_until(&port, &tab, "Next").await);
+    port.shutdown().await;
+}
+
+/// A target without an area of its own, such as an anchor around floating content, gives the hit test nothing to
+/// judge: the click goes out as it always did.
+#[tokio::test]
+async fn a_target_without_an_area_is_not_called_covered() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(page(
+        r#"<body style="margin:0"><a id="flat" style="position:absolute;left:20px;top:100px;width:100px;height:0"></a>
+        <div style="position:absolute;left:0;top:50px;width:300px;height:100px;background:#ccc" onclick="this.textContent='sent'"></div>"#,
+    ))
+    .await;
+    let tab = open(&port, &server.url("/")).await;
+    ok_parts(run_op(&port, &tab, click_on("#flat")).await);
+    assert!(read_until(&port, &tab, "sent").await);
+    port.shutdown().await;
+}
+/// A browser with one drag source. It refuses to intercept drags, or reports one at the first move with the button
+/// down and then fails at dragOver.
+struct DragBrowser {
+    source: Value,
+    intercepts: bool,
+    browser: std::sync::OnceLock<std::sync::Weak<crate::direct_cdp::browser::Browser>>,
+    sent: std::sync::Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl CdpTransport for DragBrowser {
+    async fn call(
+        &self,
+        _target: &CdpTarget,
+        method: &str,
+        params: Value,
+        _deadline: Instant,
+    ) -> Result<Value, CdpError> {
+        let what = params["type"].as_str().unwrap_or(method).to_owned();
+        self.sent.lock().unwrap().push(what);
+        match method {
+            "Input.dispatchMouseEvent"
+                if self.intercepts && params["buttons"] == 1 && params["type"] == "mouseMoved" =>
+            {
+                let browser = self
+                    .browser
+                    .get()
+                    .and_then(std::sync::Weak::upgrade)
+                    .unwrap();
+                let data = json!({"items": [{"mimeType": "text/plain", "data": "card"}], "dragOperationsMask": 1});
+                handle_transport_event(
+                    &browser,
+                    TransportEvent::Cdp {
+                        target: CdpTarget::session("sess-1"),
+                        method: "Input.dragIntercepted".to_owned(),
+                        params: json!({"data": data}),
+                    },
+                );
+                Ok(json!({}))
+            }
+            "Input.dispatchDragEvent" if params["type"] == "dragOver" => Err(CdpError::Closed),
+            "Input.setInterceptDrags" if !self.intercepts => Err(CdpError::Protocol {
+                code: -32601,
+                message: "not found".to_owned(),
+            }),
+            "Page.createIsolatedWorld" => Ok(json!({"executionContextId": 9})),
+            "Runtime.callFunctionOn" => Ok(json!({"result": {"value": self.source}})),
+            _ => Ok(json!({})),
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        false
+    }
+
+    async fn close(&self) {}
+}
+
+/// Drags from one point to another in a page with that source; answers the outcome and what was sent.
+async fn drag_in(source: Value, intercepts: bool) -> (Value, Vec<String>) {
+    let transport = Arc::new(DragBrowser {
+        source,
+        intercepts,
+        browser: Default::default(),
+        sent: Default::default(),
+    });
+    let (browser, context, _events) = make_test_browser(transport.clone(), Vec::new()).await;
+    transport.browser.set(Arc::downgrade(&browser)).unwrap();
+    insert_tab(&browser, &context, "https://app.example/");
+    let handle = TabHandle {
+        browser,
+        tab_id: "tab-1".to_owned(),
+        session_id: "sess-1".to_owned(),
+        external_tab_id: None,
+        request_id: "req-1".to_owned(),
+        deadline: Instant::now() + std::time::Duration::from_secs(10),
+        frame: None,
+    };
+    let point = |x: i32| json!({"kind": "point", "point": {"x": x, "y": 10}});
+    let request = json!({"from": point(10), "to": point(200)});
+    let outcome = run(&handle, "drag", request.as_object().unwrap(), &[]).await;
+    let sent = transport.sent.lock().unwrap().clone();
+    (outcome, sent)
+}
+
+/// Without interception the browser would carry a source's links and files itself, selected text included, so no drag
+/// is started.
+#[tokio::test]
+async fn nothing_is_pressed_when_the_browser_cannot_intercept_drags() {
+    for source in [json!({"text": "card"}), Value::Null] {
+        let (outcome, sent) = drag_in(source.clone(), false).await;
+        assert_eq!(outcome, refused("unsupported_op"), "{source}");
+        assert!(!sent.iter().any(|m| m == "mousePressed"), "{sent:?}");
+    }
+}
+
+/// A drag that fails on its way to the drop is cancelled, and interception goes off after it.
+#[tokio::test]
+async fn an_intercepted_drag_that_never_drops_is_cancelled() {
+    let (outcome, sent) = drag_in(json!({"text": "card"}), true).await;
+    assert_eq!(outcome["kind"], "unknown");
+    let end = &sent[sent.len() - 3..];
+    assert_eq!(end, ["dragOver", "dragCancel", "Input.setInterceptDrags"]);
+}
+
+/// Drags inside a cross-origin frame are intercepted the same, whichever process the frame runs in.
+#[tokio::test]
+async fn a_drag_inside_a_cross_origin_frame_drops_without_links() {
+    let Some(port) = port_or_skip() else { return };
+    for cross_host in [Some("localhost"), None] {
+        let (_servers, address) = framed(
+            cross_host,
+            r#"<body style="margin:0"><iframe src="__CROSS__/frame" style="position:absolute;left:30px;top:30px;width:700px;height:400px"></iframe></body>"#,
+            DRAG_PAGE,
+        )
+        .await;
+        let tab = open(&port, &address).await;
+        let from = ref_to(&port, &tab, "Card one").await;
+        let to = ref_to(&port, &tab, "Slot").await;
+        ok_parts(run_op(&port, &tab, json!({"op": "drag", "from": from, "to": to})).await);
+        ref_to(&port, &tab, "drop:card-1:0:uri=;").await;
     }
     port.shutdown().await;
 }

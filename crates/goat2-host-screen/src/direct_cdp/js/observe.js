@@ -100,12 +100,85 @@
     return false;
   }
 
-  function isVisible(el, style) {
-    if (!style) return false;
-    if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") return false;
-    if (parseFloat(style.opacity || "1") === 0) return false;
-    if (el.hasAttribute("hidden")) return false;
-    return true;
+  // Nothing under such an element shows.
+  function isDisplayed(el, style) {
+    return Boolean(style) && style.display !== "none" && !el.hasAttribute("hidden");
+  }
+  // Only the element itself: a child can turn its own visibility back on.
+  function isHiddenSelf(style) {
+    return style.visibility === "hidden" || style.visibility === "collapse";
+  }
+  function isTransparent(style) {
+    return parseFloat(style.opacity || "1") === 0;
+  }
+  // Pages draw their own checkbox, picker or upload button and keep the native control transparent on top of it or
+  // behind its label: it is still what a person uses.
+  function isUsableTransparent(el, tag, style) {
+    if (tag !== "INPUT" && tag !== "SELECT" && tag !== "TEXTAREA") return false;
+    var type = tag === "INPUT" ? (el.getAttribute("type") || "text").toLowerCase() : "";
+    if (type === "file" || type === "checkbox" || type === "radio") return true;
+    var box = el.getBoundingClientRect();
+    if (style.pointerEvents !== "none" && box.width >= 1 && box.height >= 1) return true;
+    var labels = el.labels || [];
+    for (var i = 0; i < labels.length; i += 1) {
+      var labelStyle = frame.win.getComputedStyle(labels[i]);
+      var labelBox = labels[i].getBoundingClientRect();
+      if (
+        isDisplayed(labels[i], labelStyle) && !isHiddenSelf(labelStyle) && !isTransparent(labelStyle) &&
+        labelBox.width >= 1 && labelBox.height >= 1
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  var TEXTLESS_TAGS = { SCRIPT: true, STYLE: true, NOSCRIPT: true, TEMPLATE: true };
+  var FIELD_TAGS = { INPUT: true, TEXTAREA: true, SELECT: true };
+  // Longer than any name that is delivered.
+  var MAX_NAME_TEXT = 16384;
+  function squash(text) {
+    return String(text || "").replace(/\s+/g, " ").trim();
+  }
+  function rawText(node) {
+    return squash(node.textContent);
+  }
+  // Whether node is part of what a sensitive editor holds. Its parts that cannot be edited count too.
+  function isInSensitiveEditor(node) {
+    for (var up = node.parentElement; up; up = up.parentElement) {
+      if (up.isContentEditable !== true) continue;
+      var info = fieldInfo(up, frame.win.getComputedStyle(up));
+      if (info && info.sensitive) return true;
+    }
+    return false;
+  }
+  // The text a person sees in root, without what its fields hold. A label that is hidden as a whole still names what
+  // points at it, so everything in a hidden root counts.
+  function visibleText(root) {
+    var ofElement = root.nodeType === 1;
+    if (ofElement && (FIELD_TAGS[root.tagName.toUpperCase()] || root.isContentEditable === true)) return "";
+    var rootStyle = ofElement ? frame.win.getComputedStyle(root) : null;
+    var rootHidden = ofElement && (!isDisplayed(root, rootStyle) || isHiddenSelf(rootStyle));
+    var pieces = [];
+    var room = MAX_NAME_TEXT;
+    function add(node, shown, depth) {
+      for (var child = node.firstChild; child && room > 0; child = child.nextSibling) {
+        if (child.nodeType === 3) {
+          var piece = shown ? child.nodeValue || "" : "";
+          pieces.push(piece);
+          room -= piece.length;
+          continue;
+        }
+        if (child.nodeType !== 1 || depth > 256) continue;
+        var tag = child.tagName.toUpperCase();
+        if (TEXTLESS_TAGS[tag] || FIELD_TAGS[tag] || child.isContentEditable === true) continue;
+        var style = frame.win.getComputedStyle(child);
+        if (!rootHidden && !isDisplayed(child, style)) continue;
+        add(child, rootHidden || !isHiddenSelf(style), depth + 1);
+      }
+    }
+    add(root, true, 0);
+    return squash(pieces.join(""));
   }
 
   function directText(el) {
@@ -129,30 +202,32 @@
     return typeof frame.doc.getElementById === "function" ? frame.doc.getElementById(id) : null;
   }
 
-  function allLabelTextsForInput(el) {
+  // What aria-labelledby points at, or "".
+  function labelledByText(el, textOf) {
+    var ids = (el.getAttribute("aria-labelledby") || "").trim();
+    if (!ids) return "";
+    var texts = [];
+    ids.split(/\s+/).forEach(function (id) {
+      var ref = findInRoot(el, id);
+      var text = ref ? textOf(ref) : "";
+      if (text) texts.push(text);
+    });
+    return texts.join(" ");
+  }
+
+  function labelText(label) {
+    return isInSensitiveEditor(label) ? "" : visibleText(label);
+  }
+  // textOf reads one label: rawText to judge a field (a hidden word also tells what it holds), labelText to name it.
+  function allLabelTextsForInput(el, textOf) {
     var collected = [];
-    var aria = el.getAttribute("aria-label");
-    if (aria && aria.trim()) collected.push(aria.trim());
-    var labelledBy = el.getAttribute("aria-labelledby");
-    if (labelledBy) {
-      var ids = labelledBy.trim().split(/\s+/);
-      var texts = [];
-      for (var i = 0; i < ids.length; i += 1) {
-        var ref = findInRoot(el, ids[i]);
-        if (ref && ref.textContent) {
-          var t = ref.textContent.replace(/\s+/g, " ").trim();
-          if (t) texts.push(t);
-        }
-      }
-      if (texts.length > 0) collected.push(texts.join(" "));
+    function collect(text) {
+      if (text) collected.push(text);
     }
+    collect((el.getAttribute("aria-label") || "").trim());
+    collect(labelledByText(el, textOf));
     if (el.labels && el.labels.length > 0) {
-      var labelTexts = [];
-      for (var j = 0; j < el.labels.length; j += 1) {
-        var lt = (el.labels[j].textContent || "").replace(/\s+/g, " ").trim();
-        if (lt) labelTexts.push(lt);
-      }
-      if (labelTexts.length > 0) collected.push(labelTexts.join(" "));
+      collect(Array.from(el.labels, textOf).filter(Boolean).join(" "));
     }
     var elId = el.getAttribute("id");
     var rootNode = typeof el.getRootNode === "function" ? el.getRootNode() : frame.doc;
@@ -160,29 +235,31 @@
       try {
         var escapedId = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(elId) : elId.replace(/["\\]/g, "\\$&");
         var forLabel = rootNode.querySelector('label[for="' + escapedId + '"]') || (rootNode !== frame.doc && typeof frame.doc.querySelector === "function" ? frame.doc.querySelector('label[for="' + escapedId + '"]') : null);
-        if (forLabel && forLabel.textContent) {
-          var flt = forLabel.textContent.replace(/\s+/g, " ").trim();
-          if (flt) collected.push(flt);
-        }
+        if (forLabel) collect(textOf(forLabel));
       } catch (e) {}
     }
     if (typeof el.closest === "function") {
       var parentLabel = el.closest("label");
-      if (parentLabel && parentLabel.textContent) {
-        var plt = parentLabel.textContent.replace(/\s+/g, " ").trim();
-        if (plt) collected.push(plt);
-      }
+      if (parentLabel) collect(textOf(parentLabel));
     }
-    var placeholder = el.getAttribute("placeholder");
-    if (placeholder && placeholder.trim()) collected.push(placeholder.trim());
-    var title = el.getAttribute("title");
-    if (title && title.trim()) collected.push(title.trim());
+    collect((el.getAttribute("placeholder") || "").trim());
+    collect((el.getAttribute("title") || "").trim());
     return collected;
   }
 
   function labelForInput(el) {
-    var all = allLabelTextsForInput(el);
+    var all = allLabelTextsForInput(el, labelText);
     return all.length > 0 ? all[0] : "";
+  }
+
+  // The name of an element that is no field.
+  function nameOf(el, tag, role) {
+    var name = labelledByText(el, labelText) || (el.getAttribute("aria-label") || "").trim();
+    if (!name && tag === "IMG") name = (el.getAttribute("alt") || "").trim();
+    if (!name && (role === "button" || role === "link" || role === "heading")) {
+      name = visibleText(el) || (el.shadowRoot ? visibleText(el.shadowRoot) : "");
+    }
+    return name;
   }
 
   function computeRole(el) {
@@ -275,7 +352,7 @@
     var textSecurity = String(rawTextSecurity).trim().toLowerCase();
     var maskedByCss = textSecurity !== "" && textSecurity !== "none";
     var autocomplete = (tracker && typeof tracker.readAttr === "function" ? tracker.readAttr(el, "autocomplete") : el.getAttribute("autocomplete")) || "";
-    var associatedLabels = allLabelTextsForInput(el);
+    var associatedLabels = allLabelTextsForInput(el, rawText);
     var hints = [
       el.getAttribute("name") || "",
       el.getAttribute("id") || "",
@@ -321,6 +398,12 @@
     var exp = el.getAttribute("aria-expanded");
     if (exp === "true") states.push("expanded");
     else if (exp === "false") states.push("collapsed");
+    else {
+      var tag = el.tagName.toUpperCase();
+      var parent = tag === "SUMMARY" ? el.parentElement : null;
+      var details = tag === "DETAILS" ? el : parent && parent.tagName.toUpperCase() === "DETAILS" ? parent : null;
+      if (details) states.push(details.open === true ? "expanded" : "collapsed");
+    }
     if (el.getAttribute("aria-pressed") === "true") states.push("pressed");
     if (el.getAttribute("aria-selected") === "true") states.push("selected");
     if (el.readOnly === true || el.hasAttribute("readonly") || el.getAttribute("aria-readonly") === "true") states.push("readonly");
@@ -347,15 +430,72 @@
     return states;
   }
 
-  var maxElements = opts.maxElements || 4096;
-  // observe({ query }): the role part is matched here, so elements of other roles never leave the page.
-  // Name and text are matched only after secret redaction (tabExtraActions.ts filterObservedByQuery):
-  // matching raw page text here would tell a caller whether a redacted value contains a guess.
-  var query = opts && opts.query && typeof opts.query === "object" ? opts.query : null;
-  var qRole = query && typeof query.role === "string" && query.role.trim() ? query.role.trim().toLowerCase() : null;
-  function matchesQuery(entry) {
-    return qRole === null || String(entry.role || "").toLowerCase().indexOf(qRole) !== -1;
+  // Hit tests one walk may spend on finding covered elements. Past it, elements are left unmarked.
+  var hitTestsLeft = 2048;
+  function flatParent(node) {
+    return node.assignedSlot || node.parentNode || node.host || null;
   }
+  function hasBackground(style) {
+    if (style.backgroundImage && style.backgroundImage !== "none") return true;
+    var color = style.backgroundColor || "";
+    if (color === "" || color === "transparent") return false;
+    var alpha = /^rgba\(/.test(color) || color.indexOf("/") !== -1 ? /([\d.]+)%?\s*\)$/.exec(color) : null;
+    return !alpha || parseFloat(alpha[1]) > 0;
+  }
+  // A layer drawn over the page. A transparent one takes the click but hides nothing.
+  function isPaintedLayer(el, style) {
+    var tag = el.tagName.toUpperCase();
+    if (tag === "DIALOG" || tag === "IFRAME") return true;
+    var positioned = style.position === "fixed" || style.position === "absolute" || style.position === "sticky";
+    return positioned && (hasBackground(style) || el.getAttribute("aria-modal") === "true");
+  }
+  // Whether what is on top at a point of the frame's viewport hides the target there.
+  function isCoveredIn(at, target, x, y) {
+    var hit = at.doc.elementFromPoint(x, y);
+    for (var depth = 0; hit && hit.shadowRoot && depth < 32; depth += 1) {
+      var inside = hit.shadowRoot.elementFromPoint(x, y);
+      if (!inside || inside === hit) break;
+      hit = inside;
+    }
+    var around = new Set();
+    for (var up = target; up; up = flatParent(up)) around.add(up);
+    var painted = false;
+    for (var node = hit; node && !around.has(node); node = flatParent(node)) {
+      if (node.nodeType !== 1) continue;
+      if (node.tagName.toUpperCase() === "LABEL" && node.control === target) return false;
+      var style = at.win.getComputedStyle(node);
+      painted = !isTransparent(style) && (painted || isPaintedLayer(node, style));
+    }
+    return Boolean(node) && node !== target && painted;
+  }
+  // Whether painted layers hide every sampled point of the part of el that is in view, in its own document and in the
+  // documents around its frame.
+  function isOccluded(el, rect, style) {
+    if (style.pointerEvents === "none" || isTransparent(style) || el.closest("[inert]")) return false;
+    var left = Math.max(frame.x + rect.left * frame.scaleX, frame.clip.left);
+    var top = Math.max(frame.y + rect.top * frame.scaleY, frame.clip.top);
+    var right = Math.min(frame.x + rect.right * frame.scaleX, frame.clip.right);
+    var bottom = Math.min(frame.y + rect.bottom * frame.scaleY, frame.clip.bottom);
+    if (!(right - left >= 2 && bottom - top >= 2)) return false;
+    var points = [
+      [(left + right) / 2, (top + bottom) / 2],
+      [left + 1, top + 1], [right - 1, top + 1], [left + 1, bottom - 1], [right - 1, bottom - 1]
+    ];
+    return points.every(function (point) {
+      var target = el;
+      for (var at = frame; at; at = at.outer) {
+        if (hitTestsLeft <= 0) return false;
+        hitTestsLeft -= 1;
+        if (isCoveredIn(at, target, (point[0] - at.x) / at.scaleX, (point[1] - at.y) / at.scaleY)) return true;
+        target = at.host;
+      }
+      return false;
+    });
+  }
+
+  var maxElements = opts.maxElements || 4096;
+  // A query is not looked at here (ops.rs filter_observation_by_query): a secret split over elements is only
+  // recognised while all of them are there, and matching raw text would tell whether a hidden value holds the guess.
   function numberOpt(value, fallback) {
     return typeof value === "number" && isFinite(value) ? value : fallback;
   }
@@ -372,6 +512,9 @@
     scaleX: numberOpt(opts.scale, 1),
     scaleY: numberOpt(opts.scale, 1),
     clip: opts.clip || { left: 0, top: 0, right: window.innerWidth || 0, bottom: window.innerHeight || 0 },
+    // The document around this one and the iframe element that shows it there.
+    outer: null,
+    host: null,
     depth: 0
   };
   function tabBounds(rect) {
@@ -411,6 +554,8 @@
         right: Math.min(frame.clip.right, x + width),
         bottom: Math.min(frame.clip.bottom, y + height)
       },
+      outer: frame,
+      host: el,
       depth: frame.depth + 1
     };
   }
@@ -418,13 +563,16 @@
   var elements = [];
   var omittedCap = 0;
   var parentIds = new WeakMap();
+  // The name each delivered element has, by its id.
+  var namesById = new Map();
   var frames = [{ frameId: rootFrameId, parentFrameId: null, url: location.href }];
   var frameIndex = 1;
   // Frame ids inside a child-frame walk carry that frame's id, so they never repeat the tab's own.
   var framePrefix = rootFrameId === "main" ? "" : rootFrameId + "/";
+  // The last two are Chrome's own PDF viewer.
   var isPdf =
     (typeof document.contentType === "string" && /^application\/(?:x-)?pdf(?:\s*;|$)/i.test(document.contentType.trim())) ||
-    Boolean(document.querySelector('embed[type^="application/pdf" i], object[type^="application/pdf" i], embed[type^="application/x-pdf" i], object[type^="application/x-pdf" i]'));
+    Boolean(document.querySelector('embed[type^="application/pdf" i], object[type^="application/pdf" i], embed[type^="application/x-pdf" i], object[type^="application/x-pdf" i], embed[type="application/x-google-chrome-pdf" i], iframe[src^="chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/"]'));
 
   var root = document.body || document.documentElement;
   if (root) {
@@ -442,6 +590,8 @@
       return null;
     }
 
+    // inField: false, "editable" inside an editable element, or "closed" inside any other field. Nothing in a field is
+    // an element of its own.
     function walkComposed(node, parentId, inField, depth, fromSlot) {
       if (!node || depth > MAX_COMPOSED_DEPTH) return;
       if (visitedNodes.has(node)) return;
@@ -469,7 +619,6 @@
           text: slottedText
         };
         if (textBounds) textEntry.bounds = textBounds;
-        if (!matchesQuery(textEntry)) return;
         if (elements.length >= maxElements) {
           omittedCap += 1;
           return;
@@ -489,29 +638,30 @@
       if (node.nodeType !== 1) return;
       var current = node;
       var tag = current.tagName.toUpperCase();
-      if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEMPLATE") {
-        return;
-      }
+      if (TEXTLESS_TAGS[tag]) return;
 
       var style = frame.win.getComputedStyle(current);
-      if (!isVisible(current, style)) {
-        return;
-      }
+      if (!isDisplayed(current, style)) return;
+      if (isTransparent(style) && !isUsableTransparent(current, tag, style)) return;
+      var hiddenSelf = isHiddenSelf(style);
+      // The tools a page puts inside its editor are not part of the text.
+      if (inField === "editable" && current.isContentEditable === false) inField = false;
 
       if (tag === "SLOT" && typeof current.assignedNodes === "function") {
         var assigned = current.assignedNodes({ flatten: true });
         if (assigned && assigned.length > 0) {
           for (var ai = 0; ai < assigned.length; ai += 1) {
-            walkComposed(assigned[ai], parentId, inField, depth + 1, true);
+            walkComposed(assigned[ai], parentId, inField, depth + 1, !hiddenSelf);
           }
           return;
         }
         var fallbackKids = current.childNodes || [];
         for (var si = 0; si < fallbackKids.length; si += 1) {
-          walkComposed(fallbackKids[si], parentId, inField, depth + 1, true);
+          walkComposed(fallbackKids[si], parentId, inField, depth + 1, !hiddenSelf);
         }
         return;
       }
+      if (tag === "IFRAME" && hiddenSelf) return;
       var inner = null;
       if (tag === "IFRAME" && !skipInlineIframes) {
         var fid = framePrefix + "frame-" + frameIndex;
@@ -541,7 +691,7 @@
       }
 
       var role = computeRole(current);
-      var fInfo = fieldInfo(current, style);
+      var fInfo = inField ? null : fieldInfo(current, style);
       var hasShadow = Boolean(current.shadowRoot);
       var ownText = (fInfo || hasShadow) ? "" : directText(current);
       var isInteractive =
@@ -560,10 +710,14 @@
         current.tabIndex >= 0;
 
       var nextParentId = parentId;
-      var nextInField = inField || fInfo !== null;
+      var nextInField = inField;
+      if (fInfo) nextInField = fInfo.field.kind === "contenteditable" && !fInfo.sensitive ? "editable" : "closed";
+      // The words of a button or a link in a box of their own say nothing its name does not.
+      var repeatsParent =
+        !isInteractive && role === "generic" && ownText !== "" && namesById.get(composedParentId(current, parentId)) === ownText;
 
-      if (isInteractive || ownText) {
-        if (!query && elements.length >= maxElements) {
+      if (!inField && !hiddenSelf && !repeatsParent && (isInteractive || ownText)) {
+        if (elements.length >= maxElements) {
           omittedCap += 1;
         } else {
           var backendNodeId = getOrAssignId(current);
@@ -572,6 +726,7 @@
           var rect = current.getBoundingClientRect();
           var bounds = tabBounds(rect);
           var states = computeStates(current, rect, style);
+          if (isInteractive && states.indexOf("offscreen") === -1 && isOccluded(current, rect, style)) states.push("occluded");
 
           var entry = {
             frameId: frame.id,
@@ -593,40 +748,15 @@
               if (fieldLabel) entry.name = fieldLabel;
             }
           } else {
-            var name = (current.getAttribute("aria-label") || "").trim();
-            if (!name && tag === "IMG") name = (current.getAttribute("alt") || "").trim();
-            if (!name && (role === "button" || role === "link" || role === "heading")) {
-              var lightText = (current.textContent || "").replace(/\s+/g, " ").trim();
-              if (lightText) {
-                name = lightText;
-              } else if (hasShadow && current.shadowRoot) {
-                var srParts = [];
-                var srKids = current.shadowRoot.childNodes || [];
-                for (var sk = 0; sk < srKids.length; sk += 1) {
-                  var sn = srKids[sk];
-                  if (sn && sn.nodeType === 1) {
-                    var sTag = (sn.tagName || "").toUpperCase();
-                    if (sTag === "STYLE" || sTag === "SCRIPT") continue;
-                  }
-                  var st = sn && sn.textContent ? sn.textContent.replace(/\s+/g, " ").trim() : "";
-                  if (st) srParts.push(st);
-                }
-                name = srParts.join(" ").trim();
-              }
-            }
+            var name = nameOf(current, tag, role);
             if (name) entry.name = name;
             if (ownText && ownText !== name) entry.text = ownText;
             if (tag === "A" && current.href) entry.href = current.href;
           }
 
-          if (matchesQuery(entry)) {
-            if (elements.length >= maxElements) {
-              omittedCap += 1;
-            } else {
-              elements.push(entry);
-              nextParentId = backendNodeId;
-            }
-          }
+          elements.push(entry);
+          nextParentId = backendNodeId;
+          if (entry.name) namesById.set(backendNodeId, entry.name);
         }
       }
 

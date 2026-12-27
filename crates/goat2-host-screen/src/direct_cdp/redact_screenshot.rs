@@ -26,6 +26,8 @@ pub(crate) struct CollectedText {
     pub text: String,
     /// Where the run starts on screen (its first box, CSS px): left, top and line height.
     pub at: Option<(f64, f64, f64)>,
+    /// The page draws it as dots, so it says it is a secret.
+    pub masked_by_css: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -113,7 +115,7 @@ pub(crate) fn decide_screenshot_frame(
     let mask = frame
         .texts
         .iter()
-        .filter(|t| unsafe_text(&t.text, secrets))
+        .filter(|t| t.masked_by_css || unsafe_text(&t.text, secrets))
         .map(|t| t.index)
         .collect::<Vec<_>>();
     // A secret split across adjacent text runs (spans, inline nodes) is invisible to the per-run

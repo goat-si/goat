@@ -82,7 +82,9 @@ pub fn grok_launch_runtime_mode(policy: &RuntimePolicy) -> RuntimeMode {
 }
 
 /// v1 `grokAcpSpawnArgs` (acpSupport.ts:125-144): argv overrides Grok's config so Supervised cannot
-/// inherit always-approve; Grok has no auto-accept-edits launch mode, which asks like Supervised.
+/// inherit always-approve. Auto-accept-edits asks like Supervised, and GOAT's own policy answers for edits
+/// in the workspace: Grok 1.0.116 has `--permission-mode acceptEdits` but exits when `agent stdio` gets it
+/// ("only supported when the session runs on the daemon").
 pub fn grok_spawn_args(mode: RuntimeMode) -> Vec<&'static str> {
     match mode {
         RuntimeMode::Auto => vec!["--permission-mode", "auto", "agent", "stdio"],
@@ -345,6 +347,7 @@ impl AcpFlavor for Grok {
         c.threads.can_fork_from_turn = false;
         c.planning.emits_proposed_plan = true;
         c.tools.supports_mcp_tools = true;
+        c.approvals.approvals_can_originate_from_subagents = true;
         c.checkpointing.provider_can_read_conversation_snapshot = true;
         c.subagents.supports_subagents = true;
         c.subagents.exposes_subagent_thread_ids = true;
