@@ -31,7 +31,7 @@ Baseline `06c5e249e6` (2026-12-27). Paths are under `crates/goat2-host-service/s
   the host's own Pen identity in the fleet for up to 90 s before it reports the timeout.
 - An installer error, an unhealthy host and an upgrade keep their own failure.
 - A provider diagnosis that times out on a healthy, joined host does not fail the connection. The result keeps the diagnosis
-  as failed, with its error, so it is visible that the CLIs were not checked (review round 1).
+  as failed, with its error, in `prepare` (review round 1). JSON and MCP answers show it.
 - The 120 s limit itself is unchanged.
 
 ## Active Branches/SHAs
@@ -54,10 +54,14 @@ Baseline `06c5e249e6` (2026-12-27). Paths are under `crates/goat2-host-service/s
   Ready on a host with the real launcher installed.
 - Independent review (`gpt-6.1-terra`, xhigh), round 1: 0 P0, 1 P1. The P1 was the diagnosis timeout above, which the first
   version reported as a complete setup.
+- Round 2 on `3d5d8114c4`: 0 P0, 0 P1, 1 P2 (first open gap below).
+- `check:ratchets` on `3d5d8114c4`: pass, no limit raised. `check-discipline`: 0 findings.
 
 NOT RUN: a complete install and Pen join between two Windows machines. NOT RUN: macOS and Linux tests.
 
 ## Open Gaps
 
+- The Add a machine screen and the CLI's text output do not show a provider diagnosis that timed out on a connected machine.
+  Next step: a warning in `AddMachineSshTab.tsx` and in the `goat2-host-cli` output, with its translations.
 - A download that needs more than the 120 s limit and the 60 s health wait still reports the timeout, although the host may
   finish later. Adding the machine again then finds it. Next step: measure install times on slow links before changing the limit.
