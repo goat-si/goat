@@ -32,6 +32,4 @@ libc.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading"] }
 
 [dev-dependencies]
-# Go round trips (T1: identity --json, offline ls --json): scrub_host_runtime_env for the Go child.
-goat2-engine-api.workspace = true
 tempfile.workspace = true

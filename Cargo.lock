@@ -3872,7 +3872,6 @@ version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.4",
- "goat2-engine-api",
  "goat2-pen-proto",
  "libc",
  "serde",
