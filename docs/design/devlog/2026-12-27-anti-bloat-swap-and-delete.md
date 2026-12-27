@@ -55,7 +55,7 @@ The coordinator settled the open items after #7582 landed (`27d6b18c795`).
 | Tray residency: `trayResidency.ts`, `trayIcons.ts`, `residencyNotice.ts`, `MenuBarResidencyPrompts.tsx`, `residencyStore.ts`, the switch in Settings > General | The desktop app never offered the bridge, so the switch could not appear | deleted with 39 texts in nine languages; `residencyQuit` stays, the startup error dialog uses it |
 | `HomeOfflineDockPrompt.tsx` | no caller | deleted |
 | `wsBridgeAuth.ts` in the Chrome extension | the extension talks only through native messaging | deleted; the URL guard tests from the same file stay |
-| Expired Discord and Telegram dedup keys | nothing removed them until the connection was deleted, so the tables only grew | fixed: removed every 128 dedup writes, as Slack does, on a counter of their own |
+| Expired Discord and Telegram dedup keys | nothing removed them until the connection was deleted, so the tables only grew | fixed: removed every 128 dedup writes, as Slack does, on a counter of their own and at most 1,000 at a time |
 | `keychain_write.rs` | the vault writes through `keyring_macos.rs`, under a new random name for each key, so a failed write cannot lose a key in use | deleted |
 | `with_bridge_unbinder`, `consume_approved_draft_send_atomic`, `with_redact_rects` and six more helpers | shipped code does the job another way | deleted |
 | `consume_install_receipt_atomic` | an install receipt only lets an untrusted turn ask again; activating a connector always needs its own approval | deleted, and the comment that called receipts single-use is corrected |

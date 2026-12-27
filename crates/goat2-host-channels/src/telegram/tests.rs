@@ -893,3 +893,35 @@ fn expired_dedup_keys_are_removed_while_new_ones_arrive() {
     assert!(kept("2"), "an update inside its 24 hours stays");
     assert!(kept("100"));
 }
+
+/// The first clean-up of an old store may find years of keys: it deletes a bounded part and the next ones go on.
+#[test]
+fn a_large_backlog_of_expired_dedup_keys_is_removed_in_parts() {
+    let store = crate::telegram::TelegramConfigStore::open_in_memory().unwrap();
+    store
+        .lock()
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1500)
+             INSERT INTO telegram_dedup_keys SELECT 'conn', 'old', 'old-' || i, 0, 1 FROM n;",
+        )
+        .unwrap();
+    let expired = || -> i64 {
+        store
+            .lock()
+            .query_row(
+                "SELECT COUNT(*) FROM telegram_dedup_keys WHERE key_kind = 'old'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    let write = |from: i64| {
+        for i in from..from + 128 {
+            store.record_dedup_keys("conn", [i], None, 10_000).unwrap();
+        }
+    };
+    write(0);
+    assert_eq!(expired(), 500, "one clean-up deletes at most its limit");
+    write(1_000);
+    assert_eq!(expired(), 0, "the next one finishes the backlog");
+}
