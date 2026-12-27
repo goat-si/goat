@@ -24,6 +24,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
     private var remoteGateFlagsByEnv: [String: MobileWireRemoteCommandGateFlags] = [:]
     private var authoritativeGateStatusEnvs: Set<String> = []
     private var cloudAgentsEnvs: Set<String> = []
+    private var projectServersEnvs: Set<String> = []
     private var remoteSubCapsByEnv: [String: MobileWireRemoteSubscriptionCapabilities] = [:]
     private var providerAccountsByEnv: [String: [ProviderCatalogAccount]] = [:]
     private var accountSettingsByEnv: [String: ProviderAccountSettings] = [:]
@@ -58,6 +59,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             remoteGateFlagsByEnv.removeValue(forKey: environmentID)
             authoritativeGateStatusEnvs.remove(environmentID)
             cloudAgentsEnvs.remove(environmentID)
+            projectServersEnvs.remove(environmentID)
             remoteSubCapsByEnv.removeValue(forKey: environmentID)
             providerAccountsByEnv.removeValue(forKey: environmentID)
             accountSettingsByEnv.removeValue(forKey: environmentID)
@@ -138,18 +140,26 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         let hasExplicitFalseGate = Self.remoteGateWireKeys.contains { MobileWireRoutingBridge.exactJSONBool(root[$0]) == false }
         let isAuthoritative = isFullHostStatus || hasExplicitFalseGate
         let runsCloudAgents = CloudAgentsRules.core.isAvailable(json)
-        let hasCloudAgentsNews: Bool = lock.withLock {
+        let runsProjectServers = ProjectServersRules.core.isAvailable(json)
+        let (hasCloudAgentsNews, hasProjectServersNews): (Bool, Bool) = lock.withLock {
             let ran = cloudAgentsEnvs.contains(environmentID)
+            let hadServers = projectServersEnvs.contains(environmentID)
             if isAuthoritative || runsCloudAgents {
                 if runsCloudAgents { cloudAgentsEnvs.insert(environmentID) } else { cloudAgentsEnvs.remove(environmentID) }
+            }
+            if isAuthoritative || runsProjectServers {
+                if runsProjectServers { projectServersEnvs.insert(environmentID) } else { projectServersEnvs.remove(environmentID) }
             }
             if let parsedGates { remoteGateFlagsByEnv[environmentID] = parsedGates }
             if isAuthoritative { authoritativeGateStatusEnvs.insert(environmentID) }
             if let parsedSubCaps { remoteSubCapsByEnv[environmentID] = parsedSubCaps }
-            return ran != cloudAgentsEnvs.contains(environmentID)
+            return (ran != cloudAgentsEnvs.contains(environmentID), hadServers != projectServersEnvs.contains(environmentID))
         }
         if hasCloudAgentsNews {
             DispatchQueue.main.async { NotificationCenter.default.post(name: .goatCloudAgentsDidChange, object: environmentID) }
+        }
+        if hasProjectServersNews {
+            DispatchQueue.main.async { NotificationCenter.default.post(name: .goatProjectServersDidChange, object: environmentID) }
         }
     }
 
@@ -160,6 +170,11 @@ final class LiveHostCatalogStore: @unchecked Sendable {
     /// This machine starts cloud agents with its own accounts (`host_status.cloudAgents`).
     func runsCloudAgents(environmentID: String) -> Bool {
         lock.withLock { cloudAgentsEnvs.contains(environmentID) }
+    }
+
+    /// This machine keeps local servers for projects (`host_status.projectServers`, as the shared core reads it).
+    func runsProjectServers(environmentID: String) -> Bool {
+        lock.withLock { projectServersEnvs.contains(environmentID) }
     }
 
     /// Returns the unmodified fail-closed R-19A gate flags parsed from `host_status` whenever an

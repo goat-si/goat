@@ -1,0 +1,951 @@
+{
+  "about": "Shared cases for project servers on a phone. Rust, Swift and Kotlin read this file. The rules are in crates/goat2-client-core/src/domains/project_servers.",
+  "available": [
+    {
+      "status": {
+        "type": "host_status",
+        "projectServers": true
+      },
+      "expect": true
+    },
+    {
+      "status": {
+        "type": "host_status"
+      },
+      "expect": false
+    },
+    {
+      "status": {
+        "type": "host_status",
+        "projectServers": "true"
+      },
+      "expect": false
+    }
+  ],
+  "requests": [
+    {
+      "step": {
+        "kind": "list",
+        "projectId": "prj_1"
+      },
+      "expect": {
+        "data": {
+          "method": "project_server_list",
+          "params": {
+            "projectId": "prj_1"
+          }
+        }
+      }
+    },
+    {
+      "step": {
+        "kind": "logs",
+        "serverId": "srv_web"
+      },
+      "expect": {
+        "data": {
+          "method": "project_server_logs",
+          "params": {
+            "serverId": "srv_web"
+          }
+        }
+      }
+    },
+    {
+      "step": {
+        "kind": "logs",
+        "serverId": "srv_crash"
+      },
+      "expect": {
+        "data": {
+          "method": "project_server_logs",
+          "params": {
+            "serverId": "srv_crash"
+          }
+        }
+      }
+    },
+    {
+      "step": {
+        "kind": "act",
+        "serverId": "srv_web",
+        "action": "open"
+      },
+      "expect": {
+        "data": {
+          "method": "project_server_action",
+          "params": {
+            "serverId": "srv_web",
+            "action": "open"
+          }
+        }
+      }
+    },
+    {
+      "step": {
+        "kind": "act",
+        "serverId": "srv_web",
+        "action": "restart"
+      },
+      "expect": {
+        "data": {
+          "method": "project_server_action",
+          "params": {
+            "serverId": "srv_web",
+            "action": "restart"
+          }
+        }
+      }
+    },
+    {
+      "step": {
+        "kind": "act",
+        "serverId": "srv_web",
+        "action": "stop"
+      },
+      "expect": {
+        "data": {
+          "method": "project_server_action",
+          "params": {
+            "serverId": "srv_web",
+            "action": "stop"
+          }
+        }
+      }
+    },
+    {
+      "step": {
+        "kind": "act",
+        "serverId": "srv_web",
+        "action": "remove"
+      },
+      "expect": {
+        "data": {
+          "method": "project_server_action",
+          "params": {
+            "serverId": "srv_web",
+            "action": "remove"
+          }
+        }
+      }
+    },
+    {
+      "step": {
+        "kind": "keep",
+        "serverId": "srv_web",
+        "keepRunning": true
+      },
+      "expect": {
+        "data": {
+          "method": "project_server_set_keep_running",
+          "params": {
+            "serverId": "srv_web",
+            "keepRunning": true
+          }
+        }
+      }
+    },
+    {
+      "step": {
+        "kind": "keep",
+        "serverId": "srv_web",
+        "keepRunning": false
+      },
+      "expect": {
+        "data": {
+          "method": "project_server_set_keep_running",
+          "params": {
+            "serverId": "srv_web",
+            "keepRunning": false
+          }
+        }
+      }
+    },
+    {
+      "step": {
+        "kind": "stop_all",
+        "projectId": "prj_1"
+      },
+      "expect": {
+        "data": {
+          "method": "project_server_stop_all",
+          "params": {
+            "projectId": "prj_1"
+          }
+        }
+      }
+    },
+    {
+      "step": {
+        "kind": "stop_all"
+      },
+      "expect": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "step": {
+        "kind": "list",
+        "projectId": " "
+      },
+      "expect": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "step": {
+        "kind": "logs",
+        "serverId": ""
+      },
+      "expect": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "step": {
+        "kind": "act",
+        "serverId": "srv_web",
+        "action": "start"
+      },
+      "expect": {
+        "error": "invalid_request"
+      }
+    },
+    {
+      "step": {
+        "kind": "keep",
+        "serverId": "srv_web"
+      },
+      "expect": {
+        "error": "invalid_request"
+      }
+    }
+  ],
+  "projections": [
+    {
+      "name": "every status",
+      "access": {
+        "canOperate": true,
+        "canWriteSettings": true
+      },
+      "reply": {
+        "servers": [
+          {
+            "serverId": "srv_web",
+            "projectId": "prj_1",
+            "name": "web",
+            "url": "http://127.0.0.1:19001/",
+            "status": "running",
+            "command": "npm run dev",
+            "cwd": "/work/app",
+            "port": 19001,
+            "keepRunning": false,
+            "lastUsedAtMs": 1798343938315,
+            "rssBytes": 104857600
+          },
+          {
+            "serverId": "srv_start",
+            "projectId": "prj_1",
+            "name": "api",
+            "url": "http://localhost:19002/",
+            "status": "starting",
+            "command": "npm run dev",
+            "cwd": "/work/app",
+            "port": 19002,
+            "keepRunning": false,
+            "lastUsedAtMs": 1798343938315
+          },
+          {
+            "serverId": "srv_kept",
+            "projectId": "prj_1",
+            "name": "docs",
+            "url": "http://127.0.0.1:19001/",
+            "status": "running",
+            "command": "npm run dev",
+            "cwd": "/work/app",
+            "port": 19001,
+            "keepRunning": true,
+            "lastUsedAtMs": 1798343938315
+          },
+          {
+            "serverId": "srv_crash",
+            "projectId": "prj_1",
+            "name": "worker",
+            "url": "http://127.0.0.1:19001/",
+            "status": "crashed",
+            "command": "npm run dev",
+            "cwd": "/work/app",
+            "port": 19001,
+            "keepRunning": false,
+            "lastUsedAtMs": 1798343938315,
+            "exitCode": 3,
+            "exitReason": "exited"
+          },
+          {
+            "serverId": "srv_idle",
+            "projectId": "prj_1",
+            "name": "storybook",
+            "url": "http://127.0.0.1:19001/",
+            "status": "stopped",
+            "command": "npm run dev",
+            "cwd": "/work/app",
+            "port": 19001,
+            "keepRunning": false,
+            "lastUsedAtMs": 1798343938315,
+            "exitReason": "idle_timeout"
+          },
+          {
+            "serverId": "srv_stop",
+            "projectId": "prj_1",
+            "name": "old",
+            "url": "http://127.0.0.1:19001/",
+            "status": "stopped",
+            "command": "npm run dev",
+            "cwd": "/work/app",
+            "port": 19001,
+            "keepRunning": false,
+            "lastUsedAtMs": 1798343938315,
+            "exitReason": "stopped"
+          }
+        ]
+      },
+      "expect": {
+        "data": {
+          "servers": [
+            {
+              "id": "srv_web",
+              "name": "web",
+              "url": "http://127.0.0.1:19001/",
+              "address": "127.0.0.1:19001",
+              "status": "running",
+              "tone": "live",
+              "command": "npm run dev",
+              "cwd": "/work/app",
+              "keepRunning": false,
+              "actions": [
+                {
+                  "action": "open",
+                  "available": true
+                },
+                {
+                  "action": "restart",
+                  "available": true
+                },
+                {
+                  "action": "stop",
+                  "available": true
+                },
+                {
+                  "action": "remove",
+                  "available": true,
+                  "confirm": "stops_and_removes"
+                }
+              ],
+              "canKeep": true,
+              "memoryMib": 100
+            },
+            {
+              "id": "srv_start",
+              "name": "api",
+              "url": "http://localhost:19002/",
+              "address": "localhost:19002",
+              "status": "starting",
+              "tone": "busy",
+              "command": "npm run dev",
+              "cwd": "/work/app",
+              "keepRunning": false,
+              "actions": [
+                {
+                  "action": "open",
+                  "available": true
+                },
+                {
+                  "action": "restart",
+                  "available": true
+                },
+                {
+                  "action": "stop",
+                  "available": true
+                },
+                {
+                  "action": "remove",
+                  "available": true,
+                  "confirm": "stops_and_removes"
+                }
+              ],
+              "canKeep": true
+            },
+            {
+              "id": "srv_kept",
+              "name": "docs",
+              "url": "http://127.0.0.1:19001/",
+              "address": "127.0.0.1:19001",
+              "status": "running",
+              "tone": "live",
+              "command": "npm run dev",
+              "cwd": "/work/app",
+              "keepRunning": true,
+              "actions": [
+                {
+                  "action": "open",
+                  "available": false
+                },
+                {
+                  "action": "restart",
+                  "available": true
+                },
+                {
+                  "action": "stop",
+                  "available": true
+                },
+                {
+                  "action": "remove",
+                  "available": true,
+                  "confirm": "stops_and_removes"
+                }
+              ],
+              "canKeep": true
+            },
+            {
+              "id": "srv_crash",
+              "name": "worker",
+              "url": "http://127.0.0.1:19001/",
+              "address": "127.0.0.1:19001",
+              "status": "crashed",
+              "tone": "failed",
+              "command": "npm run dev",
+              "cwd": "/work/app",
+              "keepRunning": false,
+              "actions": [
+                {
+                  "action": "open",
+                  "available": false
+                },
+                {
+                  "action": "restart",
+                  "available": true
+                },
+                {
+                  "action": "stop",
+                  "available": false
+                },
+                {
+                  "action": "remove",
+                  "available": true,
+                  "confirm": "removes"
+                }
+              ],
+              "canKeep": true,
+              "reason": "exited",
+              "exitCode": 3
+            },
+            {
+              "id": "srv_idle",
+              "name": "storybook",
+              "url": "http://127.0.0.1:19001/",
+              "address": "127.0.0.1:19001",
+              "status": "stopped",
+              "tone": "quiet",
+              "command": "npm run dev",
+              "cwd": "/work/app",
+              "keepRunning": false,
+              "actions": [
+                {
+                  "action": "open",
+                  "available": false
+                },
+                {
+                  "action": "restart",
+                  "available": true
+                },
+                {
+                  "action": "stop",
+                  "available": false
+                },
+                {
+                  "action": "remove",
+                  "available": true,
+                  "confirm": "removes"
+                }
+              ],
+              "canKeep": true,
+              "reason": "idle_timeout"
+            },
+            {
+              "id": "srv_stop",
+              "name": "old",
+              "url": "http://127.0.0.1:19001/",
+              "address": "127.0.0.1:19001",
+              "status": "stopped",
+              "tone": "quiet",
+              "command": "npm run dev",
+              "cwd": "/work/app",
+              "keepRunning": false,
+              "actions": [
+                {
+                  "action": "open",
+                  "available": false
+                },
+                {
+                  "action": "restart",
+                  "available": true
+                },
+                {
+                  "action": "stop",
+                  "available": false
+                },
+                {
+                  "action": "remove",
+                  "available": true,
+                  "confirm": "removes"
+                }
+              ],
+              "canKeep": true
+            }
+          ],
+          "active": 3,
+          "canStopAll": true,
+          "readOnly": false
+        }
+      }
+    },
+    {
+      "name": "no servers",
+      "access": {
+        "canOperate": true,
+        "canWriteSettings": true
+      },
+      "reply": {
+        "servers": []
+      },
+      "expect": {
+        "data": {
+          "servers": [],
+          "active": 0,
+          "canStopAll": false,
+          "readOnly": false
+        }
+      }
+    },
+    {
+      "name": "a phone that may only read",
+      "access": {
+        "canOperate": false,
+        "canWriteSettings": true
+      },
+      "reply": {
+        "servers": [
+          {
+            "serverId": "srv_web",
+            "projectId": "prj_1",
+            "name": "web",
+            "url": "http://127.0.0.1:19001/",
+            "status": "running",
+            "command": "npm run dev",
+            "cwd": "/work/app",
+            "port": 19001,
+            "keepRunning": false,
+            "lastUsedAtMs": 1798343938315
+          }
+        ]
+      },
+      "expect": {
+        "data": {
+          "servers": [
+            {
+              "id": "srv_web",
+              "name": "web",
+              "url": "http://127.0.0.1:19001/",
+              "address": "127.0.0.1:19001",
+              "status": "running",
+              "tone": "live",
+              "command": "npm run dev",
+              "cwd": "/work/app",
+              "keepRunning": false,
+              "actions": [
+                {
+                  "action": "open",
+                  "available": false
+                },
+                {
+                  "action": "restart",
+                  "available": false
+                },
+                {
+                  "action": "stop",
+                  "available": false
+                },
+                {
+                  "action": "remove",
+                  "available": false,
+                  "confirm": "stops_and_removes"
+                }
+              ],
+              "canKeep": false
+            }
+          ],
+          "active": 1,
+          "canStopAll": false,
+          "readOnly": true
+        }
+      }
+    },
+    {
+      "name": "keeping one on also needs settings:write",
+      "access": {
+        "canOperate": true,
+        "canWriteSettings": false
+      },
+      "reply": {
+        "servers": [
+          {
+            "serverId": "srv_web",
+            "projectId": "prj_1",
+            "name": "web",
+            "url": "http://127.0.0.1:19001/",
+            "status": "running",
+            "command": "npm run dev",
+            "cwd": "/work/app",
+            "port": 19001,
+            "keepRunning": false,
+            "lastUsedAtMs": 1798343938315
+          }
+        ]
+      },
+      "expect": {
+        "data": {
+          "servers": [
+            {
+              "id": "srv_web",
+              "name": "web",
+              "url": "http://127.0.0.1:19001/",
+              "address": "127.0.0.1:19001",
+              "status": "running",
+              "tone": "live",
+              "command": "npm run dev",
+              "cwd": "/work/app",
+              "keepRunning": false,
+              "actions": [
+                {
+                  "action": "open",
+                  "available": true
+                },
+                {
+                  "action": "restart",
+                  "available": true
+                },
+                {
+                  "action": "stop",
+                  "available": true
+                },
+                {
+                  "action": "remove",
+                  "available": true,
+                  "confirm": "stops_and_removes"
+                }
+              ],
+              "canKeep": false
+            }
+          ],
+          "active": 1,
+          "canStopAll": true,
+          "readOnly": false
+        }
+      }
+    },
+    {
+      "name": "a newer computer's status and reason",
+      "access": {
+        "canOperate": true,
+        "canWriteSettings": true
+      },
+      "reply": {
+        "servers": [
+          {
+            "serverId": "srv_web",
+            "projectId": "prj_1",
+            "name": "web",
+            "url": "http://127.0.0.1:19001/",
+            "status": "paused",
+            "command": "npm run dev",
+            "cwd": "/work/app",
+            "port": 19001,
+            "keepRunning": false,
+            "lastUsedAtMs": 1798343938315,
+            "exitReason": "moon_phase",
+            "later": 1
+          }
+        ]
+      },
+      "expect": {
+        "data": {
+          "servers": [
+            {
+              "id": "srv_web",
+              "name": "web",
+              "url": "http://127.0.0.1:19001/",
+              "address": "127.0.0.1:19001",
+              "status": "unknown",
+              "tone": "quiet",
+              "command": "npm run dev",
+              "cwd": "/work/app",
+              "keepRunning": false,
+              "actions": [
+                {
+                  "action": "open",
+                  "available": false
+                },
+                {
+                  "action": "restart",
+                  "available": false
+                },
+                {
+                  "action": "stop",
+                  "available": false
+                },
+                {
+                  "action": "remove",
+                  "available": true,
+                  "confirm": "stops_and_removes"
+                }
+              ],
+              "canKeep": true,
+              "reason": "other"
+            }
+          ],
+          "active": 0,
+          "canStopAll": false,
+          "readOnly": false
+        }
+      }
+    },
+    {
+      "name": "an address that is not on the computer itself is not shown",
+      "access": {
+        "canOperate": true,
+        "canWriteSettings": true
+      },
+      "reply": {
+        "servers": [
+          {
+            "serverId": "srv_web",
+            "projectId": "prj_1",
+            "name": "web",
+            "url": "https://example.com:19001/",
+            "status": "running",
+            "command": "npm run dev",
+            "cwd": "/work/app",
+            "port": 19001,
+            "keepRunning": false,
+            "lastUsedAtMs": 1798343938315
+          }
+        ]
+      },
+      "expect": {
+        "data": {
+          "servers": [
+            {
+              "id": "srv_web",
+              "name": "web",
+              "status": "running",
+              "tone": "live",
+              "command": "npm run dev",
+              "cwd": "/work/app",
+              "keepRunning": false,
+              "actions": [
+                {
+                  "action": "open",
+                  "available": true
+                },
+                {
+                  "action": "restart",
+                  "available": true
+                },
+                {
+                  "action": "stop",
+                  "available": true
+                },
+                {
+                  "action": "remove",
+                  "available": true,
+                  "confirm": "stops_and_removes"
+                }
+              ],
+              "canKeep": true
+            }
+          ],
+          "active": 1,
+          "canStopAll": true,
+          "readOnly": false
+        }
+      }
+    },
+    {
+      "name": "no reply",
+      "access": {
+        "canOperate": true,
+        "canWriteSettings": true
+      },
+      "reply": {},
+      "expect": {
+        "error": "invalid_reply"
+      }
+    }
+  ],
+  "logs": [
+    {
+      "name": "plain",
+      "reply": {
+        "servers": [
+          {
+            "serverId": "srv_web",
+            "projectId": "prj_1",
+            "name": "web",
+            "url": "http://127.0.0.1:19001/",
+            "status": "running",
+            "command": "npm run dev",
+            "cwd": "/work/app",
+            "port": 19001,
+            "keepRunning": false,
+            "lastUsedAtMs": 1798343938315
+          }
+        ],
+        "logs": "ready\nGET /\n"
+      },
+      "expect": {
+        "data": {
+          "text": "ready\nGET /",
+          "isCut": false
+        }
+      }
+    },
+    {
+      "name": "terminal colors, titles and progress",
+      "reply": {
+        "servers": [
+          {
+            "serverId": "srv_web",
+            "projectId": "prj_1",
+            "name": "web",
+            "url": "http://127.0.0.1:19001/",
+            "status": "running",
+            "command": "npm run dev",
+            "cwd": "/work/app",
+            "port": 19001,
+            "keepRunning": false,
+            "lastUsedAtMs": 1798343938315
+          }
+        ],
+        "logs": "\u001b]0;dev\u0007\u001b[1;32mready\u001b[0m\r\n10%\r55%\r100%\nab\bc\u0000\u001b(B\ttab"
+      },
+      "expect": {
+        "data": {
+          "text": "ready\n100%\nac\ttab",
+          "isCut": false
+        }
+      }
+    },
+    {
+      "name": "nothing yet",
+      "reply": {
+        "servers": [
+          {
+            "serverId": "srv_web",
+            "projectId": "prj_1",
+            "name": "web",
+            "url": "http://127.0.0.1:19001/",
+            "status": "running",
+            "command": "npm run dev",
+            "cwd": "/work/app",
+            "port": 19001,
+            "keepRunning": false,
+            "lastUsedAtMs": 1798343938315
+          }
+        ],
+        "logs": ""
+      },
+      "expect": {
+        "data": {
+          "text": "",
+          "isCut": false
+        }
+      }
+    },
+    {
+      "name": "no logs in the reply",
+      "reply": {
+        "servers": [
+          {
+            "serverId": "srv_web",
+            "projectId": "prj_1",
+            "name": "web",
+            "url": "http://127.0.0.1:19001/",
+            "status": "running",
+            "command": "npm run dev",
+            "cwd": "/work/app",
+            "port": 19001,
+            "keepRunning": false,
+            "lastUsedAtMs": 1798343938315
+          }
+        ]
+      },
+      "expect": {
+        "error": "invalid_reply"
+      }
+    }
+  ],
+  "failures": [
+    {
+      "code": null,
+      "expect": "unsure"
+    },
+    {
+      "code": "outcome_unknown",
+      "expect": "unsure"
+    },
+    {
+      "code": "unknown_outcome",
+      "expect": "unsure"
+    },
+    {
+      "code": "timeout",
+      "expect": "unsure"
+    },
+    {
+      "code": "internal",
+      "expect": "unsure"
+    },
+    {
+      "code": "unavailable",
+      "expect": "unsure"
+    },
+    {
+      "code": "permission_denied",
+      "expect": "not_allowed"
+    },
+    {
+      "code": "not_found",
+      "expect": "gone"
+    },
+    {
+      "code": "failed_precondition",
+      "expect": "refused"
+    },
+    {
+      "code": "resource_exhausted",
+      "expect": "refused"
+    },
+    {
+      "code": "invalid_request",
+      "expect": "refused"
+    },
+    {
+      "code": "unauthenticated",
+      "expect": "refused"
+    },
+    {
+      "code": "conflict",
+      "expect": "refused"
+    }
+  ]
+}

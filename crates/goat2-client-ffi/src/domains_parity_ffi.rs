@@ -20,6 +20,7 @@ mod media_studio;
 mod media_studio_types;
 mod memory;
 mod notes;
+mod project_servers;
 mod settings_suite;
 pub mod usage_queue;
 mod wake;

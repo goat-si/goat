@@ -9,6 +9,7 @@ public struct SettingsProjectOverviewPage: View {
     @State private var confirmRemovalInFlight = false
     @State private var editSheet: SettingsProjectEditSheet?
     @State private var editRemoval: SettingsProjectEditRemoval?
+    @State private var servers = ProjectServersPageModel()
 
     init(model: SettingsProjectOverviewModel, scopeMenu: SettingsPageScopeSource) {
         self.model = model
@@ -79,6 +80,7 @@ public struct SettingsProjectOverviewPage: View {
         }
         .task(id: model.editableMembers.map(\.id)) { await model.editing.load(model.editableMembers) }
         .modifier(SettingsProjectEditPresentation(model: model, sheet: $editSheet, removal: $editRemoval))
+        .modifier(ProjectServersPresentation(overview: model, servers: servers))
         .onAppear { model.setPageFocused(true) }
         .onDisappear { model.setPageFocused(false) }
         .alert(alertTitle, isPresented: alertPresented) {
@@ -101,6 +103,7 @@ public struct SettingsProjectOverviewPage: View {
         checkoutsSection(members: members)
         SettingsProjectEditSections(model: model, sheet: $editSheet, removal: $editRemoval)
         SettingsProjectOverviewActionsSection(model: model, sheet: $editSheet, removal: $editRemoval)
+        ProjectServersSections(servers: servers)
         dangerSection(checkoutCount: members.count)
     }
 

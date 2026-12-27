@@ -345,6 +345,14 @@ val cloudAgentsRequiredUniFfiExports = listOf(
     "func_cloud_agents_step_outcome",
     "func_project_cloud_agents_json",
 )
+// Project servers of a paired computer (project_servers ffi).
+val projectServersRequiredUniFfiExports = listOf(
+    "func_project_server_failure_kind",
+    "func_project_server_logs_json",
+    "func_project_server_request_json",
+    "func_project_servers_available_json",
+    "func_project_servers_json",
+)
 // Groups of threads and external jobs (thread_groups_ffi, external_jobs_ffi).
 val threadGroupsRequiredUniFfiExports = listOf(
     "func_group_summary_parts",
@@ -400,7 +408,7 @@ val replyArtifactsRequiredUniFfiExports = listOf("func_place_reply_artifacts")
 val approvalLinkRequiredUniFfiExports = listOf("func_is_blocked_approval_deep_link", "func_approval_temp_web_origin_refusal")
 val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
     remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports +
-    inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports + threadGroupsRequiredUniFfiExports +
+    inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports + projectServersRequiredUniFfiExports + threadGroupsRequiredUniFfiExports +
     terminalErgonomicsRequiredUniFfiExports + approvalLinkRequiredUniFfiExports + quotedReplyRequiredUniFfiExports +
     replyArtifactsRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")

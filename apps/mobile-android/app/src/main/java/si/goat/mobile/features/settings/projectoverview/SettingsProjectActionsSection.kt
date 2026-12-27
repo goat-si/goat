@@ -327,9 +327,9 @@ internal fun SectionLabel(@StringRes text: Int) =
 
 @Composable
 internal fun RowIcon(icon: ImageVector, description: String, enabled: Boolean, onClick: () -> Unit) {
-    val colors = GoatTheme.colors
+    val tint = GoatTheme.colors.foregroundMuted.copy(alpha = if (enabled) 1f else 0.38f)
     IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(GoatLayout.MinTouchTarget)) {
-        Icon(icon, contentDescription = description, tint = colors.foregroundMuted, modifier = Modifier.size(20.dp))
+        Icon(icon, contentDescription = description, tint = tint, modifier = Modifier.size(20.dp))
     }
 }
 

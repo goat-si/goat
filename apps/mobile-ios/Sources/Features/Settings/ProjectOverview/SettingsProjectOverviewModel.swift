@@ -21,7 +21,7 @@ public struct SettingsProjectOverviewActionsPresentation: Equatable, Sendable {
 @Observable
 @MainActor
 public final class SettingsProjectOverviewModel {
-    @ObservationIgnored private let client: any GoatCoreClientProtocol
+    @ObservationIgnored let client: any GoatCoreClientProtocol
     @ObservationIgnored public let scopeStore: SettingsScopeStore
     @ObservationIgnored public var onLeavePage: @MainActor () -> Void
     /// The records behind the edit controls.

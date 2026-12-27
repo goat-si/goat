@@ -45,6 +45,8 @@ import si.goat.mobile.features.settings.LiveSettingsSuiteRuntimeBindings
 import si.goat.mobile.features.settings.localizedSettingsText
 import si.goat.mobile.features.settings.pages.ProjectOverviewState
 import si.goat.mobile.features.settings.pages.SettingsProjectCheckout
+import si.goat.mobile.features.settings.projectoverview.servers.projectServerItems
+import si.goat.mobile.features.settings.projectoverview.servers.rememberProjectServers
 import si.goat.mobile.features.settings.SettingsConfirmation
 import si.goat.mobile.features.settings.pages.SettingsMutation
 import si.goat.mobile.features.settings.pages.SettingsProjectOverviewLogic
@@ -72,6 +74,7 @@ internal fun SettingsProjectOverviewScreen(
     val resolved = SettingsProjectOverviewLogic.resolve(snapshot, state.effectiveScope)
     val checkouts = (resolved as? ProjectOverviewState.Ready)?.visibleCheckouts.orEmpty()
     val details = rememberProjectDetails(checkouts)
+    val servers = rememberProjectServers(checkouts, snapshot.environments)
     val detailState = details?.uiState?.collectAsStateWithLifecycle()?.value ?: ProjectDetailsUiState()
 
     Column(Modifier.fillMaxWidth()) {
@@ -304,6 +307,7 @@ internal fun SettingsProjectOverviewScreen(
                     }
 
                     if (details != null) projectDetailItems(checkouts, snapshot.environments, detailState, details)
+                    projectServerItems(checkouts, servers)
 
                     item {
                         AutomationInsetSection(title = stringResource(R.string.settings_suite_danger)) {

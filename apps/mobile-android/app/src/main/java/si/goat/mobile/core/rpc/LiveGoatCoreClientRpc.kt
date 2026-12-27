@@ -310,7 +310,9 @@ internal class LiveGoatCoreClientRpc(
         /** Restoring files can take a computer this long (goat2-client hostClient/threads.ts checkpointRequest). */
         private val SLOW_METHOD_TIMEOUT_MS = mapOf("rewind_branch" to 120_000L, "checkpoint_restore" to 120_000L, "checkpoint_redo" to 120_000L,
             // The computer gives a cloud provider 20 seconds.
-            "cloud_agent" to 30_000L)
+            "cloud_agent" to 30_000L,
+            // A server may take 4 seconds to end and 10 to listen again, and others may be stopped before it (goat2-client settingsCommands.ts).
+            "project_server_action" to 40_000L, "project_server_stop_all" to 40_000L)
 
         /** The method name goes to the log only; the person reads [RpcUserCopy.noAnswer]. */
         private fun timeoutMessage(canonicalMethod: String, timeoutMs: Long): String {

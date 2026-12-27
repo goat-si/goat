@@ -12,7 +12,7 @@ import si.goat.mobile.designsystem.theme.GoatTokens
 
 /**
  * Asks once before an action that cannot be taken back (removing a queued message, stopping a thread, closing a tab on
- * the computer). The confirm button names the action in the danger color; dismissing the dialog does nothing.
+ * the computer). The confirm button names the action, in the danger color unless [isDanger] is off; dismissing the dialog does nothing.
  */
 @Composable
 internal fun GoatConfirmDialog(
@@ -22,6 +22,7 @@ internal fun GoatConfirmDialog(
     dismissLabel: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    isDanger: Boolean = true,
 ) {
     val colors = GoatTheme.colors
     AlertDialog(
@@ -32,7 +33,7 @@ internal fun GoatConfirmDialog(
         text = message?.let { { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) } },
         confirmButton = {
             TextButton(onClick = onConfirm) {
-                Text(confirmLabel, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold), color = colors.danger)
+                Text(confirmLabel, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold), color = if (isDanger) colors.danger else colors.foreground)
             }
         },
         dismissButton = {
