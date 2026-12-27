@@ -90,6 +90,9 @@ pub struct Tuning {
     pub away_looks_for: Duration,
     /// How long a start waits for the server to listen before it answers.
     pub start_wait: Duration,
+    /// How long a server that starts again waits for its port. macOS no longer lists a program that ends while its sockets are
+    /// still being closed.
+    pub port_wait: Duration,
     /// Between two samples of the memory. Two in a row over the limit end a server.
     pub memory_sample: Duration,
     /// Instead of the settings (tests).
@@ -104,6 +107,7 @@ impl Default for Tuning {
             first_looks_for: Duration::from_secs(30),
             away_looks_for: Duration::from_secs(300),
             start_wait: Duration::from_secs(10),
+            port_wait: Duration::from_secs(2),
             memory_sample: Duration::from_secs(30),
             limits: None,
         }

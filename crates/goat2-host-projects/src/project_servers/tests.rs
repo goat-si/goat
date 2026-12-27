@@ -361,7 +361,7 @@ async fn stopping_all_leaves_no_process_and_no_port() {
     assert_eq!(person.stopped.len(), 2);
     assert_eq!(fixture.live_pids(), [] as [u32; 0]);
     for port in [one.port, two.port, other.port] {
-        assert!(port::is_free(port));
+        until("the port is released", || port::is_free(port).then_some(())).await;
     }
     assert!(
         fixture.core.records().is_empty(),
@@ -437,7 +437,8 @@ async fn starts_at_the_same_time_make_one_server() {
 /// V6
 #[tokio::test]
 async fn a_foreign_listener_is_left_alone() {
-    let fixture = Fixture::new().await;
+    let mut fixture = Fixture::new().await;
+    fixture.tuning.port_wait = Duration::from_millis(100);
     let servers = fixture.host();
     let request = fixture.request("prj_1", "loopback");
     let cwd = request.workspace.canonicalize().unwrap();
@@ -536,6 +537,8 @@ async fn a_crash_stays_listed_with_its_code_and_output_until_a_restart_or_remova
     );
     next_host.remove(&id).await.unwrap();
     assert!(next_host.list(None).unwrap().is_empty());
+    // Two hosts never share the servers. The other one would tell nobody here of an end it saw first.
+    drop(next_host);
 
     let finished = servers
         .start(fixture.request("prj_1", "finish"))

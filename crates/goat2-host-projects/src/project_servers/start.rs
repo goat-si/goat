@@ -113,6 +113,11 @@ impl ProjectServers {
         if self.store.get(&row.server_id)?.is_some() {
             // Of an earlier start whose outcome was not known.
             self.end_leftovers(&row.server_id).await?;
+            // Not in admit, which nobody else can enter meanwhile.
+            let until = tokio::time::Instant::now() + self.tuning.port_wait;
+            while !is_free(row.assigned_port).await && tokio::time::Instant::now() < until {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
         }
         let is_new = self.admit(row).await?;
         // From here on the row counts as running. When this host ends now, the looks of the next one find out what became
@@ -217,9 +222,7 @@ impl ProjectServers {
                 ..row.clone()
             })?;
         } else {
-            let port = row.assigned_port;
-            let is_free = tokio::task::spawn_blocking(move || port::is_free(port)).await;
-            if !is_free.unwrap_or(false) {
+            if !is_free(row.assigned_port).await {
                 return Err(ProjectServerError::new(
                     "port_occupied_by_foreign_process",
                     format!(
@@ -250,16 +253,20 @@ impl ProjectServers {
         loop {
             changes.borrow_and_update();
             let row = self.row(server_id, None)?;
-            if row.status != ProjectServerStatus::Starting
-                || !matches!(
-                    tokio::time::timeout_at(until, changes.changed()).await,
-                    Ok(Ok(()))
-                )
-            {
+            if row.status != ProjectServerStatus::Starting {
                 return Ok(view(&row));
+            }
+            let changed = tokio::time::timeout_at(until, changes.changed()).await;
+            if !matches!(changed, Ok(Ok(()))) {
+                return Ok(view(&self.row(server_id, None)?));
             }
         }
     }
+}
+
+async fn is_free(port: u16) -> bool {
+    let is_free = tokio::task::spawn_blocking(move || port::is_free(port)).await;
+    is_free.unwrap_or(false)
 }
 
 async fn to_the_end<T: Send + 'static>(

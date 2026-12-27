@@ -318,3 +318,24 @@ async fn one_that_cannot_be_ended_keeps_no_other_from_being_ended() {
     .await;
     assert!(locked(&servers.sweep_until).is_some(), "it is tried again");
 }
+
+/// As on macOS, where the sockets of a program are closed a moment after it is no longer listed.
+#[tokio::test]
+async fn a_restart_waits_until_the_old_port_is_closed() {
+    let fixture = Fixture::new().await;
+    let servers = fixture.host();
+    let request = fixture.request("prj_1", "loopback");
+    let server = servers.start(request).await.unwrap().server;
+    let id = server.server.server_id;
+    servers.stop(&id, None).await.unwrap();
+    let closing = port::listen(([127, 0, 0, 1], server.port).into()).unwrap();
+    let mut restart = std::pin::pin!(servers.restart(&id, None));
+    let early = tokio::time::timeout(Duration::from_millis(300), &mut restart).await;
+    assert!(early.is_err(), "it waits");
+    drop(closing);
+    let again = restart.await.unwrap();
+    assert_eq!(
+        (again.port, again.server.status),
+        (server.port, Status::Running)
+    );
+}
