@@ -68,8 +68,9 @@ const PHRASES: &[(Class, &[&str])] = &[
     (Class::ModelUnavailable, &["billing region", "not"]),
 ];
 
-/// Whether the error names the account's own quota or credits, which then ended the turn whatever else it
-/// says. "Exhausted your capacity" is Google's wording for a used-up quota.
+/// Whether the error names the account's own quota, limit or credits, which then ended the turn whatever
+/// else it says. RESOURCE_EXHAUSTED and HTTP 429 alone do not: Google sends them for a full model too.
+/// "Exhausted your capacity" is its wording for a used-up quota.
 fn states_account_quota(lower: &str) -> bool {
     const MARKERS: &[&str] = &[
         "quota_exhausted",
@@ -78,6 +79,15 @@ fn states_account_quota(lower: &str) -> bool {
         "quota exceeded",
         "quota reached",
         "quota will reset",
+        "quotaresettimestamp",
+        "quota_reset_timestamp",
+        "model quota",
+        "usage limit",
+        "usage_limit",
+        "usagelimit",
+        "rate limit",
+        "rate_limit",
+        "ratelimit",
         "exhausted your capacity",
     ];
     MARKERS
@@ -104,7 +114,12 @@ fn codes_of(error: &PromptError) -> Vec<&str> {
     let Some(data) = error.data.as_ref() else {
         return Vec::new();
     };
-    let own = [Some(data), data.get("error"), data.get("cause")];
+    let own = [
+        Some(data),
+        data.get("error"),
+        data.get("cause"),
+        data.pointer("/error/cause"),
+    ];
     own.into_iter()
         .flatten()
         .flat_map(|object| {
@@ -177,14 +192,23 @@ pub(crate) fn spares_the_account(error: &PromptError) -> bool {
     class_of(error).is_some()
 }
 
-/// What to tell the person when a text of the agent that ends the turn names one of these: a log line, or
-/// the notice agy writes as its answer. `line` is scrubbed.
-pub(crate) fn ending_message(line: &str) -> Option<String> {
-    let lower = bounded_slice(line, MAX_SCAN_BYTES).to_ascii_lowercase();
+fn class_of_text(text: &str) -> Option<Class> {
+    let lower = bounded_slice(text, MAX_SCAN_BYTES).to_ascii_lowercase();
     if states_account_quota(&lower) {
         return None;
     }
-    class_of_words(&lower).map(|class| user_message(class, line))
+    class_of_words(&lower)
+}
+
+/// What to tell the person when a log line that ends the process names one of these.
+pub(crate) fn fatal_line_message(line: &str, extra_secrets: &[String]) -> Option<String> {
+    let safe = sanitize_error_text(bounded_slice(line, MAX_SCAN_BYTES), extra_secrets);
+    class_of_text(&safe).map(|class| user_message(class, &safe))
+}
+
+/// The same for a notice that is in the thread already, so its text is not repeated.
+pub(super) fn notice_message(notice: &str) -> Option<String> {
+    class_of_text(notice).map(|class| user_message(class, ""))
 }
 
 #[cfg(test)]
@@ -246,6 +270,10 @@ mod tests {
                 "fetch failed",
                 Some(json!({"cause": {"code": "SELF_SIGNED_CERT_IN_CHAIN"}})),
             ),
+            (
+                "fetch failed",
+                Some(json!({"error": {"cause": {"code": "CERT_HAS_EXPIRED"}}})),
+            ),
         ] {
             let plan = plan(message, data).expect(message);
             assert!(
@@ -295,6 +323,27 @@ mod tests {
             "Internal error",
         ] {
             assert_eq!(plan(message, None), None, "{message}");
+        }
+    }
+
+    /// Every wording the host reads as the account's limit keeps its signal beside a full model.
+    #[test]
+    fn a_stated_limit_of_the_account_always_reaches_the_host() {
+        for limit in [
+            "usage limit exceeded",
+            "usage_limit_reached",
+            "UsageLimitExceeded",
+            "RATE_LIMIT_EXCEEDED",
+            "rateLimitExceeded",
+            "rate limit reached",
+            "model quota used",
+        ] {
+            let error = PromptError {
+                code: -32603,
+                message: format!("{limit}; model is overloaded"),
+                data: None,
+            };
+            assert!(!spares_the_account(&error), "{limit}");
         }
     }
 

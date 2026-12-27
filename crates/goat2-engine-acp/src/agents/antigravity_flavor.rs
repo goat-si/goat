@@ -774,13 +774,8 @@ impl AcpFlavor for Antigravity {
                 {
                     StderrLine::FailAndRetire(message.to_owned())
                 } else {
-                    let safe = crate::stderr::sanitize_error_text(line, extra_secrets);
-                    StderrLine::Fail(
-                        antigravity_recovery::service_failures::ending_message(&safe)
-                            .unwrap_or_else(|| {
-                                crate::stderr::sanitize_error_text(&msg, extra_secrets)
-                            }),
-                    )
+                    use antigravity_recovery::service_failures::fatal_line_message;
+                    StderrLine::Fail(fatal_line_message(line, extra_secrets).unwrap_or(msg))
                 }
             }
             other => other,

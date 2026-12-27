@@ -186,4 +186,15 @@ async fn a_numbered_key_never_meets_an_id_of_the_agent() {
         assert!(keys.insert(key.clone()), "{key} is used twice");
     }
     assert_eq!(session.shared.state.lock().unwrap().pending.len(), 4);
+
+    // A form without an id is numbered too: here with the number that the form before it has as its id.
+    let next_number = session.shared.state.lock().unwrap().request_counter + 2;
+    for id in [Some(next_number.to_string()), None] {
+        let mut params = form("Which?");
+        params["elicitationId"] = json!(id);
+        open.push(ask(&session, "elicitation/create", params).await);
+        let (key, ..) = opened(&mut events);
+        assert!(keys.insert(key.clone()), "{key} is used twice");
+    }
+    assert_eq!(session.shared.state.lock().unwrap().pending.len(), 6);
 }

@@ -180,7 +180,10 @@ impl Shared {
                 // Reused wire ids must still get a fresh manual request.
                 _ if mode == "url" => format!("url-elicitation:{}", state.request_counter),
                 Some(id) => state.question_key(format!("elicitation:{id}")),
-                None => format!("elicitation:{}", state.request_counter),
+                None => {
+                    let number = state.request_counter;
+                    state.question_key(format!("elicitation:{number}"))
+                }
             };
             if mode == "url" {
                 // v1 registry onUrlElicitation (adapter.ts:5329-5362, coordinator

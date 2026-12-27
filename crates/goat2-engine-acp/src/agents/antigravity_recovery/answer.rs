@@ -7,7 +7,6 @@ use goat2_engine_api::{AccountSignal, now_ms, rfc3339_ms};
 use serde_json::json;
 
 use crate::flavor::PromptError;
-use crate::stderr::sanitize_error_text;
 
 /// Longer than any notice.
 const MAX_NOTICE_BYTES: usize = 512;
@@ -57,7 +56,7 @@ pub(crate) fn service_failure(answer: &str) -> Option<String> {
     if !is_error {
         return None;
     }
-    super::service_failures::ending_message(&sanitize_error_text(text, &[]))
+    super::service_failures::notice_message(text)
 }
 
 /// What an account signed in with Google gets: the limit, and only the sentences known to follow it.
@@ -109,6 +108,10 @@ mod tests {
     fn only_an_error_step_is_a_failure_of_the_service() {
         let error = "agent executor error: Error 503, Message: Overloaded., Status: UNAVAILABLE";
         assert!(service_failure(&format!("\n\u{26a0} {error}\n")).is_some());
+        // The notice is in the thread already; its text can hold a secret only the session knows.
+        let quoted = "\n\u{26a0} agent executor error: Error 503, Message: x509: certificate has expired for opaque-value-7788, Status: UNAVAILABLE\n";
+        let message = service_failure(quoted).expect("a certificate failure");
+        assert!(!message.contains("opaque-value-7788"), "{message}");
         for reply in [
             error.to_owned(),
             format!("\u{26a0} {error}\n"),
