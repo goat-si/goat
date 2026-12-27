@@ -18,8 +18,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use goat2_contracts::{
     MachineRef, SshConnectFailure, SshConnectOutcome, SshConnectResult, SshConnectStep,
-    SshForgetResult, SshHostKey, SshHostList, SshHostPrepareResult, SshHostPrepareStatus,
-    SshHostSource,
+    SshForgetResult, SshHostKey, SshHostList, SshHostPrepareResult, SshHostPrepareStage,
+    SshHostPrepareStatus, SshHostSource,
 };
 use tokio::time::Instant;
 
@@ -661,8 +661,12 @@ impl SshConnector {
                 }
             }
         };
-        let prepared = join.prepare(alias, route.options.clone(), join_code).await;
-        if prepared.status != SshHostPrepareStatus::Ready {
+        let mut prepared = join.prepare(alias, route.options.clone(), join_code).await;
+        // GOAT stopped waiting for a command although the host is up: whether it also joined is asked below, before the
+        // timeout is reported (goat2-releases#3).
+        let unconfirmed =
+            prepared.server_healthy && super::host_prepare::ended_in_timeout(&prepared);
+        if prepared.status != SshHostPrepareStatus::Ready && !unconfirmed {
             let message = prepared
                 .error
                 .clone()
@@ -683,9 +687,14 @@ impl SshConnector {
         let deadline = Instant::now() + JOIN_WAIT;
         let mut remote_node = None;
         loop {
-            if remote_node.is_none() {
-                remote_node =
-                    remote_pen_node(self.runner.as_ref(), &route.options, alias, windows).await;
+            // The last look starts after the wait and reads the identity again: the one read first may be from before
+            // the join finished.
+            let last_look = Instant::now() >= deadline;
+            if (remote_node.is_none() || last_look)
+                && let Some(node) =
+                    remote_pen_node(self.runner.as_ref(), &route.options, alias, windows).await
+            {
+                remote_node = Some(node);
             }
             if let Some(node) = &remote_node
                 && existing_member
@@ -693,6 +702,15 @@ impl SshConnector {
                     .is_none_or(|expected| expected == node)
                 && let Some((_, machine)) = join.members().into_iter().find(|(pen, _)| pen == node)
             {
+                if unconfirmed {
+                    tracing::info!(
+                        stage = ?prepared.stage,
+                        "the host is healthy and joined although an ssh command of its setup timed out"
+                    );
+                    prepared.status = SshHostPrepareStatus::Ready;
+                    prepared.stage = SshHostPrepareStage::Complete;
+                    prepared.error = None;
+                }
                 return SshConnectResult {
                     machine: Some(machine),
                     prepare: Some(prepared),
@@ -704,7 +722,21 @@ impl SshConnector {
                     )
                 };
             }
-            if Instant::now() >= deadline {
+            if last_look {
+                if let Some(timeout) = prepared.error.clone().filter(|_| unconfirmed) {
+                    let mut r = failed(
+                        target,
+                        Some(alias),
+                        SshConnectStep::Install,
+                        SshConnectFailure::InstallFailed,
+                        format!(
+                            "{timeout}. GOAT runs on the host, but it did not join this fleet within {} more seconds. Try again.",
+                            JOIN_WAIT.as_secs()
+                        ),
+                    );
+                    r.prepare = Some(prepared);
+                    return r;
+                }
                 let message = if remote_node.is_none() {
                     "GOAT runs on the host, but GOAT could not read the host's Pen identity to find it in this fleet. Check Pen on that machine, then try again."
                 } else {

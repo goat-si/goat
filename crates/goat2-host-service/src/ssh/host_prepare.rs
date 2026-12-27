@@ -186,6 +186,19 @@ pub struct SshExecOutput {
     pub stderr: String,
 }
 
+/// How every [SshTransportError::TimedOut] starts, and so the error of a run that one ended ([ended_in_timeout]).
+const SSH_TIMED_OUT: &str = "SSH operation timed out: ";
+
+/// Whether a run failed only because GOAT stopped waiting for an ssh command, so what the host did is still open: the
+/// host may have finished meanwhile (goat2-releases#3). A command's own failure is labelled and never starts this way.
+pub(super) fn ended_in_timeout(result: &SshHostPrepareResult) -> bool {
+    result.status == SshHostPrepareStatus::Failed
+        && result
+            .error
+            .as_deref()
+            .is_some_and(|error| error.starts_with(SSH_TIMED_OUT))
+}
+
 /// Transport-level failure while running SSH or SCP.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SshTransportError {
@@ -193,7 +206,7 @@ pub enum SshTransportError {
     AuthFailed(String),
     #[error("SSH host unreachable: {0}")]
     Unreachable(String),
-    #[error("SSH operation timed out: {0}")]
+    #[error("{prefix}{0}", prefix = SSH_TIMED_OUT)]
     TimedOut(String),
     #[error("SSH transport I/O error: {0}")]
     Io(String),

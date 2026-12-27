@@ -486,6 +486,11 @@ pub fn destination_args(dest: &SshDestination) -> Vec<String> {
     args
 }
 
+/// What the host-key probe and the sign-in check run on the host: nothing, successfully. sh, cmd.exe and PowerShell (the
+/// default shells of OpenSSH hosts) all know `exit 0`. `true` is no command in cmd.exe or PowerShell, so a Windows host
+/// that accepted the key answered 1 and read as unreachable (goat2-releases#3).
+const NOOP_COMMAND: &str = "exit 0";
+
 fn with_floor(options: &[&str], extra: &[String], dest_args: Vec<String>) -> Vec<String> {
     with_floor_for(&SshAuthMode::BatchOnly, options, extra, dest_args)
 }
@@ -503,7 +508,7 @@ fn with_floor_for(
     }
     args.extend(extra.iter().cloned());
     args.extend(dest_args);
-    args.push("true".into());
+    args.push(NOOP_COMMAND.into());
     args
 }
 

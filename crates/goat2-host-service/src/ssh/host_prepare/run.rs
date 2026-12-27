@@ -248,27 +248,67 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
             Err(msg) => Err(SshTransportError::Io(msg)),
         };
 
+        // A timeout ends the wait for the installer, not the host's work: the host is asked before the timeout is
+        // reported (goat2-releases#3). It proves a first install only, on a host where nothing answered before.
+        let late_health = match &install_res {
+            Err(SshTransportError::TimedOut(_)) if !is_upgrade && !probe.healthy => {
+                match platform.health_command(validated.port, &validated.data_dir) {
+                    Ok(cmd) => wait_for_remote_health(
+                        transport,
+                        &validated.host,
+                        &cmd,
+                        config,
+                        validated.join_code.as_deref(),
+                        false,
+                    )
+                    .await
+                    .ok(),
+                    Err(_) => None,
+                }
+            }
+            _ => None,
+        };
+
         // Always clean up remote staging directory after install completes or fails.
         cleanup(&remote_stage_dir).await;
 
-        let install_out = match install_res {
-            Ok(out) => out,
-            Err(err) => return state.fail(SshHostPrepareStage::Install, err.to_string()),
+        // None: the installer's own answer is lost, but the host it started answers.
+        let install_out = match (install_res, late_health) {
+            (Ok(out), _) => Some(out),
+            (Err(err), Some(version)) => {
+                state.server_healthy = true;
+                if version.is_some() {
+                    state.version = version;
+                }
+                if validated.join_code.is_some() {
+                    // The installer joins Pen after it starts the service, so health does not prove the join. The
+                    // fleet does, and the caller can ask it ([ended_in_timeout] with server_healthy).
+                    return state.fail(SshHostPrepareStage::Install, err.to_string());
+                }
+                None
+            }
+            (Err(err), None) => {
+                state.server_healthy = false;
+                return state.fail(SshHostPrepareStage::Install, err.to_string());
+            }
         };
-        if install_out.exit_code != 0 {
+        if let Some(install_out) = install_out.as_ref().filter(|out| out.exit_code != 0) {
             return state.fail(
                 SshHostPrepareStage::Install,
                 format_exec_failure(
                     "remote installer",
-                    &install_out,
+                    install_out,
                     validated.join_code.as_deref(),
                 ),
             );
         }
 
         // Stage 5b: ServiceStart
-        let printed =
-            |line: &str| install_out.stdout.contains(line) || install_out.stderr.contains(line);
+        let printed = |line: &str| {
+            install_out
+                .as_ref()
+                .is_some_and(|out| out.stdout.contains(line) || out.stderr.contains(line))
+        };
         // #5900: a Linux host without a systemd user manager runs under the installer's keepalive, which the
         // installer saw answer; a service install there can only fail, so the health wait decides instead.
         let keepalive_running = !is_upgrade && printed(KEEPALIVE_RUNNING_CONFIRMATION);
@@ -276,7 +316,7 @@ pub async fn prepare_host_with_config<T: SshTransport + ?Sized>(
             state.service_mode = Some(SshHostServiceMode::Keepalive);
         }
         let installer_confirmed_running =
-            printed(SERVICE_RUNNING_CONFIRMATION) || keepalive_running;
+            install_out.is_none() || printed(SERVICE_RUNNING_CONFIRMATION) || keepalive_running;
         // Set when the SSH session closed while the activation ran (its Pen 2 route ends with the
         // host): the activation's run id and the transport error.
         let mut detached: Option<(String, String)> = None;
