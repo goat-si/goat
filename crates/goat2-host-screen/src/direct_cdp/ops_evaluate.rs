@@ -3,8 +3,8 @@
 //! The expression runs in the page's main world. Before that, expressions that read cookies are
 //! refused ([super::evaluate_guard]); after it, the result passes the static redaction rules and a
 //! dynamic redactor over every value the masking knows, collected before and after the run (cookie
-//! values and masked field values). The fill fence and the
-//! record of pages a script ran in are kept around this op ([super::ops_fill]). Low-entropy and preference cookies are spared by name and value
+//! values and masked field values). The fill fence and the record of pages a script ran in are kept
+//! around this op ([super::ops_fill]). Low-entropy and preference cookies are spared by name and value
 //! ([super::dynamic_secrets]), so a theme or language never corrupts a result.
 
 use super::dynamic_secrets::{DynamicSecretRedactor, merge};

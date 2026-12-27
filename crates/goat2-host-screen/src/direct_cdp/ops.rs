@@ -634,9 +634,9 @@ pub(crate) async fn cookie_values(handle: &TabHandle) -> Option<Vec<(String, Str
     )
 }
 
-/// The values of every sensitive field on the page, with every secret filled in the thread, and whether the sweep saw all of them (false
-/// past its value cap or for a value too large to keep); None while a dialog blocks page scripts or
-/// when the page cannot be read.
+/// The values of every sensitive field on the page, with every secret filled in the thread, and
+/// whether the sweep saw all of them (false past its value cap or for a value too large to keep);
+/// None while a dialog blocks page scripts or when the page cannot be read.
 pub(crate) async fn field_secrets(handle: &TabHandle) -> Option<(Vec<String>, bool)> {
     if handle.with_tab(|t| t.dialog.is_some()) != Some(false) {
         return None;

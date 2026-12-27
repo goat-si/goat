@@ -454,6 +454,7 @@ mod on_a_real_browser {
         let s = s.with_secret_requests(Some(secrets));
         let r = secret_ref.as_str();
         let steps = format!(
+            // discipline-allow: test-fixed-sleep bounded poll until the browser attached the frame of another site
             "for (let i = 0; i < 50; i++) {{ const seen = await t.observe(); if (JSON.stringify(seen).includes('Member email')) break; await sleep(100); }} \
              await attempt(() => t.fillLogin('{r}')); await attempt(() => t.fillLogin('{r}', 'Member email'));"
         );
