@@ -229,6 +229,7 @@ pub(super) fn handle_with_target(
                 let kind = str_at(params, "/type").unwrap_or("alert").to_owned();
                 let message = crate::secrets::redact::replacement().to_owned();
                 let (origin, url) = sanitize_dialog_location(str_at(params, "/url"));
+                dialog_changed(browser, &tab);
                 let accept = browser.with_tab(&tab, |t| {
                     t.dialog_seq = t.dialog_seq.saturating_add(1);
                     let dialog = PendingDialog {
@@ -267,6 +268,7 @@ pub(super) fn handle_with_target(
         }
         "Page.javascriptDialogClosed" => {
             if let Some(tab) = tab_of_session_or_child(browser, session) {
+                dialog_changed(browser, &tab);
                 browser.with_tab(&tab, |t| t.dialog = None);
             }
         }
@@ -425,6 +427,31 @@ fn reply_target(session: Option<&str>, raw_target: Option<&CdpTarget>) -> CdpTar
     }
 }
 
+fn dialog_changed(browser: &Browser, tab: &str) {
+    let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+    state.frames.page.dialog_changed(tab);
+}
+
+/// Whether the question may still be answered for the agent. One that waits on a tab the person took meanwhile is
+/// shown to them; one that closed is nobody's.
+fn may_still_accept(browser: &Browser, tab: &str, dialog: &PendingDialog) -> bool {
+    let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+    let state = &mut *state;
+    let events = &mut state.frames.page;
+    let is_open = events.is_accepting(tab, dialog.seq);
+    if let Some(entry) = state.tabs.get_mut(tab)
+        && is_open
+    {
+        if entry.controller == Controller::Agent {
+            return true;
+        }
+        entry.dialog = Some(dialog.clone());
+        entry.changed.notify_waiters();
+    }
+    events.dialog_not_accepted(tab, dialog.seq);
+    false
+}
+
 /// Lets an agent's tab leave a page that asks to stay, and keeps a record that its unsaved work was left. The
 /// record comes first, so the navigation the answer sets free finds it. A dialog the browser would not close is
 /// shown like any other.
@@ -447,9 +474,12 @@ fn accept_beforeunload(
         let is_open = |id: &str| tabs.contains_key(id);
         state.frames.page.dialog_accepted(&tab, record, is_open);
     }
-    tracing::info!("direct CDP: a page that asked to stay was left for the agent");
     let browser = browser.clone();
     tokio::spawn(async move {
+        if !may_still_accept(&browser, &tab, &dialog) {
+            return;
+        }
+        tracing::info!("direct CDP: a page that asked to stay is left for the agent");
         let answer = browser
             .call_target(
                 &target,
@@ -459,20 +489,18 @@ fn accept_beforeunload(
             )
             .await;
         let Err(error) = answer else { return };
+        let gone = matches!(&error, CdpError::Protocol { message, .. } if message.contains("No dialog is showing"));
+        let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *state;
+        let events = &mut state.frames.page;
+        let is_open = !gone && events.is_accepting(&tab, dialog.seq);
+        events.dialog_not_accepted(&tab, dialog.seq);
+        if let Some(entry) = state.tabs.get_mut(&tab)
+            && is_open
         {
-            let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.frames.page.dialog_not_accepted(&tab, dialog.seq);
+            entry.dialog = Some(dialog);
+            entry.changed.notify_waiters();
         }
-        if matches!(&error, CdpError::Protocol { message, .. } if message.contains("No dialog is showing"))
-        {
-            return;
-        }
-        browser.with_tab(&tab, |t| {
-            if t.dialog_seq == dialog.seq {
-                t.dialog = Some(dialog);
-                t.changed.notify_waiters();
-            }
-        });
     });
 }
 

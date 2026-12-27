@@ -1,6 +1,10 @@
 //! Slow pages: a navigation answers by its deadline and never leaves the tab wedged.
 
+use crate::direct_cdp::events::handle_transport_event;
+use crate::direct_cdp::security_fetch_webauthn_tests::{insert_tab, make_test_browser};
+use crate::direct_cdp::tab::Controller;
 use crate::direct_cdp::test_support::*;
+use crate::direct_cdp::transport::{CdpError, CdpTarget, CdpTransport, TransportEvent};
 use goat2_contracts::screen_relay::ScreenTabOutcome;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -297,5 +301,87 @@ async fn edit_as_person(port: &crate::direct_cdp::port::DirectCdpTabPort, tab: &
             )
             .await,
         );
+    }
+}
+/// A browser that records what it is asked and answers everything.
+#[derive(Default)]
+struct Recorder(std::sync::Mutex<Vec<String>>);
+
+#[async_trait::async_trait]
+impl CdpTransport for Recorder {
+    async fn call(
+        &self,
+        _target: &CdpTarget,
+        method: &str,
+        _params: Value,
+        _deadline: Instant,
+    ) -> Result<Value, CdpError> {
+        self.0.lock().unwrap().push(method.to_owned());
+        Ok(json!({}))
+    }
+
+    fn is_closed(&self) -> bool {
+        false
+    }
+
+    async fn close(&self) {}
+}
+
+/// "Leave this page?" is answered for the agent only while the tab is still the agent's and that question is still
+/// the open one, checked at the moment the answer goes out.
+#[tokio::test]
+async fn a_takeover_or_another_dialog_keeps_beforeunload_unanswered() {
+    for person_takes_over in [true, false] {
+        let recorder = Arc::new(Recorder::default());
+        let (browser, context, _events) = make_test_browser(recorder.clone(), Vec::new()).await;
+        insert_tab(&browser, &context, "https://app.example/");
+        let event = |method: &str, params: Value| {
+            handle_transport_event(
+                &browser,
+                TransportEvent::Cdp {
+                    target: CdpTarget::session("sess-1"),
+                    method: method.to_owned(),
+                    params,
+                },
+            );
+        };
+        event(
+            "Page.javascriptDialogOpening",
+            json!({"type": "beforeunload", "url": "https://app.example/"}),
+        );
+        // Both happen before the answer's own task gets to run.
+        if person_takes_over {
+            browser.with_tab("tab-1", |t| t.controller = Controller::Human);
+        } else {
+            event("Page.javascriptDialogClosed", json!({"result": false}));
+            event(
+                "Page.javascriptDialogOpening",
+                json!({"type": "confirm", "url": "https://app.example/"}),
+            );
+        }
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        let answered = recorder
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|m| m == "Page.handleJavaScriptDialog");
+        assert!(!answered, "takeover={person_takes_over}");
+        let open = browser
+            .with_tab("tab-1", |t| t.dialog.clone())
+            .flatten()
+            .unwrap();
+        assert_eq!(
+            open.kind,
+            if person_takes_over {
+                "beforeunload"
+            } else {
+                "confirm"
+            }
+        );
+        let state = browser.state.lock().unwrap();
+        assert!(state.frames.page.accepted_since("tab-1", 0).is_empty());
     }
 }

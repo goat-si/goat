@@ -32,23 +32,38 @@ const DRAG_SOURCE_FN: &str = "(function(x, y) { var doc = document, el = null; f
 /// drag that never reached its drop.
 struct DragIntercept {
     browser: Arc<Browser>,
-    target: CdpTarget,
+    /// The session the drag runs on, then the tab's own when that is another one: the browser starts the drag of a
+    /// frame in its own process from the page around it.
+    targets: Vec<CdpTarget>,
     tab_id: String,
     armed: bool,
 }
 
 impl DragIntercept {
-    async fn arm(handle: &TabHandle) -> Self {
+    /// Switches interception on, and says whether the browser took it.
+    async fn arm(handle: &TabHandle) -> (Self, bool) {
+        let mut targets = vec![handle.target()];
+        let tab = TabHandle {
+            frame: None,
+            ..handle.clone()
+        };
+        if tab.target() != targets[0] {
+            targets.push(tab.target());
+        }
         let guard = Self {
             browser: handle.browser.clone(),
-            target: handle.target(),
+            targets,
             tab_id: handle.tab_id.clone(),
             armed: true,
         };
         guard.with_events(|events| events.watch_drag(&guard.tab_id));
-        // A browser that cannot intercept still drags; the source's own text is dropped then.
-        let _ = dispatch(handle, "Input.setInterceptDrags", json!({"enabled": true})).await;
-        guard
+        let mut armed = true;
+        for on in [Some(handle), (guard.targets.len() > 1).then_some(&tab)] {
+            let Some(on) = on else { continue };
+            let answer = dispatch(on, "Input.setInterceptDrags", json!({"enabled": true})).await;
+            armed &= answer.is_ok();
+        }
+        (guard, armed)
     }
 
     fn with_events<T>(&self, f: impl FnOnce(&mut super::super::tab::PageEvents) -> T) -> T {
@@ -79,9 +94,9 @@ impl DragIntercept {
     }
 
     /// Switches interception off, and cancels a drag the browser reported and nothing dropped.
-    async fn release(browser: &Browser, target: &CdpTarget, undropped: bool) {
+    async fn release(browser: &Browser, targets: &[CdpTarget], undropped: bool) {
         let until = Instant::now() + DISARM_BUDGET;
-        if undropped {
+        if undropped && let Some(target) = targets.first() {
             let nothing = json!({"items": [], "dragOperationsMask": 1});
             let cancel = json!({"type": "dragCancel", "x": 0, "y": 0, "data": nothing});
             let _ = browser
@@ -89,18 +104,20 @@ impl DragIntercept {
                 .call(target, "Input.dispatchDragEvent", cancel, until)
                 .await;
         }
-        let off = json!({"enabled": false});
-        let _ = browser
-            .transport
-            .call(target, "Input.setInterceptDrags", off, until)
-            .await;
+        for target in targets {
+            let off = json!({"enabled": false});
+            let _ = browser
+                .transport
+                .call(target, "Input.setInterceptDrags", off, until)
+                .await;
+        }
     }
 
     async fn disarm(mut self) {
         let undropped = self
             .with_events(|events| events.end_drag(&self.tab_id))
             .is_some();
-        Self::release(&self.browser, &self.target, undropped).await;
+        Self::release(&self.browser, &self.targets, undropped).await;
         self.armed = false;
     }
 }
@@ -113,9 +130,9 @@ impl Drop for DragIntercept {
         let undropped = self
             .with_events(|events| events.end_drag(&self.tab_id))
             .is_some();
-        let (browser, target) = (self.browser.clone(), self.target.clone());
+        let (browser, targets) = (self.browser.clone(), std::mem::take(&mut self.targets));
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move { Self::release(&browser, &target, undropped).await });
+            runtime.spawn(async move { Self::release(&browser, &targets, undropped).await });
         }
     }
 }
@@ -167,17 +184,31 @@ async fn drop_at(handle: &TabHandle, (x, y): (f64, f64), data: &Value) -> Result
     Ok(())
 }
 
-/// The source at a point, as [DRAG_SOURCE_FN] answers. A frame that shares its parent's session is given points of
-/// that session, which its own document cannot read.
-async fn source_at(on: &TabHandle, (x, y): (f64, f64)) -> Value {
+/// What a drag from a point starts.
+enum Source {
+    /// A pointer drag the page handles alone.
+    None,
+    /// The browser drags what is there. text is what a draggable="true" source drops when no drag is reported.
+    Dragged { text: Option<String> },
+    /// The document at the point cannot be read.
+    Unknown,
+}
+
+/// The source at a point. A frame that shares its parent's session is given points of that session, which its own
+/// document cannot read.
+async fn source_at(on: &TabHandle, (x, y): (f64, f64)) -> Source {
     if let Some(scope) = &on.frame
         && on.with_tab(|t| t.frame_sessions.contains_key(&scope.frame_id)) != Some(true)
     {
-        return Value::Null;
+        return Source::Unknown;
     }
-    on.call_world(DRAG_SOURCE_FN, &[json!(x), json!(y)])
-        .await
-        .unwrap_or_default()
+    match on.call_world(DRAG_SOURCE_FN, &[json!(x), json!(y)]).await {
+        Ok(Value::Null) => Source::None,
+        Ok(source) => Source::Dragged {
+            text: source["text"].as_str().map(str::to_owned),
+        },
+        Err(_) => Source::Unknown,
+    }
 }
 
 fn parse_points(
@@ -209,50 +240,55 @@ fn parse_points(
 }
 
 /// Presses at the first point, moves along the rest and drops or releases at the last.
-async fn perform(handle: &TabHandle, points: &[(f64, f64)], steps: u64) -> Result<(), OpError> {
+async fn perform(
+    handle: &TabHandle,
+    points: &[(f64, f64)],
+    steps: u64,
+    source: &Source,
+    intercept: &DragIntercept,
+) -> Result<(), OpError> {
     let (Some(&first), Some(&end)) = (points.first(), points.last()) else {
         return Err(OpError::Failed);
     };
-    let source = source_at(handle, first).await;
-    let intercept = DragIntercept::arm(handle).await;
     let held = json!({"button": "left", "buttons": 1});
-    let result = async {
-        mouse(handle, "mouseMoved", first.0, first.1, json!({})).await?;
-        let press = json!({"button": "left", "buttons": 1, "clickCount": 1});
-        mouse(handle, "mousePressed", first.0, first.1, press).await?;
-        'moves: for pair in points.windows(2) {
-            let (from, to) = (pair[0], pair[1]);
-            for step in 1..=steps {
-                let t = step as f64 / steps as f64;
-                let (x, y) = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
-                mouse(handle, "mouseMoved", x, y, held.clone()).await?;
-                if intercept.reported() {
-                    break 'moves;
-                }
+    mouse(handle, "mouseMoved", first.0, first.1, json!({})).await?;
+    let press = json!({"button": "left", "buttons": 1, "clickCount": 1});
+    mouse(handle, "mousePressed", first.0, first.1, press).await?;
+    'moves: for pair in points.windows(2) {
+        let (from, to) = (pair[0], pair[1]);
+        for step in 1..=steps {
+            let t = step as f64 / steps as f64;
+            let (x, y) = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+            mouse(handle, "mouseMoved", x, y, held.clone()).await?;
+            if intercept.reported() {
+                break 'moves;
             }
         }
-        if source.is_object() {
-            intercept.wait(handle).await;
-        }
-        let own_text = source["text"].as_str();
-        if let Some(carried) = intercept.with_events(|events| events.take_drag(&intercept.tab_id)) {
-            // The browser took the button over with the drag: no release belongs to it.
-            return drop_at(
-                handle,
-                end,
-                &sanitize(&carried, own_text.unwrap_or_default()),
-            )
-            .await;
-        }
-        if let Some(text) = own_text {
-            drop_at(handle, end, &text_data(text)).await?;
-        }
-        let release = json!({"button": "left", "clickCount": 1});
-        mouse(handle, "mouseReleased", end.0, end.1, release).await
     }
-    .await;
-    intercept.disarm().await;
-    result
+    if !matches!(source, Source::None) {
+        intercept.wait(handle).await;
+    }
+    let own_text = match source {
+        Source::Dragged { text } => text.as_deref(),
+        _ => None,
+    };
+    let carried = intercept.with_events(|events| events.drag(&intercept.tab_id).cloned());
+    if let Some(carried) = carried {
+        // The browser took the button over with the drag: no release belongs to it.
+        drop_at(
+            handle,
+            end,
+            &sanitize(&carried, own_text.unwrap_or_default()),
+        )
+        .await?;
+        intercept.with_events(|events| events.drag_dropped(&intercept.tab_id));
+        return Ok(());
+    }
+    if let Some(text) = own_text {
+        drop_at(handle, end, &text_data(text)).await?;
+    }
+    let release = json!({"button": "left", "clickCount": 1});
+    mouse(handle, "mouseReleased", end.0, end.1, release).await
 }
 
 pub(super) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Value {
@@ -317,8 +353,17 @@ pub(super) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
     if expired(handle) {
         return effect.fail("expired");
     }
+    let source = source_at(&on, points[0]).await;
+    let (intercept, armed) = DragIntercept::arm(&on).await;
+    // The browser would drag the source's files and links along by itself.
+    if !armed && !matches!(source, Source::None) {
+        intercept.disarm().await;
+        return refused("unsupported_op");
+    }
     effect.started = true;
-    match perform(&on, &points, steps).await {
+    let dragged = perform(&on, &points, steps, &source, &intercept).await;
+    intercept.disarm().await;
+    match dragged {
         Ok(()) => dispatched_ok(&handle.request_id, None),
         Err(OpError::Expired) => effect.fail("expired"),
         Err(_) => lost_channel(),

@@ -37,9 +37,31 @@ controls in shadow roots and frames work.
 - **Upload triggers.** A file input laid over its styled button counts as the button, as on the desktop.
 - **Custom drag types stay.** Only files and `text/uri-list` are removed: page builders pass their own types, and the
   desktop and the Chrome extension draw the line in the same place.
+- **No drag without interception.** Where the browser cannot intercept, a source it would drag is not pressed
+  (`unsupported_op`): its own drag carries links and files. A frame with a process of its own needs interception on the
+  tab's session as well, because the browser starts that drag from the page around the frame.
+- **Choosers stay in the trigger's frame.** Files go to a chooser of the exact frame the trigger is in, not of a
+  sibling, even one of the same origin.
 - **State beside the tabs.** `TabEntry` is built field by field in files of other lanes, so intercepted drags and accepted
   dialogs live in `PageEvents` (`tab.rs`), by tab id.
 - **Selectors and withheld frames.** A selector does not reach into a frame the observation withholds.
+
+## Review
+
+Round 1 (`gpt-6.1-terra`, xhigh) on `4fc724b28a` found 0 P0 and 2 P1, both fixed with tests that failed first: the answer
+to `beforeunload` did not check again that the tab was still the agent's and the question still open, and a drag went on
+when the browser refused interception. Two P2 findings are fixed as well: a drag that failed before its drop was not
+cancelled, and a trigger could open a sibling frame's chooser. One P2 is declined: an upload still names
+`file_access_not_enabled` after its trigger was clicked, because
+`contract_tests::uploads_name_the_missing_file_access_on_every_path` requires that answer and this change did not add it.
+A test written for the drag finding showed that drags in frames with their own process were not intercepted at all.
+
+## Proof
+
+- `cargo test -p goat2-host-screen direct_cdp` on the untouched base: 363 passed, 1 failed.
+  `ops_screenshot::tests::the_setting_decides_what_real_captures_hide` fails there and is unrelated.
+- The 14 browser regression tests written first all failed on the base (Chrome 157, Linux).
+- NOT RUN: macOS and Windows, an attached Chrome through the extension, chrome-headless-shell.
 
 ## Open
 

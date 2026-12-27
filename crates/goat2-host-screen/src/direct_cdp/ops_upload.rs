@@ -122,34 +122,38 @@ fn keep_staged(handle: &TabHandle, staged: Vec<StagedUpload>) {
     });
 }
 
-/// Whether a chooser that `frame` opened belongs to a trigger of the frame `expected`: the frame itself, or one
-/// inside it of the same origin all the way up. A page must not hand the files to a frame of another origin.
-fn is_triggers_chooser(browser: &Browser, frame: &str, expected: &str) -> bool {
-    const MAX_DEPTH: usize = 8;
-    let origin_of = |url: &str| url::Url::parse(url).ok().map(|u| u.origin());
-    let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-    let frames = &state.frames;
-    let expected_origin = frames.url.get(expected).and_then(|url| origin_of(url));
-    let mut current = frame;
-    for _ in 0..MAX_DEPTH {
-        if current == expected {
-            return true;
-        }
-        let Some(url) = frames.url.get(current) else {
-            return false;
-        };
-        let same_origin = super::oopif::inherits_parent(url)
-            || (expected_origin.as_ref().is_some_and(|o| o.is_tuple())
-                && origin_of(url) == expected_origin);
-        if !same_origin || super::redact::is_sensitive_subframe_url(url) {
-            return false;
-        }
-        match frames.parent.get(current) {
-            Some(parent) => current = parent,
-            None => return false,
-        }
+/// The <iframe> element around a trigger, null for one of the document itself, "gone" for a removed one.
+const FRAME_OF_TRIGGER_FN: &str = "(function(id) { var reg = globalThis.__goat2_isolated_reg__; var ref = reg && reg.idToEl instanceof Map ? reg.idToEl.get(id) : null; var el = ref && typeof WeakRef === 'function' && ref instanceof WeakRef ? ref.deref() : ref; var win = el && el.isConnected && el.ownerDocument ? el.ownerDocument.defaultView : null; if (!win) return 'gone'; return win === window ? null : win.frameElement; })";
+
+/// The browser's id of the frame a trigger is in: the frame the handle answers for, or a same-origin one inside it.
+async fn trigger_frame(handle: &TabHandle, node: u64, own: String) -> Option<String> {
+    // Closed shadow roots are only handed out of the page's own document.
+    if node >= super::pierce::CLOSED_SHADOW_ID_OFFSET {
+        return Some(own);
     }
-    false
+    let context = handle.world().await.ok()?;
+    let found = handle
+        .cdp(
+            "Runtime.callFunctionOn",
+            json!({
+                "functionDeclaration": FRAME_OF_TRIGGER_FN,
+                "executionContextId": context,
+                "arguments": [{"value": node}],
+                "returnByValue": false,
+            }),
+        )
+        .await
+        .ok()?;
+    match found["result"]["subtype"].as_str() {
+        Some("null") => Some(own),
+        Some("node") => {
+            let object = json!({"objectId": found["result"]["objectId"]});
+            let owner = handle.cdp("DOM.describeNode", object.clone()).await;
+            let _ = handle.cdp("Runtime.releaseObject", object).await;
+            Some(owner.ok()?["node"]["frameId"].as_str()?.to_owned())
+        }
+        _ => None,
+    }
 }
 
 /// Deterministically intercepts `Page.fileChooserOpened` for non-`<input type="file">` triggers
@@ -159,7 +163,7 @@ fn is_triggers_chooser(browser: &Browser, frame: &str, expected: &str) -> bool {
 /// `unknown/lost_channel` for any failure once the trigger click has started.
 async fn upload_via_file_chooser(
     handle: &TabHandle,
-    target: &super::ops_input::Target,
+    trigger: u64,
     staged: Vec<StagedUpload>,
     file_count: usize,
     directory: bool,
@@ -183,10 +187,13 @@ async fn upload_via_file_chooser(
         frame: None,
         ..handle.clone()
     };
-    let expected_frame = handle
+    let own_frame = handle
         .frame
         .as_ref()
         .map_or(main_frame_id, |scope| scope.frame_id.clone());
+    let Some(expected_frame) = trigger_frame(handle, trigger, own_frame).await else {
+        return refused("field_mismatch");
+    };
     let mut targets = vec![tab.target()];
     if handle.target() != targets[0] {
         targets.push(handle.target());
@@ -199,8 +206,10 @@ async fn upload_via_file_chooser(
         return refused("unavailable");
     }
 
+    // The element as this handle knows it: a child frame's ref was localized by the caller.
+    let trigger = super::ops_input::Target::Ref(trigger);
     let outcome = async {
-        super::ops_input::click_target_for_chooser(handle, target).await?;
+        super::ops_input::click_target_for_chooser(handle, &trigger).await?;
         // Once the click has been dispatched to the page, any subsequent failure is post-effect
         // and must settle as unknown/lost_channel rather than claiming nothingSent: true.
         let wait_until = (tokio::time::Instant::now() + FILE_CHOOSER_TIMEOUT).min(handle.deadline);
@@ -222,7 +231,7 @@ async fn upload_via_file_chooser(
                     } else {
                         return Err(lost_channel());
                     };
-                    if !is_triggers_chooser(&handle.browser, &ev.frame_id, &expected_frame) {
+                    if ev.frame_id.is_empty() || ev.frame_id != expected_frame {
                         return Err(lost_channel());
                     }
                     break (ev, on);
@@ -372,7 +381,7 @@ pub(crate) async fn run(
             keep_staged(handle, staged);
             return dispatched_ok(&handle.request_id, None);
         }
-        return upload_via_file_chooser(handle, &target, staged, file_count, directory).await;
+        return upload_via_file_chooser(handle, node, staged, file_count, directory).await;
     }
     let Ok(context) = handle.world().await else {
         return refused("field_mismatch");
@@ -399,10 +408,7 @@ pub(crate) async fn run(
         (Some("node"), Some(object_id)) => object_id.to_owned(),
         _ => match result["value"].as_str() {
             Some("not_file_input") => {
-                // The element as this handle knows it: a child frame's ref was localized above.
-                let trigger = super::ops_input::Target::Ref(node);
-                return upload_via_file_chooser(handle, &trigger, staged, file_count, directory)
-                    .await;
+                return upload_via_file_chooser(handle, node, staged, file_count, directory).await;
             }
             Some("params_not_allowed") => return refused("params_not_allowed"),
             _ => return refused("field_mismatch"),

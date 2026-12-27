@@ -1,6 +1,9 @@
 use super::*;
+use crate::direct_cdp::events::handle_transport_event;
 use crate::direct_cdp::ops_keys::{key_def, modifier_mask};
+use crate::direct_cdp::security_fetch_webauthn_tests::{insert_tab, make_test_browser};
 use crate::direct_cdp::test_support::*;
+use crate::direct_cdp::transport::{CdpError, CdpTarget, CdpTransport, TransportEvent};
 use goat2_contracts::screen_relay::ScreenTabOutcome;
 use std::sync::Arc;
 
@@ -1524,5 +1527,129 @@ async fn a_target_without_an_area_is_not_called_covered() {
     let tab = open(&port, &server.url("/")).await;
     ok_parts(run_op(&port, &tab, click_on("#flat")).await);
     assert!(read_until(&port, &tab, "sent").await);
+    port.shutdown().await;
+}
+/// A browser with one drag source. It refuses to intercept drags, or reports one at the first move with the button
+/// down and then fails at dragOver.
+struct DragBrowser {
+    source: Value,
+    intercepts: bool,
+    browser: std::sync::OnceLock<std::sync::Weak<crate::direct_cdp::browser::Browser>>,
+    sent: std::sync::Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl CdpTransport for DragBrowser {
+    async fn call(
+        &self,
+        _target: &CdpTarget,
+        method: &str,
+        params: Value,
+        _deadline: Instant,
+    ) -> Result<Value, CdpError> {
+        let what = params["type"].as_str().unwrap_or(method).to_owned();
+        self.sent.lock().unwrap().push(what);
+        match method {
+            "Input.dispatchMouseEvent"
+                if self.intercepts && params["buttons"] == 1 && params["type"] == "mouseMoved" =>
+            {
+                let browser = self
+                    .browser
+                    .get()
+                    .and_then(std::sync::Weak::upgrade)
+                    .unwrap();
+                let data = json!({"items": [{"mimeType": "text/plain", "data": "card"}], "dragOperationsMask": 1});
+                handle_transport_event(
+                    &browser,
+                    TransportEvent::Cdp {
+                        target: CdpTarget::session("sess-1"),
+                        method: "Input.dragIntercepted".to_owned(),
+                        params: json!({"data": data}),
+                    },
+                );
+                Ok(json!({}))
+            }
+            "Input.dispatchDragEvent" if params["type"] == "dragOver" => Err(CdpError::Closed),
+            "Input.setInterceptDrags" if !self.intercepts => Err(CdpError::Protocol {
+                code: -32601,
+                message: "not found".to_owned(),
+            }),
+            "Page.createIsolatedWorld" => Ok(json!({"executionContextId": 9})),
+            "Runtime.callFunctionOn" => Ok(json!({"result": {"value": self.source}})),
+            _ => Ok(json!({})),
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        false
+    }
+
+    async fn close(&self) {}
+}
+
+/// Drags from one point to another in a page with that source; answers the outcome and what was sent.
+async fn drag_in(source: Value, intercepts: bool) -> (Value, Vec<String>) {
+    let transport = Arc::new(DragBrowser {
+        source,
+        intercepts,
+        browser: Default::default(),
+        sent: Default::default(),
+    });
+    let (browser, context, _events) = make_test_browser(transport.clone(), Vec::new()).await;
+    transport.browser.set(Arc::downgrade(&browser)).unwrap();
+    insert_tab(&browser, &context, "https://app.example/");
+    let handle = TabHandle {
+        browser,
+        tab_id: "tab-1".to_owned(),
+        session_id: "sess-1".to_owned(),
+        external_tab_id: None,
+        request_id: "req-1".to_owned(),
+        deadline: Instant::now() + std::time::Duration::from_secs(10),
+        frame: None,
+    };
+    let point = |x: i32| json!({"kind": "point", "point": {"x": x, "y": 10}});
+    let request = json!({"from": point(10), "to": point(200)});
+    let outcome = run(&handle, "drag", request.as_object().unwrap(), &[]).await;
+    let sent = transport.sent.lock().unwrap().clone();
+    (outcome, sent)
+}
+
+/// Without interception the browser would carry a source's links and files itself, so such a drag is not started.
+/// A pointer drag of something the browser does not drag needs none.
+#[tokio::test]
+async fn a_drag_source_is_not_pressed_when_the_browser_cannot_intercept_its_drag() {
+    let (outcome, sent) = drag_in(json!({"text": "card"}), false).await;
+    assert_eq!(outcome, refused("unsupported_op"));
+    assert!(!sent.iter().any(|m| m == "mousePressed"), "{sent:?}");
+    let (_, sent) = drag_in(Value::Null, false).await;
+    assert!(sent.iter().any(|m| m == "mousePressed"), "{sent:?}");
+}
+
+/// A drag that fails on its way to the drop is cancelled, and interception goes off after it.
+#[tokio::test]
+async fn an_intercepted_drag_that_never_drops_is_cancelled() {
+    let (outcome, sent) = drag_in(json!({"text": "card"}), true).await;
+    assert_eq!(outcome["kind"], "unknown");
+    let end = &sent[sent.len() - 3..];
+    assert_eq!(end, ["dragOver", "dragCancel", "Input.setInterceptDrags"]);
+}
+
+/// Drags inside a cross-origin frame are intercepted the same, whichever process the frame runs in.
+#[tokio::test]
+async fn a_drag_inside_a_cross_origin_frame_drops_without_links() {
+    let Some(port) = port_or_skip() else { return };
+    for cross_host in [Some("localhost"), None] {
+        let (_servers, address) = framed(
+            cross_host,
+            r#"<body style="margin:0"><iframe src="__CROSS__/frame" style="position:absolute;left:30px;top:30px;width:700px;height:400px"></iframe></body>"#,
+            DRAG_PAGE,
+        )
+        .await;
+        let tab = open(&port, &address).await;
+        let from = ref_to(&port, &tab, "Card one").await;
+        let to = ref_to(&port, &tab, "Slot").await;
+        ok_parts(run_op(&port, &tab, json!({"op": "drag", "from": from, "to": to})).await);
+        ref_to(&port, &tab, "drop:card-1:0:uri=;").await;
+    }
     port.shutdown().await;
 }

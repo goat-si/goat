@@ -255,6 +255,8 @@ pub(crate) struct PageEvents {
     /// Tabs whose drags are intercepted, and what the browser said the page drags (ops_input/drag.rs).
     drags: HashMap<String, Option<Value>>,
     accepted: HashMap<String, VecDeque<AcceptedDialog>>,
+    /// The dialog of each tab that is about to be accepted, while it is still the open one.
+    accepting: HashMap<String, u64>,
 }
 
 impl PageEvents {
@@ -275,11 +277,12 @@ impl PageEvents {
         self.drags.get(tab)?.as_ref()
     }
 
-    pub(crate) fn take_drag(&mut self, tab: &str) -> Option<Value> {
-        self.drags.get_mut(tab)?.take()
+    /// The reported drag reached its drop.
+    pub(crate) fn drag_dropped(&mut self, tab: &str) {
+        self.drags.insert(tab.to_owned(), None);
     }
 
-    /// Stops watching; answers a reported drag nothing took.
+    /// Stops watching; answers a reported drag that never reached its drop.
     pub(crate) fn end_drag(&mut self, tab: &str) -> Option<Value> {
         self.drags.remove(tab)?
     }
@@ -292,15 +295,30 @@ impl PageEvents {
         is_open: impl Fn(&str) -> bool,
     ) {
         self.accepted.retain(|id, _| is_open(id));
+        self.accepting.retain(|id, _| is_open(id));
         let kept = self.accepted.entry(tab.to_owned()).or_default();
         if kept.len() >= Self::MAX_ACCEPTED {
             kept.pop_front();
         }
+        self.accepting.insert(tab.to_owned(), dialog.seq);
         kept.push_back(dialog);
     }
 
-    /// The browser did not take the answer: the dialog was never accepted.
+    /// The tab's open dialog closed, or another one opened.
+    pub(crate) fn dialog_changed(&mut self, tab: &str) {
+        self.accepting.remove(tab);
+    }
+
+    /// Whether the dialog is still the open one its accepting answer is meant for.
+    pub(crate) fn is_accepting(&self, tab: &str, seq: u64) -> bool {
+        self.accepting.get(tab) == Some(&seq)
+    }
+
+    /// The answer was not sent or not taken: the dialog was never accepted.
     pub(crate) fn dialog_not_accepted(&mut self, tab: &str, seq: u64) {
+        if self.is_accepting(tab, seq) {
+            self.accepting.remove(tab);
+        }
         if let Some(kept) = self.accepted.get_mut(tab) {
             kept.retain(|dialog| dialog.seq != seq);
         }

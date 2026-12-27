@@ -306,3 +306,49 @@ async fn a_covered_trigger_is_refused_unless_a_file_input_covers_it() {
     assert!(read_until(&port, &tab, "over=a.txt").await);
     port.shutdown().await;
 }
+const SIBLING_HOLDER: &str = r#"<!doctype html><body><iframe src="/a" style="width:300px;height:100px"></iframe>
+<iframe src="/b" style="width:300px;height:100px"></iframe></body>"#;
+
+/// The files go to a chooser of the trigger's own frame, not to one the trigger opens in another frame, even of
+/// the same origin.
+#[tokio::test]
+async fn a_trigger_cannot_open_the_chooser_of_a_sibling_frame() {
+    let Some(port) = port_or_skip() else { return };
+    let base = tempfile::tempdir().unwrap();
+    let file = base.path().join("a.txt");
+    std::fs::write(&file, "a").unwrap();
+    let roots = vec![base.path().to_path_buf()];
+    let server = Server::start(std::sync::Arc::new(|path: &str| {
+        let body = match path {
+            "/a" => "<body><button onclick=\"parent.frames[1].document.querySelector('input').click()\">Pick</button></body>",
+            "/b" => "<body><input type=file hidden onchange=\"out.textContent='sibling got it'\"><p id=out>Waiting</p></body>",
+            _ => SIBLING_HOLDER,
+        };
+        ("text/html".to_owned(), Vec::new(), body.to_owned())
+    }))
+    .await;
+    let tab = open(&port, &server.url("/")).await;
+    labelled(&port, &tab, "Waiting").await;
+    let target = labelled(&port, &tab, "Pick").await;
+    let request = json!({"op": "upload", "tabRef": tab, "target": target, "files": [file]});
+    let sent = port
+        .send(
+            &thread(),
+            serde_json::from_value(request).unwrap(),
+            soon(),
+            &roots,
+        )
+        .await;
+    let TabSend::Answered(outcome) = sent else {
+        panic!("not answered")
+    };
+    assert!(
+        matches!(outcome, ScreenTabOutcome::Unknown { .. }),
+        "{outcome:?}"
+    );
+    let seen = ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await)
+        .1
+        .unwrap();
+    assert!(!seen.to_string().contains("sibling got it"));
+    port.shutdown().await;
+}
