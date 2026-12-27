@@ -1,5 +1,5 @@
 //! Live initiator cases against a Rust daemon with the sessions lane installed, paired with the
-//! result lines from Go `pen/` at `2b747c0bf5`. Go wire sessions are replayed by goat2-pen-proto.
+//! requests and result lines from Go `pen/` at `2b747c0bf5`. Go wire sessions are replayed by goat2-pen-proto.
 //!
 //! Covered: a member's session established and served through a desk, metered under the initiator's handshake hash; the PQ
 //! policies of both ends (prefer, require, off: hybrid, classical, 4400 refusals both ways); a join with the desk's PSK
@@ -81,9 +81,7 @@ impl Rust {
     /// Runs one initiator to its result.
     async fn run(&self, i: TestInitiator, answers: &mut impl Iterator<Item = Value>) -> Value {
         assert!(self.node.sessions.accept_queue().put(i.conn.clone()).await);
-        let result = i.result().await;
-        check_result(&result, &answers.next().expect("Go result"));
-        result
+        i.result_as_go(&answers.next().expect("Go result")).await
     }
 }
 
@@ -288,8 +286,7 @@ async fn a_revoke_closes_the_live_session_4401_at_once() {
     // cut before the commit returned: the desk's next send fails at once, before the wire close went out
     assert_eq!(served.cut().code(), Some(4401));
     assert_eq!(served.send(b"pong 1").await.unwrap_err().code(), 4401);
-    let res = i.result().await;
-    check_result(&res, &answers.next().expect("Go result"));
+    let res = i.result_as_go(&answers.next().expect("Go result")).await;
     assert_eq!(res["code"], 4401, "{res}");
     r.node.stop().await;
     assert!(answers.next().is_none());
@@ -357,8 +354,7 @@ async fn the_fail_closed_state_closes_sessions_and_admits_none() {
         Some(0)
     );
     std::fs::write(r.node.s.home.path("signout.pending"), b"1\n").unwrap();
-    let res = i.result().await;
-    check_result(&res, &answers.next().expect("Go result"));
+    let res = i.result_as_go(&answers.next().expect("Go result")).await;
     assert_eq!(res["code"], 4404, "{res}");
     assert!(r.node.core.fail_closed().is_some());
     // nothing is admitted any more: the link closes before message 1 is read
@@ -383,8 +379,7 @@ async fn the_daemon_stop_closes_live_sessions_4404() {
     );
     let core = r.node.core.clone();
     let stop = tokio::spawn(r.node.stop());
-    let res = i.result().await;
-    check_result(&res, &answers.next().expect("Go result"));
+    let res = i.result_as_go(&answers.next().expect("Go result")).await;
     assert_eq!(res["code"], 4404);
     tokio::time::timeout(WAIT, stop).await.unwrap().unwrap();
     assert!(

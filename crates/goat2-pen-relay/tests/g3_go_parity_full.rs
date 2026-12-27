@@ -281,7 +281,15 @@ async fn g3_v2_tunnel_ws_ticket_multiplex_parity_with_go() {
     });
     let rust = spawn_rust_relay(opts).await;
 
-    let go_t = recorded::go_lines("g3_go_parity_full", "v2_tunnel", &go_flags);
+    let go_t = recorded::go_lines(
+        "g3_go_parity_full",
+        "v2_tunnel",
+        &go_flags,
+        &recorded::code_of(
+            include_str!("g3_go_parity_full.rs"),
+            "async fn run_v2_tunnel_scenario(",
+        ),
+    );
     let rust_t = run_v2_tunnel_scenario(&rust, &seed).await;
     assert_eq!(
         rust_t, go_t,
@@ -661,6 +669,10 @@ async fn g3_entitlement_renewal_revocation_and_account_room_parity_with_go() {
         "g3_go_parity_full",
         "entitlement_revocation_account_room",
         &go_flags,
+        &recorded::code_of(
+            include_str!("g3_go_parity_full.rs"),
+            "async fn run_entitlement_revocation_account_room_scenario(",
+        ),
     );
     let rust_t = run_entitlement_revocation_account_room_scenario(&rust, &seed).await;
     assert_eq!(
@@ -792,6 +804,10 @@ async fn g3_owner_slots_and_revocation_resync_parity_with_go() {
         "g3_go_parity_full",
         "owner_slots_and_revocation_resync",
         &go_flags,
+        &recorded::code_of(
+            include_str!("g3_go_parity_full.rs"),
+            "async fn run_owner_slots_and_revocation_resync_scenario(",
+        ),
     );
     let rust_t = run_owner_slots_and_revocation_resync_scenario(&rust).await;
     assert_eq!(

@@ -1,17 +1,20 @@
 {
   "entitlement_revocation_account_room": {
-    "given": [
-      "--enable-v2-tunnel",
-      "--entitlement-key",
-      "k1=F8t5-ytBIPKx7GXkGY1uCLKOgT_rAeSkAIObheGAgM4",
-      "--require-entitlement",
-      "--admin-listen",
-      "ADMIN",
-      "--admin-token",
-      "adm-tok",
-      "--admin-stream-token",
-      "str-tok"
-    ],
+    "given": {
+      "flags": [
+        "--enable-v2-tunnel",
+        "--entitlement-key",
+        "k1=F8t5-ytBIPKx7GXkGY1uCLKOgT_rAeSkAIObheGAgM4",
+        "--require-entitlement",
+        "--admin-listen",
+        "ADMIN",
+        "--admin-token",
+        "adm-tok",
+        "--admin-stream-token",
+        "str-tok"
+      ],
+      "code": "349b35897016e948d9a1fe4158e6e21b761a25e64c9d0584d78f9a5397ab8414"
+    },
     "go": [
       "anon-cli-close:Some(4401)",
       "observe-refused-clients:1",
@@ -36,14 +39,17 @@
     ]
   },
   "owner_slots_and_revocation_resync": {
-    "given": [
-      "--admin-listen",
-      "ADMIN",
-      "--admin-token",
-      "adm-tok",
-      "--admin-stream-token",
-      "str-tok"
-    ],
+    "given": {
+      "flags": [
+        "--admin-listen",
+        "ADMIN",
+        "--admin-token",
+        "adm-tok",
+        "--admin-stream-token",
+        "str-tok"
+      ],
+      "code": "995e1dfa5f6a64f565e8ad4ae9e895057e16952071e475cf8ee33dbd2308c2ec"
+    },
     "go": [
       "claim:200:true:\"lin-1\"",
       "get:200:true:1",
@@ -54,15 +60,18 @@
     ]
   },
   "v2_tunnel": {
-    "given": [
-      "--enable-v2-tunnel",
-      "--entitlement-key",
-      "k1=QwRr_kCSs-lJlOraFdzCDYqqB7ZY_TlU644O-4vcpd4",
-      "--require-entitlement",
-      "--ws-ticket-allowed-origins",
-      "https://app.example.test",
-      "--require-browser-workspace-claim=true"
-    ],
+    "given": {
+      "flags": [
+        "--enable-v2-tunnel",
+        "--entitlement-key",
+        "k1=QwRr_kCSs-lJlOraFdzCDYqqB7ZY_TlU644O-4vcpd4",
+        "--require-entitlement",
+        "--ws-ticket-allowed-origins",
+        "https://app.example.test",
+        "--require-browser-workspace-claim=true"
+      ],
+      "code": "37d343f355120f8a953d46e793dfc34e59ad1d44f57ca994f63fc27acb040638"
+    },
     "go": [
       "uplink-cap:Text(Utf8Bytes(b\"cap:1:auth-refresh\"))",
       "nobw:403:browser workspace entitlement required",

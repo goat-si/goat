@@ -32,4 +32,7 @@ libc.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Threading"] }
 
 [dev-dependencies]
+# The signatures of a home this crate wrote, checked apart from goat2-pen-proto (its version).
+ed25519-dalek = { version = "2.2", default-features = false, features = ["fast", "zeroize"] }
+sha2.workspace = true
 tempfile.workspace = true

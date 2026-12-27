@@ -41,6 +41,7 @@ fn parse_assertion(setup: &Value) -> strictjson::Value {
 #[tokio::test]
 async fn go_serve_account_admits_and_queues_this_initiator() {
     let recording = recordings();
+    assert_eq!(recording["member"].as_array().unwrap().len(), 2);
     for (case, locked) in recording["member"]
         .as_array()
         .unwrap()
@@ -141,6 +142,7 @@ fn member(setup: &Value, locked: bool, at: i64) -> Fx {
 async fn go_account_join_is_admitted_and_queued_by_this_member() {
     let recording = recordings();
     let at = recording["at"].as_i64().unwrap();
+    assert_eq!(recording["joiner"].as_array().unwrap().len(), 2);
     for (case, locked) in recording["joiner"]
         .as_array()
         .unwrap()

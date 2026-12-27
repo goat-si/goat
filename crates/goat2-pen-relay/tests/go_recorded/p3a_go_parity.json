@@ -1,24 +1,33 @@
 {
   "--max-per-ip": {
-    "given": [
-      "--max-per-ip",
-      "2"
-    ],
+    "given": {
+      "flags": [
+        "--max-per-ip",
+        "2"
+      ],
+      "code": "a65e2e9805f766a5503ed10b74ff261aeea4d2b7d12b8507f02faa6434d6d124"
+    },
     "go": [
       "third 0"
     ]
   },
   "--max-sockets": {
-    "given": [
-      "--max-sockets",
-      "2"
-    ],
+    "given": {
+      "flags": [
+        "--max-sockets",
+        "2"
+      ],
+      "code": "a65e2e9805f766a5503ed10b74ff261aeea4d2b7d12b8507f02faa6434d6d124"
+    },
     "go": [
       "third 0"
     ]
   },
   "bad answers": {
-    "given": [],
+    "given": {
+      "flags": [],
+      "code": "21455cab5e11088635f6e829592374efa33e483adc8c39023fddecec434fd786"
+    },
     "go": [
       "bad answer Ended { code: 4403, reason: \"\" }",
       "bad answer Ended { code: 4403, reason: \"\" }",
@@ -28,7 +37,10 @@
     ]
   },
   "bad frames": {
-    "given": [],
+    "given": {
+      "flags": [],
+      "code": "013e9b7bf03b0f338c057546f65821d8a0e980ef1aadcbe54e0559f04cb1b97b"
+    },
     "go": [
       "type 1: uplink Ended { code: 4402, reason: \"\" } session Ended { code: 4404, reason: \"\" }",
       "type 4: uplink Ended { code: 4402, reason: \"\" } session Ended { code: 4404, reason: \"\" }",
@@ -47,12 +59,15 @@
     ]
   },
   "caps": {
-    "given": [
-      "--max-active-per-node",
-      "4",
-      "--max-pending-per-node",
-      "8"
-    ],
+    "given": {
+      "flags": [
+        "--max-active-per-node",
+        "4",
+        "--max-pending-per-node",
+        "8"
+      ],
+      "code": "7445cc23de23ce4ac57809c51fb61fc62b67cf812ee23318e34197d3580db0d7"
+    },
     "go": [
       "CLOSE 4429",
       "open 9",
@@ -66,7 +81,10 @@
     ]
   },
   "empty frame flood": {
-    "given": [],
+    "given": {
+      "flags": [],
+      "code": "4a8cec2aa5facf19d861aa0df8a94d07a62cf63b6eb88e0b9c4d1b2b0979513f"
+    },
     "go": [
       "flood Ended { code: 4408, reason: \"\" }",
       "CLOSE 4408",
@@ -75,7 +93,10 @@
     ]
   },
   "heavy session": {
-    "given": [],
+    "given": {
+      "flags": [],
+      "code": "2fea9127f16433e4b4eedfb8a376666dcede9b20cd06b1fd12d33186da61ff0b"
+    },
     "go": [
       "heavy CLOSE 4408",
       "heavy Ended { code: 4408, reason: \"\" }",
@@ -84,7 +105,10 @@
     ]
   },
   "http answers": {
-    "given": [],
+    "given": {
+      "flags": [],
+      "code": "a3d1dc6b7bef311454b2fe5de9830588bb64908902140f6f7905abb9ec4c2def"
+    },
     "go": [
       "healthz: Answer { status: 200, headers: [(\"cache-control\", \"no-store\"), (\"content-type\", \"application/json\")], body: \"{\\\"ok\\\":true,\\\"version\\\":\\\"pen-relay/1.0\\\"}\" }",
       "upper id: Answer { status: 400, headers: [(\"content-type\", \"text/plain; charset=utf-8\"), (\"x-content-type-options\", \"nosniff\")], body: \"bad node id\\n\" }",
@@ -117,7 +141,10 @@
     ]
   },
   "malformed frames": {
-    "given": [],
+    "given": {
+      "flags": [],
+      "code": "7881afb5da63e60ee5a7f3cac3dde2e9f1c4b8870a7f3ea55d355cba56881a85"
+    },
     "go": [
       "rsv1: challenge Some((2, 32))",
       "rsv1: then [(8, \"\\u{3}�received header with unexpected rsv bits set: true:false:false\", [3, 234, 114, 101, 99, 101, 105, 118, 101, 100, 32, 104, 101, 97, 100, 101, 114, 32, 119, 105, 116, 104, 32, 117, 110, 101, 120, 112, 101, 99, 116, 101, 100, 32, 114, 115, 118, 32, 98, 105, 116, 115, 32, 115, 101, 116, 58, 32, 116, 114, 117, 101, 58, 102, 97, 108, 115, 101, 58, 102, 97, 108, 115, 101])]",
@@ -154,7 +181,10 @@
     ]
   },
   "newer uplink": {
-    "given": [],
+    "given": {
+      "flags": [],
+      "code": "ea0e8515a3509ff4bede0fdc73a77e57acfce488d9e06679ce8fcc068eb6cfb5"
+    },
     "go": [
       "old Ended { code: 4409, reason: \"\" }",
       "session Ended { code: 4404, reason: \"\" }",
@@ -162,7 +192,10 @@
     ]
   },
   "no verifier": {
-    "given": [],
+    "given": {
+      "flags": [],
+      "code": "ed85747fc08093bb64dfbcbad17369596972793c9683f64fba187b3ca67c315c"
+    },
     "go": [
       "query token Ended { code: 4403, reason: \"query auth forbidden\" }",
       "bearer Ended { code: 4401, reason: \"relay entitlement verifier not configured\" }",
@@ -170,7 +203,10 @@
     ]
   },
   "sessions": {
-    "given": [],
+    "given": {
+      "flags": [],
+      "code": "aac82bf99eb89e236ba14d23ab671e8816919f998fa9c49b5952c108c283e49a"
+    },
     "go": [
       "sids 1 2",
       "node got \"hello\"",
@@ -181,13 +217,19 @@
     ]
   },
   "squatter": {
-    "given": [],
+    "given": {
+      "flags": [],
+      "code": "a65e2e9805f766a5503ed10b74ff261aeea4d2b7d12b8507f02faa6434d6d124"
+    },
     "go": [
       "oldest squatter Ended { code: 4429, reason: \"\" }"
     ]
   },
   "windows": {
-    "given": [],
+    "given": {
+      "flags": [],
+      "code": "e099c4751c6e4713ee835254495c672cfefeb506d032fbf81d757ae1a8a2bdff"
+    },
     "go": [
       "silent CLOSE 4408",
       "silent Ended { code: 4408, reason: \"\" }",

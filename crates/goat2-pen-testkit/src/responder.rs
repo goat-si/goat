@@ -153,7 +153,11 @@ impl Node {
             .max_frame_size(Some(READ_LIMIT));
         // Go delays before it answers the upgrade
         let mut head = [0u8; 9];
-        if conn.peek(&mut head).await.is_ok() && head.starts_with(b"GET /slow") {
+        while matches!(conn.peek(&mut head).await, Ok(n) if (1..head.len()).contains(&n)) {
+            // discipline-allow: test-fixed-sleep the rest of a request line that came in pieces; the peer ends the wait
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        if head.starts_with(b"GET /slow") {
             tokio::time::sleep(SLOW).await;
         }
         let Ok(ws) =

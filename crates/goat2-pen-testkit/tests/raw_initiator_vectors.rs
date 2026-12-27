@@ -4,6 +4,7 @@
 use goat2_pen_proto::identity::PenIdentity;
 use goat2_pen_proto::wire::ChannelTag;
 use goat2_pen_testkit::RawInitiator;
+use goat2_pen_testkit::pairing::{pair_code, pair_sas};
 use serde_json::Value;
 
 fn unhex(v: &Value) -> Vec<u8> {
@@ -70,5 +71,24 @@ fn it_writes_and_reads_what_go_did() {
         // an answer to other bytes is not an answer to these
         let (raw, _) = start(b"{\"v\":1,\"v\":1}\n");
         assert!(raw.read_message2(&message2).is_none());
+    }
+}
+
+#[test]
+fn the_pairing_code_is_gos() {
+    let v: Value = serde_json::from_str(include_str!(
+        "../../../pen/conformance-vectors/01-noise-handshake.json"
+    ))
+    .unwrap();
+    let pair = &v["ikpsk2ServicePair"];
+    let sas = pair_sas(&key(&pair["transcript"]["handshakeHash"]));
+    assert_eq!(sas, key(&pair["sas"]));
+    assert_eq!(pair_code(&sas), pair["code"].as_str().unwrap());
+    let edges = pair["boundaryCodes"].as_array().unwrap();
+    assert!(edges.len() >= 3);
+    for edge in edges {
+        let mut sas = [0; 32];
+        sas[..8].copy_from_slice(&unhex(&edge["sasPrefix"]));
+        assert_eq!(pair_code(&sas), edge["code"].as_str().unwrap());
     }
 }

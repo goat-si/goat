@@ -337,8 +337,29 @@ enum PhoneHandshake {
     Raw(RawInitiator),
 }
 
+/// A request without this run's random values, as it is stored beside Go's answer.
+pub fn asked(case: &Json, raw: Option<&str>) -> Json {
+    let mut asked = case.clone();
+    let m = asked.as_object_mut().unwrap();
+    m.remove("nodeId");
+    m.remove("noisePub");
+    let psk = m["psk"].as_str().unwrap();
+    if !psk.is_empty() && psk != psk[..2].repeat(32) {
+        m.insert("psk".into(), "<random>".into());
+    }
+    let assertion = &m["payload"]["assertion"];
+    if assertion.as_object().is_some_and(|a| a.len() > 1) {
+        m["payload"]["assertion"] = "<assertion>".into();
+    }
+    if let Some(line) = raw {
+        m.insert("payload".into(), line.trim_end().into());
+    }
+    asked
+}
+
 /// Runs the same cases as the reference initiator from a live endpoint of an in-memory link.
 pub struct TestInitiator {
+    asked: Json,
     task: JoinHandle<Json>,
     pub noise_pub: [u8; 32],
     pub conn: BoxConn,
@@ -350,6 +371,7 @@ impl TestInitiator {
     }
 
     pub fn start(case: &Json, id: PenIdentity, raw: Option<&str>) -> Self {
+        let asked = asked(case, raw);
         let (mine, conn) = pipe();
         let kind = u8::try_from(case["kind"].as_u64().unwrap()).unwrap();
         let node_id = case["nodeId"].as_str().unwrap();
@@ -472,6 +494,7 @@ impl TestInitiator {
             result
         });
         Self {
+            asked,
             task,
             noise_pub: *id.noise_pub(),
             conn,
@@ -483,6 +506,14 @@ impl TestInitiator {
             .await
             .expect("initiator result")
             .unwrap()
+    }
+
+    /// The result, which must be the reference initiator's for the same request: the same protocol-facing fields.
+    pub async fn result_as_go(self, recorded: &Json) -> Json {
+        assert_eq!(self.asked, recorded["asked"], "Go was asked something else");
+        let result = self.result().await;
+        check_result(&result, &recorded["answer"]);
+        result
     }
 }
 

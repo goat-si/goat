@@ -19,13 +19,23 @@ use tokio::io::AsyncWriteExt as _;
 
 use wire::close_code::{CAPS, OFFLINE, RELAY_AUTH, RELAY_PROTOCOL, REPLACED, TIMEOUT};
 
+/// The digest of the test that names this scenario.
+fn scenario_code(name: &str) -> String {
+    let source = include_str!("p3a_go_parity.rs");
+    let named = source.find(&format!("\"{name}\"")).expect("a scenario");
+    let test = source[..named].rfind("async fn p3a_").expect("its test");
+    let start = source[test..].lines().next().unwrap();
+    recorded::code_of(source, start)
+}
+
 /// Runs `scenario` on the Rust relay with `config`; its transcript must be the Go relay's, started with `flags`.
 async fn both<F, Fut>(name: &str, flags: &[&str], config: Config, scenario: F) -> Vec<String>
 where
     F: Fn(Target) -> Fut,
     Fut: Future<Output = Vec<String>>,
 {
-    let want = recorded::go_lines("p3a_go_parity", name, flags);
+    let code = scenario_code(name);
+    let want = recorded::go_lines("p3a_go_parity", name, flags, &code);
     let rs = start_rust(config, Wiring::default()).await;
     let got = scenario(rs.target.clone()).await;
     assert_eq!(

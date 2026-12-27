@@ -6,9 +6,9 @@
 mod support;
 
 use goat2_pen_proto::identity::{PenIdentity, encode_b64url};
-use goat2_pen_proto::noise::{
-    KIND_ACCOUNT, KIND_JOIN, KIND_SESSION, SessionPayload, pair_code, pair_sas,
-};
+use goat2_pen_proto::noise::{KIND_ACCOUNT, KIND_JOIN, KIND_SESSION, SessionPayload};
+// computed apart from the node's own code
+use goat2_pen_testkit::pairing::{pair_code, pair_sas};
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq as _;
 use support::*;
@@ -27,9 +27,7 @@ fn recording() -> Vec<Value> {
 
 async fn run(h: &H, p: p2d::TestInitiator, index: usize) -> Value {
     assert!(h.node.sessions.accept_queue().put(p.conn.clone()).await);
-    let result = p.result().await;
-    p2d::check_result(&result, &recording()[index]);
-    result
+    p.result_as_go(&recording()[index]).await
 }
 
 fn goat2() -> Value {
@@ -225,10 +223,18 @@ async fn the_phone_completes_an_account_phone_admission() {
     let h = H::start().await;
     let (_, me) = phone();
     let assertion = h.login.assertion_json(me.noise_pub(), &me.sign_pub_b64());
-    let r = account_phone(&h, &me, &assertion, " Go Phone ", "iOS").await;
-    let reference = recording();
-    assert_eq!(r["ok"], reference[5]["ok"]);
-    assert_eq!(r["machineName"], reference[5]["machineName"]);
+    let (label, platform) = (" Go Phone ", "iOS");
+    let r = account_phone(&h, &me, &assertion, label, platform).await;
+    let recording = recording();
+    for asked in recording[5..].iter().map(|r| &r["asked"]) {
+        assert_eq!(asked["kind"], KIND_ACCOUNT);
+        assert_eq!(asked["P2H_LABEL"], label);
+        assert_eq!(asked["P2H_PLATFORM"], platform);
+    }
+    assert_eq!(recording.len(), 7);
+    let (admitted, refused) = (&recording[5]["answer"], &recording[6]["answer"]);
+    assert_eq!(r["ok"], admitted["ok"]);
+    assert_eq!(r["machineName"], admitted["machineName"]);
     assert_eq!(r["machineName"], "node-a");
     assert_eq!(r["nodeId"], h.node.core.keys().node_id.as_str());
     assert_eq!(r["noisePub"], h.node.core.keys().noise_pub.as_str());
@@ -246,8 +252,8 @@ async fn the_phone_completes_an_account_phone_admission() {
 
     // An assertion for a different Noise key is still refused on the wire.
     let (_, other) = phone();
-    let r = account_phone(&h, &other, &assertion, " Go Phone ", "iOS").await;
-    assert_eq!(r["code"], reference[6]["code"], "{r}");
+    let r = account_phone(&h, &other, &assertion, label, platform).await;
+    assert_eq!(r["code"], refused["code"], "{r}");
     assert_eq!(r["code"], 4401, "{r}");
     h.node.stop().await;
 }

@@ -25,6 +25,7 @@ use goat2_pen_store::offers::{Invite, Offers};
 use goat2_pen_store::pending::PendingBook;
 use goat2_pen_store::{ChannelTag, Home, StoreError};
 use serde_json::Value as Json;
+use sha2::{Digest as _, Sha256};
 
 fn recorded(file: &str) -> Json {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -443,6 +444,48 @@ fn mesh_shape(mesh: &str) -> Json {
     v
 }
 
+/// Go's load of a mesh.json checks the signature of every record and of every card in one; so does this, with the
+/// signature library alone and none of the store's or the protocol crate's own checking. How many it checked.
+fn verify_signatures(mesh: &str) -> Result<usize, String> {
+    use ed25519_dalek::{Signature, Verifier as _, VerifyingKey};
+    fn field(v: &Json, name: &str) -> Vec<u8> {
+        goat2_pen_proto::mesh::b64::decode(text(&v[name])).expect("base64")
+    }
+    fn check(prefix: &str, signed: &Json, key: &str) -> Result<Json, String> {
+        let raw = field(signed, "body");
+        let body: Json = serde_json::from_slice(&raw).expect("a body");
+        let key = VerifyingKey::from_bytes(&field(&body, key).try_into().expect("a key"))
+            .map_err(|e| e.to_string())?;
+        let message = [prefix.as_bytes(), &Sha256::digest(&raw)].concat();
+        let sig = Signature::from_slice(&field(signed, "sig")).map_err(|e| e.to_string())?;
+        key.verify(&message, &sig)
+            .map_err(|e| format!("{body}: {e}"))?;
+        Ok(body)
+    }
+    let mesh: Json = serde_json::from_str(mesh).expect("mesh");
+    let mut checked = 0;
+    for record in mesh["records"].as_array().expect("records") {
+        let body = check("goat2-pen-mesh/1", record, "by")?;
+        checked += 1;
+        if body["card"].is_object() {
+            check("goat2-pen-mesh/1 card", &body["card"], "signPub")?;
+            checked += 1;
+        }
+    }
+    Ok(checked)
+}
+
+/// mesh.json with one bit of its last signature changed.
+fn forged(mesh: &str) -> String {
+    let mut v: Json = serde_json::from_str(mesh).expect("mesh");
+    let last = v["records"].as_array_mut().expect("records").last_mut();
+    let sig = &mut last.expect("a record")["sig"];
+    let mut bytes = goat2_pen_proto::mesh::b64::decode(text(sig)).expect("base64");
+    bytes[0] ^= 1;
+    *sig = goat2_pen_proto::mesh::b64::encode(&bytes).into();
+    v.to_string()
+}
+
 #[test]
 fn rust_homes_load_and_save_through_go_unchanged() {
     let root = scratch("rust-homes");
@@ -483,6 +526,15 @@ fn rust_homes_load_and_save_through_go_unchanged() {
         };
         let (mesh, go_mesh) = take("mesh.json");
         assert_eq!(mesh_shape(&mesh), mesh_shape(&go_mesh), "{name}: mesh.json");
+        // The shape names signatures without checking them. A founding record and an admission each carry a card.
+        let signatures = verify_signatures(&go_mesh).expect("the home Go loaded");
+        let records = if version == 1 { 4 } else { 5 };
+        assert_eq!(signatures, records + 2);
+        assert_eq!(verify_signatures(&mesh), Ok(signatures), "{name}");
+        assert!(verify_signatures(&forged(&mesh)).is_err());
+        let home = Home::open_dir_with(ChannelTag::Release, &dir, None).expect("open");
+        let loaded = MeshFile::load(&home).expect("load").expect("mesh");
+        assert_eq!(loaded.set.len(), records, "{name}: every record loads");
         assert!(mesh.contains(&mesh_id));
         let (identity, go_identity) = take("identity.json");
         let seeds = |t: &str| {

@@ -289,7 +289,15 @@ async fn g3_metering_over_cap_and_control_channel_parity_with_go() {
     });
     let rust = spawn_rust_relay(opts).await;
 
-    let go_t = recorded::go_lines("g3_metering_parity", "metering_over_cap", &go_flags);
+    let go_t = recorded::go_lines(
+        "g3_metering_parity",
+        "metering_over_cap",
+        &go_flags,
+        &recorded::code_of(
+            include_str!("g3_metering_parity.rs"),
+            "async fn run_metering_over_cap_scenario(",
+        ),
+    );
     let rust_t = run_metering_over_cap_scenario(&rust, &seed).await;
     assert_eq!(
         rust_t, go_t,

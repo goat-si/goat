@@ -341,6 +341,9 @@ async fn offers_round_trip_matches_recorded_go() {
     };
     let status = |m: &str| format!("{{\"op\":\"invite.status\",\"mintId\":\"{m}\"}}\n");
     let refs = ["g1", "g2", "g3", "r1"];
+    for said in ["before", "after"] {
+        assert_eq!(recorded[said].as_array().unwrap().len(), refs.len());
+    }
     let rust = start(
         &s,
         Setup {
@@ -378,6 +381,26 @@ async fn offers_round_trip_matches_recorded_go() {
         compare(*m, call(&rust.sock, status(m).as_bytes()).await, expected);
     }
     rust.stop().await;
+    // The book Rust leaves is the one it left when this was recorded, which Go then opened and gave the "after" answers
+    // from; only the new invite's id and secret and the time of the cancel are this run's.
+    let book = |text: &str| {
+        let rows: Value = serde_json::from_str(text).unwrap();
+        let mut text = text.to_owned();
+        for row in rows.as_array().unwrap() {
+            if row["mintId"] == "r1" {
+                for (field, len) in [("id", 16), ("boundSecret", 44)] {
+                    let random = row[field].as_str().unwrap();
+                    assert_eq!(random.len(), len, "{field}");
+                    text = text.replace(random, field);
+                }
+            } else if row["mintId"] == "g1" {
+                text = text.replace(&row["at"].to_string(), "at");
+            }
+        }
+        text
+    };
+    let left = std::fs::read_to_string(s.home.path("offers.json")).unwrap();
+    assert_eq!(book(&left), book(recorded["rustBook"].as_str().unwrap()));
     let reopened = start(
         &s,
         Setup {
