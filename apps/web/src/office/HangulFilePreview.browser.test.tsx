@@ -188,6 +188,9 @@ describe("Hangul documents in the Office viewer", () => {
   }, 60_000);
 
   it("fetches nothing a document names: linked pictures, SVG references or scripts", async () => {
+    // The trap has to catch a request, or finding none below would prove nothing.
+    await fetch(`${trap}/control`);
+    expect((await commands.readOfficeExfilTrap()).tcp).toBe(1);
     const hostile = svg(
       `<image href="${trap}/svg-img.png" width="40" height="40"/><style>@import url(${trap}/svg.css);</style><script>fetch("${trap}/svg-script")</script>`,
     );
