@@ -253,6 +253,23 @@ Hosted: since `b647ab1ddf` a hosted page never honours `?host=`, so the earlier 
 served the ordinary web build with the pack files and headers of the hosted build, 8 of 8. NOT RUN: the hosted build itself after the
 merge, which needs a sign-in.
 
+### PR B review, second round, on `1c9545ab49`
+
+Same reviewer: one new P1 and leftovers of the first round. The repository allows two rounds, so the fixes below are covered by tests
+and have not been reviewed again.
+
+1. P1, fixed: the check for damaged sections trusted the size an archive declares. A 200 KB file that declared 100 bytes unpacked
+   200 MB. Entries are now read in pieces and the whole check stops after 50 MB of real output.
+2. P2, fixed: a server that never answers kept "Load anyway" waiting. The 30 seconds now cover the answer too.
+3. P2, fixed: the word "encryption-data" anywhere in the manifest skipped the section check. Only entries listed as encrypted are
+   skipped now. A package file counts as Hangul only when it uses Hancom's namespace, no longer when it mentions it.
+4. Not changed: rhwp's first list of pictures is built inside its own memory, so the 1 GB ceiling covers it. A picture's key is made
+   from its bytes, place, crop and size, so one key cannot mean two places. A download that trickles has no total limit, only 256 MB.
+   An archive that declares the Hangul type and holds nothing else still reaches the engine, which refuses it.
+
+Results: the four new tests fail on `1c9545ab49` and pass now. Office, Hangul and pack tests 59 passed, 17 of them in a browser.
+251 real Hangul files get the same answer before and after, in at most 6 ms each. Typecheck and ratchets exit 0.
+
 ## Open Gaps
 
 1. The packs are not published, so PR A must not ship in a Nightly before PR C.

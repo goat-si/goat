@@ -3,6 +3,7 @@
 import JSZip from "jszip";
 import { SaxesParser } from "saxes";
 import { isCompoundOfficeFile, readRootStreams } from "./officeEncryptedStreams";
+import { OFFICE_PREVIEW_MAX_BYTES } from "./officePreviewProtocol";
 import { checkOfficeZipDirectory } from "./officeZipDirectory";
 import { PreviewError } from "./previewFailure";
 
@@ -30,34 +31,94 @@ function isHwp5(bytes: ArrayBuffer): boolean {
   }
 }
 
-function isWellFormed(xml: string): boolean {
+type ReadText = (entry: JSZip.JSZipObject, write: (text: string) => void) => Promise<void>;
+
+/** Reads entries piece by piece and counts what really comes out. The size an archive declares can be false. */
+function boundedReader(): ReadText {
+  let left = OFFICE_PREVIEW_MAX_BYTES;
+  return (entry, write) =>
+    new Promise((resolve, reject) => {
+      const decoder = new TextDecoder();
+      const stream = (
+        entry as JSZip.JSZipObject & { internalStream(type: "uint8array"): JSZip.JSZipStreamHelper<Uint8Array> }
+      ).internalStream("uint8array");
+      stream
+        .on("data", (chunk) => {
+          if (left < 0) return;
+          left -= chunk.length;
+          if (left >= 0) return write(decoder.decode(chunk, { stream: true }));
+          stream.pause();
+          reject(new PreviewError({ code: "office-too-large-expanded" }));
+        })
+        .on("error", () => reject(new PreviewError({ code: "hangul-invalid" })))
+        .on("end", () => {
+          write(decoder.decode());
+          resolve();
+        })
+        .resume();
+    });
+}
+
+/** Whether an entry is well-formed XML. `visit` sees each element's name without its prefix. */
+async function isWellFormed(
+  read: ReadText,
+  entry: JSZip.JSZipObject,
+  visit?: (name: string, attributes: Readonly<Record<string, string>>) => void,
+): Promise<boolean> {
   let sound = true;
   const parser = new SaxesParser();
   parser.on("error", () => {
     sound = false;
   });
-  try {
-    parser.write(xml).close();
-  } catch {
-    return false;
-  }
+  if (visit) parser.on("opentag", (tag) => visit(tag.name.replace(/^.*:/, ""), tag.attributes));
+  await read(entry, (text) => {
+    if (sound) parser.write(text);
+  });
+  if (sound) parser.close();
   return sound;
 }
 
-async function isHwpx(archive: JSZip): Promise<boolean> {
-  const type = await archive.file("mimetype")?.async("string");
-  if (type !== undefined) return type.trim() === "application/hwp+zip";
-  // Some tools leave the type out. The package file then has to name Hancom's format.
-  const manifest = await archive.file("Contents/content.hpf")?.async("string");
-  return manifest?.includes("http://www.hancom.co.kr/hwpml/") ?? false;
+async function isHwpx(archive: JSZip, read: ReadText): Promise<boolean> {
+  const typeEntry = archive.file("mimetype");
+  if (typeEntry) {
+    let type = "";
+    await read(typeEntry, (text) => {
+      // Longer than any type, so the rest does not matter.
+      if (type.length < 256) type += text;
+    });
+    return type.trim() === "application/hwp+zip";
+  }
+  // Some tools leave the type out. The package file then has to use Hancom's format.
+  const manifest = archive.file("Contents/content.hpf");
+  if (!manifest) return false;
+  let hancom = false;
+  const sound = await isWellFormed(read, manifest, (_, attributes) => {
+    hancom ||= Object.entries(attributes).some(
+      ([name, value]) => name.startsWith("xmlns") && value.startsWith("http://www.hancom.co.kr/hwpml/"),
+    );
+  });
+  return sound && hancom;
+}
+
+/** The entries the manifest lists as encrypted. They are not XML until the engine has the password. */
+async function encryptedEntries(archive: JSZip, read: ReadText): Promise<ReadonlySet<string>> {
+  const encrypted = new Set<string>();
+  const manifest = archive.file("META-INF/manifest.xml");
+  let path: string | undefined;
+  if (manifest) {
+    await isWellFormed(read, manifest, (name, attributes) => {
+      if (name === "file-entry") path = attributes["full-path"] ?? attributes["odf:full-path"];
+      else if (name === "encryption-data" && path !== undefined) encrypted.add(path);
+    });
+  }
+  return encrypted;
 }
 
 /** rhwp opens a damaged section as blank pages and says nothing, so damage is found here. */
-async function hasSoundSections(archive: JSZip): Promise<boolean> {
-  const manifest = await archive.file("META-INF/manifest.xml")?.async("string");
-  if (manifest?.includes("encryption-data")) return true;
+async function hasSoundSections(archive: JSZip, read: ReadText): Promise<boolean> {
+  const encrypted = await encryptedEntries(archive, read);
   for (const section of archive.file(/^Contents\/section\d+\.xml$/)) {
-    if (!isWellFormed(await section.async("string"))) return false;
+    if (!encrypted.has(section.name) && !(await isWellFormed(read, section))) return false;
   }
   return true;
 }
@@ -71,7 +132,8 @@ export async function checkHangulFile(bytes: ArrayBuffer): Promise<void> {
     // The same limits on entries and expansion as a Word file.
     checkOfficeZipDirectory(bytes, "docx");
     const archive = await JSZip.loadAsync(bytes);
-    if ((await isHwpx(archive)) && (await hasSoundSections(archive))) return;
+    const read = boundedReader();
+    if ((await isHwpx(archive, read)) && (await hasSoundSections(archive, read))) return;
   }
   throw new PreviewError({ code: "hangul-invalid" });
 }

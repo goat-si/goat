@@ -43,7 +43,10 @@ export function createPictureLedger<Placement>(release: (key: string) => void) {
       const page = pages.get(index) ?? { scale, pictures: new Map(), bytes: 0 };
       pages.delete(index);
       pages.set(index, page);
-      while (pages.size > MAX_PAGES) finish(pages.keys().next().value!);
+      for (const oldest of pages.keys()) {
+        if (pages.size <= MAX_PAGES) break;
+        finish(oldest);
+      }
     },
     /** Whether a picture of this page may be decoded. Other pages give way first. */
     claim(index: number, key: string, placement: Placement, pixels: number, bytes: number): boolean {

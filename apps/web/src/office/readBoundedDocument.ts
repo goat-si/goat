@@ -33,7 +33,8 @@ export async function readBoundedDocument(
 ): Promise<ArrayBuffer> {
   if (options.sizeBytes !== undefined && options.sizeBytes > limit)
     throw new PreviewError({ code: "document-too-large", sizeBytes: options.sizeBytes });
-  const response = await fetch(src, { signal, cache: options.cache ?? "default" }).catch(() => {
+  const answer = fetch(src, { signal, cache: options.cache ?? "default" });
+  const response = await beforeStall(answer, options.stallMs).catch(() => {
     signal.throwIfAborted();
     throw new PreviewError({ code: "document-unavailable" });
   });

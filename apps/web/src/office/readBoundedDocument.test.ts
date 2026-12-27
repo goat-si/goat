@@ -34,4 +34,11 @@ describe("readBoundedDocument", () => {
       readBoundedDocument("/file", new AbortController().signal, 10_000, { stallMs: 20 }),
     ).rejects.toMatchObject({ code: "document-unavailable" });
   });
+
+  it("ends a download that never gets an answer", async () => {
+    vi.stubGlobal("fetch", () => new Promise(() => undefined));
+    await expect(
+      readBoundedDocument("/file", new AbortController().signal, 10_000, { stallMs: 20 }),
+    ).rejects.toMatchObject({ code: "document-unavailable" });
+  }, 2_000);
 });

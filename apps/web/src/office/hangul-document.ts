@@ -157,7 +157,7 @@ export function openHangulDocument(bytes: Uint8Array, password: string | undefin
                 height: Math.min(maxImageSide, Math.max(1, placement.dst[3] * Math.hypot(c, d))),
               };
           const decoded = size ? size.width * size.height : maxImageSide ** 2;
-          const pixels = Math.ceil(Math.max(decoded, placement.width * placement.height));
+          const pixels = Math.ceil(Math.max(decoded, Math.max(1, placement.width) * Math.max(1, placement.height)));
           return pictures.claim(index, key, placement, pixels, data.length) ? [{ key, type, data, size }] : [];
         });
 

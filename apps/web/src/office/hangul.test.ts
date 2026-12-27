@@ -4,6 +4,7 @@ import JSZip from "jszip";
 import { describe, expect, it } from "vitest";
 import { checkHangulFile } from "./hangulFile";
 import { withMemoryCeiling } from "./hangulEngine";
+import { OFFICE_PREVIEW_MAX_BYTES } from "./officePreviewProtocol";
 
 const PAGE = 64 * 1024;
 const encoder = new TextEncoder();
@@ -84,10 +85,38 @@ describe("checkHangulFile", () => {
       "words without a compound file": buffer(onlyTheWords),
       "Word archive": await zip({ "word/document.xml": "<x/>" }),
       "archive with one matching name": await zip({ "Contents/content.hpf": "<x/>" }),
+      "archive that only mentions the format": await zip({ "Contents/content.hpf": "<x>http://www.hancom.co.kr/hwpml/</x>" }),
       "archive of another type": await zip({ mimetype: "application/epub+zip", "Contents/content.hpf": "http://www.hancom.co.kr/hwpml/" }),
     };
     for (const [name, bytes] of Object.entries(others)) {
       await expect(checkHangulFile(bytes), name).rejects.toHaveProperty("code");
+    }
+  });
+
+  it("counts what an entry really unpacks to, whatever the archive declares", async () => {
+    for (const name of ["mimetype", "META-INF/manifest.xml", "Contents/section0.xml"]) {
+      const archive = new JSZip();
+      archive.file("mimetype", "application/hwp+zip");
+      archive.file(name, new Uint8Array(OFFICE_PREVIEW_MAX_BYTES + 1).fill(0x20));
+      const bytes = await archive.generateAsync({ type: "arraybuffer", compression: "DEFLATE", compressionOptions: { level: 1 } });
+      const view = new DataView(bytes);
+      for (let offset = 0; offset < bytes.byteLength - 28; offset++) {
+        if (view.getUint32(offset, true) === 0x02014b50) view.setUint32(offset + 24, 19, true);
+      }
+      await expect(checkHangulFile(bytes), name).rejects.toHaveProperty("code", "office-too-large-expanded");
+    }
+  }, 30_000);
+
+  it("skips only the sections the manifest lists as encrypted", async () => {
+    const file = (manifest: string) =>
+      zip({ mimetype: "application/hwp+zip", "META-INF/manifest.xml": manifest, "Contents/section0.xml": "\u0001 not XML" });
+    const entry = (path: string) => `<odf:file-entry full-path="${path}"><odf:encryption-data/></odf:file-entry>`;
+    await checkHangulFile(await file(`<odf:manifest>${entry("Contents/section0.xml")}</odf:manifest>`));
+    for (const manifest of [
+      "<odf:manifest><!-- encryption-data --></odf:manifest>",
+      `<odf:manifest>${entry("Contents/header.xml")}</odf:manifest>`,
+    ]) {
+      await expect(checkHangulFile(await file(manifest))).rejects.toHaveProperty("code", "hangul-invalid");
     }
   });
 });
