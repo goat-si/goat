@@ -10,7 +10,7 @@ export const DEFAULT_PEN_RELAYS = Object.freeze([
   "wss://pen-relay.pos090001.workers.dev",
 ] as const);
 
-/** The schemes a GOAT 2 app build registers (packages/shared/src/mobileAppIdentity.ts APP_SCHEMES). */
+/** The schemes a GOAT 2 app build registers (packages/goat2-client/src/shared/mobileAppIdentity.ts APP_SCHEMES). */
 export const PAIR_LINK_SCHEMES = Object.freeze(["goat2", "goat2-dev", "goat2-preview"] as const);
 /** Legacy GOAT 1 schemes still accepted on scanned QR links while desktop/host binaries migrate. */
 export const LEGACY_PAIR_LINK_SCHEMES = Object.freeze([

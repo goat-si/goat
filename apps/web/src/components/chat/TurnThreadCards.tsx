@@ -3,7 +3,7 @@ import { stripInlineMarks } from "@goat2/client/inline-mark-text";
 import { keptTurnThreadResultPlace } from "@goat2/client/runtime/shared/turnThreadTargets";
 import { turnItemDetailRevision } from "@goat2/client/runtime/work-log/itemDetail";
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
-import { backgroundWorkHoldsCompletion } from "@goat2/shared/orchestrationV2PendingBackgroundWork";
+import { backgroundWorkHoldsCompletion } from "@goat2/client/runtime/shared/orchestrationV2PendingBackgroundWork";
 import { ArrowUpRightIcon, SendIcon } from "~/components/solar";
 import { lazy, Suspense, use, useId, useState } from "react";
 

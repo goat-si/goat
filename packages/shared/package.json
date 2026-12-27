@@ -3,46 +3,6 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./parseUrl": {
-      "types": "./src/parseUrl.ts",
-      "import": "./src/parseUrl.ts"
-    },
-    "./pullRequestAnchor": {
-      "types": "./src/pullRequestAnchor.ts",
-      "import": "./src/pullRequestAnchor.ts"
-    },
-    "./changedFileKind": {
-      "types": "./src/changedFileKind.ts",
-      "import": "./src/changedFileKind.ts"
-    },
-    "./mobileAppIdentity": {
-      "types": "./src/mobileAppIdentity.ts",
-      "import": "./src/mobileAppIdentity.ts"
-    },
-    "./standingInstructions": {
-      "types": "./src/standingInstructions.ts",
-      "import": "./src/standingInstructions.ts"
-    },
-    "./delimitedPreview": {
-      "types": "./src/delimitedPreview.ts",
-      "import": "./src/delimitedPreview.ts"
-    },
-    "./goatMark": {
-      "types": "./src/goatMark.ts",
-      "import": "./src/goatMark.ts"
-    },
-    "./textDirection": {
-      "types": "./src/textDirection.ts",
-      "import": "./src/textDirection.ts"
-    },
-    "./projectFavicon": {
-      "types": "./src/projectFavicon.ts",
-      "import": "./src/projectFavicon.ts"
-    },
-    "./favicon": {
-      "types": "./src/favicon.ts",
-      "import": "./src/favicon.ts"
-    },
     "./projectScripts": {
       "types": "./src/projectScripts.ts",
       "import": "./src/projectScripts.ts"
@@ -50,14 +10,6 @@
     "./projectSettings": {
       "types": "./src/projectSettings.ts",
       "import": "./src/projectSettings.ts"
-    },
-    "./orchestrationTiming": {
-      "types": "./src/orchestrationTiming.ts",
-      "import": "./src/orchestrationTiming.ts"
-    },
-    "./searchRanking": {
-      "types": "./src/searchRanking.ts",
-      "import": "./src/searchRanking.ts"
     },
     "./qrCode": {
       "types": "./src/qrCode.ts",
@@ -67,45 +19,9 @@
       "types": "./src/qrApproval.ts",
       "import": "./src/qrApproval.ts"
     },
-    "./composerTrigger": {
-      "types": "./src/composerTrigger.ts",
-      "import": "./src/composerTrigger.ts"
-    },
     "./composerContextClipboard": {
       "types": "./src/composerContextClipboard.ts",
       "import": "./src/composerContextClipboard.ts"
-    },
-    "./terminalLabels": {
-      "types": "./src/terminalLabels.ts",
-      "import": "./src/terminalLabels.ts"
-    },
-    "./previewViewport": {
-      "types": "./src/previewViewport.ts",
-      "import": "./src/previewViewport.ts"
-    },
-    "./mediaPreview": {
-      "types": "./src/mediaPreview.ts",
-      "import": "./src/mediaPreview.ts"
-    },
-    "./filePreview": {
-      "types": "./src/filePreview.ts",
-      "import": "./src/filePreview.ts"
-    },
-    "./imageDimensions": {
-      "types": "./src/imageDimensions.ts",
-      "import": "./src/imageDimensions.ts"
-    },
-    "./video": {
-      "types": "./src/video.ts",
-      "import": "./src/video.ts"
-    },
-    "./image": {
-      "types": "./src/image.ts",
-      "import": "./src/image.ts"
-    },
-    "./chatList": {
-      "types": "./src/chatList.ts",
-      "import": "./src/chatList.ts"
     },
     "./testing/longTempDir": {
       "types": "./src/testing/longTempDir.ts",
@@ -135,10 +51,6 @@
       "types": "./src/usageLimits.ts",
       "import": "./src/usageLimits.ts"
     },
-    "./quotaVerdict": {
-      "types": "./src/quotaVerdict.ts",
-      "import": "./src/quotaVerdict.ts"
-    },
     "./usageLimitsOpenCodex": {
       "types": "./src/usageLimitsOpenCodex.ts",
       "import": "./src/usageLimitsOpenCodex.ts"
@@ -151,37 +63,13 @@
       "types": "./src/quotaAccountName.ts",
       "import": "./src/quotaAccountName.ts"
     },
-    "./thirdPartyLicenses": {
-      "types": "./src/thirdPartyLicenses.ts",
-      "import": "./src/thirdPartyLicenses.ts"
-    },
-    "./orchestrationV2PendingBackgroundWork": {
-      "types": "./src/orchestrationV2PendingBackgroundWork.ts",
-      "import": "./src/orchestrationV2PendingBackgroundWork.ts"
-    },
-    "./diffCutLines": {
-      "types": "./src/diffCutLines.ts",
-      "import": "./src/diffCutLines.ts"
-    },
     "./themeCssHooks": {
       "types": "./src/themeCssHooks.ts",
       "import": "./src/themeCssHooks.ts"
     },
-    "./markdownFrontmatter": {
-      "types": "./src/markdownFrontmatter.ts",
-      "import": "./src/markdownFrontmatter.ts"
-    },
     "./markdownTaskList": {
       "types": "./src/markdownTaskList.ts",
       "import": "./src/markdownTaskList.ts"
-    },
-    "./threadSearch": {
-      "types": "./src/threadSearch.ts",
-      "import": "./src/threadSearch.ts"
-    },
-    "./mcpApp": {
-      "types": "./src/mcpApp.ts",
-      "import": "./src/mcpApp.ts"
     },
     "./markdownMath": {
       "types": "./src/markdownMath.ts",

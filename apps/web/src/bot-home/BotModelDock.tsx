@@ -37,7 +37,7 @@ import { useProviderEntries } from "../providers/context.tsx";
 import { openProviders } from "../providers/navigation.ts";
 import { Button, FAINT, INK, MUTED, text } from "../providers/ui.tsx";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
-import { fleetMachineState } from "../fleet/machineState.ts";
+import { fleetMachineState } from "@goat2/client";
 import { useFleetLoad } from "../surfaces.ts";
 import { webModelDockActionLabel, webModelDockText, webReplyCaptionAriaPrefix, webReplyFallbackLabel, webReplyOverrideModelLabel } from "./botModelDockCopy.ts";
 import { FallbackChipGlyph, MachineChipGlyph, ModelChipGlyph, StatusAlertGlyph, StatusCheckingGlyph } from "./BotSvgChips.tsx";

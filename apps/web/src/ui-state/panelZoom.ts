@@ -5,7 +5,7 @@
 // asks here first (apps/desktop/src/window/panelZoomPreload.ts). Chords inside a web page: preview/Input.ts.
 import { artifactZooms, type ZoomDirection } from "../artifacts/artifactZoom.ts";
 import { browserTabOf, dispatchPreviewAction } from "../uiHelpersEntry.ts";
-import { isMacPlatform } from "./shortcuts.ts";
+import { isMacPlatform } from "@goat2/client/runtime/shared/keybindings";
 
 type ZoomKeyEvent = Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "isComposing">;
 

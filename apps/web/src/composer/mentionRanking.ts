@@ -3,7 +3,7 @@
 //   score = 100 * M + min(30, K + B + 20 * F) + L
 //
 // Pure, deterministic, zero DOM/IO dependencies.
-import type { MentionLatchRecord, MentionUsageMetadata } from "./composerCatalogTypes.ts";
+import type { MentionLatchRecord, MentionUsageMetadata } from "@goat2/client";
 import {
   foldSearchText,
   prepareText,

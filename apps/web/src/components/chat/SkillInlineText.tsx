@@ -8,7 +8,7 @@ import { useWebT } from "../../i18n/index.ts";
 import type { ScopedThreadRef, ServerProviderSkill } from "@goat2/contracts";
 import { Children, cloneElement, isValidElement, type ReactNode } from "react";
 
-import { formatProviderSkillDisplayName, matchInlineSkills } from "../../composer/inlineSkills";
+import { formatProviderSkillDisplayName, matchInlineSkills } from "@goat2/client/inline-skills";
 import { openFileTab } from "../../rightPanel/openPanelTab";
 import { usePanelThreadRef } from "../../rightPanel/panelThreadContext";
 import { ContextChip, ContextChipLabel, type ContextChipKind } from "../ContextChip";

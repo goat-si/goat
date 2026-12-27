@@ -1,6 +1,6 @@
 import { HintTooltip } from "../HintTooltip.tsx";
 import { useWebT } from "../i18n/index.ts";
-import { isMacPlatform } from "../ui-state/shortcuts.ts";
+import { isMacPlatform } from "@goat2/client/runtime/shared/keybindings";
 
 export type PersistenceChoice = {
   readonly enabled: boolean;

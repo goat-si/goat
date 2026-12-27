@@ -5,7 +5,7 @@ import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { ChevronRightIcon } from "~/components/solar";
 import { type ReactNode, type RefObject, useState } from "react";
 import { cn } from "~/lib/utils";
-import { textDirection } from "~/textDirection";
+import { textDirection } from "@goat2/client/text-direction";
 import { shortcutLabelForCommand } from "../keybindings";
 import {
   type CommandPaletteActionItem,

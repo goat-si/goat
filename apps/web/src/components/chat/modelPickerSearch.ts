@@ -1,4 +1,4 @@
-import { normalizeSearchQuery, scoreQueryMatch } from "@goat2/shared/searchRanking";
+import { normalizeSearchQuery, scoreQueryMatch } from "@goat2/client/search-ranking";
 
 type ModelPickerSearchableModel = {
   driverKind: string;

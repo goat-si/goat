@@ -5,7 +5,7 @@ import {
   GOAT_MARK_PEAK_PATH,
   GOAT_MARK_PEAK_WIDTH,
   GOAT_MARK_VIEWBOX,
-} from "@goat2/shared/goatMark";
+} from "@goat2/client/goat-mark";
 
 /** The GOAT mark. Inherits color; size it with layout classes. */
 export function GoatWordmark(props: SVGProps<SVGSVGElement>) {

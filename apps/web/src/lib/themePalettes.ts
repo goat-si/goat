@@ -1,20 +1,6 @@
-// The web's theme palettes and saved theme ids. Web/desktop consume Recessed Precision verified HEX palettes from
-// ./themePaletteColors.ts (DESIGN.md §2.1-§2.2) in place of the ones @goat2/client/theme-palettes ships (DESIGN.md §10.2).
+// The web's saved theme ids. The palettes themselves come from @goat2/client/theme-palettes (DESIGN.md §2.1-§2.2).
 import { LEGACY_THEME_ID_ALIASES } from "@goat2/contracts/legacyT3Names";
 import { BUILT_IN_THEME_IDS } from "@goat2/client/theme-palettes";
-
-export * from "@goat2/client/theme-palettes";
-
-export {
-  BUILT_IN_THEMES,
-  EMBER_THEME,
-  GOAT_CHAT_THEME,
-  GOAT_DARK_THEME_COLORS,
-  GOAT_LIGHT_THEME_COLORS,
-  GROVE_THEME,
-  IRIS_THEME,
-  OCEAN_THEME,
-} from "./themePaletteColors.ts";
 
 /** Reserve appearance keywords, built-ins, and legacy aliases so custom themes cannot capture stored preferences. */
 export const RESERVED_THEME_IDS: ReadonlySet<string> = new Set([

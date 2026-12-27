@@ -6,8 +6,12 @@ import type { KeybindingEntry } from "@goat2/contracts-rs";
 import type { AccountJoinApprovalRequest,ClientAppearanceSettings,ComputerUsePermissions,DirectMode,FleetMachineUsage,FleetSnapshot,LanConnectionsStatus,MachineIdentity,MachineInvite,MachineRef,ManagedSecretEntry,PoolOwner,SshHostEntry,TailnetPeerList,CodeJoinRequest,CodeJoinOutcome } from "@goat2/contracts-rs";
 import { FakeMemory,type MemorySceneKind } from "../fakeMemory.ts";
 import { FakeArtifacts } from "../fakeArtifacts.ts";
-import { composerSkillToWire,DEFAULT_FAKE_COMPOSER_SKILLS,DEFAULT_FAKE_DESKTOP_APPS } from "../composerCatalogRpc.ts";
-import type { ComposerSkillEntry } from "../../composer/composerCatalogTypes.ts";
+import {
+  composerSkillToWire,
+  DEFAULT_FAKE_COMPOSER_SKILLS,
+  DEFAULT_FAKE_DESKTOP_APPS,
+  type ComposerSkillEntry,
+} from "@goat2/client";
 import type { ServerProviderEntry } from "../../providers/wire.ts";
 import type { ClientFrame,CommandResult,DesktopAppsListing,DevImportReport,DevImportStatus,HostFrame,HostSettings } from "../wire.ts";
 import { type FakeWorld } from "./types.ts";

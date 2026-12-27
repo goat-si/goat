@@ -5,7 +5,7 @@ import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { HintTooltip } from "../HintTooltip.tsx";
-import { isMacPlatform } from "../ui-state/shortcuts.ts";
+import { isMacPlatform } from "@goat2/client/runtime/shared/keybindings";
 import { translateTrait } from "./ModelCatalogBadges.tsx";
 import type { PersistenceChoice } from "./PersistenceToggle.tsx";
 import { ULTRACODE_STEP, type EffortStep } from "./effortModel.ts";

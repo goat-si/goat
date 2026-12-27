@@ -14,7 +14,7 @@ import { RunId, ThreadId, type AssistantCitation, type MessageId } from "@goat2/
 import type { HandoffTimelineRun } from "../components/chat/V2LifecycleRow.tsx";
 import { deriveHandoffTimelineRuns, useThreadStatusLineNode } from "./ThreadStatusLineBanner.tsx";
 import type { ForkWorktreeOptions, ThreadCard } from "@goat2/contracts-rs";
-import type { InlineSkill } from "../composer/inlineSkills.ts";
+import type { InlineSkill } from "@goat2/client/inline-skills";
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
 import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries.ts";
 import { useStableCallback } from "../hooks/useStableCallback.ts";

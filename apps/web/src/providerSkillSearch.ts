@@ -4,11 +4,7 @@ import {
   dedupeProviderSkillsByName,
   isProviderSkillUserInvocable,
 } from "~/lib/providerSkills.ts";
-import {
-  insertRankedSearchResult,
-  normalizeSearchQuery,
-  scoreQueryMatch,
-} from "@goat2/shared/searchRanking";
+import { insertRankedSearchResult, normalizeSearchQuery, scoreQueryMatch } from "@goat2/client/search-ranking";
 
 export function scoreProviderSkill(skill: ServerProviderSkill, query: string): number | null {
   const normalizedName = skill.name.toLowerCase();

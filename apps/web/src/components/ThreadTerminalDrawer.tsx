@@ -45,7 +45,7 @@ import {
   type ScopedThreadRef,
   type ThreadId,
 } from "@goat2/contracts";
-import { getTerminalLabel } from "@goat2/shared/terminalLabels";
+import { getTerminalLabel } from "@goat2/client/terminal-labels";
 import * as Schema from "effect/Schema";
 import {
   type PointerEvent as ReactPointerEvent,

@@ -6,7 +6,6 @@ import { goatBotSplitEyeArt, type GoatBotFaceState } from "@goat2/client/bot-fac
 import { COLORS, resolveBotColor, SHAPES } from "@goat2/bot-face";
 import { demoWorld } from "../host/demoWorld.ts";
 import type { Goat2SidebarCard } from "../sidebar/cardShell.ts";
-import { faceSplitEyeArt } from "./faceArt.ts";
 import { botFaceInput } from "./faceShell.ts";
 import { memberEyes, memberShapeId } from "./memberShapes.ts";
 
@@ -15,7 +14,7 @@ const card = () => Object.values(demoWorld().threads)[0]!.card as unknown as Goa
 
 describe("bot face engine (v1 goatBot)", () => {
   it("gives a member GOAT's own eyes, for every waking state", () => {
-    for (const state of STATES) expect(faceSplitEyeArt(state, { left: 8.9, right: 15.1, y: 12.4 }), state).toEqual(goatBotSplitEyeArt(state));
+    for (const state of STATES) expect(goatBotSplitEyeArt(state, { left: 8.9, right: 15.1, y: 12.4 }), state).toEqual(goatBotSplitEyeArt(state));
   });
   it("places every member shape's eyes inside the 20-unit face box, left of right", () => {
     for (const shape of Object.keys(SHAPES)) {

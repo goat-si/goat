@@ -4,7 +4,7 @@
 import { useState, type CSSProperties, type ReactNode } from "react";
 import type { EnvironmentId, HostStatusEntry } from "@goat2/contracts";
 import type { FleetHeatTier } from "@goat2/client/fleet-rows";
-import { cpuPercent, loadPerCore, memoryPercent } from "./hostMetrics";
+import { cpuPercent, loadPerCore, memoryPercent } from "@goat2/client/host-metrics";
 import { useWebLocale, useWebT, webT as translate } from "../i18n/index.ts";
 import { formatFleetErrorMessage } from "./fleetErrorFormat";
 import { isControlPlaneDegraded } from "./fleetControlMeta.ts";

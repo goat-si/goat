@@ -4,7 +4,7 @@ import {
 } from "@goat2/contracts";
 
 import { mathWrapperOf } from "../markdown-clipboard";
-import { splitsSurrogatePair } from "./elementContext.ts";
+import { splitsSurrogatePair } from "@goat2/client/linear-text";
 
 export type AssistantTextSelector = {
   readonly text: string;

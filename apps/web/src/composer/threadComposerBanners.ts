@@ -33,7 +33,7 @@ import type {
   ComposerTasksProgress,
 } from "../components/chat/ComposerTasksBadge";
 import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { backgroundWorkHoldsCompletion } from "./backgroundWorkHold.ts";
+import { backgroundWorkHoldsCompletion } from "@goat2/client/runtime/shared/orchestrationV2PendingBackgroundWork";
 import { isRecord } from "~/lib/records.ts";
 
 export interface DerivedComposerTasks {

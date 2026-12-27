@@ -18,9 +18,12 @@ import {
   opencodeIcon,
   piIcon,
   type ProviderIcon,
+  AntigravityIcon,
+  ClaudeAI,
+  OpenAI,
 } from "@goat2/provider-icons";
 import { CpuIcon } from "~/components/solar";
-import { AntigravityIcon, ClaudeAI, type Icon, OpenAI } from "../Icons";
+import type { Icon } from "../Icons";
 
 import { cn } from "~/lib/utils";
 import { providerClients } from "../settings/providerDriverMeta";

@@ -10,7 +10,7 @@ import {
 } from "react";
 import type { FleetMachine, FleetSnapshot, MachineRef } from "@goat2/contracts-rs";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
-import { fleetMachineState, type FleetMachineState } from "../fleet/machineState.ts";
+import { fleetMachineState, type FleetMachineState } from "@goat2/client";
 import { readyPoolOwner } from "../host/hostStatus.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { t, useWebLocale, useWebT, type WebLocale } from "../i18n/index.ts";
