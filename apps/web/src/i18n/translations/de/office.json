@@ -61,6 +61,7 @@
   "office.error.zip64Unsupported": "Dieses Archiv verwendet ein nicht unterstütztes ZIP64-Layout.",
   "office.error.zipDirectoryDamaged": "Das Verzeichnis dieses Archivs ist beschädigt.",
   "office.error.zipUnreadable": "Diese Datei ist kein gültiges ZIP-Archiv.",
+  "office.notice.damaged": "Diese Datei ist möglicherweise beschädigt. Ihr Inhalt konnte teilweise oder gar nicht gelesen werden.",
   "office.notice.linkedPictures": "Dieses Dokument verweist auf Bilder, die an anderer Stelle gespeichert sind. Sie werden nicht angezeigt.",
   "office.notice.truncated": "Vorschau begrenzt. Speichere sie oder öffne sie in einer anderen App, um das gesamte Dokument zu lesen.",
   "office.pack.cancel": "Abbrechen",

@@ -29,7 +29,8 @@ serveWorker<WordMethods>({
     await Promise.all([officePackBytes("rhwp_bg.wasm").then(startHangulEngine), addFonts()]);
     provideTextMeasure();
     opened = openHangulDocument(new Uint8Array(input.bytes), input.password);
-    return { pages: opened.pages, loading: false, truncated: opened.truncated, linkedPictures: opened.linkedPictures };
+    const { pages, truncated, damaged, linkedPictures } = opened;
+    return { pages, loading: false, truncated, damaged, linkedPictures };
   },
   layout: () => ({ done: true, pages: required().pages, kept: required().pages.map(() => true) }),
   paint: async (input, signal) => {

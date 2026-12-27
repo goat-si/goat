@@ -114,6 +114,7 @@ export default function OpenXmlOfficeViewer(
                 bytes={prepared.bytes}
                 pack={files}
                 threadRef={props.threadRef}
+                onSave={props.onSave}
                 onDetails={session.setDetails}
                 onError={failRender}
               />

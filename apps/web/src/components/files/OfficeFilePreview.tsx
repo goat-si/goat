@@ -16,6 +16,8 @@ export function OfficeFilePreview(props: {
   readonly kind: OfficePreviewKind;
   readonly sizeBytes?: number;
   readonly threadRef?: ScopedThreadRef | undefined;
+  /** Saves the original file. */
+  readonly onSave?: (() => void) | undefined;
 }) {
   const [allowedSrc, setAllowedSrc] = useState<string | null>(null);
   const allowLargeFile = allowedSrc === props.src;
@@ -31,6 +33,7 @@ export function OfficeFilePreview(props: {
           sizeBytes={props.sizeBytes}
           allowLargeFile={allowLargeFile}
           threadRef={props.threadRef}
+          onSave={props.onSave}
           onLoadAnyway={() => setAllowedSrc(props.src)}
         />
       </Suspense>

@@ -21,6 +21,7 @@ export interface OfficeFileSource {
   readonly sizeBytes?: number | undefined;
   readonly allowLargeFile: boolean;
   readonly threadRef?: ScopedThreadRef | undefined;
+  readonly onSave?: (() => void) | undefined;
   readonly onLoadAnyway: () => void;
 }
 

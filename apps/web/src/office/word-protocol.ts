@@ -41,6 +41,8 @@ export type WordOpened = {
   readonly loading: boolean;
   /** The document has more pages than are shown. */
   readonly truncated?: boolean;
+  /** Parts of the document could not be read and are missing from the pages. */
+  readonly damaged?: boolean;
   /** The document links to pictures outside itself, which are never fetched. */
   readonly linkedPictures?: boolean;
 };

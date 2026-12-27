@@ -61,6 +61,7 @@
   "office.error.zip64Unsupported": "Este archivo usa un diseño ZIP64 no compatible.",
   "office.error.zipDirectoryDamaged": "El directorio de este archivo está dañado.",
   "office.error.zipUnreadable": "Este archivo no es un archivo ZIP válido.",
+  "office.notice.damaged": "Es posible que este archivo esté dañado. No se pudo leer parte o la totalidad de su contenido.",
   "office.notice.linkedPictures": "Este documento enlaza imágenes guardadas en otro lugar. No se muestran.",
   "office.notice.truncated": "Vista previa limitada. Guárdalo o ábrelo en otra aplicación para leer el documento completo.",
   "office.pack.cancel": "Cancelar",

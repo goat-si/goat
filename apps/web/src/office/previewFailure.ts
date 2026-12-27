@@ -24,6 +24,7 @@ export type PreviewFailureCode =
   | "office-timeout"
   | "office-engine-stopped"
   | "office-engine-unreadable"
+  | "hangul-damaged"
   | "hangul-invalid"
   | "hangul-protected"
   | "word-xml-nesting"

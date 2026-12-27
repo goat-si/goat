@@ -1,11 +1,6 @@
 import "~/i18n/groups/office";
 import { webT } from "~/timeline/webI18n";
-import {
-  isHangulKind,
-  previewMaxBytes,
-  type OfficeWorkerResult,
-  type DocumentKind,
-} from "./officePreviewProtocol";
+import { previewMaxBytes, type DocumentKind, type OfficeWorkerResult } from "./officePreviewProtocol";
 import { PreviewError, previewDownloadFailure, type PreviewFailure } from "./previewFailure";
 import { previewErrorText, previewFailureText } from "./previewFailureMessages";
 import { readBoundedDocument } from "./readBoundedDocument";
@@ -35,6 +30,9 @@ export interface OpenXmlSession {
   setDetails(details: string): void;
   failRender(cause: unknown): void;
 }
+
+/** A download that brings nothing for this long has stopped. */
+const DOWNLOAD_STALL_MS = 30_000;
 
 export function createOpenXmlSession(deps: OpenXmlSessionDeps): OpenXmlSession {
   let snapshot: OpenXmlSessionSnapshot = {
@@ -134,8 +132,8 @@ export function createOpenXmlSession(deps: OpenXmlSessionDeps): OpenXmlSession {
       deps.src,
       activeController.signal,
       previewMaxBytes(deps.kind, deps.allowLargeFile),
-      // Without "Load anyway" the 30 seconds above cover the download too.
-      { sizeBytes: deps.sizeBytes, ...(isHangulKind(deps.kind) ? { stallMs: 30_000 } : {}) },
+      // "Load anyway" may take as long as data keeps arriving. Otherwise the 30 seconds above cover the download too.
+      { sizeBytes: deps.sizeBytes, ...(deps.allowLargeFile ? { stallMs: DOWNLOAD_STALL_MS } : {}) },
     )
       .then((bytes) => {
         if (activeController.signal.aborted || worker !== activeWorker) return;

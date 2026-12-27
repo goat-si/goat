@@ -64,6 +64,22 @@ export function hangulFailure(cause: unknown): PreviewError {
   return new PreviewError({ code: "hangul-invalid" });
 }
 
+/** A call into rhwp. It can also end in a WebAssembly trap, whose text means nothing to a person. */
+function engine<T>(call: () => T): T {
+  try {
+    return call();
+  } catch (cause) {
+    throw hangulFailure(cause);
+  }
+}
+
+/**
+ * rhwp replaces a section it cannot read with an empty one and says nothing, so its pages are blank. In a sound document every section
+ * has a paragraph, also when the document is empty.
+ */
+const hasEmptySection = (document: HwpDocument, sections: number): boolean =>
+  Array.from({ length: sections }, (_, index) => engine(() => document.getParagraphCount(index))).includes(0);
+
 /** rhwp measures text through this global. It has to exist before a document opens. */
 export function provideTextMeasure(): void {
   const context = new OffscreenCanvas(1, 1).getContext("2d");
@@ -79,19 +95,18 @@ export function provideTextMeasure(): void {
 }
 
 function open(bytes: Uint8Array, password: string | undefined): HwpDocument {
-  try {
-    return password === undefined ? new HwpDocument(bytes) : HwpDocument.openWithPassword(bytes, password);
-  } catch (cause) {
-    throw hangulFailure(cause);
-  }
+  return engine(() => (password === undefined ? new HwpDocument(bytes) : HwpDocument.openWithPassword(bytes, password)));
 }
 
 export function openHangulDocument(bytes: Uint8Array, password: string | undefined) {
   const document = open(bytes, password);
-  const count = document.pageCount();
+  const sections = engine(() => document.getSectionCount());
+  // Without a section there is no page to show, and rhwp fails when it is asked for one.
+  if (sections === 0) throw new PreviewError({ code: "hangul-damaged" });
+  const count = engine(() => document.pageCount());
   if (count < 1) throw new PreviewError({ code: "hangul-invalid" });
   const pages = Array.from({ length: Math.min(count, MAX_PAGES) }, (_, index): WordPageSize => {
-    const { width, height } = decodePageInfo(document.getPageInfo(index));
+    const { width, height } = decodePageInfo(engine(() => document.getPageInfo(index)));
     if (!(width > 0 && height > 0 && width * height * MIN_SCALE ** 2 <= MAX_PAGE_PIXELS)) {
       throw new PreviewError({ code: "hangul-invalid" });
     }
@@ -133,7 +148,8 @@ export function openHangulDocument(bytes: Uint8Array, password: string | undefin
   return {
     pages,
     truncated: count > pages.length,
-    linkedPictures: decodeExternalImages(document.getExternalImageReferences()).some((image) => !image.loaded),
+    damaged: hasEmptySection(document, sections),
+    linkedPictures: decodeExternalImages(engine(() => document.getExternalImageReferences())).some((image) => !image.loaded),
     async paint(
       index: number,
       requestedScale: number,
@@ -184,7 +200,7 @@ export function openHangulDocument(bytes: Uint8Array, password: string | undefin
     text(index: number): readonly WordSpan[] {
       const page = pages[index];
       if (!page || !measure) return [];
-      const { runs } = decodeTextLayout(document.getPageTextLayout(index));
+      const { runs } = decodeTextLayout(engine(() => document.getPageTextLayout(index)));
       return runs.flatMap((run, position): WordSpan[] => {
         if (run.text.length === 0) return [];
         measure.font = `${run.fontSize}px ${layerFont}`;

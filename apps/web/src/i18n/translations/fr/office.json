@@ -61,6 +61,7 @@
   "office.error.zip64Unsupported": "Cette archive utilise un format ZIP64 non pris en charge.",
   "office.error.zipDirectoryDamaged": "Le répertoire de cette archive est endommagé.",
   "office.error.zipUnreadable": "Ce fichier n'est pas une archive ZIP valide.",
+  "office.notice.damaged": "Ce fichier est peut-être endommagé. Une partie ou la totalité de son contenu n’a pas pu être lue.",
   "office.notice.linkedPictures": "Ce document contient des liens vers des images stockées ailleurs. Elles ne sont pas affichées.",
   "office.notice.truncated": "Aperçu limité. Enregistrez-le ou ouvrez-le dans une autre application pour lire le document complet.",
   "office.pack.cancel": "Annuler",

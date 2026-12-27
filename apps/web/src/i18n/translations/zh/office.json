@@ -61,6 +61,7 @@
   "office.error.zip64Unsupported": "此压缩包使用了不受支持的 ZIP64 布局。",
   "office.error.zipDirectoryDamaged": "此压缩包的目录已损坏。",
   "office.error.zipUnreadable": "此文件不是有效的 ZIP 压缩包。",
+  "office.notice.damaged": "此文件可能已损坏，部分或全部内容无法读取。",
   "office.notice.linkedPictures": "此文档链接了存储在其他位置的图片，这些图片不会显示。",
   "office.notice.truncated": "预览内容已截断。请保存或在其它应用中打开以阅读完整文档。",
   "office.pack.cancel": "取消",

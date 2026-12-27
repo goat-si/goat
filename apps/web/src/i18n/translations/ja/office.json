@@ -61,6 +61,7 @@
   "office.error.zip64Unsupported": "サポートされていない ZIP64 レイアウトです。",
   "office.error.zipDirectoryDamaged": "このアーカイブのディレクトリが破損しています。",
   "office.error.zipUnreadable": "有効な ZIP アーカイブではありません。",
+  "office.notice.damaged": "このファイルは破損している可能性があります。内容の一部またはすべてを読み取れませんでした。",
   "office.notice.linkedPictures": "この文書には別の場所に保存された画像がリンクされています。それらの画像は表示されません。",
   "office.notice.truncated": "プレビューは一部のみ表示されています。全文を読むには保存するか別のアプリで開いてください。",
   "office.pack.cancel": "キャンセル",

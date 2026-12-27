@@ -51,6 +51,25 @@ function sample(text: string, edit: (document: HwpDocument) => void = () => unde
   return document;
 }
 
+function blank(): HwpDocument {
+  const document = HwpDocument.createEmpty();
+  document.createBlankDocument();
+  return document;
+}
+
+/** Where a compound file names a small stream, and where the stream itself starts. */
+function directoryEntry(file: Uint8Array, name: string): { readonly at: number; readonly offset: number } {
+  const view = new DataView(file.buffer, file.byteOffset, file.byteLength);
+  const directory = (view.getUint32(48, true) + 1) * 512;
+  const letters = [...name].flatMap((letter) => [letter.charCodeAt(0), 0]);
+  for (let at = directory; at + 128 <= file.length; at += 128) {
+    if (!letters.every((byte, index) => file[at + index] === byte)) continue;
+    if (view.getUint32(at + 120, true) >= 4096) throw new Error(name + " is not a small stream");
+    return { at, offset: (view.getUint32(directory + 116, true) + 1) * 512 + view.getUint32(at + 116, true) * 64 };
+  }
+  throw new Error(name + " is missing");
+}
+
 const save = (document: HwpDocument, kind: Kind) => (kind === "hwp" ? document.exportHwp() : document.exportHwpx());
 
 function addPicture(document: HwpDocument, bytes: Uint8Array, extension: string, paraIdx = 0, width = 24_000) {
@@ -73,7 +92,7 @@ const svg = (body: string, color: readonly number[] = GREEN) =>
     `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="rgb(${color.join(",")})"/>${body}</svg>`,
   );
 
-function open(bytes: Uint8Array, kind: Kind): HTMLElement {
+function open(bytes: Uint8Array, kind: Kind, onSave?: () => void): HTMLElement {
   cleanup?.();
   const src = URL.createObjectURL(new Blob([new Uint8Array(bytes)]));
   urls.push(src);
@@ -84,7 +103,7 @@ function open(bytes: Uint8Array, kind: Kind): HTMLElement {
   act(() =>
     root.render(
       <V1I18n>
-        <OfficeFilePreview src={src} name={`sample.${kind}`} kind={kind} />
+        <OfficeFilePreview src={src} name={`sample.${kind}`} kind={kind} onSave={onSave} />
       </V1I18n>,
     ),
   );
@@ -197,6 +216,35 @@ describe("Hangul documents in the Office viewer", () => {
       await expect.poll(() => text(container), { timeout: 30_000 }).toContain("This file could not be read as a Hangul document.");
     }
   }, 60_000);
+
+  it("says that a .hwp file may be damaged when its content is lost, and offers to save it", async () => {
+    const notice = "This file may be damaged.";
+    const sound = save(sample("lost words"), "hwp");
+    const entry = directoryEntry(sound, "Section0");
+    const missing = sound.slice();
+    missing[entry.at + 12] = 0x78;
+    const unreadable = sound.slice();
+    // A stored block with one record that claims more bytes than there are.
+    unreadable.set([1, 4, 0, 0xfb, 0xff, 0x42, 0, 0xe0, 0x7f], entry.offset);
+    let saved = 0;
+    for (const bytes of [missing, unreadable]) {
+      const container = open(bytes, "hwp", () => saved++);
+      await expect.poll(() => text(container), { timeout: 30_000 }).toContain(notice);
+      expect(text(container)).not.toContain("lost words");
+      const button = [...container.querySelectorAll("button")].find((it) => it.textContent === "Save file");
+      act(() => button?.click());
+    }
+    expect(saved).toBe(2);
+
+    for (const document of [sample("lost words"), blank()]) {
+      for (const kind of KINDS) {
+        const container = open(save(document, kind), kind);
+        await expect.poll(() => container.querySelectorAll("[data-office-pages] canvas").length, { timeout: 30_000 }).toBe(1);
+        await expect.poll(() => text(container), { timeout: 30_000 }).toContain("1 page");
+        expect(text(container)).not.toContain(notice);
+      }
+    }
+  }, 120_000);
 
   it("keeps the pictures of pages that are drawn together apart", async () => {
     const document = sample("첫 쪽 둘째 쪽", (it) => {
