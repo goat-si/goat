@@ -225,7 +225,23 @@ mod system {
     }
 
     pub(super) fn environment(pid: u32) -> Option<Vec<u8>> {
-        std::fs::read(format!("/proc/{pid}/environ")).ok()
+        std::fs::read(folder(pid).join("environ")).ok()
+    }
+
+    /// Where a process shows what it has: its own folder, or that of a thread that goes on when the first one has ended.
+    fn folder(pid: u32) -> std::path::PathBuf {
+        let own = std::path::PathBuf::from(format!("/proc/{pid}"));
+        let has_ended = |folder: &std::path::Path| {
+            let line = std::fs::read_to_string(folder.join("stat")).unwrap_or_default();
+            let state = line.rsplit_once(')').map(|(_, rest)| rest.trim_start());
+            state.is_none_or(|state| state.starts_with(['Z', 'X']))
+        };
+        if !has_ended(&own) {
+            return own;
+        }
+        let threads = std::fs::read_dir(own.join("task")).into_iter().flatten();
+        let mut threads = threads.flatten().map(|thread| thread.path());
+        threads.find(|thread| !has_ended(thread)).unwrap_or(own)
     }
 
     /// Socket inode to address for each listening socket of a /proc/net/tcp table.
@@ -291,16 +307,21 @@ mod system {
     /// "pid (name) state parent group session ...": the name can hold spaces and brackets.
     pub(super) fn stat(pid: u32, line: &str) -> Option<Process> {
         let mut fields = line.rsplit_once(')')?.1.split_whitespace();
-        // A program that ended and waits for its parent has no sockets and no children, and Linux lets nobody look.
-        if matches!(fields.next()?, "Z" | "X") {
+        let has_ended = matches!(fields.next()?, "Z" | "X");
+        let parent = fields.next()?.parse().ok()?;
+        let session = fields.nth(1)?.parse().ok();
+        // Fields 20, 22 and 24 of the line, counted on from the session (field 6).
+        let threads: Option<u32> = fields.nth(13).and_then(|threads| threads.parse().ok());
+        // A program that ended and waits for its parent has no sockets and no children, and Linux lets nobody look. The
+        // same state with more threads means that only the first one ended.
+        if has_ended && threads.is_none_or(|threads| threads <= 1) {
             return None;
         }
         Some(Process {
             pid,
-            parent: fields.next()?.parse().ok()?,
-            session: fields.nth(1)?.parse().ok(),
-            // Fields 22 and 24 of the line, counted on from the session (field 6).
-            start: fields.nth(15).and_then(|start| start.parse().ok()),
+            parent,
+            session,
+            start: fields.nth(1).and_then(|start| start.parse().ok()),
             rss: (fields.nth(1).and_then(|pages| pages.parse::<u64>().ok())).unwrap_or(0)
                 * page_size(),
         })
@@ -308,7 +329,7 @@ mod system {
 
     /// The sockets a process has open. None when this user may not see them.
     fn sockets_of(pid: u32) -> Option<Vec<u64>> {
-        let files = match std::fs::read_dir(format!("/proc/{pid}/fd")) {
+        let files = match std::fs::read_dir(folder(pid).join("fd")) {
             Ok(files) => files,
             Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => return None,
             // It ended.
@@ -595,6 +616,12 @@ mod tests {
         assert_eq!(own.start, SeenProcess::now(own.pid).map(|seen| seen.start));
         assert!(own.rss > 0);
         assert!(system::stat(42, "42 (sh) Z 7 42 40 0 -1 4194304").is_none());
+        let ended = |threads: u32| {
+            format!("42 (sh) Z 7 42 40 0 -1 4 0 0 0 0 0 0 0 0 20 0 {threads} 0 99 0 0")
+        };
+        assert!(system::stat(42, &ended(1)).is_none());
+        let process = system::stat(42, &ended(2)).unwrap();
+        assert_eq!((process.session, process.start), (Some(40), Some(99)));
     }
 
     /// This test process listens itself: the first process of a terminal can be any process.

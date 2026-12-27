@@ -48,6 +48,22 @@ fn server_program() {
             println!("child={}", sleep("600").id());
             listen(&format!("127.0.0.1:{port}"));
         }
+        // Its first thread ends, and another one goes on. The state of the process is then that of an ended one.
+        #[cfg(target_os = "linux")]
+        "first-thread-ends" => {
+            // SAFETY: the child goes on with this thread as its first one.
+            let child = unsafe { libc::fork() };
+            if child != 0 {
+                println!("child={child}");
+                std::thread::sleep(Duration::from_secs(600));
+            }
+            std::thread::spawn(move || {
+                let listener = TcpListener::bind(("127.0.0.1", port.parse().unwrap())).unwrap();
+                listener.incoming().for_each(drop);
+            });
+            // SAFETY: ends this thread only, and nothing of it is used afterwards.
+            unsafe { libc::syscall(libc::SYS_exit, 0) };
+        }
         "fail" => std::process::exit(3),
         "finish" => std::process::exit(0),
         other => panic!("{other}"),

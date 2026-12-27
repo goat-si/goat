@@ -47,6 +47,8 @@ when nobody uses it. A person can keep one running. An agent cannot.
   step, so a fence that is turned on within that call comes too late for this start.
 - A server that starts again waits up to two seconds for its port before another program is blamed for it. On macOS a
   restart right after a stop found it still in use in a few of 100 runs.
+- On Linux a process counts as ended when its last thread has ended. Its state says ended as soon as the first one has,
+  while the others can still hold the port. What it has open is then read from a thread that goes on.
 - Without a running server there is no timer. The looks wait for a start, a terminal's end or a change of the projects.
 - The deletion of a project is seen through the live list that `Projects` publishes with every commit. A host that ends
   between the deletion and the stop finds the server of a missing project at its next start.
@@ -61,7 +63,7 @@ Observed on Linux, unless it says otherwise.
 - V1, V2, V3 and the deletion of the project: `crates/goat2-host/tests/project_servers.rs`, with real processes, the MCP
   pipeline and the person's commands.
 - V3 to V7 and V9: `crates/goat2-host-projects/src/project_servers/tests.rs`. V8: both files.
-- Each of 34 protections was taken out in turn, and a test failed each time. Two were not covered at first (the
+- Each of 35 protections was taken out in turn, and a test failed each time. Two were not covered at first (the
   inherited marker after a crash before the first look, and a start that goes on without its caller) and got a test.
 - macOS: clippy and the tests of the terminal, project server and host suites ran on a Mac (see the pull request for the
   commit). The first run found a database that did not open below the `/var` link and two unused items. Both are fixed.

@@ -339,3 +339,36 @@ async fn a_restart_waits_until_the_old_port_is_closed() {
         (server.port, Status::Running)
     );
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_server_runs_until_its_last_thread_has_ended() {
+    let fixture = Fixture::new().await;
+    let servers = fixture.host();
+    let request = fixture.request("prj_1", "first-thread-ends");
+    let server = servers.start(request).await.unwrap().server;
+    assert_eq!(server.server.status, Status::Running);
+    let id = server.server.server_id;
+    let (_, logs) = servers.logs(&id, None).await.unwrap();
+    let child = logs.lines().find_map(|line| line.strip_prefix("child="));
+    let child: u32 = child.unwrap().parse().unwrap();
+    until("the first thread ends", || {
+        let stat = std::fs::read_to_string(format!("/proc/{child}/stat")).unwrap();
+        stat.contains(") Z ").then_some(())
+    })
+    .await;
+    assert!(port_answers(server.port));
+    let child = SeenProcess::now(child).unwrap();
+    assert!(child.is_running());
+    let row = servers.store.get(&id).unwrap().unwrap();
+    for _ in 0..4 {
+        (servers
+            .look_at(std::slice::from_ref(&row), true, true)
+            .await)
+            .unwrap();
+    }
+    let row = servers.store.get(&id).unwrap().unwrap();
+    assert_eq!((row.status, row.exit_reason), (Status::Running, None));
+    servers.stop(&id, None).await.unwrap();
+    assert!(!child.is_running() && !port_answers(server.port));
+}
