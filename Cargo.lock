@@ -2514,6 +2514,7 @@ dependencies = [
  "goat2-host-assets",
  "goat2-host-channels",
  "goat2-host-checkpoint",
+ "goat2-host-core",
  "goat2-host-cua",
  "goat2-host-device",
  "goat2-host-diagnostics",

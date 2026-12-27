@@ -8,7 +8,11 @@ import type { PreviewFrameNoPicture } from "./PreviewFrameNoPicture.ts";
  * One live preview update on a `subscribe_preview_frames` subscription.
  * Matches v1 `PreviewSessionFrameEvent` (`packages/contracts/src/previewSession.ts:159-186`).
  */
-export type PreviewFrameEvent = { "type": "frame", seq: number, width: number, height: number,
+export type PreviewFrameEvent = { "type": "frame", seq: number,
+/**
+ * More than 960 only for a viewer that sent a [PreviewFrameCap].
+ */
+width: number, height: number,
 /**
  * Optional page viewport width in CSS px for accurate pointer mapping on scaled/Retina frames.
  */

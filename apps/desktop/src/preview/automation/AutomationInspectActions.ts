@@ -18,6 +18,7 @@ import type { NetworkIdleTracker } from "./AutomationNetworkIdle.ts";
 import type { HttpEntry, NetworkQuery, NetworkRecorder, WsEntry, WsQuery } from "./AutomationNetworkRecorder.ts";
 import type { AutomationLeapfrogPort } from "./AutomationLeapfrogActions.ts";
 import type { AutomationCdpSession } from "./AutomationPortsContract.ts";
+import { EffectRefusedError } from "./AutomationRoutes.ts";
 import { createDocIdentityReader, liveOriginOf } from "./AutomationSecretFence.ts";
 import { maskAndCapSlots, scrubLogUrl, type Slot } from "./Observation.ts";
 
@@ -73,6 +74,8 @@ export interface InspectTabRecord {
   url: string | null;
   emulation?: TabEmulationState | null;
   emulationMustClear?: boolean;
+  emulationClearing?: Promise<boolean> | undefined;
+  emulationApplying?: Promise<unknown> | undefined;
   network?: NetworkRecorder | undefined;
   networkIdle?: NetworkIdleTracker | undefined;
 }
@@ -123,6 +126,18 @@ export function maskInspectReply<T>(sessions: ActionContext["sessions"], threadK
 }
 
 const dialogProbe = (ctx: InspectContext, runtimeTabId: string) => () => ctx.tabs.hasOpenDialog?.(runtimeTabId) === true;
+
+/** Clears the emulation. False when it is still pending: it is retried until it lands. */
+async function clearedInTime(ctx: InspectContext, runtimeTabId: string): Promise<boolean> {
+  const clearing = ctx.requestEmulationClear(runtimeTabId);
+  // A dialog holds the renderer: the clear waits for it, and the host waits only briefly.
+  if (dialogProbe(ctx, runtimeTabId)()) return false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    clearing,
+    new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 2 * EMULATION_STEP_TIMEOUT_MS); }),
+  ]).finally(() => clearTimeout(timer));
+}
 
 async function sessionOf(ctx: InspectContext, runtimeTabId: string): Promise<AutomationCdpSession | AutomationRefusal> {
   const session = await ctx.tabs.cdp(runtimeTabId);
@@ -185,18 +200,7 @@ export function createInspectActions(ctx: InspectContext) {
           requestId,
           "emulate|" + ref.tabId + "|reset",
           ref,
-          async () => {
-            // A dialog holds the renderer: start the deferred clear and answer now (the host waits only briefly).
-            if (dialogProbe(ctx, ref.tabId)()) {
-              void ctx.requestEmulationClear(ref.tabId);
-              return;
-            }
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            cleared = await Promise.race([
-              ctx.requestEmulationClear(ref.tabId),
-              new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 2 * EMULATION_STEP_TIMEOUT_MS); }),
-            ]).finally(() => clearTimeout(timer));
-          },
+          async () => { cleared = await clearedInTime(ctx, ref.tabId); },
           options?.deadlineAt,
           true,
         );
@@ -206,29 +210,48 @@ export function createInspectActions(ctx: InspectContext) {
       if ("kind" in session) return { receipt: session };
       const dialogOpen = dialogProbe(ctx, ref.tabId);
       if (dialogOpen()) return { receipt: refusal("unavailable", "A JavaScript dialog is open; answer it with tab.dialog first.") };
+      const clearing = () => checked.tab.emulationMustClear === true || checked.tab.emulationClearing !== undefined;
+      const stillClearing = refusal("unavailable", "The tab's last emulation is still being cleared; try again.");
+      if (clearing() && !(await clearedInTime(ctx, ref.tabId))) return { receipt: stillClearing };
       // The session took a moment: the tab may have gone back to the person, and nothing would clear a plan sent now.
       const held = ctx.live(ref);
       if ("kind" in held) return { receipt: held };
       const { tab, state } = held;
-      const previous = tab.emulation ?? null;
-      const next = mergeEmulation(previous, request);
-      const steps = emulationPlan(previous, next, state.colorScheme as PreviewColorScheme);
+      // What a repeated request is answered with; the plan is made once nothing else is under way.
+      let next = mergeEmulation(tab.emulation ?? null, request);
       const receipt = await ctx.effect(
         requestId,
         "emulate|" + ref.tabId + "|" + JSON.stringify(request),
         ref,
         async () => {
+          while (tab.emulationApplying) await tab.emulationApplying;
+          if (clearing()) throw new EffectRefusedError(stillClearing);
+          const now = ctx.live(ref);
+          if ("kind" in now) throw new EffectRefusedError(now);
+          const previous = tab.emulation ?? null, merged = mergeEmulation(previous, request);
+          next = merged;
+          const steps = emulationPlan(previous, merged, state.colorScheme as PreviewColorScheme);
           // Recorded before sending, so a later reset clears whatever part of the plan landed.
           // Until re-enable is acknowledged the reset must still restore scripts.
-          const pending = previous?.javaScriptEnabled === false && next?.javaScriptEnabled === true
-            ? { ...next, javaScriptEnabled: false } : next;
+          const pending = previous?.javaScriptEnabled === false && merged?.javaScriptEnabled === true
+            ? { ...merged, javaScriptEnabled: false } : merged;
           tab.emulation = pending;
           tab.emulationMustClear = false;
-          setAgentMedia(state.webContentsId, next);
+          setAgentMedia(state.webContentsId, merged);
           const zoom = ctx.tabs.zoomControl?.(ref.tabId) ?? undefined;
-          const ran = await runEmulationPlan(session, steps, dialogOpen, undefined, zoom);
-          if (ran !== "ok") throw new Error("emulation " + ran);
-          if (tab.emulation === pending) tab.emulation = next;
+          const applying = runEmulationPlan(session, steps, dialogOpen, undefined, zoom, (restoreZoom) => { Object.assign(tab, { restoreZoom }); }).then((answer) => {
+            // Settled here, before anything that waits for the plan goes on.
+            if (tab.emulationApplying === applying) tab.emulationApplying = undefined;
+            if (tab.emulation === pending) { if (answer === "ok") tab.emulation = merged; else tab.emulationMustClear = true; }
+            return answer;
+          });
+          tab.emulationApplying = applying;
+          const ran = await applying;
+          if (ran !== "ok") {
+            // Part of the plan may have landed, and the page zoom was changed for it.
+            await clearedInTime(ctx, ref.tabId);
+            throw new Error("emulation " + ran);
+          }
         },
         options?.deadlineAt,
         true,

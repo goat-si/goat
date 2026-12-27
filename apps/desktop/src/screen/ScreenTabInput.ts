@@ -103,6 +103,37 @@ export function parseModifiers(raw: unknown): number | null {
   return mask;
 }
 
+/**
+ * The editing command of a Ctrl or Meta chord. A key event sent to the page runs none by itself on every platform, so the
+ * event names it, and a page that handles the key itself still stops it. The clipboard chords have no command here:
+ * AutomationPort.ts refuses them.
+ */
+export function editingCommand(rawKey: string, modifiers: number): "selectAll" | "undo" | "redo" | null {
+  const shift = (modifiers & 8) !== 0;
+  const chord = modifiers & ~8;
+  if (chord !== 2 && chord !== 4) return null;
+  const key = rawKey.toLowerCase();
+  if (key === "a" && !shift) return "selectAll";
+  if (key === "z") return shift ? "redo" : "undo";
+  return key === "y" && !shift && chord === 2 ? "redo" : null;
+}
+
+/** Presses a key that runs an editing command and lets go of it again, also when the press failed: it may have landed. */
+export async function tapEditingKey<A extends object>(
+  sendKey: (params: Record<string, unknown>, requestId: string) => Promise<A>,
+  press: { readonly key: string; readonly command: string; readonly id: string; readonly releaseId: string },
+): Promise<A> {
+  let pressed: A;
+  let released: A;
+  try {
+    pressed = await sendKey({ type: "rawKeyDown", key: press.key, commands: [press.command] }, press.id);
+  } finally {
+    released = await sendKey({ type: "keyUp", key: press.key }, press.releaseId);
+  }
+  // An answer with a kind is a failed step.
+  return "kind" in pressed ? pressed : "kind" in released ? released : pressed;
+}
+
 export function quadCenter(quad: unknown): { readonly x: number; readonly y: number } | null {
   if (!Array.isArray(quad) || quad.length < 8) return null;
   const nums = quad.slice(0, 8);

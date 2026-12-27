@@ -21,6 +21,7 @@ import {
 } from "../host/computerUseViewModel";
 import { handlePreviewFindShortcut, hasActiveBrowserPreview } from "../ui-state/shortcuts";
 import { handleBrowserReloadShortcut } from "../ui-state/browserReloadShortcut";
+import { installPanelZoom } from "../ui-state/panelZoom.ts";
 import { HostedBrowserWebview } from "./HostedBrowserWebview";
 import { forgetHibernatedTabDefaults } from "./desktopTabLifetime";
 import { forgetBrowserTabPoster } from "./browserTabPosters";
@@ -103,6 +104,7 @@ export const DEFAULT_PREVIEW_FORWARDED_SHORTCUTS: ReadonlyArray<PreviewForwarded
   { command: "preview.focusUrl", shortcut: modShortcut("l") },
   { command: "preview.zoomIn", shortcut: modShortcut("=") },
   { command: "preview.zoomIn", shortcut: modShortcut("+") },
+  { command: "preview.zoomIn", shortcut: { ...modShortcut("="), shiftKey: true } },
   { command: "preview.zoomOut", shortcut: modShortcut("-") },
   { command: "preview.resetZoom", shortcut: modShortcut("0") },
 ];
@@ -434,11 +436,21 @@ function useBrowserHostLifetime(): void {
       }
     };
     window.addEventListener("keydown", onWindowKeyDown);
+    // Cmd/Ctrl with +, - or 0 while the right panel's Browser or Artifact tab has focus zooms that tab, never the window.
+    const uninstallPanelZoom = installPanelZoom({
+      browserZoom: previewBridge !== null,
+      claimedByKeybinding: (keys) => {
+        const command = resolveCommandForKeyboardEvent(keys, { platform: navigator.platform, terminalFocus: false });
+        return command !== null && command !== "preview.zoomIn" && command !== "preview.zoomOut" && command !== "preview.resetZoom";
+      },
+      onZoomRequest: window.goat2Desktop?.onZoomRequest,
+    });
     const unsubscribeCursorSettings = client ? subscribeHostAgentCursorSettings(client) : undefined;
     const bridge = previewBridge;
     if (!bridge) {
       return () => {
         window.removeEventListener("keydown", onWindowKeyDown);
+        uninstallPanelZoom();
         disposeHandoffWatches();
         unsubscribeCards?.();
         unsubscribeRemoteTabs?.();
@@ -527,6 +539,7 @@ function useBrowserHostLifetime(): void {
     const unsubscribeAgentTabs = bridge.onAgentTab?.(handleAgentTab) ?? (() => undefined);
     return () => {
       window.removeEventListener("keydown", onWindowKeyDown);
+      uninstallPanelZoom();
       disposeHandoffWatches();
       unsubscribeCards?.();
       unsubscribeRemoteTabs?.();

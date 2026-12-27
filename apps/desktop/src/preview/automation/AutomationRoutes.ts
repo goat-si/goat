@@ -12,6 +12,8 @@
 // rebinding and the SOCKS5 lookup rules stay in front of it); a denied one fails with BlockedByClient.
 import type { AutomationCdpSession, AutomationTabSource } from "./AutomationPortsContract.ts";
 import type { AutomationController, AutomationRefusal } from "./AutomationPort.ts";
+import { liveOriginOf, type SecretFence } from "./AutomationSecretFence.ts";
+import type { createDeliverySessions } from "./DeliverySession.ts";
 import { checkAgentEgressUrlWithDns, type AgentEgressOptions } from "./egressGuard.ts";
 
 export const ROUTE_MAX_PER_TAB = 32;
@@ -78,6 +80,8 @@ export interface TabRoutes {
 
 export interface AgentRouteFields {
   routes?: TabRoutes | undefined;
+  /** A route may have answered this tab with content of the agent's, which can be a script: no secret is filled here again. */
+  routeServed?: boolean;
 }
 
 interface RoutedTab extends AgentRouteFields {
@@ -95,6 +99,38 @@ const ERROR_REASONS: Readonly<Record<string, string>> = {
   internet_disconnected: "InternetDisconnected", address_unreachable: "AddressUnreachable",
   blocked_by_client: "BlockedByClient", blocked_by_response: "BlockedByResponse",
 };
+
+/**
+ * The fence, which also refuses a fill the agent's routes could reach: on a tab with a route or on another of the thread's
+ * tabs on the secret's origin (a route could answer with a script, or test an address for the secret), and until the tab
+ * closes once a route may have answered it with the agent's own content. The counterpart, no route on a page that may hold
+ * a filled secret, is routeTab's (AutomationLeapfrogActions.ts). Both run under the origin's gate, so neither slips between.
+ */
+export function fenceWithRoutes(
+  fence: SecretFence,
+  agentTabs: () => Iterable<readonly [string, AgentRouteFields & { readonly threadKey: string; readonly closed: boolean; readonly url: string | null }]>,
+  stateOf: AutomationTabSource["state"],
+): SecretFence {
+  return {
+    ...fence,
+    async isOriginTainted(runtimeTabId, threadKey, origin, readDoc, historyWired) {
+      for (const [id, tab] of agentTabs()) {
+        if (tab.closed || (tab.routeServed !== true && (tab.routes?.routes.length ?? 0) === 0)) continue;
+        if (id === runtimeTabId) return true;
+        const state = stateOf(id);
+        // A tab whose address is not known now counts as being on the origin.
+        if (tab.threadKey === threadKey && (state === null || liveOriginOf(state, tab.url) === origin)) return true;
+      }
+      return fence.isOriginTainted(runtimeTabId, threadKey, origin, readDoc, historyWired);
+    },
+  };
+}
+
+/** A url as the thread's agent may see it, or null when the thread's masking memory is lost. */
+export function maskAgentUrl(sessions: Pick<ReturnType<typeof createDeliverySessions>, "masking">, threadKey: string | undefined, url: string): string | null {
+  const masking = threadKey === undefined ? null : sessions.masking(threadKey);
+  return masking === null || "kind" in masking ? null : masking.redactText(masking.maskDynamic(url));
+}
 
 /** CDP urlPattern semantics: * spans anything, ? is one character, a backslash escapes the next one. */
 export function routeGlob(pattern: string): RegExp {
@@ -165,6 +201,8 @@ export function createAgentRouteKeeper(deps: {
   readonly tabOf: (runtimeTabId: string) => RoutedTab | undefined;
   readonly egress?: AgentEgressOptions | undefined;
   readonly clock?: () => number;
+  /** The url as the agent may see it, or null when it cannot be masked: a route matches that, so it tests no url for a secret. */
+  readonly maskUrl?: (runtimeTabId: string, url: string) => string | null;
 }) {
   const clock = deps.clock ?? (() => performance.now());
 
@@ -231,9 +269,10 @@ export function createAgentRouteKeeper(deps: {
     state.held.set(requestId, { url: paused.request.url, timer: null, wake: null, claimed: false });
     let answered = true;
     try {
-      const route = state.mustClear || tab.routes !== state || state.held.size > MAX_HELD || (await isUntouchableHost(paused.request.url))
+      const shown = deps.maskUrl ? deps.maskUrl(state.runtimeTabId, paused.request.url) : paused.request.url;
+      const route = shown === null || state.mustClear || tab.routes !== state || state.held.size > MAX_HELD || (await isUntouchableHost(paused.request.url))
         ? null
-        : pickRoute(state.routes, paused.request.url);
+        : pickRoute(state.routes, shown);
       if (!claim(state, requestId)) return; // a clear took it and answers it
       if (route === null) {
         answered = await releaseClaimed(tab, state, requestId);
@@ -251,6 +290,7 @@ export function createAgentRouteKeeper(deps: {
       if (action.kind === "abort") {
         answered = settle(state, requestId, await sendOk(state, "Fetch.failRequest", { requestId, errorReason: ERROR_REASONS[action.errorReason ?? "failed"] ?? "Failed" }));
       } else if (action.kind === "fulfill") {
+        tab.routeServed = true;
         const headers = [...(action.headers ?? []).map((h) => ({ name: h.name, value: h.value }))];
         if (action.contentType !== undefined && !headers.some((h) => h.name.toLowerCase() === "content-type")) headers.push({ name: "Content-Type", value: action.contentType });
         answered = settle(state, requestId, await sendOk(state, "Fetch.fulfillRequest", {

@@ -9,7 +9,7 @@ import type {
   CdpProjected,
 } from "../preview/automation/AutomationPort.ts";
 import { detectHtml5DragSource, executeDragSequence, parseDragTarget } from "./ScreenTabDrag.ts";
-import { clickTargetBlocked } from "./ScreenTabClickTarget.ts";
+import { clickTargetBlocked, scrollClearOfSticky } from "./ScreenTabClickTarget.ts";
 import { refuseWhileCovered, resolveObservedElementForChecked, resolveTargetNodeUntil, targetWaitEnd } from "./ScreenTabTargetWait.ts";
 import { serveEmulateOp } from "./ScreenTabEmulate.ts";
 import { settleCheckedClick } from "./ScreenTabCheckedClick.ts";
@@ -24,6 +24,8 @@ import {
   parseModifiers,
   quadCenter,
   keyDescriptor,
+  editingCommand,
+  tapEditingKey,
 } from "./ScreenTabInput.ts";
 import { LEAPFROG_EFFECTING_OPS, LEAPFROG_READ_OPS, serveLeapfrogOp } from "./ScreenTabLeapfrog.ts";
 import { serveAnalyzeOp, serveNetworkOp, serveWsFramesOp } from "./ScreenTabInspect.ts";
@@ -249,6 +251,28 @@ async function readNodeCenter<T extends { readonly x: number; readonly y: number
   return center ? { ...point, ...center } : null;
 }
 
+type TargetPoint = { readonly x: number; readonly y: number; readonly backendNodeId?: number; readonly frameId?: string };
+
+/** Where the target is once it was scrolled out from under the sticky bar that covers it; the same point when it could not be. */
+async function pointClearOfSticky(port: AutomationPort, lease: CdpLease, tabRef: AgentTabRef, point: TargetPoint, state: StepState): Promise<TargetPoint> {
+  if (state.now() >= state.deadline || !(await scrollClearOfSticky(port, tabRef, point))) return point;
+  state.effectStarted = true;
+  const settlePort = port as AutomationPort & { settleFrame?(ref: AgentTabRef, frameId?: string): Promise<void> };
+  await raceWithTimeout(settlePort.settleFrame?.(tabRef, point.frameId) ?? Promise.resolve(), Math.min(100, Math.max(1, state.deadline - state.now())));
+  return (await readNodeCenter(lease, point)) ?? point;
+}
+
+/** The click that puts the caret into a field before keys go out. A sticky bar over the field would take it. */
+async function focusTarget(port: AutomationPort, lease: CdpLease, tabRef: AgentTabRef, target: ScreenTabTarget, id: string, state: StepState): Promise<ScreenTabOutcome> {
+  let pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "c0"), state);
+  if ("kind" in pt) return pt;
+  if ((await clickTargetBlocked(port, lease, tabRef, target, pt, state.deadline, true)) === "occluded_by_sticky") {
+    pt = await pointClearOfSticky(port, lease, tabRef, pt, state);
+    if ((await clickTargetBlocked(port, lease, tabRef, target, pt, state.deadline, true)) === "occluded_by_sticky") return refused("scrolled_occluded");
+  }
+  return clickAt(lease, pt, { button: "left", count: 1, modifiers: 0, id, stepPrefix: "c" }, state);
+}
+
 async function clickAt(
   lease: CdpLease,
   point: { readonly x: number; readonly y: number },
@@ -377,10 +401,14 @@ export async function serveExtendedTabOp(input: {
         // still clipped or covered is refused before any mouse event as scrolled_* (the scroll went out, no click).
         const coveredInPlace = async (before: { readonly x: number; readonly y: number; readonly backendNodeId: number; readonly frameId?: string }) =>
           (await clickTargetBlocked(port, lease, tabRef, target, before, deadline, true, button)) === "occluded" ? refused("occluded") : null;
-        const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "s0"), steps, preResolvedNode, coveredInPlace);
+        let pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "s0"), steps, preResolvedNode, coveredInPlace);
         if ("kind" in pt) return pt;
-        const blocked = await clickTargetBlocked(port, lease, tabRef, target, pt, deadline, false, button);
-        if (blocked) return refused(`scrolled_${blocked}`);
+        let blocked = await clickTargetBlocked(port, lease, tabRef, target, pt, deadline, false, button);
+        if (blocked === "occluded_by_sticky") {
+          pt = await pointClearOfSticky(port, lease, tabRef, pt, steps);
+          blocked = await clickTargetBlocked(port, lease, tabRef, target, pt, deadline, false, button);
+        }
+        if (blocked) return refused(blocked === "not_in_viewport" ? "scrolled_not_in_viewport" : "scrolled_occluded");
         return clickAt(lease, pt, { button, count: count as number, modifiers, id }, steps);
       });
       if (typeof checked === "boolean" && outcome.kind === "ok") {
@@ -458,9 +486,7 @@ export async function serveExtendedTabOp(input: {
         : "native_input";
       const outcome = await withLease(port, tabRef, async (lease) => {
         if (target) {
-          const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "c0"), steps);
-          if ("kind" in pt) return pt;
-          const clicked = await clickAt(lease, pt, { button: "left", count: 1, modifiers: 0, id, stepPrefix: "c" }, steps);
+          const clicked = await focusTarget(port, lease, tabRef, target, id, steps);
           if (clicked.kind !== "ok") return clicked;
         }
         return dispatchRichTextSteps({
@@ -487,13 +513,13 @@ export async function serveExtendedTabOp(input: {
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
         if (target) {
-          const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "c0"), steps);
-          if ("kind" in pt) return pt;
-          const clicked = await clickAt(lease, pt, { button: "left", count: 1, modifiers: 0, id, stepPrefix: "c" }, steps);
+          const clicked = await focusTarget(port, lease, tabRef, target, id, steps);
           if (clicked.kind !== "ok") return clicked;
         }
+        const command = editingCommand(key, modifiers);
         const downParams: Record<string, unknown> = {
-          type: "keyDown",
+          type: command ? "rawKeyDown" : "keyDown",
+          ...(command ? { commands: [command] } : {}),
           key: desc.key,
           modifiers,
           ...(desc.code !== undefined ? { code: desc.code } : {}),
@@ -649,13 +675,12 @@ export async function serveExtendedTabOp(input: {
       }
       const steps = newSteps();
       const outcome = await withLease(port, tabRef, async (lease) => {
-        const pt = await resolveTargetPoint(port, lease, tabRef, target, stepRequestId(id, "c0"), steps);
-        if ("kind" in pt) return pt;
-        const clicked = await clickAt(lease, pt, { button: "left", count: 1, modifiers: 0, id, stepPrefix: "c" }, steps);
+        const clicked = await focusTarget(port, lease, tabRef, target, id, steps);
         if (clicked.kind !== "ok") return clicked;
-        const selAll = await sendEffectStep(lease, "Input.dispatchKeyEvent", { type: "rawKeyDown", key: "a", commands: ["selectAll"] }, stepRequestId(id, "sa"), steps);
+        const sendKey = (params: Record<string, unknown>, reqId: string) => sendEffectStep(lease, "Input.dispatchKeyEvent", params, reqId, steps);
+        const selAll = await tapEditingKey(sendKey, { key: "a", command: "selectAll", id: stepRequestId(id, "sa"), releaseId: stepRequestId(id, "sau") });
         if ("kind" in selAll) return selAll;
-        const cleared = await sendEffectStep(lease, "Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Backspace", commands: ["deleteBackward"] }, text.length === 0 ? id : stepRequestId(id, "db"), steps);
+        const cleared = await tapEditingKey(sendKey, { key: "Backspace", command: "deleteBackward", id: text.length === 0 ? id : stepRequestId(id, "db"), releaseId: stepRequestId(id, "dbu") });
         if ("kind" in cleared) return cleared;
         if (text.length === 0) return receiptToOutcome(cleared.receipt);
         return dispatchRichTextSteps({
