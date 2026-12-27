@@ -223,6 +223,13 @@ fn phones(imp: Impl, _: Impl) -> Vec<String> {
         outcome(&open(&phones[4].1, KIND_JOIN, &payload, Some([1u8; 32])))
     ));
 
+    let burned = holder.lines.recv_timeout(WAIT).expect("invite-burned event");
+    assert_eq!(
+        serde_json::from_str::<Value>(&burned).unwrap(),
+        json!({"t": "invite-burned", "id": id})
+    );
+    t.push(m.apply(&burned));
+
     // the Go reference phone: listed, unlisted, and a pairing
     t.push(m.apply(
         &holder.send(&json!({"op": "service.clients", "gen": 3, "clients": [entry(2), entry(5)]})),
@@ -234,6 +241,7 @@ fn phones(imp: Impl, _: Impl) -> Vec<String> {
         &phones[5].0,
         &case(&node_id, &noise, KIND_SESSION, goat2(), None),
         &[],
+        || { j_lines(&prog, before + 1); },
     );
     t.push(format!(
         "Go phone 5 listed: ok {} code {} refused {}",
@@ -246,6 +254,7 @@ fn phones(imp: Impl, _: Impl) -> Vec<String> {
         &phones[4].0,
         &case(&node_id, &noise, KIND_SESSION, goat2(), None),
         &[],
+        || {},
     );
     t.push(format!(
         "Go phone 4 unlisted: ok {} code {} refused {}",
@@ -261,6 +270,7 @@ fn phones(imp: Impl, _: Impl) -> Vec<String> {
         &phones[4].0,
         &case(&node_id, &noise, KIND_JOIN, payload, Some(psk)),
         &[],
+        || { j_lines(&prog, before + 1); },
     );
     t.push(format!(
         "Go phone 4 pairing: ok {} code {}",
@@ -540,6 +550,7 @@ fn temp_web(imp: Impl, _: Impl) -> Vec<String> {
         &go_key,
         &case(&node_id, &noise, KIND_SESSION, with_grant(&g5), None),
         &[],
+        || { j_lines(&prog, before + 1); },
     );
     t.push(format!(
         "the Go browser with a grant: ok {} code {} refused {}",

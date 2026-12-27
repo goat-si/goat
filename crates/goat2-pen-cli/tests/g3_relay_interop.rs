@@ -354,7 +354,7 @@ fn g3_admin_listener_sigterm_drain_and_meter_state_interop() {
     assert_eq!(st, 200);
     assert_eq!(body, goat2_pen_relay::contract::HEALTHZ_BODY);
 
-    rt.block_on(async {
+    let close_code = rt.block_on(async {
         let mut up = connect_uplink(&go_pub, &metered_node).await.unwrap();
         let mut cli = RawWs::connect(&go_pub, &format!("/v1/client/{node_id}"))
             .await
@@ -388,10 +388,19 @@ fn g3_admin_listener_sigterm_drain_and_meter_state_interop() {
             "Go relay must trip 4430 using Rust's restored 700 KiB meter state"
         );
         let _ = up.send_close(1000).await;
+        close_code
     });
 
     let status = go_relay.sigterm_and_wait();
     assert!(status.success(), "Go SIGTERM exit status: {status:?}");
+    account::record_go(
+        "restored meter state",
+        &[
+            format!("health: {st} {body:?}"),
+            format!("transfer close: {close_code:?}"),
+            format!("SIGTERM exit: {:?}", status.code()),
+        ],
+    );
 
     // Immediate SIGTERM right after `listening on` (P2 #6): signal handlers registered before ready line must
     // still exit 0 and flush the meter state cleanly.

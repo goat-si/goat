@@ -45,6 +45,7 @@ fn per_topology(f: fn(Impl, Impl) -> Vec<String>) -> Vec<Vec<String>> {
 }
 
 /// Every topology's transcript equals Go-Go's.
+#[track_caller]
 fn same_as_go_go(all: &[Vec<String>]) {
     for (t, (a, b)) in all.iter().zip(TOPOLOGIES).skip(1) {
         assert_eq!(
@@ -55,6 +56,7 @@ fn same_as_go_go(all: &[Vec<String>]) {
             b.label()
         );
     }
+    g2_support::account::record_go("topology", &all[0]);
 }
 
 /// Go invites and Rust joins (and every other pairing), the views converge, a name and an owner change sync both

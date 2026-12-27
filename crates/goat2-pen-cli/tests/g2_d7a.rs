@@ -306,6 +306,14 @@ fn account_files_start_as_go(peer: Impl) {
     let mut a = Node::new(peer, "nodea");
     let mut b = Node::new(Impl::Rust, "nodeb");
     pair(&mut a, &mut b, &relay.url);
+    b.wait_status("b uplink for version sync", |s| s["uplink"] == "up");
+    // The initial sync can finish after both membership views agree. Wait for it before copying the home.
+    let pushed = a.op(&json!({"op": "push"}));
+    assert!(pushed.get("error").is_none(), "{pushed}");
+    assert!(
+        settle(WAIT, || b.pen().join("versions.json").is_file()),
+        "b did not persist the peer's version before restart"
+    );
     b.down();
     let mut m = Masker::new();
     m.node(&a, "A");

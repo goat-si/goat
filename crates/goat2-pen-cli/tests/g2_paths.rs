@@ -8,6 +8,7 @@ mod g2_support;
 use g2_support::*;
 use serde_json::Value;
 
+#[track_caller]
 fn per_topology(f: fn(Impl, Impl) -> Vec<String>) {
     let handles: Vec<_> = TOPOLOGIES
         .iter()
@@ -35,6 +36,7 @@ fn per_topology(f: fn(Impl, Impl) -> Vec<String>) {
             b.label()
         );
     }
+    g2_support::account::record_go("topology", &all[0]);
 }
 
 fn note(t: &mut Vec<String>, line: String) {

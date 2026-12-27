@@ -342,6 +342,7 @@ pub fn go_phone(
     noise_priv: &[u8; 32],
     case: &Value,
     env: &[(&str, &str)],
+    after_confirm: impl FnOnce(),
 ) -> Value {
     let tmp = tempfile::Builder::new()
         .prefix("g2b-phone-")
@@ -418,9 +419,8 @@ pub fn go_phone(
     let up = conn.clone();
     let handle = rt.handle().clone();
     // Dropped when the thread ends: everything the phone wrote is on the relay socket.
-    let (forwarding, forwarded) = mpsc::channel::<()>();
+    let (forwarding, forwarded) = mpsc::channel::<u16>();
     std::thread::spawn(move || {
-        let _forwarding = forwarding;
         loop {
             let mut head = [0u8; 4];
             if stdout.read_exact(&mut head).is_err() {
@@ -432,7 +432,7 @@ pub fn go_phone(
                 let code = stdout
                     .read_exact(&mut code)
                     .map_or(1006, |()| u16::from_be_bytes(code));
-                handle.block_on(up.close(code));
+                let _ = forwarding.send(code);
                 return;
             }
             let mut body = vec![0u8; n as usize];
@@ -451,14 +451,21 @@ pub fn go_phone(
         if let Some(json) = line.strip_prefix("initiator-result ") {
             // The result comes on stderr and may overtake the phone's last frames on stdout (its key confirmation and
             // its close): the runtime that sends them ends after them, or the node never sees the phone confirmed.
-            assert_eq!(
-                forwarded.recv_timeout(WAIT),
-                Err(mpsc::RecvTimeoutError::Disconnected),
-                "the Go phone's last frames were not forwarded in time"
-            );
+            let result: Value = serde_json::from_str(json).unwrap();
+            let close = match forwarded.recv_timeout(WAIT) {
+                Ok(code) => Some(code),
+                Err(mpsc::RecvTimeoutError::Disconnected) => None,
+                Err(e) => panic!("the Go phone's last frames were not forwarded: {e}"),
+            };
+            if result["ok"] == true {
+                after_confirm();
+            }
+            if let Some(code) = close {
+                rt.block_on(conn.close(code));
+            }
             drop(child);
             rt.shutdown_background();
-            return serde_json::from_str(json).unwrap();
+            return result;
         }
     }
 }

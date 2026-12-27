@@ -341,8 +341,17 @@ fn p3d_bad_relay_serve_command_lines_match_go() {
         .chain(more.iter().map(|c| c.iter().map(String::as_str).collect()))
         .collect();
     let mut diffs = Vec::new();
+    let mut recorded = Vec::new();
     for args in &all {
         let g = json_reason(run(go(), home.path(), args));
+        let stable_args: Vec<String> = args
+            .iter()
+            .map(|arg| {
+                arg.replace(&home.path().to_string_lossy().to_string(), "<HOME>")
+                    .replace(&keys.path().to_string_lossy().to_string(), "<KEYS>")
+            })
+            .collect();
+        recorded.push((stable_args, g.clone()));
         let r = without_rust_only_flags(json_reason(run(rust(), home.path(), args)));
         if g != r {
             diffs.push(format!("{args:?}\n  go:   {g:?}\n  rust: {r:?}"));
@@ -355,6 +364,12 @@ fn p3d_bad_relay_serve_command_lines_match_go() {
         all.len(),
         diffs.join("\n")
     );
+    if std::env::var_os("PEN_GO_RECORD").is_some() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/go_recorded/p3d_relay_serve.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_vec(&recorded).unwrap()).unwrap();
+    }
     let leftover: Vec<_> = std::fs::read_dir(home.path()).unwrap().collect();
     assert!(
         leftover.is_empty(),

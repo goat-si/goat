@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -111,10 +111,21 @@ fn invoke(
     output.stderr = mask(&output.stderr, path.as_bytes());
     output
 }
+#[derive(Serialize)]
+struct Recorded {
+    argv: Vec<String>,
+    env: std::collections::BTreeMap<String, String>,
+    channel: String,
+    exit: Option<i32>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
 #[test]
 fn t2_go_oracle() {
     let cases: Vec<Scenario> = serde_json::from_str(include_str!("scenarios/t2.json")).unwrap();
     let oracle = oracles();
+    let mut recorded = Vec::new();
     for c in cases {
         for channel in &c.channels {
             assert_eq!(c.comparison, "exact");
@@ -132,6 +143,14 @@ fn t2_go_oracle() {
                 )
             };
             let a = invoke(go, &c.argv, &c.env, prefix);
+            recorded.push(Recorded {
+                argv: c.argv.clone(),
+                env: c.env.clone(),
+                channel: channel.clone(),
+                exit: a.status.code(),
+                stdout: a.stdout.clone(),
+                stderr: a.stderr.clone(),
+            });
             let b = invoke(Path::new(rust), &c.argv, &c.env, prefix);
             assert_eq!(
                 (a.status.code(), a.stdout, a.stderr),
@@ -140,5 +159,10 @@ fn t2_go_oracle() {
                 c.argv
             );
         }
+    }
+    if std::env::var_os("PEN_GO_RECORD").is_some() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/go_recorded/t2.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_vec(&recorded).unwrap()).unwrap();
     }
 }

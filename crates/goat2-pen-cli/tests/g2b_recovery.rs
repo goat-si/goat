@@ -336,6 +336,7 @@ fn signed_out_meanwhile(_: Impl, ib: Impl) -> Vec<String> {
     r.t
 }
 
+#[track_caller]
 fn compare(pairs: &[(Impl, Impl)], f: fn(Impl, Impl) -> Vec<String>) {
     let all = on_topologies(pairs, f);
     eprintln!(

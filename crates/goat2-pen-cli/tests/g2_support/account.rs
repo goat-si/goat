@@ -438,7 +438,42 @@ pub fn on_topologies(pairs: &[(Impl, Impl)], f: fn(Impl, Impl) -> Vec<String>) -
         .collect()
 }
 
+/// Record the original Go transcript, keyed by its test and scenario, for later replay.
+#[track_caller]
+pub fn record_go(what: &str, transcript: &[String]) {
+    if std::env::var("PEN_GO_RECORD").as_deref() != Ok("1") {
+        return;
+    }
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock().unwrap();
+    let caller = std::panic::Location::caller();
+    let suite = Path::new(caller.file())
+        .file_stem()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let dir = std::env::var_os("PEN_GO_RECORD_DIR").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/go_recorded"),
+        PathBuf::from,
+    );
+    let path = dir.join(format!("{suite}.json"));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut data: serde_json::Map<String, Value> = std::fs::read(&path)
+        .ok()
+        .map(|bytes| serde_json::from_slice(&bytes).unwrap())
+        .unwrap_or_default();
+    let current = std::thread::current();
+    let test = current.name().expect("named test thread");
+    let key = format!("{test}:{what}");
+    let value = serde_json::to_value(transcript).unwrap();
+    if let Some(previous) = data.insert(key.clone(), value.clone()) {
+        assert_eq!(previous, value, "Go recording changed within a run: {key}");
+    }
+    std::fs::write(path, serde_json::to_vec(&data).unwrap()).unwrap();
+}
+
 /// Every topology's transcript equals the first (Go-Go): the first differing line of each is reported, with both.
+#[track_caller]
 pub fn same_as_go_go(pairs: &[(Impl, Impl)], all: &[Vec<String>]) {
     let mut diffs = Vec::new();
     for (t, (a, b)) in all.iter().zip(pairs).skip(1) {
@@ -461,8 +496,10 @@ pub fn same_as_go_go(pairs: &[(Impl, Impl)], all: &[Vec<String>]) {
         ));
     }
     assert!(diffs.is_empty(), "{}", diffs.join("\n\n"));
+    record_go("topology", &all[0]);
 }
 /// Two runs' transcripts (Go's first) are equal: both are printed, and the first differing step is reported.
+#[track_caller]
 pub fn report_same(what: &str, go: &[String], rust: &[String]) {
     eprintln!(
         "==== {what}\n--- go\n{}\n--- rust\n{}",
@@ -470,6 +507,7 @@ pub fn report_same(what: &str, go: &[String], rust: &[String]) {
         rust.join("\n")
     );
     if go == rust {
+        record_go(what, go);
         return;
     }
     let i = go
