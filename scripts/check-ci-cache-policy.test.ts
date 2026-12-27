@@ -324,6 +324,33 @@ NodeTest.test("wire-budget.yml restricts rust-cache saves to refs/heads/goat2", 
   NodeAssert.match(yml, /uses: Swatinem\/rust-cache@[0-9a-f]{40}[^\n]*\n\s+with:\n\s+key: wire-budget\n\s+save-if: \$\{\{ github\.ref == 'refs\/heads\/goat2' \}\}/);
 });
 
+// The Gradle entry once grew from 1.15 GB to 5.33 GB: every *.gradle.kts change made a new key, and every save started from
+// the restored older entry.
+NodeTest.test("native-android.yml: the Gradle key is the dependency versions, and a saving run starts from no older entry", () => {
+  const yml = NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, "native-android.yml"), "utf8");
+  const jobs = [...parseWorkflowJobs(yml).values()];
+  const keys = [...yml.matchAll(/\n          key: (native-android-gradle-.*)\n/g)].map((match) => match[1]);
+  NodeAssert.equal(keys.length, 2, "both jobs restore it");
+  for (const key of keys) {
+    NodeAssert.equal(key, "native-android-gradle-v2-${{ runner.os }}-${{ hashFiles('apps/mobile-android/gradle/libs.versions.toml', 'apps/mobile-android/gradle/wrapper/gradle-wrapper.properties') }}");
+  }
+  // Every fallback to an older entry is for pull requests, which never save.
+  const fallbacks = [...yml.matchAll(/\n          restore-keys: (.*)\n/g)].map((match) => match[1] ?? "");
+  NodeAssert.equal(fallbacks.length, 3);
+  for (const fallback of fallbacks) NodeAssert.match(fallback, /^\$\{\{ github\.event_name == 'pull_request' && .+ \|\| '' \}\}$/);
+  const saves = jobs.flatMap(parseStepBlocks).filter((step) => step.includes("uses: actions/cache/save@"));
+  NodeAssert.equal(saves.length, 2);
+  for (const step of saves) {
+    NodeAssert.match(step, /\n        if: \$\{\{ github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/goat2' && steps\.[a-z-]+\.outputs\.cache-hit != 'true' \}\}\n/);
+  }
+  NodeAssert.doesNotMatch(yml, /uses: actions\/cache@/, "restore and save stay separate steps");
+  // goat2 pushes start this hour-long build for a new key only.
+  const push = /\n  push:\n([\s\S]*?)\n  workflow_dispatch:/.exec(yml)?.[1] ?? "";
+  NodeAssert.deepEqual([...push.matchAll(/- '(.+)'/g)].map((match) => match[1]), [
+    "apps/mobile-android/gradle/libs.versions.toml", "apps/mobile-android/gradle/wrapper/gradle-wrapper.properties", ".github/workflows/native-android.yml",
+  ]);
+});
+
 NodeTest.test("jobs that can run self-hosted use the pnpm, Go and generic GitHub caches on hosted runners only", () => {
   const audited: string[] = [];
   for (const file of NodeFS.readdirSync(WORKFLOWS_DIR).filter((f) => /\.ya?ml$/.test(f)).sort()) {
