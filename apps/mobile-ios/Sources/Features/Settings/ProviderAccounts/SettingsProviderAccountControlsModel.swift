@@ -110,7 +110,7 @@ final class SettingsAddProviderAccountModel {
     private(set) var errorMessage: String?
     private(set) var pending = false
     /// The account asked for when the answer got lost. The computer may have added it all the same.
-    private var unconfirmed: (id: String, driver: String, name: String?, folder: String)?
+    private var unconfirmed: (id: String, driver: String, name: String?, folder: String, requestID: String)?
     @ObservationIgnored private let source: any SettingsProviderConfigurationServing
     @ObservationIgnored private let onCreated: @MainActor (String) -> Void
     @ObservationIgnored private let onChange: @MainActor () async -> Void
@@ -135,22 +135,30 @@ final class SettingsAddProviderAccountModel {
             let trimmedLabel = name.trimmingCharacters(in: .whitespacesAndNewlines)
             let label = trimmedLabel.isEmpty ? nil : trimmedLabel
             let folder = hasConfigFolder ? directory.trimmingCharacters(in: .whitespacesAndNewlines) : ""
-            let id: String
-            if let earlier = unconfirmed, earlier.driver == driver, earlier.name == label, earlier.folder == folder,
-               latest.providers.contains(where: {
-                   $0.instanceID == earlier.id && $0.driver == driver && $0.displayName == label && $0.authStatus != "authenticated"
-               }) {
-                // The first try worked and only its answer was lost, so a second account would be a duplicate. One that is
-                // signed in was made elsewhere: the first try never began a sign-in.
-                id = earlier.id
-            } else {
-                id = SettingsProviderAccountPlan.instanceID(driver: driver, existingIDs: SettingsProviderAccountPlan.occupiedIDs(in: latest))
-                var fields: [String: SettingsProviderJSONValue] = ["driver": .string(driver), "enabled": .bool(true)]
-                if let label { fields["displayName"] = .string(label) }
-                if !folder.isEmpty { fields["config"] = .object(["homePath": .string(folder)]) }
-                unconfirmed = (id, driver, label, folder)
-                let saved = try await source.mutate(environmentID: environment.id, mutation: .create(instanceID: id, instance: .object(fields)))
-                guard saved.id == environment.id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
+            var occupied = SettingsProviderAccountPlan.occupiedIDs(in: latest)
+            var request = unconfirmed.flatMap { earlier in
+                earlier.driver == driver && earlier.name == label && earlier.folder == folder ? earlier : nil
+            }
+            if request == nil, let earlier = unconfirmed { occupied.insert(earlier.id) }
+            var fields: [String: SettingsProviderJSONValue] = ["driver": .string(driver), "enabled": .bool(true)]
+            if let label { fields["displayName"] = .string(label) }
+            if !folder.isEmpty { fields["config"] = .object(["homePath": .string(folder)]) }
+            var id = ""
+            for attempt in 0..<16 {
+                let current = request ?? (SettingsProviderAccountPlan.instanceID(driver: driver, existingIDs: occupied), driver, label, folder, UUID().uuidString)
+                unconfirmed = current
+                do {
+                    let saved = try await source.mutate(environmentID: environment.id,
+                        mutation: .create(instanceID: current.id, instance: .object(fields), clientRequestID: current.requestID))
+                    guard saved.id == environment.id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
+                    id = current.id
+                    break
+                } catch let refusal as LiveStructuredRPCError {
+                    unconfirmed = nil
+                    guard refusal.reason == "instance_exists", attempt < 15 else { throw refusal }
+                    occupied.insert(current.id)
+                    request = nil
+                }
             }
             unconfirmed = nil
             // The account exists now, so a colour that could not be kept must not look like a failed add.

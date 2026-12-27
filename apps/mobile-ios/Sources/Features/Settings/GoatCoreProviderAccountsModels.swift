@@ -125,7 +125,7 @@ public struct SettingsProviderEnvironment: Identifiable, Equatable, Sendable {
 
 /// Provider instance mutations carry an expected instance for optimistic concurrency (providerInstance.ts).
 public enum SettingsProviderInstanceMutation: Sendable {
-    case create(instanceID: String, instance: SettingsProviderJSONValue)
+    case create(instanceID: String, instance: SettingsProviderJSONValue, clientRequestID: String)
     case upsert(instanceID: String, instance: SettingsProviderJSONValue, expectedInstance: SettingsProviderJSONValue?)
     case remove(instanceID: String)
 }

@@ -34,6 +34,7 @@ final class PreviewProviderAccountsBacking: @unchecked Sendable {
                 providerInstances: [:], providers: [], isOutdated: false)
         }
     }
+    var createRequests: [String: (id: String, instance: SettingsProviderJSONValue, conflict: Bool)] = [:]
     var states: [String: SettingsProviderAuthState] = [:]
     var lastRefresh: (fresh: Bool, refreshModels: Bool)?
     func check(_ environmentID: String, _ instanceID: String? = nil) throws {
@@ -145,10 +146,19 @@ extension PreviewGoatCoreClient {
         return try providerAccounts.lock.withLock {
             try providerAccounts.check(environmentID)
             switch mutation {
-            case let .create(id, instance):
-                guard providerAccounts.environment.providerInstances[id] == nil else { throw GoatCoreError.rpcFailure(message: "Preview account already exists") }
+            case let .create(id, instance, requestID):
+                if let prior = providerAccounts.createRequests[requestID] {
+                    guard prior.id == id, prior.instance == instance else { throw GoatCoreError.rpcFailure(message: "Preview request ID reused") }
+                    if prior.conflict { throw LiveStructuredRPCError(reason: "instance_exists", message: "Preview account already exists") }
+                    return providerAccounts.environment
+                }
+                if providerAccounts.environment.providerInstances.keys.contains(where: { $0.caseInsensitiveCompare(id) == .orderedSame }) {
+                    providerAccounts.createRequests[requestID] = (id, instance, true)
+                    throw LiveStructuredRPCError(reason: "instance_exists", message: "Preview account already exists")
+                }
                 guard case let .object(fields) = instance, case let .string(driver)? = fields["driver"] else { throw GoatCoreError.rpcFailure(message: "Invalid preview account") }
                 providerAccounts.environment.providerInstances[id] = instance
+                providerAccounts.createRequests[requestID] = (id, instance, false)
                 let name: String? = if case let .string(value)? = fields["displayName"] { value } else { nil }
                 let accountName: String? = if case let .string(value)? = fields["accountName"] { value } else { nil }
                 providerAccounts.environment.providers.append(.init(instanceID: id, driver: driver, displayName: name, enabled: true,

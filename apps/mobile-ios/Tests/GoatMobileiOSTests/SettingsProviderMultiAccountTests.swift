@@ -9,11 +9,33 @@ private final class AccountSource: SettingsProviderConfigurationServing {
     var accents: [String: String?] = [:]
     /// The computer does the work and its answer is lost.
     var losesAnswer = false
+    var conflictOnce = false
+    var replaySucceeds = false
+    var losesConflict = false
+    var conflictsRemaining = 0
+    var refusal: LiveStructuredRPCError?
     init(_ environment: SettingsProviderEnvironment) { self.environment = environment }
     func load(environmentID: String) async throws -> SettingsProviderEnvironment { environment }
     func mutate(environmentID: String, mutation: SettingsProviderInstanceMutation) async throws -> SettingsProviderEnvironment {
         mutations.append(mutation)
-        if losesAnswer, case let .create(id, .object(fields)) = mutation, case let .string(driver)? = fields["driver"] {
+        if let refusal { throw refusal }
+        if conflictsRemaining > 0 { conflictsRemaining -= 1; throw LiveStructuredRPCError(reason: "instance_exists", message: "Account already exists") }
+        if losesConflict, case let .create(id, _, _) = mutation {
+            losesConflict = false; conflictOnce = true
+            environment.providers.append(SettingsProviderAccount(instanceID: id, driver: "codex", displayName: nil, enabled: true, installed: true,
+                authStatus: "unknown", authType: nil, email: nil, canLogout: nil, canAuthenticate: true, documentationURL: nil, modelRoute: nil))
+            throw GoatCoreError.rpcFailure(message: "timed out")
+        }
+        if conflictOnce, case let .create(id, _, _) = mutation {
+            conflictOnce = false
+            if !environment.providers.contains(where: { $0.instanceID == id }) {
+                environment.providers.append(SettingsProviderAccount(instanceID: id, driver: "codex", displayName: nil, enabled: true, installed: true,
+                    authStatus: "unknown", authType: nil, email: nil, canLogout: nil, canAuthenticate: true, documentationURL: nil, modelRoute: nil))
+            }
+            throw LiveStructuredRPCError(reason: "instance_exists", message: "Account already exists")
+        }
+        if replaySucceeds { return environment }
+        if losesAnswer, case let .create(id, .object(fields), _) = mutation, case let .string(driver)? = fields["driver"] {
             let name = fields["displayName"].flatMap { value in
                 if case let .string(text) = value { return text }
                 return nil
@@ -56,7 +78,7 @@ struct SettingsProviderMultiAccountTests {
         var created: String?
         let model = SettingsAddProviderAccountModel(environment: source.environment, driver: driver, source: source, onCreated: { created = $0 }, onChange: {})
         await model.save()
-        guard case let .create(id, instance)? = source.mutations.first, case let .object(fields) = instance else { Issue.record("Expected create"); return }
+        guard case let .create(id, instance, _)? = source.mutations.first, case let .object(fields) = instance else { Issue.record("Expected create"); return }
         #expect(id == "\(driver)-2", "an id in use is never reused")
         #expect(fields == ["driver": .string(driver), "enabled": .bool(true)])
         #expect(source.accents[id] == nil)
@@ -68,7 +90,7 @@ struct SettingsProviderMultiAccountTests {
         let model = SettingsAddProviderAccountModel(environment: source.environment, driver: driver, source: source, onChange: {})
         model.name = " Work "
         await model.save()
-        guard case let .create(id, .object(fields))? = source.mutations.first else { Issue.record("Expected create"); return }
+        guard case let .create(id, .object(fields), _)? = source.mutations.first else { Issue.record("Expected create"); return }
         #expect(id == "\(driver)-2")
         #expect(fields["displayName"] == .string("Work"))
     }
@@ -158,33 +180,80 @@ struct SettingsProviderMultiAccountTests {
         #expect(!model.keepsHiddenFolder)
     }
 
-    @Test func addingAgainAfterALostAnswerDoesNotMakeASecondAccount() async {
+    @Test func conflictMovesToNextIDWithoutChangingTheOtherAccount() async {
+        let source = AccountSource(environment("codex"))
+        source.conflictOnce = true
+        var created: String?
+        let model = SettingsAddProviderAccountModel(environment: source.environment, driver: "codex", source: source, onCreated: { created = $0 }, onChange: {})
+        await model.save()
+        guard source.mutations.count == 2 else { Issue.record("Expected two creates"); return }
+        guard case let .create(firstID, _, firstRequest) = source.mutations[0],
+              case let .create(secondID, _, secondRequest) = source.mutations[1] else { Issue.record("Expected creates"); return }
+        #expect(firstID == "codex-2" && secondID == "codex-3" && firstRequest != secondRequest)
+        #expect(created == "codex-3")
+        #expect(source.environment.providers.filter { $0.instanceID == "codex-2" }.count == 1)
+        #expect(model.errorMessage == nil)
+    }
+
+    @Test func lostAnswerReplaysTheRequestInsteadOfGuessing() async {
         let source = AccountSource(environment("codex"))
         source.losesAnswer = true
         var created: String?
         let model = SettingsAddProviderAccountModel(environment: source.environment, driver: "codex", source: source, onCreated: { created = $0 }, onChange: {})
-        model.adding = true
         await model.save()
-        #expect(model.adding && model.errorMessage != nil && created == nil)
+        source.losesAnswer = false; source.replaySucceeds = true
         await model.save()
-        #expect(source.mutations.count == 1)
+        guard source.mutations.count == 2 else { Issue.record("Expected two creates"); return }
+        guard case let .create(firstID, firstFields, firstRequest) = source.mutations[0],
+              case let .create(secondID, secondFields, secondRequest) = source.mutations[1] else { Issue.record("Expected creates"); return }
+        #expect(firstID == secondID && firstFields == secondFields && firstRequest == secondRequest)
+        #expect(source.environment.providers.filter { $0.instanceID == "codex-2" }.count == 1)
         #expect(created == "codex-2")
-        #expect(!model.adding)
     }
 
-    @Test func aSignedInAccountIsNeverTakenForTheOneOfALostAnswer() async {
+    @Test func lostConflictDoesNotAdoptAnotherDevicesAccount() async {
         let source = AccountSource(environment("codex"))
-        source.losesAnswer = true
+        source.losesConflict = true
+        var created: String?
+        let model = SettingsAddProviderAccountModel(environment: source.environment, driver: "codex", source: source, onCreated: { created = $0 }, onChange: {})
+        await model.save()
+        await model.save()
+        guard source.mutations.count == 3 else { Issue.record("Expected three creates"); return }
+        guard case let .create(firstID, firstFields, firstRequest) = source.mutations[0],
+              case let .create(secondID, secondFields, secondRequest) = source.mutations[1],
+              case let .create(thirdID, _, thirdRequest) = source.mutations[2] else { Issue.record("Expected creates"); return }
+        #expect(firstID == secondID && firstFields == secondFields && firstRequest == secondRequest)
+        #expect(thirdID == "codex-3" && thirdRequest != firstRequest)
+        #expect(source.environment.providers.filter { $0.instanceID == "codex-2" }.count == 1)
+        #expect(created == "codex-3")
+    }
+
+    @Test func repeatedConflictsStopAfterSixteenRequests() async {
+        let source = AccountSource(environment("codex"))
+        source.conflictsRemaining = 16
         let model = SettingsAddProviderAccountModel(environment: source.environment, driver: "codex", source: source, onChange: {})
         await model.save()
-        // Another window got the same id and finished its sign-in.
-        source.environment.providers.removeLast()
-        source.environment.providers.append(account("codex-2", "codex"))
-        source.losesAnswer = false
+        #expect(source.mutations.count == 16)
+        #expect(model.errorMessage != nil)
+        let requests = source.mutations.compactMap { mutation -> String? in
+            if case let .create(_, _, requestID) = mutation { return requestID }
+            return nil
+        }
+        #expect(Set(requests).count == 16)
+    }
+
+    @Test func anotherRefusalIsShownAndNextAttemptUsesNewRequest() async {
+        let source = AccountSource(environment("codex"))
+        source.refusal = LiveStructuredRPCError(reason: "not_authorized", message: "Not permitted.")
+        let model = SettingsAddProviderAccountModel(environment: source.environment, driver: "codex", source: source, onChange: {})
         await model.save()
-        guard case let .create(id, _)? = source.mutations.last else { Issue.record("Expected create"); return }
-        #expect(source.mutations.count == 2)
-        #expect(id == "codex-3")
+        #expect(model.errorMessage == "Not permitted.")
+        source.refusal = nil
+        await model.save()
+        guard source.mutations.count == 2,
+              case let .create(_, _, firstRequest) = source.mutations[0],
+              case let .create(_, _, secondRequest) = source.mutations[1] else { Issue.record("Expected two creates"); return }
+        #expect(firstRequest != secondRequest)
     }
 
     @Test func aCorrectedFolderIsNotDroppedAfterALostAnswer() async {
@@ -196,8 +265,11 @@ struct SettingsProviderMultiAccountTests {
         source.losesAnswer = false
         model.directory = "/right"
         await model.save()
-        guard case let .create(id, .object(fields))? = source.mutations.last else { Issue.record("Expected create"); return }
-        #expect(source.mutations.count == 2)
+        guard case let .create(id, .object(fields), _)? = source.mutations.last else { Issue.record("Expected create"); return }
+        guard source.mutations.count == 2 else { Issue.record("Expected two creates"); return }
+        guard case let .create(_, _, firstRequest) = source.mutations[0],
+              case let .create(_, _, secondRequest) = source.mutations[1] else { Issue.record("Expected creates"); return }
+        #expect(firstRequest != secondRequest)
         #expect(id == "claudeAgent-3")
         #expect(fields["config"] == .object(["homePath": .string("/right")]))
     }
@@ -274,17 +346,22 @@ struct LiveProviderInstanceMutationTests {
         #expect(params["displayName"] as? String == "Work")
     }
 
-    @Test func addingNeverOverwritesAndTheBuiltInAccountStays() async throws {
+    @Test func listedAccountStillReplaysAndTheBuiltInAccountStays() async throws {
         let (client, bridge) = connected(["provider_auth", "provider_instances"])
-        bridge.rpcResponder = { _, _ in (true, "{}", nil) }
+        bridge.rpcStructuredResponder = { _, _ in (false, nil, "instance_exists", "Account already exists") }
         let instance: SettingsProviderJSONValue = .object(["driver": .string("claudeAgent"), "displayName": .string("Work")])
-        await #expect(throws: GoatCoreError.self) {
-            try await client.mutateProviderInstance(environmentID: "mac", mutation: .create(instanceID: "CLAUDEAGENT_work", instance: instance))
-        }
+        do {
+            _ = try await client.mutateProviderInstance(environmentID: "mac",
+                mutation: .create(instanceID: "CLAUDEAGENT_work", instance: instance, clientRequestID: "same-request"))
+            Issue.record("Expected a host refusal")
+        } catch let error as LiveStructuredRPCError { #expect(error.reason == "instance_exists") }
+        #expect(bridge.recordedRPCs.count == 1)
+        #expect(bridge.recordedRPCs.first?.clientRequestID == "same-request")
+        #expect(LiveGoatCoreClientProjections.parseJSONObject(bridge.recordedRPCs.first?.paramsJSON)?["createOnly"] as? Bool == true)
         await #expect(throws: GoatCoreError.self) {
             try await client.mutateProviderInstance(environmentID: "mac", mutation: .remove(instanceID: "claudeAgent"))
         }
-        #expect(bridge.recordedRPCs.isEmpty)
+        #expect(bridge.recordedRPCs.count == 1)
     }
 
     @Test func aColourChosenOnThePhoneShowsWithoutTheHost() async throws {
@@ -300,10 +377,10 @@ struct LiveProviderInstanceMutationTests {
     @Test func addAndRemoveSendTheContractsFields() async throws {
         let add: SettingsProviderInstanceMutation = .create(instanceID: "claudeAgent_office", instance: .object([
             "driver": .string("claudeAgent"), "enabled": .bool(true), "displayName": .string("Office"), "config": .object(["homePath": .string("~/.claude-office")]),
-        ]))
+        ]), clientRequestID: "create-office")
         let expected: [(SettingsProviderInstanceMutation, String, [String: Any])] = [
             (add, "set_provider_instance", ["instanceId": "claudeAgent_office", "driver": "claudeAgent", "enabled": true, "displayName": "Office",
-                                            "config": ["homePath": "~/.claude-office"]]),
+                                            "config": ["homePath": "~/.claude-office"], "createOnly": true]),
             (.remove(instanceID: "claudeAgent_work"), "delete_provider_instance", ["instanceId": "claudeAgent_work"]),
         ]
         for (mutation, method, fields) in expected {
@@ -314,6 +391,7 @@ struct LiveProviderInstanceMutationTests {
             }
             _ = try await client.mutateProviderInstance(environmentID: "mac", mutation: mutation)
             #expect(bridge.recordedRPCs.map(\.method) == [method])
+            if case .create = mutation { #expect(bridge.recordedRPCs.first?.clientRequestID == "create-office") }
             var params = try #require(LiveGoatCoreClientProjections.parseJSONObject(bridge.recordedRPCs.first?.paramsJSON))
             for key in ["type", "reqId", "clientRequestId"] { params[key] = nil }
             #expect(NSDictionary(dictionary: params).isEqual(to: fields), "\(params)")
