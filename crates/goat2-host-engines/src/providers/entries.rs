@@ -353,6 +353,7 @@ impl Providers {
                 instance_id: ProviderInstanceId::new(instance.instance_id.clone()),
                 driver: instance.driver.clone(),
                 display_name: trim_non_empty_opt(instance.display_name.clone()),
+                account_name: None,
                 enabled: instance.enabled,
                 acp_agent_id: trim_non_empty_opt(instance.acp_agent_id.clone()),
                 setup: Some(self.setup_of(instance, factory.as_ref())),
@@ -436,7 +437,25 @@ impl Providers {
                 ),
             });
         }
+        account_name::fill(&mut out, |id| sign_in_check::accepted_auth(state, id));
         out
+    }
+
+    /// What people know this account by: the name they gave it, else what its sign-in says it is.
+    pub fn shown_name(&self, instance_id: &str) -> Option<String> {
+        if let Some(name) = self
+            .instance(instance_id)
+            .and_then(|i| trim_non_empty_opt(i.display_name))
+        {
+            return Some(name);
+        }
+        self.with_current(|rows| {
+            rows?
+                .iter()
+                .find(|row| row.instance_id.as_str() == instance_id)?
+                .account_name
+                .clone()
+        })
     }
 
     /// Latest probed CLI/engine version for `instance_id` (metadata-only telemetry).

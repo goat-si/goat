@@ -210,7 +210,7 @@ struct UsageLimitsPane: View {
     }
 
     private func limitRow(_ account: UsageLimitAccount, showsStatus: Bool = true) -> some View {
-        let displayName = account.name.contains("@") ? UsageFormatting.maskedAccount(account.name) : account.name
+        let displayName = ProviderAccountIdentity.masked(account.name) ?? account.name
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(displayName)

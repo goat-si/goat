@@ -50,7 +50,7 @@ export function withAccountEdits(entries: ReadonlyArray<ServerProviderEntry>, ed
 
 /** Whether the host's entry already says what the edit asked for. */
 export const carriesEdit = (e: ServerProviderEntry, edit: AccountEdit): boolean =>
-  (edit.enabled === undefined || edit.enabled === e.enabled) && (edit.displayName === undefined || edit.displayName === e.displayName);
+  (edit.enabled === undefined || edit.enabled === e.enabled) && (edit.displayName === undefined || edit.displayName === (e.displayName ?? ""));
 
 /** The provider order that makes `instanceId` the first account of its provider; other providers keep their places. */
 export function orderWithDefault(

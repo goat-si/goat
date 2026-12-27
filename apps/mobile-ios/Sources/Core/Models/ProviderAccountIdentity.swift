@@ -68,10 +68,19 @@ public enum ProviderAccountIdentity {
         return masked(candidates.first { $0.contains("@") } ?? trimmed(auth?["label"] as? String) ?? candidates.first)
     }
 
-    /// Hides an address ("b•••@gmail.com"); anything without "@" is returned as it is.
+    /// Hides every address in a text and keeps the rest, such as the slot in "b•••@gmail.com (codex-2)" that tells two accounts
+    /// apart. An address that cannot be hidden hides the whole text.
     static func masked(_ label: String?) -> String? {
         guard let label = trimmed(label) else { return nil }
-        return label.contains("@") ? UsageFormatting.maskedAccount(label) : label
+        return maskedText(label) ?? "••••••@••••••"
+    }
+
+    /// [masked], or nil when the text holds an address that cannot be hidden.
+    static func maskedText(_ label: String?) -> String? {
+        guard let label = trimmed(label) else { return nil }
+        let shown = label.replacing(/[^\s@<>()]+@[^\s@<>()]+/) { UsageFormatting.maskedAccount(String($0.output)) }
+        let left = shown.replacing("•••@", with: "")
+        return left.contains("@") || left.contains("＠") ? nil : shown
     }
 }
 

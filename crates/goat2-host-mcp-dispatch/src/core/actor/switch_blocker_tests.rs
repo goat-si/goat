@@ -123,6 +123,7 @@ async fn rapid_same_instance_switch_race_preserves_latest_model_selection() {
         display_name: Some("Account 2".into()),
         config: Default::default(),
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     })
     .await
@@ -289,6 +290,7 @@ async fn non_engine_runless_request_refuses_switch_without_interrupting_active_r
         display_name: Some("Account 2".into()),
         config: Default::default(),
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     })
     .await
@@ -451,6 +453,7 @@ async fn goal_control_clears_pending_state_on_cancel_switch_and_allows_held_cold
         display_name: Some("Account 2".into()),
         config: Default::default(),
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     })
     .await
@@ -882,6 +885,7 @@ async fn deferred_bot_switch_interaction_mode_survives_provider_disable() {
         display_name: None,
         config: Default::default(),
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     })
     .await

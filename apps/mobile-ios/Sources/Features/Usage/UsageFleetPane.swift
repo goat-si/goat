@@ -145,7 +145,7 @@ extension UsageViewModel {
             guard let window = reading.account.windows.max(by: { $0.usedPercent < $1.usedPercent }) else { return nil }
             let name = reading.account.name
             return UsageFleetQuotaLine(
-                id: reading.id, name: name.contains("@") ? UsageFormatting.maskedAccount(name) : name, windowLabel: window.label,
+                id: reading.id, name: ProviderAccountIdentity.masked(name) ?? name, windowLabel: window.label,
                 percentLeft: UsageFormatting.percentLeft(usedPercent: window.usedPercent), isLastKnown: reading.isLastKnown
             )
         }

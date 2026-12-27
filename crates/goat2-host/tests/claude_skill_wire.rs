@@ -134,6 +134,7 @@ impl World {
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
         host.command(ClientFrame::SetProviderInstance {
+            create_only: false,
             machine: None,
             req_id: "provider".into(),
             client_request_id: "private".into(),

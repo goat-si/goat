@@ -93,7 +93,8 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             val instanceId = provider.optNonNullString("instanceId").trim()
             val driver = provider.optNonNullString("driver").trim().ifEmpty { instanceId }
             // A person can call an account by its address. This name is only shown, so the address in it is masked too.
-            val providerLabel = providerInstanceDisplayName(driver, instanceId, provider.optNonNullString("displayName")).let { maskProviderLabel(it) ?: it }
+            val accountName = provider.optNonNullString("accountName").trim().ifEmpty { null }
+            val providerLabel = providerInstanceDisplayName(driver, instanceId, provider.optNonNullString("displayName"), accountName)
             val auth = (provider.optJSONObject("probe") ?: provider).optJSONObject("auth")
             val accountLabel = maskProviderLabel(auth?.optNonNullString("label")) ?: maskProviderLabel(provider.optJSONObject("usage")?.optNonNullString("accountLabel"))
                 ?: maskProviderLabel(usageLabels[instanceId])
@@ -443,7 +444,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             windows.isEmpty() -> UsageLimitAccountStatus.UNKNOWN
             else -> UsageLimitAccountStatus.READY
         }
-        val accountLabel = usageObj.optNonNullString("accountLabel").trim().ifEmpty { null }
+        val accountLabel = maskProviderLabel(usageObj.optNonNullString("accountLabel"))
         val account = UsageLimitAccount(
             key = usageObj.optNonNullString("accountKey").trim().ifEmpty { "$environmentId:$instId" },
             accountId = instId.ifEmpty { providerKind.id }, environmentId = environmentId, provider = providerKind,

@@ -275,8 +275,8 @@ pub(crate) fn provider_change(
 }
 
 /// How the provider lock names two instances: by driver ("Codex", "Claude") when the drivers
-/// differ; two instances of one driver by the name given in Settings > Providers ("Codex
-/// (Account 2)"), else by id, the driver's default instance (id = driver) as just "Codex".
+/// differ; two of one driver by their name ("Codex (Account 2)"), typed or from the sign-in,
+/// else by id, the driver's default instance (id = driver) as just "Codex".
 pub fn provider_names(host: &Host, own: &str, other: &str) -> (String, String) {
     let instance = |id: &str| host.inner.providers.instance(id);
     let (own_i, other_i) = (instance(own), instance(other));
@@ -291,15 +291,15 @@ pub fn provider_names(host: &Host, own: &str, other: &str) -> (String, String) {
             driver_display_name(&other_d).to_owned(),
         );
     }
-    let label = |i: &Option<ProviderInstance>, id: &str, d: &str| {
+    let label = |id: &str, d: &str| {
         let shown = driver_display_name(d);
-        match i.as_ref().and_then(|i| i.display_name.as_deref()) {
+        match host.inner.providers.shown_name(id) {
             Some(name) => format!("{shown} ({name})"),
             None if id == d => shown.to_owned(),
             None => format!("{shown} ({id})"),
         }
     };
-    (label(&own_i, own, &own_d), label(&other_i, other, &other_d))
+    (label(own, &own_d), label(other, &other_d))
 }
 
 pub(crate) fn spawn_close_thread_terminals(host: &Host, thread_ids: Vec<ThreadId>) {

@@ -2,6 +2,7 @@
 //! sign-in, running its install recipe, and recording the states the drivers report.
 
 use super::fence_install::FencedInstall;
+use super::instances::refuse_taken;
 use super::*;
 
 impl Providers {
@@ -339,14 +340,19 @@ impl Providers {
         instance: ProviderInstance,
         config: &goat2_contracts::ProviderConfigPatch,
         environment: &[goat2_contracts::ProviderEnvironmentPatch],
+        create_only: bool,
     ) -> Result<Option<String>, ProviderRefusal> {
         let id = instance.instance_id.clone();
+        // Before the barrier: it would stop the sessions of the account that has this id.
+        if create_only {
+            refuse_taken(&self.locked().instances, &id)?;
+        }
         let needs_barrier =
             crate::providers::settings::is_antigravity_auth_patch(&instance.driver, config);
         if needs_barrier {
             self.acquire_auth_barrier(host, &id).await?;
         }
-        let result = self.set_instance(host, instance, config, environment);
+        let result = self.write_instance(host, instance, config, environment, create_only);
         if needs_barrier {
             self.release_auth_barrier(host, &id).await;
         }

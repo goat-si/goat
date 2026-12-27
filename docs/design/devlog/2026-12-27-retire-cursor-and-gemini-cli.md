@@ -96,8 +96,22 @@ of this branch whose later changes did not touch that part.
 | Web unit tests | before the merge | 13,155 passed, 3 skipped |
 | Tests of contracts, shared, usage-model, goat2-client | before the merge | 1,130, 1,837, 59 and 4,385 passed |
 
-- NOT RUN: iOS and Android builds, tests and screenshots. The lane machine has no Swift and no Android SDK, so the
-  Swift and Kotlin changes were only read.
+### Native apps, and the merge of `goat2` at `845538ba57e` (2026-12-28)
+Both apps were built and tested for the first time on a Mac. That found four tests this change had broken: the count of
+provider kinds on both phones, the iOS check that read the Gemini mark from a deleted web component, and an iOS account
+list test that used Cursor. The Gemini mark is now compared between the two apps. The merge kept the automatic account
+names and masking of #7605 and put the "Gemini CLI" name of a retired registry account in front of them.
+
+| Check | On | Result |
+|---|---|---|
+| `cargo test` for `goat2-host-connectors`, `goat2-host-engines`, `goat2-host-ports`, and `provider_lock` | `845538ba57e` merged | pass |
+| `tsc` and the provider unit tests in `apps/web` | `845538ba57e` merged | pass, 531 tests |
+| iOS Simulator, the provider, usage, account, glyph and settings tests | `845538ba57e` merged | 376 XCTest and 425 Swift Testing tests passed |
+| iOS Simulator, all tests | before that merge | 17 of 7,754 XCTest tests failed, all 917 Swift Testing tests passed. 16 of the 17 also fail on `96b908b6a4`. `testAllSevenPullRequestMenusAre34PointsHighIn44` passes in a small run on both |
+| Android, all `previewDebug` unit tests | `845538ba57e` merged | 6,156 run, 1 failed: `Beta20FfiWire3HostFramesTest` expects 91 host frames, and #7552 made them 92 |
+
+- NOT RUN: the full iOS suite after the merge of `845538ba57e`.
+- NOT RUN: either phone app paired with a live computer. The pictures are headless renders of the iOS page.
 - NOT RUN: Playwright e2e and browser-mode web tests. Their Cursor steps were rewritten for OpenCode.
 - NOT RUN: Clippy, the web unit tests and most crate tests after the merge.
 - NOT RUN: local release binary size comparison. The base was not built.

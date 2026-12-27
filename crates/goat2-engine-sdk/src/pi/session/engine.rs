@@ -611,7 +611,7 @@ impl EngineSession for PiSession {
         self.flags.exited.load(Ordering::SeqCst)
     }
     fn has_pending_background_work(&self) -> bool {
-        self.flags.background_busy.load(Ordering::SeqCst)
+        self.flags.holds_work()
     }
     async fn background_work_now(&self) -> bool {
         self.needed_now().await

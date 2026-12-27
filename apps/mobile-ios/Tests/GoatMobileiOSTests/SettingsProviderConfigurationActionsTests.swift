@@ -80,14 +80,11 @@ struct SettingsProviderConfigurationActionsTests {
         let model = SettingsAddClaudeAccountModel(environment: client.environment, source: client, onChange: {})
         model.directory = "/work"
         await model.save()
-        #expect(client.mutations.isEmpty)
-        #expect(model.errorMessage == "Enter a name for this account.")
-        model.name = "Work"
-        await model.save()
-        guard case let .create(id, instance)? = client.mutations.first else { Issue.record("Expected create"); return }
-        #expect(id == "claudeAgent_work")
+        guard case let .create(id, instance, _)? = client.mutations.first else { Issue.record("Expected create"); return }
+        #expect(id == "claudeAgent-2")
         guard case let .object(fields) = instance else { Issue.record("Expected instance"); return }
-        #expect(fields["displayName"] == .string("Work"))
+        #expect(fields["displayName"] == nil)
+        #expect(fields["config"] == .object(["homePath": .string("/work")]))
     }
 
     @Test func homeChangePreservesUnrelatedFieldsAndTargetsTheInstance() async {

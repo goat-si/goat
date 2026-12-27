@@ -617,7 +617,7 @@ export function buildUnifiedAtMentionItems(
   if (input.providers && parsed.prefix === null && effectiveQuery.length >= 2) {
     for (const entry of input.providers) {
       if (!entry.enabled || entry.probe.status === "disabled") continue;
-      const providerLabel = entry.displayName?.trim() || entry.instanceId;
+      const providerLabel = entry.displayName?.trim() || entry.accountName?.trim() || entry.instanceId;
       for (const model of entry.probe.models as ReadonlyArray<ServerProviderModel>) {
         if (model.isLegacy) continue;
         const shortName = resolveModelShortName(model, entry.driver) ?? model.name;

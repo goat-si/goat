@@ -6,6 +6,7 @@
     <string name="b29_composer_connect_host">Connectez un hôte pour envoyer un message</string>
     <string name="b29_account_add_another">Ajouter un autre compte</string>
     <string name="b29_account_edit">Modifier le compte</string>
+    <string name="b29_account_name_after_signin">Le nom est facultatif. Le nom du compte apparaît après la connexion.</string>
     <string name="b29_account_automatic_color">Couleur automatique</string>
     <string name="b29_account_color_on_phone">La couleur est enregistrée sur ce téléphone.</string>
     <string name="b29_account_name_taken">Un autre compte porte déjà ce nom.</string>

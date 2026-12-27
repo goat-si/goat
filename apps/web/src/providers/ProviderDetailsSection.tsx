@@ -376,7 +376,7 @@ export function ProviderDetailsSection({ e, open, onToggle }: { e: ServerProvide
           <Row label={tr("providers.details.instanceId")}>{e.instanceId}</Row>
           {e.driver !== "acpRegistry" ? (
             <Row label={tr("providers.details.accountLabel")} actions={<Button onClick={() => void save()} disabled={act.busy !== null || name.trim() === (e.displayName ?? "")}>{tr("providers.action.save")}</Button>}>
-              {field(tr("providers.details.accountLabel"), name, setName, tr("providers.details.accountLabelPlaceholder"))}
+              {field(tr("providers.details.accountLabel"), name, setName, e.accountName ?? tr("providers.details.accountLabelPlaceholder"))}
             </Row>
           ) : null}
           <ErrorLine error={act.error} />

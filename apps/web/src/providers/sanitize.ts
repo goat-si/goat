@@ -119,6 +119,7 @@ export function sanitizeProviderEntry(raw: unknown): ServerProviderEntry | null 
   const catalogFreshness = sanitizeCatalogFreshness(rawProbe.catalogFreshness, dropped);
   const catalogFetchedAt = sanitizeOptionalString(rawProbe.catalogFetchedAt, "catalogFetchedAt", dropped);
   const displayName = sanitizeOptionalString(raw.displayName, "displayName", dropped);
+  const accountName = sanitizeOptionalString(raw.accountName, "accountName", dropped);
   const acpAgentId = sanitizeOptionalString(raw.acpAgentId, "acpAgentId", dropped);
   const catalogDigest = sanitizeOptionalString(raw.catalogDigest, "catalogDigest", dropped);
   const setup = sanitizeProviderSetup(raw.setup, dropped);
@@ -136,6 +137,7 @@ export function sanitizeProviderEntry(raw: unknown): ServerProviderEntry | null 
   const entry = raw as unknown as ServerProviderEntry;
   const {
     displayName: _dn,
+    accountName: _an,
     acpAgentId: _aid,
     catalogDigest: _cd,
     setup: _st,
@@ -151,6 +153,7 @@ export function sanitizeProviderEntry(raw: unknown): ServerProviderEntry | null 
     driver,
     enabled: raw.enabled,
     ...(displayName !== undefined ? { displayName } : {}),
+    ...(accountName !== undefined ? { accountName } : {}),
     ...(acpAgentId !== undefined ? { acpAgentId } : {}),
     ...(catalogDigest !== undefined ? { catalogDigest } : {}),
     ...(setup !== undefined ? { setup } : {}),

@@ -75,6 +75,7 @@ export interface Goat2ProviderEntry {
   readonly instanceId: string;
   readonly driver: string;
   readonly displayName?: string;
+  readonly accountName?: string;
   readonly enabled: boolean;
   readonly acpAgentId?: string;
   readonly badgeLabel?: string;
@@ -130,6 +131,7 @@ export function toServerProvider(entry: Goat2ProviderEntry): ServerProviderType 
   const { probe } = entry;
   const dropped: string[] = [];
   const displayName = sanitizeOptionalString(entry.displayName, "displayName", dropped);
+  const accountName = sanitizeOptionalString(entry.accountName, "accountName", dropped);
   const badgeLabel = sanitizeOptionalString(entry.badgeLabel, "badgeLabel", dropped);
   const catalogDigest = sanitizeOptionalString(entry.catalogDigest, "catalogDigest", dropped);
   const version = sanitizeNullableString(probe.version, "version", dropped);
@@ -158,6 +160,7 @@ export function toServerProvider(entry: Goat2ProviderEntry): ServerProviderType 
     instanceId: entry.instanceId,
     driver: entry.driver,
     ...(displayName !== undefined ? { displayName } : {}),
+    ...(accountName !== undefined ? { accountName } : {}),
     ...(badgeLabel !== undefined ? { badgeLabel } : {}),
     ...(setup !== undefined ? { setup } : {}),
     enabled: entry.enabled,

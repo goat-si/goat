@@ -928,6 +928,45 @@ async fn an_account_just_accepted_is_known_before_its_row_is() {
 }
 
 #[tokio::test]
+async fn an_account_signed_out_elsewhere_does_not_get_its_name_back_when_a_check_fails() {
+    let f = fixture(CODEX);
+    let name = || {
+        let state = f.providers().state.lock().unwrap();
+        let rows = f.providers().entries(&f.host, &state, &[]);
+        let row = rows.iter().find(|row| row.instance_id.as_str() == "work");
+        row.unwrap().account_name.clone()
+    };
+    // Only one of several accounts is named after its sign-in.
+    f.signed_in("personal", BEA).await;
+    f.next("work", ANA);
+    f.start("work").await;
+    // The check of the account is let through, the one of the row after it is held.
+    let gate = f.driver.hold("work");
+    f.finish("work");
+    gate.add_permits(1);
+    assert_eq!(f.ended("work").await.phase, ProviderAuthPhase::Succeeded);
+    assert_eq!(
+        name().as_deref(),
+        Some("a•••@example.com"),
+        "named the moment the sign-in succeeded"
+    );
+    // Signed out by another program before the row was ever read.
+    let folder = f.driver.folder(&f.target("work"));
+    f.driver.accounts.lock().unwrap().remove(&folder);
+    gate.add_permits(100);
+    eventually("the row says signed out", || {
+        f.row("work")
+            .is_some_and(|auth| auth.status == ServerProviderAuthStatus::Unauthenticated)
+    })
+    .await;
+    assert_eq!(name(), None);
+    let fails = Odd::Fails;
+    f.driver.odd.lock().unwrap().insert("work".into(), fails);
+    f.refresh("work").await;
+    assert_eq!(name(), None, "nobody is signed in");
+}
+
+#[tokio::test]
 async fn claude_accounts_that_share_a_folder_are_never_signed_out() {
     for linked in [false, true] {
         if linked && !cfg!(unix) {

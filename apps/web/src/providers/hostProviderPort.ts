@@ -46,7 +46,7 @@ export function toCommand(method: HostProviderMethod, payload: unknown): HostPro
       const displayName = str(p, "displayName");
       return {
         type: "set_provider_instance", instanceId, driver: str(p, "driver") ?? "", enabled: p.enabled !== false,
-        ...(acpAgentId ? { acpAgentId } : {}), ...(displayName ? { displayName } : {}),
+        ...(acpAgentId ? { acpAgentId } : {}), ...(displayName ? { displayName } : {}), ...(p.createOnly === true ? { createOnly: true } : {}),
         // Driver settings and variables (values write-only; the host lists names only). Sent once, never stored here.
         ...(p.config && typeof p.config === "object" ? { config: p.config as Record<string, string | null> } : {}),
         ...(Array.isArray(p.environment) ? { environment: p.environment as Array<{ name: string; value: string | null; sensitive?: boolean }> } : {}),
@@ -122,7 +122,10 @@ export interface HostProviderPort extends Omit<ProviderPortShape, "call"> {
 export type PortProviderState = ProviderFeedState | (Omit<ProviderFeedState, "status"> & { readonly status: "disposed" });
 
 /** A command the host answered with a refusal: nothing was done. Every other failure leaves the outcome open. */
-export class ProviderRefusedError extends Error {}
+export class ProviderRefusedError extends Error {
+  readonly reason: string | undefined;
+  constructor(message: string, reason?: string) { super(message); this.reason = reason; }
+}
 
 const closedMessage = () => webT("providers.port.closed");
 
@@ -197,7 +200,7 @@ export function hostProviderPort(client: HostClient, machine?: MachineRef | null
     return () => { listeners.delete(listener); };
   };
   /** The command's result, or a rejection as soon as the port is disposed. */
-  const send = (body: HostProviderCommandBody) => new Promise<CommandAnswer>((resolve, reject) => {
+  const send = (body: HostProviderCommandBody, chosenId?: string) => new Promise<CommandAnswer>((resolve, reject) => {
     const abort = (error: Error) => { inFlight.delete(abort); reject(error); };
     inFlight.add(abort);
     const scopedBody = targetMachine
@@ -209,7 +212,7 @@ export function hostProviderPort(client: HostClient, machine?: MachineRef | null
     const action = targetMachine ? setupActionKey(body) : null;
     const slot = action && targetMachine ? `${targetMachine.nodeId}:${action}` : null;
     const held = slot ? setupKeys.get(slot) : undefined;
-    const clientRequestId = held ?? newId();
+    const clientRequestId = chosenId ?? held ?? newId();
     if (slot) setupKeys.set(slot, clientRequestId);
     const settle = (answered: boolean) => {
       if (slot && answered && setupKeys.get(slot) === clientRequestId) setupKeys.delete(slot);
@@ -217,7 +220,7 @@ export function hostProviderPort(client: HostClient, machine?: MachineRef | null
     const attempt = () => scopedBody.type === "provider_consume_reset_credit"
       ? client.command(scopedBody, clientRequestId, { timeoutMs: RESET_CREDIT_TIMEOUT_MS })
       : client.providerCommand(scopedBody, clientRequestId);
-    const settled = targetMachine
+    const settled = targetMachine && !chosenId
       // A retry that could not be sent at all (no connection) leaves the first answer: still unknown.
       ? attempt().then((r) => (outcomeUnknown(r) ? attempt().catch(() => r) : r))
       : attempt();
@@ -291,10 +294,11 @@ export function hostProviderPort(client: HostClient, machine?: MachineRef | null
       const body = method === "provider.consumeResetCredit" && targetMachine ? null : toCommand(method, payload);
       if (!body) throw new Error(webT("providers.port.notServed", { method }));
       const before = frames;
-      const r = await send(body);
+      const chosenId = method === "goat2.setProviderInstance" ? str((payload ?? {}) as Obj, "clientRequestId") : undefined;
+      const r = await send(body, chosenId);
       if (!r.ok) {
         const message = r.error?.message ?? webT("providers.port.refused");
-        throw outcomeUnknown(r) ? new Error(message) : new ProviderRefusedError(message);
+        throw (outcomeUnknown(r) || (targetMachine && !targetAnswered(r))) ? new Error(message) : new ProviderRefusedError(message, r.error?.reason);
       }
       if (method === "server.refreshProviders") {
         if (frames === before || !latest) throw new Error(webT("providers.port.noRefreshList"));

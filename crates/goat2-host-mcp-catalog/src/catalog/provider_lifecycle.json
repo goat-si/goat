@@ -4,7 +4,7 @@
     "name": "goat_provider_add",
     "summary": "Add an isolated provider instance locally or on a remote host",
     "description": "Create a new provider instance (such as a second isolated account profile) on this machine or an authorized remote Pen 2 host. Never accepts raw secrets.",
-    "guide": "Creates a new provider instance without overwriting an existing instanceId. Multi-account instances (for example antigravity-2 or codex-2) automatically receive isolated homes. Secrets and API keys are never accepted in tool arguments; use provider.login and SecretInput instead.",
+    "guide": "Creates a new provider instance without overwriting an existing instanceId. Without instanceId the next free one is used (codex-2, codex-3) and returned. Without displayName the account is called what its sign-in says it is (accountName in provider.list). Added accounts automatically receive isolated homes. Secrets and API keys are never accepted in tool arguments; use provider.login and SecretInput instead.",
     "effect": "write",
     "requires": "thread",
     "capability": "settings.write",
@@ -15,14 +15,14 @@
     "inputSchema": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["instanceId", "driver", "clientRequestId"],
+      "required": ["driver", "clientRequestId"],
       "properties": {
         "instanceId": {
           "type": "string",
           "minLength": 1,
           "maxLength": 64,
           "pattern": "^[a-zA-Z][a-zA-Z0-9_-]*$",
-          "description": "New provider instance id (must not already exist)."
+          "description": "New provider instance id (must not already exist). Omit for the next free one. Required for acpRegistry."
         },
         "driver": {
           "type": "string",
@@ -35,7 +35,7 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
-          "description": "Optional display label for this instance."
+          "description": "Optional name. Omit to show the account's own name after sign-in."
         },
         "enabled": {
           "type": "boolean",
@@ -97,9 +97,7 @@
       {
         "title": "Add a second isolated Antigravity account",
         "args": {
-          "instanceId": "antigravity-2",
           "driver": "antigravity",
-          "displayName": "Antigravity Secondary",
           "clientRequestId": "add-agy-2"
         }
       }

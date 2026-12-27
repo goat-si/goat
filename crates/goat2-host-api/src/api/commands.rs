@@ -113,6 +113,8 @@ pub enum Reason {
     RestartRequired,
     /// No provider instance of that id (v1 `provider_not_found`).
     ProviderNotFound,
+    /// `set_provider_instance` with `createOnly` named an instance that is already there.
+    InstanceExists,
     /// No external MCP server with that name (W4-3).
     McpServerNotFound,
     /// No global skill with that name (W4-3).
@@ -191,6 +193,7 @@ impl Reason {
             Self::NotAvailable => "not_available",
             Self::RestartRequired => "restart_required",
             Self::ProviderNotFound => "provider_not_found",
+            Self::InstanceExists => "instance_exists",
             Self::McpServerNotFound => "mcp_server_not_found",
             Self::SkillNotFound => "skill_not_found",
             Self::DriverUnavailable => "driver_unavailable",
@@ -242,6 +245,7 @@ impl Reason {
             }
             Self::ThreadRunning | Self::ResendHeld => AgentSurfaceErrorCode::FailedPrecondition,
             Self::IdempotencyConflict
+            | Self::InstanceExists
             | Self::QueueRevisionMismatch
             | Self::NotQueued
             | Self::StaleRun

@@ -170,6 +170,7 @@ fn short_secret(name: &str, value: &str) -> Option<String> {
 pub mod account_edit;
 pub mod account_health;
 pub mod account_moves;
+mod account_name;
 mod account_select;
 pub mod account_start;
 mod auth;
@@ -396,6 +397,8 @@ const NOT_INSTALLED: &str = "Not installed on this machine.";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProviderRefusal {
     NotFound(String),
+    /// A new instance was asked for and its id is taken.
+    Exists(String),
     DriverUnavailable(String),
     /// The driver does not offer this (EngineError::Unsupported).
     NotAvailable(String),

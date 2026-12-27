@@ -256,6 +256,7 @@ export const ServerProvider = Schema.Struct({
   authSourceInstanceId: Schema.optionalKey(ProviderInstanceId),
   driver: ProviderDriverKind,
   displayName: Schema.optional(TrimmedNonEmptyString),
+  accountName: Schema.optional(TrimmedNonEmptyString),
   accentColor: Schema.optional(TrimmedNonEmptyString),
   // Validate driver-supplied remote icons against the driver's trusted origin.
   iconUrl: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2_048))),

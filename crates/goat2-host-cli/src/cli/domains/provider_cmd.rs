@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
+use goat2_contracts::account_settings::{MAX_TAKEN_ACCOUNT_IDS, next_account_id};
 use goat2_contracts::{
     ClientFrame, HostFrame, HostSettings, MachineRef, ProviderAccountEdit, ProviderAuthPhase,
     ProviderConfigPatch, ProviderInstanceId, RunningSessionSwitchPolicy, ServerProviderEntry,
@@ -108,7 +109,7 @@ async fn run(client: &mut HostClient, command: &ProviderCommand, json: bool) -> 
             alias,
             login,
             ..
-        } => on.add(client, driver, alias, *login).await?,
+        } => on.add(client, driver, alias.as_deref(), *login).await?,
         ProviderCommand::Login {
             account, handoff, ..
         } => on.login(client, account, *handoff).await?,
@@ -182,7 +183,13 @@ impl On<'_> {
         Ok(json!({ "providers": account_rows(&providers, &settings) }))
     }
 
-    async fn add(&self, client: &mut HostClient, driver: &str, alias: &str, login: bool) -> Answer {
+    async fn add(
+        &self,
+        client: &mut HostClient,
+        driver: &str,
+        alias: Option<&str>,
+        login: bool,
+    ) -> Answer {
         let providers = client.providers_of(self.machine).await?;
         let driver = resolve_driver(&providers, driver)?;
         if driver == ACP_REGISTRY {
@@ -199,25 +206,39 @@ impl On<'_> {
                 ),
             ));
         }
-        refuse_used_alias(&providers, &driver, alias, None)?;
+        if let Some(alias) = alias {
+            refuse_used_alias(&providers, &driver, alias, None)?;
+        }
         let settings = client.settings_of(self.machine).await?;
-        let id = ProviderInstanceId::from(free_account_id(&providers, &settings, &driver));
-        let req_id = client.next_id("provider-add");
-        let frame = ClientFrame::SetProviderInstance {
-            req_id: req_id.clone(),
-            client_request_id: client.next_id("req"),
-            instance_id: id.clone(),
-            driver: driver.clone(),
-            acp_agent_id: None,
-            enabled: true,
-            display_name: Some(alias.to_owned()),
-            config: ProviderConfigPatch::default(),
-            environment: Vec::new(),
-            machine: self.machine.cloned(),
+        // Another window can take the id first: the host then refuses it, and the next free one is asked for.
+        let mut refused: Vec<String> = Vec::new();
+        let id = loop {
+            let id =
+                ProviderInstanceId::from(free_account_id(&providers, &settings, &driver, &refused));
+            let req_id = client.next_id("provider-add");
+            let frame = ClientFrame::SetProviderInstance {
+                req_id: req_id.clone(),
+                client_request_id: client.next_id("req"),
+                instance_id: id.clone(),
+                driver: driver.clone(),
+                acp_agent_id: None,
+                enabled: true,
+                display_name: alias.map(str::to_owned),
+                config: ProviderConfigPatch::default(),
+                environment: Vec::new(),
+                create_only: true,
+                machine: self.machine.cloned(),
+            };
+            match client.send_command(&req_id, &frame, COMMAND_TIMEOUT).await {
+                Ok(_) => break id,
+                Err(CliOutcome::Error { code, .. })
+                    if code == "instance_exists" && refused.len() < MAX_TAKEN_ACCOUNT_IDS =>
+                {
+                    refused.push(id.to_string());
+                }
+                Err(why) => return Err(why),
+            }
         };
-        client
-            .send_command(&req_id, &frame, COMMAND_TIMEOUT)
-            .await?;
         let mut answer = json!({
             "added": true,
             "account": {"instanceId": id, "driver": driver, "alias": alias},
@@ -229,14 +250,21 @@ impl On<'_> {
                     .machine
                     .map(|m| format!(" --host {}", m.node_id))
                     .unwrap_or_default();
+                let added = alias.map_or_else(|| id.to_string(), |alias| format!("{alias} ({id})"));
                 return Err(with_note(
                     why,
                     &format!(
-                        "{alias} ({id}) was added and is not signed in. Try again with goat2 provider login {id}{there}, or remove it with goat2 provider remove {id}{there}."
+                        "{added} was added and is not signed in. Try again with goat2 provider login {id}{there}, or remove it with goat2 provider remove {id}{there}."
                     ),
                 ));
             }
             answer["signedIn"] = true.into();
+            // The sign-in said who it is. It worked, so a list that cannot be read now only leaves the name out.
+            if let Ok(providers) = client.providers_of(self.machine).await
+                && let Some(account) = providers.iter().find(|p| p.instance_id == id)
+            {
+                answer["account"] = account_ref(account);
+            }
         }
         Ok(answer)
     }
@@ -511,13 +539,13 @@ fn refuse_used_alias(
     }
 }
 
-/// codex-2, codex-3 and so on, as the app names them. Ids name folders, so letter case does not tell two apart. An id
-/// the account settings still name (a removed account that was paused or the default) is not used again, because the
-/// new account would take over those settings.
+/// The next free id, as the app names them. An id the account settings still name (a removed account that was paused or
+/// the default) is not used again, because the new account would take over those settings.
 fn free_account_id(
     providers: &[ServerProviderEntry],
     settings: &HostSettings,
     driver: &str,
+    refused: &[String],
 ) -> String {
     let named = settings
         .driver_default_accounts
@@ -530,16 +558,9 @@ fn free_account_id(
                 .flatten(),
         )
         .map(String::as_str);
-    let taken: std::collections::HashSet<String> = providers
-        .iter()
-        .map(|p| p.instance_id.as_str())
-        .chain(named)
-        .map(str::to_lowercase)
-        .collect();
-    (2..)
-        .map(|n: usize| format!("{driver}-{n}"))
-        .find(|id| !taken.contains(&id.to_lowercase()))
-        .unwrap_or_else(|| driver.to_owned())
+    let listed = providers.iter().map(|p| p.instance_id.as_str());
+    let refused = refused.iter().map(String::as_str);
+    next_account_id(driver, listed.chain(named).chain(refused))
 }
 
 fn with_note(error: CliOutcome, note: &str) -> CliOutcome {

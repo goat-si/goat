@@ -80,17 +80,22 @@ pub(crate) fn alias_of(entry: &ServerProviderEntry) -> Option<&str> {
         .filter(|name| !name.is_empty())
 }
 
+/// What the account is called: the name a person gave it, else what its sign-in says it is.
+pub(crate) fn shown_name(entry: &ServerProviderEntry) -> Option<&str> {
+    alias_of(entry).or(entry.account_name.as_deref())
+}
+
 /// Work (codex-2), or the id alone for an account without a name.
 pub(crate) fn describe_account(entry: &ServerProviderEntry) -> String {
     let id = entry.instance_id.as_str();
-    alias_of(entry).map_or_else(|| id.to_owned(), |alias| format!("{alias} ({id})"))
+    shown_name(entry).map_or_else(|| id.to_owned(), |name| format!("{name} ({id})"))
 }
 
 fn same_text(a: &str, b: &str) -> bool {
     a.trim().to_lowercase() == b.trim().to_lowercase()
 }
 
-/// The account of driver with this alias, in any letter case.
+/// The accounts of driver that are called this, in any letter case.
 pub(crate) fn accounts_named<'a>(
     providers: &'a [ServerProviderEntry],
     driver: &str,
@@ -99,7 +104,7 @@ pub(crate) fn accounts_named<'a>(
     providers
         .iter()
         .filter(|p| same_text(&p.driver, driver))
-        .filter(|p| alias_of(p).is_some_and(|name| same_text(name, alias)))
+        .filter(|p| shown_name(p).is_some_and(|name| same_text(name, alias)))
         .collect()
 }
 

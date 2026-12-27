@@ -39,6 +39,27 @@ const dialog = () => { const x = $('[role="dialog"]'); if (!x) throw new Error("
 const addThird = () => act(async () => { host.fake.run({ type: "set_provider_instance", instanceId: "codex-3", driver: "codex", enabled: true, displayName: "Third" }); });
 
 describe("account edits", () => {
+  it("shows a masked address only once when the automatic name includes a slot suffix", () => {
+    const list = host.fake.list.bind(host.fake);
+    vi.spyOn(host.fake, "list").mockImplementation(() => list().map((entry) => {
+      if (entry.instanceId !== "codex-2") return entry;
+      const { displayName: _name, ...rest } = entry;
+      return { ...rest, accountName: "y•••@example.com (codex-2)" };
+    }));
+    host.render(<Page id="codex" />);
+    expect(card("codex-2").textContent?.split("y•••@example.com")).toHaveLength(2);
+  });
+  it("does not repeat the automatic address when the probe has no email", () => {
+    const list = host.fake.list.bind(host.fake);
+    vi.spyOn(host.fake, "list").mockImplementation(() => list().map((entry) => {
+      if (entry.instanceId !== "codex-2") return entry;
+      const { displayName: _name, ...rest } = entry;
+      const { email: _email, ...auth } = entry.probe.auth;
+      return { ...rest, accountName: "y•••@example.com", probe: { ...entry.probe, auth } };
+    }));
+    host.render(<Page id="codex" />);
+    expect(card("codex-2").textContent?.split("y•••@example.com")).toHaveLength(2);
+  });
   it("sends the default alone and shows it at once", async () => {
     host.gate("patch_provider_accounts", new Promise(() => {}));
     host.render(<Page id="codex" />);
@@ -86,6 +107,18 @@ describe("account edits", () => {
     expect(edits()).toEqual([{ kind: "set_display_name", instanceId: "codex-2", displayName: "Office" }]);
     expect(host.sent("goat2.setProviderInstance")).toEqual([]);
     expect(card("codex-2").textContent).toContain("Office");
+  });
+
+  it("clears a typed name and shows the automatic name without putting it in the field", async () => {
+    host.render(<Page id="codex" />);
+    await click(buttonNamed(card("codex-2"), "Rename Work"));
+    const input = card("codex-2").querySelector<HTMLInputElement>("input")!;
+    expect(input.value).toBe("Work");
+    expect(input.placeholder).toContain("y•••@example.com");
+    await type(input, "");
+    await act(async () => { card("codex-2").querySelector("form")?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    expect(edits()).toEqual([{ kind: "set_display_name", instanceId: "codex-2", displayName: "" }]);
+    expect(card("codex-2").textContent).toContain("y•••@example.com");
   });
 
   it("moves accounts among themselves, and into the first place by changing the default", async () => {

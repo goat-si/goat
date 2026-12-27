@@ -233,7 +233,7 @@ impl Host {
             })
             .collect();
         (self.providers)
-            .set_instance_with_auth_barrier(self, instance, &config, &variables)
+            .set_instance_with_auth_barrier(self, instance, &config, &variables, false)
             .await
     }
 }

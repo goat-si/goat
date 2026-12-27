@@ -299,11 +299,13 @@ pub fn build_mcp_provider_list(
         .map(|provider| {
             let display_name =
                 safe_opt(provider.display_name.as_deref()).map(|name| mask_emails(&name));
+            let account_name = safe_opt(provider.account_name.as_deref());
             let provider_text = format!(
-                "{} {} {}",
+                "{} {} {} {}",
                 provider.instance_id,
                 provider.driver,
-                display_name.as_deref().unwrap_or("")
+                display_name.as_deref().unwrap_or(""),
+                account_name.as_deref().unwrap_or("")
             )
             .to_lowercase();
             let provider_words: Vec<_> = provider_text
@@ -481,6 +483,7 @@ pub fn build_mcp_provider_list(
                 "driverKind": provider.driver,
                 "displayName": display_name,
                 "alias": display_name,
+                "accountName": account_name,
                 "enabled": provider.enabled,
                 "installed": provider.probe.installed,
                 "status": provider.probe.status,

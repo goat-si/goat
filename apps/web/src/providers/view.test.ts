@@ -2,7 +2,7 @@
 // dot and next step, the catalog's sections and actions, the first-run list.
 import { describe, expect, it } from "vitest";
 import { DEMO_REGISTRY, demoProviderEntries, firstRunProviderEntries } from "../host/fakeProviders.ts";
-import { SEPARATE_ACCOUNT_DRIVERS, addedProviders, catalog, customAcpInstanceId, detected, enableBody, isNonReinstallableFailure, moveProvider, nextInstanceId, providerState, readyNote, registryInstanceId, rowLine, unchecked } from "./view.ts";
+import { SEPARATE_ACCOUNT_DRIVERS, addedProviders, catalog, customAcpInstanceId, detected, enableBody, isNonReinstallableFailure, moveProvider, nextInstanceId, providerState, readyNote, registryInstanceId, rowLine, titleParts, unchecked } from "./view.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 import { driverLabel } from "./catalogMeta.ts";
 
@@ -149,6 +149,19 @@ describe("switched-off instances", () => {
 });
 
 describe("first run and accounts", () => {
+  it("keeps unnamed accounts and allocates ids case-insensitively", () => {
+    const { displayName: _name, ...base } = byId(demo(), "codex-2");
+    const unnamed = { ...base, instanceId: "CODEX-2", enabled: false, probe: { ...base.probe, auth: { status: "unauthenticated" as const } } };
+    expect(nextInstanceId([unnamed], "codex")).toBe("codex-3");
+    expect(addedProviders([unnamed], []).map((e) => e.instanceId)).toContain("CODEX-2");
+  });
+
+  it("prefers a typed name to the host automatic account name", () => {
+    const { displayName: _name, ...base } = byId(demo(), "codex-2");
+    const account = { ...base, accountName: "j•••@example.com" };
+    expect(titleParts(account).account).toBe("j•••@example.com");
+    expect(titleParts({ ...account, displayName: "Work" }).account).toBe("Work");
+  });
   it("lists installed, not added built-ins; the next account gets a free id", () => {
     expect(detected(firstRunProviderEntries(AT), []).map((e) => e.instanceId)).toEqual(["codex", "claudeAgent"]);
     expect(detected(demo(), [])).toEqual(expect.arrayContaining([expect.objectContaining({ instanceId: "grok" }), expect.objectContaining({ instanceId: "fx" })]));

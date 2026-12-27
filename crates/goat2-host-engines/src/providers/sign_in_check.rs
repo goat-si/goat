@@ -138,6 +138,41 @@ fn known_account<'a>(state: &'a State, sibling: &ProviderInstance) -> Option<Sig
     (*epoch == epoch_of(state, id)).then(|| account.sign_in())
 }
 
+/// A finished check of the row says something else than the last sign-in: signed out, or another account. That sign-in
+/// must not come back when a later check fails.
+pub(super) fn forget_if_contradicted(
+    state: &mut State,
+    instance_id: &str,
+    now: &ServerProviderAuth,
+) {
+    let accepted = &mut state.sign_in_checks.accepted;
+    let same = accepted
+        .get(instance_id)
+        .is_none_or(|(_, then)| match now.status {
+            ServerProviderAuthStatus::Unknown => true,
+            ServerProviderAuthStatus::Unauthenticated => false,
+            // Without an address the organization or plan is all that tells two accounts apart.
+            ServerProviderAuthStatus::Authenticated => {
+                let then = &then.auth;
+                now.email == then.email
+                    && (now.email.is_some()
+                        || (&now.label, &now.plan_tier) == (&then.label, &then.plan_tier))
+            }
+        });
+    if !same {
+        accepted.remove(instance_id);
+    }
+}
+
+/// Who signed in to the instance last, while nothing about it changed since.
+pub(super) fn accepted_auth<'a>(
+    state: &'a State,
+    instance_id: &str,
+) -> Option<&'a ServerProviderAuth> {
+    let (epoch, account) = state.sign_in_checks.accepted.get(instance_id)?;
+    (*epoch == epoch_of(state, instance_id)).then_some(&account.auth)
+}
+
 fn siblings<'a>(
     state: &'a State,
     own: &'a ProviderInstance,

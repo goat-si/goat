@@ -1032,6 +1032,7 @@ async fn secret_list_security_canary_returns_metadata_only() {
                 value: Some(PROVIDER_CANARY.to_owned()),
                 sensitive: Some(true),
             }],
+            create_only: false,
             machine: None,
         })
         .await
@@ -1180,6 +1181,7 @@ async fn bot_crud_and_main_bot_invariants() {
             display_name: None,
             config: ProviderConfigPatch::default(),
             environment: vec![],
+            create_only: false,
             machine: None,
         })
         .await
