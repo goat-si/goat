@@ -323,27 +323,16 @@ impl MemoryService {
                 {
                     continue;
                 }
-                let mm = Arc::clone(&svc.model_manager);
-                let store = Arc::clone(&svc.store);
-                let cancel = Arc::clone(&svc.rebuild_cancel);
-                let mm_vec = Arc::clone(&mm);
-                let vec_res = tokio::task::spawn_blocking(move || {
-                    rebuild_vectors_unlocked(&store, &mm_vec, &cancel, true)
-                })
+                let outcome = sync_vectors_in_background(
+                    Arc::clone(&svc.store),
+                    Arc::clone(&svc.model_manager),
+                    Arc::clone(&svc.rebuild_cancel),
+                    "edit",
+                )
                 .await;
-                match vec_res {
-                    Ok(Ok(VectorRebuildOutcome::Superseded)) => {
-                        // Another edit landed while embedding; schedule one follow-up pass.
-                        vec_dirty.notify_one();
-                    }
-                    Ok(Ok(_)) => {}
-                    Ok(Err(err)) => {
-                        mm.record_semantic_failure(&err);
-                        tracing::warn!(target: "goat2_host_memory::memory::service", %err, "background semantic vector sync failed");
-                    }
-                    Err(err) => {
-                        tracing::warn!(target: "goat2_host_memory::memory::service", %err, "background semantic vector sync task failed");
-                    }
+                if outcome == Some(VectorRebuildOutcome::Superseded) {
+                    // Another edit landed while embedding; schedule one follow-up pass.
+                    vec_dirty.notify_one();
                 }
                 svc.mark_status_dirty();
             }

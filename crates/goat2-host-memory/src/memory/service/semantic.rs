@@ -29,7 +29,15 @@ impl MemoryService {
                 Ok(status)
             }
             "unload" => {
-                let status = self.model_manager.unload();
+                // Waits for a load or an embedding in progress.
+                let mm = Arc::clone(&self.model_manager);
+                let status = tokio::task::spawn_blocking(move || mm.unload())
+                    .await
+                    .map_err(|e| {
+                        MemoryError::Io(std::io::Error::other(format!(
+                            "memory semantic unload worker failed: {e}"
+                        )))
+                    })?;
                 self.mark_status_dirty();
                 Ok(status)
             }
@@ -99,23 +107,7 @@ impl MemoryService {
                     && !mm.is_memory_pressure_active()
                     && !rebuild_cancel.load(Ordering::Relaxed)
                 {
-                    let mm_for_vec = Arc::clone(&mm);
-                    let store_for_vec = Arc::clone(&store);
-                    let cancel_for_vec = Arc::clone(&rebuild_cancel);
-                    let vec_res = tokio::task::spawn_blocking(move || {
-                        rebuild_vectors_unlocked(&store_for_vec, &mm_for_vec, &cancel_for_vec, true)
-                    })
-                    .await;
-                    match vec_res {
-                        Ok(Ok(_)) => {}
-                        Ok(Err(err)) => {
-                            mm.record_semantic_failure(&err);
-                            tracing::warn!(target: "goat2_host_memory::memory::service", %err, "semantic index build failed; using Exact+FTS5 fallback after Bekko download");
-                        }
-                        Err(err) => {
-                            tracing::warn!(target: "goat2_host_memory::memory::service", %err, "semantic vector index worker failed after Bekko download");
-                        }
-                    }
+                    sync_vectors_in_background(store, mm, rebuild_cancel, "download").await;
                 }
             }
             status_dirty.notify_one();
@@ -164,23 +156,7 @@ impl MemoryService {
                 && !mm.is_memory_pressure_active()
                 && !rebuild_cancel.load(Ordering::Relaxed)
             {
-                let mm_for_vec = Arc::clone(&mm);
-                let store_for_vec = Arc::clone(&store);
-                let cancel_for_vec = Arc::clone(&rebuild_cancel);
-                let vec_res = tokio::task::spawn_blocking(move || {
-                    rebuild_vectors_unlocked(&store_for_vec, &mm_for_vec, &cancel_for_vec, true)
-                })
-                .await;
-                match vec_res {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(err)) => {
-                        mm.record_semantic_failure(&err);
-                        tracing::warn!(target: "goat2_host_memory::memory::service", %err, "semantic index sync failed; using Exact+FTS5 fallback after prewarm");
-                    }
-                    Err(err) => {
-                        tracing::warn!(target: "goat2_host_memory::memory::service", %err, "semantic vector index worker failed after prewarm");
-                    }
-                }
+                sync_vectors_in_background(store, mm, rebuild_cancel, "prewarm").await;
             }
             status_dirty.notify_one();
         });
