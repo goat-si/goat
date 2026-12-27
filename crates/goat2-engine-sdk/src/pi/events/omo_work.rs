@@ -1,7 +1,7 @@
 //! OmO's own work beside the conversation: its background tasks and task graphs, and the limits of the
 //! subscription accounts. The engine sends the whole set each time something in it changed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use goat2_contracts::{
     ProviderUsageSnapshot, ProviderUsageWindow, SubagentOrigin, TurnItemBody, TurnItemStatus,
@@ -231,13 +231,23 @@ impl Translator {
             let entries = data[key].as_array();
             entries.map(|all| &all[..all.len().min(MAX_LISTED)])
         };
+        // Every id of the set, also of entries that cannot be read. None: the set was cut.
+        let whole = |key: &str, cut: &str, id: &str| -> Option<HashSet<String>> {
+            let all = data[key].as_array()?;
+            let is_whole = all.len() <= MAX_LISTED && number(data, cut).unwrap_or(0) == 0;
+            is_whole.then(|| {
+                let ids = all.iter().filter_map(|entry| s(entry, id));
+                ids.map(str::to_owned).collect()
+            })
+        };
         match s(record, "name") {
             Some("omo.task.updated") => {
                 let Some(tasks) = list("tasks") else {
                     return Vec::new();
                 };
                 let reports = tasks.iter().filter_map(|task| self.task(task)).collect();
-                self.take_reports(reports, turn, false)
+                let whole = whole("tasks", "truncated_tasks", "task_id");
+                self.take_reports(reports, whole, turn, false)
             }
             Some("omo.dag.updated") => {
                 let Some(runs) = list("runs") else {
@@ -253,7 +263,8 @@ impl Translator {
                     }
                 }
                 let reports = runs.iter().filter_map(|run| self.graph(run)).collect();
-                self.take_reports(reports, turn, true)
+                let whole = whole("runs", "truncated_runs", "run_id");
+                self.take_reports(reports, whole, turn, true)
             }
             _ => Vec::new(),
         }
@@ -262,6 +273,7 @@ impl Translator {
     fn take_reports(
         &mut self,
         reports: Vec<Report>,
+        whole: Option<HashSet<String>>,
         turn: Option<&str>,
         is_graph: bool,
     ) -> Vec<EngineEvent> {
@@ -310,6 +322,16 @@ impl Translator {
                 }
             }
             known.insert(report.id, shown);
+        }
+        // The engine lists all it runs, so what left a whole set no longer runs.
+        if let Some(whole) = whole {
+            let mut gone: Vec<_> = (known.iter_mut())
+                .filter(|(id, shown)| !shown.ended && !whole.contains(*id))
+                .collect();
+            gone.sort_by_key(|(id, _)| *id);
+            for (id, shown) in gone {
+                self.interrupt_shown(id, shown, &mut out);
+            }
         }
         if known.len() > MAX_KNOWN {
             let mut ended: Vec<(u64, String)> = (known.iter())
@@ -372,6 +394,18 @@ impl Translator {
         out.push(self.emit(turn, &native, status, title, body, None));
     }
 
+    /// Work that ended without a report of its own.
+    fn interrupt_shown(&mut self, id: &str, shown: &mut Shown, out: &mut Vec<EngineEvent>) {
+        shown.ended = true;
+        shown.status = TurnItemStatus::Interrupted;
+        shown.progress = None;
+        if let Some(run) = &mut shown.detail.workflow {
+            run.status = WorkflowRunStatus::Interrupted;
+        }
+        self.show(id, shown, out);
+        self.finish(id, shown, None, out);
+    }
+
     /// The process ends, and with it what it still ran.
     pub(in crate::pi) fn end_omo_work(&mut self) -> Vec<EngineEvent> {
         let mut out = Vec::new();
@@ -385,13 +419,7 @@ impl Translator {
                 .collect();
             left.sort_by(|(a, _), (b, _)| a.cmp(b));
             for (id, mut shown) in left {
-                shown.status = TurnItemStatus::Interrupted;
-                shown.progress = None;
-                if let Some(run) = &mut shown.detail.workflow {
-                    run.status = WorkflowRunStatus::Interrupted;
-                }
-                self.show(&id, &shown, &mut out);
-                self.finish(&id, &shown, None, &mut out);
+                self.interrupt_shown(&id, &mut shown, &mut out);
             }
         }
         self.apply_redaction(out)

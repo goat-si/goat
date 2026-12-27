@@ -69,6 +69,12 @@ impl Actor {
         ) {
             self.status_gen += 1;
         }
+        if matches!(
+            notification,
+            Notification::TurnStarted(_) | Notification::TurnCompleted(_)
+        ) {
+            self.close_new_logs();
+        }
         match notification {
             Notification::ThreadStatusChanged { status, .. } => {
                 self.thread_active = status.is_active();

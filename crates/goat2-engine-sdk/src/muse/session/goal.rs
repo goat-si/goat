@@ -150,7 +150,9 @@ impl Inner {
             Some(goal) => goal,
             None => self.read_goal().await?,
         };
-        if !reached(action, goal.as_ref()) && !(admitted && action == GoalControlAction::Resume) {
+        let is_done =
+            reached(action, goal.as_ref()) || (admitted && action == GoalControlAction::Resume);
+        if !is_done {
             return Err(EngineError::NotAllowed(match action {
                 GoalControlAction::Pause => "Muse did not pause the goal".into(),
                 GoalControlAction::Clear => "Muse did not clear the goal".into(),

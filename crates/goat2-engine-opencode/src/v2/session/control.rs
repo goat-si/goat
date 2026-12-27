@@ -459,17 +459,27 @@ impl Inner {
             .await
             .map_err(failed)?;
         let nested = self.running_under(&child, &active).await.map_err(failed)?;
-        let answer = self
-            .call(10 * SECOND, self.api.session_interrupt(&child))
-            .await
-            .map_err(failed)?;
-        let mut stopped = answer.get("interrupted").and_then(Value::as_bool) == Some(true);
-        for session in nested {
+        let mut stopped = false;
+        let mut unconfirmed = Vec::new();
+        for session in std::iter::once(child).chain(nested) {
             let answer = self
                 .call(10 * SECOND, self.api.session_interrupt(&session))
                 .await
                 .map_err(failed)?;
-            stopped |= answer.get("interrupted").and_then(Value::as_bool) == Some(true);
+            match answer.get("interrupted").and_then(Value::as_bool) {
+                Some(true) => stopped = true,
+                _ => unconfirmed.push(session),
+            }
+        }
+        // It ended by itself meanwhile, or it still runs and this was no stop.
+        if !unconfirmed.is_empty() {
+            let active = self
+                .call(5 * SECOND, self.api.session_active())
+                .await
+                .map_err(failed)?;
+            if unconfirmed.iter().any(|id| is_in(&active, id)) {
+                return Err(failed(ApiError::Transport));
+            }
         }
         if stopped { Ok(()) } else { Err(not_running()) }
     }

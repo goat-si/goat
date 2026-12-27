@@ -81,22 +81,25 @@ fn is_log_database(name: &str) -> bool {
 
 #[cfg(unix)]
 fn close_in(dir: &Path, since: SystemTime, is_log: impl Fn(&str) -> bool) {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         if !entry.file_name().to_str().is_some_and(&is_log) {
             continue;
         }
-        // Of the entry itself, so a link is never followed.
-        let Ok(meta) = entry.metadata() else {
+        // Checked and changed through one descriptor, so neither a link nor a file put in its place is
+        // followed. Closing it drops no lock of SQLite's: this process has none on Codex's logs.
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(entry.path());
+        let Ok((file, meta)) = file.and_then(|file| file.metadata().map(|meta| (file, meta)))
+        else {
             continue;
         };
         let is_new = meta.created().is_ok_and(|made| made >= since);
-        if !meta.is_file() || !is_new || meta.permissions().mode() & 0o077 == 0 {
-            continue;
+        if meta.is_file() && is_new && meta.permissions().mode() & 0o077 != 0 {
+            let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
         }
-        let owner_only = std::fs::Permissions::from_mode(0o600);
-        // By name: closing a descriptor of the file could drop SQLite's locks on it.
-        let _ = std::fs::set_permissions(entry.path(), owner_only);
     }
 }
 

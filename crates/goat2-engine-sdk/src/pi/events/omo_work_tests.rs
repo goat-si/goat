@@ -47,15 +47,13 @@ fn seen(events: &[EngineEvent]) -> Vec<(String, TurnItemStatus, bool)> {
 }
 
 fn rows(events: &[EngineEvent]) -> Vec<(&str, &TurnItem)> {
-    let row = |event| match event {
-        &EngineEvent::ItemCompleted {
-            ref turn_id,
-            ref item,
-            ..
-        } => Some((turn_id.as_str(), &**item)),
-        _ => None,
-    };
-    events.iter().filter_map(row).collect()
+    let mut rows = Vec::new();
+    for event in events {
+        if let EngineEvent::ItemCompleted { turn_id, item, .. } = event {
+            rows.push((turn_id.as_str(), &**item));
+        }
+    }
+    rows
 }
 
 #[test]
@@ -148,17 +146,15 @@ fn work_that_ended_before_the_session_is_not_told_and_work_that_ends_between_two
     use TurnItemStatus::{Completed, Failed, Running};
     let mut omo = translator();
     let old = task("old", "completed", json!({}));
-    let first = omo.omo_event(
-        &tasks(&[old.clone(), task("on", "running", json!({}))]),
-        None,
-    );
+    let on = task("on", "running", json!({}));
+    let first = omo.omo_event(&tasks(&[old.clone(), on.clone()]), None);
     assert_eq!(seen(&first), [("on".into(), Running, false)]);
     let quick = task(
         "quick",
         "error",
         json!({"error_message":"provider said: boom"}),
     );
-    let later = omo.omo_event(&tasks(&[old, quick]), Some("one"));
+    let later = omo.omo_event(&tasks(&[old, on, quick]), Some("one"));
     assert_eq!(
         seen(&later),
         [
@@ -269,6 +265,46 @@ fn the_end_of_the_process_settles_what_still_ran() {
         ]
     );
     assert!(omo.end_omo_work().is_empty());
+}
+
+#[test]
+fn work_that_leaves_the_set_is_over_unless_the_set_was_cut() {
+    use TurnItemStatus::{Interrupted, Running};
+    let mut omo = translator();
+    omo.omo_event(&tasks(&[]), Some("one"));
+    let (a, b) = (
+        task("a", "running", json!({})),
+        task("b", "running", json!({})),
+    );
+    omo.omo_event(&tasks(&[a.clone(), b.clone()]), Some("one"));
+    // Cut by the engine, or listed in a way this version cannot read: nothing is known of it.
+    let mut part = tasks(std::slice::from_ref(&a));
+    part["data"]["truncated_tasks"] = json!(1);
+    assert!(omo.omo_event(&part, Some("one")).is_empty());
+    let unread = task("b", "later-status", json!({}));
+    assert!(
+        omo.omo_event(&tasks(&[a.clone(), unread]), Some("one"))
+            .is_empty()
+    );
+
+    let gone = omo.omo_event(&tasks(std::slice::from_ref(&a)), Some("two"));
+    let over = |last| ("b".to_owned(), Interrupted, last);
+    assert_eq!(seen(&gone), [over(false), over(true)]);
+    assert_eq!(rows(&gone)[0].0, "one");
+    assert_eq!(omo.running_omo_work("b"), None);
+    assert!(
+        omo.omo_event(&tasks(std::slice::from_ref(&a)), Some("two"))
+            .is_empty()
+    );
+    // It is listed again: a new run.
+    let back = omo.omo_event(&tasks(&[a, b]), Some("two"));
+    assert_eq!(seen(&back), [("b".to_owned(), Running, false)]);
+
+    let run = json!({"run_id":"g","status":"running","name":"Ship","waves":[],"nodes":[]});
+    omo.omo_event(&graphs(&[run]), Some("two"));
+    let gone = omo.omo_event(&graphs(&[]), Some("two"));
+    let shown = seen(&gone);
+    assert_eq!(shown.last(), Some(&("g".to_owned(), Interrupted, true)));
 }
 
 #[test]

@@ -378,6 +378,17 @@ impl Actor {
         });
     }
 
+    /// Closes log files Codex made since the start to other accounts, beside the turn.
+    pub(super) fn close_new_logs(&self) {
+        // Taken: the process is being ended, and its end closes them.
+        if let Ok(child) = self.child.try_lock()
+            && let Some(child) = child.as_ref()
+        {
+            let logs = child.new_logs();
+            tokio::spawn(async move { logs.close_to_others().await });
+        }
+    }
+
     /// The process, unless a forced stop took it; then it is gone once this returns.
     pub(super) async fn take_child(&mut self) -> Option<ChildProcess> {
         self.child.lock().await.take()

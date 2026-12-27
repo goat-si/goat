@@ -346,7 +346,7 @@ pub struct ChildProcess {
     group_gone: bool,
     /// What it was started with, when it runs behind the Vault fence.
     fence: Option<FenceRequest>,
-    new_logs: NewLogFiles,
+    new_logs: Arc<NewLogFiles>,
 }
 
 impl ChildProcess {
@@ -494,13 +494,18 @@ impl ChildProcess {
             reaped: None,
             group_gone: false,
             fence,
-            new_logs,
+            new_logs: Arc::new(new_logs),
         })
     }
 
     /// Closes the log files the child made until now to other accounts. Its end does so again.
     pub(crate) async fn close_new_logs(&self) {
         self.new_logs.close_to_others().await;
+    }
+
+    /// The log files the child makes, for closing them while it runs.
+    pub(crate) fn new_logs(&self) -> Arc<NewLogFiles> {
+        Arc::clone(&self.new_logs)
     }
 
     /// What the child was started with, when it runs behind the Vault fence.

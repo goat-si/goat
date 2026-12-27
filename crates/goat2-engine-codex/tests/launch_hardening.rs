@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 /// Answers every request. `--version` prints the fake version. A `damaged` file in the folder makes a
 /// start print it as stderr and exit 1 while the named database is still in place (always, with
 /// `always-damaged`). `notes` is written after the turn/start answer. Every start makes the files that
-/// `logs` lists, readable by everyone.
+/// `logs` lists, readable by everyone, and every turn the one `turn-log` names.
 const FAKE: &str = r#"#!/bin/sh
 DIR='@DIR@'
 if [ "$1" = "--version" ]; then
@@ -59,7 +59,9 @@ while IFS= read -r line; do
   esac
   printf '{"id":%s,"result":%s}\n' "$id" "$r"
   case "$line" in
-    *'"method":"turn/start"'*) [ -f "$DIR/notes" ] && cat "$DIR/notes" ;;
+    *'"method":"turn/start"'*)
+      [ -f "$DIR/turn-log" ] && { log=$(cat "$DIR/turn-log"); echo entry > "$log"; chmod 644 "$log"; }
+      [ -f "$DIR/notes" ] && cat "$DIR/notes" ;;
   esac
 done
 "#;
@@ -393,6 +395,7 @@ async fn new_codex_log_files_are_for_the_owner_only() {
     }
     std::os::unix::fs::symlink(&target, fake.home().join("log/linked.log")).unwrap();
     // File times come from a coarser clock than the start's.
+    // discipline-allow: test-fixed-sleep the earlier files only need a different time, nothing races it
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     let logs = [
@@ -414,6 +417,37 @@ async fn new_codex_log_files_are_for_the_owner_only() {
     for kept in [&earlier, &target, &other] {
         assert_eq!(mode(kept), 0o644, "{}", kept.display());
     }
+    handle.session.shutdown().await;
+}
+
+/// A log file that Codex makes while a session runs is closed with the turn, long before the stop.
+#[tokio::test]
+async fn a_log_file_made_during_a_turn_is_for_the_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let fake = Fake::new("0.180.0");
+    let log = fake.home().join("logs_3.sqlite");
+    std::fs::write(fake.path("turn-log"), log.display().to_string()).unwrap();
+    let turn = |status: &str| json!({"turn": {"id": "turn-1", "status": status}});
+    let notes = [
+        note("turn/started", turn("inProgress")),
+        note("turn/completed", turn("completed")),
+    ];
+    std::fs::write(fake.path("notes"), notes.join("\n") + "\n").unwrap();
+    let handle = fake.start(&[]).await.expect("starts");
+    start_a_turn(&handle).await;
+    let mode = || {
+        std::fs::metadata(&log)
+            .map(|m| m.permissions().mode() & 0o777)
+            .ok()
+    };
+    for _ in 0..200 {
+        if mode() == Some(0o600) {
+            break;
+        }
+        // discipline-allow: test-fixed-sleep one step of a bounded wait for the mode to change
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(mode(), Some(0o600));
     handle.session.shutdown().await;
 }
 
@@ -501,11 +535,7 @@ fn mcp_item(server: &str, id: &str, status: &str) -> Value {
     json!({"item": {"type": "mcpToolCall", "id": id, "server": server, "tool": "build", "arguments": {}, "status": status}})
 }
 
-/// The running rows of one turn whose notifications are `notes`, in order.
-async fn running_rows(notes: &[String]) -> Vec<TurnItem> {
-    let fake = Fake::new("0.180.0");
-    std::fs::write(fake.path("notes"), notes.join("\n") + "\n").unwrap();
-    let mut handle = fake.start(&[]).await.expect("start");
+async fn start_a_turn(handle: &EngineHandle) {
     let started = handle
         .session
         .start_turn(
@@ -526,6 +556,14 @@ async fn running_rows(notes: &[String]) -> Vec<TurnItem> {
         matches!(started, TurnStartResult::Accepted { .. }),
         "{started:?}"
     );
+}
+
+/// The running rows of one turn whose notifications are `notes`, in order.
+async fn running_rows(notes: &[String]) -> Vec<TurnItem> {
+    let fake = Fake::new("0.180.0");
+    std::fs::write(fake.path("notes"), notes.join("\n") + "\n").unwrap();
+    let mut handle = fake.start(&[]).await.expect("start");
+    start_a_turn(&handle).await;
     let mut rows = Vec::new();
     loop {
         let event = tokio::time::timeout(Duration::from_secs(10), handle.events.recv())

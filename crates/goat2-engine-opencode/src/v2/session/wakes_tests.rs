@@ -1667,6 +1667,44 @@ async fn a_forced_shutdown_kills_a_hung_server_without_asking_it_anything() {
     session.shutdown().await;
 }
 
+/// A stop the server did not confirm for a session that still runs is no stop, whichever one it is.
+#[tokio::test]
+async fn a_subagent_is_not_stopped_while_one_of_its_sessions_goes_on() {
+    for going_on in ["one", "nested"] {
+        let fake = Fake::new().await;
+        let (sink, session) = open(&fake).await;
+        turn_id(&session.start_turn(input("i", "hold"), settings()).await);
+        fake.with(|st| {
+            for (child, parent) in [("one", me()), ("nested", "one")] {
+                st.parents.insert(child.into(), parent.into());
+                st.active.insert(child.into(), json!({"type": "running"}));
+            }
+            st.idle.insert(going_on.into());
+        });
+        fake.emit("session.execution.started", json!({"sessionID": me()}));
+        background(&fake, "call-one", "one");
+        fake.emit(
+            "session.created",
+            json!({"sessionID": "nested", "parentID": "one"}),
+        );
+        assert!(
+            sink.wait_until(|s| s
+                .of("subagent_update")
+                .iter()
+                .any(|e| e["subagentId"] == "call-one"))
+                .await
+        );
+        tick().await;
+        let answer = session.stop_subagent("call-one").await;
+        assert!(
+            matches!(answer, Err(goat2_engine_api::EngineError::Transport(_))),
+            "{going_on}: {answer:?}"
+        );
+        assert_eq!(fake.calls_of("session.interrupt").len(), 2, "{going_on}");
+        session.shutdown().await;
+    }
+}
+
 /// Stopping one background subagent stops it and what it started, not its sibling or the turn.
 #[tokio::test]
 async fn one_subagent_is_stopped_with_what_it_started_and_nothing_else() {
@@ -1713,7 +1751,10 @@ async fn one_subagent_is_stopped_with_what_it_started_and_nothing_else() {
         "{turn}"
     );
     // It already ended, it never was, and the server finds nothing to stop.
-    fake.with(|st| st.idle.insert("two".into()));
+    fake.with(|st| {
+        st.idle.insert("two".into());
+        st.active.remove("two");
+    });
     for gone in ["call-one", "nobody", "call-two"] {
         let answer = session.stop_subagent(gone).await;
         assert!(
