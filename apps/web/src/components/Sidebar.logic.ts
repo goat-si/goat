@@ -28,14 +28,15 @@ export type SidebarSection = ThreadListSection;
 export type SidebarThreadStatus = ThreadListStatus;
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
 import { backgroundWorkHoldsCompletion } from "@goat2/client/runtime/shared/orchestrationV2PendingBackgroundWork";
-import { threadPullRequestSearchTerms } from "@goat2/shared/threadPullRequests";
+import { threadPullRequestSearchTerms } from "@goat2/client/thread-pull-requests";
 import * as React from "react";
 import {
   threadSearchMatchKey,
   threadSearchSubject,
   type ThreadSearchShell,
 } from "~/threads/threadSearch.ts";
-import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@goat2/shared/paletteSearch";
+import { foldSearchQuery } from "@goat2/client/runtime/shared/paletteSearch";
+import { rankSearchItems, scoreThreadSearch } from "@goat2/client/runtime/shared/paletteRanking";
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { isSideChatThread } from "@goat2/contracts";
 import { type SidebarProjectSortOrder } from "@goat2/contracts/settings";

@@ -13,9 +13,9 @@ import {
   type ThreadEnvMode,
   type WorktreeCleanupRules,
 } from "@goat2/contracts";
-import { readCustomModelEntries } from "./model.ts";
-import { normalizeProjectPathForComparison } from "./path.ts";
-import { fallbackTextGenerationModelSelection } from "./serverSettings.ts";
+import { readCustomModelEntries } from "@goat2/client/runtime/shared/model";
+import { normalizeProjectPathForComparison } from "@goat2/client/path";
+import { fallbackTextGenerationModelSelection } from "@goat2/client/runtime/shared/serverSettingsTextGeneration";
 
 export type ProjectSettingSource = "environment" | "project" | "t3.json";
 

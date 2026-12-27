@@ -147,7 +147,7 @@ The [host](./crates/goat2-host) brings together the [wire contracts](./crates/go
 | [`packages/agent-cursor`](./packages/agent-cursor) | Agent cursor state and overlay primitives |
 | [`packages/secret-redaction`](./packages/secret-redaction) | Shared secret redaction ruleset (`rules.json`) |
 | [`packages/usage-model`](./packages/usage-model) | Token and cost usage models |
-| [`packages/shared`](./packages/shared) | `@goat2/shared`: shared helpers (Markdown pipeline, themes, relay auth, usage) |
+| [`packages/shared`](./packages/shared) | `@goat2/shared`: shared helpers (usage, projects, QR codes, media) |
 | [`packages/pen-protocol`](./packages/pen-protocol) | `@goat2/pen-protocol`: Pen wire and client (Noise, relay, tunnel) |
 | [`packages/goat2-client`](./packages/goat2-client) | `@goat2/client`: the web and desktop client core (pure TypeScript); the native apps use `crates/goat2-client-core` |
 

@@ -2,11 +2,11 @@ import { useWebT } from "../../i18n/index";
 // Native Tier-1 SVG renderer for ```chart-json fences (0 iframe, 0 LRU slot, <1ms render).
 import {
   CHART_DEFAULT_PALETTE_DARK,
-  computeChartLayout,
   parseChartJson,
-  type ChartHitTarget,
   type NormalizedChartSpec,
-} from "@goat2/shared/chartJson";
+} from "@goat2/client/runtime/shared/chartJson";
+import { computeChartLayout } from "@goat2/client/runtime/shared/chartLayout";
+import type { ChartHitTarget } from "@goat2/client/runtime/shared/chartLayoutModel";
 import { CheckIcon, CopyIcon } from "~/components/solar";
 import { memo, type ReactNode, useEffect, useRef, useState } from "react";
 import { Button } from "~/components/ui/button";

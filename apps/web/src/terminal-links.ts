@@ -3,9 +3,9 @@ import {
   parseFileUrlHref,
   resolvePathLinkTarget,
   splitFilePathPosition,
-} from "@goat2/shared/fileLinks";
-import { safeDecodeURIComponent } from "@goat2/shared/markdownLinks";
-import { stripSlashPrefixedWindowsDrive } from "@goat2/shared/path";
+} from "@goat2/client/file-links";
+import { safeDecodeURIComponent } from "@goat2/client/markdown-links";
+import { stripSlashPrefixedWindowsDrive } from "@goat2/client/path";
 
 export type TerminalLinkKind = "url" | "path";
 

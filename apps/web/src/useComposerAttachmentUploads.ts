@@ -1,9 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useShallow } from "zustand/react/shallow";
-import {
-  composerAttachmentDedupKeys,
-  deduplicateAttachmentBatch,
-} from "@goat2/client";
+import { composerAttachmentDedupKeys, deduplicateAttachmentBatch, newId } from "@goat2/client";
 import { useRenderPhase } from "./lib/renderPhase.ts";
 import { ThreadId } from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
@@ -19,7 +16,6 @@ import {
 import type { DesktopSnapShotContext } from "./env.d.ts";
 import { snapShotResultToFile, type SnapShotCaptureSuccess } from "./desktop/snapShot.ts";
 import { useClient, useHostSelector } from "./host/HostProvider.tsx";
-import { newId } from "./host/client.ts";
 import { hostDraftScope } from "./host/hostIdentity.ts";
 import "./i18n/groups/composerView.ts";
 import { webT } from "./i18n/index.ts";

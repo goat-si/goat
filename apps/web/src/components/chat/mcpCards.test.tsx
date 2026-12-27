@@ -13,7 +13,8 @@ import {
   type OrchestrationV2ProjectedTurnItem,
 } from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
-import type { HostClient, HostSnapshot } from "../../host/client.ts";
+import type { HostClient } from "../../host/client.ts";
+import type { HostSnapshot } from "@goat2/client";
 import { extractComputerUseHistory } from "./ComputerUseHistorySection.tsx";
 import { item as fakeItem, line as fakeLine } from "../../host/fakeHost.ts";
 import { HostProvider } from "../../host/HostProvider.tsx";

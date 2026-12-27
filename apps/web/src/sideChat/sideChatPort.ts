@@ -13,7 +13,7 @@ import type { ScopedThreadRef } from "@goat2/contracts";
 import { scopedThreadKey } from "@goat2/client/scoped-refs";
 import { buildCreateSideChatCommand } from "@goat2/client/side-chat-rpc";
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
-import { matchesKeybindingShortcut } from "@goat2/shared/keybindings";
+import { matchesKeybindingShortcut } from "@goat2/client/runtime/shared/keybindings";
 import { parseKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
 import type { ComposerContextRecord, ThreadCard } from "@goat2/contracts-rs";
 import { useEffect } from "react";

@@ -1,4 +1,4 @@
-import type { HostSnapshot } from "../../host/client.ts";
+import type { HostSnapshot } from "@goat2/client";
 
 
 export function isTurnMemorySendPending(snapshot: HostSnapshot, threadId: string): boolean {

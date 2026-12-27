@@ -1,7 +1,8 @@
 // Remote machines' cards (R-D; contracts subscribe.rs CardsReset / CardCursor.remotes): the client subscribes with
 // includeRemote, sends the cursor back as received, and a machine-scoped cards_reset resets that machine only.
 import { describe, expect, it, vi } from "vitest";
-import { HostClient, type CacheStorage } from "./client.ts";
+import { HostClient } from "./client.ts";
+import type { CacheStorage } from "@goat2/client";
 import { memoryStorage } from "./outbox.ts";
 import { cardsSettled } from "./store.ts";
 import { threadKey } from "./threadIdentity.ts";

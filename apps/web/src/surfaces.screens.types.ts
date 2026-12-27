@@ -617,7 +617,7 @@ export interface ThreadComputerUseStatusInput {
 export declare function deriveThreadComputerUseStatus(input: ThreadComputerUseStatusInput): { readonly status: ComputerUseSessionStatus | null; readonly pausedByHumanInput: boolean };
 /** Browser tabs a person holds: ordered owners, local typing holds and explicit takeovers (browser/personHold.ts). */
 export declare const usePersonHeldBrowserTabs: typeof import("./browser/personHold.ts").usePersonHeldBrowserTabs;
-export declare function noteBrowserOwner(event: import("./host/client.ts").BrowserOwnerEvent): void;
+export declare function noteBrowserOwner(event: import("@goat2/client").BrowserOwnerEvent): void;
 export declare function notePersonInput(threadId: string, runtimeTabId: string, controller: string): void;
 /** Test reset of the person holds. */
 export declare function reloadPersonHoldsForTests(): void;

@@ -11,7 +11,7 @@ import { classifyChatApproval } from "./chatApproval.ts";
 import { CodeCellApprovalContext } from "./CodeCellApprovalContext.tsx";
 import { useWholeRequest } from "./useWholeRequest.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
-import { newId } from "../host/client.ts";
+import { newId } from "@goat2/client";
 import { dockKeys, useDockLoading } from "../dock/keptDocks.ts";
 import { useHostConnectionEpoch } from "../host/useHostConnectionEpoch.ts";
 import { threadKey, threadKeyParts } from "../host/threadIdentity.ts";

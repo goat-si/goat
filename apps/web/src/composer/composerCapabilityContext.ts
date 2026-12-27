@@ -11,8 +11,8 @@ import {
 import {
   formatComposerContextReference,
   projectComposerContextForProvider,
-} from "@goat2/shared/composerContextReferences";
-import { turnCapabilityContextRecord } from "@goat2/shared/turnCapabilities";
+} from "../lib/composerContext/composerContextReferences.ts";
+import { turnCapabilityContextRecord } from "../lib/composerContext/turnCapabilities.ts";
 import {
   formatCapabilityChipMarkdown,
   type ComposerCapabilitySlug,

@@ -17,7 +17,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { FileTree, useFileTree, useFileTreeSearch, useFileTreeSelector } from "@pierre/trees/react";
 import { settlePromise } from "~/lib/atomCommands.ts";
 import { serializeComposerFileLink } from "@goat2/shared/composerTrigger";
-import { resolveWorkspaceFilePath } from "@goat2/shared/path";
+import { resolveWorkspaceFilePath } from "@goat2/client/path";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";

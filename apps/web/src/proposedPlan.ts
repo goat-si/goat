@@ -1,4 +1,4 @@
-import { stripDisplayedPlanMarkdown, proposedPlanTitle } from "@goat2/shared/proposedPlanText";
+import { stripDisplayedPlanMarkdown, proposedPlanTitle } from "@goat2/client/proposed-plan-text";
 import { DOT_LINE_TERMINATORS, parseFenceOpenerLine } from "@goat2/client/fence-opener";
 import { stripInlineMarks } from "@goat2/client/inline-mark-text";
 import { trimEdgeChars } from "@goat2/client/linear-text";

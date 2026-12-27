@@ -2,7 +2,7 @@
 // unrecognized), so there the shell's script lockdown takes the RTC constructors away. This runs a final visual inside
 // the served shell and asks its own window what it can reach. It checks that window only.
 import { afterEach, describe, expect, it } from "vitest";
-import { GOAT_VIZ_PATCH_TYPE } from "@goat2/shared/htmlRender";
+import { GOAT_VIZ_PATCH_TYPE } from "@goat2/client/html-render";
 
 const frames: HTMLIFrameElement[] = [];
 afterEach(() => {

@@ -18,7 +18,7 @@
       "description": ".unwrap() and .expect( calls in production Rust under crates/*/src: test files, #[cfg(test)] code and modules, comments and strings excluded (scripts/lib/ratchet-source.ts)"
     },
     "unwired-stub-placeholders": {
-      "max": 11,
+      "max": 1,
       "description": "Unwired placeholder text and null snapshots"
     },
     "file-lines-over-1000": {
@@ -138,11 +138,11 @@
       "description": "Production lines in crates/goat2-host-core/src: test files and cfg(test) items excluded (PART_HOT_W4.md \u00a74)"
     },
     "v1-seam-pkg-v1-imports": {
-      "max": 31,
+      "max": 0,
       "description": "Non-test seam files (apps/web/v1-lift-manifest.json) importing @goat2/shared or @goat2/client-runtime by name or by a relative path into packages/ (lifted v1 package debt; D-2026-12-10-B freeze)"
     },
     "host-client-lines": {
-      "max": 91,
+      "max": 71,
       "description": "Production lines in apps/web/src/host/client.ts and apps/web/src/host/client/: the web host client only shrinks while its domains move into @goat2/client (Part 3)"
     },
     "goat2-client-impure-imports": {

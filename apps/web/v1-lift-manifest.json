@@ -859,6 +859,7 @@
   "src/agents/V1AgentsDetailsSection.tsx",
   "src/agents/V1ProviderSubagentRow.browser.test.tsx",
   "src/agents/V1ProviderSubagentRow.tsx",
+  "src/agents/WorkflowAgentFacts.tsx",
   "src/agents/agentDuration.test.ts",
   "src/agents/agentDuration.ts",
   "src/appearanceHostSync.live.test.ts",

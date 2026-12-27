@@ -14,13 +14,13 @@ import type {
   ReviewCommentContextRecord,
   ThreadId,
 } from "@goat2/contracts";
-import { upgradeLegacyContextMessage } from "@goat2/shared/composerContextLegacy";
+import { upgradeLegacyContextMessage } from "./composerContext/composerContextLegacy.ts";
 import { encodeComposerContextFragment } from "@goat2/shared/composerContextClipboard";
 import {
   collectComposerContextReferences,
   sanitizeComposerContextLabel,
   toKindScopedComposerContextId,
-} from "@goat2/shared/composerContextReferences";
+} from "./composerContext/composerContextReferences.ts";
 
 import { normalizeElementContextSelection } from "./elementContext";
 import type { ReviewCommentContext } from "~/reviewCommentContext";

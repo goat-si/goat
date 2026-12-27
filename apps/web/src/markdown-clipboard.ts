@@ -1,4 +1,4 @@
-import { UNFINISHED_DRIVE_PATH } from "@goat2/shared/markdownWindowsPaths";
+import { UNFINISHED_DRIVE_PATH } from "./lib/markdown/markdownWindowsPaths.ts";
 import {
   lengthAfterTrimmingTrailingSpaces,
   removeHorizontalSpaceBeforeNewlines,

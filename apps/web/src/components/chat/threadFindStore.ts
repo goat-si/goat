@@ -3,7 +3,7 @@ import {
   findSearchTokenRanges,
   messagePhrase,
   messageSearchTokens,
-} from "@goat2/shared/paletteSearch";
+} from "@goat2/client/runtime/shared/paletteSearch";
 import { create } from "zustand";
 import type { ThreadFindPositionReader, ThreadFindStart } from "./threadFind";
 

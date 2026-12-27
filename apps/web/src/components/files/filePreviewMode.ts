@@ -1,7 +1,7 @@
 import type { AssetResource, ProjectReadFileError, ScopedThreadRef } from "@goat2/contracts";
 import { formatWorkspaceFileReadError } from "../../files/fileReadError";
 import { mediaFileReference } from "@goat2/client/runtime/mediaReference";
-import { isHostPath, workspaceRelativeFilePath } from "@goat2/shared/path";
+import { isHostPath, workspaceRelativeFilePath } from "@goat2/client/path";
 import type { useWebT } from "../../i18n/index.ts";
 
 export function resolveFilePreviewPath(path: string | null, cwd: string): string | null {

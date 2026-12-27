@@ -4,10 +4,10 @@ import {
   isWindowsAbsolutePath,
   normalizeProjectPathForComparison,
   workspaceRelativeFilePath,
-} from "@goat2/shared/path";
+} from "@goat2/client/path";
 
 import { openFileTab } from "./rightPanel/openPanelTab";
-import { resolvePathLinkTarget } from "@goat2/shared/fileLinks";
+import { resolvePathLinkTarget } from "@goat2/client/file-links";
 
 interface OpenDiffFilePrimaryActionInput {
   /** The thread whose right panel shows the file. */
