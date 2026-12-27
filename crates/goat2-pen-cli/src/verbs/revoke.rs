@@ -47,7 +47,16 @@ impl CallError {
 /// `daemon.Call` / `CallWithin`: one request on a checked connection (only a Rust daemon passes the check) and its
 /// answer, an `error` answer being the error.
 pub(super) fn call(home: &Home, req: &Value, within: Option<Duration>) -> Result<Value, CallError> {
-    let mut c = match dial_checked(home) {
+    call_on(dial_checked(home), req, within)
+}
+
+/// [call] on a connection the caller opened.
+pub(super) fn call_on(
+    dialed: Result<Dialed, String>,
+    req: &Value,
+    within: Option<Duration>,
+) -> Result<Value, CallError> {
+    let mut c = match dialed {
         Ok(Dialed::Rust(c)) => c,
         Ok(Dialed::NotRunning) => return Err(CallError::NotRunning),
         Err(e) => return Err(CallError::Failed(e)),

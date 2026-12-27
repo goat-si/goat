@@ -461,10 +461,14 @@ pub async fn switch_step(
             // The service of a running Rust daemon still starts Go at the next login: the daemon yields and the service is
             // moved. A service that is behind the host's goat2-pen-rust is restarted onto it.
             if service.can_move() && (service.is_go() || behind) && may_reconcile(cx, &service) {
-                if service.is_go()
-                    && let Err(why) = yield_rust_daemon(cx, probe).await
-                {
-                    (cx.report)(Some(format!("the running Pen node did not yield: {why}")));
+                let ready = match check_movable(cx, &service).await {
+                    Ok(()) if service.is_go() => yield_rust_daemon(cx, probe)
+                        .await
+                        .map_err(|why| format!("the running Pen node did not yield: {why}")),
+                    checked => checked,
+                };
+                if let Err(why) = ready {
+                    (cx.report)(Some(why));
                     return SwitchStep::Attach(status);
                 }
                 return cx
@@ -495,15 +499,21 @@ pub async fn switch_step(
                 InstalledService::Go(_) => {
                     cx.move_service(probe, service.clone(), status.pid).await
                 }
-                InstalledService::Rust(_) => match stop_go_daemon(cx, probe, status.pid).await {
-                    Ok(()) => {
-                        return cx
-                            .move_service(probe, service.clone(), status.pid)
-                            .await
-                            .unwrap_or(SwitchStep::Standby);
+                InstalledService::Rust(_) => {
+                    let mut stopped = check_movable(cx, &service).await;
+                    if stopped.is_ok() {
+                        stopped = stop_go_daemon(cx, probe, status.pid).await;
                     }
-                    Err(why) => Err(why),
-                },
+                    match stopped {
+                        Ok(()) => {
+                            return cx
+                                .move_service(probe, service.clone(), status.pid)
+                                .await
+                                .unwrap_or(SwitchStep::Standby);
+                        }
+                        Err(why) => Err(why),
+                    }
+                }
                 InstalledService::None => stop_go_daemon(cx, probe, status.pid).await.map(|()| {
                     (cx.report)(None);
                     SwitchStep::Spawn

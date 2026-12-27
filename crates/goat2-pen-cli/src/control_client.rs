@@ -136,8 +136,14 @@ pub fn yield_daemon(channel: Channel) -> Result<(), String> {
 
 /// The refusal of a Go daemon (`name`) from an earlier GOAT version, and how to move its node to this program.
 pub(crate) fn go_daemon(path: &std::path::Path, name: &str) -> String {
+    // releases ship this program as goat2-pen too; a Dev build has only its own name
+    let command = if name == "goat2-pen" {
+        name.to_owned()
+    } else {
+        format!("{name}-rust")
+    };
     format!(
-        "the daemon at {} is Go {name} (no \"impl\":\"rust\" in its status), from an earlier GOAT version: run {name} down and then {name} up to replace it; goat2-pen-rust drives only a Rust daemon",
+        "the daemon at {} is Go {name} (no \"impl\":\"rust\" in its status), from an earlier GOAT version: run {command} down and then {command} up to replace it; goat2-pen-rust drives only a Rust daemon",
         path.display()
     )
 }

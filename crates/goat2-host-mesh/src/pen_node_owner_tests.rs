@@ -1310,3 +1310,50 @@ async fn a_service_with_other_arguments_is_never_stopped() {
     assert!(cmds.calls().is_empty(), "{:?}", cmds.calls());
     assert_eq!(std::fs::read_to_string(&file.path).unwrap(), unit);
 }
+
+/// A service the host may not move is found out before anything running is touched: the daemon keeps the node.
+#[tokio::test]
+async fn a_running_daemon_is_not_stopped_for_a_service_the_host_may_not_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let rust_bin = dir.path().join("goat2-pen-rust");
+    write_exe(&rust_bin, "rust");
+    let cmds = Cmds::new("");
+    let report = |_: Option<String>| {};
+    let mut behind = rust_status(841);
+    behind.version = Some("0.1.0-nightly.20261201.1".into());
+    for (case, program, answer) in [
+        ("rust-go", "goat2-pen", NodeAnswer::Rust(rust_status(840))),
+        ("behind-rust", "goat2-pen-rust", NodeAnswer::Rust(behind)),
+        ("go-rust", "goat2-pen-rust", NodeAnswer::Go(go_status(842))),
+        ("go-go", "goat2-pen", NodeAnswer::Go(go_status(843))),
+    ] {
+        let home = dir.path().join(case);
+        std::fs::create_dir_all(&home).unwrap();
+        let file = ServiceFile {
+            manager: Manager::Systemd,
+            path: home.join("goat2-pen.service"),
+            name: "goat2-pen.service",
+        };
+        let unit = format!(
+            "[Service]\nExecStart=\"/opt/pen/{program}\" up --foreground --relay https://r.example\n"
+        );
+        std::fs::write(&file.path, &unit).unwrap();
+        let kind = ServiceKind::File(file.clone(), home.clone());
+        let service = if program == "goat2-pen" {
+            InstalledService::Go(kind)
+        } else {
+            InstalledService::Rust(kind)
+        };
+        let probe = ScriptedProbe::always(answer.clone());
+        let cx = context(&home, &rust_bin, &report, &cmds);
+        let step = switch_step(&cx, &probe, answer.clone(), false, async { service }).await;
+        let (NodeAnswer::Rust(running) | NodeAnswer::Go(running)) = answer else {
+            unreachable!()
+        };
+        assert_eq!(step, SwitchStep::Attach(running), "{case}");
+        assert_eq!(probe.yields.load(Ordering::SeqCst), 0, "{case}");
+        assert_eq!(probe.stops.load(Ordering::SeqCst), 0, "{case}");
+        assert_eq!(std::fs::read_to_string(&file.path).unwrap(), unit);
+    }
+    assert!(cmds.calls().is_empty(), "{:?}", cmds.calls());
+}

@@ -11,7 +11,7 @@ use goat2_engine_api::spawn_guard::{NoConsoleWindow as _, spawn_locked};
 use goat2_pen_store::Home;
 
 use super::{Answer, COMMAND_TIMEOUT, Mode, Os, Sys};
-use crate::verbs::common::{DialAnswer, dial_answer};
+use crate::verbs::common::{DialAnswer, dial_answer, dial_checked, dial_to_stop};
 
 /// `userRuntimeRoot`.
 const USER_RUNTIME_ROOT: &str = "/run/user";
@@ -182,7 +182,13 @@ impl Sys for System {
         req: &serde_json::Value,
         within: Duration,
     ) -> Result<serde_json::Value, String> {
-        crate::verbs::revoke::call(home, req, Some(within)).map_err(|e| e.text())
+        // only down's stop may reach a Go daemon
+        let dial = if req["op"] == "stop" {
+            dial_to_stop
+        } else {
+            dial_checked
+        };
+        crate::verbs::revoke::call_on(dial(home), req, Some(within)).map_err(|e| e.text())
     }
     fn now(&self) -> Instant {
         Instant::now()

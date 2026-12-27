@@ -338,20 +338,8 @@ pub async fn refresh_windows_task_with(
     ready: &dyn NodeReady,
 ) -> Result<Refreshed, String> {
     let current = windows_task_program(task)?;
-    let target = service_target(&current, bundled, &task.home);
-    if let Some(why) = temporary.reason(&target) {
-        return Err(format!(
-            "{} is in {why}; the Pen Windows task was left as it is",
-            target.display()
-        ));
-    }
+    let target = allowed_target(&current, bundled, &task.home, temporary, "Pen Windows task")?;
     let repoint = target != current;
-    if repoint && !crate::pen_links::is_executable_file(&target) {
-        return Err(format!(
-            "{} is not there or not executable; left as it is",
-            target.display()
-        ));
-    }
     let updated_xml = if repoint {
         Some(with_task_command(&task.xml, &target).ok_or_else(|| {
             format!(
@@ -601,6 +589,35 @@ pub(super) fn may_reconcile(cx: &SwitchContext<'_>, service: &InstalledService) 
                 .get(&key)
                 .is_none_or(|entry| entry.attempts < MAX_RECONCILE_ATTEMPTS)
         })
+}
+
+/// Whether [reconcile_service] may move `service`, found out without changing anything: the caller stops a running daemon
+/// for it only then.
+pub(super) async fn check_movable(
+    cx: &SwitchContext<'_>,
+    service: &InstalledService,
+) -> Result<(), String> {
+    let temporary = Temporary::of_this_process();
+    let target = match service.kind() {
+        Some(ServiceKind::File(file, home)) => {
+            let (current, _) = service_program(file, home, cx.commands).await?;
+            allowed_target(&current, cx.binary, home, &temporary, "Pen service")
+        }
+        Some(ServiceKind::WindowsTask(task)) => {
+            let current = windows_task_program(task)?;
+            allowed_target(
+                &current,
+                cx.binary,
+                &task.home,
+                &temporary,
+                "Pen Windows task",
+            )
+        }
+        Some(ServiceKind::External) | None => {
+            Err("a service manager this host does not change runs it".into())
+        }
+    };
+    target.map(|_| ())
 }
 
 /// Points an installed Pen service at `cx.binary`, restarts it and waits until goat2-pen-rust answers. The node's folder

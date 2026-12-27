@@ -10,6 +10,7 @@
 
 use std::time::Duration;
 
+use goat2_pen_store::Home;
 use goat2_pen_store::dirs::DOWN_MARKER;
 
 use super::Invocation;
@@ -39,49 +40,62 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     } else {
         None
     };
-    match svc::installed(&sys, tag(inv.channel), home.dir()) {
-        Some(service) => {
-            // the explicit stop is recorded first, so a supervisor tells it from a crash
-            if let Err(e) = home.write_atomic(DOWN_MARKER, b"", 0o600) {
-                return fail(e);
-            }
-            if let Err(e) = svc::stop_service(&sys, &home, service.mode) {
-                return fail(e);
-            }
-            println!("stopped the goat2-pen service");
-            return 0;
+    let service = svc::installed(&sys, tag(inv.channel), home.dir());
+    if let Some(service) = &service {
+        // the explicit stop is recorded first, so a supervisor tells it from a crash
+        if let Err(e) = home.write_atomic(DOWN_MARKER, b"", 0o600) {
+            return fail(e);
         }
-        None => {}
+        if let Err(e) = svc::stop_service(&sys, &home, service.mode) {
+            return fail(e);
+        }
+        println!("stopped the goat2-pen service");
     }
-    let mut conn = match dial_to_stop(&home) {
-        Ok(Dialed::NotRunning) => {
+    // a daemon the service did not run may still be there; one that is ending may close the socket unanswered
+    let pid = match stop_daemon(&home) {
+        Ok(Some(pid)) => pid,
+        Ok(None) if service.is_some() => return 0,
+        Ok(None) => {
             if let Err(e) = home.write_atomic(DOWN_MARKER, b"", 0o600) {
                 return fail(e);
             }
             println!("pen is not running");
             return 0;
         }
-        Ok(Dialed::Rust(c)) => c,
+        Err(_) if service.is_some() && gone(&home) => return 0,
         Err(e) => return fail(e),
     };
-    let pid = conn.pid();
-    if let Err(e) = conn.send(b"{\"op\":\"stop\"}") {
-        return fail(e);
-    }
-    match conn.next(Some(CHECK_DEADLINE)) {
-        Ok(line) => {
-            if let Some(e) = answer_error(&line) {
-                return fail(e);
-            }
-        }
-        Err(e) => return fail(e),
-    }
     if !wait_exit(pid, DOWN_WAIT) {
         println!("pen is still stopping (pid {pid})");
         return 0;
     }
     println!("stopped pen");
     0
+}
+
+/// Asks the daemon that answers to stop; its pid, None when none answers.
+fn stop_daemon(home: &Home) -> Result<Option<i64>, String> {
+    let Dialed::Rust(mut conn) = dial_to_stop(home)? else {
+        return Ok(None);
+    };
+    conn.send(b"{\"op\":\"stop\"}")?;
+    let line = conn.next(Some(CHECK_DEADLINE))?;
+    match answer_error(&line) {
+        Some(e) => Err(e),
+        None => Ok(Some(conn.pid())),
+    }
+}
+
+/// Whether nothing answers on the node's socket within [CHECK_DEADLINE].
+fn gone(home: &Home) -> bool {
+    let deadline = std::time::Instant::now() + CHECK_DEADLINE;
+    while !matches!(dial_to_stop(home), Ok(Dialed::NotRunning)) {
+        if std::time::Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    true
 }
 
 /// `waitExit`: whether process `pid` ended within `d`.

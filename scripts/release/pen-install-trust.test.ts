@@ -336,9 +336,20 @@ describe("pen/scripts/build.sh", () => {
       }
       assert.match(await readFile(join(out, "NOTICE"), "utf8"), /crate licenses/u);
       assert.deepEqual((await readdir(publicDir)).toSorted(), ["dl", "install.ps1", "install.sh"]);
+      // A publish that stopped before the installers is finished by running it again; other bytes never replace a version.
+      await rm(join(publicDir, "install.sh"));
       const again = build();
-      assert.equal(again.status, 1);
-      assert.match(again.stderr, /is published already/u);
+      assert.equal(again.status, 0, again.stderr);
+      assert.ok(existsSync(join(publicDir, "install.sh")));
+      await writeFile(join(bins, "goat2-pen-rust-windows-arm64.exe"), "another build of pen 1.2.3\n");
+      const changed = build();
+      assert.equal(changed.status, 1);
+      assert.match(changed.stderr, /is published already with other files/u);
+      await mkdir(join(publicDir, ".publishing"));
+      const second = build();
+      assert.equal(second.status, 1);
+      assert.match(second.stderr, /another publish/u);
+      assert.ok(existsSync(join(publicDir, ".publishing")));
       assert.deepEqual(await readFile(join(out, "SHA256SUMS")), sums);
       for (const installer of ["install.sh", "install.ps1"]) {
         const text = await readFile(join(publicDir, installer), "utf8");

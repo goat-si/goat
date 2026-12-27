@@ -184,6 +184,16 @@ fn down_ends_a_supervisor_that_stays_and_fails_when_it_still_stays() {
 }
 
 #[test]
+fn down_stops_a_go_daemon_of_an_earlier_version_too() {
+    let (_d, home) = scratch_home();
+    let f = windows();
+    *f.answer.borrow_mut() = Answer::Go("the daemon is Go goat2-pen".into());
+    stop_service(&f, &home, Mode::Task).unwrap();
+    assert_eq!(*f.calls.borrow(), [serde_json::json!({"op": "stop"})]);
+    assert!(home.path(DOWN_MARKER).exists());
+}
+
+#[test]
 fn leave_deletes_the_task_after_stopping_it() {
     let (_d, home) = scratch_home();
     let f = windows();

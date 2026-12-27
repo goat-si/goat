@@ -445,6 +445,30 @@ pub enum Refreshed {
     Repointed { was: PathBuf, target: PathBuf },
 }
 
+/// [service_target] for a service (`what`) that starts `current`; Err when the host may not write that program into it.
+pub(super) fn allowed_target(
+    current: &Path,
+    bundled: &Path,
+    home: &Path,
+    temporary: &Temporary,
+    what: &str,
+) -> Result<PathBuf, String> {
+    let target = service_target(current, bundled, home);
+    if let Some(why) = temporary.reason(&target) {
+        return Err(format!(
+            "{} is in {why}; the {what} was left as it is",
+            target.display()
+        ));
+    }
+    if target != current && !crate::pen_links::is_executable_file(&target) {
+        return Err(format!(
+            "{} is not there or not executable; left as it is",
+            target.display()
+        ));
+    }
+    Ok(target)
+}
+
 /// The program `file` starts, and the unit's text for systemd. Err for a definition the host cannot read or that does not run
 /// [SERVICE_ARGS]: someone changed it, so the host neither moves nor stops it.
 pub(super) async fn service_program(
@@ -513,20 +537,8 @@ pub async fn refresh_service_with(
 ) -> Result<Refreshed, String> {
     let path = file.path.as_os_str().to_owned();
     let (current, unit) = service_program(file, home, commands).await?;
-    let target = service_target(&current, bundled, home);
-    if let Some(why) = temporary.reason(&target) {
-        return Err(format!(
-            "{} is in {why}; the Pen service was left as it is",
-            target.display()
-        ));
-    }
+    let target = allowed_target(&current, bundled, home, temporary, "Pen service")?;
     let repoint = target != current;
-    if repoint && !crate::pen_links::is_executable_file(&target) {
-        return Err(format!(
-            "{} is not there or not executable; left as it is",
-            target.display()
-        ));
-    }
     match file.manager {
         Manager::Launchd => {
             let job = format!("gui/{}/{}", uid(), file.name);
