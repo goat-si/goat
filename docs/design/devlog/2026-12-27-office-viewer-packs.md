@@ -140,7 +140,7 @@ compatibility with Hancom Office. The files stay outside the repository.
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `goat2_hwp_viewer` | this lane | PR B, Hangul documents, stacked on PR A | `d02d6d002a` plus this commit |
+| `goat2_hwp_viewer` | this lane | PR B, Hangul documents, stacked on PR A | `08b356bf29` plus this commit |
 | `goat2_office_pack_hwp` | this lane | PR A, on-demand pack for docx, xlsx, pptx | `1ab0801858` plus this commit |
 
 ## Verification Proofs
@@ -291,6 +291,29 @@ has paragraphs.
 Results on `d02d6d002a`: Office, pack and file viewer tests 162 passed, typecheck, ratchets and discipline check pass. Desktop: Hangul 13
 of 13, Office 11 of 11, damaged files 7 of 7 with "Save file" giving back the original bytes. Web build 1,461 files, 83,479,559 bytes.
 NOT RUN on this commit: the file on another machine and the pages served with the hosted headers.
+
+### After v0.1.0: merge of `goat2` at `a681684f78` and the review of the two unseen commits
+
+The merges had no conflicts. PR A needed one change: `main.ts` had 1,001 lines after the merge, one above the limit, so the pack
+address is now resolved inside `ElectronProtocol.ts`.
+
+Independent review of `d9d696c9a3` and `7bf404f20a` (gpt-6.1-terra, xhigh, new reviewer): one P1 and five P2. Fixed in `08b356bf29`,
+which no reviewer has seen. Its four new tests fail without the fixes.
+
+1. P1: the XML check kept every open element, so a small archive with millions of nested elements could fill the memory. It now stops at
+   256 levels and 1,024 attributes for each element. The deepest of 91 real HWPX files has 22 levels, and none has more than 18
+   attributes on an element.
+2. P2: an "encryption-data" element outside its file entry, or in a broken manifest, could skip the check of a section. P2: a sound
+   encrypted file with another namespace prefix was refused.
+3. P2: after a WebAssembly trap the engine could be called again. Now it never is.
+4. P2: a stalled download waited for the stream to confirm its cancellation.
+5. Not changed, P2: sections in UTF-16 are refused. rhwp reads its XML as UTF-8 only.
+
+Results on `08b356bf29`: web unit tests 269 passed, browser tests 71, desktop tests 16, file type tests 86 and 97, release and notice
+tests 19, web and desktop typecheck, ratchets, web and hosted builds pass. Desktop flows: Hangul 13 of 13, damaged files 7 of 7, Office
+11 of 11, other machine 6 of 6 with "Save file" giving back the original bytes. Pages with the hosted headers 8 of 8. Web build 1,482
+files, 83,619,761 bytes. On PR A alone: 247 unit and 62 browser tests before the change in `main.ts`, which was followed by the desktop
+tests, its typecheck and the ratchets. These flows used the host built for PR A before the merge. NOT RUN: a new package and its size.
 
 ## Open Gaps
 
