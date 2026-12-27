@@ -31,7 +31,7 @@ public enum HostFrameDomain: String, Sendable, Equatable, CaseIterable {
     case externalJobs = "external_jobs"
 }
 
-/// Exhaustive 92-variant `HostFrame` route discriminant (`crates/goat2-client-core/src/ingest/types.rs`).
+/// Exhaustive 91-variant `HostFrame` route discriminant (`crates/goat2-client-core/src/ingest/types.rs`).
 public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
     case projects = "projects", threadGroups = "thread_groups", providers = "providers", inbox = "inbox"
     case attention = "attention", settings = "settings", cardsReset = "cards_reset", cardChanged = "card_changed"
@@ -72,14 +72,13 @@ public enum HostFrameRouteKind: String, Sendable, Equatable, CaseIterable {
     case liveViewControlChanged = "live_view_control_changed"
     case liveViewRemoteChanged = "live_view_remote_changed", boardUpdate = "board_update"
     case externalJobs = "external_jobs"
-    case threadLiveWork = "thread_live_work"
 
     public var domain: HostFrameDomain {
         switch self {
         case .projects: .projects; case .threadGroups: .threadGroups; case .providers: .providers
         case .inbox: .inbox; case .attention: .attention; case .settings: .settings
         case .cardsReset, .cardChanged, .cardPage, .cardsChanged, .cardRemoved, .cardsCaughtUp, .groupRollups: .cards
-        case .meshHello, .phoneHello: .handshake; case .itemStarted, .textAppend, .threadLiveWork: .threadStream
+        case .meshHello, .phoneHello: .handshake; case .itemStarted, .textAppend: .threadStream
         case .threadReset, .threadEvent, .threadEventBatch, .threadCaughtUp: .threadLifecycle
         case .threadUsage, .promptSuggestion, .threadLiveWork, .threadFindMatches: .threadMeta
         case .browserTabOwner, .browserTabOwnersCaughtUp, .agentCursor: .browserOverlay
@@ -397,7 +396,6 @@ public enum HostFrameRouter {
         case .liveViewControlChanged: .liveViewControlChanged
         case .liveViewRemoteChanged: .liveViewRemoteChanged; case .boardUpdate: .boardUpdate
         case .externalJobs: .externalJobs
-        case .threadLiveWork: .threadLiveWork
         }
     }
     #endif
