@@ -18,7 +18,8 @@ import {
 } from "@goat2/client/runtime/shared/model";
 import { getComposerProviderState } from "./components/chat/composerProviderState";
 import type { ClientSettings, UnifiedSettings } from "@goat2/contracts/settings";
-import { resolveModelPreferences, resolveTextGenerationRoute } from "@goat2/shared/serverSettings";
+import { resolveModelPreferences } from "@goat2/client/runtime/shared/serverSettings";
+import { resolveTextGenerationRoute } from "@goat2/client/runtime/shared/serverSettingsTextGeneration";
 import * as Arr from "effect/Array";
 import * as Equal from "effect/Equal";
 import * as Result from "effect/Result";

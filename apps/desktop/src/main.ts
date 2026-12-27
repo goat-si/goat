@@ -116,7 +116,7 @@ import { hostReady, windowTitle } from "./app/hostWindowTitle.ts";
 import { createScreenRelayTargetLookup } from "./app/screenRelayTarget.ts";
 import { attachMacSwipe, attachMainWindowBounds, attachMainWindowLifecycleLogs, attachPreviewWebviews, createHiddenWindowTracker, displayBounds, reveal as revealWindow, createInitialWindowReveal } from "./window/attachMainWindow.ts";
 import { createFullscreenExitController } from "./window/fullscreenExit.ts";
-import { attachAppWindowLifecycle, zoomAppWindow } from "./window/appWindowLifecycle.ts";
+import { attachAppWindowLifecycle, requestAppZoom, zoomAppWindow } from "./window/appWindowLifecycle.ts";
 import { createDevelopmentLoadController, createRendererRecovery } from "./window/rendererLoadPolicy.ts";
 import { createTrustedInvoke } from "./window/appWindowTrust.ts";
 import type { DesktopSubsystemInstallDeps } from "./mainSubsystemInstall.ts";
@@ -570,7 +570,7 @@ function createHiddenWindow(): BrowserWindow {
 }
 
 function zoomMain(direction: MainWindowZoomDirection): void {
-  zoomAppWindow(direction, mainIpc.frontAppWindow(), allAppWindows, PLATFORM);
+  requestAppZoom(direction, mainIpc.frontAppWindow(), allAppWindows, PLATFORM, isAppUrl);
 }
 const isQuittingForUpdate = (): boolean => subsystemsInstalled && desktopUpdaterBackend.isQuittingForUpdate();
 const fullscreenExit = createFullscreenExitController();

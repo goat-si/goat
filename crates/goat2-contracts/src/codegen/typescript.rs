@@ -463,6 +463,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<SidecarOutboundMessage>(&cfg)?;
         export::<SidecarHealthPayload>(&cfg)?;
         export::<ThreadDeleteReceipt>(&cfg)?;
+        export::<PreviewFrameCap>(&cfg)?;
         export::<PreviewFrameEvent>(&cfg)?;
         export::<PreviewFrameNoPicture>(&cfg)?;
         export::<PreviewFrameSurface>(&cfg)?;

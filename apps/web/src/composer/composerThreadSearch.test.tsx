@@ -2,7 +2,8 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import { HostClient, type SearchThreadsAnswer } from "../host/client.ts";
+import { HostClient } from "../host/client.ts";
+import type { SearchThreadsAnswer } from "@goat2/client";
 import { blankCard, FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";

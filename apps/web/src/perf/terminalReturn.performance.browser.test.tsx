@@ -4,7 +4,7 @@
 // while it was hidden; coming back after eviction (unmounted, mounted again) replays the whole retained history into a
 // new surface on the main thread.
 import { ThreadId } from "@goat2/contracts";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/shared/keybindings";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/client/runtime/shared/keybindings";
 import { createRoot } from "react-dom/client";
 import { afterAll, expect, it, vi } from "vitest";
 import { HostClient } from "../host/client.ts";

@@ -1,4 +1,4 @@
-import { normalizeMarkdownLinkDestination } from "@goat2/shared/markdownLinks";
+import { normalizeMarkdownLinkDestination } from "@goat2/client/markdown-links";
 import { rewriteMarkdownFileUriHref } from "../markdown-links";
 
 const WINDOWS_DRIVE_PATH_REGEX = /^[A-Za-z]:[\\/]/;

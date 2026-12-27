@@ -99,7 +99,7 @@ function makeFakeHost(cards: Record<string, ThreadCard>) {
   } as unknown as HostClient;
 }
 
-describe("conversation://<uuid> parser seam (@goat2/shared/threadLinks)", () => {
+describe("conversation://<uuid> parser seam (lib/threadLinks.ts)", () => {
   it("parses lowercase and uppercase conversation UUIDs and normalizes to lowercase", () => {
     expect(parseConversationLinkHref(`conversation://${UUID_LOWER}`)).toBe(UUID_LOWER);
     expect(parseConversationLinkHref(`conversation://${UUID_UPPER}`)).toBe(UUID_LOWER);

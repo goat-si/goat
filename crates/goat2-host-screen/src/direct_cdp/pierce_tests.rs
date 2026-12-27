@@ -205,7 +205,7 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
         ]
     });
 
-    let res = parse_closed_shadow_snapshot(&snapshot, "https://app.example/", &[], None).unwrap();
+    let res = parse_closed_shadow_snapshot(&snapshot, "https://app.example/", &[], 1.0).unwrap();
     // Visible button emitted with offset + bounds + collapsed state.
     assert!(res.elements.iter().any(|e| {
         e["role"] == "button"
@@ -234,22 +234,9 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
     assert!(!res.admitted_backend_ids.contains(&93));
     assert!(res.admitted_backend_ids.contains(&41));
 
-    // Query filter narrows emitted elements while still capturing all secrets.
-    let filtered = parse_closed_shadow_snapshot(
-        &snapshot,
-        "https://app.example/",
-        &[],
-        Some(&json!({"role": "button", "name": "apply"})),
-    )
-    .unwrap();
-    assert_eq!(filtered.elements.len(), 1);
-    assert_eq!(filtered.elements[0]["name"], "Apply Filter");
-    assert!(filtered.secrets.iter().any(|s| s == "LiveS3cr3t!"));
-
     // Sensitive origin emits only offset omitted: closed_shadow, zero secrets, zero admitted ids.
     let fenced =
-        parse_closed_shadow_snapshot(&snapshot, "https://accounts.google.com./", &[], None)
-            .unwrap();
+        parse_closed_shadow_snapshot(&snapshot, "https://accounts.google.com./", &[], 1.0).unwrap();
     assert_eq!(fenced.elements.len(), 1);
     assert_eq!(fenced.elements[0]["omitted"], "closed_shadow");
     assert_eq!(
@@ -258,4 +245,45 @@ fn closed_shadow_origin_sensitivity_and_snapshot_masking() {
     );
     assert!(fenced.secrets.is_empty());
     assert!(fenced.admitted_backend_ids.is_empty());
+}
+
+/// The desktop fences the same hosts: one added there must be added here.
+#[test]
+fn the_fenced_hosts_are_the_desktops() {
+    let desktop = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../apps/desktop/src/preview/sensitiveOriginHosts.ts");
+    let source = std::fs::read_to_string(desktop).unwrap();
+    let (_, list) = source.split_once("= [").unwrap();
+    let (list, _) = list.split_once("];").unwrap();
+    let mut listed: Vec<&str> = list
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .flat_map(|line| line.split('"').skip(1).step_by(2))
+        .collect();
+    let mut fenced = SENSITIVE_HOST_SUFFIXES.to_vec();
+    listed.sort_unstable();
+    fenced.sort_unstable();
+    assert_eq!(fenced, listed);
+    for host in ["js.stripe.network", "api.checkout.com", "pay.kakao.com"] {
+        assert!(
+            is_sensitive_origin(&format!("https://{host}/"), &[]),
+            "{host}"
+        );
+    }
+}
+
+/// A secret can be split over generated texts that stand next to each other on screen.
+#[test]
+fn generated_texts_come_in_the_order_they_are_drawn() {
+    let pseudo = |id: i64, kind: &str| json!({"nodeType": 1, "nodeId": id, "backendNodeId": id, "pseudoType": kind});
+    let root = json!({"nodeType": 9, "children": [
+        {"nodeType": 1, "nodeId": 1, "backendNodeId": 1,
+         "pseudoElements": [pseudo(10, "before"), pseudo(40, "after")],
+         "children": [{"nodeType": 1, "nodeId": 2, "backendNodeId": 2, "pseudoElements": [pseudo(20, "before")]}],
+         "shadowRoots": [{"nodeType": 11, "children": [{"nodeType": 1, "nodeId": 3, "backendNodeId": 3, "pseudoElements": [pseudo(30, "after")]}]}]},
+    ]});
+    let drawn = pseudo_elements(&root, &|_| true).unwrap();
+    let ids: Vec<i64> = drawn.into_iter().filter_map(Result::ok).collect();
+    assert_eq!(ids, [10, 20, 30, 40]);
+    assert_eq!(strings_and_pseudos(&root, 100).unwrap().2, [10, 20, 30, 40]);
 }

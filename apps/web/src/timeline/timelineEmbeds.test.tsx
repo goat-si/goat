@@ -18,7 +18,7 @@ import {
   type ResponseContextRecord,
 } from "@goat2/contracts";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
-import type { CodexArtifactTemplate } from "@goat2/shared/codexArtifactTemplates";
+import type { CodexArtifactTemplate } from "@goat2/client/codex-artifact-templates";
 import type { HostClient } from "../host/client.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { emptyState } from "../host/store.ts";

@@ -48,8 +48,3 @@ export const APP_SCHEMES = [
   MOBILE_APP_IDENTITY.preview.scheme,
 ] as const;
 
-/**
- * The scheme widgets put in their tap URLs. iOS delivers a widget's URL to its containing app,
- * so the production scheme reaches development and preview builds too.
- */
-export const PRODUCTION_SCHEME = MOBILE_APP_IDENTITY.production.scheme;

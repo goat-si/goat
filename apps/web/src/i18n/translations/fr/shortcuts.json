@@ -8,6 +8,7 @@
   "shortcuts.help.builtin.focusPane": "Aller au panneau voisin",
   "shortcuts.help.builtin.forceReload": "Forcer le rechargement",
   "shortcuts.help.builtin.newLine": "Insérer un saut de ligne",
+  "shortcuts.help.builtin.panelZoom": "Zoomer sur l’onglet navigateur ou artefact actif",
   "shortcuts.help.builtin.reload": "Recharger",
   "shortcuts.help.builtin.resetZoom": "Taille réelle",
   "shortcuts.help.builtin.sendPrompt": "Envoyer l’invite",

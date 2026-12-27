@@ -95,6 +95,7 @@ import type { OrchestrationRequest } from "./OrchestrationRequest.ts";
 import type { PenImplChoice } from "./PenImplChoice.ts";
 import type { PermissionGuideOutcome } from "./PermissionGuideOutcome.ts";
 import type { PersistenceControlAction } from "./PersistenceControlAction.ts";
+import type { PreviewFrameCap } from "./PreviewFrameCap.ts";
 import type { PreviewFrameSurface } from "./PreviewFrameSurface.ts";
 import type { ProactiveAction } from "./ProactiveAction.ts";
 import type { ProactiveBotSettings } from "./ProactiveBotSettings.ts";
@@ -281,7 +282,16 @@ surface?: PreviewFrameSurface,
 /**
  * Optional browser tab id when `surface == browser`; absent watches the thread's active tab.
  */
-tabId?: ScreenRelayTabId, bundleId?: string, target?: string, maxWidth?: number, frameIntervalMs?: number, } | { "type": "live_view_take_control", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, } | { "type": "live_view_release_control", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, } | { "type": "live_view_input", reqId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, event: LiveViewInputEvent, } | { "type": "live_view_navigate", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, tabId?: ScreenRelayTabId, url: ScreenRelayUrl, openNewTab?: boolean, } | { "type": "live_view_close_tab", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, tabId: ScreenRelayTabId, } | { "type": "live_view_remote_guard", reqId: string, clientRequestId: string, action: LiveViewRemoteGuardAction, } | { "type": "query_usage", reqId: string, refresh?: boolean,
+tabId?: ScreenRelayTabId, bundleId?: string, target?: string,
+/**
+ * Above 960 only together with `frameCap`; without it the host clamps to 960.
+ */
+maxWidth?: number, frameIntervalMs?: number,
+/**
+ * Lets browser frames be wider than 960 px (see [crate::PreviewFrameCap]); desktop
+ * computer-use frames ignore it, and so does a host before it.
+ */
+frameCap?: PreviewFrameCap, } | { "type": "live_view_take_control", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, } | { "type": "live_view_release_control", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, } | { "type": "live_view_input", reqId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, event: LiveViewInputEvent, } | { "type": "live_view_navigate", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, tabId?: ScreenRelayTabId, url: ScreenRelayUrl, openNewTab?: boolean, } | { "type": "live_view_close_tab", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, tabId: ScreenRelayTabId, } | { "type": "live_view_remote_guard", reqId: string, clientRequestId: string, action: LiveViewRemoteGuardAction, } | { "type": "query_usage", reqId: string, refresh?: boolean,
 /**
  * Read this Pen-linked machine's ledger instead of the connected host's (over Pen 2). Sent only
  * when `host_status.remoteUsageLedger` is true. Not combined with `fleet`.

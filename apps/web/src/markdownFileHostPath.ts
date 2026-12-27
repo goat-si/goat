@@ -1,6 +1,6 @@
-import { formatFilePathPosition, resolvePathLinkTarget } from "@goat2/shared/fileLinks";
+import { formatFilePathPosition, resolvePathLinkTarget } from "@goat2/client/file-links";
 
-import { workspaceRelativeFilePath } from "@goat2/shared/path";
+import { workspaceRelativeFilePath } from "@goat2/client/path";
 import type { MarkdownFileLinkMeta } from "./markdown-links";
 
 interface MarkdownFileHostPath {

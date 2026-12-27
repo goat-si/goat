@@ -1,4 +1,4 @@
-import { formatProviderSkillDisplayName } from "@goat2/shared/inlineSkills";
+import { formatProviderSkillDisplayName } from "@goat2/client/inline-skills";
 import type { ServerProviderSkill } from "@goat2/contracts";
 import {
   dedupeProviderSkillsByName,

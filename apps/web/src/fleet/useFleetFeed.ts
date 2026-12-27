@@ -2,7 +2,7 @@
 // snapshot kept while the connection is down, renewed only on reconnect; never on focus or visibility (PRD perf.md #14).
 import { useSyncExternalStore } from "react";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
-import type { FleetFeed } from "../host/client.ts";
+import type { FleetFeed } from "@goat2/client";
 import { EMPTY_FLEET_FEED, getFleetStore } from "./fleetFeedStore.ts";
 
 export function useFleetFeed(): FleetFeed & { readonly live: boolean } {

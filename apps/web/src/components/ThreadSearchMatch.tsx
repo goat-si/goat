@@ -1,9 +1,6 @@
-import {
-  findSearchTokenRanges,
-  splitSearchText,
-  type SearchMatchHint,
-  type SearchRange,
-} from "@goat2/shared/paletteSearch";
+import { findSearchTokenRanges, type SearchRange } from "@goat2/client/runtime/shared/paletteSearch";
+import { splitSearchText } from "@goat2/client/runtime/shared/paletteSearchText";
+import type { SearchMatchHint } from "@goat2/client/runtime/shared/paletteRanking";
 import { useWebT } from "../i18n/index.ts";
 
 /** `text` with each range in semibold foreground. */

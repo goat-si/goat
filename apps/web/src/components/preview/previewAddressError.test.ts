@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { PreviewUrlNormalizationError } from "@goat2/shared/preview";
+import { PreviewUrlNormalizationError } from "@goat2/client/runtime/shared/preview";
 
 import { toastManager } from "../ui/toast";
 import { reportPreviewAddressError } from "./previewAddressError";

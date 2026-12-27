@@ -34,6 +34,113 @@ impl Default for ObserveLimits {
     }
 }
 
+impl ObserveLimits {
+    /// Drops the elements `keep` refuses from a finalized observation, and what it counted as omitted for them.
+    pub(crate) fn retain(observation: &mut Value, mut keep: impl FnMut(&Value) -> bool) {
+        let mut dropped: Vec<String> = Vec::new();
+        if let Some(elements) = observation["elements"].as_array_mut() {
+            elements.retain(|el| {
+                let kept = keep(el);
+                if !kept && let Some(reason) = el["omitted"].as_str() {
+                    dropped.push(reason.to_owned());
+                }
+                kept
+            });
+        }
+        let omitted = &mut observation["omitted"];
+        for reason in dropped {
+            let total = omitted["total"].as_u64().unwrap_or(0);
+            omitted["total"] = json!(total.saturating_sub(1));
+            match omitted["byReason"][&reason].as_u64() {
+                Some(count) if count > 1 => omitted["byReason"][&reason] = json!(count - 1),
+                _ => {
+                    if let Some(reasons) = omitted["byReason"].as_object_mut() {
+                        reasons.remove(&reason);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Cuts an observation that was finalized without lower limits to these, as [finalize_observation] does. What the
+    /// caller's limits leave out has been there for the redaction. Returns whether the observation is cut.
+    pub(crate) fn cut(&self, observation: &mut Value) -> bool {
+        let limits = self;
+        let count = observation["elements"].as_array().map_or(0, Vec::len);
+        let extra = count.saturating_sub(limits.max_elements);
+        let mut at = 0;
+        Self::retain(observation, |_| {
+            at += 1;
+            at <= limits.max_elements
+        });
+        let mut truncated = observation["truncated"] == true;
+        let mut budget = limits.max_text_chars;
+        let mut clip = |value: &mut Value, cap: usize| {
+            if let Value::String(text) = value {
+                *text = clamp(std::mem::take(text), cap, &mut budget, &mut truncated);
+            }
+        };
+        clip(&mut observation["title"], limits.max_name_chars);
+        clip(&mut observation["url"], limits.max_url_chars);
+        for frame in observation["frames"].as_array_mut().into_iter().flatten() {
+            if let Some(url) = frame.get_mut("url") {
+                clip(url, limits.max_url_chars);
+            }
+        }
+        if let Some(elements) = observation["elements"].as_array_mut() {
+            for element in elements.iter_mut().filter_map(Value::as_object_mut) {
+                for (key, cap) in [
+                    ("name", limits.max_name_chars),
+                    ("text", limits.max_run_chars),
+                    ("href", limits.max_url_chars),
+                ] {
+                    if let Some(value) = element.get_mut(key) {
+                        clip(value, cap);
+                    }
+                    if element.get(key).is_some_and(|value| value == "") {
+                        element.remove(key);
+                    }
+                }
+                let Some(field) = element.get_mut("field").and_then(Value::as_object_mut) else {
+                    continue;
+                };
+                if let Some(value) = field.get_mut("value") {
+                    clip(value, limits.max_name_chars);
+                }
+                if field.get("value").is_some_and(|value| value == "") {
+                    field.remove("value");
+                }
+                for label in field
+                    .get_mut("selected")
+                    .and_then(Value::as_array_mut)
+                    .into_iter()
+                    .flatten()
+                {
+                    clip(label, limits.max_name_chars);
+                }
+            }
+        }
+        if let Some(message) = observation.pointer_mut("/dialog/message") {
+            clip(message, limits.max_run_chars);
+        }
+        if extra > 0 {
+            truncated = true;
+            let omitted = &mut observation["omitted"];
+            for count in ["/total", "/byReason/cap"] {
+                let before = omitted.pointer(count).and_then(Value::as_u64).unwrap_or(0);
+                let now = json!(before.saturating_add(extra as u64));
+                match count {
+                    "/total" => omitted["total"] = now,
+                    _ => omitted["byReason"]["cap"] = now,
+                }
+            }
+        }
+        observation["limits"] = json!(limits);
+        observation["truncated"] = json!(truncated);
+        truncated
+    }
+}
+
 pub(crate) fn lower_limits(
     requested: Option<&goat2_contracts::screen_relay::ScreenTabObserveLimits>,
 ) -> ObserveLimits {
@@ -382,6 +489,69 @@ fn field_kind(v: &Value) -> &str {
         .unwrap_or("other")
 }
 
+/// One line of a page read as text.
+struct PageRow<'a> {
+    frame: &'a Value,
+    body: &'a str,
+    /// The level of a heading.
+    heading: Option<usize>,
+    is_link: bool,
+    href: Option<&'a str>,
+}
+
+impl<'a> PageRow<'a> {
+    fn of(element: &'a Value) -> Option<Self> {
+        if element.get("omitted").is_some() {
+            return None;
+        }
+        let words = |key: &str| {
+            let text = element[key].as_str().map(str::trim);
+            text.filter(|text| !text.is_empty())
+        };
+        let role = &element["role"];
+        let level = || element["level"].as_u64().unwrap_or(2).clamp(1, 6) as usize;
+        Some(Self {
+            frame: &element["frameId"],
+            body: words("text").or_else(|| words("name").filter(|_| role != "text"))?,
+            heading: (role == "heading").then(level),
+            is_link: role == "link",
+            href: element["href"]
+                .as_str()
+                .filter(|h| role == "link" && !h.is_empty()),
+        })
+    }
+
+    /// Whether the next row only repeats this one: a heading that is a link comes as both, one inside the other, and
+    /// a card often links its picture and its title to the same page. Takes over what it adds.
+    fn absorbs(&mut self, next: &Self) -> bool {
+        let titled = |row: &Self| row.heading.is_some() || row.is_link;
+        if self.body != next.body || self.frame != next.frame || !titled(self) || !titled(next) {
+            return false;
+        }
+        if self.is_link && next.is_link && self.href != next.href {
+            return false;
+        }
+        self.heading = self.heading.or(next.heading);
+        self.is_link |= next.is_link;
+        self.href = self.href.or(next.href);
+        true
+    }
+
+    fn line(&self, markdown: bool) -> String {
+        if !markdown {
+            return self.body.to_owned();
+        }
+        let label = match self.href {
+            Some(href) => format!("[{}]({href})", self.body),
+            None => self.body.to_owned(),
+        };
+        match self.heading {
+            Some(level) => format!("{} {label}", "#".repeat(level)),
+            None => label,
+        }
+    }
+}
+
 pub(crate) fn build_read_page_with_options(
     obs: &Value,
     format: &str,
@@ -389,40 +559,19 @@ pub(crate) fn build_read_page_with_options(
     max_chars: Option<u32>,
 ) -> Value {
     let markdown = format == "markdown";
-    let text = obs["elements"]
+    let mut rows: Vec<PageRow> = Vec::new();
+    for row in obs["elements"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|e| e.get("omitted").is_none())
-        .filter_map(|e| {
-            let body = e["text"]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| {
-                    if e["role"] != "text" {
-                        e["name"].as_str()
-                    } else {
-                        None
-                    }
-                })?
-                .trim();
-            if body.is_empty() {
-                return None;
-            }
-            if markdown && e["role"] == "heading" {
-                let lvl = e["level"].as_u64().unwrap_or(2).clamp(1, 6) as usize;
-                return Some(format!("{} {body}", "#".repeat(lvl)));
-            }
-            if markdown
-                && e["role"] == "link"
-                && let Some(href) = e["href"].as_str().filter(|h| !h.is_empty())
-            {
-                return Some(format!("[{body}]({href})"));
-            }
-            Some(body.to_owned())
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+        .filter_map(PageRow::of)
+    {
+        if !rows.last_mut().is_some_and(|last| last.absorbs(&row)) {
+            rows.push(row);
+        }
+    }
+    let lines: Vec<String> = rows.iter().map(|row| row.line(markdown)).collect();
+    let text = lines.join("\n");
     let total_chars = text.chars().count();
     let max = max_chars.map_or(usize::MAX, |n| n as usize);
     let sliced: String = text.chars().skip(offset).take(max).collect();
