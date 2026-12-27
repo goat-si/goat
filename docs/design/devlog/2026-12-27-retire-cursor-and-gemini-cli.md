@@ -57,15 +57,15 @@ account into a consent prompt. The block is back, with its assertions.
 
 - **Text generation differs from other missing providers.** They keep their fallback (#4245). A retired one is refused,
   because it can never come back and the person should choose where their text goes.
-- **Merge of `goat2` at `d0a2e3c6f5b`.** Aside and the removal of the Go Pen stay. The ACP hook
+- **Merges of `goat2`, last at `96b908b6a4`.** Aside and the removal of the Go Pen stay. The ACP hook
   `child_sessions_are_subagents` stays too, because registry agents use it now.
 
 ## Size
-Against `goat2` at `d0a2e3c6f5b`, without `docs/`: 322 files changed, 1,286 lines added, 17,330 deleted, 47 files gone.
+Against `goat2` at `96b908b6a4`, without `docs/`: 322 files changed, 1,290 lines added, 17,330 deleted, 47 files gone.
 
 | Part | Added | Deleted |
 |---|---|---|
-| Rust crates and Cargo files | 807 | 16,261 |
+| Rust crates and Cargo files | 811 | 16,261 |
 | Web, packages, scripts, README | 412 | 762 |
 | iOS and Android | 67 | 307 |
 
@@ -73,3 +73,31 @@ The `goat2-engine-cursor` crate alone was 12,804 lines in 36 files. `Cargo.lock`
 dependency was added and no ratchet ceiling was raised.
 
 The release `goat2-host` at `bde31cd3f31`, before the merge, is 326,215,224 bytes on Linux x64.
+
+## Verification
+"Merged" means this branch with `goat2` at `96b908b6a4`. "Before the merge" means `bde31cd3f31`, or an earlier commit
+of this branch whose later changes did not touch that part.
+
+| Check | On | Result |
+|---|---|---|
+| `cargo check --locked --workspace --all-targets` | merged | pass |
+| `cargo fmt --all -- --check` | merged | pass |
+| `node scripts/check-ratchets.ts` | merged | pass, no ceiling raised |
+| `node scripts/check-discipline.ts origin/goat2 HEAD` | merged | 0 findings |
+| `cargo test -p goat2-host --test provider_lock` (old chats open, new runs refused) | merged | 9 passed |
+| `cargo test -p goat2-host-engines` | merged | 487 passed |
+| `cargo test -p goat2-engine-acp` | merged | 1,313 passed, 1 failed: `omp_thinking_ignores_other_options_and_non_omp_agents`. That test and its code are the same on `goat2`, where #7609 fixes it. #7609 is not in this branch |
+| `pnpm -r typecheck`, contracts regeneration (7 tests), i18n, surface parity, client parity, secret access, native mobile ratchets | merged with `d0a2e3c6f5b`; the last two `goat2` commits touch only Rust and docs | pass |
+| Tests of the 24 changed crates (for some only `--lib` or named integration tests) | before the merge | pass |
+| `cargo clippy --all-targets -- -D warnings` for the same crates | before the merge | pass |
+| Web unit tests | before the merge | 13,155 passed, 3 skipped |
+| Tests of contracts, shared, usage-model, goat2-client | before the merge | 1,130, 1,837, 59 and 4,385 passed |
+
+- NOT RUN: iOS and Android builds, tests and screenshots. The lane machine has no Swift and no Android SDK, so the
+  Swift and Kotlin changes were only read.
+- NOT RUN: Playwright e2e and browser-mode web tests. Their Cursor steps were rewritten for OpenCode.
+- NOT RUN: Clippy, the web unit tests and most crate tests after the merge.
+- NOT RUN: local release binary size comparison. The base was not built.
+- `scripts/disk-preflight.sh` exits 1 on the lane machine, because kache and libssl-dev are missing there. The builds ran
+  without kache.
+- Known gap, older than this change: iOS leaves Gemini CLI rows out of the usage totals.
