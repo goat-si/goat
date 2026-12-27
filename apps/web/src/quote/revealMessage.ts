@@ -19,6 +19,11 @@ export function quotedRow(entries: readonly TimelineEntry[], messageId: string, 
   return { messageId: entry.message.hostMessageId ?? messageId, ...(source && source !== threadId ? { sourceThreadId: source } : {}) };
 }
 
+const WORKFLOW_CARD = "workflow-card:";
+
+/** The card of a workflow, named the way a quote names its message, for the same jump. */
+export const workflowCardQuote = (taskId: string): QuotedMessageView => ({ excerpt: "", messageId: `${WORKFLOW_CARD}${taskId}` });
+
 const letters = (text: string): string => text.replace(/[^\p{L}\p{N}]/gu, "");
 
 /** The row of the message a quote names; -1 when there is none, or when several runs of an old log use its id and the quoted
@@ -26,6 +31,10 @@ const letters = (text: string): string => text.replace(/[^\p{L}\p{N}]/gu, "");
 export function quotedRowIndex(rows: readonly MessagesTimelineRow[], quote: QuotedMessageView, threadId: string | undefined): number {
   const id = quote.messageId;
   if (id === undefined || quote.sourceMachineId !== undefined) return -1;
+  if (id.startsWith(WORKFLOW_CARD)) {
+    const taskId = id.slice(WORKFLOW_CARD.length);
+    return rows.findLastIndex((row) => row.kind === "event" && row.projectedItem.item.type === "subagent" && row.projectedItem.item.subagentId === taskId);
+  }
   const source = quote.sourceThreadId;
   const folded = rows.findIndex((row) => row.kind === "bot-work" && row.results.some((result) => result.messageId === id));
   if (folded >= 0) return folded;

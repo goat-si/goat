@@ -17,6 +17,7 @@ import { sideChatOpensWorld } from "./demoSideChatOpens.ts";
 import { withSlackConversations } from "./demoSlackActivity.ts";
 import { withOrchestration } from "./demoOrchestration.ts";
 import { withQuoteReply } from "./demoQuoteReply.ts";
+import { withWorkflow } from "./demoWorkflow.ts";
 import { DEMO_NOW, demoWorld, withUnreadCompletion, withExploredReads, withInterruptedRun, withLongBotAnswer, withMinimapTurns, withHtmlRender, withLiveCommand, withLostHtmlRender, withNativeSubagents, withOmittedOutput, withPlanAndCompaction, withQueue, withRunningSubagents, withRichBlocks, withArtifactCalls, withBotFileLinks, withBotNoReply, withBotReplyGroup, withRemoteProjectScripts, withSurfaceUseChips, withWorktreeCleanup, withWorktreeHandoff, withWorktreeRestore, withCodexHooksNotice, REMOTE_SCRIPTS_MACHINE } from "./demoWorld.ts";
 import type { HostContextValue } from "./HostProvider.tsx";
 
@@ -27,6 +28,8 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
     : scene === "v1-toolcalls" ? withExploredReads(demoWorld()) : scene === "v1-minimap" ? withMinimapTurns(demoWorld()) : scene === "v1-inspector" ? withOmittedOutput(demoWorld()) : scene === "v1-live-output" ? withLiveCommand(demoWorld()) : scene === "v1-html-render" ? withHtmlRender(demoWorld()) : scene === "v1-html-lost" ? withLostHtmlRender(demoWorld()) : scene === "v1-3use-chips" ? withSurfaceUseChips(demoWorld())
     : scene === "v1-rich-blocks" || scene === "v1-rich-blocks-bot" ? withRichBlocks(demoWorld())
     : scene === "artifacts" || scene === "artifacts-gallery" || scene === "remote-checkpoints" ? withArtifactCalls(withRichBlocks(demoWorld()))
+    : scene === "v1-workflow" ? withWorkflow(demoWorld(), "running") : scene === "v1-workflow-finished" ? withWorkflow(demoWorld(), "finished")
+    : scene === "v1-workflow-interrupted" ? withWorkflow(demoWorld(), "interrupted")
     : scene === "agents-native" ? withNativeSubagents(demoWorld())
     : scene === "codex-hooks" ? withCodexHooksNotice(demoWorld())
     : scene === "bot-long-answer" ? withLongBotAnswer(demoWorld())

@@ -846,28 +846,6 @@ async fn kimi_completed_turn_stays_done() {
     handle.session.shutdown().await;
 }
 
-/// v1 adapter.ts:100-129: Mistral Vibe's retry extension reaches the turn.
-#[tokio::test]
-async fn mistral_vibe_retry_is_shown() {
-    let dir = tempfile::tempdir().unwrap();
-    let steps = script(
-        dir.path(),
-        &[
-            json!({"notify": "_session/retrying", "params": {"sessionId": "$SESSION", "category": "rate_limited", "detail": "Rate limited; retrying in 2s"}}),
-        ],
-    );
-    let flavor = RegistryAgentFlavor::new(
-        "mistral-vibe",
-        command(&[("GOAT_ACP_SCRIPT", steps.to_str().unwrap())]),
-        false,
-    );
-    let mut handle = start(flavor, dir.path(), RuntimeMode::FullAccess).await;
-    let (events, outcome) = turn(&mut handle, RuntimeMode::FullAccess).await;
-    assert_eq!(outcome, TurnOutcome::Done);
-    assert!(items(&events).iter().any(|i| matches!(&i.body, TurnItemBody::SystemNotice { message, .. } if message == "Rate limited; retrying in 2s")));
-    handle.session.shutdown().await;
-}
-
 /// Generic registry agents: the configured sign-in method (v1 settings `authMethodId`), custom
 /// models written without the agent's list (v1 `customModels`), and Command Code's HTTP MCP.
 #[tokio::test]

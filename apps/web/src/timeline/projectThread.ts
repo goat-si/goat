@@ -14,12 +14,11 @@
 // host store keeps them out of ThreadView.streaming (HostState.toolOutput, batched 100ms, P3-R), so they never reach here.
 // unknown has no v1 rendering.
 import { workspacePreparationLog } from "@goat2/client/runtime/state/turnItemPresentation";
-import type { ChatAttachment, QuotedMessage } from "@goat2/contracts-rs";
 import { withQuote } from "../quote/quotedMessage.ts";
 import { ItemIdOwners } from "./itemKeys.ts";
 import type { FirstSeen } from "../host/firstSeen.ts";
 import { ORCHESTRATION_V2_MAX_COMMAND_ACTIONS, ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE, type OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
-import { isKnownTurnItem, type TurnItemKnown } from "@goat2/contracts-rs";
+import { isKnownTurnItem, type ChatAttachment, type ContinuationTrigger, type QuotedMessage, type TurnItemKnown } from "@goat2/contracts-rs";
 import { botInputNotice, botNoticeText, hasSenderNote } from "@goat2/client/bot-input-notice";
 import { localizeAskAnswer } from "../i18n/askAnswerText.ts";
 import { webT } from "../i18n/index.ts";
@@ -52,6 +51,7 @@ import {
 export { hostFoldedTurnsByRunId, threadFindHistory } from "./messages-timeline/turnFolds.ts";
 import { decodeInto, type DecodeCache } from "./projectThreadDecode.ts";
 import { unloadedQuestionNotice } from "./unloadedQuestionNotice.ts";
+import { placeRunningRows } from "./workflowItems.ts";
 export { createDecodeCache, type DecodeCache } from "./projectThreadDecode.ts";
 
 export interface Goat2ThreadInput {
@@ -403,6 +403,7 @@ export function projectGoat2Lines(
       childThreadId?: string | undefined;
       attachments?: readonly ChatAttachment[] | undefined;
       quotedMessage?: QuotedMessage | undefined;
+      trigger?: ContinuationTrigger | undefined;
     }
   >();
   const shown = new Set<string>();
@@ -504,9 +505,7 @@ export function projectGoat2Lines(
       runId: runId ?? previous?.runId ?? null,
     });
   };
-  const noteClosed = (requestId: string) => {
-    openByRequestId.delete(requestId);
-  };
+  const noteClosed = (requestId: string) => { openByRequestId.delete(requestId); };
   // A host request item carries no answer, so the answer is known from its request.resolved line alone.
   const answeredRequestIds = new Set<string>();
   const noteAnswered = (requestId: string) => {
@@ -585,7 +584,7 @@ export function projectGoat2Lines(
     // A pull request watch update (goat2-host-core core/pr_watch.rs) is a system input too, but it shows as the same
     // folded event row as its engine echo (PrWatchEventRow), so it reads the same whether the engine echoed it or not.
     if (a.createdBy !== "agent" && a.from === "system" && parsePrWatchWake(a.text) === null) {
-      order.push({ ...base(threadId, `input:${inputId}`, runId, a.at, "completed", ordinal++), type: "system_notice", message: a.text, severity: "info" });
+      order.push({ ...base(threadId, `input:${inputId}`, runId, a.at, "completed", ordinal++), type: "system_notice", message: a.text, severity: "info", ...(a.trigger ? { trigger: a.trigger } : {}) });
       return;
     }
     if (a.from === "child") {
@@ -697,6 +696,7 @@ export function projectGoat2Lines(
           childThreadId: line.from.kind === "child" ? line.from.threadId : undefined,
           attachments: line.attachments,
           quotedMessage: line.quotedMessage,
+          trigger: line.trigger,
         });
         break;
       case "input.changed":
@@ -991,5 +991,5 @@ export function withStreaming(projected: ProjectedLines, input: Pick<Goat2Thread
   const visibleTurnItems = [...projected.visibleTurnItems];
   const undecodable = [...projected.undecodable];
   decodeInto(threadId, order, projected.visibleTurnItems.length + projected.undecodable.length, visibleTurnItems, undecodable);
-  return { ...projected, visibleTurnItems, undecodable };
+  return { ...projected, visibleTurnItems: placeRunningRows(visibleTurnItems, projected.visibleTurnItems.length, activeRunId), undecodable };
 }

@@ -66,7 +66,6 @@ import type { ChatMarkdownContextReference } from "../ChatMarkdown";
 import { cn } from "~/lib/utils";
 import { markdownProseDirection } from "~/textDirection";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
-import { WorkflowOpeningBlock } from "./WorkflowOpeningBlock";
 import { PrWatchEventRow, prWatchWakeOf } from "./PrWatchEventRow";
 import { useTallEnoughToFold } from "./useTallEnoughToFold";
 import { TimelineCheckpointPendingContext } from "../../state/checkpointPendingContext";
@@ -113,13 +112,7 @@ function UserMessageContent({ row }: { row: Extract<TimelineRow, { kind: "messag
       : null;
   // A pull request watch update is GOAT's own event, never a person's message.
   const prWatchWake = prWatchWakeOf(row.message);
-  return ctx.workflowOpening?.messageId === row.message.id ? (
-    <WorkflowOpeningBlock
-      opening={ctx.workflowOpening}
-      environmentId={ctx.activeThreadEnvironmentId}
-      onOpenThread={(threadId) => ctx.onOpenThread(ThreadId.make(threadId))}
-    />
-  ) : prWatchWake !== null ? (
+  return prWatchWake !== null ? (
     <PrWatchEventRow row={row} wake={prWatchWake} />
   ) : reports !== null ? (
     <RemoteReportsRow row={row} reports={reports} />

@@ -108,6 +108,8 @@ import {
   thoughtPreviewPluginsFor,
   sliceThoughtPreviewSource,
 } from "./TimelineWorkEntryRow.logic";
+import { backgroundWakeOf } from "../../timeline/workflowItems.ts";
+import { WorkflowWakeDivider } from "../../timeline/workflow/WorkflowWakeDivider.tsx";
 import "../../i18n/groups/threadView.ts";
 
 export function useThreadReadTarget(entry: TimelineWorkEntry, environmentId: EnvironmentId) {
@@ -206,6 +208,8 @@ type WorkEntryRowProps = {
 export const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: WorkEntryRowProps) {
   const ctx = use(TimelineRowCtx);
   const item = props.workEntry.projectedItem?.item;
+  const wake = backgroundWakeOf(item);
+  if (wake) return <WorkflowWakeDivider trigger={wake.trigger} />;
   const childThreadId =
     item?.type === "notification" ? notificationChildThreadId(item.source) : undefined;
   if (item?.type !== "notification" || childThreadId === undefined) {
