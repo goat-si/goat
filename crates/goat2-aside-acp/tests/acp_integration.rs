@@ -1,7 +1,9 @@
 //! End-to-end integration tests for `aside-acp` across fake CLI and mock Remote Control transports.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::extract::ws::{Message as AxumWsMessage, WebSocket, WebSocketUpgrade};
@@ -12,6 +14,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use goat2_aside_acp::config::AsideAcpConfig;
 use goat2_aside_acp::server::run_server;
+#[cfg(unix)]
 use goat2_aside_acp::state::{ActiveSessionJournalEntry, StateStore};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};

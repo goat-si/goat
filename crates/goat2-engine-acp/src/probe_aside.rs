@@ -280,7 +280,9 @@ pub async fn check_aside_provider_status(
 mod tests {
     use super::*;
     use crate::agents::aside::Aside;
+    #[cfg(unix)]
     use goat2_engine_api::LaunchSpec;
+    #[cfg(unix)]
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
