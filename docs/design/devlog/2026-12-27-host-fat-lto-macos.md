@@ -1,0 +1,104 @@
+# Fat LTO for the macOS arm64 host
+
+## Goal
+
+A smaller `goat2-host` for macOS arm64 with fat LTO and the unwind flags, with panic recovery kept. Target: the first Nightly after
+v0.1.0. This entry holds measurements. The release scripts are not changed yet.
+
+Work class: C4 (release).
+
+## Baseline
+
+Observed on 2026-12-27 on macOS 27.0 arm64 (15 cores, 48 GB), Rust 1.95, at `b647ab1ddfa6c9874a49f7ed94cda13d7e3e19c9`, with the
+release leg's cargo arguments, deployment target 13.0, path remapping, line tables and packed debug info. All builds also set
+`profile.release.build-override.strip = "none"`, because stripped proc macros do not load on macOS 27 (devlog
+2026-12-27-host-size-opt-level-s). One build at a time.
+
+## The form
+
+Cargo has no LTO setting per package. `cargo rustc` passes a flag to the last compile only, and the dependencies carry LLVM bitcode
+in both LTO modes. So the leg takes two steps, both with `--config profile.release.codegen-units=1` and with
+`-Cforce-unwind-tables=no -Cllvm-args=--emit-compact-unwind-non-canonical` in `RUSTFLAGS`:
+
+```sh
+cargo build --release --locked -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell -p goat2-sandbox \
+  --bin goat2 --bin goat2-acp-mcp-bridge --bin goat2-screen-cell --bin goat2-sandbox-exec
+cargo rustc --release --locked -p goat2-host --bin goat2-host -- -C lto=fat
+```
+
+The first step keeps thin LTO. The second reuses its dependencies and compiles only `goat2-host`.
+
+## Sizes
+
+| Bytes | Thin, as shipped | Two steps, default codegen units | Two steps, one codegen unit |
+|---|---:|---:|---:|
+| goat2-host | 303,667,008 | 205,475,040 | **184,173,824** (-39.4%) |
+| goat2-host as tar.gz | 113,781,542 | 92,731,180 | 83,230,336 |
+| __text | 205,154,272 | 166,698,744 | 147,880,284 |
+| __eh_frame | 33,644,680 | 54,676 | 54,804 |
+| __gcc_except_tab | 14,912,564 | 11,457,660 | 9,528,304 |
+| __unwind_info | 5,453,144 | 1,871,616 | 1,752,944 |
+| Functions | 583,070 | 254,250 | 234,648 |
+| goat2 | 36,495,456 | 32,367,456 | 29,912,272 |
+| goat2-acp-mcp-bridge | 5,606,816 | 4,979,360 | 4,227,936 |
+| goat2-screen-cell | 2,187,264 | 2,104,704 | 2,054,320 |
+| goat2-sandbox-exec | 1,317,456 | 1,201,872 | 1,149,568 |
+
+One cargo call with fat LTO for `goat2-host` alone gave 183,381,440 bytes on the older base `2b747c0bf534`, so the `cargo rustc` form
+is fat across all crates.
+
+## Time and memory
+
+| | Thin | Two steps, one codegen unit |
+|---|---:|---:|
+| Whole leg | 650 s | 453 + 924 s |
+| Largest process | 14.6 GB | 31.9 GB |
+| Highest total of the build tree | 23.3 GB | 27.4 GB, then 30.5 GB |
+
+- The times do not compare exactly. kache served 30 crates of the thin leg and 257 of the other. A second fat host step took 1,202 s.
+- Swap grew by 0 to 1.9 GB over four fat host steps, at most 1.9 GB within 30 s. The lowest free share was 35%.
+- Owner decision: the kernel's memory pressure level gates the host step, and available memory is only logged. The level during these
+  builds was not recorded.
+
+## Behaviour
+
+Fat against thin, with a temporary panic hook that was never committed:
+
+- Panics in a task, a blocking task, a thread, a request handler and under `catch_unwind` below a function that cannot unwind were
+  contained. All destructors ran, `/health` answered 200 after each, and the host stopped with exit 0.
+- Five broken ONNX models gave the same errors in both builds, and the embedding worker kept answering.
+- Start, `/health` and stop passed, also for an ad-hoc signed copy that passed `codesign --verify --strict`.
+- `RUST_BACKTRACE=full` is shorter, because fat LTO inlines more: task 38 to 25 frames, blocking 28 to 21, thread 21 to 19, caught 65 to
+  41, handler 63 to 39. The missing frames are from tokio, hyper, futures and the standard library. The probe functions were marked
+  never-inline, so functions of this repository can disappear in the same way.
+- The dSYM matches the binary's UUID and `atos` names functions. It has no line numbers. The dSYM of nightly 20261226.4 has none either,
+  so this is an older problem. It matters more here, because line information is what restores inlined frames.
+
+## Speed
+
+The real `goat2-host` in three builds of the same source: opt-level 3 by default as before #7532, thin as shipped, and fat. 12 rounds,
+rotating order, fresh data folder with 1,000 threads each time. The map covers 8,879 files. Medians:
+
+| Measure | Before #7532 | Thin | Fat |
+|---|---:|---:|---:|
+| Start until `/health` answers | 265 ms | 261 ms | 261 ms |
+| Cold repository map | 2,829 ms | 2,899 ms | 2,629 ms |
+| Cold repository map, CPU time | 16.5 s | 17.1 s | 15.2 s |
+| Warm repository map | 645 ms | 648 ms | 636 ms |
+| CPU time while the search index fills | 2.88 s | 2.91 s | 2.84 s |
+| One search | 2.82 ms | 2.76 ms | 2.74 ms |
+| Start that rebuilds the card index | 279 ms | 280 ms | 274 ms |
+
+Paired by round, with a 95% bootstrap range of the median:
+
+- Cold map, fat against thin: -8.2% (-11.2 to -6.2), faster in 11 of 12 rounds.
+- Cold map, thin against before #7532: +0.4% (-2.1 to +3.8). The 7% that a small benchmark program suggested for #7532 does not show
+  on the host.
+- Start, search and the card index rebuild show no difference between fat and thin.
+
+## Open
+
+- NOT RUN: a build on the release Mac, Developer ID signing, notarization, Linux and Windows.
+- NOT RUN: `sample` and the debugger check of the ONNX exception. Developer mode is off on the measuring Mac.
+- To build: the two steps in `scripts/build-dev-app.sh`, the pressure gate with its thin fallback for Nightly, and a size ceiling.
+- The missing line numbers in the dSYM come before or together with this change.
