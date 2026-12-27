@@ -157,15 +157,6 @@ impl Default for RegistrySettings {
     }
 }
 
-/// v1 `settings.ts:98` form order.
-pub const SETTINGS_FORM_ORDER: [&str; 5] = [
-    "source",
-    "agentId",
-    "commandPath",
-    "readMiniMaxCodeQuota",
-    "authMethodId",
-];
-
 fn trimmed_string(object: &Map<String, Value>, key: &str) -> Checked<String> {
     field(key, || match object.get(key) {
         None => Ok(String::new()),

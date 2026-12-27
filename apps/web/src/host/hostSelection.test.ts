@@ -121,7 +121,7 @@ it("scopes persisted shell snapshots to the same endpoint and credential only", 
   const create = (port: number, token: string) => createHostFromLocation(loc(`?host=ws://localhost:${port}/ws&token=${token}`))!;
   confirmHostAccount({ baseUrl: "http://localhost:1", token: "first-fixture" }, "owner");
   const prior = create(1, "first-fixture");
-  const cache = (prior.client as unknown as { cache: import("./client.ts").CacheStorage }).cache;
+  const cache = (prior.client as unknown as { cache: import("@goat2/client").CacheStorage }).cache;
   cache.save({ cards: {}, bots: {} });
   window.dispatchEvent(new Event("pagehide"));
   const clients = [create(1, "first-fixture"), create(2, "first-fixture"), create(1, "second-fixture")];
@@ -171,7 +171,7 @@ it("never adopts a queued desktop send from an unbound legacy identity", () => {
 it("does not persist raw question text inside scoped cache storage", () => {
   confirmHostAccount({ baseUrl: "http://localhost:1", token: "fixture" }, "owner");
   const host = createHostFromLocation(loc("?host=ws://localhost:1/ws&token=fixture"))!;
-  const cache = (host.client as unknown as { cache: import("./client.ts").CacheStorage }).cache;
+  const cache = (host.client as unknown as { cache: import("@goat2/client").CacheStorage }).cache;
   try {
     cache.save({ cards: {}, bots: {}, lines: { t: [
       { type: "request.opened", summary: "private question", requestId: "req", kind: "question" } as import("./wire.ts").LogLine,

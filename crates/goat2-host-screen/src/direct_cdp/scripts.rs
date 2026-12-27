@@ -315,6 +315,8 @@ pub(crate) struct RedactionField {
 pub(crate) struct RedactionText {
     pub index: usize,
     pub text: String,
+    #[serde(default, rename = "maskedByCss")]
+    pub masked_by_css: bool,
     pub rects: Vec<RedactionRect>,
 }
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -469,6 +471,7 @@ pub(crate) fn to_collected_frame(
                 index: t.index,
                 text: t.text.clone(),
                 at: t.rects.first().map(|r| (r.x, r.y, r.height)),
+                masked_by_css: t.masked_by_css,
             })
             .collect(),
         overflow: c.overflow,

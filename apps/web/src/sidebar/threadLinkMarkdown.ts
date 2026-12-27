@@ -1,7 +1,7 @@
 // The Markdown a thread's Copy thread link action and copy-thread shortcut put on the clipboard. Its own module (P14-5, devlog
 // 2026-12-13-p14-5-web-entry-bundle-diet) so the shell seam's copy shortcut does not load sidebar/threadMenu.ts and, through
-// it, packages/shared/src/threadLinks.ts, whose module builds its remark parsers when it loads. A thread on this machine
-// gets the link packages/shared formatThreadLink writes (threadLinkMarkdown.test.ts keeps the two equal).
+// it, lib/markdown/threadLinks.ts, which stays out of the entry bundle. A thread on this machine
+// gets the link lib/markdown/threadLinks.ts formatThreadLink writes (threadLinkMarkdown.test.ts keeps the two equal).
 import { GOAT_THREAD_LINK_PROTOCOL } from "@goat2/contracts/legacyT3Names";
 import { threadAppLinkUrl, threadLinkBase, type ThreadLinkBase } from "../lib/threadAppLinks.ts";
 import type { Goat2SidebarCard as ThreadCard } from "./cardShell.ts";

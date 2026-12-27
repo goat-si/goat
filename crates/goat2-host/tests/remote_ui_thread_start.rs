@@ -309,6 +309,7 @@ async fn remote_ui_plan_is_preserved_and_unsupported_provider_is_refused() {
         binary_path: None,
         status: ServerProviderState::Ready,
         auth: ServerProviderAuth::with_status(ServerProviderAuthStatus::Authenticated),
+        provider_sources: None,
         models: vec![],
         catalog_freshness: None,
         catalog_fetched_at: None,

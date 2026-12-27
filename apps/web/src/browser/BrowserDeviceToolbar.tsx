@@ -4,7 +4,7 @@ import {
   PREVIEW_VIEWPORT_MIN_DIMENSION,
   type PreviewViewportSetting,
 } from "@goat2/contracts";
-import { PREVIEW_VIEWPORT_PRESETS, resolvePreviewViewport } from "@goat2/shared/previewViewport";
+import { PREVIEW_VIEWPORT_PRESETS, resolvePreviewViewport } from "@goat2/client/preview-viewport";
 import {
   LinkIcon as Link2,
   ScreenRotationIcon,

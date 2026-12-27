@@ -124,14 +124,6 @@ function decodeOrInitial<T, E>(
   }
 }
 
-export function readLocalStorageValue<T, E>(
-  key: string,
-  initialValue: T,
-  schema: Schema.Codec<T, E>,
-): T {
-  return decodeOrInitial(key, schema, readSerializedValue(key), initialValue);
-}
-
 /** Fires on writes from this tab and from other tabs. */
 export function subscribeLocalStorageKey(key: string, onChange: () => void): () => void {
   const handleStorageChange = (event: StorageEvent) => {

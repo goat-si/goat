@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 
 pub use engine::{SiblingDbEngine, SiblingEngineStats};
 pub use ops::{
-    clear_volatile, delete, delete_namespace, get, get_batch, namespace_bytes_octet_length,
-    prefix_scan, purge_expired, set, set_batch, stats, total_bytes_octet_length,
+    clear_volatile, delete, delete_namespace, get, get_batch, prefix_scan, purge_expired, set,
+    set_batch, stats,
 };
 
 /// Maximum single KV value size in UTF-8 bytes (4 MiB).

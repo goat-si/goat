@@ -491,6 +491,53 @@ pub struct ProcessStopArgs {
     pub client_request_id: String,
 }
 
+// ------------------------------------------------------------------ Project servers
+
+// None of them can keep a server running: that is a person's choice in GOAT's window.
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServerStartArgs {
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub client_request_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServerListArgs {}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServerOpenArgs {
+    pub server_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServerLogsArgs {
+    pub server_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tail_bytes: Option<u32>,
+}
+
+/// server.restart and server.stop.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServerWriteArgs {
+    pub server_id: String,
+    pub client_request_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServerStopAllArgs {
+    pub client_request_id: String,
+}
+
 // ------------------------------------------------------------------ Router Entrypoints
 
 pub fn check_decode<T: DeserializeOwned>(args: &Value) -> Result<(), serde_json::Error> {
@@ -532,5 +579,9 @@ pub fn is_approval_gated_write_path(path: &str) -> bool {
             | "ssh.host_prepare"
             | "process.run"
             | "process.stop"
+            | "server.start"
+            | "server.restart"
+            | "server.stop"
+            | "server.stop_all"
     ) || super::cloud::is_write(path)
 }

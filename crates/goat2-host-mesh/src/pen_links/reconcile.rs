@@ -362,6 +362,7 @@ impl PenLinks {
             device: device_id.to_owned(),
             link_gen,
             pen_links: Arc::downgrade(self),
+            text_only: Arc::default(),
         };
         let rank = self.dial_rank_for_node(&info.node_id);
         if let Err(err) = self.links.add(machine, source, rank) {

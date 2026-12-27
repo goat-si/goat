@@ -1103,6 +1103,53 @@ async fn an_instance_probe_runs_codex_in_its_own_overlay_home() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// goat-si/goat2-releases#2: on Windows the check of a second account failed before Codex started.
+/// It now runs in the account's own home and asks for a sign-in while the first one stays signed in.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_second_account_on_windows_is_checked_and_asks_for_its_own_sign_in() {
+    use goat2_contracts::ProviderInstanceId;
+    use goat2_engine_api::ProviderTarget;
+    let root = tempfile::tempdir().unwrap();
+    let (shared, second) = (root.path().join("shared"), root.path().join("second"));
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::write(shared.join("config.toml"), "").unwrap();
+    std::fs::write(shared.join("auth.json"), "{\"account\": \"first\"}").unwrap();
+    let mut entries = handshake(None);
+    entries.push(expect(
+        json!({"id": 2, "method": "account/read", "params": {}}),
+    ));
+    entries.push(emit(
+        json!({"id": 2, "result": {"account": null, "requiresOpenaiAuth": true}}),
+    ));
+    let mut f = factory(entries);
+    f.options.env_set.push((
+        "GOAT2_FAKE_CODEX_EXPECT_HOME".into(),
+        second.clone().into_os_string(),
+    ));
+    let target = ProviderTarget {
+        instance_id: ProviderInstanceId::new("codex_2"),
+        launch: None,
+        home: Some(second.clone()),
+        shared_home: Some(shared.clone()),
+        server_url: None,
+        server_password: None,
+    };
+    let checked = f.probe_instance(&target).await.unwrap();
+    assert_eq!(
+        checked.auth.status,
+        ServerProviderAuthStatus::Unauthenticated,
+        "{:?}",
+        checked.message
+    );
+    assert!(second.join("sessions").is_dir());
+    assert!(!second.join("auth.json").exists());
+    assert_eq!(
+        std::fs::read_to_string(shared.join("auth.json")).unwrap(),
+        "{\"account\": \"first\"}"
+    );
+}
+
 /// The default instance (no private home) runs exactly as the factory's probe: the driver sets
 /// no CODEX_HOME of its own.
 #[cfg(unix)]

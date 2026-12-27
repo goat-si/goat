@@ -16,7 +16,8 @@ import {
 import { commandDisplayText } from "@goat2/client/work-log";
 import { computerUseDisplayInput } from "@goat2/client/runtime/work-log/computerUse";
 import { formatDiffCount } from "@goat2/client/diff-count";
-import { dynamicToolTitle, isJavaScriptReplTool } from "@goat2/shared/toolActivity";
+import { dynamicToolTitle } from "@goat2/client/runtime/shared/toolActivity";
+import { isJavaScriptReplTool } from "@goat2/client/runtime/shared/toolSurface";
 import { ExternalLinkIcon, GitBranchIcon, RotateCcwIcon } from "~/components/solar";
 import { memo, type ReactNode, Suspense, use } from "react";
 
@@ -108,15 +109,20 @@ function StructuredValue({
   value,
   highlightJson = false,
   language,
+  copyable = true,
 }: {
   readonly value: unknown;
   readonly highlightJson?: boolean;
   readonly language?: "typescript";
+  /** False inside a CopyRegion, which already copies the whole value. */
+  readonly copyable?: boolean;
 }) {
-  const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
-  const isJson = highlightJson && isJsonText(text);
-  if (!text) return null;
-  return (
+  const t = useWebT();
+  const whole = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  if (!whole) return null;
+  const { text, totalBytes, truncated } = capToolOutput(whole);
+  const isJson = highlightJson && !truncated && isJsonText(text);
+  const shown = (
     <pre className={cn("max-h-80 overflow-auto text-muted-foreground", monoClassName)}>
       {language || isJson ? (
         <RenderErrorBoundary fallback={text}>
@@ -129,6 +135,20 @@ function StructuredValue({
       )}
     </pre>
   );
+  if (!truncated) return shown;
+  const capped = <><TruncatedNotice size={totalBytes} />{shown}</>;
+  return copyable ? <CopyRegion text={whole} label={t("threadView.copyOutput")}>{capped}</CopyRegion> : capped;
+}
+
+function TruncatedNotice({ size }: { readonly size: number }) {
+  const t = useWebT();
+  return <div className="pe-7 text-muted-foreground italic">{t("chat.valueDisplayTruncated", { size })}</div>;
+}
+
+/** One named input of a tool call, drawn inline until it is too long to draw whole. */
+function InputValue({ value }: { readonly value: string }) {
+  const { text, totalBytes, truncated } = capToolOutput(value);
+  return truncated ? <><TruncatedNotice size={totalBytes} />{text}</> : value;
 }
 
 function useFetchedTurnItem(
@@ -291,6 +311,7 @@ function ToolCallBody(
   const t = useWebT();
   const call = toolCallLines({ command: props.command, args: props.args });
   const command = call.command;
+  const shownCommand = command === null ? null : capToolOutput(command);
   // Copy what the card shows: the same key/value lines or the same formatted text.
   const inputText =
     call.argsText ?? call.args?.map(([key, value]) => `${key} ${value}`).join("\n") ?? "";
@@ -304,7 +325,8 @@ function ToolCallBody(
         <ToolOutputImages {...props} />
         {command !== null ? (
           <CopyRegion text={commandDisplayText(command)} label={t("threadView.copyCommand")}>
-            <ShellCommandLine command={command} />
+            {shownCommand?.truncated ? <TruncatedNotice size={shownCommand.totalBytes} /> : null}
+            <ShellCommandLine command={shownCommand?.truncated ? shownCommand.text : command} />
           </CopyRegion>
         ) : null}
         {inputText ? (
@@ -316,15 +338,15 @@ function ToolCallBody(
                     <div key={key}>
                       <span className="text-muted-foreground">{key} </span>
                       {key === "code" && isJavaScriptReplTool(props.toolName) ? (
-                        <StructuredValue value={value} language="typescript" />
+                        <StructuredValue value={value} language="typescript" copyable={false} />
                       ) : (
-                        value
+                        <InputValue value={value} />
                       )}
                     </div>
                   ))}
                 </div>
               ) : null}
-              {call.argsText ? <StructuredValue value={call.argsText} highlightJson /> : null}
+              {call.argsText ? <StructuredValue value={call.argsText} highlightJson copyable={false} /> : null}
             </div>
           </CopyRegion>
         ) : null}

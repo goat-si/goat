@@ -35,10 +35,6 @@ export function acceptsTerminalInput(state: TerminalUxState): boolean {
 /** The spawning spinner waits this long so a fast open never flashes it. */
 export const TERMINAL_SPAWN_SPINNER_DELAY_MS = 200;
 
-export function spawnSpinnerVisible(spawnStartedAt: number | null, now: number): boolean {
-  return spawnStartedAt !== null && now - spawnStartedAt >= TERMINAL_SPAWN_SPINNER_DELAY_MS;
-}
-
 function basename(path: string): string {
   const trimmed = path.replace(/[\\/]+$/, "");
   const parts = trimmed.split(/[\\/]/);

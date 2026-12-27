@@ -28,6 +28,7 @@ use goat2_engine_acp::agents::antigravity_auth::{
     AntigravityAuthConfig, AntigravityAuthMethod, AntigravityProfile, browser_command,
     instance_directories,
 };
+use goat2_engine_acp::agents::aside::Aside;
 use goat2_engine_acp::agents::fx::Fx;
 use goat2_engine_acp::agents::grok::Grok;
 use goat2_engine_acp::agents::grok_auth::GrokAuth;
@@ -71,6 +72,7 @@ use goat2_engine_api::{
 /// v1 ProviderDriverKind slugs, as each flavor names its driver.
 pub const GROK: &str = "grok";
 pub const FX: &str = "fx";
+pub const ASIDE: &str = "aside";
 pub const ANTIGRAVITY: &str = "antigravity";
 /// v1 `ProviderDriverKind` of every registry agent; the instance's `acpAgentId` names the agent.
 pub const ACP_REGISTRY: &str = "acpRegistry";

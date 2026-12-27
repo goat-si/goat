@@ -4,13 +4,12 @@ import { localizeHostError } from "../i18n/hostErrors";
 // host-wired machine controls, capability-gated device pairing, and live diagnostics disclosure.
 import { useEffect, useRef, useState } from "react";
 import type { FleetAlert, FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
-import { summarizeFleetHub } from "@goat2/client";
+import { summarizeFleetHub, fleetMachineState, fleetMachineOnline } from "@goat2/client";
 import { V1Boundary } from "../surfaces.ts";
 import { ProviderUpdatesAction } from "../surfaces.settings.ts";
 import { useFleetFeed } from "../fleet/useFleetFeed.ts";
 import { useFleetControlSync, type FleetControlSyncResult } from "../fleet/fleetControlClient.ts";
 import { machineLoadPercent } from "../fleet/hostMetrics";
-import { fleetMachineState, machineOnline } from "../fleet/machineState.ts";
 import { readHostRelayMetadata, shouldShowDeviceRelayWarning, formatRelayBytes } from "../fleet/fleetControlMeta.ts";
 import {
   commandMessage,
@@ -61,7 +60,6 @@ import { CARD_SURFACE, STRIP_SURFACE } from "../cardSurface.ts";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
-export const SETTINGS_MACHINES_PATH = "/settings/machines";
 export type { MachinesSubpage };
 
 const GIB = 2 ** 30;
@@ -317,7 +315,7 @@ function Detail({
   const totalGiB = sample === null ? null : Math.round(sample.memoryTotalBytes / GIB);
   const waitingOnYou = switchedOff || machine.work === undefined ? "—" : String(machine.work.attention);
   const showPeerConnect =
-    !current && live && machineOnline(machine.status) && (machine.sample == null || machine.cached === true);
+    !current && live && fleetMachineOnline(machine.status) && (machine.sample == null || machine.cached === true);
   const openState = useMachineOpenState(current ? null : machine.status.machine.nodeId);
   const openError =
     !current && openState.status === "error"
@@ -366,7 +364,7 @@ function Detail({
             <MachineAvailabilityBadge availability={sample?.availability} />
           </div>
         </div>
-        {!current && live && machineOnline(machine.status) ? (
+        {!current && live && fleetMachineOnline(machine.status) ? (
           <button
             type="button"
             data-machine-new-thread={machine.status.machine.nodeId}
@@ -597,7 +595,7 @@ function MachineList(props: {
   };
   const remoteSubtitle = (m: FleetMachine) => {
     if (!props.live) return webT("common.machinesStatusReconnecting");
-    if (!machineOnline(m.status)) return machineStateText(m, false, true, webT);
+    if (!fleetMachineOnline(m.status)) return machineStateText(m, false, true, webT);
     const counts = formatOnlineCounts(m, webT);
     if (counts !== null) return counts;
     // A remote machine whose route Pen has not named yet has no path; its live sample still counts.
@@ -609,7 +607,7 @@ function MachineList(props: {
 
   const localSubtitle = (m: FleetMachine) => {
     if (!props.live) return webT("common.machinesStatusReconnecting");
-    if (!machineOnline(m.status)) return machineStateText(m, true, true, webT);
+    if (!fleetMachineOnline(m.status)) return machineStateText(m, true, true, webT);
     const tail =
       m.sample == null
         ? webT("settings.machines.reading")

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useAddMachine } from "../fleet/useAddMachine.tsx";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useWebT } from "../i18n/index.ts";
-import { CODE_JOIN_DISMISSED_KEY } from "./CodeJoinGate.tsx";
+import { CODE_JOIN_DISMISSED_KEY } from "./codeJoinEligibility.ts";
 import { WelcomeHubOffer } from "./WelcomeHubOffer.tsx";
 import { ghostButtonStyle, primaryButtonStyle, secondaryButtonStyle } from "./onboardingStyles.ts";
 

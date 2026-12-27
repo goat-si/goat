@@ -1,6 +1,6 @@
 // Track ordered ownership and explicit takeover separately from preview visibility.
 import { create } from "zustand";
-import type { BrowserOwnerEvent } from "../host/client.ts";
+import type { BrowserOwnerEvent } from "@goat2/client";
 
 type Owner = { threadId: string; owner: string; sequence: number };
 type LocalHold = { threadId: string; baseline: number; typing: boolean; personSeen: boolean };

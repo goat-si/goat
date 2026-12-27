@@ -83,7 +83,6 @@ import { MiddleTruncate } from "./ui/middle-truncate";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { BranchPicker } from "./BranchPicker";
 import { stackedThreadToast, toastManager } from "./ui/toast";
-import { noteDraftWorkspacePick } from "../lib/draftWorkspacePicks";
 import "../i18n/groups/composerView.ts";
 
 export interface BranchToolbarBranchSelectorHandle {
@@ -259,7 +258,6 @@ export function BranchToolbarBranchSelector({
       currentWorktreePath: activeWorktreePath,
       effectiveEnvMode,
     });
-    if (!automatic && draftId) noteDraftWorkspacePick(draftId);
     setDraftThreadContext(draftId ?? threadRef, {
       branch,
       worktreePath,

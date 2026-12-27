@@ -1,0 +1,61 @@
+{
+  "$defs": {
+    "ProjectId": {
+      "description": "A project the thread belongs to (card index column).",
+      "type": "string"
+    },
+    "ProjectServerStatus": {
+      "oneOf": [
+        {
+          "enum": [
+            "running"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "starting",
+          "description": "Started, and nothing listens yet.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "Ended on purpose: a stop, the idle limit, or its own successful exit.",
+          "type": "string"
+        },
+        {
+          "const": "crashed",
+          "description": "Ended by itself or for breaking a rule. It stays listed until it is removed or started again.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "What a link to a server needs.",
+  "properties": {
+    "name": {
+      "type": "string"
+    },
+    "projectId": {
+      "$ref": "#/$defs/ProjectId"
+    },
+    "serverId": {
+      "type": "string"
+    },
+    "status": {
+      "$ref": "#/$defs/ProjectServerStatus"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "serverId",
+    "projectId",
+    "name",
+    "url",
+    "status"
+  ],
+  "title": "ProjectServerRef",
+  "type": "object"
+}

@@ -5,7 +5,7 @@ import { useId } from "react";
 import { EdgeLight, isNearBlack } from "./edgeLight.tsx";
 import { MEMBER_BODY_TRANSFORM, memberBody, memberEyes, memberShapeId } from "./memberShapes.ts";
 import { MEMBER_SLEEP } from "./sleepArt.ts";
-import { faceSplitEyeArt } from "./faceArt.ts";
+import { goatBotSplitEyeArt } from "@goat2/client/bot-face-head";
 import { FLAT_MAX_PX, SleepingEyes, StillEyes, StillFace } from "./StillFace.tsx";
 
 const INK = "var(--goat2-bot-face-eyes, #FFFFFF)";
@@ -62,7 +62,7 @@ export function MemberFace({ shape, color, state, size }: {
         </g>
         {state === "sleeping"
           ? <SleepingEyes lids={[leftLid, rightLid]} ink={INK} />
-          : <StillEyes art={faceSplitEyeArt(state, centres)} ink={INK} />}
+          : <StillEyes art={goatBotSplitEyeArt(state, centres)} ink={INK} />}
       </g>
     </StillFace>
   );

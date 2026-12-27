@@ -5,13 +5,14 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { EnvironmentId } from "@goat2/contracts";
-import { goatVizBootstrapHtml, GOAT_VIZ_CSP } from "@goat2/shared/htmlRender";
+import { goatVizBootstrapHtml } from "@goat2/client/runtime/shared/htmlRender";
+import { GOAT_VIZ_CSP } from "@goat2/client/html-render";
 import { GOAT_VIZ_CHART_RUNTIME_JS } from "@goat2/client/viz-chart-runtime";
 import ChatMarkdown from "../../ChatMarkdown.tsx";
 import { ChartJsonCard } from "../ChartJsonCard.tsx";
 import { LiveVisualFrame } from "../LiveVisualFrame.tsx";
 import { __resetWidgetViewportLruForTests } from "../../../timeline/widgetViewportLru.ts";
-import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "~/lib/themePalettes.ts";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "@goat2/client/theme-palettes";
 
 const DEFAULT_PALETTES = { dark: GOAT_DARK_THEME_COLORS, light: GOAT_LIGHT_THEME_COLORS };
 const GOAT_VIZ_BOOTSTRAP_HTML = goatVizBootstrapHtml(DEFAULT_PALETTES);

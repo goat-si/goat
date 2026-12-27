@@ -22,7 +22,7 @@ import { CheckboxMark } from "../components/ui/checkbox";
 import { Kbd } from "../components/ui/kbd";
 import { ChevronLeftIcon, ChevronRightIcon, ShieldIcon } from "../components/solar";
 import { derivePendingUserInputProgress } from "../pendingUserInput";
-import { markdownProseDirection, textDirection } from "../textDirection";
+import { markdownProseDirection, textDirection } from "@goat2/client/text-direction";
 import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
 import { ApprovalIncompleteNote } from "../requests/ApprovalIncompleteNote.tsx";

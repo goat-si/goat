@@ -688,6 +688,10 @@ pub fn validate_phone_client_frame(method: &str, params_json: &str) -> ContractV
                 _ => ok(&["orchestration:read"]),
             }
         }
+        // An owner phone only, which the host checks.
+        "project_server_list" | "project_server_logs" => ok(&["orchestration:read"]),
+        "project_server_action" | "project_server_stop_all" => ok(&["orchestration:operate"]),
+        "project_server_set_keep_running" => ok(&["orchestration:operate", "settings:write"]),
         "proactive_action" => match nested_op(obj, "action") {
             Some("get_status" | "list_briefings" | "list_audit") => ok(&["orchestration:read"]),
             Some(

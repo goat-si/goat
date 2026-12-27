@@ -201,6 +201,7 @@
   "chat.threadNotFound": "Ce fil ne se trouve sur aucune machine ayant répondu",
   "chat.tokenTransitionOne": "{before} → {after} jeton",
   "chat.tokenTransitionOther": "{before} → {after} jetons",
+  "chat.valueDisplayTruncated": "Fin affichée ({size} octets au total). Le début est masqué ; utilisez le bouton de copie pour tout copier.",
   "chat.videoLoadFailed": "La vidéo n'a pas pu être chargée.",
   "chat.videoUnavailable": "Vidéo indisponible",
   "chat.viewCitation": "Afficher le texte cité de l'assistant : {label}",

@@ -342,6 +342,73 @@ async fn a_peer_link_starts_only_after_a_valid_mesh_hello() {
     );
 }
 
+/// Of a peer that offers them this host asks for compressed cards before it subscribes and reads both forms;
+/// a frame that does not decode ends the link. Any other peer is asked for nothing.
+#[tokio::test]
+async fn compressed_cards_are_asked_for_when_offered_and_read() {
+    let mut hello = goat2_host_peer::hello::this_hello();
+    let text_only = Arc::default();
+    assert!(!CardsAsk::of(&hello, &text_only).compressed);
+    hello
+        .capabilities
+        .push(cards_zstd::PEER_CARDS_ZSTD.to_owned());
+    let ask = CardsAsk::of(&hello, &text_only);
+    assert!(ask.compressed);
+
+    let (client, mut server) = ws_pair().await;
+    let mut conn = start_cards_with(client, None, ask).await.unwrap();
+    let first = server.next().await.unwrap().unwrap();
+    assert!(cards_zstd::is_opt_in(first.to_text().unwrap()));
+    let sub = server.next().await.unwrap().unwrap();
+    assert!(sub.to_text().unwrap().contains("subscribe_cards"));
+    let card = |seq| {
+        serde_json::to_string(&HostFrame::CardChanged {
+            sub_id: "mesh-cards".into(),
+            card: Box::new(card("x", seq)),
+        })
+        .unwrap()
+    };
+    let packed = cards_zstd::encode(&card(3)).expect("a card shrinks");
+    for message in [
+        Message::Binary(packed.into()),
+        Message::Text(card(4).into()),
+        Message::Binary(b"junk".as_slice().into()),
+    ] {
+        server.send(message).await.unwrap();
+    }
+    for seq in [3, 4] {
+        match conn.next().await {
+            Some(SourceFrame::Changed(card)) => assert_eq!(card.card_seq, seq),
+            _ => panic!("card {seq} did not arrive"),
+        }
+    }
+    assert!(conn.next().await.is_none());
+    // The same card would not decode again either: the next connection asks for text.
+    assert!(!CardsAsk::of(&hello, &text_only).compressed);
+}
+
+/// Bytes that decompress to something that is no JSON are the same failure.
+#[tokio::test]
+async fn a_compressed_card_that_is_no_json_makes_the_link_ask_for_text() {
+    let (client, mut server) = ws_pair().await;
+    let ask = CardsAsk {
+        compressed: true,
+        ..CardsAsk::default()
+    };
+    let text_only = Arc::clone(&ask.text_only);
+    let mut conn = start_cards_with(client, None, ask).await.unwrap();
+    let whole = serde_json::to_string(&HostFrame::CardChanged {
+        sub_id: "mesh-cards".into(),
+        card: Box::new(card("x", 3)),
+    })
+    .unwrap();
+    let packed = cards_zstd::encode(&whole[..whole.len() - 1]).expect("compressed");
+    server.send(Message::Binary(packed.into())).await.unwrap();
+    let next = tokio::time::timeout(std::time::Duration::from_secs(5), conn.next()).await;
+    assert!(matches!(next, Ok(None)));
+    assert!(text_only.load(std::sync::atomic::Ordering::SeqCst));
+}
+
 /// After the hello: a frame type this build cannot read is skipped (logged once) and the link goes on; a second
 /// mesh_hello ends it.
 #[tokio::test]

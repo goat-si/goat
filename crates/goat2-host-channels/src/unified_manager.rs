@@ -845,13 +845,14 @@ impl UnifiedBotChannelsManager {
             .map_err(map_bridge_err)?;
         self.supervisor
             .sync_connection(p.platform, &res.0.connection_id);
-        self.bridge_http
+        let acknowledged = self
+            .bridge_http
             .ack_oauth(&jwt, &nid, p.platform, handoff, &ack_state)
             .await
-            .map_err(map_bridge_err)?;
-        self.pending_oauth
-            .remove_by_state(&p.state)
-            .map_err(map_bridge_err)?;
+            .and_then(|_| self.pending_oauth.remove_by_state(&p.state));
+        // The managed worker takes the new connection's lease, or retries a failed acknowledgement.
+        self.supervisor.notify_outbox();
+        acknowledged.map_err(map_bridge_err)?;
         Ok(res)
     }
 

@@ -519,15 +519,6 @@
       ]
     },
     {
-      "tsPath": "packages/goat2-client/runtime/shared/dpopCommon.ts",
-      "rustPath": "crates/goat2-client-core/src/cloud_auth/validator.rs",
-      "goldenFixture": null,
-      "intentionalDiffs": [
-        "Rust refuses plain http, credentials and control characters; TypeScript only strips the query and fragment."
-      ],
-      "reason": "The refusals differ, so only the stripped form of a plain https URL is common."
-    },
-    {
       "tsPath": "packages/goat2-client/src/shared/markdownFrontmatter.ts",
       "rustPath": "crates/goat2-client-markdown/src/frontmatter.rs",
       "goldenFixture": "crates/goat2-client-core/tests/fixtures/client-rules.json",

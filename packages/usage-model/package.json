@@ -35,6 +35,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@goat2/client": "workspace:*",
     "@goat2/contracts-rs": "workspace:*",
     "@goat2/contracts": "workspace:*",
     "@goat2/shared": "workspace:*"

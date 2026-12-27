@@ -197,6 +197,11 @@ impl Shared {
                     emit(self, event);
                 }
             }
+            FlavorEvent::ProviderRetry {
+                session_id,
+                failure,
+                retry,
+            } => self.provider_retry(&session_id, failure, retry),
             FlavorEvent::AuthUrl(url) => self.auth_required(Some(url), None),
             FlavorEvent::PromptComplete {
                 session_id,
@@ -603,7 +608,7 @@ impl Shared {
                 } else if let Some(child) = &child {
                     state.subagents.child_update(
                         flavor,
-                        native_children,
+                        native_children || (negotiated_v2 && flavor.child_sessions_are_subagents()),
                         child,
                         update,
                         &mut turn,

@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import {
   ALL_TARGET_KEYS,
   GOAT2_APPLE_TEAM_ID,
+  GOAT2_ASIDE_ACP_BINARY,
   GOAT2_CLI_BINARIES,
   GOAT2_PEN_BINARY,
   GOAT2_PEN_BINARIES,
@@ -69,7 +70,7 @@ async function createFakeAppAndRepo(baseDir: string): Promise<{ appPath: string;
   const binDir = join(resDir, "bin");
   await mkdir(binDir, { recursive: true });
   await writeFile(join(appPath, "Contents", "Info.plist"), "<plist version=\"1.0\"><dict/></plist>");
-  for (const bin of [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, "hc"]) {
+  for (const bin of [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, GOAT2_ASIDE_ACP_BINARY, "hc"]) {
     await writeFile(join(binDir, bin), `#!/bin/sh\necho ${bin}\n`, { mode: 0o755 });
   }
   for (const pen of GOAT2_PEN_BINARIES) await writeFile(join(binDir, pen), "#!/bin/sh\necho pen\n", { mode: 0o755 });
@@ -367,6 +368,7 @@ describe("packageMacRelease", () => {
         assert.ok(capturedMacServerFiles.includes(rel), `macOS server archive lacks ${rel}`);
       }
       assert.ok(capturedMacServerFiles.includes(GOAT2_SANDBOX_BINARY), "macOS server archive lacks the sandbox launcher");
+      assert.ok(capturedMacServerFiles.includes(GOAT2_ASIDE_ACP_BINARY), "macOS server archive lacks aside-acp");
       for (const rel of PRE_SPEECH_WORKER_UPDATER_DARWIN) {
         assert.ok(capturedMacServerFiles.includes(rel), `a host from before the speech worker refuses this update: it lacks ${rel}`);
       }
@@ -383,7 +385,7 @@ describe("packageMacRelease", () => {
         commit: TEST_SHA,
         platform: "darwin",
         arch: "arm64",
-        binaries: [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY],
+        binaries: [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, GOAT2_ASIDE_ACP_BINARY],
       });
 
       // Verify notarytool was called 3 times (app zip, dmg, cli zip) and stapler stapled app + dmg.

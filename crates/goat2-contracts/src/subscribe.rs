@@ -83,6 +83,8 @@ mod client_frame_queue_precompact;
 #[macro_use]
 mod client_frame_cloud_agent;
 #[macro_use]
+mod client_frame_project_servers;
+#[macro_use]
 mod client_frame_board;
 #[macro_use]
 mod client_frame_artifacts;

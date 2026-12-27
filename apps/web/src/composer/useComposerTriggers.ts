@@ -27,11 +27,7 @@ import {
   openComposerStatusSheet,
   type ComposerStatusSnapshot,
 } from "./composerStatusSheet.ts";
-import type {
-  ComposerSkillEntry,
-  ComputerUseTargets,
-  SkillSourceKind,
-} from "./composerCatalogTypes.ts";
+import type { ComposerSkillEntry, ComputerUseTargets, SkillSourceKind } from "@goat2/client";
 import { parseMentionQuery } from "./mentionSections.ts";
 import { isTriggerAtPromptStart } from "./composerSkillSlashSources.ts";
 import { isPinShortcut, togglePinnedSkill, type PinnedSkill } from "./pinnedSkills.ts";

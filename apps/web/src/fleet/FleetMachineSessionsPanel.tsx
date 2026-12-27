@@ -12,7 +12,8 @@ import { renderProviderGlyph } from "../components/chat/ProviderInstanceIcon";
 import { XIcon } from "../components/solar";
 import { formatElapsedDurationLabel, formatRelativeTimeLabel } from "../timestampFormat";
 import { machineLoadPercent } from "./hostMetrics";
-import { fleetMachineState, type Goat2FleetView } from "./fleetAdapter";
+import type { Goat2FleetView } from "./fleetAdapter";
+import { fleetMachineState } from "@goat2/client";
 import { CARD_SURFACE } from "../cardSurface.ts";
 
 const FONT = 'var(--font-sans, -apple-system, BlinkMacSystemFont, "Pretendard Variable", "Pretendard", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif)';

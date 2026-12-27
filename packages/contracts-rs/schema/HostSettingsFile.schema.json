@@ -521,6 +521,34 @@
           },
           "description": "Host-owned Proactive Bot activity memory, morning briefing, and contextual nudge settings."
         },
+        "projectServerIdleMinutes": {
+          "description": "Minutes without use after which a project server is stopped, unless a person keeps it running (1 to 1440, default 30). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 1440,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMaxGlobal": {
+          "description": "How many project servers this machine may run at once (1 to 16, default 8). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMaxPerProject": {
+          "description": "How many servers one project may run at once (1 to 6, default 3). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 6,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMemoryCapMiB": {
+          "description": "Memory one project server may use, in MiB (256 to 6144, default 2048). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 6144,
+          "minimum": 256,
+          "type": "integer"
+        },
         "promptSuggestions": {
           "default": true,
           "description": "Whether the composer offers a predicted next prompt after a run completes (default true;\npersisted in settings.json; the \"composer prompt suggestions\" switch). A person's setting:\nwhen on, the host asks a Claude session for its native suggestion and, for a run a person\nstarted that got none, asks the background text model with the run's last message and\nanswer. Off stops both and clears every shown suggestion.",

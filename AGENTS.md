@@ -259,6 +259,10 @@ none. At most two rounds; round 2 only after a P0/P1; only P0/P1 block, P2/P3 al
 does here that the slice doesn't (v1 `file:line`). Host changes get a post-merge run on the other OS. Features split across
 lanes ship behind a switch until the last piece lands. Details: `docs/lanes/PART1.md` "Fast merge" items 4-7.
 
+**Replacement check (owner 2026-12-27).** When a change replaces or unifies something, every review and the lane's own
+completion gate confirm, and the PR body states, that the replaced symbol or component has **0 production consumers and is
+deleted**. A shadow replacement (below) is a P1 and blocks the merge.
+
 ### Landing speed (owner 2026-12-04)
 
 The landing desk lands every READY branch in one batch train (`scripts/lane-merge.sh --batch`) with one CI run on
@@ -269,27 +273,20 @@ already known red for a recorded reason. Details: `docs/lanes/PART1.md` "Merge v
 
 ### Landing and review (owner 2026-12-07)
 
-- Squash-merge each PR as soon as fast CI and the opt-in jobs below are green on its exact head: `gh pr merge --squash --match-head-commit <head>`. No batch train branches.
+- Squash-merge each PR as soon as its fast CI (`PR Fast Gate` and `UI screenshot`) is green on its exact head: `gh pr merge --squash --match-head-commit <head>`. No batch train branches.
 - Never rebase or force-push a PR branch. On a conflict, merge `goat2` into the branch once, resolve, push, and let fast CI run again.
 - Review locally before the PR opens (Codex `gpt-6.1-terra` at xhigh, at most two rounds, only P0/P1 block). Open one final PR. On an open PR there are no review rounds and no review-fix pushes: CI is the merge gate, not the review. A review by another person is the exception.
-- **Opt-in CI for every touched area, before Ready and before merge (owner 2026-12-13).** `ci:full` 48986820367 found
-  a Clippy error, a catalog schema test, an engine race and a mobile test that the fast PR checks never ran. Before a
-  PR is marked Ready, its author adds the opt-in label for every area it touches and waits until those jobs are green
-  on the exact head: `ci:rust-test` (PR Rust tests: the changed crates), `ci:rust-full` (PR Rust clippy: workspace
-  check and Clippy), `ci:web` (PR Web & Desktop), `ci:mobile` (the full native iOS and Android jobs), `ci:pen` (PR Pen (Go)). A branch without
-  a PR runs the same slices with `gh workflow run ci.yml --ref <branch> -f lane=<rust|web|pen>`. A maintainer
-  who squash-merges by hand checks that those jobs, not only PR Fast Gate, are green on the exact head SHA first.
-  Details: `docs/operations/landing-speed.md` section 0.
-- **Only the labels the diff needs (owner 2026-12-13).** Add exactly the opt-in labels of the areas the PR changes (no
-  `ci:mobile` when `apps/mobile-ios` and `apps/mobile-android` are untouched, no `ci:full` as a shortcut): every extra job holds a shared lidge slot
-  another PR waits for. The jobs are sharded (#5582): `ci:rust-test` runs one job per affected `lane=full` Rust bucket
-  (`core`, `engines`, `host-crates`, `host-lib`, and a `host-it-<i>-of-3` only for changed `goat2-host` integration
-  tests) and `ci:web` four jobs, on lidge for same-repository PRs. The Rust opt-in jobs share their
-  `rust-cache` `shared-key` with `lane=full`: runs on lidge save it, hosted PR runs only read it.
+- **PRs merge on the GitHub-hosted fast checks; no `ci:*` labels (owner 2026-12-27, replaces the opt-in rule of 2026-12-13).**
+  Authors, lanes and reviewers do not add `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:mobile`, `ci:pen` or `ci:full` to a PR. They
+  start slow jobs, mostly on the self-hosted runners, which are kept for releases and the full run of a merge freeze. A label goes
+  on only during such a freeze or when the owner or a maintainer asks for it on that PR.
+- **What the fast checks do not run, the author runs locally.** They never run the Rust tests, Clippy, or the full web and desktop
+  suites. Before the PR opens, run the affected ones on its final head and list each command and result in the PR body, with a
+  `NOT RUN:` line for everything left out. A skipped CI job is not a pass. Details: `docs/operations/landing-speed.md` section 0.
 - Fixing a failing gate on an open PR (a red check, a conflict) is pushed to that PR; it is not a review round.
 - Opus lanes give their subagents Codex `gpt-6.1-terra` at xhigh unless Terra cannot do the job; say why when another model is used.
 - A lane whose machine cannot open PRs pushes its branch and sends READY with branch, head, title and body; the coordinator opens and lands it.
-- The full suite (`lane=full` via `scripts/ci-full.sh <sha>`) is a release-cut and base-recovery gate (owner 2026-12-13): it runs on the `goat2` tip before a release cut, or to find and fix a red base. It never runs per PR, and not continuously between releases while the sharded opt-in jobs cover each merge.
+- The full suite (`lane=full` via `scripts/ci-full.sh <sha>`) is a release-cut and base-recovery gate (owner 2026-12-13): it runs on the `goat2` tip before a release cut, or to find and fix a red base. It never runs per PR, and not continuously between releases.
 
 ### Remote machines (owner 2026-12-07)
 
@@ -343,6 +340,19 @@ can leave the app deleted. Rules for every lane, reviewer and subagent:
 New domain features start in pure-logic crates, with host and app integration at the boundary.
 Done means the capability is reachable through the packaged app and live host, with zero built-but-unwired stubs. Every capability flag has a host-handler test. Keep all three seam suites and `pnpm check:ratchets` green. Do not introduce new god files (multi-thousand-line monoliths); keep new modules cohesive, and do not mechanically split existing ~1,000-line files just to lower line-count ratchets. Default runtime mode stays **`full-access`** across every engine (`docs/DECISIONS.md`).
 
+- **Swap-and-Delete: a replacement means the wiring moves and the old code goes (owner 2026-12-27).** A new component,
+  hook, service or module that replaces or unifies an existing one lands together with both halves, in the same PR: every
+  call site on the real screens and production entry points moves to the new one, and the old implementation, its
+  duplicates and its tests are deleted. No parallel leftovers.
+  - A **shadow replacement** counts as not implemented and is a reason to reject the PR: the new part is called only by its
+    tests, an export exists only for tests, or the old code stays behind although nothing shipped calls it.
+  - Before deleting an unused part, check whether the shipped code lost something it did: a state nobody sets any more, or a
+    translated or safer version that was never wired in. Then wire it; do not delete it. Tests that also cover shipped code
+    move to the shipped module.
+  - Work split across PRs ships behind a switch, and the PR that removes the switch deletes the old path.
+  - Enforced for TypeScript by `ts-unreached-modules` in `scripts/audit-unwired-seams.ts` (part of `pnpm check:ratchets`): it
+    follows imports from the shipped entry points, so a use in a test does not count. Its baseline only goes down. For
+    Rust, Swift and Kotlin the review check above applies.
 - **Client parity pairs:** a file that starts with `// Parity-Pair: <path>` has a counterpart in the other client core (`packages/goat2-client` in TypeScript, `crates/goat2-client-core` in Rust). Change it only together with a review of that counterpart and their shared golden vector in the same PR.
 - The pairs, their vectors and every intended difference are in `scripts/client-parity-pairs.json`; `pnpm check:parity` checks the markers and that a test on each side reads the vectors. `pnpm --filter @goat2/client test` and `cargo test -p goat2-client-core` replay them; CI runs the Rust replay only with the `ci:rust-test` label.
 

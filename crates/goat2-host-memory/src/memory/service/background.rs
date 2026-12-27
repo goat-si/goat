@@ -3,6 +3,44 @@
 
 use super::*;
 
+/// Waits between the attempts of an index refresh that found another writer. Nothing else would repeat it
+/// before the next edit.
+const LOCKED_INDEX_RETRIES: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(5),
+    Duration::from_secs(30),
+];
+
+/// Repeats a refresh that found the index locked. `again` returns None once the retry is not needed any more.
+pub(super) async fn retry_while_index_locked<F>(
+    mut refreshed: Result<(), MemoryError>,
+    mut again: impl FnMut() -> Option<F>,
+) -> Result<(), MemoryError>
+where
+    F: Future<Output = Result<(), MemoryError>>,
+{
+    for wait in LOCKED_INDEX_RETRIES {
+        if !matches!(&refreshed, Err(err) if err.is_index_locked()) {
+            break;
+        }
+        tokio::time::sleep(wait).await;
+        let Some(refresh) = again() else {
+            return Ok(());
+        };
+        refreshed = refresh.await;
+    }
+    refreshed
+}
+
+async fn refresh_after_outside_edit(svc: Arc<MemoryService>) -> Result<(), MemoryError> {
+    if svc.is_memory_pressure_active() {
+        // Under memory pressure, refresh FTS only and leave vectors stale until clear.
+        svc.run_blocking(|s| s.refresh_index()).await.map(drop)
+    } else {
+        svc.rebuild_fts_and_vectors(true).await.map(drop)
+    }
+}
+
 impl MemoryService {
     /// Starts the async post-session episodic extraction queue (idempotent).
     pub fn ensure_extractor_started(self: &Arc<Self>) {
@@ -172,16 +210,24 @@ impl MemoryService {
             current_sem.stale_files.saturating_add(stale_count),
         );
 
-        let svc_clone = Arc::clone(self);
+        // A later edit refreshes every file itself, so only the latest one keeps retrying.
+        let edit = self.outside_edits.fetch_add(1, Ordering::SeqCst) + 1;
+        let svc = Arc::clone(self);
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
             rt.spawn(async move {
-                if svc_clone.is_memory_pressure_active() {
-                    // Under memory pressure, refresh FTS only and leave vectors stale until clear.
-                    let _ = svc_clone.run_blocking(|s| s.rebuild_index()).await;
-                } else {
-                    let _ = svc_clone.rebuild_fts_and_vectors(true).await;
+                let weak = Arc::downgrade(&svc);
+                let refreshed = refresh_after_outside_edit(Arc::clone(&svc)).await;
+                let _ = svc.sync_triggers.send(SyncTrigger::LocalWrite);
+                drop(svc);
+                let refreshed = retry_while_index_locked(refreshed, || {
+                    weak.upgrade()
+                        .filter(|svc| svc.outside_edits.load(Ordering::SeqCst) == edit)
+                        .map(refresh_after_outside_edit)
+                })
+                .await;
+                if let Err(err) = refreshed {
+                    tracing::warn!(target: "goat2_host_memory::memory::service", %err, "memory index refresh after an outside edit failed");
                 }
-                let _ = svc_clone.sync_triggers.send(SyncTrigger::LocalWrite);
             });
         }
         self.mark_status_dirty();
@@ -259,6 +305,7 @@ impl MemoryService {
                 drop(ex);
             }
         }
+        self.outside_edits.fetch_add(1, Ordering::SeqCst);
         self.rebuild_cancel.store(true, Ordering::SeqCst);
         self.model_manager.cancel_download();
         let _ = self.model_manager.unload();
@@ -323,27 +370,16 @@ impl MemoryService {
                 {
                     continue;
                 }
-                let mm = Arc::clone(&svc.model_manager);
-                let store = Arc::clone(&svc.store);
-                let cancel = Arc::clone(&svc.rebuild_cancel);
-                let mm_vec = Arc::clone(&mm);
-                let vec_res = tokio::task::spawn_blocking(move || {
-                    rebuild_vectors_unlocked(&store, &mm_vec, &cancel, true)
-                })
+                let outcome = sync_vectors_in_background(
+                    Arc::clone(&svc.store),
+                    Arc::clone(&svc.model_manager),
+                    Arc::clone(&svc.rebuild_cancel),
+                    "edit",
+                )
                 .await;
-                match vec_res {
-                    Ok(Ok(VectorRebuildOutcome::Superseded)) => {
-                        // Another edit landed while embedding; schedule one follow-up pass.
-                        vec_dirty.notify_one();
-                    }
-                    Ok(Ok(_)) => {}
-                    Ok(Err(err)) => {
-                        mm.record_semantic_failure(&err);
-                        tracing::warn!(target: "goat2_host_memory::memory::service", %err, "background semantic vector sync failed");
-                    }
-                    Err(err) => {
-                        tracing::warn!(target: "goat2_host_memory::memory::service", %err, "background semantic vector sync task failed");
-                    }
+                if outcome == Some(VectorRebuildOutcome::Superseded) {
+                    // Another edit landed while embedding; schedule one follow-up pass.
+                    vec_dirty.notify_one();
                 }
                 svc.mark_status_dirty();
             }

@@ -9,6 +9,9 @@ use super::scripts::{RedactionOpaque, RedactionRect};
 use super::tab::{OpError, TabHandle};
 use super::transport::CdpError;
 use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::time::Duration;
+use tokio::time::Instant;
 
 /// Pages deeper or larger than this are not checked (callers refuse).
 const MAX_DEPTH: usize = 512;
@@ -29,18 +32,20 @@ pub(crate) fn walk(node: &Value, depth: usize, visit: &mut dyn FnMut(&Value) -> 
     if depth > MAX_DEPTH || !visit(node) {
         return false;
     }
-    let children = ["children", "shadowRoots", "pseudoElements"]
-        .iter()
-        .filter_map(|key| node[*key].as_array())
-        .flatten()
+    parts(node).all(|child| walk(child, depth + 1, visit))
+}
+
+/// The nodes right below `node`, its generated texts where they are drawn: ::after behind everything else.
+fn parts(node: &Value) -> impl Iterator<Item = &Value> {
+    let all = |key: &str| node[key].as_array().into_iter().flatten();
+    let is_last = |pseudo: &&Value| pseudo["pseudoType"] == "after";
+    all("pseudoElements")
+        .filter(move |pseudo| !is_last(pseudo))
+        .chain(all("children"))
+        .chain(all("shadowRoots"))
         .chain(node.get("contentDocument"))
-        .chain(node.get("templateContent"));
-    for child in children {
-        if !walk(child, depth + 1, visit) {
-            return false;
-        }
-    }
-    true
+        .chain(node.get("templateContent"))
+        .chain(all("pseudoElements").filter(is_last))
 }
 
 /// The browser's answer to DOM.getContentQuads for a node without layout (it paints nothing).
@@ -90,6 +95,7 @@ pub(crate) fn closed_root_nodes(root: &Value, frames_only: bool) -> Option<Vec<u
     })
 }
 
+/// The same hosts as the desktop's sensitiveOriginHosts.ts (a test compares them).
 const SENSITIVE_HOST_SUFFIXES: &[&str] = &[
     "accounts.google.com",
     "login.microsoftonline.com",
@@ -106,11 +112,15 @@ const SENSITIVE_HOST_SUFFIXES: &[&str] = &[
     "accounts.kakao.com",
     "kauth.kakao.com",
     "stripe.com",
+    "stripe.network",
     "paypal.com",
     "braintreegateway.com",
     "adyen.com",
+    "checkout.com",
     "square.com",
     "squareup.com",
+    "cardinalcommerce.com",
+    "pay.google.com",
     "tosspayments.com",
     "inicis.com",
     "kginicis.com",
@@ -118,6 +128,7 @@ const SENSITIVE_HOST_SUFFIXES: &[&str] = &[
     "kcp.co.kr",
     "danal.co.kr",
     "kakaopay.com",
+    "pay.kakao.com",
     "pay.naver.com",
     "payco.com",
     "iamport.kr",
@@ -298,43 +309,42 @@ fn closed_snapshot_states(
     states
 }
 
-fn matches_observe_query(entry: &Value, query: Option<&Value>) -> bool {
-    let Some(q) = query.and_then(Value::as_object) else {
-        return true;
+/// Whether the snapshot's main document holds a closed shadow root.
+fn has_closed_root(snapshot: &Value) -> bool {
+    let types = &snapshot["documents"][0]["nodes"]["shadowRootType"]["value"];
+    let is_closed = |at: &Value| {
+        let at = at.as_u64().and_then(|at| usize::try_from(at).ok());
+        at.is_some_and(|at| snapshot["strings"][at] == "closed")
     };
-    if let Some(role) = q.get("role").and_then(Value::as_str) {
-        let wanted = role.trim().to_ascii_lowercase();
-        let got = entry["role"].as_str().unwrap_or("").to_ascii_lowercase();
-        if !got.contains(&wanted) {
-            return false;
-        }
-    }
-    if let Some(name) = q.get("name").and_then(Value::as_str) {
-        let wanted = name.trim().to_lowercase();
-        let got = entry["name"].as_str().unwrap_or("").to_lowercase();
-        if !got.contains(&wanted) {
-            return false;
-        }
-    }
-    if let Some(text) = q.get("text").and_then(Value::as_str) {
-        let wanted = text.trim().to_lowercase();
-        let got_text = entry["text"].as_str().unwrap_or("").to_lowercase();
-        let got_name = entry["name"].as_str().unwrap_or("").to_lowercase();
-        if !got_text.contains(&wanted) && !got_name.contains(&wanted) {
-            return false;
-        }
-    }
-    true
+    types
+        .as_array()
+        .is_some_and(|all| all.iter().any(is_closed))
+}
+
+/// Layout pixels per CSS pixel: a snapshot's boxes count the display's scale and the page's zoom. Both sizes are whole
+/// pixels, so the longer one gives the closer ratio.
+fn snapshot_scale(metrics: &Value) -> Option<f64> {
+    let size = |of: &str, side: &str| {
+        let value = metrics[of][side].as_f64();
+        value.filter(|v| v.is_finite() && *v > 0.0)
+    };
+    let side = if size("cssContentSize", "height") >= size("cssContentSize", "width") {
+        "height"
+    } else {
+        "width"
+    };
+    Some(size("contentSize", side)? / size("cssContentSize", side)?)
 }
 
 /// Parses closed shadow roots in `documents[0]` (main frame ONLY — never descending into
 /// `contentDocumentIndex` or subframe documents) from a `DOMSnapshot.captureSnapshot` reply.
+/// Boxes come out in CSS pixels of the viewport, like observe.js reports them; `scale` is [snapshot_scale].
 /// Returns `Err(())` to fail closed on malformed snapshots, excessive depth/hosts/nodes.
 pub(crate) fn parse_closed_shadow_snapshot(
     snapshot: &Value,
     page_url: &str,
     blocked_hosts: &[String],
-    query: Option<&Value>,
+    scale: f64,
 ) -> Result<ClosedShadowObserveResult, ()> {
     let strings = snapshot["strings"].as_array().ok_or(())?;
     let documents = snapshot["documents"].as_array().ok_or(())?;
@@ -490,6 +500,8 @@ pub(crate) fn parse_closed_shadow_snapshot(
             .map(|s_idx| snapshot_str(strings, Some(s_idx)))
             .unwrap_or("")
     };
+    let scrolled = |axis: &str| doc0[axis].as_f64().filter(|v| v.is_finite()).unwrap_or(0.0);
+    let (scroll_x, scroll_y) = (scrolled("scrollOffsetX"), scrolled("scrollOffsetY"));
     let bounds_at = |node: usize| -> Option<Value> {
         let at = *layout_of.get(&node)?;
         let box_arr = bounds_arr?.get(at)?.as_array()?;
@@ -506,10 +518,10 @@ pub(crate) fn parse_closed_shadow_snapshot(
             return None;
         }
         Some(json!({
-            "x": x.round(),
-            "y": y.round(),
-            "width": w.round(),
-            "height": h.round(),
+            "x": ((x - scroll_x) / scale).round(),
+            "y": ((y - scroll_y) / scale).round(),
+            "width": (w / scale).round(),
+            "height": (h / scale).round(),
         }))
     };
     let text_of_node = |node: usize| -> String {
@@ -768,7 +780,7 @@ pub(crate) fn parse_closed_shadow_snapshot(
         field_label_texts.insert(i, labels);
     }
 
-    // Pass 3: emit visible closed-shadow elements (deduplicated, offset-applied, query-filtered).
+    // Pass 3: emit visible closed-shadow elements (deduplicated, offset-applied).
     let mut elements = Vec::new();
     let mut admitted_backend_ids = Vec::new();
     let mut seen_bids = std::collections::HashSet::new();
@@ -974,10 +986,8 @@ pub(crate) fn parse_closed_shadow_snapshot(
         if let Some(bounds) = bounds_at(i) {
             entry["bounds"] = bounds;
         }
-        if matches_observe_query(&entry, query) {
-            elements.push(entry);
-            admitted_backend_ids.push(raw_bid);
-        }
+        elements.push(entry);
+        admitted_backend_ids.push(raw_bid);
     }
 
     Ok(ClosedShadowObserveResult {
@@ -1079,11 +1089,7 @@ pub(crate) async fn closed_shadow_node_center(
         .and_then(Value::as_array)
         .ok_or(OpError::Failed)?;
     let pts: Vec<f64> = first.iter().filter_map(Value::as_f64).collect();
-    let rect = quad_rect(&pts).ok_or(OpError::Failed)?;
-    Ok((
-        (rect.x + rect.width / 2.0).round(),
-        (rect.y + rect.height / 2.0).round(),
-    ))
+    quad_center(&pts).ok_or(OpError::Failed)
 }
 
 /// Raw CDP closed shadow DOM observation for `direct_cdp` via `DOMSnapshot.captureSnapshot`:
@@ -1095,7 +1101,6 @@ pub(crate) async fn closed_shadow_node_center(
 pub(crate) async fn closed_shadow_observe_elements(
     handle: &TabHandle,
     url: &str,
-    query: Option<&Value>,
 ) -> Result<ClosedShadowObserveResult, OpError> {
     let snapshot = handle
         .cdp(
@@ -1106,11 +1111,26 @@ pub(crate) async fn closed_shadow_observe_elements(
             }),
         )
         .await?;
+    if !has_closed_root(&snapshot) {
+        return Ok(ClosedShadowObserveResult::default());
+    }
+    let metrics = handle.cdp("Page.getLayoutMetrics", json!({})).await?;
+    let scale = snapshot_scale(&metrics).ok_or(OpError::Failed)?;
     let policy = (handle.browser.policy)();
-    parse_closed_shadow_snapshot(&snapshot, url, &policy.blocked_hosts, query)
+    parse_closed_shadow_snapshot(&snapshot, url, &policy.blocked_hosts, scale)
         .map_err(|()| OpError::Failed)
 }
 
+/// The middle of a quad, wherever it lies: cutting it at the viewport's edge first would move the point.
+fn quad_center(quad: &[f64]) -> Option<(f64, f64)> {
+    if quad.len() != 8 || quad.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    let middle = |from: usize| (quad.iter().skip(from).step_by(2).sum::<f64>() / 4.0).round();
+    Some((middle(0), middle(1)))
+}
+
+/// The box around a quad, cut at the viewport's top left edges: a mask's rectangle.
 fn quad_rect(quad: &[f64]) -> Option<RedactionRect> {
     if quad.len() != 8 || quad.iter().any(|v| !v.is_finite()) {
         return None;
@@ -1219,6 +1239,60 @@ pub(crate) fn strings(root: &Value, limit: usize) -> Option<(String, String)> {
     collect_strings(root, limit, usize::MAX).map(|(text, attrs, _)| (text, attrs))
 }
 
+/// A pseudo-element without a box of its own (display: contents, or nothing of it is drawn).
+pub(crate) struct Boxless {
+    node: i64,
+    /// The elements above it that have no box either, outermost first.
+    above: Vec<i64>,
+}
+
+/// The pseudo-elements of `root` in document order: the backend id of one that `has_box`, else what is needed to read
+/// it by itself. None when the tree is too deep or a node has no id.
+pub(crate) fn pseudo_elements(
+    root: &Value,
+    has_box: &dyn Fn(i64) -> bool,
+) -> Option<Vec<Result<i64, Boxless>>> {
+    fn collect(
+        node: &Value,
+        depth: usize,
+        has_box: &dyn Fn(i64) -> bool,
+        above: &mut Vec<i64>,
+        found: &mut Vec<Result<i64, Boxless>>,
+    ) -> Option<()> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let boxed = node["backendNodeId"].as_i64().filter(|id| has_box(*id));
+        let is_pseudo = node.get("pseudoType").is_some();
+        if is_pseudo {
+            found.push(match boxed {
+                Some(id) => Ok(id),
+                None => Err(Boxless {
+                    node: node["nodeId"].as_i64()?,
+                    above: above.clone(),
+                }),
+            });
+        }
+        let hides = !is_pseudo && boxed.is_none() && node["nodeType"].as_u64() == Some(1);
+        if hides {
+            above.push(node["nodeId"].as_i64()?);
+        }
+        for child in parts(node) {
+            collect(child, depth + 1, has_box, above, found)?;
+        }
+        if hides {
+            above.pop();
+        }
+        Some(())
+    }
+    let mut found = Vec::new();
+    collect(root, 0, has_box, &mut Vec::new(), &mut found)?;
+    Some(found)
+}
+
+/// How long turning the style reads off again may take.
+const STYLES_OFF_BUDGET: Duration = Duration::from_secs(5);
+
 /// The computed `content` of each pseudo-element (under the media emulated now), appended to
 /// `out`; false when any cannot be read.
 pub(crate) async fn generated_content(
@@ -1226,30 +1300,81 @@ pub(crate) async fn generated_content(
     pseudos: &[i64],
     out: &mut String,
 ) -> bool {
-    if handle.cdp("DOM.enable", json!({})).await.is_err()
-        || handle.cdp("CSS.enable", json!({})).await.is_err()
-    {
+    let alone: Vec<Boxless> = pseudos
+        .iter()
+        .map(|&node| Boxless {
+            node,
+            above: Vec::new(),
+        })
+        .collect();
+    let Some(contents) = boxless_content(handle, &alone).await else {
         return false;
-    }
-    for id in pseudos {
-        let Ok(style) = handle
-            .cdp("CSS.getComputedStyleForNode", json!({"nodeId": id}))
-            .await
-        else {
-            return false;
-        };
-        let content = style["computedStyle"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|p| p["name"] == "content")
-            .and_then(|p| p["value"].as_str());
-        if let Some(content) = content {
-            out.push('\n');
-            out.push_str(&css_content_text(content));
-        }
+    };
+    for content in contents.into_iter().flatten() {
+        out.push('\n');
+        out.push_str(&content);
     }
     true
+}
+
+/// The text each of `pseudos` adds, None for one that is not drawn or adds none; None when any cannot be read. All of
+/// them are read while styles are on once, and styles never stay on: the browser tracks every style sheet for them.
+pub(crate) async fn boxless_content(
+    handle: &TabHandle,
+    pseudos: &[Boxless],
+) -> Option<Vec<Option<String>>> {
+    let read = read_boxless(handle, pseudos).await;
+    let until = Instant::now() + STYLES_OFF_BUDGET;
+    let _ = handle
+        .browser
+        .call_target(&handle.target(), "CSS.disable", json!({}), until)
+        .await;
+    read
+}
+
+async fn read_boxless(handle: &TabHandle, pseudos: &[Boxless]) -> Option<Vec<Option<String>>> {
+    handle.cdp("DOM.enable", json!({})).await.ok()?;
+    handle.cdp("CSS.enable", json!({})).await.ok()?;
+    let mut reads = 0;
+    let mut computed = async |node: i64, name: &str| {
+        reads += 1;
+        if reads > MAX_PSEUDO {
+            return None;
+        }
+        let style = handle
+            .cdp("CSS.getComputedStyleForNode", json!({"nodeId": node}))
+            .await
+            .ok()?;
+        let all = style["computedStyle"].as_array().into_iter().flatten();
+        let mut value = all.filter(|p| p["name"] == name).map(|p| &p["value"]);
+        Some(value.next().and_then(Value::as_str).map(str::to_owned))
+    };
+    let mut undisplayed: HashMap<i64, bool> = HashMap::new();
+    let mut out = Vec::with_capacity(pseudos.len());
+    for pseudo in pseudos {
+        let mut drawn = true;
+        for node in &pseudo.above {
+            let off = match undisplayed.get(node) {
+                Some(off) => *off,
+                None => {
+                    let off = computed(*node, "display").await?.as_deref() == Some("none");
+                    undisplayed.insert(*node, off);
+                    off
+                }
+            };
+            if off {
+                drawn = false;
+                break;
+            }
+        }
+        let content = if drawn {
+            computed(pseudo.node, "content").await?
+        } else {
+            None
+        };
+        out.push(content.map(|content| css_content_text(&content)));
+    }
+    Some(out)
 }
 
 /// The text a computed content value prints: its quoted strings decoded and joined (CSS escapes

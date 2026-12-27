@@ -19,6 +19,9 @@ pub enum PhoneFramePolicy {
     LocalUiOnly,
 }
 
+#[path = "phone_policy_temporary_web.rs"]
+mod temporary_web;
+pub use temporary_web::temporary_web_frame_allowed;
 #[path = "phone_policy_artifacts.rs"]
 mod artifacts;
 use artifacts::artifact_policy;
@@ -629,6 +632,10 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
             keep_awake_while_agents_work,
             keep_awake_display,
             artifact_storage_limit_gib,
+            project_server_idle_minutes,
+            project_server_max_per_project,
+            project_server_max_global,
+            project_server_memory_cap_mib,
             hub_standby_replication,
             hub_standby_machines,
             lan_connections,
@@ -710,6 +717,10 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
                 && keep_awake_while_agents_work.is_none()
                 && keep_awake_display.is_none()
                 && artifact_storage_limit_gib.is_none()
+                && project_server_idle_minutes.is_none()
+                && project_server_max_per_project.is_none()
+                && project_server_max_global.is_none()
+                && project_server_memory_cap_mib.is_none()
                 && hub_standby_replication.is_none()
                 && hub_standby_machines.is_none()
                 && lan_connections.is_none()
@@ -775,6 +786,18 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         }
         // Names of 1Password accounts, never a value.
         ClientFrame::SecretProviders { .. } => PhoneFramePolicy::OwnerScopes(&["settings:write"]),
+
+        // Servers of projects: the person does from the own phone what the window can do. Output and commands can name
+        // anything, so a temporary web session gets none of them. Keeping one running is a setting as well.
+        ClientFrame::ProjectServerList { .. } | ClientFrame::ProjectServerLogs { .. } => {
+            PhoneFramePolicy::OwnerScopes(&["orchestration:read"])
+        }
+        ClientFrame::ProjectServerAction { .. } | ClientFrame::ProjectServerStopAll { .. } => {
+            PhoneFramePolicy::OwnerScopes(&["orchestration:operate"])
+        }
+        ClientFrame::ProjectServerSetKeepRunning { .. } => {
+            PhoneFramePolicy::OwnerScopes(&["orchestration:operate", "settings:write"])
+        }
 
         // LocalUiOnly: explicit product & security boundaries preserved from existing policy.
         // - Desktop screen relay
@@ -954,31 +977,6 @@ pub fn phone_frame_allowed_for_grant<S: AsRef<str>>(
 /// (`AUTH_STANDARD_CLIENT_SCOPES`).
 pub fn phone_frame_allowed(frame: &ClientFrame) -> bool {
     phone_frame_allowed_for_scopes(frame, goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES)
-}
-
-/// Checks whether `frame` is authorized for an ephemeral QR-approved temporary web session
-/// (`PhoneTrustLevel::TemporaryWeb`).
-///
-/// Enforces BOTH the strict read-only scope ceiling (`TEMPORARY_WEB_SESSION_SCOPES`: zero
-/// `orchestration:operate`, zero `settings:write`, zero `terminal:*`, zero `filesystem:write`,
-/// zero `source-control:write`, zero `memory:write`) AND an explicit deny-list for sensitive
-/// host-inspection read frames (`SubscribePreviewFrames`, `ComputerUsePermissions`,
-/// `ListComputerUseApps`, `ListDesktopApps`).
-pub fn temporary_web_frame_allowed(frame: &ClientFrame) -> bool {
-    if matches!(
-        frame,
-        ClientFrame::SubscribePreviewFrames { .. }
-            | ClientFrame::ComputerUsePermissions { .. }
-            | ClientFrame::ListComputerUseApps { .. }
-            | ClientFrame::ListDesktopApps { .. }
-    ) {
-        return false;
-    }
-    phone_frame_allowed_for_grant(
-        frame,
-        goat2_contracts::PhoneTrustLevel::TemporaryWeb,
-        goat2_contracts::TEMPORARY_WEB_SESSION_SCOPES,
-    )
 }
 
 #[cfg(test)]

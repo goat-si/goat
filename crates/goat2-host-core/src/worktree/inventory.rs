@@ -63,28 +63,6 @@ pub fn host_context(host: &crate::core::Host) -> Result<InventoryContext, Invent
     })
 }
 
-/// `worktree.inventory` for this host: every worktree of `repo` (or of every project).
-pub async fn host_inventory(
-    host: &crate::core::Host,
-    repo: Option<&Path>,
-) -> Result<Vec<InventoryEntry>, InventoryError> {
-    let ctx = host_context(host)?;
-    Ok(scan(&Git::default(), &ctx, repo)
-        .await?
-        .into_iter()
-        .map(|f| f.entry)
-        .collect())
-}
-
-/// `worktree.cleanup {dryRun: true}` for this host.
-pub async fn host_cleanup_preview(
-    host: &crate::core::Host,
-    repo: Option<&Path>,
-) -> Result<CleanupPreview, InventoryError> {
-    let ctx = host_context(host)?;
-    cleanup_preview(&Git::default(), &ctx, repo).await
-}
-
 /// `list_worktrees` (C5-39) for this host: every worktree of `repo` (or of every project) as UI
 /// rows, plus the snapshot ledger. A path that the row type cannot carry unchanged (over 4096 UTF-16
 /// units, or with leading/trailing whitespace that ProjectText would trim) is left out and

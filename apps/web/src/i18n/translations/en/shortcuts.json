@@ -8,6 +8,7 @@
   "shortcuts.help.builtin.focusPane": "Focus the pane beside this one",
   "shortcuts.help.builtin.forceReload": "Force reload",
   "shortcuts.help.builtin.newLine": "Insert new line",
+  "shortcuts.help.builtin.panelZoom": "Zoom the focused browser or artifact tab",
   "shortcuts.help.builtin.reload": "Reload",
   "shortcuts.help.builtin.resetZoom": "Actual size",
   "shortcuts.help.builtin.sendPrompt": "Send prompt",

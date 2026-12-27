@@ -2,7 +2,7 @@
 // thread log (the same lines the v1 timeline renders), so Copy, Reply and the document viewer use the answer's own
 // Markdown, never text scraped back out of the rendered page.
 import { stripInlineMarks } from "@goat2/client/inline-mark-text";
-import { goatBotPreviewText, previewPrefix } from "@goat2/client/goat-bot-preview-text";
+import { goatBotPreviewText } from "@goat2/client/goat-bot-preview-text";
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import type { LogLine } from "../host/wire.ts";
 import {
@@ -64,10 +64,6 @@ export function botAnswers(lines: readonly LogLine[] | undefined, resultSeed?: B
 export function answerFor(answers: readonly BotAnswer[], rowMessageId: string | undefined): BotAnswer | undefined {
   if (!rowMessageId) return undefined;
   return answers.find((answer) => answer.ids.includes(rowMessageId));
-}
-
-function truncate(text: string, max: number): string {
-  return text.length <= max ? text : previewPrefix(text, max).trimEnd() + "…";
 }
 
 /** Long bubbles (plain, lists, code or headings) fold in-place with "Show more". */

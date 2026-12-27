@@ -94,6 +94,7 @@ import ns_prWatch from "./pt-BR/prWatch.json";
 import ns_preview from "./pt-BR/preview.json";
 import ns_previewSessions from "./pt-BR/previewSessions.json";
 import ns_projectMove from "./pt-BR/projectMove.json";
+import ns_projectServers from "./pt-BR/projectServers.json";
 import ns_proofTimeline from "./pt-BR/proofTimeline.json";
 import ns_providerSetup from "./pt-BR/providerSetup.json";
 import ns_providers from "./pt-BR/providers.json";
@@ -118,7 +119,6 @@ import ns_rail_hostPressureAgents from "./pt-BR/rail.hostPressureAgents.json";
 import ns_relay from "./pt-BR/relay.json";
 import ns_remote from "./pt-BR/remote.json";
 import ns_remoteVault from "./pt-BR/remoteVault.json";
-import ns_residency from "./pt-BR/residency.json";
 import ns_rightPanel from "./pt-BR/rightPanel.json";
 import ns_rollback from "./pt-BR/rollback.json";
 import ns_routines from "./pt-BR/routines.json";
@@ -194,6 +194,7 @@ import ns_voiceModels from "./pt-BR/voiceModels.json";
 import ns_welcome from "./pt-BR/welcome.json";
 import ns_workLabels from "./pt-BR/workLabels.json";
 import ns_workerSteps from "./pt-BR/workerSteps.json";
+import ns_workflow from "./pt-BR/workflow.json";
 import ns_workspace from "./pt-BR/workspace.json";
 import ns_worktree from "./pt-BR/worktree.json";
 
@@ -292,6 +293,7 @@ const catalog = {
   ...ns_preview,
   ...ns_previewSessions,
   ...ns_projectMove,
+  ...ns_projectServers,
   ...ns_proofTimeline,
   ...ns_providerSetup,
   ...ns_providers,
@@ -316,7 +318,6 @@ const catalog = {
   ...ns_relay,
   ...ns_remote,
   ...ns_remoteVault,
-  ...ns_residency,
   ...ns_rightPanel,
   ...ns_rollback,
   ...ns_routines,
@@ -392,6 +393,7 @@ const catalog = {
   ...ns_welcome,
   ...ns_workLabels,
   ...ns_workerSteps,
+  ...ns_workflow,
   ...ns_workspace,
   ...ns_worktree,
 };

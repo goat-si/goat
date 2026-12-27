@@ -10,7 +10,7 @@ import {
   RunId,
   type OrchestrationV2ProjectedTurnItem,
 } from "@goat2/contracts";
-import { workspaceRelativeFilePath } from "../workspaceRelativePath";
+import { workspaceRelativeFilePath } from "@goat2/client/path";
 import type { TurnCheckpoint } from "../host/wire.ts";
 import type { TurnDiffSummary } from "../types.ts";
 import type { Goat2RunSummary } from "./projectThread.ts";

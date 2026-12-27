@@ -1,20 +1,20 @@
 import { markMotionDelta, StreamingWordReveal } from "~/motion/index";
 import { selectInlineCode } from "./chat/selectInlineCode";
 import { isElectronRenderer } from "../electronEnv";
-import { resolveWorkspaceFilePath } from "@goat2/shared/path";
+import { resolveWorkspaceFilePath } from "@goat2/client/path";
 import { GITHUB_ALERT_PRESENTATIONS } from "./chat/markdownAlertPresentations";
 import "./chat/recessedPrecisionChat.css";
 import { orderedListGutterStyle } from "./chat/orderedListGutterStyle";
-import { buildFileLinkParentSuffixByPath, fileLinkLabel } from "@goat2/shared/fileLinks";
+import { buildFileLinkParentSuffixByPath, fileLinkLabel } from "@goat2/client/file-links";
 import {
   isWindowsDrivePathHref,
   normalizeMarkdownLinkDestination,
   extractInlineCodeSpans,
   extractMarkdownLinkHrefs,
   inlineCodeFilePathCandidate,
-} from "@goat2/shared/markdownLinks";
+} from "@goat2/client/markdown-links";
 import { taskListMarkerOffset } from "@goat2/shared/markdownTaskList";
-import { isHostPath, workspaceRelativeFilePath } from "@goat2/shared/path";
+import { isHostPath, workspaceRelativeFilePath } from "@goat2/client/path";
 import { usePullRequestLinking } from "~/hooks/usePullRequestLinking";
 import {
   AuthFilesystemReadScope,
@@ -45,8 +45,8 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "~/lib/atomCommands.ts";
-import type { CodexArtifactTemplate } from "@goat2/shared/codexArtifactTemplates";
-import { mediaKindFromPath, mediaMimeTypeFromExtension } from "@goat2/shared/mediaPreview";
+import type { CodexArtifactTemplate } from "@goat2/client/codex-artifact-templates";
+import { mediaKindFromPath, mediaMimeTypeFromExtension } from "@goat2/client/media-preview";
 import { InlineAudioPreview } from "./files/InlineAudioPreview";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
@@ -72,19 +72,19 @@ import { createIncrementalMarkdownPlugin } from "../markdown-incremental";
 import type { Pluggable, PluggableList } from "unified";
 import { defaultUrlTransform } from "react-markdown";
 import { CodexArtifactTemplateCard } from "./chat/CodexArtifactTemplateCard";
-import { parseAssistantCitationHref } from "@goat2/shared/assistantCitations";
-import { parseComposerContextHref } from "@goat2/shared/composerContextReferences";
+import { parseAssistantCitationHref } from "@goat2/client/runtime/shared/assistantCitations";
+import { parseComposerContextHref } from "../lib/composerContext/composerContextReferences.ts";
 import { parseThreadLinkHref } from "~/lib/threadLinks.ts";
 import { AssistantCitationEmbed } from "./chat/AssistantCitationChip";
 import { MarkdownThreadLink } from "./chat/MarkdownThreadLink";
 import { MarkdownArtifactLink } from "../artifacts/MarkdownArtifactLink";
-import { parseArtifactLinkHref } from "@goat2/shared/artifactLinks";
+import { parseArtifactLinkHref } from "@goat2/client/runtime/shared/artifactLinks";
 import { mathKind } from "@goat2/shared/markdownMath";
 import remarkMath from "remark-math";
 import {
   artifactTemplateFromHastProperties,
   renderCodexInlineDirectivesAsMarkdown,
-} from "@goat2/shared/codexMarkdownDirectives";
+} from "../lib/markdown/codexMarkdownDirectives.ts";
 import { renderSkillInlineMarkdownChildren } from "./chat/SkillInlineText";
 import { MarkdownMath } from "./chat/MarkdownMath";
 import {
@@ -123,7 +123,7 @@ import {
 } from "../markdown-links";
 import { markdownFileEditorTarget, resolveMarkdownFileHostPath } from "../markdownFileHostPath";
 import { normalizeMarkdownLinkHrefKey } from "./chatMarkdownLinkHref";
-import { isMarkdownFileLinkLabel } from "@goat2/shared/markdownLinks";
+import { isMarkdownFileLinkLabel } from "@goat2/client/markdown-links";
 import { contextMenuForEvent, openContextMenuFromKeyboard } from "../contextMenuSource";
 import { cn } from "../lib/utils";
 import { resolveRemoteOpenState, useRemoteOpenResolution } from "../remoteOpen";
@@ -172,7 +172,7 @@ import { resolveLinkTarget } from "../browser/browserLinkTarget";
 import { PullRequestLinkPreview } from "./pullRequest/PullRequestLinkPreview";
 import { IssueLinkPreview, resolveIssuePreviewTarget } from "./issue/IssueLinkPreview";
 import { MarkdownCodeBlock, SuspenseShikiCodeBlock } from "./chat/MarkdownCodeBlock";
-import { loadMarkdownHtmlParser } from "@goat2/shared/markdownHtmlParser";
+import { loadMarkdownHtmlParser } from "../lib/markdown/markdownHtmlParser.ts";
 import { createMarkdownRenderer } from "./chat/markdownRenderer";
 import { renderMarkdownWithParser, useMarkdownHtmlParserState } from "../timeline/markdownHtmlParserState";
 import {
@@ -228,7 +228,7 @@ import { canUseMarkdownFileShellActions } from "./chat/MarkdownFileLink.logic";
 import { handleMarkdownFragmentClick, rehypeHeadingIds } from "./chat/markdownFragments";
 import { startMarkTheme } from "../appearance/markTheme.ts";
 import { rehypeMarkBlocks } from "../appearance/markBlocks.ts";
-import { holdBackIncompleteMark } from "@goat2/shared/inlineMarks";
+import { holdBackIncompleteMark } from "../lib/markdown/inlineMarks.ts";
 import { rehypeInProgressTaskList, rehypeTextDirection } from "./chat/markdownTextDirection";
 import {
   hastHasImage,

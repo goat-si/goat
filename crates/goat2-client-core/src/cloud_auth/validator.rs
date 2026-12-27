@@ -1,4 +1,3 @@
-// Parity-Pair: packages/goat2-client/runtime/shared/dpopCommon.ts
 //! Strict origin, URL, JWK, base64url, OAuth callback, and secret-material validators (`M1-B`).
 
 use crate::cloud_auth::types::{

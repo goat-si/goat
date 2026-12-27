@@ -15,7 +15,7 @@ import {
   type ResolvedKeybindingsConfig,
   type ScopedThreadRef,
 } from "@goat2/contracts";
-import { filePreviewDelimiter } from "@goat2/shared/delimitedPreview";
+import { filePreviewDelimiter } from "@goat2/client/delimited-preview";
 import { AuthFilesystemWriteScope } from "@goat2/contracts";
 import {
   isWorkspaceAudioPreviewPath,
@@ -24,7 +24,7 @@ import {
   isWorkspaceVideoPreviewPath,
   officePreviewKind,
   binaryPreviewKind,
-} from "@goat2/shared/filePreview";
+} from "@goat2/client/file-preview";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { Atom } from "effect/reactivity";
 import {
@@ -74,8 +74,8 @@ import { resolveDiffThemeName } from "~/lib/diffRendering";
 import { PREFERRED_HIGHLIGHTER } from "~/lib/syntaxHighlighting";
 import { cn } from "~/lib/utils";
 import type { ChatFileAttachment } from "~/types";
-import { isHostPath } from "@goat2/shared/path";
-import { resolvePathLinkTarget } from "@goat2/shared/fileLinks";
+import { isHostPath } from "@goat2/client/path";
+import { resolvePathLinkTarget } from "@goat2/client/file-links";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { stackedThreadToast, toastManager } from "~/components/ui/toast";
 import { type DraftId, useComposerDraftStore } from "~/composerDraftStore";

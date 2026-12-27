@@ -10,12 +10,10 @@ import {
   getThemeColorsForAppearance,
   type ThemeAppearance,
   type ThemeDefinition,
-} from "@goat2/client/theme-palettes";
-import {
   BUILT_IN_THEMES,
   GOAT_DARK_THEME_COLORS,
   GOAT_LIGHT_THEME_COLORS,
-} from "./lib/themePaletteColors.ts";
+} from "@goat2/client/theme-palettes";
 import { THEME_CSS_MAX_LENGTH } from "@goat2/contracts";
 import { readThemeExtras, type ThemeExtras } from "./appearance/themeExtras.ts";
 import { __resetThemeCssForTests, syncThemeCss } from "./themeCss.ts";

@@ -45,16 +45,6 @@ export function useThreadWorkspaceStatus(
   return query;
 }
 
-export function workspaceUnavailable(
-  state: string | undefined,
-  worktreePath: string | null,
-  cwd: string | null,
-) {
-  return (
-    worktreePath !== null && worktreePath === cwd && (state === "cleaned" || state === "missing")
-  );
-}
-
 /** Changes with the thread's items while the worktree needs attention; null once it is healthy. */
 function workspaceItemRefreshKey(needsAttention: boolean, itemCount: number | null) {
   return needsAttention && itemCount !== null ? String(itemCount) : null;

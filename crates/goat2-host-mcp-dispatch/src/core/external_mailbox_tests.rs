@@ -87,6 +87,7 @@ async fn make_test_host() -> (Host, tempfile::TempDir) {
         binary_path: None,
         status: ServerProviderState::Ready,
         auth: ServerProviderAuth::with_status(ServerProviderAuthStatus::Authenticated),
+        provider_sources: None,
         models: vec![
             serde_json::from_value::<ServerProviderModel>(json!({
                 "slug": "gpt-6.1-terra", "name": "gpt-6.1-terra", "isCustom": false,

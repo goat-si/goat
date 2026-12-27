@@ -1,6 +1,6 @@
 // threadSearchOccurrences.ts: GOAT 1's cases (packages/shared/src/threadSearch.test.ts, as counts), more folding
 // edges, and a seeded parity sweep against GOAT 1's countThreadSearchOccurrences.
-import * as v1 from "@goat2/shared/threadSearch";
+import * as v1 from "@goat2/client/thread-search";
 import { describe, expect, it } from "vitest";
 import { countThreadSearchOccurrences } from "./threadSearchOccurrences";
 

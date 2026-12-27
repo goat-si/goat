@@ -161,6 +161,21 @@ const PDF_HOST_TAGS: ReadonlySet<string> = new Set(["EMBED", "OBJECT", "IFRAME"]
 
 const px = (value: string): number => finiteOr0(Number.parseFloat(value));
 
+/** The part of the root document that is in sight, in its own pixels. */
+type VisibleArea = { readonly width: number; readonly height: number; readonly scrollX: number; readonly scrollY: number };
+/** No box is in it. */
+const NOTHING_VISIBLE: VisibleArea = { width: 1, height: 1, scrollX: Infinity, scrollY: Infinity };
+/** What is in sight of an iframe's document: the part of the iframe's box that is. */
+const visibleWithin = (area: VisibleArea | undefined, box: Rect | undefined): VisibleArea | undefined => {
+  if (!area || !box) return area;
+  const scrollX = Math.max(area.scrollX, box.x), scrollY = Math.max(area.scrollY, box.y);
+  const width = Math.min(area.scrollX + area.width, box.x + box.width) - scrollX;
+  const height = Math.min(area.scrollY + area.height, box.y + box.height) - scrollY;
+  return width > 0 && height > 0 ? { width, height, scrollX, scrollY } : NOTHING_VISIBLE;
+};
+/** A longer name is cut before it reaches the agent (Observation.ts maxNameChars), so its text is kept. */
+const MAX_NAME_STANDING_FOR_TEXT = 1024;
+
 const CHROMIUM_PDF_VIEWER_EXTENSION_PREFIX = "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/";
 
 const hasChromiumPdfViewerChildFrame = (node: FrameTreeNode): boolean =>
@@ -293,8 +308,8 @@ export function buildObservationDraft(input: {
     else elements.push(element);
   };
 
-  /** shift: from this document's own coordinates (the snapshot's) to the root document's. */
-  const walkDocument = (documentIndex: number, shift: ScrollOffset): void => {
+  /** shift: from this document's own coordinates (the snapshot's) to the root document's. docViewport: what is in sight of it. */
+  const walkDocument = (documentIndex: number, shift: ScrollOffset, docViewport: VisibleArea | undefined): void => {
     const doc = snapshot.documents[documentIndex];
     if (!doc) return;
     const frameId = str(doc.frameId);
@@ -406,15 +421,6 @@ export function buildObservationDraft(input: {
         backgroundColor: 7,
       },
     });
-    const docViewport =
-      documentIndex === 0 && input.viewport !== undefined && input.viewport.width > 0 && input.viewport.height > 0
-        ? {
-            width: input.viewport.width,
-            height: input.viewport.height,
-            scrollX: typeof doc.scrollOffsetX === "number" && Number.isFinite(doc.scrollOffsetX) ? doc.scrollOffsetX : 0,
-            scrollY: typeof doc.scrollOffsetY === "number" && Number.isFinite(doc.scrollOffsetY) ? doc.scrollOffsetY : 0,
-          }
-        : undefined;
     for (let node = 0; node < count; node++) {
       // Before anything is skipped: the viewer's element says the tab shows a PDF, and nothing else of it is read.
       if (documentIndex === 0 && nodes.nodeType?.[node] === 1 && PDF_HOST_TAGS.has(tagOf(node)) && isPdfMimeType(attrs(node)["type"])) detectedPdf = true;
@@ -555,6 +561,14 @@ export function buildObservationDraft(input: {
 
     // Pass 3 (document order): emit.
     const reportedClosedHosts = new Set<number>();
+    const emittedNames = new Map<number, string>();
+    /** Whether the closest emitted element around the text says just the same as its name. */
+    const namedByParent = (node: number, text: string): boolean => {
+      let ancestor = parentOf(node);
+      while (ancestor >= 0 && !emittedNames.has(ancestor)) ancestor = parentOf(ancestor);
+      const name = emittedNames.get(ancestor) ?? "";
+      return name !== "" && name.length <= MAX_NAME_STANDING_FOR_TEXT && collapse(name) === collapse(text);
+    };
     for (let node = 0; node < count; node++) {
       if (closed[node]) {
         // One omission per closed host (the first node of its tree that is not inside a closed tree already).
@@ -573,7 +587,7 @@ export function buildObservationDraft(input: {
       // Past the budget nothing more is computed: emitted-kind nodes are only counted (review P1-1 on 3980533).
       if (elements.length >= budget) {
         if (type === 3 || type === 1) omittedCap += 1;
-        if (contentDocEarly !== undefined) walkDocument(contentDocEarly, childShift(node, contentDocEarly));
+        if (contentDocEarly !== undefined) walkDocument(contentDocEarly, childShift(node, contentDocEarly), visibleWithin(docViewport, boundsOf(node)));
         continue;
       }
       const backendNodeId = nodes.backendNodeId?.[node] ?? -1;
@@ -582,7 +596,7 @@ export function buildObservationDraft(input: {
         // Text of a field (textarea text, editable content, option labels) is never a text run.
         if (fieldOf[node] !== -1) continue;
         const text = layoutText(node);
-        if (!layoutOf.has(node) || text.trim() === "" || styleOf(parent, "visibility") === "hidden") continue;
+        if (!layoutOf.has(node) || text.trim() === "" || styleOf(parent, "visibility") === "hidden" || namedByParent(node, text)) continue;
         const bounds = boundsOf(node);
         push({ frameId, backendNodeId, parentBackendNodeId, role: "text", text, ...(isOutsideViewport(bounds, docViewport) ? { states: ["offscreen"] } : {}), ...(bounds ? { bounds } : {}) });
         continue;
@@ -641,6 +655,7 @@ export function buildObservationDraft(input: {
           ...(bounds ? { bounds } : {}),
           ...(sensitive ? { sensitive: true } : {}),
         });
+        emittedNames.set(node, name);
       } else if (visible && fieldOf[node] === -1) {
         const buttonInput = tag === "INPUT" && BUTTON_INPUTS.has(inputType);
         const isCanvas = tag === "CANVAS";
@@ -670,12 +685,14 @@ export function buildObservationDraft(input: {
             ...(states.length ? { states } : {}),
             ...(bounds ? { bounds } : {}),
           });
+          emittedNames.set(node, name);
         }
       }
-      if (contentDoc !== undefined) walkDocument(contentDoc, childShift(node, contentDoc));
+      if (contentDoc !== undefined) walkDocument(contentDoc, childShift(node, contentDoc), visibleWithin(docViewport, boundsOf(node)));
     }
   };
-  walkDocument(0, { x: 0, y: 0 });
+  const inView = input.viewport !== undefined && input.viewport.width > 0 && input.viewport.height > 0 ? input.viewport : undefined;
+  walkDocument(0, { x: 0, y: 0 }, inView && { ...inView, scrollX: finiteOr0(top?.scrollOffsetX), scrollY: finiteOr0(top?.scrollOffsetY) });
   // Frames of the frame tree with no document in the snapshot run out of process: cross-origin.
   for (const [frameId, parentFrameId] of frameParent) if (!seenFrames.has(frameId)) frames.push({ frameId, parentFrameId, omitted: "cross_origin" });
 

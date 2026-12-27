@@ -111,10 +111,12 @@ pub fn negotiated_capabilities(
     base: &ProviderCapabilities,
     init: &InitializeInfo,
     can_switch_model: bool,
+    can_switch_mode: bool,
     steers_with_prompt: bool,
 ) -> ProviderCapabilities {
     let mut caps = base.clone();
     caps.sessions.supports_model_switch_in_session = can_switch_model;
+    caps.sessions.supports_runtime_mode_switch_in_session |= can_switch_mode;
     caps.threads.can_read_thread_snapshot = init.load_session;
     // Native fork is backed by session/fork (src/engine/fork.rs) only when the agent advertises
     // it and can reopen the forked session; a fork from a turn also needs an agent that forks at
@@ -126,6 +128,18 @@ pub fn negotiated_capabilities(
     caps.tools.supports_mcp_tools = true;
     caps.checkpointing.provider_can_read_conversation_snapshot = init.load_session;
     caps
+}
+
+/// Whether a session with these modes (id, name) can follow every change of the thread's access mode: there
+/// is a choice, and one of them works and asks. Without that one, a session that left it for a wider mode
+/// could not go back.
+pub fn modes_can_be_switched(modes: &[(String, String)]) -> bool {
+    use crate::registry::modes::{ModeReach, mode_reach, plan_mode};
+    let asks = |mode: &(String, String)| {
+        mode_reach(&mode.0, &mode.1) == ModeReach::Asks
+            && plan_mode(std::slice::from_ref(mode)).is_none()
+    };
+    modes.len() > 1 && modes.iter().any(asks)
 }
 
 /// Whether this agent can back GOAT's native fork: it advertises session/fork and can reopen
@@ -181,8 +195,9 @@ mod tests {
             session_fork: true,
             ..InitializeInfo::default()
         };
-        let caps = negotiated_capabilities(&base, &init, true, true);
+        let caps = negotiated_capabilities(&base, &init, true, true, true);
         assert!(caps.sessions.supports_model_switch_in_session);
+        assert!(caps.sessions.supports_runtime_mode_switch_in_session);
         assert!(caps.threads.can_read_thread_snapshot);
         assert!(
             caps.threads.can_fork_thread,
@@ -194,7 +209,7 @@ mod tests {
             ..InitializeInfo::default()
         };
         assert!(
-            !negotiated_capabilities(&base, &unreopenable, true, true)
+            !negotiated_capabilities(&base, &unreopenable, true, false, true)
                 .threads
                 .can_fork_thread,
             "a fork without session/load or resume cannot be resumed, so portable fork runs"

@@ -4,7 +4,7 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { BotMemoryResetResult, MachineRef } from "@goat2/contracts-rs";
-import { newId } from "../../host/client.ts";
+import { newId } from "@goat2/client";
 import { useClient } from "../../host/HostProvider.tsx";
 import { useWebT } from "../../i18n/index.ts";
 import { Button, INK, MUTED, text } from "../../providers/ui.tsx";

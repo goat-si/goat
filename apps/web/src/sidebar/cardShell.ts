@@ -112,6 +112,8 @@ export interface Goat2SidebarCard {
   /** Maximum time of user input or run start/finish (host ThreadCard.lastActivityAt). */
   readonly lastActivityAt?: string | null | undefined;
   readonly updatedAt: string;
+  /** Native subagents and workflows that run in this thread now, while this client has it open (threads/liveWorkCards.ts). */
+  readonly liveWork?: ReadonlyArray<{ readonly taskId: string; readonly kind: "subagent" | "workflow"; readonly title: string | null }> | undefined;
   /** When the active run started (lane C goat2 cfd4cba): v1's "Working 3m" counts from it; absent means unknown. */
   readonly activeRunStartedAt?: string | null | undefined;
   readonly unread?: boolean | undefined;
@@ -251,6 +253,9 @@ function backgroundTasksOf(
   const running = card.children?.running ?? 0;
   for (let i = direct; i < running; i++) {
     tasks.push({ taskId: `goat2-child-count:${card.id}:${i}`, kind: "subagent", description: "Subagent" });
+  }
+  for (const work of card.liveWork ?? []) {
+    tasks.push({ taskId: `goat2-live:${work.taskId}`, kind: work.kind, description: work.title?.trim() || (work.kind === "workflow" ? "Workflow" : "Subagent") });
   }
   return tasks;
 }

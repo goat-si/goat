@@ -1,10 +1,7 @@
 import { EnvironmentId, ProjectId, type OrchestrationThreadSearchMatch } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
-import {
-  foldSearchQuery,
-  THREAD_OPEN_DEDUPE_MS,
-  type ThreadSearchSubject,
-} from "@goat2/shared/paletteSearch";
+import { foldSearchQuery } from "@goat2/client/runtime/shared/paletteSearch";
+import { THREAD_OPEN_DEDUPE_MS, type ThreadSearchSubject } from "@goat2/client/runtime/shared/paletteRanking";
 import { threadSearchPullRequests } from "@goat2/client/thread-pull-requests";
 
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";

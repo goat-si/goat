@@ -18,7 +18,7 @@ import type {
   CuApp,
   MentionUsageMetadata,
   SkillSourceKind,
-} from "./composerCatalogTypes.ts";
+} from "@goat2/client";
 import {
   SECONDARY_WEIGHT_DESCRIPTION,
   SECONDARY_WEIGHT_PATH_OR_URL,
@@ -36,7 +36,7 @@ import {
   prepareSkillsForActiveHarness,
   rankSkillsTwoZone,
 } from "./skillRanking.ts";
-import { resolveModelShortName } from "./modelShortName";
+import { resolveModelShortName } from "@goat2/client/model-short-name";
 import { threadCandidatesFor, threadMentionIndex, type ThreadMention } from "./threadMentionIndex.ts";
 import type { ServerProviderSkill } from "@goat2/contracts";
 import type { Goat2BrowserTab } from "../previewStateStore.ts";

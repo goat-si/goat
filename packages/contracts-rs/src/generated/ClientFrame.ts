@@ -95,6 +95,7 @@ import type { OrchestrationRequest } from "./OrchestrationRequest.ts";
 import type { PenImplChoice } from "./PenImplChoice.ts";
 import type { PermissionGuideOutcome } from "./PermissionGuideOutcome.ts";
 import type { PersistenceControlAction } from "./PersistenceControlAction.ts";
+import type { PreviewFrameCap } from "./PreviewFrameCap.ts";
 import type { PreviewFrameSurface } from "./PreviewFrameSurface.ts";
 import type { ProactiveAction } from "./ProactiveAction.ts";
 import type { ProactiveBotSettings } from "./ProactiveBotSettings.ts";
@@ -104,6 +105,7 @@ import type { ProjectScript } from "./ProjectScript.ts";
 import type { ProjectSearchContentsInput } from "./ProjectSearchContentsInput.ts";
 import type { ProjectSearchEntriesInput } from "./ProjectSearchEntriesInput.ts";
 import type { ProjectSecrets } from "./ProjectSecrets.ts";
+import type { ProjectServerAction } from "./ProjectServerAction.ts";
 import type { ProviderAccountEdit } from "./ProviderAccountEdit.ts";
 import type { ProviderAuthResponse } from "./ProviderAuthResponse.ts";
 import type { ProviderConfigPatch } from "./ProviderConfigPatch.ts";
@@ -280,7 +282,16 @@ surface?: PreviewFrameSurface,
 /**
  * Optional browser tab id when `surface == browser`; absent watches the thread's active tab.
  */
-tabId?: ScreenRelayTabId, bundleId?: string, target?: string, maxWidth?: number, frameIntervalMs?: number, } | { "type": "live_view_take_control", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, } | { "type": "live_view_release_control", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, } | { "type": "live_view_input", reqId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, event: LiveViewInputEvent, } | { "type": "live_view_navigate", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, tabId?: ScreenRelayTabId, url: ScreenRelayUrl, openNewTab?: boolean, } | { "type": "live_view_close_tab", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, tabId: ScreenRelayTabId, } | { "type": "live_view_remote_guard", reqId: string, clientRequestId: string, action: LiveViewRemoteGuardAction, } | { "type": "query_usage", reqId: string, refresh?: boolean,
+tabId?: ScreenRelayTabId, bundleId?: string, target?: string,
+/**
+ * Above 960 only together with `frameCap`; without it the host clamps to 960.
+ */
+maxWidth?: number, frameIntervalMs?: number,
+/**
+ * Lets browser frames be wider than 960 px (see [crate::PreviewFrameCap]); desktop
+ * computer-use frames ignore it, and so does a host before it.
+ */
+frameCap?: PreviewFrameCap, } | { "type": "live_view_take_control", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, } | { "type": "live_view_release_control", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, } | { "type": "live_view_input", reqId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, event: LiveViewInputEvent, } | { "type": "live_view_navigate", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, tabId?: ScreenRelayTabId, url: ScreenRelayUrl, openNewTab?: boolean, } | { "type": "live_view_close_tab", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, tabId: ScreenRelayTabId, } | { "type": "live_view_remote_guard", reqId: string, clientRequestId: string, action: LiveViewRemoteGuardAction, } | { "type": "query_usage", reqId: string, refresh?: boolean,
 /**
  * Read this Pen-linked machine's ledger instead of the connected host's (over Pen 2). Sent only
  * when `host_status.remoteUsageLedger` is true. Not combined with `fleet`.
@@ -373,6 +384,26 @@ keepAwakeDisplay?: boolean,
  * A person's setting: this frame is the only way to change it.
  */
 artifactStorageLimitGiB?: number,
+/**
+ * Sets [crate::HostSettings::project_server_idle_minutes] (1 to 1440). Absent leaves it.
+ * A person's setting: this frame is the only way to change it.
+ */
+projectServerIdleMinutes?: number,
+/**
+ * Sets [crate::HostSettings::project_server_max_per_project] (1 to 6). Absent leaves it.
+ * A person's setting: this frame is the only way to change it.
+ */
+projectServerMaxPerProject?: number,
+/**
+ * Sets [crate::HostSettings::project_server_max_global] (1 to 16). Absent leaves it.
+ * A person's setting: this frame is the only way to change it.
+ */
+projectServerMaxGlobal?: number,
+/**
+ * Sets [crate::HostSettings::project_server_memory_cap_mib] (256 to 6144). Absent leaves it.
+ * A person's setting: this frame is the only way to change it.
+ */
+projectServerMemoryCapMiB?: number,
 /**
  * Sets [crate::HostSettings::hub_standby_replication]. Absent leaves it; null is invalid.
  * A person's setting: this frame is the only way to change it.
@@ -1933,7 +1964,7 @@ maxBytes?: number, } | { "type": "cloud_agent", reqId: string, clientRequestId: 
  * The machine that holds the account, when it is another one. It answers with its own accounts and
  * credentials, which never leave it.
  */
-machine?: MachineRef, } | { "type": "subscribe_board", reqId: string, boardId: BoardId, afterSeq?: number,
+machine?: MachineRef, } | { "type": "project_server_list", reqId: string, clientRequestId: string, projectId?: ProjectId, } | { "type": "project_server_logs", reqId: string, clientRequestId: string, serverId: string, } | { "type": "project_server_action", reqId: string, clientRequestId: string, serverId: string, action: ProjectServerAction, } | { "type": "project_server_set_keep_running", reqId: string, clientRequestId: string, serverId: string, keepRunning: boolean, } | { "type": "project_server_stop_all", reqId: string, clientRequestId: string, projectId?: ProjectId, } | { "type": "subscribe_board", reqId: string, boardId: BoardId, afterSeq?: number,
 /**
  * The epoch `afterSeq` belongs to; required with `afterSeq`.
  */

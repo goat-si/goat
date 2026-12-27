@@ -53,8 +53,6 @@ export interface LiveVoiceOrbStateInput {
 }
 
 export const USER_SPEAKING_RMS_THRESHOLD = 0.08;
-/** Once "hearing you" shows, the level must fall below this to leave it (hysteresis against flicker). */
-export const USER_SPEAKING_RMS_RELEASE = 0.05;
 export const ASSISTANT_SPEAKING_RMS_THRESHOLD = 0.08;
 export const HELD_WORK_MIN_QUIET_MS = 400;
 export const INTERRUPTED_VISIBLE_MS = 1_200;

@@ -3,8 +3,8 @@
 import { useEffect, useEffectEvent, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
-import type { InlineSkill } from "../composer/inlineSkills.ts";
-import { searchableMessageSegments, searchablePlanSegments } from "@goat2/shared/threadFindText";
+import type { InlineSkill } from "@goat2/client/inline-skills";
+import { searchableMessageSegments, searchablePlanSegments } from "../lib/markdown/threadFindText.ts";
 import { countThreadSearchOccurrences } from "./threadSearchOccurrences";
 import { ThreadFindBar } from "../components/chat/ThreadFindBar.tsx";
 import { Button } from "../components/ui/button";

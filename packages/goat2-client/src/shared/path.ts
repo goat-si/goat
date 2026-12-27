@@ -62,37 +62,6 @@ export function normalizeProjectPathForComparison(value: string): string {
   return normalized;
 }
 
-const MSYS_DRIVE_PATH = /^\/(?:cygdrive\/)?([A-Za-z])(?=\/|$)(.*)$/su;
-
-/**
- * Git Bash and MSYS2 mount drive C: at `/c`, Cygwin at `/cygdrive/c`. Returns the native
- * `C:\…` form, or null when the value is not a drive mount. Only a Windows host should
- * call this: on POSIX `/c/x` is an ordinary folder.
- */
-export function msysDrivePathToWindows(value: string): string | null {
-  const match = MSYS_DRIVE_PATH.exec(value.trim());
-  if (match === null) return null;
-  // One backward pass replaces the unanchored trailing-backslash regex.
-  const rest = trimEndChars((match[2] ?? "").replace(/[\\/]+/gu, "\\"), "\\");
-  return `${(match[1] ?? "").toUpperCase()}:${rest || "\\"}`;
-}
-
-/**
- * The path a native Windows GOAT server stores for a path reported by the host's POSIX shell:
- * drive mounts become `C:\…`, `c:/…` becomes `C:\…`. UNC paths and other shell-only paths
- * (`/tmp`, which only the host's mount table can resolve) are returned trimmed but unchanged.
- */
-export function toWindowsHostPath(value: string): string {
-  const trimmed = value.trim();
-  const mounted = msysDrivePathToWindows(trimmed);
-  if (mounted !== null) return mounted;
-  if (isWindowsDrivePath(trimmed))
-    return normalizeProjectPathForDispatch(
-      trimmed.charAt(0).toUpperCase() + trimmed.slice(1).replaceAll("/", "\\"),
-    );
-  return trimmed;
-}
-
 // Windows refuses these as file names, with or without an extension.
 const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/;
 

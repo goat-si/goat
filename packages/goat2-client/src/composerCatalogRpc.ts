@@ -2,7 +2,7 @@
 // `rescan_global_skills` with `threadId`/`cwd`/`includeBuiltIn` answers the multi-root `globalSkills`
 // inventory (`source`, `slug`) behind `$`, and zero-prompt `list_desktop_apps` answers `desktopApps`
 // behind `@` Computer Use targets. Older hosts degrade to "unsupported" instead of failing.
-// Shared by Web (apps/web/src/host/composerCatalogRpc.ts) and Mobile; pure, no DOM or React.
+// Shared by the web and the phone; pure, no DOM or React.
 import type {
   CommandError,
   DesktopAppsListing,
@@ -10,8 +10,7 @@ import type {
   GlobalSkillEntry,
 } from "@goat2/contracts-rs";
 
-// The composer catalog shapes (Web keeps the same declarations in apps/web/src/composer/composerCatalogTypes.ts;
-// its re-export shim checks both stay identical).
+// The composer catalog shapes.
 export type SkillSourceKind =
   | "workspace"
   | "goat"
@@ -154,7 +153,8 @@ function parseSkillSourceList(value: unknown, excludeSource: SkillSourceKind): S
   return out;
 }
 
-function mergeUniqueStrings(
+/** Two alias lists as one: trimmed, without blanks, and without a second spelling that differs only in case. */
+export function mergeSkillAliases(
   first: ReadonlyArray<string> | undefined,
   second: ReadonlyArray<string> | undefined,
 ): string[] {
@@ -174,7 +174,8 @@ function mergeUniqueStrings(
   return out;
 }
 
-function mergeUniqueSources(
+/** Source lists as one, in first-seen order, without the excluded source. */
+export function mergeSkillSources(
   exclude: SkillSourceKind,
   ...lists: ReadonlyArray<ReadonlyArray<SkillSourceKind> | undefined>
 ): SkillSourceKind[] {
@@ -196,9 +197,9 @@ function mergeDuplicateSkillEntry(
   second: ComposerSkillEntry,
 ): ComposerSkillEntry {
   const extraSource = second.source !== first.source ? [second.source] : undefined;
-  const aliases = mergeUniqueStrings(first.aliases, second.aliases);
-  const alsoIn = mergeUniqueSources(first.source, first.alsoIn, second.alsoIn, extraSource);
-  const shadowed = mergeUniqueSources(
+  const aliases = mergeSkillAliases(first.aliases, second.aliases);
+  const alsoIn = mergeSkillSources(first.source, first.alsoIn, second.alsoIn, extraSource);
+  const shadowed = mergeSkillSources(
     first.source,
     first.shadowed,
     second.shadowed,
@@ -240,7 +241,7 @@ function parseSkillEntry(value: unknown): ComposerSkillEntry | null {
   const pluginName = nonEmptyString(value.pluginName);
   const aliases = parseNonEmptyStringList(value.aliases);
   const alsoIn = parseSkillSourceList(value.alsoIn, source);
-  const shadowed = mergeUniqueSources(source, parseSkillSourceList(value.shadowed, source), alsoIn);
+  const shadowed = mergeSkillSources(source, parseSkillSourceList(value.shadowed, source), alsoIn);
   return {
     pickBehavior: "skill-chip",
     name: token,

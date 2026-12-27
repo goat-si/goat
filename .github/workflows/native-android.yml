@@ -175,7 +175,8 @@ jobs:
               END { printf "%s: %d tests, %d skipped, %d failures, %d errors\n", variant, sum["tests"], sum["skipped"], sum["failures"], sum["errors"] }' "$@" | tee -a "$GITHUB_STEP_SUMMARY"
           done
 
-      # Packed almost the way actions/cache packs it, so the limit stays 7% below 1 GiB. Without an entry the next runs only download the dependencies again.
+      # Packed almost the way actions/cache packs it, so the limit stays 7% below 1 GiB. Without an entry the next runs only
+      # download the dependencies again.
       - name: Check the Gradle cache size
         id: gradle-size
         if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/goat2' && steps.gradle-cache.outputs.cache-hit != 'true' }}

@@ -3,6 +3,29 @@
 use super::*;
 
 impl ClientFrame {
+    /// One of the commands for the local servers of projects.
+    pub fn is_project_server(&self) -> bool {
+        self.is_project_server_read()
+            || self.changes_project_servers()
+            || matches!(self, Self::ProjectServerSetKeepRunning { .. })
+    }
+
+    /// It answers afresh each time.
+    pub fn is_project_server_read(&self) -> bool {
+        matches!(
+            self,
+            Self::ProjectServerList { .. } | Self::ProjectServerLogs { .. }
+        )
+    }
+
+    /// It starts or ends processes, which takes a while.
+    pub fn changes_project_servers(&self) -> bool {
+        matches!(
+            self,
+            Self::ProjectServerAction { .. } | Self::ProjectServerStopAll { .. }
+        )
+    }
+
     /// The command's `clientRequestId`, the idempotency key. `None` for subscription frames.
     pub fn client_request_id(&self) -> Option<&str> {
         match self {
@@ -112,6 +135,21 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::SecretProviders {
+                client_request_id, ..
+            }
+            | Self::ProjectServerList {
+                client_request_id, ..
+            }
+            | Self::ProjectServerLogs {
+                client_request_id, ..
+            }
+            | Self::ProjectServerAction {
+                client_request_id, ..
+            }
+            | Self::ProjectServerSetKeepRunning {
+                client_request_id, ..
+            }
+            | Self::ProjectServerStopAll {
                 client_request_id, ..
             }
             | Self::ListSecrets {

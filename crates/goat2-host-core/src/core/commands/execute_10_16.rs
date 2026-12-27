@@ -22,6 +22,7 @@ pub(super) async fn execute_10(
                 "MCP app requests are not served on this host yet",
             ))
         }
+        f if f.is_project_server() => Ok(host.project_servers().command(f).await?),
         Command::RemoveGlobalSkill { name, .. } => {
             let skills = host.inner.skills.clone();
             let target = name.clone();

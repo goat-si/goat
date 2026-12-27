@@ -240,7 +240,6 @@ pub mod methods {
 
     pub const THREAD_REALTIME_START: &str = "thread/realtime/start";
     pub const THREAD_REALTIME_STOP: &str = "thread/realtime/stop";
-    pub const THREAD_REALTIME_APPEND_AUDIO: &str = "thread/realtime/appendAudio";
     pub const THREAD_REALTIME_APPEND_TEXT: &str = "thread/realtime/appendText";
     pub const THREAD_REALTIME_APPEND_SPEECH: &str = "thread/realtime/appendSpeech";
     pub const THREAD_REALTIME_LIST_VOICES: &str = "thread/realtime/listVoices";

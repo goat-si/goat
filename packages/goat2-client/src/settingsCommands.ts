@@ -65,6 +65,9 @@ export const FLEET_COMMAND_TIMEOUT_MS = {
 } as const;
 export type FleetCommandType = keyof typeof FLEET_COMMAND_TIMEOUT_MS;
 
+/** A server may take 4 seconds to end and 10 to listen again, and others may be stopped before it. */
+export const PROJECT_SERVER_COMMAND_TIMEOUT_MS = 40_000;
+
 /** How long the Add a machine and identity commands may take on the host. */
 export const MACHINE_COMMAND_TIMEOUT_MS = {
   /** Checks, installs GOAT and joins the machine. */

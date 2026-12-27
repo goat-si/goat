@@ -7,8 +7,9 @@ import type { NativeAppIconRef } from "@goat2/contracts-rs";
 import {
   resolveSafeAbsoluteMediaPath as resolveSharedSafeAbsoluteMediaPath,
   resolveSafeWorkspaceRelativePath as resolveSharedSafeWorkspaceRelativePath,
+  type WorkspaceFileScope,
 } from "@goat2/client";
-import type { HostClient, WorkspaceFileScope } from "../host/client.ts";
+import type { HostClient } from "../host/client.ts";
 import { hostHttpBase } from "../host/hostHttpBase.ts";
 import { fetchHostedAssetBlobUrl, isHostedWeb } from "../hosted/hostedHttp.ts";
 import { findThreadCard, resolveThreadOpenKey, threadKey } from "../host/threadIdentity.ts";

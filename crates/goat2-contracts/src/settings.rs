@@ -452,6 +452,43 @@ pub struct HostSettings {
     #[ts(as = "Option<u32>", optional)]
     #[schemars(with = "u32", range(min = 1, max = 1024))]
     pub artifact_storage_limit_gib: u32,
+    /// Minutes without use after which a project server is stopped, unless a person keeps it running (1 to 1440, default 30). A person's setting: only the local UI's `update_settings` changes it.
+    #[serde(
+        default = "project_server_limits::default_idle_minutes",
+        skip_serializing_if = "project_server_limits::is_default_idle_minutes",
+        deserialize_with = "project_server_limits::idle_minutes"
+    )]
+    #[ts(as = "Option<u32>", optional)]
+    #[schemars(with = "u32", range(min = 1, max = 1440))]
+    pub project_server_idle_minutes: u32,
+    /// How many servers one project may run at once (1 to 6, default 3). A person's setting: only the local UI's `update_settings` changes it.
+    #[serde(
+        default = "project_server_limits::default_max_per_project",
+        skip_serializing_if = "project_server_limits::is_default_max_per_project",
+        deserialize_with = "project_server_limits::max_per_project"
+    )]
+    #[ts(as = "Option<u32>", optional)]
+    #[schemars(with = "u32", range(min = 1, max = 6))]
+    pub project_server_max_per_project: u32,
+    /// How many project servers this machine may run at once (1 to 16, default 8). A person's setting: only the local UI's `update_settings` changes it.
+    #[serde(
+        default = "project_server_limits::default_max_global",
+        skip_serializing_if = "project_server_limits::is_default_max_global",
+        deserialize_with = "project_server_limits::max_global"
+    )]
+    #[ts(as = "Option<u32>", optional)]
+    #[schemars(with = "u32", range(min = 1, max = 16))]
+    pub project_server_max_global: u32,
+    /// Memory one project server may use, in MiB (256 to 6144, default 2048). A person's setting: only the local UI's `update_settings` changes it.
+    #[serde(
+        rename = "projectServerMemoryCapMiB",
+        default = "project_server_limits::default_memory_cap_mib",
+        skip_serializing_if = "project_server_limits::is_default_memory_cap_mib",
+        deserialize_with = "project_server_limits::memory_cap_mib"
+    )]
+    #[ts(as = "Option<u32>", optional)]
+    #[schemars(with = "u32", range(min = 256, max = 6144))]
+    pub project_server_memory_cap_mib: u32,
     /// Connections on this network (docs/design/pen-lan-off.md, owner decision 2026-12-07): Pen's direct LAN listener
     /// and LAN discovery. Absent until the first start after the update decides it once from Pen's advice (rule 5);
     /// a person's setting from then on, changed only by the local UI's `update_settings`. Never on on Windows.
@@ -822,6 +859,65 @@ pub(crate) fn present_artifact_storage_limit_gib<'de, D: serde::Deserializer<'de
     artifact_storage_limit_gib(d).map(Some)
 }
 
+/// The limits of project servers ([crate::ProjectServer]), each a whole number in its range.
+pub(crate) mod project_server_limits {
+    use serde::{Deserialize, Deserializer, de::Error};
+
+    macro_rules! limit {
+        ($read:ident, $default:ident, $is_default:ident, $present:ident, $range:expr, $value:expr) => {
+            pub fn $default() -> u32 {
+                $value
+            }
+            pub fn $is_default(value: &u32) -> bool {
+                *value == $value
+            }
+            pub fn $read<'de, D: Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+                let value = u32::deserialize(d)?;
+                match $range.contains(&value) {
+                    true => Ok(value),
+                    false => Err(D::Error::custom("a project server limit is out of range")),
+                }
+            }
+            /// For a present key of `update_settings`.
+            pub fn $present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+                $read(d).map(Some)
+            }
+        };
+    }
+    limit!(
+        idle_minutes,
+        default_idle_minutes,
+        is_default_idle_minutes,
+        present_idle_minutes,
+        1..=1440,
+        crate::PROJECT_SERVER_DEFAULT_IDLE_MINUTES
+    );
+    limit!(
+        max_per_project,
+        default_max_per_project,
+        is_default_max_per_project,
+        present_max_per_project,
+        1..=6,
+        crate::PROJECT_SERVER_DEFAULT_MAX_PER_PROJECT
+    );
+    limit!(
+        max_global,
+        default_max_global,
+        is_default_max_global,
+        present_max_global,
+        1..=16,
+        crate::PROJECT_SERVER_DEFAULT_MAX_GLOBAL
+    );
+    limit!(
+        memory_cap_mib,
+        default_memory_cap_mib,
+        is_default_memory_cap_mib,
+        present_memory_cap_mib,
+        256..=6144,
+        crate::PROJECT_SERVER_DEFAULT_MEMORY_CAP_MIB
+    );
+}
+
 fn default_automatic_git_fetch_interval() -> u32 {
     DEFAULT_AUTOMATIC_GIT_FETCH_INTERVAL_MS
 }
@@ -933,6 +1029,10 @@ impl Default for HostSettings {
             keep_awake_while_agents_work: true,
             keep_awake_display: false,
             artifact_storage_limit_gib: default_artifact_storage_limit_gib(),
+            project_server_idle_minutes: crate::PROJECT_SERVER_DEFAULT_IDLE_MINUTES,
+            project_server_max_per_project: crate::PROJECT_SERVER_DEFAULT_MAX_PER_PROJECT,
+            project_server_max_global: crate::PROJECT_SERVER_DEFAULT_MAX_GLOBAL,
+            project_server_memory_cap_mib: crate::PROJECT_SERVER_DEFAULT_MEMORY_CAP_MIB,
             hub_standby_replication: false,
             hub_standby_machines: Vec::new(),
             lan_connections: None,
@@ -1060,6 +1160,27 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
             deserialize_with = "artifact_storage_limit_gib"
         )]
         artifact_storage_limit_gib: u32,
+        #[serde(
+            default = "project_server_limits::default_idle_minutes",
+            deserialize_with = "project_server_limits::idle_minutes"
+        )]
+        project_server_idle_minutes: u32,
+        #[serde(
+            default = "project_server_limits::default_max_per_project",
+            deserialize_with = "project_server_limits::max_per_project"
+        )]
+        project_server_max_per_project: u32,
+        #[serde(
+            default = "project_server_limits::default_max_global",
+            deserialize_with = "project_server_limits::max_global"
+        )]
+        project_server_max_global: u32,
+        #[serde(
+            rename = "projectServerMemoryCapMiB",
+            default = "project_server_limits::default_memory_cap_mib",
+            deserialize_with = "project_server_limits::memory_cap_mib"
+        )]
+        project_server_memory_cap_mib: u32,
         #[serde(default)]
         hub_standby_replication: bool,
         #[serde(default, deserialize_with = "hub_standby_machines::deserialize_file")]
@@ -1211,6 +1332,10 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         keep_awake_while_agents_work: f.keep_awake_while_agents_work,
         keep_awake_display: f.keep_awake_display,
         artifact_storage_limit_gib: f.artifact_storage_limit_gib,
+        project_server_idle_minutes: f.project_server_idle_minutes,
+        project_server_max_per_project: f.project_server_max_per_project,
+        project_server_max_global: f.project_server_max_global,
+        project_server_memory_cap_mib: f.project_server_memory_cap_mib,
         hub_standby_replication: f.hub_standby_replication,
         hub_standby_machines: f.hub_standby_machines,
         lan_connections: f.lan_connections,
