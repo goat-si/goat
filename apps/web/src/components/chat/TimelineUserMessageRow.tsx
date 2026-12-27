@@ -11,16 +11,16 @@ import { AgentMessageRow, type SentBySender } from "./TimelineSentByLabel";
 import { crossThreadBody, crossThreadPreview } from "@goat2/client/bot-input-notice";
 import { useBotOfThread } from "../../host/botIdentity";
 import { useConnectedEnvironmentIds } from "../../state/environments";
-import { filePreviewKind } from "@goat2/shared/filePreview";
+import { filePreviewKind } from "@goat2/client/file-preview";
 import { findRevealRef } from "./markdownFindContext";
 import { type MessageId, type ServerProviderSkill, ThreadId } from "@goat2/contracts";
 import { resolveUserMessagePresentation } from "@goat2/client/runtime/userMessage";
-import type { StandingInstructionsBlock } from "@goat2/shared/standingInstructions";
+import type { StandingInstructionsBlock } from "@goat2/client/standing-instructions";
 import { Link } from "~/npm-shims/tanstack-react-router.tsx";
 import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
-import { replaceComposerContextReferences } from "@goat2/shared/composerContextReferences";
+import { replaceComposerContextReferences } from "../../lib/composerContext/composerContextReferences.ts";
 import { memo, use, useState, type ReactNode } from "react";
 import {
   createMessageAttachmentPreviewProjector,
@@ -44,6 +44,7 @@ import { buildAttachmentVideoPreview, buildExpandedImagePreview } from "./Expand
 import { GuestMessageName, guestBubbleClassName } from "./guestMessageStyle";
 import { MessageCopyButton } from "./MessageCopyButton";
 import { promptLinkFor } from "../promptLinks/copyPromptLink";
+import { FileSaveButton, useSaveMessageFile } from "./MessageFileCard";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
@@ -54,7 +55,7 @@ import {
 import {
   collectComposerContextReferences,
   formatComposerContextReference,
-} from "@goat2/shared/composerContextReferences";
+} from "../../lib/composerContext/composerContextReferences.ts";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   encodeComposerContextClipboardHtml,
@@ -63,9 +64,8 @@ import {
 import { chatMarkdownClipboardPayload } from "../../markdown-clipboard";
 import type { ChatMarkdownContextReference } from "../ChatMarkdown";
 import { cn } from "~/lib/utils";
-import { markdownProseDirection } from "~/textDirection";
+import { markdownProseDirection } from "@goat2/client/text-direction";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
-import { WorkflowOpeningBlock } from "./WorkflowOpeningBlock";
 import { PrWatchEventRow, prWatchWakeOf } from "./PrWatchEventRow";
 import { useTallEnoughToFold } from "./useTallEnoughToFold";
 import { TimelineCheckpointPendingContext } from "../../state/checkpointPendingContext";
@@ -112,13 +112,7 @@ function UserMessageContent({ row }: { row: Extract<TimelineRow, { kind: "messag
       : null;
   // A pull request watch update is GOAT's own event, never a person's message.
   const prWatchWake = prWatchWakeOf(row.message);
-  return ctx.workflowOpening?.messageId === row.message.id ? (
-    <WorkflowOpeningBlock
-      opening={ctx.workflowOpening}
-      environmentId={ctx.activeThreadEnvironmentId}
-      onOpenThread={(threadId) => ctx.onOpenThread(ThreadId.make(threadId))}
-    />
-  ) : prWatchWake !== null ? (
+  return prWatchWake !== null ? (
     <PrWatchEventRow row={row} wake={prWatchWake} />
   ) : reports !== null ? (
     <RemoteReportsRow row={row} reports={reports} />
@@ -559,21 +553,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                     {fileIdentity}
                     <EyeIcon className="size-4 shrink-0" />
                   </button>
-                  <Tooltip>
-                    <TooltipTrigger
-                      render={
-                        <Button
-                          size="icon-xs"
-                          variant="ghost-muted"
-                          aria-label={t("threadView.downloadNamed", { name: label })}
-                          onClick={() => ctx.onFileDownload(file)}
-                        />
-                      }
-                    >
-                      <DownloadIcon />
-                    </TooltipTrigger>
-                    <TooltipPopup side="top">{t("threadView.downloadNamed", { name: label })}</TooltipPopup>
-                  </Tooltip>
+                  <SentFileSave file={file} label={label} />
                 </div>
               );
             }
@@ -889,3 +869,8 @@ const UserMessageBody = memo(function UserMessageBody(props: {
     />
   );
 });
+
+function SentFileSave({ file, label }: { readonly file: { readonly id: string; readonly name: string }; readonly label: string }) {
+  const { state, save } = useSaveMessageFile(file);
+  return <FileSaveButton name={label} state={state} onSave={() => void save()} />;
+}

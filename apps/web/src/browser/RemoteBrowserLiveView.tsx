@@ -125,6 +125,7 @@ export function RemoteBrowserLiveView({ threadRef, tabId, visible, thread, frame
     {
       maxWidth: negotiatedCap.maxWidth,
       frameIntervalMs: negotiatedCap.frameIntervalMs,
+      frameCap: { dpr: negotiatedCap.dpr, maxWidth: negotiatedCap.maxWidth, maxBytes: negotiatedCap.maxBytes },
       useBinaryMedia: !thread.machine,
     },
   );

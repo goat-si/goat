@@ -1,6 +1,6 @@
 // Canonical 5-group · 15-page Settings paths + permanent redirects for retired legacy routes (IA-RULE-02).
 import type { ChannelPlatform } from "@goat2/contracts-rs";
-import { isMacPlatform } from "@goat2/shared/keybindings";
+import { isMacPlatform } from "@goat2/client/runtime/shared/keybindings";
 import type { UiState } from "../ui-state/uiState.ts";
 
 // Canonical 15 Settings pages (5 groups):

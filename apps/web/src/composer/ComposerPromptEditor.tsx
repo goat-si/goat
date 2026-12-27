@@ -54,7 +54,7 @@ import {
 } from "./largePaste.ts";
 import { isPromptStashShortcut } from "./promptStashStore.ts";
 import { LargePasteStrip } from "./LargePasteStrip.tsx";
-import { ComposerSecretTray } from "./ComposerSecretTray.tsx";
+import { ComposerSecretTraySlot } from "./ComposerSecretTraySlot.tsx";
 import { openAddSecretDialog } from "./composerSecretUi.ts";
 import { handleComposerEditorDrop, handleComposerEditorPaste } from "./composerPasteDispatch.ts";
 import {
@@ -921,7 +921,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
         className="relative w-full"
         style={{ fontFamily: "var(--font-sans)" }}
       >
-        <ComposerSecretTray
+        <ComposerSecretTraySlot
           scopeKey={secretScopeKey}
           disabled={disabled}
           onReplacePlaceholder={handleReplaceSecretPlaceholder}

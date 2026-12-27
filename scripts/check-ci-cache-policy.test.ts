@@ -3,6 +3,7 @@
 // (preventing LRU eviction of native Windows release caches) and proves slot-local isolation + bounded disk caps.
 // Also guards the per-slot worker counts of scripts/ci-runner-env.sh (no hardcoded counts, every lidge job sized).
 import * as NodeAssert from "node:assert/strict";
+import * as NodeCrypto from "node:crypto";
 import * as NodeChild from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -306,9 +307,87 @@ NodeTest.test("ci.yml: every lidge Rust job uses slot-local target cache and rel
   }
 
   // Warm jobs must still save on refs/heads/goat2.
-  for (const warmId of ["warm-hosted-rust-cache", "warm-windows-xbuild-cache", "warm-windows-native-cache"]) {
+  for (const warmId of ["warm-hosted-rust-cache", "warm-hosted-windows-cache", "warm-windows-xbuild-cache", "warm-windows-native-cache"]) {
     const block = jobs.get(warmId) ?? "";
     NodeAssert.match(block, /\n          save-if: \$\{\{ github\.ref == 'refs\/heads\/goat2' \}\}\n/, `ci.yml:${warmId} must save on refs/heads/goat2`);
+  }
+});
+
+// rust-cache builds its key from the shared key, the toolchain and every CARGO*, CC*, CFLAGS*, CXX*, CMAKE* and RUST* variable.
+// An entry is never replaced, so the jobs that check some crates must not write it.
+NodeTest.test("ci.yml: the warm jobs write the caches of the Fast Rust checks under the key the checks restore", () => {
+  const jobs = parseWorkflowJobs(NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, "ci.yml"), "utf8"));
+  const cacheStep = (jobId: string) => parseStepBlocks(jobs.get(jobId) ?? "").find((step) => step.includes("uses: Swatinem/rust-cache@")) ?? "";
+  const keyInputs = (jobId: string) => {
+    const block = jobs.get(jobId) ?? "";
+    NodeAssert.ok(block, "ci.yml has job " + jobId);
+    const steps = parseStepBlocks(block);
+    const before = steps.slice(0, steps.findIndex((step) => step.includes("uses: Swatinem/rust-cache@")));
+    return {
+      runsOn: /\n    runs-on: (.+)\n/.exec(block)?.[1],
+      env: /\n    env:\n((?:      .+\n)+)/.exec(block)?.[1],
+      toolchain: before.map((step) => /\n          toolchain: (.+)/.exec(step)?.[1]).filter(Boolean),
+      removesOthers: before.some((step) => step.includes("rustup toolchain uninstall")),
+      setsEnv: before.some((step) => step.includes("GITHUB_ENV")),
+      action: /uses: (Swatinem\/rust-cache@[0-9a-f]{40})/.exec(cacheStep(jobId))?.[1],
+      sharedKey: /\n          shared-key: (.+)/.exec(cacheStep(jobId))?.[1],
+      otherKeys: /\n          (?:key|prefix-key|env-vars|workspaces|cache-directories): /.test(cacheStep(jobId)),
+    };
+  };
+  for (const [warmer, sharedKey, platform, checks] of [
+    ["warm-hosted-rust-cache", "fast-check", "linux", ["fast-rust", "fast-rust-more", "fast-rust-golden"]],
+    ["warm-hosted-windows-cache", "fast-check-windows", "windows", ["fast-windows", "fast-windows-more"]],
+  ] as const) {
+    const written = keyInputs(warmer);
+    NodeAssert.equal(written.sharedKey, sharedKey);
+    NodeAssert.equal(written.runsOn, "ubuntu-latest");
+    NodeAssert.ok((jobs.get(warmer) ?? "").includes("\n        run: scripts/ci-warm-dependencies.sh " + platform + "\n"), warmer + " builds the dependencies of every part");
+    NodeAssert.match(cacheStep(warmer) + "\n", /\n          cache-on-failure: false\n/, "a failed or cancelled run may lack dependencies, and an entry is never replaced");
+    for (const check of checks) {
+      NodeAssert.deepEqual(keyInputs(check), written, check + " restores what " + warmer + " saves");
+      NodeAssert.match(cacheStep(check) + "\n", /\n          save-if: false\n/, check + " only restores");
+    }
+  }
+});
+
+NodeTest.test("ci.yml: every part of the Fast Rust checks runs, and PR Fast Gate waits for all of them", () => {
+  const ciYml = NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, "ci.yml"), "utf8");
+  const jobs = parseWorkflowJobs(ciYml);
+  const planned = NodeChild.spawnSync("python3", ["scripts/ci-select-rust-crates.py", "--check-parts", "--force-workspace", "--changed-stdin"], { cwd: REPO_ROOT, input: "", encoding: "utf8" });
+  const allParts = planned.stdout.trim();
+  NodeAssert.deepEqual(JSON.parse(allParts), ["other", "host-1", "host-2", "contracts"], planned.stderr);
+  // A dispatched run has no "changes" job, so it starts every part.
+  const matrixParts = "\n        part: $"+"{{ fromJSON(needs.changes.outputs.rust_parts || '" + allParts + "') }}\n";
+  NodeAssert.ok((jobs.get("changes") ?? "").includes("\n      rust_parts: $"+"{{ steps.rust_parts.outputs.parts }}\n"));
+  // cargo fmt and the script tests run once, in parts that every Rust change starts.
+  const more = jobs.get("fast-rust-more") ?? "";
+  NodeAssert.ok(more.includes("\n          CHECK_FORMAT: $"+"{{ matrix.part == 'host-2' }}\n") && more.includes("\n          components: rustfmt\n"));
+  NodeAssert.match(more, /\n      - name: Check Rust test shard coverage and crate selection\n        if: \$\{\{ matrix\.part == 'host-1' \}\}\n/);
+  const leaf = NodeChild.spawnSync("python3", ["scripts/ci-select-rust-crates.py", "--check-parts", "--changed-file", "crates/goat2-pen-cli/src/main.rs"], { cwd: REPO_ROOT, encoding: "utf8" });
+  for (const part of ["host-1", "host-2"]) NodeAssert.ok(JSON.parse(leaf.stdout).includes(part), leaf.stderr);
+  const gate = jobs.get("ci-pr-gate") ?? "";
+  const needs = /\n    needs: \[(.+)\]\n/.exec(gate)?.[1]?.split(", ") ?? [];
+  for (const [single, matrix, platform] of [["fast-rust", "fast-rust-more", "linux"], ["fast-windows", "fast-windows-more", "windows"]] as const) {
+    const crates = jobs.get(single) ?? "";
+    const host = jobs.get(matrix) ?? "";
+    NodeAssert.ok(crates.includes("run: scripts/ci-fast-check.sh select crates | tee"), single);
+    NodeAssert.ok(host.includes("run: scripts/ci-fast-check.sh select $"+"{{ matrix.part }} | tee"), matrix);
+    NodeAssert.ok(host.includes(matrixParts), matrix + " runs the planned parts");
+    for (const block of [crates, host]) {
+      NodeAssert.ok(block.includes("run: scripts/ci-fast-check.sh " + platform + "\n"), platform);
+      // Without it "select | tee" would hide a failed selection, and an empty one passes.
+      const select = parseStepBlocks(block).find((step) => step.includes("ci-fast-check.sh select")) ?? "";
+      NodeAssert.match(select, /\n        shell: bash\n/, "shell: bash sets pipefail");
+    }
+    NodeAssert.equal(/\n    if: (.+)\n/.exec(host)?.[1], /\n    if: (.+)\n/.exec(crates)?.[1], matrix + " runs whenever " + single + " does");
+  }
+  for (const [id, variable] of [
+    ["fast-rust", "FAST_RUST"], ["fast-rust-more", "FAST_RUST_MORE"], ["fast-rust-golden", "FAST_RUST_GOLDEN"],
+    ["fast-windows", "FAST_WINDOWS"], ["fast-windows-more", "FAST_WINDOWS_MORE"],
+  ] as const) {
+    NodeAssert.ok(needs.includes(id), "PR Fast Gate needs " + id);
+    NodeAssert.ok(gate.includes("\n          R_" + variable + ": $"+"{{ needs." + id + ".result }}\n"), id);
+    NodeAssert.match(gate, new RegExp('\\n          for res in .*"\\$R_' + variable + '"'), "a failed " + id + " fails the gate");
   }
 });
 
@@ -319,9 +398,180 @@ NodeTest.test("setup-cargo-xwin action never writes remote Actions cache from PR
   NodeAssert.match(yml, /HOME\/\.cache\/goat-ci\/xwin-cache-v0\.24\.2/);
 });
 
+// Pull requests only restore the SDK, so a job on goat2 has to save it, or each Windows check downloads it (median 8.7 minutes).
+NodeTest.test("windows-sdk-cache.yml saves on goat2 the SDK entry that pull requests restore", () => {
+  const action = NodeFS.readFileSync(XWIN_ACTION_PATH, "utf8");
+  const field = (name: string) => [...action.matchAll(new RegExp("\\n        " + name + ": (.+)", "g"))].map((match) => match[1]);
+  // The SDK folder alone, without the links cargo-xwin makes beside it for the runner's own LLVM.
+  NodeAssert.deepEqual(field("path"), ["${{ runner.temp }}/xwin-cache/xwin", "${{ runner.temp }}/xwin-cache/xwin"]);
+  const version = /cargo-xwin\/releases\/download\/(v[0-9.]+)\//.exec(action)?.[1];
+  NodeAssert.ok(version);
+  const key = "xwin-cache-" + version + "-x86_64-pc-windows-msvc";
+  NodeAssert.deepEqual(field("key"), [key, key], "a new cargo-xwin gets an entry of its own");
+
+  const yml = NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, "windows-sdk-cache.yml"), "utf8");
+  const job = parseWorkflowJobs(yml).get("save") ?? "";
+  NodeAssert.match(yml, /\n  schedule:\n    - cron: "/, "an evicted entry comes back without a person");
+  NodeAssert.match(yml, /\n    branches: \[goat2\]\n    paths:\n      - '\.github\/actions\/setup-cargo-xwin\/action\.yml'\n/);
+  NodeAssert.doesNotMatch(yml, /pull_request|: write\b/);
+  NodeAssert.match(job, /\n    if: github\.repository == 'goat-si\/goat' && github\.ref == 'refs\/heads\/goat2'\n/);
+  NodeAssert.match(job, /\n    runs-on: ubuntu-latest\n/, "the runner kind of Fast Windows Rust check: the restored path is the same");
+  const steps = parseStepBlocks(job);
+  const setup = steps.findIndex((step) => step.includes("uses: ./.github/actions/setup-cargo-xwin"));
+  const download = steps.findIndex((step) => step.includes("cargo xwin cache xwin\n"));
+  NodeAssert.ok(setup > 0 && download > setup, "restore first, then download what is missing");
+});
+
 NodeTest.test("wire-budget.yml restricts rust-cache saves to refs/heads/goat2", () => {
   const yml = NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, "wire-budget.yml"), "utf8");
   NodeAssert.match(yml, /uses: Swatinem\/rust-cache@[0-9a-f]{40}[^\n]*\n\s+with:\n\s+key: wire-budget\n\s+save-if: \$\{\{ github\.ref == 'refs\/heads\/goat2' \}\}/);
+});
+
+/** The runner a trusted run, or an untrusted pull request, gets from a runs-on expression. */
+function chosenRunner(runsOn: string, run: { on: boolean; event: string; fork?: boolean; author?: string }): string {
+  const expression = /^\$\{\{ (.+) \}\}$/.exec(runsOn)?.[1];
+  if (expression === undefined) return runsOn;
+  const values: Record<string, unknown> = {
+    "vars.LIDGE_RUNNERS": run.on ? "on" : "", "vars.MAC_STUDIO_RUNNERS": run.on ? "on" : "",
+    "github.event_name": run.event, "github.repository": "goat-si/goat",
+    "github.event.pull_request.head.repo.full_name": run.event !== "pull_request" ? "" : run.fork ? "someone/goat" : "goat-si/goat",
+    "github.event.pull_request.user.login": run.author ?? "someone",
+  };
+  const script = expression.replace(/'[^']*'|\b(?:vars|github)\.[a-zA-Z_.]+/g, (token) => {
+    if (token.startsWith("'")) return JSON.stringify(token.slice(1, -1));
+    NodeAssert.ok(token in values, "unknown value in runs-on: " + token);
+    return JSON.stringify(values[token]);
+  });
+  return String(new Function("fromJSON", "return " + script)(JSON.parse));
+}
+
+NodeTest.test("native app builds run on lidge and mac-studio, and never for a fork or Dependabot pull request", () => {
+  for (const [file, jobId, own, hosted] of [
+    ["native-android.yml", "android-fast-compile", "self-hosted,linux,x64,lidge", "ubuntu-latest"],
+    ["native-android.yml", "android", "self-hosted,linux,x64,lidge", "ubuntu-latest"],
+    ["native-ios.yml", "ios", "self-hosted,macOS,ARM64,goat,mac-studio", "xcode-27"],
+  ] as const) {
+    const yml = NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, file), "utf8");
+    NodeAssert.doesNotMatch(yml, /\n  pull_request_target:/, file);
+    const job = parseWorkflowJobs(yml).get(jobId) ?? "";
+    const runsOn = /\n    runs-on: (.+)\n/.exec(job)?.[1] ?? "";
+    const label = file + ":" + jobId;
+    NodeAssert.equal(chosenRunner(runsOn, { on: true, event: "pull_request" }), own, label);
+    NodeAssert.equal(chosenRunner(runsOn, { on: true, event: "workflow_dispatch" }), own, label);
+    NodeAssert.equal(chosenRunner(runsOn, { on: true, event: "pull_request", fork: true }), hosted, label + " fork");
+    NodeAssert.equal(chosenRunner(runsOn, { on: true, event: "pull_request", author: "dependabot[bot]" }), hosted, label + " Dependabot");
+    NodeAssert.equal(chosenRunner(runsOn, { on: false, event: "pull_request" }), hosted, label + " switch off");
+
+    const steps = parseStepBlocks(job);
+    NodeAssert.match(steps[0] ?? "", /\n        if: \$\{\{ runner\.environment == 'self-hosted' \}\}\n/, label);
+    NodeAssert.match(steps[0] ?? "", /find "\$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf/, label + " starts from an empty workspace");
+    NodeAssert.match(steps[1] ?? "", /uses: actions\/checkout@/, label);
+  }
+});
+
+// Android's Gradle entry once grew to 5.33 GB of the repository's 10 GB and evicted the Rust caches.
+NodeTest.test("native-android.yml never uses the Actions cache, and lidge prepares its SDK before Gradle runs", () => {
+  const yml = NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, "native-android.yml"), "utf8");
+  NodeAssert.doesNotMatch(yml, /uses: (?:actions\/cache|gradle\/)|\n          cache: /);
+  NodeAssert.doesNotMatch(yml, /\n  push:/, "the push run only saved the cache");
+  for (const [jobId, job] of parseWorkflowJobs(yml)) {
+    const steps = parseStepBlocks(job);
+    const java = steps.findIndex((step) => step.includes("uses: actions/setup-java@"));
+    const prepare = steps.findIndex((step) => step.includes("run: bash scripts/ci-lidge-android.sh"));
+    const gradle = steps.findIndex((step) => step.includes("./gradlew "));
+    NodeAssert.ok(java > 0 && java < prepare && prepare < gradle, jobId);
+    NodeAssert.match(steps[prepare] ?? "", /\n        if: \$\{\{ runner\.environment == 'self-hosted' \}\}\n/, jobId);
+  }
+});
+
+const ANDROID_SCRIPT = NodePath.join(REPO_ROOT, "scripts", "ci-lidge-android.sh");
+
+/** Runs ci-lidge-android.sh in a scratch HOME, with a curl that always fails: no test installs an SDK. */
+function runAndroidScript(prepare: (home: string) => Record<string, string>) {
+  const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-lidge-android-"));
+  try {
+    NodeFS.mkdirSync(NodePath.join(home, "bin"));
+    NodeFS.writeFileSync(NodePath.join(home, "bin", "curl"), "#!/bin/sh\necho curl-called >&2\nexit 22\n", { mode: 0o755 });
+    const envFile = NodePath.join(home, "github-env");
+    NodeFS.writeFileSync(envFile, "");
+    const res = NodeChild.spawnSync("bash", [ANDROID_SCRIPT], {
+      env: { PATH: NodePath.join(home, "bin") + ":" + (process.env["PATH"] ?? ""), HOME: home, GITHUB_ENV: envFile, GOAT_LIDGE_FREE_GB_OVERRIDE: "100", ...prepare(home) },
+      encoding: "utf8",
+    });
+    const caches = NodePath.join(home, ".cache/goat-ci/gradle/caches");
+    return {
+      status: res.status, output: res.stdout + res.stderr, env: NodeFS.readFileSync(envFile, "utf8").replaceAll(home, "~"),
+      caches: NodeFS.existsSync(caches) ? NodeFS.readdirSync(caches).sort() : null,
+    };
+  } finally {
+    NodeFS.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+/** An SDK folder with a package.xml for each package the script asks for, less the ones in without. */
+function fakeSdk(folder: string, without: readonly string[] = []) {
+  const list = /\nPACKAGES=\((.+)\)\n/.exec(NodeFS.readFileSync(ANDROID_SCRIPT, "utf8"))?.[1] ?? "";
+  for (const name of [...list.matchAll(/"([^"]+)"/g)].map((match) => match[1] ?? "")) {
+    if (without.includes(name)) continue;
+    const dir = NodePath.join(folder, ...name.split(";"));
+    NodeFS.mkdirSync(dir, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(dir, "package.xml"), "");
+  }
+}
+
+function fakeGradle(home: string) {
+  for (const [name, megabytes] of [["build-cache-1", 3], ["modules-2", 2]] as const) {
+    const dir = NodePath.join(home, ".cache/goat-ci/gradle/caches", name);
+    NodeFS.mkdirSync(dir, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(dir, "x"), NodeCrypto.randomBytes(megabytes * 1024 * 1024));
+  }
+}
+
+NodeTest.test("ci-lidge-android.sh uses the SDK and Gradle home on the slot's disk", () => {
+  const slot = (home: string) => NodePath.join(home, ".cache/goat-ci/android-sdk");
+  const kept = runAndroidScript((home) => { fakeSdk(slot(home)); fakeGradle(home); return { CARGO_BUILD_JOBS: "4" }; });
+  NodeAssert.equal(kept.status, 0, kept.output);
+  NodeAssert.equal(kept.env, "ANDROID_HOME=~/.cache/goat-ci/android-sdk\nANDROID_SDK_ROOT=~/.cache/goat-ci/android-sdk\nGRADLE_USER_HOME=~/.cache/goat-ci/gradle\n");
+  NodeAssert.deepEqual(kept.caches, ["build-cache-1", "modules-2"]);
+
+  const runner = runAndroidScript((home) => { fakeSdk(NodePath.join(home, "sdk")); return { ANDROID_HOME: NodePath.join(home, "sdk") }; });
+  NodeAssert.match(runner.env, /^ANDROID_HOME=~\/sdk\n/, "a complete SDK on the runner is used");
+
+  // An incomplete SDK is installed again; here the download fails, so the job stops.
+  const partial = runAndroidScript((home) => { fakeSdk(slot(home), ["ndk;27.1.12297006"]); return {}; });
+  NodeAssert.notEqual(partial.status, 0);
+  NodeAssert.match(partial.output, /curl-called/);
+  NodeAssert.equal(partial.env, "");
+});
+
+NodeTest.test("ci-lidge-android.sh keeps the Gradle home small and refuses an install on a full disk", () => {
+  const sdk = (home: string) => fakeSdk(NodePath.join(home, ".cache/goat-ci/android-sdk"));
+  const over = runAndroidScript((home) => { sdk(home); fakeGradle(home); return { GOAT_LIDGE_GRADLE_MAX_MB: "4" }; });
+  NodeAssert.deepEqual(over.caches, ["modules-2"], "the build cache goes first");
+  const far = runAndroidScript((home) => { sdk(home); fakeGradle(home); return { GOAT_LIDGE_GRADLE_MAX_MB: "1" }; });
+  NodeAssert.equal(far.caches, null);
+  const low = runAndroidScript((home) => { sdk(home); fakeGradle(home); return { GOAT_LIDGE_FREE_GB_OVERRIDE: "39" }; });
+  NodeAssert.equal(low.status, 0, low.output);
+  NodeAssert.equal(low.caches, null);
+  const stop = runAndroidScript((home) => { sdk(home); fakeGradle(home); return { GOAT_LIDGE_FREE_GB_OVERRIDE: "9" }; });
+  NodeAssert.equal(stop.status, 1);
+  NodeAssert.match(stop.output, /less than 10 GB free/);
+  NodeAssert.equal(stop.caches, null, "the caches go before the job stops");
+  NodeAssert.equal(stop.env, "");
+  const full = runAndroidScript(() => ({ GOAT_LIDGE_FREE_GB_OVERRIDE: "39" }));
+  NodeAssert.equal(full.status, 1);
+  NodeAssert.match(full.output, /less than 40 GB free/);
+  NodeAssert.doesNotMatch(full.output, /curl-called/);
+});
+
+NodeTest.test("ci-lidge-android.sh installs the SDK and NDK versions of the Android project", () => {
+  const script = NodeFS.readFileSync(ANDROID_SCRIPT, "utf8");
+  const gradle = NodeFS.readFileSync(NodePath.join(REPO_ROOT, "apps/mobile-android/build.gradle.kts"), "utf8");
+  const sdk = /goatCompileSdk = (\d+)/.exec(gradle)?.[1];
+  const ndk = /goatNdkVersion = "([^"]+)"/.exec(gradle)?.[1];
+  NodeAssert.ok(sdk && ndk);
+  NodeAssert.ok(script.includes('"platforms;android-' + sdk + '"'));
+  NodeAssert.ok(script.includes('"ndk;' + ndk + '"'));
 });
 
 NodeTest.test("jobs that can run self-hosted use the pnpm, Go and generic GitHub caches on hosted runners only", () => {
@@ -332,7 +582,7 @@ NodeTest.test("jobs that can run self-hosted use the pnpm, Go and generic GitHub
       const runsOn = /\n    runs-on: (.+)\n/.exec(jobBlock)?.[1] ?? "";
       if (!/self-hosted|lidge|mac-studio/.test(runsOn)) continue;
       for (const step of parseStepBlocks(jobBlock)) {
-        const action = /uses: (actions\/(?:setup-node|setup-go|cache(?:\/\w+)?))@/.exec(step)?.[1];
+        const action = /uses: (actions\/(?:setup-node|cache(?:\/\w+)?))@/.exec(step)?.[1];
         if (!action) continue;
         const label = file + ":" + jobId + " " + action;
         audited.push(label);
@@ -341,16 +591,14 @@ NodeTest.test("jobs that can run self-hosted use the pnpm, Go and generic GitHub
           continue;
         }
         const cache = /\n          cache: (.+)/.exec(step)?.[1]?.trim();
-        // setup-node caches nothing unless asked. setup-go caches unless told not to.
-        if (cache === undefined && action === "actions/setup-node") continue;
-        NodeAssert.ok(cache, label + " needs an explicit cache input");
+        // setup-node caches nothing unless asked.
+        if (cache === undefined) continue;
         NodeAssert.ok(cache === "false" || /^\$\{\{ runner\.environment == 'github-hosted'(?: && [^|]+)?(?: && 'pnpm' \|\| '')? \}\}$/.test(cache), label + " cache: " + cache);
       }
     }
   }
-  for (const label of ["goat2-release.yml:desktop_other actions/setup-node", "goat2-release.yml:desktop_other actions/setup-go"]) {
-    NodeAssert.ok(audited.includes(label), label + " was not audited");
-  }
+  const label = "goat2-release.yml:desktop_other actions/setup-node";
+  NodeAssert.ok(audited.includes(label), label + " was not audited");
 });
 
 const CLEANUP_YML = NodePath.join(WORKFLOWS_DIR, "pr-cache-cleanup.yml");
@@ -471,7 +719,7 @@ NodeTest.test("every job that can run on a lidge slot runs prepare-runner-env ri
       if (file === "goat2-release.yml") NodeAssert.match(block, /hashFiles\('\.github\/actions\/prepare-runner-env\/action\.yml'\) != ''/, label);
     }
   }
-  for (const label of ["ci.yml:rust-tests", "ci.yml:pr-web", "goat2-release.yml:host_xbuild", "goat2-release.yml:desktop_other"]) {
+  for (const label of ["ci.yml:rust-tests", "ci.yml:pr-web", "native-android.yml:android", "goat2-release.yml:host_xbuild", "goat2-release.yml:desktop_other"]) {
     NodeAssert.ok(audited.includes(label), label + " was not audited: " + audited.join(", "));
   }
 

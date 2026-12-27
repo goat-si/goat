@@ -1,5 +1,5 @@
 import type { FileDiffMetadata } from "@pierre/diffs";
-import { isTestChangedFile } from "@goat2/shared/changedFileKind";
+import { isTestChangedFile } from "@goat2/client/changed-file-kind";
 import { findPatchFile, resolveFileDiffPath } from "../lib/diffRendering";
 import type { RunId } from "@goat2/contracts";
 

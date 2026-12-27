@@ -8,6 +8,7 @@ import {
 import { ProviderDriverKind } from "@goat2/contracts";
 import {
   ProviderGlyph,
+  asideIcon,
   devinCloudIcon,
   fxIcon,
   grokIcon,
@@ -17,9 +18,12 @@ import {
   opencodeIcon,
   piIcon,
   type ProviderIcon,
+  AntigravityIcon,
+  ClaudeAI,
+  OpenAI,
 } from "@goat2/provider-icons";
 import { CpuIcon } from "~/components/solar";
-import { AntigravityIcon, ClaudeAI, type Icon, OpenAI } from "../Icons";
+import type { Icon } from "../Icons";
 
 import { cn } from "~/lib/utils";
 import { providerClients } from "../settings/providerDriverMeta";
@@ -40,6 +44,7 @@ const PROVIDER_ICON_BY_PROVIDER: Partial<Record<ProviderDriverKind, Icon>> = {
 };
 
 const PROVIDER_DEF_BY_DRIVER: Readonly<Record<string, ProviderIcon>> = {
+  aside: asideIcon,
   pi: piIcon,
   opencode: opencodeIcon,
   grok: grokIcon,

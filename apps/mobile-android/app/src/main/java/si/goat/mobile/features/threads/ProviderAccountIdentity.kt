@@ -39,6 +39,7 @@ internal fun providerDriverLabel(driver: String): String = when (driver.trim().l
     "opencode" -> "OpenCode"
     "antigravity" -> "Antigravity"
     "grok" -> "Grok"
+    "aside" -> "Aside"
     else -> driver.trim().replaceFirstChar { it.uppercaseChar() }
 }
 

@@ -484,6 +484,20 @@ pub trait EngineSession: Send + Sync {
     fn has_pending_background_work(&self) -> bool {
         false
     }
+    /// [Self::has_pending_background_work] as the engine says at this moment, asked right before the
+    /// host stops an idle process. A driver whose engine can hold work without announcing every change
+    /// asks it here, within a short bound, and answers true when it cannot tell. Default: what the
+    /// driver has tracked.
+    async fn background_work_now(&self) -> bool {
+        self.has_pending_background_work()
+    }
+    /// What to tell the person when this process ends, or has ended, before background work that would
+    /// have woken the thread did: one or more full sentences. The host asks when it lets go of the
+    /// session and writes the answer to the thread. Answered once, because a host that shuts down can
+    /// see the same end twice. None (default): nothing was lost, or it was told already.
+    fn take_dropped_work_notice(&self) -> Option<String> {
+        None
+    }
     /// Stop the process group (lane B `kill_group()`). Idempotent.
     async fn shutdown(&self);
     /// Stop an idle, resumable session for planned idle engine reclaim (Part 4 P4-D).

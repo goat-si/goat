@@ -13,7 +13,8 @@ workspace = true
 # Layer check (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
 layer = 5
-same_layer_deps = ["goat2-host-mcp"]
+# Itself: the dev-dependency below that gives tests/ the test hosts.
+same_layer_deps = ["goat2-host-core", "goat2-host-mcp"]
 
 [features]
 # Test helpers for goat2-host tests: the cfg(test) items of core that the facade's own tests (server,
@@ -103,6 +104,8 @@ windows-sys.workspace = true
 
 [dev-dependencies]
 goat2-host-testkit.workspace = true
+# This crate's own test hosts (core::test_hosts), for the integration tests in tests/.
+goat2-host-core = { workspace = true, features = ["test-support"] }
 goat2-host-gateway = { workspace = true, features = ["test-support"] }
 goat2-host-store = { workspace = true, features = ["test-support"] }
 # providers::settings::save_hook for the facade provider tests.

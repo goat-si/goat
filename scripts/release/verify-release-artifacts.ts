@@ -240,7 +240,7 @@ export async function verifyMacArtifacts(
         } else {
           const rootDir = join(tempExtract, cliStem);
           const beforeBins = problems.length;
-          for (const binaryName of [...rt.GOAT2_CLI_BINARIES, ...rt.serverPenRelPaths("darwin"), ...rt.serverSandboxRelPaths("darwin"), "hc", rt.legacyNodeStandInRelPath("darwin")]) {
+          for (const binaryName of [...rt.GOAT2_CLI_BINARIES, ...rt.serverPenRelPaths("darwin"), ...rt.serverSandboxRelPaths("darwin"), rt.serverAsideAcpRelPath("darwin"), "hc", rt.legacyNodeStandInRelPath("darwin")]) {
             const binPath = join(rootDir, binaryName);
             if (await checkRegularFile(binPath, cliName, binaryName, problems)) {
               await verifyTeamCodeSign(ctx, binPath, false, `${cliName}: ${binaryName}`);
@@ -256,7 +256,7 @@ export async function verifyMacArtifacts(
           const cliSigFailed = problems.length > beforeBins;
           await verifyHostMetadataAndSmoke({
             rootDir, archiveLabel: cliName, platform: "darwin", arch: "arm64", version, channel: options.channel,
-            sha, binaries: [...rt.GOAT2_CLI_BINARIES, ...rt.serverPenRelPaths("darwin"), ...rt.serverSandboxRelPaths("darwin")], runSmoke: !cliSigFailed,
+            sha, binaries: [...rt.GOAT2_CLI_BINARIES, ...rt.serverPenRelPaths("darwin"), ...rt.serverSandboxRelPaths("darwin"), rt.serverAsideAcpRelPath("darwin")], runSmoke: !cliSigFailed,
             ...(options.expectHostVersion !== undefined ? { expectHostVersion: options.expectHostVersion } : {}),
             ...(cliSigFailed ? { skipSmokeReason: "skipped CLI smoke execution due to failed signature/arch check" } : {}),
             runner, problems, checks,
@@ -330,7 +330,7 @@ export async function verifyPlatformArtifacts(
   const expectedNames = options.hostOnly === true ? [cliName] : [desktopName, cliName];
   const authenticodeScopes = options.authenticode?.scopes ?? [];
   if (authenticodeScopes.length > 0 && platform !== "windows") throw new Error("Authenticode checks apply to Windows artifacts only");
-  const firstPartyExes = [...expectedBins, ...rt.serverPenRelPaths(platform)];
+  const firstPartyExes = [...expectedBins, ...rt.serverPenRelPaths(platform), rt.serverAsideAcpRelPath(platform)];
   const { inputs, present } = await collectExpectedArtifacts(dir, expectedNames, problems, checks);
 
   if (present.has(desktopName)) {
@@ -462,7 +462,7 @@ export async function verifyPlatformArtifacts(
           });
           await verifyHostMetadataAndSmoke({
             rootDir, archiveLabel: cliName, platform, arch, version, channel: options.channel,
-            sha, binaries: [...expectedBins, ...rt.serverPenRelPaths(platform), ...rt.serverSandboxRelPaths(platform)], runSmoke: binsOk && escapes.length === 0, runner, problems, checks,
+            sha, binaries: [...expectedBins, ...rt.serverPenRelPaths(platform), ...rt.serverSandboxRelPaths(platform), rt.serverAsideAcpRelPath(platform)], runSmoke: binsOk && escapes.length === 0, runner, problems, checks,
             ...(options.expectHostVersion !== undefined ? { expectHostVersion: options.expectHostVersion } : {}),
           });
           await checkServerPieces({

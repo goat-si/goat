@@ -578,3 +578,11 @@ export function useThreadComposerState(input: {
     deleteStashEntry,
   };
 }
+
+/** The stash menu closes in the render that opens the trigger menu, so the two never show together. */
+export function useStashMenuYieldsTo(triggerMenuOpen: boolean, setStashMenuOpen: (open: boolean) => void): void {
+  const [wasOpen, setWasOpen] = useState(triggerMenuOpen);
+  if (wasOpen === triggerMenuOpen) return;
+  setWasOpen(triggerMenuOpen);
+  if (triggerMenuOpen) setStashMenuOpen(false);
+}

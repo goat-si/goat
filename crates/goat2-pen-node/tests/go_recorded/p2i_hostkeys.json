@@ -1,0 +1,37 @@
+{
+  "unreadable": {
+    "config": "# Written by goat2-pen ssh-config. goat2-pen ssh-config --uninstall removes it.\nHost goat2-pen-hk\n    User ubuntu\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe %n 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster auto\n    ControlPath \"ROOT/ssh/goat2-pen/cm-%C\"\n    ControlPersist 10m\nHost goat2-pen-mbzlnh3gysggx643kqkphvd3pa\n    User ubuntu\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe --node mbzlnh3gysggx643kqkphvd3pa --noise 2GuFTxz3PC4GILN8SUA2fTCq6--K-EZ6GJ9YzjQbNQo 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster no\n    ControlPath none\nHost goat2-pen-* \"!*'*\"\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe '%n' 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster auto\n    ControlPath \"ROOT/ssh/goat2-pen/cm-%C\"\n    ControlPersist 10m\n",
+    "home": {
+      "channel": "release\n",
+      "config.json": "{\n  \"relay\": \"https://relay.example\",\n  \"relays\": [\n    \"https://relay.example\"\n  ],\n  \"name\": \"hk\"\n}\n",
+      "identity.json": "{\n  \"signSeed\": \"vZX12iPwb04B_3LRQdhcKAKHfVCZCm39cwzzWiJiVQg\",\n  \"noisePriv\": \"K7v2KYdkaKfGUM4pGHcF4PBrrgqCLbWDLfn13J69pjk\"\n}\n",
+      "mesh.json": "{\n  \"meshId\": \"isjsqvlhcsbhgfujejm4yd5d4y\",\n  \"records\": [\n    {\n      \"body\": \"eyJ2IjoyLCJtZXNoIjoiLSIsInR5cGUiOiJmb3VuZCIsImJ5IjoiSGpTcXJTai1RRDJmRjh3U3g5c0FnM0RBWHMzZGtaeFowaVJ1ZTRKMkx4OCIsIm4iOjEsInByZXYiOltdLCJhdCI6MTcwMDAwMDAwMDAwMCwiY2FyZCI6eyJib2R5IjoiZXlKMklqb3hMQ0p0WlhOb0lqb2lMU0lzSW1sdWRtbDBaWElpT2lJdElpd2libTl1WTJVaU9pSm1kVlpXTkRkMlJIVnZjRzlGY2tOcWJEUXpMWFpuSWl3aWJtOWtaVWxrSWpvaWJXSjZiRzVvTTJkNWMyZG5lRFkwTTJ0eGEzQm9kbVF6Y0dFaUxDSnphV2R1VUhWaUlqb2lTR3BUY1hKVGFpMVJSREptUmpoM1UzZzVjMEZuTTBSQldITXpaR3RhZUZvd2FWSjFaVFJLTWt4NE9DSXNJbTV2YVhObFVIVmlJam9pTWtkMVJsUjRlak5RUXpSSFNVeE9PRk5WUVRKbVZFTnhOaTB0U3kxRldqWkhTamxaZW1wUllrNVJieUlzSW01aGJXVWlPaUpvYXlKOSIsInNpZyI6IlRpM01DM3BkeUx3R0c4TmZleVRfQjRqam5wb1kzVFN4Ri1uenVFd1pNRlc4MHJXYWFtY2ZUSXpHUzFxTHB3OHJuRXAxMkxKVDQtUk10dWcxMFBBcUFRIn19\",\n      \"sig\": \"g7PbmOqt0Z4yzBsOTq2gI_CyvKsqEnj9J2CeRRgcOJ31x_RCTh4X_c5CYeZ9XkZwQ-dXAXuqDWdu3xAQLshRAg\"\n    }\n  ],\n  \"pool\": [],\n  \"selfN\": 1,\n  \"selfLast\": \"RJMoVWcUgnMWiSJZzA-j5naDAkSZ9vuk6XprxrvQ1E4\",\n  \"shares\": true\n}\n"
+    },
+    "hostKeys": [
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHk"
+    ],
+    "hostKeysError": "cannot read KEYS/ssh_host_rsa_key.pub (permission denied): those keys are not published, so ssh goat2-pen-<name> from other members can fail host key checking; make them readable (sudo chmod a+r 'KEYS/ssh_host_rsa_key.pub'), then run goat2-pen down and goat2-pen up, or wait up to an hour",
+    "knownHosts": "goat2-pen-hk,goat2-pen-mbzlnh3gysggx643kqkphvd3pa ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHk\n",
+    "name": "hk",
+    "nodeId": "mbzlnh3gysggx643kqkphvd3pa",
+    "user": "ubuntu"
+  },
+  "readable": {
+    "config": "# Written by goat2-pen ssh-config. goat2-pen ssh-config --uninstall removes it.\nHost goat2-pen-hk\n    User ubuntu\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe %n 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster auto\n    ControlPath \"ROOT/ssh/goat2-pen/cm-%C\"\n    ControlPersist 10m\nHost goat2-pen-2mhfwsxtd75wvbvum673dihbe4\n    User ubuntu\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe --node 2mhfwsxtd75wvbvum673dihbe4 --noise EIicRJowVevkPsB720LNKvS0Zs7YLHakHjaj_xaJ_gE 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster no\n    ControlPath none\nHost goat2-pen-* \"!*'*\"\n    ProxyCommand env GOAT2_PEN_HOME='ROOT/pen' 'EXE' pipe '%n' 22\n    UserKnownHostsFile \"ROOT/ssh/known_hosts\"\n    StrictHostKeyChecking yes\n    ControlMaster auto\n    ControlPath \"ROOT/ssh/goat2-pen/cm-%C\"\n    ControlPersist 10m\n",
+    "home": {
+      "channel": "release\n",
+      "config.json": "{\n  \"relay\": \"https://relay.example\",\n  \"relays\": [\n    \"https://relay.example\"\n  ],\n  \"name\": \"hk\"\n}\n",
+      "identity.json": "{\n  \"signSeed\": \"yO0LD-53k_VWN-4TbA67Ll7S1gCWMS7Sk2kkxKsrWLA\",\n  \"noisePriv\": \"rzJ4CQjB4qVoWGf4SZIJspbmJreStB6hkPlpXte6mD4\"\n}\n",
+      "mesh.json": "{\n  \"meshId\": \"e6fwuolmjsvncf2np4jqbkehx4\",\n  \"records\": [\n    {\n      \"body\": \"eyJ2IjoyLCJtZXNoIjoiLSIsInR5cGUiOiJmb3VuZCIsImJ5IjoiZjA2SDMzM3JFR3dWcTZSMmVBLUNpQjBzdGNILXhlV0ZLUEV2Q2lqbF9mZyIsIm4iOjEsInByZXYiOltdLCJhdCI6MTcwMDAwMDAwMDAwMCwiY2FyZCI6eyJib2R5IjoiZXlKMklqb3hMQ0p0WlhOb0lqb2lMU0lzSW1sdWRtbDBaWElpT2lJdElpd2libTl1WTJVaU9pSXdaR0U0TjB0eFRWZHNRV3hxTWxCZmMwWllVamxSSWl3aWJtOWtaVWxrSWpvaU1tMW9abmR6ZUhSa056VjNkbUoyZFcwMk56TmthV2hpWlRRaUxDSnphV2R1VUhWaUlqb2laakEyU0RNek0zSkZSM2RXY1RaU01tVkJMVU5wUWpCemRHTklMWGhsVjBaTFVFVjJRMmxxYkY5bVp5SXNJbTV2YVhObFVIVmlJam9pUlVscFkxSktiM2RXWlhaclVITkNOekl3VEU1TGRsTXdXbk0zV1V4SVlXdElhbUZxWDNoaFNsOW5SU0lzSW01aGJXVWlPaUpvYXlKOSIsInNpZyI6IkNMWEtQMkpJbWE1NXNoMG5YdGoxbE40RTk3N2RZSk1iUF9xa1NtVE1Xb25Qb1c0Vms4UUxUTEU3M0dERF9VZmVFYkVwRjh4R2ZvcTk5NXFOakhxUERBIn19\",\n      \"sig\": \"o4XpDhGUUFn3bNruchQClbQaPfZJKP2afN43jxvNEiKTJgVzrUUpDGwPrV0y4MShXmOLPqemTmh2SaAwBGhrCw\"\n    }\n  ],\n  \"pool\": [],\n  \"selfN\": 1,\n  \"selfLast\": \"J4tqOWxMqtEXTX8TAKiHv7QDSC5Yd03F1u5u36toMzo\",\n  \"shares\": true\n}\n"
+    },
+    "hostKeys": [
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHk",
+      "ssh-rsa AAAAB3NzaC1yc2E"
+    ],
+    "hostKeysError": null,
+    "knownHosts": "goat2-pen-hk,goat2-pen-2mhfwsxtd75wvbvum673dihbe4 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHk\ngoat2-pen-hk,goat2-pen-2mhfwsxtd75wvbvum673dihbe4 ssh-rsa AAAAB3NzaC1yc2E\n",
+    "name": "hk",
+    "nodeId": "2mhfwsxtd75wvbvum673dihbe4",
+    "user": "ubuntu"
+  }
+}

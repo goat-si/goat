@@ -1,0 +1,210 @@
+{
+  "answers": [
+    [
+      "{\"op\":\"join.code\",\"address\":\"127.0.0.1:47021\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"127.1.2.3:80\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"[::1]:47021\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"0.0.0.0:47021\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"0.1.2.3:80\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"[::]:47021\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"169.254.169.254:80\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"169.254.0.1:47021\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"169.254.170.2:80\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"[fe80::1]:47021\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"[fe80::1%en0]:47021\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"224.0.0.1:47021\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"239.255.255.250:1900\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"[ff02::1]:47021\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"[ff01::1]:47021\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"255.255.255.255:47021\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"8.8.8.8:80\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"1.1.1.1:47021\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"93.184.216.34:47021\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"100.63.255.254:47021\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"100.128.0.1:47021\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"172.15.255.254:47021\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"172.32.0.1:47021\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"[2001:4860:4860::8888]:47021\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"[::ffff:127.0.0.1]:80\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"[::ffff:169.254.169.254]:80\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"[::ffff:10.0.0.1]:47021\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"[::ffff:8.8.8.8]:80\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"[fd00::1%en0]:47021\"}\n",
+      "{\"error\":\"address must be on a private LAN or Tailscale network\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"10.0.0.1:0\"}\n",
+      "{\"error\":\"address must be an IP address and port, or a MagicDNS name and port\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"10.0.0.1\"}\n",
+      "{\"error\":\"address must be an IP address and port, or a MagicDNS name and port\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"localhost:47021\"}\n",
+      "{\"error\":\"address must be an IP address and port, or a MagicDNS name and port\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"example.com:47021\"}\n",
+      "{\"error\":\"address must be an IP address and port, or a MagicDNS name and port\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"10.0.0.1:47021/path\"}\n",
+      "{\"error\":\"address must be an IP address and port, or a MagicDNS name and port\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"user@10.0.0.1:47021\"}\n",
+      "{\"error\":\"address must be an IP address and port, or a MagicDNS name and port\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"studio.tail1234.ts.net\"}\n",
+      "{\"error\":\"address must be an IP address and port, or a MagicDNS name and port\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"studio.tail1234.ts.net:0\"}\n",
+      "{\"error\":\"address must be an IP address and port, or a MagicDNS name and port\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"tail1234.ts.net:47021\"}\n",
+      "{\"error\":\"address must be an IP address and port, or a MagicDNS name and port\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"studio.tail1234.ts.net.evil.com:47021\"}\n",
+      "{\"error\":\"address must be an IP address and port, or a MagicDNS name and port\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"user@studio.tail1234.ts.net:47021\"}\n",
+      "{\"error\":\"address must be an IP address and port, or a MagicDNS name and port\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"10.0.0.1:1\",\"name\":\"Bad Name\"}\n",
+      "{\"error\":\"invalid name\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"10.0.0.1:1\",\"rendezvous\":\"has space\"}\n",
+      "{\"error\":\"invalid rendezvous\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\",\"address\":\"\"}\n",
+      "{\"error\":\"address must be an IP address and port, or a MagicDNS name and port\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code\"}\n",
+      "{\"error\":\"address must be an IP address and port, or a MagicDNS name and port\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code.answer\",\"id\":\"nope\",\"accept\":true}\n",
+      "{\"id\":\"nope\",\"state\":\"absent\",\"t\":\"code-join\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code.answer\"}\n",
+      "{\"id\":\"\",\"state\":\"absent\",\"t\":\"code-join\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code.relay\",\"label\":\"\"}\n",
+      "{\"t\":\"code-join-relay\",\"open\":false}\n"
+    ],
+    [
+      "{\"op\":\"join.code.relay\",\"label\":\"has space\"}\n",
+      "{\"error\":\"join.code.relay: invalid label\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code.relay\",\"label\":\"tail1234.ts.net/100.101.1.2\"}\n",
+      "{\"error\":\"join.code.relay: this node has no relay to meet on\"}\n"
+    ],
+    [
+      "{\"op\":\"join.code.watch\"}\n",
+      "{\"requests\":[],\"t\":\"code-joins\"}\n"
+    ]
+  ],
+  "home": {
+    "channel": "release\n",
+    "config.json": "{\n  \"relay\": \"\",\n  \"name\": \"node-a\"\n}\n",
+    "identity.json": "{\n  \"signSeed\": \"e-EcgsSL0lb4dFsOvXtl0_JirV27An-sFsFY2KE6iWQ\",\n  \"noisePriv\": \"tTpv74S4cVhVjmNVYRsV2CLOyP2S5g00CJhaSrgTZvw\"\n}\n",
+    "mesh.json": "{\n  \"meshId\": \"ujm7tzcj7fu6ibms6ltmt2j2ay\",\n  \"records\": [\n    {\n      \"body\": \"eyJ2IjoyLCJtZXNoIjoiLSIsInR5cGUiOiJmb3VuZCIsImJ5IjoiUFVUcVFvS0dYY2t3RXNhRTVFcmdjUzItWWxYdkdzVWlaYkwybDlNQUZ1OCIsIm4iOjEsInByZXYiOltdLCJhdCI6MTc5ODMzMDE3MjUyNCwiY2FyZCI6eyJib2R5IjoiZXlKMklqb3hMQ0p0WlhOb0lqb2lMU0lzSW1sdWRtbDBaWElpT2lJdElpd2libTl1WTJVaU9pSlBlRkZYTkVSbmJVZGxRbmg0Y1dsTmJYTllTVFpCSWl3aWJtOWtaVWxrSWpvaWJHVmlZM3BrZUc4MGIyMDFhV0YyTlhScWFXaDRiRFZzYVhraUxDSnphV2R1VUhWaUlqb2lVRlZVY1ZGdlMwZFlZMnQzUlhOaFJUVkZjbWRqVXpJdFdXeFlka2R6VldsYVlrd3liRGxOUVVaMU9DSXNJbTV2YVhObFVIVmlJam9pTm5aeE9YQTJiak5aWjBGTUxVOTVXV1ZsYVRad01HdHhObXh2VDNaeFdrbEtNRVZvZW5WUVowVllaeUlzSW01aGJXVWlPaUp1YjJSbExXRWlmUSIsInNpZyI6Im94eDhjekZValc1bFE0bjJyY1AtNzJjbENsZEZGa3VJREJQbElkU0FNQU9EY3RpQmlVV0hYeVZZMTdSaHQ3NEExMFpsTHZENTRSdDRtUFBBN3pkVUJRIn19\",\n      \"sig\": \"YpTA_gyN7vJkBpuCqx2XtNN0ZGZXdPvfpAIZ05OlhmrY-hXBBOaEDqETcIc5ei2tcPLVXNxygQxEHZAYeqNUCA\"\n    }\n  ],\n  \"pool\": [],\n  \"selfN\": 1,\n  \"selfLast\": \"oln55En5aeQFkvLmyek6BgaTEFrmSj7xrLknjAwA9vs\",\n  \"shares\": true\n}\n"
+  }
+}

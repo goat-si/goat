@@ -16,7 +16,7 @@ import { hostDraftScope } from "../../host/hostIdentity.ts";
 import { threadKey, threadKeyParts } from "../../host/threadIdentity.ts";
 import { useWebLocale, webT } from "../../i18n/index.ts";
 import { Button } from "../../providers/ui.tsx";
-import { textDirection } from "../../textDirection";
+import { textDirection } from "@goat2/client/text-direction";
 
 const LOCAL_CARD_WAIT_MS = 10_000;
 

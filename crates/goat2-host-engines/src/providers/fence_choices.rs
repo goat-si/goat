@@ -160,12 +160,13 @@ const TOO_MANY_SETTINGS: &str =
     "its home folder and those of the other accounts hold too many files with settings";
 
 /// The drivers this host is built with, which all have a default account.
-fn built_in_drivers() -> [&'static str; 10] {
+fn built_in_drivers() -> [&'static str; 11] {
     [
         EngineDriver::Codex,
         EngineDriver::ClaudeAgent,
         EngineDriver::Grok,
         EngineDriver::Fx,
+        EngineDriver::Aside,
         EngineDriver::Antigravity,
         EngineDriver::Opencode,
         EngineDriver::Muse,
@@ -186,6 +187,7 @@ fn program_names() -> Vec<String> {
             RUNTIME_PROGRAM,
             PiProfile::Mhc.binary(),
             "aside",
+            "aside-acp",
             "ego",
             "ocx",
         ])

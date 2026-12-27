@@ -4,5 +4,6 @@
   "backgroundWork.running": "En ejecución",
   "backgroundWork.started": "Iniciado {time}",
   "backgroundWork.title": "Trabajo en segundo plano",
-  "backgroundWork.waiting": "En espera"
+  "backgroundWork.waiting": "En espera",
+  "backgroundWork.workflow": "Flujo de trabajo"
 }

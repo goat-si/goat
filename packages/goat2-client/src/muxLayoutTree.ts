@@ -112,12 +112,6 @@ export function findPane(node: MuxNode, paneId: string): MuxPaneNode | null {
   return findPane(node.children[0], paneId) ?? findPane(node.children[1], paneId);
 }
 
-export function findSplit(node: MuxNode, splitId: string): MuxSplitNode | null {
-  if (node.type === "pane") return null;
-  if (node.id === splitId) return node;
-  return findSplit(node.children[0], splitId) ?? findSplit(node.children[1], splitId);
-}
-
 export function firstPane(node: MuxNode): MuxPaneNode {
   return node.type === "pane" ? node : firstPane(node.children[0]);
 }

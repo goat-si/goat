@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { isAbsolutePath, normalizeProjectPathForComparison } from "@goat2/shared/path";
+import { isAbsolutePath, normalizeProjectPathForComparison } from "@goat2/client/path";
 
 export { isAbsolutePath };
 

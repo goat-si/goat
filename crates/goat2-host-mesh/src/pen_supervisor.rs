@@ -18,12 +18,18 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
 
 mod external;
-mod fallback;
 mod probe;
 mod process;
 use external::*;
-pub use fallback::{MAX_RUST_STANDBY_PROBES, MAX_RUST_START_FAILURES};
 pub use {probe::ControlSocketProbe, process::RealProcessSpawner};
+
+/// How many probe intervals in a row (30 s by default) the host waits for the installed service or an unusable socket before
+/// it steps in ([crate::pen_node::SwitchContext::overdue]).
+pub const MAX_STANDBY_PROBES: u32 = 6;
+/// How often in a row the host's child may fail before diagnostics say so.
+pub const MAX_QUIET_START_FAILURES: u32 = 3;
+/// The most of the child's last stderr line that diagnostics quote.
+const MAX_QUOTED_STDERR_CHARS: usize = 200;
 
 /// Maximum bytes retained from a supervised child's stderr tail.
 pub const MAX_STDERR_TAIL_BYTES: usize = 4096;
@@ -67,15 +73,15 @@ pub trait HealthProbe: Send + Sync {
         let _ = pid;
         Box::pin(async { Ok(()) })
     }
-    /// What answers, for GOAT_PEN_IMPL's rules (default: [Self::status] as a Go node, its failure as absent).
+    /// What answers (default: [Self::status] as a goat2-pen-rust node, its failure as absent).
     fn identify(&self) -> BoxFuture<'_, NodeAnswer> {
         Box::pin(async move {
             self.status()
                 .await
-                .map_or_else(NodeAnswer::Absent, NodeAnswer::Go)
+                .map_or_else(NodeAnswer::Absent, NodeAnswer::Rust)
         })
     }
-    /// Sends the Rust-only impl.yield (the default host's rollback branch); it stops a Rust node with no down marker.
+    /// Sends the Rust-only impl.yield; it stops a Rust node with no down marker.
     fn yield_rust(&self) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async { Err("this probe cannot send impl.yield".into()) })
     }
@@ -93,18 +99,8 @@ impl std::fmt::Debug for SpawnEnv {
     }
 }
 
-/// Where the supervisor reports a Pen node behind the bundled goat2-pen (the host's diagnostics; None: in step).
-#[derive(Clone)]
-pub struct NodeReport(pub Arc<dyn Fn(Option<crate::diagnostics::PenNodeProblem>) + Send + Sync>);
-
-impl std::fmt::Debug for NodeReport {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("NodeReport(..)")
-    }
-}
-
-/// Where the supervisor reports GOAT_PEN_IMPL problems (the host's diagnostics; None: none).
-pub type ImplReport = crate::pen_node::Report<Option<String>>;
+/// Where the supervisor reports Pen problems (the host's diagnostics; None: none).
+pub type PenReport = crate::pen_node::Report<Option<String>>;
 
 #[derive(Debug, Clone)]
 pub struct SupervisorConfig {
@@ -140,19 +136,10 @@ pub struct SupervisorConfig {
     /// Whether an OS service manager (launchd/systemd) manages the local Pen daemon, preventing
     /// the supervisor from spawning a competing unmanaged child when the daemon is stopped.
     pub external_service_managed: bool,
-    /// Optional explicit version of the bundled `goat2-pen` binary (when unset, probed once via
-    /// `<binary> version` so strictly-older external Pen daemons are upgraded on attach).
+    /// Optional explicit version of the host's `goat2-pen-rust` (when unset, probed once via `<binary> version` so a
+    /// strictly older daemon is moved onto it).
     pub bundled_version: Option<String>,
-    /// Receives the external node's state against the bundled goat2-pen at every attach.
-    pub node_report: Option<NodeReport>,
-    /// This process's GOAT_PEN_IMPL by default: with Rust, the switch's precedence and no catch-up (Phase 0 blueprint).
-    pub pen_impl: goat2_mesh::pen::PenImpl,
-    pub impl_report: Option<ImplReport>,
-    /// How Rust gives way to Go when it cannot run here (Phase 4b). None: Go runs, or `GOAT_PEN_IMPL=rust` forced Rust,
-    /// which keeps its backoff and standby and never becomes Go.
-    pub fallback: Option<crate::pen_node::FallbackPlan>,
-    /// This host fell back to Go: a Go service that does not come back in time is not waited for (Go runs as a child).
-    pub after_fallback: bool,
+    pub report: Option<PenReport>,
 }
 
 impl SupervisorConfig {
@@ -175,11 +162,7 @@ impl SupervisorConfig {
             graceful_stop_timeout: Duration::from_secs(5),
             external_service_managed: false,
             bundled_version: None,
-            node_report: None,
-            pen_impl: goat2_mesh::pen::impl_selection().requested,
-            impl_report: None,
-            fallback: None,
-            after_fallback: goat2_mesh::pen::impl_fallback().is_some(),
+            report: None,
         }
     }
 
@@ -188,6 +171,12 @@ impl SupervisorConfig {
         let channel = goat2_host_peer::pen::pen_channel(data_dir);
         let pen_home = data_dir.join("pen");
         Self::new(binary, pen_home, channel)
+    }
+
+    fn report(&self, problem: Option<String>) {
+        if let Some(report) = &self.report {
+            (report.0)(problem);
+        }
     }
 
     /// This configuration for one spawn: spawn_env read now and appended to extra_env.
@@ -367,7 +356,6 @@ async fn run_supervisor_loop(
     probe_wake: Arc<Notify>,
 ) {
     let bundled_version = resolve_bundled_version(&config).await;
-    let mut node_restarted = false;
     let mut backoff = BackoffPolicy::new(
         config.initial_backoff,
         config.max_backoff,
@@ -376,15 +364,16 @@ async fn run_supervisor_loop(
     let mut restart_count: u64 = 0;
     let mut consecutive_failures: u32 = 0;
     let mut last_exit: Option<PenExitInfo> = None;
-    let mut rust = fallback::RustAttempts::default();
-    // Go runs as this host's child although a service is installed (SwitchStep::SpawnOwn, or after_fallback)
+    // probe intervals in a row without a node to use
+    let mut waited: u32 = 0;
+    // the node runs as this host's child although a service is installed (SwitchStep::SpawnOwn)
     let mut own_child = false;
+    let mut idle_wait: Option<AdaptiveScanLoop> = None;
     let service_owns = |own_child: bool| !own_child && external_service_installed(&config);
     let unhealthy_threshold = config.unhealthy_threshold.max(1);
     let probe_interval = config.health_probe_interval.max(Duration::from_millis(10));
 
     let publish = |snapshot: PenHealthSnapshot| {
-        goat2_mesh::pen::report_pen_running(snapshot.state == PenHealthState::Healthy); // host_status.penImpl.blocked
         let _ = health_tx.send(snapshot);
     };
     let stopped_snap =
@@ -406,7 +395,7 @@ async fn run_supervisor_loop(
         }
 
         // Before spawning a child process, check whether an external Pen daemon is already alive on the control
-        // socket. Attach to one in step with the bundled goat2-pen (Pen continuity); bring one behind it onto it.
+        // socket. Attach to one in step with the host's goat2-pen-rust (Pen continuity); bring any other onto it.
         if let Some(ref health_probe) = probe {
             let answer = tokio::select! {
                 _ = shutdown_rx.changed() => {
@@ -421,53 +410,47 @@ async fn run_supervisor_loop(
                     health_probe.identify(),
                 ) => res.unwrap_or_else(|_| NodeAnswer::Unverified("timed out".into())),
             };
-            let external_status = match switch_step(
+            let external_alive = match switch_step(
                 &config,
                 health_probe.as_ref(),
                 answer,
                 bundled_version.as_deref(),
+                own_child || waited >= MAX_STANDBY_PROBES,
             )
             .await
             {
-                SwitchStep::Attach(status) => {
-                    own_child = false;
-                    Some(status)
+                SwitchStep::Attach(_) => {
+                    (own_child, waited) = (false, 0);
+                    true
                 }
-                SwitchStep::Spawn => None,
+                SwitchStep::Spawn => false,
                 SwitchStep::SpawnOwn => {
                     own_child = true;
-                    None
-                }
-                SwitchStep::FallBack(f) => {
-                    publish(stopped_snap(restart_count, 0, last_exit));
-                    return fallback::fall_back(&config, f);
+                    false
                 }
                 SwitchStep::Standby => {
                     publish(stopped_snap(restart_count, 0, last_exit.clone()));
-                    if let Some(f) = rust.standby(&config) {
-                        return fallback::fall_back(&config, f);
-                    }
-                    if wait_backoff_or_shutdown(probe_interval, &mut shutdown_rx).await {
-                        publish(stopped_snap(restart_count, 0, last_exit));
-                        return;
+                    // a node the person stopped waits for them, at the idle cadence
+                    let stopped = stop_marker_present(&config.pen_home);
+                    waited = if stopped { 0 } else { waited.saturating_add(1) };
+                    let scan =
+                        idle_wait.get_or_insert_with(|| probe_scan(probe_interval, &probe_wake));
+                    scan.record(!stopped);
+                    loop {
+                        tokio::select! {
+                            _ = shutdown_rx.changed() => {
+                                if *shutdown_rx.borrow() {
+                                    publish(stopped_snap(restart_count, 0, last_exit));
+                                    return;
+                                }
+                            }
+                            () = scan.next_pass() => break,
+                        }
                     }
                     continue;
                 }
             };
-            let mut external_alive = external_status.is_some();
-            if let Some(ref ext) = external_status
-                && config.pen_impl == goat2_mesh::pen::PenImpl::Go
-                && catch_up_node(
-                    &config,
-                    health_probe.as_ref(),
-                    ext,
-                    bundled_version.as_deref(),
-                    &mut node_restarted,
-                )
-                .await
-            {
-                external_alive = false;
-            }
+            idle_wait = None;
             if external_alive {
                 let attached_at = Instant::now();
                 consecutive_failures = 0;
@@ -485,6 +468,7 @@ async fn run_supervisor_loop(
 
                 let mut ext_scan = probe_scan(probe_interval, &probe_wake);
                 let mut ext_probe_failures: u32 = 0;
+                let mut attached_go: Option<bool> = None;
 
                 loop {
                     tokio::select! {
@@ -496,7 +480,11 @@ async fn run_supervisor_loop(
                         }
                         () = ext_scan.next_pass() => {
                             let answer = tokio::time::timeout(config.health_probe_timeout.max(Duration::from_millis(5)), health_probe.identify()).await.ok();
-                            let Some(ok) = crate::pen_node::attached_check(config.pen_impl, &config.pen_home, answer) else { continue 'run }; // the other implementation took the socket
+                            let ok = matches!(answer, Some(NodeAnswer::Rust(_) | NodeAnswer::Go(_)));
+                            let is_go = matches!(answer, Some(NodeAnswer::Go(_)));
+                            if ok && *attached_go.get_or_insert(is_go) != is_go {
+                                continue 'run; // the other program took the socket: the switch's rules decide again
+                            }
                             ext_scan.record(!ok);
                             if ok {
                                 ext_probe_failures = 0;
@@ -515,12 +503,6 @@ async fn run_supervisor_loop(
                                 if ext_probe_failures >= unhealthy_threshold {
                                     // External daemon disappeared: the switch's rules decide again (a service that has to be
                                     // moved comes before a spawn).
-                                    if config.pen_impl == goat2_mesh::pen::PenImpl::Rust
-                                        && let Some(f) = rust.lost(&config, attached_at.elapsed())
-                                    {
-                                        publish(stopped_snap(restart_count, 0, last_exit));
-                                        return fallback::fall_back(&config, f);
-                                    }
                                     continue 'run;
                                 }
                             }
@@ -537,7 +519,6 @@ async fn run_supervisor_loop(
             backoff.reset();
             publish(stopped_snap(restart_count, 0, last_exit.clone()));
             let mut standby_scan = probe_scan(probe_interval, &probe_wake);
-            let mut waited = 0;
             loop {
                 tokio::select! {
                     _ = shutdown_rx.changed() => {
@@ -547,7 +528,7 @@ async fn run_supervisor_loop(
                         }
                     }
                     () = standby_scan.next_pass() => {
-                        standby_scan.record(config.after_fallback);
+                        standby_scan.record(false);
                         if let Some(ref health_probe) = probe {
                             let external_alive = tokio::select! {
                                 _ = shutdown_rx.changed() => {
@@ -563,17 +544,10 @@ async fn run_supervisor_loop(
                                 break;
                             }
                         }
-                        if stop_marker_present(&config.pen_home) {
-                            waited = 0;
-                        } else if !external_service_installed(&config) {
+                        if !stop_marker_present(&config.pen_home)
+                            && !external_service_installed(&config)
+                        {
                             break;
-                        } else if config.after_fallback {
-                            waited += 1;
-                            if waited >= MAX_RUST_STANDBY_PROBES {
-                                tracing::warn!(target: "goat2_host::pen_supervisor", "the Go goat2-pen service did not come back after the fallback; running goat2-pen as this host's child");
-                                own_child = true;
-                                break;
-                            }
                         }
                     }
                 }
@@ -618,12 +592,7 @@ async fn run_supervisor_loop(
                     next_retry_ms: Some(delay.as_millis() as u64),
                     uptime_ms: None,
                 });
-                if let Some(f) =
-                    fallback::child_failed(&config, consecutive_failures, last_exit.as_ref())
-                {
-                    publish(stopped_snap(restart_count, consecutive_failures, last_exit));
-                    return fallback::fall_back(&config, f);
-                }
+                report_failures(&config, consecutive_failures, last_exit.as_ref());
                 if wait_backoff_or_shutdown(delay, &mut shutdown_rx).await {
                     publish(stopped_snap(restart_count, consecutive_failures, last_exit));
                     return;
@@ -877,10 +846,7 @@ async fn run_supervisor_loop(
             uptime_ms: None,
         });
 
-        if let Some(f) = fallback::child_failed(&config, consecutive_failures, last_exit.as_ref()) {
-            publish(stopped_snap(restart_count, consecutive_failures, last_exit));
-            return fallback::fall_back(&config, f);
-        }
+        report_failures(&config, consecutive_failures, last_exit.as_ref());
         if wait_backoff_or_shutdown(delay, &mut shutdown_rx).await {
             publish(PenHealthSnapshot {
                 state: PenHealthState::Stopped,
@@ -895,6 +861,27 @@ async fn run_supervisor_loop(
             return;
         }
     }
+}
+
+/// Says in diagnostics that the host's child keeps failing. The next switch step clears it or says it again.
+fn report_failures(config: &SupervisorConfig, failures: u32, last_exit: Option<&PenExitInfo>) {
+    if failures < MAX_QUIET_START_FAILURES {
+        return;
+    }
+    let mut problem = format!("goat2-pen-rust failed {failures} times in a row");
+    if let Some(exit) = last_exit {
+        problem.push_str(&format!(" (last: {}", exit.reason));
+        if let Some(line) = exit
+            .stderr_tail
+            .as_deref()
+            .and_then(|tail| tail.lines().rev().find(|l| !l.trim().is_empty()))
+        {
+            let quoted: String = line.trim().chars().take(MAX_QUOTED_STDERR_CHARS).collect();
+            problem.push_str(&format!(": {quoted}"));
+        }
+        problem.push(')');
+    }
+    config.report(Some(problem));
 }
 
 async fn wait_backoff_or_shutdown(

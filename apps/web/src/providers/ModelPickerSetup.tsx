@@ -77,11 +77,15 @@ export function ModelPickerSetup({ entry, need, machine, remote, onOpen }: {
     if (problem === null) onOpen();
     else setFailure(problem);
   };
+  const asideGuidance =
+    entry.driver === "aside" && (need === "sign-in" || need === "install") && !can && entry.probe.message
+      ? localizeHostError(entry.probe.message)
+      : null;
   return (
     <>
       <div data-needs-you={entry.instanceId} style={{ alignItems: "flex-start", display: "flex", flexDirection: "column", gap: 6, paddingBottom: 10, paddingInline: 8 }}>
-        <div data-needs-you-copy="" style={{ ...text(12, MUTED), display: "-webkit-box", overflow: "hidden", overflowWrap: "anywhere", WebkitBoxOrient: "vertical", WebkitLineClamp: blocked === null ? 2 : 3 }}>
-          {blocked ?? setupSentence(t, need, name, entry.probe.message ?? undefined, there)}
+        <div data-needs-you-copy="" style={{ ...text(12, MUTED), display: "-webkit-box", overflow: "hidden", overflowWrap: "anywhere", WebkitBoxOrient: "vertical", WebkitLineClamp: blocked === null && asideGuidance === null ? 2 : 3 }}>
+          {blocked ?? asideGuidance ?? setupSentence(t, need, name, entry.probe.message ?? undefined, there)}
         </div>
         {blocked === null ? (
           <button type="button" data-needs-you-action="" disabled={busy} onClick={() => void start()}

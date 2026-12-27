@@ -298,10 +298,18 @@ internal object LiveGoatBotFullSupport {
                     val result = workResults.of(item, ts)
                     if (result != null) {
                         projected.add(GoatBotEntry.WorkResult(item.id, ts, listOf(result)))
-                    } else if (isForPerson(item, rawTid)) {
-                        GoatBotReplyText.shown(item.body)?.let { shown ->
-                            artifacts.reply(item, shown, ts)
-                            projected.add(GoatBotEntry.Bot(item.id, shown, ts, tone = GoatBotBotTone.REPLY, proactive = item.source == "proactive", hostMessageId = item.hostMessageId))
+                    } else {
+                        // The files a run delivered are for the person, also when its closing words are not.
+                        val files = item.attachments.map(LiveGoatBotParityCalls::userAttachment)
+                        val shown = if (isForPerson(item, rawTid)) GoatBotReplyText.shown(item.body) else null
+                        if (shown != null || files.isNotEmpty()) {
+                            artifacts.reply(item, shown.orEmpty(), ts)
+                            projected.add(
+                                GoatBotEntry.Bot(
+                                    item.id, shown.orEmpty(), ts, tone = GoatBotBotTone.REPLY,
+                                    proactive = item.source == "proactive", attachments = files, hostMessageId = item.hostMessageId,
+                                ),
+                            )
                         }
                     }
                 }

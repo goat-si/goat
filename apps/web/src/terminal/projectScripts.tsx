@@ -6,7 +6,7 @@ import type { ProjectScript } from "@goat2/contracts";
 import { cardFolderOf, type MachineRef } from "@goat2/contracts-rs";
 import type { EnvironmentProject } from "@goat2/client/runtime/state/models";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import type { MachineProjectsFeed, ProjectsFeed } from "../host/client.ts";
+import type { MachineProjectsFeed, ProjectsFeed } from "@goat2/client";
 import { useCardsSelector, useClient, useOptionalHostClient } from "../host/HostProvider.tsx";
 import { findThreadCard } from "../host/threadIdentity.ts";
 import {

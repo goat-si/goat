@@ -28,7 +28,7 @@ pub const DEFAULT_PROBE_WAIT: Duration = Duration::from_secs(2);
 pub fn static_native_code_mode(driver: &str) -> Option<bool> {
     match driver {
         "opencode" | "opencode2" | "pi" => Some(true),
-        "claudeAgent" | "antigravity" | "grok" | "fx" => Some(false),
+        "claudeAgent" | "antigravity" | "grok" | "fx" | "aside" => Some(false),
         _ => None,
     }
 }

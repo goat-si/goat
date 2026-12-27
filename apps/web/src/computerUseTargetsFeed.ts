@@ -3,7 +3,7 @@
 // Gated on `host_status.desktopApps` via `HostCapabilityFeed` (split-feature switch) so older
 // hosts never receive unknown frames or show spurious transport timeouts as "Computer use unavailable".
 import { useSyncExternalStore } from "react";
-import type { ComputerUseTargets, CuApp } from "./composer/composerCatalogTypes.ts";
+import type { ComputerUseTargets, CuApp } from "@goat2/client";
 import type { HostClient } from "./host/client.ts";
 import type { ConnectionState } from "./host/transport.ts";
 

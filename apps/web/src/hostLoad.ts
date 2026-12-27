@@ -6,7 +6,7 @@
 import type { FleetSnapshot, HostAgentLoad, HostFolderNotResponding, HostOffloadRecommendation, HostSample } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";
 import { findLocalFleetMachine } from "./fleet/localMachine.ts";
-import { machineOnline } from "./fleet/machineState.ts";
+import { fleetMachineOnline } from "@goat2/client";
 import { useOptionalHostClient } from "./host/HostProvider";
 
 /** What slows agents down; overload covers CPU, load and the server's own stalls (upstream groups CPU with io).
@@ -61,7 +61,7 @@ export type StrainedMachine = {
 
 /** A machine's current sample: online and fresh (a cached or offline reading is stale, not a current warning). */
 function liveSample(machine: FleetSnapshot["machines"][number]): HostSample | null {
-  if (!machineOnline(machine.status) || machine.cached === true) return null;
+  if (!fleetMachineOnline(machine.status) || machine.cached === true) return null;
   return machine.sample ?? null;
 }
 

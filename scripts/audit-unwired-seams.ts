@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Static audit of four unwired seams with a downward-only baseline (scripts/lib/unwired-seams.ts has the rules).
+// Static audit of the unwired seams with a downward-only baseline (scripts/lib/unwired-seams.ts has the rules).
 //
 //   node scripts/audit-unwired-seams.ts                    fail when a seam gains an unwired item or its count rises
 //   node scripts/audit-unwired-seams.ts --verbose          also list every current item

@@ -1,16 +1,12 @@
-//! Bidirectional Pen service reconciliation tests (macOS launchd, Linux systemd, Windows Task Scheduler,
-//! direct unmanaged child, fail-closed binary checks, `GOAT_PEN_IMPL` override precedence, and anti-loop bounds).
-//! All service manager commands and socket probes are deterministic fakes.
+//! Moving this machine's Pen node to goat2-pen-rust: its service (macOS launchd, Linux systemd, Windows Task Scheduler), a
+//! daemon no service runs, a missing executable, and the bounds on every attempt. All service manager commands and socket probes are deterministic fakes.
 
 use std::collections::VecDeque;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
-
-use goat2_contracts::{PenImplChoice, PenImplSource};
-use goat2_mesh::pen::{PenImpl, ResolvedImpl};
 
 use super::*;
 
@@ -58,42 +54,32 @@ fn only_this_channel_s_goat2_pen_rust_is_rust() {
     assert!(starts_rust(PenChannel::Dev, "/x/goat2-dev-pen-rust"));
 }
 
-/// The host reads the Labs choice from settings.json at start; anything it cannot read is Rust.
-/// `GOAT_PEN_IMPL` always overrides `HostSettings.penImpl` in both directions.
+/// An update turns ~/.local/bin/goat2-pen, which an old service starts, into the bundle's copy of goat2-pen-rust.
 #[test]
-fn the_stored_labs_choice_and_env_override_precedence() {
+fn a_goat2_pen_that_is_a_copy_of_the_goat2_pen_rust_beside_it_is_rust() {
     let dir = tempfile::tempdir().unwrap();
-    assert_eq!(setting_in(dir.path()), PenImplChoice::Rust);
-    let file = dir.path().join("settings.json");
-    std::fs::write(&file, r#"{"version":1,"settings":{"penImpl":"rust"}}"#).unwrap();
-    let rust_setting = setting_in(dir.path());
-    assert_eq!(rust_setting, PenImplChoice::Rust);
-
-    // Env override beats persisted setting in both directions.
-    let env_go = ResolvedImpl::resolve(Some(OsStr::new("go")), Some(rust_setting));
-    assert_eq!(env_go.selection.requested, PenImpl::Go);
-    assert_eq!(env_go.source, PenImplSource::Env);
-
-    std::fs::write(&file, r#"{"version":1,"settings":{"penImpl":"go"}}"#).unwrap();
-    let go_setting = setting_in(dir.path());
-    assert_eq!(go_setting, PenImplChoice::Go);
-    let env_rust = ResolvedImpl::resolve(Some(OsStr::new("rust")), Some(go_setting));
-    assert_eq!(env_rust.selection.requested, PenImpl::Rust);
-    assert_eq!(env_rust.source, PenImplSource::Env);
-
-    // Unset or empty env falls back to the stored setting.
-    let from_setting = ResolvedImpl::resolve(Some(OsStr::new("")), Some(PenImplChoice::Rust));
-    assert_eq!(from_setting.selection.requested, PenImpl::Rust);
-    assert_eq!(from_setting.source, PenImplSource::Default);
-    let opted_out = ResolvedImpl::resolve(None, Some(PenImplChoice::Go));
-    assert_eq!(opted_out.selection.requested, PenImpl::Go);
-    assert_eq!(opted_out.source, PenImplSource::Setting);
-
-    // A newer GOAT's file or invalid value reads as the default, Rust.
-    std::fs::write(&file, r#"{"version":2,"settings":{"penImpl":"go"}}"#).unwrap();
-    assert_eq!(setting_in(dir.path()), PenImplChoice::Rust);
-    std::fs::write(&file, r#"{"version":1,"settings":{"penImpl":"auto"}}"#).unwrap();
-    assert_eq!(setting_in(dir.path()), PenImplChoice::Rust);
+    let exe = std::env::consts::EXE_SUFFIX;
+    let pen = dir.path().join(format!("goat2-pen{exe}"));
+    let program = pen.to_string_lossy().into_owned();
+    write_exe(&pen, "rust node");
+    assert!(
+        !starts_rust(PenChannel::Release, &program),
+        "nothing beside it"
+    );
+    write_exe(
+        &dir.path().join(format!("goat2-pen-rust{exe}")),
+        "rust node",
+    );
+    assert!(starts_rust(PenChannel::Release, &program));
+    #[cfg(unix)]
+    {
+        let bin = tempfile::tempdir().unwrap();
+        let link = bin.path().join("goat2-pen");
+        std::os::unix::fs::symlink(&pen, &link).unwrap();
+        assert!(starts_rust(PenChannel::Release, &link.to_string_lossy()));
+    }
+    write_exe(&pen, "go node 1");
+    assert!(!starts_rust(PenChannel::Release, &program), "a Go build");
 }
 
 #[test]
@@ -389,14 +375,13 @@ fn rust_status(pid: u32) -> NodeStatus {
 }
 
 fn context<'a>(
-    implementation: PenImpl,
     home: &'a Path,
     binary: &'a Path,
     report: &'a (dyn Fn(Option<String>) + Sync),
     commands: &'a dyn ServiceCommands,
 ) -> SwitchContext<'a> {
     SwitchContext {
-        implementation,
+        channel: PenChannel::Release,
         pen_home: home,
         probe_timeout: Duration::from_millis(200),
         graceful: Duration::from_millis(200),
@@ -404,8 +389,7 @@ fn context<'a>(
         report,
         binary,
         commands,
-        may_fall_back: false,
-        may_run_own: false,
+        overdue: false,
     }
 }
 
@@ -520,38 +504,11 @@ async fn installed_windows_service_detects_go_and_rust_tasks() {
     );
 }
 
-#[test]
-fn row6_is_a_mismatch_only_for_a_go_service_and_waits_for_a_rust_one() {
-    let absent = || NodeAnswer::Absent("no socket".into());
-    let rust = InstalledService::Rust(ServiceKind::External);
-    assert_eq!(
-        rust_rule(false, absent(), &InstalledService::None),
-        RustRule::Spawn
-    );
-    let RustRule::Standby(why) = rust_rule(
-        false,
-        absent(),
-        &InstalledService::Go(ServiceKind::External),
-    ) else {
-        panic!("a Go service is no spawn");
-    };
-    assert!(why.contains("a Go goat2-pen service is installed"), "{why}");
-    assert_eq!(
-        rust_rule(false, absent(), &rust),
-        RustRule::Standby(RUST_SERVICE_WAIT.into())
-    );
-    assert!(matches!(
-        rust_rule(true, absent(), &InstalledService::None),
-        RustRule::Standby(_)
-    ));
-}
-
-/// Real-world travel-mbp bug: macOS LaunchAgent runs Go `goat2-pen` continuously across GOAT restart while Rust Pen is
-/// requested. `switch_step` repoints `si.goat.goat2.pen.plist` to `goat2-pen-rust`, runs `bootout` + `bootstrap` +
-/// `kickstart`, waits for Rust to answer, and attaches. Then toggling back (`rust -> go`) yields Rust, repoints the
-/// plist back to `goat2-pen`, restarts launchd, and attaches to Go!
+/// Real-world travel-mbp bug: macOS LaunchAgent runs Go `goat2-pen` continuously across GOAT restart after the
+/// update. `switch_step` repoints `si.goat.goat2.pen.plist` to `goat2-pen-rust`, runs `bootout` + `bootstrap` +
+/// `kickstart`, waits for Rust to answer, and attaches.
 #[tokio::test]
-async fn macos_launchd_reconciles_go_to_rust_and_rust_back_to_go() {
+async fn macos_launchd_reconciles_go_to_rust() {
     let dir = tempfile::tempdir().unwrap();
     let pen_home = dir.path().join("pen");
     std::fs::create_dir_all(&pen_home).unwrap();
@@ -570,7 +527,6 @@ async fn macos_launchd_reconciles_go_to_rust_and_rust_back_to_go() {
         name: "si.goat.goat2.pen",
     };
 
-    // --- Phase 1: go -> rust (Go daemon running under LaunchAgent) ---
     let cmds = Cmds::new("/Users/u/.local/bin/goat2-pen");
     // While bootout finishes, probe sees Go once, then Rust answers ready.
     let probe_to_rust = ScriptedProbe::with_sequence(
@@ -579,7 +535,7 @@ async fn macos_launchd_reconciles_go_to_rust_and_rust_back_to_go() {
     );
     let reports = Mutex::new(Vec::new());
     let report = |r: Option<String>| reports.lock().unwrap().push(r);
-    let cx = context(PenImpl::Rust, &pen_home, &rust_bin, &report, &cmds);
+    let cx = context(&pen_home, &rust_bin, &report, &cmds);
 
     let step = switch_step(
         &cx,
@@ -607,55 +563,11 @@ async fn macos_launchd_reconciles_go_to_rust_and_rust_back_to_go() {
         "secret-key",
         "pen state must be preserved"
     );
-
-    // --- Phase 2: rust -> go (Rust daemon running under LaunchAgent) ---
-    let probe_to_go = ScriptedProbe::always(NodeAnswer::Go(go_status(300)))
-        .on_yield(NodeAnswer::Absent("yielded".into()));
-    // After yield sets default to Absent, queue Go answer for ImplProbeReady once launchd restarts Go.
-    let probe_to_go = {
-        let p = probe_to_go;
-        // First identify after yield returns Absent (confirming Rust exited), then Go answers ready!
-        p.answers
-            .lock()
-            .unwrap()
-            .push_back(NodeAnswer::Absent("yielded".into()));
-        *p.after_yield.lock().unwrap() = Some(NodeAnswer::Go(go_status(300)));
-        p
-    };
-    let reports_go = Mutex::new(Vec::new());
-    let report_go = |r: Option<String>| reports_go.lock().unwrap().push(r);
-    let cx_go = context(PenImpl::Go, &pen_home, &go_bin, &report_go, &cmds);
-
-    let step = switch_step(
-        &cx_go,
-        &probe_to_go,
-        NodeAnswer::Rust(rust_status(200)),
-        false,
-        async { InstalledService::Rust(ServiceKind::File(file.clone(), dir.path().into())) },
-    )
-    .await;
-
-    assert_eq!(step, SwitchStep::Attach(go_status(300)));
-    assert_eq!(probe_to_go.yields.load(Ordering::SeqCst), 1);
-    let calls = cmds.calls();
-    assert!(
-        calls.iter().rev().any(|l| {
-            l.starts_with("plutil -replace ProgramArguments")
-                && l.contains(json_path(&go_bin).as_str())
-        }),
-        "plist not reverted to goat2-pen: {calls:?}"
-    );
-    assert_eq!(
-        std::fs::read_to_string(pen_home.join("identity.key")).unwrap(),
-        "secret-key"
-    );
-    assert!(!pen_home.join("down").exists());
 }
 
-/// Linux systemd `--user`: reconciles `ExecStart=` and runs `daemon-reload` + `restart` in BOTH directions
-/// (`go -> rust` and `rust -> go`).
+/// Linux systemd `--user`: reconciles `ExecStart=` and runs `daemon-reload` + `restart`.
 #[tokio::test]
-async fn linux_systemd_reconciles_go_to_rust_and_rust_back_to_go() {
+async fn linux_systemd_reconciles_go_to_rust() {
     let dir = tempfile::tempdir().unwrap();
     let pen_home = dir.path().join("pen");
     std::fs::create_dir_all(&pen_home).unwrap();
@@ -679,12 +591,11 @@ async fn linux_systemd_reconciles_go_to_rust_and_rust_back_to_go() {
         name: "goat2-pen.service",
     };
 
-    // --- go -> rust ---
     let cmds = Cmds::new("unused");
     let probe_rust = ScriptedProbe::always(NodeAnswer::Rust(rust_status(401)));
     let reports = Mutex::new(Vec::new());
     let report = |r: Option<String>| reports.lock().unwrap().push(r);
-    let cx = context(PenImpl::Rust, &pen_home, &rust_bin, &report, &cmds);
+    let cx = context(&pen_home, &rust_bin, &report, &cmds);
 
     let step = switch_step(
         &cx,
@@ -709,43 +620,11 @@ async fn linux_systemd_reconciles_go_to_rust_and_rust_back_to_go() {
             "systemctl --user restart goat2-pen.service",
         ]
     );
-
-    // --- rust -> go ---
-    let cmds_back = Cmds::new("unused");
-    let probe_go = ScriptedProbe::with_sequence(
-        [NodeAnswer::Absent("stopped".into())],
-        NodeAnswer::Go(go_status(402)),
-    );
-    let reports_back = Mutex::new(Vec::new());
-    let report_back = |r: Option<String>| reports_back.lock().unwrap().push(r);
-    let cx_back = context(PenImpl::Go, &pen_home, &go_bin, &report_back, &cmds_back);
-
-    let step = switch_step(
-        &cx_back,
-        &probe_go,
-        NodeAnswer::Rust(rust_status(401)),
-        false,
-        async { InstalledService::Rust(ServiceKind::File(file.clone(), dir.path().into())) },
-    )
-    .await;
-
-    assert_eq!(step, SwitchStep::Attach(go_status(402)));
-    let unit_text = std::fs::read_to_string(&unit_path).unwrap();
-    assert_eq!(parse_exec_start(&unit_text, dir.path()).unwrap().0, go_bin);
-    assert_eq!(
-        cmds_back.calls(),
-        [
-            "systemctl --user daemon-reload",
-            "systemctl --user reset-failed goat2-pen.service",
-            "systemctl --user restart goat2-pen.service",
-        ]
-    );
 }
 
-/// Windows Task Scheduler logon task: updates `<Command>` in UTF-16LE XML, runs `/End`, `/Create /F`, `/Run` in BOTH
-/// directions (`go -> rust` and `rust -> go`), and rolls back the XML on failure.
+/// Windows Task Scheduler logon task: updates `<Command>` in UTF-16LE XML, runs `/End`, `/Create /F`, `/Run`.
 #[tokio::test]
-async fn windows_task_reconciles_go_to_rust_and_rust_back_to_go() {
+async fn windows_task_reconciles_go_to_rust() {
     let dir = tempfile::tempdir().unwrap();
     let pen_home = dir.path().join("pen");
     std::fs::create_dir_all(&pen_home).unwrap();
@@ -765,12 +644,11 @@ async fn windows_task_reconciles_go_to_rust_and_rust_back_to_go() {
         xml: go_xml,
     };
 
-    // --- go -> rust ---
     let cmds = Cmds::new("unused");
     let probe_rust = ScriptedProbe::always(NodeAnswer::Rust(rust_status(501)));
     let reports = Mutex::new(Vec::new());
     let report = |r: Option<String>| reports.lock().unwrap().push(r);
-    let cx = context(PenImpl::Rust, &pen_home, &rust_bin, &report, &cmds);
+    let cx = context(&pen_home, &rust_bin, &report, &cmds);
 
     let step = switch_step(
         &cx,
@@ -816,42 +694,10 @@ async fn windows_task_reconciles_go_to_rust_and_rust_back_to_go() {
                 .starts_with(".pen-task-swap-")),
         "temp XML file must be cleaned up"
     );
-
-    // --- rust -> go ---
-    let rust_task = WindowsTask {
-        name: task_id.clone(),
-        home: dir.path().to_path_buf(),
-        xml: written[0].clone(),
-    };
-    let cmds_back = Cmds::new("unused");
-    let probe_go = ScriptedProbe::with_sequence(
-        [NodeAnswer::Absent("yielded".into())],
-        NodeAnswer::Go(go_status(502)),
-    );
-    let reports_back = Mutex::new(Vec::new());
-    let report_back = |r: Option<String>| reports_back.lock().unwrap().push(r);
-    let cx_back = context(PenImpl::Go, &pen_home, &go_bin, &report_back, &cmds_back);
-
-    let step = switch_step(
-        &cx_back,
-        &probe_go,
-        NodeAnswer::Rust(rust_status(501)),
-        false,
-        async { InstalledService::Rust(ServiceKind::WindowsTask(rust_task)) },
-    )
-    .await;
-
-    assert_eq!(step, SwitchStep::Attach(go_status(502)));
-    let written_back = cmds_back.written_task_xmls.lock().unwrap().clone();
-    assert_eq!(written_back.len(), 1);
-    assert_eq!(
-        parse_task_exec(&written_back[0]),
-        Some((go_bin.clone(), WINDOWS_TASK_ARGS.to_owned()))
-    );
 }
 
-/// Fail-closed safety: when `PenImpl::Rust` is requested and `goat2-pen-rust` is missing OR not executable, NEVER
-/// rewrite, stop, or corrupt the existing Go service, and report a clear diagnostic.
+/// Fail-closed safety: while `goat2-pen-rust` is missing or not executable, the existing Go service is neither rewritten nor
+/// stopped, its daemon stays in use, and diagnostics say why.
 #[tokio::test]
 async fn fail_closed_when_rust_binary_is_missing_or_not_executable_leaves_go_service_untouched() {
     let dir = tempfile::tempdir().unwrap();
@@ -873,14 +719,14 @@ async fn fail_closed_when_rust_binary_is_missing_or_not_executable_leaves_go_ser
     let probe = ScriptedProbe::always(NodeAnswer::Go(go_status(600)));
     let reports = Mutex::new(Vec::new());
     let report = |r: Option<String>| reports.lock().unwrap().push(r);
-    let cx = context(PenImpl::Rust, &pen_home, &missing_bin, &report, &cmds);
+    let cx = context(&pen_home, &missing_bin, &report, &cmds);
 
     let step = switch_step(&cx, &probe, NodeAnswer::Go(go_status(600)), false, async {
         InstalledService::Go(ServiceKind::File(file.clone(), dir.path().into()))
     })
     .await;
 
-    assert_eq!(step, SwitchStep::Standby);
+    assert_eq!(step, SwitchStep::Attach(go_status(600)));
     assert!(
         cmds.calls().is_empty(),
         "zero OS commands when binary missing"
@@ -907,14 +753,14 @@ async fn fail_closed_when_rust_binary_is_missing_or_not_executable_leaves_go_ser
         std::fs::set_permissions(&nonexec_bin, std::fs::Permissions::from_mode(0o644)).unwrap();
         let reports2 = Mutex::new(Vec::new());
         let report2 = |r: Option<String>| reports2.lock().unwrap().push(r);
-        let cx2 = context(PenImpl::Rust, &pen_home, &nonexec_bin, &report2, &cmds);
+        let cx2 = context(&pen_home, &nonexec_bin, &report2, &cmds);
 
         let step2 = switch_step(&cx2, &probe, NodeAnswer::Go(go_status(600)), false, async {
             InstalledService::Go(ServiceKind::File(file.clone(), dir.path().into()))
         })
         .await;
 
-        assert_eq!(step2, SwitchStep::Standby);
+        assert_eq!(step2, SwitchStep::Attach(go_status(600)));
         assert!(
             cmds.calls().is_empty(),
             "zero OS commands when binary not executable"
@@ -939,7 +785,7 @@ async fn unmanaged_go_daemon_is_stopped_cleanly_for_rust_spawn() {
         .on_stop(NodeAnswer::Absent("stopped".into()));
     let reports = Mutex::new(Vec::new());
     let report = |r: Option<String>| reports.lock().unwrap().push(r);
-    let cx = context(PenImpl::Rust, &pen_home, &rust_bin, &report, &cmds);
+    let cx = context(&pen_home, &rust_bin, &report, &cmds);
 
     let step = switch_step(&cx, &probe, NodeAnswer::Go(go_status(777)), false, async {
         InstalledService::None
@@ -951,76 +797,6 @@ async fn unmanaged_go_daemon_is_stopped_cleanly_for_rust_spawn() {
     assert_eq!(*probe.last_stop_pid.lock().unwrap(), Some(777));
     assert!(!pen_home.join("down").exists());
     assert!(cmds.calls().is_empty());
-}
-
-#[tokio::test]
-async fn with_rust_selected_an_installed_rust_service_is_waited_for() {
-    let reports = Mutex::new(Vec::new());
-    let report = |r: Option<String>| reports.lock().unwrap().push(r);
-    let c = Cmds::new("x");
-    let p = Path::new("/x/pen");
-    let cx = context(PenImpl::Rust, p, p, &report, &c);
-    let installed = InstalledService::Rust(ServiceKind::External);
-    let probe = ScriptedProbe::always(NodeAnswer::Absent("no socket".into()));
-    let step = switch_step(
-        &cx,
-        &probe,
-        NodeAnswer::Absent("no socket".into()),
-        false,
-        async { installed },
-    )
-    .await;
-    assert_eq!(step, SwitchStep::Standby);
-    assert_eq!(
-        reports.lock().unwrap().last().cloned().flatten().as_deref(),
-        Some(RUST_SERVICE_WAIT)
-    );
-    assert!(c.calls().is_empty());
-}
-
-/// A node the operator stopped (`down`) or that left keeps its service untouched in both directions, and reconciliation
-/// is tried at most once per `(service, wanted PenImpl)`.
-#[tokio::test]
-async fn no_reconciliation_under_stop_marker_and_bounded_to_one_try_per_direction() {
-    let dir = tempfile::tempdir().unwrap();
-    let bundled = dir.path().join("goat2-pen");
-    write_exe(&bundled, "go");
-    let file = || ServiceFile {
-        manager: Manager::Launchd,
-        path: dir.path().join("si.goat.goat2.pen.plist"),
-        name: "si.goat.goat2.pen",
-    };
-    let installed = || InstalledService::Rust(ServiceKind::File(file(), dir.path().into()));
-    let report = |_: Option<String>| {};
-    let c = Cmds::new("/Users/u/.local/bin/goat2-pen-rust");
-    let probe = ScriptedProbe::always(NodeAnswer::Go(go_status(77)));
-    let pen = dir.path().join("pen");
-    let cx = context(PenImpl::Go, &pen, &bundled, &report, &c);
-
-    // Under a stop marker: untouched.
-    let step = switch_step(
-        &cx,
-        &probe,
-        NodeAnswer::Absent("no socket".into()),
-        true,
-        async { installed() },
-    )
-    .await;
-    assert_eq!(step, SwitchStep::Spawn);
-    assert!(c.calls().is_empty(), "a stopped node's service was touched");
-
-    // First try runs; second try on the same (service, Go) is blocked by anti-loop.
-    let first_outcome = back_to_go(&cx, &probe, installed()).await;
-    assert!(matches!(first_outcome, ReconcileOutcome::Switched(_)));
-    let first_calls = c.calls().len();
-    assert!(first_calls > 0);
-    let second_outcome = back_to_go(&cx, &probe, installed()).await;
-    assert!(matches!(second_outcome, ReconcileOutcome::Failed(_)));
-    assert_eq!(
-        c.calls().len(),
-        first_calls,
-        "a second reconciliation of the same service ran"
-    );
 }
 
 /// Anti-loop guard on failure: if `launchctl` refuses (or the new binary crashes and never answers ready),
@@ -1046,14 +822,14 @@ async fn anti_loop_guard_bounds_failed_go_to_rust_reconciliation_and_rolls_back(
     let probe = ScriptedProbe::always(NodeAnswer::Absent("crashed".into()));
     let reports = Mutex::new(Vec::new());
     let report = |r: Option<String>| reports.lock().unwrap().push(r);
-    let cx = context(PenImpl::Rust, &pen_home, &rust_bin, &report, &cmds);
+    let cx = context(&pen_home, &rust_bin, &report, &cmds);
 
     // Attempt 1: tries swap, times out waiting for Rust, rolls back to Go.
     let step1 = switch_step(&cx, &probe, NodeAnswer::Go(go_status(800)), false, async {
         installed()
     })
     .await;
-    assert_eq!(step1, SwitchStep::Standby);
+    assert_eq!(step1, SwitchStep::Attach(go_status(800)), "Go serves again");
     let calls_after_first = cmds.calls().len();
     assert!(calls_after_first > 0);
     // Verify rollback restored the Go program.
@@ -1068,7 +844,7 @@ async fn anti_loop_guard_bounds_failed_go_to_rust_reconciliation_and_rolls_back(
             installed()
         })
         .await;
-        assert_eq!(step, SwitchStep::Standby);
+        assert_eq!(step, SwitchStep::Attach(go_status(800)));
     }
     assert_eq!(
         cmds.calls().len(),
@@ -1076,14 +852,15 @@ async fn anti_loop_guard_bounds_failed_go_to_rust_reconciliation_and_rolls_back(
         "anti-loop guard failed: launchctl ran again"
     );
     let got = reports.lock().unwrap().clone();
-    assert_eq!(got.len(), 3, "{got:?}");
-    assert_eq!(got[0], got[1]);
-    assert_eq!(got[1], got[2]);
+    // each step reports the failure, then that the Go daemon is used
+    assert_eq!(got.len(), 6, "{got:?}");
+    assert_eq!(got[..2], got[2..4]);
+    assert_eq!(got[2..4], got[4..]);
     assert!(
         got[0]
             .as_deref()
             .unwrap()
-            .contains("pointing it at goat2-pen-rust failed"),
+            .contains("service to goat2-pen-rust failed"),
         "{:?}",
         got[0]
     );
@@ -1107,7 +884,7 @@ async fn windows_task_restores_original_xml_when_start_fails() {
     };
     let cmds = Cmds::new("unused").failing("schtasks /Run");
     let probe = ScriptedProbe::always(NodeAnswer::Absent("down".into()));
-    let ready = ImplProbeReady::new(&probe, Duration::from_millis(50), PenImpl::Rust, None);
+    let ready = RustReady::new(&probe, Duration::from_millis(50), None);
     let err = refresh_windows_task_with(
         &task,
         &rust_bin,
@@ -1147,7 +924,7 @@ async fn windows_task_rollback_ends_the_failed_instance_first() {
     };
     let cmds = Cmds::new("unused");
     let probe = ScriptedProbe::always(NodeAnswer::Unverified("hangs".into()));
-    let ready = ImplProbeReady::new(&probe, Duration::from_millis(50), PenImpl::Rust, None);
+    let ready = RustReady::new(&probe, Duration::from_millis(50), None);
     let started = tokio::time::Instant::now();
     refresh_windows_task_with(
         &task,
@@ -1174,77 +951,6 @@ async fn windows_task_rollback_ends_the_failed_instance_first() {
     assert!(
         started.elapsed() >= Duration::from_secs(30),
         "20 s for the start and 10 s for the hung instance to go"
-    );
-}
-
-/// Review P0: after a fallback the service could not be pointed back at Go and that one attempt is used. When Rust then
-/// answers after all it yields, and Go runs as the host's child instead of nothing.
-#[tokio::test(start_paused = true)]
-async fn a_used_up_rollback_runs_go_as_the_hosts_child() {
-    let dir = tempfile::tempdir().unwrap();
-    let pen_home = dir.path().join("pen");
-    let go_bin = dir.path().join("goat2-pen");
-    write_exe(&go_bin, "go");
-    let file = ServiceFile {
-        manager: Manager::Launchd,
-        path: dir.path().join("si.goat.goat2.pen.plist"),
-        name: "si.goat.goat2.pen",
-    };
-    let installed = || InstalledService::Rust(ServiceKind::File(file.clone(), dir.path().into()));
-    let cmds = Cmds::new("/Users/u/.local/bin/goat2-pen-rust");
-    let report = |_: Option<String>| {};
-    let cx = SwitchContext {
-        may_run_own: true,
-        ..context(PenImpl::Go, &pen_home, &go_bin, &report, &cmds)
-    };
-    let silent = ScriptedProbe::always(NodeAnswer::Absent("slow login".into()));
-    let absent = || NodeAnswer::Absent("slow login".into());
-    let step = switch_step(&cx, &silent, absent(), false, async { installed() }).await;
-    assert_eq!(step, SwitchStep::SpawnOwn, "the rollback failed");
-    let bootouts = || {
-        let calls = cmds.calls();
-        let job = calls.iter().filter(|c| c.starts_with("launchctl bootout"));
-        (job.count(), calls.len())
-    };
-    let (stopped, calls) = bootouts();
-
-    let late = ScriptedProbe::always(NodeAnswer::Rust(rust_status(820)))
-        .on_yield(NodeAnswer::Absent("yielded".into()));
-    let step = switch_step(
-        &cx,
-        &late,
-        NodeAnswer::Rust(rust_status(820)),
-        false,
-        async { installed() },
-    )
-    .await;
-    assert_eq!(step, SwitchStep::SpawnOwn);
-    assert_eq!(late.yields.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        bootouts(),
-        (stopped + 1, calls + 1),
-        "the service is stopped, and not rolled back a second time"
-    );
-
-    // review round 2: a daemon that hangs holds daemon.lock, so its service is stopped, and gone, before Go starts
-    let hung = ScriptedProbe::with_sequence(
-        [NodeAnswer::Unverified("still hangs".into())],
-        NodeAnswer::Absent("stopped".into()),
-    );
-    let answer = NodeAnswer::Unverified("hangs".into());
-    let step = switch_step(&cx, &hung, answer, false, async { installed() }).await;
-    assert_eq!(step, SwitchStep::SpawnOwn);
-    assert_eq!(bootouts(), (stopped + 2, calls + 2));
-    assert!(
-        hung.answers.lock().unwrap().is_empty(),
-        "it waited for the hung daemon to go"
-    );
-    // a node the person stopped still starts nothing of its own
-    let step = switch_step(&cx, &silent, absent(), true, async { installed() }).await;
-    assert_eq!(
-        step,
-        SwitchStep::Spawn,
-        "the supervisor's marker check holds it"
     );
 }
 
@@ -1282,7 +988,7 @@ async fn rust_pen_auto_update_upgrades_stale_service_without_reverting_to_go() {
     );
     let reports = Mutex::new(Vec::new());
     let report = |r: Option<String>| reports.lock().unwrap().push(r);
-    let mut cx = context(PenImpl::Rust, &pen_home, &new_rust_bin, &report, &cmds);
+    let mut cx = context(&pen_home, &new_rust_bin, &report, &cmds);
     cx.bundled = Some("pen 0.1.0-nightly.20261221.1");
 
     let step = switch_step(&cx, &probe, NodeAnswer::Rust(old_rust), false, async {
@@ -1300,7 +1006,7 @@ async fn rust_pen_auto_update_upgrades_stale_service_without_reverting_to_go() {
 
 /// Regression: on Windows, `tempdir()` paths contain backslashes (`C:\Users\...\goat2-pen-rust`).
 /// After `plutil -replace` updates `Cmds.program` with an unescaped Windows path, a subsequent
-/// `plutil -extract` must still emit valid JSON so Phase 2 (`rust -> go`) succeeds on Windows too.
+/// `plutil -extract` must still emit valid JSON so a later step succeeds on Windows too.
 #[tokio::test]
 async fn cmds_fake_plutil_round_trips_windows_backslash_paths() {
     let win_rust = r"C:\Users\runner\AppData\Local\Temp\.tmp1234\goat2-pen-rust";
@@ -1336,97 +1042,6 @@ async fn cmds_fake_plutil_round_trips_windows_backslash_paths() {
     assert_eq!(words, [win_rust, "up", "--foreground", "--service"]);
 }
 
-/// Phase 4b, (e): a default Rust that cannot take the node gives way to Go with the reason, after the same single
-/// attempt; the same failures under GOAT_PEN_IMPL=rust (no fallback allowed) stay in standby, (f).
-#[tokio::test]
-async fn a_failed_swap_gives_way_to_go_only_when_rust_was_the_default() {
-    for may_fall_back in [true, false] {
-        let dir = tempfile::tempdir().unwrap();
-        let pen_home = dir.path().join("pen");
-        std::fs::create_dir_all(&pen_home).unwrap();
-        let rust_bin = dir.path().join("goat2-pen-rust");
-        write_exe(&rust_bin, "rust-crashing");
-        let file = ServiceFile {
-            manager: Manager::Launchd,
-            path: dir.path().join("si.goat.goat2.pen.plist"),
-            name: "si.goat.goat2.pen",
-        };
-        let cmds = Cmds::new("/Users/u/.local/bin/goat2-pen");
-        let probe = ScriptedProbe::always(NodeAnswer::Absent("crashed".into()));
-        let report = |_: Option<String>| {};
-        let cx = SwitchContext {
-            may_fall_back,
-            ..context(PenImpl::Rust, &pen_home, &rust_bin, &report, &cmds)
-        };
-        let step = switch_step(&cx, &probe, NodeAnswer::Go(go_status(810)), false, async {
-            InstalledService::Go(ServiceKind::File(file, dir.path().into()))
-        })
-        .await;
-        if may_fall_back {
-            let SwitchStep::FallBack(f) = step else {
-                panic!("expected a fallback, got {step:?}");
-            };
-            assert_eq!(f.reason, goat2_contracts::PenImplFallbackReason::SwapFailed);
-            assert!(
-                f.detail.contains("pointing it at goat2-pen-rust failed"),
-                "{}",
-                f.detail
-            );
-        } else {
-            assert_eq!(step, SwitchStep::Standby);
-        }
-        assert_eq!(
-            cmds.program.lock().unwrap().as_str(),
-            "/Users/u/.local/bin/goat2-pen",
-            "the service runs Go again"
-        );
-    }
-}
-
-/// A Go daemon under a service manager the host does not change, or one that refuses to stop, is followed instead.
-#[tokio::test]
-async fn a_go_daemon_the_host_cannot_replace_is_followed() {
-    let dir = tempfile::tempdir().unwrap();
-    let rust_bin = dir.path().join("goat2-pen-rust");
-    write_exe(&rust_bin, "rust");
-    let report = |_: Option<String>| {};
-    let cmds = Cmds::new("x");
-    let probe = ScriptedProbe::always(NodeAnswer::Go(go_status(811)));
-    for (home, service) in [
-        ("external", InstalledService::Go(ServiceKind::External)),
-        ("unmanaged", InstalledService::None),
-    ] {
-        let home = dir.path().join(home);
-        let cx = SwitchContext {
-            may_fall_back: true,
-            ..context(PenImpl::Rust, &home, &rust_bin, &report, &cmds)
-        };
-        let step = switch_step(&cx, &probe, NodeAnswer::Go(go_status(811)), false, async {
-            service
-        })
-        .await;
-        let SwitchStep::FallBack(f) = step else {
-            panic!("expected a fallback, got {step:?}");
-        };
-        assert_eq!(f.reason, goat2_contracts::PenImplFallbackReason::SwapFailed);
-    }
-    // a person's down is no failure: nothing gives way
-    let home = dir.path().join("stopped");
-    let cx = SwitchContext {
-        may_fall_back: true,
-        ..context(PenImpl::Rust, &home, &rust_bin, &report, &cmds)
-    };
-    let step = switch_step(
-        &cx,
-        &probe,
-        NodeAnswer::Absent("gone".into()),
-        true,
-        async { InstalledService::None },
-    )
-    .await;
-    assert_eq!(step, SwitchStep::Standby);
-}
-
 /// A Rust service whose program is gone (the app it pointed into was deleted) is pointed at this host's executable at once.
 #[tokio::test]
 async fn a_rust_service_whose_program_is_gone_is_repointed() {
@@ -1452,7 +1067,7 @@ async fn a_rust_service_whose_program_is_gone_is_repointed() {
     let probe = ScriptedProbe::always(NodeAnswer::Rust(rust_status(812)));
     let report = |_: Option<String>| {};
     let pen_home = dir.path().join("pen");
-    let cx = context(PenImpl::Rust, &pen_home, &rust_bin, &report, &cmds);
+    let cx = context(&pen_home, &rust_bin, &report, &cmds);
     let step = switch_step(
         &cx,
         &probe,
@@ -1481,7 +1096,7 @@ async fn an_unmanaged_older_rust_daemon_makes_room_for_the_bundled_one() {
     let report = |_: Option<String>| {};
     let cmds = Cmds::new("x");
     let pen_home = dir.path().join("pen");
-    let cx = context(PenImpl::Rust, &pen_home, &rust_bin, &report, &cmds);
+    let cx = context(&pen_home, &rust_bin, &report, &cmds);
     let run = || {
         switch_step(&cx, &probe, NodeAnswer::Rust(old.clone()), false, async {
             InstalledService::None
@@ -1492,4 +1107,253 @@ async fn an_unmanaged_older_rust_daemon_makes_room_for_the_bundled_one() {
     // still older after one try: adopted, not yielded in a loop
     assert_eq!(run().await, SwitchStep::Attach(old.clone()));
     assert_eq!(probe.yields.load(Ordering::SeqCst), 1);
+}
+
+/// A Go daemon under a service manager the host does not change, or one that refuses to stop, stays in use: the machine keeps
+/// its mesh, and diagnostics say what runs.
+#[tokio::test]
+async fn a_go_daemon_the_host_cannot_replace_stays_in_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let rust_bin = dir.path().join("goat2-pen-rust");
+    write_exe(&rust_bin, "rust");
+    let reports = Mutex::new(Vec::new());
+    let report = |r: Option<String>| reports.lock().unwrap().push(r);
+    let cmds = Cmds::new("x");
+    let probe = ScriptedProbe::always(NodeAnswer::Go(go_status(811)));
+    for (home, service) in [
+        ("external", InstalledService::Go(ServiceKind::External)),
+        ("unmanaged", InstalledService::None),
+    ] {
+        let home = dir.path().join(home);
+        let cx = context(&home, &rust_bin, &report, &cmds);
+        let step = switch_step(&cx, &probe, NodeAnswer::Go(go_status(811)), false, async {
+            service
+        })
+        .await;
+        assert_eq!(step, SwitchStep::Attach(go_status(811)));
+        let said = reports.lock().unwrap().pop().flatten().unwrap();
+        assert!(
+            said.starts_with(goat2_mesh::pen::LEGACY_GO_DAEMON),
+            "{said}"
+        );
+    }
+    // a node the person stopped is left alone
+    let home = dir.path().join("stopped");
+    let cx = context(&home, &rust_bin, &report, &cmds);
+    let gone = NodeAnswer::Absent("gone".into());
+    let step = switch_step(&cx, &probe, gone, true, async { InstalledService::None }).await;
+    assert_eq!(step, SwitchStep::Standby);
+    assert!(cmds.calls().is_empty());
+}
+
+/// A Rust daemon runs while the service would still start Go at the next login: it yields and the service is moved, once.
+#[tokio::test]
+async fn a_go_service_behind_a_running_rust_daemon_is_moved() {
+    let dir = tempfile::tempdir().unwrap();
+    let rust_bin = dir.path().join("goat2-pen-rust");
+    write_exe(&rust_bin, "rust");
+    let file = ServiceFile {
+        manager: Manager::Launchd,
+        path: dir.path().join("si.goat.goat2.pen.plist"),
+        name: "si.goat.goat2.pen",
+    };
+    let installed = || InstalledService::Go(ServiceKind::File(file.clone(), dir.path().into()));
+    let cmds = Cmds::new("/Users/u/.local/bin/goat2-pen");
+    let report = |_: Option<String>| {};
+    let pen_home = dir.path().join("pen");
+    let cx = context(&pen_home, &rust_bin, &report, &cmds);
+    let probe = ScriptedProbe::with_sequence(
+        [NodeAnswer::Absent("yielded".into())],
+        NodeAnswer::Rust(rust_status(821)),
+    );
+    let running = || NodeAnswer::Rust(rust_status(820));
+    let step = switch_step(&cx, &probe, running(), false, async { installed() }).await;
+    assert_eq!(step, SwitchStep::Attach(rust_status(821)));
+    assert_eq!(
+        cmds.program.lock().unwrap().as_str(),
+        rust_bin.to_string_lossy()
+    );
+    // something points it back: the daemon is not made to yield again
+    let step = switch_step(&cx, &probe, running(), false, async { installed() }).await;
+    assert_eq!(step, SwitchStep::Attach(rust_status(820)));
+    assert_eq!(probe.yields.load(Ordering::SeqCst), 1);
+}
+
+/// A service that does not bring the node up is waited for, then restarted once, and at last the host runs the node itself.
+#[tokio::test(start_paused = true)]
+async fn a_service_that_stays_down_is_restarted_once_then_the_host_runs_the_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let pen_home = dir.path().join("pen");
+    let rust_bin = dir.path().join("goat2-pen-rust");
+    write_exe(&rust_bin, "rust");
+    let file = ServiceFile {
+        manager: Manager::Launchd,
+        path: dir.path().join("si.goat.goat2.pen.plist"),
+        name: "si.goat.goat2.pen",
+    };
+    let installed = || InstalledService::Rust(ServiceKind::File(file.clone(), dir.path().into()));
+    let cmds = Cmds::new(&rust_bin.to_string_lossy());
+    let reports = Mutex::new(Vec::new());
+    let report = |r: Option<String>| reports.lock().unwrap().push(r);
+    let waiting = context(&pen_home, &rust_bin, &report, &cmds);
+    let silent = ScriptedProbe::always(NodeAnswer::Absent("no socket".into()));
+    let absent = || NodeAnswer::Absent("no socket".into());
+    let step = switch_step(&waiting, &silent, absent(), false, async { installed() }).await;
+    assert_eq!(step, SwitchStep::Standby);
+    assert!(cmds.calls().is_empty(), "the service manager gets its time");
+    assert!(reports.lock().unwrap()[0].is_some());
+
+    let overdue = SwitchContext {
+        overdue: true,
+        ..context(&pen_home, &rust_bin, &report, &cmds)
+    };
+    let step = switch_step(&overdue, &silent, absent(), false, async { installed() }).await;
+    assert_eq!(step, SwitchStep::SpawnOwn);
+    let count = |verb: &str| {
+        let calls = cmds.calls();
+        calls.iter().filter(|c| c.contains(verb)).count()
+    };
+    assert_eq!((count("kickstart"), count("bootout")), (1, 1));
+
+    // the host's child ended: the service is not restarted a second time, and a daemon that hangs is waited out
+    let hung = ScriptedProbe::with_sequence(
+        [NodeAnswer::Unverified("still hangs".into())],
+        NodeAnswer::Absent("stopped".into()),
+    );
+    let answer = NodeAnswer::Unverified("hangs".into());
+    let step = switch_step(&overdue, &hung, answer, false, async { installed() }).await;
+    assert_eq!(step, SwitchStep::SpawnOwn);
+    assert_eq!((count("kickstart"), count("bootout")), (1, 2));
+    assert!(hung.answers.lock().unwrap().is_empty());
+
+    // a restart that works is enough
+    let fresh = ServiceFile {
+        path: dir.path().join("other.plist"),
+        ..file.clone()
+    };
+    let back = ScriptedProbe::always(NodeAnswer::Rust(rust_status(830)));
+    let step = switch_step(&overdue, &back, absent(), false, async {
+        InstalledService::Rust(ServiceKind::File(fresh, dir.path().into()))
+    })
+    .await;
+    assert_eq!(step, SwitchStep::Attach(rust_status(830)));
+}
+
+/// A socket that gives no usable answer and no service: the host waits for it, and then runs the node itself.
+/// The lock a living daemon holds on the folder refuses a second one.
+#[tokio::test(start_paused = true)]
+async fn an_unusable_socket_without_a_service_does_not_keep_the_node_down() {
+    let dir = tempfile::tempdir().unwrap();
+    let pen_home = dir.path().join("pen");
+    let rust_bin = dir.path().join("goat2-pen-rust");
+    write_exe(&rust_bin, "rust");
+    let cmds = Cmds::new("");
+    let reports = Mutex::new(Vec::new());
+    let report = |r: Option<String>| reports.lock().unwrap().push(r);
+    let hung = || NodeAnswer::Unverified("hangs".into());
+    let probe = ScriptedProbe::always(hung());
+    for (overdue, expected) in [(false, SwitchStep::Standby), (true, SwitchStep::Spawn)] {
+        let cx = SwitchContext {
+            overdue,
+            ..context(&pen_home, &rust_bin, &report, &cmds)
+        };
+        let step = switch_step(&cx, &probe, hung(), false, async { InstalledService::None }).await;
+        assert_eq!(step, expected, "overdue {overdue}");
+    }
+    let reports = reports.lock().unwrap();
+    assert!(
+        reports
+            .iter()
+            .all(|r| r.as_ref().is_some_and(|r| r.contains("hangs")))
+    );
+    assert!(cmds.calls().is_empty());
+}
+
+/// A service whose arguments someone changed is never stopped: one that hangs is waited for, and the host runs the node
+/// itself only while nothing answers.
+#[tokio::test(start_paused = true)]
+async fn a_service_with_other_arguments_is_never_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let pen_home = dir.path().join("pen");
+    let rust_bin = dir.path().join("goat2-pen-rust");
+    write_exe(&rust_bin, "rust");
+    let file = ServiceFile {
+        manager: Manager::Systemd,
+        path: dir.path().join("goat2-pen.service"),
+        name: "goat2-pen.service",
+    };
+    let unit =
+        "[Service]\nExecStart=\"/opt/pen/goat2-pen\" up --foreground --relay https://r.example\n";
+    std::fs::write(&file.path, unit).unwrap();
+    let cmds = Cmds::new("");
+    let report = |_: Option<String>| {};
+    let cx = SwitchContext {
+        overdue: true,
+        ..context(&pen_home, &rust_bin, &report, &cmds)
+    };
+    let hung = || NodeAnswer::Unverified("hangs".into());
+    let absent = || NodeAnswer::Absent("no socket".into());
+    for (answer, expected) in [
+        (hung as fn() -> NodeAnswer, SwitchStep::Standby),
+        (absent, SwitchStep::SpawnOwn),
+    ] {
+        for kind in [
+            ServiceKind::File(file.clone(), dir.path().into()),
+            ServiceKind::External,
+        ] {
+            let probe = ScriptedProbe::always(answer());
+            let service = async { InstalledService::Go(kind) };
+            let step = switch_step(&cx, &probe, answer(), false, service).await;
+            assert_eq!(step, expected);
+        }
+    }
+    assert!(cmds.calls().is_empty(), "{:?}", cmds.calls());
+    assert_eq!(std::fs::read_to_string(&file.path).unwrap(), unit);
+}
+
+/// A service the host may not move is found out before anything running is touched: the daemon keeps the node.
+#[tokio::test]
+async fn a_running_daemon_is_not_stopped_for_a_service_the_host_may_not_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let rust_bin = dir.path().join("goat2-pen-rust");
+    write_exe(&rust_bin, "rust");
+    let cmds = Cmds::new("");
+    let report = |_: Option<String>| {};
+    let mut behind = rust_status(841);
+    behind.version = Some("0.1.0-nightly.20261201.1".into());
+    for (case, program, answer) in [
+        ("rust-go", "goat2-pen", NodeAnswer::Rust(rust_status(840))),
+        ("behind-rust", "goat2-pen-rust", NodeAnswer::Rust(behind)),
+        ("go-rust", "goat2-pen-rust", NodeAnswer::Go(go_status(842))),
+        ("go-go", "goat2-pen", NodeAnswer::Go(go_status(843))),
+    ] {
+        let home = dir.path().join(case);
+        std::fs::create_dir_all(&home).unwrap();
+        let file = ServiceFile {
+            manager: Manager::Systemd,
+            path: home.join("goat2-pen.service"),
+            name: "goat2-pen.service",
+        };
+        let unit = format!(
+            "[Service]\nExecStart=\"/opt/pen/{program}\" up --foreground --relay https://r.example\n"
+        );
+        std::fs::write(&file.path, &unit).unwrap();
+        let kind = ServiceKind::File(file.clone(), home.clone());
+        let service = if program == "goat2-pen" {
+            InstalledService::Go(kind)
+        } else {
+            InstalledService::Rust(kind)
+        };
+        let probe = ScriptedProbe::always(answer.clone());
+        let cx = context(&home, &rust_bin, &report, &cmds);
+        let step = switch_step(&cx, &probe, answer.clone(), false, async { service }).await;
+        let (NodeAnswer::Rust(running) | NodeAnswer::Go(running)) = answer else {
+            unreachable!()
+        };
+        assert_eq!(step, SwitchStep::Attach(running), "{case}");
+        assert_eq!(probe.yields.load(Ordering::SeqCst), 0, "{case}");
+        assert_eq!(probe.stops.load(Ordering::SeqCst), 0, "{case}");
+        assert_eq!(std::fs::read_to_string(&file.path).unwrap(), unit);
+    }
+    assert!(cmds.calls().is_empty(), "{:?}", cmds.calls());
 }

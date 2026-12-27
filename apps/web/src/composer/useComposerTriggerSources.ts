@@ -51,7 +51,7 @@ import { reachableBots } from "../host/botIdentity.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import type { HostState } from "../host/store.ts";
 import { threadKeyParts } from "../host/threadIdentity.ts";
-import { resolveModelShortName } from "./modelShortName";
+import { resolveModelShortName } from "@goat2/client/model-short-name";
 import type { ProviderSkillSourceKind } from "../lib/providerSkills.ts";
 import type {
   ServerProviderSkill,
@@ -68,11 +68,7 @@ import {
   ensureComputerUseTargetsLoaded,
   useComputerUseTargetsFeed,
 } from "../computerUseTargetsFeed.ts";
-import type {
-  ComposerSkillEntry,
-  ComputerUseTargets,
-  SkillSourceKind,
-} from "./composerCatalogTypes.ts";
+import type { ComposerSkillEntry, ComputerUseTargets, SkillSourceKind } from "@goat2/client";
 import {
   parseMentionQuery,
   shouldFetchComputerUseTargets,
@@ -118,9 +114,16 @@ import {
   type ComposerSlashCommandTriggerItem,
 } from "./composerSkillSlashSources.ts";
 import type { ComposerTrigger, ComposerTriggerKind } from "./composerTriggerEngine.ts";
-import { normalizeTriggerQuery, scoreTriggerMatch, scoreWeightedFields, slashCommandItemsForPromptPosition } from "./composerTriggerSearch.ts";
+import { normalizeTriggerQuery, scoreWeightedFields, slashCommandItemsForPromptPosition } from "./composerTriggerSearch.ts";
 
-export { buildProviderSlashCommandItems, buildSkillTriggerItems, buildSlashCommandItems, buildSlashMenuItems, MESSAGE_INVOCABLE_BUILTIN_SKILLS, scoreTriggerMatch, slashCommandItemsForPromptPosition };
+export {
+  buildProviderSlashCommandItems,
+  buildSkillTriggerItems,
+  buildSlashCommandItems,
+  buildSlashMenuItems,
+  MESSAGE_INVOCABLE_BUILTIN_SKILLS,
+  slashCommandItemsForPromptPosition,
+};
 export type { BuildSkillTriggerItemsInput, ComposerSkillCategory, ComposerSkillHarnessGroupItem, ComposerSlashCommandName, ProviderSkillSourceKind };
 
 export { buildPullRequestItems } from "./useComposerPullRequestSource.ts";
@@ -140,10 +143,6 @@ export type ComposerTriggerItem =
 
 export { WORKSPACE_CACHE_TTL_MS };
 
-const MAX_FILE_RESULTS = 20;
-const MAX_TAB_RESULTS = 6;
-const MAX_THREAD_RESULTS = 6;
-const MAX_MODEL_RESULTS = 8;
 
 export const PULL_REQUESTS_UNCONNECTED_MESSAGE =
   "Pull request search isn't available for this repository.";

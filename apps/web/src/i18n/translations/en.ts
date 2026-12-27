@@ -94,6 +94,7 @@ import ns_prWatch from "./en/prWatch.json";
 import ns_preview from "./en/preview.json";
 import ns_previewSessions from "./en/previewSessions.json";
 import ns_projectMove from "./en/projectMove.json";
+import ns_projectServers from "./en/projectServers.json";
 import ns_proofTimeline from "./en/proofTimeline.json";
 import ns_providerSetup from "./en/providerSetup.json";
 import ns_providers from "./en/providers.json";
@@ -118,7 +119,6 @@ import ns_rail_hostPressureAgents from "./en/rail.hostPressureAgents.json";
 import ns_relay from "./en/relay.json";
 import ns_remote from "./en/remote.json";
 import ns_remoteVault from "./en/remoteVault.json";
-import ns_residency from "./en/residency.json";
 import ns_rightPanel from "./en/rightPanel.json";
 import ns_rollback from "./en/rollback.json";
 import ns_routines from "./en/routines.json";
@@ -194,6 +194,7 @@ import ns_voiceModels from "./en/voiceModels.json";
 import ns_welcome from "./en/welcome.json";
 import ns_workLabels from "./en/workLabels.json";
 import ns_workerSteps from "./en/workerSteps.json";
+import ns_workflow from "./en/workflow.json";
 import ns_workspace from "./en/workspace.json";
 import ns_worktree from "./en/worktree.json";
 
@@ -292,6 +293,7 @@ const catalog = {
   ...ns_preview,
   ...ns_previewSessions,
   ...ns_projectMove,
+  ...ns_projectServers,
   ...ns_proofTimeline,
   ...ns_providerSetup,
   ...ns_providers,
@@ -316,7 +318,6 @@ const catalog = {
   ...ns_relay,
   ...ns_remote,
   ...ns_remoteVault,
-  ...ns_residency,
   ...ns_rightPanel,
   ...ns_rollback,
   ...ns_routines,
@@ -392,6 +393,7 @@ const catalog = {
   ...ns_welcome,
   ...ns_workLabels,
   ...ns_workerSteps,
+  ...ns_workflow,
   ...ns_workspace,
   ...ns_worktree,
 };

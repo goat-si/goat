@@ -445,8 +445,6 @@ export async function serveRequest(
   }
 }
 
-export type ScreenRelay = ReturnType<typeof createScreenRelay>;
-
 export function createScreenRelay(deps: ScreenRelayDeps) {
   const now = deps.now ?? Date.now;
   const monotonic = deps.monotonic ?? deadlineClock;

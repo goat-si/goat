@@ -1,12 +1,11 @@
-//! The constants table: every timer and limit of this crate with its Go `path:line`, checked by a test.
+//! The constants table: every timer and limit of this crate with the Go `path:line` it was ported from.
 //!
 //! Owner: lane P1-D (net). Ports: the constants of `pen/internal/relay`, `stream`, `traffic` and `pathrace`, and the two
 //! uplink replacement defaults the daemon passes to `relay.Uplink` (`pen/internal/daemon/daemon.go`).
 //!
 //! Each constant is used by the code of this crate; [`TABLE`] lists it with the Go line that defines it and a piece of
-//! that line's text. The tests below read the Go source at each cited line and require the text there, and
-//! `tests/net_conformance.rs` compares the exported values with `pen/conformance-vectors/host/net-constants.json`, which
-//! Go writes from its own packages. A Go change that moves or changes a constant fails one of the two.
+//! that line's text, in the tree `pen/README.md` names. `tests/net_conformance.rs` compares the exported values with
+//! `pen/conformance-vectors/host/net-constants.json`, which Go wrote from its own packages.
 
 use std::time::Duration;
 
@@ -603,37 +602,6 @@ pub fn lookup(go_name: &str) -> Option<&'static Limit> {
 mod tests {
     use super::*;
     use std::collections::HashSet;
-    use std::path::PathBuf;
-
-    fn repo_root() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-    }
-
-    #[test]
-    fn every_row_cites_the_go_line_that_defines_it() {
-        let mut problems = Vec::new();
-        for row in TABLE {
-            let (path, line) = row.go.rsplit_once(':').expect("path:line");
-            let line: usize = line.parse().expect("line number");
-            let src = std::fs::read_to_string(repo_root().join(path))
-                .unwrap_or_else(|e| panic!("read {path}: {e}"));
-            let text = src.lines().nth(line - 1).unwrap_or_default();
-            if !text.contains(row.go_text) {
-                problems.push(format!(
-                    "{} at {}: {:?} not in {:?}",
-                    row.go_name,
-                    row.go,
-                    row.go_text,
-                    text.trim()
-                ));
-            }
-        }
-        assert!(
-            problems.is_empty(),
-            "the constants table drifted from Go:\n{}",
-            problems.join("\n")
-        );
-    }
 
     #[test]
     fn the_table_has_one_row_per_go_name() {

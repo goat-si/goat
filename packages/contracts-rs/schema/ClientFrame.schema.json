@@ -4160,7 +4160,8 @@
             "muse",
             "pi",
             "omo",
-            "mhc"
+            "mhc",
+            "aside"
           ],
           "type": "string"
         },
@@ -6480,14 +6481,6 @@
         }
       ]
     },
-    "PenImplChoice": {
-      "description": "Which Pen 2 implementation a host runs: Rust `goat2-pen-rust` (the default) or, opted out, Go `goat2-pen` (kept only\nuntil Phase 4c removes it).",
-      "enum": [
-        "go",
-        "rust"
-      ],
-      "type": "string"
-    },
     "PermissionGuideOutcome": {
       "anyOf": [
         {
@@ -6782,6 +6775,51 @@
           "type": "object"
         }
       ]
+    },
+    "PreviewFrameCap": {
+      "description": "What a viewer of a browser live view can show and take. Sending it lets frames be wider than 960 px, up to\n[PREVIEW_FRAME_CAP_MAX_WIDTH], within its byte and frame-rate limits (the host clamps every number). An older\nhost ignores it and stays at 960 px.",
+      "properties": {
+        "cssWidth": {
+          "description": "Width (CSS px) the viewer draws the page at; multiplied by the dpr.",
+          "format": "uint32",
+          "maximum": 1920,
+          "minimum": 16,
+          "type": "integer"
+        },
+        "dpr": {
+          "$ref": "#/$defs/PreviewFrameDpr",
+          "description": "Absent means 1."
+        },
+        "maxBytes": {
+          "description": "Largest JPEG (bytes) per frame.",
+          "format": "uint32",
+          "maximum": 262144,
+          "minimum": 1024,
+          "type": "integer"
+        },
+        "maxFps": {
+          "description": "Most frames per second.",
+          "format": "uint32",
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maxWidth": {
+          "description": "Widest frame (px) wanted.",
+          "format": "uint32",
+          "maximum": 1920,
+          "minimum": 16,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "PreviewFrameDpr": {
+      "description": "Device pixels per CSS pixel a viewer's display shows: finite and in 1..=3 (so equality is total).",
+      "format": "double",
+      "maximum": 3.0,
+      "minimum": 1.0,
+      "type": "number"
     },
     "PreviewFrameSurface": {
       "description": "Which live surface a `subscribe_preview_frames` or live-view control frame targets.\nAbsent on the wire defaults to `Desktop` for backward compatibility.",
@@ -8101,6 +8139,27 @@
         }
       },
       "type": "object"
+    },
+    "ProjectServerAction": {
+      "oneOf": [
+        {
+          "enum": [
+            "restart",
+            "stop"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "open",
+          "description": "The person opens its address: counts as use.",
+          "type": "string"
+        },
+        {
+          "const": "remove",
+          "description": "Stops it and takes it off the list.",
+          "type": "string"
+        }
+      ]
     },
     "ProviderAccountEdit": {
       "description": "One change to the accounts of one driver (patch_provider_accounts). It changes only the entry it names, so\nedits of different accounts sent at the same time all stay.",
@@ -13479,6 +13538,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "frameCap": {
+          "$ref": "#/$defs/PreviewFrameCap",
+          "description": "Lets browser frames be wider than 960 px (see [crate::PreviewFrameCap]); desktop\ncomputer-use frames ignore it, and so does a host before it."
+        },
         "frameIntervalMs": {
           "format": "uint32",
           "maximum": 60000,
@@ -13490,8 +13553,9 @@
           "description": "The thread's machine when it runs on another one: this host subscribes there and relays\nits frames (host status `remotePreview`), latest-only, with that machine's Pause,\nPrivate and Stop applied before any queued picture. A host before it refuses the field."
         },
         "maxWidth": {
+          "description": "Above 960 only together with `frameCap`; without it the host clamps to 960.",
           "format": "uint32",
-          "maximum": 960,
+          "maximum": 1920,
           "minimum": 16,
           "type": "integer"
         },
@@ -14659,13 +14723,37 @@
           "description": "Replaces [crate::HostSettings::paused_accounts]; an empty map clears it.",
           "type": "object"
         },
-        "penImpl": {
-          "$ref": "#/$defs/PenImplChoice",
-          "description": "Sets [crate::HostSettings::pen_impl] (Labs: the Pen implementation; Phase 4a-1). Absent leaves it;\nnull is invalid. A person's setting: this frame from the local UI is the only way to change it, and\nit takes effect at the host's next start."
-        },
         "proactiveBot": {
           "$ref": "#/$defs/ProactiveBotSettings",
           "description": "Sets [crate::HostSettings::proactive_bot]. Absent leaves it unchanged; null is invalid."
+        },
+        "projectServerIdleMinutes": {
+          "description": "Sets [crate::HostSettings::project_server_idle_minutes] (1 to 1440). Absent leaves it.\nA person's setting: this frame is the only way to change it.",
+          "format": "uint32",
+          "maximum": 1440,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMaxGlobal": {
+          "description": "Sets [crate::HostSettings::project_server_max_global] (1 to 16). Absent leaves it.\nA person's setting: this frame is the only way to change it.",
+          "format": "uint32",
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMaxPerProject": {
+          "description": "Sets [crate::HostSettings::project_server_max_per_project] (1 to 6). Absent leaves it.\nA person's setting: this frame is the only way to change it.",
+          "format": "uint32",
+          "maximum": 6,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMemoryCapMiB": {
+          "description": "Sets [crate::HostSettings::project_server_memory_cap_mib] (256 to 6144). Absent leaves it.\nA person's setting: this frame is the only way to change it.",
+          "format": "uint32",
+          "maximum": 6144,
+          "minimum": 256,
+          "type": "integer"
         },
         "promptSuggestions": {
           "description": "Sets [crate::HostSettings::prompt_suggestions]. Absent leaves it; null is invalid.\nA person's setting: whether the composer offers a predicted next prompt.",
@@ -28110,6 +28198,162 @@
         "reqId",
         "clientRequestId",
         "request"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "The servers of one project, or of all. Answer: `command_result` with `projectServers`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "project_server_list",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "The end of a server's output, redacted. Counts as use. Answer: `projectServers` with `logs`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "serverId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "project_server_logs",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "serverId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Opens, restarts, stops or removes one server.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ProjectServerAction"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "serverId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "project_server_action",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "serverId",
+        "action"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Keeps a server past the idle limit, or lets it go. A person's choice: no agent tool has it.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "keepRunning": {
+          "type": "boolean"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "serverId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "project_server_set_keep_running",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "serverId",
+        "keepRunning"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Stops every server of one project, or of all, also those that are kept running.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "project_server_stop_all",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
       ],
       "type": "object"
     },

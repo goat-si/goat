@@ -8,6 +8,7 @@ import {
   AvatarWithChip,
   ProviderChip,
   ProviderGlyph,
+  asideIcon,
   devinCloudIcon,
   fxIcon,
   grokIcon,
@@ -47,6 +48,7 @@ function mount(node: React.ReactNode): HTMLDivElement {
 }
 
 const DEF_DRIVERS: ReadonlyArray<readonly [string, ProviderIcon]> = [
+  ["aside", asideIcon],
   ["opencode", opencodeIcon],
   ["pi", piIcon],
   ["omo", omoIcon],

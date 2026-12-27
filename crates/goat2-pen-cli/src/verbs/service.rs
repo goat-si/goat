@@ -163,10 +163,9 @@ pub(super) fn dial_rust(home: &Home) -> Result<Option<RustConn>, String> {
     let status: serde_json::Value =
         serde_json::from_slice(&line).map_err(|_| bad(&"invalid response"))?;
     if status.get("impl").and_then(|v| v.as_str()) != Some("rust") {
-        return Err(format!(
-            "the daemon at {} is Go {} (no \"impl\":\"rust\" in its status); goat2-pen-rust drives only a Rust daemon",
-            path.display(),
-            goat2_pen_store::dirs::binary(home.channel())
+        return Err(crate::control_client::go_daemon(
+            &path,
+            goat2_pen_store::dirs::binary(home.channel()),
         ));
     }
     if !c.buf.is_empty() || more_waiting(&c.stream).map_err(|e| bad(&e))? {

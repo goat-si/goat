@@ -3,7 +3,7 @@ import { localizeHostError } from "../i18n/hostErrors.ts";
 import { useState } from "react";
 import { AuthOrchestrationOperateScope, AuthSourceControlWriteScope, EnvironmentId, ThreadId } from "@goat2/contracts";
 import { isAtomCommandInterrupted, squashAtomCommandFailure } from "~/lib/atomCommands.ts";
-import { resolvePathLinkTarget } from "../pathLinkTarget";
+import { resolvePathLinkTarget } from "@goat2/client/file-links";
 import { formatDiffCount } from "@goat2/client/diff-count";
 import type { PullRequestChangeBreakdown } from "@goat2/contracts";
 import type { GitStatusResult, PullRequestSummary } from "@goat2/contracts-rs";

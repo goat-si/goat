@@ -10,10 +10,6 @@ use std::collections::BTreeMap;
 
 pub const REGISTRY_URL: &str =
     "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json";
-/// v1 `client.ts:6-10`.
-pub const DRIVER_KIND: &str = "acpRegistry";
-pub const CLIENT_LABEL: &str = "ACP Registry";
-pub const HAS_DEFAULT_INSTANCE: bool = false;
 pub const MAX_AGENTS: usize = 512;
 /// Providers GOAT no longer supports: every id one was saved under, and its name. [decode] drops the
 /// registry agents among them, so none is listed, installed or started.

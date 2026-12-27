@@ -16,7 +16,7 @@ import type { CommandOutputView } from "../../timeline/commandOutput";
 import type { WorkflowOpening } from "@goat2/client/runtime/state/subagentRuntime";
 import { useEffect, useRef, createContext, type MouseEvent, type ReactNode } from "react";
 import { type LegendListRef } from "@legendapp/list/react";
-import type { CodexArtifactTemplate } from "@goat2/shared/codexArtifactTemplates";
+import type { CodexArtifactTemplate } from "@goat2/client/codex-artifact-templates";
 import { type ChatFileAttachment } from "../../types";
 import { type OpenTurnDiff } from "../../diffPanelStore";
 import type { ExpandedImageItem, ExpandedImagePreview } from "./ExpandedImagePreview";
@@ -24,7 +24,7 @@ import { type AssistantCitationTarget } from "./AssistantCitationSource";
 import { type MessagesTimelineRow, type WorkGroupScrollAnchor } from "./MessagesTimeline.logic";
 import { type TimestampFormat } from "@goat2/contracts/settings";
 import type { TurnItemDetailSource } from "../../state/queries";
-import { type HandoffTimelineRun } from "./V2LifecycleRow";
+import type { HandoffTimelineRun } from "./V2LifecycleRow";
 
 /**
  * Where an expanded row reads an item's detail and a command's output. The owner's rows read them

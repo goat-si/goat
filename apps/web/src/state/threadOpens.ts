@@ -2,7 +2,7 @@
 // (`opens: { openedAt, score, picks }`) in localStorage as a bounded LRU so CommandPalette's
 // paletteSearch.ts frecency and query-pick learning survive reloads.
 import type { OrchestrationV2ThreadOpens } from "@goat2/contracts";
-import { pickedQuery, recordThreadOpen } from "@goat2/shared/paletteSearch";
+import { pickedQuery, recordThreadOpen } from "@goat2/client/runtime/shared/paletteRanking";
 
 export const THREAD_OPENS_STORAGE_KEY = "goat2.threadOpens.v1";
 export const MAX_THREAD_OPENS_ENTRIES = 500;

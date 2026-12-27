@@ -1,13 +1,14 @@
 // Read-only adaptation of GOAT 1 PullRequestCodeTab.tsx:363-462,540-580,710-730,925-960,1309-1419.
 import { useContext, useEffect, useRef, useState } from "react";
 import * as Schema from "effect/Schema";
-import { parsePullRequestAnchor, pullRequestDiffPathMatches, pullRequestLinkCommit } from "@goat2/shared/pullRequestAnchor";
-import { isTestChangedFile } from "@goat2/shared/changedFileKind";
-import { isWorkspaceImagePreviewPath } from "@goat2/shared/mediaPreview";
+import { parsePullRequestAnchor, pullRequestLinkCommit } from "@goat2/client/pull-request-anchor";
+import { pullRequestDiffPathMatches } from "./pullRequestDiffPathMatches.ts";
+import { isTestChangedFile } from "@goat2/client/changed-file-kind";
+import { isWorkspaceImagePreviewPath } from "@goat2/client/media-preview";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useClientSettings, updateClientSettings } from "../../hooks/useSettings";
 import { useHideTestFiles } from "../diffs/useHideTestFiles";
-import { hasCutLines } from "@goat2/shared/diffCutLines";
+import { hasCutLines } from "@goat2/client/diff-cut-lines";
 import type { PullRequestCommit, PullRequestDiffResult, PullRequestRef } from "@goat2/contracts-rs";
 import { useRenderedAppearance } from "../../hooks/useTheme";
 import { createDiffFileContentsLoader } from "../../lib/diffFileContents";

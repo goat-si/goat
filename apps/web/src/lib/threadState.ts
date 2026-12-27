@@ -8,23 +8,13 @@
 import {
   isPendingApprovalRequest,
   isProviderNativeSubagentThread,
-  type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
 } from "@goat2/contracts";
 import type { PendingSubagentRequest } from "@goat2/client/runtime/state/models";
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
-import type * as Option from "effect/Option";
 import { uiText } from "./uiText.ts";
 
 export type EnvironmentThreadStatus = "empty" | "cached" | "synchronizing" | "live" | "deleted";
-
-export interface EnvironmentThreadState {
-  readonly data: Option.Option<OrchestrationV2ThreadProjection>;
-  readonly status: EnvironmentThreadStatus;
-  readonly error: Option.Option<string>;
-  readonly history: unknown;
-  readonly sequence: number;
-}
 
 export function parseCodexFeedbackCommand(text: string): { readonly reason?: string } | null {
   const match = /^\/feedback(?:\s+([\s\S]*))?$/iu.exec(text.trim());

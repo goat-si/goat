@@ -52,7 +52,8 @@ vi.mock("@legendapp/list/react", () => ({
   },
 }));
 
-import { HostClient, type CacheStorage } from "../host/client.ts";
+import { HostClient } from "../host/client.ts";
+import type { CacheStorage } from "@goat2/client";
 import { demoWorld } from "../host/demoWorld.ts";
 import { FakeHost, line as makeLine } from "../host/fakeHost.ts";
 import {

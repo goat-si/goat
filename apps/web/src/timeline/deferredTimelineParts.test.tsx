@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { act, createElement, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import { htmlRenderFrameHeight } from "@goat2/shared/htmlRender";
+import { htmlRenderFrameHeight } from "@goat2/client/runtime/shared/htmlRender";
 
 const gate = vi.hoisted(() => {
   let open!: () => void;

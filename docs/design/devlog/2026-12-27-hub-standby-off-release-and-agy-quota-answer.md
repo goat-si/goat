@@ -53,6 +53,7 @@ the newer one. The other three P2 findings are known limits.
 - A waiting revision of an owner with no other member left cannot be released with format 4.
 - An owner that does not lead the record keeps its waiting revision until it leads. It cannot edit the roster then either.
 - An answer whose last message is exactly the notice, sign included, counts as a limit also when a person asked for that text.
+  Narrowed later in 2026-12-27-issue-7517-agy-quota-autoswitch.md.
 - Copies turned on after a roster edit began and before it sealed: the edit ends with an unknown outcome, as before this change.
 - An edit cancelled half-way with copies on, then copies off: a new edit within the next coordinator pass can still try one copy.
 - The raw agy answer of #7517 was not captured. The test uses the text in the issue.

@@ -13,6 +13,8 @@ import { useWebT } from "../i18n/index.ts";
 import { confirmWithDialogFallback } from "../confirmDialog.ts";
 
 export function ArtifactPanelSurface(props: {
+  /** The panel this tab is in, by its thread. */
+  readonly panelId?: string | undefined;
   readonly artifactId: string;
   readonly machine: MachineRef | null;
   readonly version?: number | null | undefined;
@@ -35,6 +37,7 @@ export function ArtifactPanelSurface(props: {
         deleted={deleted}
         machineLabel={props.machine ? props.machine.name || props.machine.nodeId : null}
         placement={props.onClose ? "well" : "panel"}
+        panelId={props.panelId}
         confirmDelete={confirmWithDialogFallback}
         actions={props.onClose ? <button type="button" className="artifact-action artifact-icon-action" aria-label={t("artifacts.viewer.close")} data-tooltip={t("artifacts.viewer.close")} onClick={props.onClose}><ArtifactCloseIcon /></button> : null}
         initialVersion={props.version ?? null}

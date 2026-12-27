@@ -1,0 +1,40 @@
+{
+  "type": "command_result",
+  "reqId": "r1",
+  "ok": true,
+  "value": {
+    "projectServers": {
+      "servers": [
+        {
+          "serverId": "srv_01ARYZ6S41TSV4RRFFQ69G5FAV",
+          "projectId": "prj_1",
+          "name": "web",
+          "url": "http://127.0.0.1:19001/",
+          "status": "crashed",
+          "command": "npm run dev",
+          "cwd": "/work/app",
+          "port": 19001,
+          "keepRunning": false,
+          "lastUsedAtMs": 1798343938315,
+          "creatorThreadId": "thr_1",
+          "exitCode": 3,
+          "exitReason": "exited"
+        },
+        {
+          "serverId": "srv_01ARYZ6S42TSV4RRFFQ69G5FAV",
+          "projectId": "prj_1",
+          "name": "web",
+          "url": "http://127.0.0.1:19001/",
+          "status": "running",
+          "command": "npm run api",
+          "cwd": "/work/app",
+          "port": 19002,
+          "keepRunning": true,
+          "lastUsedAtMs": 1798343938315,
+          "rssBytes": 104857600
+        }
+      ],
+      "logs": "ready"
+    }
+  }
+}

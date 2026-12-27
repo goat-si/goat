@@ -2,7 +2,7 @@
 // regression tests: the same seed always gives the same threads, files, skills and commands.
 import type { GlobalSkillEntry, ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import type { ServerProviderSlashCommand } from "@goat2/contracts";
-import type { ComposerSkillEntry, SkillSourceKind } from "../composer/composerCatalogTypes.ts";
+import type { ComposerSkillEntry, SkillSourceKind } from "@goat2/client";
 import type { WorkspacePathEntry } from "../composer/composerPathSearchPort.ts";
 
 /** Every date in a corpus is counted back from here, so a run does not depend on the clock. */

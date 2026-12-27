@@ -145,5 +145,8 @@ export interface MaskGeometry {
   readonly viewportWidth: number;
   readonly viewportHeight: number;
   readonly dpr: number;
+  /** Full-page screenshots: how far the viewport was from the start of the picture. Else 0. */
+  readonly scrollX: number;
+  readonly scrollY: number;
   readonly pinch?: PinchZoom;
 }

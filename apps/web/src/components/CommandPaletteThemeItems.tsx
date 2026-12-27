@@ -1,4 +1,4 @@
-import { BUILT_IN_THEMES } from "~/lib/themePalettes.ts";
+import { BUILT_IN_THEMES } from "@goat2/client/theme-palettes";
 import { MonitorIcon, PaletteIcon } from "~/components/solar";
 
 import { useCustomThemes } from "../palette/useCustomThemes";

@@ -9,6 +9,7 @@
 //   and Popover (including thread context), showing the sky-blue corner dot only when remote.
 import { useState } from "react";
 import type { BrowserEngine, EngineChoice } from "@goat2/contracts-rs";
+import { asideIcon } from "@goat2/provider-icons";
 
 import { useWebT } from "../i18n/index.ts";
 import { GlobeIcon } from "../components/solar/index.tsx";
@@ -35,14 +36,12 @@ export function BrowserEngineIcon({
       <svg
         aria-hidden="true"
         className={cn("shrink-0", className)}
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
+        viewBox={asideIcon.viewBox}
+        fill="currentColor"
       >
-        <path d="M12 3L4 20h4l1.6-3.6h4.8L16 20h4L12 3zm-1 10.2L12 10.8l1 2.4h-2z" />
+        {asideIcon.paths.map((p, idx) => (
+          <path key={idx} d={p.d} />
+        ))}
       </svg>
     );
   }

@@ -1,5 +1,5 @@
-//! L2-A services against the real Go servers: a `goat2-pen` relay and daemon built from `pen/`, the fake login
-//! service `pen/internal/logintest/cmd/logintest`, and a loopback goat2 program on the daemon's control socket.
+//! L2-A services against real servers: a `goat2-pen-rust` relay and daemon of this checkout, the fake login service of
+//! `goat2-pen-testkit`, and a loopback goat2 program on the daemon's control socket.
 //!
 //! - a service invite pairing end to end (202, long poll, 200) and the room key over the framed listed stream;
 //! - a lost 200 recovered by a listed probe, and a probe that needs the delivery and the inner upgrade;
@@ -13,8 +13,8 @@
 
 #![cfg(unix)]
 
-#[path = "../../goat2-client-ffi/tests/pen_go_support/mod.rs"]
-mod pen_go_support;
+#[path = "../../goat2-client-ffi/tests/pen_support/mod.rs"]
+mod pen_support;
 mod svc_l2a_support;
 
 use goat2_mobile_transport::pen::client::{CachedHints, PenDialOptions, dial_session};
@@ -37,8 +37,8 @@ use goat2_mobile_transport::svc::room::{
     AccountRoomListener, AccountRoomSub, RelayCredentialPolicy, RoomTimings,
     fetch_account_room_key, room_tag,
 };
-use pen_go_support::{Node, READY_TIMEOUT, Root};
-use std::process::Command;
+use goat2_pen_testkit::{LoginOptions, LoginService};
+use pen_support::{Node, READY_TIMEOUT, Root};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -335,19 +335,8 @@ fn a_probe_needs_the_delivery_and_the_inner_upgrade_not_only_noise() {
 #[test]
 fn an_account_phone_is_admitted_after_a_device_login_and_then_reads_the_room_key() {
     let w = world();
-    let login = Child::spawn({
-        let mut c = Command::new(logintest_bin());
-        c.env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
-            .args([
-                "--listen",
-                "127.0.0.1:0",
-                "--approve",
-                "1001,me@example.com",
-            ]);
-        c
-    });
-    let login_url = login.line_after("url ");
+    let login = LoginService::start(LoginOptions::approving("1001,me@example.com"));
+    let login_url = login.url.clone();
     let program = Program::start(PairMode::Approve);
     program.register(&w.node);
     // Bind the running node's mesh to the account (pen/scripts/loginnode.sh).
@@ -405,7 +394,7 @@ fn an_account_phone_is_admitted_after_a_device_login_and_then_reads_the_room_key
                     break;
                 }
                 DevicePoll::Pending { .. } => {
-                    // discipline-allow: test-fixed-sleep the device login's own poll interval (logintest answers at once)
+                    // discipline-allow: test-fixed-sleep the device login's own poll interval (the login service answers at once)
                     tokio::time::sleep(Duration::from_millis(200)).await;
                 }
             }

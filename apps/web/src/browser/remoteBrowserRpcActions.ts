@@ -15,7 +15,7 @@ import {
   siteLabelForUrl,
 } from "./remoteBrowserInput";
 import { noteRemoteBrowserTabUrl, replaceRemoteBrowserSurface } from "./remoteBrowserTabs";
-import { resolveSearchUrlTemplate } from "./searchUrlTemplate";
+import { resolveSearchUrlTemplate } from "@goat2/client/runtime/shared/preview";
 import type { BrowserLiveThread } from "./remoteBrowserHooks";
 
 export interface LiveControlTargetInput {

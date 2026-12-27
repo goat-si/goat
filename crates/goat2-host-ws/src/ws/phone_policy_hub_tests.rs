@@ -274,3 +274,63 @@ fn cloud_agents_need_an_owner_phone_and_the_scope_of_each_step() {
         assert!(!temporary_web_frame_allowed(&frame), "{request}");
     }
 }
+
+/// Servers of projects: everything the window can do from an owner phone, nothing from a temporary web session.
+#[test]
+fn project_servers_need_an_owner_phone_with_the_scopes_of_each_command() {
+    const READ: &[&str] = &["orchestration:read"];
+    const OPERATE: &[&str] = &["orchestration:operate"];
+    const KEEP: &[&str] = &["orchestration:operate", "settings:write"];
+    let action = |action: &str| json!({"type": "project_server_action", "serverId": "srv_1", "action": action});
+    let keep = |keep: bool| json!({"type": "project_server_set_keep_running", "serverId": "srv_1", "keepRunning": keep});
+    for (mut raw, required) in [
+        (json!({"type": "project_server_list"}), READ),
+        (
+            json!({"type": "project_server_list", "projectId": "prj_1"}),
+            READ,
+        ),
+        (
+            json!({"type": "project_server_logs", "serverId": "srv_1"}),
+            READ,
+        ),
+        (action("open"), OPERATE),
+        (action("restart"), OPERATE),
+        (action("stop"), OPERATE),
+        (action("remove"), OPERATE),
+        (json!({"type": "project_server_stop_all"}), OPERATE),
+        (
+            json!({"type": "project_server_stop_all", "projectId": "prj_1"}),
+            OPERATE,
+        ),
+        (keep(true), KEEP),
+        (keep(false), KEEP),
+    ] {
+        raw["reqId"] = json!("r");
+        raw["clientRequestId"] = json!("c");
+        let frame = decode(raw.clone());
+        assert_eq!(
+            phone_frame_policy(&frame),
+            PhoneFramePolicy::OwnerScopes(required),
+            "{raw}"
+        );
+        assert!(
+            phone_frame_allowed_for_grant(&frame, Owner, required),
+            "{raw}"
+        );
+        for missing in required {
+            let others: Vec<&str> = (goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES.iter().copied())
+                .filter(|scope| scope != missing)
+                .collect();
+            assert!(
+                !phone_frame_allowed_for_grant(&frame, Owner, &others),
+                "{raw} without {missing}"
+            );
+        }
+        let every = goat2_contracts::AUTH_STANDARD_CLIENT_SCOPES;
+        assert!(
+            !phone_frame_allowed_for_grant(&frame, TemporaryWeb, every),
+            "{raw}"
+        );
+        assert!(!temporary_web_frame_allowed(&frame), "{raw}");
+    }
+}

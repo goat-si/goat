@@ -10,8 +10,8 @@ import {
   previewAnnotationContextLabel,
   previewAnnotationContextRecord,
 } from "../lib/composerContextRecords";
-import { upgradeLegacyContextMessage } from "@goat2/shared/composerContextLegacy";
-import { serializeLegacyContextMessage } from "@goat2/shared/composerContextLegacySend";
+import { upgradeLegacyContextMessage } from "../lib/composerContext/composerContextLegacy.ts";
+import { serializeLegacyContextMessage } from "../lib/composerContext/composerContextLegacySend.ts";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 

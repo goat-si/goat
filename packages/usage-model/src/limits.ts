@@ -8,7 +8,7 @@ import {
   shownQuotaWindows,
   type LimitPace,
 } from "@goat2/shared/usageLimits";
-import { freshWindows } from "@goat2/shared/quotaVerdict";
+import { freshWindows } from "@goat2/client/runtime/shared/quotaVerdict";
 import {
   driverDisplayLabel,
   driverToUsageProviderKind,

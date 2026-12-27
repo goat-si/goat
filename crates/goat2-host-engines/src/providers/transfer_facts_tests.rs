@@ -21,6 +21,7 @@ fn probe(edit: impl FnOnce(&mut ServerProviderAuth)) -> ProviderProbeResult {
         binary_path: None,
         status: ServerProviderState::Ready,
         auth,
+        provider_sources: None,
         models: Vec::new(),
         catalog_freshness: None,
         catalog_fetched_at: None,

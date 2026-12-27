@@ -1,6 +1,6 @@
 //! Part `local`'s ops through a running daemon's control socket (the account lane installed on a scratch home that
 //! holds no account file, so D7a's start check passes as it is): `account.status`, `entitlement.set` (which writes
-//! `entitlement.token` while the node runs), `account.early_access.redeem` against the Go login service, and
+//! `entitlement.token` while the node runs), `account.early_access.redeem` against the in-process login service, and
 //! `account.logout` (the remote caller's refusal; a local logout that runs every part's teardown and answers Go's
 //! result).
 #![cfg(unix)]
@@ -19,8 +19,7 @@ fn json(line: &[u8]) -> serde_json::Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn status_entitlement_redeem_and_logout_over_the_socket() {
-    let bin = p2g_support::build_logintest();
-    let svc = p2g_support::LoginTest::start(&bin, None);
+    let svc = p2g_support::login_service(None);
     let home = scratch(&[]);
     let lane = AccountLane::new(AccountOptions::default());
     let node = start(&home, home.options(), &[&lane]).await;

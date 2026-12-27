@@ -541,19 +541,6 @@ pub fn select_auto_approved_option(options: &[Value]) -> Option<String> {
         .or_else(|| select_permission_option_id(options, PermissionChoice::AcceptForSession))
 }
 
-/// v1 `acpModeAllowed`.
-pub fn mode_allowed(mode: Option<RuntimeMode>, ceiling: RuntimeMode) -> bool {
-    fn rank(mode: RuntimeMode) -> u8 {
-        match mode {
-            RuntimeMode::ApprovalRequired | RuntimeMode::Unknown(_) => 0,
-            RuntimeMode::AutoAcceptEdits => 1,
-            RuntimeMode::Auto => 2,
-            RuntimeMode::FullAccess => 3,
-        }
-    }
-    mode.is_some_and(|mode| rank(mode) <= rank(ceiling))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

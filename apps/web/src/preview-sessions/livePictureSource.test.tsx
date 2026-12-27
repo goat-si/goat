@@ -678,7 +678,8 @@ describe("useLiveDeviceFrame render purity & pollDeviceOnce fetch timeout (W9 P2
         fakeClient,
         { threadId: "thr_bin_1", surface: "browser", tabId: "tab-1" },
         true,
-        { useBinaryMedia: true },
+        // A new object per render: the stream must not be opened again for it.
+        { useBinaryMedia: true, frameCap: { dpr: 2, maxWidth: 1920 } },
       );
       if (!ev) return <div data-state="connecting" />;
       if (ev.type === "frame") {
@@ -722,6 +723,8 @@ describe("useLiveDeviceFrame render purity & pollDeviceOnce fetch timeout (W9 P2
 
       expect(sockets).toHaveLength(1);
       expect(fakeClient.subscribePreviewFrames).not.toHaveBeenCalled();
+      const ticketRequest = vi.mocked(globalThis.fetch).mock.calls[0]?.[1];
+      expect(JSON.parse(String(ticketRequest?.body))).toMatchObject({ frameCap: { dpr: 2, maxWidth: 1920 } });
 
       // Emit open + viewport metadata + 17-byte binary JPEG frame.
       const binFrame = new Uint8Array(17 + 4);

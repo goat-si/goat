@@ -1,8 +1,8 @@
-//! `ClientFrame` variants: cloud agents (`cloud_agent`). Passes the accumulated variants to `client_frame_board!`.
+//! `ClientFrame` variants: cloud agents (`cloud_agent`). Passes the accumulated variants to `client_frame_project_servers!`.
 
 macro_rules! client_frame_cloud_agent {
     ($($variants:tt)*) => {
-        client_frame_board! {
+        client_frame_project_servers! {
             $($variants)*
             /// One cloud agent step ([crate::CloudAgentRequest]): providers and accounts, repository access, sessions,
             /// a start or a control. Sent only when `host_status.cloudAgents`. Answer: `command_result` with

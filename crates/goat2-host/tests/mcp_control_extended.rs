@@ -71,7 +71,6 @@ const CRITICAL_PERSON_ONLY_SETTINGS: &[&str] = &[
     "blockedBrowserHosts",
     "memoryEnabled",
     "memorySyncEnabled",
-    "penImpl",
     "remoteLiveAccess",
 ];
 
@@ -86,6 +85,7 @@ fn sample_probe(models: Vec<ServerProviderModel>) -> ProviderProbeResult {
         binary_path: None,
         status: ServerProviderState::Ready,
         auth: ServerProviderAuth::with_status(ServerProviderAuthStatus::Authenticated),
+        provider_sources: None,
         models,
         catalog_freshness: None,
         catalog_fetched_at: None,

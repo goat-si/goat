@@ -165,33 +165,6 @@ impl TokenCounts {
         }
     }
 
-    /// Add another `TokenCounts` into `self` using saturating arithmetic.
-    pub fn add_assign(&mut self, other: &Self) {
-        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
-        self.cache_read_tokens = self
-            .cache_read_tokens
-            .saturating_add(other.cache_read_tokens);
-        self.cache_write_tokens = self
-            .cache_write_tokens
-            .saturating_add(other.cache_write_tokens);
-        if other.cache_write_5m_tokens.is_some() || self.cache_write_5m_tokens.is_some() {
-            self.cache_write_5m_tokens = Some(
-                self.cache_write_5m_tokens
-                    .unwrap_or(0)
-                    .saturating_add(other.cache_write_5m_tokens.unwrap_or(0)),
-            );
-        }
-        if other.cache_write_1h_tokens.is_some() || self.cache_write_1h_tokens.is_some() {
-            self.cache_write_1h_tokens = Some(
-                self.cache_write_1h_tokens
-                    .unwrap_or(0)
-                    .saturating_add(other.cache_write_1h_tokens.unwrap_or(0)),
-            );
-        }
-        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
-        self.reasoning_tokens = self.reasoning_tokens.saturating_add(other.reasoning_tokens);
-    }
-
     /// Merge another `TokenCounts` into `self` using component-wise maximums
     /// (used when collapsing duplicate streaming chunks or resumed transcript copies).
     pub fn merge_max(&mut self, other: &Self) {
@@ -547,16 +520,6 @@ impl UsageLedgerConfig {
         }
     }
 
-    /// Primary effective directory scanned for Codex session logs.
-    pub fn effective_codex_dir(&self) -> PathBuf {
-        self.codex_sessions_dir.clone().unwrap_or_else(|| {
-            self.codex_home_dir
-                .clone()
-                .unwrap_or_else(|| self.home_dir.join(".codex"))
-                .join("sessions")
-        })
-    }
-
     /// All effective directories scanned for Codex session logs.
     ///
     /// When `codex_sessions_dir` is explicitly configured, scans only that directory. Otherwise
@@ -614,13 +577,6 @@ impl UsageLedgerConfig {
         dirs
     }
 
-    /// Primary effective directory scanned for Claude project logs.
-    pub fn effective_claude_dir(&self) -> PathBuf {
-        self.claude_projects_dir
-            .clone()
-            .unwrap_or_else(|| self.home_dir.join(".claude").join("projects"))
-    }
-
     /// All effective directories scanned for Claude Code project logs.
     ///
     /// When `claude_projects_dir` is explicitly configured, scans only that directory. Otherwise
@@ -664,36 +620,6 @@ impl UsageLedgerConfig {
             }
         }
         dirs
-    }
-
-    /// Primary effective directory scanned for Antigravity logs.
-    pub fn effective_antigravity_dir(&self) -> PathBuf {
-        self.antigravity_logs_dir
-            .clone()
-            .unwrap_or_else(|| self.home_dir.join(".antigravity"))
-    }
-
-    /// All effective directories scanned for Antigravity logs. When `antigravity_logs_dir`
-    /// is unset, scans `<home_dir>/.antigravity`, `<home_dir>/.gemini/antigravity`, and
-    /// `<home_dir>/.gemini/antigravity-cli`.
-    pub fn effective_antigravity_dirs(&self) -> Vec<PathBuf> {
-        if let Some(dir) = &self.antigravity_logs_dir {
-            vec![dir.clone()]
-        } else {
-            vec![
-                self.home_dir.join(".antigravity"),
-                self.home_dir.join(".gemini").join("antigravity"),
-                self.home_dir.join(".gemini").join("antigravity-cli"),
-            ]
-        }
-    }
-
-    /// Primary effective data directory scanned for OpenCode usage logs and SQLite databases.
-    pub fn effective_opencode_dir(&self) -> PathBuf {
-        self.opencode_data_dir
-            .clone()
-            .or_else(|| self.opencode_data_dirs.first().cloned())
-            .unwrap_or_else(|| self.home_dir.join(".local").join("share").join("opencode"))
     }
 
     /// All effective data directories scanned for OpenCode usage logs and SQLite databases

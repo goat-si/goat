@@ -157,7 +157,8 @@ pub(super) fn input_request(
             };
             *observe_meta = Some(ObserveMeta {
                 interactive_only: interactive_only.unwrap_or(false),
-                full_page: full_page.unwrap_or(false),
+                // The backends read the whole page when fullPage is left out.
+                full_page: full_page.unwrap_or(true),
                 scope: scope.as_ref().map(|s| s.as_str().to_owned()),
                 want_diff,
                 base_observation_id,

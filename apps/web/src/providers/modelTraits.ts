@@ -1,25 +1,15 @@
 // v1 model-trait helpers the effort slider uses, copied verbatim from goat 916b5ccc1b2
 // packages/client-runtime/src/modelTraits.ts (isReasoningControl, isReasoningSelect, selectableProviderOptionChoices,
-// findReasoningDescriptor, resolveEffortStepIndex, effortStepFraction) and state/threadExecution.ts
-// (REASONING_EFFORT_OPTION_IDS), typed on the wire's ProviderOptionDescriptor. Kept here because the lifted module
-// pulls v1's package graph into the GOAT 2 type check.
+// findReasoningDescriptor, resolveEffortStepIndex, effortStepFraction), typed on the wire's ProviderOptionDescriptor.
+// They stay apart from @goat2/client/runtime/modelTraits, which types them on @goat2/contracts, knows fewer option ids and
+// does not leave out the "persistent" effort.
 import type { ServerProviderModel } from "./wire.ts";
+import { PROVIDER_REASONING_OPTION_IDS } from "@goat2/client";
 
 export type ProviderOptionDescriptor = NonNullable<NonNullable<ServerProviderModel["capabilities"]>["optionDescriptors"]>[number];
 type SelectDescriptor = Extract<ProviderOptionDescriptor, { type: "select" }>;
 
-export const REASONING_EFFORT_OPTION_IDS: ReadonlyArray<string> = [
-  "reasoningEffort",
-  "effort",
-  "reasoning",
-  "variant",
-  "reasoning_effort",
-  "thinking",
-  "thinking_level",
-  "thinkingLevel",
-  "thought_level",
-];
-const REASONING_SELECT_DESCRIPTOR_IDS = new Set(REASONING_EFFORT_OPTION_IDS);
+const REASONING_SELECT_DESCRIPTOR_IDS = new Set(PROVIDER_REASONING_OPTION_IDS);
 
 export function isReasoningControl(descriptor: ProviderOptionDescriptor): boolean {
   return (
@@ -49,11 +39,6 @@ export function resolveEffortStepIndex(descriptor: SelectDescriptor, selectedVal
   const selected = choices.findIndex((option) => option.id === selectedValue);
   if (selected >= 0) return selected;
   return Math.max(0, choices.findIndex((option) => option.isDefault));
-}
-
-/** Where a step sits along the edge-aligned track, from 0 (first) to 1 (last); dots and thumb share it. */
-export function effortStepFraction(index: number, stepCount: number): number {
-  return stepCount > 1 ? index / (stepCount - 1) : 0;
 }
 
 type OptionSelection = { readonly id: string; readonly value: string | boolean };

@@ -1,5 +1,6 @@
 import { CLOSED_THREADS_KEPT } from '@goat2/client'
-import type { HostClient, HostSnapshot } from '../host/client.ts'
+import type { HostClient } from "../host/client.ts";
+import type { HostSnapshot } from "@goat2/client";
 import type { TurnItem } from '../host/wire.ts'
 import type { AgentProjection, NativeAgentRecord, RecoveredNativeSnapshot } from './model.ts'
 import { projectAgents } from './project.ts'
@@ -203,7 +204,7 @@ export class AgentProjectionStore {
     if (!previous || invalidate || previous.state.cards !== next.state.cards || previous.state.cardsCaughtUp !== next.state.cardsCaughtUp ||
       previous.connection !== next.connection || previous.fromCache !== next.fromCache || before?.lines !== view?.lines ||
       before?.nativeAgents !== view?.nativeAgents || before?.nativeAgentsFrom !== view?.nativeAgentsFrom || before?.nativeAgentsTruncated !== view?.nativeAgentsTruncated ||
-      (before as ViewExtension | undefined)?.running !== (view as ViewExtension | undefined)?.running ||
+      (before as ViewExtension | undefined)?.running !== (view as ViewExtension | undefined)?.running || before?.liveWork !== view?.liveWork || before?.endingWork !== view?.endingWork ||
       before?.cursor?.seq !== view?.cursor?.seq || before?.caughtUp !== view?.caughtUp || before?.hasOlder !== view?.hasOlder) {
       if (invalidate && this.listeners.size) this.publish()
       else this.schedule()

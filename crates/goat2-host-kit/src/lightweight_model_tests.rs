@@ -413,6 +413,7 @@ fn drivers_that_keep_their_configured_model() {
         "opencode",
         "opencode",
         "grok",
+        "aside",
         "custom",
     ] {
         assert!(!keeps_configured_model(driver), "{driver}");

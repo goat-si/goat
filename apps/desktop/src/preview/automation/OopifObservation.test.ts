@@ -65,8 +65,8 @@ const answers = (pages: Readonly<Record<string, () => unknown>>) => (command: { 
 };
 
 type Cdp = ReturnType<typeof makeAutoAttachDebugger>;
-const observe = async (router: ReturnType<typeof createOopifRouter>, cdp: Cdp, snapshot = top(), scale = 1) => {
-  const { draft } = buildObservationDraft({ ref: REF, surfaceGeneration: 1, title: "", snapshot, ax: [], frameTree: TREE, isSensitiveField });
+const observe = async (router: ReturnType<typeof createOopifRouter>, cdp: Cdp, snapshot = top(), scale = 1, viewport?: { readonly width: number; readonly height: number }) => {
+  const { draft } = buildObservationDraft({ ref: REF, surfaceGeneration: 1, title: "", snapshot, ax: [], frameTree: TREE, isSensitiveField, ...(viewport ? { viewport } : {}) });
   const scroll = { x: snapshot.documents[0]?.scrollOffsetX ?? 0, y: snapshot.documents[0]?.scrollOffsetY ?? 0 };
   return (await router.createOopifStitcher("tab", cdp.debuggee, TREE, { scroll, scale })(draft)).draft;
 };
@@ -130,6 +130,40 @@ describe("cross-process frames in an observation", () => {
     assert.equal(hasOutOfProcessFrames(top(), TREE), true);
     const hosted = embedPage() as DomSnapshot;
     assert.equal(hasOutOfProcessFrames(hosted, { frame: { id: "embed", url: "https://embed.example/" } }), false);
+  });
+
+  it("scales the elements of an iframe a transform scales, and those of a frame inside it by both", async () => {
+    const nested: FakeOopif = { frameId: "nested", parentFrameId: "embed", under: "embed", url: "https://nested.example/", ownerBackendNodeId: 9, box: [20, 40, 100, 60], scale: [2, 1] };
+    const nestedPage = () => makeSnapshot(SNAPSHOT_STYLES, [{ frameId: "nested", url: "https://nested.example/", nodes: [{ tag: "BUTTON", parent: -1, id: 31, bounds: [5, 10, 20, 20] }] }]);
+    const cdp = makeAutoAttachDebugger({ oopifs: [{ ...EMBED, box: [400, 300, 175, 75], scale: [0.5, 0.25] }, nested], answer: answers({ embed: () => embedPage([0, 100]), nested: nestedPage }) });
+    const router = createOopifRouter();
+    const draft = await observe(router, cdp, top([0, 120]));
+    assert.deepEqual(boundsOf(draft, 2), { x: 400 + 10 * 0.5, y: 300 + 120 + (130 - 100) * 0.25, width: 91 * 0.5, height: 23 * 0.25 });
+    assert.deepEqual(draft.frames.find((frame) => frame.frameId === "nested")?.bounds, { x: 400 + 20 * 0.5, y: 300 + 120 + 40 * 0.25, width: 50, height: 15 });
+    assert.deepEqual(boundsOf(draft, 31, "nested"), { x: 410 + 5 * 0.5 * 2, y: 430 + 10 * 0.25, width: 20, height: 5 });
+    // The same place for a node action, from boxes read then.
+    const quad = { quads: [[5, 10, 25, 10, 25, 30, 5, 30]] };
+    const live = makeAutoAttachDebugger({ oopifs: [{ ...EMBED, box: [400, 300, 175, 75], scale: [0.5, 0.25] }, nested], answer: (command) => (command.method === "DOM.getContentQuads" ? quad : answers({ embed: () => embedPage(), nested: nestedPage })(command)) });
+    const liveRouter = createOopifRouter();
+    await observe(liveRouter, live);
+    assert.deepEqual(await liveRouter.sendForFrame("tab", live.debuggee, "DOM.getContentQuads", { backendNodeId: 31 }, "nested"), { quads: [[415, 312.5, 435, 312.5, 435, 317.5, 415, 317.5]] });
+    router.clearTab("tab");
+    liveRouter.clearTab("tab");
+  });
+
+  it("marks what is out of sight in an iframe: below the page's fold, or scrolled away inside the iframe", async () => {
+    const observed = async (box: readonly [number, number, number, number], scroll: readonly [number, number] = [0, 0]) => {
+      const metrics = { cssLayoutViewport: { clientWidth: 1000, clientHeight: 600 } };
+      const cdp = makeAutoAttachDebugger({ oopifs: [{ ...EMBED, box }], answer: (command) => (command.method === "Page.getLayoutMetrics" && command.sessionId === undefined ? metrics : answers({ embed: () => embedPage(scroll) })(command)) });
+      const router = createOopifRouter();
+      const draft = await observe(router, cdp, top(), 1, { width: 1000, height: 600 });
+      router.clearTab("tab");
+      return [2, 5].map((id) => draft.elements.find((element) => element.frameId !== "top" && element.backendNodeId === id)?.states?.includes("offscreen") === true);
+    };
+    assert.deepEqual(await observed([404, 200, 350, 300]), [false, false]);
+    assert.deepEqual(await observed([404, 700, 350, 300]), [true, true], "the whole iframe is below the fold");
+    assert.deepEqual(await observed([404, 460, 350, 300]), [false, true], "the fold cuts the iframe");
+    assert.deepEqual(await observed([404, 200, 350, 300], [0, 170]), [true, false], "the button is scrolled out of the iframe, still over the page");
   });
 
   it("leaves out a frame that does not answer instead of waiting for it", async () => {

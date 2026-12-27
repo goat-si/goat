@@ -211,6 +211,10 @@ impl SshRunner for FakeSsh {
             *self.key_state.lock().unwrap()
         };
         let no_auth = args.iter().any(|a| a == "PreferredAuthentications=none");
+        // cmd.exe and PowerShell know no `true`: the session starts, the command fails.
+        let unknown_command = *self.windows.lock().unwrap()
+            && !*self.git_bash_windows.lock().unwrap()
+            && args.last().is_some_and(|a| a == "true");
         Ok(match state {
             "unknown" => err(
                 "No ED25519 host key is known for x and you have requested strict checking.\nHost key verification failed.\n",
@@ -220,6 +224,11 @@ impl SshRunner for FakeSsh {
             ),
             "unreachable" => err("ssh: connect to host 10.0.0.5 port 2222: Connection refused\n"),
             _ if no_auth => err("jun@x: Permission denied (publickey)."),
+            _ if *self.sign_in_ok.lock().unwrap() && unknown_command => SshExecOutput {
+                exit_code: 1,
+                stdout: String::new(),
+                stderr: "'true' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n".into(),
+            },
             _ if *self.sign_in_ok.lock().unwrap() => ok(String::new()),
             _ => err("jun@x: Permission denied (publickey)."),
         })
@@ -233,6 +242,11 @@ struct FakeJoin {
     options: StdMutex<Vec<Vec<String>>>,
     invites: StdMutex<usize>,
     fail_prepare: StdMutex<Option<(SshHostPrepareStage, String)>>,
+    /// The host answers /health although fail_prepare failed the run.
+    healthy_anyway: bool,
+    /// pen-new shows up in the fleet this long after the run (its join was still going).
+    joins_later: Option<Duration>,
+    late_member: StdMutex<Option<Instant>>,
     reject_duplicate_join: StdMutex<bool>,
     joins_fleet: bool,
     windows: bool,
@@ -288,6 +302,9 @@ impl FleetJoin for FakeJoin {
                 ));
             }
         }
+        if let Some(later) = self.joins_later {
+            *self.late_member.lock().unwrap() = Some(Instant::now() + later);
+        }
         if let Some((stage, error)) = self.fail_prepare.lock().unwrap().clone() {
             return SshHostPrepareResult {
                 host: alias.into(),
@@ -296,7 +313,7 @@ impl FleetJoin for FakeJoin {
                 version: Some("0.1.20".into()),
                 os: Some(if self.windows { "windows" } else { "linux" }.into()),
                 arch: Some("x64".into()),
-                server_healthy: false,
+                server_healthy: self.healthy_anyway,
                 providers_diagnosed: vec![],
                 error: Some(error),
                 service_mode: None,
@@ -316,7 +333,19 @@ impl FleetJoin for FakeJoin {
         }
     }
     fn members(&self) -> Vec<(String, MachineRef)> {
-        self.members.lock().unwrap().clone()
+        let mut members = self.members.lock().unwrap().clone();
+        if self
+            .late_member
+            .lock()
+            .unwrap()
+            .is_some_and(|at| Instant::now() >= at)
+        {
+            members.push((
+                "pen-new".into(),
+                goat2_fleet::machine_ref("dev-new", "devbox").unwrap(),
+            ));
+        }
+        members
     }
 }
 
@@ -1152,4 +1181,128 @@ fn identity_reads_require_existing_identity_file() {
         win_guard < win_identity,
         "Windows guard must precede identity read: {win_script}"
     );
+}
+
+/// What the transport reports when the ssh of the install is stopped at its time limit.
+fn install_timed_out() -> (SshHostPrepareStage, String) {
+    (
+        SshHostPrepareStage::Install,
+        SshTransportError::TimedOut("ssh command on 'devbox' timed out after 120s".into())
+            .to_string(),
+    )
+}
+
+/// goat2-releases#3: the install ran into its 120 s limit while the Windows host went on to start and join. Connect
+/// asks the fleet before it reports the timeout: a host that is healthy and joins, at once or a little later, is
+/// connected.
+#[tokio::test(start_paused = true)]
+async fn an_install_timeout_is_checked_against_the_fleet_before_it_is_reported() {
+    for joins_later in [None, Some(Duration::from_secs(20))] {
+        let (_home, ssh, connector, join) = setup();
+        *ssh.key_state.lock().unwrap() = "trusted";
+        *ssh.windows.lock().unwrap() = true;
+        let join = FakeJoin {
+            windows: true,
+            healthy_anyway: true,
+            joins_fleet: joins_later.is_none(),
+            joins_later,
+            fail_prepare: StdMutex::new(Some(install_timed_out())),
+            ..join
+        };
+        let r = connector.connect(&join, "devbox", None, None, None).await;
+        assert_eq!(
+            r.outcome,
+            SshConnectOutcome::Connected,
+            "{joins_later:?}: {r:?}"
+        );
+        assert_eq!(r.machine.unwrap().node_id, "dev-new");
+        let prepare = r.prepare.unwrap();
+        assert_eq!(prepare.status, SshHostPrepareStatus::Ready);
+        assert_eq!(prepare.error, None);
+        assert_eq!(join.joins.lock().unwrap().len(), 1, "one install, no retry");
+    }
+}
+
+/// The provider diagnosis runs last, on a host that is installed, healthy and joined: a CLI that hangs there does not
+/// undo the join. The machine is connected, and the result still says that its CLIs were not checked.
+#[tokio::test(start_paused = true)]
+async fn a_provider_diagnosis_timeout_connects_the_joined_host_and_stays_visible() {
+    let timeout = SshTransportError::TimedOut("ssh command on 'devbox' timed out after 30s".into())
+        .to_string();
+    for joins_fleet in [true, false] {
+        let (_home, ssh, connector, join) = setup();
+        *ssh.key_state.lock().unwrap() = "trusted";
+        let join = FakeJoin {
+            healthy_anyway: true,
+            joins_fleet,
+            fail_prepare: StdMutex::new(Some((
+                SshHostPrepareStage::ProviderDiagnosis,
+                timeout.clone(),
+            ))),
+            ..join
+        };
+        let r = connector.connect(&join, "devbox", None, None, None).await;
+        let outcome = if joins_fleet {
+            SshConnectOutcome::Connected
+        } else {
+            SshConnectOutcome::Failed
+        };
+        assert_eq!(r.outcome, outcome, "{r:?}");
+        let prepare = r.prepare.unwrap();
+        assert_eq!(prepare.status, SshHostPrepareStatus::Failed);
+        assert_eq!(prepare.stage, SshHostPrepareStage::ProviderDiagnosis);
+        assert_eq!(prepare.error.as_deref(), Some(timeout.as_str()));
+    }
+}
+
+/// The check never turns a real failure into success: a host that never joins, one that is not healthy, and an
+/// installer that failed by itself keep their own error.
+#[tokio::test(start_paused = true)]
+async fn an_unproven_install_timeout_still_fails_with_its_own_reason() {
+    let refused = (
+        SshHostPrepareStage::Install,
+        "remote installer failed (exit 1): checksum mismatch".to_owned(),
+    );
+    for (failure, healthy_anyway, joins_fleet, waits) in [
+        (install_timed_out(), true, false, true),
+        (install_timed_out(), false, true, false),
+        (refused, true, true, false),
+    ] {
+        let (_home, ssh, connector, join) = setup();
+        *ssh.key_state.lock().unwrap() = "trusted";
+        let join = FakeJoin {
+            healthy_anyway,
+            joins_fleet,
+            fail_prepare: StdMutex::new(Some(failure.clone())),
+            ..join
+        };
+        let started = Instant::now();
+        let r = connector.connect(&join, "devbox", None, None, None).await;
+        assert_eq!(
+            r.failure,
+            Some(SshConnectFailure::InstallFailed),
+            "{failure:?}: {r:?}"
+        );
+        assert!(r.message.unwrap().starts_with(&failure.1), "{failure:?}");
+        assert_eq!(r.prepare.unwrap().status, SshHostPrepareStatus::Failed);
+        assert_eq!(started.elapsed() >= JOIN_WAIT, waits, "{failure:?}");
+    }
+}
+
+/// The last look before a join timeout reads the host's Pen identity again: the one read first may be from before
+/// the join finished.
+#[tokio::test(start_paused = true)]
+async fn the_last_look_before_a_join_timeout_reads_the_identity_again() {
+    let (_home, ssh, connector, join) = setup();
+    *ssh.key_state.lock().unwrap() = "trusted";
+    *ssh.node_id.lock().unwrap() = "pen-before-the-join";
+    let changed = ssh.clone();
+    let change = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await; // discipline-allow: test-fixed-sleep paused clock, no real wait
+        *changed.node_id.lock().unwrap() = "pen-new";
+    });
+    let r = connector.connect(&join, "devbox", None, None, None).await;
+    change.await.unwrap();
+    assert_eq!(r.outcome, SshConnectOutcome::Connected, "{r:?}");
+    assert_eq!(r.machine.unwrap().node_id, "dev-new");
 }

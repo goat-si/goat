@@ -38,7 +38,7 @@ enum SettingsProviderAccountsSelection {
     /// Provider names from packages/contracts/src/model.ts:214-225.
     static func label(driver: String?, instanceID: String?) -> String? {
         let names = ["antigravity": "Antigravity", "codex": "Codex", "claudeAgent": "Claude", "cursor": "Cursor", "cursorCloud": "Cursor", "gemini-cli": "Gemini CLI", "geminiCli": "Gemini CLI",
-                     "grok": "Grok", "fx": "fx", "muse": "Muse Code", "acpRegistry": "ACP Registry", "pi": "Pi", "opencode": "OpenCode"]
+                     "grok": "Grok", "fx": "fx", "muse": "Muse Code", "acpRegistry": "ACP Registry", "pi": "Pi", "opencode": "OpenCode", "aside": "Aside"]
         guard let driver, !driver.isEmpty else { return instanceID }
         return names[driver] ?? driver
     }
@@ -58,7 +58,7 @@ enum SettingsProviderAccountsSelection {
         let explicit = trimmed.flatMap { $0.isEmpty ? nil : $0 }
         let compactID = instanceID.lowercased().filter { $0.isLetter || $0.isNumber }
         if driver == "acpRegistry", ["gemini", "acpregistrygemini"].contains(compactID), explicit == nil || explicit == "Gemini" { return "Gemini CLI" }
-        let known = ["antigravity", "codex", "claudeAgent", "cursor", "cursorCloud", "gemini-cli", "geminiCli", "grok", "fx", "muse", "acpRegistry", "pi", "opencode"]
+        let known = ["antigravity", "codex", "claudeAgent", "cursor", "cursorCloud", "gemini-cli", "geminiCli", "grok", "fx", "muse", "acpRegistry", "pi", "opencode", "aside"]
         let kind = known.contains(driver) ? (label(driver: driver, instanceID: nil) ?? humanize(driver)) : humanize(driver)
         let value: String
         if let explicit, explicit != kind { value = explicit }

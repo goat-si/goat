@@ -6,7 +6,7 @@ import { isSensitiveSubframeUrl } from "../CaptureRedaction.ts";
 import { SENSITIVE_ORIGIN_HOST_SUFFIXES } from "../sensitiveOriginHosts.ts";
 import { makeSnapshot, type SnapshotNode } from "./testing/autoAttach.test.harness.ts";
 import { filterDraftElements } from "./AutomationSecretFence.ts";
-import { isSensitiveOopifOrigin, scopeObservation, type Observation } from "./Observation.ts";
+import { DEFAULT_OBSERVATION_LIMITS, finalizeObservation, isSensitiveOopifOrigin, scopeObservation, type Observation, type ObservationDraft } from "./Observation.ts";
 import { buildObservationDraft, SNAPSHOT_STYLES, type DomSnapshot, type FrameTreeNode } from "./ObservationDraftBuilder.ts";
 import { snapshotInCssPixels, snapshotScaleOf } from "./snapshotGeometry.ts";
 
@@ -59,6 +59,31 @@ describe("elements of a same-process iframe", () => {
     }
     assert.deepEqual(boxes(snapshotInCssPixels(zoomed, scale)), boxes(page()));
     assert.equal(snapshotScaleOf(null), 1);
+  });
+});
+
+describe("the page's scroll offset", () => {
+  const page = (scroll?: readonly [number, number]) =>
+    makeSnapshot(SNAPSHOT_STYLES, [
+      { frameId: "top", url: "https://app.example/", ...(scroll ? { scroll } : {}), nodes: [{ tag: "BUTTON", parent: -1, id: 1, bounds: [20, 1420, 80, 20] }] },
+    ]) as DomSnapshot;
+  const tree: FrameTreeNode = { frame: { id: "top", url: "https://app.example/" } };
+  const plain = { maskDynamic: (text: string) => text, redactText: (text: string) => text, replacement: "[REDACTED]", lookahead: 0 };
+  const finished = (draft: ObservationDraft) => finalizeObservation(draft, plain, DEFAULT_OBSERVATION_LIMITS);
+
+  // The host subtracts it from the document-relative boxes to number the elements on a screenshot.
+  it("comes with the boxes that include it", () => {
+    const observation = finished(build(page([35, 1200.5]), tree));
+    assert.deepEqual(observation.scroll, { x: 35, y: 1200.5 });
+    assert.deepEqual(observation.elements[0]?.bounds, { x: 20, y: 1420, width: 80, height: 20 });
+    assert.deepEqual(finished(build(page([0, 0]), tree)).scroll, { x: 0, y: 0 });
+  });
+
+  it("is left out when it is not known", () => {
+    const unknown = page([0, 0]);
+    for (const doc of unknown.documents) Object.assign(doc, { scrollOffsetX: undefined, scrollOffsetY: undefined });
+    assert.equal("scroll" in finished(build(unknown, tree)), false);
+    assert.equal("scroll" in finished({ ...build(page([0, 0]), tree), scroll: { x: Number.NaN, y: 4 } }), false);
   });
 });
 

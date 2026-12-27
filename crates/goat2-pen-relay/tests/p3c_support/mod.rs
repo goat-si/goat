@@ -1,4 +1,4 @@
-//! The Rust side of the P3-C Go parity test: answers each case the way `p3c_oracle/oracle_test.go` answers it with
+//! The Rust side of the P3-C Go parity test: answers each case the way `the recorded Go oracle` answers it with
 //! the Go relay, using the Rust policy and accounting components. Shared by `p3c_go_parity.rs`.
 
 use std::collections::{HashMap, HashSet};

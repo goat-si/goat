@@ -31,6 +31,7 @@ type StoredEntry = {
   };
   readonly hadFilePreview?: boolean;
   readonly error?: string;
+  readonly compressorMissing?: boolean;
   readonly snapShotContext?: DesktopSnapShotContext;
   readonly pasteChipId?: string;
   readonly contentHash?: string;
@@ -123,6 +124,7 @@ function storedEntries(entries: ReadonlyArray<ComposerAttachmentDraftEntry>): Re
       attachment,
       ...(entry.attachment.type === "file" && entry.previewUrl ? { hadFilePreview: true } : {}),
       ...(entry.error !== undefined ? { error: entry.error } : {}),
+      ...(entry.compressorMissing ? { compressorMissing: true } : {}),
       ...(entry.snapShotContext !== undefined ? { snapShotContext: entry.snapShotContext } : {}),
       ...(entry.pasteChipId !== undefined ? { pasteChipId: entry.pasteChipId } : {}),
       ...(entry.contentHash !== undefined ? { contentHash: entry.contentHash } : {}),
@@ -154,6 +156,7 @@ function reviveEntries(record: StoredAttachmentDraft): ReadonlyArray<ComposerAtt
       attachment: base,
       ...(base.type === "file" && stored.hadFilePreview === true ? { previewUrl: URL.createObjectURL(file) } : {}),
       ...(stored.error !== undefined ? { error: stored.error } : {}),
+      ...(stored.compressorMissing ? { compressorMissing: true } : {}),
       ...(stored.snapShotContext !== undefined ? { snapShotContext: stored.snapShotContext } : {}),
       ...(stored.pasteChipId !== undefined ? { pasteChipId: stored.pasteChipId } : {}),
       ...(stored.contentHash !== undefined ? { contentHash: stored.contentHash } : {}),

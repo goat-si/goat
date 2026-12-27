@@ -13,9 +13,6 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::home::{NodeError, PenNode};
-use super::impl_select::{
-    IMPL_CHECK_LINE, IMPL_MISMATCH_GO, PenImpl, impl_selection, marked_rust, refused_unverified,
-};
 use super::key::{ServiceKey, valid_service_name};
 
 /// A control answer line is small; a longer one is a broken node.
@@ -24,11 +21,6 @@ const ANSWER_CAP: u64 = 64 * 1024;
 const REPORT_DEADLINE: Duration = Duration::from_secs(1);
 /// Connecting and the register answer (Pen's own control calls use 2 s to connect, control.go dialTimeout).
 const REGISTER_DEADLINE: Duration = Duration::from_secs(5);
-/// How long the implementation check may take on a Rust-selected connection (Pen's own control dial uses 2 s).
-pub const IMPL_CHECK_DEADLINE: Duration = Duration::from_secs(2);
-/// A Rust daemon's compact status is under 4 KiB; a line longer than this cannot be one.
-const IMPL_CHECK_CAP: usize = 64 * 1024;
-
 /// Errors never carry the node's raw answer: a line that echoed a request could hold the key.
 #[derive(Debug, thiserror::Error)]
 pub enum ControlError {
@@ -48,22 +40,9 @@ pub enum ControlError {
     Invalid(&'static str),
     #[error("control socket: {0}")]
     Io(#[from] std::io::Error),
-    /// `GOAT_PEN_IMPL=rust` and the daemon that answered the check is not Rust (Go answers `status` without `impl`
-    /// and closes). Nothing but the check line was sent.
-    #[error("{IMPL_MISMATCH_GO}")]
-    ImplMismatch,
-    /// `GOAT_PEN_IMPL=rust` and the check got no answer in time. Nothing but the check line was sent.
-    #[error("pen impl rust requested: the daemon did not answer the implementation check in time")]
-    ImplUnverified,
-    /// A Rust daemon refused a side effect asked for on a connection that did not pass its check (`impl_unverified`),
-    /// or marked a reply that a default-path host must not act on. It ran nothing.
-    #[error(
-        "the Pen 2 node is goat2-pen-rust and refuses a client that did not pass its implementation check"
-    )]
-    ImplRefused,
 }
 
-/// What a daemon's `status` said: a Rust daemon's compact answer to the check, or a probe's reading of any node.
+/// What a daemon's `status` said.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NodeStatus {
     pub version: Option<String>,
@@ -71,122 +50,12 @@ pub struct NodeStatus {
     pub features: Option<Vec<String>>,
 }
 
-/// The implementation check, on the connection that will carry the real request: writes
-/// [IMPL_CHECK_LINE](super::IMPL_CHECK_LINE), reads one line within `deadline` and passes only a JSON object with
-/// `"impl":"rust"`. A Go daemon (no `impl`, or any other value), a line over 64 KiB and bytes after the line's LF are
-/// [ControlError::ImplMismatch]; no answer in time is [ControlError::ImplUnverified]. The cap counts the LF and is
-/// checked before anything is parsed; bytes already queued behind the line (read with it, or waiting on the socket the
-/// moment it ends) are a mismatch, so the connection carries nothing but the request the Rust daemon waits for.
-pub async fn check_impl<S>(stream: &mut S, deadline: Duration) -> Result<NodeStatus, ControlError>
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
-    use tokio::io::AsyncReadExt as _;
-    let check = async {
-        stream.write_all(IMPL_CHECK_LINE).await?;
-        let mut line = Vec::new();
-        let mut buf = [0u8; 4096];
-        loop {
-            // the cap counts the LF (Go's control line limit): a line that filled it without one is refused before
-            // anything more is read
-            if line.len() >= IMPL_CHECK_CAP {
-                return Err(ControlError::ImplMismatch);
-            }
-            let room = (IMPL_CHECK_CAP - line.len()).min(buf.len());
-            let n = stream.read(&mut buf[..room]).await?;
-            if n == 0 {
-                return Err(if line.is_empty() {
-                    ControlError::Unexpected("closed before answering the implementation check")
-                } else {
-                    ControlError::ImplMismatch
-                });
-            }
-            line.extend_from_slice(&buf[..n]);
-            if let Some(lf) = line.iter().position(|&c| c == b'\n') {
-                // a Rust daemon answers the check and then waits for the request: anything more is not one
-                if lf + 1 != line.len() || bytes_waiting(stream).await? {
-                    return Err(ControlError::ImplMismatch);
-                }
-                line.truncate(lf);
-                return parse_rust_status(&line);
-            }
-        }
-    };
-    tokio::time::timeout(deadline, check)
-        .await
-        .map_err(|_| ControlError::ImplUnverified)?
-}
-
-/// True when the stream has bytes (or its end) ready right now; polls once and never waits.
-async fn bytes_waiting<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> std::io::Result<bool> {
-    let mut one = [0u8; 1];
-    std::future::poll_fn(|cx| {
-        let mut buf = tokio::io::ReadBuf::new(&mut one);
-        match std::pin::Pin::new(&mut *stream).poll_read(cx, &mut buf) {
-            std::task::Poll::Ready(Ok(())) => std::task::Poll::Ready(Ok(true)),
-            std::task::Poll::Ready(Err(e)) => std::task::Poll::Ready(Err(e)),
-            std::task::Poll::Pending => std::task::Poll::Ready(Ok(false)),
-        }
-    })
-    .await
-}
-
-fn parse_rust_status(line: &[u8]) -> Result<NodeStatus, ControlError> {
-    let Ok(serde_json::Value::Object(o)) = serde_json::from_slice::<serde_json::Value>(line) else {
-        return Err(ControlError::ImplMismatch);
-    };
-    if o.get("impl").and_then(|v| v.as_str()) != Some(PenImpl::Rust.as_str()) {
-        return Err(ControlError::ImplMismatch);
-    }
-    Ok(NodeStatus {
-        version: o
-            .get("version")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(str::to_owned),
-        pid: o
-            .get("pid")
-            .and_then(|p| p.as_u64())
-            .and_then(|p| u32::try_from(p).ok()),
-        features: o
-            .get("features")
-            .and_then(|f| serde_json::from_value::<Vec<String>>(f.clone()).ok()),
-    })
-}
-
-/// Connects to the node's control socket for this process's selection ([super::impl_selection]). With the default
-/// (Go) the socket is returned as it was before the switch existed, and the caller's request goes out alone. With
-/// `GOAT_PEN_IMPL=rust` the returned connection already passed [check_impl], so a Go daemon has received nothing but
-/// the check line and never sees the caller's request.
-pub async fn connect(node: &PenNode) -> Result<ControlStream, ControlError> {
-    connect_with(node, impl_selection().requested)
-        .await
-        .map(|(stream, _)| stream)
-}
-
-/// [connect] for an explicit implementation; with Rust, the compact status the check read (the supervisor's probe
-/// uses it as its status and sends no second one).
-pub async fn connect_with(
-    node: &PenNode,
-    implementation: PenImpl,
-) -> Result<(ControlStream, Option<NodeStatus>), ControlError> {
-    let mut stream = open_socket(node).await?;
-    match implementation {
-        PenImpl::Go => Ok((stream, None)),
-        PenImpl::Rust => {
-            let status = check_impl(&mut stream, IMPL_CHECK_DEADLINE).await?;
-            Ok((stream, Some(status)))
-        }
-    }
-}
-
 #[cfg(unix)]
 pub type ControlStream = tokio::net::UnixStream;
 
 /// Connects to the node's control socket after checking the folder belongs to the node's channel.
 #[cfg(unix)]
-async fn open_socket(node: &PenNode) -> Result<ControlStream, ControlError> {
+pub async fn connect(node: &PenNode) -> Result<ControlStream, ControlError> {
     node.check_channel()?;
     let p = node.socket_path();
     tokio::net::UnixStream::connect(&p)
@@ -214,7 +83,7 @@ mod windows;
 /// Unix (pen/internal/daemon/control.go:146-157); tokio has none there, so control_windows.rs bridges a blocking
 /// one. A socket others can reach is refused as PermissionDenied before anything is sent.
 #[cfg(windows)]
-async fn open_socket(node: &PenNode) -> Result<ControlStream, ControlError> {
+pub async fn connect(node: &PenNode) -> Result<ControlStream, ControlError> {
     use std::io::ErrorKind;
     node.check_channel()?;
     let p = node.socket_path();
@@ -237,7 +106,7 @@ async fn open_socket(node: &PenNode) -> Result<ControlStream, ControlError> {
 }
 
 #[cfg(not(any(unix, windows)))]
-async fn open_socket(node: &PenNode) -> Result<ControlStream, ControlError> {
+pub async fn connect(node: &PenNode) -> Result<ControlStream, ControlError> {
     node.check_channel()?;
     Err(ControlError::Unsupported)
 }
@@ -258,10 +127,6 @@ async fn read_answer<R: tokio::io::AsyncBufRead + Unpin>(
     }
     let v: serde_json::Value = serde_json::from_slice(&line)
         .map_err(|_| ControlError::Unexpected("an answer that is not JSON"))?;
-    // a Rust daemon's refusal of a side effect from a client that did not pass its check: typed, so callers hold off
-    if refused_unverified(&v) {
-        return Err(ControlError::ImplRefused);
-    }
     if let Some(e) = v.get("error").and_then(|e| e.as_str()) {
         return Err(ControlError::Refused(e.to_owned()));
     }
@@ -582,12 +447,10 @@ pub async fn register(
     if port == 0 {
         return Err(ControlError::Invalid("port"));
     }
-    let implementation = impl_selection().requested;
-    let stream = tokio::time::timeout(REGISTER_DEADLINE, connect_with(node, implementation))
+    let stream = tokio::time::timeout(REGISTER_DEADLINE, connect(node))
         .await
-        .map_err(|_| ControlError::Timeout)??
-        .0;
-    register_on_as(stream, name, port, key, implementation).await
+        .map_err(|_| ControlError::Timeout)??;
+    register_on(stream, name, port, key).await
 }
 
 /// [register] over any stream that reaches a node control socket (tests use an in-memory one).
@@ -596,21 +459,6 @@ pub async fn register_on<S>(
     name: &str,
     port: u16,
     key: &ServiceKey,
-) -> Result<Registration, ControlError>
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-{
-    register_on_as(stream, name, port, key, impl_selection().requested).await
-}
-
-/// [register_on] for an explicit implementation. On the default (Go) path a `t=registered` answer that carries the
-/// Rust marker is refused ([ControlError::ImplRefused]) and the connection is dropped, which ends that registration.
-pub async fn register_on_as<S>(
-    stream: S,
-    name: &str,
-    port: u16,
-    key: &ServiceKey,
-    implementation: PenImpl,
 ) -> Result<Registration, ControlError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -637,9 +485,6 @@ where
         e => e,
     })?
     .ok_or(ControlError::Unexpected("closed before answering"))?;
-    if implementation == PenImpl::Go && marked_rust(&answer) {
-        return Err(ControlError::ImplRefused);
-    }
     let ok = answer.get("t").and_then(|t| t.as_str()) == Some("registered")
         && answer.get("name").and_then(|n| n.as_str()) == Some(name)
         && answer.get("port").and_then(|p| p.as_u64()) == Some(u64::from(port));
@@ -726,9 +571,6 @@ pub use ops::{
 #[cfg(test)]
 use ops::{relay_bytes_on, report_on, set_code_join_relay_on, set_direct_on};
 
-#[cfg(test)]
-#[path = "control_impl_tests.rs"]
-mod impl_tests;
 #[cfg(test)]
 #[path = "control_tests.rs"]
 mod tests;

@@ -3,12 +3,6 @@
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import { asLaunchingThread } from "@goat2/client/runtime/state/threadInbox";
 
-export function useLaunchingSidebarThreads<T extends EnvironmentThreadShell>(
-  threads: ReadonlyArray<T>,
-): ReadonlyArray<T> {
-  return threads;
-}
-
 /** A runtime on the arranged copy but not the run-less live shell is the list's launch overlay. */
 export function rowThreadWithLaunch<T extends EnvironmentThreadShell>(
   arranged: T,

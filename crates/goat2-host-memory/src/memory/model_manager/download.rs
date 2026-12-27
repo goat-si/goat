@@ -1,7 +1,6 @@
 //! Download, resume, SHA-256 verification and atomic promotion of the Bekko model artifacts.
 
 use std::path::Path;
-use std::sync::atomic::Ordering;
 
 use goat2_contracts::{MemorySemanticState, MemorySemanticStatus};
 use sha2::{Digest, Sha256};
@@ -94,7 +93,7 @@ impl BekkoModelManager {
 
         if !force_on_metered && self.is_metered_network_live().await {
             self.update_status(|st| {
-                if st.enabled {
+                if self.is_enabled() {
                     st.state = MemorySemanticState::FallbackFtsOnly;
                     st.error = Some(BekkoDownloadError::MeteredNetworkDeferred.to_string());
                 }
@@ -118,9 +117,11 @@ impl BekkoModelManager {
         let mut downloaded_any = false;
 
         self.update_status(|st| {
-            st.state = MemorySemanticState::Downloading;
-            st.download_percent = Some(0);
-            st.error = None;
+            if self.is_enabled() {
+                st.state = MemorySemanticState::Downloading;
+                st.download_percent = Some(0);
+                st.error = None;
+            }
         });
 
         for spec in &self.manifest.artifacts {
@@ -364,70 +365,53 @@ impl BekkoModelManager {
         Ok(ArtifactResult::Downloaded { resumed_from_bytes })
     }
 
-    fn set_download_progress(&self, downloaded: u64, total: u64) {
+    pub(super) fn set_download_progress(&self, downloaded: u64, total: u64) {
         let pct = ((downloaded.saturating_mul(100)) / total.max(1)).min(100) as u8;
-        let mut guard = self.status_state.lock().unwrap_or_else(|p| p.into_inner());
-        if guard.download_percent != Some(pct) || guard.state != MemorySemanticState::Downloading {
-            guard.state = MemorySemanticState::Downloading;
-            guard.download_percent = Some(pct);
-            let snapshot = guard.clone();
-            drop(guard);
-            let _ = self.status_tx.send(snapshot);
-        }
+        self.status_tx.send_if_modified(|st| {
+            let shown =
+                st.download_percent == Some(pct) && st.state == MemorySemanticState::Downloading;
+            if shown || !self.is_enabled() {
+                return false;
+            }
+            st.state = MemorySemanticState::Downloading;
+            st.download_percent = Some(pct);
+            true
+        });
     }
 
     fn mark_download_complete(&self) -> MemorySemanticStatus {
-        let loaded = self.loaded.load(Ordering::SeqCst);
-        let enabled = self.is_enabled();
         self.update_status(|st| {
             st.download_percent = Some(100);
             st.error = None;
-            st.state = if !enabled {
-                MemorySemanticState::Disabled
-            } else if loaded {
-                MemorySemanticState::ReadyWarm
-            } else {
-                MemorySemanticState::ReadyUnloaded
-            };
+            st.state = self.state_from_flags(true, MemorySemanticState::NotDownloaded);
         })
     }
 
     fn mark_download_cancelled(&self) {
-        let installed = check_manifest_installed_sync(&self.model_dir, &self.manifest);
-        let loaded = self.loaded.load(Ordering::SeqCst);
+        let installed = self.is_installed_on_disk();
         self.update_status(|st| {
-            st.state = if !st.enabled {
-                MemorySemanticState::Disabled
-            } else if installed {
-                if loaded {
-                    MemorySemanticState::ReadyWarm
-                } else {
-                    MemorySemanticState::ReadyUnloaded
-                }
-            } else {
-                MemorySemanticState::FallbackFtsOnly
-            };
+            st.state = self.state_from_flags(installed, MemorySemanticState::FallbackFtsOnly);
             st.error = None;
         });
     }
 
-    fn record_error_status(&self, err: &BekkoDownloadError) {
+    pub(super) fn record_error_status(&self, err: &BekkoDownloadError) {
         self.update_status(|st| {
-            st.state = MemorySemanticState::Error;
-            st.error = Some(err.to_string());
+            if self.is_enabled() {
+                st.state = MemorySemanticState::Error;
+                st.error = Some(err.to_string());
+            }
         });
     }
 
-    pub(super) fn update_status<F>(&self, f: F) -> MemorySemanticStatus
-    where
-        F: FnOnce(&mut MemorySemanticStatus),
-    {
-        let mut guard = self.status_state.lock().unwrap_or_else(|p| p.into_inner());
-        f(&mut guard);
-        let snapshot = guard.clone();
-        drop(guard);
-        let _ = self.status_tx.send(snapshot.clone());
-        snapshot
+    /// Changes the status and publishes it in one step, so subscribers see the changes in order. `f`
+    /// must not read the status through `self`: it already holds it.
+    pub(super) fn update_status(
+        &self,
+        f: impl FnOnce(&mut MemorySemanticStatus),
+    ) -> MemorySemanticStatus {
+        self.status_tx.send_modify(f);
+        self.status()
     }
 }
 

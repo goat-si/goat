@@ -1,5 +1,5 @@
 import { isTerminalCopyShortcut, isTerminalPasteShortcut } from "./surfaceShortcuts";
-import { resolveEventKeys } from "@goat2/shared/keybindings";
+import { resolveEventKeys } from "@goat2/client/runtime/shared/keybindings";
 import { isMacPlatform } from "../../lib/utils";
 import { withTerminalInputOrder } from "../../state/terminalInputOrder";
 import type { GhosttyTerminalCore, GhosttyScrollbar, GhosttyTheme } from "./core";

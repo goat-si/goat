@@ -1,4 +1,5 @@
-import { newId, type HostClient } from "./client.ts";
+import { newId } from "@goat2/client";
+import type { HostClient } from "./client.ts";
 
 /**
  * Keys of writes whose answer was lost (unknown_outcome), per client and exact body. A write forwarded to the machine

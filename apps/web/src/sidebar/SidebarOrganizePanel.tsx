@@ -11,6 +11,7 @@ import { cn } from "~/lib/utils";
 import { useWebT } from "../i18n/index.ts";
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, MinusIcon, PlusIcon, RotateCcwIcon } from "../components/solar";
 import { Switch } from "../components/ui/switch";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../components/ui/select";
 import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
 import type { ExpandableSection, OrganizeUi, OrganizeUiPatch, SidebarOrganizePopoverProps } from "./SidebarOrganizePopover.tsx";
 import { resetSidebarOrganizeToDefault, setSidebarArchivedOnly, setSidebarGroupMode, type SidebarGroupMode } from "./sidebarOrganizeState.ts";
@@ -81,6 +82,12 @@ export function SidebarOrganizePanel(props: SidebarOrganizePanelProps) {
 
   const projectGroupingMode = useClientSettings((s) => s.sidebarProjectGroupingMode);
   const previewCount = useClientSettings((s) => s.sidebarThreadPreviewCount);
+  const sectionLimit = useClientSettings((s) => s.sidebarSectionThreadPreviewCount);
+  // The Select's own null means "nothing picked", so Show all travels as 0.
+  const sectionLimitOptions = Array.from({ length: MAX_SIDEBAR_THREAD_PREVIEW_COUNT + 1 }, (_, count) => ({
+    value: count,
+    label: count === 0 ? t("sidebar.organize.showAll") : String(count),
+  }));
 
   const groupLabel = t(
     GROUP_OPTIONS.find((option) => option.value === groupMode)?.labelKey ??
@@ -391,6 +398,31 @@ export function SidebarOrganizePanel(props: SidebarOrganizePanelProps) {
                 <PlusIcon aria-hidden="true" className="size-3" />
               </button>
             </div>
+          </div>
+
+          {/* Threads per top-level section (Show all, 1-15) */}
+          <div className="flex items-center justify-between gap-2 px-1">
+            <span className="truncate text-xs font-medium text-muted-foreground">
+              {t("sidebar.organize.threadsPerSection")}
+            </span>
+            <Select
+              items={sectionLimitOptions}
+              value={sectionLimit ?? 0}
+              onValueChange={(count) => {
+                void updateClientSettings({ sidebarSectionThreadPreviewCount: count || null });
+              }}
+            >
+              <SelectTrigger size="xs" variant="ghost" className="shrink-0 bg-[var(--surface-code-well)] font-medium tabular-nums text-popover-foreground" aria-label={t("sidebar.organize.threadsPerSection")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false} className="max-h-64">
+                {sectionLimitOptions.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
           </div>
 
           {/* Reset to GOAT default */}

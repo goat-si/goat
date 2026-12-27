@@ -10,7 +10,7 @@ import {
 } from "@goat2/client";
 import { audioMimeType } from "@goat2/client/audio-mime";
 import { formatAttachmentSize } from "~/lib/attachmentUpload.ts";
-import { videoMimeType } from "./videoMime";
+import { videoMimeType } from "@goat2/client/video-mime";
 import { CircleAlertIcon, PlayIcon, TextIcon, XIcon } from "../components/solar";
 import { Button } from "../components/ui/button";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../components/ui/popover";

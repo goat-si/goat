@@ -20,7 +20,8 @@ import {
   isControlPlaneDegraded,
   type HostControlPlaneMetadata,
 } from "./fleetControlMeta.ts";
-import { createGoat2FleetAdapter, fleetMachineState, type Goat2FleetView } from "./fleetAdapter";
+import { createGoat2FleetAdapter, type Goat2FleetView } from "./fleetAdapter";
+import { fleetMachineState } from "@goat2/client";
 import { FleetAnalysis } from "./FleetAnalysis";
 import { FleetGraphCard } from "./FleetGraphCard";
 import {

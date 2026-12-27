@@ -556,7 +556,8 @@ macro_rules! client_frame_machines {
                     deserialize_with = "crate::serde_util::present_nonnull"
                 )]
                 #[ts(optional)]
-                #[schemars(with = "u32", range(min = 16, max = 960))]
+                /// Above 960 only together with `frameCap`; without it the host clamps to 960.
+                #[schemars(with = "u32", range(min = 16, max = 1920))]
                 max_width: Option<u32>,
                 #[serde(
                     default,
@@ -568,6 +569,16 @@ macro_rules! client_frame_machines {
                 // desktop CUA clamps to PREVIEW_FRAME_MIN_INTERVAL_MS (500 ms) in ViewerAsk::clamped.
                 #[schemars(with = "u32", range(min = 100, max = 60000))]
                 frame_interval_ms: Option<u32>,
+                /// Lets browser frames be wider than 960 px (see [crate::PreviewFrameCap]); desktop
+                /// computer-use frames ignore it, and so does a host before it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::PreviewFrameCap")]
+                frame_cap: Option<crate::PreviewFrameCap>,
             },
             /// Explicitly take interactive control of a live-view surface (paired human UI/phone only;
             /// never reachable from MCP/agents). Auto-released on disconnect, revocation, or release.

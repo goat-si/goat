@@ -401,14 +401,24 @@ pub(super) fn planned_target(
         .filter(|name| !is_secret_config_storage_key(name))
         .filter_map(|name| Some((name.clone(), values?.get(name)?.clone())))
         .collect();
-    let has_server_password = instance.driver == "opencode"
+    let has_server_password = (instance.driver == "opencode"
         && instance
             .secret_config
             .iter()
-            .any(|key| key == settings::SERVER_PASSWORD);
+            .any(|key| key == settings::SERVER_PASSWORD))
+        || (instance.driver == "aside"
+            && instance
+                .secret_config
+                .iter()
+                .any(|key| key == settings::ASIDE_API_TOKEN));
+    let secret_key = if instance.driver == "aside" {
+        settings::ASIDE_API_TOKEN
+    } else {
+        settings::SERVER_PASSWORD
+    };
     let server_password = values
         .filter(|_| has_server_password)
-        .and_then(|map| map.get(&secret_config_storage_key(settings::SERVER_PASSWORD)))
+        .and_then(|map| map.get(&secret_config_storage_key(secret_key)))
         .cloned();
     if instance.driver == "claudeAgent"
         && let Some(window) = instance
@@ -422,8 +432,26 @@ pub(super) fn planned_target(
             window.to_owned(),
         );
     }
+    if instance.driver == "aside" {
+        for (config_key, env_key) in [
+            (settings::ASIDE_ACCOUNT, "ASIDE_ACCOUNT"),
+            (settings::ASIDE_PROFILE, "ASIDE_PROFILE"),
+            (settings::ASIDE_HOST, "ASIDE_HOST"),
+        ] {
+            if let Some(value) = instance
+                .config
+                .get(config_key)
+                .map(|v| v.trim())
+                .filter(|v| !v.is_empty())
+            {
+                env.insert(env_key.to_owned(), value.to_owned());
+            }
+        }
+    }
     let server_url = if instance.driver == "opencode" {
         instance.config.get(settings::SERVER_URL).cloned()
+    } else if instance.driver == "aside" {
+        instance.config.get(settings::ASIDE_API_URL).cloned()
     } else {
         None
     };

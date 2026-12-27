@@ -2,7 +2,7 @@
 // replacement guide read the same facts, so the guide never calls a step safe that the warning would stop.
 import type { FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
 import type { HubOwner } from "../fleet/hubOwner.ts";
-import { machineOnline } from "../fleet/machineState.ts";
+import { fleetMachineOnline } from "@goat2/client";
 
 export interface FleetView {
   /** null while it is not here, and while the connection to the host is down: an old answer says nothing about now. */
@@ -25,7 +25,7 @@ export interface SignOutRisk {
 
 const idOf = (m: FleetMachine): string => m.status.machine.nodeId;
 const otherOnline = ({ fleet, localNodeId }: FleetView): FleetMachine[] =>
-  (fleet?.machines ?? []).filter((m) => idOf(m) !== localNodeId && machineOnline(m.status));
+  (fleet?.machines ?? []).filter((m) => idOf(m) !== localNodeId && fleetMachineOnline(m.status));
 
 /** Votes of computers that are on, so this is stricter than the host's rule for removing one (account_replace_http.rs). */
 function recordRisk(view: FleetView): SignOutRisk["record"] {

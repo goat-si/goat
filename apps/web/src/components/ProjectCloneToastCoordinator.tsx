@@ -1,4 +1,4 @@
-import { scopedProjectKey, scopeProjectRef } from "@goat2/client/scoped-refs";
+import { scopeProjectRef } from "@goat2/client/scoped-refs";
 import {
   type AtomCommandResult,
   isAtomCommandInterrupted,
@@ -14,13 +14,7 @@ import { useEffect, useRef } from "react";
 
 import { useNewThreadHandler } from "../palette/useHandleNewThread";
 import { useEnvironments } from "../state/environments";
-import {
-  isProjectCloneToastSilenced,
-  silenceProjectCloneToasts,
-  useEnvironmentProjectClones,
-  useProjectCloneToastHolds,
-  useProjectCloneToastSilenceVersion,
-} from "../state/projectClones";
+import { useEnvironmentProjectClones } from "../state/projectClones";
 import { sourceControlEnvironment } from "../state/sourceControl";
 import { useAtomCommand } from "../state/use-atom-command";
 import { toastManager } from "./ui/toast";
@@ -69,9 +63,6 @@ async function runCloneAction(
 
 function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentId }) {
   const clones = useEnvironmentProjectClones(environmentId);
-  // A clone handed back from a draft must toast now, not at its next snapshot.
-  useProjectCloneToastSilenceVersion();
-  const toastHolds = useProjectCloneToastHolds();
   const handleNewThread = useNewThreadHandler();
   const cancelClone = useAtomCommand(sourceControlEnvironment.cancelProjectClone, {
     reportFailure: false,
@@ -100,14 +91,6 @@ function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentI
         toastManager.close(current.toastId);
         toasts.current.delete(clone.cloneId);
       };
-      const ref = { environmentId, projectId: clone.projectId };
-      if (
-        (isProjectCloneToastSilenced(ref) || toastHolds.has(scopedProjectKey(ref))) &&
-        (clone.phase === "running" || clone.phase === "done")
-      ) {
-        closeToast();
-        continue;
-      }
       if (sameAttempt && tracked.renderedKey === key) continue;
       if (
         sameAttempt &&
@@ -207,7 +190,6 @@ function EnvironmentCloneToasts({ environmentId }: { environmentId: EnvironmentI
     environmentId,
     openProject,
     retryClone,
-    toastHolds,
   ]);
 
   // oxlint-disable-next-line goat/react-effect-budget -- closes persistent toasts when the coordinator unmounts

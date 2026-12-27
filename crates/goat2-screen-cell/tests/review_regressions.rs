@@ -3272,3 +3272,36 @@ fn a_bad_wait_for_settle_is_refused_unsent() {
          () => t.press('Enter', 1, { waitForSettle: true }), () => t.setValue(1, 'x', { waitForSettle: true }), () => t.drag(1, 1, { waitForSettle: true })",
     );
 }
+
+/// Wave 3: fullPage: false used to be dropped on the way to the host, so a viewport-only read answered with the whole page.
+#[test]
+fn tab_observe_forwards_full_page_true_and_false_and_refuses_other_types() {
+    let mut p = ChildProcess::new();
+    p.cell(
+        "full-page",
+        r#"
+          const tab = await screen.tab();
+          const refused = [];
+          for (const fullPage of ['false', 0, null]) {
+            try { await tab.observe({ fullPage }); refused.push('sent'); }
+            catch (e) { refused.push([e.code, e.nothingSent, String(e.message).includes('fullPage must be a boolean')]); }
+          }
+          for (const options of [{ fullPage: false }, { fullPage: true }, { fullPage: undefined }, {}]) await tab.observe(options);
+          return refused;"#,
+    );
+    let reference = json!({"id":"tab-1","kind":"tab","environmentId":"env","runId":"run","turnId":"turn","generation":1});
+    let bind = p.next_work();
+    p.send(json!({"t":"reply","cellId":"full-page","callId":bind["callId"],"result":{"v":{"targetRef":reference,"tab":{"tabId":"t1"}}}}));
+    let mut sent = Vec::new();
+    for n in 1..=4 {
+        let work = p.next_work();
+        assert_eq!(work["method"], "observe", "{work}");
+        sent.push(work["args"][0].get("fullPage").cloned());
+        p.send(json!({"t":"reply","cellId":"full-page","callId":work["callId"],"result":{"v":{"targetRef":reference,"observationId":format!("obs-{n}"),"mode":"full","indexedText":"","elements":[]}}}));
+    }
+    assert_eq!(sent, [Some(json!(false)), Some(json!(true)), None, None]);
+    let result = p.next();
+    assert_eq!(result["status"], "completed", "{result}");
+    let bad = json!(["invalid_argument", true, true]);
+    assert_eq!(result["value"], json!([bad, bad, bad]));
+}
