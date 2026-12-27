@@ -22,19 +22,28 @@ Baseline `fb11b89e2e` (2026-12-27).
   the elements of such a page during the capture, so masks cannot be placed.
 - No agent route is added to a page that may hold a filled secret, and no secret is filled where a route is active or has
   answered a request with the agent's content.
+- Setting an emulation and clearing it run one at a time per tab. A new one is refused while a clear is still pending.
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `feat/browser-w3-desktop-actionability-redaction` | WAVE3-BROWSER-B4 | desktop browser, `clickTargetProbe.ts` | code `d0a959af59` (2026-12-27) |
+| `feat/browser-w3-desktop-actionability-redaction` | WAVE3-BROWSER-B4 | desktop browser, `clickTargetProbe.ts` | code `b586721537` (2026-12-27) |
 
 ## Verification Proofs
-- `node --test` on `src/screen` and `src/preview/automation` at `d0a959af59`: 624 passed, 0 failed.
-- `node --test` on all of `src/{preview,screen}` at `03b49c2a44`: 1,319 passed, 0 failed, 2 cancelled, 1 skipped.
-- Independent review of `f340de6c47`: no P0, one P1 (an emulation that stopped halfway stayed on), fixed in `d0a959af59`.
+- `node --test` on all of `src/{preview,screen}` at `b586721537`: 1,320 passed, 1 failed, 2 cancelled, 1 skipped. The failure is
+  the file chooser test under Open Gaps.
+- `packages/browser-core` at `b586721537`: typecheck clean, 9 tests passed.
+- Desktop typecheck, `check:ratchets`, `check-discipline`, oxlint on the changed files and `git diff --check`: clean.
+- Independent review, three rounds, no P0. Round 1 (`f340de6c47`) found one P1, an emulation that stopped halfway stayed on,
+  fixed in `d0a959af59`. Round 2 (`10e8d5bbb4`) found one P1, a late clear undid a newer emulation, fixed in `b586721537`.
+  Round 3 (`b586721537`) has no open P0 or P1.
 - NOT RUN: packaged Electron app, a person's pass through the UI, macOS and Windows, repo-wide suites.
 
 ## Open Gaps
+- "chooses a file through a button in an iframe" in `DesktopFormsChromium.test.ts` fails now and then: 2 of 60 runs at the
+  baseline, 3 of 60 on this branch. The upload answers `unknown_after_effect`, as no file chooser opened. The cause is not known.
 - Recordings read generated text again every 250 ms. A change that nothing reports, such as a hover style, can be visible
   until then.
 - With 5,000 elements that carry generated text, one such read took 55 to 88 ms in headless Chrome.
+- A repeated emulate request is answered `unavailable` when a dialog opened in between, where it should get its first answer
+  again. The baseline does the same.
