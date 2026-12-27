@@ -12,7 +12,7 @@ use crate::flavor::PromptError;
 const MAX_NOTICE_BYTES: usize = 512;
 
 /// The limits of an account for which agy 1.6.4 stops at once instead of trying again.
-const LIMITS: &[&str] = &[
+pub(super) const LIMITS: &[&str] = &[
     "individual quota reached",
     "third-party quota reached",
     "5-hour usage limit reached",
@@ -56,11 +56,13 @@ fn is_quota_notice(text: &str) -> bool {
         })
 }
 
-/// What an account with an API key gets: the API's error as it is.
+/// The API's error as it is: what an account with an API key gets, and, in GOAT 1's reader of these
+/// steps, what agy 1.5 wrote for an account signed in with Google.
 fn is_api_quota_error(text: &str) -> bool {
-    text.starts_with("agent executor error: ")
-        && text.contains("Error 429, Message: ")
-        && text.contains(", Status: RESOURCE_EXHAUSTED")
+    text.starts_with("RESOURCE_EXHAUSTED (code 429): ")
+        || (text.starts_with("agent executor error: ")
+            && text.contains("Error 429, Message: ")
+            && text.contains(", Status: RESOURCE_EXHAUSTED"))
 }
 
 /// "2h53m16s", "3 days", "about 128 h".
@@ -88,6 +90,7 @@ mod tests {
             "Third-party quota reached. Resets in 3 days",
             "5-hour usage limit reached. Resets in 2h.",
             "5-hour third-party usage limit reached. Resets in 2h.",
+            "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 4m42s.",
             "agent executor error: generating and executing: Error 429, Message: You exceeded your current quota, please check your plan and billing details., Status: RESOURCE_EXHAUSTED, Details: []",
         ] {
             let (message, reset_at) =

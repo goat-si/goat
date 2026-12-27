@@ -79,6 +79,7 @@ impl TurnProjector {
                 if !already_projected {
                     self.close_unnamed_segments(out);
                     self.reply_ends_in_text = false;
+                    self.last_message.clear();
                     if let Some(assistant) = self.assistant.as_mut() {
                         assistant.work_intervened = true;
                     }

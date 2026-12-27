@@ -443,8 +443,6 @@ fn is_quota_exhausted(lower: &str) -> bool {
         // Some quota stops (for example a third-party model's quota) arrive as a bare -32603 whose
         // text says only "quota reached", with no 429 or RESOURCE_EXHAUSTED.
         "quota reached",
-        // agy 1.6.4: "5-hour usage limit reached", also of the third-party models.
-        "usage limit reached",
         "model quota",
         "too many requests",
         "rate_limit_exceeded",
@@ -452,7 +450,11 @@ fn is_quota_exhausted(lower: &str) -> bool {
         "quotaresettimestamp",
         "quota_reset_timestamp",
     ];
-    if MARKERS.iter().any(|m| lower.contains(m)) {
+    if MARKERS
+        .iter()
+        .chain(answer::LIMITS)
+        .any(|m| lower.contains(m))
+    {
         return true;
     }
     has_http_429_marker(lower)
@@ -1070,6 +1072,7 @@ mod tests {
             "Internal error: unexpected nil pointer in tool dispatcher",
             "Internal error: failed to read quota settings file",
             "Internal error: target reached end of input",
+            "Internal error: disk usage limit reached",
         ] {
             let err = prompt_err(-32603, message, None);
             assert!(
