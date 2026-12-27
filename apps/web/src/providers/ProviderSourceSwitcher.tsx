@@ -22,7 +22,17 @@ export function modelMatchesProviderSource(model: ServerProviderModel, source: P
   return sourceId.length > 0 && model.slug.trim().toLowerCase().startsWith(`${sourceId}/`);
 }
 
-/** Active source for a multi-source provider tab: explicit pick, then selected model's source, then first available. */
+/** Find the connected provider source owning `model`, or null if none match. */
+export function sourceForModel(
+  entry: ServerProviderEntry,
+  model: ServerProviderModel,
+): ProviderModelSource | null {
+  const sources = entry.probe.providerSources;
+  if (!sources || sources.length === 0) return null;
+  return sources.find((s) => modelMatchesProviderSource(model, s)) ?? null;
+}
+
+/** Active source for a multi-source provider tab: explicit available pick, then selected model's available source, then first available. */
 export function resolveActiveProviderSource(
   entry: ServerProviderEntry,
   selectedModelSlug?: string | null,
@@ -30,20 +40,21 @@ export function resolveActiveProviderSource(
 ): ProviderModelSource | null {
   const sources = entry.probe.providerSources;
   if (!sources || sources.length === 0) return null;
+  const hasAnyAvailable = sources.some((s) => s.available);
   if (selectedSourceId) {
     const explicit = sources.find((s) => s.id === selectedSourceId);
-    if (explicit) return explicit;
+    if (explicit && (explicit.available || !hasAnyAvailable)) return explicit;
   }
   if (selectedModelSlug) {
     const model = findCatalogModel(entry.probe.models, selectedModelSlug);
     const matched = model ? sources.find((s) => modelMatchesProviderSource(model, s)) : undefined;
-    if (matched) return matched;
+    if (matched && (matched.available || !hasAnyAvailable)) return matched;
     const slugLower = selectedModelSlug.trim().toLowerCase();
     const byPrefix = sources.find((s) => {
       const id = s.id.trim().toLowerCase();
       return id.length > 0 && slugLower.startsWith(`${id}/`);
     });
-    if (byPrefix) return byPrefix;
+    if (byPrefix && (byPrefix.available || !hasAnyAvailable)) return byPrefix;
   }
   return sources.find((s) => s.available) ?? sources[0] ?? null;
 }

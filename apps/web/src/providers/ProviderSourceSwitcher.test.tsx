@@ -186,14 +186,25 @@ describe("Aside ModelPicker dynamic provider sources", () => {
     expect($("[data-provider-source-menu]")).toBeNull();
     expect(document.activeElement).toBe($("[data-provider-source-pill]"));
 
-    // Search "opencodex" finds Opencodex models even though Aside Free is active
+    // Search "opencodex" finds Opencodex models with their subProvider label even while Aside Free is active
     const search = $("[data-model-search] input");
     await type(search, "opencodex");
+    expect(rowNames()).toEqual(["GPT-5.4 · Opencodex", "Codex Mini · Opencodex"]);
+
+    // Picking a model from cross-source search syncs the active source so clearing search stays on its source
+    await click($$("[data-model-row]")[0]!);
+    await type(search, "");
+    expect($("[data-provider-source-pill]")?.textContent).toContain("Opencodex");
     expect(rowNames()).toEqual(["GPT-5.4", "Codex Mini"]);
 
     // Search "aside" finds models across all connected sources under Aside
     await type(search, "aside");
-    expect(rowNames()).toEqual(["GPT-5.4", "Codex Mini", "Aside Normal", "Aside Deep"]);
+    expect(rowNames()).toEqual([
+      "GPT-5.4 · Opencodex",
+      "Codex Mini · Opencodex",
+      "Aside Normal · Aside Free",
+      "Aside Deep · Aside Free",
+    ]);
   });
 
   it("renders Ultrabrowse at the top of the vertical effort fader with data-ultra and Standard / Fast / Ultrafast in the footer speed dropdown", async () => {
