@@ -94,7 +94,8 @@ async fn a_new_host_ends_a_program_that_no_row_counts_as_running() {
 /// herdr-core is away when the host starts, and its programs go on without it.
 #[tokio::test]
 async fn forgotten_programs_wait_for_herdr_core_without_a_timer() {
-    let fixture = Fixture::new().await;
+    let mut fixture = Fixture::new().await;
+    fixture.tuning.away_looks_for = Duration::from_millis(300);
     let servers = fixture.host();
     let (one, two) = ("loopback", "loopback#2");
     let one = (servers.start(fixture.request("prj_1", one)).await.unwrap()).server;
@@ -242,4 +243,53 @@ async fn keep_running_and_a_stop_take_turns() {
 async fn is_waiting<F: Future>(work: &mut std::pin::Pin<&mut F>) -> bool {
     std::future::poll_fn(|context| std::task::Poll::Ready(work.as_mut().poll(context).is_pending()))
         .await
+}
+
+/// herdr-core restarts on its own, and nobody opens a terminal.
+#[tokio::test]
+async fn forgotten_programs_are_found_when_herdr_core_comes_back_soon() {
+    let fixture = Fixture::new().await;
+    let servers = fixture.host();
+    let request = fixture.request("prj_1", "loopback");
+    let server = servers.start(request).await.unwrap().server;
+    drop(servers);
+    let store = ProjectServerStore::new(fixture.dir.path());
+    store.remove(&server.server.server_id).unwrap();
+    let away = fixture.dir.path().join("away");
+    std::fs::rename(&fixture.core.socket, &away).unwrap();
+    let servers = fixture.host();
+    until("it is found away", || *locked(&servers.core_away)).await;
+    assert!(port_answers(server.port) && servers.has_work());
+    std::fs::rename(&away, &fixture.core.socket).unwrap();
+    until("it ends", || (!port_answers(server.port)).then_some(())).await;
+}
+
+/// As on macOS, which hides the environment of its own programs. Here the program drops the marker itself.
+#[tokio::test]
+async fn a_server_without_a_visible_marker_outlives_a_pause_of_herdr_core() {
+    let fixture = Fixture::new().await;
+    let servers = fixture.host();
+    let mut request = fixture.request("prj_1", "loopback");
+    request.command = format!("unset GOAT_SERVER_ID; {}", request.command);
+    let server = servers.start(request).await.unwrap().server;
+    let id = server.server.server_id;
+    let row = servers.store.get(&id).unwrap().unwrap();
+    assert!(
+        !servers.terminals.server_has_process(&id).await,
+        "it is hidden"
+    );
+    drop(servers);
+    // A new host has not seen its processes either.
+    let away = fixture.dir.path().join("away");
+    std::fs::rename(&fixture.core.socket, &away).unwrap();
+    let servers = fixture.host();
+    (servers
+        .look_at(std::slice::from_ref(&row), true, false)
+        .await)
+        .unwrap();
+    assert!(servers.store.get(&id).unwrap().unwrap().is_active());
+    assert!(port_answers(server.port));
+    std::fs::rename(&away, &fixture.core.socket).unwrap();
+    servers.stop(&id, None).await.unwrap();
+    assert!(!port_answers(server.port));
 }

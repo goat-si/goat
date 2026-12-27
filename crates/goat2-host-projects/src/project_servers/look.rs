@@ -1,7 +1,6 @@
 //! The looks at running servers: whether they still run, where they listen, what they use and when they were used last.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
 
 use goat2_contracts::ProjectServerStatus::{Crashed, Running, Starting, Stopped};
 use goat2_host_kit::util::GatedInterval;
@@ -62,7 +61,9 @@ impl ProjectServers {
     }
 
     pub(super) fn has_work(&self) -> bool {
-        if locked(&self.sweep_until).is_some() && !self.core_away.load(Relaxed) {
+        let is_away_long = (*locked(&self.core_away))
+            .is_some_and(|since| since.elapsed() >= self.tuning.away_looks_for);
+        if locked(&self.sweep_until).is_some() && !is_away_long {
             return true;
         }
         (self.store.list(None)).is_ok_and(|rows| rows.iter().any(ProjectServerRow::is_active))
@@ -138,7 +139,13 @@ impl ProjectServers {
                 self.end_if_inactive(&row.server_id).await?;
             }
             let terminals = self.terminals.server_terminals().await?;
-            self.core_away.store(terminals.is_none(), Relaxed);
+            {
+                let mut away = locked(&self.core_away);
+                *away = match terminals {
+                    Some(_) => None,
+                    None => away.or_else(|| Some(tokio::time::Instant::now())),
+                };
+            }
             // Its programs may run on without it.
             let Some(terminals) = terminals else {
                 return Ok(());
@@ -216,9 +223,7 @@ impl ProjectServers {
                     self.look_at_live(&current, terminal, programs, is_regular, sample_memory)
                         .await
                 }
-                None if is_core_away && self.terminals.server_has_process(&row.server_id).await => {
-                    Ok(())
-                }
+                None if is_core_away && self.may_run(&row).await => Ok(()),
                 terminal => self.record_end(&current, terminal).await.map(|_| ()),
             };
             // The others are looked at all the same.
@@ -243,11 +248,25 @@ impl ProjectServers {
         match terminal {
             Some(terminal) if terminal.live => Ok(row),
             // It is only cut off from herdr-core, which finds its programs again when it is back.
-            None if is_core_away && self.terminals.server_has_process(&row.server_id).await => {
-                Ok(row)
-            }
+            None if is_core_away && self.may_run(&row).await => Ok(row),
             terminal => self.record_end(&row, terminal.as_ref()).await,
         }
+    }
+
+    /// Without herdr-core: whether anything speaks for it that the server still runs. The marker alone is not enough, since
+    /// macOS hides the environment of its own programs.
+    async fn may_run(&self, row: &ProjectServerRow) -> bool {
+        let is_seen = (locked(&self.watched).get(&row.server_id))
+            .is_some_and(|watched| watched.seen.iter().any(SeenProcess::is_running));
+        if is_seen || self.terminals.server_has_process(&row.server_id).await {
+            return true;
+        }
+        let port = row.url.trim_end_matches('/').rsplit(':').next();
+        let port = port
+            .and_then(|port| port.parse().ok())
+            .unwrap_or(row.assigned_port);
+        let is_free = tokio::task::spawn_blocking(move || port::is_free(port)).await;
+        !is_free.unwrap_or(false)
     }
 
     async fn record_end(

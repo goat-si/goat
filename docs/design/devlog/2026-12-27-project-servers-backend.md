@@ -39,8 +39,9 @@ when nobody uses it. A person can keep one running. An agent cannot.
 - A start and a restart run to their end when the caller goes away. A failed one ends whatever it started before its row
   goes. A new host, and one whose start failed, also looks for programs that no row counts
   as running. It tries again until that worked, and for 30 s after a failed start, because herdr-core may be late. While herdr-core is away the
-  search waits for the next connection to it, without a timer. A running server whose herdr-core is away counts as lost only when
-  none of its processes is left.
+  search goes on for five minutes, which covers its restart, and then waits for the next connection without a timer. A
+  running server whose herdr-core is away counts as lost only when none of its processes is left and nothing listens on
+  its port.
 - A person's `keepRunning` waits for a stop that has begun, and a stop of all servers reads it again before each one.
 - The Vault fence is checked again right before the program starts. herdr-core has no call that checks and starts in one
   step, so a fence that is turned on within that call comes too late for this start.
@@ -58,7 +59,7 @@ Observed on Linux, unless it says otherwise.
 - V1, V2, V3 and the deletion of the project: `crates/goat2-host/tests/project_servers.rs`, with real processes, the MCP
   pipeline and the person's commands.
 - V3 to V7 and V9: `crates/goat2-host-projects/src/project_servers/tests.rs`. V8: both files.
-- Each of 30 protections was taken out in turn, and a test failed each time. Two were not covered at first (the
+- Each of 32 protections was taken out in turn, and a test failed each time. Two were not covered at first (the
   inherited marker after a crash before the first look, and a start that goes on without its caller) and got a test.
 - macOS: clippy and the tests of the terminal, project server and host suites ran on a Mac (see the pull request for the
   commit). The first run found a database that did not open below the `/var` link and two unused items. Both are fixed.

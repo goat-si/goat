@@ -7,7 +7,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -87,6 +86,8 @@ pub struct Tuning {
     /// Between two looks at one that just started.
     pub first_look: Duration,
     pub first_looks_for: Duration,
+    /// How long the timer goes on when only forgotten programs are looked for and herdr-core is away. It covers a restart.
+    pub away_looks_for: Duration,
     /// How long a start waits for the server to listen before it answers.
     pub start_wait: Duration,
     /// Between two samples of the memory. Two in a row over the limit end a server.
@@ -101,6 +102,7 @@ impl Default for Tuning {
             look: Duration::from_secs(10),
             first_look: Duration::from_millis(250),
             first_looks_for: Duration::from_secs(30),
+            away_looks_for: Duration::from_secs(300),
             start_wait: Duration::from_secs(10),
             memory_sample: Duration::from_secs(30),
             limits: None,
@@ -155,8 +157,9 @@ pub struct ProjectServers {
     watched: Mutex<HashMap<String, Watched>>,
     /// While set, programs that no row counts as running are looked for, until it worked after this time.
     sweep_until: Mutex<Option<tokio::time::Instant>>,
-    /// herdr-core did not run at the last sweep. The next one waits for it without a timer.
-    core_away: AtomicBool,
+    /// Since when the sweeps find no herdr-core. After [Tuning::away_looks_for] the next one waits for a new connection
+    /// without a timer.
+    core_away: Mutex<Option<tokio::time::Instant>>,
     /// A server started: the looks begin.
     wake: Arc<tokio::sync::Notify>,
     changes: tokio::sync::watch::Sender<u64>,
@@ -219,7 +222,7 @@ impl ProjectServers {
             watched: Mutex::default(),
             // The host before this one may have ended in the middle of a stop or a start.
             sweep_until: Mutex::new(Some(tokio::time::Instant::now())),
-            core_away: AtomicBool::new(false),
+            core_away: Mutex::default(),
             wake: Arc::default(),
             changes: tokio::sync::watch::channel(0).0,
             task: Mutex::default(),
