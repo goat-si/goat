@@ -28,7 +28,7 @@ enum SettingsProviderAccountPlan {
             && !ProviderAccountIdentity.isDefaultAccount(instanceID: instanceID, driver: driver)
     }
 
-    /// The drivers this computer knows, in the usual order; all five when it reports none.
+    /// The drivers this computer knows, in the usual order; all of them when it reports none.
     static func drivers(in environment: SettingsProviderEnvironment) -> [String] {
         let reported = Set(environment.providers.map(\.driver))
         let known = ProviderAccountIdentity.separateAccountDrivers.filter(reported.contains)

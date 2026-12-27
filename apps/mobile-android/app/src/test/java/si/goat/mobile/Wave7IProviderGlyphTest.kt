@@ -70,7 +70,7 @@ class Wave7IProviderGlyphTest {
         mode = "Code",
     )
 
-    // --- 16 Provider Aliases & Vector Catalog ---
+    // --- 15 Provider Aliases & Vector Catalog ---
 
     @Test
     fun retiredProvidersKeepReadableNamesAndGenericGlyphs() {
@@ -137,7 +137,7 @@ class Wave7IProviderGlyphTest {
             "Aside" to GoatProviderKind.ASIDE,
         )
 
-        assertEquals("all 16 canonical provider kinds must exist", 16, GoatProviderKind.entries.size)
+        assertEquals("all 15 canonical provider kinds must exist", 15, GoatProviderKind.entries.size)
         cases.forEach { (raw, expected) ->
             val resolved = GoatProviderKind.resolve(raw)
             assertEquals("Expected '$raw' to resolve to $expected", expected, resolved)

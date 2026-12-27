@@ -113,9 +113,10 @@ struct SettingsProviderMultiAccountTests {
 
     @Test func everyAccountInUseIsListedAlsoWhenThePhoneOnlyReads() {
         #expect(SettingsProviderAccountInclusion.showsAccount(account("grok", "grok")))
-        #expect(SettingsProviderAccountInclusion.showsAccount(account("cursor_work", "cursor", enabled: false)))
-        #expect(!SettingsProviderAccountInclusion.showsAccount(account("cursor", "cursor", enabled: false, installed: false)))
+        #expect(SettingsProviderAccountInclusion.showsAccount(account("grok_work", "grok", enabled: false)))
+        #expect(!SettingsProviderAccountInclusion.showsAccount(account("grok", "grok", enabled: false, installed: false)))
         #expect(!SettingsProviderAccountInclusion.showsAccount(account("fx", "fx")))
+        #expect(!SettingsProviderAccountInclusion.showsAccount(account("cursor_work", "cursor")), "a retired account that cannot sign in is not listed")
     }
 
     @Test func theRowNamesProviderAndMaskedSignIn() {

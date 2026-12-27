@@ -1386,7 +1386,7 @@ private enum GoatProviderVectorCatalog {
         )
     }()
 
-    // Ground truth: apps/web/src/components/chat/ProviderInstanceIcon.tsx (GeminiGlyph)
+    // Only the phones draw this mark (the web's went with Gemini CLI). Keep it the same as GoatProviderGlyph.kt.
     static let gemini = GoatSVGVectorAsset(
         viewBox: CGRect(x: 0, y: 0, width: 24, height: 24),
         layers: [

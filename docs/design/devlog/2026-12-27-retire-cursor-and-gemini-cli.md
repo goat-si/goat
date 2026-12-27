@@ -55,6 +55,9 @@ merge of `goat2`.
 The lane's own tests caught one more. Dropping Cursor from the Google data policy turned the block on a saved Cursor
 account into a consent prompt. The block is back, with its assertions.
 
+A later security review found one P2 there. A saved Cursor account with a Gemini key attested as paid passed the check
+for that key before it reached the block. The Cursor block now comes first, and its test failed before the change.
+
 - **Text generation differs from other missing providers.** They keep their fallback (#4245). A retired one is refused,
   because it can never come back and the person should choose where their text goes.
 - **Merges of `goat2`, last at `96b908b6a4`.** Aside and the removal of the Go Pen stay. The ACP hook

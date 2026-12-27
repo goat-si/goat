@@ -1338,7 +1338,7 @@ internal object GoatProviderVectorCatalog {
         )
     }
 
-    // Ground truth: apps/web/src/components/chat/ProviderInstanceIcon.tsx (GeminiGlyph)
+    // Only the phones draw this mark (the web's went with Gemini CLI). Keep it the same as GoatProviderGlyph.swift.
     private val gemini = GoatSvgVectorAsset(
         viewBox = GoatSvgViewBox(0f, 0f, 24f, 24f),
         layers = listOf(

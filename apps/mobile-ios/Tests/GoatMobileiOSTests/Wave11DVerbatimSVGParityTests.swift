@@ -456,12 +456,16 @@ final class Wave11DVerbatimSVGParityTests: XCTestCase {
             .adaptive(lightHex: 0x000000, darkHex: 0xFFFFFF)
         )
 
-        // 1e. apps/web/src/components/chat/ProviderInstanceIcon.tsx (GeminiGlyph & hollow CpuSvgGlyph)
-        let providerIconTsx = try readRepoFile("apps/web/src/components/chat/ProviderInstanceIcon.tsx")
-        let geminiBlock = try firstRegexCapture(#"function GeminiGlyph[\s\S]*?return \(([\s\S]*?)\);"#, in: providerIconTsx)
-        let geminiD = try firstRegexCapture(#"\bd="([^"]+)""#, in: geminiBlock)
+        // 1e. Gemini: only the phones draw it, so both must draw the same path.
+        let androidGlyphs = try readRepoFile(
+            "apps/mobile-android/app/src/main/java/si/goat/mobile/designsystem/components/GoatProviderGlyph.kt"
+        )
+        let geminiBlock = try firstRegexCapture(#"private val gemini = GoatSvgVectorAsset\(([\s\S]*?)\n    \)"#, in: androidGlyphs)
+        let geminiD = try firstRegexCapture(#"\bd = "([^"]+)""#, in: geminiBlock)
         XCTAssertEqual(GoatProviderKind.gemini.vectorAsset.layers.compactMap(\.rawPathData), [geminiD])
 
+        // 1f. apps/web/src/components/chat/ProviderInstanceIcon.tsx (hollow CpuSvgGlyph)
+        let providerIconTsx = try readRepoFile("apps/web/src/components/chat/ProviderInstanceIcon.tsx")
         let cpuBlock = try firstRegexCapture(#"function CpuSvgGlyph[\s\S]*?return \(([\s\S]*?)\);"#, in: providerIconTsx)
         let cpuElements = try parseSVGElements(in: cpuBlock)
         XCTAssertEqual(cpuElements.map(\.tag), ["rect", "path"], "CpuSvgGlyph must match <rect> + <path>")
@@ -885,9 +889,9 @@ final class Wave11DVerbatimSVGParityTests: XCTestCase {
         XCTAssertEqual(GoatContextChipIconKind.smartphone.vectorAsset, GoatBrowserAppKind.phone.vectorAsset)
     }
 
-    // MARK: - 4. Geometry, Bounds & Zero-Rect Safety Across ALL 146 Vector Glyphs
+    // MARK: - 4. Geometry, Bounds & Zero-Rect Safety Across ALL 145 Vector Glyphs
 
-    func testAll146VectorGlyphsParseCleanlyProduceBoundedPathsAndSurviveZeroRect() {
+    func testAll145VectorGlyphsParseCleanlyProduceBoundedPathsAndSurviveZeroRect() {
         let sizes: [CGFloat] = [14, 16, 18, 20, 24]
         var totalChecked = 0
 
@@ -922,7 +926,7 @@ final class Wave11DVerbatimSVGParityTests: XCTestCase {
         for kind in GoatFileEntryKind.allCases { verify("file.\(kind.rawValue)", asset: kind.vectorAsset) }
         for kind in GoatContextChipIconKind.allCases { verify("chip.\(kind.rawValue)", asset: kind.vectorAsset) }
 
-        XCTAssertEqual(totalChecked, 146, "Expected 16 providers + 3 channels + 23 bot chips + 12 browsers + 77 files + 15 chips = 146 glyphs")
+        XCTAssertEqual(totalChecked, 145, "Expected 15 providers + 3 channels + 23 bot chips + 12 browsers + 77 files + 15 chips = 145 glyphs")
     }
 
     // MARK: - 5. Resolver Tests (Browser, Pierre vs Markdown File Entry, Context Chips)
@@ -1006,8 +1010,8 @@ final class Wave11DVerbatimSVGParityTests: XCTestCase {
         }
         #if canImport(AppKit)
         let sheet = HStack(alignment: .top, spacing: 24) {
-            Self.masterColumn(title: "LIGHT — Verbatim Official SVG Pack (146 Glyphs)", palette: .light, scheme: .light)
-            Self.masterColumn(title: "DARK — Verbatim Official SVG Pack (146 Glyphs)", palette: .dark, scheme: .dark)
+            Self.masterColumn(title: "LIGHT — Verbatim Official SVG Pack (145 Glyphs)", palette: .light, scheme: .light)
+            Self.masterColumn(title: "DARK — Verbatim Official SVG Pack (145 Glyphs)", palette: .dark, scheme: .dark)
         }
         .padding(24)
         .background(GoatColorPalette.light.border.color)

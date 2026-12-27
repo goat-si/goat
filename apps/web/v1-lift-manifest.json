@@ -1718,8 +1718,6 @@
   "src/lib/providers/acp-registry/settings.ts",
   "src/lib/providers/claude-cloud/client.ts",
   "src/lib/providers/core/client.ts",
-  "src/lib/providers/cursor/client.ts",
-  "src/lib/providers/cursor/settings.ts",
   "src/lib/providers/devin-cloud/client.ts",
   "src/lib/providers/devin-cloud/settings.ts",
   "src/lib/providers/fx/client.ts",
