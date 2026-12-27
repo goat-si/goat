@@ -75,8 +75,10 @@ The Node file itself was 150.3 MB on Linux arm64, 105.3 MB on Windows x64 and 91
   `apps/desktop/scripts/standalone-node-security.test.ts`: 466 passed, 0 failed, 13 skipped.
 - `scripts/test-install-goat2-server.sh`: passed on macOS and Linux. It skips the systemd linger case on both and the
   real `flock` case on macOS.
-- `cargo test -p goat2-host-service --lib -- update::`: 184 passed on Linux x64. macOS is described below.
+- `cargo test -p goat2-host-service --lib -- update::`: 184 passed on Linux x64, 180 passed on macOS arm64 in the last run.
 - `cargo test -p goat2-engine-api --lib working_folder_tests`: 2 passed.
+- `cargo clippy -p goat2-engine-api -p goat2-host-service --all-targets -- -D warnings`, `cargo fmt --check`,
+  `pnpm check:ratchets` and `node scripts/check-discipline.ts origin/goat2 HEAD`: exit code 0.
 - An independent review took two rounds and ended with no P0 or P1 caused by this change.
 
 On macOS `update_run_applies_a_delta_and_rotates_the_base` fails now and then with "another update is running". It is not
