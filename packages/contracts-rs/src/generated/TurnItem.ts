@@ -45,6 +45,7 @@ import type { TurnItemStatus } from "./TurnItemStatus.ts";
 import type { UserInputQuestion } from "./UserInputQuestion.ts";
 import type { UserMessageInputIntent } from "./UserMessageInputIntent.ts";
 import type { WebSearchResult } from "./WebSearchResult.ts";
+import type { WorkflowRunSnapshot } from "./WorkflowRunSnapshot.ts";
 import type { JsonValue } from "./serde_json/JsonValue.ts";
 
 /**
@@ -126,7 +127,11 @@ childSessionId?: string, model?: string,
 /**
  * Elapsed time from the first to the last transcript step.
  */
-durationMs?: number, prompt: string, progress?: string, result: string | null, } | { "type": "screen_cell",
+durationMs?: number, prompt: string, progress?: string, result: string | null,
+/**
+ * The workflow this task ran, with its phases and agents. Absent for a plain subagent.
+ */
+workflow?: WorkflowRunSnapshot, } | { "type": "screen_cell",
 /**
  * The cell's outcome. Named apart from the item's own `status`, which shares the object.
  */

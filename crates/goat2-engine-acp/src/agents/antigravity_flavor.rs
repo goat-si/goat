@@ -505,6 +505,9 @@ impl AcpFlavor for Antigravity {
             _ => None,
         }
     }
+    fn answer_usage_limit(&self, answer: &str) -> Option<(String, Option<String>)> {
+        crate::agents::antigravity_recovery::answer::usage_limit(answer)
+    }
     fn retire_session(&self, session_id: &str) {
         self.retired_sessions.retire(session_id);
     }

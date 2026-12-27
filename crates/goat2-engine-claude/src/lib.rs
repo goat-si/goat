@@ -29,7 +29,9 @@ pub mod windows_program;
 
 pub use capabilities::claude_capabilities;
 pub use engine::{
-    AttachmentResolver, ClaudeEngineFactory, ClaudeEngineOptions, ClaudeSession, MAX_IDLE_PIN,
+    AttachmentResolver, ClaudeCliFacts, ClaudeEngineFactory, ClaudeEngineOptions, ClaudeSession,
+    MAX_IDLE_PIN, TaskOutput, WorkflowAgent, WorkflowAgentState, WorkflowPhaseCounts,
+    WorkflowSnapshot,
 };
 pub use launch::{LaunchOptions, PermissionMode};
 pub use protocol::ContextUsageDetail;

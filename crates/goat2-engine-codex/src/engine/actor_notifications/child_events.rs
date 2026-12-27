@@ -25,6 +25,7 @@ impl Actor {
             status: projected.item.status.clone(),
             title: projected.item.title.clone(),
             progress,
+            detail: None,
         });
         let turn_id = projected.origin_turn;
         let item = Box::new(projected.item);
@@ -51,6 +52,7 @@ impl Actor {
                 }
             }
             Notification::TurnCompleted(n) => {
+                self.forget_file_changes_of(&n.thread_id);
                 let status = turn_status(n.turn.status);
                 self.subagents.touch(&n.thread_id, now_ms());
                 if let Some(emit) = self
@@ -62,6 +64,7 @@ impl Actor {
             }
             // v1 reportSubagentProgress: the child's running command or tool is its row's line.
             Notification::ItemStarted(n) => {
+                self.note_file_change(&n);
                 let line = match &n.item {
                     ThreadItem::CommandExecution { command, .. } => Some(command.clone()),
                     ThreadItem::McpToolCall { .. } | ThreadItem::DynamicToolCall { .. } => {
@@ -90,6 +93,7 @@ impl Actor {
                 }
             }
             Notification::ItemCompleted(n) => {
+                self.forget_file_change(&n);
                 let at_ms = n.completed_at_ms.unwrap_or_else(now_ms);
                 match &n.item {
                     // v1 :4825-4840: the child's final answer is the subagent's result; record
@@ -190,6 +194,7 @@ impl Actor {
             Notification::ThreadArchived { thread_id } => {
                 self.terminals.forget_thread(&thread_id);
                 self.subagent_allowances.remove(&thread_id);
+                self.forget_file_changes_of(&thread_id);
                 if let Some(emit) = self.subagents.archive(&thread_id) {
                     self.emit_subagent(emit);
                 }
@@ -199,10 +204,24 @@ impl Actor {
             }
             Notification::ThreadClosed { thread_id } => {
                 self.terminals.forget_thread(&thread_id);
+                self.forget_file_changes_of(&thread_id);
+            }
+            Notification::AutoReviewCompleted(n) if self.subagents.is_known(&n.thread_id) => {
+                self.on_review_completed(n);
+            }
+            Notification::ModelRerouted(n) => {
+                self.subagents.set_model(&n.thread_id, &n.to_model);
             }
             // A child thread's status never changes this thread's.
             _ => {}
         }
+    }
+
+    /// A child thread ended its turn, was archived or closed: no file change of it runs.
+    fn forget_file_changes_of(&mut self, thread_id: &str) {
+        let prefix = file_change_key(thread_id, "");
+        self.file_change_kinds
+            .retain(|key, _| !key.starts_with(&prefix));
     }
 
     /// This thread's collab tool calls and subagent activity (v1 emitCompletedItem

@@ -211,7 +211,7 @@ impl Settings<'_> {
         let text = replaced(text, "{env:", |name, _| {
             let value = variable(self.target, name).unwrap_or_default();
             let value = value.into_string().ok()?;
-            if goat2_secret_redaction::is_secret_name(name) && !is_there(&value) {
+            if goat2_secret_redaction::is_secret_name(name) && is_only_a_key(&value) {
                 return Some(String::new());
             }
             path_or_nothing(&value)
@@ -242,6 +242,22 @@ fn is_there(value: &str) -> bool {
     Path::new(value).is_absolute() && Path::new(value).exists()
 }
 
+/// Whether `value`, which has the name of a key, can be nothing else. A key is one word, and its `/` come with no `.`, in no
+/// folder that is there and after no `$` or `~`.
+fn is_only_a_key(value: &str) -> bool {
+    let is_sign = |letter: char| letter.is_whitespace() || "'\"`\\$~.".contains(letter);
+    let folder = Path::new(value)
+        .parent()
+        .filter(|folder| folder.parent().is_some());
+    if !value.contains('/') {
+        return true;
+    }
+    !value.contains(is_sign)
+        && !value.starts_with('-')
+        && !is_there(value)
+        && !folder.is_some_and(|folder| folder.is_absolute() && folder.is_dir())
+}
+
 /// What a variable or a file adds to the settings. Most hold a key or a text for the model. No part of those may get into a list
 /// of paths, so of what has a `/` only a path to something that is there is kept. None when another path could be in it: the
 /// list is not complete then.
@@ -249,10 +265,20 @@ fn path_or_nothing(value: &str) -> Option<String> {
     if !value.contains('/') || is_there(value) {
         return Some(value.to_owned());
     }
-    let mut words = value.split(|letter: char| letter.is_whitespace() || letter == '=');
-    let is_path = |word: &str| word.starts_with(['/', '~', '$']);
     // No command has more than one line.
-    (value.contains('\n') || !words.any(is_path)).then(String::new)
+    (value.contains('\n') || !could_name_a_path(value)).then(String::new)
+}
+
+/// Whether a shell or a program could find a full path in `value`: at its start, in quotes, or after a sign or an option.
+fn could_name_a_path(value: &str) -> bool {
+    // The address of a server has none.
+    let value = value.replace("file://", " ").replace("://", "");
+    let ends_a_word =
+        |letter: char| letter.is_whitespace() || "=:,;|&()<>[]{}'\"`\\".contains(letter);
+    let mut words = value.split(ends_a_word);
+    words.any(|word| {
+        word.starts_with(['/', '~', '$']) || (word.starts_with('-') && word.contains(['/', '$']))
+    })
 }
 
 /// `value` with the names that [files_in_settings] knows: the variables of a server are not commands, and headers hold only
@@ -677,6 +703,17 @@ mod tests {
                 vec![&key],
             ),
             (r#"{"command": ["tool", "-k{file:pem}"]}"#, true, vec![&pem]),
+            // Written out, without a variable or a file.
+            (
+                r#"{"command": ["tool", "--api-key", "/private+six/x", "--token=/private+seven/x"]}"#,
+                true,
+                vec![],
+            ),
+            (
+                r#"{"url": "u", "oauth": {"clientId": "/private+eight/x", "clientSecret": "ab/private+nine"}}"#,
+                true,
+                vec![],
+            ),
         ] {
             let files = settings(server);
             assert_eq!(files.settings.iter().collect::<Vec<_>>(), named, "{server}");
@@ -708,6 +745,18 @@ mod tests {
             &format!("--require={at}"),
             "~/run.sh",
             "$HOME/run.sh",
+            // As a shell reads them.
+            &format!("'{at}'"),
+            &format!("node '{at}' --fast"),
+            &format!(r#"node \"{at}\""#),
+            &format!("cd /;{at}"),
+            &format!("({at})"),
+            &format!("A=1,{at}"),
+            &format!("-r{at}"),
+            "-r$HOME/run.sh",
+            &format!("file://{at}"),
+            &format!("node --import=file://{at}"),
+            &format!("name:{at}"),
         ] {
             let files = ask("RUN", value);
             assert!(
@@ -718,6 +767,37 @@ mod tests {
         for value in ["https://example.test/x", "ab/cd+ef==", "openai/gpt-5"] {
             assert_eq!(ask("RUN", value).settings_unknown, None, "{value}");
         }
+        // The name says that it is a key, and what it holds is a script all the same.
+        for value in [
+            &format!("'{at}'"),
+            &format!("node '{at}'"),
+            &format!("node {at}"),
+            &format!("--require={at}"),
+            &person.text("tools/missing.sh"),
+            &person.text("tools/missing"),
+            "$HOME/run.sh",
+        ] {
+            let files = ask("ASK_TOKEN", value);
+            assert!(
+                files.settings.is_empty() && files.settings_unknown.is_some(),
+                "{value}"
+            );
+        }
+        for key in ["/ab/cd+ef==", "ab/cd", "Bearer ab/cd", "sk-a\"bc"] {
+            let files = ask("ASK_TOKEN", key);
+            assert_eq!((files.settings, files.settings_unknown), (vec![], None));
+        }
+        // Also from a file.
+        let named = person.write("own/command", &format!("node '{at}'\n"));
+        let content = format!(
+            r#"{{"mcp": {{"a": {{"command": ["sh", "-c", "{{file:{}}}"]}}}}}}"#,
+            named.display()
+        );
+        let files = person
+            .ask(&[("OPENCODE_CONFIG_CONTENT", &content)])
+            .unwrap();
+        assert_eq!(files.settings, [named]);
+        assert!(files.settings_unknown.is_some());
         assert_eq!(ask("ASK_TOKEN", at).settings, [script]);
     }
 

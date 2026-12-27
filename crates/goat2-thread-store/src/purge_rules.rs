@@ -261,6 +261,7 @@ impl<'a> Rules<'a> {
                 e.text = gone();
                 e.attachments.clear();
                 e.context_records.clear();
+                e.trigger = None;
             }
             LogEvent::InputAccepted(e) => {
                 if let Some(own) = self.own_words(&e.text) {
@@ -499,11 +500,13 @@ impl Rules<'_> {
                 prompt,
                 progress,
                 result,
+                workflow,
                 ..
             } => {
                 *prompt = gone();
                 *progress = None;
                 *result = Some(gone());
+                *workflow = None;
             }
             body => {
                 let tool_name = match &mut *body {

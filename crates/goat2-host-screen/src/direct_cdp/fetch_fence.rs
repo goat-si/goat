@@ -11,12 +11,15 @@ use super::transport::{CdpError, CdpTarget};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 /// Maximum parent-frame hops walked when resolving an OOPIF or `srcdoc` frame's ancestor chain.
 const MAX_FRAME_ANCESTOR_HOPS: usize = 64;
 /// Bounded timeout for the background browser-level `Fetch.enable` command.
 const FENCE_ARM_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a refused request may wait until its document is known.
+const SENDER_WAIT: Duration = Duration::from_secs(2);
 
 /// Lifecycle state of the browser-level CDP `Fetch` fence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +113,70 @@ pub(crate) fn is_explicit_loopback_http_url(raw: &str) -> bool {
     })
 }
 
+/// A refused request whose document is not known yet, see [unknown_sender].
+pub(crate) struct UnknownSender {
+    tab: String,
+    frame: String,
+    /// The request's id in the Network domain.
+    request: String,
+    named: oneshot::Receiver<()>,
+    deadline: Instant,
+}
+
+/// The guard judges a request by the address of its frame. Chromium reports a document's requests and its commit from
+/// different processes, so the first requests can come while the frame still has the address before it. The tab's own
+/// session names the document of each request, always after that document's commit. None when the refusal stands: the
+/// document is known already, its session names none, too many wait, or the request is a redirect (the hop before it,
+/// which the guard judges too, may be forgotten by then).
+pub(crate) fn unknown_sender(browser: &Browser, params: &Value) -> Option<UnknownSender> {
+    if str_at(params, "/resourceType") == Some("Document")
+        || params.get("redirectedRequestId").is_some()
+        || !is_explicit_loopback_http_url(str_at(params, "/request/url")?)
+    {
+        return None;
+    }
+    let (request, frame) = (str_at(params, "/networkId")?, str_at(params, "/frameId")?);
+    let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+    let owner = resolve_browser_frame(&state, Some(frame)).0?;
+    let tab = state.tabs.get_mut(&owner)?;
+    if tab.network.document_of(request).is_some() || tab.frame_sessions.contains_key(frame) {
+        return None;
+    }
+    Some(UnknownSender {
+        tab: owner,
+        frame: frame.to_owned(),
+        request: request.to_owned(),
+        named: tab.network.named(request)?,
+        deadline: Instant::now() + SENDER_WAIT,
+    })
+}
+
+impl UnknownSender {
+    /// Waits until the request's document is named, then judges the request again if its frame shows that document. Both
+    /// happen under one lock: a guard that allows a request also lets the proxy connect it.
+    pub(crate) async fn judge(
+        self,
+        browser: &Browser,
+        allows: impl FnOnce(&mut State) -> bool,
+    ) -> bool {
+        if !matches!(
+            tokio::time::timeout_at(self.deadline, self.named).await,
+            Ok(Ok(()))
+        ) {
+            return false;
+        }
+        let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+        let sender = state
+            .tabs
+            .get(&self.tab)
+            .and_then(|tab| tab.network.document_of(&self.request));
+        let shown = state.frames.loader.get(&self.frame);
+        let shows_sender = matches!((sender, shown), (Some((frame, sender)), Some((_, shown)))
+            if frame == self.frame && sender == shown);
+        shows_sender && allows(&mut state)
+    }
+}
+
 /// Computes the effective initiator parent URL for a child-frame `Document` navigation, shared by
 /// both browser-level (`fetch_fence.rs`) and per-tab fallback (`events.rs`) guards.
 ///
@@ -175,7 +242,11 @@ pub(crate) fn resolve_browser_frame(
 /// Fails closed on malformed events, untracked/foreign frames (`owning_tab == None`), private or
 /// metadata IPs, blocked hosts, `file://`/`chrome://` schemes, and loopback escalations from
 /// `srcdoc`, `data:`, or cross-origin OOPIFs.
-pub(crate) fn evaluate_browser_paused(browser: &Browser, params: &Value) -> bool {
+pub(crate) fn evaluate_browser_paused(
+    browser: &Browser,
+    state: &mut State,
+    params: &Value,
+) -> bool {
     let (Some(request_id), Some(url)) =
         (str_at(params, "/requestId"), str_at(params, "/request/url"))
     else {
@@ -184,12 +255,10 @@ pub(crate) fn evaluate_browser_paused(browser: &Browser, params: &Value) -> bool
     let frame_id = str_at(params, "/frameId");
     let is_document = str_at(params, "/resourceType") == Some("Document");
 
-    let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
     let previous = str_at(params, "/redirectedRequestId")
         .and_then(|id| state.hops.get(id))
         .cloned();
-    let (owning_tab, is_main_frame, frame_url, parent_url) =
-        resolve_browser_frame(&state, frame_id);
+    let (owning_tab, is_main_frame, frame_url, parent_url) = resolve_browser_frame(state, frame_id);
 
     // Untracked or foreign frames (including discarded popups or absent frameId) fail closed.
     let Some(context) = owning_tab

@@ -459,6 +459,7 @@ impl Sink for EventSink {
         self.emit(EngineEvent::ContinuationRequested {
             key: key.to_owned(),
             text: text.to_owned(),
+            trigger: None,
         });
     }
 
@@ -529,6 +530,7 @@ impl Sink for EventSink {
             status,
             title: title.map(str::to_owned),
             progress: progress.map(str::to_owned),
+            detail: None,
         });
     }
 

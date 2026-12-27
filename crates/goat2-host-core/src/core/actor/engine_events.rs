@@ -76,18 +76,17 @@ impl Actor {
             }
             EngineEvent::ItemStarted { turn_id, mut item } => {
                 self.note_private_tool(&item);
-                if let Phase::Running(run) = &self.phase
-                    && run.turn_id == turn_id
-                {
-                    item.run_id = Some(run.run_id.clone());
+                // A native subagent can start work after the turn that started it ended.
+                if let Some(run_id) = self.run_of_started_item(&turn_id, &item) {
+                    item.run_id = Some(run_id.clone());
                     item.thread_id = self.id.clone();
-                    self.strip_google_data(&run.run_id, &mut item);
+                    self.strip_google_data(&run_id, &mut item);
                     item.redact_screen_tool();
-                    self.host.inner.mcp.cell_recovery().hydrate_started_code(
-                        &self.id,
-                        &run.run_id,
-                        &mut item,
-                    );
+                    self.host
+                        .inner
+                        .mcp
+                        .cell_recovery()
+                        .hydrate_started_code(&self.id, &run_id, &mut item);
                     redact_approval_item(&self.host, &mut item);
                     if matches!(item.body, TurnItemBody::FileChange { .. }) {
                         redact_tool_output_values(&self.host, &mut item.body);
@@ -109,6 +108,8 @@ impl Actor {
                             }
                         }
                     }
+                    self.host.clean_item_workflow(&mut item);
+                    self.note_started_work(&turn_id, &item);
                     self.host.item_started(&self.id, item);
                 }
             }
@@ -118,17 +119,7 @@ impl Actor {
                 locator,
             } => {
                 self.note_private_tool(&item);
-                // A subagent's finished item ends its hold on its turn and on the engine, also
-                // when the item itself cannot be filed.
-                if let TurnItemBody::Subagent { subagent_id, .. } = &item.body
-                    && is_terminal(item.status.clone())
-                    && self.live_subagents.remove(subagent_id).is_some()
-                    && matches!(self.phase, Phase::Idle)
-                    // The others (if any) only wait for their items: the idle check runs again.
-                    && self.live_subagents.values().all(|s| s.ended.is_some())
-                {
-                    self.arm_idle();
-                }
+                self.end_completed_work(&turn_id, &item).await;
                 if self.cut_items.contains_key(&item.id) {
                     tracing::debug!(thread = %self.id, item = %item.id, "late item already stored as cut off: dropped");
                     return;
@@ -190,6 +181,7 @@ impl Actor {
                     .recover_screen_run(&self.id, &run_id, &mut item);
                 item.redact_screen_tool();
                 redact_approval_item(&self.host, &mut item);
+                self.host.clean_item_workflow(&mut item);
                 if crate::core::tool_images::output_has_inline_images(&item)
                     && let TurnItemBody::DynamicTool { output, .. } = &mut item.body
                     && let Some(raw_output) = output.take()
@@ -579,60 +571,7 @@ impl Actor {
                 message,
                 reset_at,
             } => self.on_usage_limited(turn_id, message, reset_at),
-            EngineEvent::SubagentUpdate {
-                turn_id,
-                subagent_id,
-                status,
-                ..
-            } => {
-                // Progress of an unfinished native subagent: not stored (PRD storage.md: no
-                // progress updates in the log). The finished subagent arrives as an item. There
-                // is no live wire frame for it yet (docs/structure/30_wire.md). A running one keeps
-                // the engine from being idle-stopped.
-                tracing::debug!(thread = %self.id, %subagent_id, "subagent progress (not stored)");
-                let running = match &self.phase {
-                    Phase::Running(run) if !run.turn_id.is_empty() => Some(run.turn_id.clone()),
-                    _ => None,
-                };
-                if is_terminal(status) {
-                    // Ended, but its finished item comes separately: keep its origin and the
-                    // idle protection until that item is recorded, or until the grace runs out.
-                    // A subagent first heard of at its end gets the same hold.
-                    let live =
-                        self.live_subagents
-                            .entry(subagent_id)
-                            .or_insert_with(|| LiveSubagent {
-                                origin: turn_id.or(running),
-                                ended: None,
-                            });
-                    live.ended.get_or_insert_with(Instant::now);
-                    if matches!(self.phase, Phase::Idle)
-                        && self.live_subagents.values().all(|s| s.ended.is_some())
-                    {
-                        self.arm_idle();
-                    }
-                } else {
-                    // The subagent's origin turn: the one an update names; for a first update
-                    // without one, the turn running now (drivers report a subagent during the
-                    // turn that started it); with no turn running it stays unknown, which
-                    // stops all eviction while it lives. A later named turn replaces it.
-                    match self.live_subagents.entry(subagent_id) {
-                        std::collections::hash_map::Entry::Occupied(mut known) => {
-                            let known = known.get_mut();
-                            known.ended = None;
-                            if turn_id.is_some() {
-                                known.origin = turn_id;
-                            }
-                        }
-                        std::collections::hash_map::Entry::Vacant(new) => {
-                            new.insert(LiveSubagent {
-                                origin: turn_id.or(running),
-                                ended: None,
-                            });
-                        }
-                    }
-                }
-            }
+            event @ EngineEvent::SubagentUpdate { .. } => self.on_subagent_update(event),
             EngineEvent::SteerUpdated {
                 turn_id,
                 input_ids,
@@ -693,8 +632,8 @@ impl Actor {
                 self.on_session_request(key, item_id, kind, summary, item)
                     .await
             }
-            EngineEvent::ContinuationRequested { key, text } => {
-                self.on_continuation(key, text).await;
+            EngineEvent::ContinuationRequested { key, text, trigger } => {
+                self.on_continuation(key, text, trigger).await;
             }
             EngineEvent::ContinuationWithdrawn { key } => {
                 let withdrawn: Vec<InputId> = self
@@ -743,16 +682,9 @@ impl Actor {
     /// turn could be its origin; the record shrinks back once it ends.
     pub(super) fn forget_settled_turn(&mut self) {
         self.prune_ended_subagents();
-        if self.live_subagents.values().any(|s| s.origin.is_none()) {
-            return;
-        }
         while self.turn_runs.len() >= TURN_RUNS_KEPT {
-            let live_subagents = &self.live_subagents;
-            let Some(pos) = self.turn_runs.iter().position(|(t, _)| {
-                !live_subagents
-                    .values()
-                    .any(|s| s.origin.as_deref() == Some(t))
-            }) else {
+            let native = &self.native;
+            let Some(pos) = (self.turn_runs.iter()).position(|(t, _)| !native.holds_turn(t)) else {
                 return;
             };
             self.turn_runs.remove(pos);
@@ -760,15 +692,6 @@ impl Actor {
             self.cut_items
                 .retain(|_, turn| turns.iter().any(|(t, _)| t == turn));
         }
-    }
-
-    /// Forget subagents that reported their end longer than the grace ago and whose item never
-    /// came (a driver that sends none): they no longer hold a turn or the engine.
-    pub(super) fn prune_ended_subagents(&mut self) {
-        let grace = self.host.inner.opts.subagent_item_grace;
-        let now = Instant::now();
-        self.live_subagents
-            .retain(|_, s| s.ended.is_none_or(|t| now.duration_since(t) < grace));
     }
 
     /// An accepted steer the engine later cancelled (owner 2026-11-29, a deliberate difference

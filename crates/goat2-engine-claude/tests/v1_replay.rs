@@ -563,7 +563,7 @@ async fn continuation(handle: &mut EngineHandle) -> String {
     })
     .await;
     match events.last() {
-        Some(EngineEvent::ContinuationRequested { key, text }) => {
+        Some(EngineEvent::ContinuationRequested { key, text, .. }) => {
             assert_eq!(text, "Claude continued after background work finished.");
             key.clone()
         }
@@ -766,10 +766,10 @@ async fn a_tool_call_runs_live_until_its_result_completes_it() {
     handle.session.shutdown().await;
 }
 
-/// A subagent launch is a subagent row (v1 never starts `Agent` as a tool call), and the
-/// subagents' own tool calls are not root rows.
+/// A subagent launch shows as a running subagent row, never as a tool call, and its result
+/// completes that row. The subagents' own tool calls are not root rows.
 #[tokio::test]
-async fn subagent_launches_never_show_as_running_tools() {
+async fn subagent_launches_show_as_running_subagents() {
     let run = Run::new("v1/subagent.ndjson");
     let mut handle = run
         .start("claude-sonnet-4-6", RuntimeMode::FullAccess, None)
@@ -777,10 +777,38 @@ async fn subagent_launches_never_show_as_running_tools() {
     start_turn(&handle, &prompts(&run)[0], RuntimeMode::FullAccess).await;
     let events = until_finished(&mut handle).await;
     assert_eq!(outcome(&events), TurnOutcome::Done);
-    let started: Vec<_> = events
-        .iter()
-        .filter(|e| matches!(e, EngineEvent::ItemStarted { .. }))
-        .collect();
-    assert!(started.is_empty(), "{started:?}");
+    let rows = |started: bool| -> Vec<_> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::ItemStarted { item, .. } if started => Some(item),
+                EngineEvent::ItemCompleted { item, .. } if !started => Some(item),
+                _ => None,
+            })
+            .filter(|item| started || matches!(item.body, TurnItemBody::Subagent { .. }))
+            .map(|item| (item.id.clone(), item.ordinal, item.started_at.clone()))
+            .collect()
+    };
+    let started = rows(true);
+    assert_eq!(started.len(), 2, "{started:?}");
+    let mut completed = rows(false);
+    completed.sort_by_key(|(_, ordinal, _)| *ordinal);
+    assert_eq!(started, completed, "each row keeps its id, place and start");
+    for event in &events {
+        if let EngineEvent::ItemStarted { item, .. } = event {
+            assert_eq!(item.status, TurnItemStatus::Running);
+            assert!(
+                matches!(
+                    &item.body,
+                    TurnItemBody::Subagent {
+                        duration_ms: None,
+                        ..
+                    }
+                ),
+                "{:?}",
+                item.body
+            );
+        }
+    }
     handle.session.shutdown().await;
 }

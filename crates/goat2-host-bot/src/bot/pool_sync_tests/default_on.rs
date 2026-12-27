@@ -87,14 +87,23 @@ async fn upgraded_desk(machine: &'static str, shared: &Arc<Shared>) -> Desk {
     }
 }
 
-/// The person says `text` to the bot on `thread` and its run finishes.
+/// The person says `text` to the bot on `thread` and the answer reaches them. The host writes a run's
+/// answer after the line that ends the run, so an ended run alone does not mean the answer is there.
 async fn talk(desk: &Desk, thread: &ThreadId, key: &str, text: &str) {
     say(desk, thread, key, text).await;
-    eventually("the run finished", || {
-        desk.host
-            .store()
-            .card(thread)
-            .is_some_and(|c| c.active_run_id.is_none())
+    eventually("the run finished and its answer is written", || {
+        let lines = desk.host.store().read_after(thread, 0).unwrap();
+        let asked = lines.iter().position(
+            |l| matches!(&l.event, LogEvent::InputAccepted(i) if i.client_request_id == key),
+        );
+        let ended = lines[asked.unwrap()..].iter().find_map(|l| match &l.event {
+            LogEvent::RunFinished(r) => Some(r.run_id.clone()),
+            _ => None,
+        });
+        ended.is_some()
+            && lines
+                .iter()
+                .any(|l| matches!(&l.event, LogEvent::UserNotified(n) if n.run_id == ended))
     })
     .await;
 }

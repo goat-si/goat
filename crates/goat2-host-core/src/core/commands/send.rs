@@ -391,6 +391,7 @@ pub(super) async fn send_with_attachments(
             client_request_id: client_request_id.clone(),
             model_override,
             quoted_message,
+            trigger: None,
         },
         ui,
     )

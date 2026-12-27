@@ -73,6 +73,7 @@ async fn next_turn(host: &Host, codex: &FakeEngine, thread: &ThreadId, key: &str
         target_boundary: None,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     };
     crate::core::commands::ask(host, thread, |tx| crate::core::actor::Msg::Input(input, tx))
         .await

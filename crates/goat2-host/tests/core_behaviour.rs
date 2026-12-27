@@ -2107,6 +2107,7 @@ async fn restart_settles_runs_and_wakes_parents() {
                         starts_run: false,
                         model_override: None,
                         quoted_message: None,
+                        trigger: None,
                     })],
                 )
                 .unwrap();
@@ -2985,6 +2986,7 @@ async fn recovery_tells_apart_two_results_of_the_same_child() {
                             starts_run: false,
                             model_override: None,
                             quoted_message: None,
+                            trigger: None,
                         }),
                     ],
                 )
@@ -3507,6 +3509,7 @@ async fn a_running_background_subagent_keeps_the_engine_from_idle_stopping() {
             status: goat2_contracts::TurnItemStatus::Running,
             title: None,
             progress: None,
+            detail: None,
         },
     );
     t.fake.finish_turn(&id, "done for now");
@@ -3599,6 +3602,7 @@ fn subagent_item(
         prompt: "look around".into(),
         progress: None,
         result: Some("found it".into()),
+        workflow: None,
     };
     item
 }
@@ -3673,6 +3677,7 @@ async fn a_turn_with_a_live_subagent_outlives_the_turn_cap() {
             status: goat2_contracts::TurnItemStatus::Running,
             title: None,
             progress: None,
+            detail: None,
         },
     );
     let mut second = None;
@@ -3825,6 +3830,7 @@ fn subagent_update(
         status,
         title: None,
         progress: None,
+        detail: None,
     }
 }
 
@@ -6944,6 +6950,7 @@ async fn an_engine_continuation_runs_through_the_queue_and_a_later_offer_replace
     let offer = |key: &str, text: &str| goat2_host::engine::EngineEvent::ContinuationRequested {
         key: key.into(),
         text: text.into(),
+        trigger: None,
     };
     t.fake.emit(&id, offer("c1", "background work 1 finished"));
     eventually("c1 queued", || {
@@ -7007,6 +7014,7 @@ async fn a_declined_continuation_is_dropped_and_never_sent_as_a_prompt() {
         goat2_host::engine::EngineEvent::ContinuationRequested {
             key: "gone".into(),
             text: "background work finished".into(),
+            trigger: None,
         },
     );
     eventually("offered to the engine", || {
@@ -7045,6 +7053,7 @@ async fn a_continuation_and_a_runless_request_do_not_outlive_their_session() {
                 goat2_host::engine::EngineEvent::ContinuationRequested {
                     key: "c1".into(),
                     text: "background work finished".into(),
+                    trigger: None,
                 },
             );
             eventually("both recorded", || {
@@ -7153,6 +7162,7 @@ async fn a_continuation_with_no_answer_is_dropped_never_offered_for_resend() {
         goat2_host::engine::EngineEvent::ContinuationRequested {
             key: "c1".into(),
             text: "background work finished".into(),
+            trigger: None,
         },
     );
     eventually("offered to the engine", || {
@@ -7190,6 +7200,7 @@ async fn a_continuation_cut_off_by_a_crash_is_never_resent() {
                 goat2_host::engine::EngineEvent::ContinuationRequested {
                     key: "c1".into(),
                     text: "background work finished".into(),
+                    trigger: None,
                 },
             );
             eventually("continuation run started", || {
@@ -7824,6 +7835,7 @@ async fn inputs_behind_a_continuation_with_no_answer_still_run() {
         goat2_host::engine::EngineEvent::ContinuationRequested {
             key: "c1".into(),
             text: "background work finished".into(),
+            trigger: None,
         },
     );
     eventually("continuation queued", || {
@@ -7856,6 +7868,7 @@ async fn a_queued_continuation_cannot_be_steered_or_edited_and_a_cancel_drops_it
         goat2_host::engine::EngineEvent::ContinuationRequested {
             key: "c1".into(),
             text: "background work finished".into(),
+            trigger: None,
         },
     );
     eventually("continuation queued", || {
@@ -10394,6 +10407,7 @@ async fn a_continuation_start_on_an_engine_that_reports_turn_started_binds_at_on
         goat2_host::engine::EngineEvent::ContinuationRequested {
             key: "wake-1".into(),
             text: "background work finished".into(),
+            trigger: None,
         }
     ));
     eventually("the continuation start is in flight", || {
@@ -10681,6 +10695,7 @@ async fn a_stale_program_keeps_a_session_with_a_queued_continuation() {
         goat2_host::engine::EngineEvent::ContinuationRequested {
             key: "c-stale".into(),
             text: "background work finished".into(),
+            trigger: None,
         },
     );
     eventually("continuation started", || {
@@ -10798,6 +10813,7 @@ async fn restart_stale_sessions_does_not_wait_past_its_deadline_for_a_busy_actor
         goat2_host::engine::EngineEvent::ContinuationRequested {
             key: "dl-c".into(),
             text: "background work finished".into(),
+            trigger: None,
         },
     );
     eventually("continuation run started", || {

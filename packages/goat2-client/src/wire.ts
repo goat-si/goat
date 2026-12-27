@@ -158,6 +158,7 @@ const HOST_TYPE_FLAGS: Record<Exclude<HostFrame["type"], "phone_hello">, true> =
   thread_reset: true,
   thread_usage: true,
   prompt_suggestion: true,
+  thread_live_work: true,
   usage: true,
   vcs_branch_changed: true,
   checkpoint_restore: true,

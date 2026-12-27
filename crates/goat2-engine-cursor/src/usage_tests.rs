@@ -47,6 +47,119 @@ fn maps_windows_and_rejects_unsafe_backends() {
         assert!(backend(Some(url)).is_none());
     }
 }
+fn snapshot(value: serde_json::Value) -> ProviderUsageSnapshot {
+    match map_usage(&value, &target(PRODUCTION), "now") {
+        ProbeUsageUpdate::Snapshot(snapshot) => snapshot,
+        other => panic!("no snapshot: {other:?}"),
+    }
+}
+
+/// `GetCurrentPeriodUsage.spendLimitUsage`: amounts in cents, int64 fields as JSON text, and zero
+/// left out.
+#[test]
+fn on_demand_spend_becomes_credits() {
+    let credits = |spend: serde_json::Value| {
+        snapshot(serde_json::json!({
+            "planUsage": {"totalPercentUsed": 100}, "spendLimitUsage": spend
+        }))
+        .credits
+        .map(|c| (c.has_credits, c.unlimited, c.balance))
+    };
+    let some = |has, balance: &str| Some((has, false, Some(balance.to_owned())));
+    assert_eq!(
+        credits(serde_json::json!({
+            "individualLimit": 5000, "individualUsed": 1266, "individualRemaining": 3734,
+            "limitType": "user"
+        })),
+        some(true, "37.34")
+    );
+    // Used up: the zero remaining amount is not sent.
+    assert_eq!(
+        credits(serde_json::json!({"individualLimit": 5000, "individualUsed": 5000})),
+        some(false, "0.00")
+    );
+    // On-demand use is switched off.
+    assert_eq!(
+        credits(serde_json::json!({"individualLimit": 0})),
+        some(false, "0.00")
+    );
+    // The smallest remaining budget is the one that stops the account.
+    assert_eq!(
+        credits(serde_json::json!({
+            "individualLimit": 5000, "individualRemaining": 5000,
+            "pooledLimit": "100000", "pooledUsed": 99_000, "pooledRemaining": "1000",
+            "limitType": "team"
+        })),
+        some(true, "10.00")
+    );
+    // No limit named: how much is left is unknown, so nothing is claimed.
+    assert_eq!(credits(serde_json::json!({"individualUsed": 12})), None);
+    assert_eq!(
+        credits(serde_json::json!({"individualLimit": "many"})),
+        None
+    );
+    assert_eq!(credits(serde_json::Value::Null), None);
+}
+
+#[test]
+fn the_billing_cycle_length_names_the_window_kind() {
+    const DAY: i64 = 24 * 60 * 60 * 1000;
+    let start = 1_700_000_000_000_i64;
+    for (days, kind) in [
+        (1, UsageWindowKind::Session),
+        (7, UsageWindowKind::Weekly),
+        (14, UsageWindowKind::Other),
+        (28, UsageWindowKind::Monthly),
+        (31, UsageWindowKind::Monthly),
+    ] {
+        let window = snapshot(serde_json::json!({
+            "billingCycleStart": start.to_string(),
+            "billingCycleEnd": (start + days * DAY).to_string(),
+            "planUsage": {"totalPercentUsed": 10}
+        }))
+        .windows
+        .remove(0);
+        assert_eq!(window.kind, kind, "{days} days");
+        assert_eq!(window.window_duration_mins, Some(days as u64 * 24 * 60));
+    }
+    // Without both ends the plan's own period is monthly, as before.
+    let unknown = snapshot(serde_json::json!({"planUsage": {"totalPercentUsed": 10}}));
+    assert_eq!(unknown.windows[0].kind, UsageWindowKind::Monthly);
+    assert_eq!(unknown.windows[0].window_duration_mins, None);
+}
+
+/// A person signed in with Cursor's own browser login: GOAT holds no credential, so usage stays
+/// as it was, every time, without a request and without reading Cursor's token files.
+#[tokio::test]
+async fn a_cli_browser_login_never_reads_usage() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let home = tempfile::tempdir().unwrap();
+    let auth = serde_json::json!({"accessToken": "cli-token", "refreshToken": "cli-refresh"});
+    for folder in ["cursor", ".cursor", ".config/cursor"] {
+        std::fs::create_dir_all(home.path().join(folder)).unwrap();
+        std::fs::write(home.path().join(folder).join("auth.json"), auth.to_string()).unwrap();
+    }
+    let mut instance = target(&endpoint);
+    instance.home = Some(home.path().to_path_buf());
+    let env = &mut instance.launch.as_mut().unwrap().env;
+    env.insert("CURSOR_API_KEY".into(), String::new());
+    env.insert("CURSOR_AUTH_TOKEN".into(), String::new());
+    env.insert("HOME".into(), home.path().to_string_lossy().into_owned());
+    for _ in 0..3 {
+        assert_eq!(
+            read_usage_limits_with(&instance, Some(home.path()), "now", Duration::from_secs(5))
+                .await,
+            ProbeUsageUpdate::Unchanged
+        );
+    }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock,
+        "nothing was sent"
+    );
+}
 #[tokio::test]
 async fn exchanges_key_and_reads_dashboard() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

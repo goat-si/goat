@@ -256,6 +256,18 @@ async fn run_version_probe(
     })
 }
 
+/// The version `binary` answers, None when it answers none.
+pub(super) async fn version_of(binary: &Path, env: &BTreeMap<String, String>) -> Option<String> {
+    match run_version_probe(binary, env, VERSION_TIMEOUT).await {
+        Ok(VersionProbeOutput::Completed {
+            status,
+            stdout,
+            stderr,
+        }) if status.success() => version_from_streams(&stdout, &stderr),
+        _ => None,
+    }
+}
+
 /// Discovery is the only Pi launch that may be repeated. Its first request
 /// reads state, with no session, memory, MCP credentials or caller arguments.
 struct Discovery {
@@ -349,12 +361,13 @@ async fn connect(
 /// A real session can carry instructions in argv. OmO can send a command
 /// before get_state, and text generation can start with the user's prompt.
 /// Select once using a disposable, offline client when PATH is ambiguous.
+/// Returns the version the selected program answered, None when there was no choice to make.
 pub(super) async fn preflight(
     launch: &mut Launch,
     profile: PiProfile,
     instance: Option<&goat2_engine_api::LaunchSpec>,
     gate: Option<&dyn goat2_engine_api::SendGate>,
-) -> Result<(), EngineError> {
+) -> Result<Option<String>, EngineError> {
     let mut candidates = launch.cli_candidates().peekable();
     let Some(first) = candidates.next() else {
         return Err(EngineError::Unavailable(format!(
@@ -364,7 +377,7 @@ pub(super) async fn preflight(
     };
     if candidates.peek().is_none() {
         launch.program = first;
-        return Ok(());
+        return Ok(None);
     }
     // Do not start even a disposable client if the gate is already closed.
     // The caller takes a fresh permit for the real spawn, after this check.
@@ -397,7 +410,7 @@ pub(super) async fn preflight(
     selected.client.close_input().await;
     selected.child.shutdown().await;
     launch.program = selected.program;
-    Ok(())
+    Ok(selected.version)
 }
 
 /// The machine probe. Its lists come from `get_commands`; a failed command read lists only
@@ -472,6 +485,9 @@ fn inventory_probe(
     });
     let mut models = vec![default_model(profile)];
     models.extend(parsed);
+    if profile == PiProfile::Mhc {
+        models.iter_mut().for_each(drop_service_tier);
+    }
     ProviderProbeResult {
         slash_commands: None,
         skills: None,
@@ -678,6 +694,20 @@ fn default_model(profile: PiProfile) -> ServerProviderModel {
         supports_text_generation: None,
         capabilities: Some(model_capabilities(&Value::Null, None)),
     }
+}
+
+/// A session changes the tier with a command of GOAT's extension. mhc loads no extension and has no
+/// RPC command for it, so a tier shown there could not be applied.
+fn drop_service_tier(model: &mut ServerProviderModel) {
+    let Some(capabilities) = &mut model.capabilities else {
+        return;
+    };
+    if let Some(descriptors) = &mut capabilities.option_descriptors {
+        descriptors.retain(|descriptor| {
+            !matches!(descriptor, ProviderOptionDescriptor::Select { id, .. } if id == "serviceTier")
+        });
+    }
+    capabilities.supports_fast_mode = None;
 }
 
 /// Whether a listed model uses a Google API, by its API type and base URL.

@@ -3,12 +3,12 @@
 //! (`up --supervise` for the task), as Go's pen/internal/cli/service.go and service_task.go install them, under the same
 //! names (one service per node home, so Go and Rust never run one each on the same home).
 //!
-//! The opt-in (blueprint D6 for Phase 4): goat2-pen-rust installs a service, or replaces one that starts anything but
-//! this channel's goat2-pen-rust (a Go service), only with `GOAT_PEN_IMPL=rust`, the switch the host reads too. It
-//! never stops or removes a service it does not own, and never starts a node beside a Go service. A service it owns is
-//! managed as Go manages its own (`up` restarts it, `down` stops it, `leave` removes it). Rollback to Go:
-//! `goat2-pen-rust yield` (the daemon exits 0, so no service manager restarts it), then Go's `goat2-pen up`, which
-//! writes its own definition over this one; a default-path host does the same through its service refresh.
+//! goat2-pen-rust installs a service on its own (Phase 4c: Rust is the default, so no variable opts in to it), and an `up`
+//! that installs one replaces a definition that starts anything but this channel's goat2-pen-rust (a Go service). It never
+//! drives, stops or starts a node beside a running Go daemon: `up` refuses while one answers, so a person stops it first
+//! (Go's `goat2-pen down`). `down` and `leave` touch only a service it owns. Rollback to Go: `goat2-pen-rust yield` (the daemon
+//! exits 0, so no service manager restarts it), then Go's `goat2-pen up`, which writes its own definition over this one; a
+//! default-path host does the same through its service refresh.
 //!
 //! Every effect goes through [Sys], so the tests drive the systemd, launchd and task paths with a fake system on any OS.
 
@@ -39,10 +39,6 @@ pub(super) use task::{
     note_refused, run_supervised, start_request_of, task_turn, task_turn_applies,
 };
 pub(super) use templates::Owner;
-
-/// The variable that opts this host into the Rust implementation (blueprint D1), read here as the opt-in for
-/// installing or replacing an OS service.
-pub(super) const PEN_IMPL_ENV: &str = "GOAT_PEN_IMPL";
 
 /// `readyTimeout`: how long `up` waits for a started daemon or service to answer.
 pub(super) const READY_TIMEOUT: Duration = Duration::from_secs(20);
@@ -170,11 +166,6 @@ pub(super) fn service_mode(sys: &dyn Sys, ch: ChannelTag, no_service: bool) -> M
     }
 }
 
-/// Whether this process carries the opt-in: `GOAT_PEN_IMPL=rust` exactly (the host switch's value).
-pub(super) fn opted_in(sys: &dyn Sys) -> bool {
-    sys.env(PEN_IMPL_ENV).as_deref() == Some("rust")
-}
-
 /// An installed service definition and whose it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Installed {
@@ -246,56 +237,22 @@ pub(super) fn installed(sys: &dyn Sys, ch: ChannelTag, home_dir: &Path) -> Optio
     }
 }
 
-/// What `up` may do about services before it changes anything.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Guard {
-    Proceed,
-    /// Refused with this exit code and text (`pen: <text>` on stderr).
-    Refuse(i32, String),
-}
-
-/// The opt-in rules for an `up` that would start the node in the background in `mode`, with `installed` on this machine.
-pub(super) fn up_guard(mode: Mode, installed: Option<&Installed>, opted_in: bool) -> Guard {
+/// Whether a background start in `mode` may go on with `installed` on this machine; else why not. A start with a service
+/// replaces whatever definition is installed. One without (`--no-service`, no service manager) would leave another program's
+/// service in place, which starts its own daemon on this node again.
+pub(super) fn up_guard(mode: Mode, installed: Option<&Installed>) -> Result<(), String> {
     match installed {
-        Some(svc) if svc.owner == Owner::Go => {
-            let program = svc
-                .program
-                .as_deref()
-                .unwrap_or("a program this build cannot read");
-            let what = format!(
-                "the installed {} service {} starts {} (not goat2-pen-rust)",
-                svc.mode.as_str(),
-                svc.name,
-                crate::pq_flag::quote(program)
-            );
-            if !opted_in {
-                Guard::Refuse(
-                    1,
-                    format!(
-                        "{what}; goat2-pen-rust leaves it as it is. To switch this node to goat2-pen-rust, stop it (goat2-pen down) and run {PEN_IMPL_ENV}=rust goat2-pen-rust up, which replaces it"
-                    ),
-                )
-            } else if mode == Mode::None {
-                Guard::Refuse(
-                    1,
-                    format!(
-                        "{what} and would start it on this node again; run {PEN_IMPL_ENV}=rust goat2-pen-rust up without --no-service to replace it"
-                    ),
-                )
-            } else {
-                Guard::Proceed
-            }
-        }
-        // goat2-pen-rust's own service, or none with no service wanted: nothing of another implementation changes
-        Some(_) => Guard::Proceed,
-        None if mode == Mode::None || opted_in => Guard::Proceed,
-        None => Guard::Refuse(
-            2,
-            format!(
-                "goat2-pen-rust installs an OS service ({}) only when this node is opted in to the Rust implementation: run {PEN_IMPL_ENV}=rust goat2-pen-rust up, or goat2-pen-rust up --no-service for a node without one",
-                mode.as_str()
-            ),
-        ),
+        Some(svc) if svc.owner == Owner::Go && mode == Mode::None => Err(format!(
+            "the installed {} service {} starts {} (not goat2-pen-rust) and would start it on this node again; run goat2-pen-rust up without --no-service to replace it",
+            svc.mode.as_str(),
+            svc.name,
+            crate::pq_flag::quote(
+                svc.program
+                    .as_deref()
+                    .unwrap_or("a program this build cannot read")
+            )
+        )),
+        _ => Ok(()),
     }
 }
 

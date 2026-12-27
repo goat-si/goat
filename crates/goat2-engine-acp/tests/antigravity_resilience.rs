@@ -842,3 +842,119 @@ async fn quota_exhausted_emits_usage_limited_without_restarting_process() {
     );
     handle.session.shutdown().await;
 }
+
+/// What agy 1.6.4 answers when the account's quota ends (#7517).
+const QUOTA_NOTICE: &str = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h53m16s.";
+
+fn said(message_id: &str, text: &str) -> Value {
+    json!({"update": {"sessionUpdate": "agent_message_chunk", "messageId": message_id, "content": {"type": "text", "text": text}}})
+}
+
+/// The end of a prompt that sends `updates` and then answers with `end_turn`.
+async fn ended_normally(updates: &[Value]) -> (TurnOutcome, Vec<EngineEvent>) {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("w");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut steps = updates.to_vec();
+    steps.push(json!({"respond": {"stopReason": "end_turn"}}));
+    let script = write_script(dir.path(), &steps);
+    let t = target(
+        &dir.path().join("log.jsonl"),
+        &[
+            ("GOAT_ACP_SESSION_ID", SESSION_ID),
+            ("GOAT_ACP_SCRIPT", script.to_str().unwrap()),
+        ],
+    );
+    let mut handle = factory(Antigravity::default())
+        .start(spec(&cwd, &t))
+        .await
+        .expect("start");
+    accepted(&handle, "run").await;
+    let mut events = Vec::new();
+    let outcome = until_finished(
+        &mut handle,
+        &mut events,
+        Duration::from_secs(20),
+        "the prompt ends",
+    )
+    .await;
+    handle.session.shutdown().await;
+    (outcome, events)
+}
+
+#[tokio::test]
+async fn a_quota_notice_as_the_answer_is_a_usage_limit_with_its_reset() {
+    let tool = json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "call_1", "title": "ls", "kind": "execute", "status": "completed"}});
+    for updates in [
+        vec![said("step-1", QUOTA_NOTICE)],
+        // The notice can arrive in pieces, after work, or right after other text.
+        vec![
+            said("step-1", "I will look at the files."),
+            tool,
+            said("step-2", "⚠ Individual quota reached. Please upgrade your "),
+            said(
+                "step-2",
+                "subscription to increase your limits. Resets in 2h53m16s.",
+            ),
+        ],
+        vec![
+            said("step-1", "I will look at the files."),
+            said("step-2", QUOTA_NOTICE),
+        ],
+    ] {
+        let wait = 1000 * (2 * 3600 + 53 * 60 + 16);
+        let earliest = goat2_engine_api::now_ms() + wait;
+        let (outcome, events) = ended_normally(&updates).await;
+        let latest = goat2_engine_api::now_ms() + wait;
+        assert!(
+            matches!(&outcome, TurnOutcome::Failed { reason } if reason.contains("quota")),
+            "{outcome:?}"
+        );
+        let limits: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::UsageLimited { reset_at, .. } => Some(reset_at.clone()),
+                _ => None,
+            })
+            .collect();
+        let [Some(reset_at)] = limits.as_slice() else {
+            panic!("one limit with a reset: {events:#?}");
+        };
+        let reset_ms = goat2_engine_api::parse_rfc3339_ms(reset_at).unwrap();
+        assert!((earliest..=latest).contains(&reset_ms), "{reset_at}");
+        let signals: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                EngineEvent::AccountSignal { signal } => Some((signal.code, signal.reset_at_ms)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            signals,
+            [(
+                Some(goat2_engine_api::AccountErrorCode::UsageLimit),
+                Some(reset_ms)
+            )]
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_quotes_the_quota_notice_stays_completed() {
+    for text in [
+        format!("The log ends with this line:\n\n{QUOTA_NOTICE}"),
+        format!("{QUOTA_NOTICE}\n\nThat is the message agy shows when the quota ends."),
+        format!("`{QUOTA_NOTICE}`"),
+        "Individual quota reached. is the text to search for.".to_owned(),
+    ] {
+        let (outcome, events) = ended_normally(&[said("step-1", &text)]).await;
+        assert_eq!(outcome, TurnOutcome::Done, "{text}");
+        assert!(
+            !events.iter().any(|e| matches!(
+                e,
+                EngineEvent::UsageLimited { .. } | EngineEvent::AccountSignal { .. }
+            )),
+            "{text}: {events:#?}"
+        );
+    }
+}

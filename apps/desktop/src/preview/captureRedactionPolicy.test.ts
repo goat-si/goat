@@ -44,6 +44,18 @@ const decisionFor = async (mode: CaptureRedactionMode, origin: string) => {
   return applied(cdp).at(-1);
 };
 
+/** The page has more text than a capture reads: what is past the limit is not in its answer. */
+const overflowing = (cdp: ReturnType<typeof makeFakeCdp>): ReturnType<typeof makeFakeCdp> => {
+  const answer = cdp.debuggee.sendCommand;
+  const sendCommand = async (method: string, params?: Record<string, unknown>, sessionId?: string): Promise<unknown> => {
+    const reply = await answer(method, params, sessionId);
+    if (method !== "Runtime.evaluate" || !String(params?.["expression"]).includes("].collect(")) return reply;
+    const { result } = reply as { result: { value: object } };
+    return { result: { value: { ...result.value, overflow: true } } };
+  };
+  return { ...cdp, debuggee: { ...cdp.debuggee, sendCommand } } as unknown as ReturnType<typeof makeFakeCdp>;
+};
+
 describe("screenshots", () => {
   it("all screens local pages too, skip-localhost shows only those", async () => {
     assert.deepEqual(await decisionFor("all", LOCAL), HIDDEN);
@@ -129,6 +141,29 @@ describe("screenshots", () => {
     }
   });
 
+  it("a page with more text than is read is screened once GOAT filled a value anywhere", async () => {
+    for (const mode of ["skip-localhost", "off"] as const) {
+      const { fence, exemption } = setting(mode);
+      fence.beginFill("other", "other", PAY, [VALUE]);
+      const cdp = overflowing(makeFakeCdp({ frames: [secretPage(LOCAL)] }));
+      const redaction = await capture(cdp, exemption);
+      assert.deepEqual(applied(cdp), [{ ...HIDDEN, maskAllText: true }], mode);
+      assert.equal(redaction.sensitive(), true);
+      await redaction.cleanup();
+    }
+  });
+
+  it("a page with more text than is read is shown while nothing was filled, and void once a value is", async () => {
+    const { fence, exemption } = setting("skip-localhost");
+    const cdp = overflowing(makeFakeCdp({ frames: [secretPage(LOCAL)] }));
+    const redaction = await capture(cdp, exemption);
+    assert.deepEqual(applied(cdp), [SHOWN]);
+    await redaction.verify();
+    fence.beginFill("other", "other", PAY, [VALUE]);
+    await assert.rejects(redaction.verify(), PreviewCaptureRedactionError);
+    await redaction.cleanup();
+  });
+
   it("a fill that starts during a capture voids it", async () => {
     for (const mode of ["skip-localhost", "off"] as const) {
       const { fence, exemption } = setting(mode);
@@ -206,6 +241,24 @@ describe("filled values", () => {
 });
 
 describe("recordings", () => {
+  it("screen a page with more text than is read from the moment GOAT filled a value", async () => {
+    for (const mode of ["skip-localhost", "off"] as const) {
+      const cdp = overflowing(makeFakeCdp({ frames: [secretPage(LOCAL)] }));
+      const { fence, exemption } = setting(mode);
+      const recording = await prepareRecordingRedaction({
+        debuggee: cdp.debuggee, tabId: TAB, webContentsId: 42, log: () => undefined, timers: makeClock(), token: "t0", exemption,
+        onPrivate: () => undefined,
+        getFilledSecrets: () => fence.allFilledSecrets(),
+        subscribeFilledSecrets: (listener) => fence.onSecretsChanged(listener),
+      });
+      assert.deepEqual(applied(cdp).at(-1), SHOWN, mode);
+      fence.beginFill("other", "other", PAY, [VALUE]);
+      await flush(200);
+      assert.deepEqual(applied(cdp).at(-1), { ...HIDDEN, maskAllText: true }, mode);
+      await recording.cleanup();
+    }
+  });
+
   it("go private in the same turn a stricter setting arrives", async () => {
     const cdp = makeFakeCdp({ frames: [secretPage("https://example.com")] });
     const fence = createSecretFence();

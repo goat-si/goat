@@ -42,6 +42,21 @@ final class Build28BotFeedFoldingTests: XCTestCase {
         XCTAssertEqual(shown, [["p1", "p2"], ["w1", "w2"], ["p3", "p4", "p5"]])
     }
 
+    /// One worker that reports again is still one piece of work, and its open report stays open.
+    func testResultsOfOneWorkAreOneLine() async {
+        func result(_ id: String, _ thread: String?, _ outcome: GoatBotWorkResult.Outcome = .completed) -> GoatBotChatRow {
+            row(id, 0, .workResult(GoatBotWorkResult(source: .worker, title: thread ?? id, outcome: outcome, report: id, threadID: thread, machineID: nil)))
+        }
+        let half = result("half", "thr_a"), failed = result("failed", "thr_b", .failed), whole = result("whole", "thr_a"), loose = result("loose", nil)
+        XCTAssertEqual(GoatBotWorkResultsView.works([half, failed, whole, loose]).map { $0.map(\.id) }, [["half", "whole"], ["failed"], ["loose"]])
+
+        let model = await openChat([half, whole])
+        model.toggleWork([half])
+        XCTAssertTrue(model.isWorkOpen([half, whole]))
+        model.toggleWork([half, whole])
+        XCTAssertFalse(model.isWorkOpen([half, whole]))
+    }
+
     /// Find asks the index where a row is, so the index has to know the rows that a fold took in.
     func testTheRowIndexKnowsEveryFoldedRow() {
         let model = GoatBotFullViewModel(service: PreviewGoatBotFullService())

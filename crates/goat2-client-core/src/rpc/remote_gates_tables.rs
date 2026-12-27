@@ -478,6 +478,7 @@ pub const CLIENT_FRAME_LOCAL_ONLY: &[&str] = &[
     "pong",
     "pool_primary_set",
     "proactive_action",
+    "provider_consume_reset_credit",
     "purge_delete_receipt",
     "push_seal_key",
     "read_appearance",

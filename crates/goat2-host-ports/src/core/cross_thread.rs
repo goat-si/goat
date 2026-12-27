@@ -327,6 +327,7 @@ mod tests {
             starts_run: true,
             model_override: None,
             quoted_message: None,
+            trigger: None,
         }
     }
 

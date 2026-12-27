@@ -36,6 +36,8 @@ export interface PoolMainReader {
   readonly snapshot: () => PoolSnapshot;
   /** Reads the roster again now (a change made on the Hub from here); a read in flight reads once more after it. */
   readonly refresh: () => void;
+  /** True while a verified Hub roster read is in flight. */
+  readonly refreshing: () => boolean;
   /** The last host status named a Hub (a route, ready or not): "waiting" then means its roster is not verified yet. */
   readonly pooled: () => boolean;
 }
@@ -187,12 +189,13 @@ export function createPoolMainReader(client: PoolClient): PoolMainReader {
       if (inFlight) changedDuringRead = true;
       else read();
     },
+    refreshing: () => inFlight,
     pooled: () => pooled,
   };
 }
 
 const readers = new WeakMap<object, PoolMainReader>();
-const NO_READER: PoolMainReader = { subscribe: () => () => {}, get: () => null, snapshot: () => null, refresh: () => {}, pooled: () => false };
+const NO_READER: PoolMainReader = { subscribe: () => () => {}, get: () => null, snapshot: () => null, refresh: () => {}, refreshing: () => false, pooled: () => false };
 
 export function poolMainReaderFor(client: Partial<PoolClient>): PoolMainReader {
   if (typeof client.watchHostStatus !== "function" || typeof client.command !== "function") return NO_READER;

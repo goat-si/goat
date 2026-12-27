@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// How often background work is looked at again while no run holds the machine awake.
+const BACKGROUND_WORK_RECHECK: Duration = Duration::from_secs(2);
+
 impl Host {
     /// Current Dev-to-Nightly/Release import availability and one-time prompt state.
     pub fn dev_import_status(&self) -> Option<goat2_contracts::DevImportStatus> {
@@ -80,9 +83,78 @@ impl Host {
         Ok(())
     }
 
-    /// Admitted runs include parked runs: they remain running in v1's activity projection.
+    /// The work that keeps this machine awake: admitted runs (parked ones too: they remain running
+    /// in v1's activity projection) and threads whose engine works on after its run, on a native
+    /// subagent or a background command.
     pub fn watch_active_runs(&self) -> tokio::sync::watch::Receiver<usize> {
-        self.inner.sched.watch_active()
+        let mut runs = self.inner.sched.watch_active();
+        let now = *runs.borrow_and_update();
+        let (active, receiver) = tokio::sync::watch::channel(self.active_work(now));
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return receiver;
+        };
+        let host = self.downgrade();
+        runtime.spawn(async move {
+            loop {
+                // Nothing announces that background work ended. It needs an engine session, and a
+                // session starts only with a run, so without one there is no timer.
+                let look_again = {
+                    let Some(host) = host.upgrade() else {
+                        break;
+                    };
+                    *runs.borrow() == 0 && !host.inner.sessions.lock().expect("sessions").is_empty()
+                };
+                tokio::select! {
+                    // The reader is gone (most read once).
+                    () = active.closed() => break,
+                    changed = runs.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                    }
+                    () = tokio::time::sleep(BACKGROUND_WORK_RECHECK), if look_again => {}
+                }
+                let Some(host) = host.upgrade() else {
+                    break;
+                };
+                let now = host.active_work(*runs.borrow_and_update());
+                active.send_if_modified(|count| std::mem::replace(count, now) != now);
+            }
+        });
+        receiver
+    }
+
+    /// `runs` plus the threads with background work and no run of their own.
+    fn active_work(&self, runs: usize) -> usize {
+        let sessions: Vec<_> = self
+            .inner
+            .sessions
+            .lock()
+            .expect("sessions")
+            .iter()
+            .map(|(id, (_, session))| (id.clone(), session.clone()))
+            .collect();
+        let mut background: HashSet<ThreadId> = sessions
+            .into_iter()
+            .filter(|(_, session)| session.has_pending_background_work())
+            .map(|(id, _)| id)
+            .collect();
+        let runtime = self.inner.runtime.lock().expect("runtime");
+        background.extend(
+            runtime
+                .iter()
+                .filter(|(_, rt)| rt.live_subagents > 0)
+                .map(|(id, _)| id.clone()),
+        );
+        if runs > 0 {
+            // An engine is busy during its own run too, which is counted already.
+            background.retain(|id| {
+                !runtime
+                    .get(id)
+                    .is_some_and(|rt| rt.busy || rt.active_run.is_some())
+            });
+        }
+        runs + background.len()
     }
 
     /// PRD providers P9 (`restart_provider_sessions`): stop every live engine session of
@@ -301,3 +373,7 @@ impl Host {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "host_maintenance_tests.rs"]
+mod tests;

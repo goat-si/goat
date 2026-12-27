@@ -325,12 +325,15 @@ pub(super) fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent
             status,
             title,
             progress,
+            ..
         } => EngineEvent::SubagentUpdate {
             turn_id,
             subagent_id,
             status,
             title: title.map(text),
             progress: progress.map(text),
+            // Codex reports none, so none passes here unredacted.
+            detail: None,
         },
         EngineEvent::SteerUpdated {
             turn_id,
@@ -352,8 +355,12 @@ pub(super) fn redact_event(redact: &Redactor, event: EngineEvent) -> EngineEvent
                 other => other,
             },
         },
-        EngineEvent::ContinuationRequested { key, text: t } => {
-            EngineEvent::ContinuationRequested { key, text: text(t) }
+        EngineEvent::ContinuationRequested { key, text: t, .. } => {
+            EngineEvent::ContinuationRequested {
+                key,
+                text: text(t),
+                trigger: None,
+            }
         }
         // Fixed capability label + bool: no private home or secret material.
         EngineEvent::NativeCodeModeDetected {

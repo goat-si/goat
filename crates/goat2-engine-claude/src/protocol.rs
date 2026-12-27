@@ -163,6 +163,17 @@ pub fn stop_task_request(task_id: &str) -> Value {
     json!({"subtype": "stop_task", "task_id": task_id})
 }
 
+/// `control_request` body for `get_task_output` (public Claude SDK `0.3.358`).
+pub fn get_task_output_request(task_id: &str) -> Value {
+    json!({"subtype": "get_task_output", "task_id": task_id})
+}
+
+/// `control_request` body for `apply_flag_settings` (Agent SDK `Query.applyFlagSettings`): merges
+/// `settings` into the flag layer of the live session; null clears a key.
+pub fn apply_flag_settings_request(settings: Map<String, Value>) -> Value {
+    json!({"subtype": "apply_flag_settings", "settings": settings})
+}
+
 /// Non-chat `control_request` body for `rewind_files` (public Claude `2.1.337` / SDK `0.3.337`).
 pub fn rewind_files_request(user_message_id: &str, dry_run: Option<bool>) -> Value {
     let mut map = Map::new();

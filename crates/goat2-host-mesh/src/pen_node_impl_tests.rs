@@ -359,3 +359,28 @@ async fn row1_rust_without_its_executable_keeps_pen_off() {
         .await;
     assert_eq!(snap.pen_impl.unwrap().ignored.as_deref(), Some("Rust"));
 }
+
+#[test]
+fn only_this_channels_go_program_may_be_ended_for_a_rust_node() {
+    for (image, release, dev) in [
+        (
+            r"C:\Users\jun\AppData\Local\GOAT\goat2-pen.exe",
+            true,
+            false,
+        ),
+        (r"C:\g\GOAT2-PEN.EXE", true, false),
+        (r"C:\g\goat2-dev-pen.exe", false, true),
+        (r"C:\g\goat2-pen-rust.exe", false, false),
+        (r"C:\goat2-pen.exe\other.exe", false, false),
+        (r"C:\g\goat2-pen", false, false),
+        ("", false, false),
+    ] {
+        let image = Path::new(image);
+        assert_eq!(
+            is_go_program(PenChannel::Release, image),
+            release,
+            "{image:?}"
+        );
+        assert_eq!(is_go_program(PenChannel::Dev, image), dev, "{image:?}");
+    }
+}

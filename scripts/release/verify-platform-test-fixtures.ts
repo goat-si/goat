@@ -5,7 +5,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
-  GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, GOAT2_SERVER_HELPERS, serverSandboxRelPaths, cliArchiveStem, desktopPackageFileName,
+  GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, GOAT2_SERVER_HELPERS, serverSandboxRelPaths, legacyNodeStandInRelPath, cliArchiveStem, desktopPackageFileName,
   type CommandResult, type CommandRunner, type CrossArch, type CrossPlatform,
 } from "./release-types.ts";
 import { buildMinimalElfBuffer, buildMinimalPeBuffer } from "./verify-binary-format.ts";
@@ -42,7 +42,10 @@ export function createMockPlatformRunner(params: {
   readonly winZipLines?: readonly string[];
   readonly omitServerPieces?: readonly string[];
   readonly serverKeyPem?: string;
-  readonly nodeVersionStdout?: string;
+  /** Exit code of the retired Node's stand-in for --version (default 0). */
+  readonly nodeStandInExitCode?: number;
+  /** Bytes at the stand-in's path (default: this archive's goat2-screen-cell). */
+  readonly nodeStandInBytes?: Buffer;
   readonly penVersionStdout?: string;
   /** What goat2-pen-rust version prints (default: this release's `pen <version>`). */
   readonly penRustVersionStdout?: string;
@@ -56,7 +59,7 @@ export function createMockPlatformRunner(params: {
 
   return async (program, args, options): Promise<CommandResult> => {
     if ((program.endsWith("/node/bin/node") || program.endsWith("node.exe")) && args[0] === "--version") {
-      return { exitCode: 0, stdout: params.nodeVersionStdout ?? "v26.12.1\n", stderr: "" };
+      return { exitCode: params.nodeStandInExitCode ?? 0, stdout: "goat2-screen-cell 1.0.0\n", stderr: "" };
     }
     if ((program.endsWith("/goat2-pen") || program.endsWith("goat2-pen.exe")) && args[0] === "version") return { exitCode: 0, stdout: params.penVersionStdout ?? `pen ${params.version}\n`, stderr: "" };
     if ((program.endsWith("/goat2-pen-rust") || program.endsWith("goat2-pen-rust.exe")) && args[0] === "version") return { exitCode: 0, stdout: params.penRustVersionStdout ?? `pen ${params.version}\n`, stderr: "" };
@@ -125,6 +128,7 @@ export function createMockPlatformRunner(params: {
         JSON.stringify({ schemaVersion: 1, version: params.version, channel: params.channel, commit: params.sha, platform: params.platform, arch: params.arch, binaries: manifestBins }),
       );
       await seedServerPieces(rootDir, params.platform, params.arch, serverExeBytes, params.serverKeyPem ?? params.pubKeyPem ?? SERVER_ONLY_KEY_PEM, params.omitServerPieces);
+      if (params.nodeStandInBytes !== undefined) await writeFile(join(rootDir, legacyNodeStandInRelPath(params.platform)), params.nodeStandInBytes, { mode: 0o755 });
       return { exitCode: 0, stdout: "", stderr: "" };
     }
     if (program === "pwsh" && args.some((a) => a.includes("ZipFile"))) {
@@ -151,6 +155,7 @@ export function createMockPlatformRunner(params: {
         JSON.stringify({ schemaVersion: 1, version: params.version, channel: params.channel, commit: params.sha, platform: params.platform, arch: params.arch, binaries: manifestBins }),
       );
       await seedServerPieces(rootDir, params.platform, params.arch, serverExeBytes, params.serverKeyPem ?? params.pubKeyPem ?? SERVER_ONLY_KEY_PEM, params.omitServerPieces);
+      if (params.nodeStandInBytes !== undefined) await writeFile(join(rootDir, legacyNodeStandInRelPath(params.platform)), params.nodeStandInBytes, { mode: 0o755 });
       return { exitCode: 0, stdout: "", stderr: "" };
     }
     return { exitCode: 0, stdout: "ok", stderr: "" };

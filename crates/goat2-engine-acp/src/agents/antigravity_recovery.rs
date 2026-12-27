@@ -13,6 +13,7 @@
 //! - [`AntigravityMidTurnFailure::AbandonedToolTurn`] and
 //!   [`AntigravityMidTurnFailure::ContextOverflow`]: a history the model refuses for good ([history]).
 
+pub(crate) mod answer;
 pub(crate) mod history;
 
 use std::collections::{HashSet, VecDeque};

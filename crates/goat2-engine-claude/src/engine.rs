@@ -24,8 +24,8 @@
 //!   (`ClaudeAdapterV2.ts:8241-8520`, `ClaudeApproval.ts`).
 //! - result status and failure text: `ClaudeResultFailure.ts`; sign-in failures as
 //!   `claudeSignedOutMessage` (`provider/Drivers/ClaudeHome.ts:131-140`).
-//! - model and runtime mode: a model change uses `set_model` on the live process; a runtime mode
-//!   change reopens the session with `--resume` (v1 keys the query on its permission policy,
+//! - model and runtime mode: a model change uses `set_model` on the live process, and effort, fast
+//!   mode and ultracode use `apply_flag_settings` where the CLI has it; a runtime mode change reopens the session with `--resume` (v1 keys the query on its permission policy,
 //!   `claudeRuntimeQueryPolicyKey`, and declares no runtime-mode switch in session).
 //! - P0-01.8 (GOAT 1 #3973), the host's send gate: the session's instructions (with frozen
 //!   `<goat_memory>`) reach Claude only in the stdin `initialize` request, at the first start and
@@ -72,21 +72,36 @@ use crate::protocol::{self, Inbound};
 use crate::usage::{self, UsageSample};
 use crate::util;
 
+/// Why a change that needs a new process is refused while a workflow runs in this one.
+const WORKFLOW_BLOCKS_REOPEN: &str = "Claude is still running a workflow, and this model or setting change needs a restart that would end it. Wait for the workflow to finish, or stop it, then send the message again.";
+
 /// v1 `ClaudeBackgroundWorkBlocksQueryReplacementError` message (ClaudeQueryRunnerErrors.ts:66).
 const BACKGROUND_WORK_BLOCKS_REOPEN: &str = "Claude is still running background agents or commands, and this model or setting change would end them. Wait for them to finish, or press Stop, then send the message again.";
 
 pub(crate) mod account_files;
+mod cli_facts;
+mod contained_file;
 mod empty_reply;
 mod factory;
+mod flag_settings;
 mod io;
 mod requests;
 mod results;
 mod scheduled_tasks;
+mod session_controls;
 mod subagent_trace;
 mod ui_request;
 #[cfg(test)]
 mod ui_request_tests;
+mod workflow_contract;
+mod workflow_detail;
+mod workflow_events;
+mod workflow_model;
+mod workflow_progress;
+mod workflow_transcript;
+mod workflows;
 
+pub use cli_facts::ClaudeCliFacts;
 use factory::*;
 pub use factory::{
     AttachmentResolver, AttachmentsDir, ClaudeEngineFactory, ClaudeEngineOptions, FrameHook,
@@ -98,8 +113,13 @@ use requests::*;
 pub use results::signed_out_message;
 use results::*;
 use scheduled_tasks::ScheduledTasks;
+pub use session_controls::TaskOutput;
 use subagent_trace::*;
 use ui_request::*;
+pub use workflow_model::{
+    WorkflowAgent, WorkflowAgentState, WorkflowPhaseCounts, WorkflowSnapshot,
+};
+use workflows::LiveWorkflow;
 
 /// v1 `ProviderDriverKind` slug for Claude.
 pub const DRIVER: &str = "claudeAgent";
@@ -165,6 +185,16 @@ struct ToolCall {
     /// Set once the call went out as a running item (`ItemStarted`): its ordinal and start time,
     /// which the completion keeps.
     started: Option<(u32, String)>,
+}
+
+impl ToolCall {
+    /// The finished item keeps the place and start time of its running one.
+    fn keep_start(&self, item: &mut TurnItem) {
+        if let Some((ordinal, started_at)) = &self.started {
+            item.ordinal = *ordinal;
+            item.started_at = Some(started_at.clone());
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -290,6 +320,9 @@ struct State {
     pinned_mode: Option<PermissionMode>,
     turn: Option<Turn>,
     pending: HashMap<String, Pending>,
+    /// Pending requests opened outside a turn ([EngineEvent::SessionRequestOpened]): the end of a
+    /// turn leaves them open.
+    session_requests: BTreeSet<String>,
     /// Steer acknowledgements waiting for `command_lifecycle`.
     steer_waiters: HashMap<String, oneshot::Sender<Result<(), String>>>,
     /// Whether this CLI reports `command_lifecycle`; without it every steer is declined.
@@ -306,8 +339,35 @@ struct State {
     /// Subagent tasks Claude started and has not finished, by task id, whatever order the launch
     /// acknowledgement, root result and notification arrive in (v1 sessionSubagentsByTaskId).
     live_subagent_tasks: std::collections::BTreeSet<String>,
+    /// Those of them that run in the background, known before the launch is acknowledged.
+    background_agent_tasks: std::collections::BTreeSet<String>,
     /// Subagent tasks already finished; a late task_started for one does not revive it.
     finished_subagent_tasks: std::collections::BTreeSet<String>,
+    /// Workflow runs alive in this process, by task id.
+    active_workflows: BTreeMap<String, LiveWorkflow>,
+    /// The last ended runs, oldest first, for their members, transcripts and resume handles.
+    finished_workflows: VecDeque<LiveWorkflow>,
+    /// Commands started inside a workflow, with the runs that may own each.
+    workflow_commands: BTreeMap<String, BTreeSet<String>>,
+    /// Tasks the user asked to stop and that have not ended yet.
+    user_stopped_tasks: BTreeSet<String>,
+    /// A run ended and Claude has not started its own turn on it yet.
+    wake_lease: Option<tokio::time::Instant>,
+    /// The work that ended last, which a turn of Claude's own until then answers.
+    wake_trigger: Option<(tokio::time::Instant, goat2_contracts::ContinuationTrigger)>,
+    /// This CLI refused `apply_flag_settings` as unknown.
+    flag_settings_unsupported: bool,
+    /// A model or permission mode change got no answer while a workflow kept the process.
+    controls_unconfirmed: bool,
+    /// `apply_flag_settings` got no answer: the live options may not be the recorded ones.
+    flags_unconfirmed: bool,
+    /// A task states the recorded settings again ([Inner::restate_soon]).
+    restating: bool,
+    /// When the session looks for overdue workflow reports next.
+    report_watch: Option<tokio::time::Instant>,
+    /// Ends of tasks Claude has not introduced yet, oldest first.
+    early_ends: VecDeque<(String, Value)>,
+    cli_facts: ClaudeCliFacts,
     /// Bounded live activity traces per Claude native subagent (`tool_use_id`), used for
     /// `read_subagent_detail` and duration/model projection.
     subagent_traces: HashMap<String, SubagentTrace>,
@@ -396,6 +456,8 @@ struct Inner {
     /// Held for the whole of an interrupt and of a turn start, so no turn starts on a process an
     /// interrupt is closing.
     stop_gate: tokio::sync::Mutex<()>,
+    /// Woken by an interrupt that waits for `stop_gate`.
+    stop_asked: Notify,
     generation: AtomicU64,
     next_request: AtomicU64,
     pgid: AtomicU32,
@@ -404,177 +466,6 @@ struct Inner {
 /// A started Claude session (one thread).
 pub struct ClaudeSession {
     inner: Arc<Inner>,
-}
-
-impl ClaudeSession {
-    /// Prompt-cache miss telemetry records observed in this Claude session (bounded ring buffer,
-    /// deduplicated by non-empty `message_id`).
-    pub fn cache_miss_telemetry(&self) -> Vec<crate::usage::CacheMissTelemetry> {
-        let state = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
-        state.cache_misses.iter().cloned().collect()
-    }
-
-    /// Whether this live Claude process still has background commands, async subagents, live
-    /// subagent tasks, or a held wake turn running inside it.
-    pub fn has_pending_background_work(&self) -> bool {
-        self.inner.has_pending_background_work()
-    }
-
-    /// Claude's background commands and subagents are bound to the CLI process lifetime and die
-    /// when the process exits (`#49438` parity).
-    pub fn background_tasks_end_with_process(&self) -> bool {
-        true
-    }
-
-    /// `#49438` parity: idle cleanup must keep a Claude session pinned while process-bound
-    /// background work is still running, even past the 4-hour `max_idle_pin` cap, because closing
-    /// the process would kill work that ends with it.
-    pub fn should_defer_idle_cleanup(
-        &self,
-        idle_pin_elapsed: Duration,
-        max_idle_pin: Duration,
-    ) -> bool {
-        if !self.has_pending_background_work() {
-            return false;
-        }
-        self.background_tasks_end_with_process() || idle_pin_elapsed < max_idle_pin
-    }
-
-    /// Non-chat `control_request` (`stop_task`, public Claude `2.1.337` / SDK `0.3.337`):
-    /// stops a running background task by `task_id` without injecting a chat message.
-    pub async fn stop_task(&self, task_id: &str) -> Result<Value, EngineError> {
-        let task_id = task_id.trim();
-        if task_id.is_empty() {
-            return Err(EngineError::Unavailable("task_id must not be empty".into()));
-        }
-        let response = self
-            .inner
-            .control(
-                protocol::stop_task_request(task_id),
-                self.inner.options.control_timeout,
-            )
-            .await
-            .map_err(EngineError::Transport)?;
-        Ok(self.inner.redact_control_response(response))
-    }
-
-    /// Non-chat `control_request` (`rewind_files`, public Claude `2.1.337` / SDK `0.3.337`):
-    /// rewinds workspace files to the checkpoint at `user_message_id` (optionally `dry_run`).
-    ///
-    /// Claude's rewind leaves its own auto-memory files alone (they live outside the workspace), so
-    /// the auto-memory writes of the rewound turns (the one `user_message_id` started and every
-    /// later one) are undone here once Claude accepted the rewind ([crate::auto_memory]); with
-    /// `dry_run` they are only counted. The answer carries the counts as `goatAutoMemory` when the
-    /// session traced that turn.
-    pub async fn rewind_files(
-        &self,
-        user_message_id: &str,
-        dry_run: Option<bool>,
-    ) -> Result<Value, EngineError> {
-        let user_message_id = user_message_id.trim();
-        if user_message_id.is_empty() {
-            return Err(EngineError::Unavailable(
-                "user_message_id must not be empty".into(),
-            ));
-        }
-        let response = self
-            .inner
-            .control(
-                protocol::rewind_files_request(user_message_id, dry_run),
-                self.inner.options.control_timeout,
-            )
-            .await
-            .map_err(EngineError::Transport)?;
-        let mut response = self.inner.redact_control_response(response);
-        // Memory changes only once Claude said it rewound; anything else is a count.
-        let rewound = dry_run != Some(true)
-            && response.get("canRewind").and_then(Value::as_bool) == Some(true);
-        let plan = self
-            .inner
-            .state
-            .lock()
-            .ok()
-            .and_then(|state| state.auto_memory.plan(user_message_id));
-        if let Some((dir, files)) = plan {
-            let settled = tokio::task::spawn_blocking(move || {
-                crate::auto_memory::apply(&dir, &files, !rewound)
-            })
-            .await;
-            let (summary, settled) = settled.unwrap_or_default();
-            // Settled files are forgotten; a kept one (changed since, or a write failed) stays, so
-            // a later rewind tries it again.
-            if rewound && let Ok(mut state) = self.inner.state.lock() {
-                state
-                    .auto_memory
-                    .forget_settled_from(user_message_id, &settled);
-            }
-            if let Some(object) = response.as_object_mut() {
-                object.insert("goatAutoMemory".into(), summary.to_json(!rewound));
-            }
-        }
-        Ok(response)
-    }
-
-    /// Non-chat `control_request` (`get_context_usage`, public Claude `2.1.337` / SDK `0.3.337`):
-    /// queries the CLI's current context-window breakdown (`summary` or `full`).
-    pub async fn get_context_usage(
-        &self,
-        detail: Option<protocol::ContextUsageDetail>,
-    ) -> Result<Value, EngineError> {
-        let response = self
-            .inner
-            .control(
-                protocol::get_context_usage_request(detail),
-                self.inner.options.control_timeout,
-            )
-            .await
-            .map_err(EngineError::Transport)?;
-        Ok(self.inner.redact_control_response(response))
-    }
-
-    /// Non-chat `control_request` (`set_proactivity_level`): defensively gated undocumented /
-    /// internal Claude `2.1.337` CLI extension (absent from published
-    /// `@anthropic-ai/claude-agent-sdk@0.3.337`). Unsupported CLI rejections map cleanly to
-    /// [EngineError::Unsupported] without tearing down the live session.
-    pub async fn set_proactivity_level(
-        &self,
-        level: &str,
-        offer_bypass: Option<bool>,
-    ) -> Result<Value, EngineError> {
-        let level = level.trim();
-        if level.is_empty() {
-            return Err(EngineError::Unavailable(
-                "proactivity level must not be empty".into(),
-            ));
-        }
-        let _gate = self.inner.stop_gate.lock().await;
-        match self
-            .inner
-            .control(
-                protocol::set_proactivity_level_request(level, offer_bypass),
-                self.inner.options.control_timeout,
-            )
-            .await
-        {
-            Ok(response) => Ok(self.inner.redact_control_response(response)),
-            Err(error) if is_unsupported_control_error(&error) => {
-                Err(EngineError::Unsupported(error))
-            }
-            Err(error) => {
-                self.inner.abandon_if_unconfirmed(&error).await;
-                Err(EngineError::Transport(error))
-            }
-        }
-    }
-}
-
-fn is_unsupported_control_error(error: &str) -> bool {
-    let lower = error.to_ascii_lowercase();
-    lower.contains("unsupported control request subtype")
-        || lower.contains("unknown control request subtype")
-        || lower.contains("unknown subtype")
-        || lower.contains("not supported")
-        || lower.contains("unrecognized")
 }
 
 /// How a Claude session is opened. Strict MCP keeps an allow-list. Bot API confinement has
@@ -899,6 +790,7 @@ async fn start_session_parts_with_mode(
             pinned_mode: None,
             turn: None,
             pending: HashMap::new(),
+            session_requests: BTreeSet::new(),
             steer_waiters: HashMap::new(),
             lifecycle: Lifecycle::Unknown,
             tasks: HashMap::new(),
@@ -906,7 +798,21 @@ async fn start_session_parts_with_mode(
             background_commands: std::collections::BTreeSet::new(),
             scheduled_tasks: ScheduledTasks::default(),
             live_subagent_tasks: std::collections::BTreeSet::new(),
+            background_agent_tasks: std::collections::BTreeSet::new(),
             finished_subagent_tasks: std::collections::BTreeSet::new(),
+            active_workflows: BTreeMap::new(),
+            finished_workflows: VecDeque::new(),
+            workflow_commands: BTreeMap::new(),
+            user_stopped_tasks: BTreeSet::new(),
+            wake_lease: None,
+            wake_trigger: None,
+            flag_settings_unsupported: false,
+            controls_unconfirmed: false,
+            flags_unconfirmed: false,
+            restating: false,
+            report_watch: None,
+            early_ends: VecDeque::new(),
+            cli_facts: ClaudeCliFacts::default(),
             subagent_traces: HashMap::new(),
             ordinal: 0,
             exited: false,
@@ -934,6 +840,7 @@ async fn start_session_parts_with_mode(
         lifecycle_known: Notify::new(),
         frame_gate: Mutex::new(()),
         stop_gate: tokio::sync::Mutex::new(()),
+        stop_asked: Notify::new(),
         generation: AtomicU64::new(0),
         next_request: AtomicU64::new(0),
         pgid: AtomicU32::new(0),
@@ -989,6 +896,14 @@ mod pre_compaction_tests;
 mod subagent_trace_tests;
 #[cfg(test)]
 mod tool_redaction_tests;
+#[cfg(test)]
+mod workflow_contract_tests;
+#[cfg(test)]
+mod workflow_progress_tests;
+#[cfg(test)]
+mod workflow_tests;
+#[cfg(test)]
+mod workflow_transcript_tests;
 
 #[cfg(test)]
 mod cache_miss_tests;

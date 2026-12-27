@@ -1300,23 +1300,42 @@ async fn a_result_before_the_start_ack_still_accepts_the_turn() {
     run.assert_replayed(1);
 }
 
-/// Final review finding 3: `set_config` cannot change effort, thinking or fast mode on a live
-/// process, so it says so instead of reporting success.
+/// Final review finding 3: a CLI without `apply_flag_settings` cannot change effort, thinking or fast
+/// mode on a live process, so `set_config` says so instead of reporting success, and does not ask again.
 #[tokio::test]
 async fn set_config_refuses_option_changes_it_cannot_apply() {
-    let run = Run::new("wire/result_before_start_ack.ndjson");
+    use goat2_contracts::{ProviderOptionSelection, ProviderOptionSelectionValue as Choice};
+    let run = Run::new("wire/set_config_options.ndjson");
     let handle = run.start(MODEL, RuntimeMode::FullAccess, None).await;
-    let mut changed = settings(MODEL, RuntimeMode::FullAccess);
-    changed.model_selection.options = Some(vec![goat2_contracts::ProviderOptionSelection {
-        id: "effort".into(),
-        value: goat2_contracts::ProviderOptionSelectionValue::Text("low".into()),
-    }]);
-    let result = handle.session.set_config(&changed).await;
-    assert!(
-        matches!(result, Err(goat2_engine_api::EngineError::Unsupported(_))),
-        "{result:?}"
-    );
+    let with = |id: &str, value: Choice| {
+        let mut changed = settings(MODEL, RuntimeMode::FullAccess);
+        changed.model_selection.options = Some(vec![ProviderOptionSelection {
+            id: id.into(),
+            value,
+        }]);
+        changed
+    };
+    let low = with("effort", Choice::Text("low".into()));
+    handle
+        .session
+        .set_config(&low)
+        .await
+        .expect("a live change");
+    handle
+        .session
+        .set_config(&low)
+        .await
+        .expect("nothing to change");
+    let medium = with("effort", Choice::Text("medium".into()));
+    for refused in [medium.clone(), medium] {
+        let result = handle.session.set_config(&refused).await;
+        assert!(
+            matches!(result, Err(goat2_engine_api::EngineError::Unsupported(_))),
+            "{result:?}"
+        );
+    }
     handle.session.shutdown().await;
+    run.assert_replayed(1);
 }
 
 /// Final review 2 finding 1 (v1 `ClaudeAdapterV2.ts:7269-7315`, `:8749-8759`, `:8918-8926`;

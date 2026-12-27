@@ -784,10 +784,9 @@ struct Actor {
     /// arriving late (also after a later run) is not stored a second time. Kept as long as their
     /// turn is in [Actor::turn_runs] (a late item of a forgotten turn is dropped anyway).
     cut_items: std::collections::HashMap<ItemId, String>,
-    /// Engine-native subagents still running in this session (non-terminal SubagentUpdate):
-    /// subagent id -> the turn it belongs to. The engine is not idle-stopped while any runs
-    /// (v1 keeps background subagents alive).
-    live_subagents: std::collections::HashMap<String, LiveSubagent>,
+    /// The native subagents and workflows of this session (actor/live_work.rs). The engine is not
+    /// idle-stopped while any runs (v1 keeps background subagents alive).
+    native: goat2_engine_api::native_work::NativeWork,
     /// The last turn that finished as a run end, with its run: a native next-prompt suggestion
     /// names the turn after the run ended.
     last_finished_turn: Option<(String, RunId)>,
@@ -864,6 +863,7 @@ mod finish;
 mod google_purge;
 mod handle;
 mod handle_permits;
+mod live_work;
 mod permit;
 mod persistence;
 mod preparation;

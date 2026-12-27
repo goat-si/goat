@@ -10,13 +10,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use goat2_secret_redaction::is_secret_name;
 use serde_json::Value;
 
 /// Most files that one set of settings can add to a policy, which has a limit of its own.
 const MOST_FILES: usize = 48;
-/// For a person, when an account's settings name more.
-pub const TOO_MANY_SCRIPTS: &str =
-    "its settings name more scripts than GOAT can keep from being changed by agents";
+/// For a person, when an account's settings name more, or when [NamedFiles::is_cut] for another reason.
+pub const TOO_MANY_SCRIPTS: &str = "its settings name more scripts than GOAT can keep from being changed by agents, or something that can be a script as well as a key";
 /// Larger ones are data or a program.
 const MOST_BYTES: u64 = 512 * 1024;
 /// How deep files of a shell that load each other are followed.
@@ -45,6 +45,8 @@ const LOADING: &[&str] = &[
 ];
 /// Where settings keep variables. All others hold values, and often the place of data.
 const VARIABLES: &[&str] = &["env", "set"];
+/// What comes between the name of a header and its key.
+const SCHEMES: &[&str] = &["basic", "bearer", "digest", "token"];
 /// Names that shells read in a folder of a framework, beside the one file that the startup file loads.
 const FRAMEWORKS: &[(&str, &[&str])] = &[
     (
@@ -224,14 +226,73 @@ fn without_climbs(path: &Path) -> (PathBuf, Vec<PathBuf>) {
 pub struct NamedFiles {
     /// Also names at which nothing is yet.
     pub files: Vec<PathBuf>,
-    /// There are more than a policy can hold.
+    /// Some are left out: there are more than a policy can hold, or something can be a script as well as a key.
     pub is_cut: bool,
 }
 
+/// How sure it is that a full path is one. A key can have a `/` too.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// Where only paths and values without a `/` at the start are expected.
+    Usual,
+    /// After the name of a key.
+    OfKey,
+    /// The end of an option. Nobody knows where the name of the option ends, so it can be the rest of a key.
+    EndOfOption,
+}
+
+/// Whether `path`, at which nothing is, has the ending of a script or lies in a folder that is there. No key does.
+fn is_script_to_be(path: &Path) -> bool {
+    has_ending(path, SCRIPTS) || is_in_a_folder(path)
+}
+
+fn is_in_a_folder(path: &Path) -> bool {
+    let mut above = path.ancestors().skip(1);
+    above.any(|folder| folder.parent().is_some() && folder.is_dir())
+}
+
+fn is_file_or_script(path: &Path) -> bool {
+    path.is_absolute() && (path.exists() || is_script_to_be(path))
+}
+
+/// Whether `text` has what the names of files seldom have and keys in base64 often do.
+fn looks_like_key(text: &str) -> bool {
+    text.contains('+') || text.ends_with('=')
+}
+
+/// The path that an option brings with it without a `=` between them, as in `-r/x.js` or `-javaagent:/x.jar`.
+fn end_of_option(text: &str) -> Option<(&str, Place)> {
+    let (name, _) = text.strip_prefix('-')?.split_once(['/', '$'])?;
+    let path = &text[name.len() + 1..];
+    let is_whole_name = name.ends_with(':') || name.chars().count() == 1;
+    let place = if is_secret_name(name) {
+        Place::OfKey
+    } else if is_whole_name && !looks_like_key(path) {
+        Place::Usual
+    } else {
+        Place::EndOfOption
+    };
+    // The end of a value is no path.
+    (!name.contains('=') || name.ends_with(':')).then_some((path, place))
+}
+
+/// Whether the word after `text` is a key: `text` is an option or the start of a header with the name of one.
+fn announces_key(text: &str) -> bool {
+    let is_name = (text.starts_with('-') && !text.contains('=')) || text.ends_with(':');
+    is_name && is_secret_name(text.trim_start_matches('-').trim_end_matches(':'))
+}
+
 /// One command with everything that belongs to it.
+///
+/// What is found is written down and compared later, so no key may be in it. What can be a key as well as a script that is not
+/// there yet is left out, and [NamedFiles::is_cut] says so. Limit: a key that nothing names, as a whole argument that starts
+/// with a `/`, is taken for a path.
 struct Command<'a> {
     variables: Variables,
+    /// The next word is a key.
+    before_key: bool,
     files: &'a mut BTreeSet<PathBuf>,
+    is_unclear: &'a mut bool,
     folders: Vec<PathBuf>,
     relative: Vec<String>,
 }
@@ -250,18 +311,25 @@ impl Command<'_> {
     }
 
     /// `is_word`: no shell splits `text` any more, such as an argument in a list. It can still hold a command for another shell.
-    fn read(&mut self, text: &str, is_word: bool, depth: usize) {
+    ///
+    /// `is_key`: it stands after the name of a key.
+    fn read(&mut self, text: &str, is_word: bool, is_key: bool, depth: usize) {
         let is_plain = is_plain(text);
+        let is_scheme = is_key && SCHEMES.contains(&text.to_ascii_lowercase().as_str());
+        self.before_key = (is_word || is_plain) && (is_scheme || announces_key(text));
         if let Some((name, value)) = text.split_once('=').filter(|_| is_word || is_plain) {
             set_variable(name, value, &mut self.variables);
         }
         if is_word || is_plain {
+            let place = if is_key { Place::OfKey } else { Place::Usual };
             // An option or a variable can bring its value with it.
-            let value = text.split_once('=').map(|(_, value)| value);
-            let attached =
-                (text.strip_prefix('-')).and_then(|_| Some(&text[text.find(['/', '$'])?..]));
-            for named in [Some(text), value, attached].into_iter().flatten() {
-                if self.is_done(named, is_plain) {
+            let value = text.split_once('=').map(|(name, value)| {
+                let is_key = is_key || is_secret_name(name.trim_matches('-'));
+                (value, if is_key { Place::OfKey } else { Place::Usual })
+            });
+            let all = [Some((text, place)), value, end_of_option(text)];
+            for (named, place) in all.into_iter().flatten() {
+                if self.is_done(named, is_plain, place) {
                     return;
                 }
             }
@@ -276,13 +344,14 @@ impl Command<'_> {
                 self.relative.push(text.to_owned());
             }
             for word in words(text) {
-                self.read(&word, true, depth + 1);
+                let is_key = is_key || self.before_key;
+                self.read(&word, true, is_key, depth + 1);
             }
         }
     }
 
     /// Whether `text` is a full path and nothing else.
-    fn is_done(&mut self, text: &str, is_plain: bool) -> bool {
+    fn is_done(&mut self, text: &str, is_plain: bool, place: Place) -> bool {
         let text = text.strip_prefix("file://").unwrap_or(text);
         let Some(given) = expand(text, &self.variables).map(PathBuf::from) else {
             return false;
@@ -291,9 +360,18 @@ impl Command<'_> {
             return false;
         }
         let (path, kept) = without_climbs(&given);
+        // Nobody writes a key with a variable or the home folder.
+        let can_be_key =
+            place != Place::Usual && !text.starts_with(['~', '$']) && !has_ending(&path, SCRIPTS);
+        let is_key = place == Place::OfKey && looks_like_key(text);
         match look_at(&path) {
             At::File => self.add(path, kept),
             At::Folder => self.folders.push(given),
+            At::Nothing if can_be_key && is_key == is_in_a_folder(&path) => {
+                *self.is_unclear = true;
+                return is_plain;
+            }
+            At::Nothing if can_be_key && is_key => return is_plain,
             At::Nothing if is_plain => self.add(path, kept),
             At::Nothing => {
                 // It can be a path with a space as well as a whole command.
@@ -331,15 +409,22 @@ fn set_variable(name: &str, value: &str, variables: &mut Variables) {
     let is_name = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     if let Some(value) = expand(value, variables)
         && name.bytes().all(is_name)
+        && (!is_secret_name(name) || is_file_or_script(Path::new(&value)))
     {
         variables.insert(name.to_owned(), value);
     }
+}
+
+/// Whether `value` holds what a server needs for its sign-in, and no command. A server can have that name itself.
+fn is_sign_in(key: &str, value: &Value) -> bool {
+    key == "oauth" && (value.as_object()).is_some_and(|all| !all.contains_key("command"))
 }
 
 struct Reader<'a> {
     names: &'a [&'a str],
     variables: Variables,
     files: BTreeSet<PathBuf>,
+    is_unclear: bool,
 }
 
 impl Reader<'_> {
@@ -347,10 +432,13 @@ impl Reader<'_> {
         &mut self,
         text: impl IntoIterator<Item = (&'t str, bool)>,
         folder: Option<&str>,
+        is_key: bool,
     ) {
         let mut command = Command {
             variables: self.variables.clone(),
+            before_key: false,
             files: &mut self.files,
+            is_unclear: &mut self.is_unclear,
             folders: Vec::new(),
             relative: Vec::new(),
         };
@@ -361,7 +449,8 @@ impl Reader<'_> {
                 .filter(|folder| folder.is_absolute()),
         );
         for (text, is_word) in text {
-            command.read(text, is_word, 0);
+            let is_key = is_key || command.before_key;
+            command.read(text, is_word, is_key, 0);
         }
         command.finish();
     }
@@ -369,11 +458,11 @@ impl Reader<'_> {
     /// `inside` is below one of the names.
     fn read(&mut self, value: &Value, inside: bool) {
         match value {
-            Value::String(text) if inside => self.command([(text.as_str(), false)], None),
+            Value::String(text) if inside => self.command([(text.as_str(), false)], None, false),
             Value::Array(all) => {
                 let words: Vec<_> = all.iter().filter_map(Value::as_str).collect();
                 if inside && !words.is_empty() {
-                    self.command(words.into_iter().map(|word| (word, true)), None);
+                    self.command(words.into_iter().map(|word| (word, true)), None, false);
                 }
                 for value in all.iter().filter(|value| !value.is_string()) {
                     self.read(value, inside);
@@ -393,13 +482,15 @@ impl Reader<'_> {
                 .into_iter()
                 .chain(list.iter().filter_map(Value::as_str));
             let folder = all.get("cwd").and_then(Value::as_str);
-            self.command(words.map(|word| (word, true)), folder);
+            self.command(words.map(|word| (word, true)), folder, false);
         }
         for (key, value) in all {
             if let Some(text) = value.as_str().filter(|_| LOADING.contains(&key.as_str())) {
-                self.command([(text, false)], None);
-            } else if VARIABLES.contains(&key.as_str()) {
+                self.command([(text, false)], None, false);
+            } else if VARIABLES.contains(&key.as_str()) || is_sign_in(key, value) {
                 self.read(value, false);
+            } else if let Some(text) = value.as_str().filter(|_| inside && is_secret_name(key)) {
+                self.command([(text, false)], None, true);
             } else if list.is_none() || !matches!(key.as_str(), "command" | "args" | "cwd") {
                 self.read(value, inside || self.names.contains(&key.as_str()));
             }
@@ -419,6 +510,7 @@ pub fn files_in_settings(
         names,
         variables: home.map(variables).unwrap_or_default(),
         files: BTreeSet::new(),
+        is_unclear: false,
     };
     for value in settings {
         reader.read(value, false);
@@ -426,7 +518,7 @@ pub fn files_in_settings(
     let is_open = |file: &PathBuf| !closed.iter().any(|folder| file.starts_with(folder));
     reader.files.retain(is_open);
     NamedFiles {
-        is_cut: reader.files.len() > MOST_FILES,
+        is_cut: reader.is_unclear || reader.files.len() > MOST_FILES,
         files: reader.files.into_iter().take(MOST_FILES).collect(),
     }
 }

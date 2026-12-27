@@ -13,6 +13,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
+import si.goat.mobile.features.threads.detail.CutArgumentsNote
+import si.goat.mobile.features.threads.detail.ThreadCodeCellApprovalDetails
 import si.goat.mobile.features.threads.responseCapability
 import si.goat.mobile.features.bots.string
 import si.goat.mobile.features.secrets.InboxSecretRequest
@@ -48,19 +50,22 @@ fun InboxRequestBody(
         // A secret is given in its thread, which this card opens in any case.
         if (!item.showsRequest() && item.kind != InboxQueueKind.SECRET) InboxRequestPlaceholder(item, actions) else when (item.kind) {
             InboxQueueKind.APPROVAL -> {
-                if (focus) {
-                    val (badge, title) = inboxFocusApprovalHeading(item)
+                val heading = if (focus) inboxFocusApprovalHeading(item) else null
+                heading?.let { (badge, title) ->
                     Text(tr.phrase(badge), style = MaterialTheme.typography.labelMedium, color = colors.attention)
                     Text(tr.phrase(title), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                 }
                 item.detail?.let { Text(it, color = colors.foreground, style = MaterialTheme.typography.bodyMedium) }
-                item.approvalReason?.let { Text(it, color = colors.foregroundMuted, style = MaterialTheme.typography.bodySmall) }
+                item.approvalReason?.takeIf { it != heading?.second }?.let { Text(it, color = colors.foregroundMuted, style = MaterialTheme.typography.bodySmall) }
                 if (focus) item.approvalFullAccessOverride?.let { reason ->
                     var expanded by remember(item.id, item.requestId) { mutableStateOf(false) }
                     GoatInboxLink(stringResource(R.string.inbox_queue_full_access_question), expanded = expanded) { expanded = !expanded }
                     if (expanded) Text(tr.phrase(inboxFullAccessExplanation(reason)), style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted)
                 }
+                item.codeCell?.let { ThreadCodeCellApprovalDetails(it) }
+                if (item.codeCell?.isArgumentsCut == true) CutArgumentsNote()
+                if (item.isTextCut) Text(stringResource(R.string.b34_approval_cut), style = MaterialTheme.typography.bodySmall, color = colors.attention)
                 val capability = item.isApprovalLive(grouped = !focus)
                 val options = if (focus) inboxFocusApprovalOptions(item) else item.groupedApprovalOptions
                 InboxNotResumable(item)
@@ -143,7 +148,7 @@ fun InboxRequestBody(
             }
         }
         state.errors[item.id]?.let { GoatInboxError(tr.phrase(it)) }
-        if (!focus && onOpenThread != null) GoatInboxLink(stringResource(R.string.inbox_queue_open_thread), onClick = onOpenThread)
+        if ((!focus || item.isTextCut) && onOpenThread != null) GoatInboxLink(stringResource(R.string.inbox_queue_open_thread), onClick = onOpenThread)
     }
 }
 

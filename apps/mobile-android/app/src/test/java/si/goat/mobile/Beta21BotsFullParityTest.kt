@@ -655,6 +655,28 @@ class Beta21BotsFullParityTest {
         assertEquals("Nothing of the request is cut off", Int.MAX_VALUE, layouts.single().layoutInput.maxLines)
     }
 
+    /** On the real card of the bot chat: whatever way the text was cut, nothing on it allows the request. */
+    @Test
+    fun p118_aCutRequestOfAWorkerOffersNothingToAllow() {
+        val long = "cd /srv/app && " + (1..500).joinToString(" && ") { "cp part-$it dist" }
+        fun cut(id: String, title: String, prompt: String?) = inboxItem(id, "thr-$id", title).put("context", prompt.orEmpty())
+            .put("from", JSONObject().put("threadId", "thr-$id").put("threadTitle", "$id worker"))
+            .put("pending", JSONObject().put("threadId", "thr-$id").put("requestId", "req-$id").apply { if (prompt != null) put("approval", JSONObject().put("kind", "command").put("prompt", prompt)) })
+        val items = listOf(
+            cut("plain", long.take(200), null), cut("marked", long.take(160).trimEnd() + "…", null), cut("listed", long.take(200), long.take(4_000)),
+            cut("middle", long.take(200), long.take(60) + "\n… [70000 bytes left out] …\n" + long.takeLast(60)),
+        )
+        connect()
+        for (id in listOf("plain", "marked", "listed", "middle")) card("thr-$id", "$id worker", "thr-bot")
+        openWithChildApprovals(more = items)
+        for (id in listOf("plain", "marked", "listed", "middle")) {
+            shows("Approval from $id worker")
+            shows("Decline, $id worker")
+            for (answer in listOf("Allow once", "Allow session", "Always allow")) hides("$answer, $id worker")
+        }
+        shows("Allow once, Release worker")
+    }
+
     @Test
     fun p118_aRequestThisPhoneCannotAnswerStillPointsToItsWorker() {
         val opened = ArrayList<String>()

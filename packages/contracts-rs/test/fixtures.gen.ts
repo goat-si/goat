@@ -4044,6 +4044,15 @@ export const client_frame__provider_auth_start = {
   "type": "provider_auth_start"
 } satisfies ClientFrame;
 
+export const client_frame__provider_consume_reset_credit = {
+  "accountKey": "acct1_0123456789abcdef0123456789abcdef",
+  "clientRequestId": "c",
+  "creditId": "credit-1",
+  "instanceId": "codex_work",
+  "reqId": "r",
+  "type": "provider_consume_reset_credit"
+} satisfies ClientFrame;
+
 export const client_frame__provider_install_cancel = {
   "clientRequestId": "c",
   "instanceId": "codex",
@@ -11555,6 +11564,7 @@ export const host_frame__settings = {
     "automaticRuntimeUpdates": true,
     "automaticServerUpdates": true,
     "blockedBrowserHosts": [],
+    "browserCaptureRedaction": "skip-localhost",
     "cliProxyEnabled": false,
     "computerUseEnabled": true,
     "cuaStrictInputGuards": true,
@@ -11971,6 +11981,118 @@ export const host_frame__thread_groups = {
   ],
   "subId": "thread-groups",
   "type": "thread_groups"
+} satisfies HostFrame;
+
+export const host_frame__thread_live_work = {
+  "subId": "sub",
+  "threadId": "thread",
+  "type": "thread_live_work",
+  "work": {
+    "items": [
+      {
+        "driver": "claudeAgent",
+        "durationMs": 9000,
+        "itemId": "item-1",
+        "kind": "workflow",
+        "progress": "Verifying",
+        "runId": "run-1",
+        "startedAt": "2026-12-27T10:00:00Z",
+        "status": "running",
+        "taskId": "task-1",
+        "title": "Review",
+        "tokens": 5200,
+        "toolCalls": 12,
+        "updatedAt": "2026-12-27T10:00:09Z",
+        "workflow": {
+          "agents": [
+            {
+              "agentId": "agent-3",
+              "error": "exit 1",
+              "index": 3,
+              "label": "verify b",
+              "phaseIndex": 1,
+              "state": "failed"
+            },
+            {
+              "agentId": "agent-2",
+              "durationMs": 3000,
+              "index": 2,
+              "label": "verify a",
+              "lastToolName": "Read",
+              "lastToolSummary": "src/lib.rs",
+              "model": "example",
+              "phaseIndex": 1,
+              "state": "running",
+              "tokens": 1200,
+              "toolCalls": 4
+            },
+            {
+              "index": 4,
+              "label": "verify c",
+              "phaseIndex": 1,
+              "state": "queued"
+            }
+          ],
+          "lastToolName": "Read",
+          "lastToolSummary": "src/lib.rs",
+          "phases": [
+            {
+              "counts": {
+                "completed": 2,
+                "failed": 0,
+                "queued": 0,
+                "running": 0,
+                "total": 2
+              },
+              "index": 0,
+              "title": "Research"
+            },
+            {
+              "counts": {
+                "completed": 0,
+                "failed": 1,
+                "queued": 1,
+                "running": 1,
+                "total": 3
+              },
+              "detail": "Check each finding",
+              "index": 1,
+              "title": "Verify"
+            }
+          ],
+          "runId": "wf-run-1",
+          "scriptPath": "/work/review.js",
+          "status": "running",
+          "taskId": "task-1",
+          "transcriptDir": "/work/runs/1",
+          "unphasedCounts": {
+            "completed": 0,
+            "failed": 0,
+            "queued": 0,
+            "running": 0,
+            "total": 0
+          },
+          "usage": {
+            "durationMs": 9000,
+            "toolCalls": 12,
+            "totalTokens": 5200
+          },
+          "workflowName": "review"
+        }
+      },
+      {
+        "driver": "claudeAgent",
+        "kind": "subagent",
+        "parentTaskId": "task-1",
+        "startedAt": "2026-12-27T10:00:01Z",
+        "status": "pending",
+        "taskId": "task-2",
+        "updatedAt": "2026-12-27T10:00:01Z"
+      }
+    ],
+    "revision": 3,
+    "total": 2
+  }
 } satisfies HostFrame;
 
 export const host_frame__thread_reset = {
@@ -12461,6 +12583,7 @@ export const host_settings_file__example = {
     "automaticRuntimeUpdates": true,
     "automaticServerUpdates": true,
     "blockedBrowserHosts": [],
+    "browserCaptureRedaction": "skip-localhost",
     "cliProxyEnabled": false,
     "computerUseEnabled": true,
     "cuaStrictInputGuards": true,
@@ -12610,6 +12733,7 @@ export const host_settings_file__future_values = {
     "automaticRuntimeUpdates": true,
     "automaticServerUpdates": true,
     "blockedBrowserHosts": [],
+    "browserCaptureRedaction": "skip-localhost",
     "cliProxyEnabled": false,
     "computerUseEnabled": true,
     "cuaStrictInputGuards": true,
@@ -13404,6 +13528,25 @@ export const log_event__input_accepted = {
   "type": "input.accepted"
 } satisfies LogEvent;
 
+export const log_event__input_accepted_continuation = {
+  "clientRequestId": "continuation:wake-1",
+  "from": {
+    "kind": "user"
+  },
+  "inputId": "example",
+  "mode": "steer",
+  "text": "example",
+  "trigger": {
+    "completedAgents": 4,
+    "durationMs": 9000,
+    "failedAgents": 1,
+    "status": "completed",
+    "taskId": "task-1",
+    "workflowName": "review"
+  },
+  "type": "input.accepted"
+} satisfies LogEvent;
+
 export const log_event__input_accepted_future_kind = {
   "clientRequestId": "example",
   "from": {
@@ -14131,6 +14274,118 @@ export const log_event__item_subagent_detail = {
     "title": null,
     "type": "subagent",
     "updatedAt": "2026-11-28T10:00:00Z"
+  },
+  "runId": "example",
+  "type": "item.completed"
+} satisfies LogEvent;
+
+export const log_event__item_subagent_workflow = {
+  "engineLocator": null,
+  "item": {
+    "childSessionId": "child-123",
+    "childThreadId": null,
+    "completedAt": null,
+    "driver": "example",
+    "durationMs": 1234,
+    "id": "example",
+    "model": "gemini-example",
+    "nativeItemRef": null,
+    "ordinal": 1,
+    "origin": "provider_native",
+    "parentItemId": null,
+    "prompt": "example",
+    "providerInstanceId": "example",
+    "providerThreadId": null,
+    "providerTurnId": null,
+    "result": null,
+    "runId": null,
+    "startedAt": null,
+    "status": "completed",
+    "subagentId": "example",
+    "threadId": "example",
+    "title": null,
+    "type": "subagent",
+    "updatedAt": "2026-11-28T10:00:00Z",
+    "workflow": {
+      "agents": [
+        {
+          "agentId": "agent-3",
+          "error": "exit 1",
+          "index": 3,
+          "label": "verify b",
+          "phaseIndex": 1,
+          "state": "failed"
+        },
+        {
+          "agentId": "agent-2",
+          "durationMs": 3000,
+          "index": 2,
+          "label": "verify a",
+          "lastToolName": "Read",
+          "lastToolSummary": "src/lib.rs",
+          "model": "example",
+          "phaseIndex": 1,
+          "state": "running",
+          "tokens": 1200,
+          "toolCalls": 4
+        },
+        {
+          "index": 4,
+          "label": "verify c",
+          "phaseIndex": 1,
+          "state": "queued"
+        }
+      ],
+      "interruptionReason": "usage limit",
+      "lastToolName": "Read",
+      "lastToolSummary": "src/lib.rs",
+      "outputFile": "/work/out.json",
+      "phases": [
+        {
+          "counts": {
+            "completed": 2,
+            "failed": 0,
+            "queued": 0,
+            "running": 0,
+            "total": 2
+          },
+          "index": 0,
+          "title": "Research"
+        },
+        {
+          "counts": {
+            "completed": 0,
+            "failed": 1,
+            "queued": 1,
+            "running": 1,
+            "total": 3
+          },
+          "detail": "Check each finding",
+          "index": 1,
+          "title": "Verify"
+        }
+      ],
+      "resumableRunId": "wf-run-1",
+      "runId": "wf-run-1",
+      "scriptPath": "/work/review.js",
+      "status": "interrupted",
+      "taskId": "task-1",
+      "transcriptDir": "/work/runs/1",
+      "unphasedCounts": {
+        "completed": 0,
+        "failed": 0,
+        "queued": 0,
+        "running": 0,
+        "total": 0
+      },
+      "usage": {
+        "durationMs": 9000,
+        "toolCalls": 12,
+        "totalTokens": 5200
+      },
+      "usageLimitResetsAt": "2026-12-27T15:00:00Z",
+      "workflowName": "review"
+    }
   },
   "runId": "example",
   "type": "item.completed"
@@ -15026,6 +15281,28 @@ export const log_line__input_accepted = {
   "v": 1
 } satisfies LogLine;
 
+export const log_line__input_accepted_continuation = {
+  "at": "2026-11-28T10:00:00Z",
+  "clientRequestId": "continuation:wake-1",
+  "from": {
+    "kind": "user"
+  },
+  "inputId": "example",
+  "mode": "steer",
+  "seq": 1,
+  "text": "example",
+  "trigger": {
+    "completedAgents": 4,
+    "durationMs": 9000,
+    "failedAgents": 1,
+    "status": "completed",
+    "taskId": "task-1",
+    "workflowName": "review"
+  },
+  "type": "input.accepted",
+  "v": 1
+} satisfies LogLine;
+
 export const log_line__input_accepted_future_kind = {
   "at": "2026-11-28T10:00:00Z",
   "clientRequestId": "example",
@@ -15841,6 +16118,121 @@ export const log_line__item_subagent_detail = {
     "title": null,
     "type": "subagent",
     "updatedAt": "2026-11-28T10:00:00Z"
+  },
+  "runId": "example",
+  "seq": 1,
+  "type": "item.completed",
+  "v": 1
+} satisfies LogLine;
+
+export const log_line__item_subagent_workflow = {
+  "at": "2026-11-28T10:00:00Z",
+  "engineLocator": null,
+  "item": {
+    "childSessionId": "child-123",
+    "childThreadId": null,
+    "completedAt": null,
+    "driver": "example",
+    "durationMs": 1234,
+    "id": "example",
+    "model": "gemini-example",
+    "nativeItemRef": null,
+    "ordinal": 1,
+    "origin": "provider_native",
+    "parentItemId": null,
+    "prompt": "example",
+    "providerInstanceId": "example",
+    "providerThreadId": null,
+    "providerTurnId": null,
+    "result": null,
+    "runId": null,
+    "startedAt": null,
+    "status": "completed",
+    "subagentId": "example",
+    "threadId": "example",
+    "title": null,
+    "type": "subagent",
+    "updatedAt": "2026-11-28T10:00:00Z",
+    "workflow": {
+      "agents": [
+        {
+          "agentId": "agent-3",
+          "error": "exit 1",
+          "index": 3,
+          "label": "verify b",
+          "phaseIndex": 1,
+          "state": "failed"
+        },
+        {
+          "agentId": "agent-2",
+          "durationMs": 3000,
+          "index": 2,
+          "label": "verify a",
+          "lastToolName": "Read",
+          "lastToolSummary": "src/lib.rs",
+          "model": "example",
+          "phaseIndex": 1,
+          "state": "running",
+          "tokens": 1200,
+          "toolCalls": 4
+        },
+        {
+          "index": 4,
+          "label": "verify c",
+          "phaseIndex": 1,
+          "state": "queued"
+        }
+      ],
+      "interruptionReason": "usage limit",
+      "lastToolName": "Read",
+      "lastToolSummary": "src/lib.rs",
+      "outputFile": "/work/out.json",
+      "phases": [
+        {
+          "counts": {
+            "completed": 2,
+            "failed": 0,
+            "queued": 0,
+            "running": 0,
+            "total": 2
+          },
+          "index": 0,
+          "title": "Research"
+        },
+        {
+          "counts": {
+            "completed": 0,
+            "failed": 1,
+            "queued": 1,
+            "running": 1,
+            "total": 3
+          },
+          "detail": "Check each finding",
+          "index": 1,
+          "title": "Verify"
+        }
+      ],
+      "resumableRunId": "wf-run-1",
+      "runId": "wf-run-1",
+      "scriptPath": "/work/review.js",
+      "status": "interrupted",
+      "taskId": "task-1",
+      "transcriptDir": "/work/runs/1",
+      "unphasedCounts": {
+        "completed": 0,
+        "failed": 0,
+        "queued": 0,
+        "running": 0,
+        "total": 0
+      },
+      "usage": {
+        "durationMs": 9000,
+        "toolCalls": 12,
+        "totalTokens": 5200
+      },
+      "usageLimitResetsAt": "2026-12-27T15:00:00Z",
+      "workflowName": "review"
+    }
   },
   "runId": "example",
   "seq": 1,
@@ -22843,6 +23235,113 @@ export const turn_item__item_subagent_detail = {
   "updatedAt": "2026-11-28T10:00:00Z"
 } satisfies TurnItem;
 
+export const turn_item__item_subagent_workflow = {
+  "childSessionId": "child-123",
+  "childThreadId": null,
+  "completedAt": null,
+  "driver": "example",
+  "durationMs": 1234,
+  "id": "example",
+  "model": "gemini-example",
+  "nativeItemRef": null,
+  "ordinal": 1,
+  "origin": "provider_native",
+  "parentItemId": null,
+  "prompt": "example",
+  "providerInstanceId": "example",
+  "providerThreadId": null,
+  "providerTurnId": null,
+  "result": null,
+  "runId": null,
+  "startedAt": null,
+  "status": "completed",
+  "subagentId": "example",
+  "threadId": "example",
+  "title": null,
+  "type": "subagent",
+  "updatedAt": "2026-11-28T10:00:00Z",
+  "workflow": {
+    "agents": [
+      {
+        "agentId": "agent-3",
+        "error": "exit 1",
+        "index": 3,
+        "label": "verify b",
+        "phaseIndex": 1,
+        "state": "failed"
+      },
+      {
+        "agentId": "agent-2",
+        "durationMs": 3000,
+        "index": 2,
+        "label": "verify a",
+        "lastToolName": "Read",
+        "lastToolSummary": "src/lib.rs",
+        "model": "example",
+        "phaseIndex": 1,
+        "state": "running",
+        "tokens": 1200,
+        "toolCalls": 4
+      },
+      {
+        "index": 4,
+        "label": "verify c",
+        "phaseIndex": 1,
+        "state": "queued"
+      }
+    ],
+    "interruptionReason": "usage limit",
+    "lastToolName": "Read",
+    "lastToolSummary": "src/lib.rs",
+    "outputFile": "/work/out.json",
+    "phases": [
+      {
+        "counts": {
+          "completed": 2,
+          "failed": 0,
+          "queued": 0,
+          "running": 0,
+          "total": 2
+        },
+        "index": 0,
+        "title": "Research"
+      },
+      {
+        "counts": {
+          "completed": 0,
+          "failed": 1,
+          "queued": 1,
+          "running": 1,
+          "total": 3
+        },
+        "detail": "Check each finding",
+        "index": 1,
+        "title": "Verify"
+      }
+    ],
+    "resumableRunId": "wf-run-1",
+    "runId": "wf-run-1",
+    "scriptPath": "/work/review.js",
+    "status": "interrupted",
+    "taskId": "task-1",
+    "transcriptDir": "/work/runs/1",
+    "unphasedCounts": {
+      "completed": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "total": 0
+    },
+    "usage": {
+      "durationMs": 9000,
+      "toolCalls": 12,
+      "totalTokens": 5200
+    },
+    "usageLimitResetsAt": "2026-12-27T15:00:00Z",
+    "workflowName": "review"
+  }
+} satisfies TurnItem;
+
 export const turn_item__item_system_notice = {
   "completedAt": null,
   "id": "example",
@@ -23238,6 +23737,100 @@ export const turn_item_body__item_subagent_detail = {
   "result": null,
   "subagentId": "example",
   "type": "subagent"
+} satisfies TurnItemBody;
+
+export const turn_item_body__item_subagent_workflow = {
+  "childSessionId": "child-123",
+  "childThreadId": null,
+  "driver": "example",
+  "durationMs": 1234,
+  "model": "gemini-example",
+  "origin": "provider_native",
+  "prompt": "example",
+  "providerInstanceId": "example",
+  "result": null,
+  "subagentId": "example",
+  "type": "subagent",
+  "workflow": {
+    "agents": [
+      {
+        "agentId": "agent-3",
+        "error": "exit 1",
+        "index": 3,
+        "label": "verify b",
+        "phaseIndex": 1,
+        "state": "failed"
+      },
+      {
+        "agentId": "agent-2",
+        "durationMs": 3000,
+        "index": 2,
+        "label": "verify a",
+        "lastToolName": "Read",
+        "lastToolSummary": "src/lib.rs",
+        "model": "example",
+        "phaseIndex": 1,
+        "state": "running",
+        "tokens": 1200,
+        "toolCalls": 4
+      },
+      {
+        "index": 4,
+        "label": "verify c",
+        "phaseIndex": 1,
+        "state": "queued"
+      }
+    ],
+    "interruptionReason": "usage limit",
+    "lastToolName": "Read",
+    "lastToolSummary": "src/lib.rs",
+    "outputFile": "/work/out.json",
+    "phases": [
+      {
+        "counts": {
+          "completed": 2,
+          "failed": 0,
+          "queued": 0,
+          "running": 0,
+          "total": 2
+        },
+        "index": 0,
+        "title": "Research"
+      },
+      {
+        "counts": {
+          "completed": 0,
+          "failed": 1,
+          "queued": 1,
+          "running": 1,
+          "total": 3
+        },
+        "detail": "Check each finding",
+        "index": 1,
+        "title": "Verify"
+      }
+    ],
+    "resumableRunId": "wf-run-1",
+    "runId": "wf-run-1",
+    "scriptPath": "/work/review.js",
+    "status": "interrupted",
+    "taskId": "task-1",
+    "transcriptDir": "/work/runs/1",
+    "unphasedCounts": {
+      "completed": 0,
+      "failed": 0,
+      "queued": 0,
+      "running": 0,
+      "total": 0
+    },
+    "usage": {
+      "durationMs": 9000,
+      "toolCalls": 12,
+      "totalTokens": 5200
+    },
+    "usageLimitResetsAt": "2026-12-27T15:00:00Z",
+    "workflowName": "review"
+  }
 } satisfies TurnItemBody;
 
 export const turn_item_body__item_system_notice = {

@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Fetches the runtime a headless GOAT 2 host needs beside goat2-host for one server target and lays it out as the
 // server core archive expects (package-platform-release.ts / package-mac-release.ts --server-runtime-dir):
-//   <out>/node/bin/node (Windows <out>/node/node.exe) and <out>/node/LICENSE   pinned Node (rt.GOAT2_SERVER_NODE_PINS)
 //   <out>/hc (Windows <out>/hc.exe + <out>/conpty/) and <out>/herdr-core/...   pinned herdr-core (rt.GOAT2_HC_PINS)
 //   <out>/libonnxruntime.so (Linux) / <out>/onnxruntime.dll (Windows)          pinned Microsoft.ML.OnnxRuntime NuGet
 // Every download must match its pinned SHA-256 before anything is extracted. Downloads are kept in --cache-dir.
@@ -20,7 +19,6 @@ export interface FetchServerRuntimeOptions {
   readonly cacheDir: string;
   readonly repoRoot?: string;
   /** Tests only: replace the pinned downloads (null omits the optional piece). */
-  readonly nodePin?: PinnedDownload;
   readonly hcPin?: PinnedDownload | null;
   readonly ortPin?: PinnedDownload | null;
   readonly fetchImpl?: (url: string) => Promise<Uint8Array>;
@@ -98,13 +96,6 @@ async function extract(archive: string, dest: string, runner: CommandRunner): Pr
   }
 }
 
-async function onlyChildDir(dir: string, label: string): Promise<string> {
-  const entries = (await readdir(dir, { withFileTypes: true })).filter((e) => !e.name.startsWith("."));
-  const only = entries[0];
-  if (entries.length !== 1 || only === undefined || !only.isDirectory()) throw new Error(`${label}: expected one top-level folder`);
-  return join(dir, only.name);
-}
-
 async function copyRegular(src: string, dest: string, label: string): Promise<void> {
   const info = await lstat(src).catch(() => null);
   if (info === null || info.isSymbolicLink() || !info.isFile()) throw new Error(`${label}: missing regular file ${src}`);
@@ -136,7 +127,6 @@ export async function fetchServerRuntime(
   const arch = rt.validateCrossArch(options.arch);
   const key = runtimeTargetKey(platform, arch);
   const defaultRepoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-  const nodePin = options.nodePin ?? rt.GOAT2_SERVER_NODE_PINS[key];
   const hcPin = options.hcPin === undefined ? rt.GOAT2_HC_PINS[key] : (options.hcPin ?? undefined);
   const ortRel = rt.serverOrtRelPath(platform);
   const ortPin = options.ortPin === undefined ? (ortRel !== null ? rt.GOAT2_ORT_NUGET_PIN : undefined) : (options.ortPin ?? undefined);
@@ -145,7 +135,6 @@ export async function fetchServerRuntime(
   const cacheDir = resolve(options.cacheDir);
   const fetchImpl = options.fetchImpl ?? defaultFetch;
 
-  const nodeArchive = await downloadPinned(nodePin, cacheDir, fetchImpl);
   const hcArchive = hcPin === undefined ? null : await downloadPinned(hcPin, cacheDir, fetchImpl);
   const ortArchive = ortPin === undefined ? null : await downloadPinned(ortPin, cacheDir, fetchImpl);
 
@@ -153,14 +142,6 @@ export async function fetchServerRuntime(
   await mkdir(outDir, { recursive: true });
   const work = await mkdtemp(join(tmpdir(), "goat2-server-runtime-"));
   try {
-    await extract(nodeArchive, join(work, "node"), runner);
-    const nodeRoot = await onlyChildDir(join(work, "node"), basename(nodeArchive));
-    const nodeSrc = platform === "windows" ? join(nodeRoot, "node.exe") : join(nodeRoot, "bin", "node");
-    const nodeDest = join(outDir, rt.serverNodeRelPath(platform));
-    await copyRegular(nodeSrc, nodeDest, "Node");
-    await copyRegular(join(nodeRoot, "LICENSE"), join(outDir, "node", "LICENSE"), "Node");
-    if (platform !== "windows") await chmod(nodeDest, 0o755);
-
     if (hcArchive !== null) {
       await extract(hcArchive, join(work, "hc"), runner);
       if (platform === "windows") {

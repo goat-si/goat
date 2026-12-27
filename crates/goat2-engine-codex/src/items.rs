@@ -391,6 +391,16 @@ pub fn started_item(item: &ThreadItem, ctx: &ItemContext<'_>) -> Option<TurnItem
     project(item, ctx, false)
 }
 
+/// The decision an automatic review's status stands for. A review that timed out or was aborted
+/// decided nothing.
+pub fn auto_review_decision(status: &str) -> Option<goat2_contracts::AutoReviewDecision> {
+    match status {
+        "approved" => Some(goat2_contracts::AutoReviewDecision::Approved),
+        "denied" => Some(goat2_contracts::AutoReviewDecision::Denied),
+        _ => None,
+    }
+}
+
 /// Whether Codex says a message is not the turn's answer.
 pub(crate) fn is_working_note(phase: &str) -> bool {
     matches!(phase, "commentary" | "partial_answer")

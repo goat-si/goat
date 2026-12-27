@@ -86,6 +86,7 @@ async fn start_turn_and_get_turn_id(
         target_boundary: None,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     };
     ask(host, id, |tx| Msg::Input(input, tx))
         .await

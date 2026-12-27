@@ -9,7 +9,7 @@ mod transport;
 pub(crate) use transport::handle_transport_event;
 pub(crate) use transport::run_transport_events;
 
-use super::browser::{Browser, SessionRole};
+use super::browser::{Browser, SessionRole, State};
 use super::guard::{self, PausedRequest};
 use super::oopif::LogSource;
 use super::tab::{FileChooserEvent, PendingDialog, sanitize_dialog_location};
@@ -399,9 +399,6 @@ fn on_request_paused(
     raw_target: Option<&CdpTarget>,
     params: &Value,
 ) {
-    let Some(request_id) = str_at(params, "/requestId") else {
-        return;
-    };
     let reply_target = match raw_target {
         Some(target) => target.clone(),
         None => match session {
@@ -412,6 +409,33 @@ fn on_request_paused(
     let is_browser_level = session.is_none()
         && raw_target.is_none_or(|t| t.external_tab_id.is_none() && t.session_id.is_none());
     let allowed = guard_allows(browser, session, is_browser_level, params);
+    if !allowed && let Some(sender) = super::fetch_fence::unknown_sender(browser, params) {
+        let (browser, session) = (browser.clone(), session.map(str::to_owned));
+        let params = params.clone();
+        tokio::spawn(async move {
+            let session = session.as_deref();
+            let allows = |state: &mut State| {
+                guard_judges(&browser, state, session, is_browser_level, &params)
+            };
+            let allowed = sender.judge(&browser, allows).await;
+            answer_paused(&browser, session, reply_target, &params, allowed);
+        });
+        return;
+    }
+    answer_paused(browser, session, reply_target, params, allowed);
+}
+
+/// Sends the guard's decision for one paused request, or the answer of the route that claims it.
+fn answer_paused(
+    browser: &Arc<Browser>,
+    session: Option<&str>,
+    reply_target: CdpTarget,
+    params: &Value,
+    allowed: bool,
+) {
+    let Some(request_id) = str_at(params, "/requestId") else {
+        return;
+    };
     // A route only changes the answer to a request the guard allowed (ops_routes.rs).
     if allowed
         && let Some(session) = session
@@ -451,6 +475,17 @@ fn guard_allows(
     is_browser_level: bool,
     params: &Value,
 ) -> bool {
+    let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+    guard_judges(browser, &mut state, session, is_browser_level, params)
+}
+
+fn guard_judges(
+    browser: &Browser,
+    state: &mut State,
+    session: Option<&str>,
+    is_browser_level: bool,
+    params: &Value,
+) -> bool {
     let request_id = str_at(params, "/requestId").unwrap_or_default();
     let frame_id = str_at(params, "/frameId");
     let is_document = str_at(params, "/resourceType") == Some("Document");
@@ -458,11 +493,10 @@ fn guard_allows(
         None => false,
         Some(_) if is_browser_level => {
             // Browser-level Fetch fence event (catches sandboxed `srcdoc` and early OOPIFs).
-            super::fetch_fence::evaluate_browser_paused(browser, params)
+            super::fetch_fence::evaluate_browser_paused(browser, state, params)
         }
         Some(url) if session.is_some() => {
             let session = session.unwrap_or_default();
-            let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
             let role = state.sessions.get(session).cloned();
             let (tab, worker_url, context_id) = match &role {
                 Some(SessionRole::Tab(tab)) => (Some(tab.clone()), None, None),

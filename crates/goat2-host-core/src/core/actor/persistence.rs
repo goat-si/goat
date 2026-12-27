@@ -76,7 +76,8 @@ impl Actor {
                 run.pause_requested = true;
                 run.stopping = true;
                 self.host.set_run_stop(&self.id, &expected, false);
-                self.host.running_items_clear(&self.id);
+                self.host
+                    .running_items_end(&self.id, &self.outlived_items());
                 // Acceptance is irreversible even if the caller disconnects while the
                 // engine answers. Finish recording and holding it under the screen fence.
                 {
@@ -120,6 +121,7 @@ impl Actor {
                     request_hash: None,
                     model_override: None,
                     quoted_message: None,
+                    trigger: None,
                 };
                 let ack = Box::pin(self.accept_with_ceiling_inner(
                     input,

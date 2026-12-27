@@ -138,7 +138,7 @@ mod midrun_steer_provenance {
                         request_hash: None,
                         target_boundary: None,
                         model_override: None,
-                        quoted_message: None,
+                        quoted_message: None, trigger: None,
                     },
                     tx,
                 )

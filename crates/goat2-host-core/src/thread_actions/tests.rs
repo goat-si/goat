@@ -2255,6 +2255,7 @@ mod promote_and_delete_receipt_tests {
                     target_boundary: None,
                     model_override: None,
                     quoted_message: None,
+                    trigger: None,
                 },
                 tx,
             )

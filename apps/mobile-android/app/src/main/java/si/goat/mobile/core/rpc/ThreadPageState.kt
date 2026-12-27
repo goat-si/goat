@@ -32,9 +32,11 @@ internal class ThreadPageState(
                 isStreaming && row.isUnlogged && (row.runId == null || openIds.isEmpty() || row.runId in openIds) &&
                     (row.isAtWork() || (row.runId != null && row.kind == ThreadMessageKind.ASSISTANT))
             }
-            val freshIds = page.items.mapTo(HashSet()) { it.id }
-            val items = if (arrival.keepsOlder) ThreadPageMerge.items(page, base.items, freshIds, threadId, stays)
-            else ThreadPageMerge.arrivedMeanwhile(page, base.items, freshIds, arrival.knownBefore, stays) + page.items
+            // Two requests with one id have one row id, so the older goes before the rows are compared by it.
+            val fresh = ThreadPageMerge.withoutOlderRequests(page, base.items, threadId)
+            val freshIds = fresh.items.mapTo(HashSet()) { it.id }
+            val items = if (arrival.keepsOlder) ThreadPageMerge.items(fresh, base.items, freshIds, threadId, stays)
+            else ThreadPageMerge.arrivedMeanwhile(fresh, base.items, freshIds, arrival.knownBefore, stays) + fresh.items
             return if (arrival.isStale) {
                 ThreadPageState(items, runs, isStreaming, base.pendingResends, base.pendingApprovals, base.pendingUserInputs)
             } else {

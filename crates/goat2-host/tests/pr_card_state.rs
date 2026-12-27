@@ -1024,6 +1024,7 @@ async fn progress_wake_preserves_background_wake_flag_across_host_restart_before
             creation_source: None,
             model_override: None,
             quoted_message: None,
+            trigger: None,
         };
         host.store()
             .append(

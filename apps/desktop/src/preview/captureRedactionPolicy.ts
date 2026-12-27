@@ -70,6 +70,10 @@ export const textsOf = ({ texts, fields }: Pick<CollectedFrame, "texts" | "field
   ...fields.map((field) => field.value),
 ];
 
+/** Whether a filled value could stand in the text of a frame that was not read. unread: it has more than a capture reads. */
+export const mayHideFilled = (exemption: CaptureExemption | undefined, unread: boolean): boolean =>
+  unread && (exemption?.filled().length ?? 0) > 0;
+
 /** Shows a whole frame. */
 export const showFrame = ({ fields }: CollectedFrame): FrameDecision => ({
   show: fields.map((field) => field.index),

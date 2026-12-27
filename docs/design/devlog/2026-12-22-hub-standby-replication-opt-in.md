@@ -27,8 +27,8 @@ move limit forgot its timer between passes.
 ## Known limits
 
 - With copies off there is no offline takeover. With copies on it still needs three voters and a person's confirmation.
-- A revision that was already waiting for its copy when copies went off stays pending. The next bot created or archived
-  makes one copy and needs a reachable standby.
+- A revision that was already waiting for its copy when copies went off is released without one since 2026-12-27
+  ([#7510](./2026-12-27-hub-standby-off-release-and-agy-quota-answer.md)).
 - An owner that finishes a copy already being sent does not stop it halfway when copies go off.
 - After a manual move, the new Home machine uses its own setting.
 - `Gates` in transfer.rs is held weakly, so the retry waits of an earlier fix are likely lost between passes. Not changed.

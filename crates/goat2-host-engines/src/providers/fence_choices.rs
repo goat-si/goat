@@ -212,6 +212,8 @@ fn files_of(
         codex::codex_factory(data_dir, None).account_files(target)
     } else if driver == EngineDriver::ClaudeAgent.driver_kind() {
         claude::claude_factory(data_dir, None).account_files(target)
+    } else if driver == EngineDriver::Opencode.driver_kind() {
+        goat2_engine_opencode::OpencodeFactory::new().account_files(target)
     } else {
         Err(FILES_UNKNOWN.into())
     }

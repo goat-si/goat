@@ -56,7 +56,7 @@ describe("fetch-server-runtime", () => {
       const cache = join(work, "cache");
       const bytes = new TextEncoder().encode("tampered");
       await assert.rejects(
-        () => downloadPinned({ url: "https://example.invalid/node.tar.gz", sha256: "0".repeat(64) }, cache, async () => bytes),
+        () => downloadPinned({ url: "https://example.invalid/hc.tar.gz", sha256: "0".repeat(64) }, cache, async () => bytes),
         /SHA-256 mismatch/u,
       );
       assert.deepEqual((await readdir(cache)).filter((n) => !n.startsWith(".")), []);
@@ -65,16 +65,14 @@ describe("fetch-server-runtime", () => {
     }
   });
 
-  it("lays out Node, hc, and ONNX Runtime as the Linux, Windows, and macOS server archives expect", async () => {
+  it("lays out hc and ONNX Runtime, and no Node, as the Linux, Windows, and macOS server archives expect", async () => {
     const work = await mkdtemp(join(tmpdir(), "goat2-fetch-layout-"));
     try {
-      const node = await tarGz(work, "node", { "node-v26.12.1-linux-x64/bin/node": "#!/bin/sh\n", "node-v26.12.1-linux-x64/LICENSE": "node\n" });
       const hc = await tarGz(work, "hc", { "herdr-core": "#!/bin/sh\n", LICENSE: "apache\n", "THIRD-PARTY-NOTICES": "n\n" });
       const ort = await zipFiles(work, "ort", {
         "runtimes/linux-x64/native/libonnxruntime.so": "elf-stub",
         "runtimes/win-x64/native/onnxruntime.dll": "pe-stub",
       });
-      const winNode = await zipFiles(work, "win-node", { "node-v26.12.1-win-x64/node.exe": "pe-node", "node-v26.12.1-win-x64/LICENSE": "node\n" });
       const winHc = await zipFiles(work, "win-hc", {
         "herdr-core.exe": "pe-hc",
         "conpty/conpty.dll": "pe-conpty",
@@ -83,21 +81,18 @@ describe("fetch-server-runtime", () => {
         "THIRD-PARTY-NOTICES/herdr-core.txt": "n\n",
       });
       const files: Record<string, Uint8Array> = {
-        "https://example.invalid/node-v26.12.1-linux-x64.tar.gz": node,
         "https://example.invalid/hc.tar.gz": hc,
         "https://example.invalid/ort.nupkg": ort,
-        "https://example.invalid/node-v26.12.1-win-x64.zip": winNode,
         "https://example.invalid/hc-win.zip": winHc,
       };
       const outLinux = join(work, "out-linux");
       await fetchServerRuntime({
         platform: "linux", arch: "x64", outDir: outLinux, cacheDir: join(work, "cache"),
-        nodePin: { url: "https://example.invalid/node-v26.12.1-linux-x64.tar.gz", sha256: sha256(node) },
         hcPin: { url: "https://example.invalid/hc.tar.gz", sha256: sha256(hc) },
         ortPin: { url: "https://example.invalid/ort.nupkg", sha256: sha256(ort) },
         fetchImpl: async (url) => files[url] ?? new Uint8Array(),
       });
-      for (const rel of ["node/bin/node", "node/LICENSE", "hc", "herdr-core/LICENSE", "herdr-core/THIRD-PARTY-NOTICES", "libonnxruntime.so"]) {
+      for (const rel of ["hc", "herdr-core/LICENSE", "herdr-core/THIRD-PARTY-NOTICES", "libonnxruntime.so"]) {
         assert.ok((await lstat(join(outLinux, rel))).isFile(), rel);
       }
       assert.equal((await lstat(join(outLinux, "hc"))).mode & 0o111, 0o111);
@@ -105,25 +100,24 @@ describe("fetch-server-runtime", () => {
       const outWin = join(work, "out-win");
       await fetchServerRuntime({
         platform: "windows", arch: "x64", outDir: outWin, cacheDir: join(work, "cache"),
-        nodePin: { url: "https://example.invalid/node-v26.12.1-win-x64.zip", sha256: sha256(winNode) },
         hcPin: { url: "https://example.invalid/hc-win.zip", sha256: sha256(winHc) },
         ortPin: { url: "https://example.invalid/ort.nupkg", sha256: sha256(ort) },
         fetchImpl: async (url) => files[url] ?? new Uint8Array(),
       });
-      for (const rel of ["node/node.exe", "node/LICENSE", "hc.exe", "conpty/conpty.dll", "conpty/x64/OpenConsole.exe", "herdr-core/LICENSE", "herdr-core/THIRD-PARTY-NOTICES/herdr-core.txt", "onnxruntime.dll"]) {
+      for (const rel of ["hc.exe", "conpty/conpty.dll", "conpty/x64/OpenConsole.exe", "herdr-core/LICENSE", "herdr-core/THIRD-PARTY-NOTICES/herdr-core.txt", "onnxruntime.dll"]) {
         assert.ok((await lstat(join(outWin, rel))).isFile(), rel);
       }
 
       const outMac = join(work, "out-mac");
       await fetchServerRuntime({
         platform: "darwin", arch: "arm64", outDir: outMac, cacheDir: join(work, "cache"),
-        nodePin: { url: "https://example.invalid/node-v26.12.1-linux-x64.tar.gz", sha256: sha256(node) },
         hcPin: { url: "https://example.invalid/hc.tar.gz", sha256: sha256(hc) },
         fetchImpl: async (url) => files[url] ?? new Uint8Array(),
       });
-      for (const rel of ["node/bin/node", "node/LICENSE", "hc", "herdr-core/LICENSE", "herdr-core/THIRD-PARTY-NOTICES"]) {
+      for (const rel of ["hc", "herdr-core/LICENSE", "herdr-core/THIRD-PARTY-NOTICES"]) {
         assert.ok((await lstat(join(outMac, rel))).isFile(), rel);
       }
+      for (const out of [outLinux, outWin, outMac]) assert.ok(!(await readdir(out)).includes("node"), "no Node runtime is fetched");
     } finally {
       await rm(work, { recursive: true, force: true });
     }

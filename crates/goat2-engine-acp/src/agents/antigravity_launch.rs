@@ -1,4 +1,7 @@
+use std::collections::BTreeMap;
+
 use super::*;
+use crate::probe::antigravity::ResolvedRuntime;
 
 impl Antigravity {
     pub(super) fn build_launch(&self, spec: &SessionSpec) -> Result<LaunchCommand, EngineError> {
@@ -52,6 +55,12 @@ impl Antigravity {
             launch.runtime_temp_directory.as_deref(),
         );
         let mut executable = launch.installation.executable_path.clone();
+        let mut env: BTreeMap<String, String> = base_env.into_iter().collect();
+        let override_env = |env: &mut BTreeMap<String, String>| {
+            for (name, value) in spec.launch().iter().flat_map(|over| &over.env) {
+                crate::probe::support::set_env(env, name.clone(), value.clone());
+            }
+        };
         // Host startup records the first agy it finds. Leave an automatic PATH
         // lookup open for the instance environment and the ACP handshake. A
         // managed release, explicit installation or off-PATH CLI stays pinned.
@@ -60,7 +69,6 @@ impl Antigravity {
             && launch.installation.harness_path.is_none()
         {
             let agy = std::path::Path::new("agy");
-            let mut env: std::collections::BTreeMap<_, _> = base_env.into_iter().collect();
             if executable == agy
                 || !executable.is_file()
                 || crate::probe::support::cli_candidates(agy, &env)
@@ -68,11 +76,7 @@ impl Antigravity {
                     .as_ref()
                     == Some(&executable)
             {
-                if let Some(over) = spec.launch() {
-                    for (name, value) in &over.env {
-                        crate::probe::support::set_env(&mut env, name.clone(), value.clone());
-                    }
-                }
+                override_env(&mut env);
                 executable = if crate::probe::support::cli_candidates(agy, &env)
                     .next()
                     .is_some_and(|candidate| candidate.is_absolute())
@@ -88,12 +92,27 @@ impl Antigravity {
             launch.installation.harness_path.as_deref(),
             &launch.profile,
         );
-        // The version is that of the installed program, not of another one found on PATH.
-        if self.is_cli()
-            && executable == launch.installation.executable_path
-            && parse_version(self.runtime_version()).is_some_and(|v| v >= DISABLE_TELEMETRY_RELEASE)
-        {
-            args.push("--disable-telemetry".to_owned());
+        if self.is_cli() {
+            for root in spec.engine.additional_workspace_roots.iter().flatten() {
+                args.extend(["--add-dir".to_owned(), root.clone()]);
+            }
+            // The version is that of the program this starts: a managed release has it in its
+            // record, any other is asked ([ResolvedRuntime::every_cli_is_at_least]).
+            override_env(&mut env);
+            let program = spec
+                .launch()
+                .and_then(|over| over.binary.as_ref())
+                .unwrap_or(&executable);
+            let takes_flag =
+                if launch.installation.managed && *program == launch.installation.executable_path {
+                    parse_version(self.runtime_version())
+                        .is_some_and(|v| v >= DISABLE_TELEMETRY_RELEASE)
+                } else {
+                    ResolvedRuntime::every_cli_is_at_least(program, &env, DISABLE_TELEMETRY_RELEASE)
+                };
+            if takes_flag {
+                args.push("--disable-telemetry".to_owned());
+            }
         }
         let mut command = LaunchCommand::new(executable, args);
         command.env = environment.set;

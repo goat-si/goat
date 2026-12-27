@@ -29,6 +29,8 @@ pub struct NewInput {
     pub model_override: Option<Box<goat2_contracts::ReplyModelOverride>>,
     /// `send_input.quotedMessage`, checked by the command.
     pub quoted_message: Option<Box<goat2_contracts::QuotedMessage>>,
+    /// The background work an engine continuation comes from.
+    pub trigger: Option<Box<goat2_contracts::ContinuationTrigger>>,
 }
 
 impl NewInput {
@@ -51,6 +53,7 @@ impl NewInput {
             target_boundary: None,
             model_override: None,
             quoted_message: None,
+            trigger: None,
         }
     }
 }
