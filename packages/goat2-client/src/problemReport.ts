@@ -6,8 +6,7 @@
 // without a live HTTP host, the offline fallback emits ONLY user-authored category/summary plus
 // non-sensitive client metadata and NEVER attaches raw local thread transcripts.
 
-import { scrubIdentifiers } from "./shared/identifiers.ts";
-import { redactSecretText } from "./shared/secretText.ts";
+import { cleanReportText } from "./shared/reportText.ts";
 
 export type ProblemReportCategory =
   | "broken"
@@ -174,9 +173,7 @@ export function buildOfflineProblemReport(
   const reportId = `GOAT-LOCAL-${suffix}`;
   const createdAt = new Date().toISOString();
   // No host reads this one, so what the person typed is cleaned here.
-  const secretFree = redactSecretText(request.summary.trim());
-  const { text: summary, replaced } = scrubIdentifiers(secretFree);
-  const secrets = secretFree.split("[REDACTED]").length - 1;
+  const { text: summary, secrets, urls, identifiers, emails, paths } = cleanReportText(request.summary.trim());
   const lines = [
     `# GOAT Problem Report (${reportId})`,
     "",
@@ -198,12 +195,12 @@ export function buildOfflineProblemReport(
     category: request.category,
     summary,
     redactionSummary: {
-      totalRedactions: secrets + replaced,
+      totalRedactions: secrets + urls + identifiers + emails + paths,
       secrets,
-      paths: 0,
-      emails: 0,
-      urls: 0,
-      privateContext: replaced,
+      paths,
+      emails,
+      urls,
+      privateContext: identifiers,
     },
     markdownSummary: lines.join("\n"),
     offlineFallback: true,

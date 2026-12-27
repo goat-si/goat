@@ -229,10 +229,11 @@ fn the_client_and_the_host_clean_a_text_the_same_way() {
         serde_json::from_str(include_str!("../tests/fixtures/identifiers.json")).unwrap();
     for case in vectors["cases"].as_array().unwrap() {
         let text = case["text"].as_str().unwrap();
-        assert_eq!(
-            Pseudonyms::new().scrub(text),
-            case["scrubbed"].as_str().unwrap()
-        );
+        let mut ids = Pseudonyms::new();
+        ids.learn(text);
+        let scrubbed = ids.scrub(text);
+        assert_eq!(scrubbed, case["scrubbed"].as_str().unwrap());
+        assert!(!has_identifiers(&scrubbed), "{scrubbed}");
     }
 }
 

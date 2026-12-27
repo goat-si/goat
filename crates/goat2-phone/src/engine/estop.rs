@@ -39,14 +39,15 @@ impl CommandEngine {
             self.privacy_curtain.set_device_curtain(device_id, true);
             if let Some(session) = state.sessions.get_mut(device_id) {
                 session.emergency_stopped = true;
-                session.release_owed = true;
+                session.release.owe();
+                let release = Arc::clone(&session.release);
                 let driver = Arc::clone(&session.driver);
                 if state.locks.pause(device_id).is_ok() {
                     self.note_device_paused(device_id, true);
                 }
                 state.sync_fence(device_id);
                 driver.emergency_stopped(device_id);
-                (1usize, Some(driver))
+                (1usize, Some((driver, release)))
             } else {
                 if state.locks.pause(device_id).is_ok() {
                     self.note_device_paused(device_id, true);
@@ -56,14 +57,15 @@ impl CommandEngine {
         };
 
         let mut errors = Vec::new();
-        if let Some(driver) = target {
+        if let Some((driver, release)) = target {
             let (hid_res, stream_res) = tokio::join!(
-                tokio::time::timeout(ESTOP_OP_TIMEOUT, driver.release_hid(device_id)),
+                tokio::time::timeout(
+                    ESTOP_OP_TIMEOUT,
+                    release.settle(Arc::clone(&driver), device_id)
+                ),
                 tokio::time::timeout(ESTOP_OP_TIMEOUT, driver.stop_streams(device_id)),
             );
-            if let Ok(Ok(())) = hid_res {
-                self.release_done(device_id).await;
-            } else if let Ok(Err(e)) = hid_res {
+            if let Ok(Err(e)) = hid_res {
                 errors.push(EmergencyStopDeviceError {
                     device_id: device_id.to_owned(),
                     error: format!("release_hid: {e}"),
@@ -102,7 +104,7 @@ impl CommandEngine {
             self.privacy_curtain.count_stop(None);
             for (id, session) in state.sessions.iter_mut() {
                 session.emergency_stopped = true;
-                session.release_owed = true;
+                session.release.owe();
                 self.privacy_curtain.set_device_curtain(id, true);
                 self.note_device_paused(id, true);
             }
@@ -117,22 +119,24 @@ impl CommandEngine {
                     self.note_device_paused(&id, true);
                 }
             }
-            let targets: Vec<(String, Arc<dyn PhoneDriver>)> = state
+            let targets: Vec<(String, Arc<dyn PhoneDriver>, Arc<ReleaseFence>)> = state
                 .sessions
                 .iter()
-                .map(|(id, s)| (id.clone(), Arc::clone(&s.driver)))
+                .map(|(id, s)| (id.clone(), Arc::clone(&s.driver), Arc::clone(&s.release)))
                 .collect();
             (stopped_devices, targets)
         };
 
-        let mut join_set: JoinSet<(String, bool, Vec<String>)> = JoinSet::new();
-        for (dev_id, driver) in targets {
+        let mut join_set: JoinSet<(String, Vec<String>)> = JoinSet::new();
+        for (dev_id, driver, release) in targets {
             join_set.spawn(async move {
                 let (hid_res, stream_res) = tokio::join!(
-                    tokio::time::timeout(ESTOP_OP_TIMEOUT, driver.release_hid(&dev_id)),
+                    tokio::time::timeout(
+                        ESTOP_OP_TIMEOUT,
+                        release.settle(Arc::clone(&driver), &dev_id)
+                    ),
                     tokio::time::timeout(ESTOP_OP_TIMEOUT, driver.stop_streams(&dev_id)),
                 );
-                let released = matches!(hid_res, Ok(Ok(())));
                 let mut errs = Vec::new();
                 if let Ok(Err(e)) = hid_res {
                     errs.push(format!("release_hid: {e}"));
@@ -144,15 +148,12 @@ impl CommandEngine {
                 } else if stream_res.is_err() {
                     errs.push("stop_streams timed out".to_owned());
                 }
-                (dev_id, released, errs)
+                (dev_id, errs)
             });
         }
         let mut errors = Vec::new();
         while let Some(joined) = join_set.join_next().await {
-            if let Ok((dev_id, released, errs)) = joined {
-                if released {
-                    self.release_done(&dev_id).await;
-                }
+            if let Ok((dev_id, errs)) = joined {
                 for error in errs {
                     errors.push(EmergencyStopDeviceError {
                         device_id: dev_id.clone(),

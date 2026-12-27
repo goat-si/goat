@@ -31,6 +31,8 @@ Baseline `33da927b80` (2026-12-27). Read from the code:
   before: the pause itself lifts the finger, and a late `TouchEnd` could finish a tap that the person stopped.
 - A pause and an emergency stop owe the release of the finger, noted under the same lock as the pause. Input waits for a release that is
   still running and makes up for one that failed. `phone.releaseHid` needs no lease and works while paused and after the resume.
+- The releases of one phone run one at a time, those of an emergency stop too, and each counts only for the stops before it started.
+  An emergency stop waits 80 ms for its report, but the release goes on and holds input back until it ends.
 - A frame can also wait on its way to a companion phone or in the phone's queue. So the phone tells its own pause epoch, each input
   names the one it was admitted under, and the phone refuses an older one. A review found this path.
   A phone that tells none is not connected. The app has no release yet, so none is in use.
@@ -39,7 +41,9 @@ Baseline `33da927b80` (2026-12-27). Read from the code:
 - Exports use numbered markers (`[DEVICE_1]`) and one numbering per report. The local log keeps the real values, because the person
   needs them there. The scanner lives in `goat2-secret-redaction`, so the host and the mobile bundle share it.
 - A name in a field called an id (`userId: alice`) is replaced in the whole report, except words such as `general` or `admin`.
-- The offline report of the web client has a TypeScript version of the scanner. Shared cases hold both to the same answers.
+- The offline report of the web client has TypeScript versions of the identifier scanner and of the link, email and home folder rules.
+  Shared cases hold both sides to the same answers, and both answered 60,000 generated texts with the same identifiers.
+- A link ends at a space or quote. It used to end at the first comma or bracket, so `?token=x&state=y` kept `&state=y` on the host too.
 - Loopback addresses stay. Commit ids, versions and the ids of this app stay.
 
 ## Active Branches/SHAs
@@ -53,4 +57,5 @@ Results for the exact head are in the pull request.
 ## Open Gaps
 1. A companion app older than this ignores `holdMs` and moves at once. Next step: none until the first release of the app.
 2. A lowercase UUID is replaced only next to a word such as device or simulator, because the ids of this app look the same.
-3. NOT RUN: a physical phone. The two-part drag relies on how Android continues a stroke.
+3. The secret rules of the client and the host differ. The host also finds payment card numbers, for example.
+4. NOT RUN: a physical phone. The two-part drag relies on how Android continues a stroke.

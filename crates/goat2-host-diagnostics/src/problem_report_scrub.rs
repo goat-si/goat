@@ -214,93 +214,98 @@ fn replace_exact(haystack: &str, needle: &str, replacement: &str) -> (String, us
     (out, count)
 }
 
-fn is_url_terminating(b: u8) -> bool {
-    b.is_ascii_whitespace()
-        || matches!(
-            b,
-            b'"' | b'\'' | b'<' | b'>' | b')' | b']' | b'}' | b'`' | b','
-        )
+fn scheme_len(bytes: &[u8]) -> Option<usize> {
+    [&b"https://"[..], b"http://"]
+        .into_iter()
+        .find(|scheme| {
+            bytes
+                .get(..scheme.len())
+                .is_some_and(|b| b.eq_ignore_ascii_case(scheme))
+        })
+        .map(<[u8]>::len)
+}
+
+/// Where a link ends: at a space or quote, and before the punctuation of the sentence around it. A comma or bracket inside
+/// belongs to the link, so a parameter after it is not left behind. Another link ends it, but not inside its parameters.
+fn url_end(bytes: &[u8], start: usize) -> usize {
+    let pair = |b: u8| match b {
+        b'(' | b')' => Some(0),
+        b'[' | b']' => Some(1),
+        b'{' | b'}' => Some(2),
+        _ => None,
+    };
+    let mut open = [0i64; 3];
+    let mut in_query = false;
+    let mut end = start;
+    while let Some(&b) = bytes.get(end) {
+        if b.is_ascii_whitespace() || matches!(b, b'"' | b'<' | b'>' | b'`') {
+            break;
+        }
+        if !in_query && end > start && scheme_len(&bytes[end..]).is_some() {
+            break;
+        }
+        if !in_query && matches!(b, b'?' | b'#') {
+            in_query = true;
+            open = [0; 3];
+        }
+        if let Some(kind) = pair(b) {
+            open[kind] += if matches!(b, b'(' | b'[' | b'{') {
+                1
+            } else {
+                -1
+            };
+        }
+        end += 1;
+    }
+    while end > start {
+        match bytes[end - 1] {
+            b',' | b'\'' | b'.' | b';' | b':' | b'!' => {}
+            b @ (b')' | b']' | b'}') => match pair(b) {
+                Some(kind) if open[kind] < 0 => open[kind] += 1,
+                _ => break,
+            },
+            _ => break,
+        }
+        end -= 1;
+    }
+    end
 }
 
 /// Linear-time scrubber stripping `userinfo@` and `?…` / `#…` from `http://` and `https://` URLs.
 fn scrub_http_url_queries(input: &str) -> (String, usize) {
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
+    let mut copied = 0usize;
     let mut i = 0usize;
     let mut hits = 0usize;
     while i < bytes.len() {
-        let rest = &input[i..];
-        let scheme_len = if rest
-            .as_bytes()
-            .get(..8)
-            .is_some_and(|b| b.eq_ignore_ascii_case(b"https://"))
-        {
-            Some(8)
-        } else if rest
-            .as_bytes()
-            .get(..7)
-            .is_some_and(|b| b.eq_ignore_ascii_case(b"http://"))
-        {
-            Some(7)
-        } else {
-            None
-        };
-        if let Some(slen) = scheme_len {
-            let auth_start = i + slen;
-            let mut end = auth_start;
-            let mut auth_end = None;
-            let mut at_pos = None;
-            let mut query_pos = None;
-            // An IPv6 host stands in brackets, and the closing one does not end the URL.
-            let mut in_host_brackets = false;
-            while end < bytes.len()
-                && (!is_url_terminating(bytes[end]) || (in_host_brackets && bytes[end] == b']'))
-            {
-                let b = bytes[end];
-                in_host_brackets = b == b'[' && auth_end.is_none() || in_host_brackets && b != b']';
-                if auth_end.is_none() {
-                    if b == b'/' || b == b'?' || b == b'#' {
-                        auth_end = Some(end);
-                    } else if b == b'@' {
-                        at_pos = Some(end);
-                    }
-                }
-                if query_pos.is_none() && (b == b'?' || b == b'#') {
-                    query_pos = Some(end);
-                }
-                end += 1;
-            }
-            let body_start = if let Some(apos) = at_pos {
-                let userinfo = &input[auth_start..apos];
-                if userinfo != "[REDACTED]" {
-                    out.push_str(&input[i..auth_start]);
-                    out.push_str("[REDACTED]@");
-                    hits += 1;
-                    apos + 1
-                } else {
-                    i
-                }
-            } else {
-                i
-            };
-            if let Some(qpos) = query_pos {
-                let tail = &input[qpos..end];
-                if tail != REDACTED_URL_PARAMS {
-                    out.push_str(&input[body_start..qpos]);
-                    out.push_str(REDACTED_URL_PARAMS);
-                    hits += 1;
-                    i = end;
-                    continue;
-                }
-            }
-            out.push_str(&input[body_start..end]);
-            i = end;
+        let Some(scheme) = scheme_len(&bytes[i..]) else {
+            i += 1;
             continue;
+        };
+        let start = i + scheme;
+        let end = url_end(bytes, start);
+        let url = &input[start..end];
+        let authority = &url[..url.find(['/', '?', '#']).unwrap_or(url.len())];
+        out.push_str(&input[copied..start]);
+        let mut rest = 0;
+        if let Some(at) = authority.rfind('@') {
+            rest = at + 1;
+            hits += usize::from(&authority[..at] != REDACTED_SECRET);
+            out.push_str(REDACTED_SECRET);
+            out.push('@');
         }
-        let ch = rest.chars().next().expect("non-empty slice");
-        out.push(ch);
-        i += ch.len_utf8();
+        if let Some(query) = url.find(['?', '#']) {
+            out.push_str(&url[rest..query]);
+            out.push_str(REDACTED_URL_PARAMS);
+            hits += usize::from(&url[query..] != REDACTED_URL_PARAMS);
+        } else {
+            out.push_str(&url[rest..]);
+        }
+        copied = end;
+        i = end;
     }
+    out.push_str(&input[copied..]);
     (out, hits)
 }
 

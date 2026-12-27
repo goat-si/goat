@@ -381,3 +381,20 @@ fn diagnostic_zip_leaves_out_parts_the_bundle_does_not_have_and_names_the_file_s
         "goat-diagnostics-report.zip"
     );
 }
+
+#[test]
+fn the_client_and_the_host_clean_a_typed_text_the_same_way() {
+    let vectors: serde_json::Value =
+        serde_json::from_str(include_str!("../tests/fixtures/report-text.json")).unwrap();
+    for case in vectors["cases"].as_array().unwrap() {
+        let scrubber = crate::problem_report_scrub::Scrubber::new(&PrivateLiterals::default());
+        let mut counts = RedactionSummary::default();
+        let once = scrubber.scrub_text(case["text"].as_str().unwrap(), &mut counts);
+        assert_eq!(once, case["scrubbed"].as_str().unwrap());
+        assert_eq!(
+            scrubber.scrub_text(&once, &mut counts),
+            once,
+            "a second pass"
+        );
+    }
+}

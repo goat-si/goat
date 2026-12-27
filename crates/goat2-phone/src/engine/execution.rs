@@ -47,22 +47,14 @@ impl CommandEngine {
         }
 
         if let PhoneCommand::ReleaseHid = &command {
-            let (driver, turn) = {
+            let (driver, release) = {
                 let state = self.state.lock().await;
                 let Some(session) = state.sessions.get(device_id) else {
                     return refused(None, "device_not_found", json!({ "method": method }));
                 };
-                (
-                    Arc::clone(&session.driver),
-                    Arc::clone(&session.release_turn),
-                )
+                (Arc::clone(&session.driver), Arc::clone(&session.release))
             };
-            let _turn = turn.lock().await;
-            let released = driver.release_hid(device_id).await;
-            if released.is_ok() {
-                self.release_done(device_id).await;
-            }
-            return match released {
+            return match release.lift(driver, device_id).await {
                 Ok(()) => CommandReceipt {
                     verdict: CommandVerdict::Confirmed,
                     effect: ActionEffect::Done,
@@ -201,7 +193,7 @@ impl CommandEngine {
             let Some(session) = state.sessions.get(device_id) else {
                 return refused(None, "device_not_found", json!({ "method": method }));
             };
-            if session.taint.is_tainted() || session.release_owed {
+            if session.taint.is_tainted() || session.release.is_owed() {
                 return refused(None, "tainted_session", json!({ "method": method }));
             }
             if session.wait_auth.is_pending() {

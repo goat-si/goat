@@ -570,7 +570,10 @@ fn is_mac(value: &str, before: &str, after: &str) -> bool {
     }
     let mixed = hex.iter().any(u8::is_ascii_digit) && hex.iter().any(u8::is_ascii_alphabetic);
     if value.contains('.') {
-        return mixed && !before.ends_with('.') && !after.starts_with('.');
+        // Only letters is a MAC address too. Only digits is a number.
+        return hex.iter().any(u8::is_ascii_alphabetic)
+            && !before.ends_with('.')
+            && !after.starts_with('.');
     }
     if value.contains([':', '-']) {
         return true;

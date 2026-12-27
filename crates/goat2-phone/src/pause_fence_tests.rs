@@ -295,6 +295,158 @@ async fn input_waits_for_the_release_of_a_pause_that_is_still_running() {
     assert_eq!(driver.release_hid_count(), 1);
 }
 
+async fn released(driver: &MockPhoneDriver, count: u64) {
+    let reached = async {
+        while driver.release_hid_count() < count {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), reached)
+        .await
+        .expect("a release did not start");
+}
+
+/// A stop while a pause still lifts the finger. Its own release waits, outlives the short wait of the stop, and input after the
+/// resume comes last.
+#[tokio::test]
+async fn an_emergency_stop_never_releases_next_to_a_pause() {
+    for everything in [false, true] {
+        let (adapter, driver, id) = adapter();
+        control(&adapter, &id).await;
+        let permits = Arc::new(tokio::sync::Semaphore::new(0));
+        driver.hold_release_hid(Arc::clone(&permits));
+        let pause = {
+            let (adapter, id) = (Arc::clone(&adapter), id.clone());
+            tokio::spawn(async move { adapter.pause(&id).await })
+        };
+        released(&driver, 1).await;
+        let engine = adapter.command_engine();
+        let report = if everything {
+            engine.emergency_stop_all_report().await
+        } else {
+            engine.emergency_stop_device_report(&id).await
+        };
+        assert_eq!(report.errors.len(), 1, "the stop does not wait for long");
+        assert_eq!(
+            driver.release_hid_count(),
+            1,
+            "everything: {everything}, two releases at once"
+        );
+
+        adapter.resume(&id).await.unwrap();
+        let epoch = adapter
+            .claim_control(&id, "agent")
+            .await
+            .unwrap()
+            .control_epoch;
+        let input = {
+            let (adapter, id) = (Arc::clone(&adapter), id.clone());
+            tokio::spawn(async move { adapter.send_live_input(&id, epoch, hello()).await })
+        };
+        permits.add_permits(1);
+        released(&driver, 2).await;
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!input.is_finished(), "the release of the stop still runs");
+        permits.add_permits(1);
+        assert_eq!(input.await.unwrap(), Ok(ActionEffect::Done));
+        pause.await.unwrap().unwrap();
+        assert_eq!(driver.release_hid_count(), 2, "none comes after the input");
+    }
+}
+
+/// Giving control back lifts the finger too. A phone that never answers that one cannot keep a stop from trying.
+#[tokio::test(start_paused = true)]
+async fn a_hung_release_of_control_does_not_hold_up_a_later_stop_for_good() {
+    let (adapter, driver, id) = adapter();
+    control(&adapter, &id).await;
+    let permits = Arc::new(tokio::sync::Semaphore::new(0));
+    driver.hold_release_hid(Arc::clone(&permits));
+    let given_back = {
+        let (adapter, id) = (Arc::clone(&adapter), id.clone());
+        tokio::spawn(async move { adapter.release_control(&id, None, None).await })
+    };
+    released(&driver, 1).await;
+    adapter
+        .command_engine()
+        .emergency_stop_device_report(&id)
+        .await;
+    assert_eq!(driver.release_hid_count(), 1, "one at a time");
+    tokio::time::advance(std::time::Duration::from_secs(6)).await;
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(driver.release_hid_count(), 2, "the stop gets its turn");
+    given_back.await.unwrap().unwrap();
+}
+
+/// The stop gave up waiting, but its release is already on the way to the phone.
+#[tokio::test]
+async fn a_release_that_a_stop_no_longer_waits_for_still_keeps_input_back() {
+    let (adapter, driver, id) = adapter();
+    control(&adapter, &id).await;
+    let permits = Arc::new(tokio::sync::Semaphore::new(0));
+    driver.hold_release_hid(Arc::clone(&permits));
+    let report = adapter
+        .command_engine()
+        .emergency_stop_device_report(&id)
+        .await;
+    assert_eq!(report.errors.len(), 1);
+    adapter.resume(&id).await.unwrap();
+    let epoch = adapter
+        .claim_control(&id, "agent")
+        .await
+        .unwrap()
+        .control_epoch;
+    let input = {
+        let (adapter, id) = (Arc::clone(&adapter), id.clone());
+        tokio::spawn(async move { adapter.send_live_input(&id, epoch, hello()).await })
+    };
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!input.is_finished());
+    assert_eq!(driver.release_hid_count(), 1, "nobody sends a second one");
+    permits.add_permits(1);
+    assert_eq!(input.await.unwrap(), Ok(ActionEffect::Done));
+    assert_eq!(driver.release_hid_count(), 1);
+}
+
+/// The first pause still lifts the finger when the phone is resumed and paused again.
+#[tokio::test]
+async fn an_older_release_does_not_count_for_a_newer_pause() {
+    let (adapter, driver, id) = adapter();
+    control(&adapter, &id).await;
+    let permits = Arc::new(tokio::sync::Semaphore::new(0));
+    driver.hold_release_hid(Arc::clone(&permits));
+    let pause = || {
+        let (adapter, id) = (Arc::clone(&adapter), id.clone());
+        tokio::spawn(async move { adapter.pause(&id).await })
+    };
+    let first = pause();
+    released(&driver, 1).await;
+    adapter.resume(&id).await.unwrap();
+    let before = adapter.pause_source(&id);
+    let second = pause();
+    let paused = async {
+        while !adapter.command_engine().is_device_paused(&id) {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), paused)
+        .await
+        .expect("the second pause");
+    assert_eq!(before, None);
+    permits.add_permits(1);
+    released(&driver, 2).await;
+    assert!(!second.is_finished(), "its own release still runs");
+    permits.add_permits(1);
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
+    assert_eq!(driver.release_hid_count(), 2);
+}
+
 #[cfg(unix)]
 mod sidecar {
     use serde_json::{Value, json};

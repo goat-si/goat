@@ -36,6 +36,7 @@ mod execution_surface;
 mod mock;
 mod observation;
 mod release;
+use release::ReleaseFence;
 
 pub use mock::MockPhoneDriver;
 
@@ -50,10 +51,8 @@ struct DeviceSession {
     wait_auth: WaitAuthController,
     last_observation: Option<Observation>,
     emergency_stopped: bool,
-    /// A stop has to lift the finger and did not yet. No input runs before that.
-    release_owed: bool,
-    /// Held while a finger is lifted, so a late release cannot end a newer touch.
-    release_turn: Arc<Mutex<()>>,
+    /// The releases of the finger, and whether a stop still waits for one. No input runs before that.
+    release: Arc<ReleaseFence>,
     /// A companion phone that connects to this host. Its session outlives the connection.
     companion: bool,
     /// False while a companion phone is away.
@@ -306,8 +305,7 @@ impl CommandEngine {
                 wait_auth: WaitAuthController::new(),
                 last_observation: None,
                 emergency_stopped: false,
-                release_owed: false,
-                release_turn: Arc::default(),
+                release: Arc::default(),
                 companion: false,
                 online: true,
             },
@@ -369,8 +367,7 @@ impl CommandEngine {
                 wait_auth: WaitAuthController::new(),
                 last_observation: None,
                 emergency_stopped: false,
-                release_owed: false,
-                release_turn: Arc::default(),
+                release: Arc::default(),
                 companion: false,
                 online: true,
             },
@@ -522,11 +519,14 @@ impl CommandEngine {
             let mut state = self.state.lock().await;
             let epoch = state.locks.release(device_id, owner, expected_epoch)?;
             state.sync_fence(device_id);
-            let driver = state.sessions.get(device_id).map(|s| Arc::clone(&s.driver));
+            let driver = state
+                .sessions
+                .get(device_id)
+                .map(|s| (Arc::clone(&s.driver), Arc::clone(&s.release)));
             (epoch, driver)
         };
-        if let Some(drv) = driver {
-            let _ = drv.release_hid_with_options(device_id, false).await;
+        if let Some((drv, release)) = driver {
+            release.lift_and_keep_awake(drv, device_id).await;
         }
         Ok(epoch)
     }
@@ -545,7 +545,7 @@ impl CommandEngine {
             state.sync_fence(device_id);
             self.note_device_paused(device_id, true);
             if let Some(session) = state.sessions.get_mut(device_id) {
-                session.release_owed = true;
+                session.release.owe();
             }
             epoch
         };

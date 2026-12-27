@@ -9,15 +9,15 @@ impl CommandEngine {
         reason: &str,
         timeout_ms: u64,
     ) -> Result<WaitAuthIssue, PhoneError> {
-        let driver = {
+        let (driver, release) = {
             let state = self.state.lock().await;
             state
                 .sessions
                 .get(device_id)
-                .map(|s| Arc::clone(&s.driver))
+                .map(|s| (Arc::clone(&s.driver), Arc::clone(&s.release)))
                 .ok_or_else(|| PhoneError::DeviceNotFound(device_id.to_owned()))?
         };
-        let _ = driver.release_hid(device_id).await;
+        let _ = release.lift(driver, device_id).await;
         let mut state = self.state.lock().await;
         let session = state
             .sessions
@@ -181,7 +181,7 @@ impl CommandEngine {
                 .sessions
                 .get(device_id)
                 .ok_or_else(|| PhoneError::DeviceNotFound(device_id.to_owned()))?;
-            if session.taint.is_tainted() || session.release_owed {
+            if session.taint.is_tainted() || session.release.is_owed() {
                 return Err(PhoneError::TaintedSession {
                     call_id: 0,
                     reason: "session is tainted; observe and clear_taint before live input"
@@ -349,7 +349,7 @@ impl CommandEngine {
                 .sessions
                 .get(device_id)
                 .ok_or_else(|| PhoneError::DeviceNotFound(device_id.to_owned()))?;
-            if session.taint.is_tainted() || session.release_owed {
+            if session.taint.is_tainted() || session.release.is_owed() {
                 return Err(PhoneError::TaintedSession {
                     call_id: 0,
                     reason: "session is tainted; observe and clear_taint before live input"
