@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 struct ThreadFeedTopEdgeEffectModifier: ViewModifier {
     func body(content: Content) -> some View {

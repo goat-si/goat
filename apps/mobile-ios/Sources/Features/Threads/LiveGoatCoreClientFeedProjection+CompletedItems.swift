@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 extension LiveGoatCoreClientFeedProjection {
     // MARK: - Completed Turn Items

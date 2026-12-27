@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// Turn item kinds the feed groups and folds (RN `OrchestrationV2TurnItem["type"]`, `apps/mobile/src/lib/threadActivity.ts`).
 public enum ThreadFeedItemKind: String, Sendable, Equatable, Hashable, Codable {

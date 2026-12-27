@@ -36,8 +36,8 @@ struct ThreadWakeTrigger: Sendable, Equatable, Hashable {
 }
 
 extension ThreadMessageItem {
-    func woken(by line: [String: Any]) -> ThreadMessageItem {
-        guard let trigger = ThreadWakeTrigger(line: line) else { return self }
+    func woken(by line: [String: Any]?) -> ThreadMessageItem {
+        guard let line, let trigger = ThreadWakeTrigger(line: line) else { return self }
         var copy = self
         copy.wake = trigger
         return copy
