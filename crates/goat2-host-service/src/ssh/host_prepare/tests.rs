@@ -213,7 +213,7 @@ fn sample_provider_diag_stdout() -> String {
         "PROVIDER\tcodex\t1\t/usr/local/bin/codex\t1\tcodex-cli 0.12.0",
         "PROVIDER\tclaude\t1\t/home/ubuntu/.local/bin/claude\t1\t2.1.3 (Claude Code)",
         "PROVIDER\tagy\t0\t\t0\tnot installed",
-        "PROVIDER\topencode\t0\t\t0\tnot installed",
+        "PROVIDER\topencode\t1\t/usr/local/bin/opencode\t0\texit 1: missing token",
         "PROVIDER\tpi\t0\t\t0\tnot installed",
         "PROVIDER\tocx\t1\t/home/ubuntu/.local/bin/ocx\t1\tocx 1.0.0",
     ]
