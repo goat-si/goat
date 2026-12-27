@@ -12,6 +12,7 @@ use goat2_host::engine::EngineFactory;
 use goat2_host::engine::fake::{FakeEngine, FakeScript};
 use goat2_host::stall::StallRecorder;
 use goat2_host::store::LaneAStore;
+use goat2_host_testkit as _;
 use serde_json::{Value, json};
 
 async fn settings_host() -> (Host, FakeEngine, tempfile::TempDir) {
