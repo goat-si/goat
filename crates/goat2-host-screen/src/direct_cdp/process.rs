@@ -19,6 +19,9 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::time::Instant;
 
+#[path = "process_locale.rs"]
+mod locale;
+
 /// What to launch.
 #[derive(Clone, Debug)]
 pub(crate) struct LaunchSpec {
@@ -29,6 +32,15 @@ pub(crate) struct LaunchSpec {
     pub(crate) by_pipe: bool,
     /// False only when the operator turned the renderer sandbox off (GOAT2_BROWSER_HELPER_SANDBOX=0).
     pub(crate) sandbox: bool,
+    /// The BCP-47 language of its pages ([LaunchSpec::host_language]); None leaves it to the browser.
+    pub(crate) language: Option<String>,
+}
+
+impl LaunchSpec {
+    /// The language of this computer's user.
+    pub(crate) fn host_language() -> Option<String> {
+        locale::browser_language()
+    }
 }
 
 /// Why a launch failed. Display carries no paths or browser output.
@@ -207,6 +219,9 @@ pub(crate) fn launch_args(spec: &LaunchSpec, profile_dir: &Path) -> Vec<std::ffi
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into(),
         "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1".into(),
     ]);
+    if let Some(language) = &spec.language {
+        args.push(format!("--lang={language}").into());
+    }
     args.extend(webgl_args(std::env::consts::OS).iter().map(Into::into));
     if !spec.sandbox {
         args.push("--no-sandbox".into());

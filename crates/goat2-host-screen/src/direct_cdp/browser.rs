@@ -24,7 +24,7 @@ use super::webauthn::install_headless_virtual_authenticator;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -48,8 +48,43 @@ pub(crate) struct Browser {
     event_task: Mutex<Option<JoinHandle<()>>>,
     pub(crate) tab_prefix: String,
     pub(crate) next_tab: AtomicU64,
+    /// Held per thread while its shared context is made, so tabs opened at once wait for one context.
+    making_context: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     /// (per thread, total) open tab limits.
     pub(crate) tab_limits: (usize, usize),
+}
+
+/// A tab that is being opened. It holds one of its thread's places from before its context is chosen until
+/// the tab is registered, or until this is dropped, so tabs opened at once cannot pass the limits
+/// together; and it keeps its context from being disposed when another open there fails.
+pub(crate) struct OpeningTab {
+    browser: Arc<Browser>,
+    thread_key: String,
+    /// Its entry in [State::adopting]: a name of its own, then the id of its page.
+    place: String,
+}
+
+impl OpeningTab {
+    fn uses(&self, state: &mut State, context_id: &str) {
+        let held = (self.thread_key.clone(), context_id.to_owned());
+        state.adopting.insert(self.place.clone(), held);
+    }
+
+    /// The page exists: registering the tab under its id gives the place back.
+    fn created(&mut self, target_id: &str) {
+        let mut state = self.browser.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(held) = state.adopting.remove(&self.place) {
+            state.adopting.insert(target_id.to_owned(), held);
+        }
+        self.place = target_id.to_owned();
+    }
+}
+
+impl Drop for OpeningTab {
+    fn drop(&mut self) {
+        let mut state = self.browser.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.adopting.remove(&self.place);
+    }
 }
 
 impl std::fmt::Debug for Browser {
@@ -104,6 +139,7 @@ impl Browser {
             proxy_url: proxy.proxy_url(),
             by_pipe: super::process::wants_pipe(),
             sandbox: options.sandbox,
+            language: LaunchSpec::host_language(),
         };
         let (process, conn, events) =
             BrowserProcess::launch_guarded(&spec, deadline, options.ws_guard.clone()).await?;
@@ -129,6 +165,7 @@ impl Browser {
             event_task: Mutex::new(None),
             tab_prefix,
             next_tab: AtomicU64::new(1),
+            making_context: Mutex::default(),
             tab_limits: (options.max_tabs_per_thread, options.max_tabs_total),
         });
         let task = tokio::spawn(super::events::run(Arc::downgrade(&browser), events));
@@ -173,6 +210,7 @@ impl Browser {
             event_task: Mutex::new(None),
             tab_prefix,
             next_tab: AtomicU64::new(1),
+            making_context: Mutex::default(),
             tab_limits,
         });
         let task = tokio::spawn(super::events::run_transport_events(
@@ -270,9 +308,32 @@ impl Browser {
             .map(f)
     }
 
+    /// Holds a place for a tab `thread_key` is about to open; None when that would pass a limit.
+    pub(crate) fn reserve_tab(
+        self: &Arc<Self>,
+        thread_key: &str,
+        (max_per_thread, max_total): (usize, usize),
+    ) -> Option<OpeningTab> {
+        let opening = OpeningTab {
+            browser: self.clone(),
+            thread_key: thread_key.to_owned(),
+            place: format!("opening-{}", self.next_tab.fetch_add(1, Ordering::Relaxed)),
+        };
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (per_thread, total) = state.tab_counts(thread_key);
+        if per_thread >= max_per_thread || total >= max_total {
+            // Its drop takes the lock again.
+            drop(state);
+            return None;
+        }
+        opening.uses(&mut state, "");
+        drop(state);
+        Some(opening)
+    }
+
     async fn new_context(
         &self,
-        thread_key: &str,
+        opening: &OpeningTab,
         ephemeral: bool,
         deadline: Instant,
     ) -> Result<Arc<Context>, OpenError> {
@@ -305,39 +366,61 @@ impl Browser {
         super::ops_download::enable(self, &id, deadline).await;
         let context = Arc::new(Context {
             id: id.clone(),
-            thread_key: thread_key.to_owned(),
+            thread_key: opening.thread_key.clone(),
             ephemeral,
             grants,
             _proxy: Some(proxy),
         });
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        opening.uses(&mut state, &id);
         state.contexts.insert(id, context.clone());
         if !ephemeral {
             state
                 .thread_contexts
-                .insert(thread_key.to_owned(), context.clone());
+                .insert(opening.thread_key.clone(), context.clone());
         }
         Ok(context)
     }
 
+    /// The thread's shared context, kept for `opening`.
+    fn shared_context(&self, opening: &OpeningTab) -> Option<Arc<Context>> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let context = state.thread_contexts.get(&opening.thread_key).cloned()?;
+        opening.uses(&mut state, &context.id);
+        Some(context)
+    }
+
+    fn making_context_of(&self, thread_key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut making = self
+            .making_context
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        making.retain(|_, held| held.strong_count() > 0);
+        if let Some(held) = making.get(thread_key).and_then(Weak::upgrade) {
+            return held;
+        }
+        let held = Arc::default();
+        making.insert(thread_key.to_owned(), Arc::downgrade(&held));
+        held
+    }
+
     async fn context_for(
         &self,
-        thread_key: &str,
+        opening: &OpeningTab,
         incognito: bool,
         deadline: Instant,
     ) -> Result<Arc<Context>, OpenError> {
-        if !incognito
-            && let Some(existing) = self
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .thread_contexts
-                .get(thread_key)
-                .cloned()
-        {
+        if incognito {
+            return self.new_context(opening, true, deadline).await;
+        }
+        let making = self.making_context_of(&opening.thread_key);
+        let Ok(_making) = tokio::time::timeout_at(deadline, making.lock()).await else {
+            return Err(OpenError::Expired);
+        };
+        if let Some(existing) = self.shared_context(opening) {
             return Ok(existing);
         }
-        self.new_context(thread_key, incognito, deadline).await
+        self.new_context(opening, false, deadline).await
     }
 
     /// Disposes `context` when no tab uses it any more (incognito always, shared when empty).
@@ -347,9 +430,10 @@ impl Browser {
             let unused = !state.tabs.values().any(|t| t.context.id == context.id)
                 && !state.adopting.values().any(|(_, id)| *id == context.id)
                 && !state.new_pages.uses(&context.id);
+            // Tabs that failed to open together each give it back: only the first disposes it.
+            let unused = unused && state.contexts.remove(&context.id).is_some();
             if unused {
                 state.new_pages.context_gone(&context.id);
-                state.contexts.remove(&context.id);
                 if state
                     .thread_contexts
                     .get(&context.thread_key)
@@ -399,12 +483,12 @@ impl Browser {
     /// interception on, and registers it. Uses 0-window macOS `newWindow: true` fallback.
     pub(crate) async fn open_tab(
         self: &Arc<Self>,
-        thread_key: &str,
+        mut opening: OpeningTab,
         incognito: bool,
         deadline: Instant,
     ) -> Result<String, OpenError> {
         self.touch_profile_heartbeat();
-        let context = self.context_for(thread_key, incognito, deadline).await?;
+        let context = self.context_for(&opening, incognito, deadline).await?;
         let creating = CreateInFlight::start(self, &context.id);
         let created = create_target_with_window_fallback(
             self.transport.as_ref(),
@@ -424,12 +508,14 @@ impl Browser {
             if let Err(error) = &created {
                 creating.failed(error);
             }
+            drop(opening);
             self.release_context(&context, deadline).await;
             return Err(OpenError::Unavailable);
         };
+        opening.created(&target_id);
         creating.created(&target_id);
         match self
-            .setup_tab(thread_key, &context, &target_id, deadline)
+            .setup_tab(&opening.thread_key, &context, &target_id, deadline)
             .await
         {
             Ok(tab_id) => Ok(tab_id),
@@ -448,6 +534,7 @@ impl Browser {
                         close_by,
                     )
                     .await;
+                drop(opening);
                 self.release_context(&context, close_by).await;
                 Err(error)
             }
@@ -677,3 +764,7 @@ fn new_tab_entry(new: NewTab<'_>) -> TabEntry {
         load_fired: true,
     }
 }
+
+#[cfg(test)]
+#[path = "browser_tests.rs"]
+mod tests;

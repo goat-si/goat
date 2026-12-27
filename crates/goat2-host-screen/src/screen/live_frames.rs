@@ -25,7 +25,8 @@ use goat2_contracts::screen_relay::{
 };
 use goat2_contracts::subscribe::BrowserTabOwner;
 use goat2_contracts::{
-    PreviewFrameEvent, PreviewFrameMime, PreviewFrameNoPicture, ThreadId, limits,
+    PreviewFrameCap, PreviewFrameDpr, PreviewFrameEvent, PreviewFrameMime, PreviewFrameNoPicture,
+    ThreadId, limits,
 };
 use tokio::sync::Notify;
 use tokio::time::Instant;

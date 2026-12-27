@@ -23,9 +23,8 @@ impl BrowserLiveFramesHub {
             })
         }));
 
-        let mut in_flight: HashSet<(String, Option<String>)> = HashSet::new();
-        let mut in_flight_tasks: tokio::task::JoinSet<(String, Option<String>)> =
-            tokio::task::JoinSet::new();
+        let mut in_flight: HashSet<CaptureKey> = HashSet::new();
+        let mut in_flight_tasks: tokio::task::JoinSet<CaptureKey> = tokio::task::JoinSet::new();
 
         loop {
             let plan = self.build_capture_plan(&in_flight);
@@ -53,7 +52,7 @@ impl BrowserLiveFramesHub {
 
             if !plan.due.is_empty() {
                 for target in plan.due {
-                    let key = (target.thread_id.as_str().to_owned(), target.tab_id.clone());
+                    let key = target.key();
                     if in_flight.insert(key.clone()) {
                         let hub = Arc::clone(&self);
                         in_flight_tasks.spawn(async move {
@@ -93,10 +92,7 @@ impl BrowserLiveFramesHub {
         }
     }
 
-    pub(super) fn build_capture_plan(
-        &self,
-        in_flight: &HashSet<(String, Option<String>)>,
-    ) -> CapturePlan {
+    pub(super) fn build_capture_plan(&self, in_flight: &HashSet<CaptureKey>) -> CapturePlan {
         let now = Instant::now();
         let viewers = self.viewers.lock().unwrap_or_else(|e| e.into_inner());
         if viewers.is_empty() {
@@ -107,14 +103,16 @@ impl BrowserLiveFramesHub {
             };
         }
 
-        // Group viewers by `(thread_id, tab_id)` so multiple viewers share one capture tick.
-        let mut grouped: HashMap<(String, Option<String>), GroupedTarget> = HashMap::new();
+        // Viewers of one tab share one capture tick. Those that negotiated HD frames get their own: a
+        // viewer that did not is never sent a frame above its 960 px.
+        let mut grouped: HashMap<CaptureKey, GroupedTarget> = HashMap::new();
         let mut earliest_wake: Option<Instant> = None;
 
         for (&id, entry) in viewers.iter() {
             let key = (
                 entry.watch.thread_id.as_str().to_owned(),
                 entry.watch.tab_id.clone(),
+                entry.watch.ask.max_width > LEGACY_BROWSER_MAX_WIDTH,
             );
             if in_flight.contains(&key) {
                 continue;
@@ -131,9 +129,11 @@ impl BrowserLiveFramesHub {
                 thread_id: entry.watch.thread_id.clone(),
                 tab_id: entry.watch.tab_id.clone(),
                 max_width: entry.watch.ask.max_width,
+                max_bytes: entry.watch.ask.max_bytes,
+                dpr: entry.watch.ask.dpr,
                 viewer_ids: Vec::new(),
             });
-            group.max_width = group.max_width.max(entry.watch.ask.max_width);
+            group.include(&entry.watch.ask);
             group.viewer_ids.push(id);
         }
 
@@ -172,9 +172,12 @@ impl BrowserLiveFramesHub {
         let gen_before = self.signal.generation();
         let request = ScreenTabRequest::LiveFrame {
             tab_ref: tab_ref.clone(),
-            max_width: Some(target.max_width),
+            // A desktop before frameCap refuses a width above 960 and ignores the cap: without the
+            // width it answers its 960 px frame.
+            max_width: (target.max_width <= LEGACY_BROWSER_MAX_WIDTH).then_some(target.max_width),
             quality: Some(DEFAULT_LIVE_FRAME_QUALITY),
             allow_human_owner: Some(allow_human_owner),
+            frame_cap: target.frame_cap(),
         };
         let deadline = now + CAPTURE_DEADLINE;
         let sent = self
@@ -366,11 +369,44 @@ pub(super) struct CapturePlan {
     next_wake: Option<Instant>,
 }
 
+/// What one capture serves: a thread, its tab, and whether its viewers negotiated HD frames.
+pub(super) type CaptureKey = (String, Option<String>, bool);
+
 pub(super) struct GroupedTarget {
     thread_id: ThreadId,
     tab_id: Option<String>,
     max_width: u32,
+    max_bytes: usize,
+    /// None while no viewer in the group sent a frameCap.
+    dpr: Option<PreviewFrameDpr>,
     viewer_ids: Vec<u64>,
+}
+
+impl GroupedTarget {
+    fn key(&self) -> CaptureKey {
+        let hd = self.max_width > LEGACY_BROWSER_MAX_WIDTH;
+        (self.thread_id.as_str().to_owned(), self.tab_id.clone(), hd)
+    }
+
+    /// Grows the capture to what this viewer asked for as well.
+    fn include(&mut self, ask: &BrowserViewerAsk) {
+        self.max_width = self.max_width.max(ask.max_width);
+        self.max_bytes = self.max_bytes.max(ask.max_bytes);
+        if let Some(dpr) = ask.dpr
+            && self.dpr.is_none_or(|known| known.get() < dpr.get())
+        {
+            self.dpr = Some(dpr);
+        }
+    }
+
+    fn frame_cap(&self) -> Option<PreviewFrameCap> {
+        self.dpr.map(|dpr| PreviewFrameCap {
+            max_width: Some(self.max_width),
+            dpr: Some(dpr),
+            max_bytes: u32::try_from(self.max_bytes).ok(),
+            ..PreviewFrameCap::default()
+        })
+    }
 }
 
 /// Validates a `live_frame` JSON payload strictly fail-closed using the default byte budget.
