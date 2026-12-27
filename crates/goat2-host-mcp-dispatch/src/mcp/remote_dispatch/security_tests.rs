@@ -1588,7 +1588,7 @@ async fn opencodex_child_link_restore_wait_lets_go_of_the_host_at_shutdown() {
 async fn a_peer_never_rewinds_the_chat_of_a_hub_managed_bot() {
     let tmp = tempfile::tempdir().unwrap();
     let card: goat2_contracts::ThreadCard = serde_json::from_str(include_str!(
-        "../../../goat2-contracts/tests/fixtures/thread_card/example.json"
+        "../../../../goat2-contracts/tests/fixtures/thread_card/example.json"
     ))
     .unwrap();
     {
@@ -1660,6 +1660,30 @@ async fn a_peer_never_rewinds_the_chat_of_a_hub_managed_bot() {
                 refused.message
             );
         }
+    }
+    host.shutdown().await;
+}
+
+/// Moved from goat2-host-control-runtime (`decommission/stages.rs`) with the RPC body it calls.
+#[tokio::test]
+async fn peer_forget_and_teardown_require_settings_access() {
+    let (host, _dir) = goat2_host_core::core::test_hosts::make_host().await;
+    let peer = goat2_host_peer::peer::Peer {
+        node_id: "other".into(),
+        name: "other".into(),
+    };
+    for body in [
+        PeerRpcBody::MachineForget {
+            device_id: "second".into(),
+        },
+        PeerRpcBody::MachineDecommission {
+            step: goat2_host_peer::rpc::MachineDecommissionStep::Plan,
+            confirm_device_id: "second".into(),
+            request: Default::default(),
+        },
+    ] {
+        let response = handle_peer_rpc_body(&host, &peer, "denied".into(), body, None).await;
+        assert_eq!(response.error.unwrap().code, ErrorCode::PermissionDenied);
     }
     host.shutdown().await;
 }

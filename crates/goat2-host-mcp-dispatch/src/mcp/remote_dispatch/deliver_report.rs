@@ -53,8 +53,7 @@ pub async fn handle_deliver_origin_report(
     // our dispatched ledger (no `peer.name` fallback; persist immediately when pinning) (P0-3).
     let dispatched = {
         let mut guard = host
-            .inner
-            .mesh
+            .mesh_state()
             .remote_dispatch()
             .state
             .lock()
@@ -93,8 +92,7 @@ pub async fn handle_deliver_origin_report(
         }
         let cloned = entry.clone();
         if pinned {
-            host.inner
-                .mesh
+            host.mesh_state()
                 .remote_dispatch()
                 .persist_locked(&guard.persisted);
         }
@@ -144,12 +142,7 @@ pub async fn handle_deliver_origin_report(
     // anything else restarts its silence clock).
     crate::bot::work_ledger::remote_reported(host, &correlation_id, &remote_thread_id, status);
 
-    if host
-        .inner
-        .store
-        .card(&dispatched.origin_thread_id)
-        .is_none()
-    {
+    if host.store().card(&dispatched.origin_thread_id).is_none() {
         return SurfaceResult::err(
             ErrorCode::NotFound,
             "thread_not_found",
@@ -175,8 +168,7 @@ pub async fn handle_deliver_origin_report(
             "originThreadId": dispatched.origin_thread_id,
         }));
     }
-    host.inner
-        .mesh
+    host.mesh_state()
         .remote_dispatch()
         .pause_point(&format!("origin-report-admit:{correlation_id}"))
         .await;
@@ -192,15 +184,13 @@ pub async fn handle_deliver_origin_report(
         };
         if let Some(input_id) = prior {
             if let Some(grant) = &granted {
-                host.inner
-                    .mesh
+                host.mesh_state()
                     .remote_dispatch()
                     .attachment_receiver()
                     .finish(grant);
             }
             if is_terminal_report(status) {
-                host.inner
-                    .mesh
+                host.mesh_state()
                     .remote_dispatch()
                     .settle_awaited(host, &correlation_id);
             }
@@ -230,7 +220,7 @@ pub async fn handle_deliver_origin_report(
             .await
     {
         if is_terminal_report(status) {
-            (host.inner.mesh.remote_dispatch()).settle_awaited(host, &correlation_id);
+            (host.mesh_state().remote_dispatch()).settle_awaited(host, &correlation_id);
         }
         let answer = json!({"delivered": true, "delivery": "inbox", "originThreadId": origin});
         return SurfaceResult::ok(answer);
@@ -260,8 +250,7 @@ pub async fn handle_deliver_origin_report(
     let admission = (source == OriginReportSource::Runtime
         && status == OriginReportStatus::Completed)
         .then(|| {
-            host.inner
-                .mesh
+            host.mesh_state()
                 .remote_dispatch()
                 .wake_admission(&dispatched.origin_thread_id)
         });
@@ -271,8 +260,7 @@ pub async fn handle_deliver_origin_report(
     };
     if admitted.is_some()
         && host
-            .inner
-            .mesh
+            .mesh_state()
             .remote_dispatch()
             .state
             .lock()
@@ -287,8 +275,7 @@ pub async fn handle_deliver_origin_report(
             "originThreadId": dispatched.origin_thread_id,
         }));
     }
-    host.inner
-        .mesh
+    host.mesh_state()
         .remote_dispatch()
         .pause_point(&format!("origin-report-enqueue:{correlation_id}"))
         .await;
@@ -317,16 +304,14 @@ pub async fn handle_deliver_origin_report(
     match delivered {
         Ok(InputAck { input_id, .. }) => {
             if let Some(grant) = &granted {
-                host.inner
-                    .mesh
+                host.mesh_state()
                     .remote_dispatch()
                     .attachment_receiver()
                     .finish(grant);
             }
             // Settled once its wake is in the origin's log, so the origin never looks idle between.
             if is_terminal_report(status) {
-                host.inner
-                    .mesh
+                host.mesh_state()
                     .remote_dispatch()
                     .settle_awaited(host, &correlation_id);
             }

@@ -15,7 +15,7 @@ pub(super) async fn receive(
     body: PeerRpcBody,
 ) -> SurfaceResult {
     let may = |cap| access.is_some_and(|a| a.peer_may(&peer.node_id, cap));
-    let svc = host.inner.mesh.remote_dispatch();
+    let svc = host.mesh_state().remote_dispatch();
     let ledger = || svc.state.lock().unwrap_or_else(|p| p.into_inner());
     let (node, dispatch) = (&peer.node_id, may(PeerCapability::RemoteDispatch));
     match body {
@@ -32,10 +32,7 @@ pub(super) async fn receive(
             };
             let is_leave = matches!(call, BoardPeerCall::Leave(_));
             let mine = |o: &ThreadId| {
-                dispatch
-                    && !is_leave
-                    && Some(o) == owner.as_ref()
-                    && host.inner.store.card(o).is_some()
+                dispatch && !is_leave && Some(o) == owner.as_ref() && host.store().card(o).is_some()
             };
             let child = t.clone();
             let enrol = origin.filter(mine).map(|o| async move {
@@ -51,7 +48,7 @@ pub(super) async fn receive(
                     Ok(())
                 }
             });
-            let bot = owner.and_then(|t| host.inner.store.card(&t)?.bot_id);
+            let bot = owner.and_then(|t| host.store().card(&t)?.bot_id);
             let hub_write = bot.map(|_| host.bot_runtime().begin_bot_write(host));
             let (service, checks) = (host.board().service_dyn(), (dispatch, launched, full));
             serve_board_call(host, service.as_ref(), t, call, checks, hub_write, enrol).await
@@ -60,7 +57,7 @@ pub(super) async fn receive(
             let thread = wake.thread_id.clone();
             let bound = dispatch
                 && launched_by(ledger().persisted.origin_bindings.values(), node, &thread)
-                && host.inner.store.card(&thread).is_some();
+                && host.store().card(&thread).is_some();
             let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
             let delivery = match &wake.cause {
                 BoardWakeCause::Delivery {
@@ -88,7 +85,7 @@ pub(super) async fn receive(
                     SurfaceResult::err(ErrorCode::Unavailable, "not_delivered", r.message, true)
                 })
             };
-            receive_push_wake(&host.inner.opts.data_dir, wake, bound, now, deliver).await
+            receive_push_wake(&host.options().data_dir, wake, bound, now, deliver).await
         }
         _ => not_a_board_frame(),
     }

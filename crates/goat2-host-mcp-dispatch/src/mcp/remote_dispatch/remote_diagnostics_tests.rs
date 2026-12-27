@@ -67,8 +67,7 @@ async fn a_peer_read_of_diagnostics_is_redacted_with_this_machines_values() {
         .filter(|s| s.len() >= 8)
         .expect("the snapshot carries some text");
     let _live = host
-        .inner
-        .secrets
+        .secrets_state()
         .approval_values()
         .register(&planted)
         .expect("registered");

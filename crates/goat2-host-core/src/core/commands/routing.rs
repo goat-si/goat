@@ -511,7 +511,7 @@ pub fn handle<'a>(
 }
 
 /// Apply phone workspace authorization on the owner before looking up command receipts.
-pub(crate) async fn handle_remote_phone_workspace(host: &Host, frame: Command) -> CommandReply {
+pub async fn handle_remote_phone_workspace(host: &Host, frame: Command) -> CommandReply {
     authorize_phone_workspace_change(host, &frame).await?;
     handle_for_connection(host, 0, None, frame, true).await
 }

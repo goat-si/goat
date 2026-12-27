@@ -1,6 +1,12 @@
 //! Host methods for child waits and continued child rounds.
 
+use tokio::sync::broadcast::error::RecvError;
+
 use super::*;
+use crate::api::CardUpdate;
+
+/// How long a continued round waits for the parent's log to record the end of the last one.
+const LAST_ROUND_REPORT_WAIT: Duration = Duration::from_secs(2);
 
 impl McpSurface {
     pub(super) async fn wait_started_child(
@@ -63,6 +69,32 @@ impl McpSurface {
         }
     }
 
+    fn counts_as_running(&self, parent: &ThreadId, child: &ThreadId) -> bool {
+        (self.store().fold(parent)).is_some_and(|fold| fold.running_child_ids.contains(child))
+    }
+
+    /// A child goes idle before its parent's actor writes `child.reported`, and the store takes no
+    /// new `child.started` until then. Waits for that line, up to [LAST_ROUND_REPORT_WAIT]. The
+    /// caller must not hold the parent's fence: the parent's actor may need it before the report.
+    async fn wait_last_round_reported(&self, parent: &ThreadId, child: &ThreadId) {
+        let mut cards = self.subscribe_card_updates();
+        let reported = async {
+            while self.counts_as_running(parent, child)
+                && !self.runtime_of(child).is_some_and(|rt| rt.busy)
+            {
+                loop {
+                    match cards.recv().await {
+                        Ok(CardUpdate::Changed(card) | CardUpdate::Refreshed(card))
+                            if card.id != *parent => {}
+                        Ok(_) | Err(RecvError::Lagged(_)) => break,
+                        Err(RecvError::Closed) => return,
+                    }
+                }
+            }
+        };
+        let _ = tokio::time::timeout(LAST_ROUND_REPORT_WAIT, reported).await;
+    }
+
     pub(super) async fn continue_child_round(
         &self,
         caller: &Caller,
@@ -99,6 +131,9 @@ impl McpSurface {
             );
         }
         let target_id = ThreadId::new(continue_from.as_str());
+        // Before the checks below, so they read the state after the wait.
+        self.wait_last_round_reported(&caller.thread_id, &target_id)
+            .await;
         let child = match self.own_child(caller, &target_id) {
             Ok(c) => c,
             Err(e) => return *e,
@@ -275,6 +310,16 @@ impl McpSurface {
             .child_registrations()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
+        // Decided under the registration lock and before the first write. A round this call already
+        // recorded is the one the fold counts: it only lacks its input.
+        if !already_recorded && self.counts_as_running(&caller.thread_id, &child.id) {
+            return SurfaceResult::err(
+                ErrorCode::Conflict,
+                "thread_busy",
+                "the child's last round is not recorded as finished yet; try again shortly",
+                true,
+            );
+        }
         let child_fold = self.store().fold(&child.id);
         let accepted_inputs_before = child_fold.as_ref().map(|fold| fold.counters.inputs);
         if child_fold.is_some_and(|fold| fold.report.is_some())

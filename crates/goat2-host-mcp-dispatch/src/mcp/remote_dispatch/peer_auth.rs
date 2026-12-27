@@ -15,8 +15,7 @@ pub(super) fn authorize_peer_thread_with_ceiling(
 ) -> Result<(ThreadCard, RuntimeMode), Box<SurfaceResult>> {
     let binding_ceiling = {
         let guard = host
-            .inner
-            .mesh
+            .mesh_state()
             .remote_dispatch()
             .state
             .lock()
@@ -38,7 +37,7 @@ pub(super) fn authorize_peer_thread_with_ceiling(
             false,
         )));
     };
-    let card = host.inner.store.card(thread_id).ok_or_else(|| {
+    let card = host.store().card(thread_id).ok_or_else(|| {
         Box::new(SurfaceResult::err(
             ErrorCode::NotFound,
             "thread_not_found",
@@ -85,8 +84,7 @@ pub(super) fn authorize_bound_peer(
 ) -> Result<(), SurfaceResult> {
     if valid_id_token(caller.as_str())
         && host
-            .inner
-            .mesh
+            .mesh_state()
             .remote_dispatch()
             .current_dialer()
             .is_some_and(|dialer| dialer.is_bound_peer(&peer.node_id))
@@ -138,7 +136,7 @@ pub async fn carry_agent_files(
         Err(refusal) if keyed => (Vec::new(), Some(refusal)),
         Err(refusal) => return Err(refusal),
     };
-    let forwarded = crate::mcp::remote_attachments::forward_agent_files(
+    let forwarded = goat2_host_ports::mcp::remote_attachments::forward_agent_files(
         host,
         client,
         &name,
@@ -150,7 +148,8 @@ pub async fn carry_agent_files(
     )
     .await;
     // The transfer had its own deadlines; the operation gets a full one of its own.
-    client.deadline = tokio::time::Instant::now() + host.inner.mesh.remote_dispatch().rpc_timeout();
+    client.deadline =
+        tokio::time::Instant::now() + host.mesh_state().remote_dispatch().rpc_timeout();
     match forwarded {
         Ok(None) => Ok(AgentFiles::default()),
         Ok(Some(_)) if refusal.is_some() => Err(refusal.expect("refusal")),
@@ -206,8 +205,7 @@ pub(super) fn granted_files(
         return Err(refused());
     };
     let Some(grant) = host
-        .inner
-        .mesh
+        .mesh_state()
         .remote_dispatch()
         .attachment_receiver()
         .grant(&peer.node_id, id)
@@ -246,7 +244,7 @@ pub(super) async fn remote_send_delivered(
             FOREIGN = crate::core::actor::FOREIGN_PEER_SEND
         ),
     ];
-    let store = host.inner.store.clone();
+    let store = host.store().clone();
     let tid = thread.clone();
     match tokio::task::spawn_blocking(move || store.read_after(&tid, 0)).await {
         Ok(Ok(lines)) => Ok(lines.iter().any(|l| {
@@ -343,8 +341,7 @@ pub(super) async fn handle_agent_attachment_prepare(
             // A launch under this key names its files: others are a mismatch, for a reservation
             // too (PR 2 review r2). A finished one is done; a reservation takes the files again.
             let receipt = host
-                .inner
-                .mesh
+                .mesh_state()
                 .remote_dispatch()
                 .state
                 .lock()
@@ -383,8 +380,7 @@ pub(super) async fn handle_agent_attachment_prepare(
                 return not_authorized();
             }
             let dispatched = host
-                .inner
-                .mesh
+                .mesh_state()
                 .remote_dispatch()
                 .state
                 .lock()
@@ -401,12 +397,7 @@ pub(super) async fn handle_agent_attachment_prepare(
             }) else {
                 return not_authorized();
             };
-            if host
-                .inner
-                .store
-                .card(&dispatched.origin_thread_id)
-                .is_none()
-            {
+            if host.store().card(&dispatched.origin_thread_id).is_none() {
                 return SurfaceResult::err(
                     ErrorCode::NotFound,
                     "thread_not_found",
@@ -420,7 +411,7 @@ pub(super) async fn handle_agent_attachment_prepare(
                 true
             } else {
                 let wanted = format!("remote-report:{correlation_id}:{key}");
-                let store = host.inner.store.clone();
+                let store = host.store().clone();
                 let origin = dispatched.origin_thread_id.clone();
                 match tokio::task::spawn_blocking(move || store.read_after(&origin, 0)).await {
                     Ok(Ok(lines)) => lines.iter().any(|l| {
@@ -454,8 +445,7 @@ pub(super) async fn handle_agent_attachment_prepare(
         target,
     );
     match host
-        .inner
-        .mesh
+        .mesh_state()
         .remote_dispatch()
         .attachment_receiver()
         .issue(grant)
@@ -516,7 +506,7 @@ pub(super) fn remote_write_target(
             if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteThreads)) {
                 return Err(e);
             }
-            let Some(card) = host.inner.store.card(thread_id) else {
+            let Some(card) = host.store().card(thread_id) else {
                 return Err(Box::new(SurfaceResult::err(
                     ErrorCode::NotFound,
                     "thread_not_found",

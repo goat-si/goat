@@ -107,7 +107,7 @@ pub(super) async fn handle_remote_organize(
         Err(answer) => return *answer,
     };
     // Again after the receipt was written: the sender's brain fence may have run out (#6312).
-    let svc = host.inner.mesh.remote_dispatch();
+    let svc = host.mesh_state().remote_dispatch();
     svc.pause_point("remote_organize_reserved").await;
     if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
         return finish_organize_receipt(host, reserved, &card.id, refused);
@@ -227,8 +227,7 @@ impl Drop for OrganizeInFlight {
     fn drop(&mut self) {
         let mut state = self
             .host
-            .inner
-            .mesh
+            .mesh_state()
             .remote_dispatch()
             .state
             .lock()
@@ -255,7 +254,7 @@ pub(super) fn reserve_organize_receipt(
     key: &str,
     fingerprint: String,
 ) -> Result<OrganizeInFlight, Box<SurfaceResult>> {
-    let svc = &host.inner.mesh.remote_dispatch();
+    let svc = &host.mesh_state().remote_dispatch();
     let mut state = svc.state.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(receipt) = state.persisted.organize_receipts.get(key) {
         if receipt.fingerprint != fingerprint {
@@ -288,7 +287,7 @@ pub(super) fn reserve_organize_receipt(
             ),
         }));
     }
-    if svc.persist_blocked || svc.state_path.is_none() {
+    if !svc.organize_receipts_writable() {
         return Err(receipt_store_unavailable());
     }
     let now = chrono::Utc::now().timestamp();
@@ -331,7 +330,7 @@ pub(super) fn finish_organize_receipt(
     thread_id: &ThreadId,
     result: SurfaceResult,
 ) -> SurfaceResult {
-    let svc = &host.inner.mesh.remote_dispatch();
+    let svc = &host.mesh_state().remote_dispatch();
     let result = match result {
         SurfaceResult::Ok { mut value, .. } => {
             if let Some(obj) = value.as_object_mut() {
@@ -472,8 +471,7 @@ pub(super) async fn handle_remote_send(
         }
     }
     let (device, name) = host
-        .inner
-        .mesh
+        .mesh_state()
         .remote_dispatch()
         .current_dialer()
         .and_then(|dialer| dialer.bound_peer_identity(&peer.node_id))
@@ -539,13 +537,13 @@ pub(super) async fn handle_remote_send(
         && launcher
         && access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads));
     let input_key = input.client_request_id.clone();
-    let dispatch = host.inner.mesh.remote_dispatch();
+    let dispatch = host.mesh_state().remote_dispatch();
     let vouch = |vouched| {
         let mut state = dispatch.state.lock().unwrap_or_else(|p| p.into_inner());
         state.vouched_sends.set(&card.id, &input_key, vouched);
     };
     // Where to look for this input's line afterwards (`baselineSeq`).
-    let before_send = host.inner.store.card(&card.id).map_or(0, |c| c.applied_seq);
+    let before_send = host.store().card(&card.id).map_or(0, |c| c.applied_seq);
     // Right before the input is queued (a keyed send read the log first).
     if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
         return refused;
@@ -568,8 +566,7 @@ pub(super) async fn handle_remote_send(
             input_id, run_id, ..
         }) => {
             if let Some((grant, _)) = &granted {
-                host.inner
-                    .mesh
+                host.mesh_state()
                     .remote_dispatch()
                     .attachment_receiver()
                     .finish(grant);

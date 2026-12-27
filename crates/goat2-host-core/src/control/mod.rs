@@ -17,9 +17,6 @@ use crate::secrets::redact::{redact_text_with_sorted, redact_value_with_sorted};
 
 pub use goat2_host_ports::control::machine::{DrainRegistryError, MachineDrainRegistry};
 
-const NO_CONTROL_RUNTIME: &str =
-    "This host was opened without its control-plane runtime (goat2-host installs it).";
-
 /// Peer control-plane operations implemented by `goat2-host-control-runtime` (L6): the Pen RPC
 /// handlers host-core's peer dispatch answers with.
 #[async_trait]
@@ -58,11 +55,9 @@ pub mod machine {
     use goat2_fleet::admission::{
         AdmitContext, AdmitDecision, DrainState, PlacementKey, Reservation, admit_with_drain_state,
     };
-    use goat2_host_peer::rpc::MachineDrainAction;
 
     pub use goat2_host_ports::control::machine::{DrainRegistryError, MachineDrainRegistry};
 
-    use crate::api::SurfaceResult;
     use crate::core::Host;
 
     /// Per-data-dir host drain registries so concurrent test hosts stay isolated and production
@@ -109,26 +104,6 @@ pub mod machine {
         let drain_state = machine_drain_state(host, node_id);
         admit_with_drain_state(existing, key, placer, digest, ctx, drain_state)
     }
-
-    pub(crate) fn apply_peer_drain_action(
-        host: &Host,
-        action: MachineDrainAction,
-        if_fence: Option<&str>,
-    ) -> SurfaceResult {
-        match &host.inner.opts.control_runtime {
-            Some(rt) => rt.apply_peer_drain_action(host, action, if_fence),
-            None => super::runtime_unavailable(),
-        }
-    }
-}
-
-pub(crate) fn runtime_unavailable() -> SurfaceResult {
-    SurfaceResult::err(
-        crate::api::ErrorCode::Unavailable,
-        "unavailable",
-        NO_CONTROL_RUNTIME,
-        false,
-    )
 }
 
 fn host_secret_values(host: &Host) -> Vec<String> {

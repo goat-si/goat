@@ -92,7 +92,7 @@ pub async fn handle_peer_rpc_body(
                     "not_available",
                     goat2_host_ports::mcp::remote_dispatch::format_providers_loading_message(
                         "providers are still loading",
-                        &host.inner.providers.pending_instances(),
+                        &host.provider_registry().pending_instances(),
                     ),
                     true,
                 ),
@@ -284,7 +284,10 @@ pub async fn handle_peer_rpc_body(
                     ),
                 );
             }
-            crate::control::machine::apply_peer_drain_action(host, action, if_fence.as_deref())
+            match &host.options().control_runtime {
+                Some(rt) => rt.apply_peer_drain_action(host, action, if_fence.as_deref()),
+                None => control_runtime_unavailable(),
+            }
         }
         // Both teardown and forgetting change the fleet. Check full-peer
         // access again here for callers without the stream gate.
@@ -311,11 +314,11 @@ pub async fn handle_peer_rpc_body(
                 rt.handle_peer_decommission(host, step, &confirm_device_id, request)
                     .await
             }
-            None => crate::control::runtime_unavailable(),
+            None => control_runtime_unavailable(),
         },
         PeerRpcBody::MachineForget { device_id } => match &host.options().control_runtime {
             Some(rt) => rt.handle_peer_forget(host, &device_id).await,
-            None => crate::control::runtime_unavailable(),
+            None => control_runtime_unavailable(),
         },
         PeerRpcBody::FleetUpdateApply {
             server_ids,
@@ -414,15 +417,17 @@ pub async fn handle_peer_rpc_body(
                     false,
                 );
             }
-            let reply = Box::pin(
-                crate::ws::remote_settings::execute_peer_patch_provider_instance(
-                    host,
-                    client_request_id,
-                    instance_id,
-                    enabled,
-                    code_mode,
-                ),
-            )
+            let reply = Box::pin(async {
+                host.ws_remote()?
+                    .execute_peer_patch_provider_instance(
+                        host,
+                        client_request_id,
+                        instance_id,
+                        enabled,
+                        code_mode,
+                    )
+                    .await
+            })
             .await;
             return match serde_json::to_value(reply) {
                 Ok(value) => PeerRpcResponse::ok(req_id, value),
@@ -723,8 +728,8 @@ pub async fn handle_peer_rpc_body(
                     false,
                 )
             } else {
-                let mut roots = vec![host.inner.opts.data_dir.join("worktrees")];
-                if let Ok(projects) = host.inner.forge.projects() {
+                let mut roots = vec![host.options().data_dir.join("worktrees")];
+                if let Ok(projects) = host.forge_state().projects() {
                     for p in projects.list(false) {
                         roots.push(std::path::PathBuf::from(p.workspace_root.as_str()));
                         for m in p.member_roots {
@@ -733,7 +738,7 @@ pub async fn handle_peer_rpc_body(
                     }
                 }
                 match goat2_host_worktree::handle_pack_handoff_rpc(
-                    &host.inner.opts.data_dir,
+                    &host.options().data_dir,
                     &roots,
                     &action,
                     &handoff_id,

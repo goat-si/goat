@@ -15,7 +15,7 @@ pub async fn host_diagnostics_remote(
     opts: crate::diagnostics::HostDiagnosticsOptions,
 ) -> SurfaceResult {
     let mut client =
-        match open_and_handshake_peer_rpc(host.inner.mesh.remote_dispatch(), peer_host).await {
+        match open_and_handshake_peer_rpc(host.mesh_state().remote_dispatch(), peer_host).await {
             Ok(client) => client,
             Err(e) => return e,
         };
