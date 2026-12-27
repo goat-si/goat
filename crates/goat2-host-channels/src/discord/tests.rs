@@ -702,3 +702,37 @@ fn a_shared_folder_gets_a_rollback_journal() {
         },
     );
 }
+
+/// Every message stores its dedup key; without the periodic clean-up expired ones stayed until the connection was deleted.
+#[test]
+fn expired_dedup_keys_are_removed_while_new_ones_arrive() {
+    use super::config_store::{DiscordDedupKeyKind, DiscordStateStore};
+    let store = DiscordStateStore::open_in_memory().unwrap();
+    let record = |value: &str, at: u64| {
+        store
+            .record_dedup_key("conn", DiscordDedupKeyKind::MessageId, value, at)
+            .unwrap();
+    };
+    let kept = |value: &str| -> bool {
+        store
+            .lock()
+            .query_row(
+                "SELECT COUNT(*) FROM discord_dedup_keys WHERE key_value = ?1",
+                [value],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap()
+            == 1
+    };
+    record("expired", 1_000);
+    record("live", 2_000);
+    let now = 1_000 + DISCORD_DEDUP_TTL_MS;
+    for i in 0..128 {
+        record(&format!("new-{i}"), now);
+        // Other writes to the store must not use up the turn of the dedup clean-up.
+        store.maybe_maintain_locked(&store.lock());
+    }
+    assert!(!kept("expired"), "an expired key is removed");
+    assert!(kept("live"), "a key inside its 24 hours stays");
+    assert!(kept("new-0"));
+}

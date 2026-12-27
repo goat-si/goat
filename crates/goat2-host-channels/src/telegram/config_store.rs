@@ -183,6 +183,7 @@ pub struct TelegramConfigStore {
     pub(super) conn: Mutex<Connection>,
     pub(super) outbox_config: TelegramOutboxConfig,
     writes_since_maintenance: AtomicU64,
+    dedup_writes_since_prune: AtomicU64,
 }
 
 impl TelegramConfigStore {
@@ -207,6 +208,7 @@ impl TelegramConfigStore {
             conn: Mutex::new(conn),
             outbox_config: sanitize_outbox_config(outbox_config),
             writes_since_maintenance: AtomicU64::new(0),
+            dedup_writes_since_prune: AtomicU64::new(0),
         })
     }
 
@@ -224,6 +226,7 @@ impl TelegramConfigStore {
             conn: Mutex::new(conn),
             outbox_config: sanitize_outbox_config(outbox_config),
             writes_since_maintenance: AtomicU64::new(0),
+            dedup_writes_since_prune: AtomicU64::new(0),
         })
     }
 
@@ -465,16 +468,24 @@ impl TelegramConfigStore {
             )?;
         }
         tx.commit()?;
+        self.maybe_prune_expired_dedup_locked(&conn, now_ms);
         self.maybe_maintain_locked(&conn);
         Ok(())
     }
 
-    pub fn prune_expired_dedup(&self, now_ms: u64) -> Result<usize, TelegramConfigStoreError> {
-        let conn = self.lock();
-        Ok(conn.execute(
-            "DELETE FROM telegram_dedup_keys WHERE expires_at_ms <= ?1",
-            params![u64_to_i64(now_ms)],
-        )?)
+    /// Removes expired dedup keys once per [`super::TELEGRAM_MAINTENANCE_WRITE_INTERVAL`] dedup writes, as Slack does. Counted
+    /// apart from the other writes, so they cannot use up its turn. Best effort: a failure never blocks an update.
+    fn maybe_prune_expired_dedup_locked(&self, conn: &Connection, now_ms: u64) {
+        let prev = self
+            .dedup_writes_since_prune
+            .fetch_add(1, Ordering::Relaxed);
+        if prev + 1 >= super::TELEGRAM_MAINTENANCE_WRITE_INTERVAL {
+            let _ = conn.execute(
+                "DELETE FROM telegram_dedup_keys WHERE expires_at_ms <= ?1",
+                params![u64_to_i64(now_ms)],
+            );
+            self.dedup_writes_since_prune.store(0, Ordering::Relaxed);
+        }
     }
 
     // -------------------------------------------------------------------------

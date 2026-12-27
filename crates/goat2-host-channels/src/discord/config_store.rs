@@ -107,6 +107,7 @@ pub enum DiscordStoreError {
 pub struct DiscordStateStore {
     conn: Mutex<Connection>,
     writes_since_maintenance: AtomicU64,
+    dedup_writes_since_prune: AtomicU64,
 }
 
 impl DiscordStateStore {
@@ -123,6 +124,7 @@ impl DiscordStateStore {
         Ok(Self {
             conn: Mutex::new(conn),
             writes_since_maintenance: AtomicU64::new(0),
+            dedup_writes_since_prune: AtomicU64::new(0),
         })
     }
 
@@ -133,6 +135,7 @@ impl DiscordStateStore {
         Ok(Self {
             conn: Mutex::new(conn),
             writes_since_maintenance: AtomicU64::new(0),
+            dedup_writes_since_prune: AtomicU64::new(0),
         })
     }
 
@@ -327,17 +330,24 @@ impl DiscordStateStore {
                 u64_to_i64(expires_at),
             ],
         )?;
+        self.maybe_prune_expired_dedup_keys_locked(&conn, now_ms);
         self.maybe_maintain_locked(&conn);
         Ok(())
     }
 
-    pub fn prune_expired_dedup_keys(&self, now_ms: u64) -> Result<usize, DiscordStoreError> {
-        let conn = self.lock();
-        let removed = conn.execute(
-            "DELETE FROM discord_dedup_keys WHERE expires_at_ms <= ?1",
-            params![u64_to_i64(now_ms)],
-        )?;
-        Ok(removed)
+    /// Removes expired dedup keys once per [`MAINTENANCE_WRITE_INTERVAL`] dedup writes, as Slack does. Counted apart from
+    /// the other writes, so they cannot use up its turn. Best effort: a failure never blocks an inbound message.
+    fn maybe_prune_expired_dedup_keys_locked(&self, conn: &Connection, now_ms: u64) {
+        let prev = self
+            .dedup_writes_since_prune
+            .fetch_add(1, Ordering::Relaxed);
+        if prev + 1 >= MAINTENANCE_WRITE_INTERVAL {
+            let _ = conn.execute(
+                "DELETE FROM discord_dedup_keys WHERE expires_at_ms <= ?1",
+                params![u64_to_i64(now_ms)],
+            );
+            self.dedup_writes_since_prune.store(0, Ordering::Relaxed);
+        }
     }
 
     // -------------------------------------------------------------------------
