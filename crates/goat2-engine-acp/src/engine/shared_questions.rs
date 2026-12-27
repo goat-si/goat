@@ -4,6 +4,19 @@ use std::sync::PoisonError;
 
 use super::*;
 
+impl State {
+    /// The key of a new question: `key`, or a numbered one when this turn asked under it before. An agent
+    /// reuses an id for the next question of the same step (final review 7-1 finding 3), and the key names
+    /// the question's item: a second one under it would replace the first in the thread.
+    fn question_key(&mut self, key: String) -> String {
+        if self.question_keys.insert(key.clone()) {
+            return key;
+        }
+        self.request_counter += 1;
+        format!("{key}:{}", self.request_counter)
+    }
+}
+
 impl Shared {
     pub(super) fn request_item(
         &self,
@@ -58,13 +71,7 @@ impl Shared {
             if let Some(turn) = state.turn.as_mut() {
                 turn.projector.close_segments(&mut out);
             }
-            // An id the agent reuses while its first request is open gets a unique key, so it
-            // never replaces that request (final review 7-1 finding 3).
-            let mut key = format!("question:{native_id}");
-            if state.pending.contains_key(&key) {
-                state.request_counter += 1;
-                key = format!("{key}:{}", state.request_counter);
-            }
+            let key = state.question_key(format!("question:{native_id}"));
             let item = self.request_item(
                 &mut state,
                 &turn_id,
@@ -170,11 +177,7 @@ impl Shared {
                 // The host remembers answered sign-in keys for this entire connection.
                 // Reused wire ids must still get a fresh manual request.
                 _ if mode == "url" => format!("url-elicitation:{}", state.request_counter),
-                // A reused id while the first is open gets a unique key (final review 7-1 finding 3).
-                Some(id) if state.pending.contains_key(&format!("elicitation:{id}")) => {
-                    format!("elicitation:{id}:{}", state.request_counter)
-                }
-                Some(id) => format!("elicitation:{id}"),
+                Some(id) => state.question_key(format!("elicitation:{id}")),
                 None => format!("elicitation:{}", state.request_counter),
             };
             if mode == "url" {
@@ -301,6 +304,7 @@ impl Shared {
     /// Answer every open request as cancelled (ACP: a cancelled prompt cancels its requests).
     pub(super) fn cancel_pending(&self, state: &mut State, out: &mut Vec<EngineEvent>) {
         state.url_completions.cancel();
+        state.question_keys.clear();
         for (key, pending) in state.pending.drain() {
             match pending {
                 Pending::Permission { responder, .. } => {

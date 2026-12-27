@@ -16,11 +16,27 @@ use tokio::sync::{mpsc, oneshot, watch};
 use url::Url;
 
 use crate::catalog::{
-    AsideCatalog, AsideUsageSummary, EFFORT_ULTRABROWSE, MODE_FULL_ACCESS, MODE_GUARD,
-    SPEED_STANDARD, SessionSelection, split_provider_model,
+    AsideCatalog, EFFORT_ULTRABROWSE, MODE_FULL_ACCESS, MODE_GUARD, SPEED_STANDARD,
+    SessionSelection, split_provider_model,
 };
 use crate::config::AsideAcpConfig;
 use crate::errors::AsideError;
+use crate::usage::AsideUsageSummary;
+
+/// The host procedures this bridge may call; [RemoteControlClient::trpc_call] refuses every other one.
+const ALLOWED_PROCEDURES: &[&str] = &[
+    "models.listAvailable",
+    "projects.list",
+    "sessions.archive",
+    "sessions.create",
+    "sessions.get",
+    "sessions.interrupt",
+    "sessions.rejectSuspension",
+    "sessions.resolveSuspension",
+    "sessions.update",
+    "settings.listFolderGrants",
+    "settings.revokeFolderGrant",
+];
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,10 +97,7 @@ pub struct RemoteControlClient {
 
 impl RemoteControlClient {
     pub fn from_config(cfg: &AsideAcpConfig) -> Option<Self> {
-        let token = cfg.api_token.as_ref()?.trim();
-        if token.is_empty() {
-            return None;
-        }
+        let token = cfg.active_token()?;
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(20))
             .build()
@@ -111,26 +124,7 @@ impl RemoteControlClient {
             return None;
         }
         let body: Value = resp.json().await.ok()?;
-        let plan = body.pointer("/subscription/plan");
-        let credit = body.get("credit");
-        Some(AsideUsageSummary {
-            plan_slug: plan
-                .and_then(|p| p.get("slug"))
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            plan_name: plan
-                .and_then(|p| p.get("name"))
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            remaining_percent: credit
-                .and_then(|c| c.get("remaining_percent"))
-                .and_then(Value::as_u64)
-                .map(|v| v.min(100) as u8),
-            resets_at: credit
-                .and_then(|c| c.get("refresh_at"))
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        })
+        Some(AsideUsageSummary::from_subscription(&body))
     }
 
     /// Discover the target online Remote Control host ID.
@@ -209,13 +203,19 @@ impl RemoteControlClient {
         ))
     }
 
-    /// Invoke an allowlisted Remote Control tRPC procedure.
+    /// Invoke an allowlisted Remote Control tRPC procedure ([ALLOWED_PROCEDURES]).
     pub async fn trpc_call(
         &self,
         host_id: &str,
         procedure: &str,
         input: Value,
     ) -> Result<Value, AsideError> {
+        if !ALLOWED_PROCEDURES.contains(&procedure) {
+            return Err(AsideError::remote_unavailable(
+                "PROCEDURE_NOT_ALLOWED",
+                "This Remote Control procedure is not allowed.",
+            ));
+        }
         let url = format!("{}/remote/hosts/{host_id}/trpc/{procedure}", self.api_url);
         let resp = self
             .http

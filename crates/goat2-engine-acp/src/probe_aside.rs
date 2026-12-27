@@ -30,7 +30,9 @@ use super::{ProbeConfig, checked_at_now, effective_command, probe_spec};
 use crate::engine::AcpEngineFactory;
 use crate::wire::find_model_config_option;
 
-const ASIDE_PROBE_TIMEOUT_MS: u64 = 15_000;
+/// Longer than the bridge waits for `aside usage` (goat2-aside-acp cli.rs, 20 s), and well under the
+/// host's bound on one check (44 s).
+const ASIDE_PROBE_TIMEOUT_MS: u64 = 30_000;
 
 fn empty_probe(
     installed: bool,
@@ -84,6 +86,18 @@ fn redact_aside_text(raw: &str, token: Option<&str>) -> String {
         None => raw.to_owned(),
     };
     redact_diagnostic(&scrubbed)
+}
+
+/// "Aside Pro · 12.5 add-on credits": the account's label with the credits the bridge read.
+fn account_label(source: &str, model_meta: Option<&Value>) -> String {
+    let credits = model_meta
+        .and_then(|meta| meta.pointer("/usage/addOnCredits"))
+        .and_then(Value::as_number)
+        .filter(|credits| credits.as_f64().is_some_and(|amount| amount > 0.0));
+    match credits {
+        Some(credits) => format!("{source} · {credits} add-on credits"),
+        None => source.to_owned(),
+    }
 }
 
 pub async fn check_aside_provider_status(
@@ -200,6 +214,10 @@ pub async fn check_aside_provider_status(
         .and_then(Value::as_str)
         .map(|s| redact_aside_text(s, configured_token.as_deref()));
 
+    let diagnostic = model_meta
+        .and_then(|m| m.pointer("/diagnostic/kind"))
+        .and_then(Value::as_str);
+
     let version = init
         .agent_version
         .as_deref()
@@ -219,13 +237,17 @@ pub async fn check_aside_provider_status(
     let unverified_fallback = catalog_verified != Some(true);
     let ready = has_available_source && has_live_models && !token_rejected && !unverified_fallback;
 
+    // A closed browser says nothing about the sign-in.
+    let browser_closed = !ready && !token_rejected && diagnostic == Some("browser_closed");
     let mut auth = if ready {
         auth_status(ServerProviderAuthStatus::Authenticated)
+    } else if browser_closed {
+        auth_status(ServerProviderAuthStatus::Unknown)
     } else {
         auth_status(ServerProviderAuthStatus::Unauthenticated)
     };
     if let Some(source) = primary_source {
-        auth.label = Some(source.label.clone());
+        auth.label = Some(account_label(&source.label, model_meta));
     }
     auth.auth_type = Some(if reported_transport == Some("remote_control") {
         "remoteControl".to_owned()
@@ -243,6 +265,13 @@ pub async fn check_aside_provider_status(
             "Aside Remote Control token could not be verified. Check your token in Settings > Providers > Aside and ensure Remote Control is enabled in Aside."
                 .to_owned()
         }))
+    } else if browser_closed {
+        Some("The Aside browser is closed. Open Aside, then check again.".to_owned())
+    } else if !ready && diagnostic == Some("signed_out") {
+        Some(
+            "Aside is signed out. Sign in inside Aside or run `aside login`, then check again."
+                .to_owned(),
+        )
     } else if unverified_fallback || status == ServerProviderState::Warning {
         Some(
             "Aside is installed, but no active model source could be verified. Enable Remote Control in Aside Settings > Developers and set ASIDE_API_TOKEN, or sign in via `aside login`."

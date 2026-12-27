@@ -10,11 +10,15 @@
 //! - [`AntigravityMidTurnFailure::CorruptedThinkingSignature`]: Gemini thinking/thought signature
 //!   mismatch on resume or continuation; retires the poisoned session id so the next turn opens a
 //!   fresh session (`session/new`) instead of looping on `session/resume`.
+//! - [`AntigravityMidTurnFailure::ModelUnavailable`], [`AntigravityMidTurnFailure::ModelCapacityExhausted`]
+//!   and [`AntigravityMidTurnFailure::TlsVerificationFailed`]: failures of the service that never count
+//!   against the account ([service_failures]).
 //! - [`AntigravityMidTurnFailure::AbandonedToolTurn`] and
 //!   [`AntigravityMidTurnFailure::ContextOverflow`]: a history the model refuses for good ([history]).
 
 pub(crate) mod answer;
 pub(crate) mod history;
+pub(crate) mod service_failures;
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -138,6 +142,13 @@ pub enum AntigravityMidTurnFailure {
         reset_timestamp: Option<String>,
         message: String,
     },
+    /// The organization's policy, the license or the billing region does not allow the model. Trying
+    /// again cannot help.
+    ModelUnavailable { message: String },
+    /// The model has no free capacity for anyone. It passes, and is no use of the account's quota.
+    ModelCapacityExhausted { message: String },
+    /// This machine does not trust the server's certificate. Trying again cannot help.
+    TlsVerificationFailed { message: String },
     /// Corrupted or mismatched thought/thinking signature requiring a fresh session.
     CorruptedThinkingSignature { message: String },
     /// The history ends in a tool call without its result.
@@ -203,6 +214,11 @@ pub(crate) fn classify_prompt_error_for(
             ),
             usage_limit_reset_at: None,
         });
+    }
+
+    // Before the quota and the dropped stream, whose status and words these share.
+    if let Some(plan) = service_failures::classify(error, extra_secrets) {
+        return Some(plan);
     }
 
     let credits_depleted = is_credits_depleted(&lower);
@@ -343,10 +359,12 @@ pub fn classify_stderr_line_with_secrets(line: &str, extra_secrets: &[String]) -
     }
 
     if is_transient_transport_drop(&lower, false) {
-        let detail = truncate_chars(&safe, 240);
-        return StderrLine::Fail(format!(
-            "Antigravity's connection dropped mid-turn ({detail}). The local agent process will restart on your next retry."
-        ));
+        return StderrLine::Fail(service_failures::fatal_line_message(&safe).unwrap_or_else(|| {
+            let detail = truncate_chars(&safe, 240);
+            format!(
+                "Antigravity's connection dropped mid-turn ({detail}). The local agent process will restart on your next retry."
+            )
+        }));
     }
 
     StderrLine::Ignore
@@ -501,14 +519,18 @@ fn is_sign_in_revoked(lower: &str) -> bool {
         return true;
     }
     // Plain sentences that a tool's or an MCP server's own sign-in fails with too.
-    let quotes_a_tool = lower
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|word| matches!(word, "mcp" | "tool"));
-    !quotes_a_tool
+    !quotes_a_tool(lower)
         && (lower.contains("token has been expired or revoked")
             // The usage page's own text; the account still works.
             || (lower.contains("please sign in")
                 && !lower.contains("sign in to view account usage")))
+}
+
+/// Whether the text names a tool or an MCP server, whose own failure it can then repeat.
+fn quotes_a_tool(lower: &str) -> bool {
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| matches!(word, "mcp" | "tool"))
 }
 
 fn has_http_429_marker(lower: &str) -> bool {

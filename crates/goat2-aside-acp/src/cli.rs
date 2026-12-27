@@ -16,11 +16,16 @@ use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
 
 use crate::catalog::{
-    AsideUsageSummary, DEFAULT_MODEL_ID, MODE_FULL_ACCESS, MODE_GUARD, SPEED_FAST, SPEED_STANDARD,
-    SPEED_ULTRAFAST, SessionSelection,
+    DEFAULT_MODEL_ID, MODE_FULL_ACCESS, MODE_GUARD, SPEED_FAST, SPEED_STANDARD, SPEED_ULTRAFAST,
+    SessionSelection,
 };
 use crate::config::AsideAcpConfig;
 use crate::errors::AsideError;
+use crate::usage::AsideUsageSummary;
+
+/// Longest wait for `aside usage`: its billing reply can take 15 s. The host's status check of Aside
+/// (goat2-engine-acp probe_aside.rs) waits longer than this.
+const USAGE_TIMEOUT_SECS: u64 = 20;
 
 /// Real-time events streamed from a single `aside` CLI turn.
 #[derive(Debug, Clone)]
@@ -65,8 +70,10 @@ fn build_aside_command(cfg: &AsideAcpConfig, cwd: Option<&str>) -> Result<Comman
     cmd.env("NO_COLOR", "1");
     cmd.env("NO_UPDATE_NOTIFIER", "1");
     cmd.env("ASIDE_CLI_UPDATE_CHECK", "0");
-    if let Some(token) = &cfg.api_token {
+    if let Some(token) = cfg.active_token() {
         cmd.env("ASIDE_API_TOKEN", token);
+        // The CLI reads the selector from here too (AsideAcpConfig::account_selector).
+        cmd.env_remove("ASIDE_ACCOUNT");
     }
     if cfg.api_url != crate::config::DEFAULT_ASIDE_API_URL {
         cmd.env("ASIDE_API_URL", &cfg.api_url);
@@ -77,11 +84,15 @@ fn build_aside_command(cfg: &AsideAcpConfig, cwd: Option<&str>) -> Result<Comman
     Ok(cmd)
 }
 
-fn push_common_scope_flags(cfg: &AsideAcpConfig, args: &mut Vec<String>) {
-    if let Some(acct) = &cfg.account {
+fn push_account_flag(cfg: &AsideAcpConfig, args: &mut Vec<String>) {
+    if let Some(account) = cfg.account_selector() {
         args.push("--account".to_owned());
-        args.push(acct.clone());
+        args.push(account.to_owned());
     }
+}
+
+fn push_common_scope_flags(cfg: &AsideAcpConfig, args: &mut Vec<String>) {
+    push_account_flag(cfg, args);
     if let Some(host) = &cfg.host {
         args.push("--host".to_owned());
         args.push(host.clone());
@@ -148,35 +159,14 @@ pub fn build_turn_args(
     args
 }
 
-/// Probe `aside usage --json` to read current plan and weekly remaining percentage.
-pub async fn probe_usage(cfg: &AsideAcpConfig) -> Option<AsideUsageSummary> {
+/// Probe `aside usage --json` for the plan and what is left of it; an error says why there is no answer.
+pub async fn probe_usage(cfg: &AsideAcpConfig) -> Result<AsideUsageSummary, AsideError> {
     let mut args = vec!["usage".to_owned(), "--json".to_owned()];
-    if let Some(acct) = &cfg.account {
-        args.push("--account".to_owned());
-        args.push(acct.clone());
-    }
-    let output = run_short_command(cfg, &args, 8).await.ok()?;
-    let parsed: Value = serde_json::from_str(output.trim()).ok()?;
-    let plan = parsed.get("plan");
-    let weekly = parsed.get("weekly");
-    Some(AsideUsageSummary {
-        plan_slug: plan
-            .and_then(|p| p.get("slug"))
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        plan_name: plan
-            .and_then(|p| p.get("name"))
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        remaining_percent: weekly
-            .and_then(|w| w.get("remainingPercent"))
-            .and_then(Value::as_u64)
-            .map(|v| v.min(100) as u8),
-        resets_at: weekly
-            .and_then(|w| w.get("resetsAt"))
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-    })
+    push_account_flag(cfg, &mut args);
+    let output = run_short_command(cfg, &args, USAGE_TIMEOUT_SECS).await?;
+    let reply: Value = serde_json::from_str(output.trim())
+        .map_err(|_| AsideError::internal("aside usage did not answer with JSON"))?;
+    AsideUsageSummary::from_cli(&reply)
 }
 
 /// Stop an in-flight Aside session via `aside session stop <id>`.
@@ -617,6 +607,40 @@ mod tests {
         );
         assert!(args.windows(2).any(|w| w == ["--effort", "ultrabrowse"]));
         assert!(args.windows(2).any(|w| w == ["--speed", "fast"]));
+    }
+
+    #[test]
+    fn a_token_replaces_the_account_selector_in_flags_and_environment() {
+        let mut cfg = AsideAcpConfig {
+            aside_bin: "aside".into(),
+            api_token: Some("test-rc-token".to_owned()),
+            api_url: crate::config::DEFAULT_ASIDE_API_URL.to_owned(),
+            account: Some("u0".to_owned()),
+            profile: None,
+            host: Some("local".to_owned()),
+            caller_agent: "other".to_owned(),
+            state_dir: "/tmp/s".into(),
+            models_config_path: "/tmp/m.toml".into(),
+        };
+        let selection = SessionSelection::default();
+        let has_account = |cfg: &AsideAcpConfig, resume: Option<&str>| {
+            let args = build_turn_args(cfg, &selection, resume, "hello");
+            assert!(args.windows(2).any(|w| w == ["--host", "local"]));
+            args.iter().any(|arg| arg == "--account")
+        };
+        let account_env = |cfg: &AsideAcpConfig| {
+            build_aside_command(cfg, None)
+                .expect("command")
+                .as_std()
+                .get_envs()
+                .find(|(name, _)| *name == "ASIDE_ACCOUNT")
+                .map(|(_, value)| value.is_some())
+        };
+        assert!(!has_account(&cfg, None) && !has_account(&cfg, Some("ses_1")));
+        assert_eq!(account_env(&cfg), Some(false), "removed from the child");
+        cfg.api_token = None;
+        assert!(has_account(&cfg, None) && has_account(&cfg, Some("ses_1")));
+        assert_eq!(account_env(&cfg), None, "left as inherited");
     }
 
     #[test]

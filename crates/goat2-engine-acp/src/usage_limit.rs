@@ -352,6 +352,17 @@ pub(crate) fn prompt_account_signal(
     {
         read.get_or_insert_default().code = Some(code);
     }
+    // A refused or full model comes with the status of a used-up quota or a refused sign-in. The host would
+    // pause the account for it, or move the thread to another one.
+    if driver == "antigravity"
+        && matches!(
+            read.as_ref().map(|s| s.code),
+            Some(None | Some(AccountErrorCode::UsageLimit | AccountErrorCode::RateLimit))
+        )
+        && crate::agents::antigravity_recovery::service_failures::spares_the_account(error)
+    {
+        return None;
+    }
     let auth = auth && (error.code == AUTH_REQUIRED_CODE || states_refused_sign_in(&error.message));
     if driver == "grok"
         && error.code == GROK_RATE_LIMIT_CODE

@@ -35,6 +35,13 @@ pub(crate) fn usage_limit(answer: &str) -> Option<(String, Option<String>)> {
         data: reset_at.map(|at| json!({ "quotaResetTimeStamp": at })),
     };
     let plan = super::classify_prompt_error(&error)?;
+    // A model without capacity comes with the same status, and is no limit of the account.
+    if !matches!(
+        plan.failure,
+        super::AntigravityMidTurnFailure::QuotaExhausted { .. }
+    ) {
+        return None;
+    }
     Some((plan.user_message?, plan.usage_limit_reset_at))
 }
 

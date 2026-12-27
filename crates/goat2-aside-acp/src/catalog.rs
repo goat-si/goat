@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::config::UserModelsFile;
+use crate::errors::AsideDiagnostic;
+use crate::usage::AsideUsageSummary;
 
 pub const DEFAULT_MODEL_ID: &str = "default";
 pub const ASIDE_NORMAL_MODEL_ID: &str = "aside/normal";
@@ -30,16 +32,6 @@ pub const ALL_EFFORT_LEVELS: [&str; 8] = [
     "max",
     EFFORT_ULTRABROWSE,
 ];
-
-/// Plan and weekly quota information returned by official Aside usage API / CLI.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AsideUsageSummary {
-    pub plan_slug: Option<String>,
-    pub plan_name: Option<String>,
-    pub remaining_percent: Option<u8>,
-    pub resets_at: Option<String>,
-}
 
 /// One connected model source inside Aside (e.g. `Opencodex`, `Aside Free 100%`, `ChatGPT`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +81,8 @@ pub struct AsideCatalog {
     pub catalog_verified: bool,
     /// Redacted Remote Control probe error when Remote Control failed and fell back.
     pub remote_error: Option<String>,
+    /// Why the Aside CLI did not answer (closed browser, signed out, ...).
+    pub diagnostic: Option<AsideDiagnostic>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -194,7 +188,7 @@ impl AsideCatalog {
 
         let aside_label = aside_source_label(usage.as_ref());
         let aside_remaining = usage.as_ref().and_then(|u| u.remaining_percent);
-        let aside_status = aside_remaining.map(|p| format!("{p}%"));
+        let aside_status = usage.as_ref().and_then(AsideUsageSummary::status_label);
         let is_free = usage
             .as_ref()
             .and_then(|u| u.plan_slug.as_deref())
@@ -259,6 +253,7 @@ impl AsideCatalog {
             transport_mode: TransportMode::CliFallback,
             catalog_verified,
             remote_error: None,
+            diagnostic: None,
         }
     }
 
@@ -375,15 +370,12 @@ impl AsideCatalog {
         let mut models = Vec::new();
         for provider in provider_order {
             let label = human_provider_label(&provider, usage.as_ref());
-            let remaining = if provider == "aside" {
-                usage.as_ref().and_then(|u| u.remaining_percent)
-            } else {
-                None
-            };
+            let own_usage = usage.as_ref().filter(|_| provider == "aside");
+            let remaining = own_usage.and_then(|u| u.remaining_percent);
             sources.push(AsideProviderSource {
                 id: provider.clone(),
                 label,
-                status: remaining.map(|p| format!("{p}%")),
+                status: own_usage.and_then(AsideUsageSummary::status_label),
                 remaining_percent: remaining,
                 available: true,
             });
@@ -408,6 +400,7 @@ impl AsideCatalog {
             transport_mode: TransportMode::RemoteControl,
             catalog_verified: true,
             remote_error: None,
+            diagnostic: None,
         }
     }
 
@@ -535,6 +528,9 @@ impl AsideCatalog {
         model_meta.insert("catalogVerified".to_owned(), json!(self.catalog_verified));
         if let Some(err) = &self.remote_error {
             model_meta.insert("remoteError".to_owned(), json!(err));
+        }
+        if let Some(diagnostic) = &self.diagnostic {
+            model_meta.insert("diagnostic".to_owned(), json!(diagnostic));
         }
         if let Some(usage) = &self.usage {
             model_meta.insert("usage".to_owned(), json!(usage));
@@ -703,9 +699,9 @@ fn speed_description(speed: &str) -> &'static str {
 }
 
 fn aside_source_label(usage: Option<&AsideUsageSummary>) -> String {
-    match usage.and_then(|u| u.plan_name.as_deref()) {
-        Some(name) if !name.trim().is_empty() => format!("Aside {}", name.trim()),
-        _ => "Aside".to_owned(),
+    match usage.and_then(AsideUsageSummary::plan_label) {
+        Some(plan) => format!("Aside {plan}"),
+        None => "Aside".to_owned(),
     }
 }
 
@@ -813,7 +809,7 @@ mod tests {
             plan_slug: Some("free".to_owned()),
             plan_name: Some("Free".to_owned()),
             remaining_percent: Some(100),
-            resets_at: None,
+            ..AsideUsageSummary::default()
         });
         let catalog = AsideCatalog::from_remote_models(&remote, usage);
         assert_eq!(catalog.sources.len(), 2);
@@ -876,7 +872,7 @@ mod tests {
                 plan_slug: Some("pro".to_owned()),
                 plan_name: Some("Pro".to_owned()),
                 remaining_percent: Some(80),
-                resets_at: None,
+                ..AsideUsageSummary::default()
             }),
             None,
         );
