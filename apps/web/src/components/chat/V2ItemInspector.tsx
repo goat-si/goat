@@ -108,15 +108,20 @@ function StructuredValue({
   value,
   highlightJson = false,
   language,
+  copyable = true,
 }: {
   readonly value: unknown;
   readonly highlightJson?: boolean;
   readonly language?: "typescript";
+  /** False inside a CopyRegion, which already copies the whole value. */
+  readonly copyable?: boolean;
 }) {
-  const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
-  const isJson = highlightJson && isJsonText(text);
-  if (!text) return null;
-  return (
+  const t = useWebT();
+  const whole = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  if (!whole) return null;
+  const { text, totalBytes, truncated } = capToolOutput(whole);
+  const isJson = highlightJson && !truncated && isJsonText(text);
+  const shown = (
     <pre className={cn("max-h-80 overflow-auto text-muted-foreground", monoClassName)}>
       {language || isJson ? (
         <RenderErrorBoundary fallback={text}>
@@ -129,6 +134,20 @@ function StructuredValue({
       )}
     </pre>
   );
+  if (!truncated) return shown;
+  const capped = <><TruncatedNotice size={totalBytes} />{shown}</>;
+  return copyable ? <CopyRegion text={whole} label={t("threadView.copyOutput")}>{capped}</CopyRegion> : capped;
+}
+
+function TruncatedNotice({ size }: { readonly size: number }) {
+  const t = useWebT();
+  return <div className="pe-7 text-muted-foreground italic">{t("chat.valueDisplayTruncated", { size })}</div>;
+}
+
+/** One named input of a tool call, drawn inline until it is too long to draw whole. */
+function InputValue({ value }: { readonly value: string }) {
+  const { text, totalBytes, truncated } = capToolOutput(value);
+  return truncated ? <><TruncatedNotice size={totalBytes} />{text}</> : value;
 }
 
 function useFetchedTurnItem(
@@ -316,15 +335,15 @@ function ToolCallBody(
                     <div key={key}>
                       <span className="text-muted-foreground">{key} </span>
                       {key === "code" && isJavaScriptReplTool(props.toolName) ? (
-                        <StructuredValue value={value} language="typescript" />
+                        <StructuredValue value={value} language="typescript" copyable={false} />
                       ) : (
-                        value
+                        <InputValue value={value} />
                       )}
                     </div>
                   ))}
                 </div>
               ) : null}
-              {call.argsText ? <StructuredValue value={call.argsText} highlightJson /> : null}
+              {call.argsText ? <StructuredValue value={call.argsText} highlightJson copyable={false} /> : null}
             </div>
           </CopyRegion>
         ) : null}

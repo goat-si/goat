@@ -4,11 +4,11 @@
 import { useState, useSyncExternalStore } from "react";
 import type { AccountJoinApprovalRequest } from "@goat2/contracts-rs";
 import type { PhoneAccountAdmitRequest } from "../auth/cloudAccountApi.ts";
-import type { HostClient } from "../host/client";
 import { useOptionalHostClient } from "../host/HostProvider";
 import { useCloudAccountStore } from "../auth/cloudAccountClient.ts";
 import { useDisplacedCornerNotice } from "../auth/FleetResetDisplacedBanner.tsx";
 import { useWebT } from "../i18n/index.ts";
+import { approvalsStore } from "./accountJoinApprovals.ts";
 import { ApprovalCorner } from "./ApprovalCorner.tsx";
 import { HomeAdmissionCard } from "./HomeAdmissionCard.tsx";
 import { JoinDeniedUndoBar } from "./JoinDeniedUndoBar.tsx";
@@ -27,38 +27,10 @@ import {
 import { phoneAccountAdmitsStore } from "./phoneAccountAdmitsStore.ts";
 import { formatSignPubFingerprint, phoneSignKeyBindsStore } from "./phoneSignKeyBindsStore.ts";
 
-const NO_APPROVALS: ReadonlyArray<AccountJoinApprovalRequest> = [];
-type ApprovalsStore = {
-  readonly subscribe: (cb: () => void) => () => void;
-  readonly get: () => ReadonlyArray<AccountJoinApprovalRequest>;
-};
-const stores = new WeakMap<HostClient, ApprovalsStore>();
-const NONE: ApprovalsStore = { subscribe: () => () => {}, get: () => NO_APPROVALS };
-
-function approvalsStore(client: HostClient): ApprovalsStore {
-  let store = stores.get(client);
-  if (!store) {
-    let requests: ReadonlyArray<AccountJoinApprovalRequest> = NO_APPROVALS;
-    store = {
-      subscribe: (cb) =>
-        client.watchHostStatus((status) => {
-          const next = status?.accountJoinApprovals ?? NO_APPROVALS;
-          if (JSON.stringify(next) !== JSON.stringify(requests)) {
-            requests = next.length === 0 ? NO_APPROVALS : next;
-          }
-          cb();
-        }),
-      get: () => requests,
-    };
-    stores.set(client, store);
-  }
-  return store;
-}
-
 export function AccountJoinDock() {
   const webT = useWebT();
   const client = useOptionalHostClient();
-  const store = client ? approvalsStore(client) : NONE;
+  const store = approvalsStore(client);
   const requests = useSyncExternalStore(store.subscribe, store.get, store.get);
   const phoneAdmits = useSyncExternalStore(
     phoneAccountAdmitsStore.subscribe,

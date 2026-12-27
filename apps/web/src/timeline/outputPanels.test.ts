@@ -76,6 +76,20 @@ describe("v1 output panels: OutputLoadError (recorded adaptation)", () => {
           '    ) : display?.truncated ? (\n      // Only the tail renders, so the whole output stays reachable through Copy.\n      <CopyRegion text={props.output} label="Copy output">\n        {notice}\n        <div className="max-h-80 overflow-auto pe-7 text-muted-foreground">{display.text}</div>\n      </CopyRegion>\n',
           "",
         );
+        // Memory sweep wave 3: a tool's input and a failed edit's error are capped as its output is, with a notice and Copy.
+        undo("  copyable = true,\n", "");
+        undo("  /** False inside a CopyRegion, which already copies the whole value. */\n  readonly copyable?: boolean;\n", "");
+        undo(
+          '  const t = useWebT();\n  const whole = typeof value === "string" ? value : JSON.stringify(value, null, 2);\n  if (!whole) return null;\n  const { text, totalBytes, truncated } = capToolOutput(whole);\n  const isJson = highlightJson && !truncated && isJsonText(text);\n  const shown = (\n',
+          '  const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);\n  const isJson = highlightJson && isJsonText(text);\n  if (!text) return null;\n  return (\n',
+        );
+        const cappedFrom = source.indexOf("  if (!truncated) return shown;\n");
+        const cappedTo = source.indexOf("function useFetchedTurnItem(");
+        expect(cappedFrom).toBeGreaterThan(0);
+        source = source.slice(0, cappedFrom) + "}\n\n" + source.slice(cappedTo);
+        undo(' language="typescript" copyable={false} />', ' language="typescript" />');
+        undo(" highlightJson copyable={false} />", " highlightJson />");
+        undo("<InputValue value={value} />", "value");
       }
       if (f.file === "V2ItemInspector.tsx") {
         expect(source.split(ROLLBACK_IMPORT).length - 1).toBe(1);

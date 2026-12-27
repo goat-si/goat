@@ -31,7 +31,8 @@ import {
   startAttachmentUpload,
   useAttachmentUploadStore,
 } from "./lib/attachmentUploadQueue";
-import { isHeicImageFile, prepareImageForAttachment } from "./lib/imageCompression";
+import { isHeicImageFile } from "./lib/heicImage";
+import { imageCompression } from "./deferredImageCompression.ts";
 import type { ComposerImageAttachment } from "./composerDraftStore";
 import { attachmentUploadAvailable, subscribeAttachmentUploadAvailability } from "./state/attachments";
 import {
@@ -367,12 +368,15 @@ export function useComposerAttachmentUploads({
 
   /** One image at a time (GOAT 1 compresses sequentially); a tile removed meanwhile is dropped. */
   const prepareImages = async (images: ReadonlyArray<{ id: string; file: File }>) => {
+    const compressor = await imageCompression.load().catch(() => null);
     for (const { id, file } of images) {
       // Removed from the strip while an earlier image was compressing: never decode it (GOAT 1 :265-267).
       if (!read().some((entry) => entry.attachment.id === id && entry.preparing)) continue;
-      const result = await prepareImageForAttachment(file, ATTACHMENT_IMAGE_MAX_BYTES).catch(
-        () => ({ ok: false, reason: "unreadable" }) as const,
-      );
+      const result = compressor === null
+        ? ({ ok: false, reason: "not-loaded" } as const)
+        : await compressor.prepareImageForAttachment(file, ATTACHMENT_IMAGE_MAX_BYTES).catch(
+            () => ({ ok: false, reason: "unreadable" }) as const,
+          );
       const latest = read();
       const index = latest.findIndex(({ attachment }) => attachment.id === id);
       const current = latest[index];
@@ -384,9 +388,11 @@ export function useComposerAttachmentUploads({
           ...current,
           preparing: false,
           error:
-            result.reason === "unreadable"
-              ? webT("composerView.attachUnreadableImage", { name })
-              : webT("composerView.attachImageTooLarge", { name }),
+            result.reason === "not-loaded"
+              ? webT("app.chunkLoadFailed")
+              : result.reason === "unreadable"
+                ? webT("composerView.attachUnreadableImage", { name })
+                : webT("composerView.attachImageTooLarge", { name }),
         };
       } else {
         const prepared = result.file;
