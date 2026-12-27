@@ -73,4 +73,3 @@ The `goat2-engine-cursor` crate alone was 12,804 lines in 36 files. `Cargo.lock`
 dependency was added and no ratchet ceiling was raised.
 
 The release `goat2-host` at `bde31cd3f31`, before the merge, is 326,215,224 bytes on Linux x64.
-

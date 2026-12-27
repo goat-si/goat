@@ -717,19 +717,23 @@ async fn threads_of_retired_providers_stay_readable_and_refuse_new_runs() {
     host.start(&[]).await.unwrap();
 
     let failure = async |id: &ThreadId| {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            let failed = host.store().read_after(id, 0).unwrap().into_iter();
-            let mut failed = failed.filter_map(|line| match line.event {
-                LogEvent::RunFinished(run) => run.reason,
-                _ => None,
-            });
-            if let Some(reason) = failed.next_back() {
-                return reason;
+        let mut cards = host.watch_cards();
+        let reason = async {
+            loop {
+                let lines = host.store().read_after(id, 0).unwrap();
+                let mut failed = lines.into_iter().filter_map(|line| match line.event {
+                    LogEvent::RunFinished(run) => run.reason,
+                    _ => None,
+                });
+                if let Some(reason) = failed.next_back() {
+                    return reason;
+                }
+                let _ = cards.recv().await;
             }
-            assert!(Instant::now() < deadline, "{id}: the run never ended");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        };
+        tokio::time::timeout(Duration::from_secs(20), reason)
+            .await
+            .unwrap_or_else(|_| panic!("{id}: the run never ended"))
     };
     for (instance, _, _, name) in retired_providers() {
         let id = ThreadId::new(format!("old-{instance}"));
