@@ -1,0 +1,612 @@
+//! Bidirectional ACP JSON-RPC 2.0 stdio server for `aside-acp`.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
+
+use crate::catalog::{AsideCatalog, MODE_FULL_ACCESS, MODE_GUARD, SessionSelection, TransportMode};
+use crate::cli;
+use crate::config::{AsideAcpConfig, load_user_models_file};
+use crate::errors::{AsideError, ERR_INVALID_PARAMS};
+use crate::remote::RemoteControlClient;
+use crate::state::{StateStore, StoredSessionRecord};
+use crate::turn::handle_session_prompt;
+
+const AGENT_NAME: &str = "aside-acp";
+const AGENT_TITLE: &str = "Aside";
+const AGENT_VERSION: &str = "0.1.0";
+
+#[derive(Debug, Clone)]
+pub(crate) struct LiveSession {
+    pub(crate) acp_session_id: String,
+    pub(crate) aside_session_id: Option<String>,
+    pub(crate) cwd: String,
+    pub(crate) project_id: Option<String>,
+    pub(crate) working_dirs: Vec<String>,
+    pub(crate) selection: SessionSelection,
+    pub(crate) committed_selection: Option<SessionSelection>,
+    pub(crate) transport: TransportMode,
+    pub(crate) remote_host_id: Option<String>,
+    pub(crate) recent_summary: Vec<String>,
+}
+
+pub(crate) struct ServerContext {
+    pub(crate) config: AsideAcpConfig,
+    pub(crate) state: StateStore,
+    pub(crate) remote: Option<RemoteControlClient>,
+    pub(crate) catalog: Mutex<Option<(Option<String>, AsideCatalog)>>,
+    pub(crate) sessions: Mutex<HashMap<String, LiveSession>>,
+    pub(crate) active_cancels: Mutex<HashMap<String, watch::Sender<bool>>>,
+    pub(crate) pending_client_requests: Mutex<HashMap<String, oneshot::Sender<Value>>>,
+    pub(crate) next_outbound_id: AtomicU64,
+    pub(crate) writer_tx: mpsc::UnboundedSender<Value>,
+}
+
+impl ServerContext {
+    pub(crate) fn send_message(&self, msg: Value) {
+        let _ = self.writer_tx.send(msg);
+    }
+
+    pub(crate) fn send_response(&self, id: Value, result: Value) {
+        self.send_message(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": result
+        }));
+    }
+
+    pub(crate) fn send_error(&self, id: Value, err: &AsideError) {
+        self.send_message(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": err.to_rpc_error()
+        }));
+    }
+
+    pub(crate) fn send_session_update(&self, session_id: &str, update: Value) {
+        self.send_message(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": session_id,
+                "update": update
+            }
+        }));
+    }
+
+    pub(crate) async fn send_client_request(&self, method: &str, params: Value) -> Option<Value> {
+        let id_num = self.next_outbound_id.fetch_add(1, Ordering::Relaxed);
+        let id_key = format!("aside-req-{id_num}");
+        let (tx, rx) = oneshot::channel();
+        self.pending_client_requests
+            .lock()
+            .await
+            .insert(id_key.clone(), tx);
+        self.send_message(json!({
+            "jsonrpc": "2.0",
+            "id": id_key,
+            "method": method,
+            "params": params
+        }));
+        tokio::time::timeout(std::time::Duration::from_secs(300), rx)
+            .await
+            .ok()
+            .and_then(Result::ok)
+    }
+
+    pub(crate) async fn resolve_catalog(
+        &self,
+        force_refresh: bool,
+    ) -> (Option<String>, AsideCatalog) {
+        if !force_refresh && let Some(cached) = self.catalog.lock().await.clone() {
+            return cached;
+        }
+        let user_file = load_user_models_file(&self.config.models_config_path);
+        let resolved = if let Some(remote) = &self.remote {
+            match remote.probe_catalog().await {
+                Ok((host_id, catalog)) => (Some(host_id), catalog),
+                Err(_) => {
+                    let usage = cli::probe_usage(&self.config).await;
+                    (None, AsideCatalog::fallback(usage, user_file.as_ref()))
+                }
+            }
+        } else {
+            let usage = cli::probe_usage(&self.config).await;
+            (None, AsideCatalog::fallback(usage, user_file.as_ref()))
+        };
+        *self.catalog.lock().await = Some(resolved.clone());
+        resolved
+    }
+
+    pub(crate) fn persist_session(&self, sess: &LiveSession) {
+        let record = StoredSessionRecord {
+            acp_session_id: sess.acp_session_id.clone(),
+            aside_session_id: sess.aside_session_id.clone(),
+            cwd: sess.cwd.clone(),
+            project_id: sess.project_id.clone(),
+            transport: sess.transport.as_str().to_owned(),
+            model: sess.selection.model.clone(),
+            effort: sess.selection.effort.clone(),
+            speed: sess.selection.speed.clone(),
+            mode: sess.selection.mode.clone(),
+            recent_summary: sess.recent_summary.clone(),
+        };
+        let _ = self.state.upsert_session(&record);
+    }
+
+    async fn sweep_orphaned_sessions(&self) {
+        let Ok(orphans) = self.state.take_orphaned_active_sessions() else {
+            return;
+        };
+        for entry in orphans {
+            if entry.transport == TransportMode::RemoteControl.as_str()
+                && let Some(remote) = &self.remote
+                && let Ok(host_id) = remote.discover_host_id().await
+            {
+                let _ = remote
+                    .interrupt_session(&host_id, &entry.aside_session_id)
+                    .await;
+                continue;
+            }
+            let _ = cli::stop_session(&self.config, &entry.aside_session_id).await;
+        }
+    }
+}
+
+/// Run the ACP server over `reader` and `writer` until EOF.
+pub async fn run_server<R, W>(
+    config: AsideAcpConfig,
+    reader: R,
+    mut writer: W,
+) -> std::io::Result<()>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    let (writer_tx, mut writer_rx) = mpsc::unbounded_channel::<Value>();
+    let writer_task = tokio::spawn(async move {
+        while let Some(msg) = writer_rx.recv().await {
+            if let Ok(mut line) = serde_json::to_string(&msg) {
+                line.push('\n');
+                if writer.write_all(line.as_bytes()).await.is_err() {
+                    break;
+                }
+                if writer.flush().await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
+    let remote = RemoteControlClient::from_config(&config);
+    let state = StateStore::new(config.state_dir.clone());
+    let ctx = Arc::new(ServerContext {
+        config,
+        state,
+        remote,
+        catalog: Mutex::new(None),
+        sessions: Mutex::new(HashMap::new()),
+        active_cancels: Mutex::new(HashMap::new()),
+        pending_client_requests: Mutex::new(HashMap::new()),
+        next_outbound_id: AtomicU64::new(1),
+        writer_tx,
+    });
+
+    let sweep_ctx = Arc::clone(&ctx);
+    tokio::spawn(async move {
+        sweep_ctx.sweep_orphaned_sessions().await;
+    });
+
+    let mut lines = reader.lines();
+    while let Ok(Some(line)) = lines.next_line().await {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+
+        if msg.get("method").is_none()
+            && let Some(id_val) = msg.get("id")
+        {
+            let key = id_val
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| id_val.to_string());
+            if let Some(tx) = ctx.pending_client_requests.lock().await.remove(&key) {
+                let _ = tx.send(msg);
+            }
+            continue;
+        }
+
+        let Some(method) = msg.get("method").and_then(Value::as_str).map(str::to_owned) else {
+            continue;
+        };
+        let id = msg.get("id").cloned();
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+
+        match method.as_str() {
+            "session/prompt" => {
+                let task_ctx = Arc::clone(&ctx);
+                tokio::spawn(async move {
+                    handle_session_prompt(task_ctx, id, params).await;
+                });
+            }
+            "session/cancel" => {
+                handle_session_cancel(&ctx, id, params).await;
+            }
+            _ => {
+                handle_control_message(&ctx, &method, id, params).await;
+            }
+        }
+    }
+
+    drop(ctx);
+    let _ = writer_task.await;
+    Ok(())
+}
+
+/// Convenience entry point binding to process stdin/stdout.
+pub async fn run_stdio_server(config: AsideAcpConfig) -> std::io::Result<()> {
+    let reader = BufReader::new(tokio::io::stdin());
+    let writer = tokio::io::stdout();
+    run_server(config, reader, writer).await
+}
+
+async fn handle_control_message(
+    ctx: &Arc<ServerContext>,
+    method: &str,
+    id: Option<Value>,
+    params: Value,
+) {
+    match method {
+        "initialize" => {
+            let requested_version = params
+                .get("protocolVersion")
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+                .min(1);
+            let result = json!({
+                "protocolVersion": requested_version,
+                "agentInfo": {
+                    "name": AGENT_NAME,
+                    "title": AGENT_TITLE,
+                    "version": AGENT_VERSION
+                },
+                "agentCapabilities": {
+                    "loadSession": true,
+                    "promptCapabilities": {
+                        "embeddedContext": true
+                    },
+                    "sessionCapabilities": {
+                        "resume": {},
+                        "delete": {},
+                        "additionalDirectories": {}
+                    }
+                },
+                "authMethods": []
+            });
+            if let Some(req_id) = id {
+                ctx.send_response(req_id, result);
+            }
+        }
+        "authenticate" => {
+            if let Some(req_id) = id {
+                ctx.send_response(req_id, json!({}));
+            }
+        }
+        "session/new" => handle_session_new(ctx, id, params).await,
+        "session/load" | "session/resume" => handle_session_load(ctx, id, params).await,
+        "session/set_config_option" => handle_set_config_option(ctx, id, params).await,
+        "session/set_mode" => handle_set_mode(ctx, id, params).await,
+        "session/delete" => handle_session_delete(ctx, id, params).await,
+        _ => {
+            if let Some(req_id) = id {
+                ctx.send_message(json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {
+                        "code": -32601,
+                        "message": format!("Method not found: {method}")
+                    }
+                }));
+            }
+        }
+    }
+}
+
+async fn handle_session_new(ctx: &Arc<ServerContext>, id: Option<Value>, params: Value) {
+    let cwd = params
+        .get("cwd")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    let (host_id, catalog) = ctx.resolve_catalog(false).await;
+    let selection = catalog.default_selection();
+    let session_id = format!("acp_{}", uuid::Uuid::new_v4().simple());
+
+    let (project_id, mut working_dirs) =
+        if let (Some(remote), Some(hid)) = (&ctx.remote, host_id.as_deref()) {
+            remote.resolve_cwd_binding(hid, &cwd).await
+        } else if !cwd.is_empty() {
+            (None, vec![cwd.clone()])
+        } else {
+            (None, Vec::new())
+        };
+    if let Some(extra) = params
+        .get("additionalDirectories")
+        .and_then(Value::as_array)
+    {
+        for dir in extra.iter().filter_map(Value::as_str).map(str::trim) {
+            if !dir.is_empty() && !working_dirs.iter().any(|d| d == dir) {
+                working_dirs.push(dir.to_owned());
+            }
+        }
+    }
+
+    let live = LiveSession {
+        acp_session_id: session_id.clone(),
+        aside_session_id: None,
+        cwd,
+        project_id,
+        working_dirs,
+        selection: selection.clone(),
+        committed_selection: None,
+        transport: catalog.transport_mode,
+        remote_host_id: host_id,
+        recent_summary: Vec::new(),
+    };
+    ctx.persist_session(&live);
+    ctx.sessions.lock().await.insert(session_id.clone(), live);
+
+    let result = json!({
+        "sessionId": session_id,
+        "modes": AsideCatalog::build_modes(&selection),
+        "configOptions": catalog.build_config_options(&selection)
+    });
+    if let Some(req_id) = id {
+        ctx.send_response(req_id, result);
+    }
+}
+
+async fn handle_session_load(ctx: &Arc<ServerContext>, id: Option<Value>, params: Value) {
+    let Some(session_id) = params
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    else {
+        if let Some(req_id) = id {
+            ctx.send_error(req_id, &AsideError::invalid_selection("Missing sessionId"));
+        }
+        return;
+    };
+    let cwd_override = params
+        .get("cwd")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let (host_id, catalog) = ctx.resolve_catalog(false).await;
+    let existing = {
+        let mem = ctx.sessions.lock().await.get(&session_id).cloned();
+        mem.or_else(|| {
+            ctx.state.load_sessions().remove(&session_id).map(|rec| {
+                let mut sel = rec.selection();
+                catalog.clamp_selection(&mut sel);
+                let committed = rec.aside_session_id.as_ref().map(|_| sel.clone());
+                LiveSession {
+                    acp_session_id: rec.acp_session_id,
+                    aside_session_id: rec.aside_session_id,
+                    cwd: cwd_override.clone().unwrap_or(rec.cwd),
+                    project_id: rec.project_id,
+                    working_dirs: Vec::new(),
+                    selection: sel,
+                    committed_selection: committed,
+                    transport: catalog.transport_mode,
+                    remote_host_id: host_id.clone(),
+                    recent_summary: rec.recent_summary,
+                }
+            })
+        })
+    };
+
+    let mut sess = existing.unwrap_or_else(|| {
+        let sel = catalog.default_selection();
+        LiveSession {
+            acp_session_id: session_id.clone(),
+            aside_session_id: None,
+            cwd: cwd_override.unwrap_or_default(),
+            project_id: None,
+            working_dirs: Vec::new(),
+            selection: sel,
+            committed_selection: None,
+            transport: catalog.transport_mode,
+            remote_host_id: host_id.clone(),
+            recent_summary: Vec::new(),
+        }
+    });
+    if !sess.cwd.is_empty() && sess.working_dirs.is_empty() {
+        sess.working_dirs.push(sess.cwd.clone());
+    }
+    let selection = sess.selection.clone();
+    ctx.persist_session(&sess);
+    ctx.sessions.lock().await.insert(session_id.clone(), sess);
+
+    let result = json!({
+        "sessionId": session_id,
+        "modes": AsideCatalog::build_modes(&selection),
+        "configOptions": catalog.build_config_options(&selection)
+    });
+    if let Some(req_id) = id {
+        ctx.send_response(req_id, result);
+    }
+}
+
+async fn handle_set_config_option(ctx: &Arc<ServerContext>, id: Option<Value>, params: Value) {
+    let Some(session_id) = params.get("sessionId").and_then(Value::as_str) else {
+        if let Some(req_id) = id {
+            ctx.send_error(req_id, &AsideError::invalid_selection("Missing sessionId"));
+        }
+        return;
+    };
+    let config_id = params
+        .get("configId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let value_str = params
+        .get("value")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim();
+
+    let (_, catalog) = ctx.resolve_catalog(false).await;
+    let updated_sess = {
+        let mut sessions = ctx.sessions.lock().await;
+        let Some(sess) = sessions.get_mut(session_id) else {
+            if let Some(req_id) = id {
+                ctx.send_message(json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": { "code": ERR_INVALID_PARAMS, "message": "Unknown sessionId" }
+                }));
+            }
+            return;
+        };
+        match config_id {
+            "model" if !value_str.is_empty() => sess.selection.model = value_str.to_owned(),
+            "thought_level" | "effort" if !value_str.is_empty() => {
+                sess.selection.effort = value_str.to_owned();
+            }
+            "serviceTier" | "speed" if !value_str.is_empty() => {
+                sess.selection.speed = value_str.to_owned();
+            }
+            "mode" | "permission_mode"
+                if value_str == MODE_GUARD || value_str == MODE_FULL_ACCESS =>
+            {
+                sess.selection.mode = value_str.to_owned();
+            }
+            _ => {}
+        }
+        catalog.clamp_selection(&mut sess.selection);
+        sess.clone()
+    };
+
+    ctx.persist_session(&updated_sess);
+
+    if updated_sess.transport == TransportMode::RemoteControl
+        && let (Some(remote), Some(host_id), Some(aside_sid)) = (
+            &ctx.remote,
+            updated_sess.remote_host_id.as_deref(),
+            updated_sess.aside_session_id.as_deref(),
+        )
+    {
+        let _ = remote
+            .update_session(
+                host_id,
+                aside_sid,
+                &updated_sess.selection,
+                Some(&updated_sess.working_dirs),
+            )
+            .await;
+    }
+
+    let config_options = catalog.build_config_options(&updated_sess.selection);
+    ctx.send_session_update(
+        session_id,
+        json!({
+            "sessionUpdate": "config_option_update",
+            "configOptions": config_options
+        }),
+    );
+    if let Some(req_id) = id {
+        ctx.send_response(req_id, json!({ "configOptions": config_options }));
+    }
+}
+
+async fn handle_set_mode(ctx: &Arc<ServerContext>, id: Option<Value>, params: Value) {
+    let Some(session_id) = params.get("sessionId").and_then(Value::as_str) else {
+        if let Some(req_id) = id {
+            ctx.send_error(req_id, &AsideError::invalid_selection("Missing sessionId"));
+        }
+        return;
+    };
+    let mode_id = params
+        .get("modeId")
+        .and_then(Value::as_str)
+        .unwrap_or(MODE_FULL_ACCESS);
+    let normalized = if mode_id == MODE_GUARD || mode_id == "ask" {
+        MODE_GUARD
+    } else {
+        MODE_FULL_ACCESS
+    };
+    let updated_sess = {
+        let mut sessions = ctx.sessions.lock().await;
+        let Some(sess) = sessions.get_mut(session_id) else {
+            if let Some(req_id) = id {
+                ctx.send_error(req_id, &AsideError::invalid_selection("Unknown sessionId"));
+            }
+            return;
+        };
+        sess.selection.mode = normalized.to_owned();
+        sess.clone()
+    };
+    ctx.persist_session(&updated_sess);
+    ctx.send_session_update(
+        session_id,
+        json!({
+            "sessionUpdate": "current_mode_update",
+            "currentModeId": normalized
+        }),
+    );
+    if let Some(req_id) = id {
+        ctx.send_response(req_id, json!({}));
+    }
+}
+
+async fn handle_session_cancel(ctx: &Arc<ServerContext>, id: Option<Value>, params: Value) {
+    if let Some(session_id) = params.get("sessionId").and_then(Value::as_str)
+        && let Some(cancel_tx) = ctx.active_cancels.lock().await.get(session_id)
+    {
+        let _ = cancel_tx.send(true);
+    }
+    if let Some(req_id) = id {
+        ctx.send_response(req_id, json!({}));
+    }
+}
+
+async fn handle_session_delete(ctx: &Arc<ServerContext>, id: Option<Value>, params: Value) {
+    let Some(session_id) = params.get("sessionId").and_then(Value::as_str) else {
+        if let Some(req_id) = id {
+            ctx.send_error(req_id, &AsideError::invalid_selection("Missing sessionId"));
+        }
+        return;
+    };
+    if let Some(cancel_tx) = ctx.active_cancels.lock().await.remove(session_id) {
+        let _ = cancel_tx.send(true);
+    }
+    let removed = ctx.sessions.lock().await.remove(session_id);
+    let stored = ctx.state.remove_session(session_id).ok().flatten();
+    let aside_sid = removed
+        .as_ref()
+        .and_then(|s| s.aside_session_id.clone())
+        .or_else(|| stored.and_then(|r| r.aside_session_id));
+
+    if let Some(sid) = aside_sid {
+        let _ = ctx.state.clear_active_session(&sid);
+        if cli::delete_session(&ctx.config, &sid).await.is_err()
+            && let Some(remote) = &ctx.remote
+            && let Ok(host_id) = remote.discover_host_id().await
+        {
+            let _ = remote.archive_session(&host_id, &sid).await;
+        }
+    }
+    if let Some(req_id) = id {
+        ctx.send_response(req_id, json!({}));
+    }
+}

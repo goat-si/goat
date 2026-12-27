@@ -1,0 +1,602 @@
+//! Official `aside` CLI fallback transport (`exec`, `session resume/stop/delete`, `usage`).
+//!
+//! Zero-polling streaming over non-JSON stdout/stderr pipes with explicit `--permission`,
+//! `NO_COLOR=1`, `NO_UPDATE_NOTIFIER=1`, and `goat2_engine_api::spawn_guard`.
+
+use std::collections::HashMap;
+use std::process::Stdio;
+use std::sync::Arc;
+
+use goat2_engine_api::process::scrub_host_runtime_env;
+use goat2_engine_api::spawn_guard::{NoConsoleWindow, spawn_locked};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::{mpsc, watch};
+
+use crate::catalog::{
+    AsideUsageSummary, DEFAULT_MODEL_ID, MODE_FULL_ACCESS, MODE_GUARD, SPEED_FAST, SPEED_STANDARD,
+    SPEED_ULTRAFAST, SessionSelection,
+};
+use crate::config::AsideAcpConfig;
+use crate::errors::AsideError;
+
+/// Real-time events streamed from a single `aside` CLI turn.
+#[derive(Debug, Clone)]
+pub enum CliStreamEvent {
+    SessionId(String),
+    TextDelta(String),
+    ThoughtDelta(String),
+    ToolStart {
+        id: String,
+        name: String,
+        args_preview: String,
+    },
+    ToolResult {
+        id: String,
+        output: String,
+    },
+    ErrorLine(String),
+}
+
+/// Completed outcome of one `aside` CLI turn.
+#[derive(Debug, Clone)]
+pub struct CliTurnResult {
+    pub aside_session_id: Option<String>,
+    pub assistant_text: String,
+    pub stop_reason: String,
+}
+
+fn build_aside_command(cfg: &AsideAcpConfig) -> Command {
+    let mut cmd = Command::new(&cfg.aside_bin);
+    scrub_host_runtime_env(cmd.as_std_mut());
+    cmd.no_console_window();
+    cmd.env("NO_COLOR", "1");
+    cmd.env("NO_UPDATE_NOTIFIER", "1");
+    cmd.env("ASIDE_CLI_UPDATE_CHECK", "0");
+    if let Some(token) = &cfg.api_token {
+        cmd.env("ASIDE_API_TOKEN", token);
+    }
+    if cfg.api_url != crate::config::DEFAULT_ASIDE_API_URL {
+        cmd.env("ASIDE_API_URL", &cfg.api_url);
+    }
+    cmd.stdin(Stdio::null());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+    cmd
+}
+
+fn push_common_scope_flags(cfg: &AsideAcpConfig, args: &mut Vec<String>) {
+    if let Some(acct) = &cfg.account {
+        args.push("--account".to_owned());
+        args.push(acct.clone());
+    }
+    if let Some(host) = &cfg.host {
+        args.push("--host".to_owned());
+        args.push(host.clone());
+    }
+}
+
+/// Build the argv list for `aside exec` (new session) or `aside session resume`.
+pub fn build_turn_args(
+    cfg: &AsideAcpConfig,
+    selection: &SessionSelection,
+    resume_session_id: Option<&str>,
+    prompt: &str,
+) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(session_id) = resume_session_id {
+        args.push("session".to_owned());
+        args.push("resume".to_owned());
+        push_common_scope_flags(cfg, &mut args);
+        args.push(session_id.to_owned());
+        args.push("--".to_owned());
+        args.push(prompt.to_owned());
+        return args;
+    }
+
+    args.push("exec".to_owned());
+    push_common_scope_flags(cfg, &mut args);
+    if let Some(profile) = &cfg.profile {
+        args.push("--profile".to_owned());
+        args.push(profile.clone());
+    }
+    args.push("--agent".to_owned());
+    args.push(cfg.caller_agent.clone());
+
+    // Always pass explicit `--permission` so we never depend on implicit daemon defaults.
+    let perm = if selection.mode == MODE_GUARD {
+        MODE_GUARD
+    } else {
+        MODE_FULL_ACCESS
+    };
+    args.push("--permission".to_owned());
+    args.push(perm.to_owned());
+
+    if selection.model != DEFAULT_MODEL_ID && !selection.model.trim().is_empty() {
+        args.push("--model".to_owned());
+        args.push(selection.model.clone());
+    }
+    if !selection.effort.trim().is_empty() && selection.effort != "default" {
+        args.push("--effort".to_owned());
+        args.push(selection.effort.clone());
+    }
+    match selection.speed.as_str() {
+        SPEED_FAST | SPEED_ULTRAFAST => {
+            args.push("--speed".to_owned());
+            args.push(selection.speed.clone());
+        }
+        SPEED_STANDARD | "default" | "" => {}
+        other => {
+            args.push("--speed".to_owned());
+            args.push(other.to_owned());
+        }
+    }
+
+    args.push("--".to_owned());
+    args.push(prompt.to_owned());
+    args
+}
+
+/// Probe `aside usage --json` to read current plan and weekly remaining percentage.
+pub async fn probe_usage(cfg: &AsideAcpConfig) -> Option<AsideUsageSummary> {
+    let mut args = vec!["usage".to_owned(), "--json".to_owned()];
+    if let Some(acct) = &cfg.account {
+        args.push("--account".to_owned());
+        args.push(acct.clone());
+    }
+    let output = run_short_command(cfg, &args, 8).await.ok()?;
+    let parsed: Value = serde_json::from_str(output.trim()).ok()?;
+    let plan = parsed.get("plan");
+    let weekly = parsed.get("weekly");
+    Some(AsideUsageSummary {
+        plan_slug: plan
+            .and_then(|p| p.get("slug"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        plan_name: plan
+            .and_then(|p| p.get("name"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        remaining_percent: weekly
+            .and_then(|w| w.get("remainingPercent"))
+            .and_then(Value::as_u64)
+            .map(|v| v.min(100) as u8),
+        resets_at: weekly
+            .and_then(|w| w.get("resetsAt"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    })
+}
+
+/// Stop an in-flight Aside session via `aside session stop <id>`.
+pub async fn stop_session(cfg: &AsideAcpConfig, session_id: &str) -> Result<(), AsideError> {
+    let mut args = vec!["session".to_owned(), "stop".to_owned()];
+    push_common_scope_flags(cfg, &mut args);
+    args.push("--json".to_owned());
+    args.push(session_id.to_owned());
+    run_short_command(cfg, &args, 10).await.map(|_| ())
+}
+
+/// Delete a local Aside session via `aside session delete <id> --yes`.
+pub async fn delete_session(cfg: &AsideAcpConfig, session_id: &str) -> Result<(), AsideError> {
+    let mut args = vec!["session".to_owned(), "delete".to_owned()];
+    push_common_scope_flags(cfg, &mut args);
+    args.push("--yes".to_owned());
+    args.push("--json".to_owned());
+    args.push(session_id.to_owned());
+    run_short_command(cfg, &args, 10).await.map(|_| ())
+}
+
+async fn run_short_command(
+    cfg: &AsideAcpConfig,
+    args: &[String],
+    timeout_secs: u64,
+) -> Result<String, AsideError> {
+    let mut cmd = build_aside_command(cfg);
+    cmd.args(args);
+    let child = spawn_locked(|| cmd.spawn())
+        .map_err(|e| AsideError::internal(format!("failed to spawn aside CLI: {e}")))?;
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(timeout_secs),
+        child.wait_with_output(),
+    )
+    .await
+    .map_err(|_| AsideError::internal("aside CLI helper command timed out"))?
+    .map_err(|e| AsideError::internal(format!("aside CLI command failed: {e}")))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    if output.status.success() {
+        Ok(stdout)
+    } else {
+        let msg = if !stderr.trim().is_empty() {
+            stderr
+        } else if !stdout.trim().is_empty() {
+            stdout
+        } else {
+            format!("aside CLI exited with status {}", output.status)
+        };
+        Err(AsideError::classify(&msg))
+    }
+}
+
+/// Execute one streaming turn via the official `aside` CLI.
+pub async fn run_streaming_turn(
+    cfg: &AsideAcpConfig,
+    selection: &SessionSelection,
+    resume_session_id: Option<&str>,
+    prompt: &str,
+    mut cancel_rx: watch::Receiver<bool>,
+    events_tx: mpsc::UnboundedSender<CliStreamEvent>,
+) -> Result<CliTurnResult, AsideError> {
+    let args = build_turn_args(cfg, selection, resume_session_id, prompt);
+    let mut cmd = build_aside_command(cfg);
+    cmd.args(&args);
+
+    let mut child = spawn_locked(|| cmd.spawn())
+        .map_err(|e| AsideError::internal(format!("failed to start aside CLI: {e}")))?;
+    let mut stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| AsideError::internal("aside CLI stdout pipe unavailable"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| AsideError::internal("aside CLI stderr pipe unavailable"))?;
+
+    let observed_session_id = Arc::new(tokio::sync::Mutex::new(
+        resume_session_id.map(str::to_owned),
+    ));
+    let observed_for_stderr = Arc::clone(&observed_session_id);
+    let stderr_errors = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+    let stderr_errors_task = Arc::clone(&stderr_errors);
+    let tx_stderr = events_tx.clone();
+
+    let stderr_task = tokio::spawn(async move {
+        let mut reader = BufReader::new(stderr);
+        let mut line = String::new();
+        let mut parser = StderrLineParser::default();
+        while let Ok(n) = reader.read_line(&mut line).await {
+            if n == 0 {
+                break;
+            }
+            for ev in parser.feed_line(&line) {
+                match &ev {
+                    CliStreamEvent::SessionId(id) => {
+                        *observed_for_stderr.lock().await = Some(id.clone());
+                    }
+                    CliStreamEvent::ErrorLine(msg) => {
+                        stderr_errors_task.lock().await.push(msg.clone());
+                    }
+                    _ => {}
+                }
+                let _ = tx_stderr.send(ev);
+            }
+            line.clear();
+        }
+    });
+
+    let tx_stdout = events_tx.clone();
+    let stdout_task = tokio::spawn(async move {
+        let mut full_text = String::new();
+        let mut buf = [0u8; 4096];
+        let mut pending = Vec::<u8>::new();
+        while let Ok(n) = stdout.read(&mut buf).await {
+            if n == 0 {
+                break;
+            }
+            pending.extend_from_slice(&buf[..n]);
+            let valid_len = utf8_valid_prefix_len(&pending);
+            if valid_len > 0 {
+                if let Ok(chunk) = std::str::from_utf8(&pending[..valid_len]) {
+                    full_text.push_str(chunk);
+                    let _ = tx_stdout.send(CliStreamEvent::TextDelta(chunk.to_owned()));
+                }
+                pending.drain(..valid_len);
+            }
+        }
+        if !pending.is_empty() {
+            let tail = String::from_utf8_lossy(&pending).into_owned();
+            full_text.push_str(&tail);
+            let _ = tx_stdout.send(CliStreamEvent::TextDelta(tail));
+        }
+        full_text
+    });
+
+    let mut cancelled = false;
+    let status = tokio::select! {
+        res = child.wait() => {
+            res.map_err(|e| AsideError::internal(format!("failed waiting on aside CLI: {e}")))?
+        }
+        _ = wait_for_cancel(&mut cancel_rx) => {
+            cancelled = true;
+            terminate_child(&mut child).await;
+            let sid = observed_session_id.lock().await.clone();
+            if let Some(id) = sid {
+                let _ = stop_session(cfg, &id).await;
+            }
+            child
+                .wait()
+                .await
+                .map_err(|e| AsideError::internal(format!("failed reaping cancelled aside CLI: {e}")))?
+        }
+    };
+
+    let _ = stderr_task.await;
+    let assistant_text = stdout_task.await.unwrap_or_default();
+    let session_id = observed_session_id.lock().await.clone();
+
+    if cancelled {
+        return Ok(CliTurnResult {
+            aside_session_id: session_id,
+            assistant_text,
+            stop_reason: "cancelled".to_owned(),
+        });
+    }
+
+    if !status.success() {
+        let errs = stderr_errors.lock().await;
+        let message = if !errs.is_empty() {
+            errs.join("\n")
+        } else {
+            format!("aside CLI exited with status {status}")
+        };
+        return Err(AsideError::classify(&message));
+    }
+
+    Ok(CliTurnResult {
+        aside_session_id: session_id,
+        assistant_text,
+        stop_reason: "end_turn".to_owned(),
+    })
+}
+
+async fn wait_for_cancel(rx: &mut watch::Receiver<bool>) {
+    if *rx.borrow() {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow() {
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
+}
+
+async fn terminate_child(child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id().and_then(|p| i32::try_from(p).ok()) {
+        // SAFETY: sending SIGTERM to the child process spawned by us.
+        unsafe {
+            libc::kill(pid, libc::SIGTERM);
+        }
+        if tokio::time::timeout(std::time::Duration::from_secs(3), child.wait())
+            .await
+            .is_ok()
+        {
+            return;
+        }
+    }
+    let _ = child.kill().await;
+}
+
+fn utf8_valid_prefix_len(bytes: &[u8]) -> usize {
+    match std::str::from_utf8(bytes) {
+        Ok(_) => bytes.len(),
+        Err(err) => err.valid_up_to(),
+    }
+}
+
+/// Stateful parser for non-JSON `NO_COLOR=1` `aside` CLI `stderr` lines.
+#[derive(Default)]
+pub struct StderrLineParser {
+    in_thinking: bool,
+    active_tool_id: Option<String>,
+    tool_seq: u64,
+    tool_ids_by_call: HashMap<String, String>,
+}
+
+impl StderrLineParser {
+    pub fn feed_line(&mut self, raw_line: &str) -> Vec<CliStreamEvent> {
+        let trimmed = raw_line.trim_end_matches(&['\r', '\n'][..]);
+        let trimmed_ws = trimmed.trim();
+        if trimmed_ws.is_empty() {
+            self.in_thinking = false;
+            return Vec::new();
+        }
+
+        if let Some(id) = trimmed_ws
+            .strip_prefix("created new session:")
+            .or_else(|| trimmed_ws.strip_prefix("continuing existing session:"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.in_thinking = false;
+            return vec![CliStreamEvent::SessionId(id.to_owned())];
+        }
+
+        if let Some(rest) = trimmed.strip_prefix("Thinking:") {
+            self.in_thinking = true;
+            let text = rest.trim_start();
+            if !text.is_empty() {
+                return vec![CliStreamEvent::ThoughtDelta(format!("{text}\n"))];
+            }
+            return Vec::new();
+        }
+
+        if let Some(msg) = trimmed_ws
+            .strip_prefix("• Error")
+            .or_else(|| trimmed_ws.strip_prefix("Error:"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.in_thinking = false;
+            return vec![CliStreamEvent::ErrorLine(msg.to_owned())];
+        }
+
+        if let Some(out) = trimmed.strip_prefix(" > ") {
+            self.in_thinking = false;
+            if let Some(id) = self.active_tool_id.clone() {
+                return vec![CliStreamEvent::ToolResult {
+                    id,
+                    output: out.to_owned(),
+                }];
+            }
+            return Vec::new();
+        }
+
+        if let Some((name, args_preview, explicit_id)) = parse_tool_start_line(trimmed_ws) {
+            self.in_thinking = false;
+            let id = explicit_id.unwrap_or_else(|| {
+                self.tool_seq += 1;
+                format!("cli-tool-{}", self.tool_seq)
+            });
+            self.tool_ids_by_call.insert(id.clone(), name.clone());
+            self.active_tool_id = Some(id.clone());
+            return vec![CliStreamEvent::ToolStart {
+                id,
+                name,
+                args_preview,
+            }];
+        }
+
+        if self.in_thinking {
+            return vec![CliStreamEvent::ThoughtDelta(format!("{trimmed}\n"))];
+        }
+
+        Vec::new()
+    }
+}
+
+fn parse_tool_start_line(line: &str) -> Option<(String, String, Option<String>)> {
+    let open = line.find('(')?;
+    let name = &line[..open];
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' || c == ':')
+    {
+        return None;
+    }
+    let rest = &line[open + 1..];
+    if let Some(bracket_start) = rest.rfind(") [")
+        && rest.ends_with(']')
+    {
+        let args = &rest[..bracket_start];
+        let id = &rest[bracket_start + 3..rest.len() - 1];
+        if !id.trim().is_empty() {
+            return Some((name.to_owned(), args.to_owned(), Some(id.trim().to_owned())));
+        }
+    }
+    let args = rest.strip_suffix(')')?;
+    Some((name.to_owned(), args.to_owned(), None))
+}
+
+/// Convert a CLI stream event into an ACP `session/update` payload.
+pub fn cli_event_to_acp_update(event: &CliStreamEvent) -> Option<Value> {
+    match event {
+        CliStreamEvent::SessionId(_) | CliStreamEvent::ErrorLine(_) => None,
+        CliStreamEvent::TextDelta(text) => Some(json!({
+            "sessionUpdate": "agent_message_chunk",
+            "content": { "type": "text", "text": text }
+        })),
+        CliStreamEvent::ThoughtDelta(text) => Some(json!({
+            "sessionUpdate": "agent_thought_chunk",
+            "content": { "type": "text", "text": text }
+        })),
+        CliStreamEvent::ToolStart {
+            id,
+            name,
+            args_preview,
+        } => Some(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": id,
+            "title": name,
+            "kind": tool_kind_for_name(name),
+            "status": "in_progress",
+            "rawInput": { "args": args_preview }
+        })),
+        CliStreamEvent::ToolResult { id, output } => Some(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": id,
+            "status": "completed",
+            "content": [{
+                "type": "content",
+                "content": { "type": "text", "text": output }
+            }]
+        })),
+    }
+}
+
+pub fn tool_kind_for_name(name: &str) -> &'static str {
+    let lower = name.to_lowercase();
+    if lower.contains("bash") || lower.contains("shell") || lower.contains("exec") {
+        "execute"
+    } else if lower.contains("read") || lower.contains("view") || lower.contains("cat") {
+        "read"
+    } else if lower.contains("edit") || lower.contains("write") || lower.contains("patch") {
+        "edit"
+    } else if lower.contains("search") || lower.contains("find") || lower.contains("grep") {
+        "search"
+    } else if lower.contains("fetch") || lower.contains("browse") || lower.contains("web") {
+        "fetch"
+    } else {
+        "other"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn always_passes_explicit_permission_on_exec() {
+        let cfg = AsideAcpConfig {
+            aside_bin: "aside".into(),
+            api_token: None,
+            api_url: crate::config::DEFAULT_ASIDE_API_URL.to_owned(),
+            account: Some("u0".to_owned()),
+            profile: Some("prof1".to_owned()),
+            host: None,
+            caller_agent: "other".to_owned(),
+            state_dir: "/tmp/s".into(),
+            models_config_path: "/tmp/m.toml".into(),
+        };
+        let sel = SessionSelection {
+            model: "opencodex/gpt-6.1-terra".to_owned(),
+            effort: "ultrabrowse".to_owned(),
+            speed: "fast".to_owned(),
+            mode: "guard".to_owned(),
+        };
+        let args = build_turn_args(&cfg, &sel, None, "hello");
+        assert!(args.windows(2).any(|w| w == ["--permission", "guard"]));
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--model", "opencodex/gpt-6.1-terra"])
+        );
+        assert!(args.windows(2).any(|w| w == ["--effort", "ultrabrowse"]));
+        assert!(args.windows(2).any(|w| w == ["--speed", "fast"]));
+    }
+
+    #[test]
+    fn parses_non_json_stderr_session_thinking_and_tools() {
+        let mut parser = StderrLineParser::default();
+        let ev1 = parser.feed_line("created new session: ses_abc123456789\n");
+        assert!(matches!(&ev1[0], CliStreamEvent::SessionId(id) if id == "ses_abc123456789"));
+
+        let ev2 = parser.feed_line("Thinking: checking inbox\n");
+        assert!(matches!(&ev2[0], CliStreamEvent::ThoughtDelta(t) if t.contains("checking inbox")));
+
+        let ev3 = parser.feed_line("browser_open(url: 'https://example.com') [tc_1]\n");
+        assert!(matches!(
+            &ev3[0],
+            CliStreamEvent::ToolStart { id, name, .. } if id == "tc_1" && name == "browser_open"
+        ));
+
+        let ev4 = parser.feed_line(" > opened tab\n");
+        assert!(matches!(
+            &ev4[0],
+            CliStreamEvent::ToolResult { id, output } if id == "tc_1" && output == "opened tab"
+        ));
+    }
+}
