@@ -305,12 +305,14 @@ data class ThreadListV2PagingState(
     val isAtLeast: Boolean = false,
     /** Some of them come only when the person asks. */
     val canFillMore: Boolean = false,
+    /** All that are not on screen, also those only a computer counts. Null when [hiddenCount] is all that is known. */
+    val notShownCount: Int? = null,
 ) {
     /** How many rows the next tap shows. */
     val step: Int get() = if (canFillMore) PROJECT_THREAD_PAGE_COUNT else minOf(hiddenCount, PROJECT_THREAD_PAGE_COUNT)
 
     /** What is left is named only when one tap does not show it all, as on web (sidebarPaging.tsx). */
-    val left: Int? get() = hiddenCount.takeIf { canLoadMore && !isLoading && !isFailed && !isSearchScope && it > PROJECT_THREAD_PAGE_COUNT }
+    val left: Int? get() = (notShownCount ?: hiddenCount).takeIf { canLoadMore && !isLoading && !isFailed && !isSearchScope && it > PROJECT_THREAD_PAGE_COUNT }
 
     val isVisible: Boolean
         get() = canLoadMore || canShowLess

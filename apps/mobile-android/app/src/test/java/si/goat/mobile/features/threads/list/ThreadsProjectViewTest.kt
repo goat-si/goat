@@ -112,6 +112,46 @@ class ThreadsProjectViewTest {
     }
 
     @Test
+    fun whatIsLeftGoesWithTheHeaderWhileTheProjectIsNotRead() = runs {
+        val host = ZeroIdleHost(this)
+        repeat(479) { host.thread("t$it", minute = it) }
+        host.thread("run", minute = 900) { put("status", "running").put("activeRunId", "r") }
+        host.refusesPage = { !it.isNull("before") }
+        val list = show(host)
+        assertEquals(480 to true, list.header("goat").run { count to isAtLeast })
+        assertEquals(11, list.rows("goat").size)
+        assertEquals(469 to true, list.more("goat")!!.paging.run { left to isAtLeast })
+        host.refusesPage = { false }
+        host.showAll(list, 480)
+        assertEquals(480 to false, list.header("goat").run { count to isAtLeast })
+    }
+
+    @Test
+    fun tappingMoreReachesTheThreadsBehindTheLimit() = runs {
+        val host = ZeroIdleHost(this)
+        repeat(700) { host.thread("t$it", minute = it) }
+        val list = show(host)
+        assertEquals(700 to true, list.header("goat").run { count to isAtLeast })
+        assertEquals(690 to true, list.more("goat")!!.paging.run { left to isAtLeast })
+        host.showAll(list, 700)
+        assertEquals(700 to false, list.header("goat").run { count to isAtLeast })
+    }
+
+    /** No tap may do nothing, and what is left always fits the header. */
+    private fun ZeroIdleHost.showAll(list: ThreadsViewModel, count: Int) {
+        var taps = 0
+        while (true) {
+            val row = list.more("goat")?.takeIf { it.paging.canLoadMore } ?: break
+            val shown = list.rows("goat").size
+            row.paging.left?.let { assertEquals("$shown shown", list.header("goat").count - shown, it) }
+            list.showMoreOfProject(row)
+            serve()
+            assertTrue("tap ${++taps} showed nothing at $shown", list.rows("goat").size > shown || list.more("goat")?.paging != row.paging)
+        }
+        assertEquals(count, list.rows("goat").size)
+    }
+
+    @Test
     fun aPageThatFailsConcernsOnlyItsOwnProject() = runs {
         val host = ZeroIdleHost(this)
         repeat(3) { host.thread("t$it") }

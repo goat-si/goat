@@ -88,6 +88,7 @@ private fun ThreadListV2Input.block(
     val listed = quiet.filterIndexed { index, row -> isOpen && index < limit || row.thread.id in launched.onScreen }
     val hidden = (quiet.size - limit).coerceAtLeast(0)
     val waitsForFill = hidden == 0
+    val count = if (isWhole) threads.size else maxOf(threads.size, countOnMachines(section, threads, elsewhere))
     val paging = ThreadListV2PagingState(
         hiddenCount = hidden,
         isLoading = waitsForFill && scope.isLoading,
@@ -96,6 +97,7 @@ private fun ThreadListV2Input.block(
         canShowLess = limit > THREAD_LIST_V2_SETTLED_INITIAL_COUNT && quiet.size > THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
         isAtLeast = !isWhole,
         canFillMore = scope.canLoadMore,
+        notShownCount = (count - busy.size - listed.size).coerceAtLeast(0),
     )
     val counts = threads.fold(RustGroupCounts(total = threads.size.toLong())) { sum, row ->
         sum.copy(running = sum.running + row.counts.running, needsYou = sum.needsYou + row.counts.needsYou, unread = sum.unread + row.counts.unread)
@@ -105,7 +107,7 @@ private fun ThreadListV2Input.block(
             sectionKey = section.key,
             label = section.label,
             note = section.note,
-            count = if (isWhole) threads.size else maxOf(threads.size, countOnMachines(section, threads, elsewhere)),
+            count = count,
             isAtLeast = !isWhole,
             parts = DirectThreadGroupsUniFfi.groupSummary(false, counts).filterNot { it is RustGroupSummaryPart.Threads },
             expanded = isOpen,
