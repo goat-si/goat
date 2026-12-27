@@ -1666,3 +1666,60 @@ async fn a_forced_shutdown_kills_a_hung_server_without_asking_it_anything() {
     assert_eq!(finished, (turn, TurnOutcome::Interrupted));
     session.shutdown().await;
 }
+
+/// Stopping one background subagent stops it and what it started, not its sibling or the turn.
+#[tokio::test]
+async fn one_subagent_is_stopped_with_what_it_started_and_nothing_else() {
+    let fake = Fake::new().await;
+    let (sink, session) = open(&fake).await;
+    let turn = turn_id(&session.start_turn(input("i", "hold"), settings()).await);
+    fake.with(|st| {
+        for (child, parent) in [
+            ("one", me()),
+            ("two", me()),
+            ("nested", "one"),
+            ("deep", "nested"),
+        ] {
+            st.parents.insert(child.into(), parent.into());
+            st.active.insert(child.into(), json!({"type": "running"}));
+        }
+    });
+    fake.emit("session.execution.started", json!({"sessionID": me()}));
+    for (child, parent) in [("nested", "one"), ("deep", "nested")] {
+        background(&fake, "call-one", "one");
+        fake.emit(
+            "session.created",
+            json!({"sessionID": child, "parentID": parent}),
+        );
+    }
+    background(&fake, "call-two", "two");
+    assert!(
+        sink.wait_until(|s| s
+            .of("subagent_update")
+            .iter()
+            .any(|e| e["subagentId"] == "call-two"))
+            .await
+    );
+    tick().await;
+    session.stop_subagent("call-one").await.unwrap();
+    let stopped: Vec<Value> = (fake.calls_of("session.interrupt").iter())
+        .map(|call| call["sessionID"].clone())
+        .collect();
+    assert_eq!(stopped, ["one", "nested", "deep"]);
+    fake.emit("session.execution.interrupted", json!({"sessionID": "one"}));
+    fake.emit("session.execution.succeeded", json!({"sessionID": me()}));
+    assert!(
+        sink.wait_until(|s| s.finished() == ["done"]).await,
+        "{turn}"
+    );
+    // It already ended, it never was, and the server finds nothing to stop.
+    fake.with(|st| st.idle.insert("two".into()));
+    for gone in ["call-one", "nobody", "call-two"] {
+        let answer = session.stop_subagent(gone).await;
+        assert!(
+            matches!(answer, Err(goat2_engine_api::EngineError::Unavailable(_))),
+            "{gone}: {answer:?}"
+        );
+    }
+    session.shutdown().await;
+}

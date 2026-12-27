@@ -534,6 +534,9 @@ impl Sink for RecordingSink {
     ) {
         self.push(json!({"type": "subagent_update", "turnId": turn_id, "subagentId": subagent_id, "status": to_json(status), "title": title, "progress": progress}));
     }
+    fn goal_updated(&self, goal: Option<goat2_contracts::ProviderGoal>) {
+        self.push(json!({"type": "goal_updated", "goal": goal}));
+    }
     fn turn_finished(&self, turn_id: &str, outcome: TurnOutcome) {
         let outcome = match outcome {
             TurnOutcome::Done => json!({"type": "done"}),

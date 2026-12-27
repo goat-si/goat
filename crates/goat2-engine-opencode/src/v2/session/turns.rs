@@ -6,7 +6,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use goat2_engine_api::{SteerResult, TurnOutcome, TurnStartResult};
+use goat2_contracts::GoalControlAction;
+use goat2_engine_api::{CodexGoalCommand, SteerResult, TurnOutcome, TurnStartResult};
 use serde_json::{Value, json};
 
 use super::Inner;
@@ -335,6 +336,19 @@ impl Inner {
                 None
             }
         };
+        let goal = self.goal_command(&inputs);
+        let goal_text = match goal {
+            Some(CodexGoalCommand::Show) => return self.run_goal_command(None).await,
+            Some(CodexGoalCommand::Pause) => {
+                return self.run_goal_command(Some(GoalControlAction::Pause)).await;
+            }
+            Some(CodexGoalCommand::Clear) => {
+                return self.run_goal_command(Some(GoalControlAction::Clear)).await;
+            }
+            Some(CodexGoalCommand::Resume) => Some("resume"),
+            Some(CodexGoalCommand::Set(objective)) => Some(objective),
+            None => None,
+        };
         let prompt = attachments::prompt(&inputs, preamble.as_deref(), false).await;
         let text = prompt
             .get("text")
@@ -353,16 +367,21 @@ impl Inner {
             return Ok(declined("OpenCode 2 session is closed"));
         }
         let id = format!("{}:attempt:{}", self.engine_ref, uuid::Uuid::new_v4());
-        let prompt_id = format!(
-            "{TURN_INPUT_PREFIX}{}:{}",
-            self.engine_ref,
-            uuid::Uuid::new_v4()
-        );
+        // OpenCode names a command's input itself.
+        let prompt_id = match goal_text {
+            Some(_) => String::new(),
+            None => format!(
+                "{TURN_INPUT_PREFIX}{}:{}",
+                self.engine_ref,
+                uuid::Uuid::new_v4()
+            ),
+        };
         let mut turn = Turn::new(
             id.clone(),
             prompt_id.clone(),
             Projection::new(self.sink.clone(), id.clone()),
         );
+        turn.goal_start = goal_text.is_some();
         let admission = turn.admission_cancelled.clone();
         let (taken, taken_count) = {
             let mut st = self.st();
@@ -398,7 +417,11 @@ impl Inner {
         let compact =
             inputs.iter().all(|input| input.attachments.is_empty()) && joined.trim() == "/compact";
         let send = bounded(30 * SECOND, Some(&self.shutdown), |_| async {
-            if compact {
+            if let Some(text) = goal_text {
+                self.api
+                    .session_command(&self.engine_ref, "goal", text)
+                    .await
+            } else if compact {
                 self.api
                     .session_compact(&self.engine_ref, &prompt_id)
                     .await
@@ -431,7 +454,7 @@ impl Inner {
                     if let Some(turn) = st.active.as_mut() {
                         turn.admitted = true;
                     }
-                    if !compact {
+                    if !compact && goal_text.is_none() {
                         st.first = false;
                     }
                 }
@@ -472,7 +495,11 @@ impl Inner {
                 self.broken(&mut st, "OpenCode 2 background work could not be recovered after uncertain prompt admission");
             }
         }
-        if rejected {
+        if error.command_refused() {
+            declined(
+                "OpenCode did not take the goal: it is too long, or there is no paused goal to resume",
+            )
+        } else if rejected {
             declined("OpenCode 2 declined the prompt")
         } else {
             unknown("OpenCode 2 prompt admission is unknown")

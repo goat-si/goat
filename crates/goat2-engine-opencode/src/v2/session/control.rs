@@ -439,6 +439,41 @@ impl Inner {
         Ok(())
     }
 
+    /// Stop the subagent of call `item_id` with the sessions it started. The rest of the turn goes on, and
+    /// its end arrives like any other end of a child.
+    pub(super) async fn stop_subagent(&self, item_id: &str) -> Result<(), EngineError> {
+        let child = {
+            let st = self.st();
+            let runs = st.detached(item_id).is_some() && st.waiting(item_id).is_none()
+                || (st.active.as_ref()).is_some_and(|turn| turn.tool(item_id).is_some())
+                    && !st.early_ends.contains_key(item_id);
+            (st.subagent(item_id)).filter(|_| runs && !st.closed)
+        };
+        let not_running =
+            || EngineError::Unavailable("the OpenCode subagent is not working".into());
+        let failed = |_| transport("OpenCode 2 could not stop the subagent");
+        let (child, _) = child.ok_or_else(not_running)?;
+        // Read before the stop: a session that ended is no longer listed.
+        let active = self
+            .call(5 * SECOND, self.api.session_active())
+            .await
+            .map_err(failed)?;
+        let nested = self.running_under(&child, &active).await.map_err(failed)?;
+        let answer = self
+            .call(10 * SECOND, self.api.session_interrupt(&child))
+            .await
+            .map_err(failed)?;
+        let mut stopped = answer.get("interrupted").and_then(Value::as_bool) == Some(true);
+        for session in nested {
+            let answer = self
+                .call(10 * SECOND, self.api.session_interrupt(&session))
+                .await
+                .map_err(failed)?;
+            stopped |= answer.get("interrupted").and_then(Value::as_bool) == Some(true);
+        }
+        if stopped { Ok(()) } else { Err(not_running()) }
+    }
+
     /// `session.ts:907-950` `interrupt`: never claims success before native confirmation.
     pub(super) async fn interrupt(self: &Arc<Self>, turn_id: &str) -> Result<(), EngineError> {
         {
