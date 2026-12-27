@@ -1,25 +1,15 @@
 // v1 model-trait helpers the effort slider uses, copied verbatim from goat 916b5ccc1b2
 // packages/client-runtime/src/modelTraits.ts (isReasoningControl, isReasoningSelect, selectableProviderOptionChoices,
-// findReasoningDescriptor, resolveEffortStepIndex, effortStepFraction) and state/threadExecution.ts
-// (REASONING_EFFORT_OPTION_IDS), typed on the wire's ProviderOptionDescriptor. Kept here because the lifted module
-// pulls v1's package graph into the GOAT 2 type check.
+// findReasoningDescriptor, resolveEffortStepIndex, effortStepFraction), typed on the wire's ProviderOptionDescriptor.
+// They stay apart from @goat2/client/runtime/modelTraits, which types them on @goat2/contracts, knows fewer option ids and
+// does not leave out the "persistent" effort.
 import type { ServerProviderModel } from "./wire.ts";
+import { PROVIDER_REASONING_OPTION_IDS } from "@goat2/client";
 
 export type ProviderOptionDescriptor = NonNullable<NonNullable<ServerProviderModel["capabilities"]>["optionDescriptors"]>[number];
 type SelectDescriptor = Extract<ProviderOptionDescriptor, { type: "select" }>;
 
-export const REASONING_EFFORT_OPTION_IDS: ReadonlyArray<string> = [
-  "reasoningEffort",
-  "effort",
-  "reasoning",
-  "variant",
-  "reasoning_effort",
-  "thinking",
-  "thinking_level",
-  "thinkingLevel",
-  "thought_level",
-];
-const REASONING_SELECT_DESCRIPTOR_IDS = new Set(REASONING_EFFORT_OPTION_IDS);
+const REASONING_SELECT_DESCRIPTOR_IDS = new Set(PROVIDER_REASONING_OPTION_IDS);
 
 export function isReasoningControl(descriptor: ProviderOptionDescriptor): boolean {
   return (

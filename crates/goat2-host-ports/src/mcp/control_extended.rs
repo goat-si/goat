@@ -471,7 +471,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 78] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 77] = [
     SettingSchemaSpec {
         key: "driverDefaultAccounts",
         value_type: "object",
@@ -879,17 +879,6 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 78] = [
         readable_by_agent: false,
         allowed_values: Some(&["off", "tailnet", "lan"]),
         reason: Some("Connections on this network are person-only via CLI or settings UI."),
-    },
-    SettingSchemaSpec {
-        key: "penImpl",
-        value_type: "enum",
-        description: "Labs: which Pen implementation this machine runs at its next start, rust (default) or go (a temporary opt-out); GOAT_PEN_IMPL in the host's environment wins.",
-        writable_by: "person_only",
-        readable_by_agent: false,
-        allowed_values: Some(&["go", "rust"]),
-        reason: Some(
-            "A person chooses which Pen implementation carries this machine's connections.",
-        ),
     },
     SettingSchemaSpec {
         key: "automaticRuntimeUpdates",

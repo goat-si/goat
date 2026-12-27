@@ -1,8 +1,7 @@
 // Settings › Developer (#6D): live client & host diagnostics inside the [data-v1] boundary,
 // fed exclusively from live GOAT 2 host selectors, host context, projects feed, and provider entries.
 import { DeveloperSettingsScreen, V1Boundary, type DeveloperDiagnosticsData } from "../surfaces.ts";
-import { useHostContext, useHostSelector, useOptionalHostClient } from "../host/HostProvider.tsx";
-import { penDiagnostics, usePenImplStatus } from "./machines/PenImplLabsRow.tsx";
+import { useHostContext, useHostSelector } from "../host/HostProvider.tsx";
 import { useHostProjects } from "../host/useHostProjects.ts";
 import { useProviderEntries, useProvidersRefused } from "../providers/context.tsx";
 import { SETTINGS_DEVELOPER_PATH } from "./SettingsMode.tsx";
@@ -26,7 +25,6 @@ export function DeveloperSettingsMain({ embedded = false }: { readonly embedded?
   const { projects, unavailable: projectsUnavailable } = useHostProjects();
   const providerEntries = useProviderEntries();
   const providersRefused = useProvidersRefused();
-  const pen = usePenImplStatus(useOptionalHostClient());
 
   useSettingsV1Location(SETTINGS_DEVELOPER_PATH);
 
@@ -81,7 +79,6 @@ export function DeveloperSettingsMain({ embedded = false }: { readonly embedded?
               authStatus: entry.probe.auth.status,
             })),
       providersUnavailable: providersRefused !== null,
-      pen: pen === null ? null : penDiagnostics(pen.status),
     };
   })();
 

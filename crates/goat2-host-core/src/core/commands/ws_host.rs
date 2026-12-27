@@ -853,7 +853,7 @@ impl WsHost for Host {
         peer: &crate::ws::peer::Peer,
         request: crate::mcp::remote_dispatch::PeerRpcRequest,
     ) -> crate::mcp::remote_dispatch::PeerRpcResponse {
-        crate::mcp::remote_dispatch::handle_peer_rpc(self, peer, request).await
+        self.answer_peer_rpc(peer, request, None).await
     }
 
     async fn handle_peer_rpc_with_access(
@@ -862,8 +862,7 @@ impl WsHost for Host {
         request: crate::mcp::remote_dispatch::PeerRpcRequest,
         access: &Arc<crate::ws::peer::PeerAccess>,
     ) -> crate::mcp::remote_dispatch::PeerRpcResponse {
-        crate::mcp::remote_dispatch::handle_peer_rpc_with_access(self, peer, request, Some(access))
-            .await
+        self.answer_peer_rpc(peer, request, Some(access)).await
     }
 
     fn audit_data_dir(&self) -> Option<std::path::PathBuf> {

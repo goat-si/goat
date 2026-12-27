@@ -40,7 +40,7 @@ import { useDesktopAvailableEditors } from "../state/shell";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { useResolvedKeybindings } from "../keybindingsStore";
 import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice";
-import { isAbsoluteWorkspacePath } from "./fileReadError";
+import { isAbsoluteWorkspacePath } from "@goat2/client/workspace-file-read";
 import { FilesRootSwitcher } from "./FilesRootSwitcher";
 import {
   browsePathsEqual,

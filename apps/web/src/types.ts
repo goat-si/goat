@@ -1,4 +1,4 @@
-import { imageMimeType } from "@goat2/shared/image";
+import { imageMimeType } from "@goat2/client/image-mime";
 import type {
   ChatFileAttachment as ContractChatFileAttachment,
   ChatImageAttachment as ContractChatImageAttachment,
@@ -15,9 +15,7 @@ import type {
 } from "@goat2/contracts";
 import type { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import type { ThreadCheckpointSummary } from "@goat2/client/runtime/state/threadCheckpoints";
-import { videoMimeType } from "@goat2/shared/video";
-
-export { videoMimeType } from "@goat2/shared/video";
+import { videoMimeType } from "@goat2/client/video-mime";
 
 export type SessionPhase = "disconnected" | "connecting" | "ready" | "running";
 

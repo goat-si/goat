@@ -46,7 +46,7 @@ import {
   squashAtomCommandFailure,
 } from "~/lib/atomCommands.ts";
 import type { CodexArtifactTemplate } from "@goat2/client/codex-artifact-templates";
-import { mediaKindFromPath, mediaMimeTypeFromExtension } from "@goat2/shared/mediaPreview";
+import { mediaKindFromPath, mediaMimeTypeFromExtension } from "@goat2/client/media-preview";
 import { InlineAudioPreview } from "./files/InlineAudioPreview";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";

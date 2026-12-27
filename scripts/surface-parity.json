@@ -245,31 +245,6 @@
         "web": "na: the macOS permission guide is shown by the packaged desktop app only",
         "hosted": "na: the macOS permission guide is shown by the packaged desktop app only"
       },
-      "client:project_server_action": {
-        "desktop": "tracked:#7556",
-        "web": "tracked:#7556",
-        "hosted": "tracked:#7556"
-      },
-      "client:project_server_list": {
-        "desktop": "tracked:#7556",
-        "web": "tracked:#7556",
-        "hosted": "tracked:#7556"
-      },
-      "client:project_server_logs": {
-        "desktop": "tracked:#7556",
-        "web": "tracked:#7556",
-        "hosted": "tracked:#7556"
-      },
-      "client:project_server_set_keep_running": {
-        "desktop": "tracked:#7556",
-        "web": "tracked:#7556",
-        "hosted": "tracked:#7556"
-      },
-      "client:project_server_stop_all": {
-        "desktop": "tracked:#7556",
-        "web": "tracked:#7556",
-        "hosted": "tracked:#7556"
-      },
       "client:push_seal_key": {
         "desktop": "na: a push key belongs to a phone the push relay delivers sealed alerts to; browsers and the desktop app have no push registration, and the host refuses them (crates/goat2-host-ws/src/ws/push_seal.rs)",
         "web": "na: a push key belongs to a phone the push relay delivers sealed alerts to; browsers and the desktop app have no push registration, and the host refuses them (crates/goat2-host-ws/src/ws/push_seal.rs)",
@@ -457,11 +432,10 @@
         {
           "surface": "pen",
           "paths": [
-            "pen/internal/ident/ident.go"
+            "crates/goat2-pen-proto/src/pen/identity.rs"
           ],
           "scopes": [
-            "ValidNodeID",
-            "ValidName"
+            "valid_node_id"
           ]
         },
         {
@@ -497,15 +471,14 @@
           "surface": "golden",
           "paths": [
             "packages/goat2-client/fixtures/golden/phone-hello.json",
-            "packages/goat2-client/fixtures/golden/pen-node-id.json",
-            "pen/internal/ident/testdata/pen-node-id.json"
+            "packages/goat2-client/fixtures/golden/pen-node-id.json"
           ],
           "trigger": false
         }
       ],
       "checklist": [
-        "Mirror the rule on the other side: the host's serde rule, Pen's ident.go, or @goat2/client decodePhoneHello (packages/goat2-client/src/wire.ts).",
-        "Add a vector to packages/goat2-client/fixtures/golden/phone-hello.json or pen-node-id.json (and pen/internal/ident/testdata/) so every runtime proves the rule."
+        "Mirror the rule on the other side: the host's serde rule, Pen's valid_node_id (crates/goat2-pen-proto/src/pen/identity.rs), or @goat2/client decodePhoneHello (packages/goat2-client/src/wire.ts).",
+        "Add a vector to packages/goat2-client/fixtures/golden/phone-hello.json or pen-node-id.json so every runtime proves the rule."
       ]
     },
     {
@@ -547,18 +520,13 @@
     "sets": {
       "packages/goat2-client/fixtures/golden/pen-node-id.json": {
         "consumers": {
-          "go": [
-            "pen/internal/ident/golden_test.go"
-          ],
           "rust": [
-            "crates/goat2-contracts/tests/golden_fixtures.rs"
+            "crates/goat2-contracts/tests/golden_fixtures.rs",
+            "crates/goat2-pen-proto/tests/proto_protocol_vectors.rs"
           ],
           "ts": [
             "packages/goat2-client/src/goldenFixtures.test.ts"
           ]
-        },
-        "copies": {
-          "pen/internal/ident/testdata/pen-node-id.json": "identical"
         }
       },
       "packages/goat2-client/fixtures/golden/phone-hello.json": {
@@ -573,9 +541,6 @@
       },
       "pen/protocol/vectors/fleet-reset.json": {
         "consumers": {
-          "go": [
-            "pen/internal/login/fleet_reset_test.go"
-          ],
           "rust": [
             "crates/goat2-pen-proto/tests/proto_fleet_reset.rs"
           ]
@@ -604,36 +569,36 @@
       },
       "pen/protocol/vectors/identity.json": {
         "consumers": {
-          "go": [
-            "pen/internal/ident/ident_test.go"
+          "rust": [
+            "crates/goat2-pen-proto/tests/proto_protocol_vectors.rs"
           ]
         }
       },
       "pen/protocol/vectors/login.json": {
         "consumers": {
-          "go": [
-            "pen/internal/login/vectors_test.go"
+          "rust": [
+            "crates/goat2-pen-proto/tests/proto_protocol_vectors.rs"
           ]
         }
       },
       "pen/protocol/vectors/mesh.json": {
         "consumers": {
-          "go": [
-            "pen/internal/mesh/vectors_test.go"
+          "rust": [
+            "crates/goat2-pen-proto/tests/mesh_protocol_vectors.rs"
           ]
         }
       },
       "pen/protocol/vectors/owner.json": {
         "consumers": {
-          "go": [
-            "pen/internal/mesh/owner_test.go"
+          "rust": [
+            "crates/goat2-pen-proto/tests/mesh_protocol_vectors.rs"
           ]
         }
       },
       "pen/protocol/vectors/relay.json": {
         "consumers": {
-          "go": [
-            "pen/internal/wire/wire_test.go"
+          "rust": [
+            "crates/goat2-pen-proto/tests/proto_protocol_vectors.rs"
           ],
           "ts": [
             "packages/pen-protocol/src/wire.test.ts"
@@ -645,9 +610,6 @@
       },
       "pen/protocol/vectors/service.json": {
         "consumers": {
-          "go": [
-            "pen/internal/daemon/services_vectors_test.go"
-          ],
           "rust": [
             "crates/goat2-mesh/src/pen/service_tests.rs"
           ]
@@ -658,9 +620,6 @@
       },
       "pen/protocol/vectors/servicepair.json": {
         "consumers": {
-          "go": [
-            "pen/internal/session/servicepair_vectors_test.go"
-          ],
           "rust": [
             "crates/goat2-mesh/src/pen/invite_tests.rs"
           ]
@@ -671,8 +630,8 @@
       },
       "pen/protocol/vectors/session.json": {
         "consumers": {
-          "go": [
-            "pen/internal/session/vectors_test.go"
+          "rust": [
+            "crates/goat2-pen-proto/tests/proto_protocol_vectors.rs"
           ],
           "ts": [
             "packages/pen-protocol/src/client/noise.test.ts"
@@ -684,8 +643,8 @@
       },
       "pen/protocol/vectors/stream.json": {
         "consumers": {
-          "go": [
-            "pen/internal/stream/stream_vectors_test.go"
+          "rust": [
+            "crates/goat2-pen-proto/tests/proto_protocol_vectors.rs"
           ],
           "ts": [
             "packages/pen-protocol/src/client/stream.test.ts"
@@ -697,8 +656,8 @@
       },
       "pen/protocol/vectors/token.json": {
         "consumers": {
-          "go": [
-            "pen/internal/mesh/token_test.go"
+          "rust": [
+            "crates/goat2-pen-proto/tests/proto_tokens.rs"
           ]
         }
       },

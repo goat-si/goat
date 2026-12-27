@@ -6,10 +6,7 @@ use std::time::Duration;
 use goat2_contracts::{ChatAttachment, ThreadId};
 use goat2_host_ports::mcp::remote_attachments as transfer;
 pub use transfer::Grant;
-pub(crate) use transfer::{
-    forward, forward_agent_files, forward_ui_start_attachments, map_ui_start_remote_error,
-    prepare_ui_start_command, ui_start_attachments_denied, verify_ui_start_peer_attachments,
-};
+pub(crate) use transfer::{forward, forward_ui_start_attachments, map_ui_start_remote_error};
 
 use super::remote_dispatch::{
     PeerRpcBody, PeerRpcClient, PeerRpcResponse, UiAttachmentMeta, rpc_round_trip,
@@ -39,16 +36,17 @@ impl transfer::AttachmentSender for Host {
     }
 }
 
-/// Only core's authenticated peer handlers can issue or finish live grants.
+/// Only the authenticated peer handlers (goat2-host-mcp-dispatch's `remote_dispatch::peer_auth`) issue or finish
+/// live grants.
 #[derive(Default)]
 pub struct Receiver(transfer::Receiver);
 
 impl Receiver {
-    pub(crate) fn issue(&self, grant: Grant) -> Option<String> {
+    pub fn issue(&self, grant: Grant) -> Option<String> {
         self.0.issue(grant)
     }
 
-    pub(crate) fn finish(&self, id: &str) {
+    pub fn finish(&self, id: &str) {
         self.0.finish(id)
     }
 
@@ -92,7 +90,7 @@ impl transfer::AttachmentOwner for Owner {
     }
 }
 
-pub(crate) async fn offer(
+pub async fn offer(
     host: &Host,
     peer: &Peer,
     thread_id: Option<ThreadId>,
@@ -111,7 +109,7 @@ pub(crate) async fn offer(
     .await
 }
 
-pub(crate) async fn agent_offer(
+pub async fn agent_offer(
     host: &Host,
     peer: &Peer,
     grant_id: String,
@@ -132,7 +130,7 @@ pub(crate) async fn agent_offer(
     .await
 }
 
-pub(crate) async fn agent_chunk(
+pub async fn agent_chunk(
     host: &Host,
     peer: &Peer,
     grant_id: String,
@@ -153,7 +151,7 @@ pub(crate) async fn agent_chunk(
     .await
 }
 
-pub(crate) async fn chunk(
+pub async fn chunk(
     host: &Host,
     peer: &Peer,
     thread_id: Option<ThreadId>,
@@ -174,6 +172,6 @@ pub(crate) async fn chunk(
     .await
 }
 
-pub(crate) fn granted(host: &Host, grant: &Grant, attachments: &[ChatAttachment]) -> bool {
+pub fn granted(host: &Host, grant: &Grant, attachments: &[ChatAttachment]) -> bool {
     transfer::granted(&Owner(host.clone()), grant, attachments)
 }

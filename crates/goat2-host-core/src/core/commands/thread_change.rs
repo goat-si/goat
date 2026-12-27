@@ -275,9 +275,8 @@ pub(crate) fn provider_change(
 }
 
 /// How the provider lock names two instances: by driver ("Codex", "Claude") when the drivers
-/// differ; two instances of one driver by the name given in Settings > Providers ("Codex
-/// (Account 2)") or by what their sign-in says they are, else by id, the driver's default
-/// instance (id = driver) as just "Codex".
+/// differ; two of one driver by their name ("Codex (Account 2)"), typed or from the sign-in,
+/// else by id, the driver's default instance (id = driver) as just "Codex".
 pub fn provider_names(host: &Host, own: &str, other: &str) -> (String, String) {
     let instance = |id: &str| host.inner.providers.instance(id);
     let (own_i, other_i) = (instance(own), instance(other));

@@ -172,12 +172,12 @@ switch ($Case) {
   'pen-path' {
     $cpuName = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     $penArch = if ($cpuName -eq 'ARM64') { 'arm64' } else { 'amd64' }
-    # The relay stand-in, served as file:// URLs: the fixture as goat2-pen.exe, gzipped, and its SHA256SUMS line.
-    $fixturePen = Join-Path $Work 'pen-build\goat2-pen.exe'
+    # The relay stand-in, served as file:// URLs: the fixture as goat2-pen-rust.exe, gzipped, and its SHA256SUMS line.
+    $fixturePen = Join-Path $Work 'pen-build\goat2-pen-rust.exe'
     New-Tool $fixturePen
     $relayDl = Join-Path $Work 'relay\dl\0.0.0-test'
     [IO.Directory]::CreateDirectory($relayDl) | Out-Null
-    $gzName = "goat2-pen-windows-$penArch.exe.gz"
+    $gzName = "goat2-pen-rust-windows-$penArch.exe.gz"
     $plain = [IO.File]::OpenRead($fixturePen)
     $packed = [IO.File]::Create((Join-Path $relayDl $gzName))
     $gzip = New-Object IO.Compression.GZipStream($packed, [IO.Compression.CompressionMode]::Compress)
@@ -189,7 +189,7 @@ switch ($Case) {
     $env:GOAT2_PEN_VERSION = '0.0.0-test'
     $env:GOAT2_PEN_HOME = Join-Path $Work 'pen-home'
     # The script pen/scripts/build.sh publishes, run as its one-liner runs it: a script block.
-    $penInstaller = [IO.File]::ReadAllText((Join-Path $Repo 'pen\install\install.ps1')).Replace('__PEN_BIN__', 'goat2-pen')
+    $penInstaller = [IO.File]::ReadAllText((Join-Path $Repo 'pen\install\install.ps1'))
     Invoke-ScratchUser 'expand' '%USERPROFILE%\goat2-test-a;C:\goat2-test-b' 'ExpandString' {
       foreach ($penRun in 1, 2) { & ([scriptblock]::Create($penInstaller)) *>&1 | ForEach-Object { "expand OUT=$_" } }
     }
@@ -199,6 +199,8 @@ switch ($Case) {
     Invoke-ScratchUser 'none' $null '' {
       & ([scriptblock]::Create($penInstaller)) *>&1 | ForEach-Object { "none OUT=$_" }
     }
+    $penHashes = @('goat2-pen.exe', 'goat2-pen-rust.exe' | ForEach-Object { (Get-FileHash (Join-Path $Work "local\Programs\goat2-pen\$_")).Hash })
+    "command IS_A_COPY=$($penHashes[0] -eq $penHashes[1])"
   }
   default { throw "unknown case $Case" }
 }"##;
@@ -421,6 +423,7 @@ fn the_pen_installer_keeps_the_user_path_unexpanded() {
     run.assert_has(&format!(r"string PATH_RAW=C:\goat2-test-c;{dir}"));
     run.assert_has("none PATH_KIND=ExpandString");
     run.assert_has(&format!("none PATH_RAW={dir}"));
+    run.assert_has("command IS_A_COPY=True");
     for label in ["expand", "string", "none"] {
         run.assert_has(&format!("{label} ENV_NAMES=Path"));
     }

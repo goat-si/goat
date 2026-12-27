@@ -333,7 +333,8 @@ struct PendingEntry {
     frozen_install_manifest: Option<ConnectorManifestRecord>,
 }
 
-/// Store of human-only pending connector approvals and completed single-use receipts.
+/// Store of human-only pending connector approvals and completed install receipts, valid until they expire. A receipt only
+/// lets an untrusted turn ask again: activating a connector always needs its own approval.
 #[derive(Default)]
 pub struct HumanConnectorApprovalStore {
     pending: Mutex<BTreeMap<String, PendingEntry>>,
@@ -529,26 +530,6 @@ impl HumanConnectorApprovalStore {
         frozen_install_manifest: Option<ConnectorManifestRecord>,
     ) {
         self.register_pending_with_manifest(preview, frozen_install_manifest);
-    }
-
-    /// Consumes a completed install receipt atomically on activation (single-use).
-    pub fn consume_install_receipt_atomic(
-        &self,
-        connector_id: &str,
-        expected_hash: &str,
-        now_ms: i64,
-    ) -> bool {
-        let mut guard = self
-            .completed_install_receipts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let ok = guard
-            .get(connector_id)
-            .is_some_and(|(h, exp)| h == expected_hash && *exp >= now_ms);
-        if ok {
-            guard.remove(connector_id);
-        }
-        ok
     }
 }
 

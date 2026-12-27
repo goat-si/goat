@@ -112,6 +112,46 @@ fn checked_connections() {
         }
     }
 }
+/// A Go daemon from an earlier GOAT version: every request is refused with the way to move the node, and down stops it.
+#[test]
+fn down_stops_a_go_daemon_and_other_verbs_say_so() {
+    let dir = home();
+    let listener = UnixListener::bind(dir.path().join("control.sock")).unwrap();
+    let worker = thread::spawn(move || {
+        let mut seen = Vec::new();
+        for answer in [
+            "{\"version\":\"0.1.0\"}\n",
+            "{\"version\":\"0.1.0\"}\n",
+            "{\"ok\":true}\n",
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(socket.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            seen.push(line);
+            socket.write_all(answer.as_bytes()).unwrap();
+        }
+        seen
+    });
+    let ls = run(dir.path(), &["ls"]);
+    let said = String::from_utf8_lossy(&ls.stderr).into_owned();
+    assert_eq!(ls.status.code(), Some(1), "{said}");
+    assert!(
+        said.contains("goat2-pen down") && said.contains("goat2-pen up"),
+        "{said}"
+    );
+    let down = run(dir.path(), &["down"]);
+    let said = String::from_utf8_lossy(&down.stderr).into_owned();
+    assert_eq!(down.status.code(), Some(0), "{said}");
+    assert_eq!(down.stdout, b"stopped pen\n");
+    let check = "{\"op\":\"status\",\"continue\":true}\n";
+    assert_eq!(
+        worker.join().unwrap(),
+        [check, check, "{\"op\":\"stop\"}\n"]
+    );
+}
+
 /// With no daemon, yield says so. Since Phase 4a-1 `up` without `--foreground` starts the node (before it, D6, it
 /// exited 2): on a scratch home it runs detached and installs no OS service under HOME (tests/up_service.rs has the
 /// rest). `down` runs before any assertion, so a failed one leaves no daemon behind.

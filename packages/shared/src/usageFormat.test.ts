@@ -6,7 +6,6 @@ import {
   formatDateTimeShort,
   formatHourShort,
   formatPercent,
-  formatTokens,
   makeWindow,
   usageSourceMessages,
 } from "./usageFormat.ts";
@@ -242,13 +241,5 @@ describe("percent formatting", () => {
     expect(formatPercent(0.9996)).toBe(">99.9%");
     expect(formatPercent(0.999)).toBe("99.9%");
     expect(formatPercent(1)).toBe("100.0%");
-  });
-});
-
-describe("token formatting", () => {
-  it("moves to the next unit when rounding reaches it", () => {
-    expect(formatTokens(999_999)).toBe("1M");
-    expect(formatTokens(999_999_999)).toBe("1B");
-    expect(formatTokens(-999_999)).toBe("-1M");
   });
 });

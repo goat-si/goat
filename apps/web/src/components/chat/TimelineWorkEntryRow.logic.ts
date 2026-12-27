@@ -5,7 +5,7 @@ import { computerUseAppToolIcon, computerUseObservedApp } from "@goat2/client/wo
 import { computerUseRun } from "@goat2/client/runtime/work-log/computerUse";
 import { notificationChildThreadId } from "@goat2/client/runtime/state/threadExecution";
 import { resolveWorkEntryToolPresentation } from "@goat2/client/runtime/work-log/presentation";
-import { formatDuration } from "@goat2/shared/orchestrationTiming";
+import { formatDuration } from "@goat2/client/orchestration-timing";
 import { localizeDurationText } from "../../durationText.ts";
 import type { WebLocale } from "../../i18n/index.ts";
 import { isJavaScriptReplTool } from "@goat2/client/runtime/shared/toolSurface";
@@ -17,7 +17,7 @@ import {
 import type { ToolRowDecoration } from "../../timeline/toolRowDecorations";
 import { toolGroupAction } from "./MessagesTimeline.logic";
 import { formatWorkspaceRelativePath } from "../../filePathDisplay";
-import { splitsSurrogatePair } from "./timelineMinimapItems";
+import { splitsSurrogatePair } from "@goat2/client/linear-text";
 import { type TimelineWorkEntry, type TimelineRow } from "./timelineRowContext";
 import {
   workIconNameToGlyphKind,

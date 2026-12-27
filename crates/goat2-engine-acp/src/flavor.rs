@@ -1148,7 +1148,8 @@ pub trait AcpFlavor: Send + Sync + 'static {
         None
     }
     /// The limit, as [Self::prompt_usage_limit] returns it, when the last message of a prompt that
-    /// ended normally is only the provider's notice of a used-up limit.
+    /// ended normally is only the provider's notice of a used-up limit. The message comes as the agent
+    /// sent it, with the line breaks around it.
     fn answer_usage_limit(&self, _answer: &str) -> Option<(String, Option<String>)> {
         None
     }

@@ -7,6 +7,7 @@ import {
   deriveOnboardingChecklist,
   type OnboardingChecklistItem,
   type OnboardingChecklistStepId,
+  EMPTY_PHONES_FEED,
 } from "@goat2/client";
 import { V1SettingsButton, V1SettingsRow, V1SettingsSection } from "../../surfaces.settings.ts";
 import { type CloudAccountStoreSnapshot, useCloudAccountStore } from "../../auth/cloudAccountClient.ts";
@@ -34,18 +35,6 @@ export interface SetupChecklistSectionProps {
 
 const FONT = "var(--font-sans, system-ui, -apple-system, sans-serif)";
 
-const EMPTY_PHONES: PhonesFeed = {
-  known: false,
-  capacity: null,
-  phones: null,
-  pairings: [],
-  ended: [],
-  endedInvites: [],
-  connection: 0,
-  machineCheck: null,
-  unavailable: null,
-};
-
 interface OptionalPhonesStore {
   readonly subscribe: (notify: () => void) => () => void;
   readonly getSnapshot: () => PhonesFeed;
@@ -53,12 +42,12 @@ interface OptionalPhonesStore {
 
 const optionalPhoneStores = new WeakMap<HostClient, OptionalPhonesStore>();
 const noopSubscribe = () => () => {};
-const emptyPhonesSnapshot = () => EMPTY_PHONES;
+const emptyPhonesSnapshot = () => EMPTY_PHONES_FEED;
 
 function getOptionalPhonesStore(client: HostClient): OptionalPhonesStore {
   const existing = optionalPhoneStores.get(client);
   if (existing) return existing;
-  let current: PhonesFeed = EMPTY_PHONES;
+  let current: PhonesFeed = EMPTY_PHONES_FEED;
   const subs = new Set<() => void>();
   let stop: (() => void) | null = null;
   const store: OptionalPhonesStore = {

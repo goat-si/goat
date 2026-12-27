@@ -546,7 +546,7 @@ pub async fn answer(
 
 /// Answers `item` (found for the answerer with its limit, never a clamped copy) as `answerer`:
 /// the local parent here, or a launcher on another machine through its peer RPC.
-pub(crate) async fn answer_item(
+pub async fn answer_item(
     host: &Host,
     item: DecisionItem,
     args: &goat2_contracts::DecisionAnswerInput,
@@ -636,7 +636,7 @@ pub(crate) async fn answer_item(
 /// One thread another machine's thread launched here, as the peer side of a remote
 /// `decision.*` reads it: the card, the runtime mode the launcher may answer up to (the launch's
 /// ceiling and the launcher's mode now, the stricter), and the launcher's title.
-pub(crate) struct Launched {
+pub struct Launched {
     pub card: ThreadCard,
     pub limit: RuntimeMode,
     pub launcher_title: Option<String>,
@@ -648,7 +648,7 @@ pub(crate) struct Launched {
 /// ones with the launcher's limit (a question above it needs the person, as for a local parent),
 /// or with `status` the history. Damaged threads are named in [InboxRead::unreadable]; the bool
 /// says more items follow the page.
-pub(crate) fn launched_items(
+pub fn launched_items(
     host: &Host,
     launched: &[Launched],
     launcher: &ThreadId,
@@ -700,7 +700,7 @@ pub(crate) fn launched_items(
 
 /// The open item `id` of a thread in `launched` (the full item, for answering; [wire] it before
 /// sending it as a read).
-pub(crate) fn find_launched(
+pub fn find_launched(
     host: &Host,
     launched: &[Launched],
     id: &str,

@@ -1,6 +1,6 @@
 //! Lane P2-G, part `joiner`: its control ops served by a daemon in this process through the real control socket, on
 //! a scratch home, with the production seams (every account part connected): each op is registered and answers in
-//! Go's shape. `account.login` talks to the Go login service (`logintest`), never to a production one.
+//! Go's shape. `account.login` talks to the in-process port of Go `logintest`, never to a production service.
 #![cfg(unix)]
 
 mod common;
@@ -20,8 +20,7 @@ fn json(line: &str) -> serde_json::Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_joiner_ops_are_served_in_gos_shapes() {
-    let bin = p2g_support::build_logintest();
-    let svc = p2g_support::LoginTest::start(&bin, None);
+    let svc = p2g_support::login_service(None);
     let home = scratch(&["wss://relay.invalid"]);
     let lane = AccountLane::new(AccountOptions::default());
     let r = start(&home, home.options(), &[&lane]).await;

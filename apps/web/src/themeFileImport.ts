@@ -5,7 +5,7 @@
 // appearanceThemeImport.ts (readNativeThemeJson).
 import type { ThemeAppearance, ThemeDefinition } from "@goat2/client/theme-palettes";
 import { parse, printParseErrorCode, type ParseError } from "jsonc-parser";
-import { isThemeCssResourceError } from "./themeCssErrors";
+import { isThemeCssResourceError } from "@goat2/client/theme-css-errors";
 import { isVsCodeThemeFile, pairVsCodeThemes, parseThemeImport, parseVsCodeThemeFile, resolveThemeLabelCollisions } from "./vscodeThemeImport.ts";
 import { THEME_FILE_VERSION, themeColorToHex, themeIdFromName } from "./themePalette.ts";
 import {

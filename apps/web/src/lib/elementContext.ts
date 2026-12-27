@@ -1,3 +1,4 @@
+import { splitsSurrogatePair } from "@goat2/client/linear-text";
 import type { PickedElementPayload, PickedElementStackFrame } from "@goat2/contracts";
 
 const ELEMENT_CONTEXT_HTML_PREVIEW_LIMIT = 4000;
@@ -12,12 +13,6 @@ export interface ElementContextSelection {
   componentName: string | null;
   source: PickedElementStackFrame | null;
   styles: string;
-}
-
-export function splitsSurrogatePair(text: string, offset: number): boolean {
-  const before = text.charCodeAt(offset - 1);
-  const after = text.charCodeAt(offset);
-  return before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff;
 }
 
 function truncateString(value: string, limit: number): string {

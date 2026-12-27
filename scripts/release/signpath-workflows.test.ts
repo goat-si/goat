@@ -286,7 +286,7 @@ NodeTest.test("goat2-windows-release.yml: shared steps stay identical to goat2-r
   const windowsJobs = workflowJobs(NodeFS.readFileSync(WINDOWS_YML_URL, "utf8"));
   const pairs: Array<[string, string, string[]]> = [
     ["desktop_other", "desktop_windows", [
-      "Checkout tagged commit", "Choose the release LTO for this channel", "Install workspace dependencies", "Build Rust host binaries", "Build Pen 2 node (goat2-pen)",
+      "Checkout tagged commit", "Choose the release LTO for this channel", "Install workspace dependencies", "Build Rust host binaries",
       "Build web, desktop, and stage helpers", "Fetch server runtime", "Fetch pinned cua-driver",
       "Wait for the cross-built host binaries", "Download the cross-built host binaries", "Unpack the cross-built host binaries",
       "Probe the staged speech engine", "Upload platform release assets", "Upload platform verification reports",

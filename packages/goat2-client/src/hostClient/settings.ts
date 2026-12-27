@@ -186,6 +186,9 @@ export abstract class HostClientSettings extends HostClientWatches {
 
   // The local servers of projects on this machine. Sent only while host_status.projectServers. Answers: value.projectServers.
 
+  /** host_status.projectServers; false before a status and from an older host. */
+  projectServers(): boolean { return this.hostFlags.projectServers; }
+
   /** The servers of one project, or of all. */
   listProjectServers(projectId?: ProjectId): Promise<CommandResult> {
     return this.command({ type: "project_server_list", ...(projectId ? { projectId } : {}) });

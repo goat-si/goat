@@ -39,7 +39,7 @@ pub use host_diagnostics::{
     AgentMemoryLimitReport, DataDirVolumeProblem, ForgeQuotaBucket, ForgeQuotaDiagnostics,
     ForgeQuotaPause, ForgeQuotaRefusal, ForgeSpendDiagnostics, ForgeSpendOperation,
     ForgeSpendRoute, ForgeSpendWindow, HostDiagnostics, HostDiagnosticsOptions,
-    HostDiagnosticsSnapshot, MemoryWithdrawalCounts, PenNodeProblem, StallSummary,
+    HostDiagnosticsSnapshot, MemoryWithdrawalCounts, PenProblem, StallSummary,
 };
 pub use host_log::{
     DEFAULT_RING_CAPACITY, HOST_LOG_MAX_BYTES, HOST_LOG_MAX_FILES, HostLogEntry, HostLogLayer,

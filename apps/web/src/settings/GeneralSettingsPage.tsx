@@ -14,11 +14,6 @@ import { openWelcomeReplay } from "../onboarding/identityEditorStore.ts";
 import { useWebT } from "../i18n/index.ts";
 import { describedMachineKind } from "../i18n/machine.ts";
 import {
-  isMenuBarResidencySupported,
-  setMenuBarResidencyEnabled,
-  useMenuBarResidencyEnabled,
-} from "../onboarding/residencyStore.ts";
-import {
   SETTINGS_GENERAL_PATH,
   type GeneralSettingsTab,
 } from "./SettingsMode.tsx";
@@ -49,7 +44,6 @@ export interface GeneralSettingsMainProps {
   readonly railCustomized?: boolean | undefined;
   readonly onResetRail?: (() => void) | undefined;
   readonly onOpenSettings?: ((path: SettingsPagePath, hash?: string) => void) | undefined;
-  readonly showMenuBarResidency?: boolean | undefined;
   readonly renderModelPicker?: (props: {
     readonly selection: {
       readonly instanceId: string;
@@ -63,34 +57,6 @@ export interface GeneralSettingsMainProps {
       readonly options?: ReadonlyArray<{ readonly id: string; readonly value: string | boolean }> | null;
     }) => void;
   }) => ReactNode;
-}
-
-function GeneralMenuBarResidencySection() {
-  const webT = useWebT();
-  const residencyEnabled = useMenuBarResidencyEnabled();
-  // macOS keeps GOAT in the menu bar; Windows and Linux keep it in the system tray.
-  const tray = describedMachineKind() !== "mac";
-  const title = webT(tray ? "settings.general.residencyTitleTray" : "settings.general.residencyTitle");
-
-  return (
-    <V1SettingsSection
-      id="menu-bar-residency"
-      title={webT(tray ? "settings.general.residencySectionTitleTray" : "settings.general.residencySectionTitle")}
-    >
-      <V1SettingsRow
-        id="menu-bar-residency-toggle"
-        title={title}
-        description={webT(tray ? "settings.general.residencyDescriptionTray" : "settings.general.residencyDescription")}
-        control={
-          <V1SettingsSwitch
-            checked={residencyEnabled}
-            ariaLabel={title}
-            onCheckedChange={(checked) => setMenuBarResidencyEnabled(checked)}
-          />
-        }
-      />
-    </V1SettingsSection>
-  );
 }
 
 function tabFromHash(hash?: string): GeneralSettingsTab | null {
@@ -114,7 +80,6 @@ export function GeneralSettingsMain({
   railCustomized = false,
   onResetRail,
   onOpenSettings,
-  showMenuBarResidency = isMenuBarResidencySupported(),
   renderModelPicker,
 }: GeneralSettingsMainProps = {}) {
   const webT = useWebT();
@@ -227,7 +192,6 @@ export function GeneralSettingsMain({
                   />
                 </V1SettingsSection>
                 <GeneralDevImportSection />
-                {showMenuBarResidency ? <GeneralMenuBarResidencySection /> : null}
                 <GeneralScreenSharingSection />
                 <GeneralDisplayReadingSection />
                 <GeneralDiffSection />

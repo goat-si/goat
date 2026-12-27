@@ -1,18 +1,17 @@
 //! T1 for lane P1-B: Go and Rust share a data home. Go-written homes are loaded and saved by Rust and stay
-//! byte-for-byte what Go writes (and Go's `identity --json` and offline `ls --json` do not change); Rust-written homes
-//! are loaded and saved by Go unchanged and read by Go's CLI; `state.lock` and `daemon.lock` exclude each other both
-//! ways; and opening a home repairs, refuses and claims exactly where Go does.
+//! byte-for-byte what Go writes, and Rust reads from them what Go's `identity --json` and offline `ls --json` said;
+//! Rust-written homes were loaded and saved by Go unchanged and read by Go's CLI; `state.lock` and `daemon.lock`
+//! exclude another process both ways; and opening a home repairs, refuses and claims exactly where Go does.
 //!
-//! The Go side is built from this checkout: `goat2-pen` (`go build`) and the vector package's test binary, whose
-//! `TestStateHelper` holds locks and loads and saves homes with Go's own code. Children run with a cleared
-//! environment and a scratch home.
+//! Go's side is recorded in `go_recorded/` (Go built at goat2 2b747c0bf5): `state_go_interop.json` holds what it wrote,
+//! read and answered, and `rust_homes.json` the Rust-written homes it was given. The other process of the lock test makes
+//! Go's system calls (`lock_peer`); it and Go excluded each other both ways when this was recorded.
+
+mod lock_peer;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead as _, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
 
 use goat2_pen_proto::identity::PenIdentity;
 use goat2_pen_proto::mesh::bound::Subject;
@@ -20,10 +19,24 @@ use goat2_pen_proto::mesh::record::{Card, RecordFields, TYPE_ADMIT, TYPE_HOST_KE
 use goat2_pen_proto::strictjson::{self, Value};
 use goat2_pen_store::config::Config;
 use goat2_pen_store::forgets::{Forgets, PendingForget};
+use goat2_pen_store::identity::IdentityFile;
 use goat2_pen_store::mesh_file::MeshFile;
 use goat2_pen_store::offers::{Invite, Offers};
 use goat2_pen_store::pending::PendingBook;
 use goat2_pen_store::{ChannelTag, Home, StoreError};
+use serde_json::Value as Json;
+use sha2::{Digest as _, Sha256};
+
+fn recorded(file: &str) -> Json {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/go_recorded")
+        .join(file);
+    serde_json::from_slice(&fs::read(path).expect("read a recording")).expect("a recording")
+}
+
+fn text(v: &Json) -> &str {
+    v.as_str().unwrap_or_else(|| panic!("not a string: {v}"))
+}
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -40,103 +53,6 @@ fn scratch(name: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&d);
     fs::create_dir_all(&d).expect("scratch");
     d
-}
-
-struct GoTools {
-    pen: PathBuf,
-    helper: PathBuf,
-}
-
-/// Builds `goat2-pen` and the host vector test binary from this checkout, once per test binary.
-fn go() -> &'static GoTools {
-    static TOOLS: OnceLock<GoTools> = OnceLock::new();
-    TOOLS.get_or_init(|| {
-        let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("p1b-go");
-        fs::create_dir_all(&out).expect("go out");
-        let exe = std::env::consts::EXE_SUFFIX;
-        let pen = out.join(format!("goat2-pen{exe}"));
-        let helper = out.join(format!("p1b-hosttest{exe}"));
-        let ok = Command::new("go")
-            .current_dir(repo().join("pen"))
-            .args(["build", "-o"])
-            .arg(&pen)
-            .arg(".")
-            .status();
-        assert!(
-            ok.expect("run go build").success(),
-            "go build goat2-pen failed"
-        );
-        let ok = Command::new("go")
-            .current_dir(repo().join("pen"))
-            .args(["test", "-c", "-o"])
-            .arg(&helper)
-            .arg("./conformance-vectors/host")
-            .status();
-        assert!(ok.expect("run go test -c").success(), "go test -c failed");
-        GoTools { pen, helper }
-    })
-}
-
-/// A command with a cleared environment: only what Go needs to run, and a scratch home folder.
-fn clean<'a>(cmd: &'a mut Command, user_home: &Path) -> &'a mut Command {
-    cmd.env_clear();
-    for keep in [
-        "PATH",
-        "SYSTEMROOT",
-        "SystemRoot",
-        "TEMP",
-        "TMP",
-        "TMPDIR",
-        "WINDIR",
-    ] {
-        if let Some(v) = std::env::var_os(keep) {
-            cmd.env(keep, v);
-        }
-    }
-    cmd.env("HOME", user_home).env("USERPROFILE", user_home)
-}
-
-fn helper(mode: &str, user_home: &Path) -> Command {
-    let mut c = Command::new(&go().helper);
-    clean(&mut c, user_home)
-        .args(["-test.run=^TestStateHelper$"])
-        .env("P1B_STATE_HELPER", mode);
-    c
-}
-
-/// Runs a one-shot helper verb and returns its first output line.
-fn helper_line(mode: &str, user_home: &Path) -> String {
-    let out = helper(mode, user_home)
-        .stdin(Stdio::null())
-        .output()
-        .expect("run Go helper");
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    assert!(
-        out.status.success(),
-        "Go helper {mode}: {text} {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    text.lines().next().unwrap_or_default().to_owned()
-}
-
-/// `goat2-pen <args>` on the home `dir`: whether it succeeded, stdout and stderr.
-fn pen_outcome(dir: &Path, args: &[&str]) -> (bool, String, String) {
-    let user_home = dir.parent().expect("parent");
-    let out = clean(&mut Command::new(&go().pen), user_home)
-        .env("GOAT2_PEN_HOME", dir)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .expect("run goat2-pen");
-    let text = |b: Vec<u8>| String::from_utf8(b).expect("utf8");
-    (out.status.success(), text(out.stdout), text(out.stderr))
-}
-
-/// `goat2-pen <args>` that must succeed; stdout.
-fn pen(dir: &Path, args: &[&str]) -> String {
-    let (ok, out, err) = pen_outcome(dir, args);
-    assert!(ok, "goat2-pen {args:?}: {err}");
-    out
 }
 
 fn copy_dir(src: &Path, dst: &Path) {
@@ -249,35 +165,43 @@ fn go_homes_load_and_save_through_rust_unchanged() {
         .collect();
     homes.sort();
     assert!(homes.len() >= 20, "{homes:?}");
+    let go = &recorded("state_go_interop.json")["goHomes"];
+    assert_eq!(go.as_object().expect("homes").len(), homes.len());
     for name in homes {
         let src = fixtures().join(&name);
-        let rust = root.join(&name).join("rust");
-        let gohome = root.join(&name).join("go");
+        let rust = root.join(&name);
         copy_dir(&src, &rust);
-        copy_dir(&src, &gohome);
-        let identity = pen(&rust, &["identity", "--json"]);
-        // A home without a mesh makes Go's ls fail; that failure must stay the same too.
-        let ls = pen_outcome(&rust, &["ls", "--json"]);
         rust_rewrite(&rust);
-        assert_eq!(
-            helper_line(&format!("rewrite {}", gohome.display()), &root),
-            "done",
-            "{name}"
-        );
+        let (fixture, rewritten) = (files(&src), files(&rust));
+        let go = &go[&name];
+        let gohome: BTreeMap<String, Vec<u8>> = go["rewritten"]
+            .as_object()
+            .expect("Go's files")
+            .iter()
+            .map(|(file, wrote)| {
+                let bytes = match wrote {
+                    Json::Bool(true) => fixture[file].clone(),
+                    Json::Array(entries) => {
+                        let entries: Vec<&str> = entries.iter().map(text).collect();
+                        format!("[{}]", entries.join(",")).into_bytes()
+                    }
+                    other => text(other).as_bytes().to_vec(),
+                };
+                (file.clone(), bytes)
+            })
+            .collect();
         // Rust writes what Go writes from the same input.
         let legacy = name == "legacy";
         assert_same_files(
-            &files(&rust),
-            &files(&gohome),
+            &rewritten,
+            &gohome,
             &format!("{name}: Rust vs Go rewrite"),
             legacy,
         );
         // Where Go's own load and save leaves a file as it was, Rust's does too; the two full homes stay unchanged
         // whole. (Go itself rewrites some inputs: an empty pending list as null, an earlier-form offers book.)
-        let (fixture, rewritten) = (files(&src), files(&rust));
-        let gone = files(&gohome);
         for (file, bytes) in &fixture {
-            if gone.get(file) == Some(bytes) {
+            if gohome.get(file) == Some(bytes) {
                 assert_eq!(
                     rewritten.get(file),
                     Some(bytes),
@@ -293,17 +217,51 @@ fn go_homes_load_and_save_through_rust_unchanged() {
                 false,
             );
         }
-        assert_eq!(
-            pen(&rust, &["identity", "--json"]),
-            identity,
-            "{name}: identity --json"
-        );
-        assert_eq!(
-            pen_outcome(&rust, &["ls", "--json"]),
-            ls,
-            "{name}: offline ls --json"
-        );
+        // Go said the same of the home before and after its rewrite; Rust reads that from its own.
+        assert_reads_as_go(&name, &rust, text(&go["identity"]), {
+            let ls = &go["ls"];
+            if ls["ok"] == true {
+                Some(text(&ls["stdout"]))
+            } else {
+                assert!(text(&ls["stderr"]).starts_with("pen: no mesh here yet;"));
+                None
+            }
+        });
     }
+}
+
+/// Rust reads from the home what Go's `identity --json` and offline `ls --json` (None: no mesh) said of it.
+fn assert_reads_as_go(name: &str, dir: &Path, identity: &str, ls: Option<&str>) {
+    let home = Home::open_dir_with(ChannelTag::Release, dir, None).expect("open");
+    let me = home.load_identity().expect("load").expect("identity");
+    let ident = strictjson::parse(identity.as_bytes()).expect("identity json");
+    assert_eq!(*get(&ident, "nodeId"), Value::str(me.node_id()), "{name}");
+    assert_eq!(*get(&ident, "signPub"), Value::str(me.sign_pub_b64()));
+    assert_eq!(*get(&ident, "noisePub"), Value::str(me.noise_pub_b64()));
+    let mesh = MeshFile::load(&home).expect("load");
+    let Some(ls) = ls else {
+        assert!(mesh.is_none(), "{name}: Go saw no mesh");
+        return;
+    };
+    let mut m = mesh.expect("mesh");
+    let ls = strictjson::parse(ls.as_bytes()).expect("ls json");
+    assert_eq!(*get(&ls, "meshId"), Value::str(&m.set.mesh_id), "{name}");
+    assert_eq!(*get(&ls, "self"), Value::str(me.node_id()));
+    let want: Vec<(Value, Value)> = m
+        .set
+        .view()
+        .sorted_members()
+        .iter()
+        .map(|x| (Value::str(&x.node_id), Value::str(&x.name)))
+        .collect();
+    let Value::Array(members) = get(&ls, "members") else {
+        panic!("members")
+    };
+    let got: Vec<(Value, Value)> = members
+        .iter()
+        .map(|x| (get(x, "nodeId").clone(), get(x, "name").clone()))
+        .collect();
+    assert_eq!(got, want, "{name}: Go's offline ls lists Rust's members");
 }
 
 fn id(seed: u8) -> PenIdentity {
@@ -437,229 +395,278 @@ fn get<'a>(v: &'a Value, k: &str) -> &'a Value {
     }
 }
 
+/// A mesh.json with its signed bodies opened and every value that a new identity changes named by its first place, so
+/// two homes made by the same steps read the same.
+fn mesh_shape(mesh: &str) -> Json {
+    fn open(v: &mut Json, names: &mut Vec<String>) {
+        match v {
+            Json::Object(m) => {
+                for (k, v) in m {
+                    open(v, names);
+                    if k == "prev" {
+                        // sorted by hash in the file
+                        v.as_array_mut()
+                            .expect("hashes")
+                            .sort_by_key(ToString::to_string);
+                    }
+                }
+            }
+            Json::Array(a) => a.iter_mut().for_each(|v| open(v, names)),
+            Json::String(s) => {
+                let inner = goat2_pen_proto::mesh::b64::decode(s)
+                    .and_then(|b| serde_json::from_slice::<Json>(&b).ok())
+                    .filter(Json::is_object);
+                if let Some(mut inner) = inner {
+                    open(&mut inner, names);
+                    *v = inner;
+                } else if s.len() >= 22 && !s.contains(' ') {
+                    let at = names.iter().position(|n| n == s).unwrap_or_else(|| {
+                        names.push(s.clone());
+                        names.len() - 1
+                    });
+                    *v = format!("value {at}").into();
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut v: Json = serde_json::from_str(mesh).expect("mesh");
+    let mut names: Vec<String> = v["records"]
+        .as_array()
+        .expect("records")
+        .iter()
+        .map(|r| {
+            let body = goat2_pen_proto::mesh::b64::decode(text(&r["body"])).expect("body");
+            goat2_pen_proto::mesh::record::hash_of(&body)
+        })
+        .collect();
+    open(&mut v, &mut names);
+    v
+}
+
+/// Go's load of a mesh.json checks the signature of every record and of every card in one; so does this, with the
+/// signature library alone and none of the store's or the protocol crate's own checking. How many it checked.
+fn verify_signatures(mesh: &str) -> Result<usize, String> {
+    use ed25519_dalek::{Signature, Verifier as _, VerifyingKey};
+    fn field(v: &Json, name: &str) -> Vec<u8> {
+        goat2_pen_proto::mesh::b64::decode(text(&v[name])).expect("base64")
+    }
+    fn check(prefix: &str, signed: &Json, key: &str) -> Result<Json, String> {
+        let raw = field(signed, "body");
+        let body: Json = serde_json::from_slice(&raw).expect("a body");
+        let key = VerifyingKey::from_bytes(&field(&body, key).try_into().expect("a key"))
+            .map_err(|e| e.to_string())?;
+        let message = [prefix.as_bytes(), &Sha256::digest(&raw)].concat();
+        let sig = Signature::from_slice(&field(signed, "sig")).map_err(|e| e.to_string())?;
+        key.verify(&message, &sig)
+            .map_err(|e| format!("{body}: {e}"))?;
+        Ok(body)
+    }
+    let mesh: Json = serde_json::from_str(mesh).expect("mesh");
+    let mut checked = 0;
+    for record in mesh["records"].as_array().expect("records") {
+        let body = check("goat2-pen-mesh/1", record, "by")?;
+        checked += 1;
+        if body["card"].is_object() {
+            check("goat2-pen-mesh/1 card", &body["card"], "signPub")?;
+            checked += 1;
+        }
+    }
+    Ok(checked)
+}
+
+/// mesh.json with one bit of its last signature changed.
+fn forged(mesh: &str) -> String {
+    let mut v: Json = serde_json::from_str(mesh).expect("mesh");
+    let last = v["records"].as_array_mut().expect("records").last_mut();
+    let sig = &mut last.expect("a record")["sig"];
+    let mut bytes = goat2_pen_proto::mesh::b64::decode(text(sig)).expect("base64");
+    bytes[0] ^= 1;
+    *sig = goat2_pen_proto::mesh::b64::encode(&bytes).into();
+    v.to_string()
+}
+
 #[test]
 fn rust_homes_load_and_save_through_go_unchanged() {
     let root = scratch("rust-homes");
+    let (homes, go) = (
+        recorded("rust_homes.json"),
+        &recorded("state_go_interop.json")["rustHomes"],
+    );
     for version in [1, 2] {
-        let dir = root.join(format!("v{version}"));
-        let (me, mesh_id) = rust_home(&dir, version);
-        let copy = root.join(format!("v{version}-go"));
-        copy_dir(&dir, &copy);
-        assert_eq!(
-            helper_line(&format!("rewrite {}", copy.display()), &root),
-            "done"
-        );
-        assert_same_files(
-            &files(&copy),
-            &files(&dir),
-            &format!("v{version}: Go rewrite of a Rust home"),
-            false,
-        );
-
-        let ident = strictjson::parse(pen(&dir, &["identity", "--json"]).as_bytes())
-            .expect("identity json");
-        assert_eq!(*get(&ident, "nodeId"), Value::str(me.node_id()));
-        assert_eq!(*get(&ident, "signPub"), Value::str(me.sign_pub_b64()));
-        assert_eq!(*get(&ident, "noisePub"), Value::str(me.noise_pub_b64()));
-
-        let ls = strictjson::parse(pen(&dir, &["ls", "--json"]).as_bytes()).expect("ls json");
-        assert_eq!(*get(&ls, "meshId"), Value::str(&mesh_id));
-        assert_eq!(*get(&ls, "self"), Value::str(me.node_id()));
-        let home = Home::open_dir_with(ChannelTag::Release, &dir, None).expect("open");
-        let mut m = MeshFile::load(&home).expect("load").expect("mesh");
-        let want: Vec<(Value, Value)> = m
-            .set
-            .view()
-            .sorted_members()
+        let name = format!("v{version}");
+        // The Rust-written home Go loaded, saved unchanged and read: Rust still writes it so and reads what Go read.
+        let given: BTreeMap<String, Vec<u8>> = homes[&name]
+            .as_object()
+            .expect("files")
             .iter()
-            .map(|x| (Value::str(&x.node_id), Value::str(&x.name)))
+            .map(|(file, t)| (file.clone(), text(t).as_bytes().to_vec()))
             .collect();
-        let Value::Array(members) = get(&ls, "members") else {
-            panic!("members")
-        };
-        let got: Vec<(Value, Value)> = members
-            .iter()
-            .map(|x| (get(x, "nodeId").clone(), get(x, "name").clone()))
-            .collect();
-        assert_eq!(
-            got, want,
-            "v{version}: Go's offline ls lists Rust's members"
-        );
-        assert!(got.len() >= 2);
-    }
-}
-
-/// A Go child holding a lock until its stdin closes.
-struct GoHolder(Child);
-
-impl GoHolder {
-    fn hold(path: &Path, user_home: &Path) -> GoHolder {
-        let mut child = helper(&format!("hold {}", path.display()), user_home)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn Go holder");
-        // The holder proves it holds the lock before the test goes on; a holder that never says so fails the test
-        // after a bounded wait instead of hanging it.
-        let stdout = child.stdout.take().expect("stdout");
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            let _ = reader.read_line(&mut line);
-            let _ = tx.send(line);
-            // Keep draining, so the holder's last output never meets a closed pipe.
-            let _ = std::io::copy(&mut reader, &mut std::io::sink());
-        });
-        let line = rx
-            .recv_timeout(std::time::Duration::from_secs(60))
-            .unwrap_or_default();
-        if line.trim() != "locked" {
-            let _ = child.kill();
-            let _ = child.wait();
+        let dir = root.join(format!("{name}-go"));
+        drop(Home::open_dir_with(ChannelTag::Release, &dir, None).expect("open"));
+        for (file, bytes) in &given {
+            fs::write(dir.join(file), bytes).expect("write");
         }
-        assert_eq!(
-            line.trim(),
-            "locked",
-            "the Go holder did not report holding the lock"
-        );
-        GoHolder(child)
-    }
+        rust_rewrite(&dir);
+        assert_eq!(go[&name]["rewritten"], "unchanged");
+        assert_same_files(&files(&dir), &given, &format!("{name}: rewrite"), false);
+        let ls = text(&go[&name]["ls"]);
+        assert_reads_as_go(&name, &dir, text(&go[&name]["identity"]), Some(ls));
+        let members: Json = serde_json::from_str(ls).expect("ls json");
+        assert!(members["members"].as_array().expect("members").len() >= 2);
 
-    fn release(mut self) {
-        drop(self.0.stdin.take());
-        assert!(self.0.wait().expect("wait Go holder").success());
+        // A home Rust writes now is that home but for its keys, its nonce and what is made from them.
+        let dir = root.join(&name);
+        let (me, mesh_id) = rust_home(&dir, version);
+        let mut fresh = files(&dir);
+        let mut given = given;
+        let mut take = |file: &str| {
+            let one = |m: &mut BTreeMap<_, _>| String::from_utf8(m.remove(file).unwrap()).unwrap();
+            (one(&mut fresh), one(&mut given))
+        };
+        let (mesh, go_mesh) = take("mesh.json");
+        assert_eq!(mesh_shape(&mesh), mesh_shape(&go_mesh), "{name}: mesh.json");
+        // The shape names signatures without checking them. A founding record and an admission each carry a card.
+        let signatures = verify_signatures(&go_mesh).expect("the home Go loaded");
+        let records = if version == 1 { 4 } else { 5 };
+        assert_eq!(signatures, records + 2);
+        assert_eq!(verify_signatures(&mesh), Ok(signatures), "{name}");
+        assert!(verify_signatures(&forged(&mesh)).is_err());
+        let home = Home::open_dir_with(ChannelTag::Release, &dir, None).expect("open");
+        let loaded = MeshFile::load(&home).expect("load").expect("mesh");
+        assert_eq!(loaded.set.len(), records, "{name}: every record loads");
+        assert!(mesh.contains(&mesh_id));
+        let (identity, go_identity) = take("identity.json");
+        let seeds = |t: &str| {
+            let v = strictjson::parse(t.as_bytes()).expect("identity.json");
+            IdentityFile::from_value(&v).expect("seeds")
+        };
+        let new = seeds(&identity).identity().expect("identity");
+        assert_eq!(new.node_id(), me.node_id());
+        assert_eq!(
+            identity
+                .replace(&seeds(&identity).sign_seed, "S")
+                .replace(&seeds(&identity).noise_priv, "N"),
+            go_identity
+                .replace(&seeds(&go_identity).sign_seed, "S")
+                .replace(&seeds(&go_identity).noise_priv, "N"),
+            "{name}: identity.json"
+        );
+        assert_same_files(&fresh, &given, &format!("{name}: a new Rust home"), false);
     }
 }
 
 #[test]
-fn locks_exclude_go_and_rust_both_ways() {
+fn locks_exclude_another_process_both_ways() {
+    if lock_peer::serve() {
+        return;
+    }
     let root = scratch("locks");
+    const ME: &str = "locks_exclude_another_process_both_ways";
     let home = Home::open_dir_with(ChannelTag::Release, &root.join("home"), None).expect("open");
     for name in ["state.lock", "daemon.lock"] {
         let path = home.path(name);
-        let go_holds = GoHolder::hold(&path, &root);
+        let peer_holds = lock_peer::Holder::hold(ME, &path);
         assert!(
             matches!(
                 goat2_pen_store::lock::try_lock(&path),
                 Err(StoreError::Locked)
             ),
-            "{name}: Go holds it"
+            "{name}: the peer holds it"
         );
-        go_holds.release();
-        let rust_holds = goat2_pen_store::lock::try_lock(&path).expect("free after Go released");
+        peer_holds.release();
+        let rust_holds =
+            goat2_pen_store::lock::try_lock(&path).expect("free after the peer released");
         assert_eq!(
-            helper_line(&format!("try {}", path.display()), &root),
+            lock_peer::try_lock(ME, &path),
             "busy",
             "{name}: Rust holds it"
         );
         drop(rust_holds);
         assert_eq!(
-            helper_line(&format!("try {}", path.display()), &root),
+            lock_peer::try_lock(ME, &path),
             "got",
             "{name}: free after Rust released"
         );
     }
     let held = home.lock().expect("state lock");
-    assert_eq!(
-        helper_line(&format!("try {}", home.path("state.lock").display()), &root),
-        "busy"
-    );
+    assert_eq!(lock_peer::try_lock(ME, &home.path("state.lock")), "busy");
     drop(held);
     let d = home.try_lock_daemon().expect("daemon lock");
-    assert_eq!(
-        helper_line(
-            &format!("try {}", home.path("daemon.lock").display()),
-            &root
-        ),
-        "busy"
-    );
+    assert_eq!(lock_peer::try_lock(ME, &home.path("daemon.lock")), "busy");
     drop(d);
 }
 
 #[test]
 fn opening_a_home_repairs_and_refuses_as_go_does() {
     let root = scratch("open");
+    let go = &recorded("state_go_interop.json")["open"];
+    // Opens `dir` (under the scratch folder) with Rust; the answer must be Go's, word for word.
+    let opens = |channel: ChannelTag, dir: &str, users: Option<&Path>| {
+        let asked = if channel == ChannelTag::Dev {
+            format!("open dev:ROOT/{dir}")
+        } else {
+            format!("open ROOT/{dir}")
+        };
+        let said = match Home::open_dir_with(channel, &root.join(dir), users) {
+            Ok(_) => "opened".to_owned(),
+            Err(e) => format!("error: {e}")
+                .replace(&*root.to_string_lossy(), "ROOT")
+                .replace('\\', "/"),
+        };
+        assert_eq!(said, text(&go[&asked]), "{asked}");
+        said == "opened"
+    };
     // The other channel's default folder is refused before anything exists there.
     let users = root.join("user");
     fs::create_dir_all(&users).expect("user home");
-    let dev_default = users.join(".goat2-dev").join("pen");
-    let err =
-        Home::open_dir_with(ChannelTag::Release, &dev_default, Some(&users)).expect_err("refused");
+    assert!(!opens(
+        ChannelTag::Release,
+        "user/.goat2-dev/pen",
+        Some(&users)
+    ));
     assert!(
-        err.to_string()
-            .contains("other Pen 2 channel's default folder"),
-        "{err}"
+        text(&go["open ROOT/user/.goat2-dev/pen"]).contains("other Pen 2 channel's default folder")
     );
-    let go = helper_line(&format!("open {}", dev_default.display()), &users);
-    assert!(
-        go.starts_with("error:") && go.contains("other Pen 2 channel's default folder"),
-        "{go}"
-    );
-    assert!(
-        !users.join(".goat2-dev").exists(),
-        "nothing was created by either side"
-    );
-    let rel_default = users.join(".goat2").join("pen");
-    assert!(Home::open_dir_with(ChannelTag::Dev, &rel_default, Some(&users)).is_err());
-    assert!(
-        helper_line(&format!("open dev:{}", rel_default.display()), &users).starts_with("error:")
-    );
+    assert!(!users.join(".goat2-dev").exists(), "nothing was created");
+    assert!(!opens(ChannelTag::Dev, "user/.goat2/pen", Some(&users)));
     assert!(!users.join(".goat2").exists());
 
-    // A home of the other channel is refused by both; its own channel opens it.
+    // A home of the other channel is refused; its own channel opens it.
     let dev_home = root.join("dev-home");
-    Home::open_dir_with(ChannelTag::Dev, &dev_home, None).expect("dev opens");
+    assert!(opens(ChannelTag::Dev, "dev-home", None));
     assert_eq!(
         fs::read(dev_home.join("channel")).expect("marker"),
         b"dev\n"
     );
-    assert!(Home::open_dir_with(ChannelTag::Release, &dev_home, None).is_err());
-    assert!(helper_line(&format!("open {}", dev_home.display()), &root).starts_with("error:"));
-    assert_eq!(
-        helper_line(&format!("open dev:{}", dev_home.display()), &root),
-        "opened"
-    );
+    assert!(!opens(ChannelTag::Release, "dev-home", None));
+    assert!(opens(ChannelTag::Dev, "dev-home", None));
 
-    // A node without a channel record outside the default folder is refused by both until marked.
+    // A node without a channel record outside the default folder is refused until marked.
     let unmarked = root.join("unmarked");
     fs::create_dir_all(&unmarked).expect("mkdir");
     fs::write(unmarked.join("identity.json"), b"{}").expect("identity");
-    assert!(Home::open_dir_with(ChannelTag::Release, &unmarked, None).is_err());
-    assert!(helper_line(&format!("open {}", unmarked.display()), &root).starts_with("error:"));
+    assert!(!opens(ChannelTag::Release, "unmarked", None));
     assert!(!unmarked.join("channel").exists());
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        // An existing home open to others is repaired to 0700, by Rust and by Go.
-        for (who, dir) in [
-            ("rust", root.join("wide-rust")),
-            ("go", root.join("wide-go")),
-        ] {
-            fs::create_dir_all(&dir).expect("mkdir");
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("chmod");
-            if who == "rust" {
-                Home::open_dir_with(ChannelTag::Release, &dir, None).expect("open repairs");
-            } else {
-                assert_eq!(
-                    helper_line(&format!("open {}", dir.display()), &root),
-                    "opened"
-                );
-            }
-            assert_eq!(
-                fs::metadata(&dir).expect("stat").permissions().mode() & 0o777,
-                0o700,
-                "{who}"
-            );
-        }
-        // A home that cannot be restricted (not ours to chmod) is an error for both, before anything is written.
+        // An existing home open to others is repaired to 0700, as Go repaired this one.
+        let dir = root.join("wide-go");
+        fs::create_dir_all(&dir).expect("mkdir");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).expect("chmod");
+        assert!(opens(ChannelTag::Release, "wide-go", None));
+        assert_eq!(
+            fs::metadata(&dir).expect("stat").permissions().mode() & 0o777,
+            0o700
+        );
+        // A home that cannot be restricted (not ours to chmod) is an error, before anything is written.
         // SAFETY: geteuid has no preconditions.
         if unsafe { libc::geteuid() } != 0 {
             let root_owned = Path::new("/");
             assert!(Home::open_dir_with(ChannelTag::Release, root_owned, None).is_err());
-            assert!(helper_line("open /", &root).starts_with("error:"));
+            assert!(text(&go["open /"]).starts_with("error:"));
             assert!(!root_owned.join("channel").exists());
         } else {
             eprintln!("NOT RUN: the cannot-restrict case needs a non-root user (running as root)");

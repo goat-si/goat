@@ -465,6 +465,11 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
       this.emit({ ...this.run(frame), reqId: frame.reqId });
       return;
     }
+    const servers = this.projectServers?.answer(frame);
+    if (servers) {
+      this.emit({ ...servers, reqId: frame.reqId } as CommandResult);
+      return;
+    }
     const cloud = this.cloudAgents?.answer(frame);
     if (cloud) {
       const send = () => this.emit({ ...cloud, reqId: frame.reqId } as CommandResult);

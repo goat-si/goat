@@ -1,13 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { LEGACY_THEME_ID_ALIASES } from "@goat2/contracts/legacyT3Names";
-import {
-  normalizeThemeId,
-  normalizeThemePreference,
-  RESERVED_THEME_IDS,
-  mixOklab,
-  GOAT_LIGHT_THEME_COLORS,
-  GOAT_DARK_THEME_COLORS,
-} from "./themePalettes.ts";
+import { normalizeThemeId, normalizeThemePreference, RESERVED_THEME_IDS } from "./themePalettes.ts";
+import { mixOklab } from "@goat2/client/theme-palettes";
+import { GOAT_LIGHT_THEME_COLORS, GOAT_DARK_THEME_COLORS } from "@goat2/client/theme-palettes";
 
 function channels(hex: string) {
   return [1, 3, 5].map((offset) => Number.parseInt(hex.slice(offset, offset + 2), 16));

@@ -5,7 +5,7 @@
 import { clone, generate, lexer, parse, walk, type CssNode, type Declaration, type List, type ListItem, type Rule, type Selector } from "css-tree";
 import { THEME_CSS_MAX_LENGTH } from "@goat2/contracts";
 import { THEME_CSS_SELECTORS, THEME_PROTECTED_PARTS } from "./themeCssSelectors.ts";
-import { THEME_COLOR_ROLES } from "./themePalettes.ts";
+import { THEME_COLOR_ROLES } from "@goat2/client/theme-palettes";
 import { ThemeCssResourceError } from "@goat2/client/theme-css-errors";
 import { contrastRatio, parseColorToRgba } from "./cssColorParse.ts";
 

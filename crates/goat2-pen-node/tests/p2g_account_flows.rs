@@ -1,5 +1,5 @@
-//! Lane P2-G across its parts, through a running daemon's control socket on a scratch home, against the Go login
-//! service (`logintest`, a child on loopback that approves every sign-in): `account.login` with `wait` (device flow,
+//! Lane P2-G across its parts, through a running daemon's control socket on a scratch home, against the in-process
+//! login service (a port of Go `logintest`): `account.login` with `wait` (device flow,
 //! register, and the account binding D7a refuses), `account.logout` (every part's teardown, and the sign-in fence it
 //! sets), `account.delete` (each step), and `entitlement.set` then `account.status`. No production service is reached.
 #![cfg(unix)]
@@ -41,7 +41,7 @@ fn jwt(claims: &str) -> String {
 /// is written, then the binding's account record is refused by D7a on the core and the node fails closed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn login_with_wait_registers_then_d7a_refuses_the_binding() {
-    let svc = p2g_support::LoginTest::start(&p2g_support::build_logintest(), Some(APPROVE));
+    let svc = p2g_support::login_service(Some(APPROVE));
     let home = scratch(&[]);
     let lane = AccountLane::new(AccountOptions::default());
     let node = start(&home, home.options(), &[&lane]).await;
@@ -98,7 +98,7 @@ async fn login_with_wait_registers_then_d7a_refuses_the_binding() {
 /// join status clears, and a device login started before it can no longer finish.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn logout_runs_every_parts_teardown_and_fences_earlier_sign_ins() {
-    let svc = p2g_support::LoginTest::start(&p2g_support::build_logintest(), None);
+    let svc = p2g_support::login_service(None);
     let home = scratch(&[]);
     let lane = AccountLane::new(AccountOptions::default());
     let node = start(&home, home.options(), &[&lane]).await;
@@ -171,7 +171,7 @@ async fn logout_runs_every_parts_teardown_and_fences_earlier_sign_ins() {
 /// local state cleared and a gated node's relay hold kept until the next sign-in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delete_reports_each_step_against_the_login_service() {
-    let svc = p2g_support::LoginTest::start(&p2g_support::build_logintest(), Some(APPROVE));
+    let svc = p2g_support::login_service(Some(APPROVE));
     let home = scratch(&[]);
     let lane = AccountLane::new(AccountOptions::default());
     let node = start(&home, home.options(), &[&lane]).await;

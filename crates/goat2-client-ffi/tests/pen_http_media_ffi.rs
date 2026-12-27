@@ -3,7 +3,7 @@
 //! PENSVC/1 greeting. Unix only (the daemon's control socket is AF_UNIX).
 #![cfg(unix)]
 
-mod pen_go_support;
+mod pen_support;
 
 use goat2_client_ffi::pen_http_media_ffi::{
     PenHttpCompletion, PenHttpFailure, PenHttpFailureKind, PenHttpMedia, PenHttpMediaConfig,
@@ -11,7 +11,7 @@ use goat2_client_ffi::pen_http_media_ffi::{
 };
 use goat2_client_ffi::{PenChannel, PenPqMode};
 use goat2_mobile_transport::pen::identity::{PenIdentity, encode_b64url};
-use pen_go_support::{Node, NodeOptions, Registration, Relay, Root, greet, poll_until};
+use pen_support::{Node, NodeOptions, Registration, Relay, Root, greet, poll_until};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

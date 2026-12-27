@@ -151,6 +151,16 @@ function SheetTitle({ className, ...props }: SheetPrimitive.Title.Props) {
   );
 }
 
+function SheetDescription({ className, ...props }: SheetPrimitive.Description.Props) {
+  return (
+    <SheetPrimitive.Description
+      className={cn("text-muted-foreground text-sm leading-relaxed", className)}
+      data-slot="sheet-description"
+      {...props}
+    />
+  );
+}
+
 export {
   Sheet,
   SheetPortal,
@@ -160,4 +170,5 @@ export {
   SheetPopup as SheetContent,
   SheetHeader,
   SheetTitle,
+  SheetDescription,
 };

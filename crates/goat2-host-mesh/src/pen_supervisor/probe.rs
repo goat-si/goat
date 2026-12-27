@@ -1,24 +1,17 @@
 use super::*;
 use crate::pen_node::{self, NodeAnswer};
-use goat2_mesh::pen::PenImpl;
 
 /// Default [`HealthProbe`] that connects to the local Pen node's control socket (its socket work lives in
-/// crate::pen_node: the default path's status request, and the `GOAT_PEN_IMPL=rust` check).
+/// crate::pen_node).
 #[derive(Debug, Clone)]
 pub struct ControlSocketProbe {
     node: PenNode,
     timeout: Duration,
-    implementation: PenImpl,
 }
 
 impl ControlSocketProbe {
     pub fn new(node: PenNode, timeout: Duration) -> Self {
-        let implementation = goat2_mesh::pen::impl_selection().requested;
-        Self {
-            node,
-            timeout,
-            implementation,
-        }
+        Self { node, timeout }
     }
 
     pub fn from_config(config: &SupervisorConfig) -> Self {
@@ -29,16 +22,12 @@ impl ControlSocketProbe {
         Self {
             node,
             timeout: config.health_probe_timeout,
-            implementation: config.pen_impl,
         }
     }
 
-    /// Any status on the default path (as before the switch); only a Rust daemon that passed the check with `rust`.
     pub(super) async fn query_status(&self) -> Result<ExternalPenStatus, String> {
-        match pen_node::probe_node(&self.node, self.implementation, self.timeout).await {
-            NodeAnswer::Rust(s) => Ok(s),
-            NodeAnswer::Go(s) if self.implementation == PenImpl::Go => Ok(s),
-            NodeAnswer::Go(_) => Err(goat2_mesh::pen::IMPL_MISMATCH_GO.into()),
+        match pen_node::probe_node(&self.node, self.timeout).await {
+            NodeAnswer::Rust(s) | NodeAnswer::Go(s) => Ok(s),
             NodeAnswer::Absent(e) | NodeAnswer::Unverified(e) => Err(e),
         }
     }
@@ -54,11 +43,7 @@ impl HealthProbe for ControlSocketProbe {
     }
 
     fn identify(&self) -> BoxFuture<'_, NodeAnswer> {
-        Box::pin(pen_node::probe_node(
-            &self.node,
-            self.implementation,
-            self.timeout,
-        ))
+        Box::pin(pen_node::probe_node(&self.node, self.timeout))
     }
 
     fn yield_rust(&self) -> BoxFuture<'_, Result<(), String>> {
@@ -86,7 +71,7 @@ impl HealthProbe for ControlSocketProbe {
             }
             #[cfg(windows)]
             {
-                let answer = pen_node::probe_node(&self.node, PenImpl::Go, self.timeout);
+                let answer = pen_node::probe_node(&self.node, self.timeout);
                 end_go_daemon(self.node.channel, pid, answer).await
             }
             #[cfg(not(any(unix, windows)))]

@@ -122,7 +122,7 @@ pub(crate) const SESSION_REQUEST_ITEM_PREFIX: &str = "engine-session:";
 /// `clientRequestId` prefix of an engine continuation input (`continuation:<key>`).
 pub(super) const CONTINUATION_PREFIX: &str = "continuation:";
 /// Key prefix of a peer thread's send to a thread it did not launch (`mcp/remote_dispatch.rs`).
-pub(crate) const FOREIGN_PEER_SEND: &str = "remote-other";
+pub const FOREIGN_PEER_SEND: &str = "remote-other";
 
 /// Turns of one engine session remembered for late items.
 pub(super) const TURN_RUNS_KEPT: usize = 64;

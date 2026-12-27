@@ -76,7 +76,7 @@ import type { SidebarThreadSummary } from "../../types";
 import type { EnvironmentProject } from "@goat2/client/runtime/state/models";
 import { cn } from "~/lib/utils";
 import { isImeComposingEvent } from "~/ui-state/ime";
-import { textDirection } from "~/textDirection";
+import { textDirection } from "@goat2/client/text-direction";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { ThreadHistoryArchiveHint } from "../ThreadHistoryArchiveHint";
 import { SidebarOpenSubagent } from "./SidebarOpenSubagent";

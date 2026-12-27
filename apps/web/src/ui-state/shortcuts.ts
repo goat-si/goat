@@ -9,6 +9,7 @@ import { isImeComposingEvent } from "./ime.ts";
 import { ESCAPE_OWNER_SELECTOR, isNonBlockingOverlay } from "./escapeStack.ts";
 import { BOT_TAB_COMMAND_OF, type BotTabCommand } from "./botTabCommands.ts";
 import { matchSplitPickerChord } from "../split/paneChords.ts";
+import { isMacPlatform } from "@goat2/client/runtime/shared/keybindings";
 
 export type DailyShortcutAction =
   | { readonly type: "open_command_palette" }
@@ -106,10 +107,6 @@ export interface DailyShortcutLookup {
    * DOM (the live keybindings index). Without it the plain-typing fast path asks resolveCommand in every focus context.
    */
   readonly unmodifiedKeyCommands?: ((event: ShortcutKeyEventLike) => ReadonlyArray<string>) | undefined;
-}
-
-export function isMacPlatform(platform: string): boolean {
-  return /mac|iphone|ipad|ipod/i.test(platform);
 }
 
 function currentPlatform(): string {

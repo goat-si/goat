@@ -15,13 +15,11 @@ import {
   type ThemeColors,
   type ThemeDefinition,
   type ThemeVariants,
-} from "@goat2/client/theme-palettes";
-import {
   BUILT_IN_THEMES,
   GOAT_CHAT_THEME,
   GOAT_DARK_THEME_COLORS,
   GOAT_LIGHT_THEME_COLORS,
-} from "./lib/themePaletteColors.ts";
+} from "@goat2/client/theme-palettes";
 import { themeIdFromName } from "./themeIdFromName.ts";
 
 export { themeIdFromName };
