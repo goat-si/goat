@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { artifactCodeLanguage, artifactLineCount, canvasZoom, CANVAS_ZOOM_MAX, CANVAS_ZOOM_MIN, comparesVisually } from "./artifactPresentation.ts";
+import { artifactCodeLanguage, artifactLineCount, comparesVisually } from "./artifactPresentation.ts";
 
 describe("artifactCodeLanguage", () => {
   it("names a code artifact's language from its title's extension", () => {
@@ -26,18 +26,6 @@ describe("artifactLineCount", () => {
     expect(artifactLineCount("a")).toBe(1);
     expect(artifactLineCount("a\nb\n")).toBe(2);
     expect(artifactLineCount("a\r\nb")).toBe(2);
-  });
-});
-
-describe("canvasZoom", () => {
-  it("steps through calm zoom levels and stays inside its bounds", () => {
-    expect(canvasZoom(1, "in")).toBe(1.25);
-    expect(canvasZoom(1, "out")).toBe(0.75);
-    expect(canvasZoom(1.1, "in")).toBe(1.25);
-    expect(canvasZoom(1.1, "out")).toBe(1);
-    expect(canvasZoom(CANVAS_ZOOM_MAX, "in")).toBe(CANVAS_ZOOM_MAX);
-    expect(canvasZoom(CANVAS_ZOOM_MIN, "out")).toBe(CANVAS_ZOOM_MIN);
-    expect(canvasZoom(3, "reset")).toBe(1);
   });
 });
 

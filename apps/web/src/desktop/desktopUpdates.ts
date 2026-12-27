@@ -44,10 +44,6 @@ export function isReadyDesktopUpdateStatus(status: DesktopUpdateStatus | undefin
   return status === "ready" || status === "downloaded";
 }
 
-function isUpToDateDesktopUpdateStatus(status: DesktopUpdateStatus | undefined): boolean {
-  return status === "up-to-date" || status === "up_to_date";
-}
-
 export function isRestartingDesktopUpdateStatus(status: DesktopUpdateStatus | undefined): boolean {
   return (
     status === "restarting_confirm_active" ||

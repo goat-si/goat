@@ -118,6 +118,7 @@ fn sample_probe(message: Option<&str>, models: Vec<ServerProviderModel>) -> Prov
         binary_path: None,
         status: ServerProviderState::Ready,
         auth: ServerProviderAuth::with_status(ServerProviderAuthStatus::Authenticated),
+        provider_sources: None,
         models,
         catalog_freshness: None,
         catalog_fetched_at: None,
@@ -2246,7 +2247,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // + automaticUpdateWindow (#7237, person only).
     // + vaultFenceEnabled (SV-6B, person only).
     // + browserCaptureRedaction (person only).
-    assert_eq!(descriptors.len(), 74);
+    // + the four limits of project servers (person only).
+    assert_eq!(descriptors.len(), 78);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -2293,6 +2295,10 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         keep_awake_display: true,
         vault_fence_enabled: true,
         artifact_storage_limit_gib: 20,
+        project_server_idle_minutes: 45,
+        project_server_max_per_project: 2,
+        project_server_max_global: 5,
+        project_server_memory_cap_mib: 1024,
         // Left out of the JSON while off and empty (their defaults).
         hub_standby_replication: true,
         hub_standby_machines: vec!["m2".to_owned()],
@@ -2353,8 +2359,8 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // The eight account settings made 48.
     // publicWebhookBaseUrl (#6402) made 49, automaticUpdateWindow (#7237) 50 and artifactStorageLimitGiB 51.
     // vaultFenceEnabled (SV-6B) made 52.
-    // browserCaptureRedaction made 53.
-    assert_eq!(person_count, 53);
+    // browserCaptureRedaction made 53, the four limits of project servers 57.
+    assert_eq!(person_count, 57);
 }
 
 #[test]
@@ -2420,6 +2426,10 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
     patch.insert("keepAwakeWhileAgentsWork".to_owned(), json!(false));
     patch.insert("keepAwakeDisplay".to_owned(), json!(true));
     patch.insert("artifactStorageLimitGiB".to_owned(), json!(20));
+    patch.insert("projectServerIdleMinutes".to_owned(), json!(45));
+    patch.insert("projectServerMaxPerProject".to_owned(), json!(2));
+    patch.insert("projectServerMaxGlobal".to_owned(), json!(5));
+    patch.insert("projectServerMemoryCapMiB".to_owned(), json!(1024));
     patch.insert("hubStandbyReplication".to_owned(), json!(true));
     patch.insert("hubStandbyMachines".to_owned(), json!(["m2"]));
     patch.insert(
@@ -2487,6 +2497,10 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             keep_awake_while_agents_work,
             keep_awake_display,
             artifact_storage_limit_gib,
+            project_server_idle_minutes,
+            project_server_max_per_project,
+            project_server_max_global,
+            project_server_memory_cap_mib,
             hub_standby_replication,
             hub_standby_machines,
             lan_connections,
@@ -2593,6 +2607,10 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             assert_eq!(keep_awake_while_agents_work, Some(false));
             assert_eq!(keep_awake_display, Some(true));
             assert_eq!(artifact_storage_limit_gib, Some(20));
+            assert_eq!(project_server_idle_minutes, Some(45));
+            assert_eq!(project_server_max_per_project, Some(2));
+            assert_eq!(project_server_max_global, Some(5));
+            assert_eq!(project_server_memory_cap_mib, Some(1024));
             assert_eq!(hub_standby_replication, Some(true));
             assert_eq!(hub_standby_machines, Some(vec!["m2".to_owned()]));
             assert_eq!(lan_connections, Some(true));

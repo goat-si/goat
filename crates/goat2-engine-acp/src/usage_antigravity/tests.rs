@@ -661,6 +661,7 @@ async fn probe_antigravity_usage_matches_system_cli_and_isolated_storage_targets
             ..crate::probe::support::auth_status(ServerProviderAuthStatus::Authenticated)
         },
         models: Vec::new(),
+        provider_sources: None,
         slash_commands: None,
         skills: None,
         version: Some("1.5.28".into()),
@@ -786,6 +787,7 @@ async fn probe_antigravity_usage_fails_closed_for_launchless_extra_instance_via_
             ..crate::probe::support::auth_status(ServerProviderAuthStatus::Authenticated)
         },
         models: Vec::new(),
+        provider_sources: None,
         slash_commands: None,
         skills: None,
         version: Some("1.5.28".into()),
@@ -887,6 +889,7 @@ async fn probe_antigravity_usage_enforces_isolated_storage_env_over_launch_overr
             ..crate::probe::support::auth_status(ServerProviderAuthStatus::Authenticated)
         },
         models: Vec::new(),
+        provider_sources: None,
         slash_commands: None,
         skills: None,
         version: Some("1.5.28".into()),

@@ -1,20 +1,19 @@
 // The SVG and Mermaid canvas (owner 2026-12-12 polish): the drawing centered on a calm surface with an optional dot grid,
-// zoom stops (artifactPresentation.ts canvasZoom), drag to pan, double-click or 0 to fit. The controls float in one quiet
+// zoom stops (artifactZoom.ts, the level of this artifact's tab), drag to pan, double-click or 0 to fit. The controls float in one quiet
 // pill at the bottom right; the drawing itself is never restyled.
 import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { useWebT } from "../i18n/index.ts";
-import { canvasZoom } from "./artifactPresentation.ts";
+import { artifactZooms, useArtifactZoom, type ZoomDirection } from "./artifactZoom.ts";
 
-export function ArtifactCanvas({ label, children }: { readonly label: string; readonly children: ReactNode }) {
+export function ArtifactCanvas({ label, zoomKey, children }: { readonly label: string; readonly zoomKey: string; readonly children: ReactNode }) {
   const webT = useWebT();
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const { level: zoom, resets } = useArtifactZoom(zoomKey);
+  // A move belongs to the resets seen when it was made: a reset from anywhere (Cmd+0 too) puts the drawing back.
+  const [moved, setMoved] = useState({ x: 0, y: 0, resets });
+  const pan = moved.resets === resets ? moved : { x: 0, y: 0 };
   const [grid, setGrid] = useState(true);
   const drag = useRef<{ readonly id: number; readonly x: number; readonly y: number; readonly panX: number; readonly panY: number } | null>(null);
-  const step = (direction: "in" | "out" | "reset") => {
-    setZoom((z) => canvasZoom(z, direction));
-    if (direction === "reset") setPan({ x: 0, y: 0 });
-  };
+  const step = (direction: ZoomDirection) => artifactZooms.step(zoomKey, direction, true);
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || (event.target as HTMLElement).closest("[data-artifact-canvas-controls]")) return;
     drag.current = { id: event.pointerId, x: event.clientX, y: event.clientY, panX: pan.x, panY: pan.y };
@@ -23,7 +22,7 @@ export function ArtifactCanvas({ label, children }: { readonly label: string; re
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const start = drag.current;
     if (!start || start.id !== event.pointerId) return;
-    setPan({ x: start.panX + event.clientX - start.x, y: start.panY + event.clientY - start.y });
+    setMoved({ x: start.panX + event.clientX - start.x, y: start.panY + event.clientY - start.y, resets });
   };
   const endDrag = (event: PointerEvent<HTMLDivElement>) => {
     if (drag.current?.id === event.pointerId) drag.current = null;
@@ -61,7 +60,9 @@ export function ArtifactCanvas({ label, children }: { readonly label: string; re
         <button type="button" data-artifact-zoom="out" aria-label={webT("artifacts.canvas.zoomOut")} onClick={() => step("out")}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true"><path d="M5 12h14" /></svg>
         </button>
-        <span className="artifact-canvas-level" data-artifact-zoom-level="" aria-live="polite">{percent}</span>
+        <button type="button" className="artifact-canvas-level" data-artifact-zoom-level="" aria-label={percent + ", " + webT("browser.preview.resetZoom")} onClick={() => step("reset")}>
+          <span aria-live="polite">{percent}</span>
+        </button>
         <button type="button" data-artifact-zoom="in" aria-label={webT("artifacts.canvas.zoomIn")} onClick={() => step("in")}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
         </button>

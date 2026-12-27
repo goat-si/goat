@@ -259,6 +259,10 @@ none. At most two rounds; round 2 only after a P0/P1; only P0/P1 block, P2/P3 al
 does here that the slice doesn't (v1 `file:line`). Host changes get a post-merge run on the other OS. Features split across
 lanes ship behind a switch until the last piece lands. Details: `docs/lanes/PART1.md` "Fast merge" items 4-7.
 
+**Replacement check (owner 2026-12-27).** When a change replaces or unifies something, every review and the lane's own
+completion gate confirm, and the PR body states, that the replaced symbol or component has **0 production consumers and is
+deleted**. A shadow replacement (below) is a P1 and blocks the merge.
+
 ### Landing speed (owner 2026-12-04)
 
 The landing desk lands every READY branch in one batch train (`scripts/lane-merge.sh --batch`) with one CI run on
@@ -343,6 +347,19 @@ can leave the app deleted. Rules for every lane, reviewer and subagent:
 New domain features start in pure-logic crates, with host and app integration at the boundary.
 Done means the capability is reachable through the packaged app and live host, with zero built-but-unwired stubs. Every capability flag has a host-handler test. Keep all three seam suites and `pnpm check:ratchets` green. Do not introduce new god files (multi-thousand-line monoliths); keep new modules cohesive, and do not mechanically split existing ~1,000-line files just to lower line-count ratchets. Default runtime mode stays **`full-access`** across every engine (`docs/DECISIONS.md`).
 
+- **Swap-and-Delete: a replacement means the wiring moves and the old code goes (owner 2026-12-27).** A new component,
+  hook, service or module that replaces or unifies an existing one lands together with both halves, in the same PR: every
+  call site on the real screens and production entry points moves to the new one, and the old implementation, its
+  duplicates and its tests are deleted. No parallel leftovers.
+  - A **shadow replacement** counts as not implemented and is a reason to reject the PR: the new part is called only by its
+    tests, an export exists only for tests, or the old code stays behind although nothing shipped calls it.
+  - Before deleting an unused part, check whether the shipped code lost something it did: a state nobody sets any more, or a
+    translated or safer version that was never wired in. Then wire it; do not delete it. Tests that also cover shipped code
+    move to the shipped module.
+  - Work split across PRs ships behind a switch, and the PR that removes the switch deletes the old path.
+  - Enforced for TypeScript by `ts-unreached-modules` in `scripts/audit-unwired-seams.ts` (part of `pnpm check:ratchets`): it
+    follows imports from the shipped entry points, so a use in a test does not count. Its baseline only goes down. For
+    Rust, Swift and Kotlin the review check above applies.
 - **Client parity pairs:** a file that starts with `// Parity-Pair: <path>` has a counterpart in the other client core (`packages/goat2-client` in TypeScript, `crates/goat2-client-core` in Rust). Change it only together with a review of that counterpart and their shared golden vector in the same PR.
 - The pairs, their vectors and every intended difference are in `scripts/client-parity-pairs.json`; `pnpm check:parity` checks the markers and that a test on each side reads the vectors. `pnpm --filter @goat2/client test` and `cargo test -p goat2-client-core` replay them; CI runs the Rust replay only with the `ci:rust-test` label.
 

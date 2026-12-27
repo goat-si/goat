@@ -1,16 +1,11 @@
 import type { FleetMachine, FleetMachineWork } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
 import {
-  COUNTER_LIVE_MS,
-  COUNTER_RECENT_MS,
-  aggregateFleetCounts,
   applyMachineCounterUpdate,
-  counterFreshness,
   createMachineCounterStore,
   hostCountedRemoteMachines,
   machineCountsOfWork,
   orderFleetMachines,
-  resolveAuthoritativeMachineCounts,
   type MachineCounterEntry,
   type MachineThreadCounts,
 } from "./fleetCounters.ts";
@@ -92,63 +87,6 @@ describe("applyMachineCounterUpdate", () => {
     ];
     for (const counts of updates) held = applyMachineCounterUpdate(held, entry(counts));
     expect(held?.counts).toEqual({ running: 0, attention: 3, storeEpoch: "e", counterSeq: 2 });
-  });
-});
-
-describe("counterFreshness", () => {
-  it("is live up to 5 s, recent up to 60 s, then stale", () => {
-    const e = entry({ running: 0, attention: 0 }, 1_000);
-    expect(counterFreshness(e, 1_000)).toBe("live");
-    expect(counterFreshness(e, 1_000 + COUNTER_LIVE_MS)).toBe("live");
-    expect(counterFreshness(e, 1_001 + COUNTER_LIVE_MS)).toBe("recent");
-    expect(counterFreshness(e, 1_000 + COUNTER_RECENT_MS)).toBe("recent");
-    expect(counterFreshness(e, 1_001 + COUNTER_RECENT_MS)).toBe("stale");
-  });
-
-  it("is stale for an offline machine however new its update", () => {
-    expect(counterFreshness(entry({ running: 1, attention: 0 }, 1_000, true), 1_000)).toBe("stale");
-  });
-});
-
-describe("resolveAuthoritativeMachineCounts", () => {
-  it("uses the host's counts whatever the loaded cards say", () => {
-    const host = entry({ running: 0, attention: 0, counterSeq: 2 });
-    expect(resolveAuthoritativeMachineCounts(host, { running: 4, attention: 2 })).toEqual({
-      counts: host.counts,
-      source: "host",
-    });
-    const busy = entry({ running: 2, attention: 1 });
-    expect(resolveAuthoritativeMachineCounts(busy, { running: 0, attention: 0 }).counts).toBe(busy.counts);
-  });
-
-  it("falls back to loaded counts only for a host that reports none", () => {
-    const loaded = { running: 1, attention: 1 };
-    expect(resolveAuthoritativeMachineCounts(undefined, loaded)).toEqual({ counts: loaded, source: "loaded" });
-  });
-});
-
-describe("aggregateFleetCounts", () => {
-  it("sums live and recent machines and counts stale ones apart", () => {
-    const now = 100_000;
-    const aggregate = aggregateFleetCounts(
-      [
-        entry({ running: 2, attention: 1, completed: 4, completedUnread: 1 }, now - 1_000),
-        entry({ running: 1, attention: 0 }, now - 30_000),
-        entry({ running: 7, attention: 7, completed: 7 }, now - 61_000),
-        entry({ running: 5, attention: 5, completedUnread: 5 }, now, true),
-      ],
-      now,
-    );
-    expect(aggregate).toEqual({ running: 3, attention: 1, completed: 4, completedUnread: 1, staleMachines: 2 });
-  });
-
-  it("omits completed counts when no current machine reports them", () => {
-    expect(aggregateFleetCounts([entry({ running: 1, attention: 0 }, 0)], 0)).toEqual({
-      running: 1,
-      attention: 0,
-      staleMachines: 0,
-    });
-    expect(aggregateFleetCounts([], 0)).toEqual({ running: 0, attention: 0, staleMachines: 0 });
   });
 });
 

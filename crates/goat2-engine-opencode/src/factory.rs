@@ -287,6 +287,7 @@ pub(crate) fn error_probe(
             uses_gemini_api: None,
             uses_stored_gemini_key: None,
         },
+        provider_sources: None,
         models: Vec::new(),
         slash_commands: None,
         skills: None,

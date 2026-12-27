@@ -315,6 +315,10 @@ mod tests {
             keep_awake_display: true,
             vault_fence_enabled: true,
             artifact_storage_limit_gib: 20,
+            project_server_idle_minutes: 45,
+            project_server_max_per_project: 2,
+            project_server_max_global: 5,
+            project_server_memory_cap_mib: 1024,
             // Left out of the JSON while off and empty (their defaults).
             hub_standby_replication: true,
             hub_standby_machines: vec!["m2".to_owned()],

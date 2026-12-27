@@ -11,7 +11,7 @@ import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
 import { AccountSection } from "./AccountSection.tsx";
 import { API_KEY_DRIVERS, API_KEY_METHOD, duplicateAccountOf } from "./accountChanges.ts";
 import { currentEntries, holdAccountId, isAccountIdHeld } from "./accountRequests.ts";
-import { newId } from "../host/client.ts";
+import { newId } from "@goat2/client";
 import { useAction, useProviderCall, useProviderEntries, useProviderPort, useProvidersMachine } from "./context.tsx";
 import { ProviderRefusedError } from "./hostProviderPort.ts";
 import { isProbeChecking, nextInstanceId, title, titleParts } from "./view.ts";

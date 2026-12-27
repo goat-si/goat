@@ -93,6 +93,31 @@ pub(super) fn rebuild_vectors_unlocked(
     result
 }
 
+/// An incremental build for the background tasks, on the blocking pool. A failed build turns the status to
+/// the Exact + FTS5 fallback there too, because that waits for the embedder.
+pub(super) async fn sync_vectors_in_background(
+    store: Arc<Mutex<MemoryStore>>,
+    mm: Arc<BekkoModelManager>,
+    cancel: Arc<AtomicBool>,
+    after: &'static str,
+) -> Option<VectorRebuildOutcome> {
+    let built = tokio::task::spawn_blocking(move || {
+        rebuild_vectors_unlocked(&store, &mm, &cancel, true)
+            .inspect_err(|err| mm.record_semantic_failure(err))
+    })
+    .await;
+    match built {
+        Ok(Ok(outcome)) => return Some(outcome),
+        Ok(Err(err)) => {
+            tracing::warn!(target: "goat2_host_memory::memory::service", after, %err, "semantic index sync failed; using Exact+FTS5 fallback");
+        }
+        Err(err) => {
+            tracing::warn!(target: "goat2_host_memory::memory::service", after, %err, "semantic index sync worker failed");
+        }
+    }
+    None
+}
+
 fn build_pass(
     store: &Arc<Mutex<MemoryStore>>,
     mm: &Arc<BekkoModelManager>,

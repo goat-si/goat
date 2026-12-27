@@ -33,6 +33,8 @@ goat2-host-secrets.workspace = true
 # offload_thread: the planner and what makes a thread movable.
 goat2-host-service.workspace = true
 goat2-host-terminal.workspace = true
+# The servers of projects (server.*).
+goat2-host-projects.workspace = true
 goat2-host-worktree.workspace = true
 goat2-host-mcp-catalog.workspace = true
 goat2-host-ports.workspace = true

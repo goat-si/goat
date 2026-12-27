@@ -197,6 +197,21 @@ impl AcpFlavor for RegistryAgentFlavor {
         }
     }
     fn model_write(&self, selection: &ModelSelection, setup: &SessionSetup) -> ModelWrite {
+        let extra = |owned: &[&str]| {
+            crate::agents::antigravity::selection_option_writes(
+                selection,
+                &setup.config_options,
+                owned,
+            )
+        };
+        let with_extra = |base: ModelWrite, owned: &[&str]| {
+            let options = extra(owned);
+            if options.is_empty() {
+                base
+            } else {
+                ModelWrite::Sequence(vec![base, ModelWrite::ConfigOptions(options)])
+            }
+        };
         if self.kind() == AgentKind::Omp
             && let Some(thinking) = selection
                 .options
@@ -209,15 +224,23 @@ impl AcpFlavor for RegistryAgentFlavor {
                 })
         {
             // v1 adapter.ts:6076-6113: validate against the options returned by the model write.
-            return ModelWrite::Sequence(vec![
+            let mut steps = vec![
                 model_write_with_custom(selection, setup, &self.custom_models),
                 ModelWrite::ConfigOptions(vec![ConfigWrite::new("thinking", thinking).optional()]),
-            ]);
+            ];
+            let more = extra(&["model", "thinking"]);
+            if !more.is_empty() {
+                steps.push(ModelWrite::ConfigOptions(more));
+            }
+            return ModelWrite::Sequence(steps);
         }
         // v1 adapter.ts:347-348,6002: Copilot's reported default may not be its active model
         // (github/copilot-cli#5363), so the model is always written.
         if !self.is_copilot() || matches!(selection.model.trim(), "" | "default") {
-            return model_write_with_custom(selection, setup, &self.custom_models);
+            return with_extra(
+                model_write_with_custom(selection, setup, &self.custom_models),
+                &["model"],
+            );
         }
         let mut setup = setup.clone();
         for option in &mut setup.config_options {
@@ -225,7 +248,10 @@ impl AcpFlavor for RegistryAgentFlavor {
                 object.remove("currentValue");
             }
         }
-        model_write_with_custom(selection, &setup, &self.custom_models)
+        with_extra(
+            model_write_with_custom(selection, &setup, &self.custom_models),
+            &["model"],
+        )
     }
     fn writes_session_modes(&self) -> bool {
         true

@@ -256,6 +256,7 @@ impl Outcome {
             binary_path: self.binary_path,
             status: self.status,
             auth: self.auth,
+            provider_sources: None,
             models: self.models,
             catalog_freshness: live.then_some(goat2_contracts::CatalogFreshness::Live),
             catalog_fetched_at: live.then(|| checked_at.clone()),

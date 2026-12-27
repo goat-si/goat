@@ -11,10 +11,6 @@ import { fleetMachineOnline } from "./fleetMachineState.ts";
  * latest summary wins.
  */
 
-/** A counter update at most this old is "live". */
-export const COUNTER_LIVE_MS = 5_000;
-/** A counter update at most this old is "recent"; anything older is "stale". */
-export const COUNTER_RECENT_MS = 60_000;
 
 export interface MachineThreadCounts {
   readonly running: number;
@@ -35,16 +31,6 @@ export interface MachineCounterEntry {
   /** Client clock time the update arrived. */
   readonly receivedAtMs: number;
   readonly offline: boolean;
-}
-
-export type CounterFreshness = "live" | "recent" | "stale";
-
-export function counterFreshness(entry: MachineCounterEntry, nowMs: number): CounterFreshness {
-  if (entry.offline) return "stale";
-  const age = nowMs - entry.receivedAtMs;
-  if (age <= COUNTER_LIVE_MS) return "live";
-  if (age <= COUNTER_RECENT_MS) return "recent";
-  return "stale";
 }
 
 /**
@@ -75,73 +61,9 @@ export function applyMachineCounterUpdate(
   return isCurrentCounterUpdate(prev.counts, next.counts) ? next : prev;
 }
 
-export type MachineCountsSource = "host" | "loaded";
-
-export interface ResolvedMachineCounts {
-  readonly counts: MachineThreadCounts;
-  readonly source: MachineCountsSource;
-}
-
-/**
- * The counts a client shows for one machine: the host's when it reports them (the single source of truth, whatever
- * cards are loaded), and the counts derived from loaded cards only for a host that reports none (a host before the
- * fleet summary carried work, or the local environment before its first status).
- */
-export function resolveAuthoritativeMachineCounts(
-  entry: Pick<MachineCounterEntry, "counts"> | undefined,
-  fallbackLoadedCounts: MachineThreadCounts,
-): ResolvedMachineCounts {
-  return entry === undefined
-    ? { counts: fallbackLoadedCounts, source: "loaded" }
-    : { counts: entry.counts, source: "host" };
-}
-
-export interface FleetCounterAggregate {
-  readonly running: number;
-  readonly attention: number;
-  /** Sum over the non-stale machines that report it; omitted when none does. */
-  readonly completed?: number;
-  readonly completedUnread?: number;
-  /** Machines left out of the sums because they are offline or their last update is older than `COUNTER_RECENT_MS`. */
-  readonly staleMachines: number;
-}
-
-/** Fleet totals over live and recent machines; stale machines are counted apart, never summed in. */
-export function aggregateFleetCounts(
-  entries: Iterable<MachineCounterEntry>,
-  nowMs: number,
-): FleetCounterAggregate {
-  let running = 0;
-  let attention = 0;
-  let completed: number | undefined;
-  let completedUnread: number | undefined;
-  let staleMachines = 0;
-  for (const entry of entries) {
-    if (counterFreshness(entry, nowMs) === "stale") {
-      staleMachines += 1;
-      continue;
-    }
-    running += entry.counts.running;
-    attention += entry.counts.attention;
-    if (entry.counts.completed !== undefined) completed = (completed ?? 0) + entry.counts.completed;
-    if (entry.counts.completedUnread !== undefined) {
-      completedUnread = (completedUnread ?? 0) + entry.counts.completedUnread;
-    }
-  }
-  return {
-    running,
-    attention,
-    ...(completed !== undefined ? { completed } : {}),
-    ...(completedUnread !== undefined ? { completedUnread } : {}),
-    staleMachines,
-  };
-}
-
 function countField(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
-
-export type MachineCounterFields = Omit<MachineThreadCounts, "running" | "attention">;
 
 /**
  * Reads the host's authoritative `ThreadCounters` (#4495) from `source.counters`, the field `FleetMachineWork` and
@@ -173,17 +95,6 @@ export function threadCountersOf(source: object): ThreadCounters | undefined {
     return undefined;
   }
   return { storeEpoch: c.storeEpoch, counterSeq, running, attention, completed, completedUnread, failed, total };
-}
-
-/**
- * The Plane ① fields (completed, completedUnread, failed, total, storeEpoch, counterSeq) of the `ThreadCounters` a host
- * sends in `counters` on a fleet summary or `FleetMachineWork`; none for a host that sends no valid counters.
- */
-export function machineCounterFields(source: object): MachineCounterFields {
-  const counters = threadCountersOf(source);
-  if (counters === undefined) return {};
-  const { running: _running, attention: _attention, ...fields } = counters;
-  return fields;
 }
 
 /**

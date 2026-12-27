@@ -13,46 +13,11 @@ import {
   type ThreadEnvMode,
   type WorktreeCleanupRules,
 } from "@goat2/contracts";
-import { readCustomModelEntries } from "./model.ts";
-import { normalizeProjectPathForComparison } from "./path.ts";
-import { fallbackTextGenerationModelSelection } from "./serverSettings.ts";
+import { readCustomModelEntries } from "@goat2/client/runtime/shared/model";
+import { normalizeProjectPathForComparison } from "@goat2/client/path";
+import { fallbackTextGenerationModelSelection } from "@goat2/client/runtime/shared/serverSettingsTextGeneration";
 
 export type ProjectSettingSource = "environment" | "project" | "t3.json";
-
-/**
- * Whether a provider instance the host reports can be used in a project.
- *
- * Without hostProviderEnablement (GOAT 1 servers) this is exactly the settings rule
- * (resolveProjectProviderInstanceEnabled): a GOAT 1 snapshot's enabled bit can be true for an
- * instance only one project enables, so it must not decide here.
- *
- * With it (a GOAT 2 host: its instances live outside the settings snapshot, which reaches the phone
- * empty, and the desktop decides from the host's provider entries) a project override still wins,
- * an instance configured in settings.providerInstances follows its settings, and any other instance
- * follows the host's own provider.enabled instead of the default-slot rule, which would leave only
- * codex and claudeAgent.
- */
-export function resolveHostProviderEnabledForProject(
-  settings: Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides"> | null | undefined,
-  projectId: ProjectId | null,
-  provider: { readonly instanceId: ModelSelection["instanceId"]; readonly enabled: boolean },
-  hostProviderEnablement: boolean,
-): boolean {
-  if (!settings) return provider.enabled;
-  if (!hostProviderEnablement) {
-    return resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId);
-  }
-  const override =
-    projectId === null
-      ? undefined
-      : settings.projectSettingsOverrides[projectId]?.providerInstances?.[provider.instanceId]
-          ?.enabled;
-  if (override !== undefined) return override;
-  if (Object.hasOwn(settings.providerInstances, provider.instanceId)) {
-    return resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId);
-  }
-  return provider.enabled;
-}
 
 export type ProjectSettingSources = Readonly<
   Record<ProjectScopedServerSettingKey, ProjectSettingSource>
@@ -239,13 +204,6 @@ export function resolveNewThreadEnvMode(input: {
     folder.length > prefix.length &&
     !folder.slice(prefix.length).includes(separator);
   return isNewProjectFolder ? "local" : configured;
-}
-
-export function resolveSendEnvMode(input: {
-  readonly requestedEnvMode: ThreadEnvMode;
-  readonly isGitRepo: boolean;
-}): ThreadEnvMode {
-  return input.isGitRepo ? input.requestedEnvMode : "local";
 }
 
 export function clearProjectSettingsOverrides(

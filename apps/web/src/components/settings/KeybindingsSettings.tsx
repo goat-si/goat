@@ -36,7 +36,7 @@ import {
 import {
   mergeWithDefaultKeybindings,
   parseKeybindingWhenExpression,
-} from "@goat2/shared/keybindings";
+} from "@goat2/client/runtime/shared/keybindings";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,

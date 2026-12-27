@@ -79,4 +79,6 @@ export const IPC_CHANNELS = Object.freeze({
   UPDATE_SET_INSTALL_POLICY: "goat2:update-set-install-policy",
   UPDATE_STATE: "goat2:update-state",
   VOICE_STEALTH_CLIPBOARD_WRITE: "goat2:voice-stealth-clipboard-write",
+  ZOOM_REQUEST: "goat2:zoom-request",
+  ZOOM_WINDOW: "goat2:zoom-window",
 } as const);

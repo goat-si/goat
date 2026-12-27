@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { HostClient, HostSnapshot } from "../../host/client.ts";
+import type { HostClient } from "../../host/client.ts";
+import type { HostSnapshot } from "@goat2/client";
 import { createTurnMemoryViewScheduler, turnMemoryKey, type TurnMemoryKey } from "./turnMemoryViewScheduler.ts";
 
 function fixture() {

@@ -16,6 +16,7 @@ pub mod antigravity_sign_in;
 pub mod antigravity_subagent;
 pub mod antigravity_transcript;
 pub mod antigravity_user_files;
+pub mod aside;
 pub mod fx;
 pub mod fx_skills;
 pub mod grok;

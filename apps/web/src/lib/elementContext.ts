@@ -1,8 +1,4 @@
-import type {
-  PickedElementPayload,
-  PickedElementStackFrame,
-  PreviewAnnotationPayload,
-} from "@goat2/contracts";
+import type { PickedElementPayload, PickedElementStackFrame } from "@goat2/contracts";
 
 const ELEMENT_CONTEXT_HTML_PREVIEW_LIMIT = 4000;
 const ELEMENT_CONTEXT_STYLES_LIMIT = 4000;
@@ -60,30 +56,5 @@ export function normalizeElementContextSelection(
         }
       : null,
     styles: truncateString(normalizeText(raw.styles), ELEMENT_CONTEXT_STYLES_LIMIT),
-  };
-}
-
-export function elementContextToPreviewAnnotation(
-  element: ElementContextSelection,
-  id: string,
-  pickedAt: string,
-): PreviewAnnotationPayload {
-  return {
-    id,
-    pageUrl: element.pageUrl,
-    pageTitle: element.pageTitle,
-    comment: "",
-    elements: [
-      {
-        id,
-        element: { ...element, stack: [], pickedAt },
-        rect: { x: 0, y: 0, width: 0, height: 0 },
-      },
-    ],
-    regions: [],
-    strokes: [],
-    styleChanges: [],
-    screenshot: null,
-    createdAt: pickedAt,
   };
 }

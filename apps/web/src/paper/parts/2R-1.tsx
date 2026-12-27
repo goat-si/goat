@@ -344,7 +344,7 @@ export function RailSettings({ button }: { button: El }) {
 /** 2R-1 0.0.1.1.0 */
 export function Sidebar({ children }: { children: ReactNode }) {
   return (
-    <div data-sidebar="" style={{ backgroundColor: 'var(--surface-sidebar)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', minWidth: '0px', overflow: 'clip', paddingInline: '8px', paddingTop: '6px', width: '256px' }}>
+    <div data-sidebar="" data-slot="sidebar" style={{ backgroundColor: 'var(--surface-sidebar)', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', flexShrink: '0', minWidth: '0px', overflow: 'clip', paddingInline: '8px', paddingTop: '6px', width: '256px' }}>
       {children}
     </div>
   );

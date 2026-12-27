@@ -1,19 +1,12 @@
 import type { AssetResource, ProjectReadFileError, ScopedThreadRef } from "@goat2/contracts";
 import { formatWorkspaceFileReadError } from "../../files/fileReadError";
 import { mediaFileReference } from "@goat2/client/runtime/mediaReference";
-import { isAbsolutePath, isHostPath, workspaceRelativeFilePath } from "@goat2/shared/path";
+import { isHostPath, workspaceRelativeFilePath } from "@goat2/client/path";
 import type { useWebT } from "../../i18n/index.ts";
 
 export function resolveFilePreviewPath(path: string | null, cwd: string): string | null {
   if (path === null) return null;
   return path === "." || workspaceRelativeFilePath(path, cwd) === "." ? null : path;
-}
-
-/** Outside folders become the tree root; workspace folders are revealed in the project tree. */
-export function resolveFileExplorerTarget(cwd: string, path: string | null, isDirectory: boolean) {
-  return path !== null && isDirectory && isAbsolutePath(path)
-    ? { cwd: path, selectedPath: null }
-    : { cwd, selectedPath: path };
 }
 
 export const isMarkdownPreviewFile = (path: string): boolean =>

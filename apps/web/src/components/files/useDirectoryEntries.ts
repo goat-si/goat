@@ -27,7 +27,7 @@ import { hasParentDirSegment } from "../../files/filesBrowseRoot.ts";
 import { useEffect, useRef, useState } from "react";
 
 import { useCardsSelector, useClient, useHostSelector } from "../../host/HostProvider.tsx";
-import type { WorkspaceWatchFrame } from "../../host/client.ts";
+import type { WorkspaceWatchFrame } from "@goat2/client";
 import { findThreadCard, threadKeyParts } from "../../host/threadIdentity.ts";
 import { useLatestRef, useStableCallback } from "../../lib/useLatest.ts";
 import { readExpandedDirectories } from "./fileTreeExpansion";

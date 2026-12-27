@@ -186,7 +186,7 @@ export function readHtmlRenderLinkRequest(
 
 /**
  * Canonical prototype-hardened frame-side link guard snippet embedded in both the shared Visualize
- * bootstrap (`@goat2/shared/htmlRender`) and the Live Visual shell (`liveVisualShell.ts`).
+ * bootstrap (`@goat2/client/runtime/shared/htmlRender`) and the Live Visual shell (`liveVisualShell.ts`).
  * Uses zero `RegExp.prototype` calls, captures all `URL`/`Event`/`MouseEvent`/`Element`/`String`
  * primordials at bootstrap init, snapshots initial frame origins before widget script runs, and
  * guards `isLinkElement` against non-`Element` nodes in `composedPath()`.

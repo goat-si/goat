@@ -6,25 +6,13 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { IME_ESCAPE_SHAPES, imeEscape, plainEscape } from "../test/imeKeyEvents.ts";
-import {
-  ActiveRunQuitDialog,
-  FIRST_CLOSE_NOTICE_DISMISSED_KEY,
-  FirstCloseResidencyNotice,
-  HomeAdmissionCard,
-  HomeOfflineDockPrompt,
-  MENU_BAR_RESIDENCY_STORAGE_KEY,
-  OnboardingFlow,
-  OnboardingHomeChoice,
-  OnboardingJoinPeer,
-  OnboardingSasVerify,
-  formatSasCode,
-  readFirstCloseNoticeDismissed,
-  readMenuBarResidencyEnabled,
-  resetResidencyPreferences,
-  writeFirstCloseNoticeDismissed,
-  writeMenuBarResidencyEnabled,
-  type DiscoveredPeer,
-} from "./index.ts";
+import { ActiveRunQuitDialog, FirstCloseResidencyNotice } from "./MenuBarResidencyPrompts.tsx";
+import { FIRST_CLOSE_NOTICE_DISMISSED_KEY, MENU_BAR_RESIDENCY_STORAGE_KEY, readFirstCloseNoticeDismissed, readMenuBarResidencyEnabled, resetResidencyPreferences, writeFirstCloseNoticeDismissed, writeMenuBarResidencyEnabled } from "./residencyStore.ts";
+import { HomeAdmissionCard } from "./HomeAdmissionCard.tsx";
+import { HomeOfflineDockPrompt } from "./HomeOfflineDockPrompt.tsx";
+import { OnboardingJoinPeer, type DiscoveredPeer } from "./OnboardingJoinPeer.tsx";
+import { OnboardingSasVerify } from "./OnboardingSasVerify.tsx";
+import { formatSasCode } from "./onboardingStyles.ts";
 import {
   isMenuBarResidencySupported,
   setMenuBarResidencyEnabled,
@@ -150,78 +138,14 @@ describe("residencyStore & formatSasCode", () => {
   });
 });
 
-describe("J1 OnboardingHomeChoice", () => {
-  it("renders menu-bar residency ON by default, mirrors store changes, and dispatches Home/Join actions", () => {
-    const onChooseHome = vi.fn();
-    const onChooseJoin = vi.fn();
-    const { container } = mount(
-      <OnboardingHomeChoice
-        stepCurrent={1}
-        stepTotal={3}
-        onChooseHome={onChooseHome}
-        onChooseJoin={onChooseJoin}
-      />,
-    );
-
-    expect(container.textContent).toContain("Make this Mac your Home");
-    expect(container.textContent).toContain("Step 1 of 3");
-
-    const toggle = requireEl<HTMLButtonElement>(
-      container,
-      'button[role="switch"][data-onboarding-residency-switch="true"]',
-    );
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
-
-    act(() => {
-      toggle.click();
-    });
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    expect(readMenuBarResidencyEnabled()).toBe(false);
-
-    const homeBtn = requireEl<HTMLButtonElement>(
-      container,
-      'button[data-onboarding-action="choose-home"]',
-    );
-    act(() => {
-      homeBtn.click();
-    });
-    expect(onChooseHome).toHaveBeenCalledWith(false);
-
-    const joinBtn = requireEl<HTMLButtonElement>(
-      container,
-      'button[data-onboarding-action="choose-join"]',
-    );
-    act(() => {
-      joinBtn.click();
-    });
-    expect(onChooseJoin).toHaveBeenCalledTimes(1);
-  });
-
-  it("renders Korean localization via useWebT", () => {
-    setWebLocaleForTest("ko");
-    const { container } = mount(
-      <OnboardingHomeChoice onChooseHome={() => {}} onChooseJoin={() => {}} />,
-    );
-    expect(container.textContent).toContain("이 Mac을 홈으로 설정");
-    expect(container.textContent).toContain("다른 기기로 참여");
-    expect(container.textContent).toContain("메뉴 막대에서 GOAT 계속 실행");
-  });
-
+describe("onboarding copy", () => {
   it("names the system tray on Windows and Linux instead of the macOS menu bar (P2-I18N-01)", () => {
-    for (const [platform, noun] of [["win32", "PC"], ["linux", "computer"]] as const) {
+    for (const platform of ["win32", "linux"]) {
       (window as { goat2Desktop?: unknown }).goat2Desktop = { platform };
-      const { container } = mount(<OnboardingHomeChoice onChooseHome={() => {}} onChooseJoin={() => {}} />);
-      expect(container.textContent).toContain("Make this " + noun + " your Home");
-      expect(container.textContent).toContain("Keep GOAT running in the system tray");
-      expect(container.textContent).toContain("Closing the window hides GOAT to the system tray");
-      expect(container.textContent).not.toContain("menu bar");
       const notice = mount(<FirstCloseResidencyNotice ignorePersistedDismissal />).container;
       expect(notice.textContent).toContain("GOAT is still running in the system tray");
+      expect(notice.textContent).not.toContain("menu bar");
     }
-    setWebLocaleForTest("ko");
-    const { container } = mount(<OnboardingHomeChoice onChooseHome={() => {}} onChooseJoin={() => {}} />);
-    expect(container.textContent).toContain("시스템 트레이에서 GOAT 계속 실행");
-    expect(container.textContent).not.toContain("메뉴 막대");
   });
 
   it("keeps onboarding Korean in one polite register: ~해요, never ~습니다 (P2-I18N)", () => {
@@ -596,66 +520,6 @@ describe("MenuBarResidencyPrompts", () => {
       />,
     );
     expect(container.textContent).toContain("Active runs may stop");
-  });
-});
-
-describe("OnboardingFlow J1 -> J2 -> J3 orchestrator", () => {
-  it("navigates forward and back across J1, J2, and J3 with step indicators", () => {
-    const peers: ReadonlyArray<DiscoveredPeer> = [
-      { id: "home-1", name: "studio-a", source: "lan", online: true, platform: "macOS" },
-    ];
-    const onConnectPeer = vi.fn();
-    const onConfirmSas = vi.fn();
-    const onMismatchSas = vi.fn();
-
-    const { container } = mount(
-      <OnboardingFlow
-        peers={peers}
-        sasChallenge={{ peerName: "studio-a", sasCode: "551290" }}
-        onChooseHome={() => {}}
-        onConnectPeer={onConnectPeer}
-        onConfirmSas={onConfirmSas}
-        onMismatchSas={onMismatchSas}
-      />,
-    );
-
-    expect(container.querySelector('[data-onboarding-step="j1"]')).not.toBeNull();
-    expect(container.textContent).toContain("Step 1 of 3");
-
-    act(() => {
-      requireEl<HTMLButtonElement>(
-        container,
-        'button[data-onboarding-action="choose-join"]',
-      ).click();
-    });
-    expect(container.querySelector('[data-onboarding-step="j2"]')).not.toBeNull();
-    expect(container.textContent).toContain("Step 2 of 3");
-
-    act(() => {
-      requireEl<HTMLButtonElement>(container, 'button[data-peer-connect="home-1"]').click();
-    });
-    expect(onConnectPeer).toHaveBeenCalledWith(peers[0]);
-    expect(container.querySelector('[data-onboarding-step="j3"]')).not.toBeNull();
-    expect(container.textContent).toContain("Step 3 of 3");
-    expect(
-      requireEl<HTMLElement>(container, '[data-onboarding-sas-code="true"]').textContent,
-    ).toBe("551 290");
-
-    // Mismatch returns to J2
-    act(() => {
-      requireEl<HTMLButtonElement>(
-        container,
-        'button[data-onboarding-action="sas-mismatch"]',
-      ).click();
-    });
-    expect(onMismatchSas).toHaveBeenCalledTimes(1);
-    expect(container.querySelector('[data-onboarding-step="j2"]')).not.toBeNull();
-
-    // Back from J2 returns to J1
-    act(() => {
-      requireEl<HTMLButtonElement>(container, 'button[data-onboarding-action="back"]').click();
-    });
-    expect(container.querySelector('[data-onboarding-step="j1"]')).not.toBeNull();
   });
 });
 

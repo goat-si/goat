@@ -286,7 +286,7 @@ pub(super) async fn panel_stream_connection(
                         // ui_remote_panels.preview/1: a person on another machine watches one of this
                         // machine's threads' browser or computer-use live view. Same hub, slot and
                         // gate as the local UI socket; the writer drops/cancels any JPEG the gate closed on.
-                        Ok(ClientFrame::SubscribePreviewFrames { sub_id, thread_id, machine: None, surface, tab_id, bundle_id, target, max_width, frame_interval_ms }) => {
+                        Ok(ClientFrame::SubscribePreviewFrames { sub_id, thread_id, machine: None, surface, tab_id, bundle_id, target, max_width, frame_interval_ms, frame_cap }) => {
                             if !panel_peer_allowed(&app, &peer, &device_id) {
                                 error(&tx, Some(sub_id), None, "not_allowed", "Peer is not permitted to access thread panels on this machine");
                                 continue;
@@ -334,7 +334,7 @@ pub(super) async fn panel_stream_connection(
                                 surface.unwrap_or(goat2_contracts::PreviewFrameSurface::Desktop);
                             let sub_tid = thread_id.clone();
                             if let Some(sub) = crate::ws::subscribe_preview_frames(
-                                &app.host, &tx, sub_id.clone(), thread_id, surface, tab_id, bundle_id, target, max_width, frame_interval_ms,
+                                &app.host, &tx, sub_id.clone(), thread_id, surface, tab_id, bundle_id, target, max_width, frame_interval_ms, frame_cap,
                             ) {
                                 // Ends when this member loses thread control, like the other panel streams.
                                 subs.insert(sub_id.clone(), (sub, PeerCapability::ControlThreads));

@@ -1,6 +1,4 @@
 import { webT, useWebT } from "~/composer/webI18n";
-import { deriveProviderExtensionStatuses } from "@goat2/client/runtime/state/threadExecution";
-import type { ThreadStructure } from "@goat2/client/runtime/state/models";
 import type {
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderGoal,
@@ -40,23 +38,6 @@ import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 import { BackgroundWorkDetails } from "./BackgroundWorkDetails";
 import "../../i18n/groups/threadView.ts";
 import { goalText, pendingWorkText } from "../../timeline/threadStateText.ts";
-
-export function withPiExtensionStatus(
-  items: ComposerBannerStackItem[],
-  projection: ThreadStructure | null,
-): ComposerBannerStackItem[] {
-  const statuses = deriveProviderExtensionStatuses(projection);
-  if (statuses.length === 0) return items;
-  return [
-    ...items,
-    {
-      id: "pi-extension-status",
-      variant: "default",
-      icon: <span>▸</span>,
-      title: <output>{`Pi · ${statuses.map((status) => status.text).join(" · ")}`}</output>,
-    },
-  ];
-}
 
 /** Subagents waiting on the user, unless the parent is itself waiting on them. */
 export function childInputBannerItem(input: {

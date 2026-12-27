@@ -1,5 +1,3 @@
-export type { CdpSessionTransport, DetachReason, TabLifecycleHost } from "./transport.ts";
-export type { CryptoProvider, DnsResolver, FileProvider } from "./ports.ts";
 export {
   FIXED_PASSWORD_MASK,
   PASSWORD_VALUE_MASK,

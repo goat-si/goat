@@ -173,10 +173,6 @@ describe("Wave 3D Recessed Precision — Model Picker, Effort, Runtime Mode & Th
     expect(artifactCard).not.toContain("text-2xs");
 
     for (const rel of [
-      "components/chat/ModelListRow.tsx",
-      "components/chat/ModelPickerContent.tsx",
-      "components/chat/ModelPickerSidebar.tsx",
-      "components/chat/TraitsPicker.tsx",
       "components/chat/ThreadDetailsControl.tsx",
     ]) {
       const src = readWebSrc(rel);

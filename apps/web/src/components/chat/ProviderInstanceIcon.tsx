@@ -8,6 +8,7 @@ import {
 import { ProviderDriverKind } from "@goat2/contracts";
 import {
   ProviderGlyph,
+  asideIcon,
   cursorIcon,
   devinCloudIcon,
   fxIcon,
@@ -41,6 +42,7 @@ const PROVIDER_ICON_BY_PROVIDER: Partial<Record<ProviderDriverKind, Icon>> = {
 };
 
 const PROVIDER_DEF_BY_DRIVER: Readonly<Record<string, ProviderIcon>> = {
+  aside: asideIcon,
   pi: piIcon,
   opencode: opencodeIcon,
   grok: grokIcon,

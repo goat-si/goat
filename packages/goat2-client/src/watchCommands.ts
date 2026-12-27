@@ -12,6 +12,7 @@ import type {
   LiveViewRemoteState,
   MachineRef,
   PreviewFrameEvent,
+  PreviewFrameCap,
   PreviewFrameSurface,
   PullRequestDetail,
   PullRequestRef,
@@ -99,6 +100,8 @@ export interface PreviewFrameSubscribeInput {
   readonly target?: string;
   readonly maxWidth?: number;
   readonly frameIntervalMs?: number;
+  /** Browser frames wider than 960 px; an older host ignores it and keeps that limit. */
+  readonly frameCap?: PreviewFrameCap;
 }
 export interface PreviewFrameWatch extends PreviewFrameSubscribeInput, SubscriptionWatch {
   /** Set for a thread on another machine: subscribed there only while this host relays (remotePreview). */
@@ -240,6 +243,7 @@ const previewOptions = (input: PreviewFrameSubscribeInput) => ({
   ...(input.target !== undefined ? { target: input.target } : {}),
   ...(input.maxWidth !== undefined ? { maxWidth: input.maxWidth } : {}),
   ...(input.frameIntervalMs !== undefined ? { frameIntervalMs: input.frameIntervalMs } : {}),
+  ...(input.frameCap !== undefined ? { frameCap: input.frameCap } : {}),
 });
 /** A preview frame watch on the resolved thread: a thread on another machine is captured there and relayed. */
 export function createPreviewFrameWatch(

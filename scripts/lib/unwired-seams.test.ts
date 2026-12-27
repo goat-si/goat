@@ -17,7 +17,7 @@ import {
   auditBuiltinSkillCoreWiring,
   auditDeviceActionAndFrameParity,
   auditPhoneCommandWiring,
-  auditTsOrphanExportsAndStubs,
+  auditTsNotImplementedStubs,
   baselineFrom,
   evaluateSeams,
   macroPartVariants,
@@ -201,22 +201,9 @@ test("a peer-only host frame needs no shipped TS use but still needs production 
 
 // ---------- Seam D ----------
 
-test("ts-orphan-exports-and-stubs reports exports only tests use and not-implemented throws", () => {
-  const files = {
-    "apps/web/src/lib.ts": [
-      "export function used() {}",
-      "export function onlyTests() {}",
-      "export const selfUsed = 1;",
-      "const y = selfUsed;",
-      "export default function d() {}",
-      "export type Shape = { a: 1 };",
-      "export async function stub() { throw new Error(\"Thing is not implemented yet\"); }",
-    ].join("\n"),
-    "apps/web/src/main.ts": "import { used, stub } from \"./lib\";\nused();",
-    "apps/web/src/lib.test.ts": "import { onlyTests } from \"./lib\";\nonlyTests();",
-  };
-  assert.deepEqual(auditTsOrphanExportsAndStubs(repoOf(files)).sort(), [
-    "orphan:apps/web/src/lib.ts#onlyTests",
+test("ts-not-implemented-stubs reports not-implemented throws outside tests", () => {
+  const stub = "export async function stub() { throw new Error(\"Thing is not implemented yet\"); }";
+  assert.deepEqual(auditTsNotImplementedStubs(repoOf({ "apps/web/src/lib.ts": stub, "apps/web/src/lib.test.ts": stub })), [
     "stub:apps/web/src/lib.ts#Thing is not implemented yet",
   ]);
 });
@@ -237,7 +224,8 @@ const results = (items: string[]): SeamResult[] => [
   { id: "phone-command-wiring", items },
   { id: "builtin-skill-core-wiring", items: [] },
   { id: "device-action-and-frame-parity", items: [] },
-  { id: "ts-orphan-exports-and-stubs", items: [] },
+  { id: "ts-not-implemented-stubs", items: [] },
+  { id: "ts-unreached-modules", items: [] },
 ];
 
 test("the baseline fails a rise or a swapped-in item, reports a fall, and never rises on update", () => {
@@ -253,3 +241,18 @@ test("the baseline fails a rise or a swapped-in item, reports a fall, and never 
   assert.throws(() => updateBaseline(results(["prelude:B"]), baseline), /refusing to raise the baseline for phone-command-wiring \(1 -> 1, new: prelude:B\)/u);
 });
 
+test("unreached code that only moved file is not new, and each baseline item covers one move", () => {
+  const results = (items: string[]) => [{ id: "ts-unreached-modules" as const, items }];
+  const known = ["export:packages/shared/src/a.ts#dead", "file:packages/shared/src/old.ts"];
+  const baseline = baselineFrom(results(known), "abc");
+  const moved = ["export:packages/client/src/a.ts#dead", "file:packages/client/src/old.ts"];
+  const [evaluation] = evaluateSeams(results(moved), baseline);
+  assert.deepEqual([evaluation?.status, evaluation?.added, evaluation?.moved, evaluation?.removed], ["pass", [], moved, []]);
+  assert.deepEqual(updateBaseline(results(moved), baseline).seams["ts-unreached-modules"].items, moved);
+
+  const copied = [...known, "export:packages/client/src/a.ts#dead"];
+  assert.deepEqual(evaluateSeams(results(copied), baseline)[0]?.added, ["export:packages/client/src/a.ts#dead"]);
+  const renamed = ["export:packages/shared/src/a.ts#replacement", "file:packages/shared/src/old.ts"];
+  assert.equal(evaluateSeams(results(renamed), baseline)[0]?.status, "fail");
+  assert.throws(() => updateBaseline(results(renamed), baseline), /refusing to raise/u);
+});

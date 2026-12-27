@@ -12,6 +12,7 @@ import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.designsystem.components.GoatChannelKind
 import si.goat.mobile.designsystem.components.GoatGlyphRenderingMode
 import si.goat.mobile.designsystem.components.GoatProviderKind
+import si.goat.mobile.designsystem.components.GoatProviderVectorCatalog
 import si.goat.mobile.designsystem.components.GoatSvgPathCommand
 import si.goat.mobile.designsystem.components.GoatSvgPathParser
 import si.goat.mobile.features.threads.detail.ModelPickerProviderTab
@@ -69,7 +70,7 @@ class Wave7IProviderGlyphTest {
         mode = "Code",
     )
 
-    // --- 15 Provider Aliases & Vector Catalog ---
+    // --- 16 Provider Aliases & Vector Catalog ---
 
     @Test
     fun everyCoreProviderIdAndAliasResolvesToCanonicalKind() {
@@ -125,9 +126,11 @@ class Wave7IProviderGlyphTest {
             "devin" to GoatProviderKind.DEVIN,
             "devinCloud" to GoatProviderKind.DEVIN,
             "Devin Cloud" to GoatProviderKind.DEVIN,
+            "aside" to GoatProviderKind.ASIDE,
+            "Aside" to GoatProviderKind.ASIDE,
         )
 
-        assertEquals("all 15 canonical provider kinds must exist", 15, GoatProviderKind.entries.size)
+        assertEquals("all 16 canonical provider kinds must exist", 16, GoatProviderKind.entries.size)
         cases.forEach { (raw, expected) ->
             val resolved = GoatProviderKind.resolve(raw)
             assertEquals("Expected '$raw' to resolve to $expected", expected, resolved)
@@ -139,6 +142,19 @@ class Wave7IProviderGlyphTest {
         assertEquals(GoatProviderKind.CLAUDE, GoatProviderKind.resolve("", "claude-sonnet-4"))
         assertEquals(GoatProviderKind.GEMINI, GoatProviderKind.resolve("", "gemini-4-neon"))
         assertEquals(GoatProviderKind.GROK, GoatProviderKind.resolve("", "grok-4"))
+    }
+
+    @Test
+    fun asideProviderKindResolvesAndExposesOfficial138x138VectorAsset() {
+        assertEquals(GoatProviderKind.ASIDE, GoatProviderKind.resolve("aside"))
+        assertEquals("Aside", GoatProviderKind.ASIDE.displayName)
+        val asset = GoatProviderVectorCatalog.asset(GoatProviderKind.ASIDE)
+        assertEquals(0f, asset.viewBox.minX, 0f)
+        assertEquals(0f, asset.viewBox.minY, 0f)
+        assertEquals(138f, asset.viewBox.width, 0f)
+        assertEquals(138f, asset.viewBox.height, 0f)
+        assertTrue("Aside vector asset must define at least one layer", asset.layers.isNotEmpty())
+        assertTrue("Aside vector asset must parse cleanly: ${asset.parseIssues}", asset.parseIssues.isEmpty())
     }
 
     @Test

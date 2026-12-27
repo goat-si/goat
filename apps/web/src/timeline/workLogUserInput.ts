@@ -1,5 +1,5 @@
 import { describeUserInputResponder, type UserInputAttachmentAnswerPayload } from "@goat2/contracts";
-import { composerContextProviderTextForDisplay } from "@goat2/shared/composerContextReferences";
+import { composerContextProviderTextForDisplay } from "../lib/composerContext/composerContextReferences.ts";
 
 /** Additional history detail for recorded agent and client answers. */
 export function getQuestionAnswerAttribution(

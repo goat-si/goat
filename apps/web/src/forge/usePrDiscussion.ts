@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { webT } from "../i18n/index.ts";
-import { newId } from "../host/client.ts";
+import { newId } from "@goat2/client";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { keptStoreOf } from "../ui-state/keptText.ts";
 import { raise } from "../lib/raise.ts";

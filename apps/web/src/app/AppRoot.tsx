@@ -1,7 +1,7 @@
 // The app root: scene gating, the providers and app-wide mounts around the workspace.
 import { Suspense, useEffect, useState, type ReactNode } from "react";
 import { useClient, useHostSelector } from "../host/HostProvider.tsx";
-import type { StorageCleanupFeed } from "../host/client.ts";
+import type { StorageCleanupFeed } from "@goat2/client";
 import { type UiStore } from "../ui-state/uiState.ts";
 import { FaceGallery, type RenderFace } from "@goat2/bot-face";
 import { ThreadNotifications } from "../notifications/ThreadNotifications.tsx";

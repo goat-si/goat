@@ -14,6 +14,7 @@ import {
   sanitizeProviderCli,
   sanitizeProviderList,
   sanitizeProviderModel,
+  sanitizeProviderModelSource,
   sanitizeProviderSetup,
   sanitizeProviderSkill,
   sanitizeProviderSlashCommand,
@@ -107,6 +108,12 @@ export function sanitizeProviderEntry(raw: unknown): ServerProviderEntry | null 
   const models = Array.isArray(rawProbe.models)
     ? sanitizeProviderList(rawProbe.models, sanitizeProviderModel, dropped)
     : (dropped.push("models"), []);
+  const providerSources = optionalList(
+    rawProbe.providerSources,
+    "providerSources",
+    sanitizeProviderModelSource,
+    dropped,
+  );
   const slashCommands = optionalList(rawProbe.slashCommands, "slashCommands", sanitizeProviderSlashCommand, dropped);
   const skills = optionalList(rawProbe.skills, "skills", sanitizeProviderSkill, dropped);
   const catalogFreshness = sanitizeCatalogFreshness(rawProbe.catalogFreshness, dropped);
@@ -161,6 +168,7 @@ export function sanitizeProviderEntry(raw: unknown): ServerProviderEntry | null 
       status: rawProbe.status as ServerProviderEntry["probe"]["status"],
       auth,
       models,
+      ...(providerSources !== undefined ? { providerSources } : {}),
       ...(catalogFreshness !== undefined ? { catalogFreshness } : {}),
       ...(catalogFetchedAt !== undefined ? { catalogFetchedAt } : {}),
       ...(slashCommands !== undefined ? { slashCommands } : {}),

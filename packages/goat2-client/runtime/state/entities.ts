@@ -1,21 +1,5 @@
-import {
-  EnvironmentId,
-  ThreadId,
-  type ScopedProjectRef,
-  type ScopedThreadRef,
-} from "@goat2/contracts";
+import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
-
-export class InvalidScopedProjectKeyError extends Schema.TaggedError<InvalidScopedProjectKeyError>()(
-  "InvalidScopedProjectKeyError",
-  {
-    key: Schema.String,
-  },
-) {
-  override get message(): string {
-    return `Invalid scoped project atom key: ${JSON.stringify(this.key)}.`;
-  }
-}
 
 export class InvalidScopedThreadKeyError extends Schema.TaggedError<InvalidScopedThreadKeyError>()(
   "InvalidScopedThreadKeyError",
@@ -26,22 +10,6 @@ export class InvalidScopedThreadKeyError extends Schema.TaggedError<InvalidScope
   override get message(): string {
     return `Invalid scoped thread atom key: ${JSON.stringify(this.key)}.`;
   }
-}
-
-export class InvalidScopedProjectRefCollectionKeyError extends Schema.TaggedError<InvalidScopedProjectRefCollectionKeyError>()(
-  "InvalidScopedProjectRefCollectionKeyError",
-  {
-    key: Schema.String,
-    cause: Schema.Defect(),
-  },
-) {
-  override get message(): string {
-    return `Invalid scoped project reference collection atom key: ${JSON.stringify(this.key)}.`;
-  }
-}
-
-export function projectKey(ref: ScopedProjectRef): string {
-  return `${ref.environmentId}\u0000${ref.projectId}`;
 }
 
 export function threadKey(ref: ScopedThreadRef): string {

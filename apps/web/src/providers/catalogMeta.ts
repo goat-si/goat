@@ -13,6 +13,7 @@ export const DRIVERS: Readonly<Record<string, DriverMeta>> = {
   grok: { label: "Grok", get blurb() { return webT("providers.driver.grok.blurb"); } },
   fx: { label: "fx", get blurb() { return webT("providers.driver.fx.blurb"); } },
   antigravity: { label: "Antigravity", get blurb() { return webT("providers.driver.antigravity.blurb"); } },
+  aside: { label: "Aside", get blurb() { return webT("providers.driver.aside.blurb"); } },
   opencode: { label: "OpenCode", get blurb() { return webT("providers.driver.opencode.blurb"); } },
   cursor: { label: "Cursor", get blurb() { return webT("providers.driver.cursor.blurb"); }, cloud: "cursorCloud" },
   muse: { label: "Muse Code", get blurb() { return webT("providers.driver.muse.blurb"); } },

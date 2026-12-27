@@ -14,11 +14,8 @@ import { GitBranchPrRow } from "./V1GitActionControlsParts.tsx";
 import { V1PullRequestDetailMenu } from "./V1PullRequestDetailHeader.tsx";
 import { openExternalUrl } from "../surfaces.ts";
 import { ensureLocalApi } from "../localApi.ts";
+import { openProviderAuthUrl } from "../providers/ProviderRemoteAuthPanel.tsx";
 import { PullRequestMoreReplies } from "../components/pullRequest/PullRequestMoreReplies.tsx";
-import { ProviderAuthenticationSection } from "../components/settings/ProviderAuthenticationSection.tsx";
-import { GOAT2_ENVIRONMENT_ID } from "../environment.ts";
-import { installProviderPort, toServerProvider } from "../providerPort.ts";
-import { ProviderInstanceId } from "@goat2/contracts";
 
 const UNSAFE_URLS = [
   "javascript:alert(1)",
@@ -307,72 +304,16 @@ describe("forge and PR render-site URL sanitization (P1-4)", () => {
     }
   });
 
-  it("blocks credential-bearing and control-char URLs in ProviderAuthenticationSection openBrowser", async () => {
-    const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
-    let authListener: ((value: unknown) => void) | null = null;
-    installProviderPort({
-      subscribe: () => () => {},
-      call: async () => ({}),
-      watch: (_method, _input, cb) => {
-        authListener = cb;
-        cb({
-          instanceId: "acp-demo",
-          phase: "waiting",
-          flowId: "flow-1",
-          authorizationUrl: "https://user:pass@evil.example/auth",
-          expiresAt: null,
-          message: "Finish sign-in in browser",
-          interaction: {
-            type: "browser",
-            id: "inter-1",
-            url: "https://user:pass@evil.example/auth",
-            requiresConsent: false,
-          },
-        });
-        return () => {};
-      },
-    });
-    const provider = toServerProvider({
-      instanceId: "acp-demo",
-      driver: "acpRegistry",
-      enabled: true,
-      probe: {
-        installed: true,
-        version: "1.0.0",
-        status: "ready",
-        checkedAt: "2026-12-06T00:00:00Z",
-        auth: { status: "unauthenticated" },
-        models: [],
-      },
-    });
+  it("never opens an unsafe provider sign-in URL, in a tab or through the desktop app", async () => {
+    const openSpy = vi.spyOn(window, "open").mockImplementation(() => ({ opener: window }) as unknown as Window);
     try {
-      await act(async () => {
-        root.render(
-          <V1Boundary>
-            <ProviderAuthenticationSection
-              environmentId={GOAT2_ENVIRONMENT_ID}
-              environmentLabel="Local"
-              instanceId={ProviderInstanceId.make("acp-demo")}
-              provider={provider}
-              readOnly={false}
-            />
-          </V1Boundary>,
-        );
-      });
-      await flush();
-      const openBtn = [...container.querySelectorAll<HTMLButtonElement>("button")].find((b) =>
-        /open browser/i.test(b.textContent ?? ""),
-      );
-      expect(openBtn).toBeDefined();
-      await act(async () => {
-        openBtn?.click();
-      });
-      await flush();
+      for (const badUrl of [...UNSAFE_URLS, "https://example.com/a\r\nb"]) {
+        await expect(openProviderAuthUrl(badUrl)).resolves.toBe("blocked");
+      }
       expect(openSpy).not.toHaveBeenCalled();
-      expect(container.textContent).toContain("not a web address");
-      expect(authListener).not.toBeNull();
+      await expect(openProviderAuthUrl("https://example.com/auth")).resolves.toBe("opened");
+      expect(openSpy).toHaveBeenCalledTimes(1);
     } finally {
-      installProviderPort(null);
       openSpy.mockRestore();
     }
   });

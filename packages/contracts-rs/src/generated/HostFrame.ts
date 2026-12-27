@@ -302,6 +302,10 @@ machineCheck?: boolean,
  */
 secretProviders?: boolean,
 /**
+ * This host keeps local servers for projects and takes the `project_server_*` commands.
+ */
+projectServers?: boolean,
+/**
  * This host also routes machine-targeted `subscribe_storage_cleanup` and
  * `run_storage_cleanup` to the named Pen peer (Settings > Storage for another machine).
  * Clients send those frames with `machine` only when this is true: an older host drops

@@ -73,8 +73,8 @@ if (!initMode) {
     console.error("check:ratchets: feature index drift or an invalid manifest (node scripts/generate-feature-index.ts --check); fix it with --write");
     process.exit(1);
   }
-  // T0-1: the four unwired seams (phone commands, built-in skill cores, device actions and frames, TS orphan exports
-  // and stubs) only go down against scripts/unwired-seams-baseline.json (scripts/lib/unwired-seams.ts).
+  // T0-1: the unwired seams (phone commands, built-in skill cores, device actions and frames, TS stubs and unreached TS
+  // modules) only go down against scripts/unwired-seams-baseline.json (scripts/lib/unwired-seams.ts).
   const unwiredSeams = NodeChildProcess.spawnSync(process.execPath, ["scripts/audit-unwired-seams.ts"], {
     cwd: repoRoot,
     stdio: "inherit",

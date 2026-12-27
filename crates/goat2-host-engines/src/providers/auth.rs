@@ -1661,6 +1661,7 @@ mod barrier_tests {
             },
             message: None,
             models: Vec::new(),
+            provider_sources: None,
             slash_commands: None,
             skills: None,
             catalog_freshness: None,

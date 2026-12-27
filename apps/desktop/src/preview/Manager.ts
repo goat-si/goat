@@ -303,7 +303,7 @@ export const createPreviewManager = (
     detachFindListener(tabId);
     await tabs.registerWebview(tabId, webContentsId);
     options?.onGuestRegistered?.(webContentsId);
-    if (automation.isAgentTab(tabId)) idleThrottle.guestRegistered(tabId);
+    if (automation.isAgentTab(tabId)) idleThrottle.guestRegistered(tabId, webContentsId);
     if (store.get().get(tabId)?.webContentsId !== webContentsId) return;
     const wc = port.fromId(webContentsId);
     if (wc && !wc.isDestroyed()) attachFindListener(tabId, wc);

@@ -38,7 +38,7 @@ enum SettingsProviderAccountsSelection {
     /// Provider names from packages/contracts/src/model.ts:214-225.
     static func label(driver: String?, instanceID: String?) -> String? {
         let names = ["antigravity": "Antigravity", "codex": "Codex", "claudeAgent": "Claude", "cursor": "Cursor",
-                     "grok": "Grok", "fx": "fx", "muse": "Muse Code", "acpRegistry": "ACP Registry", "pi": "Pi", "opencode": "OpenCode"]
+                     "grok": "Grok", "fx": "fx", "muse": "Muse Code", "acpRegistry": "ACP Registry", "pi": "Pi", "opencode": "OpenCode", "aside": "Aside"]
         guard let driver, !driver.isEmpty else { return instanceID }
         return names[driver] ?? driver
     }
@@ -58,7 +58,7 @@ enum SettingsProviderAccountsSelection {
         let trimmed = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let explicit = trimmed.flatMap { $0.isEmpty ? nil : $0 }
         let automatic = ProviderAccountIdentity.masked(accountName)
-        let known = ["antigravity", "codex", "claudeAgent", "cursor", "grok", "fx", "muse", "acpRegistry", "pi", "opencode"]
+        let known = ["antigravity", "codex", "claudeAgent", "cursor", "grok", "fx", "muse", "acpRegistry", "pi", "opencode", "aside"]
         let kind = known.contains(driver) ? (label(driver: driver, instanceID: nil) ?? humanize(driver)) : humanize(driver)
         let value: String
         if let explicit, explicit != kind { value = explicit }

@@ -1,0 +1,182 @@
+//! The timer of a channel outbox worker: how long it waits between two looks, and what wakes it.
+
+use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::{Notify, watch};
+
+/// Longest time between two looks at an outbox nobody woke the worker for.
+const FLUSH_DELAY_MAX: Duration = Duration::from_secs(30);
+const LEASE_RENEW_INTERVAL: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FlushCadence {
+    /// Outbox had rows or pending acks/retries; keep responsive base cadence.
+    ActiveOrPending,
+    /// Outbox and pending acks are completely empty; back off adaptively.
+    Idle,
+    /// Empty, and no connection to serve either: rest until a wake-up. Leases are not renewed meanwhile.
+    Unused,
+}
+
+/// Adaptive flush delay: stays at `base` while work or retryable rows exist, and doubles up to
+/// `min(base * 8, 30s)` while completely idle (cutting idle wakeups ~85% without starving
+/// retryable 429 rows or short test windows), and up to 30 s while there is nothing to serve.
+fn next_flush_delay(base: Duration, current: Duration, cadence: FlushCadence) -> Duration {
+    let min_base = base.max(Duration::from_millis(10));
+    match cadence {
+        FlushCadence::ActiveOrPending => min_base,
+        FlushCadence::Idle => {
+            let max_idle = min_base
+                .saturating_mul(8)
+                .min(FLUSH_DELAY_MAX)
+                .max(min_base);
+            current.saturating_mul(2).clamp(min_base, max_idle)
+        }
+        FlushCadence::Unused => current
+            .saturating_mul(2)
+            .clamp(min_base, FLUSH_DELAY_MAX.max(min_base)),
+    }
+}
+
+/// Flushes an outbox when woken and on an adaptive timer, and renews its leases in between.
+pub(super) async fn run_periodic_flusher<R, F, Fut>(
+    flush_every: Duration,
+    notify: Arc<Notify>,
+    mut shutdown_rx: watch::Receiver<bool>,
+    mut on_renew: R,
+    mut on_flush: F,
+) where
+    R: FnMut(),
+    F: FnMut() -> Fut,
+    Fut: Future<Output = FlushCadence>,
+{
+    let base = flush_every.max(Duration::from_millis(10));
+    let mut current_delay = base;
+    let mut cadence = FlushCadence::Idle;
+    let mut next_flush_at = tokio::time::Instant::now();
+    let mut renew_tick = tokio::time::interval(LEASE_RENEW_INTERVAL);
+    renew_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // Keep one pinned `notified` armed across `renew_tick` AND across `on_flush().await` so
+    // `notify_waiters()` can never be dropped in any select/poll gap.
+    let mut notified = Box::pin(notify.notified());
+    notified.as_mut().enable();
+    loop {
+        tokio::select! {
+            biased;
+            _ = shutdown_rx.changed() => if *shutdown_rx.borrow() { break; },
+            _ = renew_tick.tick(), if cadence != FlushCadence::Unused => on_renew(),
+            _ = tokio::time::sleep_until(next_flush_at) => {
+                cadence = on_flush().await;
+                let woken_during_flush = std::future::poll_fn(|cx| {
+                    std::task::Poll::Ready(notified.as_mut().poll(cx).is_ready())
+                })
+                .await;
+                if woken_during_flush {
+                    notified = Box::pin(notify.notified());
+                    notified.as_mut().enable();
+                    current_delay = base;
+                    next_flush_at = tokio::time::Instant::now();
+                } else {
+                    current_delay = next_flush_delay(base, current_delay, cadence);
+                    next_flush_at = tokio::time::Instant::now() + current_delay;
+                }
+            }
+            () = &mut notified => {
+                notified = Box::pin(notify.notified());
+                notified.as_mut().enable();
+                current_delay = base;
+                cadence = on_flush().await;
+                let woken_during_flush = std::future::poll_fn(|cx| {
+                    std::task::Poll::Ready(notified.as_mut().poll(cx).is_ready())
+                })
+                .await;
+                if woken_during_flush {
+                    notified = Box::pin(notify.notified());
+                    notified.as_mut().enable();
+                    next_flush_at = tokio::time::Instant::now();
+                } else {
+                    current_delay = next_flush_delay(base, current_delay, cadence);
+                    next_flush_at = tokio::time::Instant::now() + current_delay;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn adaptive_flush_delay_backs_off_when_idle_and_resets_when_pending() {
+        let base = Duration::from_secs(1);
+        let d1 = next_flush_delay(base, base, FlushCadence::Idle);
+        assert_eq!(d1, Duration::from_secs(2));
+        let d2 = next_flush_delay(base, d1, FlushCadence::Idle);
+        assert_eq!(d2, Duration::from_secs(4));
+        let d3 = next_flush_delay(base, d2, FlushCadence::Idle);
+        assert_eq!(d3, Duration::from_secs(8));
+        let d4 = next_flush_delay(base, d3, FlushCadence::Idle);
+        assert_eq!(d4, Duration::from_secs(8));
+        assert_eq!(
+            next_flush_delay(base, d4, FlushCadence::ActiveOrPending),
+            base
+        );
+        // base > 30s must never panic in clamp().
+        let large = Duration::from_secs(45);
+        assert_eq!(next_flush_delay(large, large, FlushCadence::Idle), large);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn adaptive_flusher_cuts_idle_wakeups_and_never_loses_notify_waiters() {
+        let notify = Arc::new(Notify::new());
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let flushes = Arc::new(AtomicUsize::new(0));
+        let flushes_bg = Arc::clone(&flushes);
+        let notify_bg = Arc::clone(&notify);
+        let task = tokio::spawn(run_periodic_flusher(
+            Duration::from_secs(1),
+            notify_bg,
+            shutdown_rx,
+            || {},
+            move || {
+                let count = flushes_bg.fetch_add(1, Ordering::SeqCst);
+                let notify_inner = Arc::clone(&notify);
+                async move {
+                    if count == 0 {
+                        // Fire notify_waiters() MID-FLUSH; pinned enable() must capture it!
+                        tokio::task::yield_now().await;
+                        notify_inner.notify_waiters();
+                    }
+                    FlushCadence::Idle
+                }
+            },
+        ));
+
+        // First flush + captured mid-flush notify_waiters() run immediately at t=0.
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            flushes.load(Ordering::SeqCst) >= 2,
+            "mid-flush notify_waiters() must not be lost"
+        );
+
+        // Over 64s of idle time: fixed 1s loop would wake 64 times; adaptive (8s cap) <= 12 times!
+        let before = flushes.load(Ordering::SeqCst);
+        for _ in 0..64 {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            tokio::task::yield_now().await;
+        }
+        let delta = flushes.load(Ordering::SeqCst) - before;
+        assert!(
+            delta <= 14,
+            "expected adaptive idle backoff (<= 14 flushes in 64s vs 64 fixed), got {delta}"
+        );
+        let _ = shutdown_tx.send(true);
+        let _ = task.await;
+    }
+}
