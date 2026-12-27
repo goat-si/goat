@@ -26,3 +26,42 @@ Base: `829cc85f6f3b391fb3d05bb7e280c85ac1f9bc6d` (`origin/goat2`). Branch: `fix/
 ## NOT RUN
 - Native `x86_64-pc-windows-msvc` compilation and live Windows runtime tests (host `cc-05` is `linux/x86_64` with only `x86_64-unknown-linux-gnu` toolchain installed; Windows fallback paths were verified via `SimulatedFallbackOps`, Win32 API audit, and `#[cfg(windows)]` unit tests ready for Windows CI).
 - Full workspace `cargo test` outside the 4 touched crates and full `apps/web` test suite.
+
+## 2026-12-27: native Windows run, and what still locked a second account out (goat-si/goat2-releases#2)
+
+Baseline: `06c5e249e6`. Branch: `fix/windows-codex-shadow-home`. The report is from `nightly.20261217.2`, before
+#6854 (`c1a3c93b85`). `nightly.20261221.2` is the first release observed to contain #6854. The items below
+are what the first native Windows run (NTFS, Developer Mode off, real `ERROR_PRIVILEGE_NOT_HELD`) found on top of it.
+
+Findings, each reproduced on the baseline:
+
+- SQLite databases in the shared home (`state_5.sqlite`, `-wal`, `-shm`, ...) were hard-linked one by one. SQLite keeps
+  the log beside the name a database was opened by, so two names can end with two logs for one database (inferred
+  from SQLite's documented rule; no corruption was provoked). Observed: a `-wal` file that Codex made in the second
+  home refused the account for good (`'state_5.sqlite-wal' already exists in the instance home`).
+- In new homes the second account's Codex made `.sandbox`, `.tmp`, `installation_id` and `.sandbox_migration` first.
+  Once the first account had them too, the second was refused (seen with the real Codex 0.180.0).
+- A shared folder that became a file refused the account.
+- Where no link is possible (a network folder without the symlink right) the message gave no usable reason.
+- `an_overlay_points_bundled_plugins_at_its_own_tmp` failed on Windows (path separators in the test only).
+
+Decisions:
+
+- Databases are neither linked nor copied on Windows. `HomeLayout::push_env` sets `CODEX_SQLITE_HOME` to the shared home
+  for an overlay. Checked with Codex 0.180.0: `sqlite_home` in `config.toml` wins over it, and a `CODEX_SQLITE_HOME` the
+  person set is kept. Older links go at the next setup, or at a later one while a running Codex holds the file.
+- The folders Codex makes for itself are created in the shared home and linked. State an account already holds is kept.
+  `config.toml`, `AGENTS.md` and any other entry still conflict instead of being replaced.
+- Folders now try `symlink_dir` first and fall back to a junction (requested in the lane brief). Existing junctions stay.
+- Unix is unchanged. A second account that starts first in a new shared home can still meet the same conflict there.
+
+Verification on Windows x64:
+
+- RED on the baseline: 4 of the first 10 tests in `tests/home_layout_windows.rs` failed, and the state test failed before
+  its fix. The real Codex test failed on `.sandbox` before its fix.
+- GREEN: `cargo test --locked -p goat2-engine-codex` 617 passed, 0 failed, 5 ignored.
+- `real_codex_runs_a_second_account_on_windows` (opt-in, Codex 0.180.0, temporary homes): passed.
+- A shared home on `\\localhost` and on a mapped drive: `DirectoryLinkRefused`, nothing left behind.
+
+NOT RUN: the symbolic link path on Windows with Developer Mode on (off on this machine, and a system setting), a
+completed second sign-in with real credentials, the packaged app.

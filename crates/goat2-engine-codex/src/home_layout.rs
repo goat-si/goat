@@ -3,8 +3,9 @@
 //!
 //! The default instance uses the person's shared Codex home (`~/.codex` or the one their settings
 //! name). Every other instance gets an "auth overlay": a private folder the host owns, in which
-//! every entry of the shared home is linked (Unix symlinks; Windows directory junctions for
-//! folders and symlink -> NTFS hard link -> atomic owner-only copy fallback for files) except the
+//! every entry of the shared home is linked (Unix symlinks; on Windows symlink -> NTFS junction for
+//! folders and symlink -> NTFS hard link -> atomic owner-only copy for files, and SQLite databases
+//! are opened in the shared home instead) except the
 //! account's own files (`auth.json`, `auth.lock`, `auth.json.lock`, `models_cache.json`) and a few
 //! local ones (`log`, `memories`, `tmp`). The second account so keeps the person's config, MCP
 //! servers, skills, plugins and sessions, and a native thread resumes under either instance (the
@@ -61,7 +62,7 @@ const BUNDLED_MARKETPLACE: &str = "openai-bundled";
 /// shows them (home paths are never logged or shown; v1's messages name them).
 #[derive(thiserror::Error)]
 pub enum HomeLayoutError {
-    #[error("filesystem operation '{operation}' failed ({})", source.kind())]
+    #[error("filesystem operation '{operation}' failed ({})", reason(source))]
     FileSystem {
         operation: &'static str,
         path: PathBuf,
@@ -77,8 +78,27 @@ pub enum HomeLayoutError {
     PrivateEntrySymlink { entry: String, path: PathBuf },
     #[error("the private entry '{entry}' must not be hard-linked to the shared home")]
     PrivateEntryShared { entry: String, path: PathBuf },
+    /// Windows allows neither kind of folder link here (see overlay_ops `create_junction`).
+    #[error(
+        "Windows did not allow a link to the shared folder '{entry}' ({}). Keep the shared Codex home and this account's home on a local NTFS drive, or turn on Developer Mode in Windows Settings, then check this account again",
+        reason(source)
+    )]
+    DirectoryLinkRefused {
+        entry: String,
+        link: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("symlinks are not supported on this platform yet")]
     Unsupported,
+}
+
+/// The kind of a system error and its number, which names no path. Windows errors often have no kind.
+fn reason(source: &io::Error) -> String {
+    match source.raw_os_error() {
+        Some(code) => format!("{}, os error {code}", source.kind()),
+        None => source.kind().to_string(),
+    }
 }
 
 impl std::fmt::Debug for HomeLayoutError {
@@ -136,6 +156,30 @@ impl HomeLayout {
     /// v1 `continuationKey`: native threads continue across instances of one shared home.
     pub fn continuation_key(&self) -> String {
         format!("codex:home:{}", self.shared().display())
+    }
+
+    /// Adds the homes Codex runs with to `env`, after everything else: CODEX_HOME, and for an overlay on
+    /// Windows CODEX_SQLITE_HOME. SQLite follows a symlink to the real database on Unix, but on
+    /// Windows it keeps the log beside the name it was given, so there both accounts open the
+    /// databases in the shared home. A folder the person chose stays: their CODEX_SQLITE_HOME is
+    /// kept, and Codex itself prefers `sqlite_home` in config.toml.
+    pub fn push_env(&self, env: &mut Vec<(OsString, OsString)>) {
+        const SQLITE_HOME: &str = "CODEX_SQLITE_HOME";
+        if let Some(home) = self.codex_home() {
+            env.push(("CODEX_HOME".into(), home.as_os_str().to_owned()));
+        }
+        let HomeLayout::AuthOverlay { shared, .. } = self else {
+            return;
+        };
+        let chosen = env
+            .iter()
+            .rev()
+            .find(|(key, _)| key.eq_ignore_ascii_case(SQLITE_HOME))
+            .map(|(_, value)| value.clone())
+            .or_else(|| std::env::var_os(SQLITE_HOME));
+        if cfg!(windows) && chosen.is_none_or(|folder| folder.is_empty()) {
+            env.push((SQLITE_HOME.into(), shared.as_os_str().to_owned()));
+        }
     }
 
     /// v1 `codexHomeLaunchArgs`: an overlay points the bundled marketplace at its own `.tmp` link,

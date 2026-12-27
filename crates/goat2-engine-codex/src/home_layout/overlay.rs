@@ -2,10 +2,13 @@
 //!
 //! - Unix: every shared entry is a symbolic link to the shared home (exact v1 parity).
 //! - Windows: standard users cannot create symbolic links without Developer Mode or
-//!   `SeCreateSymbolicLinkPrivilege`. Directories use NTFS directory junctions
-//!   (`goat2_engine_api::windows_junction`, falling back to `symlink_dir` for UNC paths); files
+//!   `SeCreateSymbolicLinkPrivilege`. Directories try `symlink_dir`, then an NTFS directory
+//!   junction (`goat2_engine_api::windows_junction`, no privilege needed, local drives only); files
 //!   try `symlink_file`, then NTFS `hard_link` (same volume, no privilege needed), then atomic
 //!   owner-only copies tracked in `.goat-overlay-manifest.json` (works across volumes/filesystems).
+//!   SQLite databases are neither linked nor copied there: SQLite keeps a database's log beside the
+//!   name it was opened by, so one database open under two names loses writes. Codex is told to open
+//!   them in the shared home instead ([super::HomeLayout::push_env]).
 //!   Private account files (`auth.json`, `auth.lock`, `auth.json.lock`, `models_cache.json`) are
 //!   never linked or copied (matched case-insensitively on Windows), and hard-linked or symlinked
 //!   `auth.json` is refused fail-closed.
@@ -26,7 +29,7 @@ use super::overlay_ops::UnixOps;
 use super::overlay_ops::WindowsOps;
 use super::overlay_ops::{
     FallbackMode, LinkState, OverlayOps, SimulatedFallbackOps, fs_error, is_directory_symlink_meta,
-    is_symlink_fallback_error,
+    is_in_use_error, is_link_refused_error, is_symlink_fallback_error,
 };
 use super::{HomeLayoutError, Materialized, absolute};
 
@@ -63,6 +66,23 @@ const REPLACEABLE_SHARED_RUNTIME_ENTRIES: [&str; 3] = [
     "mcp-oauth-locks",
     "thread-writer-locks",
     ".sqlite-maintenance.lock",
+];
+
+/// Folders Codex makes for itself, some at its first start (seen with 0.180.0 on Windows). There they
+/// are created in the shared home and linked like [KNOWN_SHARED_DIRECTORIES]: an account whose Codex
+/// started first would otherwise hold its own, and be refused once the shared home has them too.
+const WINDOWS_STATE_DIRECTORIES: [&str; 4] =
+    [".sandbox", ".sandbox-bin", ".sandbox-secrets", ".tmp"];
+
+/// Files Codex makes for itself. On Windows an account that already holds its own keeps it.
+const WINDOWS_STATE_FILES: [&str; 7] = [
+    ".personality_migration",
+    ".sandbox_migration",
+    "cap_sid",
+    "history.jsonl",
+    "installation_id",
+    "session_index.jsonl",
+    "version.json",
 ];
 
 pub(super) fn materialize_overlay(
@@ -128,6 +148,19 @@ fn is_replaceable_runtime_entry(name: &str, case_insensitive: bool) -> bool {
     REPLACEABLE_SHARED_RUNTIME_ENTRIES
         .iter()
         .any(|r| name_matches(name, r, case_insensitive))
+}
+
+/// Whether `names` (Codex's own state) has `name`. Only the Windows path asks.
+fn is_state_entry(names: &[&str], name: &str) -> bool {
+    names.iter().any(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// A SQLite database, or one of the files SQLite keeps beside it.
+fn is_database_file(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [".sqlite", ".sqlite-wal", ".sqlite-shm", ".sqlite-journal"]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
 }
 
 fn ensure_plain_effective_dir(effective: &Path) -> Result<(), HomeLayoutError> {
@@ -286,20 +319,26 @@ pub(super) fn materialize_overlay_with_ops(
             effective: effective.to_path_buf(),
         });
     }
-    for dir in KNOWN_SHARED_DIRECTORIES {
+    let state_directories: &[&str] = if ops.allow_fallback() {
+        &WINDOWS_STATE_DIRECTORIES
+    } else {
+        &[]
+    };
+    let known_directories = || KNOWN_SHARED_DIRECTORIES.iter().chain(state_directories);
+    for dir in known_directories() {
         let path = shared.join(dir);
         std::fs::create_dir_all(&path).map_err(fs_error("makeDirectory", &path, None))?;
     }
 
-    let mut entries: Vec<String> = KNOWN_SHARED_DIRECTORIES
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect();
+    let mut entries: Vec<String> = known_directories().map(|s| (*s).to_string()).collect();
     for entry in std::fs::read_dir(shared).map_err(fs_error("readDirectory", shared, None))? {
         let entry = entry.map_err(fs_error("readDirectory", shared, None))?;
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
+        if ops.allow_fallback() && is_database_file(&name) {
+            continue;
+        }
         if !is_excluded_entry(&name, ci) && !entries.iter().any(|e| name_matches(e, &name, ci)) {
             entries.push(name);
         }
@@ -328,6 +367,7 @@ pub(super) fn materialize_overlay_with_ops(
     }
 
     if ops.allow_fallback() {
+        release_database_links(shared, effective, &mut manifest, ops)?;
         cleanup_stale_manifest_entries(effective, &entries, &mut manifest, ops)?;
         if manifest != original_manifest || (manifest_existed && manifest.entries.is_empty()) {
             save_or_remove_manifest(effective, &manifest)?;
@@ -336,6 +376,55 @@ pub(super) fn materialize_overlay_with_ops(
 
     verify_auth_isolated(shared, effective, ops)?;
     Ok(out)
+}
+
+/// Removes the links and untouched copies of the shared databases that older setups made. A database
+/// the instance made itself stays. Windows does not remove a name of a file that a running Codex
+/// holds open: that link does no harm meanwhile (nothing opens it) and a later setup removes it.
+fn release_database_links(
+    shared: &Path,
+    effective: &Path,
+    manifest: &mut OverlayManifest,
+    ops: &dyn OverlayOps,
+) -> Result<(), HomeLayoutError> {
+    let ci = ops.case_insensitive();
+    for entry in std::fs::read_dir(effective).map_err(fs_error("readDirectory", effective, None))? {
+        let entry = entry.map_err(fs_error("readDirectory", effective, None))?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !is_database_file(&name) {
+            continue;
+        }
+        let (link, target) = (effective.join(&name), shared.join(&name));
+        let key = manifest_key(&name, ci);
+        let state = ops.link_state(&link)?;
+        let removed = match &state {
+            LinkState::Symlink { .. } => ops.remove_link(&link, &state),
+            LinkState::PlainFile
+                if {
+                    private_fs::same_file_identity(&link, &target).map_err(fs_error(
+                        "readLink",
+                        &link,
+                        Some(&target),
+                    ))? || manifest.entries.get(&key).is_some_and(|recorded| {
+                        recorded.kind == ManagedKind::Copy
+                            && sha256_file(&link).is_ok_and(|hash| hash == recorded.sha256)
+                    })
+                } =>
+            {
+                std::fs::remove_file(&link)
+            }
+            _ => Ok(()),
+        };
+        match removed {
+            Ok(()) => {}
+            Err(err) if is_in_use_error(&err) => continue,
+            Err(err) => return Err(fs_error("remove", &link, None)(err)),
+        }
+        manifest.entries.remove(&key);
+    }
+    Ok(())
 }
 
 /// Unix strict symlink path (exact v1 `ensureSymlink` semantics).
@@ -434,8 +523,17 @@ fn ensure_dir_overlay(
     let link = effective.join(name);
     manifest.entries.remove(&manifest_key(name, ci));
     let create = || {
-        ops.create_dir_link(&target, &link)
-            .map_err(fs_error("linkDirectory", &link, Some(&target)))
+        ops.create_dir_link(&target, &link).map_err(|source| {
+            if is_link_refused_error(&source) {
+                HomeLayoutError::DirectoryLinkRefused {
+                    entry: name.into(),
+                    link: link.clone(),
+                    source,
+                }
+            } else {
+                fs_error("linkDirectory", &link, Some(&target))(source)
+            }
+        })
     };
     let state = ops.link_state(&link)?;
     match &state {
@@ -451,7 +549,9 @@ fn ensure_dir_overlay(
             target: existing, ..
         } => {
             let parent = link.parent().unwrap_or(effective);
-            if !ops.paths_match(&absolute(&parent.join(existing)), &target) {
+            if !ops.paths_match(&absolute(&parent.join(existing)), &target)
+                || !ops.opens_as(&state, true)
+            {
                 ops.remove_link(&link, &state)
                     .map_err(fs_error("remove", &link, None))?;
                 create()?;
@@ -461,6 +561,11 @@ fn ensure_dir_overlay(
         | LinkState::PlainFile
         | LinkState::OtherReparsePoint
         | LinkState::Other => {
+            if matches!(state, LinkState::PlainDir)
+                && is_state_entry(&WINDOWS_STATE_DIRECTORIES, name)
+            {
+                return Ok(false);
+            }
             if !is_replaceable_runtime_entry(name, ci) {
                 return Err(HomeLayoutError::EntryConflict {
                     entry: name.into(),
@@ -503,7 +608,9 @@ fn ensure_file_overlay(
             target: existing, ..
         } => {
             let parent = link.parent().unwrap_or(effective);
-            if ops.paths_match(&absolute(&parent.join(existing)), &target) {
+            if ops.paths_match(&absolute(&parent.join(existing)), &target)
+                && ops.opens_as(&state, false)
+            {
                 manifest.entries.remove(&key);
             } else {
                 ops.remove_link(&link, &state)
@@ -540,6 +647,9 @@ fn ensure_file_overlay(
                 return Ok(());
             }
             let Some(recorded) = manifest.entries.get(&key).cloned() else {
+                if is_state_entry(&WINDOWS_STATE_FILES, name) {
+                    return Ok(());
+                }
                 return Err(HomeLayoutError::EntryConflict {
                     entry: name.into(),
                     link,
@@ -593,10 +703,15 @@ fn ensure_file_overlay(
                 publish_file_entry(effective, &target, &link, name, target_is_link, false, ops)?;
             update_manifest_entry(manifest, &key, entry);
         }
-        LinkState::Junction(_)
-        | LinkState::OtherReparsePoint
-        | LinkState::PlainDir
-        | LinkState::Other => {
+        // The shared entry was a folder when it was linked. Only the link goes.
+        LinkState::Junction(_) => {
+            ops.remove_link(&link, &state)
+                .map_err(fs_error("remove", &link, None))?;
+            let entry =
+                publish_file_entry(effective, &target, &link, name, target_is_link, true, ops)?;
+            update_manifest_entry(manifest, &key, entry);
+        }
+        LinkState::OtherReparsePoint | LinkState::PlainDir | LinkState::Other => {
             if !is_replaceable_runtime_entry(name, ci) {
                 return Err(HomeLayoutError::EntryConflict {
                     entry: name.into(),
@@ -666,7 +781,8 @@ fn cleanup_stale_manifest_entries(
         .iter()
         .filter(|(key, entry)| {
             let name = entry_filename(key, entry);
-            !active_entries.iter().any(|a| name_matches(a, name, ci))
+            // [release_database_links] decides about databases.
+            !is_database_file(name) && !active_entries.iter().any(|a| name_matches(a, name, ci))
         })
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
