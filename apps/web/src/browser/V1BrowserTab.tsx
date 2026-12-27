@@ -65,6 +65,7 @@ import { PreviewMoreMenu, type PreviewMoreMenuActions } from "./PreviewMoreMenu"
 import { PreviewUnreachable, SANDBOX_OFF_ERROR } from "./PreviewUnreachable";
 import { resetPreviewAutoRetry } from "./previewAutoRetry.ts";
 import { ZoomIndicator } from "./ZoomIndicator";
+import { PanelZoomControl } from "../rightPanel/PanelZoomControl";
 import { handlePreviewCapture } from "./previewCapture";
 import { addThreadPreviewAnnotation } from "./threadPreviewAnnotations";
 import { useAgentBrowserSessions } from "../preview-sessions/agentBrowserSessions";
@@ -547,9 +548,16 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
     </Button>
   ) : null;
   const downloadsPill = previewBridge?.downloads ? <BrowserDownloadPill /> : null;
+  const zoomControl = moreMenu && desktopOverlay ? (
+    <PanelZoomControl
+      level={desktopOverlay.zoomFactor}
+      onZoom={(direction) => (direction === "in" ? handleZoomIn() : direction === "out" ? handleZoomOut() : handleResetZoom())}
+    />
+  ) : null;
   const trailingActions = downloadsPill || moreMenu || ask ? (
     <>
       {downloadsPill}
+      {zoomControl}
       {moreMenu}
       {ask}
     </>

@@ -2,7 +2,7 @@
 // Header: title, owning machine, a vN picker and Preview | Code | Diff; an older version offers "Restore as vN+1",
 // which writes a new latest version with that text (history is never rewritten). The record comes from the live
 // feed, so a new version written anywhere (an agent, another window, another machine) shows up here.
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { ARTIFACT_MAX_PINNED_VERSIONS, artifactPinToggle, isArtifactPinLimitReason } from "@goat2/client";
 import type { ArtifactRecord } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
@@ -23,6 +23,8 @@ import { downloadArtifactPng, serializeRenderedSvg } from "./artifactPng.ts";
 import { openArtifactSourceThread, openInArtifacts, requestArtifactRevision } from "./navigation.ts";
 import { clearArtifactPaletteTarget, setArtifactPaletteTarget, type ArtifactPaletteAction } from "./artifactPalette.ts";
 import { ArtifactCanvas } from "./ArtifactCanvas.tsx";
+import { artifactZoomKey, artifactZooms, documentZoom, useArtifactZoom, type ZoomDirection } from "./artifactZoom.ts";
+import { PanelZoomControl } from "../rightPanel/PanelZoomControl.tsx";
 import { artifactCodeLanguage, artifactLineCount, comparesVisually, fenced, previewMarkdown, svgDataUrl } from "./artifactPresentation.ts";
 import type { SavedCopyFallbackProps } from "./offline/SavedCopyFallback.tsx";
 import { keepOpenedArtifact } from "./offline/deferredCopies.ts";
@@ -66,6 +68,8 @@ export interface ArtifactViewerProps {
   /** The owning machine's name when it is another machine. */
   readonly machineLabel: string | null;
   readonly placement: "panel" | "well";
+  /** The panel whose tab this is (a thread): each tab keeps its own zoom level. */
+  readonly panelId?: string | undefined;
   /** Header actions of the place that shows the viewer, after its own. */
   readonly actions?: ReactNode;
   /** Draws Markdown (and fenced code, Mermaid, chart-json) with the chat's renderer inside a [data-v1] boundary. */
@@ -171,6 +175,8 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const restoreKey = useRef<{ readonly at: string; readonly key: string } | null>(null);
   const machineKey = artifact.machine?.nodeId ?? "";
   const liveVersion = record?.latestVersion ?? null;
+  const zoomKey = artifactZoomKey(props.panelId ?? "", machineKey, artifact.artifactId);
+  const zoomLevel = useArtifactZoom(zoomKey).level;
   // The artifact is named by its id and machineKey: a new object for the same artifact reads nothing again.
   const artifactRef = useLatestRef(artifact);
   const keptDraftRef = useLatestRef(keptDraft);
@@ -267,6 +273,10 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const kind = current?.kind ?? "code";
   const framed = kind === "html";
   const wantText = tab !== "preview" || !framed;
+  // SVG and Mermaid are drawn on the canvas, which has its own zoom control; everything else zooms as a page.
+  const onCanvas = tab === "preview" && (kind === "svg" || kind === "mermaid");
+  const pageZoom = onCanvas ? 1 : documentZoom(zoomLevel);
+  const zoomPage = (direction: ZoomDirection) => artifactZooms.step(zoomKey, direction, false);
   const text = useVersionText(client, artifact, shown, wantText, attempt);
   const baseText = useVersionText(client, artifact, diffBase, tab === "diff", attempt);
   const remote = artifact.machine !== null;
@@ -463,7 +473,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   else if (tab === "preview" && framed) {
     body = (
       <div className="artifact-viewport" data-artifact-viewport="" data-viewport={viewport}>
-        <ArtifactFrame key={attempt} client={client} artifact={artifact} version={shown} title={current.title} storage={current.capabilities.storage} ai={feed.ai && current.capabilities.ai} machineOffline={offlineState} />
+        <ArtifactFrame key={attempt} client={client} artifact={artifact} version={shown} title={current.title} storage={current.capabilities.storage} ai={feed.ai && current.capabilities.ai} machineOffline={offlineState} onZoom={zoomPage} />
       </div>
     );
   } else if (tab === "code" && draft) {
@@ -505,8 +515,8 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
       body = <div className="artifact-compare" data-artifact-compare="">{pane("old", diffBase, baseText.text)}{pane("new", shown, text.text)}</div>;
     }
     else body = <ArtifactDiffView oldText={baseText.text} newText={text.text} oldVersion={diffBase} newVersion={shown} />;
-  } else if (tab === "preview" && (kind === "svg" || kind === "mermaid")) {
-    body = <ArtifactCanvas label={current.title}>{previewBody(shown, text.text)}</ArtifactCanvas>;
+  } else if (onCanvas) {
+    body = <ArtifactCanvas label={current.title} zoomKey={zoomKey}>{previewBody(shown, text.text)}</ArtifactCanvas>;
   } else {
     const markdown = tab === "preview" ? previewMarkdown(kind, text.text) : null;
     body = tab === "code" || kind === "code" || markdown === null ? (
@@ -522,7 +532,8 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const starred = starOverride ?? current.starred ?? false;
   const pinLabel = pin === null ? "" : webT(pin.action === "pin" ? "artifacts.viewer.pin" : "artifacts.viewer.unpin");
   return (
-    <div ref={viewerRoot} className="artifact-viewer" data-artifact-viewer="" data-placement={props.placement} data-artifact-id={current.artifactId}>
+    <div ref={viewerRoot} className="artifact-viewer" data-artifact-viewer="" data-placement={props.placement} data-artifact-id={current.artifactId}
+      data-artifact-zoom-key={zoomKey} data-artifact-zoom-canvas={onCanvas ? "" : undefined}>
       <ArtifactPaletteBridge perform={(action) => {
         if (action === "rename") { setRenameDraft(current.title); setRenameError(null); }
         else if (action === "star") void toggleStar();
@@ -530,7 +541,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
         else void confirmRemove();
       }} />
       <div className="artifact-viewer-header">
-        <div className="artifact-viewer-title-row">
+        <div className="artifact-viewer-title-row" data-zoomed={pageZoom === 1 ? undefined : ""}>
           <span className="artifact-viewer-kind"><ArtifactKindIcon kind={kind} /></span>
           {renameDraft === null ? <h2 className="artifact-viewer-title" data-artifact-title="" onDoubleClick={() => { setRenameDraft(current.title); setRenameError(null); }}>{current.title}</h2> : (
             <form {...imeRenameForm} onSubmit={(e) => { e.preventDefault(); void rename(); }}>
@@ -561,6 +572,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
           </span>
           {props.machineLabel ? <span className="artifact-viewer-machine" data-artifact-machine="">{props.machineLabel}</span> : null}
           <span className="artifact-header-spacer" />
+          <PanelZoomControl level={pageZoom} onZoom={zoomPage} />
           <div className="artifact-segmented goat2-segmented" role="tablist" aria-label={webT("artifacts.viewer.viewAria")}>
             {tabs.map((t) => (
               <button key={t} type="button" role="tab" aria-selected={tab === t} data-artifact-tab={t} className="artifact-segment goat2-segment" onClick={() => setTab(t)}>
@@ -588,7 +600,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
           {copied ? <span className="artifact-copy-feedback" role="status">{webT("artifacts.actions.copied")}</span> : null}
           <button className="artifact-action artifact-icon-action artifact-header-secondary" type="button" data-artifact-download="" aria-label={webT("artifacts.actions.download")} data-tooltip={webT("artifacts.actions.download")} onClick={() => void sourceAction("download")}><ArtifactDownloadIcon /></button>
           {feed.shares && !remote && shown !== null ? <ArtifactShareControl key={artifact.artifactId} client={client} artifact={artifact} title={current.title} version={shown} /> : null}
-          <details ref={moreMenuRef} className="artifact-actions-menu" onToggle={(event) => setMoreOpen(event.currentTarget.open)} onClick={(event) => { if ((event.target as HTMLElement).closest("button")) { event.currentTarget.open = false; setMoreOpen(false); } }}><summary className="artifact-action artifact-icon-action" aria-label={webT("artifacts.actions.more")} data-tooltip={webT("artifacts.actions.more")}><ArtifactMoreIcon /></summary>
+          <details ref={moreMenuRef} className="artifact-actions-menu" onToggle={(event) => setMoreOpen(event.currentTarget.open)} onClick={(event) => { const button = (event.target as HTMLElement).closest("button"); if (button && !button.closest("[data-artifact-menu-zoom]")) { event.currentTarget.open = false; setMoreOpen(false); } }}><summary className="artifact-action artifact-icon-action" aria-label={webT("artifacts.actions.more")} data-tooltip={webT("artifacts.actions.more")}><ArtifactMoreIcon /></summary>
           <div className="artifact-actions-menu-items">
           {/* A narrow viewer (a thread's side panel) folds the header's icon actions in here; a wide one hides these. */}
           {pin !== null && shown !== null ? <button className="artifact-action artifact-menu-compact" type="button" disabled={pin.disabled || pinning} onClick={() => void togglePin()}>{pinLabel}</button> : null}
@@ -596,6 +608,15 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
           <button className="artifact-action artifact-menu-compact" type="button" onClick={() => void sourceAction("copy")}>{webT(copied ? "artifacts.actions.copied" : "artifacts.actions.copy")}</button>
           <button className="artifact-action artifact-menu-compact" type="button" onClick={() => void sourceAction("download")}>{webT("artifacts.actions.download")}</button>
           <div className="artifact-menu-separator artifact-menu-compact" role="separator" />
+          {onCanvas ? null : <>
+            <div className="artifact-menu-zoom" data-artifact-menu-zoom="" role="group" aria-label={webT("browser.preview.zoom")}>
+              <span>{webT("browser.preview.zoom")}</span>
+              <button className="artifact-action" type="button" data-artifact-menu-zoom-step="out" aria-label={webT("browser.preview.zoomOut")} onClick={() => zoomPage("out")}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true"><path d="M5 12h14" /></svg></button>
+              <button className="artifact-action artifact-menu-zoom-level" type="button" aria-label={String(Math.round(pageZoom * 100)) + "%, " + webT("browser.preview.resetZoom")} onClick={() => zoomPage("reset")}>{String(Math.round(pageZoom * 100)) + "%"}</button>
+              <button className="artifact-action" type="button" data-artifact-menu-zoom-step="in" aria-label={webT("browser.preview.zoomIn")} onClick={() => zoomPage("in")}><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg></button>
+            </div>
+            <div className="artifact-menu-separator" role="separator" />
+          </>}
           <button className="artifact-action" type="button" onClick={() => { setRenameDraft(current.title); setRenameError(null); }}>{webT("artifacts.actions.rename")}</button>
           {["svg", "mermaid", "chart_json"].includes(kind) ? <><button className="artifact-action" type="button" data-artifact-export-png="" disabled={kind !== "svg" && tab !== "preview"} aria-describedby={kind !== "svg" && tab !== "preview" ? helpId + "-preview" : undefined} onClick={() => void exportPng()}>{webT("artifacts.actions.exportPng")}</button>{kind !== "svg" && tab !== "preview" ? <span id={helpId + "-preview"}>{webT("artifacts.actions.previewForExport")}</span> : null}</> : null}
           <button className="artifact-action" type="button" data-artifact-save-workspace="" disabled={!current.threadId} aria-describedby={!current.threadId ? helpId + "-thread" : undefined} onClick={() => { setWorkspacePath(artifactFilename(kind, current.title).toLocaleLowerCase().replace(/\s+/g, "-")); setOverwrite(false); }}>{webT("artifacts.actions.saveWorkspace")}</button>
@@ -664,7 +685,8 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
         ) : null}
       </div>
       {/* The panel's focus default (workspaceFocus.ts): opening the artifact focuses its content, never the first control. */}
-      <div className="artifact-viewer-body" data-artifact-body={tab} data-artifact-kind={kind} tabIndex={-1} data-workspace-focus-default="">{body}</div>
+      <div className="artifact-viewer-body" data-artifact-body={tab} data-artifact-kind={kind} data-zoomed={pageZoom === 1 ? undefined : ""}
+        style={pageZoom === 1 ? undefined : { "--artifact-zoom": pageZoom } as CSSProperties} tabIndex={-1} data-workspace-focus-default="">{body}</div>
     </div>
   );
 }

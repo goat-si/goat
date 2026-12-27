@@ -8,6 +8,7 @@
   "shortcuts.help.builtin.focusPane": "Перейти в соседнюю панель",
   "shortcuts.help.builtin.forceReload": "Принудительно перезагрузить",
   "shortcuts.help.builtin.newLine": "Вставить перенос строки",
+  "shortcuts.help.builtin.panelZoom": "Масштаб активной вкладки браузера или артефакта",
   "shortcuts.help.builtin.reload": "Перезагрузить",
   "shortcuts.help.builtin.resetZoom": "Исходный масштаб",
   "shortcuts.help.builtin.sendPrompt": "Отправить запрос",

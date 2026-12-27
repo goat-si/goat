@@ -491,6 +491,24 @@ describe("V1BrowserTab controls, actions, recovery, and history", () => {
     }
   });
 
+  it("shows the level with minus, plus and reset in the toolbar only while the page is not at 100%", () => {
+    seedLoadedTab("tab-1", { zoomFactor: 1 });
+    const runtimeTabId = goat2RuntimeTabId(ref, "tab-1");
+    const { container } = mountBrowserTab({ tabId: "tab-1", visible: true });
+    const control = () => container.querySelector("[data-panel-zoom]");
+    expect(control()).toBeNull();
+    act(() => seedLoadedTab("tab-1", { zoomFactor: 1.25 }));
+    expect(control()?.querySelector("[data-panel-zoom-level]")?.textContent).toBe("125%");
+    act(() => {
+      for (const selector of ["[data-panel-zoom-step='in']", "[data-panel-zoom-step='out']", "[data-panel-zoom-level]"]) {
+        control()?.querySelector<HTMLButtonElement>(selector)?.click();
+      }
+    });
+    expect(bridgeCalls.filter(([name]) => /zoom/i.test(String(name)))).toEqual([["zoomIn", runtimeTabId], ["zoomOut", runtimeTabId], ["resetZoom", runtimeTabId]]);
+    act(() => seedLoadedTab("tab-1", { zoomFactor: 1 }));
+    expect(control()).toBeNull();
+  });
+
   it("shows ZoomIndicator when desktopOverlay zoomFactor changes", () => {
     seedLoadedTab("tab-1", { zoomFactor: 1 });
     const { container } = mountBrowserTab({ tabId: "tab-1", visible: true });

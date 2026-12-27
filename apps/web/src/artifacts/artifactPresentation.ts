@@ -1,6 +1,6 @@
 // Pure presentation rules of the artifact viewer (owner 2026-12-12 polish): what a kind's Preview draws, the Code view's
 // language, its line count,
-// the canvas zoom steps for SVG and Mermaid, and which kinds compare side by side.
+// and which kinds compare side by side.
 
 const EXTENSION_LANGUAGES: Readonly<Record<string, string>> = {
   ts: "ts", mts: "ts", cts: "ts", tsx: "tsx", js: "js", mjs: "js", cjs: "js", jsx: "jsx",
@@ -34,18 +34,6 @@ export function artifactLineCount(text: string): number {
   if (text === "") return 0;
   const lines = text.split(/\r\n|\n|\r/);
   return lines.at(-1) === "" ? lines.length - 1 : lines.length;
-}
-
-/** Zoom stops of the SVG and Mermaid canvas. */
-export const CANVAS_ZOOM_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4] as const;
-export const CANVAS_ZOOM_MIN: number = CANVAS_ZOOM_STEPS[0];
-export const CANVAS_ZOOM_MAX: number = CANVAS_ZOOM_STEPS[8];
-
-/** The next zoom stop in a direction (a zoom between stops moves to the nearest stop that way), or 100% on reset. */
-export function canvasZoom(current: number, direction: "in" | "out" | "reset"): number {
-  if (direction === "reset") return 1;
-  if (direction === "in") return CANVAS_ZOOM_STEPS.find((step) => step > current + 1e-9) ?? CANVAS_ZOOM_MAX;
-  return [...CANVAS_ZOOM_STEPS].reverse().find((step) => step < current - 1e-9) ?? CANVAS_ZOOM_MIN;
 }
 
 /**

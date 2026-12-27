@@ -3,7 +3,8 @@
 // read through the Pen session and writes it into itself; the storage bridge then works as on the desktop.
 import { afterEach, describe, expect, it } from "vitest";
 import type { ArtifactRender } from "@goat2/contracts-rs";
-import { ARTIFACT_SHELL_PATH, HOSTED_DOCUMENT_LOADS, attachArtifactBridge, attachHostedDocument } from "./ArtifactFrame.tsx";
+import { userEvent } from "vitest/browser";
+import { ARTIFACT_SHELL_PATH, HOSTED_DOCUMENT_LOADS, attachArtifactBridge, attachFrameZoom, attachHostedDocument } from "./ArtifactFrame.tsx";
 
 const RENDER: ArtifactRender = {
   renderUrl: "/api/artifacts/render/t/index.html", expiresAt: 0, artifactId: "a", version: 1, versionId: "v", contentSha256: "x",
@@ -38,6 +39,45 @@ function marker(name: string, ms = 4000): Promise<unknown> {
 }
 
 describe("hosted artifact frame (ART-UX)", () => {
+  it("reports a zoom chord pressed inside the frame, unless the artifact takes it, and drops what a page sends without the focus", async () => {
+    const ours = shellFrame();
+    ours.dataset.shown = "true";
+    const seen: string[] = [];
+    const detachZoom = attachFrameZoom(ours, HOSTED_DOCUMENT_LOADS, (direction) => seen.push(direction));
+    const html = "<!doctype html><html><body><button id=b>b</button><script>document.addEventListener('keydown',function(e){if(e.key==='-')e.preventDefault();});" +
+      "addEventListener('message',function(e){if(e.data==='forge')parent.postMessage({type:'goat.artifact.zoom',direction:'in'},'*');if(e.data==='junk')parent.postMessage({type:'goat.artifact.zoom',direction:'max'},'*');});" +
+      "parent.postMessage({marker:'up',data:1},'*');</script></body></html>";
+    const up = marker("up");
+    const detachDocument = attachHostedDocument(ours, Promise.resolve(html), () => undefined);
+    document.body.append(ours);
+    await up;
+    const settle = () => new Promise((r) => setTimeout(r, 150));
+    await settle();
+    ours.focus();
+    expect(document.activeElement).toBe(ours);
+    const mod = /mac/i.test(navigator.platform) ? "Meta" : "Control";
+    for (const key of ["=", "0", "-", "b"]) await userEvent.keyboard("{" + mod + ">}" + key + "{/" + mod + "}");
+    await userEvent.keyboard("=");
+    await settle();
+    expect(seen).toEqual(["in", "reset"]);
+    // A page can send the message itself: junk is dropped, and it counts only while the shown frame holds the focus.
+    ours.contentWindow?.postMessage("junk", "*");
+    await settle();
+    const elsewhere = document.createElement("input");
+    document.body.append(elsewhere);
+    elsewhere.focus();
+    ours.contentWindow?.postMessage("forge", "*");
+    await settle();
+    elsewhere.remove();
+    ours.focus();
+    ours.dataset.shown = "false";
+    ours.contentWindow?.postMessage("forge", "*");
+    await settle();
+    expect(seen).toEqual(["in", "reset"]);
+    detachDocument();
+    detachZoom();
+  });
+
   it("writes the document read through the tunnel and bridges its storage over the same session", async () => {
     const calls: Array<{ url: string; init: RequestInit }> = [];
     const tunnel = (async (url: string, init: RequestInit) => {

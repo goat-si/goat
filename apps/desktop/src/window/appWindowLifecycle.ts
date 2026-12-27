@@ -28,6 +28,9 @@ export interface AppWindowLifecycleDeps {
   readonly shouldSyncBackgroundColor?: () => boolean;
 }
 
+/** The built-in browser's pages in every app window (a page leaves with its window or its tab). */
+const browserPages = new Set<Electron.WebContents>();
+
 export function attachAppWindowLifecycle(win: Electron.BrowserWindow, deps: AppWindowLifecycleDeps): void {
   const contents = win.webContents;
   applyNonMacMenuBarPolicy(win, deps.platform);
@@ -37,6 +40,9 @@ export function attachAppWindowLifecycle(win: Electron.BrowserWindow, deps: AppW
   });
   contents.on("will-prevent-unload", (event) => {
     if (deps.isQuittingForUpdate()) event.preventDefault();
+  });
+  contents.on("did-attach-webview", (_event, page) => {
+    browserPages.add(page);
   });
   contents.on("zoom-changed", (_event, direction) => {
     if (!win.isDestroyed()) deps.onZoom(direction);
@@ -99,7 +105,37 @@ export function zoomAppWindow(
 ): void {
   if (win === undefined || win.isDestroyed()) return;
   const contents = win.webContents;
+  // Electron gives a window's zoom to the pages inside it; each browser tab keeps its own (preview/TabLife.ts zoomFactor).
+  const kept: Array<readonly [Electron.WebContents, number]> = [];
+  for (const page of browserPages) {
+    if (page.isDestroyed()) browserPages.delete(page);
+    else kept.push([page, page.getZoomFactor()]);
+  }
   contents.setZoomLevel(direction === "reset" ? 0 : contents.getZoomLevel() + (direction === "in" ? 0.5 : -0.5));
+  for (const [page, factor] of kept) page.setZoomFactor(factor);
   if (platform !== "darwin") return;
   for (const each of appWindows()) syncMacosWindowButtons(each);
+}
+
+/** A zoom direction a page sent, or null for anything else. */
+export function parseZoomDirection(value: unknown): MainWindowZoomDirection | null {
+  return value === "in" || value === "out" || value === "reset" ? value : null;
+}
+
+/**
+ * View > Zoom In, Zoom Out and Actual Size (and their accelerators, for a keydown no page took): the window's page answers
+ * first, since focus may be in its right panel's Browser or Artifact tab, and sends ZOOM_WINDOW back when it is not
+ * (panelZoomPreload.ts). A window without a live app page zooms at once.
+ */
+export function requestAppZoom(
+  direction: MainWindowZoomDirection,
+  win: Electron.BrowserWindow | undefined,
+  appWindows: () => Iterable<Electron.BrowserWindow>,
+  platform: NodeJS.Platform,
+  isAppUrl: (url: string | undefined) => boolean,
+): void {
+  if (win === undefined || win.isDestroyed()) return;
+  const contents = win.webContents;
+  if (contents.isCrashed() || !isAppUrl(contents.getURL())) zoomAppWindow(direction, win, appWindows, platform);
+  else contents.send(IPC_CHANNELS.ZOOM_REQUEST, direction);
 }

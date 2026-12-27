@@ -21,7 +21,7 @@ vi.mock("./HostedBrowserWebview", () => ({
   HostedBrowserWebview: () => null,
 }));
 
-const { Goat2BrowserHost } = await import("./Goat2BrowserHost.tsx");
+const { DEFAULT_PREVIEW_FORWARDED_SHORTCUTS, Goat2BrowserHost } = await import("./Goat2BrowserHost.tsx");
 const { subscribePreviewAction } = await import("../components/preview/previewActionBus.ts");
 const { removeLocalKeybindingRule, upsertLocalKeybindingRule } = await import("../keybindingsStore.ts");
 
@@ -136,4 +136,25 @@ it("leaves the chord to a keybinding the person bound to it", () => {
   address.focus();
   expect(press(address, { metaKey: true, shiftKey: true }).defaultPrevented).toBe(false);
   expect(actions).toEqual([]);
+});
+
+it("zooms the page, never the app, from the panel's chrome, and leaves the chat's zoom chords to the app", () => {
+  usePlatform("MacIntel");
+  const { address } = mountBrowserPanel();
+  address.focus();
+  for (const init of [{ key: "=", code: "Equal" }, { key: "+", code: "Equal", shiftKey: true }, { key: "-", code: "Minus" }, { key: "0", code: "Digit0" }]) {
+    expect(press(address, { metaKey: true, ...init }).defaultPrevented).toBe(true);
+  }
+  expect(actions).toEqual(["zoom-in", "zoom-in", "zoom-out", "reset-zoom"]);
+  const composer = document.createElement("textarea");
+  document.body.append(composer);
+  cleanups.push(() => composer.remove());
+  composer.focus();
+  expect(press(composer, { key: "=", code: "Equal", metaKey: true }).defaultPrevented).toBe(false);
+  expect(actions).toHaveLength(4);
+});
+
+it("forwards the + key out of a focused page with and without Shift", () => {
+  const zoomIn = DEFAULT_PREVIEW_FORWARDED_SHORTCUTS.filter(({ command }) => command === "preview.zoomIn").map(({ shortcut }) => [shortcut.key, shortcut.shiftKey]);
+  expect(zoomIn).toEqual([["=", false], ["+", false], ["=", true]]);
 });
