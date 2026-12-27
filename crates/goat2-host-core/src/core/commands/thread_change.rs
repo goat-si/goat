@@ -5,6 +5,19 @@ use crate::core::queue_policy::runs_while_archived;
 use goat2_host_kit::archive_teardown::DEFAULT_ARCHIVE_TEARDOWN_STEP_TIMEOUT as STEP_TIMEOUT;
 pub(crate) use goat2_host_ports::core::driver_names::driver_display_name;
 
+/// Why a chat with additional workspace folders cannot run on a provider.
+pub(crate) const ADDITIONAL_FOLDERS_UNSUPPORTED: &str = "Additional workspace folders require Codex, Claude, Antigravity or an ACP agent that supports them";
+
+/// Whether sessions of `driver` can work in a chat's additional workspace folders. Which ACP registry
+/// agents can is only known once one runs, so its session start refuses the others
+/// (goat2-engine-acp, `sessionCapabilities.additionalDirectories`).
+pub(crate) fn takes_additional_workspace_roots(driver: &str) -> bool {
+    matches!(
+        driver,
+        "codex" | "claudeAgent" | "antigravity" | "acpRegistry"
+    )
+}
+
 /// A thread action through the thread's actor; the reply names the thread.
 // CommandError passes clippy's 128-byte limit once serde_json/preserve_order is unified (see
 // [change]).
@@ -132,11 +145,11 @@ pub fn provider_switch(
         .additional_workspace_roots
         .as_ref()
         .is_some_and(|roots| !roots.is_empty())
-        && !matches!(target.driver.as_str(), "codex" | "claudeAgent")
+        && !takes_additional_workspace_roots(&target.driver)
     {
         return Err(command_error(
             Reason::InvalidRequest,
-            "Additional workspace folders require Codex or Claude",
+            ADDITIONAL_FOLDERS_UNSUPPORTED,
         ));
     }
     // The move takes the model with it: one only another driver lists would run under the
@@ -222,11 +235,11 @@ pub(crate) fn provider_change(
                     .additional_workspace_roots
                     .as_ref()
                     .is_some_and(|roots| !roots.is_empty())
-                    && !matches!(instance.driver.as_str(), "codex" | "claudeAgent")
+                    && !takes_additional_workspace_roots(&instance.driver)
                 {
                     return Err(command_error(
                         Reason::InvalidRequest,
-                        "Additional workspace folders require Codex or Claude",
+                        ADDITIONAL_FOLDERS_UNSUPPORTED,
                     ));
                 }
                 // A move takes the model with it: one only another driver lists would run under

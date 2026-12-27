@@ -731,9 +731,41 @@ impl Providers {
         for id in &sign_in_may_change {
             account_select::kind_may_change(state, id);
         }
+        let relaunch = self.changed_codex_launches(state, &instances, &secrets);
         state.instances = instances;
         state.secrets = secrets;
+        // Under the state lock: a start that reads the new settings also reads the new generation.
+        for id in relaunch {
+            goat2_engine_codex::engine::launch_settings_changed(&id);
+        }
         sign_in_may_change
+    }
+}
+
+impl Providers {
+    /// The Codex accounts that would start with another program, arguments, environment or home than
+    /// now, or are gone: their running sessions are stale.
+    fn changed_codex_launches(
+        &self,
+        state: &State,
+        next: &[ProviderInstance],
+        next_secrets: &BTreeMap<String, BTreeMap<String, String>>,
+    ) -> Vec<String> {
+        let starts = |instance: &ProviderInstance, secrets: &BTreeMap<String, BTreeMap<_, _>>| {
+            launch::planned_target(&self.homes, instance, secrets.get(&instance.instance_id))
+                .map(|target| (target.launch, target.home, target.shared_home))
+        };
+        state
+            .instances
+            .iter()
+            .filter(|now| now.driver == "codex")
+            .filter(|now| {
+                next.iter()
+                    .find(|i| i.instance_id == now.instance_id)
+                    .is_none_or(|next| starts(now, &state.secrets) != starts(next, next_secrets))
+            })
+            .map(|now| now.instance_id.clone())
+            .collect()
     }
 }
 
@@ -887,3 +919,7 @@ pub(super) fn plain_dir_or_absent(dir: &Path) -> std::io::Result<()> {
         Err(err) => Err(err),
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "instances_tests.rs"]
+mod tests;

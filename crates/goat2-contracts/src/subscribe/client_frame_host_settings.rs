@@ -722,6 +722,34 @@ macro_rules! client_frame_host_settings {
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
             },
+            /// Redeem one earned reset of a provider account's plan limits (usage.resetCredits). It spends the
+            /// reset and cannot be undone, so it is sent only after the person confirmed. For this host's own
+            /// accounts only. Answered with resetCreditOutcome; the refreshed limits follow on the providers feed.
+            ProviderConsumeResetCredit {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                /// Also names the attempt for the provider. While the host has no answer to an attempt, the next one on
+                /// the same account repeats it, whatever its id, so a lost answer never spends a second reset.
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                instance_id: ProviderInstanceId,
+                /// usage.accountKey of the reading the person confirmed on. The host redeems nothing when the instance
+                /// is on another account by now.
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                account_key: String,
+                /// The reset to redeem (usage.resetCredits.nextCreditId). Absent: the provider picks the next one.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "String")]
+                credit_id: Option<String>,
+            },
             /// Fire-and-forget client surface presence heartbeat used by the host presence registry
             /// and held-event escalation policy. Paired phone sockets are forced to `Mobile` on the host.
             SetClientPresence {

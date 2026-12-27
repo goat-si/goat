@@ -363,9 +363,18 @@ impl DreamCursorStore {
 
     /// Increments the non-incognito completed session counter persisted in `.dream/cursor.json`.
     pub fn record_completed_session(&self) -> Result<u32, MemoryError> {
+        self.record_completed_sessions(1)
+    }
+
+    /// Atomically adds `count` completed sessions in a single cursor update (one fsync).
+    pub fn record_completed_sessions(&self, count: u32) -> Result<u32, MemoryError> {
+        if count == 0 {
+            return Ok(self.load()?.completed_sessions_since_dream);
+        }
         let cursor = self.update(|c| {
             c.resume_after_append();
-            c.completed_sessions_since_dream = c.completed_sessions_since_dream.saturating_add(1);
+            c.completed_sessions_since_dream =
+                c.completed_sessions_since_dream.saturating_add(count);
         })?;
         Ok(cursor.completed_sessions_since_dream)
     }

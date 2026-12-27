@@ -14,6 +14,10 @@ describe("P0 #2 (BD-203): Unicode Korean/CJK sensitive field matcher", () => {
       "보안카드",
       "암호",
       "패스워드",
+      "패스코드",
+      "Passcode",
+      "One-time code",
+      "one time passcode",
       "cvv",
       "CVC",
       "otp",
@@ -29,6 +33,15 @@ describe("P0 #2 (BD-203): Unicode Korean/CJK sensitive field matcher", () => {
     }
   });
 
+  it("knows a one-time code by its autocomplete, name or id in any spelling", () => {
+    for (const name of ["oneTimeCode", "one_time_code", "one-time-code", "loginOneTimeCode", "oneTimePasscode"]) {
+      expect(isSensitiveField({ type: "text", name }), name).toBe(true);
+      expect(isSensitiveField({ type: "tel", id: name }), name).toBe(true);
+    }
+    expect(isSensitiveField({ type: "text", autocomplete: "one-time-code" })).toBe(true);
+    for (const name of ["timeCode", "oneTimeOffer", "zoneTime", "postcode"]) expect(isSensitiveField({ type: "text", name }), name).toBe(false);
+  });
+
   it("excludes checkbox, radio, and button types even when their label mentions a sensitive term", () => {
     for (const type of ["checkbox", "radio", "button", "submit", "reset", "file"]) {
       expect(
@@ -39,7 +52,7 @@ describe("P0 #2 (BD-203): Unicode Korean/CJK sensitive field matcher", () => {
   });
 
   it("does not take an instruction not to write a secret for a secret field, while the field is empty", () => {
-    const warnings = ["현관 비밀번호는 여기 적지 마세요", "비밀번호를 입력하지 마세요", "카드번호는 메모에 남기지 말아 주세요", "Do not write your password here", "Please don\u2019t type your password in the comments"];
+    const warnings = ["현관 비밀번호는 여기 적지 마세요", "비밀번호를 입력하지 마세요", "카드번호는 메모에 남기지 말아 주세요", "패스코드는 여기 적지 마세요", "Do not write your password here", "Please don\u2019t type your password in the comments"];
     for (const placeholder of warnings) {
       expect(isSensitiveField({ type: "text", placeholder, value: "" }), placeholder).toBe(false);
       expect(isSensitiveField({ type: "textarea", label: placeholder, value: "" }), placeholder).toBe(false);

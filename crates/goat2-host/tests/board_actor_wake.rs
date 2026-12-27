@@ -451,7 +451,13 @@ async fn a_result_for_a_parent_out_of_use_is_posted_once() {
     let me = caller(&t, &parent).await;
     let child = start_child(&t, &me, None).await;
     add_member(&t, &parent, &child);
-    eventually("child running", || running(&t, &child)).await;
+    // The fault below is store-wide: a child still writing its run's start would lose its log too, and
+    // end with an unknown outcome, which wakes the parent instead of going to the board.
+    eventually("child run recorded", || {
+        let all = events(&t, &child);
+        all.iter().any(|e| matches!(e, LogEvent::InputDelivered(_)))
+    })
+    .await;
     let fail_syncs = |fail_log_syncs| {
         t.log.set_faults(goat2_host::store::StoreFaults {
             fail_log_syncs,

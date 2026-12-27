@@ -290,6 +290,36 @@ fn typed_answer(field: &Field, answer: &Value) -> Option<Value> {
     }
 }
 
+/// N of a question id `q<N>`, or of its companion `q<N>_other` / `q<N>__other`.
+fn question_number(id: &str) -> Option<u64> {
+    let rest = id.strip_prefix('q')?;
+    let digits = rest
+        .strip_suffix("__other")
+        .or_else(|| rest.strip_suffix("_other"))
+        .unwrap_or(rest);
+    digits
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| digits.parse().ok())
+        .flatten()
+}
+
+/// The form's fields as they are asked. An agent that writes a form from a sorted map sends `q10`
+/// before `q2`: the numbered fields go in the order of their numbers, within the places numbered
+/// fields hold, and every other field stays where it is.
+fn ordered_properties(properties: &Map<String, Value>) -> Vec<(&String, &Value)> {
+    let mut ordered: Vec<(&String, &Value)> = properties.iter().collect();
+    let places: Vec<usize> = (0..ordered.len())
+        .filter(|place| question_number(ordered[*place].0).is_some())
+        .collect();
+    let mut numbered: Vec<_> = places.iter().map(|place| ordered[*place]).collect();
+    numbered.sort_by_key(|(id, _)| question_number(id));
+    for (place, field) in places.into_iter().zip(numbered) {
+        ordered[place] = field;
+    }
+    ordered
+}
+
 /// v1 `parseElicitationForm` (elicitationForm.ts:222-309). None: the form cannot be asked.
 pub fn parse_elicitation_form(
     requested_schema: &Value,
@@ -304,7 +334,7 @@ pub fn parse_elicitation_form(
         .and_then(|s| s.get("properties"))
         .and_then(Value::as_object)
     {
-        for (id, value) in properties {
+        for (id, value) in ordered_properties(properties) {
             let property = value.as_object()?;
             let (field, options) = parse_field(property)?;
             // Question ids must survive the contract's trim to round-trip answers.
@@ -478,6 +508,58 @@ mod tests {
         assert!(
             form.content(json!({"color": "red"}).as_object().unwrap())
                 .is_none()
+        );
+    }
+
+    /// An agent that writes its form from a sorted map sends q10 before q2. The questions are asked
+    /// in the order of their numbers, companions still fold, and other fields keep their places.
+    #[test]
+    fn numbered_questions_are_asked_in_the_order_of_their_numbers() {
+        let ids = |schema: Value| -> Vec<String> {
+            parse_elicitation_form(&schema, "m", false)
+                .unwrap()
+                .questions
+                .into_iter()
+                .map(|q| q.id)
+                .collect()
+        };
+        let mut properties = Map::new();
+        for id in [
+            "q1",
+            "q10",
+            "q10_other",
+            "q11",
+            "q11__other",
+            "q2",
+            "q2_other",
+            "q9",
+        ] {
+            let field = if id.ends_with("other") {
+                json!({"type": "string"})
+            } else {
+                json!({"type": "string", "enum": ["a", "b"]})
+            };
+            properties.insert(id.into(), field);
+        }
+        assert_eq!(
+            ids(json!({ "properties": properties })),
+            ["q1", "q2", "q9", "q10", "q11"]
+        );
+        let form =
+            parse_elicitation_form(&json!({ "properties": properties }), "m", false).unwrap();
+        assert_eq!(form.questions[3].header, "Question 4");
+        let content = form
+            .content(json!({"q10": "mine", "q11": "b"}).as_object().unwrap())
+            .unwrap();
+        assert_eq!(content.get("q10_other"), Some(&json!("mine")));
+        assert_eq!(content.get("q11"), Some(&json!("b")));
+
+        let text = json!({"type": "string"});
+        assert_eq!(
+            ids(json!({"properties": {
+                "zebra": text, "q10": text, "name": text, "q2": text, "quota": text, "q": text, "q1x": text
+            }})),
+            ["zebra", "q2", "name", "q10", "quota", "q", "q1x"]
         );
     }
 

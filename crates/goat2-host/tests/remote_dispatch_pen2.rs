@@ -1174,6 +1174,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                 .enumerate()
                 .map(|(index, text)| {
                     LogEvent::UserNotified(UserNotified {
+                        work: None,
                         stall: None,
                         run_id: Some(RunId::new(format!("option-run-{index}"))),
                         kind: NotifyKind::Ack,
@@ -5789,6 +5790,7 @@ async fn remote_thread_context_reads_remote_same_id_thread_and_fails_closed() {
                         context_records: Vec::new(),
                         model_override: None,
                         quoted_message: None,
+                        trigger: None,
                     }),
                     LogEvent::ItemCompleted(Box::new(goat2_contracts::ItemCompleted {
                         run_id: RunId::new("run-seed-1"),

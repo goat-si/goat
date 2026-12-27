@@ -19,7 +19,7 @@ fn workspace_root() -> PathBuf {
 
 #[test]
 fn all_90_route_kinds_have_unique_snake_case_wire_types() {
-    assert_eq!(ALL_HOST_FRAME_ROUTE_KINDS.len(), 91);
+    assert_eq!(ALL_HOST_FRAME_ROUTE_KINDS.len(), 92);
     let mut seen = BTreeSet::new();
     for kind in ALL_HOST_FRAME_ROUTE_KINDS {
         let wire = kind.wire_type();
@@ -100,6 +100,7 @@ fn golden_host_frame_fixtures_all_route_without_drops() {
         "history_backfill",
         "thread_usage",
         "prompt_suggestion",
+        "thread_live_work",
         "agent_cursor",
         "appearance_updated",
         "live_view_remote_changed",

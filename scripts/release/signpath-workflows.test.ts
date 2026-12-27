@@ -639,7 +639,7 @@ NodeTest.test("windows-release-cache-refresh.yml runs exactly while nightly Wind
 });
 
 NodeTest.test("nightly builds with CARGO_PROFILE_RELEASE_LTO=false; stable keeps Cargo.toml's lto = \"thin\"", () => {
-  NodeAssert.match(NodeFS.readFileSync(new URL("../../Cargo.toml", import.meta.url), "utf8"), /\n\[profile\.release\]\nlto = "thin"\n/);
+  NodeAssert.match(NodeFS.readFileSync(new URL("../../Cargo.toml", import.meta.url), "utf8"), /\n\[profile\.release\]\n(?:(?!\[).*\n)*?lto = "thin"\n/);
   const ciYml = NodeFS.readFileSync(CI_YML_URL, "utf8");
   const windowsYml = NodeFS.readFileSync(WINDOWS_YML_URL, "utf8");
   const releaseYml = NodeFS.readFileSync(RELEASE_YML_URL, "utf8");

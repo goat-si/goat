@@ -357,6 +357,19 @@ class BotQuestionAnswerTest {
         }
     }
 
+    /** The id of an item is not the id of a request, and the computer would file the answer nowhere. */
+    @Test
+    fun nothingIsSentWhileOnlyTheItemIsHere() = chat {
+        emit(JSONObject().put("type", "item_started").put("threadId", "thr-bot").put("runId", "run-1").put("item", liveItem("item-1", question("track", "Which track?", option("Beta", "b")))))
+        assertTrue("${texts()}", settleUntil { has("Beta") })
+        val shown = viewModel.uiState.value.snapshot!!.entries.filterIsInstance<GoatBotEntry.Bot>().single { it.isQuestion }.id
+        runBlocking {
+            assertTrue(viewModel.service.answerQuestion(shown, 0) is M4CResult.Failure)
+            assertTrue(viewModel.service.answerQuestionFreeform(shown, "Canary") is M4CResult.Failure)
+        }
+        assertEquals(emptyList<String>(), answers().map { it.toString() })
+    }
+
     @Test
     fun aFormWithTwoQuestionsIsAnsweredAsAWhole() {
         asks(

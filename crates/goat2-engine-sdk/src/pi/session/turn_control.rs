@@ -7,10 +7,10 @@ use super::*;
 /// `Err` is the reason to decline with: the gate refused, or Pi's input closed while it
 /// waited. Nothing was written.
 pub(super) async fn permitted_state<'a>(
-    shared: &'a Mutex<Shared>,
+    shared: &'a StateLock,
     client: &Client,
     gate: Option<&Arc<dyn SendGate>>,
-) -> Result<(Option<SendPermit>, tokio::sync::MutexGuard<'a, Shared>), String> {
+) -> Result<(Option<SendPermit>, StateGuard<'a>), String> {
     let Some(gate) = gate else {
         return Ok((None, shared.lock().await));
     };
@@ -108,6 +108,11 @@ impl PiSession {
         if settings.runtime_mode != self.runtime_mode {
             return Err(EngineError::Unsupported(
                 self.says("runtime mode changes require a new session"),
+            ));
+        }
+        if settings.interaction_mode != self.interaction_mode {
+            return Err(EngineError::Unsupported(
+                self.says("interaction mode changes require a new session"),
             ));
         }
         if self.shared.lock().await.exited {
@@ -216,14 +221,7 @@ impl PiSession {
             && (model_changed
                 || live.get("thinkingLevel").and_then(Value::as_str) != Some(level.as_str()))
         {
-            let mut request = json!({"type":"set_thinking_level","level":level});
-            if self.profile == PiProfile::Omo {
-                request["scope"] = json!("turn");
-            }
-            self.client
-                .call(request)
-                .await
-                .map_err(|error| self.err(error))?;
+            self.set_thinking_level(&level).await?;
         }
         let tier = settings
             .model_selection

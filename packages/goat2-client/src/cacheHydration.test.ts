@@ -80,3 +80,16 @@ describe("hydrateCachedState", () => {
   });
 });
 
+
+it("hydrates an older bot card from its last visible cached reply", () => {
+  const cached: CacheSnapshot = {
+    cards: { b: card("b", "3", { kind: "bot", latestAnswerExcerpt: "NO_REPLY" }) },
+    bots: {},
+    lines: { b: [
+      line(1, { type: "user.notified", kind: "result", text: "Last result", at: "1" }),
+      line(2, { type: "item.completed", item: {type: "assistant_message", phase: "commentary", text: "working"}, at: "2" }),
+      line(3, { type: "user.notified", kind: "result", text: "`NO_REPLY`", at: "3" }),
+    ] },
+  };
+  expect(hydrateCachedState(cached, 8).state.cards.b).toMatchObject({ latestAnswerExcerpt: "Last result", lastActivityAt: "1" });
+});

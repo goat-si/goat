@@ -897,7 +897,8 @@ impl Actor {
         // Clear any live running items so no pending handoff card ever dangles, while preserving
         // `fold.pending_handoff` so Resend (or a follow-up switch) still delivers the conversation
         // context on a fresh session (GOAT 1 ProviderHandoffPending.ts:17-27).
-        self.host.running_items_clear(&self.id);
+        self.host
+            .running_items_end(&self.id, &self.outlived_items());
         let reason = match &restore_failure {
             Some(why) => format!("{reason}; the missing worktree could not be restored: {why}"),
             None => reason.to_owned(),

@@ -392,7 +392,9 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
         },
         LogEvent::RunStarted(e) => {
             card.persistence_paused_run_id = None;
-            record_activity(card, &line.at);
+            if card.kind != ThreadKind::Bot {
+                record_activity(card, &line.at);
+            }
             fold.report = None;
             fold.active_run_id = Some(e.run_id.clone());
             // C5-25: the line's own `at`, copied exactly. `LogLine.at` is unchecked, so a
@@ -465,7 +467,7 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 if let TurnItemBody::AssistantMessage { phase, text, .. } = &e.item.body
                     && !(card.kind == ThreadKind::Bot && is_working_note(phase.as_ref()))
                 {
-                    note_excerpt(card, text);
+                    note_excerpt(card, text, &line.at);
                 }
             }
         }
@@ -528,7 +530,11 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                     agent.status = TurnItemStatus::Interrupted;
                 }
             }
-            record_activity(card, &line.at);
+            if card.kind != ThreadKind::Bot
+                || matches!(e.outcome, RunOutcome::Failed | RunOutcome::KnownUnknown)
+            {
+                record_activity(card, &line.at);
+            }
             card.latest_run_completed_at = Some(line.at.clone());
             card.latest_run_outcome = Some(match (&e.outcome, &e.stopped_by) {
                 (RunOutcome::Interrupted, Some(StoppedBy::Person)) => {
@@ -620,7 +626,7 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
                 .retain(|r| r.child_thread_id != e.child_thread_id);
         }
         LogEvent::UserNotified(e) => {
-            note_excerpt(card, &e.text);
+            note_excerpt(card, &e.text, &line.at);
         }
     }
     card.applied_seq = line.seq;
@@ -632,7 +638,7 @@ fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
 }
 
 /// A bot's words to itself between its work: a bot chat never shows them.
-fn is_working_note(phase: Option<&AssistantMessagePhase>) -> bool {
+pub(crate) fn is_working_note(phase: Option<&AssistantMessagePhase>) -> bool {
     matches!(
         phase,
         Some(AssistantMessagePhase::Commentary | AssistantMessagePhase::PartialAnswer)
@@ -641,7 +647,7 @@ fn is_working_note(phase: Option<&AssistantMessagePhase>) -> bool {
 
 /// The card's excerpt of `text`, cut as plain text: no list could read a mark that was cut in half.
 /// A message that is only leaked engine directives says nothing, so the last answer stays.
-fn note_excerpt(card: &mut ThreadCard, text: &str) {
+fn note_excerpt(card: &mut ThreadCard, text: &str, at: &str) {
     let shown = match goat2_contracts::leaf_directives::strip_leaf_directives(text, false) {
         Cow::Owned(rest) if rest.trim().is_empty() => return,
         // The line break before a directive goes with it.
@@ -649,5 +655,14 @@ fn note_excerpt(card: &mut ThreadCard, text: &str) {
         whole => whole,
     };
     let shown = goat2_contracts::inline_marks::strip_inline_marks(&shown);
-    card.latest_answer_excerpt = clamp_chars(&shown, CARD_EXCERPT_MAX_CHARS);
+    if card.kind == ThreadKind::Bot {
+        // Only visible words move a bot in the roster. A run can end silently after a real result.
+        let Some(reply) = silence::visible_bot_reply(&shown) else {
+            return;
+        };
+        record_activity(card, at);
+        card.latest_answer_excerpt = clamp_chars(&reply, CARD_EXCERPT_MAX_CHARS);
+    } else {
+        card.latest_answer_excerpt = clamp_chars(&shown, CARD_EXCERPT_MAX_CHARS);
+    }
 }

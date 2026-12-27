@@ -1,7 +1,9 @@
 //! Cursor dashboard usage. Port of apps/engine-helper/src/engines/cursor/usageLimits.ts:23-113.
 use std::time::Duration;
 
-use goat2_contracts::{ProviderUsageSnapshot, ProviderUsageWindow, UsageWindowKind};
+use goat2_contracts::{
+    ProviderCreditsSnapshot, ProviderUsageSnapshot, ProviderUsageWindow, UsageWindowKind,
+};
 use goat2_engine_api::{ProbeUsageUpdate, ProviderTarget};
 use serde_json::Value;
 
@@ -52,6 +54,64 @@ fn millis(value: Option<&Value>) -> Option<i64> {
     (n.is_finite() && n > 0.0 && n < i64::MAX as f64).then_some(n as i64)
 }
 
+/// The kind of a window as long as the billing cycle. Without its length it is the plan's month.
+fn cycle_kind(duration_mins: Option<u64>) -> UsageWindowKind {
+    const DAY: u64 = 24 * 60;
+    match duration_mins {
+        None => UsageWindowKind::Monthly,
+        Some(mins) if mins >= 28 * DAY => UsageWindowKind::Monthly,
+        Some(mins) if (6 * DAY..=8 * DAY).contains(&mins) => UsageWindowKind::Weekly,
+        Some(mins) if mins <= DAY => UsageWindowKind::Session,
+        Some(_) => UsageWindowKind::Other,
+    }
+}
+
+/// An amount in cents. The dashboard sends int64 fields as JSON text.
+fn cents(value: &Value, key: &str) -> Option<i64> {
+    let value = value.get(key)?;
+    value.as_i64().or_else(|| value.as_str()?.parse().ok())
+}
+
+/// On-demand spending left once the plan is used up (`spendLimitUsage`), in dollars. The account
+/// stops at the first of its limits it reaches, so the smallest remainder counts. None when no
+/// limit is named: how much is left is unknown then.
+fn credits(value: &Value) -> Option<ProviderCreditsSnapshot> {
+    let spend = value.get("spendLimitUsage")?;
+    let left = |scope: &str| {
+        let limit = cents(spend, &format!("{scope}Limit"))?;
+        // A person's own limit of 0 turns on-demand use off. A team without a shared limit sends 0.
+        if limit <= 0 {
+            return (scope == "individual").then_some(0);
+        }
+        // A zero amount may be left out of the answer.
+        let used = cents(spend, &format!("{scope}Used")).unwrap_or(0);
+        let left = cents(spend, &format!("{scope}Remaining"))
+            .unwrap_or_else(|| limit.saturating_sub(used));
+        Some(left.clamp(0, limit))
+    };
+    let left = ["individual", "pooled", "overall"]
+        .into_iter()
+        .filter_map(left)
+        .min()?;
+    Some(ProviderCreditsSnapshot {
+        has_credits: left > 0,
+        unlimited: false,
+        balance: Some(format!("{}.{:02}", left / 100, left % 100)),
+    })
+}
+
+/// The plan's name when the answer carries it, in the shape of the dashboard's `GetPlanInfo`
+/// (`planInfo.planName`) or directly.
+fn plan_tier(value: &Value) -> Option<String> {
+    let name = value
+        .pointer("/planInfo/planName")
+        .or_else(|| value.get("planName"))?
+        .as_str()?
+        .trim();
+    (!name.is_empty() && name.chars().count() <= 64 && !name.chars().any(char::is_control))
+        .then(|| name.to_owned())
+}
+
 fn map_usage(value: &Value, target: &ProviderTarget, checked_at: &str) -> ProbeUsageUpdate {
     let end = millis(value.get("billingCycleEnd"));
     let reset = end
@@ -77,7 +137,7 @@ fn map_usage(value: &Value, target: &ProviderTarget, checked_at: &str) -> ProbeU
         }
         Some(ProviderUsageWindow {
             id: id.into(),
-            kind: UsageWindowKind::Monthly,
+            kind: cycle_kind(duration),
             label: label.into(),
             model_ids: None,
             used_percent: percent.clamp(0.0, 100.0),
@@ -88,7 +148,8 @@ fn map_usage(value: &Value, target: &ProviderTarget, checked_at: &str) -> ProbeU
         })
     })
     .collect();
-    if windows.is_empty() {
+    let credits = credits(value);
+    if windows.is_empty() && credits.is_none() {
         ProbeUsageUpdate::Clear
     } else {
         ProbeUsageUpdate::Snapshot(ProviderUsageSnapshot {
@@ -98,7 +159,7 @@ fn map_usage(value: &Value, target: &ProviderTarget, checked_at: &str) -> ProbeU
             account_id: None,
             status: None,
             status_detail: None,
-            credits: None,
+            credits: credits.map(Box::new),
             reset_credits: None,
         })
     }
@@ -121,6 +182,21 @@ async fn body(mut response: reqwest::Response) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
+/// One reading: the usage, and the plan name when the answer had one.
+pub(crate) struct Reading {
+    pub usage: ProbeUsageUpdate,
+    pub plan_tier: Option<String>,
+}
+
+impl From<ProbeUsageUpdate> for Reading {
+    fn from(usage: ProbeUsageUpdate) -> Self {
+        Self {
+            usage,
+            plan_tier: None,
+        }
+    }
+}
+
 /// Probe the account dashboard; transient failures preserve the previous observation.
 pub async fn read_usage_limits(
     target: &ProviderTarget,
@@ -140,30 +216,44 @@ pub async fn read_usage_limits_with(
     checked_at: &str,
     timeout: Duration,
 ) -> ProbeUsageUpdate {
-    match tokio::time::timeout(timeout, read_inner(target, data_dir, checked_at)).await {
-        Ok(update) => update,
-        Err(_) => ProbeUsageUpdate::Unchanged,
-    }
+    read(target, data_dir, checked_at, timeout).await.usage
 }
 
-async fn read_inner(
+/// [read_usage_limits_with] and the account's plan name.
+pub(crate) async fn read(
     target: &ProviderTarget,
     data_dir: Option<&std::path::Path>,
     checked_at: &str,
-) -> ProbeUsageUpdate {
+    timeout: Duration,
+) -> Reading {
+    match tokio::time::timeout(timeout, fetch(target, data_dir)).await {
+        Ok(Ok(value)) => Reading {
+            usage: map_usage(&value, target, checked_at),
+            plan_tier: plan_tier(&value),
+        },
+        Ok(Err(update)) => update.into(),
+        Err(_) => ProbeUsageUpdate::Unchanged.into(),
+    }
+}
+
+/// The dashboard's answer, or what a missing one means for the usage shown.
+async fn fetch(
+    target: &ProviderTarget,
+    data_dir: Option<&std::path::Path>,
+) -> Result<Value, ProbeUsageUpdate> {
     // The backend the child process talks to: the instance's, else the host's it inherits. A key is
     // only ever sent there (an instance key must not reach production when the host points the CLI
     // at another backend).
     let host_backend = std::env::var("CURSOR_BACKEND_URL").ok();
     let Some(endpoint) = backend(effective_backend(target, host_backend.as_deref())) else {
-        return ProbeUsageUpdate::Clear;
+        return Err(ProbeUsageUpdate::Clear);
     };
     let client = match reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
     {
         Ok(c) => c,
-        Err(_) => return ProbeUsageUpdate::Unchanged,
+        Err(_) => return Err(ProbeUsageUpdate::Unchanged),
     };
     let scope = crate::stored_sign_in::Scope::from_env(target, data_dir);
     let key = scope
@@ -182,13 +272,13 @@ async fn read_inner(
             .await
         {
             Ok(r) => r,
-            Err(_) => return ProbeUsageUpdate::Unchanged,
+            Err(_) => return Err(ProbeUsageUpdate::Unchanged),
         };
         if matches!(response.status().as_u16(), 401 | 403) {
-            return ProbeUsageUpdate::Clear;
+            return Err(ProbeUsageUpdate::Clear);
         }
         if !response.status().is_success() {
-            return ProbeUsageUpdate::Unchanged;
+            return Err(ProbeUsageUpdate::Unchanged);
         }
         match body(response).await.and_then(|v| {
             v.get("accessToken")?
@@ -198,11 +288,11 @@ async fn read_inner(
                 .map(str::to_owned)
         }) {
             Some(token) => token,
-            None => return ProbeUsageUpdate::Unchanged,
+            None => return Err(ProbeUsageUpdate::Unchanged),
         }
     } else {
         // Only credentials GOAT holds are used; a CLI login's token store is another app's.
-        return ProbeUsageUpdate::Unchanged;
+        return Err(ProbeUsageUpdate::Unchanged);
     };
     // apps/engine-helper/src/engines/cursor/usageLimits.ts:229-255.
     let response = match client
@@ -218,18 +308,15 @@ async fn read_inner(
         .await
     {
         Ok(r) => r,
-        Err(_) => return ProbeUsageUpdate::Unchanged,
+        Err(_) => return Err(ProbeUsageUpdate::Unchanged),
     };
     if matches!(response.status().as_u16(), 401 | 403) {
-        return ProbeUsageUpdate::Clear;
+        return Err(ProbeUsageUpdate::Clear);
     }
     if !response.status().is_success() {
-        return ProbeUsageUpdate::Unchanged;
+        return Err(ProbeUsageUpdate::Unchanged);
     }
-    match body(response).await {
-        Some(value) => map_usage(&value, target, checked_at),
-        None => ProbeUsageUpdate::Unchanged,
-    }
+    body(response).await.ok_or(ProbeUsageUpdate::Unchanged)
 }
 
 #[cfg(test)]

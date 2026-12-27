@@ -1191,7 +1191,7 @@ ditto "$CU_HELPER" "$APP/Contents/Helpers/$CU_HELPER_NAME"
 ditto "$SPEECH_ENGINE_DEPLOY" "$RES/bin/speech-engine"
 # No Node runtime in the app (about 140 MB): no Node helper ships since forge Step 6B (#5188) and Node Exit EH-2
 # (#5211) (scripts/verify-electron-fuses.ts BUNDLED_NODE_HELPERS is empty), and nothing in the app or its host
-# starts Contents/Resources/node/bin/node. The server archive keeps its own Node (package-mac-release.ts).
+# starts Contents/Resources/node/bin/node. The server archive has none either.
 
 echo "==> Electron fuses (7 security locks; Node inspector off unless a Dev build sets GOAT2_DEV_INSPECT=1)"
 node apps/desktop/scripts/set-electron-fuses.ts "$APP"

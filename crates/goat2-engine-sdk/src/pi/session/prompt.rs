@@ -87,7 +87,7 @@ pub(super) fn take_compact(
 }
 
 pub(super) fn watch_start_ack(
-    shared: Arc<Mutex<Shared>>,
+    shared: Arc<StateLock>,
     tx: mpsc::UnboundedSender<EngineEvent>,
     id: String,
 ) {
@@ -188,7 +188,7 @@ pub(super) async fn prompt_payload(
 }
 
 pub(super) fn retry_probe(
-    shared: Arc<Mutex<Shared>>,
+    shared: Arc<StateLock>,
     client: Arc<Client>,
     tx: mpsc::UnboundedSender<EngineEvent>,
     marker: String,
@@ -230,7 +230,7 @@ pub(super) fn retry_probe(
 }
 
 pub(super) fn watch_probe(
-    shared: Arc<Mutex<Shared>>,
+    shared: Arc<StateLock>,
     client: Arc<Client>,
     tx: mpsc::UnboundedSender<EngineEvent>,
     id: String,
@@ -258,7 +258,7 @@ pub(super) fn watch_probe(
 
 pub(super) async fn start_probe(
     state: &mut Shared,
-    shared: Arc<Mutex<Shared>>,
+    shared: Arc<StateLock>,
     client: Arc<Client>,
     tx: mpsc::UnboundedSender<EngineEvent>,
 ) {

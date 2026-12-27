@@ -560,9 +560,9 @@ impl Actor {
                         .additional_workspace_roots
                         .as_ref()
                         .is_some_and(|roots| !roots.is_empty())
-                        && !matches!(driver.as_str(), "codex" | "claudeAgent") =>
+                        && !crate::core::commands::takes_additional_workspace_roots(&driver) =>
                 {
-                    Err("Additional workspace folders require Codex or Claude".to_owned())
+                    Err(crate::core::commands::ADDITIONAL_FOLDERS_UNSUPPORTED.to_owned())
                 }
                 Ok((factory, mut target, driver)) => {
                     let mut spec = spec;

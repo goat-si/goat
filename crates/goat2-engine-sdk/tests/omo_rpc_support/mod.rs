@@ -19,8 +19,11 @@ use std::time::Duration;
 
 /// Logs its arguments, limits and every record it reads. The files start, turn and reply<n> in its
 /// folder are written after get_state, after a prompt and after the n-th dialog answer.
+/// HOST_STUBBORN ignores SIGTERM and the end of its input, with a child that does too. HOST_NO_SCOPE
+/// refuses a scoped thinking level as an unknown parameter, HOST_NO_LEVEL refuses every level.
 pub const HOST: &str = r#"#!/bin/sh
 if [ "$1" = --version ]; then echo 5.1.0; exit 0; fi
+if [ -n "$HOST_STUBBORN" ]; then trap '' TERM; sleep 600 & fi
 for arg do printf '%s\n' "$arg" >> "$HOST_DIR/argv"; done
 echo "idle=$SENPI_RPC_HOST_IDLE_EXIT_MS empty=$SENPI_RPC_HOST_EMPTY_EXIT_MS mode=$GOAT_PI_RUNTIME_MODE" >> "$HOST_DIR/env"
 n=0
@@ -43,13 +46,18 @@ while IFS= read -r line; do
             ok '{"models":[{"provider":"p","id":"a"},{"provider":"p","id":"b"}]}' ;;
         *'"type":"set_fast_mode"'*)
             if [ -n "$HOST_FAST" ]; then ok '{}'; else no 'Fast mode is not available'; fi ;;
+        *'"type":"set_thinking_level"'*)
+            if [ -n "$HOST_NO_LEVEL" ]; then no 'Unknown command: set_thinking_level'; continue; fi
+            case "$HOST_NO_SCOPE$line" in 1*'"scope"'*) no 'Unknown parameter: scope' ;; *) ok '{}' ;; esac ;;
         *'"type":"get_last_assistant_text"'*) ok '{"text":"{}"}' ;;
         *'"message":"/'*) ok '{"disposition":"handled"}' ;;
+        *'"message":"steer'*) ok '{"disposition":"queued"}' ;;
         *'"type":"prompt"'*) ok '{"disposition":"started"}'; echo '{"type":"agent_start"}'; play turn ;;
         *'"type":"extension_ui_response"'*) n=$((n + 1)); play "reply$n" ;;
         *) ok '{}' ;;
     esac
 done
+while [ -n "$HOST_STUBBORN" ]; do sleep 1; done
 "#;
 pub const SETTLED: &str = r#"{"type":"agent_settled"}"#;
 
@@ -77,7 +85,11 @@ impl Host {
     }
 
     pub fn factory(&self) -> PiFactory {
-        PiFactory::new(PiProfile::Omo).with_cache_dir(self.0.join("cache"))
+        self.factory_for(PiProfile::Omo)
+    }
+
+    pub fn factory_for(&self, profile: PiProfile) -> PiFactory {
+        PiFactory::new(profile).with_cache_dir(self.0.join("cache"))
     }
 
     pub fn target(&self, args: &[&str], env: &[(&str, &str)]) -> ProviderTarget {
@@ -182,20 +194,27 @@ pub fn engine(mode: RuntimeMode) -> EngineConfig {
 }
 
 pub async fn turn(handle: &EngineHandle, mode: RuntimeMode) -> String {
-    let input = EngineInput {
+    let settings = TurnSettings::new(model("p/a", &[]), mode);
+    match handle
+        .session
+        .start_turn(vec![input("input", "go")], &settings)
+        .await
+    {
+        TurnStartResult::Accepted { turn_id } => turn_id,
+        other => panic!("turn not accepted: {other:?}"),
+    }
+}
+
+pub fn input(id: &str, text: &str) -> EngineInput {
+    EngineInput {
         authored_text: None,
         authored_range: None,
         source_range: None,
         native_skills: None,
-        kind: goat2_engine_api::classify_input(&EngineDriver::Omo, "go", false),
-        input_id: "input".into(),
-        text: "go".into(),
+        kind: goat2_engine_api::classify_input(&EngineDriver::Omo, text, false),
+        input_id: id.into(),
+        text: text.into(),
         attachments: vec![],
-    };
-    let settings = TurnSettings::new(model("p/a", &[]), mode);
-    match handle.session.start_turn(vec![input], &settings).await {
-        TurnStartResult::Accepted { turn_id } => turn_id,
-        other => panic!("turn not accepted: {other:?}"),
     }
 }
 

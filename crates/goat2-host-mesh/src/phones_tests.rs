@@ -394,13 +394,8 @@ fn file_names(dir: &Path) -> Vec<String> {
     names
 }
 
-/// R-A's parser rules for pen/internal/relays (TestParseSkipsCommentsAndBlankLines).
 #[test]
-fn relay_lists_parse_like_pen() {
-    assert_eq!(
-        parse_relays("# head\n\n https://a.example  # trailing\r\nhttps://b.example\n"),
-        ["https://a.example", "https://b.example"]
-    );
+fn each_channel_offers_the_compiled_relays_in_order() {
     // the Oracle Seoul dedicated relay first (the default primary), then goat2's workers.dev relay and the legacy pen-relay
     let expected = [
         "https://158-180-76-7.sslip.io",

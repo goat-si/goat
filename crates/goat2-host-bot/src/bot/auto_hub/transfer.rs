@@ -7,7 +7,8 @@ use goat2_control::status::MemberRole;
 use goat2_control::{
     ControlNode, Response,
     state::{
-        HubClean, HubCommand, HubDirty, HubGrant, HubReceipt, HubState, HubTransfer, LineageId,
+        HUB_NO_COPY_DIGEST, HubClean, HubCommand, HubDirty, HubGrant, HubReceipt, HubState,
+        HubTransfer, LineageId,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -251,6 +252,8 @@ struct Gates {
     /// Held from a timer claim until it is sealed or released. A move that starts in between
     /// would install the claim's saved copy and skip the occurrences released after it.
     claim: tokio::sync::Mutex<()>,
+    /// The revision the roster edit under way reserved for itself, until it seals it.
+    edit: Mutex<Option<String>>,
     /// Replaces [replication::STALL] (tests).
     #[cfg(test)]
     stall: Mutex<Option<std::time::Duration>>,
@@ -274,6 +277,7 @@ impl Default for Gates {
             offered: tokio::sync::Notify::default(),
             copying: tokio::sync::Mutex::default(),
             claim: tokio::sync::Mutex::default(),
+            edit: Mutex::default(),
             #[cfg(test)]
             stall: Mutex::default(),
             export: retry::Backoff::default(),
@@ -355,6 +359,10 @@ async fn begin_settled(host: &Host) -> Outcome<WriteGuard> {
         writes.read_owned().await
     };
     reserve_write(host, &g, producer.is_some()).await?;
+    if producer.is_none() {
+        let own = View::read(host).await?.hub.dirty.map(|d| d.operation);
+        *g.edit.lock().map_err(|_| "Hub admission interrupted")? = own;
+    }
     Ok(WriteGuard { _gates: g, _active })
 }
 
@@ -374,6 +382,9 @@ async fn reserve_write(host: &Host, g: &Gates, ordinary: bool) -> Outcome<()> {
     require(v.me == v.hub.owner && v.hub.ready(), "Hub is not writable")?;
     adoption::mark_granted(host, &v.hub).await?;
     let paused = standby::paused(host, &v);
+    if ordinary && paused {
+        v = standby::release(host, v).await?;
+    }
     if paused && v.hub.dirty.is_none() {
         if ordinary
             && v.hub.clean.is_some()
@@ -384,7 +395,7 @@ async fn reserve_write(host: &Host, g: &Gates, ordinary: bool) -> Outcome<()> {
             v = View::read(host).await?;
         }
         // A roster edit clears the old receipts itself when it publishes.
-        if v.hub.dirty.is_none() && (v.hub.clean.is_none() || !ordinary) {
+        if v.hub.dirty.is_none() && (v.hub.copies().is_empty() || !ordinary) {
             return standby::lease(host, &v).await;
         }
     }
@@ -459,7 +470,7 @@ async fn verify_roster_write(v: &View, sealed: bool) -> Outcome<()> {
                     && h.generation == v.hub.generation
                     && h.roster_revision == v.hub.roster_revision
                     && if sealed {
-                        h.dirty.is_none() && h.clean.is_some()
+                        h.dirty.is_none() && !h.copies().is_empty()
                     } else {
                         h.dirty.as_ref().is_none_or(|d| !d.replicas.is_empty())
                     }
@@ -507,7 +518,7 @@ pub(super) async fn claim_timers(
         let _writer = begin_settled(host).await?;
         let after = View::read(host).await?;
         require(
-            after.hub.clean.is_none()
+            after.hub.copies().is_empty()
                 && (standby::paused(host, &after)
                     || (solo(&after) || unprotected_alone(&after))
                         && after
@@ -568,6 +579,17 @@ pub(super) async fn flush(host: &Host) -> Outcome<()> {
 async fn flush_pending(host: &Host, background: bool) -> Outcome<()> {
     let _producer = host.roster_writer()?;
     let gates = gates(host)?;
+    if _producer.is_none() {
+        // Before the copy lock: a copy still being sent then fails its own checks. A revision this
+        // edit reserved itself keeps its copy, as releasing it would move the roster revision.
+        let own = gates.edit.lock().map(|mut own| own.take());
+        let own = own.map_err(|_| "Hub admission interrupted")?;
+        let _admission = gates.admission.lock().await;
+        let v = View::read(host).await?;
+        if v.hub.dirty.as_ref().map(|d| &d.operation) != own.as_ref() {
+            standby::release(host, v).await?;
+        }
+    }
     let _copy = gates
         .copying
         .try_lock()
@@ -589,9 +611,8 @@ async fn flush_pending(host: &Host, background: bool) -> Outcome<()> {
 /// they join, return or keep failing without starting a copy, and the next write selects again.
 fn uncovered(host: &Host, v: &View) -> bool {
     let owner = v.me == v.hub.owner;
-    let receipts = v.hub.clean.iter().flat_map(|c| &c.receipts);
     let holds = |m: &String| v.online.contains(m) && (!owner || standby::receives(host, v, m));
-    let held = receipts.filter(|r| holds(&r.replica)).count();
+    let held = v.hub.copies().iter().filter(|r| holds(&r.replica)).count();
     // The owner picks its standbys, and only it knows the machines the person chose. Another
     // leader steps in once no holder is left online.
     let enough = if owner { standby_count(v) } else { 1 };
@@ -652,7 +673,7 @@ pub(super) async fn tick(host: &Host) -> Outcome<()> {
         v = View::read(host).await?;
     }
     if v.me == v.leader && v.hub.ready() {
-        let clean = v.hub.clean.as_ref();
+        let copies = v.hub.copies();
         let missing = uncovered(host, &v);
         let recover = v
             .hub
@@ -664,10 +685,10 @@ pub(super) async fn tick(host: &Host) -> Outcome<()> {
             // leader cannot inspect journals, so assume boards are required.
             let unknown_boards = (v.me != v.hub.owner).then_some(true);
             if !recover
-                && let Some(clean) = clean
+                && !copies.is_empty()
                 && standbys(host, &v, &reachable(host, &v, unknown_boards).await?)
                     .iter()
-                    .all(|peer| clean.receipts.iter().any(|r| &r.replica == peer))
+                    .all(|peer| copies.iter().any(|r| &r.replica == peer))
             {
                 return Ok(());
             }

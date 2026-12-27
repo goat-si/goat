@@ -85,6 +85,7 @@ fn one_run(run: &str) -> Vec<LogEvent> {
             starts_run: false,
             model_override: None,
             quoted_message: None,
+            trigger: None,
         }),
         LogEvent::RunStarted(RunStarted {
             run_id: RunId::new(run),

@@ -298,14 +298,20 @@ pub fn collect_slack_scan_items(lines: &[LogLine]) -> SlackThreadScanItems {
     let mut out = SlackThreadScanItems::default();
     for line in lines {
         match &line.event {
-            LogEvent::UserNotified(n) if !n.text.trim().is_empty() => out.replies.push((
-                line.seq,
-                ReplyLine {
-                    text: strip_inline_marks(&n.text).into_owned(),
-                    is_result: n.kind == NotifyKind::Result,
-                    run_id: n.run_id.as_ref().map(|r| r.as_str().to_owned()),
-                },
-            )),
+            LogEvent::UserNotified(n) => {
+                let text = strip_inline_marks(&n.text);
+                let Some(reply) = goat2_host_kit::push::silence::visible_bot_reply(&text) else {
+                    continue;
+                };
+                out.replies.push((
+                    line.seq,
+                    ReplyLine {
+                        text: reply.into_owned(),
+                        is_result: n.kind == NotifyKind::Result,
+                        run_id: n.run_id.as_ref().map(|r| r.as_str().to_owned()),
+                    },
+                ));
+            }
             LogEvent::RequestResolved(r) => out.resolved.push(r.request_id.clone()),
             LogEvent::ItemCompleted(done)
                 if matches!(
@@ -335,6 +341,25 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::path::PathBuf;
+
+    #[test]
+    fn silent_bot_notices_advance_channel_cursor_without_delivery() {
+        let lines: Vec<_> = ["NO_REPLY", "Use NO_REPLY here", "**HEARTBEAT_OK**"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, text)| {
+                let event = json!({"type":"user.notified","kind":"result","text":text});
+                LogLine::new(
+                    i as u64 + 1,
+                    "2026-12-24T00:00:00Z",
+                    serde_json::from_value(event).unwrap(),
+                )
+            })
+            .collect();
+        let (replies, last) = crate::unified_runtime::extract_reply_texts(&lines, 0);
+        assert_eq!(last, 3);
+        assert_eq!(replies, [(2, "Use NO_REPLY here".to_owned())]);
+    }
 
     #[test]
     fn a_reply_for_a_channel_has_no_mark_syntax() {

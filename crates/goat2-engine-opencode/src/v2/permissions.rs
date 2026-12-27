@@ -32,10 +32,6 @@ fn rule(action: &str, effect: &str) -> Rule {
 
 /// Allow rules for the extra folders the person gave a thread: each folder and what is in it. A folder that a
 /// pattern could widen (relative, a whole drive, with ".." or a wildcard in its name) gets no rule, so OpenCode asks.
-#[allow(
-    dead_code,
-    reason = "the session start parameters do not carry the folders yet"
-)]
 pub(super) fn external_directory_rules(additional_workspace_roots: &[PathBuf]) -> Vec<Rule> {
     let mut rules: Vec<Rule> = Vec::new();
     for root in additional_workspace_roots {

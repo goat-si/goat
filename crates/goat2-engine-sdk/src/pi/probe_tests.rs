@@ -51,6 +51,27 @@ fn empty_inventory_explains_how_to_sign_in_for_each_profile() {
 }
 
 #[test]
+fn mhc_offers_no_service_tier_it_could_not_apply() {
+    let inventory = json!({"models":[{"provider":"p","id":"a","supportedThinkingLevels":["low"],"serviceTiers":[{"id":"fast"}]}]});
+    for (profile, offered) in [
+        (PiProfile::Pi, true),
+        (PiProfile::Omo, true),
+        (PiProfile::Mhc, false),
+    ] {
+        let models = parse_models(&inventory, &json!({})).unwrap();
+        let probe = inventory_probe(Path::new("x"), profile, None, String::new(), models);
+        let shown = serde_json::to_string(&probe.models).unwrap();
+        assert_eq!(
+            shown.contains("serviceTier"),
+            offered,
+            "{profile:?}: {shown}"
+        );
+        assert_eq!(shown.contains("supportsFastMode"), offered, "{profile:?}");
+        assert!(shown.contains("thinking"), "{profile:?}");
+    }
+}
+
+#[test]
 fn default_model_is_present_for_both_profiles() {
     for (profile, name) in [
         (PiProfile::Pi, "Pi default"),

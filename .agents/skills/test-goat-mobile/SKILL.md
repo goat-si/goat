@@ -78,8 +78,11 @@ A change to the Rust client core (`crates/goat2-client-ffi` and the crates it us
 4. Upload the target-screen screenshot after every push: `scripts/pr-evidence-upload.sh <pr> <png>`.
 5. Ctrl-C (or SIGTERM) the script. It stops the host (SIGTERM, then SIGKILL after 20 s), waits for its Pen node to
    go, removes its `adb reverse` entries, shuts down a simulator it booted (`--keep-device` skips that) and deletes
-   the run folder (`--keep` keeps it for a look at `host.log`). Then `xcrun simctl shutdown all` / quit the
-   emulator as section 8 says.
+   the run folder (`--keep` keeps it for a look at `host.log`). Quit an emulator you started,
+   and leave simulators you did not boot alone (section 8 names one that is never erased or shut down).
+6. After final verification and push, a wave lane runs
+   `rm -rf apps/mobile-ios/.build ~/.cache/goat2/derived/<lane>`. Read-only review and audit subagents never run
+   `swift build` or `swift test`: they read this lane's results.
 
 ## What the seeded host holds
 

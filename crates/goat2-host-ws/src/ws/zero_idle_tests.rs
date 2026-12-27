@@ -7,6 +7,7 @@ use std::num::NonZeroUsize;
 
 fn news(text: &str) -> LogEvent {
     LogEvent::UserNotified(goat2_contracts::UserNotified {
+        work: None,
         stall: None,
         run_id: None,
         kind: goat2_contracts::NotifyKind::Result,

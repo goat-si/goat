@@ -1,6 +1,7 @@
 //! Turn item details and their transport bounds (pure helpers in `goat2_host_ports::core::turn_item`).
 
 use super::*;
+use goat2_engine_api::native_work::missing_output;
 use goat2_host_ports::core::turn_item::{
     apply_subagent_detail, bound_item_detail, is_item_omitted, merge_engine_item_body,
     read_completed_item_with_blob,
@@ -101,14 +102,23 @@ pub(super) async fn get_turn_item(
             .expect("sessions")
             .get(thread)
             .map(|(_, session)| Arc::clone(session));
-        if let Some(session) = session
-            && let Ok(Ok(Some(detail))) = tokio::time::timeout(
+        if let Some(session) = session {
+            let detail = tokio::time::timeout(
                 SUBAGENT_DETAIL_TIMEOUT,
                 session.read_subagent_detail(item.id.as_str()),
             )
-            .await
-        {
-            subagent_activity = Some(apply_subagent_detail(&mut item, detail));
+            .await;
+            if let Ok(Ok(Some(detail))) = detail {
+                subagent_activity = Some(apply_subagent_detail(&mut item, detail));
+            }
+            let output = missing_output(session.as_ref(), &item);
+            let output = tokio::time::timeout(SUBAGENT_DETAIL_TIMEOUT, output).await;
+            if let (Ok(Some(output)), TurnItemBody::Subagent { result, .. }) =
+                (output, &mut item.body)
+            {
+                *result = Some(host.inner.secrets.approval_values().redact(&output));
+                bound_item_detail(&mut item);
+            }
         }
     }
     goat2_host_kit::genui_sanitize::sanitize_turn_item(&mut item);

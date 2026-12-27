@@ -4,6 +4,13 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GOAT_VIZ_CHART_RUNTIME_JS } from "@goat2/client/viz-chart-runtime";
 import { __resetWidgetViewportLruForTests } from "../../../timeline/widgetViewportLru.ts";
+import {
+  completeConfirmDialogClose,
+  readConfirmDialogState,
+  resetConfirmDialogForTests,
+  respondToConfirmDialog,
+  subscribeConfirmDialogHost,
+} from "../../../confirmDialog.ts";
 import { V1I18n } from "../../../i18n.tsx";
 import { readLocalApi } from "~/localApi";
 import { LiveVisualFrame } from "../LiveVisualFrame.tsx";
@@ -72,9 +79,25 @@ function installDomShims() {
 
 let restoreDomShims: (() => void) | null = null;
 let confirmSpy: ReturnType<typeof vi.spyOn> | null = null;
+let unsubConfirmHost: (() => void) | null = null;
+const confirmPrompts: string[] = [];
 
 beforeEach(() => {
   openLinkSpy.mockClear();
+  confirmPrompts.length = 0;
+  resetConfirmDialogForTests();
+  Object.defineProperty(window.navigator, "userActivation", {
+    configurable: true,
+    value: { isActive: true, hasBeenActive: true },
+  });
+  unsubConfirmHost = subscribeConfirmDialogHost(() => {
+    const state = readConfirmDialogState();
+    if (state.status === "confirming") {
+      confirmPrompts.push(state.message);
+      respondToConfirmDialog(true);
+      completeConfirmDialogClose();
+    }
+  });
   restoreDomShims = installDomShims();
   const localApi = readLocalApi();
   if (localApi) {
@@ -85,10 +108,14 @@ beforeEach(() => {
 afterEach(() => {
   cleanup?.();
   cleanup = null;
+  unsubConfirmHost?.();
+  unsubConfirmHost = null;
+  resetConfirmDialogForTests();
   confirmSpy?.mockRestore();
   confirmSpy = null;
   restoreDomShims?.();
   restoreDomShims = null;
+  Object.defineProperty(window.navigator, "userActivation", { configurable: true, value: undefined });
   document.body.innerHTML = "";
   __resetWidgetViewportLruForTests();
   vi.useRealTimers();
@@ -210,6 +237,8 @@ describe("LiveVisualFrame P1-1 (fullscreen Chart.js/GoatViz runtime + handlers) 
     expect(confirmSpy?.mock.calls[0]?.[0]).toContain("https://example.com/docs");
     expect(openLinkSpy).toHaveBeenCalledTimes(1);
     expect(openLinkSpy.mock.calls[0]?.[0]).toBe("https://example.com/docs");
+    expect(confirmPrompts).toHaveLength(1);
+    expect(confirmPrompts[0]).toContain("Drill into Q1");
     expect(onFollowUp).toHaveBeenCalledTimes(1);
     expect(onFollowUp).toHaveBeenCalledWith({ prompt: "Drill into Q1", title: "Sales Chart" });
 

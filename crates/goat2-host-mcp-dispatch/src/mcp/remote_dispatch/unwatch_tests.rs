@@ -949,6 +949,7 @@ async fn hold_in_a_run(
         client_request_id: format!("held-start:{thread}"),
         model_override: None,
         quoted_message: None,
+        trigger: None,
     };
     crate::core::commands::ask(host, thread, |tx| Msg::Input(input, tx))
         .await

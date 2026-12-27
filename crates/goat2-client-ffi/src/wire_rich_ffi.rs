@@ -247,7 +247,13 @@ fn candidate_from_card(
         .into_iter()
         .flatten()
         .map(|task| PendingBackgroundTask {
-            kind: word(task, "kind").unwrap_or_default(),
+            // A workflow is background work with more to show: it holds a row as that does.
+            kind: word(task, "kind")
+                .map(|kind| match kind.as_str() {
+                    "workflow" => "background_task".to_owned(),
+                    _ => kind,
+                })
+                .unwrap_or_default(),
             awaited: flag(task, "awaited"),
         })
         .collect();

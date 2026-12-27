@@ -207,6 +207,44 @@ pub async fn patch_existing_provider_instance_idempotent(
     Ok((next_enabled, effective_code_mode))
 }
 
+/// provider_consume_reset_credit. Boxed, so the settings commands' future stays small. The request key names the
+/// attempt for the provider too, so a repeat that runs again (a refusal before anything was sent, a restarted
+/// host) never spends a second reset.
+#[inline(never)]
+pub(super) fn box_consume_reset_credit(
+    host: &Host,
+    client_request_id: String,
+    instance_id: ProviderInstanceId,
+    account_key: String,
+    credit_id: Option<String>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Executed> + Send + '_>> {
+    use goat2_contracts::ProviderResetCreditOutcome as Wire;
+    use goat2_engine_api::ConsumeResetCreditOutcome as Outcome;
+    Box::pin(async move {
+        let outcome = host
+            .inner
+            .providers
+            .consume_reset_credit(
+                host,
+                instance_id.as_str(),
+                &account_key,
+                credit_id,
+                client_request_id,
+            )
+            .await
+            .map_err(provider_refusal_passing)?;
+        Ok(CommandValue {
+            reset_credit_outcome: Some(match outcome {
+                Outcome::Reset => Wire::Reset,
+                Outcome::NothingToReset => Wire::NothingToReset,
+                Outcome::NoCredit => Wire::NoCredit,
+                Outcome::AlreadyRedeemed => Wire::AlreadyRedeemed,
+            }),
+            ..CommandValue::default()
+        })
+    })
+}
+
 pub(super) fn provider_refusal(
     refusal: crate::providers::ProviderRefusal,
 ) -> crate::api::CommandError {

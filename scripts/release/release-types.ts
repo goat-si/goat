@@ -9,9 +9,9 @@ export const GOAT2_RELEASES_REPO = "goat-si/goat2-releases";
 export const GOAT2_SOURCE_REPO = "goat-si/goat";
 export const GOAT2_APPLE_TEAM_ID = "U9ATA49N28";
 export const DEFAULT_ED25519_SIGNING_KEY_ENV = "GOAT2_RELEASE_ED25519_PRIVATE_KEY";
-export { LINUX_MAX_GLIBC_VERSION, LINUX_MAX_GLIBC_VERSION_STRING, LINUX_MAX_GLIBCXX_VERSION, LINUX_MAX_GLIBCXX_VERSION_STRING, LINUX_MAX_CXXABI_VERSION, LINUX_MAX_CXXABI_VERSION_STRING, MACOS_MAX_MINOS_VERSION, MACOS_MAX_MINOS_VERSION_STRING, MACOS_SERVER_NODE_MAX_MINOS_VERSION, MACOS_SERVER_NODE_MAX_MINOS_VERSION_STRING, WINDOWS_RUST_FORBIDDEN_HARD_IMPORTS, WINDOWS_ORT_FORBIDDEN_HARD_IMPORTS } from "./verify-abi-floor.ts";
-export { GOAT2_PEN_BINARY, GOAT2_PEN_RUST_BINARY, GOAT2_PEN_BINARIES, serverPenRelPath, serverPenRustRelPath, serverPenRelPaths, GOAT2_SANDBOX_BINARY, serverSandboxRelPaths, THIRD_PARTY_NOTICES_FILE, GOAT2_LINUX_CUA_ENTRIES, GOAT2_WINDOWS_CUA_ENTRIES, parseIncludeLinuxCuaEnv, serverCuaDriverBinaries, serverCuaDriverEntries, serverHcRelPath, serverNodeRelPath, serverOrtRelPath, SPEECH_ENGINE_DIR, speechEngineEntries, speechEngineForTarget, speechEngineLibrary, LEGACY_SPEECH_HELPER_ENTRIES, LEGACY_BROWSER_HELPER_ENTRIES, LEGACY_FORGE_HELPER_ENTRIES, legacyUpdateCompatEntries, type CuaDriverBundleOptions } from "./server-archive-layout.ts";
-import { THIRD_PARTY_NOTICES_FILE, serverCuaDriverEntries, serverNodeRelPath, serverPenRelPath, serverPenRustRelPath, serverSandboxRelPaths, serverOrtRelPath, speechEngineEntries, type CuaDriverBundleOptions } from "./server-archive-layout.ts";
+export { LINUX_MAX_GLIBC_VERSION, LINUX_MAX_GLIBC_VERSION_STRING, LINUX_MAX_GLIBCXX_VERSION, LINUX_MAX_GLIBCXX_VERSION_STRING, LINUX_MAX_CXXABI_VERSION, LINUX_MAX_CXXABI_VERSION_STRING, MACOS_MAX_MINOS_VERSION, MACOS_MAX_MINOS_VERSION_STRING, WINDOWS_RUST_FORBIDDEN_HARD_IMPORTS, WINDOWS_ORT_FORBIDDEN_HARD_IMPORTS } from "./verify-abi-floor.ts";
+export { GOAT2_PEN_BINARY, GOAT2_PEN_RUST_BINARY, GOAT2_PEN_BINARIES, serverPenRelPath, serverPenRustRelPath, serverPenRelPaths, GOAT2_SANDBOX_BINARY, serverSandboxRelPaths, THIRD_PARTY_NOTICES_FILE, GOAT2_LINUX_CUA_ENTRIES, GOAT2_WINDOWS_CUA_ENTRIES, parseIncludeLinuxCuaEnv, serverCuaDriverBinaries, serverCuaDriverEntries, serverHcRelPath, serverOrtRelPath, SPEECH_ENGINE_DIR, speechEngineEntries, speechEngineForTarget, speechEngineLibrary, LEGACY_SPEECH_HELPER_ENTRIES, LEGACY_BROWSER_HELPER_ENTRIES, LEGACY_FORGE_HELPER_ENTRIES, legacyNodeStandInRelPath, legacyNodeStandInSource, legacyUpdateCompatEntries, type CuaDriverBundleOptions } from "./server-archive-layout.ts";
+import { THIRD_PARTY_NOTICES_FILE, serverCuaDriverEntries, serverPenRelPath, serverPenRustRelPath, serverSandboxRelPaths, serverOrtRelPath, speechEngineEntries, type CuaDriverBundleOptions } from "./server-archive-layout.ts";
 
 export const GOAT2_CLI_BINARIES = [
   "goat2-host",
@@ -21,7 +21,7 @@ export const GOAT2_CLI_BINARIES = [
 ] as const;
 
 // Server core archive (goat2-host-<platform>-<arch>.{tar.gz,zip}): binaries, the Pen 2 node (goat2-pen, release channel,
-// built from pen/ by scripts/release/build-pen.sh), helpers, pinned Node, hc, ORT (Linux/Win), and release public key.
+// built from pen/ by scripts/release/build-pen.sh), hc, ORT (Linux/Win), and release public key.
 export const GOAT2_SERVER_HELPERS = [] as const;
 export type ServerHelper = (typeof GOAT2_SERVER_HELPERS)[number];
 
@@ -34,16 +34,6 @@ export interface PinnedDownload {
   readonly url: string;
   readonly sha256: string;
 }
-
-/** Node for the server helpers: the repo's engines.node, from https://nodejs.org/dist/v26.12.1/SHASUMS256.txt. */
-export const GOAT2_SERVER_NODE_VERSION = "26.12.1";
-export const GOAT2_SERVER_NODE_PINS: Readonly<Record<TargetKey, PinnedDownload>> = {
-  "mac-arm64": { url: "https://nodejs.org/dist/v26.12.1/node-v26.12.1-darwin-arm64.tar.gz", sha256: "1901d539912c02afa10d1cc126943a8855a7eedebe830119463470db5e6c59e8" },
-  "linux-x64": { url: "https://nodejs.org/dist/v26.12.1/node-v26.12.1-linux-x64.tar.gz", sha256: "0fd1eb7770598f52a21995edf6ed35fc690400fa437c2386af329519e9143132" },
-  "linux-arm64": { url: "https://nodejs.org/dist/v26.12.1/node-v26.12.1-linux-arm64.tar.gz", sha256: "a6c01af459dd8972ab3fb08ee5da81244d26ba8c4944a62d5bbba8c597ae154f" },
-  "win-x64": { url: "https://nodejs.org/dist/v26.12.1/node-v26.12.1-win-x64.zip", sha256: "b3efd5c70cba3308ed46e7e699a9b8aac075bbc6b027fcb39c84c31acc25e2b4" },
-  "win-arm64": { url: "https://nodejs.org/dist/v26.12.1/node-v26.12.1-win-arm64.zip", sha256: "34567581ee63967b37afb6b7a0cc63a2d550a43d5d838adb75982d7e356f2e2c" },
-};
 
 /** herdr-core `hc` (https://releases.herdr.dev/core/0.1.23/manifest.json); must equal goat2-host-terminal HC_PINNED_VERSION. Windows ships x64 hc.exe + conpty/ (runs natively on x64 and under Windows 11 ARM64 emulation). */
 export const GOAT2_HC_VERSION = "0.1.23";
@@ -72,7 +62,6 @@ export function requiredServerArchiveEntries(platform: ReleasePlatform, arch: "x
     serverPenRelPath(platform),
     ...(ortRel !== null ? [ortRel] : []),
     "LICENSE", "NOTICE", "runtime-manifest.json", "release-public-key.pem",
-    serverNodeRelPath(platform), "node/LICENSE",
   ];
   for (const helper of serverHelpersForTarget(platform, arch)) {
     entries.push(`${helper}/package.json`, `${helper}/dist/main.js`, `${helper}/node_modules/`);

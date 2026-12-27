@@ -660,10 +660,10 @@ pub fn decode_pairing_qr(
     })
 }
 
-// ---- Compiled channel relay allowlists (pen/internal/relays/relays.go) ----
+// ---- Compiled channel relay allowlists (relays/release.txt, relays/dev.txt) ----
 
-const COMPILED_RELEASE_RELAYS: &str = include_str!("../../../../pen/internal/relays/release.txt");
-const COMPILED_DEV_RELAYS: &str = include_str!("../../../../pen/internal/relays/dev.txt");
+const COMPILED_RELEASE_RELAYS: &str = include_str!("relays/release.txt");
+const COMPILED_DEV_RELAYS: &str = include_str!("relays/dev.txt");
 
 fn parse_relay_list_file(text: &str) -> Vec<String> {
     text.lines()
@@ -756,6 +756,32 @@ mod compiled_relay_list_tests {
                 "https://b.example".to_string()
             ]
         );
+    }
+
+    /// Every listed relay passes the phone's pairing QR rules, so a host never offers one the phone refuses.
+    #[test]
+    fn every_listed_relay_fits_a_pairing_qr() {
+        for channel in [ChannelTag::Release, ChannelTag::Dev] {
+            let list = compiled_relays(channel);
+            let mut hosts = std::collections::HashSet::new();
+            for url in &list {
+                let host = url.strip_prefix("https://").unwrap_or_default();
+                let labels = host.split('.').all(|l| {
+                    (1..=63).contains(&l.len())
+                        && !l.starts_with('-')
+                        && !l.ends_with('-')
+                        && l.bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                });
+                assert!(labels && url.len() <= 64, "{channel:?}: {url}");
+                assert!(hosts.insert(host), "{channel:?} names {host} twice");
+            }
+            assert_eq!(
+                list.first().map(String::as_str),
+                Some("https://158-180-76-7.sslip.io"),
+                "the dedicated relay stays the default primary"
+            );
+        }
     }
 
     /// The phone takes its channel from its bundle id (a Dev build uses `Dev`). Both channels list the same relays

@@ -1887,3 +1887,81 @@ async fn auto_hub_6828_create_bot_flushes_dirty_hub_instead_of_fencing() {
         host.control_plane().shutdown().await;
     }
 }
+
+#[tokio::test]
+async fn auto_hub_7510_standby_off_releases_a_leftover_revision_without_a_copy() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
+    crate::bot::auto_hub::standby_tests::off_releases_a_leftover_revision(&hosts, async |name| {
+        let bot = create_member(&hosts["first"], name).await;
+        assert!(hosts["first"].roster_bot(&bot.bot_id).is_some());
+    })
+    .await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn auto_hub_7510_standby_on_still_certifies_before_a_new_bot() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
+    crate::bot::auto_hub::standby_tests::on_keeps_the_clean_barrier(&hosts, async |name| {
+        let made = hosts["first"].command(create_member_frame(name)).await;
+        made.map(drop).map_err(|e| e.message)
+    })
+    .await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn auto_hub_7510_standby_off_releases_a_leftover_revision_beside_an_absent_learner() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second"]).await;
+    crate::bot::auto_hub::standby_tests::off_releases_beside_an_absent_learner(
+        &hosts,
+        async |name| drop(create_member(&hosts["first"], name).await),
+    )
+    .await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn auto_hub_7510_a_release_keeps_an_unfinished_archive() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
+    let owner = &hosts["first"];
+    let bot = create_member(owner, "Leaving").await.bot_id;
+    crate::bot::auto_hub::standby_tests::off_release_keeps_an_unfinished_archive(
+        &hosts,
+        async || {
+            let frame = ClientFrame::ArchiveBot {
+                machine: None,
+                req_id: "a".into(),
+                client_request_id: "archive-leaving".into(),
+                bot_id: bot.clone(),
+            };
+            owner.command(frame).await.expect_err("no copy is taken");
+        },
+        async |name| drop(create_member(owner, name).await),
+    )
+    .await;
+    assert!(owner.roster_bot(&bot).is_none());
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn auto_hub_7510_released_receipts_are_no_copies() {
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
+    crate::bot::auto_hub::standby_tests::released_receipts_are_no_copies(&hosts).await;
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}

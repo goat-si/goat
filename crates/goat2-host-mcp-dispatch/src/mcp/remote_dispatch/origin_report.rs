@@ -432,6 +432,7 @@ pub async fn origin_report(host: &Host, caller: &Caller, args: OriginReportArgs)
                     client_request_id: req_key,
                     model_override: None,
                     quoted_message: None,
+                    trigger: None,
                 };
                 host.screen_state().record_pending_dispatched_input(
                     &binding.launcher_thread_id,

@@ -8,9 +8,11 @@ import {
   BOT_JUMP_KEYBINDING_COMMANDS,
   RAIL_JUMP_KEYBINDING_COMMANDS,
 } from "@goat2/contracts";
+import { ARTIFACT_IFRAME_PERMISSIONS_POLICY } from "@goat2/client";
 import {
   type GoatVizErrorMessage,
   type HtmlRenderShortcut,
+  GOAT_VIZ_HANDSHAKE_TYPE,
   goatVizThemeMessage,
   htmlRenderShortcutsMessages,
   htmlRenderThemeFragment,
@@ -196,6 +198,9 @@ export function HtmlRenderDocument(props: {
   const theme = useHtmlRenderTheme();
   const isDraggingFiles = useWindowFileDragActive();
   const frameRef = useRef<HTMLIFrameElement>(null);
+  const portRef = useRef<MessagePort | null>(null);
+  const loadCountRef = useRef(0);
+  const revokedRef = useRef(false);
   const confirmingLinkRef = useRef(false);
   const mountedRef = useRef(true);
   const latestDocIdentityRef = useLatestRef<HtmlRenderDocumentIdentity>({
@@ -207,12 +212,14 @@ export function HtmlRenderDocument(props: {
   });
   const [src] = useState(() => `${props.src.split("#", 1)[0]}${htmlRenderThemeFragment(theme)}`);
   const [loaded, setLoaded] = useState(false);
+  const [revoked, setRevoked] = useState(false);
   const [expandedImage, setExpandedImage] = useState<ExpandedImagePreview | null>(null);
   const postTheme = () => {
-    const win = frameRef.current?.contentWindow;
-    if (!win) return;
-    win.postMessage(htmlRenderThemeMessage(theme), "*");
-    win.postMessage(goatVizThemeMessage(theme), "*");
+    if (revokedRef.current) return;
+    const port = portRef.current;
+    if (!port) return;
+    port.postMessage(htmlRenderThemeMessage(theme));
+    port.postMessage(goatVizThemeMessage(theme));
   };
   useEffect(postTheme, [theme]);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -243,9 +250,11 @@ export function HtmlRenderDocument(props: {
   }
   const shortcuts = [...shortcutsByKey.values()];
   const postShortcuts = () => {
-    const frame = frameRef.current?.contentWindow;
+    if (revokedRef.current) return;
+    const port = portRef.current;
+    if (!port) return;
     for (const message of htmlRenderShortcutsMessages(shortcuts, blocked))
-      frame?.postMessage(message, "*");
+      port.postMessage(message);
   };
   useEffect(postShortcuts, [blocked, shortcuts]);
   // Pages can forge key/code pairs; reject pairs matching other bindings and require named keys to match the
@@ -294,6 +303,7 @@ export function HtmlRenderDocument(props: {
           if (
             !confirmed ||
             !mountedRef.current ||
+            revokedRef.current ||
             !sameDocumentIdentity(latestDocIdentityRef.current, requestDocIdentity)
           ) {
             return;
@@ -335,6 +345,7 @@ export function HtmlRenderDocument(props: {
   // focus by script, so this blocks opens on load, though not a page that waits for the
   // reader's next input.
   const onFrameMessage = useEffectEvent((frame: HTMLIFrameElement, event: MessageEvent) => {
+    if (revokedRef.current) return;
     const height = readHtmlRenderContentHeight(event.data);
     if (height !== undefined) {
       props.onContentHeight?.(height);
@@ -345,7 +356,13 @@ export function HtmlRenderDocument(props: {
       props.onRuntimeError?.(runtimeError);
       return;
     }
-    if (document.activeElement !== frame || navigator.userActivation?.isActive === false) return;
+    if (
+      document.activeElement !== frame ||
+      typeof navigator === "undefined" ||
+      navigator.userActivation?.isActive !== true
+    ) {
+      return;
+    }
     const linkOptions = { currentOrigin: currentHostOrigin() ?? null };
     const goatLink = readGoatVizOpenLink(event.data, linkOptions);
     if (goatLink !== undefined) {
@@ -355,8 +372,12 @@ export function HtmlRenderDocument(props: {
     const linkRequest = readHtmlRenderLinkRequest(event.data, linkOptions);
     if (linkRequest !== undefined) {
       open(linkRequest.url, linkRequest, () => {
-        if (frameRef.current === frame) {
-          frame.contentWindow?.postMessage(htmlRenderResult(linkRequest.id), "*");
+        if (revokedRef.current || frameRef.current !== frame) return;
+        const resultMsg = htmlRenderResult(linkRequest.id);
+        if (portRef.current !== null) {
+          portRef.current.postMessage(resultMsg);
+        } else {
+          frame.contentWindow?.postMessage(resultMsg, "*");
         }
       });
       return;
@@ -382,10 +403,17 @@ export function HtmlRenderDocument(props: {
     if (frame === null) {
       return () => {
         mountedRef.current = false;
+        portRef.current?.close();
+        portRef.current = null;
       };
     }
     const onMessage = (event: MessageEvent) => {
-      if (frame.contentWindow !== null && event.source === frame.contentWindow) {
+      if (
+        !revokedRef.current &&
+        frame.contentWindow !== null &&
+        event.source === frame.contentWindow &&
+        event.origin === "null"
+      ) {
         onFrameMessage(frame, event);
       }
     };
@@ -393,33 +421,77 @@ export function HtmlRenderDocument(props: {
     return () => {
       mountedRef.current = false;
       window.removeEventListener("message", onMessage);
+      portRef.current?.close();
+      portRef.current = null;
     };
   }, []);
+  const handleFrameLoad = () => {
+    const frame = frameRef.current;
+    if (!frame) return;
+    loadCountRef.current += 1;
+    if (loadCountRef.current > 1) {
+      revokedRef.current = true;
+      portRef.current?.close();
+      portRef.current = null;
+      setRevoked(true);
+      props.onRuntimeError?.({
+        type: "goat/error",
+        kind: "runtime",
+        message: t("chat.visualNavigationBlocked"),
+      });
+      return;
+    }
+    setLoaded(true);
+    if (typeof MessageChannel !== "undefined") {
+      portRef.current?.close();
+      const channel = new MessageChannel();
+      const port1 = channel.port1;
+      port1.addEventListener("message", (event) => onFrameMessage(frame, event));
+      port1.start();
+      portRef.current = port1;
+      const initPayload = { type: GOAT_VIZ_HANDSHAKE_TYPE, theme: goatVizThemeMessage(theme) };
+      try {
+        frame.contentWindow?.postMessage(initPayload, "*", [channel.port2]);
+      } catch {
+        frame.contentWindow?.postMessage(initPayload, "*");
+      }
+      postShortcuts();
+    }
+  };
+  const allowAttr = ARTIFACT_IFRAME_PERMISSIONS_POLICY.replace("fullscreen 'none'", "fullscreen");
   return (
     <>
-      <iframe
-        ref={frameRef}
-        src={src}
-        title={props.title}
-        // Opaque origin keeps the page out of the app's session.
-        sandbox="allow-scripts allow-forms"
-        referrerPolicy="no-referrer"
-        // Lets a page's video or image viewer take the screen.
-        allow="fullscreen"
-        loading="lazy"
-        onLoad={() => {
-          setLoaded(true);
-          // Covers a theme change that landed while the page was loading.
-          postTheme();
-          postShortcuts();
-        }}
-        // Match the blank document's scheme to avoid dark-mode white flashes, then follow the app after load.
-        className={cn("border-0 scheme-light", props.className)}
-        style={{
-          ...(loaded ? { colorScheme: theme.appearance } : {}),
-          pointerEvents: isDraggingFiles ? "none" : "auto",
-        }}
-      />
+      {revoked ? (
+        <div
+          role="alert"
+          data-html-render-revoked="true"
+          className={cn(
+            "flex items-center justify-center rounded-[var(--radius)] border border-border bg-muted/40 px-4 py-6 text-center text-xs text-muted-foreground",
+            props.className,
+          )}
+        >
+          {t("chat.visualNavigationBlocked")}
+        </div>
+      ) : (
+        <iframe
+          ref={frameRef}
+          src={src}
+          title={props.title}
+          // Opaque origin keeps the page out of the app's session.
+          sandbox="allow-scripts allow-forms"
+          referrerPolicy="no-referrer"
+          // Deny-all baseline except fullscreen so a page's video or image viewer can take the screen.
+          allow={allowAttr}
+          loading="lazy"
+          onLoad={handleFrameLoad}
+          // Match the blank document's scheme to avoid dark-mode white flashes, then follow the app after load.
+          className={cn("border-0 scheme-light", props.className)}
+          style={{
+            ...(loaded ? { colorScheme: theme.appearance } : {}),
+            pointerEvents: isDraggingFiles ? "none" : "auto",
+          }}
+        />
+      )}
       {expandedImage !== null ? (
         <ExpandedImageDialog preview={expandedImage} onClose={() => setExpandedImage(null)} />
       ) : null}

@@ -73,6 +73,7 @@ pub enum HostFrameRouteKind {
     ThreadEventBatch,
     ThreadUsage,
     PromptSuggestion,
+    ThreadLiveWork,
     ThreadCaughtUp,
     BrowserTabOwner,
     BrowserTabOwnersCaughtUp,
@@ -148,7 +149,7 @@ pub enum HostFrameRouteKind {
 }
 
 /// All canonical [`HostFrameRouteKind`] variants in contract declaration order.
-pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 91] = [
+pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 92] = [
     HostFrameRouteKind::Projects,
     HostFrameRouteKind::ThreadGroups,
     HostFrameRouteKind::ExternalJobs,
@@ -170,6 +171,7 @@ pub const ALL_HOST_FRAME_ROUTE_KINDS: [HostFrameRouteKind; 91] = [
     HostFrameRouteKind::ThreadEventBatch,
     HostFrameRouteKind::ThreadUsage,
     HostFrameRouteKind::PromptSuggestion,
+    HostFrameRouteKind::ThreadLiveWork,
     HostFrameRouteKind::ThreadCaughtUp,
     HostFrameRouteKind::BrowserTabOwner,
     HostFrameRouteKind::BrowserTabOwnersCaughtUp,
@@ -267,6 +269,7 @@ impl HostFrameRouteKind {
             Self::ThreadEventBatch => "thread_event_batch",
             Self::ThreadUsage => "thread_usage",
             Self::PromptSuggestion => "prompt_suggestion",
+            Self::ThreadLiveWork => "thread_live_work",
             Self::ThreadCaughtUp => "thread_caught_up",
             Self::BrowserTabOwner => "browser_tab_owner",
             Self::BrowserTabOwnersCaughtUp => "browser_tab_owners_caught_up",
@@ -363,9 +366,10 @@ impl HostFrameRouteKind {
             | Self::ThreadEvent
             | Self::ThreadEventBatch
             | Self::ThreadCaughtUp => HostFrameDomain::ThreadLifecycle,
-            Self::ThreadUsage | Self::PromptSuggestion | Self::ThreadFindMatches => {
-                HostFrameDomain::ThreadMeta
-            }
+            Self::ThreadUsage
+            | Self::PromptSuggestion
+            | Self::ThreadLiveWork
+            | Self::ThreadFindMatches => HostFrameDomain::ThreadMeta,
             Self::BrowserTabOwner | Self::BrowserTabOwnersCaughtUp | Self::AgentCursor => {
                 HostFrameDomain::BrowserOverlay
             }

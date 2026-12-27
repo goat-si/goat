@@ -17,6 +17,13 @@ v1 @ `916b5ccc1b2` records a nullable model on subagents (`packages/contracts/sr
 
 - `ClientFrame::StopAgents`, `StopAgentTarget`, `StopAgentResult`, `StopAgentStatus` (`src/stop_agents.rs`) and `CommandValue.stopAgents`: GOAT 2-only, written new. Requested by P3-A (agents view, whose audit rejected `stop_thread` as a fallback); shape agreed with lane E (host owner) and E2 (who builds the host part). The real host refuses with `not_available` until then; the demo host follows the frame's rules. For reference only (nothing lifted): v1 stops one delegated agent with the `subagent.stop` command `{threadId, runId, subagentId}` (`packages/contracts/src/orchestrationV2.ts:3224-3230`), dispatched by `Orchestrator.ts:10051` (app-owned child rule at `apps/server/src/orchestration-v2/Orchestrator.ts:10064-10072`), sent from the lineage panel's Stop (`apps/web/src/components/chat/ThreadRelationshipsControl.tsx:588-602`). v1's provider hook `stopSubagent` is optional and fenced by `requestedAt` so a delayed Stop never interrupts a task resumed later (`packages/provider-core/src/server/ProviderAdapter.ts:910-915`); without it the stop fails as unsupported (`apps/server/src/orchestration-v2/ProviderTurnControlService.ts:276-284`). v1's Stop button holds the queue (`holdQueue`, `orchestrationV2.ts:3238-3242`), which a thread target's hold matches. GOAT 2 differs: one command for many targets, fenced by `expectedRunId`, with a per-target open status instead of an error.
 
+## Workflows and live native work (2026-12-27)
+
+- `WorkflowRunSnapshot` and its parts, `ContinuationTrigger` (`src/workflow.rs`), `ThreadLiveWork`, `LiveWorkItem`
+  (`src/live_work.rs`) and `HostFrame::ThreadLiveWork`: GOAT 2-only, written new. The agent states and the idea of numbered
+  phases follow `OrchestrationV2SubagentWorkflow` (`packages/contracts/src/orchestrationV2.ts`), which has no counts, run
+  status or resume id and no live frame.
+
 ## P5-T delete thread (v1 `916b5ccc1b2`)
 
 - `ClientFrame::DeleteThread`: `packages/contracts/src/orchestrationV2.ts:2950-2954` (v1 command). A person's delete cancels active runs (`ThreadDeletion.ts:57-88`) and background subagents; it is not restricted to archived threads and does not refuse running work, child threads or a bot thread. v1's agent-only restrictions are in `apps/server/src/orchestration-v2/goat/McpThreadDeletionPolicy.ts:9-41`; deleted bots can be recreated (`apps/server/src/channels/ChannelBotRegistry.ts:1-9`). GOAT 2 will remove the thread folder and card index row and notify card subscribers via `card_removed`; the real host currently refuses with `not_available` until P5-T implements it. Missing threads will use `thread_not_found`.

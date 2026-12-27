@@ -72,7 +72,7 @@ use serde_json::{Value, json};
 
 use super::goat_entry::GoatEntry;
 use super::model_ref::{ModelRef, model_ref};
-use super::permissions::{Rule, session_rules};
+use super::permissions::{Rule, external_directory_rules, session_rules};
 use super::project::subagent_detail;
 use super::runtime::{Closer, Runtime};
 use super::timing::{Delay, Signal, bounded};
@@ -97,6 +97,8 @@ pub(super) struct Config {
     pub external: bool,
     /// `nativeSubagentLimit === 0`.
     pub subagents_off: bool,
+    /// What opens the folders that the person gave the thread beside its work folder.
+    pub folders: Vec<Rule>,
 }
 
 /// The session's shared core.
@@ -147,7 +149,7 @@ impl Inner {
         rules_json(&session_rules(
             &settings.runtime_mode,
             plan,
-            &[],
+            &self.cfg.folders,
             grants,
             names.as_deref().map(|goat| (goat, None)),
             self.cfg.subagents_off,
@@ -325,10 +327,11 @@ impl Session {
             .as_ref()
             .map(|_| mcp::goat_mcp_server_name(params.thread_id.as_str()));
         let plan = params.settings.interaction_mode == ProviderInteractionMode::Plan;
+        let folders = external_directory_rules(&params.additional_workspace_roots);
         let permissions = rules_json(&session_rules(
             &params.settings.runtime_mode,
             plan,
-            &[],
+            &folders,
             &[],
             goat_name.as_deref().map(|goat| (goat, None)),
             subagents_off,
@@ -436,6 +439,7 @@ impl Session {
                 external_mcp_servers: params.external_mcp_servers.clone(),
                 external: params.external.is_some(),
                 subagents_off,
+                folders,
             },
             timer,
             shutdown: Signal::new(),

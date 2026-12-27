@@ -4,7 +4,8 @@ use super::sqlite::ProgressHandlerGuard;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use goat2_contracts::{ProjectId, ThreadId, ThreadSearchSource};
+use goat2_contracts::{ProjectId, ThreadId, ThreadKind, ThreadSearchSource};
+use goat2_host_kit::push::silence::is_no_reply_placeholder;
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, params_from_iter};
 
@@ -121,7 +122,13 @@ impl SearchIndex {
             if context > 0
                 && let Some(rowid) = found.rowid
             {
-                hit.context = Some(neighbours(conn, hit.thread_id.as_str(), rowid, context)?);
+                hit.context = Some(neighbours(
+                    conn,
+                    hit.thread_id.as_str(),
+                    rowid,
+                    context,
+                    hit.kind == Some(ThreadKind::Bot),
+                )?);
             }
             matches.push(hit);
         }
@@ -230,7 +237,13 @@ fn word_matches(
     // Each thread's best hits, best first; an equal hit seen first (the newer one) stays first.
     let mut best: HashMap<String, Vec<Hit>> = HashMap::new();
     for row in rows.into_iter().chain(documents) {
-        if !within_times(req, &row.created_at) {
+        // Filter at read time so old indexes need no rebuild. Attached documents are not replies.
+        if !within_times(req, &row.created_at)
+            || (row.thread.kind == "bot"
+                && row.role == "assistant"
+                && row.file.is_empty()
+                && is_no_reply_placeholder(&row.text))
+        {
             continue;
         }
         let text: Vec<char> = rules::links_as_text(&row.text).chars().collect();
@@ -617,6 +630,7 @@ fn neighbours(
     thread_id: &str,
     rowid: i64,
     n: usize,
+    bot: bool,
 ) -> SearchResult<MatchContext> {
     let read = |sql: &str| -> SearchResult<Vec<ContextMessage>> {
         let mut stmt = conn.prepare_cached(sql)?;
@@ -624,7 +638,10 @@ fn neighbours(
             .query_map(rusqlite::params![thread_id, rowid, n as i64], |r| {
                 let role: String = r.get(1)?;
                 let text: String = r.get(3)?;
-                Ok(ContextMessage {
+                if bot && role == "assistant" && is_no_reply_placeholder(&text) {
+                    return Ok(None);
+                }
+                Ok(Some(ContextMessage {
                     message_id: r.get(0)?,
                     role: if role == "user" {
                         MessageRole::User
@@ -633,8 +650,9 @@ fn neighbours(
                     },
                     created_at: r.get(2)?,
                     text: context_text(&text),
-                })
+                }))
             })?
+            .filter_map(Result::transpose)
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     };

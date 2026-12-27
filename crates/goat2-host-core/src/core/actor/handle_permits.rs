@@ -254,6 +254,7 @@ impl Actor {
                         Ok(notice) => {
                             self.append(vec![LogEvent::UserNotified(
                                 goat2_contracts::UserNotified {
+                                    work: None,
                                     run_id: None,
                                     kind: goat2_contracts::NotifyKind::Result,
                                     text: notice,
@@ -363,9 +364,9 @@ impl Actor {
                             // An open runless request lives as long as its session: the person may
                             // still answer it, so the engine keeps running. Look again later.
                             self.arm_idle();
-                        } else if self.live_subagents.is_empty() {
+                        } else if !self.native.holds_engine() {
                             self.reclaim_idle_engine().await;
-                        } else if self.live_subagents.values().all(|s| s.ended.is_some()) {
+                        } else if self.native.all_ended() {
                             // Only finished items are still on the way: look again later.
                             self.arm_idle();
                         }
@@ -452,7 +453,7 @@ impl Actor {
         if !matches!(self.phase, Phase::Idle)
             || self.pending_starts != 0
             || !self.pending().is_empty()
-            || !self.live_subagents.is_empty()
+            || self.native.holds_engine()
             || !self.session_requests.is_empty()
         {
             return Err(Refusal::passing(Reason::NotAllowed, TUI_WAITS_FOR_WORK));

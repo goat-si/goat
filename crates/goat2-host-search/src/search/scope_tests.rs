@@ -409,3 +409,37 @@ async fn a_scoped_or_filtered_search_never_fans_out_to_peers() {
     assert_eq!(peers.asked.load(Ordering::SeqCst), 1);
     assert!(!plain.local_only);
 }
+
+#[test]
+fn silent_bot_controls_never_become_search_snippets_or_context() {
+    let mut w = World::new();
+    let id = ThreadId::from("quiet");
+    let mut bot = created("Quiet", None);
+    bot.kind = goat2_contracts::ThreadKind::Bot;
+    bot.bot_id = Some(goat2_contracts::BotId::new("b"));
+    w.store().create(&id, bot).unwrap();
+    w.say(
+        &id,
+        "Describe the protocol",
+        Some("Use NO_REPLY to stay silent"),
+    );
+    w.say(&id, "status", Some("`NO_REPLY`"));
+    w.say(&id, "ping", Some("HEARTBEAT_OK"));
+    let hits = w.search(SearchRequest {
+        hits_per_thread: 5,
+        context: 5,
+        ..req("NO_REPLY")
+    });
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].snippet.contains("Use NO_REPLY"));
+    assert!(
+        hits[0]
+            .context
+            .as_ref()
+            .unwrap()
+            .after
+            .iter()
+            .all(|m| m.role == MessageRole::User)
+    );
+    assert!(w.search(req("HEARTBEAT_OK")).is_empty());
+}

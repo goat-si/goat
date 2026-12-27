@@ -7,10 +7,20 @@ use goat2_contracts::{
 use goat2_engine_api::EngineEvent;
 use serde_json::{Value, json};
 
-use super::TurnProjector;
+use super::{TurnProjector, put_tool_output};
+use crate::items::body::COMPACTION_TOOL_PREFIX;
 use crate::items::segments::chunk_message_id;
+use crate::items::tool_text::tool_output_text;
+use crate::items::{ToolState, now_ms};
 use crate::policy::{changed_paths_of_tool_call, merge_changed_paths};
-use crate::wire::text_field;
+use crate::wire::{str_field, text_field};
+
+/// The id of the tool state that holds what an agent's terminal printed
+/// ([TurnProjector::terminal_output]). It is never a tool call of the agent, whose ids do not start
+/// with a space ([COMPACTION_TOOL_PREFIX]).
+const TERMINAL_TOOL_PREFIX: &str = " acp-agent-terminal:";
+/// The terminals of an agent one turn keeps the output of. That of any further one is not shown.
+const MAX_AGENT_TERMINALS: usize = 256;
 
 impl TurnProjector {
     /// Apply one normalized `update` object.
@@ -73,8 +83,12 @@ impl TurnProjector {
                         assistant.work_intervened = true;
                     }
                 }
-                if self.observe_tool_call(update).is_none() {
+                let Some(tool) = self.observe_tool_call(update) else {
                     return;
+                };
+                self.link_terminals(&tool);
+                if tool.is_terminal() {
+                    self.show_terminal_output(&id);
                 }
                 self.after_tool_update(&id, out);
             }
@@ -112,13 +126,31 @@ impl TurnProjector {
                 }
             }
             "plan" => {
-                let steps = plan_steps(update);
-                let plan_id = self
-                    .plan
-                    .as_ref()
-                    .map(|(id, _)| id.clone())
-                    .unwrap_or_else(|| PlanId::new(format!("{}:plan", self.turn_id)));
-                self.plan = Some((plan_id, steps));
+                let plan_id = PlanId::new(format!("{}:plan", self.turn_id));
+                self.set_todo_plan(plan_id, plan_steps(update), out);
+            }
+            "plan_update" => {
+                let Some(plan) = update.get("plan") else {
+                    return;
+                };
+                if let Some(id) = text_field(plan, "planId") {
+                    self.replace_plan(&id, plan, out);
+                }
+            }
+            "plan_removed" => {
+                if let Some(id) = text_field(update, "planId") {
+                    self.remove_plan(&id);
+                }
+            }
+            "compaction_update" | "compaction_summary_chunk" => {
+                self.compaction(kind == "compaction_summary_chunk", update, out);
+            }
+            "terminal_output_chunk" => {
+                if let (Some(id), Some(data)) =
+                    (str_field(update, "terminalId"), str_field(update, "data"))
+                {
+                    self.terminal_output(id, data);
+                }
             }
             "usage_update" => self.note_usage_update(),
             // v1 acpNoticeContent (noticeProjection.ts:14-24): title, then the description after a
@@ -185,27 +217,33 @@ impl TurnProjector {
 
     /// Record a proposed plan (v1 `captureProposedPlan`).
     pub fn proposed_plan(&mut self, markdown: String, out: &mut Vec<EngineEvent>) {
+        let id = match &self.proposed {
+            Some((id, ..)) => id.clone(),
+            None => ItemId::new(format!("{}:proposed-plan", self.turn_id)),
+        };
+        self.proposed_plan_item(id, markdown, out);
+    }
+
+    /// [Self::proposed_plan] as the item `id`; another item's plan stays written as it is.
+    fn proposed_plan_item(&mut self, id: ItemId, markdown: String, out: &mut Vec<EngineEvent>) {
         // v1 adapter.ts:1157-1192: trimmed, empty skipped, the same plan twice in a turn skipped; a
-        // changed plan updates the turn's one proposed-plan item.
+        // changed plan updates its item.
         let markdown = markdown.trim().to_owned();
         if markdown.is_empty() {
             return;
         }
-        if self
-            .proposed
-            .as_ref()
-            .is_some_and(|(_, _, _, last)| *last == markdown)
-        {
+        let current = self.proposed.take_if(|(current, ..)| *current == id);
+        if let Some(same) = current.as_ref().filter(|(_, _, _, last)| *last == markdown) {
+            self.proposed = Some(same.clone());
             return;
         }
         self.close_segments(out);
-        let (id, plan_id, ordinal) = match self.proposed.take() {
-            Some((id, plan_id, ordinal, _)) => (id, plan_id, ordinal),
+        let (plan_id, ordinal) = match current {
+            Some((_, plan_id, ordinal, _)) => (plan_id, ordinal),
             None => {
-                let id = ItemId::new(format!("{}:proposed-plan", self.turn_id));
                 let ordinal = self.ordinal;
                 self.ordinal += 1;
-                (id.clone(), PlanId::new(id.as_str()), ordinal)
+                (PlanId::new(id.as_str()), ordinal)
             }
         };
         self.proposed = Some((id.clone(), plan_id.clone(), ordinal, markdown.clone()));
@@ -247,8 +285,19 @@ impl TurnProjector {
         .then_some(goat2_contracts::AssistantMessagePhase::FinalAnswer);
         self.close_assistant_with_phase(final_phase, out);
         for index in 0..self.tools.len() {
+            let id = self.tools[index].tool_call_id.clone();
+            if id.starts_with(COMPACTION_TOOL_PREFIX) {
+                self.settle_compaction_text(index, false);
+            } else {
+                self.show_terminal_output(&id);
+            }
             self.write_tool(index, Some(open_tool_status.clone()), out);
         }
+        self.write_plan(out);
+    }
+
+    /// Write the turn's todo list, if it has steps.
+    fn write_plan(&mut self, out: &mut Vec<EngineEvent>) {
         if let Some((plan_id, steps)) = self.plan.take()
             && !steps.is_empty()
         {
@@ -268,6 +317,342 @@ impl TurnProjector {
             out.push(self.completed(item));
         }
     }
+
+    /// One todo list is open at a time: another plan's is written before this one.
+    fn set_todo_plan(&mut self, id: PlanId, steps: Vec<PlanStep>, out: &mut Vec<EngineEvent>) {
+        if self.plan.as_ref().is_some_and(|(open, _)| *open != id) {
+            self.write_plan(out);
+        }
+        self.plan = Some((id, steps));
+    }
+
+    fn todo_plan_id(&self, id: &str) -> PlanId {
+        PlanId::new(format!("{}:plan:{id}", self.turn_id))
+    }
+
+    fn proposed_plan_id(&self, id: &str) -> ItemId {
+        ItemId::new(format!("{}:proposed-plan:{id}", self.turn_id))
+    }
+
+    /// ACP `plan_update` (v1 runtimeModel.ts:1337-1387, `emitPlan` adapter.ts:2875-2970): the content
+    /// replaces the whole plan `id`, also when its kind changes. Entries are a todo list, written when
+    /// the turn ends; Markdown is a proposed plan. Content of an unknown kind only ends the earlier
+    /// one.
+    fn replace_plan(&mut self, id: &str, plan: &Value, out: &mut Vec<EngineEvent>) {
+        match str_field(plan, "type") {
+            Some("items") if plan.get("entries").is_some_and(Value::is_array) => {
+                self.forget_proposed_plan(id);
+                self.set_todo_plan(self.todo_plan_id(id), plan_steps(plan), out);
+            }
+            Some("markdown") if plan.get("content").is_some_and(Value::is_string) => {
+                self.forget_todo_plan(id);
+                let markdown = str_field(plan, "content").unwrap_or_default().to_owned();
+                self.proposed_plan_item(self.proposed_plan_id(id), markdown, out);
+            }
+            Some("items" | "markdown") => {}
+            _ => self.remove_plan(id),
+        }
+    }
+
+    /// ACP `plan_removed`: a removal of an unknown plan changes nothing. A Markdown plan already shown
+    /// stays in the timeline and is no longer the turn's current plan.
+    fn remove_plan(&mut self, id: &str) {
+        self.forget_todo_plan(id);
+        self.forget_proposed_plan(id);
+    }
+
+    fn forget_todo_plan(&mut self, id: &str) {
+        let plan_id = self.todo_plan_id(id);
+        self.plan.take_if(|(open, _)| *open == plan_id);
+    }
+
+    fn forget_proposed_plan(&mut self, id: &str) {
+        let item_id = self.proposed_plan_id(id);
+        self.proposed.take_if(|(open, ..)| *open == item_id);
+    }
+
+    /// ACP `compaction_update` / `compaction_summary_chunk`. As in v1 (runtimeModel.ts:1445-1494,
+    /// adapter.ts:2729-2742, 4032-4048) a compaction is a tool state of its own, so it is shown while
+    /// it runs and written once, in its place, when it ends or the turn does. The state's content is
+    /// the summary, its `rawOutput` the error and its name the driver ([crate::items::tool_body]).
+    fn compaction(&mut self, chunk: bool, update: &Value, out: &mut Vec<EngineEvent>) {
+        let Some(id) = str_field(update, "compactionId").filter(|id| !id.is_empty()) else {
+            return;
+        };
+        let tool_call_id = format!("{COMPACTION_TOOL_PREFIX}{id}");
+        if self.written_tools.contains(&tool_call_id) {
+            return;
+        }
+        let index = match self
+            .tools
+            .iter()
+            .position(|t| t.tool_call_id == tool_call_id)
+        {
+            Some(index) => index,
+            None => {
+                self.close_unnamed_segments(out);
+                self.tools.push(ToolState {
+                    tool_call_id,
+                    title: Some("Compact context".into()),
+                    kind: Some("think".into()),
+                    status: Some("in_progress".into()),
+                    name: Some(self.driver.clone()),
+                    started_ms: now_ms(),
+                    ..ToolState::default()
+                });
+                self.tools.len() - 1
+            }
+        };
+        let room = self.output_room();
+        let state = &mut self.tools[index];
+        if chunk {
+            if let Some(text) = content_text(update.get("content"))
+                && state.raw_input.is_none()
+            {
+                if text.len() <= room {
+                    put_tool_output(state, &text, true);
+                } else {
+                    leave_summary_out(state);
+                }
+            }
+            return self.start_tool(index, out);
+        }
+        // An omitted field is unchanged and null clears it.
+        match update.get("summary") {
+            None => {}
+            summary => {
+                state.raw_input = None;
+                match content_text(summary) {
+                    Some(text) if text.len() <= room => put_tool_output(state, &text, false),
+                    Some(_) => leave_summary_out(state),
+                    None => state.content = None,
+                }
+            }
+        }
+        if let Some(error) = update.get("error") {
+            state.raw_output = Some(error.clone()).filter(Value::is_string);
+        }
+        let ended = match str_field(update, "status") {
+            Some("completed") => TurnItemStatus::Completed,
+            Some("failed") => TurnItemStatus::Failed,
+            Some("cancelled") => TurnItemStatus::Cancelled,
+            _ => return self.start_tool(index, out),
+        };
+        self.settle_compaction_text(index, ended != TurnItemStatus::Completed);
+        // A tool state has no "cancelled": the row takes that status, then the state only ended.
+        if ended != TurnItemStatus::Cancelled {
+            self.tools[index].status = str_field(update, "status").map(str::to_owned);
+        }
+        self.write_tool(index, Some(ended), out);
+        self.tools[index].content = None;
+        if !self.tools[index].is_terminal() {
+            self.tools[index].status = Some("failed".into());
+        }
+    }
+
+    /// How much more text the compactions and terminals of this turn may hold together until it is
+    /// written.
+    fn output_room(&self) -> usize {
+        let held: usize = self
+            .tools
+            .iter()
+            .map(|state| {
+                if state.tool_call_id.starts_with(TERMINAL_TOOL_PREFIX) {
+                    (state.raw_output.as_ref().and_then(Value::as_str)).map_or(0, str::len)
+                } else if state.tool_call_id.starts_with(COMPACTION_TOOL_PREFIX) {
+                    tool_output_text(state).map_or(0, |text| text.len())
+                } else {
+                    0
+                }
+            })
+            .sum();
+        self.output_read_max_bytes.saturating_sub(held)
+    }
+
+    /// Before a compaction is written: its text (the error of a `failed` one, else the summary) as
+    /// one piece without the session's secrets, or none over the output bound.
+    fn settle_compaction_text(&mut self, index: usize, failed: bool) {
+        let state = &mut self.tools[index];
+        if self.written_tools.contains(&state.tool_call_id) {
+            return;
+        }
+        let error = state.raw_output.take().filter(|_| failed);
+        let text = error
+            .as_ref()
+            .and_then(Value::as_str)
+            .filter(|error| !error.trim().is_empty())
+            .map(str::to_owned)
+            .or_else(|| tool_output_text(state));
+        state.content = None;
+        if let Some(text) = text.map(|text| self.redaction.scrub_output_text(&text))
+            && text.len() <= self.output_read_max_bytes
+        {
+            put_tool_output(&mut self.tools[index], &text, false);
+        }
+    }
+
+    /// ACP `terminal_output_chunk` (v1 `applyAcpAgentTerminalUpdate`, runtimeModel.ts:170-186):
+    /// base64 bytes an agent's own terminal printed. They are kept in a finished tool state of the
+    /// terminal (`rawOutput` the text, `rawInput` the bytes of a character still incomplete), which
+    /// holds no turn open, and become the output of the tool that shows the terminal
+    /// ([Self::show_terminal_output]) or a row of their own when none does, or when that tool was
+    /// written before. Over [Self::output_room] they are left out as a whole (`rawOutput` null).
+    fn terminal_output(&mut self, terminal: &str, data: &str) {
+        use base64::Engine as _;
+        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) else {
+            return;
+        };
+        let Some(index) = self.terminal_state(terminal) else {
+            return;
+        };
+        if (self.tools[index].name.as_ref()).is_some_and(|tool| self.written_tools.contains(tool)) {
+            self.tools[index].name = None;
+        }
+        let room = self.output_room();
+        let state = &mut self.tools[index];
+        let Some(Value::String(text)) = &mut state.raw_output else {
+            return;
+        };
+        let mut pending: Vec<u8> = state
+            .raw_input
+            .take()
+            .and_then(|pending| serde_json::from_value(pending).ok())
+            .unwrap_or_default();
+        pending.extend(bytes);
+        let rest = pending.split_off(complete_utf8_len(&pending));
+        let printed = String::from_utf8_lossy(&pending);
+        if printed.len() <= room {
+            text.push_str(&printed);
+            state.raw_input = (!rest.is_empty()).then(|| json!(rest));
+        } else {
+            state.raw_output = Some(Value::Null);
+        }
+    }
+
+    /// The state of an agent's terminal, made on first sight. It counts as written, so it is no row
+    /// unless [Self::show_terminal_output] makes it one. None over [MAX_AGENT_TERMINALS].
+    fn terminal_state(&mut self, terminal: &str) -> Option<usize> {
+        let id = format!("{TERMINAL_TOOL_PREFIX}{terminal}");
+        if let Some(index) = self.tools.iter().position(|t| t.tool_call_id == id) {
+            return Some(index);
+        }
+        let known = (self.tools.iter())
+            .filter(|state| state.tool_call_id.starts_with(TERMINAL_TOOL_PREFIX))
+            .count();
+        if known >= MAX_AGENT_TERMINALS {
+            return None;
+        }
+        self.written_tools.push(id.clone());
+        self.tools.push(ToolState {
+            tool_call_id: id,
+            status: Some("completed".into()),
+            raw_output: Some(json!("")),
+            started_ms: now_ms(),
+            ..ToolState::default()
+        });
+        Some(self.tools.len() - 1)
+    }
+
+    /// Remember that `tool` shows these terminals, so their output is no row of its own. A tool
+    /// already written shows nothing more.
+    fn link_terminals(&mut self, tool: &ToolState) {
+        if self.written_tools.contains(&tool.tool_call_id) {
+            return;
+        }
+        for terminal in shown_terminals(tool) {
+            if let Some(index) = self.terminal_state(&terminal) {
+                self.tools[index].name = Some(tool.tool_call_id.clone());
+            }
+        }
+    }
+
+    /// Before the tool `id` is written: what its terminals printed joins its content. The state of a
+    /// terminal no tool shows becomes a command row (v1 `projectAgentTerminalUpdate`,
+    /// adapter.ts:3344-3398, which writes it as `acp-agent-terminal:<id>` too).
+    fn show_terminal_output(&mut self, id: &str) {
+        let Some(index) = self.tools.iter().position(|t| t.tool_call_id == id) else {
+            return;
+        };
+        if id.starts_with(TERMINAL_TOOL_PREFIX) {
+            let state = &mut self.tools[index];
+            if state.name.is_none() && state.raw_output != Some(json!("")) {
+                state.kind = Some("execute".into());
+                state.title = Some("Terminal".into());
+                state.status = None;
+                self.written_tools.retain(|written| written != id);
+            }
+            return;
+        }
+        if self.written_tools.iter().any(|written| written == id) {
+            return;
+        }
+        for terminal in shown_terminals(&self.tools[index]) {
+            // Taken: what the terminal prints from now on is not part of this tool's row.
+            let printed = self
+                .terminal_state(&terminal)
+                .and_then(|state| self.tools[state].raw_output.replace(json!("")));
+            let tool = &mut self.tools[index];
+            let Some(Value::Array(content)) = &mut tool.content else {
+                return;
+            };
+            match printed {
+                // An entry of its own, so it stays apart from text the agent put there itself.
+                Some(Value::String(text)) if !text.is_empty() => {
+                    content.push(
+                        json!({"type": "content", "content": {"type": "text", "text": text}}),
+                    );
+                    tool.output_put = true;
+                }
+                Some(Value::Null) => {
+                    content.retain(|entry| str_field(entry, "type") != Some("content"));
+                    tool.output_put = false;
+                    tool.raw_output.get_or_insert(Value::Null);
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// A compaction whose summary is over the bound shows none, never a part: a set `rawInput` keeps
+/// later chunks out until the agent replaces the summary.
+fn leave_summary_out(state: &mut ToolState) {
+    state.content = None;
+    state.raw_input = Some(Value::Null);
+}
+
+/// The terminals a tool's content shows, each once.
+fn shown_terminals(tool: &ToolState) -> Vec<String> {
+    let mut ids = Vec::new();
+    for entry in tool
+        .content
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if str_field(entry, "type") == Some("terminal")
+            && let Some(id) = str_field(entry, "terminalId")
+            && !ids.iter().any(|known| known == id)
+        {
+            ids.push(id.to_owned());
+        }
+    }
+    ids
+}
+
+/// How many of `bytes` come before a UTF-8 character that is cut off at the end.
+fn complete_utf8_len(bytes: &[u8]) -> usize {
+    let mut start = bytes.len().saturating_sub(3);
+    while start < bytes.len() {
+        match std::str::from_utf8(&bytes[start..]) {
+            Err(error) if error.error_len().is_none() => return start + error.valid_up_to(),
+            Err(_) => start += 1,
+            Ok(_) => break,
+        }
+    }
+    bytes.len()
 }
 
 /// Text of an ACP content block or ACP v2 array of content blocks (v1 `acpContentBlockDisplayText`).
@@ -314,6 +699,9 @@ fn plan_steps(update: &Value) -> Vec<PlanStep> {
             entries
                 .iter()
                 .enumerate()
+                // v1 `emitPlan` (adapter.ts:2926-2931): a cancelled entry is no work left to do, and
+                // a step has no such status.
+                .filter(|(_, entry)| str_field(entry, "status") != Some("cancelled"))
                 .filter_map(|(index, entry)| {
                     let text = text_field(entry, "content")?;
                     let status = match entry.get("status").and_then(Value::as_str) {

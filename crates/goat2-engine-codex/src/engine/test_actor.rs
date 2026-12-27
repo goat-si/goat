@@ -11,6 +11,7 @@ pub(super) struct TestActor {
     pub(super) redact: Redactor,
     pub(super) output_redaction: crate::output::OutputRedaction,
     pub(super) hooks_gen: Arc<std::sync::atomic::AtomicU64>,
+    pub(super) force_stop: tokio::sync::watch::Sender<Option<String>>,
 }
 
 pub(super) fn test_actor(conn: Connection, inbound: mpsc::UnboundedReceiver<Inbound>) -> TestActor {
@@ -22,6 +23,8 @@ pub(super) fn test_actor(conn: Connection, inbound: mpsc::UnboundedReceiver<Inbo
     let hooks_gen = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let hooks_generations = Arc::new(crate::hooks::HooksGenerations::default());
     let hook_trust = hook_trust::HookTrust::new(hooks_generations, Path::new("/tmp"));
+    let (settings_answers, settings_answers_rx) = mpsc::unbounded_channel();
+    let (force_stop, force_stop_rx) = tokio::sync::watch::channel(None);
     let options = CodexEngineOptions::default();
     let redact = Redactor::default();
     let output_redaction = crate::output::OutputRedaction::new("", &[]);
@@ -41,7 +44,7 @@ pub(super) fn test_actor(conn: Connection, inbound: mpsc::UnboundedReceiver<Inbo
         process_generation: 1,
         codex_thread: "thr-live".into(),
         runtime_mode: RuntimeMode::FullAccess,
-        child: None,
+        child: Default::default(),
         conn,
         inbound,
         commands: command_rx,
@@ -95,6 +98,16 @@ pub(super) fn test_actor(conn: Connection, inbound: mpsc::UnboundedReceiver<Inbo
         hook_trust,
         configured_settings: None,
         last_turn_settings: None,
+        thread_settings: None,
+        settings_answers,
+        settings_answers_rx,
+        turn_settings_in_flight: 0,
+        turn_settings_unsupported: false,
+        thread_settings_unsupported: false,
+        session_notices: Default::default(),
+        answered_secrets: Default::default(),
+        ended: Default::default(),
+        force_stop: force_stop_rx,
         exited: false,
     };
     TestActor {
@@ -106,5 +119,6 @@ pub(super) fn test_actor(conn: Connection, inbound: mpsc::UnboundedReceiver<Inbo
         redact,
         output_redaction,
         hooks_gen,
+        force_stop,
     }
 }

@@ -6,7 +6,9 @@
 use crate::contract::*;
 
 mod event;
+pub mod silence;
 pub use event::apply;
+pub(crate) use event::is_working_note;
 #[cfg(test)]
 mod restart_durability_tests;
 #[cfg(test)]

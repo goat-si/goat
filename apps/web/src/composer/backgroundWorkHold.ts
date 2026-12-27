@@ -5,7 +5,7 @@
 
 /** The fields of a pending background task this rule reads. */
 export interface BackgroundWorkHoldInput {
-  readonly kind: "subagent" | "command" | "monitor" | "background_task";
+  readonly kind: "subagent" | "command" | "monitor" | "background_task" | "workflow";
   readonly awaited?: true | undefined;
 }
 
@@ -24,6 +24,7 @@ function backgroundWorkKindHoldsCompletion(kind: BackgroundWorkHoldInput["kind"]
       return false;
     case "subagent":
     case "background_task":
+    case "workflow":
       return true;
   }
 }

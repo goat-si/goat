@@ -171,7 +171,7 @@ export function MemoryRemoteScopeView() {
   const episodicRetention: MemoryEpisodicRetention =
     liveSettings?.memoryEpisodicRetention ?? "90d";
   const dreamEnabled = liveSettings?.memoryDreamEnabled ?? true;
-  const dreamRequireL1Approval = liveSettings?.memoryDreamRequireL1Approval ?? true;
+  const dreamRequireL1Approval = liveSettings?.memoryDreamRequireL1Approval ?? false;
   const dreamModel: MemoryDreamModelConfig = liveSettings?.memoryDreamModel ?? { mode: "auto" };
   const semanticEnabled = liveSettings?.memorySemanticEnabled ?? true;
 

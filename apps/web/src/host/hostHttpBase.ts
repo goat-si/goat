@@ -1,9 +1,19 @@
 import { desktopHostEndpoint } from "./desktopHostEndpoint.ts";
+import { isHostedBrowserOrigin } from "../hosted/hostedRuntime.ts";
 
 // In-memory capture of the URL auth token (`#token=` or `?token=`) so the token is
 // scrubbed from `window.location` immediately on first read while surviving re-renders,
 // React StrictMode double-mounts, and later HTTP/WS helper reads.
 let capturedWindowAuthToken: string | null = null;
+
+/**
+ * True when running on a hosted browser origin without a desktop-injected host preload.
+ * On hosted origins, URL `?host=` and `?token=`/`#token=` parameters are never trusted.
+ */
+function isHostedOriginWithoutInjectedHost(loc?: Location): boolean {
+  if (desktopHostEndpoint() !== null) return false;
+  return loc?.hostname !== undefined ? isHostedBrowserOrigin(loc) : isHostedBrowserOrigin();
+}
 
 function decodeComponentSafe(raw: string): string {
   try {
@@ -77,9 +87,10 @@ export function captureLocationAuthToken(
 
   const { token: hashToken, nextHash, hadToken: hadHashToken } = extractAndStripHashToken(rawHash);
   const freshToken = hashToken ?? searchToken;
+  const hostedNoInjected = isHostedOriginWithoutInjectedHost(loc);
 
   if (isWindowLocation) {
-    if (freshToken !== null) {
+    if (!hostedNoInjected && freshToken !== null) {
       capturedWindowAuthToken = freshToken;
     }
     if ((hadSearchToken || hadHashToken) && typeof window.history?.replaceState === "function") {
@@ -94,10 +105,10 @@ export function captureLocationAuthToken(
         // Sandboxed or opaque origins may forbid history.replaceState; keep the captured in-memory token.
       }
     }
-    return capturedWindowAuthToken;
+    return hostedNoInjected ? null : capturedWindowAuthToken;
   }
 
-  return freshToken;
+  return hostedNoInjected ? null : freshToken;
 }
 
 /** Test-only helper to clear the in-memory captured URL token between isolated test cases. */
@@ -108,8 +119,9 @@ export function resetCapturedHostAuthTokenForTest(): void {
 /** The host HTTP origin from its WebSocket URL; null for the in-page fake host. */
 export function hostHttpBase(loc: Location | undefined = typeof window !== "undefined" ? window.location : undefined): string | null {
   // The desktop endpoint is read live (P4-A): the page loads before the host is ready and is not reloaded for it.
-  const ws = desktopHostEndpoint()?.wsUrl ??
-    (loc ? new URLSearchParams(loc.search).get("host") : null);
+  const desktopWs = desktopHostEndpoint()?.wsUrl;
+  const ws = desktopWs ??
+    (isHostedOriginWithoutInjectedHost(loc) ? null : (loc ? new URLSearchParams(loc.search).get("host") : null));
   if (!ws) return null;
   try {
     const url = new URL(ws);
@@ -123,6 +135,7 @@ export function hostHttpBase(loc: Location | undefined = typeof window !== "unde
 export function hostAuthToken(loc: Location | undefined = typeof window !== "undefined" ? window.location : undefined): string | null {
   const urlToken = captureLocationAuthToken(loc);
   const injected = desktopHostEndpoint()?.token;
-  const token = injected && injected.length > 0 ? injected : urlToken;
-  return token && token.length > 0 ? token : null;
+  if (injected && injected.length > 0) return injected;
+  if (isHostedOriginWithoutInjectedHost(loc)) return null;
+  return urlToken && urlToken.length > 0 ? urlToken : null;
 }

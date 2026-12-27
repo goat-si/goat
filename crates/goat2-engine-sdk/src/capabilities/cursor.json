@@ -3,7 +3,7 @@
     "supportsMultipleProviderThreadsPerSession": false,
     "supportsModelSwitchInSession": true,
     "supportsProviderSwitchingViaHandoff": true,
-    "supportsRuntimeModeSwitchInSession": false,
+    "supportsRuntimeModeSwitchInSession": true,
     "pendingRequestsSurviveRestart": false
   },
   "threads": {
@@ -16,14 +16,12 @@
     "exposesNativeThreadId": true
   },
   "turns": {
-    "exposesNativeTurnId": true,
+    "exposesNativeTurnId": false,
     "emitsTurnStarted": true,
     "emitsTurnCompleted": true,
     "supportsInterrupt": true,
     "supportsNativeResume": false,
-    "supportsActiveSteering": true,
-    "activeSteeringInterruptsTools": true,
-    "activeSteeringAcceptsAttachments": false,
+    "supportsActiveSteering": false,
     "supportsSteeringByInterruptRestart": true,
     "supportsQueuedMessages": true,
     "terminalStatusQuality": "strong"
@@ -32,7 +30,7 @@
     "streamsAssistantText": true,
     "streamsReasoning": true,
     "streamsToolOutput": true,
-    "streamsPlanText": true,
+    "streamsPlanText": false,
     "emitsMessageCompleted": true
   },
   "tools": {
@@ -44,26 +42,26 @@
     "supportsDynamicToolCallbacks": false
   },
   "approvals": {
-    "supportsCommandApproval": false,
-    "supportsFileReadApproval": false,
-    "supportsFileChangeApproval": false,
+    "supportsCommandApproval": true,
+    "supportsFileReadApproval": true,
+    "supportsFileChangeApproval": true,
     "supportsApplyPatchApproval": false,
     "approvalsHaveNativeRequestIds": false,
-    "approvalCallbacksAreLiveOnly": false,
-    "approvalsCanOriginateFromSubagents": false
+    "approvalCallbacksAreLiveOnly": true,
+    "approvalsCanOriginateFromSubagents": true
   },
   "planning": {
     "emitsPlanUpdated": true,
     "emitsTodoList": true,
     "emitsProposedPlan": true,
-    "supportsStructuredQuestions": false,
-    "planDeltasHaveItemIds": true
+    "supportsStructuredQuestions": true,
+    "planDeltasHaveItemIds": false
   },
   "subagents": {
     "supportsSubagents": true,
-    "exposesSubagentThreadIds": false,
+    "exposesSubagentThreadIds": true,
     "emitsSubagentLifecycle": true,
-    "canWaitForSubagents": true,
+    "canWaitForSubagents": false,
     "canCloseSubagents": false,
     "canForkSubagentThread": false
   },
@@ -86,11 +84,11 @@
   },
   "identity": {
     "nativeThreadIds": "strong",
-    "nativeTurnIds": "strong",
+    "nativeTurnIds": "weak",
     "nativeItemIds": "weak",
-    "nativeRequestIds": "none"
+    "nativeRequestIds": "weak"
   },
   "runtimePolicy": {
-    "enforcement": "native"
+    "enforcement": "client-boundary"
   }
 }

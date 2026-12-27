@@ -39,6 +39,7 @@ import si.goat.mobile.features.bots.chat.GoatBotWorkResult
 import si.goat.mobile.features.bots.chat.GoatBotWorkResultState
 import si.goat.mobile.features.bots.chat.computeGoatBotUnreadMark
 import si.goat.mobile.features.bots.chat.goatBotNewBelowIds
+import si.goat.mobile.features.bots.chat.goatBotWorks
 import si.goat.mobile.features.threads.ServerQueueAndHoldStore
 import si.goat.mobile.features.threads.detail.ThreadLogFactsStore
 
@@ -297,6 +298,25 @@ class Beta26BotRawTest {
         assertFalse(ui.has("exit status 137"))
         ui.click("Details")
         assertTrue(ui.has("exit status 137"))
+    }
+
+    @Test
+    @Config(qualifiers = "ko")
+    fun aWorkThatReportsTwiceIsOneLine() {
+        Locale.setDefault(Locale.KOREAN)
+        try {
+            val results = listOf(
+                result("a", "빌드 점검", "절반을 확인했습니다.").copy(threadId = "thr-a"), result("b", "배포", "실패했습니다.", GoatBotWorkResultState.FAILED).copy(threadId = "thr-b"),
+                result("c", "빌드 점검", "모두 통과했습니다.").copy(threadId = "thr-a"),
+            )
+            assertEquals(listOf(listOf("a", "c"), listOf("b")), goatBotWorks(results).map { work -> work.map { it.id } })
+            val ui = render(GoatBotEntry.WorkResult("a", 1_000L, listOf(results[0], results[2])))
+            assertFalse("One line, not a count: ${ui.texts()}", ui.has("작업 2개 완료"))
+            ui.click(ui.texts().first { it.startsWith("빌드 점검") })
+            assertTrue("${ui.texts()}", ui.has("모두 통과했습니다.") && ui.has("이전 결과") && ui.has("절반을 확인했습니다."))
+        } finally {
+            Locale.setDefault(Locale.ENGLISH)
+        }
     }
 
     @Test

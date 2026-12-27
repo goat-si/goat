@@ -1,5 +1,11 @@
 //! Turn settlement: quiet periods, holds, adopted foreign turns and server requests.
 
+mod review_events;
+
+pub(super) use review_events::{
+    MAX_DETAIL_CHARS, MAX_NAME_CHARS, SessionNotices, TurnReviews, notice_text,
+};
+
 use super::*;
 
 impl Actor {
@@ -199,11 +205,13 @@ impl Actor {
                         .as_ref()
                         .map(|d| ActiveTurnSettings::from_selection(&d.settings.model_selection));
                     if let Some(active) = active_settings.clone() {
-                        self.last_turn_settings = Some(active);
+                        self.last_turn_settings = Some(active.clone());
+                        self.thread_settings = Some(active);
                     }
                     self.owned = Some(Owned {
                         model: None,
                         active_settings,
+                        settings_unknown: false,
                         turn_id: taken.clone(),
                         host_turn: taken.clone(),
                         hold: None,
@@ -228,6 +236,7 @@ impl Actor {
                         saw_user_message: false,
                         hook_block_reason: None,
                         reported_hooks: HashSet::new(),
+                        reviews: Default::default(),
                     });
                     self.announce();
                     self.finish_dispatch(TurnStartResult::Accepted {
@@ -526,7 +535,7 @@ impl Actor {
                 }
                 let changes = self
                     .file_change_kinds
-                    .get(&p.item_id)
+                    .get(&file_change_key(&p.thread_id, &p.item_id))
                     .cloned()
                     .unwrap_or_default();
                 let ctx = waiting_ctx(
@@ -589,7 +598,17 @@ impl Actor {
                 );
                 let (item, ids) =
                     approvals::user_input_item(&ctx, &p.questions, subagent_thread.is_some());
-                (item, RequestKind::Question, PendingKind::UserInput { ids })
+                let secret = ids
+                    .iter()
+                    .zip(&p.questions)
+                    .filter(|(_, q)| q.is_secret)
+                    .map(|((id, _), _)| id.clone())
+                    .collect();
+                (
+                    item,
+                    RequestKind::Question,
+                    PendingKind::UserInput { ids, secret },
+                )
             }
             ServerRequest::Elicitation(p) => {
                 if mode == RuntimeMode::FullAccess {
@@ -697,6 +716,8 @@ impl Actor {
                 subagent_thread,
             },
         );
+        // Cut without a mark, so the answers go first.
+        let item = self.answered_secrets.hide_in_item(item);
         let summary = approvals::summary(&item);
         self.emit(match in_turn {
             Some(turn_id) => EngineEvent::RequestOpened {

@@ -26,6 +26,27 @@ fn refuses_offered_version(error: &agent_client_protocol::Error) -> bool {
                 .is_some_and(|data| names_version_field(&data.to_string())))
 }
 
+/// Whether this session's agent knows its additional workspace folders: ACP's
+/// `sessionCapabilities.additionalDirectories` (then each session setup lists them), or the `agy` CLI,
+/// which was started with them (`--add-dir`).
+fn takes_additional_directories(
+    flavor: &dyn AcpFlavor,
+    init: &InitializeInfo,
+    program: &std::path::Path,
+) -> bool {
+    advertises_additional_directories(init)
+        || (flavor.engine_driver() == goat2_contracts::EngineDriver::Antigravity
+            && crate::agents::antigravity::AntigravityInstallation::external(program.to_owned())
+                .harness_path
+                .is_none())
+}
+
+fn advertises_additional_directories(init: &InitializeInfo) -> bool {
+    init.raw
+        .pointer("/agentCapabilities/sessionCapabilities/additionalDirectories")
+        .is_some_and(|value| !value.is_null())
+}
+
 impl AcpEngineFactory {
     pub(super) async fn handshake(
         &self,
@@ -174,6 +195,25 @@ impl AcpEngineFactory {
             return Err(HandshakeFailure::permanent(EngineError::StartFailed(
                 message,
             )));
+        }
+        let mut additional_directories: Vec<PathBuf> = spec
+            .engine
+            .additional_workspace_roots
+            .iter()
+            .flatten()
+            .map(PathBuf::from)
+            .collect();
+        // Never a session that silently lacks folders the person gave the chat.
+        if !additional_directories.is_empty()
+            && !takes_additional_directories(flavor.as_ref(), &init, &shared.program)
+        {
+            return Err(HandshakeFailure::permanent(EngineError::StartFailed(
+                "This agent does not support additional workspace folders. Start a chat without them or pick another provider."
+                    .into(),
+            )));
+        }
+        if !advertises_additional_directories(&init) {
+            additional_directories.clear();
         }
         let fork_backed = crate::capabilities::native_fork_backed(&init);
         if fork_backed {
@@ -362,6 +402,7 @@ impl AcpEngineFactory {
         let requested_resume_id = resume_id.clone();
         let setup_once = |resume_target: Option<String>| {
             let mcp_servers = mcp_servers.clone();
+            let additional_directories = additional_directories.clone();
             let system_prompt = system_prompt.clone();
             let meta = meta.clone();
             let cwd = spec.engine.cwd.clone();
@@ -386,6 +427,7 @@ impl AcpEngineFactory {
                     };
                     let params = if method == "session/load" {
                         let mut request = LoadSessionRequest::new(session_id.clone(), cwd)
+                            .additional_directories(additional_directories)
                             .mcp_servers(mcp_servers);
                         if let Some(prompt) = system_prompt {
                             request = request.system_prompt(prompt);
@@ -396,6 +438,7 @@ impl AcpEngineFactory {
                         json_or_null(&request)
                     } else {
                         let mut request = ResumeSessionRequest::new(session_id.clone(), cwd)
+                            .additional_directories(additional_directories)
                             .mcp_servers(mcp_servers);
                         if let Some(prompt) = system_prompt {
                             request = request.system_prompt(prompt);
@@ -417,7 +460,9 @@ impl AcpEngineFactory {
                         .await?;
                     Ok(SessionSetup::from_value(&value, Some(&session_id)).unwrap_or_default())
                 } else {
-                    let mut request = NewSessionRequest::new(cwd).mcp_servers(mcp_servers);
+                    let mut request = NewSessionRequest::new(cwd)
+                        .additional_directories(additional_directories)
+                        .mcp_servers(mcp_servers);
                     if let Some(prompt) = system_prompt {
                         request = request.system_prompt(prompt);
                     }

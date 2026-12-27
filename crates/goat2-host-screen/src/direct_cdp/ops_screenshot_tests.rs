@@ -340,6 +340,11 @@ async fn the_setting_decides_what_real_captures_hide() {
                 Vec::new(),
                 "<html><body style=\"margin:0;background:#0000ff\">framed-90ce31</body></html>".to_owned(),
             ),
+            "/same" => (
+                "text/html".to_owned(),
+                Vec::new(),
+                SCREENED_PAGE.replace("<iframe sandbox", "<iframe"),
+            ),
             "/generated" => (
                 "text/html".to_owned(),
                 Vec::new(),
@@ -444,13 +449,38 @@ async fn the_setting_decides_what_real_captures_hide() {
             drop(held);
         }
     }
-    // A page full of generated icons is still captured, and a secret in a frame of another origin is found.
+    // A page full of generated icons is still captured. A secret in a frame that can be read screens the whole page. A
+    // sandboxed frame cannot be read once Chrome gives it a process of its own (157 does, older ones do not): then the
+    // frame is covered and the page around it follows the setting.
     let icons = open(&port, &server.url("/icons")).await;
+    let same = open(&port, &server.url("/same")).await;
+    set_capture_redaction(&port, Off).await;
+    assert_eq!(shown(same.clone()).await, (true, true, true));
+    // Dark pixels of the frame's words on its blue ground.
+    let text_in_frame = |tab: Value| {
+        let port = &port;
+        async move {
+            let request = json!({"op": "screenshot", "tabRef": tab, "region": {"x": 100, "y": 300, "width": 200, "height": 60}});
+            let value = ok_parts(send(port, request).await).1.unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(value["base64"].as_str().unwrap())
+                .unwrap();
+            let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+            image.pixels().filter(|p| p.0[2] < 100).count()
+        }
+    };
+    assert!(text_in_frame(same.clone()).await > 20);
     let held = crate::secrets::redact::register_live_secret_variants("framed-90ce31").unwrap();
     for mode in [Off, SkipLocalhost, All] {
         set_capture_redaction(&port, mode).await;
         ok_parts(shoot(&icons).await);
-        assert_eq!(shown(local.clone()).await, hidden, "{mode:?}");
+        // Its background shows, its text does not.
+        assert_eq!(shown(same.clone()).await, (false, false, true), "{mode:?}");
+        assert_eq!(text_in_frame(same.clone()).await, 0, "{mode:?}");
+        let (field, root, frame) = shown(local.clone()).await;
+        assert!(!frame, "the secret stays covered: {mode:?}");
+        assert_eq!(field, root, "{mode:?}");
+        assert!(mode != All || !field, "{mode:?}");
     }
     drop(held);
     set_capture_redaction(&port, All).await;
@@ -465,4 +495,25 @@ async fn the_setting_decides_what_real_captures_hide() {
     let blocked = send(&port, json!({"op": "open", "url": server.url("/")})).await;
     assert_eq!(refusal(blocked), "blocked_host");
     port.shutdown().await;
+}
+
+/// Labels and names the headless rules did not know, on fields in plain type, in a real page.
+#[tokio::test]
+async fn one_time_code_and_passcode_fields_are_masked() {
+    const FIELD: &str = "value=482913 style='display:block;width:300px;height:60px;border:0;background:#ff0000;color:#ff0000'>";
+    for (name, field, masked) in [
+        ("a name", "<input name=oneTimeCode ", true),
+        ("an id", "<input id=one_time_code ", true),
+        ("autocomplete", "<input autocomplete=one-time-code ", true),
+        ("a placeholder", "<input placeholder=패스코드 ", true),
+        ("a label", "<label for=x>패스코드</label><input id=x ", true),
+        ("a plain field", "<input name=postcode ", false),
+    ] {
+        let Some((_, red, _)) = colours(format!("<meta charset=utf-8>{field}{FIELD}"), "").await
+        else {
+            return;
+        };
+        // The field is 18,000 pixels. The edges of a label's letters have a few reddish ones.
+        assert_eq!(red < 500, masked, "{name}: {red}");
+    }
 }

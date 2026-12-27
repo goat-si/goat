@@ -19,7 +19,7 @@ import {
   validateHostVersionStdout, validateLinuxDesktopTarEntries, validateMacZipListingEntries, validateReportInputsExact,
   verifyBundledKeysMatchSigningPolicy,
 } from "./verify-binary-format.ts";
-import { MACOS_SERVER_NODE_MAX_MINOS_VERSION, auditLinuxTreeElfFloors, auditMacTreeMachOFloors } from "./verify-abi-floor.ts";
+import { auditLinuxTreeElfFloors, auditMacTreeMachOFloors } from "./verify-abi-floor.ts";
 import { collectExpectedArtifacts, verifyAppBundle, writeReportAndThrowIfFailed } from "./verify-release-artifacts-common.ts";
 import { checkServerPieces } from "./verify-server-archive.ts";
 import { removeTempTree } from "./temp-cleanup.ts";
@@ -240,7 +240,7 @@ export async function verifyMacArtifacts(
         } else {
           const rootDir = join(tempExtract, cliStem);
           const beforeBins = problems.length;
-          for (const binaryName of [...rt.GOAT2_CLI_BINARIES, ...rt.serverPenRelPaths("darwin"), ...rt.serverSandboxRelPaths("darwin"), "hc", "node/bin/node"]) {
+          for (const binaryName of [...rt.GOAT2_CLI_BINARIES, ...rt.serverPenRelPaths("darwin"), ...rt.serverSandboxRelPaths("darwin"), "hc", rt.legacyNodeStandInRelPath("darwin")]) {
             const binPath = join(rootDir, binaryName);
             if (await checkRegularFile(binPath, cliName, binaryName, problems)) {
               await verifyTeamCodeSign(ctx, binPath, false, `${cliName}: ${binaryName}`);
@@ -251,7 +251,6 @@ export async function verifyMacArtifacts(
           }
           await auditMacTreeMachOFloors({
             rootDir, label: cliName,
-            perPathMaxMinos: { [rt.serverNodeRelPath("darwin")]: MACOS_SERVER_NODE_MAX_MINOS_VERSION },
             problems, checks,
           });
           const cliSigFailed = problems.length > beforeBins;
@@ -263,7 +262,7 @@ export async function verifyMacArtifacts(
             runner, problems, checks,
           });
           await checkServerPieces({
-            rootDir, cliName, platform: "darwin", arch: "arm64", runNode: !cliSigFailed, runner, problems, checks, version,
+            rootDir, cliName, platform: "darwin", arch: "arm64", runPrograms: !cliSigFailed, runner, problems, checks, version,
             expectedKeys: [
               ...(bundledPublicKeySha256 !== null ? [{ sha256: bundledPublicKeySha256, source: "the desktop bundle's key" }] : []),
               ...(expectedPubSha256 !== undefined ? [{ sha256: expectedPubSha256, source: "--expect-public-key-file" }] : []),
@@ -467,7 +466,7 @@ export async function verifyPlatformArtifacts(
             ...(options.expectHostVersion !== undefined ? { expectHostVersion: options.expectHostVersion } : {}),
           });
           await checkServerPieces({
-            rootDir, cliName, platform, arch, runNode: escapes.length === 0, runner, problems, checks, version,
+            rootDir, cliName, platform, arch, runPrograms: escapes.length === 0, runner, problems, checks, version,
             expectedKeys: [
               ...(bundledPublicKeySha256 !== null ? [{ sha256: bundledPublicKeySha256, source: "the desktop bundle's key" }] : []),
               ...(expectedPubSha256 !== undefined ? [{ sha256: expectedPubSha256, source: "--expect-public-key-file" }] : []),

@@ -410,7 +410,7 @@ export function captureRedactionPage(
     if (root instanceof ShadowRoot) knownRoots.add(root);
     observer.observe(root, observed);
     root.addEventListener("input", onInput, true);
-    root.addEventListener("change", onInput, true);
+    root.addEventListener("change", onInput, true); if (notes) root.addEventListener("selectionchange", notes.onSelection, true);
     if (phase === "installed") { notes?.seeFields(root); if (noted !== true && root !== document && notes?.holdsEarly()) notes.setHides(); }
     if (!isLive && phase !== "installed" && noted !== true) {
       // Found after the page was read. What it showed earlier is unknown: pixels of a frozen page are not used.
@@ -425,7 +425,7 @@ export function captureRedactionPage(
   };
   const leaveRoot = (root: Document | ShadowRoot): void => {
     root.removeEventListener("input", onInput, true);
-    root.removeEventListener("change", onInput, true);
+    root.removeEventListener("change", onInput, true); if (notes) root.removeEventListener("selectionchange", notes.onSelection, true);
     if (isLive) dropPendingSheet(root);
     roots.delete(root);
   };
@@ -580,7 +580,7 @@ export function captureRedactionPage(
       } catch { /* Leave missing so host fails closed if child has sensitive rects. */ }
     }
 
-    return { rects, childFrameRects, childFrameScale, failures, hiddenOwners, viewportWidth: vp.width, viewportHeight: vp.height, dpr };
+    return { rects, childFrameRects, childFrameScale, failures, hiddenOwners, viewportWidth: vp.width, viewportHeight: vp.height, dpr, ...(documentSize ? {} : notes?.pinchZoom()) };
   };
 
   const edgesOf = (r: RedactionRect): Edges => [r.x, r.y, r.x + r.width, r.y + r.height];
@@ -613,7 +613,7 @@ export function captureRedactionPage(
   const sampleMotion = (geom: MaskGeometry, beforePaint: boolean): boolean => {
     const from = captureFrozen;
     if (
-      from === null || geom.failures > 0 || Math.abs(from.dpr - geom.dpr) > 0.01 ||
+      from === null || geom.failures > 0 || Math.abs(from.dpr - geom.dpr) > 0.01 || JSON.stringify(from.pinch) !== JSON.stringify(geom.pinch) ||
       Math.abs(from.viewportWidth - geom.viewportWidth) > 0.5 || Math.abs(from.viewportHeight - geom.viewportHeight) > 0.5 ||
       from.rects.length !== geom.rects.length || from.hiddenOwners !== geom.hiddenOwners ||
       Object.keys(from.childFrameRects).length !== Object.keys(geom.childFrameRects).length
@@ -969,7 +969,7 @@ export function captureRedactionPage(
           sweptRects: watch.swept, childFrameDrift: ownerReach(geom.childFrameRects), drifted, masked: maskedAtFreeze || masksAnything(), hides: notes?.hides() ?? true, couldTakeSecret: notes?.couldTakeSecret() ?? true,
           ...(notes?.changed.texts.length || notes?.changed.fields.length ? { changed: notes.changed } : {}),
           ...(notes?.takenOut.size ? { takenOut: notes.takenOut.size } : {}), ...(notes?.earlyOut() ? { early: notes.earlyOut()?.size ?? 0 } : {}),
-          childFrameScale: geom.childFrameScale,
+          childFrameScale: geom.childFrameScale, ...(geom.pinch ? { pinch: geom.pinch } : {}),
         }),
       };
     },

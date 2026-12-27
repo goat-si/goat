@@ -58,8 +58,8 @@ PEN_HOST = ("goat2-host-mesh", "goat2-host", "goat2-mesh")
 # The Pen daemon, relay, session, wire and stream packages and the phone library are also what the phone's
 # Rust transport talks to: its Go/Rust interop harness (goat2-client-ffi tests/pen_go_interop.rs) runs on them,
 # and its interop tests build the reference Go responder (pen/internal/interoptest over pen/internal/phoneoracle).
-# goat2-pen-proto embeds pen/internal/relays/*.txt (src/pen/wire.rs include_str!), which the phone transport
-# re-exports since gate X-1.
+# goat2-pen-proto has the relay lists of its own (src/pen/relays/), which the phone transport re-exports since gate X-1; a
+# change of Go's copies still selects the crates that must agree with them.
 PEN_PHONE = (*PEN_HOST, "goat2-mobile-transport", "goat2-client-ffi")
 # The Rust Pen host port (docs/design/devlog/2026-12-18-pen-host-rust-migration-phase0.md, "Target architecture"):
 # each Go package maps to the goat2-pen-* crate that ports it. goat2-pen-cli's differential harness (D8) runs the Go
@@ -93,10 +93,10 @@ CROSS_BOUNDARY_PATH_CRATES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("pen/internal/relay/", (*PEN_PHONE, PEN_PROTO, PEN_NET, PEN_CLI)),
     ("pen/internal/relayserver/", (*PEN_PHONE, PEN_NET, PEN_NODE, PEN_RELAY, PEN_CLI)),
     # Control-op types and admission dispatch (proto); pending, forgets and versions files (store); the daemon itself
-    # (node, which also embeds daemon/dashboard/* with include_str!).
+    # (node, whose src/dashboard/assets/ has a copy of daemon/dashboard/*).
     ("pen/internal/daemon/", (*PEN_PHONE, PEN_PROTO, PEN_STORE, PEN_NET, PEN_NODE, PEN_CLI)),
     # The relay serve files whose library half goat2-pen-relay ports (serve/, P3-0 devlog); relaycheck.go is a client
-    # of a relay and stays with the CLI entry below.
+    # of a relay, ported in goat2-pen-cli, and stays with the CLI entry below.
     *(
         (f"pen/internal/cli/{name}", (*PEN_PHONE, PEN_PROTO, PEN_STORE, PEN_RELAY, PEN_CLI))
         for name in (

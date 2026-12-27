@@ -291,6 +291,11 @@ impl Store {
             .collect();
         for slot in active {
             let mut slot = lock(&slot);
+            if slot.card.kind == ThreadKind::Bot
+                && fold::silence::is_no_reply_placeholder(&slot.card.latest_answer_excerpt)
+            {
+                store.recover_bot_preview(&mut slot, &mut report);
+            }
             if !matches!(slot.health, Health::Ready) {
                 continue;
             }

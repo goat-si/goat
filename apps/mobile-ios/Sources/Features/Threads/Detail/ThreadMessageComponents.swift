@@ -182,6 +182,7 @@ public struct ThreadMessageCardView: View, Equatable {
     @Environment(\.threadMessageMoveQueuedDownAction) private var moveQueuedDownAction
     @Environment(\.threadMessageBranchHost) private var branchHost
     @State private var selectedTextForSheet: String?
+    @State private var sharedTextForSheet: String?
     @State private var isReadingFromMenu = false
     @Environment(\.problemReporter) private var problemReporter
     public let message: ThreadMessageItem
@@ -397,6 +398,7 @@ public struct ThreadMessageCardView: View, Equatable {
                 insideBorderedSurface: false
             )
             .environment(\.messageSelectionQuote, message.isStreaming ? nil : selectionQuote(of: sanitizedBody))
+            .environment(\.messageBubbleMenu, message.isStreaming || showsAssistantMeta ? nil : wordsMenu(actionText: sanitizedBody))
             .threadMessageAttachments(
                 message.attachments,
                 threadRef: activeThreadRef,
@@ -412,6 +414,11 @@ public struct ThreadMessageCardView: View, Equatable {
             .sheet(isPresented: Binding(get: { selectedTextForSheet != nil }, set: { if !$0 { selectedTextForSheet = nil } })) {
                 GoatBotSelectTextSheet(text: selectedTextForSheet ?? "") { selectedTextForSheet = nil }
             }
+            #if canImport(UIKit)
+            .sheet(isPresented: Binding(get: { sharedTextForSheet != nil }, set: { if !$0 { sharedTextForSheet = nil } })) {
+                GoatBotShareSheet(text: sharedTextForSheet ?? "")
+            }
+            #endif
             .threadResponseReader(isPresented: $isReadingFromMenu, text: sanitizedBody)
 
             ThreadReadAloudStatus(messageID: message.id)
@@ -420,6 +427,8 @@ public struct ThreadMessageCardView: View, Equatable {
             // Tool calls and the diff preview render as work-log rows before the reply (ThreadFeedPresenter).
             if message.steer == .cutOff { ThreadSteerBadgeView(steer: .cutOff) }
             SecretReceiptRow(card: message.secretRequest, environmentID: activeThreadRef?.environmentId)
+            // Only the settled last reply of a turn has a footer. A reply in the middle of a turn and a system message have none:
+            // a long press selects their words, and their actions are in the edit menu and on the words for VoiceOver (`wordsMenu`).
             if !message.isStreaming, showsAssistantMeta {
                 ThreadMessageFooterView(
                     alignment: .leading,
@@ -429,10 +438,6 @@ public struct ThreadMessageCardView: View, Equatable {
                     more: menuActions(role: message.role, actionText: sanitizedBody).isEmpty
                         ? nil : AnyView(moreMenu(role: message.role, actionText: sanitizedBody))
                 )
-            } else if !message.isStreaming {
-                // A reply in the middle of a turn and a system message have no other footer.
-                moreMenu(role: message.role, actionText: sanitizedBody, isBelowWords: true)
-                    .padding(.top, -Self.partSpacing)
             }
         }
         .padding(.vertical, 2)
@@ -464,6 +469,44 @@ public struct ThreadMessageCardView: View, Equatable {
         role == .user && branchHost?.canUseBranchControls == true ? branchHost?.branchEditRunID(forMessageID: message.id) : nil
     }
 
+    /// The actions of a message without a footer, such as a reply in the middle of a turn. It has no ellipsis, so they are in the
+    /// edit menu of its selected words, and VoiceOver finds them on the words, as with a bot bubble without an ellipsis.
+    private func wordsMenu(actionText source: String) -> MessageBubbleMenu? {
+        let actions = menuActions(role: message.role, actionText: source).compactMap(Self.bubbleAction)
+        guard !actions.isEmpty else { return nil }
+        let language = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let key = MessageMenuKey(
+            chat: branchHost.map { ObjectIdentifier($0) }, id: message.id, text: source, actions: actions.map(\.rawValue), locale: language
+        )
+        return MessageBubbleMenu(key: key, actions: actions) { action in
+            let actionText = InlineMarkScanner.strip(source)
+            switch action {
+            case .copy: copyMessageText(actionText)
+            case .selectText: selectedTextForSheet = actionText
+            case .share: sharedTextForSheet = actionText
+            case .quoteReply:
+                haptics?.selectionTick()
+                branchHost?.quoteReply(to: message, text: actionText)
+            case .report:
+                Task { await problemReporter?.start(.reply(actionText, provider: branchHost?.aiDataRecipient.provider), locale: language) }
+            case .retry, .edit, .cancelQueued, .delete: break
+            }
+        }
+    }
+
+    /// The thread actions a bubble menu has too. Read aloud, Fork and Read stay in the footer of the last reply of the turn.
+    static func bubbleAction(_ action: ThreadMessageContextAction) -> GoatBotBubbleAction? {
+        switch action {
+        case .copy: .copy
+        case .selectText: .selectText
+        case .share: .share
+        case .quoteReply: .quoteReply
+        case .report: .report
+        case .readAloud, .copyPromptLink, .editMessage, .fork, .read, .editQueued, .promoteQueued, .moveQueuedUp, .moveQueuedDown,
+             .cancelQueued: nil
+        }
+    }
+
     private func menuActions(role: ThreadMessageRole, actionText: String) -> [ThreadMessageContextAction] {
         ThreadMessageContextMenuSpec.actions(
             role: role,
@@ -482,10 +525,10 @@ public struct ThreadMessageCardView: View, Equatable {
     }
 
     @ViewBuilder
-    private func moreMenu(role: ThreadMessageRole, actionText: String, isBelowWords: Bool = false) -> some View {
+    private func moreMenu(role: ThreadMessageRole, actionText: String) -> some View {
         let actions = menuActions(role: role, actionText: actionText)
         if !actions.isEmpty {
-            MessageMoreMenu(isBelowWords: isBelowWords) { menuItems(actions, role: role, actionText: actionText) }
+            MessageMoreMenu { menuItems(actions, role: role, actionText: actionText) }
         }
     }
 

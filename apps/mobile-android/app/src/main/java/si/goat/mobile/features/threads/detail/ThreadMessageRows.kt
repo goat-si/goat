@@ -26,6 +26,7 @@ import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
 import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
 import si.goat.mobile.features.richcontent.media.MessageAttachmentList
 import si.goat.mobile.features.richcontent.selection.LocalMessageQuote
+import si.goat.mobile.features.richcontent.selection.LocalMessageMenu
 import si.goat.mobile.features.richcontent.selection.MessageSelectionContainer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,7 +34,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -62,6 +62,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -254,7 +256,9 @@ data class ThreadAssistantFooter(
 /**
  * Assistant reply: prose (selectable), attachments, and the footer only under the turn's last settled reply
  * (RN `renderMessageEntry.tsx:85-93,600-683`). Streaming text is read in a leaf so the row does not recompose
- * per token.
+ * per token. A reply in the middle of a turn and a system message have no footer and no menu button: a long press
+ * selects their words, and their actions open from the toolbar over the selection and from TalkBack, as for a bot
+ * bubble without a "...".
  */
 @Composable
 internal fun ThreadAssistantMessageRow(
@@ -273,16 +277,28 @@ internal fun ThreadAssistantMessageRow(
     actionsMenu: @Composable () -> Unit = {},
 ) {
     val colors = GoatTheme.colors
-    // A finished reply in the middle of a turn has only its menu. One that is still written has none.
-    val hasOnlyMenu = footer == null && onOpenActions != null && !item.isStreaming
+    // Without a footer the message has no "...", so the toolbar over its selected words and TalkBack open its menu.
+    val wordsMenu = onOpenActions.takeIf { footer == null && !item.isStreaming }
+    val menuLabel = stringResource(R.string.b23t_message_actions)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .quoteHighlight(item.id)
             .padding(horizontal = 4.dp)
-            .padding(bottom = if (hasOnlyMenu) 0.dp else if (footer == null) 4.dp else if (onOpenActions != null && threadTargets.isEmpty() && artifacts.isEmpty()) 8.dp else 20.dp),
+            .padding(bottom = if (footer == null) 4.dp else if (onOpenActions != null && threadTargets.isEmpty() && artifacts.isEmpty()) 8.dp else 20.dp)
+            .then(
+                if (wordsMenu != null) {
+                    Modifier.semantics(mergeDescendants = false) {
+                        customActions = listOf(CustomAccessibilityAction(menuLabel) { wordsMenu(); true })
+                    }
+                } else {
+                    Modifier
+                },
+            ),
     ) {
-        CompositionLocalProvider(LocalMessageQuote provides onQuote) { ThreadReplyBody(item, streamingState) }
+        CompositionLocalProvider(LocalMessageQuote provides onQuote, LocalMessageMenu provides wordsMenu) { ThreadReplyBody(item, streamingState) }
+        // The menu opens at the start of the line under the words.
+        if (wordsMenu != null) Box { actionsMenu() }
         if (item.attachments.isNotEmpty()) ThreadAttachmentStrip(item.attachments)
         if (footer != null && checkpoint != null) {
             TurnDiffStat(
@@ -313,9 +329,6 @@ internal fun ThreadAssistantMessageRow(
                 )
             }
             TurnArtifactChips(artifacts)
-        } else if (hasOnlyMenu && onOpenActions != null) {
-            // The icon stands at the left edge of the words, as the first one of a footer does.
-            MessageMoreButton(onOpenActions, Modifier.offset(x = (-8).dp), actionsMenu)
         }
     }
 }
