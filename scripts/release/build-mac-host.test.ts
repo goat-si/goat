@@ -134,6 +134,18 @@ NodeTest.test("a short critical spike and slow swap growth do not stop the build
   NodeAssert.match(built.out, /4 at most/);
 });
 
+NodeTest.test("a warning level that lasts longer than the critical limit does not stop the build", { skip }, () => {
+  const built = run({
+    level: RUNNING + ' && { echo x >> "$W/warned"; echo 2; } || echo 1',
+    // Ends only after the script has read level 2 for more than twice its one second limit.
+    fat: 'while [ ! -e "$W/warned" ]; do sleep 0.05; done; sleep 2.5; echo fat > target/release/goat2-host',
+  });
+  NodeAssert.equal(built.status, 0, built.out);
+  NodeAssert.deepEqual(built.calls, [FAT]);
+  NodeAssert.equal(built.host, "fat");
+  NodeAssert.match(built.out, /memory pressure level 1 at the start and 2 at most/);
+});
+
 NodeTest.test("a compile error fails every channel and never falls back", { skip }, () => {
   for (const channel of ["nightly", "stable"]) {
     const built = run({ channel, fat: "(exit 101)" });
