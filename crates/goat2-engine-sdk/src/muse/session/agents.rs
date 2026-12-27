@@ -2,15 +2,19 @@
 //! end after the turn that started them.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use serde_json::{Value, json};
+use goat2_engine_api::EngineError;
+use serde_json::{Map, Value, json};
 
 use super::Inner;
 use super::notify::{revision_not_newer, string};
 use super::state::State;
 use crate::muse::items::{
-    WorkflowChild, project_item, project_started, subagent_update_event, workflow_children,
+    WorkflowChild, agent_id, project_item, project_started, subagent_update_event,
+    workflow_children,
 };
+use crate::muse::wire::MspError;
 
 pub(super) fn is_agent(native: &Value) -> bool {
     matches!(string(native, "kind"), Some("subagent" | "workflow"))
@@ -32,6 +36,53 @@ pub(super) struct Outliving {
 }
 
 impl Inner {
+    /// Stop one subagent or workflow and nothing else. Its end arrives as its item's.
+    pub(super) async fn stop_agent(self: &Arc<Self>, target: &str) -> Result<(), EngineError> {
+        let command = {
+            let state = self.lock();
+            let turn = state.active.iter().flat_map(|turn| &turn.items);
+            let left = state.outliving.values().map(|agent| &agent.native);
+            let mut running = (turn.map(|(_, native)| native).chain(left)).filter(|native| {
+                !state.closed && is_agent(native) && string(native, "status") == Some("inProgress")
+            });
+            running.find_map(|native| {
+                if agent_id(native) == target {
+                    let is_workflow = string(native, "kind") == Some("workflow");
+                    return Some(if is_workflow {
+                        ("workflow/cancel", "workflowRunId")
+                    } else {
+                        ("subagent/stop", "subagentId")
+                    });
+                }
+                let children = workflow_children(native);
+                (children.iter())
+                    .any(|child| child.is_running() && child.subagent_id(native) == target)
+                    .then_some(("", ""))
+            })
+        };
+        let not_running = || EngineError::Unavailable("the Muse subagent is not working".into());
+        let (method, key) = command.ok_or_else(not_running)?;
+        if method.is_empty() {
+            return Err(EngineError::Unsupported(
+                "Muse stops a workflow only as a whole".into(),
+            ));
+        }
+        let params = Map::from_iter([(key.to_owned(), json!(target))]);
+        match self.command(method, params, None, None).await {
+            Ok(_) => Ok(()),
+            Err(MspError::Remote { kind, .. }) => Err(match kind.as_str() {
+                "commandRejected" | "notFound" => not_running(),
+                "methodNotFound" => {
+                    EngineError::Unsupported("stopping a subagent needs a newer Muse".into())
+                }
+                _ => EngineError::Transport("Muse did not stop the subagent".into()),
+            }),
+            Err(_) => Err(EngineError::Transport(
+                "Muse did not stop the subagent".into(),
+            )),
+        }
+    }
+
     /// Report one revision of an agent. Its own finished row is the caller's. A tool call reports nothing here.
     pub(super) fn agent_progress(&self, agent: &mut Agent, turn_id: &str, native: &Value) {
         if !is_agent(native) {

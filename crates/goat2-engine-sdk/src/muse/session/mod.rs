@@ -7,6 +7,7 @@
 mod agents;
 mod compact;
 mod detail;
+mod goal;
 mod mode;
 mod notify;
 mod relay;
@@ -23,11 +24,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use goat2_contracts::{EngineDriver, EngineItemLocator, EngineTurnRef, RunId, ThreadId, TurnItem};
+use goat2_contracts::{
+    EngineDriver, EngineItemLocator, EngineTurnRef, GoalControlAction, RunId, ThreadId, TurnItem,
+};
 use goat2_engine_api::{
-    EngineError, EngineEvent, EngineInput, EngineSession, Instructions, ProgramStatus,
-    RequestAnswer, RunningProgram, SendGate, SteerResult, SubagentDetail, TurnSettings,
-    TurnStartResult,
+    EngineError, EngineEvent, EngineGoalControlResult, EngineInput, EngineSession, Instructions,
+    ProgramStatus, RequestAnswer, RunningProgram, SendGate, SteerResult, SubagentDetail,
+    TurnSettings, TurnStartResult,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, mpsc, watch};
@@ -375,6 +378,18 @@ impl EngineSession for MuseSession {
         .await;
         inner.lock().config_epoch += 1;
         changed
+    }
+
+    async fn stop_subagent(&self, target_id: &str) -> Result<(), EngineError> {
+        self.inner.stop_agent(target_id).await
+    }
+
+    async fn goal_control(
+        &self,
+        action: GoalControlAction,
+        _run_id: Option<RunId>,
+    ) -> Result<EngineGoalControlResult, EngineError> {
+        self.inner.goal_control(action).await
     }
 
     async fn read_item(&self, locator: &EngineItemLocator) -> Result<TurnItem, EngineError> {

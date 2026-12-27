@@ -6,7 +6,8 @@
 //! Every other file is the literal v1 object from goat origin/dev `916b5ccc1b2`, extracted with
 //! `eval` of the TypeScript literal (no edits):
 //! - `opencode.json`: `packages/provider-opencode/src/server/adapterProtocol.ts:27-122`
-//! - `muse.json`: `packages/provider-muse/src/server/capabilities.ts:3-97`
+//! - `muse.json`: `packages/provider-muse/src/server/capabilities.ts:3-97`, and native goals, which the
+//!   native driver controls
 //! - `pi.json`: `packages/provider-pi/src/server/piToolOutput.ts:7-103` (v1 Pi adapter returns it for
 //!   both the Pi and OmO profiles, `provider-pi/src/server/adapter.ts:138-139`)
 //!
