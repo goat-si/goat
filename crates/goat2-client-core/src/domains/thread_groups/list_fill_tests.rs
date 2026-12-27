@@ -278,3 +278,57 @@ fn a_list_without_threads_is_complete() {
     assert!(planner(vec![group("a", 0, 1)]).status().is_complete);
     assert!(!FillPlanner::new().status().is_complete);
 }
+
+fn orphans(total: u64) -> FillGroup {
+    FillGroup {
+        is_owner_missing: true,
+        ..group("orphans", total, 9_999)
+    }
+}
+
+/// Reads all that is read without asking. Returns how many threads were asked for per group.
+fn run_to_rest(
+    planner: &mut FillPlanner,
+    totals: &[(&str, usize)],
+) -> std::collections::BTreeMap<String, usize> {
+    let mut read = std::collections::BTreeMap::new();
+    loop {
+        let open = planner.next_reads();
+        if open.is_empty() {
+            return read;
+        }
+        for page in open {
+            let key = page.id.group_key.clone();
+            let total = totals.iter().find(|(k, _)| *k == key).expect("group").1;
+            let from: usize = page
+                .before
+                .as_deref()
+                .map_or(0, |b| b.parse().expect("cursor"));
+            *read.entry(key).or_insert(0) += (total - from).min(100);
+            answer(planner, &page, total);
+        }
+    }
+}
+
+#[test]
+fn threads_without_a_launcher_never_take_the_place_of_others_at_the_limit() {
+    let mut planner = planner(vec![group("a", 450, 5), orphans(155)]);
+    let read = run_to_rest(&mut planner, &[("a", 450), ("orphans", 155)]);
+    assert_eq!(read, [("a".to_owned(), 450)].into());
+    assert!(planner.status().can_load_more);
+    planner.load_more(&[]);
+    let read = run_to_rest(&mut planner, &[("orphans", 155)]);
+    assert_eq!(read, [("orphans".to_owned(), 100)].into());
+}
+
+#[test]
+fn a_coordinator_archived_while_connected_brings_its_threads() {
+    let mut planner = planner(vec![group("a", 128, 5)]);
+    run_to_rest(&mut planner, &[("a", 128)]);
+    assert!(planner.status().is_complete);
+    planner.set_groups(vec![group("a", 127, 5), orphans(155)], true);
+    assert!(!planner.status().is_complete);
+    let read = run_to_rest(&mut planner, &[("orphans", 155)]);
+    assert_eq!(read, [("orphans".to_owned(), 155)].into());
+    assert!(planner.status().is_complete);
+}

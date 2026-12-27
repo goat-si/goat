@@ -220,23 +220,34 @@ impl FillPlanner {
 
     /// The next group that is read without being asked for.
     fn next_by_itself(&self) -> Option<&Entry> {
+        let is_reading = |e: &Entry| e.state == FillState::Reading;
         let taken: u64 = self
             .entries
             .values()
+            .map(|e| e.read() + if is_reading(e) { e.next_page() } else { 0 })
+            .sum();
+        // reads run side by side, so what the other groups still need is kept free for them
+        let kept_free: u64 = self
+            .entries
+            .values()
+            .filter(|e| !e.group.is_owner_missing && (e.can_read() || is_reading(e)))
             .map(|e| {
-                e.read()
-                    + if e.state == FillState::Reading {
-                        e.next_page()
-                    } else {
-                        0
-                    }
+                let asked = e.read() + if is_reading(e) { e.next_page() } else { 0 };
+                e.group.total.saturating_sub(asked)
             })
             .sum();
         self.entries
             .values()
             .filter(|e| e.can_read())
             .min_by_key(|e| e.place())
-            .filter(|e| taken + e.next_page() <= FILL_LIMIT)
+            .filter(|e| {
+                let others = if e.group.is_owner_missing {
+                    kept_free
+                } else {
+                    0
+                };
+                taken + others + e.next_page() <= FILL_LIMIT
+            })
     }
 
     /// Takes the end of a page: its threads, its cursor and the oldest update time among them. Returns the group when
