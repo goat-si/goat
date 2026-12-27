@@ -47,6 +47,10 @@ impl SeenProcess {
 }
 
 /// A terminal to look at.
+#[cfg_attr(
+    not(any(target_os = "linux", target_os = "macos")),
+    allow(dead_code, reason = "no other system tells the ports")
+)]
 pub(super) struct Root {
     /// Its first process.
     pub(super) pid: u32,
