@@ -336,7 +336,7 @@ class CiSelectRustCratesTests(unittest.TestCase):
             "pen/internal/phoneoracle/responder.go",
             "pen/internal/interoptest/main.go",
             "pen/conformance-vectors/01-noise-handshake.json",
-            # goat2-pen-proto src/pen/wire.rs (re-exported by goat2-mobile-transport) embeds the relay lists.
+            # Go's copy of the relay lists goat2-pen-proto has (re-exported by goat2-mobile-transport).
             "pen/internal/relays/release.txt",
         ):
             with self.subTest(path=path):
@@ -381,7 +381,7 @@ class CiSelectRustCratesTests(unittest.TestCase):
             "pen/internal/daemon/pending.go": {
                 "goat2-pen-proto", "goat2-pen-store", "goat2-pen-net", "goat2-pen-node", "goat2-pen-cli",
             },
-            # goat2-pen-node embeds the dashboard assets with include_str! (lane P2-I).
+            # goat2-pen-node has a copy of the dashboard's files (src/dashboard/assets/).
             "pen/internal/daemon/dashboard/app.js": {
                 "goat2-pen-proto", "goat2-pen-store", "goat2-pen-net", "goat2-pen-node", "goat2-pen-cli",
             },
@@ -389,7 +389,7 @@ class CiSelectRustCratesTests(unittest.TestCase):
             "pen/internal/magicdns/dial.go": {"goat2-pen-discovery", "goat2-pen-cli"},
             "pen/internal/directaddrs/directaddrs.go": {"goat2-pen-discovery", "goat2-pen-cli"},
             "pen/internal/cli/pqflag.go": {"goat2-pen-proto", "goat2-pen-store", "goat2-pen-cli"},
-            # relay serve's library half is ported in goat2-pen-relay (P3-0); relay check is not.
+            # relay serve's library half is ported in goat2-pen-relay (P3-0); relay check is in goat2-pen-cli.
             "pen/internal/cli/relaycmd.go": {"goat2-pen-proto", "goat2-pen-store", "goat2-pen-relay", "goat2-pen-cli"},
             "pen/internal/cli/relaycmd_security.go": {
                 "goat2-pen-proto", "goat2-pen-store", "goat2-pen-relay", "goat2-pen-cli",

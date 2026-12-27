@@ -1,6 +1,6 @@
-//! Go's `flag` package as `parseServe` uses it: `flag.NewFlagSet(name, ContinueOnError)` writing to the verb's
-//! stderr, with string, bool, int (`strconv.ParseInt(s, 0, 64)`), float64 (`strconv.ParseFloat`) and repeatable
-//! flags, `Parse` stopping at the first positional argument, and `PrintDefaults` for the usage.
+//! Go's `flag` package as `relay serve` and `relay check` use it: `flag.NewFlagSet(name, ContinueOnError)` writing to the verb's
+//! stderr, with string, bool, int (`strconv.ParseInt(s, 0, 64)`), float64 (`strconv.ParseFloat`), duration
+//! (`time.ParseDuration`) and repeatable flags, `Parse` stopping at the first positional argument, and `PrintDefaults` for the usage.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -11,6 +11,8 @@ enum Kind {
     Bool(bool),
     Int(i64),
     Float(f64),
+    /// The default as Go prints it.
+    Duration(&'static str),
     Str(String),
     Multi,
 }
@@ -25,6 +27,8 @@ enum Val {
     Bool(bool),
     Int(i64),
     Float(f64),
+    /// Nanoseconds.
+    Duration(i64),
     Str(String),
     Multi(Vec<String>),
 }
@@ -170,6 +174,76 @@ fn parse_float(s: &str) -> Result<f64, NumErr> {
     Ok(v)
 }
 
+/// `time.ParseDuration` in nanoseconds: a sign, then numbers with an optional fraction and a unit each; None when it is
+/// malformed or out of range.
+pub(super) fn parse_duration(s: &str) -> Option<i64> {
+    const LIMIT: u64 = 1 << 63;
+    let (neg, mut s) = match s.as_bytes().first() {
+        Some(b'+') => (false, &s[1..]),
+        Some(b'-') => (true, &s[1..]),
+        _ => (false, s),
+    };
+    if s == "0" {
+        return Some(0);
+    }
+    if s.is_empty() {
+        return None;
+    }
+    let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
+    let mut total: u64 = 0;
+    while !s.is_empty() {
+        let whole = digits(s);
+        let mut v: u64 = if whole == 0 {
+            0
+        } else {
+            s[..whole].parse().ok().filter(|v| *v <= LIMIT)?
+        };
+        s = &s[whole..];
+        let (mut frac, mut scale, mut fraction) = (0u64, 1f64, 0);
+        if let Some(rest) = s.strip_prefix('.') {
+            fraction = digits(rest);
+            for b in rest[..fraction].bytes() {
+                // digits past what fits change nothing Go keeps
+                let next = frac
+                    .checked_mul(10)
+                    .and_then(|f| f.checked_add(u64::from(b - b'0')));
+                let Some(next) = next.filter(|f| *f < LIMIT) else {
+                    break;
+                };
+                frac = next;
+                scale *= 10.0;
+            }
+            s = &rest[fraction..];
+        }
+        if whole == 0 && fraction == 0 {
+            return None;
+        }
+        let end = s
+            .find(|c: char| c == '.' || c.is_ascii_digit())
+            .unwrap_or(s.len());
+        let unit: u64 = match &s[..end] {
+            "ns" => 1,
+            "us" | "\u{b5}s" | "\u{3bc}s" => 1_000,
+            "ms" => 1_000_000,
+            "s" => 1_000_000_000,
+            "m" => 60_000_000_000,
+            "h" => 3_600_000_000_000,
+            _ => return None,
+        };
+        s = &s[end..];
+        v = v.checked_mul(unit).filter(|v| *v <= LIMIT)?;
+        if frac > 0 {
+            v = v.checked_add((frac as f64 * (unit as f64 / scale)) as u64)?;
+        }
+        total = total.checked_add(v).filter(|t| *t <= LIMIT)?;
+    }
+    if neg {
+        Some((total as i64).wrapping_neg())
+    } else {
+        i64::try_from(total).ok()
+    }
+}
+
 /// `strconv.ParseBool`.
 fn parse_bool(s: &str) -> Option<bool> {
     match s {
@@ -214,6 +288,17 @@ impl FlagSet {
         self.def(name, Kind::Float(default), Val::Float(default), usage);
     }
 
+    /// A duration flag; `default` is written as Go's `Duration.String` prints it.
+    pub(super) fn duration(
+        &mut self,
+        name: &'static str,
+        default: &'static str,
+        usage: &'static str,
+    ) {
+        let val = Val::Duration(parse_duration(default).unwrap_or_default());
+        self.def(name, Kind::Duration(default), val, usage);
+    }
+
     pub(super) fn string(&mut self, name: &'static str, default: &str, usage: &'static str) {
         self.def(
             name,
@@ -245,6 +330,16 @@ impl FlagSet {
         }
     }
 
+    /// A duration flag's value; one below zero is zero.
+    pub(super) fn time(&self, name: &str) -> std::time::Duration {
+        match self.vals.get(name) {
+            Some(Val::Duration(ns)) => {
+                std::time::Duration::from_nanos(u64::try_from(*ns).unwrap_or(0))
+            }
+            _ => std::time::Duration::ZERO,
+        }
+    }
+
     pub(super) fn str(&self, name: &str) -> String {
         match self.vals.get(name) {
             Some(Val::Str(v)) => v.clone(),
@@ -267,6 +362,7 @@ impl FlagSet {
                 Kind::Bool(_) => "",
                 Kind::Int(_) => "int",
                 Kind::Float(_) => "float",
+                Kind::Duration(_) => "duration",
                 Kind::Str(_) => "string",
                 Kind::Multi => "value",
             };
@@ -287,6 +383,7 @@ impl FlagSet {
                 Kind::Float(v) if *v != 0.0 => {
                     b.push_str(&format!(" (default {})", format_float(*v)))
                 }
+                Kind::Duration(v) => b.push_str(&format!(" (default {v})")),
                 Kind::Str(s) if !s.is_empty() => {
                     b.push_str(&format!(" (default {})", go_quote(s.as_bytes())));
                 }
@@ -377,6 +474,10 @@ impl FlagSet {
                     Ok(f) => Val::Float(f),
                     Err(e) => return self.fail(err, invalid(e)),
                 },
+                Kind::Duration(_) => match parse_duration(&v) {
+                    Some(ns) => Val::Duration(ns),
+                    None => return self.fail(err, invalid(NumErr::Syntax)),
+                },
                 Kind::Multi => {
                     let mut all = match self.vals.get(key) {
                         Some(Val::Multi(old)) => old.clone(),
@@ -427,6 +528,45 @@ mod tests {
             "0xffffffffffffffffff",
         ] {
             assert_eq!(parse_int(s), Err(NumErr::Range), "{s}");
+        }
+    }
+
+    #[test]
+    fn durations_parse_as_time_parse_duration() {
+        for (s, want) in [
+            ("0", 0),
+            ("30s", 30_000_000_000),
+            ("1m30s", 90_000_000_000),
+            ("1.5h", 5_400_000_000_000),
+            ("-1.5s", -1_500_000_000),
+            ("+5s", 5_000_000_000),
+            (".5s", 500_000_000),
+            ("1.s", 1_000_000_000),
+            ("10ms5us3ns", 10_005_003),
+            ("1\u{b5}s", 1_000),
+            ("1\u{3bc}s", 1_000),
+            ("0.3333333333333333333h", 1_200_000_000_000),
+            ("9223372036854775807ns", i64::MAX),
+            ("-9223372036854775808ns", i64::MIN),
+        ] {
+            assert_eq!(parse_duration(s), Some(want), "{s}");
+        }
+        for s in [
+            "",
+            "-",
+            "3",
+            "s",
+            ".s",
+            "1",
+            "1d",
+            "1 s",
+            "soon",
+            "+-5s",
+            "9223372036854775808ns",
+            "9223372036854775808h",
+            "2562048h",
+        ] {
+            assert_eq!(parse_duration(s), None, "{s}");
         }
     }
 
