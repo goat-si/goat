@@ -56,7 +56,7 @@ Observed on a 4-core, 16 GB Linux machine with warm dependencies:
 - **The format check and the script tests** moved from the busiest job to the host parts.
 - **Only the warm jobs save.** An entry is never replaced, so a check of some crates must not write the shared key. A warm job saves only
   when every dependency is built, even while a workspace crate is broken.
-- **Android: at most 1 GB.** The build cache is really left out, and a larger entry is not saved.
+- **Android leaves the Actions cache.** The first version saved at most 1 GB. See "Native app runners".
 
 Tried and dropped:
 
@@ -103,17 +103,54 @@ seconds between them above are about what the cold dependencies cost.
 NOT RUN:
 
 - signpath-workflows.test.ts "split cross-build": it fails on that machine with and without this change, because the test runs cargo
-  with no default toolchain. The other 15 pass.
-- Any of this on GitHub: the branch could not be pushed from the machine it was written on.
-- The Windows target: that machine has no LLVM archiver, and toolchains are owner-only.
-- A save and restore of any new cache entry, and the size of the new Android entry. A save from nothing took 1.15 GB on 12-22 with one
-  run's build cache in it, which grew by about 0.3 GB per run.
+  with no default toolchain. The others pass.
+- The Windows target on that machine: it has no LLVM archiver, and toolchains are owner-only. GitHub ran it, see below.
+- A save and restore of the new Rust cache entries, and the Windows checks with lints on GitHub.
+
+### GitHub, pull request 7602
+
+Run 52132640582 on dc813a2f0f, every crate, seconds per job from start to end. The Windows jobs found no dependency cache, only the SDK
+entry. The Linux jobs restored the entry of 12-20, which no longer matches the lockfile. No platform cfg in the diff, so no lints.
+
+| Part | Linux | Windows |
+|---|---:|---:|
+| crates | 551 | 477 |
+| other | 447 | 575 |
+| host-1 | 529 | 568 |
+| host-2 | 512 | 421 |
+| contracts | 164 | 165 |
+
+All ten are under 600. This is one run. The Windows checks with lints were not part of it and take longer.
+
+## Native app runners
+
+Owner decision 2026-12-27: Android builds run on lidge with a cache on its own disk, iOS builds on mac-studio.
+
+- Trusted runs only, with the runs-on expression of ci.yml. Fork and Dependabot pull requests get ubuntu-latest and xcode-27, as does
+  everything while LIDGE_RUNNERS or MAC_STUDIO_RUNNERS is off. The cache policy test evaluates the expression for each case.
+- A workflow file cannot protect a runner from a pull request that edits the workflow. That was so before this change. The controls
+  outside the file are the approval policy for external contributors (docs/RELEASE.md) and, on lidge, the scaler that cancels
+  untrusted runs (ci.yml).
+- Android uses no Actions cache. Without one the fast compile took about 7 minutes on a hosted runner. The goat2 push trigger only saved
+  the cache and is gone, so a version change on goat2 no longer starts a full Android build. ci:mobile covers it on the pull request.
+- scripts/ci-lidge-android.sh gives each slot an SDK (2.3 GB, installed once) and a Gradle home of at most 6 GB at the start of a job.
+- mac-studio has Xcode 27.3 as /Applications/Xcode.app. The hosted image keeps 27.2. Any other major version stops the job.
+- The release workflows of both apps are unchanged.
+
+Observed on a Linux machine with an empty home: SDK install 25 seconds, second run 0 seconds. The fast compile took 303 seconds with
+an empty Gradle home and 14 with an empty workspace and the kept one, which held 1.2 GB.
+
+- Independent review (gpt-6.1-terra, xhigh): round 1 rated the workflow-editing limit above P1 and withdrew it against this change. Its P2,
+  a build starting on a nearly full disk, is fixed. No P0 or P1 is open.
+
+NOT RUN: any job on lidge or mac-studio with this change, and the full Android tests with the local cache. The labels are the ones ci.yml
+and goat2-release.yml use there today.
 
 ## Open Gaps
 
+- mac-studio is one runner and also signs releases. An iOS build and a release wait for each other.
 - The base did not compile (`NewInput` without `trigger` in a goat2-host-core test), so the timings above used that one line of #7570
   locally. #7570 has landed since.
-- No Gradle entry exists at the moment: the goat2 run that #7531 started (52087169918) failed its tests, and only a green run saves.
 - Without the SDK entry the Windows check still needs 6 to 13 minutes more. windows-sdk-cache.yml looks for it every six hours.
 - A slow runner can still pass 10 minutes. The remaining floor is the chain above, first of all goat2-contracts (R4 of the research).
 - Eight jobs start where two did. Each is shorter, but a Rust pull request holds more hosted runners at once.

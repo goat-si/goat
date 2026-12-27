@@ -9,6 +9,7 @@
 #   installed once per slot from a pinned, checksummed archive.
 # - Gradle home: ~/.cache/goat-ci/gradle. Over GOAT_LIDGE_GRADLE_MAX_MB (default 6144) the build cache goes first, then all
 #   caches. Below GOAT_LIDGE_MIN_FREE_GB (default 40) free, all caches go, and a missing SDK is not installed.
+#   Still below 10 GB, the job stops: a build needs several GB.
 set -euo pipefail
 
 TOOLS_URL="https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
@@ -44,6 +45,8 @@ elif [ "$(gradle_mb)" -gt "$max_mb" ]; then
     action="cleared, over the limit"
   fi
 fi
+
+[ "$(free_gb)" -ge 10 ] || fail "less than 10 GB free after clearing the Gradle caches"
 
 # A slot is a share of the box: Gradle would otherwise start one worker per visible core.
 if [ -n "${CARGO_BUILD_JOBS:-}" ]; then

@@ -553,6 +553,11 @@ NodeTest.test("ci-lidge-android.sh keeps the Gradle home small and refuses an in
   const low = runAndroidScript((home) => { sdk(home); fakeGradle(home); return { GOAT_LIDGE_FREE_GB_OVERRIDE: "39" }; });
   NodeAssert.equal(low.status, 0, low.output);
   NodeAssert.equal(low.caches, null);
+  const stop = runAndroidScript((home) => { sdk(home); fakeGradle(home); return { GOAT_LIDGE_FREE_GB_OVERRIDE: "9" }; });
+  NodeAssert.equal(stop.status, 1);
+  NodeAssert.match(stop.output, /less than 10 GB free/);
+  NodeAssert.equal(stop.caches, null, "the caches go before the job stops");
+  NodeAssert.equal(stop.env, "");
   const full = runAndroidScript(() => ({ GOAT_LIDGE_FREE_GB_OVERRIDE: "39" }));
   NodeAssert.equal(full.status, 1);
   NodeAssert.match(full.output, /less than 40 GB free/);
