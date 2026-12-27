@@ -1268,3 +1268,45 @@ async fn an_unusable_socket_without_a_service_does_not_keep_the_node_down() {
     );
     assert!(cmds.calls().is_empty());
 }
+
+/// A service whose arguments someone changed is never stopped: one that hangs is waited for, and the host runs the node
+/// itself only while nothing answers.
+#[tokio::test(start_paused = true)]
+async fn a_service_with_other_arguments_is_never_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let pen_home = dir.path().join("pen");
+    let rust_bin = dir.path().join("goat2-pen-rust");
+    write_exe(&rust_bin, "rust");
+    let file = ServiceFile {
+        manager: Manager::Systemd,
+        path: dir.path().join("goat2-pen.service"),
+        name: "goat2-pen.service",
+    };
+    let unit =
+        "[Service]\nExecStart=\"/opt/pen/goat2-pen\" up --foreground --relay https://r.example\n";
+    std::fs::write(&file.path, unit).unwrap();
+    let cmds = Cmds::new("");
+    let report = |_: Option<String>| {};
+    let cx = SwitchContext {
+        overdue: true,
+        ..context(&pen_home, &rust_bin, &report, &cmds)
+    };
+    let hung = || NodeAnswer::Unverified("hangs".into());
+    let absent = || NodeAnswer::Absent("no socket".into());
+    for (answer, expected) in [
+        (hung as fn() -> NodeAnswer, SwitchStep::Standby),
+        (absent, SwitchStep::SpawnOwn),
+    ] {
+        for kind in [
+            ServiceKind::File(file.clone(), dir.path().into()),
+            ServiceKind::External,
+        ] {
+            let probe = ScriptedProbe::always(answer());
+            let service = async { InstalledService::Go(kind) };
+            let step = switch_step(&cx, &probe, answer(), false, service).await;
+            assert_eq!(step, expected);
+        }
+    }
+    assert!(cmds.calls().is_empty(), "{:?}", cmds.calls());
+    assert_eq!(std::fs::read_to_string(&file.path).unwrap(), unit);
+}

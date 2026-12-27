@@ -335,6 +335,11 @@ describe("pen/scripts/build.sh", () => {
         assert.equal(gunzipSync(bytes).toString(), program);
       }
       assert.match(await readFile(join(out, "NOTICE"), "utf8"), /crate licenses/u);
+      assert.deepEqual((await readdir(publicDir)).toSorted(), ["dl", "install.ps1", "install.sh"]);
+      const again = build();
+      assert.equal(again.status, 1);
+      assert.match(again.stderr, /is published already/u);
+      assert.deepEqual(await readFile(join(out, "SHA256SUMS")), sums);
       for (const installer of ["install.sh", "install.ps1"]) {
         const text = await readFile(join(publicDir, installer), "utf8");
         assert.ok(text.includes("https://dl.example https://two.example") && text.includes("1.2.3"));

@@ -315,6 +315,19 @@ pub async fn refresh_windows_task(
     refresh_windows_task_with(task, bundled, pen_home, &temporary, commands, ready).await
 }
 
+/// The program `task` starts; Err for one the host cannot read or whose arguments someone changed.
+fn windows_task_program(task: &WindowsTask) -> Result<PathBuf, String> {
+    let (current, args) = parse_task_exec(&task.xml)
+        .ok_or_else(|| "the Pen Windows task has no Command this host can read".to_owned())?;
+    if args != WINDOWS_TASK_ARGS {
+        return Err(
+            "the Pen Windows task runs other arguments than goat2-pen up writes; left as it is"
+                .into(),
+        );
+    }
+    Ok(current)
+}
+
 /// [refresh_windows_task] with explicit [Temporary] folders (for cross-platform unit tests).
 pub async fn refresh_windows_task_with(
     task: &WindowsTask,
@@ -324,14 +337,7 @@ pub async fn refresh_windows_task_with(
     commands: &dyn ServiceCommands,
     ready: &dyn NodeReady,
 ) -> Result<Refreshed, String> {
-    let (current, args) = parse_task_exec(&task.xml)
-        .ok_or_else(|| "the Pen Windows task has no Command this host can read".to_owned())?;
-    if args != WINDOWS_TASK_ARGS {
-        return Err(
-            "the Pen Windows task runs other arguments than goat2-pen up writes; left as it is"
-                .into(),
-        );
-    }
+    let current = windows_task_program(task)?;
     let target = service_target(&current, bundled, &task.home);
     if let Some(why) = temporary.reason(&target) {
         return Err(format!(
@@ -650,11 +656,22 @@ pub async fn reconcile_service(
 }
 
 /// Stops the node's service without changing its definition: it starts again at the next login, or when a host points it
-/// somewhere. One the host was only told about is left alone.
+/// somewhere. Err, with nothing run, for one the host was only told about or whose arguments someone changed.
 pub(super) async fn stop_service(
     service: &InstalledService,
     commands: &dyn ServiceCommands,
 ) -> Result<(), String> {
+    match service.kind() {
+        Some(ServiceKind::File(file, home)) => {
+            service_program(file, home, commands).await?;
+        }
+        Some(ServiceKind::WindowsTask(task)) => {
+            windows_task_program(task)?;
+        }
+        Some(ServiceKind::External) | None => {
+            return Err("this host does not change the service manager of this Pen node".into());
+        }
+    }
     let (program, args) = match service.kind() {
         Some(ServiceKind::File(file, _)) => match file.manager {
             Manager::Launchd => {
@@ -666,7 +683,7 @@ pub(super) async fn stop_service(
         Some(ServiceKind::WindowsTask(task)) => {
             ("schtasks", os(&["/End", "/TN", &task.name], None))
         }
-        Some(ServiceKind::External) | None => return Ok(()),
+        Some(ServiceKind::External) | None => unreachable!("refused above"),
     };
     commands.run(program, args).await.map(|_| ())
 }

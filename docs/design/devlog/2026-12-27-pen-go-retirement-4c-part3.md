@@ -43,6 +43,11 @@ After this change a machine cannot go back to Go by a setting. The way back is a
   `goat2-pen-rust`). The host attaches to it and says so in diagnostics, so an update never cuts a machine off.
 - **`pen/` stays as a folder** for the frozen contract, vectors and state fixtures, the installers and the relay unit. The installers stay because
   every invite prints a line that downloads `install.sh`.
+- **`goat2-pen down` stops a Go node.** The command is the Rust program now, so without this a Go daemon the host cannot move could not be stopped
+  by any command. `down` and then `up` moves such a node by hand, and every other verb says so. `down` no longer refuses a Go service.
+- **A service whose arguments someone changed is never stopped.** The host starts its own node beside it only while nothing answers.
+- **A published Pen version never changes.** `pen/scripts/build.sh` moves the whole version folder into place, then the installers, and refuses
+  a version that exists.
 - **An unusable socket no longer stops Pen for good.** Without a service, a socket that gives no usable answer is waited for six probe intervals
   (30 seconds), then the host starts its own node. A daemon that still lives holds `daemon.lock`, which refuses a second one. A node the person stopped
   is probed at the idle cadence. The old Rust path did neither, and only the tests on the Go path covered it.
@@ -88,3 +93,8 @@ Known failures that are not from this change: the `ko` and `ru` cases of `script
 NOT RUN: anything on Windows or macOS. That covers `install.ps1` and its harness, the Windows and macOS packaging, signing, and moving a real Go daemon.
 NOT RUN: a release workflow, a real launchd, systemd or Task Scheduler, and an update from a released GOAT version that runs a Go daemon.
 NOT RUN: 14 web browser test files (this machine has no Chromium), native mobile builds, the paired-device run and the workspace suite.
+
+## Open
+
+- Settings › Developer showed which Pen program ran and why it fell back. That row went with `host_status.penImpl`. The reason is now only in
+  `host.diagnostics` (`pen`) and the host log. Showing it on screen again needs a new field in a host frame.

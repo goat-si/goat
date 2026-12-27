@@ -340,11 +340,13 @@ impl SwitchContext<'_> {
 
     /// Nothing usable answers although `service` is installed. The host waits for the service manager, then restarts the
     /// service once, and at last runs the node itself. The service is stopped first, its definition untouched: a daemon of
-    /// it that hangs holds daemon.lock, and one that loses the lock would be started again and again.
+    /// it that hangs holds daemon.lock, and one that loses the lock would be started again and again. A service the host must
+    /// not stop keeps the node while anything holds its socket.
     async fn service_down(
         &self,
         probe: &dyn SwitchProbe,
         service: InstalledService,
+        answer: &NodeAnswer,
         why: String,
     ) -> SwitchStep {
         (self.report)(Some(why));
@@ -355,7 +357,11 @@ impl SwitchContext<'_> {
             return step;
         }
         if let Err(e) = stop_service(&service, self.commands).await {
-            tracing::warn!(target: "goat2_host::pen_supervisor", error = %e, "stopping the Pen service failed");
+            tracing::warn!(target: "goat2_host::pen_supervisor", error = %e, "the Pen service was not stopped");
+            // what still runs under it keeps the node
+            if !matches!(answer, NodeAnswer::Absent(_)) {
+                return SwitchStep::Standby;
+            }
         }
         RustReady::new(probe, self.probe_timeout, None)
             .wait_gone()
@@ -505,22 +511,23 @@ pub async fn switch_step(
             };
             moved.unwrap_or_else(|why| cx.keep_go(status, &why))
         }
-        NodeAnswer::Absent(_) => {
+        ref absent @ NodeAnswer::Absent(_) => {
             // A Go service moves to Rust. A Rust one whose program is gone (an app moved or deleted, an old version removed)
             // can never start it, so it is pointed at this host's instead of waited for.
             if service.can_move() && (service.is_go() || service.program_missing()) {
                 return match cx.move_service(probe, service.clone(), None).await {
                     Ok(step) => step,
-                    Err(why) => cx.service_down(probe, service, why).await,
+                    Err(why) => cx.service_down(probe, service, absent, why).await,
                 };
             }
             if service == InstalledService::None {
                 (cx.report)(None);
                 return SwitchStep::Spawn;
             }
-            cx.service_down(probe, service, SERVICE_WAIT.into()).await
+            cx.service_down(probe, service, absent, SERVICE_WAIT.into())
+                .await
         }
-        NodeAnswer::Unverified(why) => {
+        ref hung @ NodeAnswer::Unverified(ref why) => {
             let why = format!("the daemon on the Pen control socket gave no usable status ({why})");
             if service == InstalledService::None {
                 (cx.report)(Some(why));
@@ -531,7 +538,7 @@ pub async fn switch_step(
                     SwitchStep::Standby
                 };
             }
-            cx.service_down(probe, service, why).await
+            cx.service_down(probe, service, hung, why).await
         }
     }
 }

@@ -650,8 +650,14 @@ fn login_and_logout_against_recorded_go() {
     let rust = run(rust_pen(), home.path(), &url, &["logout"], None);
     assert_eq!((rust.code, rust.out.as_str()), (Some(1), ""));
     assert!(
-        rust.err.starts_with("pen: the daemon did not sign out: the daemon at ")
-            && rust.err.ends_with("is Go goat2-pen (no \"impl\":\"rust\" in its status); goat2-pen-rust drives only a Rust daemon\n"),
+        rust.err
+            .starts_with("pen: the daemon did not sign out: the daemon at ")
+            && rust
+                .err
+                .contains("is Go goat2-pen (no \"impl\":\"rust\" in its status)")
+            && rust
+                .err
+                .ends_with("goat2-pen-rust drives only a Rust daemon\n"),
         "{}",
         rust.err
     );

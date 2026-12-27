@@ -21,6 +21,7 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 public="${GOAT2_PEN_PUBLIC:-$here/../infra/pen-relay/public}"
 mkdir -p "$public"
 public="$(cd "$public" && pwd)"
+[ ! -e "$public/dl/$V" ] || fail "$public/dl/$V is published already; a version is never changed"
 [ -s "$bins/THIRD-PARTY-NOTICES.txt" ] || fail "$bins/THIRD-PARTY-NOTICES.txt is missing (take it from the release's server archive)"
 
 # Everything is made in a private folder and moved into place at the end, so a failure publishes nothing.
@@ -86,9 +87,17 @@ for script in install.sh install.ps1; do
 	sed -e "s|__PEN_RELAYS__|$RELAYS|" -e "s|__PEN_RELAY__|$RELAY|" -e "s|__PEN_VERSION__|$V|" "$here/install/$script" >"$stage/$script"
 done
 
+# The version folder appears whole, and the installers name it only once it is there. A published version never changes.
 umask 022
 chmod 0644 "$stage/dl"/* "$stage/install.ps1"
 chmod 0755 "$stage/install.sh"
-mkdir -p "$public/dl/$V"
-mv -f "$stage/dl"/* "$public/dl/$V/"
-mv -f "$stage/install.sh" "$stage/install.ps1" "$public/"
+mkdir -p "$public/dl"
+next="$(mktemp -d "$public/.next.XXXXXX")"
+trap 'rm -rf "$stage" "$next"' EXIT
+chmod 0755 "$next"
+mkdir "$next/dl"
+cp "$stage/dl"/* "$next/dl/"
+cp -p "$stage/install.sh" "$stage/install.ps1" "$next/"
+mv "$next/dl" "$public/dl/$V"
+mv -f "$next/install.sh" "$public/install.sh"
+mv -f "$next/install.ps1" "$public/install.ps1"

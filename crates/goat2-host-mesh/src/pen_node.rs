@@ -445,29 +445,13 @@ pub enum Refreshed {
     Repointed { was: PathBuf, target: PathBuf },
 }
 
-/// Points `file` at `bundled` (see [service_target]) and restarts the node through its service manager. Refuses a
-/// definition that does not run [SERVICE_ARGS], so a service someone changed is left as it is, and one that would then
-/// start a file in this process's [Temporary] folders (#4766), which it leaves as it is and does not restart.
-pub async fn refresh_service(
+/// The program `file` starts, and the unit's text for systemd. Err for a definition the host cannot read or that does not run
+/// [SERVICE_ARGS]: someone changed it, so the host neither moves nor stops it.
+pub(super) async fn service_program(
     file: &ServiceFile,
-    bundled: &Path,
     home: &Path,
     commands: &dyn ServiceCommands,
-    ready: &dyn NodeReady,
-) -> Result<Refreshed, String> {
-    let temporary = Temporary::of_this_process();
-    refresh_service_with(file, bundled, home, &temporary, commands, ready).await
-}
-
-/// [refresh_service] with the [Temporary] folders given (tests answer for them).
-pub async fn refresh_service_with(
-    file: &ServiceFile,
-    bundled: &Path,
-    home: &Path,
-    temporary: &Temporary,
-    commands: &dyn ServiceCommands,
-    ready: &dyn NodeReady,
-) -> Result<Refreshed, String> {
+) -> Result<(PathBuf, Option<String>), String> {
     let path = file.path.as_os_str().to_owned();
     let (current, args, unit) = match file.manager {
         Manager::Launchd => {
@@ -501,6 +485,34 @@ pub async fn refresh_service_with(
             "the Pen service runs other arguments than goat2-pen up writes; left as it is".into(),
         );
     }
+    Ok((current, unit))
+}
+
+/// Points `file` at `bundled` (see [service_target]) and restarts the node through its service manager. Refuses a
+/// definition that does not run [SERVICE_ARGS], so a service someone changed is left as it is, and one that would then
+/// start a file in this process's [Temporary] folders (#4766), which it leaves as it is and does not restart.
+pub async fn refresh_service(
+    file: &ServiceFile,
+    bundled: &Path,
+    home: &Path,
+    commands: &dyn ServiceCommands,
+    ready: &dyn NodeReady,
+) -> Result<Refreshed, String> {
+    let temporary = Temporary::of_this_process();
+    refresh_service_with(file, bundled, home, &temporary, commands, ready).await
+}
+
+/// [refresh_service] with the [Temporary] folders given (tests answer for them).
+pub async fn refresh_service_with(
+    file: &ServiceFile,
+    bundled: &Path,
+    home: &Path,
+    temporary: &Temporary,
+    commands: &dyn ServiceCommands,
+    ready: &dyn NodeReady,
+) -> Result<Refreshed, String> {
+    let path = file.path.as_os_str().to_owned();
+    let (current, unit) = service_program(file, home, commands).await?;
     let target = service_target(&current, bundled, home);
     if let Some(why) = temporary.reason(&target) {
         return Err(format!(
