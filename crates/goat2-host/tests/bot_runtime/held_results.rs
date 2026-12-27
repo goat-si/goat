@@ -465,3 +465,47 @@ async fn a_restart_withdraws_a_wake_whose_result_is_settled() {
         "nothing was left to ask"
     );
 }
+
+/// The host was down for ten minutes with a wake in the queue. That time is not the bot's: no line
+/// goes out before the bot had its time, and it tells the result itself.
+#[tokio::test]
+async fn a_long_downtime_does_not_use_up_the_queued_wakes_time() {
+    let t = setup_steering_opts(false, eager).await;
+    let (id, _) = wake_queued(&t).await;
+    let before = results(&t, &id).len();
+    let t = reopen_opts(t, |o| {
+        eager(o);
+        o.bot_guards.child_failure_hold_max = Duration::from_secs(20);
+        let file = o.data_dir.join("bot-held-results.json");
+        let mut book: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let earlier = |at: &mut serde_json::Value| *at = (at.as_i64().unwrap() - 600_000).into();
+        for held in book["held"].as_array_mut().unwrap() {
+            earlier(&mut held["reportedAtMs"]);
+            earlier(&mut held["wake"]["sentAtMs"]);
+        }
+        std::fs::write(file, serde_json::to_vec(&book).unwrap()).unwrap();
+    })
+    .await;
+    t.fake.without_steering();
+    let lines = |t: &T| {
+        (results(t, &id)[before..].iter())
+            .filter(|n| n.source == Some(NotificationSource::Fallback))
+            .count()
+    };
+    // discipline-allow: test-fixed-sleep proves that no line goes out: an absence has no event to wait for
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    assert_eq!(lines(&t), 0, "a line before the bot had its time");
+    let start = Instant::now();
+    while !held(&t.host, &id).is_empty() || running(&t, &id) {
+        assert!(start.elapsed() < Duration::from_secs(30), "never told");
+        if running(&t, &id) {
+            t.fake.finish_turn(&id, "ALPHA가 실패했어요.");
+        }
+        // discipline-allow: test-fixed-sleep poll interval of a loop bounded by 30 s
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(lines(&t), 0, "{:?}", results(&t, &id));
+    assert_eq!(results(&t, &id).last().unwrap().text, "ALPHA가 실패했어요.");
+    eventually("no wake is left", || queued_wakes(&t, &id) == 0).await;
+}

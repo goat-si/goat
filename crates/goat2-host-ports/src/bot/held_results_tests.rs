@@ -260,3 +260,26 @@ fn a_result_whose_line_is_due_owns_no_wake() {
     book.give_up(|_| true);
     assert!(!book.owns_wake(&thread(), &InputId::new("wake")));
 }
+
+/// Only a wake that still waits in the queue counts from the restart: one a run had read, or one
+/// that is gone, keeps its time.
+#[test]
+fn a_queued_wake_counts_from_the_restart() {
+    let mut book = HeldResults::default();
+    for input in ["queued", "read", "gone"] {
+        book.hold(result(input, 0, ChildResultStatus::Failed));
+        book.wake(&ids(&[input]), input, 1_000);
+        assert!(book.woken(input, &InputId::new(format!("wake-{input}"))));
+    }
+    read(&mut book, "wake-read", "run-1");
+    let queue = ids(&["wake-queued", "wake-read"]);
+    assert!(book.wakes_wait_from(&queue, 600_000));
+    let sent: Vec<i64> = (book.held.iter())
+        .map(|h| h.wake.as_ref().unwrap().sent_at_ms)
+        .collect();
+    assert_eq!(sent, vec![600_000, 1_000, 1_000]);
+    assert_eq!(
+        book.next(&thread(), 601_000, LIMITS, &ThreadNow::default()),
+        Next::Lines(ids(&["read", "gone"]))
+    );
+}
