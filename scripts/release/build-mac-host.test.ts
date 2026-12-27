@@ -1,0 +1,169 @@
+// scripts/release/build-mac-host.sh: the fat LTO step of the macOS release host, its memory pressure gate and its thin
+// fallback. cargo, sysctl and memory_pressure are fakes, so nothing is built. The fake values change only after the fake
+// cargo has written its started file, so no check depends on how fast this machine is.
+import * as NodeAssert from "node:assert/strict";
+import * as NodeChild from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeTest from "node:test";
+
+const ROOT = NodePath.join(import.meta.dirname, "../..");
+const SCRIPT = NodePath.join(import.meta.dirname, "build-mac-host.sh");
+const read = (path: string) => NodeFS.readFileSync(NodePath.join(ROOT, path), "utf8");
+
+type Fakes = {
+  readonly channel?: string;
+  /** Shell that prints the pressure level. "$W/started" exists once the fat build runs. */
+  readonly level?: string;
+  readonly swap?: string;
+  /** What the fake cargo rustc does after it has started. */
+  readonly fat?: string;
+  readonly env?: Record<string, string>;
+};
+
+function run(fakes: Fakes) {
+  const work = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-mac-host-"));
+  try {
+    const bin = NodePath.join(work, "bin");
+    NodeFS.mkdirSync(bin);
+    const fake = (name: string, body: string) => NodeFS.writeFileSync(NodePath.join(bin, name), "#!/bin/bash\n" + body + "\n", { mode: 0o755 });
+    fake("sysctl", 'case "$2" in\n*pressure_level) ' + (fakes.level ?? "echo 1") + " ;;\nvm.swapusage) mb=100; " + (fakes.swap ?? ":") +
+      '; echo "total = 9000.00M  used = $mb.00M  free = 1.00M  (encrypted)" ;;\nesac');
+    fake("memory_pressure", 'echo "System-wide memory free percentage: 42%"');
+    // Like cargo and the compiler wrapper: the compiler is a child of its own, which must end with the build.
+    fake("cargo", 'echo "$*" >> "$W/calls"\nmkdir -p target/release\nif [ "$1" = rustc ]; then\n  sleep 300 & echo $! > "$W/compiler"\n  touch "$W/started"\n  ' +
+      (fakes.fat ?? "echo fat > target/release/goat2-host") + '\n  rc=$?\n  kill "$(cat "$W/compiler")"\n  exit $rc\nfi\necho thin > target/release/goat2-host');
+    NodeFS.mkdirSync(NodePath.join(work, "target/release"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(work, "target/release/goat2-host"), "stale\n");
+    const result = NodeChild.spawnSync("bash", [SCRIPT, "--channel", fakes.channel ?? "nightly", "--", "--config", "profile.release.codegen-units=1"], {
+      cwd: work, encoding: "utf8", timeout: 60_000,
+      env: {
+        PATH: bin + ":/usr/bin:/bin", HOME: work, W: work,
+        GOAT2_FAT_LTO_POLL_SECONDS: "0.05", GOAT2_FAT_LTO_WAIT_SECONDS: "1", GOAT2_FAT_LTO_WINDOW_SECONDS: "1", ...fakes.env,
+      },
+    });
+    const file = (name: string) => (NodeFS.existsSync(NodePath.join(work, name)) ? NodeFS.readFileSync(NodePath.join(work, name), "utf8").trim() : null);
+    const compiler = file("compiler");
+    return { status: result.status, out: result.stdout + result.stderr, calls: file("calls")?.split("\n") ?? [], host: file("target/release/goat2-host"), compilerRuns: compiler !== null && alive(Number(compiler)) };
+  } finally {
+    NodeFS.rmSync(work, { recursive: true, force: true });
+  }
+}
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const COMMON = "--release --locked -p goat2-host --bin goat2-host --config profile.release.codegen-units=1";
+const FAT = "rustc " + COMMON + " -- -C lto=fat";
+const THIN = "build " + COMMON;
+const RUNNING = '[ -e "$W/started" ]';
+const skip = process.platform === "win32" ? "bash on POSIX" : false;
+
+NodeTest.test("normal pressure builds the host with fat LTO and logs what memory did", { skip }, () => {
+  for (const channel of ["nightly", "stable"]) {
+    const built = run({ channel });
+    NodeAssert.equal(built.status, 0, built.out);
+    NodeAssert.deepEqual(built.calls, [FAT]);
+    NodeAssert.equal(built.host, "fat");
+    NodeAssert.match(built.out, /memory pressure level 1 at the start and 1 at most, swap grew by 0 MB, lowest free share 42%/);
+  }
+});
+
+NodeTest.test("raised pressure before the step waits, and a level that becomes normal still gives a fat host", { skip }, () => {
+  const built = run({ level: 'n=$(cat "$W/n" 2>/dev/null || echo 0); echo $((n + 1)) > "$W/n"; [ "$n" -lt 4 ] && echo 2 || echo 1', env: { GOAT2_FAT_LTO_WAIT_SECONDS: "30" } });
+  NodeAssert.equal(built.status, 0, built.out);
+  NodeAssert.deepEqual(built.calls, [FAT]);
+  NodeAssert.match(built.out, /memory pressure level 2, 42% free/);
+});
+
+NodeTest.test("pressure that stays raised or cannot be read falls back to thin on Nightly and fails on Stable", { skip }, () => {
+  for (const level of ["echo 2", "echo 4", "exit 1"]) {
+    const nightly = run({ level });
+    NodeAssert.equal(nightly.status, 0, nightly.out);
+    NodeAssert.deepEqual(nightly.calls, [THIN]);
+    NodeAssert.equal(nightly.host, "thin");
+    NodeAssert.match(nightly.out, /::warning::goat2-host is built with thin LTO: memory pressure did not become normal/);
+    const stable = run({ level, channel: "stable" });
+    NodeAssert.equal(stable.status, 1, stable.out);
+    NodeAssert.deepEqual(stable.calls, []);
+    NodeAssert.equal(stable.host, null, "the host of an earlier build is gone");
+    NodeAssert.match(stable.out, /::error::goat2-host was not built with fat LTO/);
+  }
+});
+
+NodeTest.test("lasting critical pressure or fast swap growth stops the fat build with its compiler", { skip }, () => {
+  const cases: ReadonlyArray<readonly [Fakes, RegExp]> = [
+    [{ level: RUNNING + " && echo 4 || echo 1" }, /memory pressure stayed critical for 1 s/],
+    [{ swap: RUNNING + ' && { n=$(cat "$W/s" 2>/dev/null || echo 0); echo $((n + 1)) > "$W/s"; [ "$n" -gt 2 ] && mb=4300; }' }, /swap grew by more than 4096 MB within 1 s/],
+  ];
+  for (const [fakes, why] of cases) {
+    const nightly = run({ ...fakes, fat: "sleep 300", env: { GOAT2_FAT_LTO_WINDOW_SECONDS: "1" } });
+    NodeAssert.equal(nightly.status, 0, nightly.out);
+    NodeAssert.deepEqual(nightly.calls, [FAT, THIN]);
+    NodeAssert.equal(nightly.host, "thin");
+    NodeAssert.match(nightly.out, why);
+    NodeAssert.equal(nightly.compilerRuns, false, "the compiler ended with the build");
+    const stable = run({ ...fakes, fat: "sleep 300", channel: "stable" });
+    NodeAssert.equal(stable.status, 1, stable.out);
+    NodeAssert.deepEqual(stable.calls, [FAT]);
+    NodeAssert.equal(stable.host, null);
+  }
+});
+
+NodeTest.test("a short critical spike and slow swap growth do not stop the build", { skip }, () => {
+  const built = run({
+    level: RUNNING + ' && [ ! -e "$W/spiked" ] && { touch "$W/spiked"; echo 4; } || echo 1',
+    swap: RUNNING + " && mb=4000", fat: 'while [ ! -e "$W/spiked" ]; do sleep 0.05; done; sleep 0.5; echo fat > target/release/goat2-host',
+    env: { GOAT2_FAT_LTO_WINDOW_SECONDS: "30" },
+  });
+  NodeAssert.equal(built.status, 0, built.out);
+  NodeAssert.deepEqual(built.calls, [FAT]);
+  NodeAssert.match(built.out, /4 at most/);
+});
+
+NodeTest.test("a compile error fails every channel and never falls back", { skip }, () => {
+  for (const channel of ["nightly", "stable"]) {
+    const built = run({ channel, fat: "(exit 101)" });
+    NodeAssert.equal(built.status, 101, built.out);
+    NodeAssert.deepEqual(built.calls, [FAT]);
+    NodeAssert.equal(built.host, null);
+  }
+  NodeAssert.equal(run({ channel: "dev" }).status, 2);
+});
+
+NodeTest.test("build-dev-app.sh builds the release host in the fat step and Dev in one thin step", () => {
+  const script = read("scripts/build-dev-app.sh");
+  const start = script.indexOf("RELEASE_PROFILE_ARGS=()\n");
+  const section = script.slice(start, script.indexOf('HOST_BIN="$REPO/target/release/goat2-host"\n'));
+  NodeAssert.ok(start > 0 && section.length > 0);
+  const work = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-mac-host-"));
+  try {
+    NodeFS.mkdirSync(NodePath.join(work, "scripts/release"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(work, "scripts/release/build-mac-host.sh"), 'echo "host $GOAT2_BUILD_VERSION $GOAT2_BUILD_COMMIT $*"\n');
+    const calls = (channel: string) => {
+      const ran = NodeChild.spawnSync("bash", ["-euo", "pipefail", "-c", 'cargo() { echo "cargo $*"; }\nsource() { :; }\nadd_unwind_flags() { :; }\nunwind_host_target() { :; }\n' + section], {
+        encoding: "utf8", env: { PATH: process.env["PATH"] ?? "", REPO: work, CHANNEL: channel, BUILD_VERSION_ENV: "v1", SHA: "abc" },
+      });
+      NodeAssert.equal(ran.status, 0, ran.stderr);
+      return ran.stdout.trim().split("\n").filter((line) => !line.startsWith("==>"));
+    };
+    const profile = '--config profile.release.package.goat2-host.opt-level="s" --config profile.release.package.goat2-host.strip="symbols"';
+    const first = "cargo build --release --locked -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell -p goat2-sandbox " + profile;
+    const one = " --config profile.release.codegen-units=1";
+    NodeAssert.deepEqual(calls("dev"), [first]);
+    for (const channel of ["nightly", "stable"]) {
+      NodeAssert.deepEqual(calls(channel), [
+        first + one + " --bin goat2 --bin goat2-acp-mcp-bridge --bin goat2-screen-cell --bin goat2-sandbox-exec",
+        "host v1 abc --channel " + channel + " -- " + profile + one,
+      ]);
+    }
+  } finally {
+    NodeFS.rmSync(work, { recursive: true, force: true });
+  }
+});

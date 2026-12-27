@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Builds the macOS arm64 release goat2-host with fat LTO. scripts/build-dev-app.sh calls it for Nightly and Stable, after it
+# built the other binaries with thin LTO. Why, sizes and samples: docs/design/devlog/2026-12-27-host-fat-lto-macos.md.
+#
+#   bash scripts/release/build-mac-host.sh --channel nightly|stable [-- <extra cargo arguments>]
+#
+# Run from the repository root with the environment of the first step (RUSTFLAGS, GOAT2_BUILD_*, CARGO_PROFILE_*) and the
+# same profile arguments, so that the dependencies are not built twice. Cargo has no LTO setting per package. cargo rustc
+# gives -C lto=fat to the last compile only, which reads the LLVM bitcode the dependencies carry.
+#
+# One rustc needs about 32 GB here. macOS fills memory on purpose, so the kernel's memory pressure level decides and never
+# the amount of free memory (1 normal, 2 warning, 4 critical):
+#   before  level 1 starts at once. Any other level waits up to 10 minutes for level 1.
+#   during  the build stops when the level stays 4 for 60 s, or when swap grows by more than 4 GB within 60 s. Builds that
+#           finished well grew it by at most 1.9 GB.
+#   then    Nightly builds goat2-host with thin LTO, larger but working, and prints a warning. Stable fails, because it
+#           must not ship another kind of build than the Nightly that was tested.
+# A compile error is never a reason to fall back: it fails the build on every channel.
+set -euo pipefail
+
+WAIT_SECONDS="${GOAT2_FAT_LTO_WAIT_SECONDS:-600}"
+WINDOW_SECONDS="${GOAT2_FAT_LTO_WINDOW_SECONDS:-60}"
+POLL_SECONDS="${GOAT2_FAT_LTO_POLL_SECONDS:-5}"
+SWAP_LIMIT_MB=4096
+
+channel=''
+extra=()
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --channel) [ "$#" -ge 2 ] || { echo "build-mac-host.sh: --channel needs a value" >&2; exit 2; }; channel=$2; shift 2 ;;
+    --) shift; extra=("$@"); break ;;
+    *) echo "build-mac-host.sh: unknown argument $1" >&2; exit 2 ;;
+  esac
+done
+case $channel in nightly | stable) ;; *) echo "build-mac-host.sh: --channel must be nightly or stable (got '$channel')" >&2; exit 2 ;; esac
+
+# 1, 2 or 4, or "unknown", which counts as not normal.
+pressure_level() {
+  local level
+  level="$(sysctl -n kern.memorystatus_vm_pressure_level 2>/dev/null || true)"
+  case $level in 1 | 2 | 4) echo "$level" ;; *) echo unknown ;; esac
+}
+swap_used_mb() { sysctl -n vm.swapusage 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "used") { printf "%d", $(i + 2); found = 1 } } END { if (!found) printf "0" }'; }
+free_percent() { memory_pressure -Q 2>/dev/null | awk '/free percentage/ { gsub("%", "", $NF); printf "%d", $NF; found = 1 } END { if (!found) printf "-1" }'; }
+common=(--release --locked -p goat2-host --bin goat2-host ${extra[@]+"${extra[@]}"})
+
+# A goat2-host of an earlier build must never be taken for this one.
+rm -f target/release/goat2-host
+
+thin_or_fail() {
+  if [ "$channel" != nightly ]; then
+    echo "::error::goat2-host was not built with fat LTO: $1. Stable does not ship the thin build: run it again when this Mac is less busy." >&2
+    exit 1
+  fi
+  echo "::warning::goat2-host is built with thin LTO: $1. This Nightly works, but its goat2-host is larger."
+  cargo build "${common[@]}"
+  echo "goat2-host: thin LTO (fallback)"
+  exit 0
+}
+
+start_level="$(pressure_level)"
+echo "goat2-host with fat LTO: memory pressure level $start_level, $(free_percent)% free, swap $(swap_used_mb) MB"
+SECONDS=0
+while [ "$(pressure_level)" != 1 ]; do
+  [ "$SECONDS" -lt "$WAIT_SECONDS" ] || thin_or_fail "memory pressure did not become normal within $WAIT_SECONDS s (level $(pressure_level))"
+  sleep "$POLL_SECONDS"
+done
+[ "$start_level" = 1 ] || echo "memory pressure is normal after $SECONDS s"
+
+# Its own process group (set -m), so that stopping it also ends the rustc below cargo and the compiler wrapper.
+set -m
+cargo rustc "${common[@]}" -- -C lto=fat &
+build=$!
+set +m
+trap 'kill -TERM -- "-$build" 2>/dev/null || true' EXIT INT TERM
+
+SECONDS=0
+start_swap="$(swap_used_mb)"
+max_swap=$start_swap max_level=1 low_free=100 critical_since='' stop=''
+times=() swaps=()
+while kill -0 "$build" 2>/dev/null; do
+  level="$(pressure_level)" swap="$(swap_used_mb)" free="$(free_percent)" now=$SECONDS
+  case $level in 2 | 4) [ "$level" -le "$max_level" ] || max_level=$level ;; esac
+  [ "$swap" -le "$max_swap" ] || max_swap=$swap
+  if [ "$free" -ge 0 ] && [ "$free" -lt "$low_free" ]; then low_free=$free; fi
+  if [ "$level" = 4 ]; then
+    [ -n "$critical_since" ] || critical_since=$now
+    [ $((now - critical_since)) -lt "$WINDOW_SECONDS" ] || stop="memory pressure stayed critical for $WINDOW_SECONDS s"
+  else
+    critical_since=''
+  fi
+  # The samples of the last window, oldest first.
+  times+=("$now") swaps+=("$swap")
+  while [ $((now - times[0])) -gt "$WINDOW_SECONDS" ]; do times=("${times[@]:1}") swaps=("${swaps[@]:1}"); done
+  for before in "${swaps[@]}"; do
+    [ $((swap - before)) -le "$SWAP_LIMIT_MB" ] || stop="swap grew by more than $SWAP_LIMIT_MB MB within $WINDOW_SECONDS s"
+  done
+  if [ -n "$stop" ]; then
+    kill -TERM -- "-$build" 2>/dev/null || true
+    for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 -- "-$build" 2>/dev/null || break; sleep 1; done
+    kill -KILL -- "-$build" 2>/dev/null || true
+    break
+  fi
+  sleep "$POLL_SECONDS"
+done
+status=0
+wait "$build" || status=$?
+trap - EXIT INT TERM
+echo "goat2-host with fat LTO: $SECONDS s, memory pressure level $start_level at the start and $max_level at most, swap grew by $((max_swap - start_swap)) MB, lowest free share $low_free%"
+[ -z "$stop" ] || thin_or_fail "$stop"
+[ "$status" = 0 ] || { echo "goat2-host did not build with fat LTO (cargo exit $status)" >&2; exit "$status"; }
+echo "goat2-host: fat LTO"

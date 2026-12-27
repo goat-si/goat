@@ -274,6 +274,11 @@ Panics unwind: the host recovers from a panic in one task, and `panic = "abort"`
 - To raise or remove one, add `Host-Size-Raise: <target>/<binary>: <reason>` to a commit message or the pull request
   text, for example `Host-Size-Raise: linux-x64/goat2-host: speech engine linked in`. Repo Hygiene refuses it otherwise.
   Keep the line in the squash commit message: the run after the merge reads only commits.
+- macOS arm64 Nightly and Stable link `goat2-host` with fat LTO in a second step, `scripts/release/build-mac-host.sh`. The other
+  binaries, Dev builds, Linux and Windows keep their LTO mode. One rustc needs about 32 GB, so the step waits up to 10 minutes
+  for normal memory pressure and stops when pressure stays critical or swap grows fast. Nightly then builds the host with thin
+  LTO and prints a warning, and Stable fails. Keep the macOS ceiling above the thin size, or that Nightly fails the size check
+  (devlog `2026-12-27-host-fat-lto-macos`).
 
 ## Repository Variables, Secrets, and Hardening (`goat-si/goat`)
 

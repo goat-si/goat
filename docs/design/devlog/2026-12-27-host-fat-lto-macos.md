@@ -3,7 +3,7 @@
 ## Goal
 
 A smaller `goat2-host` for macOS arm64 with fat LTO and the unwind flags, with panic recovery kept. Target: the first Nightly after
-v0.1.0. This entry holds measurements. The release scripts are not changed yet.
+v0.1.0. The change is in `scripts/release/build-mac-host.sh` and `scripts/build-dev-app.sh`.
 
 Work class: C4 (release).
 
@@ -60,6 +60,32 @@ is fat across all crates.
 - Owner decision: the kernel's memory pressure level gates the host step, and available memory is only logged. The level during these
   builds was not recorded.
 
+## The release script
+
+`scripts/build-dev-app.sh` runs the two steps for Nightly and Stable. Dev keeps one step with thin LTO. The second step is
+`scripts/release/build-mac-host.sh`, which reads `kern.memorystatus_vm_pressure_level`:
+
+- Before: level 1 starts at once, any other level waits up to 10 minutes.
+- During: it stops the build when level 4 lasts 60 s or swap grows by more than 4 GB within 60 s. That is about twice the fastest
+  growth seen in a build that finished well.
+- After a refusal or a stop, Nightly builds the host with thin LTO and warns. Stable fails. A compile error fails both.
+
+The build section of the script ran for Nightly on the same Mac, on top of `2d0452f744` and without the unwind flags, which are on
+another branch:
+
+| | Result |
+|---|---:|
+| goat2-host | 197,118,976 bytes, 86,145,119 as tar.gz |
+| First step, then host step | 506 s, then 969 s |
+| Highest total of the build tree | 31.6 GB in the first step, 30.6 GB in the host step |
+| Pressure level, swap growth, lowest free share | 1 throughout, 0 MB, 46% |
+
+The host answered `/health`, and its dSYM has the same UUID. SIGTERM and SIGINT stop it with exit 0. A signal sent in the instant
+`/health` first answers can come before the signal handler and ends the process directly. The earlier fat build does the same with
+SIGINT.
+
+The unwind flags change should land first. This step inherits its `RUSTFLAGS`, and the two branches merge without a conflict.
+
 ## Behaviour
 
 Fat against thin, with a temporary panic hook that was never committed:
@@ -100,5 +126,8 @@ Paired by round, with a 95% bootstrap range of the median:
 
 - NOT RUN: a build on the release Mac, Developer ID signing, notarization, Linux and Windows.
 - NOT RUN: `sample` and the debugger check of the ONNX exception. Developer mode is off on the measuring Mac.
-- To build: the two steps in `scripts/build-dev-app.sh`, the pressure gate with its thin fallback for Nightly, and a size ceiling.
+- NOT RUN: the whole `build-dev-app.sh` with packaging, the release script together with the unwind flags, and a real stop under
+  memory pressure. The tests cover the stop with fake tools.
+- CI does not run `scripts/release/build-mac-host.test.ts` until `ci.yml` names it.
+- The macOS ceiling stays at 800 MiB. A ceiling near the fat size would reject the thin fallback.
 - The missing line numbers in the dSYM come before or together with this change.
