@@ -232,16 +232,16 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
     }
 
     fun noteCards(environmentId: String, cards: List<JSONObject>) {
-        val ids = synchronized(answers) {
-            val answer = answers[environmentId] ?: return
-            val nodes = rt.frames.localNodeIdToEnvironmentIdSnapshot()
-            cards.map { card ->
-                val node = card.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim().ifEmpty { null }
-                val owner = LiveGoatCoreClientProjections.canonicalizeMachineNodeId(node, nodes) ?: environmentId
-                HostScopedThreadId.format(owner, card.optNonNullString("id").trim())
-            }.also { answer.ids += it }
+        val isFirst = synchronized(answers) { environmentId in answers }
+        if (!isFirst && !rt.threadFill.checksRows) return
+        val nodes = rt.frames.localNodeIdToEnvironmentIdSnapshot()
+        val ids = cards.map { card ->
+            val node = card.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim().ifEmpty { null }
+            val owner = LiveGoatCoreClientProjections.canonicalizeMachineNodeId(node, nodes) ?: environmentId
+            HostScopedThreadId.format(owner, card.optNonNullString("id").trim())
         }
-        rt.threadFill.noteSent(environmentId, ids)
+        synchronized(answers) { answers[environmentId]?.ids?.addAll(ids) }
+        rt.threadFill.noteSent(ids)
     }
 
     /**

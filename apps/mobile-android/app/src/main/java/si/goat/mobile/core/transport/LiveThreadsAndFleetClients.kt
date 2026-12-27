@@ -41,6 +41,7 @@ internal class LiveThreadsAndFleetClients(
     override val launchedThreads: StateFlow<LaunchedThreadsClient?> = MutableStateFlow(launched)
 
     override val mainListFill get() = runtime.threadFill.state
+    override val projectsVersion get() = runtime.frames.projectsVersion
     override fun fillMore(groups: List<si.goat.mobile.core.ffi.RustFillGroupId>) = runtime.threadFill.loadMore(groups)
     override fun retryFill() = runtime.threadFill.retry()
 

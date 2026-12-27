@@ -213,6 +213,9 @@ interface ThreadsListClient {
     /** Groups of launched threads and external jobs. Null until a client that has them is ready. */
     val launchedThreads: StateFlow<LaunchedThreadsClient?> get() = NoLaunchedThreads
 
+    /** Moves when a computer sends its projects. */
+    val projectsVersion: StateFlow<Long> get() = NoProjects
+
     /** How much of the main list is on this phone. */
     val mainListFill: StateFlow<MainListFill> get() = NoFill
 
@@ -242,4 +245,5 @@ interface ThreadsListClient {
 }
 
 private val NoFill: StateFlow<MainListFill> = MutableStateFlow(MainListFill())
+private val NoProjects: StateFlow<Long> = MutableStateFlow(0L)
 private val NoLaunchedThreads: StateFlow<LaunchedThreadsClient?> = MutableStateFlow(null)

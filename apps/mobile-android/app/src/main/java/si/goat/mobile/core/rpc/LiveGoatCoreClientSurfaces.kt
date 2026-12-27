@@ -579,6 +579,7 @@ internal class LiveGoatCoreClientSurfaces :
         }
     override val launchedThreads get() = threadsAndFleet.launchedThreads
     override val mainListFill get() = threadsAndFleet.mainListFill
+    override val projectsVersion get() = threadsAndFleet.projectsVersion
     override fun fillMore(groups: List<si.goat.mobile.core.ffi.RustFillGroupId>) = threadsAndFleet.fillMore(groups)
     override fun retryFill() = threadsAndFleet.retryFill()
     override fun currentLaunchPageSources() = threadsAndFleet.currentLaunchPageSources()

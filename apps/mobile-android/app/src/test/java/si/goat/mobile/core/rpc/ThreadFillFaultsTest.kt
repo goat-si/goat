@@ -93,6 +93,29 @@ class ThreadFillFaultsTest {
     }
 
     @Test
+    fun aCardFromAnotherComputerCountsBetweenTwoSlowPages() = runTest(UnconfinedTestDispatcher()) {
+        val host = host(isMacminiPaired = true) { repeat(150) { thread("t$it", node = MACMINI, minute = it) } }
+        host.connectMacmini()
+        host.answer(MINI)
+        host.answer()
+        host.disconnect(MINI)
+        host.reconnect(MINI)
+        val states = watch(host)
+        host.beforePage = { page ->
+            if (!page.isNull("before")) {
+                advanceTimeBy(5_000)
+                // Only the computer it is linked to has the change so far.
+                host.send(listOf(host.cards.getValue(MACMINI).getValue("t0").put("updatedAt", "2026-12-26T00:00:00Z").put("appliedSeq", 9_000)))
+                advanceTimeBy(5_000)
+            }
+        }
+        host.answer(MINI)
+        advanceTimeBy(5_000)
+        assertTrue(states.all { "t0" in it })
+        assertEquals(all(150), host.titles)
+    }
+
+    @Test
     fun aLostConnectionEndsTheLoading() = runTest(UnconfinedTestDispatcher()) {
         val host = host { repeat(150) { thread("t$it", minute = it) } }
         host.isSilent = true

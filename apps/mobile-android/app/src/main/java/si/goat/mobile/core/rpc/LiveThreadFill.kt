@@ -261,9 +261,12 @@ internal class LiveThreadFill(private val rt: LiveGoatCoreClientRuntime, rules: 
         return keep
     }
 
-    /** A computer sent these threads itself, so they are known. */
-    fun noteSent(environmentId: String, threads: Collection<String>) {
-        synchronized(lock) { kept[environmentId]?.keys?.removeAll(threads.toSet()) }
+    /** Some rows wait for word whether their threads still exist. */
+    val checksRows: Boolean get() = synchronized(lock) { kept.values.any { it.isNotEmpty() } }
+
+    /** A computer sent these threads, so they exist, also for another computer that shows a copy. */
+    fun noteSent(threads: Collection<String>) {
+        synchronized(lock) { kept.values.forEach { it.keys.removeAll(threads.toSet()) } }
     }
 
     private companion object {

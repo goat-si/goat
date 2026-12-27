@@ -766,6 +766,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
         gatedFlow(si.goat.mobile.features.threads.list.MainListFill()) { (it as? ThreadsListClient)?.mainListFill }
     override fun fillMore(groups: List<si.goat.mobile.core.ffi.RustFillGroupId>) { currentAs<ThreadsListClient>()?.fillMore(groups) }
     override fun retryFill() { currentAs<ThreadsListClient>()?.retryFill() }
+    override val projectsVersion: StateFlow<Long> = gatedFlow(0L) { (it as? ThreadsListClient)?.projectsVersion }
     override fun currentLaunchPageSources() = currentAs<ThreadsListClient>()?.currentLaunchPageSources().orEmpty()
     override suspend fun loadThreadsIndexPage(request: ThreadsIndexPageRequest) = optValue<ThreadsListClient, ThreadsIndexPageResult>("Threads list unavailable.") { it.loadThreadsIndexPage(request) }
     override suspend fun markThreadsRead(threadIds: List<String>, visitedAtEpochMs: Long) = optAction<ThreadsListClient>("Threads list unavailable.") { it.markThreadsRead(threadIds, visitedAtEpochMs) }

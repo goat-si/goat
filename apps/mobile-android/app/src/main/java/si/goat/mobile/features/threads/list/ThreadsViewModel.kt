@@ -297,6 +297,7 @@ class ThreadsViewModel(
                 refreshIndexPageScope()
             }
         }
+        if (listClient != null) scope.launch { listClient.projectsVersion.collectLatest { reloadProjects() } }
         scope.launch {
             coreClient.workspace
                 .map { snapshot ->
@@ -679,8 +680,14 @@ class ThreadsViewModel(
         }
     }
 
+    private suspend fun reloadProjects() {
+        val loaded = (coreClient.loadPaletteProjects() as? CoreValueResult.Success)?.value.orEmpty()
+        seams.update { if (it.projects == loaded) it else it.copy(projects = loaded) }
+    }
+
     private suspend fun reloadClientSeams() {
-        val loadedProjects = (coreClient.loadPaletteProjects() as? CoreValueResult.Success)?.value.orEmpty()
+        // The rest waits for answers of the computers, and the projects are here already.
+        reloadProjects()
         val loadedTerminals = ((coreClient as? ThreadsTerminalClient)?.loadThreadsTerminals() as? CoreValueResult.Success)?.value
         val loadedSummary = (listClient?.loadShellSummaryCounts() as? CoreValueResult.Success)?.value.orEmpty()
         if (listClient != null && partitionLocal.value.indexHasMore == null) {
@@ -695,6 +702,6 @@ class ThreadsViewModel(
                 partitionLocal.update { it.copy(indexHasMore = page.value.hasMore, indexHiddenCount = page.value.hiddenCount) }
             }
         }
-        seams.value = ThreadsSeamSnapshot(loadedProjects, loadedTerminals, loadedSummary)
+        seams.update { it.copy(terminals = loadedTerminals, shellSummaryCounts = loadedSummary) }
     }
 }
