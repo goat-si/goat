@@ -217,59 +217,57 @@ async fn upload_via_file_chooser(
     // The element as this handle knows it: a child frame's ref was localized by the caller.
     let trigger = super::ops_input::Target::Ref(trigger);
     let outcome = async {
+        let session = handle
+            .frame
+            .as_ref()
+            .map_or(&handle.session_id, |scope| &scope.session_id);
+        handle
+            .with_tab(|t| {
+                t.pending_file_chooser = Some(super::tab::PendingFileChooser {
+                    session_id: session.clone(),
+                    frame_id: expected_frame.clone(),
+                    selection: None,
+                });
+            })
+            .ok_or_else(|| refused("tab_closed"))?;
         super::ops_input::click_target_for_chooser(handle, &trigger).await?;
         // Once the click has been dispatched to the page, any subsequent failure is post-effect
         // and must settle as unknown/lost_channel rather than claiming nothingSent: true.
         let wait_until = (tokio::time::Instant::now() + FILE_CHOOSER_TIMEOUT).min(handle.deadline);
-        let (ev, on) = loop {
+        let (node, mode) = loop {
             let notified = changed.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            let snapshot = handle.with_tab(|t| (t.pending_file_chooser.take(), t.dialog.is_some()));
-            match snapshot {
-                Some((Some(ev), _)) => {
-                    // Reject a chooser of any session or frame but the trigger's own. Its node id
-                    // counts on the session that reported it.
-                    let session = ev.session_id.as_deref();
-                    let own = handle.frame.as_ref().map(|scope| scope.session_id.as_str());
-                    let on = if own.is_some() && session == own {
-                        handle
-                    } else if session == Some(handle.session_id.as_str()) {
-                        &tab
-                    } else {
-                        return Err(lost_channel());
-                    };
-                    // Another document that loaded into the frame meanwhile has the same frame id.
-                    if ev.frame_id != expected_frame
-                        || document_of(&handle.browser, &expected_frame) != document
-                    {
-                        return Err(lost_channel());
-                    }
-                    break (ev, on);
-                }
-                Some((None, true)) => return Err(lost_channel()),
+            let snapshot = handle.with_tab(|t| {
+                let pending = t.pending_file_chooser.as_mut()?;
+                t.dialog.is_none().then(|| pending.selection.take())
+            });
+            match snapshot.flatten() {
+                Some(Some(selection)) => break selection,
                 None => return Err(lost_channel()),
-                Some((None, false)) => {}
+                Some(None) => {}
             }
             if tokio::time::timeout_at(wait_until, notified).await.is_err() {
                 return Err(lost_channel());
             }
         };
-        if ev.backend_node_id == 0 {
+        if node == 0 || document_of(&handle.browser, &expected_frame) != document {
             return Err(lost_channel());
         }
-        if file_count > 1 && ev.mode != "selectMultiple" {
+        if file_count > 1 && mode != "selectMultiple" {
             return Err(lost_channel());
         }
         // The event does not say whether the input takes a directory.
-        let opened = super::pierce::describe_closed_shadow_node(on, ev.backend_node_id).await;
-        if !opened.is_ok_and(|input| input.webkitdirectory == directory) {
+        let opened = super::pierce::describe_closed_shadow_node(handle, node).await;
+        if !opened.is_ok_and(|input| input.webkitdirectory == directory)
+            || document_of(&handle.browser, &expected_frame) != document
+        {
             return Err(lost_channel());
         }
-        let delivered = on
+        let delivered = handle
             .cdp_raw(
                 "DOM.setFileInputFiles",
-                json!({"backendNodeId": ev.backend_node_id, "files": paths}),
+                json!({"backendNodeId": node, "files": paths}),
                 handle.deadline,
             )
             .await;

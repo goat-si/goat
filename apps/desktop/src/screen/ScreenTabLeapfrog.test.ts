@@ -706,3 +706,18 @@ test("DevTools that opens while a route is being added refuses it with its own r
   h.openDevtoolsAfterReads(1);
   assert.deepEqual(reason(await serveRequest(h.port, reqId(2), { op: "route", tabRef, route: { pattern: "*", action: { kind: "abort" } } }, 60_000, () => 0)), ["refused", "devtools_open"]);
 });
+
+test("paused routes leave a different tab's fenced origin alone even after registration", async () => {
+  for (const action of ACTIONS) {
+    const h = harness();
+    const { route, fill } = secretSteps(h);
+    const page = await open(h);
+    const routed = await open(h, "https://unrelated.example.test/", 2);
+    assert.equal((await route(routed, action)).kind, "ok");
+    assert.equal((await fill(page)).kind, "ok");
+    h.sent.length = 0;
+    h.emit("Fetch.requestPaused", { requestId: "protected", request: { url: "https://app.example.test/api/data" } });
+    await waitUntil(() => h.sent.length > 0, "unmodified release");
+    assert.deepEqual(h.sent, [{ method: "Fetch.continueRequest", params: { requestId: "protected" } }]);
+  }
+});

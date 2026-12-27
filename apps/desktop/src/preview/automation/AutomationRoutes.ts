@@ -12,7 +12,7 @@
 // rebinding and the SOCKS5 lookup rules stay in front of it); a denied one fails with BlockedByClient.
 import type { AutomationCdpSession, AutomationTabSource } from "./AutomationPortsContract.ts";
 import type { AutomationController, AutomationRefusal } from "./AutomationPort.ts";
-import { liveOriginOf, type SecretFence } from "./AutomationSecretFence.ts";
+import { liveOriginOf, withFillGates, type DocIdentityReader, type SecretFence } from "./AutomationSecretFence.ts";
 import type { createDeliverySessions } from "./DeliverySession.ts";
 import { checkAgentEgressUrlWithDns, type AgentEgressOptions } from "./egressGuard.ts";
 
@@ -85,6 +85,7 @@ export interface AgentRouteFields {
 }
 
 interface RoutedTab extends AgentRouteFields {
+  readonly threadKey: string;
   readonly webContentsId: number | null;
   readonly closed: boolean;
   readonly controller: AutomationController;
@@ -119,7 +120,8 @@ export function fenceWithRoutes(
         if (id === runtimeTabId) return true;
         const state = stateOf(id);
         // A tab whose address is not known now counts as being on the origin.
-        if (tab.threadKey === threadKey && (state === null || liveOriginOf(state, tab.url) === origin)) return true;
+        const live = state && liveOriginOf(state, tab.url);
+        if (tab.threadKey === threadKey && (live === null || live === origin)) return true;
       }
       return fence.isOriginTainted(runtimeTabId, threadKey, origin, readDoc, historyWired);
     },
@@ -195,14 +197,18 @@ interface PausedRequest {
   readonly request: { readonly url: string; readonly headers?: Readonly<Record<string, unknown>> };
 }
 
+export interface RoutePrivacy {
+  readonly fence: SecretFence;
+  readonly readDoc: DocIdentityReader;
+  readonly maskUrl: (runtimeTabId: string, url: string) => string | null;
+}
+
 /** Keeps every agent tab's routes from outliving the agent's hold (see the header). */
-export function createAgentRouteKeeper(deps: {
-  readonly tabs: Pick<AutomationTabSource, "cdp">;
+export function createAgentRouteKeeper(deps: RoutePrivacy & {
+  readonly tabs: Pick<AutomationTabSource, "cdp" | "state">;
   readonly tabOf: (runtimeTabId: string) => RoutedTab | undefined;
   readonly egress?: AgentEgressOptions | undefined;
   readonly clock?: () => number;
-  /** The url as the agent may see it, or null when it cannot be masked: a route matches that, so it tests no url for a secret. */
-  readonly maskUrl?: (runtimeTabId: string, url: string) => string | null;
 }) {
   const clock = deps.clock ?? (() => performance.now());
 
@@ -263,14 +269,32 @@ export function createAgentRouteKeeper(deps: {
 
   const rearm = (state: TabRoutes) => sendOk(state, "Fetch.enable", { patterns: fetchPatterns(state.routes) });
 
+  // A route can outlive the page it was added on. Check both the current document
+  // and the request destination before matching or consuming a one-shot route.
+  const visibleUrl = async (tab: RoutedTab, id: string, url: string): Promise<string | null> => {
+    const live = () => {
+      const state = deps.tabs.state(id);
+      return state && liveOriginOf(state, null);
+    };
+    const page = live();
+    if (!page || await isUntouchableHost(url)) return null;
+    const destination = new URL(url).origin;
+    return withFillGates(deps.fence, tab.threadKey, page, destination, async () => {
+      for (const origin of new Set([page, destination])) {
+        if (await deps.fence.isFenced(id, tab.threadKey, origin, deps.readDoc)) return null;
+      }
+      return live() === page ? deps.maskUrl(id, url) : null;
+    });
+  };
+
   const onPaused = async (tab: RoutedTab, state: TabRoutes, paused: PausedRequest): Promise<void> => {
     const requestId = paused.requestId;
     if (state.held.has(requestId)) return;
     state.held.set(requestId, { url: paused.request.url, timer: null, wake: null, claimed: false });
     let answered = true;
     try {
-      const shown = deps.maskUrl ? deps.maskUrl(state.runtimeTabId, paused.request.url) : paused.request.url;
-      const route = shown === null || state.mustClear || tab.routes !== state || state.held.size > MAX_HELD || (await isUntouchableHost(paused.request.url))
+      const shown = state.held.size > MAX_HELD ? null : await visibleUrl(tab, state.runtimeTabId, paused.request.url);
+      const route = shown === null || state.mustClear || tab.routes !== state
         ? null
         : pickRoute(state.routes, shown);
       if (!claim(state, requestId)) return; // a clear took it and answers it

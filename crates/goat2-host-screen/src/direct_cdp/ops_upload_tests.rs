@@ -401,6 +401,12 @@ impl CdpTransport for ChooserPage {
                 let chooser =
                     json!({"frameId": "main-frame-1", "backendNodeId": 9, "mode": "selectSingle"});
                 page_event(&browser, "Page.fileChooserOpened", chooser);
+                // A different child can report its own chooser before the click RPC returns.
+                page_event(
+                    &browser,
+                    "Page.fileChooserOpened",
+                    json!({"frameId":"sibling","backendNodeId":10,"mode":"selectSingle"}),
+                );
                 json!({})
             }
             _ => json!({}),

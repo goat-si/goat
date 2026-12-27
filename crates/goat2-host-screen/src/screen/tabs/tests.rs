@@ -7518,3 +7518,6 @@ async fn desktop_takeover_leaves_the_next_cell_free_to_reclaim() {
     assert_eq!(res.frame["value"], "claimed", "{}", res.frame);
     assert_eq!(resets.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
+
+#[path = "ref_guard_tests.rs"]
+mod ref_guard_tests;

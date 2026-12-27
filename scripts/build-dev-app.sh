@@ -1020,6 +1020,7 @@ plist "Set :CFBundleName $APP_NAME" "$INFO"
 plist "Set :CFBundleDisplayName $APP_NAME" "$INFO"
 plist "Set :CFBundleShortVersionString $APP_VERSION" "$INFO"
 plist "Set :CFBundleVersion $BUILD_NUMBER" "$INFO"
+plutil -replace ElectronSquirrelPreventDowngrades -bool true "$INFO"
 plist "Delete :ElectronAsarIntegrity" "$INFO" 2>/dev/null || true
 # Full SHA (review devbuild-3); the 12-character form is for display only.
 plist "Add :GOAT2Commit string $SHA" "$INFO"

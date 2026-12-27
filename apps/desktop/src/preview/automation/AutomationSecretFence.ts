@@ -561,7 +561,7 @@ function fillPageOrigin(
  * Runs a fill while no script runs on the page (evaluate waits on the page's origin) or on the origin of the field's
  * frame. Every fill takes its gates in the same order, so two of them never wait for each other.
  */
-function withFillGates<T>(fence: SecretFence, threadKey: string, pageOrigin: string, fieldOrigin: string, work: () => Promise<T>): Promise<T> {
+export function withFillGates<T>(fence: SecretFence, threadKey: string, pageOrigin: string, fieldOrigin: string, work: () => Promise<T>): Promise<T> {
   const [first = pageOrigin, second] = [...new Set([pageOrigin, fieldOrigin])].sort();
   return fence.withOriginGate(threadKey, first, () => (second === undefined ? work() : fence.withOriginGate(threadKey, second, work)));
 }

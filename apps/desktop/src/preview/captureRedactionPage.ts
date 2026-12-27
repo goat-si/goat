@@ -869,7 +869,13 @@ export function captureRedactionPage(
         if (used > budget) { overflow = true; break; }
         collected.push({ ...item, index: texts.length }); texts.push(node);
       }
+      let sharesOpaqueOrigin = false;
+      if (globalThis.origin === "null") {
+        // Two serialized "null" origins alone do not establish document access.
+        try { sharesOpaqueOrigin = !!globalThis.top?.document && !!globalThis.parent.document; } catch { /* foreign */ }
+      }
       return {
+        ...(sharesOpaqueOrigin ? { sharesOpaqueOrigin } : {}),
         fields: fields.map((element, index) => describeField(element, index, fieldValues[index] ?? "", fieldHiddenEmpty[index] === true)),
         texts: collected, used, overflow, origin: globalThis.origin,
       };

@@ -12,10 +12,7 @@ pub(crate) use transport::run_transport_events;
 use super::browser::{Browser, SessionRole, State};
 use super::guard::{self, PausedRequest};
 use super::oopif::LogSource;
-use super::tab::{
-    AcceptedDialog, Controller, FileChooserEvent, PendingDialog, call_while,
-    sanitize_dialog_location,
-};
+use super::tab::{AcceptedDialog, Controller, PendingDialog, call_while, sanitize_dialog_location};
 use super::transport::{CdpError, CdpEvent, CdpEvents, CdpTarget};
 use serde_json::{Value, json};
 use std::sync::{Arc, Weak};
@@ -292,20 +289,19 @@ pub(super) fn handle_with_target(
         }
         "Page.fileChooserOpened" => {
             if let Some(tab) = tab_of_session_or_child(browser, session) {
-                let backend_node_id = params
-                    .get("backendNodeId")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let frame_id = str_at(params, "/frameId").unwrap_or("").to_owned();
-                let mode = str_at(params, "/mode").unwrap_or("selectSingle").to_owned();
-                let ev = FileChooserEvent {
-                    session_id: session.map(str::to_owned),
-                    frame_id,
-                    backend_node_id,
-                    mode,
-                };
                 browser.with_tab(&tab, |t| {
-                    t.pending_file_chooser = Some(ev);
+                    let Some(pending) = &mut t.pending_file_chooser else {
+                        return;
+                    };
+                    if pending.selection.is_some()
+                        || Some(pending.session_id.as_str()) != session
+                        || Some(pending.frame_id.as_str()) != str_at(params, "/frameId")
+                    {
+                        return;
+                    }
+                    let node = params["backendNodeId"].as_u64().unwrap_or(0);
+                    let mode = str_at(params, "/mode").unwrap_or("selectSingle");
+                    pending.selection = Some((node, mode.to_owned()));
                     t.changed.notify_waiters();
                 });
             }

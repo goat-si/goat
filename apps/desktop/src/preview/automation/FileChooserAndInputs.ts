@@ -8,6 +8,8 @@ export interface FileChooserSession {
   readonly isDestroyed: () => boolean;
   readonly isDevToolsOpened: () => boolean;
   readonly send: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+  /** Live flattened session of the trigger, undefined for the main target. */
+  readonly chooserSessionId?: () => string | undefined;
   /** Always sends to the top-level WebContents CDP target (for Page.setInterceptFileChooserDialog & viewport mouse events). */
   readonly sendMain?: (method: string, params?: Record<string, unknown>) => Promise<unknown>;
   /** Never refused, also when the agent just lost the tab: undoes what the helper itself pressed or switched on, nothing else. */
@@ -241,13 +243,16 @@ export async function uploadViaFileChooserIntercept(
       resolveChooser = resolve;
     });
 
+    let accepting = false;
+    let armedSession: string | undefined;
     const onMessage = (_event: unknown, method: string, params: unknown, msgSessionId?: string): void => {
-      if (method !== "Page.fileChooserOpened" || !resolveChooser) return;
+      if (!accepting || method !== "Page.fileChooserOpened" || !resolveChooser) return;
       const p = (params ?? {}) as { frameId?: unknown; backendNodeId?: unknown; mode?: unknown };
       const frameId = typeof p.frameId === "string" && p.frameId.length > 0 ? p.frameId : undefined;
       // Enforce same-frame confinement: reject chooser events from another session or frame.
       if (triggerFrameId) {
         if (!frameId || frameId !== triggerFrameId) return;
+        if (session.chooserSessionId && (msgSessionId || undefined) !== armedSession) return;
       } else {
         if (typeof msgSessionId === "string" && msgSessionId.length > 0) return;
         if (expectedMainFrameId && frameId && frameId !== expectedMainFrameId) return;
@@ -280,6 +285,7 @@ export async function uploadViaFileChooserIntercept(
         armed.push(release);
         await send("Page.setInterceptFileChooserDialog", { enabled: true });
       }
+      armedSession = session.chooserSessionId?.();
       const clickCenter = center;
       const doClick = async (): Promise<void> => {
         // The hit tests, the arming and the input wake all take time: checked right before the click.
@@ -287,6 +293,7 @@ export async function uploadViaFileChooserIntercept(
         if (expired) return;
         effectSent = true;
         await mainSend("Input.dispatchMouseEvent", { type: "mouseMoved", x: clickCenter.x, y: clickCenter.y });
+        accepting = true;
         await mainSend("Input.dispatchMouseEvent", {
           type: "mousePressed",
           x: clickCenter.x,
@@ -320,11 +327,13 @@ export async function uploadViaFileChooserIntercept(
       if (files.length > 1 && opened.mode !== "selectMultiple") return "unknown_after_effect";
 
       // Deliver on mainSend for main-frame triggers (works before observe()) or frame-bound session.send for OOPIFs.
+      if (armedSession !== session.chooserSessionId?.()) return "unknown_after_effect";
       const deliver = triggerFrameId ? session.send : mainSend;
       const input = (await deliver("DOM.describeNode", { backendNodeId: opened.backendNodeId })) as {
         readonly node?: { readonly attributes?: ReadonlyArray<string> };
       } | null;
       if ((getAttr(input?.node?.attributes, "webkitdirectory") !== null) !== (options?.directory === true)) return "unknown_after_effect";
+      if (armedSession !== session.chooserSessionId?.()) return "unknown_after_effect";
       await deliver("DOM.setFileInputFiles", {
         backendNodeId: opened.backendNodeId,
         files: [...files],

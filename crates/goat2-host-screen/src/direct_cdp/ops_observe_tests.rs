@@ -712,3 +712,25 @@ async fn the_recorded_type_of_the_page_tells_a_pdf() {
         assert_eq!(fixture.transport.sent("Page.getFrameTree"), asked, "{mime}");
     }
 }
+
+#[tokio::test]
+async fn dom_generation_records_mutations_even_when_the_visible_rows_return_to_normal() {
+    let Some(page) = Page::open(r#"<button onclick="this.toggleAttribute('data-state');this.toggleAttribute('data-state')">Change</button>"#).await else {return};
+    let before = page.observe().await;
+    let unchanged = page.observe().await;
+    ok_parts(
+        send(
+            &page.port,
+            json!({"op":"click","tabRef":page.tab,
+        "target":{"kind":"selector","selector":"button"}}),
+        )
+        .await,
+    );
+    let after = page.observe().await;
+    page.port.shutdown().await;
+    assert_eq!(before["domGeneration"], unchanged["domGeneration"]);
+    assert!(
+        before["domGeneration"].is_u64()
+            && after["domGeneration"].as_u64() > before["domGeneration"].as_u64()
+    );
+}

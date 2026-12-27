@@ -24,6 +24,7 @@ export interface LiveSession {
   readonly isDestroyed: () => boolean;
   readonly isDevToolsOpened: () => boolean;
   readonly send: DebuggerSend;
+  readonly chooserSessionId?: () => string | undefined;
   readonly sendMain?: DebuggerSend;
   /** Never refused, also when the agent just lost the tab: undoes what the helper itself pressed or switched on, nothing else. */
   readonly letGo?: { readonly send: DebuggerSend; readonly sendMain: DebuggerSend };

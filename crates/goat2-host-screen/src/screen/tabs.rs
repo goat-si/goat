@@ -44,6 +44,7 @@ mod leapfrog_args;
 mod method;
 mod observation;
 mod observe_budget;
+mod ref_guard;
 mod relay_send;
 mod request_input;
 mod request_page;
@@ -121,6 +122,8 @@ struct StoredTabObservationRow {
 /// Snapshot of a tab's latest observation used to compute `+`/`~`/`-` diffs safely.
 #[derive(Clone)]
 struct StoredTabObservation {
+    generation: u64,
+    guard: Option<ref_guard::RefGuard>,
     observation_id: String,
     surface_generation: Option<u64>,
     url: Option<String>,
@@ -396,6 +399,12 @@ async fn call_single_step(
         }) {
             return (blocked_host::blocked(&url, &policy.blocked_hosts), false);
         }
+        if let Some(id) = minted["id"].as_str()
+            && let Err(error) =
+                ref_guard::verify(tabs, id, method, args, port, &thread, ctx.deadline).await
+        {
+            return (error, false);
+        }
         let _secret_cursor_guard = ctx.cursor_phases.map(|phases| {
             let cursor_ref = tab_cursor_ref(ctx, &tab_ref);
             tabs.lock()
@@ -413,7 +422,15 @@ async fn call_single_step(
             id.and_then(|id| table.tabs.get(id)?.last_observation.as_ref())
                 .and_then(|observed| observed.frame_list.clone())
         };
-        return handle_secret_fill(port, ctx, &thread, method, args, tab_ref, frames).await;
+        let result =
+            handle_secret_fill(port, ctx, &thread, method, args, tab_ref.clone(), frames).await;
+        if result.0["error"]["code"] == "unknown_outcome" {
+            tabs.lock()
+                .unwrap()
+                .unverified_actions
+                .insert(tab_ref.tab_id.as_str().to_owned());
+        }
+        return result;
     }
 
     let mut observe_meta: Option<ObserveMeta> = None;
@@ -864,6 +881,13 @@ async fn call_single_step(
     let minted_id = target
         .as_ref()
         .and_then(|(minted, _)| minted.get("id").and_then(Value::as_str).map(str::to_owned));
+    if let Some(id) = minted_id.as_deref()
+        && let Err(error) =
+            ref_guard::verify(tabs, id, method, args, port, &thread, ctx.deadline).await
+    {
+        return (error, false);
+    }
+    let observation_request = (method == TabMethod::Observe).then(|| request.clone());
     let cursor_target = target
         .as_ref()
         .map(|(_, tab_ref)| tab_cursor_ref(ctx, tab_ref));
@@ -925,6 +949,14 @@ async fn call_single_step(
     {
         Ok(reply) => reply,
         Err(err) => {
+            if err.0["error"]["code"] == "unknown_outcome"
+                && let Some((_, tab)) = target.as_ref()
+            {
+                tabs.lock()
+                    .unwrap()
+                    .unverified_actions
+                    .insert(tab.tab_id.as_str().to_owned());
+            }
             if added_override
                 && !err.1
                 && let Some((_, tab)) = target.as_ref()
@@ -1262,8 +1294,19 @@ async fn call_single_step(
                     built.text.as_ref().clone(),
                 );
             }
+            built.snapshot.guard = Some(ref_guard::RefGuard::issued(
+                observation_request.expect("observe request"),
+                &ok.value,
+                &obs,
+                &built.snapshot,
+                prev_obs
+                    .as_ref()
+                    .and_then(|previous| previous.guard.as_ref()),
+            ));
+            let mut table = tabs.lock().unwrap();
+
             if let Some(id) = minted_id.as_deref()
-                && let Some(stored) = tabs.lock().unwrap().tabs.get_mut(id)
+                && let Some(stored) = table.tabs.get_mut(id)
             {
                 stored.last_observation = Some(built.snapshot);
             }
@@ -1438,6 +1481,18 @@ async fn call_single_step(
             )
         };
         return (body, effecting);
+    }
+    if method == TabMethod::Observe
+        && let Some(id) = minted_id.as_deref()
+    {
+        let mut table = tabs.lock().unwrap();
+        if let Some(tab_id) = table
+            .tabs
+            .get(id)
+            .map(|stored| stored.tab.tab_id.as_str().to_owned())
+        {
+            table.unverified_actions.remove(&tab_id);
+        }
     }
     if let Some(mut pending) = pending_site_note.take()
         && result_payload["v"]

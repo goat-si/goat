@@ -506,12 +506,19 @@ impl Click<'_> {
         handle: &TabHandle,
         target: &Target,
         effect: &mut Effect,
+        retry: Option<(&checked::Checkable, bool)>,
     ) -> Result<(), Value> {
         let hit = HitTest {
             button: self.button,
             file_input: self.opens_chooser,
         };
-        let Landing { on, x, y, .. } = resolve_point(handle, target, Some(hit), effect).await?;
+        let Landing { on, x, y, element } =
+            resolve_point(handle, target, Some(hit), effect).await?;
+        if let Some((check, want)) = retry
+            && !check.still_needed(&on, element, want).await
+        {
+            return Err(effect.fail("field_mismatch"));
+        }
         if expired(handle) {
             return Err(effect.fail("expired"));
         }
@@ -533,7 +540,9 @@ pub(crate) async fn click_target_for_chooser(
         modifiers: &[],
         opens_chooser: true,
     };
-    click.press(handle, target, &mut Effect::default()).await
+    click
+        .press(handle, target, &mut Effect::default(), None)
+        .await
 }
 
 fn text_param(request: &Map<String, Value>) -> Option<String> {
@@ -633,7 +642,7 @@ pub(crate) async fn run(
                 opens_chooser: false,
             };
             loop {
-                match click.press(handle, &target, &mut effect).await {
+                match click.press(handle, &target, &mut effect, None).await {
                     Ok(()) => break,
                     Err(o)
                         if timeout_ms.is_some()

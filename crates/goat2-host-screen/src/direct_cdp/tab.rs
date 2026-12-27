@@ -63,13 +63,12 @@ pub(crate) enum TabLifecycleState {
     Closed,
 }
 
-/// An intercepted `Page.fileChooserOpened` event awaiting file delivery.
+/// Only the trigger frame on its armed session can supply the file input.
 #[derive(Clone, Debug)]
-pub(crate) struct FileChooserEvent {
-    pub(crate) session_id: Option<String>,
+pub(crate) struct PendingFileChooser {
+    pub(crate) session_id: String,
     pub(crate) frame_id: String,
-    pub(crate) backend_node_id: u64,
-    pub(crate) mode: String,
+    pub(crate) selection: Option<(u64, String)>,
 }
 
 /// What makes a tab a popup: the root agent tab that opened it, and whether the agent selected it.
@@ -138,7 +137,7 @@ pub(crate) struct TabEntry {
     /// Child frames whose elements were handed out, by element id range (oopif.rs).
     pub(crate) oopif: super::oopif::OopifFrames,
     /// Intercepted file chooser event while `Page.setInterceptFileChooserDialog` is armed.
-    pub(crate) pending_file_chooser: Option<FileChooserEvent>,
+    pub(crate) pending_file_chooser: Option<PendingFileChooser>,
     /// Latest screenshot pixel -> CSS viewport mapping `(scale_x, scale_y, offset_x, offset_y)`.
     pub(crate) screenshot_scale: Option<(f64, f64, f64, f64)>,
     /// Serializes ops on this tab.

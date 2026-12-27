@@ -806,6 +806,7 @@ export const prepareCaptureRedaction = async (input: {
     await adoptShadowRoots();
 
     // Steps 3 and 4: collect, decide with the shared ruleset, apply.
+    const origins = new Map<string, string>();
     let budget = CAPTURE_TEXT_BUDGET_BYTES;
     for (const frame of frames.values()) {
       if (frame.state !== "installed") continue;
@@ -813,6 +814,7 @@ export const prepareCaptureRedaction = async (input: {
         const collected = await callHelper<CollectedFrame>(frame, "collect", budget);
         budget = Math.max(0, budget - collected.used);
         frame.unread = collected.overflow;
+        if (collected.origin && (collected.origin !== "null" || collected.sharesOpaqueOrigin)) origins.set(frame.frameId, collected.origin);
         if (exemption?.frame(collected.origin) && !exemption.holdsFilled(textsOf(collected)) && !mayHideFilled(exemption, collected.overflow)) frame.exemptOrigin = collected.origin;
         const decision = frame.exemptOrigin !== undefined
           ? showFrame(collected)
@@ -845,6 +847,11 @@ export const prepareCaptureRedaction = async (input: {
       if (frame.isTop || frame.state !== "verified" || frame.parentId === undefined) continue;
       const parent = frames.get(frame.parentId);
       if (!parent || parent.state !== "verified") continue;
+      // A sensitive foreign document can paint outside the field boxes we
+      // measured. Keep its whole owner masked, including through nested frames.
+      const origin = origins.get(frame.frameId);
+      if ((frame.hid?.[0] === "sensitive_field" || frame.hid?.[0] === "secret_text") &&
+          (!origin || !topFrameId || origin !== origins.get(topFrameId) || origin !== origins.get(parent.frameId))) continue;
       if (shouldKeepHidden(frame)) {
         log(`capture redaction: frame ${frame.frameId} kept opaquely masked on settle retry`);
         continue;
