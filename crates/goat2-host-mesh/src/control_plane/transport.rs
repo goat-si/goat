@@ -53,9 +53,9 @@ pub struct SnapshotChange {
 /// while cold starts, direct-only LANs, `add_learner`, and unannounced returning learners still
 /// recover within the control-plane budget.
 ///
-/// It is the only wait between two probes: a dial refused inside it is a [`LocalRefusal`]. Were
-/// that refusal counted as a failed dial, the gate's own wait of up to 15 s would start again on it,
-/// and the next probe could come almost two waits after the last one.
+/// A dial refused inside the interval is a [`LocalRefusal`] and starts no wait in the gate. Were it
+/// counted as a failed dial, the gate would wait up to 15 s again, and the next probe could come
+/// almost two waits after the last one. A probe that does reach Pen and fails still starts that wait.
 pub(crate) const OFFLINE_PROBE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Result of resolving a Raft dial target against [`PeerDirectory`].

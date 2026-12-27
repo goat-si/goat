@@ -38,6 +38,16 @@ longest recovery seen was 29.2 s. With the fix it passed 100 of 100.
 An interval of 11 s depends on the size of the gate's random part, and a refusal could still start a long wait once
 when an outage passes 20 s. That is why it was not chosen.
 
+## Limits of the fix
+
+- The test's dials to an absent peer fail at once. A real probe can hang up to the 8 s dial limit. If the learner
+  returns just after such a probe began, the gate waits up to 15 s from its end, so the next probe can come about 23 s
+  after the return, plus the replication delay. This was so before the change too and is still open.
+- While the peer is offline, each paced call now starts a short task that looks the peer up and is refused, where the
+  gate stopped most of them before. Pen is still dialled at most once per 15 s. The cost was read from the source, not measured.
+
+An independent review found no P0 or P1. Both limits come from it.
+
 ## Effect on people
 
 Only when a machine comes back and its online notice is missed. An announced return was and is immediate. Read from the
