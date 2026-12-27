@@ -666,3 +666,33 @@ fn a_reused_item_id_in_a_later_run_does_not_take_over_an_earlier_answer() {
     assert!(kept.contains(&"item:draft-run_1".to_owned()), "{kept:?}");
     assert!(!kept.contains(&"item:draft-run_2".to_owned()), "{kept:?}");
 }
+
+#[test]
+fn silent_bot_ending_keeps_the_previous_short_reply_on_reopen() {
+    use goat2_contracts::ThreadKind;
+    for (kind, last, keep_first) in [
+        (ThreadKind::Bot, "`NO_REPLY`", true),
+        (ThreadKind::Bot, "HEARTBEAT_OK", true),
+        (ThreadKind::Bot, "No response.", true),
+        (ThreadKind::Bot, "Try NO_REPLY", false),
+        (ThreadKind::User, "`NO_REPLY`", false),
+    ] {
+        let mut seq = 0;
+        let mut lines = settled_turn(&mut seq, "first", last);
+        if last == "HEARTBEAT_OK" {
+            lines[4].0.event = item(
+                "first",
+                "directive",
+                answer("::browser-complete{title=\"Done\"}"),
+            );
+        }
+        let LogEvent::Checkpoint(checkpoint) = &mut lines.last_mut().unwrap().0.event else {
+            unreachable!()
+        };
+        checkpoint.card.kind = kind;
+        seq += 1;
+        lines.push(line(seq, T0, started("next")));
+        let kept = types(&fold_settled_turns(lines).0);
+        assert_eq!(kept.iter().any(|ty| ty == "item:m1"), keep_first, "{last}");
+    }
+}

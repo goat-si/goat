@@ -550,7 +550,7 @@ pub(super) fn result_in_log(
     host.store().read_after(thread, after_seq).map(|lines| {
         lines.iter().any(|l| {
             matches!(&l.event, LogEvent::UserNotified(n)
-                    if n.kind == NotifyKind::Result && n.run_id.as_ref() == Some(run))
+                    if n.kind == NotifyKind::Result && n.run_id.as_ref() == Some(run) && super::visible_bot_reply(&n.text).is_some())
         })
     })
 }

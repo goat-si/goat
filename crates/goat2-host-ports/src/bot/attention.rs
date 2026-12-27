@@ -87,6 +87,7 @@ pub fn state_file_path(data_dir: &Path) -> PathBuf {
 
 /// A line the person did not write: what makes a thread unread.
 pub use goat2_host_store::is_news;
+use goat2_host_store::is_news_for;
 
 /// The store's persisted read mark and, when `thread_marks.through >= applied_seq`, its
 /// authoritative newest news seq (avoiding a disk `scan_news` on cold threads).
@@ -292,24 +293,27 @@ pub fn forget_with(data_dir: &Path, attention: &Mutex<Attention>, thread: &Threa
     }
 }
 
-/// The newest news seq of a thread, from the end of its log.
-fn scan_news(store: &dyn ThreadStore, thread: &ThreadId) -> u64 {
+/// The newest news seq of a thread, from the end of its log. None: a bot's quiet runs fill every page looked at here,
+/// and only the store's own scan ([goat2_host_store::Rollups::resolve_thread]) goes further.
+fn scan_news(store: &dyn ThreadStore, card: &ThreadCard) -> Option<u64> {
+    let thread = &card.id;
+    let bot = card.kind == goat2_contracts::ThreadKind::Bot;
     let Some(mut before) = store.last_seq(thread).map(|s| s + 1) else {
-        return 0;
+        return Some(0);
     };
     for _ in 0..SCAN_PAGES {
         let Ok((lines, older)) = store.read_page(thread, before, SCAN_PAGE) else {
-            return 0;
+            return Some(0);
         };
-        if let Some(line) = lines.iter().rev().find(|l| is_news(l)) {
-            return line.seq;
+        if let Some(line) = lines.iter().rev().find(|l| is_news_for(l, bot)) {
+            return Some(line.seq);
         }
         match lines.first() {
             Some(first) if older => before = first.seq,
-            _ => return 0,
+            _ => return Some(0),
         }
     }
-    0
+    (!bot || store.rollups().is_none()).then_some(0)
 }
 
 /// Hook (every appended batch): keep the news seq current and clear wakes superseded by human
@@ -317,10 +321,16 @@ fn scan_news(store: &dyn ThreadStore, thread: &ThreadId) -> u64 {
 pub fn noted_with(
     data_dir: &Path,
     attention: &Mutex<Attention>,
-    thread: &ThreadId,
+    card: &ThreadCard,
     lines: &[LogLine],
 ) {
-    let news_seq = lines.iter().rev().find(|l| is_news(l)).map(|l| l.seq);
+    let thread = &card.id;
+    let bot = card.kind == goat2_contracts::ThreadKind::Bot;
+    let news_seq = lines
+        .iter()
+        .rev()
+        .find(|l| is_news_for(l, bot))
+        .map(|l| l.seq);
     let clear_wake_seq = lines
         .iter()
         .rev()
@@ -406,13 +416,20 @@ pub fn serve_with(
             a.scanning.insert(card.id.clone());
             let generation = a.generations.get(&card.id).copied().unwrap_or(0);
             drop(a);
-            let scanned = scan_news(store, &card.id);
+            let scanned = scan_news(store, &card);
             let mut a = held(attention);
             a.scanning.remove(&card.id);
             if a.generations.get(&card.id).copied().unwrap_or(0) != generation {
                 card.unread = false;
                 return card;
             }
+            let Some(scanned) = scanned else {
+                // Not cached: the snapshot worker has the store look further, then serves the card again.
+                a.pending.insert(card.id.clone());
+                a.pending_notify.notify_one();
+                card.unread = false;
+                return card;
+            };
             let entry = a.news.entry(card.id.clone()).or_insert(0);
             *entry = (*entry).max(scanned);
             *entry

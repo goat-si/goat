@@ -162,7 +162,7 @@ impl BotSessionStore {
                 if accept_cards_subscription(env, sub_id.as_deref())
                     && let Some(card_obj) = obj.get("card").and_then(Value::as_object)
                     && (host_is_remote || !has_non_null_machine(card_obj))
-                    && let Some(summary) = parse_thread_card_summary(card_obj)
+                    && let Some(summary) = parse_thread_card_summary(card_obj, &env.cards)
                 {
                     env.cards.insert(summary.thread_id.clone(), summary);
                 }
@@ -175,7 +175,7 @@ impl BotSessionStore {
                 {
                     for card_obj in arr.iter().filter_map(Value::as_object) {
                         if (host_is_remote || !has_non_null_machine(card_obj))
-                            && let Some(summary) = parse_thread_card_summary(card_obj)
+                            && let Some(summary) = parse_thread_card_summary(card_obj, &env.cards)
                         {
                             env.cards.insert(summary.thread_id.clone(), summary);
                         }

@@ -815,7 +815,9 @@ pub fn evaluate_bot_chat_clean_view(input: &BotChatCleanViewInput) -> BotChatCle
         BotChatItemKind::AssistantMessage => {
             if !input.has_attachments
                 && (!input.streaming || input.is_bot_chat)
-                && is_suppressed_assistant_message(&input.text, input.streaming)
+                && (is_suppressed_assistant_message(&input.text, input.streaming)
+                    || (input.is_bot_chat
+                        && crate::mobile_ui_contracts::is_no_reply_suppressed(&input.text)))
             {
                 return BotChatCleanViewDecision {
                     hidden: true,

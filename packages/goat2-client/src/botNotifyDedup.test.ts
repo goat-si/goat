@@ -8,7 +8,7 @@ import {
 } from "./botNotifyDedup.ts";
 import parityVectors from "./botNotifyDedup.parity.json" with { type: "json" };
 
-// Shared parity vectors mirrored identically in crates/goat2-host-kit/src/push/silence.rs.
+// Shared parity vectors mirrored identically in crates/goat2-thread-store/src/fold/silence.rs.
 const HOLD_PREFIX_CASES: ReadonlyArray<readonly [string, boolean]> = [
   ["", true],
   [" ", true],
@@ -102,7 +102,7 @@ describe("couldBeBotNoReplyPlaceholderPrefix (Rust/TS parity vectors)", () => {
   });
 });
 
-// The vectors goat2-host-kit runs too (crates/goat2-host-kit/src/push/silence_echo_tests.rs
+// The vectors goat2-host-kit runs too (crates/goat2-thread-store/src/fold/silence_echo_tests.rs
 // `shared_rust_ts_parity_vectors`): Rust and TypeScript answer the same for every one.
 type ParityVectors = {
   placeholder: ReadonlyArray<readonly [string, boolean]>;

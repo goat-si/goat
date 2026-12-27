@@ -245,8 +245,8 @@ function leadingSilentBlockRest(text: string): string | null {
           let closeLen = 0;
           while (closeLen < cand.length && cand.charAt(closeLen) === ch) closeLen += 1;
           if (closeLen >= openLen && closeLen === cand.length) {
-            const inner = text.slice(bodyStart, scan).trim();
-            if (isBotNoReplyPlaceholder(inner)) {
+            // With its fence: a directive inside code is text a person asked to see.
+            if (isBotNoReplyPlaceholder(text.slice(pos, nextContentEnd))) {
               return nextEnd < len ? text.slice(nextEnd + 1) : "";
             }
             return null;

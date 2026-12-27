@@ -224,7 +224,10 @@ pub(crate) fn profile_to_cached(
 
 /// Extracts a lightweight `ThreadCardSummary` from a canonical `goat2_contracts::ThreadCard`
 /// (`card_changed` / `cards_changed`) or legacy mobile card object.
-pub(crate) fn parse_thread_card_summary(obj: &Map<String, Value>) -> Option<ThreadCardSummary> {
+pub(crate) fn parse_thread_card_summary(
+    obj: &Map<String, Value>,
+    held: &std::collections::BTreeMap<String, ThreadCardSummary>,
+) -> Option<ThreadCardSummary> {
     let raw_id = non_empty_str(obj.get("threadId")).or_else(|| non_empty_str(obj.get("id")))?;
     let thread_id = normalize_raw_thread_id(&raw_id);
     if thread_id.is_empty() {
@@ -292,19 +295,35 @@ pub(crate) fn parse_thread_card_summary(obj: &Map<String, Value>) -> Option<Thre
 
     let open_asks = obj.get("openAsks").and_then(Value::as_i64).unwrap_or(0);
     let unread = obj.get("unread").and_then(Value::as_bool).unwrap_or(false);
-    let unread_count = i32::try_from(open_asks.max(i64::from(unread))).unwrap_or(i32::MAX);
     let active_run_started_at_ms = parse_started_at_ms(obj);
     let latest_answer = non_empty_str(
         obj.get("latestAnswerExcerpt")
             .or_else(|| obj.get("lastMessagePreview")),
-    )
-    .filter(|text| !is_no_reply_suppressed(text));
+    );
+    let silent = latest_answer.as_deref().is_some_and(is_no_reply_suppressed);
     let time = |millis: &str, text: &str| {
         obj.get(millis)
             .and_then(Value::as_i64)
             .or_else(|| parse_time_ms(obj.get(text)))
     };
     let created_at_ms = time("createdAtMs", "createdAt");
+    let mut last_activity_at_ms = time("lastActivityAtMs", "lastActivityAt")
+        .or_else(|| parse_time_ms(obj.get("updatedAt")).filter(|_| created_at_ms.is_none()));
+    // A legacy host can still advertise a control as its newest reply. A reused id must
+    // never inherit words from another conversation.
+    let (latest_answer, unread) = if silent {
+        let prior = held.get(&thread_id).filter(|c| {
+            created_at_ms.is_some() && c.created_at_ms == created_at_ms && c.bot_id == bot_id
+        });
+        last_activity_at_ms = prior.and_then(|c| c.last_activity_at_ms);
+        (
+            prior.and_then(|c| c.latest_answer.clone()),
+            unread && (needs_attention || prior.is_some_and(|c| c.unread_count > 0)),
+        )
+    } else {
+        (latest_answer, unread)
+    };
+    let unread_count = i32::try_from(open_asks.max(i64::from(unread))).unwrap_or(i32::MAX);
 
     Some(ThreadCardSummary {
         thread_id,
@@ -318,8 +337,7 @@ pub(crate) fn parse_thread_card_summary(obj: &Map<String, Value>) -> Option<Thre
         latest_answer,
         // updatedAt also moves with a rename or a new model. It only stands in on cards from before both other times:
         // a card with a creation time and no activity was never used.
-        last_activity_at_ms: time("lastActivityAtMs", "lastActivityAt")
-            .or_else(|| parse_time_ms(obj.get("updatedAt")).filter(|_| created_at_ms.is_none())),
+        last_activity_at_ms,
         created_at_ms,
     })
 }

@@ -49,11 +49,11 @@ pub(crate) fn forget(host: &Host, thread: &ThreadId) {
     );
 }
 
-pub(crate) fn noted(host: &Host, thread: &ThreadId, lines: &[LogLine]) {
+pub(crate) fn noted(host: &Host, card: &ThreadCard, lines: &[LogLine]) {
     pure::noted_with(
         &host.options().data_dir,
         &host.inner.bot.state().attention,
-        thread,
+        card,
         lines,
     );
 }
@@ -101,6 +101,9 @@ fn start_snapshot_worker(host: &Host) {
             };
             let h2 = h.clone();
             if let Err(err) = tokio::task::spawn_blocking(move || {
+                if let Some(rollups) = h2.store().rollups() {
+                    rollups.resolve_thread(&id);
+                }
                 h2.note_read_refreshed(std::slice::from_ref(&id));
                 h2.publish_refreshed(&id);
             })
@@ -172,6 +175,16 @@ mod tests {
     use goat2_contracts::LogEvent;
     use std::sync::Arc;
 
+    fn result(text: &str) -> LogEvent {
+        LogEvent::UserNotified(goat2_contracts::UserNotified {
+            stall: None,
+            run_id: None,
+            kind: goat2_contracts::NotifyKind::Result,
+            text: text.into(),
+            source: None,
+        })
+    }
+
     #[tokio::test]
     async fn legacy_snapshot_is_refreshed_after_historical_scan() {
         let dir = tempfile::tempdir().unwrap();
@@ -186,17 +199,10 @@ mod tests {
         host.set_mcp_url("http://127.0.0.1:1/mcp".into());
         host.start(&[]).await.unwrap();
         let id = host.bots_snapshot()[0].session_thread_id.clone();
+        host.store().append(&id, vec![result("ready")]).unwrap();
+        // More quiet runs than the four pages scanned in an ordinary thread.
         host.store()
-            .append(
-                &id,
-                vec![LogEvent::UserNotified(goat2_contracts::UserNotified {
-                    stall: None,
-                    run_id: None,
-                    kind: goat2_contracts::NotifyKind::Result,
-                    text: "ready".into(),
-                    source: None,
-                })],
-            )
+            .append(&id, vec![result("NO_REPLY"); 260])
             .unwrap();
         // With `thread_marks` seeded by the store, cold snapshots resolve unread without scanning.
         host.inner
@@ -232,6 +238,9 @@ mod tests {
         let (initial, unknown) = host.serve_snapshot_card(host.store().card(&id).unwrap());
         assert!(unknown);
         assert!(!initial.unread);
+        // Serving the card looks at four pages only, and does not take that for an answer.
+        assert!(!host.serve_card(host.store().card(&id).unwrap()).unread);
+        assert!(host.serve_snapshot_card(host.store().card(&id).unwrap()).1);
         let mut rx = host.watch_cards();
         host.refresh_snapshot_cards(vec![id.clone()]);
         let refreshed = tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -251,6 +260,43 @@ mod tests {
                 .0
                 .unread
         );
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn silent_bot_runs_keep_the_last_answer_unread() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _) = crate::store::LaneAStore::open(dir.path()).unwrap();
+        let host = Host::open(
+            HostOptions::new(dir.path().to_path_buf(), 1, "t".into(), "/tmp".into()),
+            Arc::new(store),
+            Arc::new(crate::engine::fake::FakeEngine::new(Default::default())),
+            crate::stall::StallRecorder::open(dir.path()).unwrap(),
+        )
+        .unwrap();
+        host.set_mcp_url("http://127.0.0.1:1/mcp".into());
+        host.start(&[]).await.unwrap();
+        let id = host.bots_snapshot()[0].session_thread_id.clone();
+        let silent = result("`HEARTBEAT_OK`");
+        host.append(&id, vec![result("ready")]).unwrap();
+        // More quiet runs than the four pages scanned in an ordinary thread.
+        host.append(&id, vec![silent.clone(); 260]).unwrap();
+        host.inner
+            .bot
+            .state()
+            .attention
+            .lock()
+            .unwrap()
+            .clear_news_cache(&id);
+        let card = || host.store().card(&id).unwrap();
+        let (snapshot, unknown) = host.serve_snapshot_card(card());
+        assert!(!unknown);
+        assert!(snapshot.unread);
+        assert!(host.serve_card(card()).unread);
+        let mark = card().applied_seq;
+        host.store().rollups().unwrap().note_read(&id, mark);
+        host.append(&id, vec![silent]).unwrap();
+        assert!(!host.serve_card(card()).unread);
         host.shutdown().await;
     }
 }
