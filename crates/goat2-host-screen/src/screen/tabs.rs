@@ -384,7 +384,7 @@ async fn call_single_step(
             | TabMethod::FillCard
             | TabMethod::FillOneTimeCode
     ) {
-        let Some((_minted, tab_ref, stored_url)) = resolve() else {
+        let Some((minted, tab_ref, stored_url)) = resolve() else {
             return (stale(), false);
         };
         if let Some(url) = stored_url.filter(|url| {
@@ -403,7 +403,13 @@ async fn call_single_step(
                 Some(goat2_contracts::AgentCursorAction::Typing),
             )
         });
-        return handle_secret_fill(port, ctx, &thread, method, args, tab_ref).await;
+        let frames = {
+            let table = tabs.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let id = minted.get("id").and_then(Value::as_str);
+            id.and_then(|id| table.tabs.get(id)?.last_observation.as_ref())
+                .and_then(|observed| observed.frame_list.clone())
+        };
+        return handle_secret_fill(port, ctx, &thread, method, args, tab_ref, frames).await;
     }
 
     let mut observe_meta: Option<ObserveMeta> = None;

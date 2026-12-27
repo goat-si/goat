@@ -11,6 +11,8 @@ use goat2_contracts::screen_relay::{
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+mod fill_steps;
+
 fn relay() -> Arc<TabRelay> {
     let relay = Arc::new(TabRelay::with_credential(
         crate::screen::relay::new_credential(),
