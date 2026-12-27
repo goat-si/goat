@@ -19,6 +19,15 @@ enum SettingsProviderAccountPlan {
             && !ProviderAccountIdentity.isDefaultAccount(instanceID: instanceID, driver: driver)
     }
 
+    /// What the removal alert asks. The name is the one the account has in the list, so two accounts never read the same.
+    static func removalTitle(for provider: SettingsProviderAccount, locale: Locale) -> String {
+        let name = SettingsProviderAccountsSelection.displayName(
+            driver: provider.driver, instanceID: provider.instanceID, displayName: provider.displayName,
+            accountName: provider.accountName, modelRoute: nil
+        )
+        return ProviderAccountL10n.text("Remove \(name)?", "\(name) 계정을 제거할까요?", locale: locale)
+    }
+
     /// The drivers this computer knows, in the usual order; all five when it reports none.
     static func drivers(in environment: SettingsProviderEnvironment) -> [String] {
         let reported = Set(environment.providers.map(\.driver))

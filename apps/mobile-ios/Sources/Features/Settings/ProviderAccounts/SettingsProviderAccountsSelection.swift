@@ -57,7 +57,7 @@ enum SettingsProviderAccountsSelection {
         }
         let trimmed = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
         let explicit = trimmed.flatMap { $0.isEmpty ? nil : $0 }
-        let automatic = ProviderAccountIdentity.masked(accountName)
+        let automatic = ProviderAccountIdentity.maskedText(accountName)
         let known = ["antigravity", "codex", "claudeAgent", "cursor", "grok", "fx", "muse", "acpRegistry", "pi", "opencode", "aside"]
         let kind = known.contains(driver) ? (label(driver: driver, instanceID: nil) ?? humanize(driver)) : humanize(driver)
         let value: String

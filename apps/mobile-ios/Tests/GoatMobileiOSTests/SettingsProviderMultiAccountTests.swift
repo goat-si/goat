@@ -171,6 +171,44 @@ struct SettingsProviderMultiAccountTests {
         #expect(SettingsProviderAccountHeader(provider: account("codex", "codex")).detail == "b•••@example.org")
     }
 
+    /// Accounts whose addresses mask alike, as the host names them: with the slot behind the address.
+    private var alike: [SettingsProviderAccount] {
+        ["codex", "codex-2", "codex-3"].map { account($0, "codex", accountName: "j•••@example.com (\($0))") }
+    }
+
+    @Test func accountsWhoseAddressesMaskAlikeKeepTheirSlot() {
+        let names = alike.map {
+            SettingsProviderAccountsSelection.displayName(driver: $0.driver, instanceID: $0.instanceID, displayName: nil,
+                                                          accountName: $0.accountName, modelRoute: nil)
+        }
+        #expect(names == ["j•••@example.com (codex)", "j•••@example.com (codex-2)", "j•••@example.com (codex-3)"])
+        // The line below the name does not repeat its address (bob@example.org is the sign-in of every account here).
+        let row = account("codex-2", "codex", accountName: "b•••@example.org (codex-2)")
+        #expect(SettingsProviderAccountHeader(provider: row).detail == "Codex")
+    }
+
+    @Test func theRemovalAlertSaysWhichAccountGoes() {
+        for locale in [Locale(identifier: "en"), Locale(identifier: "ko")] {
+            let titles = alike.dropFirst().map { SettingsProviderAccountPlan.removalTitle(for: $0, locale: locale) }
+            #expect(Set(titles).count == 2)
+            #expect(titles[0].contains("codex-2") && titles[1].contains("codex-3"), "\(titles)")
+        }
+    }
+
+    @Test func anAddressInTheClearIsNeverPartOfAnAutomaticName() {
+        func name(_ accountName: String) -> String {
+            SettingsProviderAccountsSelection.displayName(driver: "codex", instanceID: "codex-2", displayName: nil, accountName: accountName, modelRoute: nil)
+        }
+        #expect(name("jane.doe@example.com") == "j•••@example.com")
+        #expect(name("jane.doe@example.com (codex-2)") == "j•••@example.com (codex-2)")
+        #expect(name("Team of jane.doe@example.com and bob@corp.io") == "Team of j•••@example.com and b•••@corp.io")
+        #expect(name("<jane.doe@example.com>") == "<j•••@example.com>")
+        // What cannot be hidden names nobody, so the slot does.
+        for text in ["jane.doe@", "jane.doe @ example.com", "jane.doe@example.com@corp.io", "jane.doe＠example.com"] {
+            #expect(name(text) == "Codex 2", "\(text)")
+        }
+    }
+
     @Test func aHiddenConfigFolderIsMentioned() {
         let source = AccountSource(environment("claudeAgent", keys: ["homePath"]))
         let model = SettingsProviderAccountControlsModel(environment: source.environment, instanceID: "claudeAgent_work", source: source, onChange: {})

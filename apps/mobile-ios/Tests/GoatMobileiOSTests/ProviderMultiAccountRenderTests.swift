@@ -64,10 +64,35 @@ final class ProviderMultiAccountRenderTests: XCTestCase {
                     }
                 }
             }
+            if writable {
+                let alike = ["codex", "codex-2", "codex-3"].map { account($0, "codex", nil, "anna@gmail.com", accountName: "a•••@gmail.com (\($0))") }
+                try await writeAccounts("same-address", alike)
+                let claude = SettingsProviderEnvironment(id: "mac", label: "MacBook Pro", canManageProviders: true, canMutateProviderInstance: true,
+                    canRefreshProviders: true, canRemoveAuthMethod: false, supportsProviderInstancePreconditions: false,
+                    providerInstances: [:], providers: [account("claudeAgent", "claudeAgent", nil, "anna@gmail.com")])
+                try write("add-claude", height: 620) {
+                    List {
+                        SettingsAddProviderAccount(environment: claude, client: PreviewGoatCoreClient(), onCreated: { _ in }, onChange: {}, startsAdding: true)
+                    }
+                }
+            }
             try write(writable ? "settings-writable" : "settings-read-only", height: 1100) {
                 NavigationStack {
                     SettingsProviderAccountsPage(model: page, driver: nil, instanceID: nil, client: PreviewGoatCoreClient(), canOpen: { _ in false }, onOpen: { _ in })
                 }
+            }
+        }
+    }
+
+    private func writeAccounts(_ name: String, _ accounts: [SettingsProviderAccount]) async throws {
+        let environment = SettingsProviderEnvironment(id: "mac", label: "MacBook Pro", canManageProviders: true, canMutateProviderInstance: true,
+            canRefreshProviders: true, canRemoveAuthMethod: false, supportsProviderInstancePreconditions: false,
+            providerInstances: Dictionary(uniqueKeysWithValues: accounts.map { ($0.instanceID, .object(["driver": .string($0.driver)])) }), providers: accounts)
+        let page = SettingsProviderAccountsPageModel(available: ["mac"], selected: ["mac"], requested: nil, source: FixedEnvironment(environment: environment))
+        await page.load()
+        try write(name, height: 1100) {
+            NavigationStack {
+                SettingsProviderAccountsPage(model: page, driver: nil, instanceID: nil, client: PreviewGoatCoreClient(), canOpen: { _ in false }, onOpen: { _ in })
             }
         }
     }

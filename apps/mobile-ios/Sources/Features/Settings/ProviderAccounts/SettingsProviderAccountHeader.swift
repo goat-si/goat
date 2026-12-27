@@ -15,7 +15,8 @@ struct SettingsProviderAccountHeader: View {
     var detail: String {
         let driver = ProviderAccountIdentity.driverName(provider.driver)
         let signIn = provider.authStatus.lowercased() == "authenticated" ? ProviderAccountIdentity.masked(provider.email) : nil
-        return [driver == name ? nil : driver, signIn == name ? nil : signIn].compactMap { $0 }.joined(separator: " · ")
+        let isShown = signIn.map(name.contains) ?? true
+        return [driver == name ? nil : driver, isShown ? nil : signIn].compactMap { $0 }.joined(separator: " · ")
     }
 
     var body: some View {
