@@ -38,7 +38,17 @@ Round 1, independent and read-only, on `3f3ad52354`: 1 P0, 2 P1, 1 P2, all infer
 - P1, numbers were drawn for rows cut from the reply: reproduced and fixed.
 - P2, boxes partly off the picture were not cut, and `cssHeight` was ignored: reproduced and fixed.
 
+Round 2, independent and read-only, on `1d06ea1fa4`: 1 P0, 1 P1, inferred from reading.
+
+- P0, without `scroll` a number on a scrolled desktop page could sit on one element and click another: fixed on the host.
+  An element the backend calls `offscreen` gets no number, and a picture is refused when the boxes contradict what the
+  backend says is on screen. Both backends compute `offscreen` from the real scroll position.
+- P1, a large site note could cut rows after their numbers were drawn: fixed. The note is attached first and rows are
+  chosen by exact size.
+
 ## Open
-- Neither backend sends `scroll` at the baseline. Boxes on a scrolled desktop page stay misplaced until the desktop does.
+- Neither backend sends `scroll` at the baseline. Until the desktop does, an annotated screenshot of a scrolled desktop page
+  is refused. One case is not caught: a scrolled page where no element lies in the part scrolled away and none in the last
+  part of the viewport, because then nothing contradicts the boxes.
 - Pages over the backend limits (24,000 characters or a third of returnBytes, and 512 elements or fewer) still reset on
   every read.

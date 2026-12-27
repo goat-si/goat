@@ -373,3 +373,72 @@ async fn every_mark_on_a_long_scrolled_page_has_a_row_and_clicks_its_element() {
         v["after"]
     );
 }
+
+/// Rows for an annotated picture are chosen before it is drawn, so nothing that joins the reply later may cut one: every
+/// size leaves room for the picture's metadata and the marks, and the final fit changes nothing.
+#[test]
+fn rows_chosen_for_an_annotated_picture_are_never_cut_afterwards() {
+    use super::super::{observation, observe_budget};
+    let marked: std::collections::HashSet<usize> = (100..=180).collect();
+    for (max_bytes, some) in [
+        (1_000, false),
+        (6_000, false),
+        (16_000, true),
+        (24_000, true),
+        (65_536, true),
+    ] {
+        let page = long_page(&|id| Some(format!("{} \"quoted\" 한글", row_name(id))), &[]);
+        let meta = observation::ObserveMeta {
+            interactive_only: false,
+            full_page: true,
+            scope: None,
+            want_diff: false,
+            base_observation_id: None,
+            delta_capable: false,
+        };
+        let target = json!({"id": "tab-1"});
+        let mut built = observation::build_observation(&page, &target, 1, false, &meta, None);
+        let mut obs = built.shown.take();
+        obs["siteNote"] = json!("\u{1}".repeat(1_024));
+        let numbers = observe_budget::rows_for_marks(&mut obs, &mut built, &marked, max_bytes);
+        assert_eq!(!numbers.is_empty(), some, "{max_bytes}");
+        assert!(numbers.is_subset(&marked));
+        if numbers.is_empty() {
+            continue;
+        }
+        let later = 2_048 + 96 * numbers.len();
+        assert!(
+            observe_budget::json_byte_len(&obs) + later <= max_bytes,
+            "{max_bytes}"
+        );
+        let shown = |obs: &Value| -> std::collections::HashSet<usize> {
+            let entries = obs["elements"].as_array().unwrap();
+            entries
+                .iter()
+                .map(|entry| entry["index"].as_u64().unwrap() as usize)
+                .collect()
+        };
+        assert_eq!(shown(&obs), numbers, "{max_bytes}");
+        assert_eq!(
+            obs["omittedNodes"],
+            json!(LONG_PAGE_ROWS - numbers.len() as u64)
+        );
+        obs["image"] = json!("m".repeat(1_900));
+        let text = obs["indexedText"].clone();
+        observe_budget::fit_built_observation(&mut obs, &mut built, max_bytes);
+        assert_eq!(shown(&obs), numbers, "{max_bytes}");
+        assert_eq!(obs["indexedText"], text);
+        let lines: Vec<&str> = text.as_str().unwrap().lines().collect();
+        assert_eq!(lines.len(), numbers.len());
+        for (line, entry) in lines.iter().zip(obs["elements"].as_array().unwrap()) {
+            assert!(
+                line.starts_with(&format!("[{}] ", entry["index"])),
+                "{line}"
+            );
+            assert!(
+                line.contains(&format!("{:04}", entry["index"].as_u64().unwrap())),
+                "{line}"
+            );
+        }
+    }
+}

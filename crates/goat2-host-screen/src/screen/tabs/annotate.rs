@@ -51,7 +51,7 @@ fn shown_area(shot: &Value, raw: &Value, css_width: f64, css_height: f64) -> Css
     // The scroll offset the bounds include: none when they already count from the viewport.
     let scroll = raw.get("scroll");
     let visual = shot.get("visualViewport");
-    let size = |key: &str, whole: f64| finite(visual, key).filter(|n| *n > 0.0).unwrap_or(whole);
+    let size = |key: &str, whole: f64| positive(visual, key).unwrap_or(whole);
     let offset = |axis: &str, visual_axis: &str| {
         finite(scroll, axis).unwrap_or(0.0) + finite(visual, visual_axis).unwrap_or(0.0)
     };
@@ -63,23 +63,82 @@ fn shown_area(shot: &Value, raw: &Value, css_width: f64, css_height: f64) -> Css
     }
 }
 
+fn is_offscreen(element: &Value) -> bool {
+    let states = element["states"].as_array();
+    states.is_some_and(|states| states.iter().any(|state| state == "offscreen"))
+}
+
+/// Whether the boxes cannot be placed on the picture. The backends name the elements that are off screen from the real
+/// scroll position; a box that says otherwise counts from another corner than `area`. Only the main frame is judged,
+/// whose elements only the viewport hides.
+fn contradicts_picture(raw: &Value, area: CssBox, zoomed: bool) -> bool {
+    // A scrollbar may count as part of the picture, and boxes are rounded.
+    const SCROLLBAR: f64 = 20.0;
+    const ROUNDING: f64 = 2.0;
+    let frames = raw["frames"].as_array().into_iter().flatten();
+    let mut roots = frames.filter(|frame| frame["parentFrameId"].is_null());
+    let Some(main) = roots.next().and_then(|frame| frame["frameId"].as_str()) else {
+        return false;
+    };
+    let mut names_offscreen = false;
+    let mut visible_outside = false;
+    for element in raw["elements"].as_array().into_iter().flatten() {
+        if element["frameId"] != main || !element["omitted"].is_null() {
+            continue;
+        }
+        let Some(b) = bounds_of(element).filter(|b| b.width > 0.0 && b.height > 0.0) else {
+            continue;
+        };
+        let (left, top) = (b.x - area.x, b.y - area.y);
+        let (right, bottom) = (left + b.width, top + b.height);
+        if is_offscreen(element) {
+            names_offscreen = true;
+            if right > ROUNDING
+                && bottom > ROUNDING
+                && left < area.width - SCROLLBAR
+                && top < area.height - SCROLLBAR
+            {
+                return true;
+            }
+        } else {
+            visible_outside |= right < -ROUNDING
+                || bottom < -ROUNDING
+                || left > area.width + SCROLLBAR
+                || top > area.height + SCROLLBAR;
+        }
+    }
+    // A zoomed picture shows less than the viewport the backend judged by, and a backend that names no element off
+    // screen may not have judged at all.
+    visible_outside && names_offscreen && !zoomed
+}
+
+fn bounds_of(element: &Value) -> Option<CssBox> {
+    let bounds = element.get("bounds");
+    Some(CssBox {
+        x: finite(bounds, "x")?,
+        y: finite(bounds, "y")?,
+        width: finite(bounds, "width")?,
+        height: finite(bounds, "height")?,
+    })
+}
+
 /// The boxes of a raw desktop observation's elements inside `area`, counted from its corner and numbered as a
-/// full observation numbers them (element i is [i + 1]). Omitted and unbounded elements, those outside, and children
-/// the observation leaves out get no box.
+/// full observation numbers them (element i is [i + 1]). Omitted and unbounded elements, those off screen, and
+/// children the observation leaves out get no box.
 fn marks_of(raw: &Value, area: CssBox) -> Vec<(usize, CssBox)> {
     let mut marks = Vec::new();
     let elements = raw["elements"].as_array().map_or(&[][..], Vec::as_slice);
     let repeated = repeated_children(elements);
     for (i, element) in elements.iter().enumerate() {
-        if repeated[i] || element.get("omitted").is_some() {
+        if repeated[i] || element.get("omitted").is_some() || is_offscreen(element) {
             continue;
         }
-        let Some(b) = element.get("bounds") else {
-            continue;
-        };
-        let num = |k: &str| finite(Some(b), k);
-        let (Some(x), Some(y), Some(width), Some(height)) =
-            (num("x"), num("y"), num("width"), num("height"))
+        let Some(CssBox {
+            x,
+            y,
+            width,
+            height,
+        }) = bounds_of(element)
         else {
             continue;
         };
@@ -168,15 +227,22 @@ pub(super) fn draw_marks(img: &mut RgbaImage, marks: &[(usize, CssBox)], scale: 
     }
 }
 
+fn positive(object: Option<&Value>, key: &str) -> Option<f64> {
+    finite(object, key).filter(|n| *n > 0.0)
+}
+
+/// The visual viewport's width when the page is zoomed.
+fn zoomed_width(shot: &Value) -> Option<f64> {
+    let visual = shot.get("visualViewport");
+    positive(visual, "scale")
+        .filter(|scale| *scale != 1.0)
+        .and_then(|_| positive(visual, "width"))
+}
+
 /// The CSS-to-pixel factor of a capture. A zoomed page's picture shows only the visual viewport, and the desktop's
 /// `cssWidth` stays the layout viewport's width then.
 fn pixels_per_css(shot: &Value, pixel_width: f64) -> f64 {
-    let positive = |object: Option<&Value>, key: &str| finite(object, key).filter(|n| *n > 0.0);
-    let visual = shot.get("visualViewport");
-    let zoomed_width = positive(visual, "scale")
-        .filter(|scale| *scale != 1.0)
-        .and_then(|_| positive(visual, "width"));
-    let css_width = zoomed_width.or_else(|| positive(Some(shot), "cssWidth"));
+    let css_width = zoomed_width(shot).or_else(|| positive(Some(shot), "cssWidth"));
     css_width.map_or(1.0, |css_width| pixel_width / css_width)
 }
 
@@ -188,7 +254,8 @@ pub(super) struct Annotation {
 }
 
 impl Annotation {
-    /// None when the image cannot be read (the caller refuses; nothing un-annotated is passed off as marked).
+    /// None when the image cannot be read or the boxes cannot be placed on it (the caller refuses; nothing un-annotated or
+    /// wrongly numbered is passed off as marked).
     pub(super) fn new(shot: &Value, raw_observation: &Value) -> Option<Self> {
         let encoded = shot.get("base64").and_then(Value::as_str)?;
         let bytes = base64::engine::general_purpose::STANDARD
@@ -199,10 +266,12 @@ impl Annotation {
             .into_rgba8();
         let scale = pixels_per_css(shot, f64::from(img.width()));
         let css_width = f64::from(img.width()) / scale;
-        let css_height = finite(Some(shot), "cssHeight")
-            .filter(|height| *height > 0.0)
-            .unwrap_or(f64::from(img.height()) / scale);
+        let css_height =
+            positive(Some(shot), "cssHeight").unwrap_or(f64::from(img.height()) / scale);
         let area = shown_area(shot, raw_observation, css_width, css_height);
+        if contradicts_picture(raw_observation, area, zoomed_width(shot).is_some()) {
+            return None;
+        }
         let marks = marks_of(raw_observation, area);
         Some(Self { img, scale, marks })
     }
@@ -416,6 +485,73 @@ mod tests {
                 {"n": 2, "box": {"x": 380.0, "y": 190.0, "width": 20.0, "height": 10.0}}
             ])
         );
+    }
+
+    /// The backends say which elements are off screen from the real scroll position, so such an element gets no number
+    /// wherever its box seems to be.
+    #[test]
+    fn an_element_the_backend_calls_offscreen_gets_no_box() {
+        let shot = json!({"base64": png(400, 300), "mimeType": "image/png", "cssWidth": 400, "cssHeight": 300});
+        // An iframe's own clip can hide an element the picture's edges would let through.
+        let raw = json!({
+            "frames": [{"frameId": "f", "parentFrameId": null}, {"frameId": "g", "parentFrameId": "f"}],
+            "elements": [
+                {"frameId": "g", "role": "button", "states": ["offscreen"], "bounds": {"x": 10, "y": 20, "width": 80, "height": 30}},
+                {"frameId": "f", "role": "button", "bounds": {"x": 10, "y": 60, "width": 80, "height": 30}},
+                {"frameId": "f", "role": "button", "states": ["offscreen"], "bounds": {"x": 10, "y": 900, "width": 80, "height": 30}},
+            ]
+        });
+        assert_eq!(
+            boxes(&shot, &raw),
+            json!([{"n": 2, "box": {"x": 10.0, "y": 60.0, "width": 80.0, "height": 30.0}}])
+        );
+    }
+
+    /// Boxes counted from the top of the document and no scroll offset: a number would sit on another element. The page
+    /// is scrolled down 500 pixels in each case.
+    #[test]
+    fn boxes_that_contradict_what_is_on_screen_are_refused() {
+        let shot = json!({"base64": png(400, 300), "mimeType": "image/png", "cssWidth": 400, "cssHeight": 300});
+        let page = |scroll: Value, elements: Value| json!({"scroll": scroll, "frames": [{"frameId": "f", "parentFrameId": null}], "elements": elements});
+        let header = json!({"frameId": "f", "role": "button", "name": "Home", "states": ["offscreen"], "bounds": {"x": 10, "y": 20, "width": 80, "height": 30}});
+        let shown = json!({"frameId": "f", "role": "button", "name": "Pay", "bounds": {"x": 10, "y": 520, "width": 80, "height": 30}});
+        let below = json!({"frameId": "f", "role": "button", "name": "Help", "states": ["offscreen"], "bounds": {"x": 10, "y": 2000, "width": 80, "height": 30}});
+        for elements in [
+            json!([header, shown]),
+            json!([header]),
+            json!([shown, below]),
+        ] {
+            assert!(
+                annotate_shot(&shot, &page(json!(null), elements.clone())).is_none(),
+                "{elements}"
+            );
+        }
+        let placed = page(json!({"x": 0, "y": 500}), json!([header, shown, below]));
+        assert_eq!(
+            boxes(&shot, &placed),
+            json!([{"n": 2, "box": {"x": 10.0, "y": 20.0, "width": 80.0, "height": 30.0}}])
+        );
+        // An offset added to boxes that already count from the viewport contradicts it too.
+        let twice = json!([
+            {"frameId": "f", "role": "button", "bounds": {"x": 10, "y": 20, "width": 80, "height": 30}},
+            {"frameId": "f", "role": "button", "states": ["offscreen"], "bounds": {"x": 10, "y": 700, "width": 80, "height": 30}},
+        ]);
+        assert!(annotate_shot(&shot, &page(json!({"x": 0, "y": 500}), twice)).is_none());
+        // A scrollbar's width and rounding are no contradiction, and a backend that names nothing off screen is not judged.
+        for elements in [
+            json!([
+                {"frameId": "f", "role": "button", "states": ["offscreen"], "bounds": {"x": 386, "y": 20, "width": 80, "height": 30}},
+                {"frameId": "f", "role": "button", "bounds": {"x": 10, "y": 301, "width": 80, "height": 30}},
+                {"frameId": "f", "role": "button", "states": ["offscreen"], "bounds": {"x": 10, "y": -29, "width": 80, "height": 30}},
+                {"frameId": "f", "role": "generic", "states": ["offscreen"], "bounds": {"x": 10, "y": 20, "width": 0, "height": 0}},
+            ]),
+            json!([shown]),
+        ] {
+            assert!(
+                annotate_shot(&shot, &page(json!(null), elements.clone())).is_some(),
+                "{elements}"
+            );
+        }
     }
 
     /// A child the observation leaves out has no number to click, so it gets no box either.

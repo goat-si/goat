@@ -309,13 +309,6 @@ pub(super) fn fit_built_observation(
     let lines: Vec<&str> = built.rows.iter().map(|row| &text[row.clone()]).collect();
     let _ = truncate_observation_to_fit(obs, scroll_line.as_deref(), &lines, max_bytes);
     let shown = shown_numbers(obs);
-    if let Some(marks) = obs.get_mut("marks").and_then(Value::as_array_mut) {
-        marks.retain(|mark| {
-            mark["n"]
-                .as_u64()
-                .is_some_and(|n| shown.contains(&(n as usize)))
-        });
-    }
     let shown_text = obs["indexedText"].as_str().unwrap_or_default();
     let snapshot = &mut built.snapshot;
     if !snapshot.truncated {
@@ -334,55 +327,63 @@ pub(super) fn fit_built_observation(
 }
 
 /// Chooses the rows of a full observation that comes with an annotated picture, and returns which of the numbers in
-/// `marked` have one. When the observation is too large, the rows on the picture are kept before all others: an ordinary
-/// cut keeps the ends of the page and would leave numbers on the picture that no call can use.
+/// `marked` have one. When the observation is too large, only rows on the picture are kept: an ordinary cut keeps the
+/// ends of the page and would leave numbers on the picture that no call can use. What is kept leaves room for the
+/// marks and the picture's metadata, so nothing is cut once the numbers are drawn.
 pub(super) fn rows_for_marks(
     obs: &mut Value,
     built: &mut BuiltObservation,
     marked: &HashSet<usize>,
     max_bytes: usize,
 ) -> HashSet<usize> {
-    // Room for what joins the reply later: the picture's metadata, the site note and the list of marks.
-    const LATER_BYTES: usize = 2048;
+    const PICTURE_META_BYTES: usize = 2048;
     const MARK_BYTES: usize = 96;
-    if marked.is_empty() {
-        return HashSet::new();
+    let room = max_bytes.saturating_sub(PICTURE_META_BYTES);
+    if json_byte_len(obs) + marked.len() * MARK_BYTES <= room && !exceeds_snapshot_char_cap(obs) {
+        return marked.clone();
     }
-    let room = max_bytes.saturating_sub(LATER_BYTES + marked.len() * MARK_BYTES);
-    let scroll_line = built.snapshot.scroll_line.clone();
-    if json_byte_len(obs) > room || exceeds_snapshot_char_cap(obs) {
-        let elements = obs["elements"].as_array_mut().map(std::mem::take);
-        let all = elements.unwrap_or_default();
-        let before = all.len();
-        let (kept, rows): (Vec<Value>, Vec<_>) = all
-            .into_iter()
-            .zip(std::mem::take(&mut built.rows))
-            .filter(|(entry, _)| shown_number(entry).is_some_and(|n| marked.contains(&n)))
-            .unzip();
-        built.rows = rows;
-        let dropped = before - kept.len();
-        let lines: Vec<&str> = built
-            .rows
-            .iter()
-            .map(|row| &built.text[row.clone()])
-            .collect();
-        obs["indexedText"] = json!(under_scroll_line(scroll_line.as_deref(), &lines.join("\n")));
-        obs["elements"] = Value::Array(kept);
-        if dropped > 0 {
-            obs["truncated"] = json!(true);
-            obs["complete"] = json!(false);
-            try_record_dropped_elements(obs, dropped, usize::MAX);
+    let scroll_line = built.snapshot.scroll_line.clone().unwrap_or_default();
+    let elements = obs["elements"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut bytes = json_byte_len(obs) + json_str_bytes(&scroll_line) + OMITTED_META_HEADROOM_BYTES
+        - json_byte_len(&obs["elements"])
+        - json_str_bytes(obs["indexedText"].as_str().unwrap_or_default());
+    let mut chars = scroll_line.chars().count();
+    let mut kept = Vec::new();
+    let mut rows = Vec::new();
+    let mut numbers = HashSet::new();
+    for (entry, row) in elements.iter().zip(&built.rows) {
+        let Some(number) = shown_number(entry).filter(|n| marked.contains(n)) else {
+            continue;
+        };
+        let line = &built.text[row.clone()];
+        let row_bytes = json_byte_len(entry) + json_str_bytes(line) + 1 + MARK_BYTES;
+        let row_chars = line.chars().count() + 1;
+        if bytes + row_bytes > room || chars + row_chars > COMPRESSED_SNAPSHOT_MAX_CHARS {
+            continue;
         }
+        bytes += row_bytes;
+        chars += row_chars;
+        kept.push(entry.clone());
+        rows.push(row.clone());
+        numbers.insert(number);
     }
-    let lines: Vec<&str> = built
-        .rows
-        .iter()
-        .map(|row| &built.text[row.clone()])
-        .collect();
-    let mut trial = obs.clone();
-    let _ = truncate_observation_to_fit(&mut trial, scroll_line.as_deref(), &lines, room);
-    let mut numbers = shown_numbers(&trial);
-    numbers.retain(|n| marked.contains(n));
+    // No row on the picture fits: the observation stays as it is, to be cut like any other.
+    if numbers.is_empty() {
+        return numbers;
+    }
+    let left_out = elements.len() - kept.len();
+    let lines: Vec<&str> = rows.iter().map(|row| &built.text[row.clone()]).collect();
+    obs["indexedText"] = json!(under_scroll_line(
+        built.snapshot.scroll_line.as_deref(),
+        &lines.join("\n")
+    ));
+    obs["elements"] = Value::Array(kept);
+    built.rows = rows;
+    if left_out > 0 {
+        obs["truncated"] = json!(true);
+        obs["complete"] = json!(false);
+        try_record_dropped_elements(obs, left_out, usize::MAX);
+    }
     numbers
 }
 

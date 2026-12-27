@@ -1153,6 +1153,14 @@ async fn call_single_step(
                 prev_obs.as_ref(),
             );
             let mut obs = built.shown.take();
+            // Before the picture: an annotated one numbers only the rows that fit beside the note.
+            let obs_url = obs
+                .get("url")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            pending_site_note =
+                attach_site_note(ctx, &mut obs, ok.value.get("siteNote"), obs_url.as_deref());
             if wants_observe_screenshot {
                 let region = shot_options.region;
                 if annotate_marks && region.is_some() {
@@ -1212,8 +1220,8 @@ async fn call_single_step(
                         return (
                             refused(
                                 "invalid_image",
-                                "The capture could not be annotated; nothing un-annotated is passed off as marked.",
-                                "Take tab.annotatedScreenshot() again.",
+                                "The capture could not be annotated: the image could not be read, or the page is scrolled and its element positions do not match the picture. No picture is passed off as marked.",
+                                "Scroll to the top and take tab.annotatedScreenshot() again, or use tab.observe() with tab.screenshot().",
                             ),
                             false,
                         );
@@ -1238,13 +1246,6 @@ async fn call_single_step(
                     Err(err) => return (err, false),
                 }
             }
-            let obs_url = obs
-                .get("url")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            pending_site_note =
-                attach_site_note(ctx, &mut obs, ok.value.get("siteNote"), obs_url.as_deref());
             let max_obs_bytes = ctx.return_bytes.saturating_sub(RESULT_WRAPPER_BYTES);
             if fit_built_observation(&mut obs, &mut built, max_obs_bytes)
                 && let Some(id) = obs["observationId"].as_str()
