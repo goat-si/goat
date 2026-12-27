@@ -95,6 +95,10 @@ pub struct FfiNativeClientConfig {
     /// `open_managed_socket`. Defaults to `false` for backward compatibility.
     #[uniffi(default = false)]
     pub include_schema_binary: bool,
+    /// A `cards_reset` leaves the saved threads of its machine, unless the machine left. Only for an app that removes
+    /// the ones that did not come again with a `card_removed` of its own. Defaults to `false`: a reset clears them.
+    #[uniffi(default = false)]
+    pub keep_saved_cards_on_reset: bool,
 }
 
 /// Controls which non-ping inbound frames are forwarded to a [`ManagedSocketListener`].
@@ -275,6 +279,7 @@ pub fn default_native_client_config(conversations_db_path: String) -> FfiNativeC
         pen_transport: default_pen_transport_config(),
         direct_hints_path: None,
         include_schema_binary: false,
+        keep_saved_cards_on_reset: false,
     }
 }
 

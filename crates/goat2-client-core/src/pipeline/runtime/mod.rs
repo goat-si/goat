@@ -115,6 +115,7 @@ pub struct NativeClientRuntime {
     rust_internal_events_total: u64,
     offscreen_suppressed_events_total: u64,
     visible_deltas_queued_total: u64,
+    keeps_saved_cards_on_reset: bool,
 }
 
 impl Default for NativeClientRuntime {
@@ -135,7 +136,13 @@ impl NativeClientRuntime {
             rust_internal_events_total: 0,
             offscreen_suppressed_events_total: 0,
             visible_deltas_queued_total: 0,
+            keeps_saved_cards_on_reset: false,
         }
+    }
+
+    /// For an app that removes saved threads itself, once a host's answer and pages did not have them.
+    pub fn set_keeps_saved_cards_on_reset(&mut self, keeps: bool) {
+        self.keeps_saved_cards_on_reset = keeps;
     }
 
     pub fn active_surface(&self) -> &ClientSurface {

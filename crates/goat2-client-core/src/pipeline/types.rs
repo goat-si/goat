@@ -160,6 +160,8 @@ pub enum ParsedPipelineFrame {
     CardsReset {
         machine_id: Option<String>,
         epoch: Option<String>,
+        /// The machine left (reason `thread_missing`), so none of its cards come again.
+        has_left: bool,
         cards: Vec<ParsedShellCard>,
     },
     InboxSnapshot {
