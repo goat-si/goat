@@ -33,8 +33,7 @@ final class ThreadsBrowsePagingTests: XCTestCase {
     /// The answer in two pages: thirty threads, then the last six.
     private func fill() -> MainListFillTests.Script {
         MainListFillTests.Script([
-            MainListRead(token: 1, groupKey: "project:p1", projectID: "p1", projectPageJSON: "{}"),
-            MainListRead(token: 2, groupKey: "project:p1", projectID: "p1", projectPageJSON: "{}"),
+            MainListFillTests.read(1), MainListFillTests.read(2, before: "c1"),
         ], ends: [2])
     }
 
@@ -43,7 +42,7 @@ final class ThreadsBrowsePagingTests: XCTestCase {
     }
 
     private func connect(_ script: MainListFillTests.Script) async throws -> Host {
-        let host = try await Host.connect { client, _ in client.frames.mainListFills.makePlanner = { _ in script } }
+        let host = try await Host.connect { client, _ in client.frames.mainListFills.planner = script }
         await host.sayHello(Host.newHost)
         for frame in Self.firstAnswer() { await host.emit(frame) }
         return host
@@ -96,7 +95,7 @@ final class ThreadsBrowsePagingTests: XCTestCase {
 
     func testBeyondTheLimitTheListOffersMoreWithoutANumber() async throws {
         let script = fill()
-        script.fill = MainListFill(isComplete: false)
+        script.fill = MainListFill(isComplete: false, canLoadMore: true)
         let host = try await connect(script)
         let viewModel = makeViewModel()
         let state = await listed(viewModel, host)

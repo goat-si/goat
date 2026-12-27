@@ -46,7 +46,7 @@ final class ThreadsListWindowTests: XCTestCase {
 
     private func settledAndIdle(settled: Int, idle: Int) -> ([ThreadSummary], [String: ThreadListLifecycle]) {
         ((0..<settled).map { F.thread("s\($0)") } + (0..<idle).map { F.thread("i\($0)") },
-         Dictionary(uniqueKeysWithValues: (0..<settled).map { ("s\($0)", ThreadListLifecycle(settled: true)) }))
+         Dictionary(uniqueKeysWithValues: (0..<settled).map { ("s\($0)", ThreadListLifecycle(settled: true)) } + (0..<idle).map { ("i\($0)", F.kept) }))
     }
 
     func testTheOpenShelfHasTenRowsOfItsOwnAndEveryRowAboveItIsListed() {

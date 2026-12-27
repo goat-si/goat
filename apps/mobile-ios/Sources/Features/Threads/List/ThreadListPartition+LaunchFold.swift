@@ -628,12 +628,9 @@ extension ThreadListPartition {
         canSettle: (ThreadSummary) -> Bool
     ) -> (hidden: Set<String>, hiddenIdle: Int, idleCount: Int) {
         let position = Dictionary(order.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
-        func beyondLimit(_ threads: [ThreadSummary]) -> [String] {
-            threads.sorted { (position[$0.id] ?? .max) < (position[$1.id] ?? .max) }
-                .dropFirst(max(0, limit)).filter { !isSelected($0) }.map(\.id)
-        }
+        func beyondLimit(_ threads: [ThreadSummary]) -> [String] { threads.dropFirst(max(0, limit)).filter { !isSelected($0) }.map(\.id) }
         let idle = (unread + active).filter(isOrdinary)
-        let hiddenIdle = beyondLimit(idle.filter { !canSettle($0) })
+        let hiddenIdle = beyondLimit(idle.filter { !canSettle($0) }.sorted { (position[$0.id] ?? .max) < (position[$1.id] ?? .max) })
         let hiddenSettled = expanded ? beyondLimit(settled.filter(isOrdinary)) : []
         return (Set(hiddenIdle + hiddenSettled), hiddenIdle.count, idle.count)
     }

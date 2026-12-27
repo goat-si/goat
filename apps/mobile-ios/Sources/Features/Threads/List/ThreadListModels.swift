@@ -5,6 +5,8 @@ import Foundation
 public struct ThreadListLifecycle: Sendable, Equatable {
     /// RN `threadListV2Settled`: settled by the person or by auto-settle.
     public var settled: Bool
+    /// The person brought the thread back from Settled, so it stays above the shelf while it is idle.
+    public var isKeptActive = false
     public var snoozedUntil: Date?
     /// RN inbox `isWorking`: sent and waiting for the agent, listed on the Working shelf.
     public var isWorking: Bool
@@ -206,19 +208,21 @@ public enum ThreadListShelf: String, Sendable, CaseIterable {
         case .snoozed:
             return MobileFeatureL10n.string(.threadsShelfSnoozed, locale: locale)
         case .settled:
-            return MobileFeatureL10n.string(.threadsShelfSettled, locale: locale)
+            // Web's name (sidebar.list.threads): idle threads stand here too, which nobody settled.
+            return GoatL10n.string(.threadsTitle, locale: locale)
         }
     }
 
     /// What VoiceOver reads for the shelf's header.
-    func countLabel(_ count: Int, locale: Locale) -> String {
+    func countLabel(_ count: Int, isAtLeast: Bool = false, locale: Locale) -> String {
         switch self {
         case .working:
             count == 1 ? GoatL10n.sourceText("\(count) working thread", locale: locale) : GoatL10n.sourceText("\(count) working threads", locale: locale)
         case .snoozed:
             count == 1 ? GoatL10n.sourceText("\(count) snoozed thread", locale: locale) : GoatL10n.sourceText("\(count) snoozed threads", locale: locale)
         case .settled:
-            count == 1 ? GoatL10n.sourceText("\(count) settled thread", locale: locale) : GoatL10n.sourceText("\(count) settled threads", locale: locale)
+            count == 1 && !isAtLeast ? GoatL10n.sourceText("\(count) thread", locale: locale)
+                : GoatL10n.sourceText("\("\(count)\(isAtLeast ? "+" : "")") threads", locale: locale)
         }
     }
 
@@ -229,7 +233,7 @@ public enum ThreadListShelf: String, Sendable, CaseIterable {
         case .snoozed:
             expanded ? GoatL10n.sourceText("Collapses the snoozed threads.", locale: locale) : GoatL10n.sourceText("Expands the snoozed threads.", locale: locale)
         case .settled:
-            expanded ? GoatL10n.sourceText("Collapses the settled threads.", locale: locale) : GoatL10n.sourceText("Expands the settled threads.", locale: locale)
+            expanded ? GoatL10n.sourceText("Collapses the threads.", locale: locale) : GoatL10n.sourceText("Expands the threads.", locale: locale)
         }
     }
 }

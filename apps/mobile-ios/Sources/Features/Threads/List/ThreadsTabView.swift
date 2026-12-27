@@ -413,7 +413,9 @@ public struct ThreadsTabView: View {
         default: return (0, false)
         }
         let end = items.firstIndex { if case .shelfHeader = $0 { return true } else { return false } } ?? items.endIndex
-        return (end, hasPending)
+        // The shelf below already has that name.
+        let hasThreadsShelf = items.contains { if case .shelfHeader(.settled, _, _) = $0 { return true } else { return false } }
+        return (end, hasPending && !hasThreadsShelf)
     }
 
     @ViewBuilder

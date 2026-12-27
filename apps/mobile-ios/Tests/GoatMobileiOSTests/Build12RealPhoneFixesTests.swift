@@ -780,7 +780,7 @@ final class Build12RealPhoneFixesTests: XCTestCase {
             ["thr-active-with-approval-sub"],
             "Only the parent whose card counts a local subagent waiting for approval should lift into Priority"
         )
-        XCTAssertEqual(layout.settledCount, 1, "고트2 메인스레드 must land in the collapsed Settled shelf")
+        XCTAssertEqual(layout.settledCount, 2, "고트2 메인스레드 and the idle parent nobody settled must land in the collapsed shelf")
     }
 
     // MARK: - Bug C.4: Launch-group child dots use filled circles with RN colors (no hollow outline rings)

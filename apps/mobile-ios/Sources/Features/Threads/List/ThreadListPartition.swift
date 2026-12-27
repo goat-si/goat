@@ -135,7 +135,10 @@ public enum ThreadListPartition {
             if input.preferences.workingShelfEnabled && life.isWorking {
                 return .working
             }
-            return .active
+            // Web placeRoot (sidebarPartitionCache.ts): an idle thread that nobody kept active stands under Settled. Only the
+            // section says so. Holds and launch folds go on with the stored state.
+            let isIdle = ![.working, .waiting].contains(thread.status) && !life.isWorking && !life.isWaiting && !life.hasQueuedSend
+            return current.caps.contains(.settlement) && isIdle && !life.isKeptActive ? .settled : .active
         }
 
         let hasAnyThreads = live.contains { !$0.isHiddenLineageChild } || !runningBotThreads.isEmpty
@@ -228,6 +231,8 @@ public enum ThreadListPartition {
             let right = lifecycle.lifecycle(for: rhs.element.id).snoozedUntil ?? .distantFuture
             return (left, lhs.offset) < (right, rhs.offset)
         }.map(\.element)
+
+        settled = Self.ordered(settled, by: input.preferences.sort)
 
         // A selected folded child keeps its outermost root visible in shelves & paging windows.
         let routeAncestors = ancestorIDs(of: input.selectedThreadID, parentByChildID: fold.parentByChildID)
@@ -324,7 +329,8 @@ public enum ThreadListPartition {
                 moveIndex: index, moveCount: windowActive.count, into: &activeItems
             )
         }
-        if (!pinned.isEmpty || !windowPriority.isEmpty) && !activeItems.isEmpty {
+        // The shelf below is called Threads, as on the web, where the rows above it have no title.
+        if (!pinned.isEmpty || !windowPriority.isEmpty) && !activeItems.isEmpty && settled.isEmpty {
             items.append(.threadsDivider)
         }
         items += activeItems

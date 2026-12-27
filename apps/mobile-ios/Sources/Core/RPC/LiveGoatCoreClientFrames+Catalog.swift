@@ -574,6 +574,16 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         }
     }
 
+    /// The linked machines that a host reaches now.
+    func reachableNodeIDs(behind transportEnvironmentID: String) -> [String] {
+        lock.withLock {
+            let locals = localNodeIDsByTransport[transportEnvironmentID] ?? []
+            return (fleetPeersByTransport[transportEnvironmentID] ?? [:]).values.filter {
+                $0.isOnline && $0.isEnabled && !$0.isHidden && $0.nodeID != transportEnvironmentID && !locals.contains($0.nodeID)
+            }.map(\.nodeID)
+        }
+    }
+
     func fleetPeer(nodeID: String, connectedTransports: Set<String>? = nil) -> LiveFleetPeerRecord? {
         lock.withLock {
             var best: LiveFleetPeerRecord?

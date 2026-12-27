@@ -92,6 +92,8 @@ public struct ThreadListShelfPreferences: Sendable, Equatable, Codable {
     public var workingShelfExpanded: Bool = false
     public var snoozedShelfExpanded: Bool = false
     public var settledShelfExpanded: Bool = false
+    /// Orders Settled.
+    public var sort = ThreadListSort.lastActivity
 
     public init(
         workingShelfEnabled: Bool = true,

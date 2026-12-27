@@ -33,11 +33,11 @@ extension LiveGoatCoreClientFrames {
         ) else { return false }
         defer { groupsAndJobs.onAnswerComplete?(environmentID, answered, complete) }
         let held = lock.withLock { Array((cardsByEnv[environmentID] ?? [:]).keys) }
-        let keepsMainRows = mainListFills.isFilling(environmentID)
+        let keepsMainRows = mainListFills.planner != nil && fleetPages.supportsZeroIdle(for: environmentID)
         let gone = held.filter { id in
             guard !answered.contains(id) else { return false }
             // Page reads follow, and say whether a quiet row of the main list is still there.
-            if keepsMainRows, lock.withLock({ (cardsByEnv[environmentID]?[id]?.summary).map(Self.isQuietMainRow) }) == true { return false }
+            if keepsMainRows, let thread = lock.withLock({ cardsByEnv[environmentID]?[id]?.summary }), isQuietMainRow(thread) { return false }
             let machineID = HostScopedThreadID.environmentID(from: id) ?? environmentID
             guard complete.contains(machineID) else { return false }
             return shouldNotifyCardThreadChanged?(machineID, HostScopedThreadID.rawThreadID(from: id)) != true

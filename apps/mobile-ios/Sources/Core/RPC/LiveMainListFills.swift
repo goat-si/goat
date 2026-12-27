@@ -1,0 +1,111 @@
+import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
+
+/// The groups of the main list as the planner gets them, and whether that is every one.
+struct MainListGroups: Sendable {
+    var fill: [FfiFillGroup] = []
+    var rows: [FfiFillGroupId: FfiMainGroup] = [:]
+    /// Machines that reported every group, by the ids the phone uses.
+    var whole: Set<String> = []
+    var hasEveryRow = true
+}
+
+/// The one planner of the list, over all paired hosts, and the sockets it fills through. The rules are in the core.
+final class LiveMainListFills: @unchecked Sendable {
+    let reads = LiveMainListReads()
+    private let lock = NSLock()
+    /// One update of the planner's groups after the other, so older ones never replace newer ones.
+    private let updateLock = NSLock()
+    private var _planner: (any FillPlannerHandleProtocol)?
+    private var sockets: [String: String] = [:]
+    private var groups = MainListGroups()
+    private var _showsBots = false
+
+    init() {
+        #if canImport(GoatClientCore)
+        _planner = FillPlannerHandle()
+        #endif
+    }
+
+    /// Nil only in a test on a Mac, where the core is not linked.
+    var planner: (any FillPlannerHandleProtocol)? {
+        get { lock.withLock { _planner } }
+        set { lock.withLock { _planner = newValue } }
+    }
+
+    /// The setting that lists the threads of bots.
+    var showsBots: Bool {
+        get { lock.withLock { _showsBots } }
+        set { lock.withLock { _showsBots = newValue } }
+    }
+
+    func socketID(for environmentID: String) -> String? { lock.withLock { sockets[environmentID] } }
+    func group(_ id: FfiFillGroupId) -> FfiMainGroup? { lock.withLock { groups.rows[id] } }
+
+    func update(_ make: () -> MainListGroups) {
+        updateLock.withLock {
+            let next = make()
+            lock.withLock { groups = next }
+            planner?.setGroups(groups: next.fill, hasEveryRow: next.hasEveryRow)
+        }
+    }
+
+    /// True once for each socket: its first answer is complete, and its groups are read again.
+    func open(environmentID: String, socketID: String) -> Bool {
+        guard !socketID.isEmpty, let planner, lock.withLock({
+            guard sockets[environmentID] != socketID else { return false }
+            sockets[environmentID] = socketID
+            return true
+        }) else { return false }
+        reads.forget { $0.hostId == environmentID }
+        planner.restartHost(hostId: environmentID)
+        return true
+    }
+
+    /// The rows stay. The next connection, or the next answer after a reset, reads every group again.
+    func stop(environmentID: String) {
+        lock.withLock { _ = sockets.removeValue(forKey: environmentID) }
+        // First, so that the reads that end now do not count as failed.
+        planner?.restartHost(hostId: environmentID)
+        reads.disconnect(environmentID: environmentID)
+    }
+
+    /// For a reset of one linked machine.
+    func restart(environmentID: String, nodeID: String) {
+        reads.forget { $0.hostId == environmentID && $0.nodeId == nodeID }
+        planner?.restartMachine(hostId: environmentID, nodeId: nodeID)
+    }
+
+    /// How much is here, of one machine or of all.
+    func state(machineID: String?) -> MainListFill {
+        let (groups, isUsed) = lock.withLock { (self.groups, !sockets.isEmpty) }
+        guard let planner, isUsed || !groups.fill.isEmpty else { return MainListFill() }
+        let whole = planner.status()
+        guard let machineID else {
+            return MainListFill(isComplete: whole.isComplete, isLoading: whole.isLoading, hasFailed: whole.hasFailed, canLoadMore: whole.canLoadMore, isUsed: true)
+        }
+        let states = groupStates(of: machineID, in: groups, planner: planner)
+        let isOpen = states.contains { $0.state == .open }
+        let isLoading = states.contains { $0.state == .reading } || (isOpen && whole.isLoading)
+        let isStale = groups.fill.contains { $0.machineId == machineID && $0.isStale }
+        return MainListFill(
+            isComplete: groups.whole.contains(machineID) && !isStale && states.allSatisfy { $0.state == .done },
+            isLoading: isLoading, hasFailed: states.contains { $0.state == .failed }, canLoadMore: isOpen && !isLoading && !isStale, isUsed: true
+        )
+    }
+
+    /// The next page of the group with the newest unread threads, or of one machine's groups.
+    func loadMore(machineID: String?) {
+        guard let planner else { return }
+        guard let machineID else { return planner.loadMore(only: []) }
+        let open = groupStates(of: machineID, in: lock.withLock { groups }, planner: planner).filter { $0.state == .open }.map(\.id)
+        if !open.isEmpty { planner.loadMore(only: open) }
+    }
+
+    private func groupStates(of machineID: String, in groups: MainListGroups, planner: any FillPlannerHandleProtocol) -> [FfiFillGroupState] {
+        let ids = Set(groups.fill.filter { $0.machineId == machineID }.map(\.id))
+        return planner.groupStates().filter { ids.contains($0.id) }
+    }
+}

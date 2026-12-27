@@ -37,7 +37,7 @@ final class ThreadsRowOperateScopeTests: XCTestCase {
                        F.thread("idle", project: "web")]
         var input = ThreadListPartitionInput(threads: threads)
         input.lifecycle = F.snapshot(["input": ThreadListLifecycle(needsInput: true),
-                                      "queued": ThreadListLifecycle(hasQueuedSend: true)])
+                                      "queued": ThreadListLifecycle(hasQueuedSend: true), "mine": F.kept, "idle": F.kept])
         input.projectName = "goat"
         input.now = F.now
         XCTAssertEqual(ThreadListPartition.build(input).items.map(\.id),

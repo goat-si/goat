@@ -93,7 +93,7 @@ extension ThreadsViewModel {
     public var pageRequestKey: String {
         // RN's request key carries the whole scope, project refs included (`useRustShellQueries.ts:350-363`).
         let scope = pagerScope
-        return "\(scope.machineID ?? "*")|\(scope.projectKey ?? "*")|\(scope.query)|\(pageLimit)|\(pager.extra)|"
+        return "\(scope.machineID ?? "*")|\(scope.projectKey ?? "*")|\(scope.query)|\(pageLimit)|\(pager.extra)|\(mainListFill.isUsed)|"
             + "\(reloadToken)|\(hostRevision)"
     }
 
@@ -192,7 +192,7 @@ extension ThreadsViewModel {
 
     private func reloadPage(fetch: ThreadListPager.Fetch) async {
         let requestedKey = pageRequestKey
-        let didCommit = await pager.load(scope: pagerScope, pageLimit: pageLimit, fetch: fetch)
+        let didCommit = await pager.load(scope: pagerScope, pageLimit: pageLimit, isWhole: mainListFill.isUsed, fetch: fetch)
         if didCommit,
            !Task.isCancelled,
            !pager.failed,
@@ -635,10 +635,12 @@ extension ThreadsViewModel {
         let canPage = expanded || layout.idleCount > 0 || layout.settledCount == 0 || unloaded > 0 || unknownMore
         let hidden = layout.hiddenIdleCount + (expanded ? layout.hiddenSettledCount : 0) + unloaded
         // What is here comes first. The rest of the main list is still on its way, did not come, or waits for a tap.
-        let waits = hidden == 0 && !mainListFill.isComplete
+        // Behind the closed shelf only a failure says so. Its number already has the plus sign.
+        let isInView = expanded || layout.settledCount == 0
+        let waits = hidden == 0 && (mainListFill.hasFailed || (isInView && (mainListFill.isLoading || mainListFill.canLoadMore)))
         let offersMore = (canPage && (hidden > 0 || unknownMore || pageLoading || failed)) || waits
         guard offersMore || showLessAvailable else { return nil }
-        return ThreadListPaging(
+        var paging = ThreadListPaging(
             hidden: hidden,
             loading: pageLoading || (waits && mainListFill.isLoading),
             failed: failed || (waits && mainListFill.hasFailed),
@@ -646,6 +648,8 @@ extension ThreadsViewModel {
             offersMore: offersMore,
             hasUnknownMore: unknownMore || waits
         )
+        if expanded, layout.settledCount > 0 { (paging.step, paging.isAtLeast) = (ThreadListPartition.pageCount, !mainListFill.isComplete) }
+        return paging
     }
 
     /// RN `more`: a failed page is asked for again; otherwise 20 more window rows and 50 more host rows. Search asks

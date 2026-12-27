@@ -7,29 +7,61 @@ import XCTest
 final class MainListFillTests: XCTestCase {
     private typealias Host = LaunchedHost
 
-    /// Hands out the given reads, one for each call of `nextReads`.
-    final class Script: MainListFillPlanner, @unchecked Sendable {
+    /// Hands out the given reads, one for each call of nextReads, once their group can be read. The core's own planner runs in
+    /// MainListFillCoreTests, in the Simulator.
+    final class Script: FillPlannerHandleProtocol, @unchecked Sendable {
         private let lock = NSLock()
-        private let reads: [MainListRead]
-        private var queue: [MainListRead] = [], ends: Set<UInt64>, fails: [UInt64] = [], begins = 0
+        private let reads: [FfiFillRead], ends: Set<UInt64>
+        private var queue: [FfiFillRead], failures: [UInt64] = [], restarts: [String] = [], groups: [FfiFillGroup] = [], isWhole = false
+        private var pages: [UInt64: (ids: [String], cursor: String?, oldestMs: Int64?)] = [:]
         var fill = MainListFill()
 
-        init(_ reads: [MainListRead], ends: Set<UInt64>) { (self.reads, self.ends) = (reads, ends) }
-        var began: Int { lock.withLock { begins } }
-        var failed: [UInt64] { lock.withLock { fails } }
-        func begin() { lock.withLock { begins += 1; queue = reads } }
-        func nextReads() -> [MainListRead] { lock.withLock { queue.isEmpty ? [] : [queue.removeFirst()] } }
-        func finish(_ token: UInt64, cardPageJSON: String) -> Bool { lock.withLock { ends.contains(token) } }
-        func fail(_ token: UInt64) { lock.withLock { fails.append(token) } }
+        init(_ reads: [FfiFillRead], ends: Set<UInt64>) { (self.reads, self.ends, self.queue) = (reads, ends, reads) }
+        var failed: [UInt64] { lock.withLock { failures } }
+        var restarted: [String] { lock.withLock { restarts } }
+        var given: [FfiFillGroup] { lock.withLock { groups } }
+        var hasEveryRow: Bool { lock.withLock { isWhole } }
+        func page(_ token: UInt64) -> (ids: [String], cursor: String?, oldestMs: Int64?)? { lock.withLock { pages[token] } }
+
+        func setGroups(groups: [FfiFillGroup], hasEveryRow: Bool) { lock.withLock { (self.groups, isWhole) = (groups, hasEveryRow) } }
+        func restartHost(hostId: String) { lock.withLock { restarts.append(hostId); queue = reads } }
+        func restartMachine(hostId: String, nodeId: String?) { lock.withLock { restarts.append("\(hostId)/\(nodeId ?? "")"); queue = reads } }
+        func nextReads() -> [FfiFillRead] {
+            lock.withLock {
+                guard let next = queue.first, groups.contains(where: { $0.id == next.id && !$0.isStale }) else { return [] }
+                return [queue.removeFirst()]
+            }
+        }
+        func finishRead(token: UInt64, threadIds: [String], nextCursor: String?, oldestMs: Int64?) -> FfiFilledGroup? {
+            lock.withLock {
+                pages[token] = (threadIds, nextCursor, oldestMs)
+                return ends.contains(token) ? reads.first { $0.token == token }.map { FfiFilledGroup(id: $0.id, threadIds: threadIds) } : nil
+            }
+        }
+        func failRead(token: UInt64) { lock.withLock { failures.append(token) } }
+        func loadMore(only: [FfiFillGroupId]) { lock.withLock { queue = reads } }
         func retry() { lock.withLock { queue = reads } }
-        func more() { lock.withLock { queue = reads } }
-        func state(nodeID: String?, isWholeHost: Bool) -> MainListFill { fill }
+        func status() -> FfiFillStatus {
+            FfiFillStatus(isComplete: fill.isComplete, isLoading: fill.isLoading, hasFailed: fill.hasFailed, canLoadMore: fill.canLoadMore)
+        }
+        func groupStates() -> [FfiFillGroupState] { [] }
     }
 
-    private func read(_ token: UInt64, project: String = "p1", before: String? = nil) -> MainListRead {
-        MainListRead(token: token, groupKey: "project:\(project)", projectID: project,
-                     projectPageJSON: "{\"kind\":\"group\",\"groupKey\":\"project:\(project)\",\"limit\":100,\"before\":\(before.map { "\"\($0)\"" } ?? "null")}")
+    static func read(_ token: UInt64, group: String = "project:p1", before: String? = nil) -> FfiFillRead {
+        FfiFillRead(token: token, id: FfiFillGroupId(hostId: LaunchedHost.env, nodeId: nil, groupKey: group),
+                    projectPageJson: "{\"kind\":\"group\",\"groupKey\":\"\(group)\",\"limit\":100,\"before\":\(before.map { "\"\($0)\"" } ?? "null")}")
     }
+
+    /// The host's rows. Each one names its kind and its threads.
+    static func rollups(_ rows: [[String: Any]], groupCount: Int? = nil) -> [String: Any] {
+        let zero: [String: Any] = ["running": 0, "needsYou": 0, "failedUnread": 0, "unread": 0, "latestActivityAt": "2026-12-24T08:00:00Z", "latestSeq": 40]
+        return ["type": "group_rollups", "subId": "cards", "epoch": "e1", "seq": 1, "reset": true, "groupCount": groupCount ?? rows.count,
+                "totals": ["total": 0, "running": 0, "needsYou": 0, "failedUnread": 0, "unread": 0], "rows": rows.map { zero.merging($0) { $1 } }]
+    }
+
+    static func project(_ id: String, total: Int) -> [String: Any] { ["groupKey": "project:\(id)", "kind": "project", "projectId": id, "total": total] }
+
+    private func read(_ token: UInt64, before: String? = nil) -> FfiFillRead { Self.read(token, before: before) }
 
     private func card(_ id: String, running: Bool = false, title: String? = nil, pinned: Bool = false) -> [String: Any] {
         var card = Host.card(id, running: running).merging(["projectId": "p1"]) { $1 }
@@ -39,13 +71,14 @@ final class MainListFillTests: XCTestCase {
     }
 
     private func connect(_ script: Script) async throws -> Host {
-        let host = try await Host.connect { client, _ in client.frames.mainListFills.makePlanner = { _ in script } }
+        let host = try await Host.connect { client, _ in client.frames.mainListFills.planner = script }
         await host.sayHello(Host.newHost)
         return host
     }
 
     private func answer(_ host: Host, _ cards: [[String: Any]]) async {
         await host.emit(["type": "cards_changed", "subId": "cards", "cards": cards])
+        await host.emit(Self.rollups([Self.project("p1", total: 40)]))
         await host.emit(["type": "cards_caught_up", "subId": "cards"])
     }
 
@@ -60,6 +93,7 @@ final class MainListFillTests: XCTestCase {
     func testTheFillStartsAfterTheAnswerAndItsThreadsAreListed() async throws {
         let host = try await connect(Script([read(1), read(2, before: "c1")], ends: [2]))
         await host.emit(["type": "cards_changed", "subId": "cards", "cards": [card("active", running: true)]])
+        await host.emit(Self.rollups([Self.project("p1", total: 37)]))
         XCTAssertTrue(requests(host).isEmpty, "the first answer goes first")
         await host.emit(["type": "cards_caught_up", "subId": "cards"])
         let first = try XCTUnwrap(requests(host).first)
@@ -74,12 +108,83 @@ final class MainListFillTests: XCTestCase {
         XCTAssertEqual(host.frames("unsubscribe").count, 2)
     }
 
+    func testThePlannerGetsTheHostsRowsAndTheEndOfEachPage() async throws {
+        let script = Script([read(1)], ends: [])
+        let host = try await connect(script)
+        await host.emit(["type": "cards_changed", "subId": "cards", "cards": [card("active", running: true)]])
+        await host.emit(Self.rollups([
+            Self.project("p1", total: 3), ["groupKey": "other", "kind": "other", "total": 2], ["groupKey": "bot:b", "kind": "bot", "botId": "b", "total": 9],
+            ["groupKey": "thread:gone", "kind": "thread", "ownerThreadId": "gone", "ownerMissing": true, "total": 155],
+            ["groupKey": "thread:here", "kind": "thread", "ownerThreadId": "here", "total": 1800],
+        ]))
+        XCTAssertTrue(script.given.allSatisfy(\.isStale), "nothing is read before the first answer is complete")
+        await host.emit(["type": "cards_caught_up", "subId": "cards"])
+        XCTAssertEqual(Set(script.given.map(\.id.groupKey)), ["project:p1", "other", "thread:gone"], "threads under a coordinator stay with its sheet")
+        XCTAssertEqual(script.given.filter(\.isOwnerMissing).map(\.total), [155])
+        XCTAssertFalse(script.given.contains(where: \.isStale))
+        XCTAssertTrue(script.hasEveryRow)
+
+        host.client.showBotThreadsInMainList(true)
+        XCTAssertTrue(script.given.contains { $0.id.groupKey == "bot:b" }, "bots only with their setting")
+
+        try await host.answer(XCTUnwrap(requests(host).first), cards: [
+            card("a").merging(["updatedAt": "2026-12-24T07:00:00Z"]) { $1 }, card("b").merging(["updatedAt": "2026-12-23T07:00:00Z"]) { $1 },
+        ], before: "c1", remaining: 1)
+        let page = try XCTUnwrap(script.page(1))
+        XCTAssertEqual(page.ids, ["a", "b"])
+        XCTAssertEqual(page.cursor, "c1")
+        XCTAssertEqual(page.oldestMs, LiveGoatCoreClientFrames.parseRFC3339Ms("2026-12-23T07:00:00Z"))
+    }
+
+    func testAHostThatCutItsRowsOffIsNotWhole() async throws {
+        let script = Script([], ends: [])
+        let host = try await connect(script)
+        await host.emit(Self.rollups([Self.project("p1", total: 3)], groupCount: 596))
+        await host.emit(["type": "cards_caught_up", "subId": "cards"])
+        XCTAssertFalse(script.hasEveryRow)
+    }
+
+    /// A coordinator is archived while the phone is connected. Its threads get rows, but not its delegated task.
+    func testThreadsOfAnArchivedCoordinatorGetRowsOfTheirOwn() async throws {
+        let ownerGone = Self.read(1, group: "thread:boss")
+        let host = try await connect(Script([ownerGone], ends: [1]))
+        func group(missing: Bool) -> [String: Any] {
+            Self.rollups([["groupKey": "thread:boss", "kind": "thread", "ownerThreadId": "boss", "ownerMissing": missing, "total": 156]])
+        }
+        await host.emit(["type": "cards_changed", "subId": "cards", "cards": [card("boss"), Host.card("first", launcher: "boss")]])
+        await host.emit(group(missing: false))
+        await host.emit(["type": "cards_caught_up", "subId": "cards"])
+        func roots() -> Set<String> {
+            Set(host.client.frames.liveThreads().filter { $0.isTopLevelRoot && !$0.isArchived }.map { HostScopedThreadID.rawThreadID(from: $0.id) })
+        }
+        XCTAssertEqual(roots(), ["boss"])
+        XCTAssertTrue(requests(host).isEmpty)
+
+        await host.emit(["type": "card_changed", "subId": "cards", "card": card("boss").merging(["archivedAt": "2026-12-24T09:00:00Z", "appliedSeq": 6]) { $1 }])
+        await host.emit(group(missing: true))
+        XCTAssertEqual(roots(), ["first"])
+        var task = Host.card("task", launcher: "boss")
+        task["launchedBy"] = ["kind": "launch", "threadId": "boss", "via": "delegate_task"]
+        try await host.answer(XCTUnwrap(requests(host).first), cards: (0..<154).map { Host.card("child-\($0)", launcher: "boss") } + [Host.card("first", launcher: "boss"), task], before: nil, remaining: 0)
+        XCTAssertEqual(roots().count, 155 + (roots().contains("task") ? 1 : 0))
+        XCTAssertFalse(roots().contains("task"), "a delegated task has no row")
+    }
+
+    func testAResetOfOneMachineLeavesTheOthersAlone() async throws {
+        let script = Script([read(1)], ends: [1])
+        let host = try await connect(script)
+        await answer(host, [])
+        await host.emit(["type": "cards_reset", "subId": "cards", "machine": ["nodeId": "other-node"]])
+        XCTAssertEqual(script.restarted, [Host.env, "\(Host.env)/other-node"])
+        XCTAssertEqual(script.failed, [], "the open page of this machine goes on")
+    }
+
     func testAnAnswerThatEndsTwiceFillsOnce() async throws {
         let script = Script([read(1)], ends: [1])
         let host = try await connect(script)
         await answer(host, [])
         await host.emit(["type": "cards_caught_up", "subId": "cards"])
-        XCTAssertEqual(script.began, 1)
+        XCTAssertEqual(script.restarted, [Host.env])
         XCTAssertEqual(requests(host).count, 1)
     }
 
@@ -126,10 +231,11 @@ final class MainListFillTests: XCTestCase {
 
     func testAnOlderHostIsNotFilled() async throws {
         let script = Script([read(1)], ends: [1])
-        let host = try await Host.connect { client, _ in client.frames.mainListFills.makePlanner = { _ in script } }
+        let host = try await Host.connect { client, _ in client.frames.mainListFills.planner = script }
         await host.sayHello(["launch_pages/1"])
         await answer(host, [card("one")])
-        XCTAssertEqual(script.began, 0)
+        XCTAssertEqual(script.restarted, [])
+        XCTAssertFalse(host.client.mainListFill(machineID: nil).isUsed)
         XCTAssertTrue(requests(host).isEmpty)
     }
 }

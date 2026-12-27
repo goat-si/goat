@@ -7,6 +7,7 @@ protocol MainListFillClient: Sendable {
     func retryMainListFill()
     /// Beyond the limit of the background fill a person asks for the next threads.
     func loadMoreOfMainList(machineID: String?)
+    func showBotThreadsInMainList(_ shows: Bool)
 }
 
 extension LiveGoatCoreClient: MainListFillClient {}
@@ -14,7 +15,9 @@ extension LiveGoatCoreClient: MainListFillClient {}
 extension ThreadsViewModel {
     /// Runs when the workspace or the chosen machine changed.
     func syncMainListFill(client: any GoatCoreClientProtocol) {
-        let fill = ReadyClient.find(client, as: (any MainListFillClient).self)?.mainListFill(machineID: selectedMachineID) ?? MainListFill()
+        let filling = ReadyClient.find(client, as: (any MainListFillClient).self)
+        filling?.showBotThreadsInMainList(appPreferences.document.resolvedShowGoatBotThreads)
+        let fill = filling?.mainListFill(machineID: selectedMachineID) ?? MainListFill()
         if fill != mainListFill { mainListFill = fill }
     }
 
@@ -22,7 +25,7 @@ extension ThreadsViewModel {
     func showMore(client: any GoatCoreClientProtocol) {
         guard !isSearchPresented || searchQuery.isEmpty, let filling = ReadyClient.find(client, as: (any MainListFillClient).self) else { return showMore() }
         if mainListFill.hasFailed { filling.retryMainListFill() }
-        else if !mainListFill.isComplete, !mainListFill.isLoading { filling.loadMoreOfMainList(machineID: selectedMachineID) }
+        else if mainListFill.canLoadMore { filling.loadMoreOfMainList(machineID: selectedMachineID) }
         syncMainListFill(client: client)
         showMore()
     }

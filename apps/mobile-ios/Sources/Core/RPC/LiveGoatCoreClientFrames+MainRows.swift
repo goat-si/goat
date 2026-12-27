@@ -1,35 +1,80 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// The rows of the main list that page reads keep up to date.
 extension LiveGoatCoreClientFrames {
-    /// Threads under no other one that wait for nobody. The page reads bring them, so a first answer without them says nothing.
-    static func isQuietMainRow(_ thread: ThreadSummary) -> Bool {
-        thread.isTopLevelRoot && !thread.isArchived && thread.botSession != true && thread.botID == nil && thread.sideChatOfThreadID == nil
-            && ![.approval, .input, .working, .waiting].contains(thread.status)
+    /// Threads with a row of their own that wait for nobody. The page reads bring them, so a first answer without them says nothing.
+    func isQuietMainRow(_ thread: ThreadSummary) -> Bool {
+        let isBots = thread.botSession == true || thread.botID != nil
+        return groupsAndJobs.markingOwnerGone(thread).isTopLevelRoot && !thread.isArchived && thread.sideChatOfThreadID == nil
+            && (!isBots || mainListFills.showsBots) && ![.approval, .input, .working, .waiting].contains(thread.status)
     }
 
     /// The rows that the phone holds of one group.
-    func heldMainRows(environmentID: String, machineID: String, projectID: String?) -> Set<String> {
-        lock.withLock {
-            Set((cardsByEnv[environmentID] ?? [:]).filter { _, entry in
-                let thread = entry.summary
-                return thread.machineID == machineID && Self.isQuietMainRow(thread) && (projectID ?? "") == thread.projectID
-            }.keys)
-        }
+    func heldMainRows(environmentID: String, machineID: String, group: FfiMainGroup) -> Set<String> {
+        let held = lock.withLock { Array((cardsByEnv[environmentID] ?? [:]).mapValues(\.summary)) }
+        return Set(held.filter { _, thread in
+            guard thread.machineID == machineID, isQuietMainRow(thread) else { return false }
+            let isBots = thread.botSession == true || thread.botID != nil
+            let ownerID = groupsAndJobs.markingOwnerGone(thread).isOwnerGone ? LiveGroupsAndJobsStore.ownerThreadID(of: thread) : nil
+            switch group.kind {
+            case .ownerMissing: return ownerID == group.ownerThreadId
+            case .bot: return ownerID == nil && isBots && thread.botID == group.botId
+            case .project, .other: return ownerID == nil && !isBots && thread.projectID == group.projectId ?? ""
+            }
+        }.map(\.key))
     }
 
-    /// Removes rows that their group no longer has, except a pinned, running or open one. True when a row went.
+    /// Removes rows that their group no longer has, except a pinned, running or open one. The ones that went.
     func dropMainRows(_ missing: Set<String>, environmentID: String) -> Set<String> {
-        let gone = lock.withLock {
-            missing.filter { id in
-                guard let thread = cardsByEnv[environmentID]?[id]?.summary else { return false }
-                return Self.isQuietMainRow(thread) && !thread.isPinned
-            }
-        }.filter { id in
-            shouldNotifyCardThreadChanged?(HostScopedThreadID.environmentID(from: id) ?? environmentID, HostScopedThreadID.rawThreadID(from: id)) != true
-        }
+        let held = lock.withLock { missing.compactMap { id in (cardsByEnv[environmentID]?[id]?.summary).map { (id, $0) } } }
+        let gone = held.filter { id, thread in
+            isQuietMainRow(thread) && !thread.isPinned && shouldNotifyCardThreadChanged?(
+                HostScopedThreadID.environmentID(from: id) ?? environmentID, HostScopedThreadID.rawThreadID(from: id)
+            ) != true
+        }.map(\.0)
         guard !gone.isEmpty else { return [] }
-        removeHeldCards(Array(gone), environmentID: environmentID)
-        return gone
+        removeHeldCards(gone, environmentID: environmentID)
+        return Set(gone)
+    }
+
+    /// Every group of the main list, of the hosts that send only their active threads first. A machine that is paired and also
+    /// linked reports twice. The planner reads its first report, so its own comes first, and one that is away last.
+    func mainListGroups(hosts: [String], homeID: String?) -> MainListGroups {
+        var result = MainListGroups(), needed = Set<String>()
+        var reports: [(rank: Int, hostID: String, machineID: String, isStale: Bool, groups: FfiMainGroups)] = []
+        for hostID in hosts {
+            // An older host answers with its whole list, and one that said nothing yet may miss some.
+            guard fleetPages.supportsZeroIdle(for: hostID) else {
+                if !fleetPages.hasNegotiatedHello(for: hostID) { result.hasEveryRow = false }
+                continue
+            }
+            needed.insert(hostID)
+            // Only the home host sends the threads of the machines behind it.
+            if homeID == nil || homeID == hostID {
+                needed.formUnion(catalog.reachableNodeIDs(behind: hostID).map { catalog.transportEnvironmentID(forLocalNodeID: $0) ?? $0 })
+            }
+            let isReady = mainListFills.socketID(for: hostID) != nil
+            for groups in groupsAndJobs.mainGroups(environmentID: hostID) where groups.isKnown {
+                let isStale = groups.isStale || !isReady
+                let machineID = groups.nodeId.map { catalog.transportEnvironmentID(forLocalNodeID: $0) ?? $0 } ?? hostID
+                reports.append(((isStale ? 2 : 0) + (groups.nodeId == nil ? 0 : 1), hostID, machineID, isStale, groups))
+            }
+        }
+        for report in reports.enumerated().sorted(by: { ($0.element.rank, $0.offset) < ($1.element.rank, $1.offset) }).map(\.element) {
+            if report.groups.hasEveryGroup, !report.isStale { result.whole.insert(report.machineID) }
+            for group in report.groups.groups where group.kind != .bot || mainListFills.showsBots {
+                let id = FfiFillGroupId(hostId: report.hostID, nodeId: report.groups.nodeId, groupKey: group.groupKey)
+                result.rows[id] = group
+                result.fill.append(FfiFillGroup(
+                    id: id, machineId: report.machineID, total: group.counts.total, latestActivityMs: group.latestActivityMs,
+                    isOwnerMissing: group.kind == .ownerMissing, isStale: report.isStale
+                ))
+            }
+        }
+        result.hasEveryRow = result.hasEveryRow && needed.isSubset(of: result.whole)
+        return result
     }
 }

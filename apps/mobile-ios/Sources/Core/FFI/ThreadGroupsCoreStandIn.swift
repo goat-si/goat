@@ -112,7 +112,8 @@ extension KeyedDecodingContainer {
 private struct RollupFrame: Decodable {
     struct Row: Decodable {
         var groupKey, kind: String
-        var ownerThreadId, ownerNodeId: String?
+        var ownerThreadId, ownerNodeId, botId, projectId, latestActivityAt: String?
+        @MayBeMissing var ownerMissing: Bool
         var total, running, needsYou, unread, latestSeq: UInt64
     }
 
@@ -121,11 +122,14 @@ private struct RollupFrame: Decodable {
     var seq: UInt64
     @MayBeMissing var reset: Bool
     @MayBeMissing var stale: Bool
+    @MayBeMissing var groupCount: UInt64
+    @MayBeMissing var omittedCount: UInt64
     var rows: [Row]
 }
 
 struct ThreadGroupsStandInMachine {
     fileprivate var epoch: String, seq: UInt64, isStale: Bool
+    fileprivate var groupCount: UInt64 = 0, omittedCount: UInt64 = 0
     fileprivate var rows: [String: RollupFrame.Row] = [:]
 }
 
@@ -141,6 +145,7 @@ final class ThreadGroupsHandle: CoreStandInState<[String?: ThreadGroupsStandInMa
             var next = held ?? ThreadGroupsStandInMachine(epoch: frame.epoch, seq: frame.seq, isStale: false)
             next.seq = frame.seq
             next.isStale = frame.stale
+            (next.groupCount, next.omittedCount) = (frame.groupCount, frame.omittedCount)
             for row in frame.rows { next.rows[row.groupKey] = row.total == 0 ? nil : row }
             machines[frame.nodeId] = next
             return true
@@ -150,6 +155,26 @@ final class ThreadGroupsHandle: CoreStandInState<[String?: ThreadGroupsStandInMa
     func clearMachine(nodeId: String?) { with { $0[nodeId] = nil } }
     func clear() { with { $0.removeAll() } }
     func isKnown(nodeId: String?) -> Bool { with { $0[nodeId] != nil } }
+
+    func allMainGroups() -> [FfiMainGroups] {
+        with { machines in machines.keys.sorted { ($0 ?? "") < ($1 ?? "") }.compactMap { node in machines[node].map { Self.mainGroups($0, nodeId: node) } } }
+    }
+
+    private static func mainGroups(_ machine: ThreadGroupsStandInMachine, nodeId: String?) -> FfiMainGroups {
+        let hasEveryGroup = machine.omittedCount == 0 && UInt64(machine.rows.count) == machine.groupCount
+        return FfiMainGroups(
+            nodeId: nodeId, isKnown: true, epoch: machine.epoch, isStale: machine.isStale, hasEveryGroup: hasEveryGroup, hasAllTopLevel: hasEveryGroup,
+            groups: machine.rows.values.sorted { $0.groupKey < $1.groupKey }.compactMap { row in
+                let kinds: [String: FfiMainGroupKind] = ["project": .project, "other": .other, "bot": .bot, "thread": .ownerMissing]
+                guard let kind = kinds[row.kind], kind != .ownerMissing || row.ownerMissing else { return nil }
+                return FfiMainGroup(
+                    groupKey: row.groupKey, kind: kind, projectId: row.projectId, botId: row.botId, ownerThreadId: row.ownerThreadId,
+                    counts: FfiGroupCounts(total: row.total, running: row.running, needsYou: row.needsYou, unread: row.unread),
+                    latestActivityMs: LiveGoatCoreClientFrames.parseRFC3339Ms(row.latestActivityAt), latestSeq: row.latestSeq
+                )
+            }
+        )
+    }
 
     func threadGroups(nodeId: String?) -> [FfiThreadGroup] {
         with { machines in
