@@ -289,25 +289,9 @@ async fn call_single_step(
     images: &Mutex<Vec<AppImage>>,
     delivery: &mut CallDelivery<'_>,
 ) -> (Value, bool) {
-    let result = dispatch_step(port, ctx, method, frame, tabs, images, delivery).await;
-    // Include post-dispatch failures such as redaction and an oversized reply,
-    // as well as a transport timeout. A refusal alone never retires a tab.
-    let uncertain = method.effecting() && result.0["error"]["safety"]["possibleCommit"] == true;
-    let verified =
-        matches!(method, TabMethod::Observe | TabMethod::Close) && result.0.get("result").is_some();
-    if (uncertain || verified)
-        && let Some(id) = frame["targetRef"]["id"].as_str()
-    {
-        let mut table = tabs.lock().unwrap();
-        if let Some(tab) = table.tabs.get(id) {
-            let tab_id = tab.tab.tab_id.as_str().to_owned();
-            if uncertain {
-                table.unverified_actions.insert(tab_id);
-            } else {
-                table.unverified_actions.remove(&tab_id);
-            }
-        }
-    }
+    let mut pending = ref_guard::PendingMutation::new(tabs);
+    let result = dispatch_step(port, ctx, method, frame, &mut pending, images, delivery).await;
+    pending.answered(method, frame, &result.0);
     result
 }
 
@@ -316,10 +300,11 @@ async fn dispatch_step(
     ctx: &TabCallCtx<'_>,
     method: TabMethod,
     frame: &Value,
-    tabs: &Mutex<super::child::Bindings>,
+    pending: &mut ref_guard::PendingMutation<'_>,
     images: &Mutex<Vec<AppImage>>,
     delivery: &mut CallDelivery<'_>,
 ) -> (Value, bool) {
+    let tabs = pending.tabs;
     // A person turned agent browser use off (Settings switch or the browser skill): refuse before
     // touching the tab table, site notes or any browser. Read live, so a mid-cell change applies
     // to the next call.
@@ -453,6 +438,7 @@ async fn dispatch_step(
             id.and_then(|id| table.tabs.get(id)?.last_observation.as_ref())
                 .and_then(|observed| observed.frame_list.clone())
         };
+        pending.arm(&tab_ref);
         return handle_secret_fill(port, ctx, &thread, method, args, tab_ref, frames).await;
     }
 
@@ -960,6 +946,9 @@ async fn dispatch_step(
         }
         _ => false,
     };
+    if effecting && let Some((_, tab)) = target.as_ref() {
+        pending.arm(tab);
+    }
     let ok = match send_and_unwrap_with_upload_roots(
         port,
         &thread,

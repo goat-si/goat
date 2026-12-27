@@ -202,3 +202,39 @@ async fn reselecting_a_tab_in_a_later_turn_does_not_authorize_a_retry() {
         1
     );
 }
+
+#[tokio::test]
+async fn cancelling_a_dispatched_click_requires_observation_before_another_effect() {
+    let relay = relay();
+    let sent = Arc::new(tokio::sync::Notify::new());
+    let arrived = sent.clone();
+    let agent = FakeDesktop::attach(&relay, move |request| match request {
+        ScreenTabRequest::Click { .. } => {
+            arrived.notify_one();
+            None
+        }
+        _ => desktop(request),
+    });
+    let (target, bindings) = open_tab_directly(&relay, 65_536).await;
+    let call = |method, args| invoke(&relay, &target, &bindings, method, args);
+    // The relay has admitted this click. Drop its future as an emergency stop
+    // would, before the desktop confirms whether the page received it.
+    tokio::select! {
+        () = sent.notified() => {}
+        reply = call(TabMethod::Click, json!({"selector":"button"})) => panic!("unexpected reply: {reply}"),
+    }
+    let submit = || call(TabMethod::PressKey, json!({"key":"Enter"}));
+    let blocked = submit().await;
+    assert_eq!(
+        blocked["error"]["code"], "observation_required",
+        "{blocked}"
+    );
+    assert!(
+        !agent
+            .requests()
+            .iter()
+            .any(|r| matches!(r.2, ScreenTabRequest::PressKey { .. }))
+    );
+    assert!(call(TabMethod::Observe, json!({})).await["result"].is_object());
+    assert!(submit().await["result"].is_object());
+}

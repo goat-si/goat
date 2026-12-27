@@ -38,3 +38,9 @@ Observed the regression failures first, then 15 passing targeted Rust tests incl
 the two real-browser login flows. The desktop evaluation test reproduced a wait
 cycle and passed once the route checked active fills without queuing behind an
 evaluation. The focused desktop run passed 55 tests.
+
+Review of `1b8f08d70a401f310ef1ed490debc217318ebfc4` confirmed the returned-error
+fixes and identified cancellation before a reply. The new test proved that Enter
+went through after dropping an admitted click. A pending mutation guard now covers
+both cancellation and uncertain replies. Seven focused checks passed, including
+the emergency-stop and cancellation tests.

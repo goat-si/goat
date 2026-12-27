@@ -2,6 +2,55 @@
 use super::*;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+type TabBindings = Mutex<super::super::child::Bindings>;
+
+/// Armed only when the call reaches dispatch. A stop or cancellation drops
+/// the pending future without a reply, so it must leave the same interlock
+/// as a reply saying that the action may have committed.
+pub(super) struct PendingMutation<'a> {
+    pub(super) tabs: &'a TabBindings,
+    tab_id: Option<String>,
+}
+
+impl<'a> PendingMutation<'a> {
+    pub(super) fn new(tabs: &'a TabBindings) -> Self {
+        Self { tabs, tab_id: None }
+    }
+
+    pub(super) fn arm(&mut self, tab: &ScreenTabRef) {
+        self.tab_id = Some(tab.tab_id.as_str().to_owned());
+    }
+
+    pub(super) fn answered(mut self, method: TabMethod, frame: &Value, body: &Value) {
+        if body["error"]["safety"]["possibleCommit"] == true {
+            return;
+        }
+        self.tab_id = None;
+        if matches!(method, TabMethod::Observe | TabMethod::Close)
+            && body.get("result").is_some()
+            && let Some(id) = frame["targetRef"]["id"].as_str()
+        {
+            let mut table = self.tabs.lock().unwrap();
+            if let Some(tab) = table.tabs.get(id) {
+                let tab_id = tab.tab.tab_id.as_str().to_owned();
+                table.unverified_actions.remove(&tab_id);
+            }
+        }
+    }
+}
+
+impl Drop for PendingMutation<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.tab_id.take() {
+            self.tabs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .unverified_actions
+                .insert(id);
+        }
+    }
+}
+
 type Node = (Option<String>, u64);
 
 #[derive(Clone)]
@@ -107,7 +156,7 @@ fn refs(args: &Value) -> impl Iterator<Item = &Value> {
 }
 
 pub(super) async fn verify(
-    tabs: &Mutex<super::super::child::Bindings>,
+    tabs: &TabBindings,
     id: &str,
     method: TabMethod,
     args: &Value,
