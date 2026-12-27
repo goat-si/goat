@@ -193,12 +193,7 @@ impl BotRuntime for NoBots {
     async fn check_promise(&self, _: &Host, _: &ThreadId, _: &RunId, _: &str) {}
     fn held_results_stopped(&self, _: &Host, _: &ThreadId) {}
     fn held_results_asked(&self, _: &Host, _: &ThreadId, _: &RunId) {}
-    fn withdrawn_held_wakes(
-        &self,
-        _: &Host,
-        _: &ThreadId,
-        _: &[goat2_contracts::QueuedInput],
-    ) -> Vec<InputId> {
+    fn withdrawn_held_wakes(&self, _: &Host, _: &ThreadId, _: &[QueuedInput]) -> Vec<InputId> {
         Vec::new()
     }
     fn held_wake_is_stale(&self, _: &Host, _: &str) -> bool {

@@ -45,3 +45,12 @@ Stacked on the work-notice change (`2026-12-26-bot-work-notice-grouping.md`). Cl
   count as work that is left. If the bot stays silent on them, no line follows.
 - The scheduler's own line for a routine is unchanged.
 - A crash between the log line of a report and the write of the file (one call later) loses the hold. The report still wakes the bot.
+
+## Merge with goat2 after v0.1.0 (2026-12-28)
+
+- `goat2` @ `7a4540fd70c` is merged. It contains the work-notice change (#7463, landed in #7547).
+- Whether a text is an answer is now decided by `visible_bot_reply` here too: for a worker's silent report, and when the log is read again at a host
+  start. A stored `NO_REPLY` line settles nothing.
+- `goat2` lowered the line ceiling of `goat2-host-core` to its exact size. `GuardOptions` moved to `goat2_host_ports::bot::guard_options`, and the
+  callers of the held-result hooks, `may_send` and `sent` call the bot runtime directly. Behavior is unchanged and the ceiling was not raised.
+- A reply that only delivers files has no text, so it does not settle a held result: the bot is asked once more or the short line follows.

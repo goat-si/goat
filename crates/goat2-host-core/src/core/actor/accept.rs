@@ -424,7 +424,10 @@ impl Actor {
             ));
         }
         if matches!(input.from, InputSource::System)
-            && crate::bot::guards::held_wake_is_stale(&self.host, &input.client_request_id)
+            && self
+                .host
+                .bot_runtime()
+                .held_wake_is_stale(&self.host, &input.client_request_id)
         {
             return Err(Refusal::passing(
                 Reason::NotAllowed,

@@ -404,7 +404,8 @@ impl McpSurface {
         if let Err(e) = self.append(&caller.thread_id, events) {
             return internal(e);
         }
-        crate::bot::guards::held_results_asked(self, &caller.thread_id, &caller.run_id);
+        self.bot_runtime()
+            .held_results_asked(self, &caller.thread_id, &caller.run_id);
         // A worker's ask goes to the thread that started it first (O-1, v1 DecisionRouting).
         if caller.kind == ThreadKind::Worker {
             tokio::spawn(crate::bot::routing::opened(

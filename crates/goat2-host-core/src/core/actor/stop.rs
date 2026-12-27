@@ -195,7 +195,9 @@ impl Actor {
             .as_ref()
             .is_some_and(|i| i.stopped_by == Some(goat2_contracts::StoppedBy::Person))
         {
-            crate::bot::guards::held_results_stopped(&self.host, &self.id);
+            self.host
+                .bot_runtime()
+                .held_results_stopped(&self.host, &self.id);
         }
         let children_stopped = if cascade {
             self.stop_wait_children_with_hold(&run_id, hold)
@@ -314,7 +316,9 @@ impl Actor {
             return Ok(None);
         }
         if mark_person {
-            crate::bot::guards::held_results_stopped(&self.host, &self.id);
+            self.host
+                .bot_runtime()
+                .held_results_stopped(&self.host, &self.id);
             let active = active.cloned();
             self.stop_person_cards(active.as_ref());
         }

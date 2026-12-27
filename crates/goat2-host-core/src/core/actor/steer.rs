@@ -469,11 +469,9 @@ impl Actor {
         if !self.bot_conversation || self.is_fenced() {
             return;
         }
-        let pending = self.pending();
-        if !pending.is_empty() {
-            let stale = crate::bot::guards::withdrawn_held_wakes(&self.host, &self.id, &pending);
-            self.cancel_queued(&stale);
-        }
+        let bots = self.host.bot_runtime();
+        let stale = bots.withdrawn_held_wakes(&self.host, &self.id, &self.pending());
+        self.cancel_queued(&stale);
     }
 
     /// Cancels this thread's queued pull request watch wakes (all of them, or the named ones) and
