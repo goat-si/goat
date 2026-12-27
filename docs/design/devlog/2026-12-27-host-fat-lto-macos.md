@@ -65,7 +65,8 @@ is fat across all crates.
 `scripts/build-dev-app.sh` runs the two steps for Nightly and Stable. Dev keeps one step with thin LTO. The second step is
 `scripts/release/build-mac-host.sh`, which reads `kern.memorystatus_vm_pressure_level`:
 
-- Before: level 1 starts at once, any other level waits up to 10 minutes.
+- Before the first step, and again before the host step: level 1 starts at once, any other level waits. Both steps share 10 minutes. When
+  they run out before the first step, Nightly starts it with a warning and the host step decides again.
 - During: it stops the build when level 4 lasts 60 s or swap grows by more than 4 GB within 60 s. That is about twice the fastest
   growth seen in a build that finished well.
 - After a refusal or a stop, Nightly builds the host with thin LTO and warns. Stable fails. A compile error fails both.
@@ -87,6 +88,38 @@ not run, because it refuses to make a Nightly without a Developer ID signature:
 The size check of the release job passed on the result. The host answered `/health` and stopped with exit 0, and its dSYM has the same
 UUID. A signal sent in the instant `/health` first answers can come before the signal handler and ends the process directly.
 
+The section ran once more at `6c54c2c145ef`, on top of the dSYM line number fix (`44f4d86fbf7`), with `GOAT2_KEEP_HOST_DSYM=1`. Another lane
+was building on the same Mac and this build ran at the lowest priority for much of the time, so its times are not used:
+
+| | Result |
+|---|---:|
+| goat2-host | 184,173,824 bytes, 83,231,471 as tar.gz |
+| __eh_frame | 54,804 bytes, ceiling 1,000,000 |
+| Symbols, unpacked and as zip | 737,124,371 and 180,407,520 bytes |
+| `dsymutil`, largest sample | 6.2 GB |
+| `dsymutil`, time | about 32 s, from samples every 2 to 3 s |
+| Pressure level | 2 for short moments, else 1. No swap growth in the host step |
+
+- The separate host step passes the link argument of the fix, and `check-host-dsym.sh` passes (`main.rs:23`).
+- `atos -i` on 1,000 random code addresses: 877 give file and line in every frame, and 645 have inlined frames, up to 30 deep. For 104 of
+  them the innermost line is 0, which means the compiler assigned none. The other 123 have no line. Most are functions of the prebuilt
+  ONNX runtime.
+- `dsymutil` took 518 s on a thin host on another Mac. The likely reason for the difference is that the fat host comes from one object file
+  and the thin host from hundreds. That was not checked.
+
+## Memory of the first step
+
+Thin LTO, one codegen unit, no compiler cache, one run each:
+
+| Cargo jobs | Time | Highest total | Largest process |
+|---|---:|---:|---:|
+| 15 | 830 s | 26.2 GB | 10.9 GB (goat2) |
+| 6 | 576 s | 27.2 GB | 14.8 GB (goat2-contracts) |
+| 4 | 679 s | 24.4 GB | 17.6 GB (goat2-contracts) |
+
+The peak is the sum of several compilers. Fewer jobs do not bring it near 15 GB, because `goat2-contracts` alone takes more. So the gate
+also runs before this step, and the job count stays as it is. The step is not watched while it runs.
+
 ## The size ceilings
 
 `host-size-budget.json` has two ceilings for this host. `goat2-host-fat` is 200,000,000 bytes, 8.6% above the measured size, because the
@@ -105,7 +138,7 @@ Fat against thin, with a temporary panic hook that was never committed:
 - `RUST_BACKTRACE=full` is shorter, because fat LTO inlines more: task 38 to 25 frames, blocking 28 to 21, thread 21 to 19, caught 65 to
   41, handler 63 to 39. The missing frames are from tokio, hyper, futures and the standard library. The probe functions were marked
   never-inline, so functions of this repository can disappear in the same way.
-- The dSYM matches the binary's UUID and `atos` names functions. It has no line numbers. The dSYM of nightly 20261226.4 has none either,
+- The dSYM matches the binary's UUID and `atos` names functions. It had no line numbers in this build. The dSYM of nightly 20261226.4 has none either,
   so this is an older problem. It matters more here, because line information is what restores inlined frames.
 
 ## Speed
@@ -152,25 +185,28 @@ The macOS job may take 120 minutes since #7548. The last six successful nightlie
 Mac needed 23 to 26 minutes for the cargo step and 5.1 to 5.5 for the Pen node. This Mac took 11 and 2.4. Cache states are not known
 to be equal. The table multiplies this Mac's slowest times by 2.3, which is a cautious estimate and no measurement:
 
-| Case | Minutes |
-|---|---:|
-| Today, slowest of those nightlies | 45 |
-| Fat LTO, no wait | up to about 85 |
-| Fat LTO after the full wait of 10 minutes | up to about 95 |
-| Full wait, fat step stopped at its end, thin fallback | up to about 110 |
+| Case | `dsymutil` as measured on a fat host | `dsymutil` as on a thin host, 21 minutes |
+|---|---:|---:|
+| Today, slowest of those nightlies | 45 | |
+| Fat LTO, no wait | up to about 86 | up to about 106 |
+| Fat LTO after the full wait of 10 minutes | up to about 96 | up to about 116 |
+| Full wait, fat step stopped at its end, thin fallback | does not apply | up to about 131 |
 
-- The fallback starts only when 25 of the 120 minutes are left: 10 for the thin build and 15 for the rest of the job, which took 12 to
-  14 minutes. Otherwise the build fails and says so.
+- The fallback builds a thin host, so it needs the long `dsymutil`. It starts only when 46 of the 120 minutes are left: 10 for the thin
+  build, 21 for `dsymutil` (518 s times 2.4) and 15 for the rest of the job, which took 12 to 14 minutes. After minute 74 the build fails
+  and says so. The last case of the table is therefore a failed Nightly today.
+- Proposal: raise the job limit to 150 minutes. The last case then fits, and the fallback can start until minute 104.
 - The job start is the creation time of `_github_workflow` in the runner's temp folder. The runner empties that folder for each job, and the
   first step creates this one. The event file inside is written again in every step, so its own time is wrong for this.
 - The fat step has no time limit of its own. If the release Mac is slower than estimated, the job limit ends it.
-- The macOS job would become the longest. Today that is Linux x64 with up to 52 minutes. The first Nightly shows the real times.
+- The Windows builds take longer, 178 minutes in nightly 20261226.4 as reported by the coordinator, so this job does not decide how long a
+  release takes. The first Nightly shows the real times.
 
 ## Stable when memory stays short
 
 Stable stops with a message after 10 minutes of waiting. The owner has not confirmed this yet. The other choices:
 
-- Wait up to 30 minutes, then stop. With the estimate above the worst case comes to about 115 of 120 minutes, which is too close.
+- Wait up to 30 minutes, then stop. With the estimate above that comes to about 116 of 120 minutes, which is too close.
 - Fall back to thin like Nightly. `goat2-host` is then about 34 MB larger, and users get a form that no Nightly tested.
 
 In every case, look at the summary of the Nightly that Stable is cut from. If that one fell back to thin, a fat Stable is the
@@ -179,7 +215,7 @@ untested form.
 ## Open
 
 - NOT RUN: a build on the release Mac, Developer ID signing, notarization, Linux and Windows.
-- NOT RUN: `sample` and the debugger check of the ONNX exception. Developer mode is off on the measuring Mac.
-- NOT RUN: the whole `build-dev-app.sh` with packaging, and a real stop under memory pressure. The tests cover the stop with fake tools. The job start time was not read in a real GitHub job.
-- CI does not run `scripts/release/build-mac-host.test.ts` until `ci.yml` names it.
-- The missing line numbers in the dSYM come before or together with this change.
+- `sample` and the debugger check of the ONNX exception passed on the fat host of `b647ab1ddfa`, as reported by another lane on another Mac.
+- NOT RUN: the whole `build-dev-app.sh` with packaging, and a real stop under memory pressure. The tests cover the
+  stop with fake tools. The job start time was not read in a real GitHub job.
+- NOT RUN: `build-mac-host.test.ts` on Linux, where CI runs it.

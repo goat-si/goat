@@ -159,16 +159,16 @@ NodeTest.test("a warning level that lasts longer than the critical limit does no
 });
 
 NodeTest.test("the thin fallback starts only with enough of the job left, and says so when it does not", { skip }, () => {
-  const late = run({ level: "echo 2", jobMinutes: 97 });
+  const late = run({ level: "echo 2", jobMinutes: 76 });
   NodeAssert.equal(late.status, 1, late.out);
   NodeAssert.deepEqual(late.calls, []);
   NodeAssert.equal(late.host, null);
-  NodeAssert.match(late.out, /::error::goat2-host was not built: memory pressure did not become normal .* too little time is left for the thin build\. The job has run 9[78] of 120 minutes/);
+  NodeAssert.match(late.out, /::error::goat2-host was not built: memory pressure did not become normal .* too little time is left for the thin build\. The job has run 7[67] of 120 minutes/);
   const afterStop = run({ level: RUNNING + " && echo 4 || echo 1", fat: "sleep 300", jobMinutes: 97 });
   NodeAssert.equal(afterStop.status, 1, afterStop.out);
   NodeAssert.deepEqual(afterStop.calls, [FAT]);
   NodeAssert.match(afterStop.out, /::error::goat2-host was not built: memory pressure stayed critical/);
-  const early = run({ level: "echo 2", jobMinutes: 90 });
+  const early = run({ level: "echo 2", jobMinutes: 70 });
   NodeAssert.equal(early.status, 0, early.out);
   NodeAssert.deepEqual(early.calls, [THIN]);
   const unknown = run({ level: "echo 2", jobMinutes: "?" });
