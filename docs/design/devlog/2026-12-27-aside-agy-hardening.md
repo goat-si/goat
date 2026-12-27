@@ -30,6 +30,8 @@ Baseline `33da927b80` (2026-12-27). Read from code and then observed with failin
 - A usage reply with neither a plan nor a weekly allowance no longer counts as a verified account.
 - agy can write a service failure as its answer and end the prompt normally; that turn fails, without a usage limit.
 - The account's own quota wins when an error names both. Words of a tool or an MCP server never count.
+- Beside a service failure the account is judged only by the messages and codes of the error, its causes and its
+  details. Other text in the error's data can repeat a request. A required sign-in comes before all of this.
 - After a certificate failure the process is replaced, since it reads the trusted certificates once. Nothing
   is sent again by itself.
 - The two folder-grant procedures are allowed for the Remote Control client. No screen calls them yet.
@@ -45,6 +47,9 @@ Baseline `33da927b80` (2026-12-27). Read from code and then observed with failin
 - `cargo test -p goat2-aside-acp -p goat2-engine-acp --locked` and
   `cargo clippy -p goat2-aside-acp -p goat2-engine-acp --all-targets --locked -- -D warnings`: pass.
 - The new behaviour tests failed on the baseline and pass with the change.
+- Independent read-only review (gpt-6.1-terra, xhigh). Round 1 found 3 P1 and 3 P2, round 2 found 2 P1 and 2 P2, and
+  the checks of those fixes found four more P1 in how an error beside a full model is read. Each was fixed with a
+  test that failed first.
 - NOT RUN: a signed-in Aside or Antigravity account, macOS, Windows, the workspace test suite.
 
 ## Open Gaps

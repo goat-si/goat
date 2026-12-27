@@ -110,8 +110,9 @@ fn class_of_words(own: &str) -> Option<Class> {
         .map(|(class, _)| *class)
 }
 
-/// What the error says itself: its words with the violated quotas Google lists, and its code fields. Other
-/// strings of its data can repeat a request or a tool's output, and count for nothing here.
+/// What the error says itself: the messages and codes of the error, its causes and its details, with the
+/// violated quotas Google lists. Other strings of its data can repeat a request or a tool's output, and count
+/// for nothing here.
 struct Own<'a> {
     words: String,
     codes: Vec<&'a str>,
@@ -135,9 +136,12 @@ impl<'a> Own<'a> {
             for object in std::iter::once(object).chain(items(object, "details")) {
                 let named = [object.get("reason"), object.get("code")];
                 codes.extend(named.into_iter().filter_map(|code| code?.as_str()));
+                let violated = items(object, "violations").map(|quota| quota.get("description"));
                 words.extend(
-                    items(object, "violations")
-                        .filter_map(|violation| violation.get("description")?.as_str())
+                    [Some(object), object.get("message")]
+                        .into_iter()
+                        .chain(violated)
+                        .filter_map(|text| text?.as_str())
                         .map(|text| bounded_slice(text, MAX_SCAN_BYTES)),
                 );
             }

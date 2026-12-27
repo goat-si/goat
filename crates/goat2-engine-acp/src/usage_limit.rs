@@ -579,6 +579,26 @@ mod tests {
             code("oauth2: invalid_grant", ""),
             Some(Some(C::CredentialsRevoked))
         );
+        // Its causes and details are the error's own words too.
+        for data in [
+            json!({"error": {"cause": {"message": "oauth2: invalid_grant"}}}),
+            json!({"error": {"cause": "oauth2: invalid_grant"}}),
+            json!({"cause": {"message": "oauth2: invalid_grant"}}),
+            json!({"details": [{"message": "oauth2: invalid_grant"}]}),
+        ] {
+            let error = PromptError {
+                code: -32603,
+                message: "RESOURCE_EXHAUSTED: no capacity available".into(),
+                data: Some(data),
+            };
+            let signal = prompt_account_signal("antigravity", &error, false, None, 0);
+            assert_eq!(
+                signal.and_then(|signal| signal.code),
+                Some(C::CredentialsRevoked),
+                "{:?}",
+                error.data
+            );
+        }
         // A required sign-in comes before any other reading of the error.
         let signed_out = PromptError {
             code: AUTH_REQUIRED_CODE,
