@@ -213,7 +213,8 @@ final class MainListRealHostTests: XCTestCase {
         client = nil
         _ = try await ask("start")
         let closed = Set(seed.deletable.dropFirst(3))
-        listed = Set(try XCTUnwrap(try await ask("delete", ids: Array(closed)).listed))
+        let left = try await ask("delete", ids: Array(closed))
+        listed = Set(try XCTUnwrap(left.listed))
         try launch(folder, store)
         _ = try await client.loadWorkspaceSnapshot()
         try await until("the first answer after a launch") { !self.client.frames.caughtUpCardEnvironments().isEmpty }
