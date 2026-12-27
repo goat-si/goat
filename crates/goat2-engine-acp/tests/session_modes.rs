@@ -161,34 +161,16 @@ async fn a_session_switches_modes_when_goat_writes_them_and_the_agent_offers_a_c
     assert!(switches(fx(), asks).await);
 }
 
+/// Grok's `agent stdio` works only in its cwd: a chat is refused instead of silently lacking its folders.
 #[tokio::test]
-async fn grok_is_started_with_every_additional_folder() {
+async fn grok_refuses_additional_folders() {
     let dir = tempfile::tempdir().unwrap();
-    let (one, two) = (dir.path().join("one"), dir.path().join("two, too"));
-    std::fs::create_dir(&one).unwrap();
-    std::fs::create_dir(&two).unwrap();
-    let argv = dir.path().join("argv.json");
-    let env = [("GOAT_ACP_ARGV_LOG_PATH", argv.to_str().unwrap())];
-    let mode = RuntimeMode::AutoAcceptEdits;
-    let handle = start(grok(), dir.path(), mode, &env, &[&one, &two])
-        .await
-        .expect("Grok takes additional folders");
-    handle.session.shutdown().await;
-    let log: Value = serde_json::from_slice(&std::fs::read(&argv).unwrap()).unwrap();
-    let argv: Vec<&str> = log["argv"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
-    let folders = [
-        "--add-dir",
-        one.to_str().unwrap(),
-        "--add-dir",
-        two.to_str().unwrap(),
-    ];
-    let tail = ["--permission-mode", "acceptEdits", "agent", "stdio"];
-    assert!(argv.ends_with(&[folders, tail].concat()), "{argv:?}");
+    let extra = dir.path().join("extra");
+    std::fs::create_dir(&extra).unwrap();
+    let mode = RuntimeMode::FullAccess;
+    let refused = start(grok(), dir.path(), mode, &[], &[&extra]).await;
+    let error = refused.err().expect("refused").to_string();
+    assert!(error.contains("additional workspace folders"), "{error}");
 }
 
 fn retry(session: &str, category: &str, detail: &str) -> Value {

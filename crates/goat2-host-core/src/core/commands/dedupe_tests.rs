@@ -3536,7 +3536,7 @@ async fn additional_workspace_roots_need_a_driver_that_takes_them() {
         std::fs::create_dir(&path).unwrap();
         path
     });
-    let factories = ["codex", "claudeAgent", "antigravity", "grok", "pi"]
+    let factories = ["codex", "claudeAgent", "antigravity", "muse", "grok"]
         .map(|driver| {
             let engine: Arc<dyn EngineFactory> = Arc::new(FakeEngine::new(FakeScript::default()));
             (driver.to_owned(), engine)
@@ -3565,7 +3565,7 @@ async fn additional_workspace_roots_need_a_driver_that_takes_them() {
         .unwrap()
     };
     let mut started = None;
-    for driver in ["codex", "claudeAgent", "antigravity", "grok"] {
+    for driver in ["codex", "claudeAgent", "antigravity", "muse"] {
         let id = host
             .command(start(driver))
             .await
@@ -3582,7 +3582,7 @@ async fn additional_workspace_roots_need_a_driver_that_takes_them() {
         );
         started = Some(id);
     }
-    let refused = host.command(start("pi")).await.unwrap_err();
+    let refused = host.command(start("grok")).await.unwrap_err();
     assert_eq!(refused.message, ADDITIONAL_FOLDERS_UNSUPPORTED);
 
     let id = started.unwrap();
@@ -3593,7 +3593,7 @@ async fn additional_workspace_roots_need_a_driver_that_takes_them() {
     };
     let moved = provider_change(&host, &id, &selection("codex")).unwrap();
     assert_eq!(moved.as_ref().map(|i| i.as_str()), Some("codex"));
-    let refused = provider_change(&host, &id, &selection("pi")).unwrap_err();
+    let refused = provider_change(&host, &id, &selection("grok")).unwrap_err();
     assert_eq!(refused.message, ADDITIONAL_FOLDERS_UNSUPPORTED);
     host.shutdown().await;
 }
@@ -3605,13 +3605,12 @@ fn acp_agents_take_additional_folders_only_where_they_can_say_so() {
         "claudeAgent",
         "antigravity",
         "acpRegistry",
-        "grok",
         "muse",
         "opencode",
     ] {
         assert!(takes_additional_workspace_roots(driver), "{driver}");
     }
-    for driver in ["fx", "cursor", "pi", "omo", ""] {
+    for driver in ["grok", "fx", "cursor", "pi", "omo", ""] {
         assert!(!takes_additional_workspace_roots(driver), "{driver}");
     }
 }

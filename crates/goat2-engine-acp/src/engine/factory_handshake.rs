@@ -27,15 +27,14 @@ fn refuses_offered_version(error: &agent_client_protocol::Error) -> bool {
 }
 
 /// Whether this session's agent knows its additional workspace folders: ACP's
-/// `sessionCapabilities.additionalDirectories` (then each session setup lists them), or Grok and the
-/// `agy` CLI, which were started with them (`--add-dir`).
+/// `sessionCapabilities.additionalDirectories` (then each session setup lists them), or the `agy` CLI,
+/// which was started with them (`--add-dir`).
 fn takes_additional_directories(
     flavor: &dyn AcpFlavor,
     init: &InitializeInfo,
     program: &std::path::Path,
 ) -> bool {
     advertises_additional_directories(init)
-        || flavor.engine_driver() == goat2_contracts::EngineDriver::Grok
         || (flavor.engine_driver() == goat2_contracts::EngineDriver::Antigravity
             && crate::agents::antigravity::AntigravityInstallation::external(program.to_owned())
                 .harness_path

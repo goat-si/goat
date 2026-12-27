@@ -137,7 +137,7 @@ fn stored_key_fills_only_an_empty_environment() {
     assert_eq!(command.program, PathBuf::from("/opt/grok"));
     assert_eq!(
         command.args,
-        ["--permission-mode", "acceptEdits", "agent", "stdio"]
+        ["--permission-mode", "default", "agent", "stdio"]
     );
     assert!(
         command
