@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   appendTerminalOutput,
   EMPTY_TERMINAL_OUTPUT,
+  TERMINAL_OUTPUT_TAIL_CHARS,
   TERMINAL_PALETTES,
   terminalOutputPlainText,
   terminalOutputSpans,
@@ -294,6 +295,43 @@ describe("appendTerminalOutput under adversarial output", () => {
       }
     }
     expect(feed(["abcdef", "\rX"], 3).text).toBe(feed(["abcdef\rX"], 3).text);
+  });
+});
+
+describe("a saved cursor, erased rows and trimmed output", () => {
+  it.each([
+    ["abc\u001b7def", "\u001b8X", "abcXef"],
+    ["\n\u001b7\u001b[A\u001b[J", "A\nB\u001b8Z", "A\nZ"],
+    ["hello\n\n  \u001b7\u001b[2A\u001b[6G\u001b[J\u001b[2G", "X\n\n1234\u001b8Z", "hXllo\n\n12Z4"],
+    ["\u0301\n\u001b7\u001b[A\u001b[2G\u001b[J", "\nB\u001b8Z", "\u0301\nZ"],
+    [
+      "Build started\n" + "working\n".repeat(63) + "\u001b7\u001b[63A\u001b[J",
+      "A" + "\n".repeat(63) + "B\u001b8Z",
+      "Build started\nA" + "\n".repeat(63) + "Z",
+    ],
+  ])("restores a cursor saved in an earlier chunk, on an erased row too: %j", (prefix, next, expected) => {
+    expect(feed([prefix, next]).text).toBe(expected);
+  });
+
+  it("stays on the right line when early output was trimmed away", () => {
+    const lines = Array.from({ length: 40 }, (_, index) => "line " + index).join("\n");
+    const edited = feed([lines, "\u001b[1A\rLINE", " edited"], 120);
+    expect(edited.truncated).toBe(true);
+    expect(edited.text.endsWith("line 37\nLINE edited\nline 39")).toBe(true);
+  });
+
+  it("keeps scrollback when a redraw after a cleared screen moves above the live window", () => {
+    const history = "Build started\n";
+    const source = feed([history + "working\n".repeat(63), "\u001b[2J", "Progress: 10%"]);
+    expect(appendTerminalOutput(source, "\u001b[1A\r\u001b[2KProgress: 20%").text).toBe(history + "Progress: 20%");
+  });
+
+  it("recovers scrollback hidden by a full output tail once a redraw shortens it", () => {
+    const history = "Build started\n";
+    const progress = "x".repeat(TERMINAL_OUTPUT_TAIL_CHARS);
+    const source = feed([history + "working\n".repeat(63) + "\u001b[2J" + progress]);
+    expect(source.text).toBe(progress);
+    expect(appendTerminalOutput(source, "\r\u001b[2KProgress: done").text).toBe(history + "Progress: done");
   });
 });
 
