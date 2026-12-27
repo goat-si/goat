@@ -591,6 +591,24 @@ async fn slack_refusals_name_the_fix() {
 }
 
 #[tokio::test]
+async fn read_only_lookup_timeout_is_retryable_end_to_end() {
+    let io = FakeIo::default();
+    let off = SlackToolOptIns::default();
+    let owner = owner_call(None, &off);
+    *io.answer.lock().unwrap() = Some(Err(SlackTransportError::Timeout(Duration::from_secs(60))));
+    let err = run(
+        &io,
+        &owner,
+        "slack.history",
+        json!({"channelId": "C0ANYWHERE"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.retryable);
+    assert_eq!(err.code, "slack_unavailable");
+}
+
+#[tokio::test]
 async fn a_named_bot_falls_back_to_a_text_prefix_when_the_name_cannot_be_set() {
     let io = FakeIo::default();
     let off = SlackToolOptIns::default();

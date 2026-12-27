@@ -190,20 +190,27 @@ impl SlackToolError {
             SlackTransportError::Slack {
                 slack_error,
                 message,
+            } if Self::is_transient_lookup_error(&slack_error)
+                && Self::is_read_only_lookup(path) =>
+            {
+                Self {
+                    retryable: true,
+                    ..Self::new(
+                        SlackToolErrorKind::Unavailable,
+                        "slack_unavailable",
+                        message,
+                    )
+                }
+            }
+            SlackTransportError::Slack {
+                slack_error,
+                message,
             } if Self::is_transient_lookup_error(&slack_error) => Self {
-                retryable: Self::is_read_only_lookup(path),
+                retryable: false,
                 ..Self::new(
                     SlackToolErrorKind::Failed,
-                    if Self::is_read_only_lookup(path) {
-                        "slack_unavailable"
-                    } else {
-                        "slack_outcome_unknown"
-                    },
-                    if Self::is_read_only_lookup(path) {
-                        message
-                    } else {
-                        format!("{message}; it may or may not have reached Slack")
-                    },
+                    "slack_outcome_unknown",
+                    format!("{message}; it may or may not have reached Slack"),
                 )
             },
             SlackTransportError::Slack {
@@ -256,13 +263,21 @@ impl SlackToolError {
         matches!(
             path,
             "slack/channels_list"
+                | "slack.channels_list"
                 | "slack/channel_info"
+                | "slack.channel_info"
                 | "slack/member_ids"
+                | "slack.member_ids"
                 | "slack/members_list"
+                | "slack.members_list"
                 | "slack/user_lookup"
+                | "slack.user_lookup"
                 | "slack/history"
+                | "slack.history"
                 | "slack/thread_read"
+                | "slack.thread_read"
                 | "slack/search"
+                | "slack.search"
         )
     }
 
