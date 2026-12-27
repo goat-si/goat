@@ -71,21 +71,28 @@ is fat across all crates.
 - After a refusal or a stop, Nightly builds the host with thin LTO and warns. Stable fails. A compile error fails both.
 - The log and the job summary name the form that was built, its size and the reason for a fallback.
 
-The build section of the script ran for Nightly on the same Mac, on top of `2d0452f744` and without the unwind flags, which are on
-another branch:
+`GOAT2_FAT_LTO_HOST=off`, or the same default in `scripts/build-dev-app.sh`, brings back the one thin command. Only Nightly and Stable on
+Apple silicon use the fat step.
+
+The build section of `scripts/build-dev-app.sh` ran for Nightly on the same Mac at `63362751b06e`, with the unwind flags. The whole script was
+not run, because it refuses to make a Nightly without a Developer ID signature:
 
 | | Result |
 |---|---:|
-| goat2-host | 197,118,976 bytes, 86,145,119 as tar.gz |
-| First step, then host step | 506 s, then 969 s |
-| Highest total of the build tree | 31.6 GB in the first step, 30.6 GB in the host step |
-| Pressure level, swap growth, lowest free share | 1 throughout, 0 MB, 46% |
+| goat2-host | 184,173,824 bytes, 83,231,492 as tar.gz |
+| First step, then host step | 485 s, then 944 s |
+| Highest total of the build tree | 30.7 GB in the first step, 30.0 GB in the host step |
+| Pressure level, swap growth, lowest free share | 1 throughout, 0 MB, 50% |
 
-The host answered `/health`, and its dSYM has the same UUID. SIGTERM and SIGINT stop it with exit 0. A signal sent in the instant
-`/health` first answers can come before the signal handler and ends the process directly. The earlier fat build does the same with
-SIGINT.
+The size check of the release job passed on the result. The host answered `/health` and stopped with exit 0, and its dSYM has the same
+UUID. A signal sent in the instant `/health` first answers can come before the signal handler and ends the process directly.
 
-The unwind flags change should land first. This step inherits its `RUSTFLAGS`, and the two branches merge without a conflict.
+## The size ceilings
+
+`host-size-budget.json` has two ceilings for this host. `goat2-host-fat` is 200,000,000 bytes, 8.6% above the measured size, because the
+release Mac has not built it yet. A nightly can lower it. `goat2-host` stays at 800 MiB and holds for a thin build. The build script writes
+the form and the size to `target/release/goat2-host.form`, and the check picks the ceiling from it. A fat host over its ceiling fails a
+Nightly, and an announced fallback does not. A form file that does not match the binary fails the check.
 
 ## Behaviour
 
@@ -135,6 +142,8 @@ Measured on the same Mac without the unwind flags, by giving the script a false 
 | 2 | 469 s | 13.2 GB |
 
 - The host has 243,022,864 bytes each time, 45.9 MB more than the fat one built the same way.
+- With the unwind flags and four jobs it took 254 s and 14.5 GB. The host then has 217,908,096 bytes, 33.7 MB more than the fat one, and
+  the size check accepts it as the fallback.
 - With 15 jobs the fallback would need almost as much memory as the fat step. Four jobs need as much as the thin build shipped today.
 
 ## Time against the job limit
@@ -162,7 +171,7 @@ to be equal. The table multiplies this Mac's slowest times by 2.3, which is a ca
 Stable stops with a message after 10 minutes of waiting. The owner has not confirmed this yet. The other choices:
 
 - Wait up to 30 minutes, then stop. With the estimate above the worst case comes to about 115 of 120 minutes, which is too close.
-- Fall back to thin like Nightly. `goat2-host` is then about 46 MB larger, and users get a form that no Nightly tested.
+- Fall back to thin like Nightly. `goat2-host` is then about 34 MB larger, and users get a form that no Nightly tested.
 
 In every case, look at the summary of the Nightly that Stable is cut from. If that one fell back to thin, a fat Stable is the
 untested form.
@@ -171,8 +180,6 @@ untested form.
 
 - NOT RUN: a build on the release Mac, Developer ID signing, notarization, Linux and Windows.
 - NOT RUN: `sample` and the debugger check of the ONNX exception. Developer mode is off on the measuring Mac.
-- NOT RUN: the whole `build-dev-app.sh` with packaging, the release script together with the unwind flags, and a real stop under
-  memory pressure. The tests cover the stop with fake tools. The job start time was not read in a real GitHub job.
+- NOT RUN: the whole `build-dev-app.sh` with packaging, and a real stop under memory pressure. The tests cover the stop with fake tools. The job start time was not read in a real GitHub job.
 - CI does not run `scripts/release/build-mac-host.test.ts` until `ci.yml` names it.
-- The macOS ceiling stays at 800 MiB. A ceiling near the fat size would reject the thin fallback.
 - The missing line numbers in the dSYM come before or together with this change.
