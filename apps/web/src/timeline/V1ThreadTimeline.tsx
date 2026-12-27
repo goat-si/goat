@@ -98,7 +98,7 @@ import { SetupRefusalContext, setupRefusalActions } from "../worktree/setupRefus
 import { isKnownTurnItem } from "@goat2/contracts-rs";
 import { DefaultHtmlRenderRow, NO_SUBSCRIBE, READ_FALSE, READ_NULL_CARD, remotePanelsSubscriber, cachedScreenCellImagesByToolItem, cardActiveRun, forkFromTimeline, latestRunOf, noop, renderComputerUseHistoryEntry, reportUndecodableItems, useRemoteCheckpointControls } from "./timelineHelpers.tsx";
 import { itemsMayNameSkills, useThreadMessageSkills } from "./messageSkills.ts";
-import { LiveVisualFollowUpContext, type LiveVisualFollowUp } from "../components/chat/liveVisualFollowUp.ts";
+import { LiveVisualFollowUpContext, type LiveVisualFollowUpHandler } from "../components/chat/liveVisualFollowUp.ts";
 import { WebWorkShimmerArbiterProvider } from "../motion/index.ts";
 
 export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionProps {
@@ -122,7 +122,7 @@ export interface V1ThreadTimelineProps extends Goat2ThreadInput, ReplyCaptionPro
   /** Rows another GOAT 2 surface already shows (P3-A agents section), hidden after v1 derives them; keep it a stable reference. */
   readonly rowsFilter?: (rows: MessagesTimelineRow[]) => MessagesTimelineRow[];
   /** Bot variant: assistant message ids that start a new bubble group (the unread divider); keep it a stable reference. */ readonly botGroupBreakIds?: ReadonlySet<string>;
-  /** A live-html visual's follow-up (goat-viz `followUp`): sent as the next message (liveVisualFollowUp.ts). */ readonly onVisualFollowUp?: ((request: LiveVisualFollowUp) => void) | undefined;
+  /** A live-html visual's follow-up (goat-viz `followUp`): sent as the next message (liveVisualFollowUp.ts). */ readonly onVisualFollowUp?: LiveVisualFollowUpHandler | undefined;
   /** The host admitted an input to start the next run that no run carries yet: working, as v1's connecting phase
    * (ChatView.tsx isWorking counts phase "connecting"). */
   readonly starting?: boolean;

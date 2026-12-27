@@ -6,7 +6,7 @@ use super::sensitive_redaction::SENSITIVE_TRACKER_SCRIPT;
 use super::tab::{DEFAULT_VIEWPORT, WORLD_NAME};
 use super::transport::{CdpError, CdpTarget};
 use super::webauthn::install_headless_virtual_authenticator;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -121,6 +121,31 @@ async fn configure_reattached_session(
     Ok(())
 }
 
+/// Emulates on the new session what the tab emulated before. False when a part could not be restored:
+/// what did land is then taken back, so the page is in the default state.
+async fn restore_emulation(
+    browser: &Browser,
+    session_id: &str,
+    emulation: &Map<String, Value>,
+    deadline: Instant,
+) -> bool {
+    use super::ops_emulate::emulation_steps;
+    let target = CdpTarget::session(session_id.to_owned());
+    for (method, params) in emulation_steps(None, Some(emulation)) {
+        if browser
+            .call_target(&target, method, params, deadline)
+            .await
+            .is_err()
+        {
+            for (method, params) in emulation_steps(Some(emulation), None) {
+                let _ = browser.call_target(&target, method, params, deadline).await;
+            }
+            return false;
+        }
+    }
+    true
+}
+
 /// Performs a single-flight `Target.attachToTarget` recovery for a headless tab whose session
 /// returned `-32001` ("Session with given id not found").
 pub(crate) async fn reattach_session_once(
@@ -173,12 +198,20 @@ pub(crate) async fn reattach_session_once(
         .to_owned();
 
     configure_reattached_session(browser, &new_session_id, deadline).await?;
+    let emulation = browser.with_tab(tab_id, |t| t.emulation.clone()).flatten();
+    let emulation_restored = match &emulation {
+        Some(state) => restore_emulation(browser, &new_session_id, state, deadline).await,
+        None => true,
+    };
 
     let tab_still_exists = {
         let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(tab) = state.tabs.get_mut(tab_id) {
             tab.session_id = new_session_id.clone();
             tab.world = None;
+            if !emulation_restored {
+                tab.emulation = None;
+            }
             tab.frame_sessions.clear();
             tab.surface_generation = tab.surface_generation.saturating_add(1);
             tab.needs_fresh_observe = true;

@@ -115,26 +115,11 @@ impl Actor {
                         .cell_recovery()
                         .hydrate_started_code(&self.id, &run_id, &mut item);
                     redact_approval_item(&self.host, &mut item);
-                    if matches!(item.body, TurnItemBody::FileChange { .. }) {
-                        redact_tool_output_values(&self.host, &mut item.body);
-                        if let TurnItemBody::FileChange {
-                            patch, diff_str, ..
-                        } = &mut item.body
-                        {
-                            if let Some(patch) = patch {
-                                *patch = goat2_thread_store::scrub_unified_patch_with(
-                                    patch,
-                                    crate::secrets::redact::redact_text,
-                                );
-                            }
-                            if let Some(diff_str) = diff_str {
-                                *diff_str = goat2_thread_store::scrub_unified_patch_with(
-                                    diff_str,
-                                    crate::secrets::redact::redact_text,
-                                );
-                            }
-                        }
-                    }
+                    goat2_host_ports::core::redaction::clean_started_item(
+                        self.host.inner.secrets.approval_values(),
+                        &mut item,
+                        |text| self.host.clean_live_text(text),
+                    );
                     self.host.clean_item_workflow(&mut item);
                     self.note_started_work(&turn_id, &item);
                     self.host.item_started(&self.id, item);
@@ -158,11 +143,7 @@ impl Actor {
                 let run_id = if active {
                     self.active_run_id()
                 } else {
-                    self.turn_runs
-                        .iter()
-                        .rev()
-                        .find(|(t, _)| *t == turn_id)
-                        .map(|(_, r)| r.clone())
+                    self.run_of_turn(&turn_id)
                 };
                 let Some(run_id) = run_id else {
                     tracing::warn!(thread = %self.id, "item for a turn this session did not start: dropped");

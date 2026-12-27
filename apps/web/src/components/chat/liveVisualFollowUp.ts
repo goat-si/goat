@@ -9,11 +9,14 @@ export interface LiveVisualFollowUp {
   readonly title?: string | undefined;
 }
 
-export const LiveVisualFollowUpContext = createContext<((request: LiveVisualFollowUp) => void) | undefined>(undefined);
+/** False: it was not sent, and waits in the composer for the person. */
+export type LiveVisualFollowUpHandler = (request: LiveVisualFollowUp) => boolean | void;
+
+export const LiveVisualFollowUpContext = createContext<LiveVisualFollowUpHandler | undefined>(undefined);
 
 export function useLiveVisualFollowUp(
-  own: ((request: LiveVisualFollowUp) => void) | undefined,
-): ((request: LiveVisualFollowUp) => void) | undefined {
+  own: LiveVisualFollowUpHandler | undefined,
+): LiveVisualFollowUpHandler | undefined {
   const provided = use(LiveVisualFollowUpContext);
   return own ?? provided;
 }

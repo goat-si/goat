@@ -11,6 +11,7 @@ import {
   parseHostVersionOutput,
   parseWriteBuildInfoArgs,
   readHostCrateVersion,
+  executableTarget,
   resolveHostVersion,
   runHostVersion,
   serializeBuildInfo,
@@ -93,6 +94,37 @@ describe("resolveHostVersion", () => {
   test("scan of an unstamped dev binary needs the full commit", () => {
     const bin = fakeBinary("other-host", "\u0000ELF...0123456789ab\u0000");
     assert.throws(() => resolveHostVersion(bin, dev, "scan"), /does not contain the build stamp/);
+  });
+  test("scan runs a binary built for this machine, whose short stamp may not be in one piece", () => {
+    // x64 code for a 12-byte string: movabsq $"goat2-v2", then movl $".1.0".
+    const elf = Buffer.alloc(64);
+    elf.writeUInt32BE(0x7f454c46, 0);
+    elf.writeUInt16LE(62, 18);
+    const bin = join(scratch, "native-host");
+    writeFileSync(bin, Buffer.concat([elf, Buffer.from("goat2-v2\u0000\u0000.1.0")]));
+    const release = { buildVersion: "goat2-v2.1.0", buildCommit: SHA, crateVersion: "0.0.0" };
+    const here = { platform: "linux", arch: "x64" };
+    assert.equal(resolveHostVersion(bin, release, "scan", () => "goat2-v2.1.0", here), "goat2-v2.1.0");
+    assert.throws(() => resolveHostVersion(bin, release, "scan", () => "goat2-v2.0.9", here), /reports version goat2-v2\.0\.9/);
+    // On another machine it cannot run, so the bytes still decide.
+    const never = () => assert.fail("ran a foreign binary");
+    assert.throws(() => resolveHostVersion(bin, release, "scan", never, { platform: "linux", arch: "arm64" }), /does not contain the build stamp/);
+    assert.throws(() => resolveHostVersion(bin, release, "scan", never, { platform: "win32", arch: "x64" }), /does not contain the build stamp/);
+  });
+  test("reads the target of ELF, PE and Mach-O headers", () => {
+    const pe = Buffer.alloc(256);
+    pe.write("MZ", 0, "latin1");
+    pe.writeUInt32LE(128, 60);
+    pe.writeUInt32BE(0x50450000, 128);
+    pe.writeUInt16LE(0x8664, 132);
+    assert.deepEqual(executableTarget(pe), { platform: "win32", arch: "x64" });
+    pe.writeUInt16LE(0xaa64, 132);
+    assert.deepEqual(executableTarget(pe), { platform: "win32", arch: "arm64" });
+    pe.writeUInt32LE(1000, 60);
+    assert.equal(executableTarget(pe), null);
+    assert.equal(executableTarget(Buffer.from("#!/bin/sh\n")), null);
+    const self = executableTarget(readFileSync(process.execPath));
+    if (self !== null) assert.deepEqual(self, { platform: process.platform, arch: process.arch });
   });
   test("exec runs a real program and scrubs the host identity", { skip: process.platform === "win32" ? "POSIX shell fake host" : false }, () => {
     const bin = fakeBinary(
