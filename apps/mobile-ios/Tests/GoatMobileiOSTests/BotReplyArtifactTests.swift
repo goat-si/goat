@@ -1,5 +1,8 @@
 import XCTest
 @testable import GoatMobileiOSCore
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// An artifact a bot made or linked stands as a card under the reply, also when the reply is long and folded.
 @MainActor
