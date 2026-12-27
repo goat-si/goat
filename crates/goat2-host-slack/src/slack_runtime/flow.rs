@@ -270,6 +270,7 @@ async fn go(h: &Host, rt: &Rt, tid: &ThreadId, m: Meta<'_>, ea: (&Ev, &Acc), ba:
         target_boundary: None,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     };
     // Before the Hub receipt, which on a bot's thread waits for the whole turn.
     let answered = |ack: &InputAck| {

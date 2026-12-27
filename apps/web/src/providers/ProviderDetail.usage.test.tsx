@@ -1,8 +1,17 @@
-import { describe, expect, it } from "vitest";
+// @vitest-environment jsdom
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { UsageSection } from "./ProviderDetail.tsx";
+import type { MachineRef } from "@goat2/contracts-rs";
+import { webT } from "../i18n/index.ts";
+import { installProviderPort } from "../providerPort.ts";
+import { ScopedProviderEntries } from "./context.tsx";
 import type { ServerProviderEntry } from "./wire.ts";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const NOW = Date.parse("2026-11-30T12:00:00.000Z");
 const AT = "2026-11-30T11:55:00.000Z";
@@ -41,6 +50,92 @@ describe("ProviderDetail UsageSection", () => {
         />,
       ),
     ).toBe("");
+  });
+
+  describe("credits and limit resets", () => {
+    const ANA = "acct1_0123456789abcdef0123456789abcdef";
+    const BEA = "acct1_fedcba9876543210fedcba9876543210";
+    const codex = (usage: Partial<NonNullable<ServerProviderEntry["usage"]>>): ServerProviderEntry =>
+      ({ ...entryWithUsage({ providerInstanceId: "codex", checkedAt: AT, windows: [], accountKey: ANA, ...usage }), instanceId: "codex", driver: "codex" });
+    let root: Root | null = null;
+    let container: HTMLElement;
+    const show = async (e: ServerProviderEntry, machine: MachineRef | null = null) => {
+      root ??= createRoot(container);
+      await act(async () => root?.render(<ScopedProviderEntries entries={[e]} machine={machine}><UsageSection e={e} now={NOW} /></ScopedProviderEntries>));
+    };
+    const render = async (e: ServerProviderEntry, machine: MachineRef | null = null) => { await show(e, machine); return container.innerHTML; };
+    const press = async (name: string) => {
+      const button = [...document.querySelectorAll("button")].find((b) => b.textContent === name);
+      expect(button, name).toBeDefined();
+      await act(async () => button?.click());
+    };
+    beforeEach(() => { container = document.body.appendChild(document.createElement("div")); });
+    afterEach(async () => {
+      await act(async () => root?.unmount());
+      root = null;
+      container.remove();
+      installProviderPort(null);
+    });
+    const resetCredits = { availableCount: 2, nextExpiresAt: "2026-11-30T13:00:00.000Z", nextCreditId: "credit-1" };
+
+    it("shows extra credits and offers a reset, also when the account reports no window", async () => {
+      const html = await render(codex({ credits: { hasCredits: true, unlimited: false, balance: "$5" }, resetCredits }));
+      expect(html).toContain("Extra credits: $5");
+      expect(html).toContain("2 reset credits banked");
+      expect(html).toContain("Use reset");
+      expect(html).toContain("As of ");
+    });
+
+    it("shows each of them alone", async () => {
+      const credits = await render(codex({ credits: { hasCredits: true, unlimited: true } }));
+      expect(credits).toContain("Extra credits: Unlimited");
+      expect(credits).not.toContain("reset");
+      expect(await render(codex({ resetCredits }))).not.toContain("Extra credits");
+    });
+
+    it("stays away when there is nothing to spend", async () => {
+      expect(await render(codex({ credits: { hasCredits: false, unlimited: false } }))).toBe("");
+      expect(await render(codex({ resetCredits: { availableCount: 0 } }))).toBe("");
+    });
+
+    it("only counts the resets where this host cannot use them", async () => {
+      const html = await render(codex({ resetCredits }), { nodeId: "n2", name: "Studio" });
+      expect(html).toContain("Limit resets left: 2");
+      expect(html).not.toContain("<button");
+      const other = { ...codex({ resetCredits }), driver: "cursor" };
+      expect(await render(other)).not.toContain("<button");
+      const unnamed = codex({ resetCredits });
+      delete unnamed.usage?.accountKey;
+      expect(await render(unnamed)).not.toContain("<button");
+    });
+
+    it("uses a reset only after the person confirmed, and says so once none is left", async () => {
+      const call = vi.fn(async () => ({ outcome: "reset" }));
+      installProviderPort({ call, subscribe: () => () => {}, watch: () => () => {} });
+      await show(codex({ resetCredits: { ...resetCredits, availableCount: 1 } }));
+      await press("Use reset");
+      expect(call).not.toHaveBeenCalled();
+      await press("Use credit");
+      expect(call.mock.calls).toEqual([["provider.consumeResetCredit", { instanceId: "codex", accountKey: ANA, creditId: "credit-1" }]]);
+      const window = { id: "primary", kind: "session" as const, label: "Session", usedPercent: 0 };
+      for (const read of [{ windows: [window] }, {}, { status: "unavailable" as const }]) {
+        await show(codex(read));
+        expect(container.textContent).toContain(webT("usageView.creditReset"));
+        expect(container.textContent).not.toContain("Use reset");
+      }
+    });
+
+    it("does not carry a confirmation over to the account that signs in meanwhile", async () => {
+      const call = vi.fn(async () => ({ outcome: "reset" }));
+      installProviderPort({ call, subscribe: () => () => {}, watch: () => () => {} });
+      await show(codex({ resetCredits }));
+      await press("Use reset");
+      const confirm = [...document.querySelectorAll("button")].find((b) => b.textContent === "Use credit");
+      await show(codex({ resetCredits, accountKey: BEA }));
+      await act(async () => confirm?.click());
+      expect(call).not.toHaveBeenCalledWith("provider.consumeResetCredit", expect.objectContaining({ accountKey: BEA }));
+      expect(container.textContent).toContain("Use reset");
+    });
   });
 
   it("renders calm unavailable row with timestamp", () => {

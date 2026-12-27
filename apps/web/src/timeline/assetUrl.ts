@@ -192,9 +192,17 @@ async function resolveMintedUrlAsync(relativeUrl: string, allowHtmlDataUrl: bool
 }
 
 /** One fresh URL for a thread attachment, or null when the host refuses (gone attachment, not connected). */
-export async function mintThreadAssetUrl(client: HostClient, threadId: string, attachmentId: string): Promise<MintedAssetUrl | null> {
+export async function mintThreadAssetUrl(
+  client: HostClient,
+  threadId: string,
+  attachmentId: string,
+  onFailure?: (reason: string) => void,
+): Promise<MintedAssetUrl | null> {
   const result = await client.command({ type: "create_asset_url", threadId, attachmentId });
-  if (!result.ok) return null;
+  if (!result.ok) {
+    if (result.error?.reason) onFailure?.(result.error.reason);
+    return null;
+  }
   const minted = (result.value as { assetUrl?: { relativeUrl?: unknown; expiresAt?: unknown } } | undefined)?.assetUrl;
   if (typeof minted?.relativeUrl !== "string" || typeof minted.expiresAt !== "number") return null;
   const url = await resolveMintedUrlAsync(minted.relativeUrl, true);

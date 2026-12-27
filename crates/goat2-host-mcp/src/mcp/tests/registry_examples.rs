@@ -48,6 +48,9 @@ fn registry_examples_decode() {
                 "attachment.prepare_upload" => {
                     serde_json::from_value::<api::AttachmentPrepareUploadArgs>(a).map(|_| ())
                 }
+                "attachment.deliver" => {
+                    serde_json::from_value::<api::AttachmentDeliverArgs>(a).map(|_| ())
+                }
                 "attachment.pending_list" => {
                     serde_json::from_value::<api::AttachmentPendingListArgs>(a).map(|_| ())
                 }

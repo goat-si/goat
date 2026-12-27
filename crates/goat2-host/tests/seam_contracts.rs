@@ -5,25 +5,36 @@ use goat2_contracts::{ClientFrame, memory::MemoryStatusSnapshot};
 use goat2_host::ws::phone::phone_frame_allowed;
 use serde_json::{Value, json};
 
+/// The names this host serves over Pen are the ones a Pen node accepts and dials as control sessions
+/// (`goat2_pen_node`'s `control_stream` reads the same list): one missing there would be metered, and refused past the cap.
 #[test]
-fn pen_service_names_are_accepted_by_go_and_rust() {
-    let go = include_str!("../../../pen/internal/pathrace/pathrace.go");
-    for service in [
+fn pen_service_names_are_control_services_of_the_pen_node() {
+    use goat2_pen_proto::tokens::service::{CONTROL_SERVICES, valid_service_name};
+    let served = [
         goat2_host::pen_service::SERVICE,
         goat2_host::pen_service::RAFT_SERVICE,
-    ] {
+    ];
+    for service in served {
         assert!(goat2_mesh::pen::valid_service_name(service));
+        assert!(valid_service_name(service));
         assert!(
-            go.contains(&format!("\"{service}\": true")),
-            "Go control classification missing {service}"
+            CONTROL_SERVICES.contains(&service),
+            "the Pen node's control classification lacks {service}"
         );
     }
+    assert_eq!(
+        CONTROL_SERVICES.len(),
+        served.len(),
+        "a control service no host serves"
+    );
     assert_eq!(
         goat2_host::pen_service::SERVICE,
         goat2_mesh::pen::GOAT2_SERVICE
     );
-    assert!(!goat2_mesh::pen::valid_service_name("goat2.raft"));
-    assert_ne!(goat2_host::pen_service::RAFT_SERVICE, "goat2.raft");
+    for name in ["goat2.raft", "pen"] {
+        assert!(!goat2_mesh::pen::valid_service_name(name) && !valid_service_name(name));
+        assert!(!CONTROL_SERVICES.contains(&name));
+    }
 }
 
 #[test]
@@ -76,31 +87,4 @@ fn phone_policy_allows_memory_and_denies_admin() {
         assert_eq!(phone_frame_allowed(&frame), allowed);
     }
     assert!(serde_json::from_value::<ClientFrame>(Value::Null).is_err());
-}
-
-#[test]
-fn configured_entitlement_room_is_compared_to_signed_room() {
-    // Exercise the real Go issuer and relay together. Checking the test's markers as well
-    // as its exit status prevents a renamed or missing Go test from silently passing.
-    let output = std::process::Command::new("go")
-        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../pen"))
-        .args([
-            "test",
-            "-count=1",
-            "-v",
-            "./internal/cli",
-            "-run",
-            "^TestRelayServeIssuerRoomIsolation$",
-        ])
-        .output()
-        .expect("Go is required for the issuer-to-relay seam test");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success()
-            && stdout.contains("=== RUN   TestRelayServeIssuerRoomIsolation\n")
-            && stdout.contains("--- PASS: TestRelayServeIssuerRoomIsolation "),
-        "issuer-to-relay Go test failed or did not run ({}):\n{stdout}\n{stderr}",
-        output.status
-    );
 }

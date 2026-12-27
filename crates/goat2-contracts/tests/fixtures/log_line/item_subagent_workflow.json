@@ -1,0 +1,114 @@
+{
+  "at": "2026-11-28T10:00:00Z",
+  "engineLocator": null,
+  "item": {
+    "childThreadId": null,
+    "completedAt": null,
+    "driver": "example",
+    "id": "example",
+    "nativeItemRef": null,
+    "ordinal": 1,
+    "origin": "provider_native",
+    "parentItemId": null,
+    "prompt": "example",
+    "providerInstanceId": "example",
+    "providerThreadId": null,
+    "providerTurnId": null,
+    "result": null,
+    "runId": null,
+    "startedAt": null,
+    "status": "completed",
+    "subagentId": "example",
+    "threadId": "example",
+    "title": null,
+    "type": "subagent",
+    "updatedAt": "2026-11-28T10:00:00Z",
+    "childSessionId": "child-123",
+    "model": "gemini-example",
+    "durationMs": 1234,
+    "workflow": {
+      "runId": "wf-run-1",
+      "taskId": "task-1",
+      "workflowName": "review",
+      "status": "interrupted",
+      "phases": [
+        {
+          "index": 0,
+          "title": "Research",
+          "counts": {
+            "total": 2,
+            "queued": 0,
+            "running": 0,
+            "completed": 2,
+            "failed": 0
+          }
+        },
+        {
+          "index": 1,
+          "title": "Verify",
+          "detail": "Check each finding",
+          "counts": {
+            "total": 3,
+            "queued": 1,
+            "running": 1,
+            "completed": 0,
+            "failed": 1
+          }
+        }
+      ],
+      "agents": [
+        {
+          "index": 3,
+          "label": "verify b",
+          "state": "failed",
+          "agentId": "agent-3",
+          "phaseIndex": 1,
+          "error": "exit 1"
+        },
+        {
+          "index": 2,
+          "label": "verify a",
+          "state": "running",
+          "agentId": "agent-2",
+          "phaseIndex": 1,
+          "model": "example",
+          "lastToolName": "Read",
+          "lastToolSummary": "src/lib.rs",
+          "tokens": 1200,
+          "toolCalls": 4,
+          "durationMs": 3000
+        },
+        {
+          "index": 4,
+          "label": "verify c",
+          "state": "queued",
+          "phaseIndex": 1
+        }
+      ],
+      "unphasedCounts": {
+        "total": 0,
+        "queued": 0,
+        "running": 0,
+        "completed": 0,
+        "failed": 0
+      },
+      "usage": {
+        "totalTokens": 5200,
+        "toolCalls": 12,
+        "durationMs": 9000
+      },
+      "lastToolName": "Read",
+      "lastToolSummary": "src/lib.rs",
+      "scriptPath": "/work/review.js",
+      "transcriptDir": "/work/runs/1",
+      "resumableRunId": "wf-run-1",
+      "interruptionReason": "usage limit",
+      "usageLimitResetsAt": "2026-12-27T15:00:00Z",
+      "outputFile": "/work/out.json"
+    }
+  },
+  "runId": "example",
+  "seq": 1,
+  "type": "item.completed",
+  "v": 1
+}

@@ -25,15 +25,13 @@ pub(in crate::bot::auto_hub) async fn switch(
 
 fn clean_target<'a>(v: &'a View, target: &str) -> Outcome<&'a HubReceipt> {
     v.hub
-        .clean
-        .as_ref()
-        .and_then(|c| {
-            c.receipts.iter().find(|r| {
-                r.replica == target
-                    && r.generation == v.hub.generation
-                    && r.revision == v.hub.revision
-                    && r.roster_revision == v.hub.roster_revision
-            })
+        .copies()
+        .iter()
+        .find(|r| {
+            r.replica == target
+                && r.generation == v.hub.generation
+                && r.revision == v.hub.revision
+                && r.roster_revision == v.hub.roster_revision
         })
         .ok_or_else(|| "no complete clean Hub copy on target".into())
 }

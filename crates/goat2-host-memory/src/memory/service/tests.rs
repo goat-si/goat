@@ -1875,7 +1875,7 @@ async fn refresh_status_now_populates_all_v2_runtime_fields_and_stage_subscriber
     assert!(initial.semantic.enabled);
     assert_eq!(initial.episodic_retention, MemoryEpisodicRetention::Days90);
     assert!(initial.dream_enabled);
-    assert!(initial.dream_require_l1_approval);
+    assert!(!initial.dream_require_l1_approval);
     assert_eq!(initial.dream_leader_device.as_deref(), Some("home-mac"));
     assert_eq!(initial.dream_pending_sessions, 0);
     assert!(initial.dream_stage.is_none());
@@ -2037,6 +2037,16 @@ async fn pending_l1_approval_lifecycle_surfaces_in_status_survives_restart_and_s
         mode: goat2_contracts::MemoryDreamModelMode::DeterministicOnly,
         selection: None,
     });
+    // Default is auto-apply (false); opt in to require_l1_approval to exercise approval lifecycle.
+    assert!(!svc.dream_require_l1_approval());
+    svc.update_settings_v2(
+        true,
+        false,
+        MemoryEpisodicRetention::Days90,
+        true,
+        true,
+        true,
+    );
     assert!(svc.dream_require_l1_approval());
 
     // Seed an episodic shard with a src:user operating rule so default-ON require_l1_approval
@@ -2077,6 +2087,14 @@ async fn pending_l1_approval_lifecycle_surfaces_in_status_survives_restart_and_s
     // approval right into the initial status snapshot.
     let svc_restarted = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false)
         .expect("reopen service");
+    svc_restarted.update_settings_v2(
+        true,
+        false,
+        MemoryEpisodicRetention::Days90,
+        true,
+        true,
+        true,
+    );
     assert_eq!(
         svc_restarted
             .watch_status()
@@ -2263,7 +2281,7 @@ async fn stale_pending_l1_approval_auto_expires_on_startup_and_dream_start() {
             },
             {
                 "runId": "dream-mixed",
-                "at": "2026-12-12T00:00:00Z",
+                "at": (Utc::now() - chrono::Duration::hours(1)).to_rfc3339(),
                 "baseSha256": user_sha,
                 "proposedContent": "# User\n\n## Current\n- Prefers Rust.\n- Likes concise summaries.\n",
                 "unifiedDiff": "--- a/USER.md\n+++ b/USER.md\n",
@@ -2283,6 +2301,7 @@ async fn stale_pending_l1_approval_auto_expires_on_startup_and_dream_start() {
         .run_transactional_dream_now(TransactionalDreamOptions {
             force: true,
             dry_run: true,
+            require_l1_approval: true,
             model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..Default::default()
         })
@@ -2303,6 +2322,7 @@ async fn stale_pending_l1_approval_auto_expires_on_startup_and_dream_start() {
         .run_transactional_dream_now(TransactionalDreamOptions {
             force: true,
             dry_run: false,
+            require_l1_approval: true,
             model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..Default::default()
         })
@@ -3103,5 +3123,303 @@ async fn an_agent_saves_no_mark_syntax_and_a_persons_words_stay() {
     assert!(
         kept.contains(":mark[text]{rank=1}") && kept.contains("Keep it short"),
         "{kept}"
+    );
+}
+
+#[tokio::test]
+async fn p0_1_defaults_disable_l1_approval_and_toggle_drains_clean_pending_l1() {
+    assert!(
+        !goat2_contracts::HostSettings::default().memory_dream_require_l1_approval,
+        "HostSettings default must auto-apply L1"
+    );
+    assert!(
+        !TransactionalDreamOptions::default().require_l1_approval,
+        "TransactionalDreamOptions default must auto-apply L1"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false).unwrap();
+    assert!(
+        !svc.dream_require_l1_approval(),
+        "MemoryService default must auto-apply L1"
+    );
+
+    // Enable L1 approval temporarily and stage a clean pending MEMORY.md proposal.
+    svc.update_settings_v2(
+        true,
+        false,
+        MemoryEpisodicRetention::Days90,
+        true,
+        true,
+        true,
+    );
+    svc.update_dream_model(goat2_contracts::MemoryDreamModelConfig {
+        mode: goat2_contracts::MemoryDreamModelMode::DeterministicOnly,
+        selection: None,
+    });
+    let shard_dir = svc.memory_root().join("episodic/2026-12-26");
+    fs::create_dir_all(&shard_dir).unwrap();
+    fs::write(
+        shard_dir.join("home-mac.md"),
+        "# Episodic Log — 2026-12-26 (device: home-mac)\n\n## 10:00 UTC · thread:t1\n<!-- e:01JP01DRAIN00000000000001 src:user observed:2026-12-26 scope:shared -->\n- Always run cargo fmt before opening a pull request.\n",
+    )
+    .unwrap();
+    let staged = svc
+        .run_transactional_dream_now(TransactionalDreamOptions {
+            force: true,
+            require_l1_approval: true,
+            model_policy: Some(crate::memory::dream::DreamModelPolicy::DeterministicOnly),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(staged.pending_l1_approvals.len(), 1);
+    assert!(svc.read_file("MEMORY.md".into(), false).await.is_err());
+
+    // Toggling true -> false via update_settings_v2 must auto-apply the clean pending L1!
+    svc.update_settings_v2(
+        true,
+        false,
+        MemoryEpisodicRetention::Days90,
+        true,
+        false,
+        true,
+    );
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if svc.read_file("MEMORY.md".into(), false).await.is_ok()
+            && svc.pending_l1_approval().unwrap().is_none()
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "toggling require_l1_approval true->false did not drain clean pending L1"
+        );
+        // discipline-allow: test-fixed-sleep bounded 5 s poll of in-process async drain, no child process
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let mem = svc.read_file("MEMORY.md".into(), false).await.unwrap();
+    assert!(
+        mem.content
+            .contains("Always run cargo fmt before opening a pull request.")
+    );
+}
+
+#[tokio::test]
+async fn p0_1_boot_drain_enforces_home_leader_and_per_item_fault_isolation() {
+    struct FollowerOracle;
+    #[async_trait::async_trait]
+    impl crate::memory::dream::DreamLeaderOracle for FollowerOracle {
+        async fn leader_status(&self) -> crate::memory::dream::DreamLeaderStatus {
+            crate::memory::dream::DreamLeaderStatus {
+                is_leader: false,
+                leader_device: Some("home-mac".into()),
+                raft_term: Some(1),
+                reason: "follower".into(),
+            }
+        }
+    }
+
+    let fresh_at = (Utc::now() - chrono::Duration::minutes(5)).to_rfc3339();
+    let clean_mem = goat2_contracts::MemoryPendingL1Approval {
+        run_id: "dream-boot-clean".into(),
+        at: fresh_at.clone(),
+        base_sha256: goat2_memory::io::sha256_hex(b""),
+        proposed_content: "# Global Operating Rules\n\n- Always verify boot drain.\n".into(),
+        unified_diff: "+ boot drain".into(),
+        path: Some("MEMORY.md".into()),
+    };
+    let bad_user = goat2_contracts::MemoryPendingL1Approval {
+        run_id: "dream-boot-bad".into(),
+        at: fresh_at,
+        base_sha256: "deadbeef".into(),
+        proposed_content: "# User\n\n- Stale SHA entry.\n".into(),
+        unified_diff: "+ stale".into(),
+        path: Some("USER.md".into()),
+    };
+
+    // 1. Non-Home follower: recover_incomplete_dreams must NOT auto-apply pending L1.
+    let follower_dir = tempfile::tempdir().unwrap();
+    let follower =
+        MemoryService::open(follower_dir.path().to_path_buf(), "laptop", true, false).unwrap();
+    follower
+        .dream_engine()
+        .set_leader_oracle(Arc::new(FollowerOracle));
+    let pending_path = follower
+        .memory_root()
+        .join(".dream/pending_l1_approval.json");
+    fs::create_dir_all(pending_path.parent().unwrap()).unwrap();
+    fs::write(
+        &pending_path,
+        serde_json::to_vec_pretty(&clean_mem).unwrap(),
+    )
+    .unwrap();
+    follower.recover_incomplete_dreams().await.unwrap();
+    assert!(
+        follower.read_file("MEMORY.md".into(), false).await.is_err(),
+        "follower must never auto-apply pending L1 on boot"
+    );
+
+    // 2. Home leader with one stale/bad item + one clean item: clean MEMORY.md commits,
+    //    stale USER.md is dropped, pending file is cleared, and a Dreaming history run is logged.
+    let home_dir = tempfile::tempdir().unwrap();
+    let home = MemoryService::open(home_dir.path().to_path_buf(), "home-mac", true, false).unwrap();
+    let home_pending = home.memory_root().join(".dream/pending_l1_approval.json");
+    fs::create_dir_all(home_pending.parent().unwrap()).unwrap();
+    fs::write(
+        &home_pending,
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "items": [bad_user, clean_mem],
+            "cleanupMigration": false
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    home.recover_incomplete_dreams().await.unwrap();
+    let mem = home
+        .read_file("MEMORY.md".into(), false)
+        .await
+        .expect("clean MEMORY.md must auto-apply on boot despite sibling stale USER.md");
+    assert!(mem.content.contains("Always verify boot drain."));
+    assert!(home.read_file("USER.md".into(), false).await.is_err());
+    assert!(home.pending_l1_approval().unwrap().is_none());
+    let runs = home
+        .list_history_runs(Some(10), Some(MemoryHistoryRunKind::Dreaming))
+        .await
+        .unwrap();
+    assert!(
+        runs.iter().any(|r| {
+            r.revertible && r.summary.contains("Auto-applied pending dreamed MEMORY.md")
+        }),
+        "auto-applied boot drain must record a revertible Dreaming run: {runs:?}"
+    );
+}
+
+#[tokio::test]
+async fn p1_1_remote_synced_episodic_ops_and_snapshot_trigger_dream_cursor_on_home() {
+    use goat2_contracts::{
+        MemoryHlc, MemoryOpKind, MemorySnapshotFile, MemorySyncOp, MemoryVersionVector,
+    };
+
+    struct FollowerOracle;
+    #[async_trait::async_trait]
+    impl crate::memory::dream::DreamLeaderOracle for FollowerOracle {
+        async fn leader_status(&self) -> crate::memory::dream::DreamLeaderStatus {
+            crate::memory::dream::DreamLeaderStatus {
+                is_leader: false,
+                leader_device: Some("home-mac".into()),
+                raft_term: Some(1),
+                reason: "follower".into(),
+            }
+        }
+    }
+
+    // 1. On Home (default standalone leader): remote AppendEpisodic bumps cursor sessions.
+    let home_dir = tempfile::tempdir().unwrap();
+    let home = MemoryService::open(home_dir.path().to_path_buf(), "home-mac", true, true).unwrap();
+    let op = MemorySyncOp {
+        op_id: "op-remote-1".into(),
+        origin: "laptop-peer".into(),
+        seq: 1,
+        hlc: MemoryHlc {
+            ms: 1_798_279_200_000,
+            c: 0,
+        },
+        kind: MemoryOpKind::AppendEpisodic,
+        path: "episodic/2026-12-26/laptop-peer.md".into(),
+        content_sha256: None,
+        base_hlc: None,
+        base_origin: None,
+        body: Some(
+            "## 10:00 UTC · thread:t-remote\n<!-- e:01JREMOTE0000000000000001 src:user observed:2026-12-26 scope:shared -->\n- Always verify remote sync triggers dreaming.\n"
+                .into(),
+        ),
+        forget_target: None,
+    };
+    home.apply_remote_ops(vec![op.clone()]).await.unwrap();
+    let cursor = home.dream_engine().cursor_store().load().unwrap();
+    assert_eq!(
+        cursor.completed_sessions_since_dream, 1,
+        "remote episodic op on Home must increment completed_sessions_since_dream"
+    );
+
+    // 2. Duplicate/idempotent replay of the same op must NOT double-increment cursor.
+    home.apply_remote_ops(vec![op]).await.unwrap();
+    assert_eq!(
+        home.dream_engine()
+            .cursor_store()
+            .load()
+            .unwrap()
+            .completed_sessions_since_dream,
+        1
+    );
+
+    // 3. Snapshot carrying a new remote episodic shard on Home increments completed sessions.
+    let mut vec = MemoryVersionVector::default();
+    vec.advance("peer-snap", 1);
+    home.apply_snapshot(
+        vec![MemorySnapshotFile {
+            path: "episodic/2026-12-25/peer-snap.md".into(),
+            hlc: MemoryHlc {
+                ms: 1_798_192_800_000,
+                c: 0,
+            },
+            origin: "peer-snap".into(),
+            revision: String::new(),
+            content: "# Episodic Log — 2026-12-25 (device: peer-snap)\n\n## 08:00 UTC · thread:t-snap\n<!-- e:01JSNAP00000000000000001 src:user observed:2026-12-25 scope:shared -->\n- Snapshot episodic entry from peer.\n".into(),
+        }],
+        Vec::new(),
+        vec,
+        true,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        home.dream_engine()
+            .cursor_store()
+            .load()
+            .unwrap()
+            .completed_sessions_since_dream,
+        2,
+        "snapshot with new remote episodic shard on Home must increment completed_sessions_since_dream"
+    );
+
+    // 4. On a non-Home follower: remote episodic op must NOT bump follower dream cursor.
+    let follower_dir = tempfile::tempdir().unwrap();
+    let follower =
+        MemoryService::open(follower_dir.path().to_path_buf(), "laptop-2", true, true).unwrap();
+    follower
+        .dream_engine()
+        .set_leader_oracle(Arc::new(FollowerOracle));
+    let op2 = MemorySyncOp {
+        op_id: "op-remote-2".into(),
+        origin: "laptop-peer".into(),
+        seq: 1,
+        hlc: MemoryHlc {
+            ms: 1_798_279_500_000,
+            c: 0,
+        },
+        kind: MemoryOpKind::AppendEpisodic,
+        path: "episodic/2026-12-26/laptop-peer.md".into(),
+        content_sha256: None,
+        base_hlc: None,
+        base_origin: None,
+        body: Some(
+            "## 10:05 UTC · thread:t-remote2\n<!-- e:01JREMOTE0000000000000002 src:user observed:2026-12-26 scope:shared -->\n- Follower should not trigger dreaming.\n"
+                .into(),
+        ),
+        forget_target: None,
+    };
+    follower.apply_remote_ops(vec![op2]).await.unwrap();
+    assert_eq!(
+        follower
+            .dream_engine()
+            .cursor_store()
+            .load()
+            .unwrap()
+            .completed_sessions_since_dream,
+        0,
+        "non-Home follower must not bump dream cursor on synced episodic ops"
     );
 }

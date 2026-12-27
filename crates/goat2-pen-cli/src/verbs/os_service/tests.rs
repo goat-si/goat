@@ -1,4 +1,4 @@
-//! The service definitions, the opt-in rules and the systemd and launchd paths, on a fake machine (fake.rs). Go's
+//! The service definitions, what a start may replace, and the systemd and launchd paths, on a fake machine (fake.rs). Go's
 //! vectors: pen/internal/cli/service_test.go, service_task_test.go (names, task XML), service_launchd_test.go.
 
 use std::path::Path;
@@ -16,20 +16,46 @@ use super::*;
 
 const REL: goat2_pen_proto::wire::ChannelTag = Release;
 
+/// What every definition must say, whatever else changes: the program a service starts, with the arguments `up` reads, and
+/// how its manager restarts it. The tests below fill them in.
 #[test]
-fn the_templates_are_go_s_byte_for_byte() {
-    assert_eq!(
-        SERVICE_UNIT,
-        include_str!("../../../../../pen/install/pen.service")
-    );
-    assert_eq!(
-        LAUNCHD_PLIST,
-        include_str!("../../../../../pen/install/si.goat.pen.plist")
-    );
-    assert_eq!(
-        TASK_XML,
-        include_str!("../../../../../pen/install/pen-task.xml")
-    );
+fn the_templates_start_this_node_and_restart_it() {
+    for (name, template, wants) in [
+        (
+            "pen.service",
+            SERVICE_UNIT,
+            &[
+                "ExecStart=%h/.local/bin/goat2-pen up --foreground --service\n",
+                "Restart=on-failure\n",
+                "WantedBy=default.target\n",
+            ][..],
+        ),
+        (
+            "si.goat.pen.plist",
+            LAUNCHD_PLIST,
+            &[
+                "<string>up</string>",
+                "<string>--foreground</string>",
+                "<string>--service</string>",
+                "<key>RunAtLoad</key>",
+                "<key>KeepAlive</key>",
+            ][..],
+        ),
+        (
+            "pen-task.xml",
+            TASK_XML,
+            &[
+                "<LogonTrigger>",
+                "up --supervise",
+                "<LogonType>InteractiveToken</LogonType>",
+            ][..],
+        ),
+    ] {
+        for want in wants {
+            assert!(template.contains(want), "{name} lacks {want}:\n{template}");
+        }
+        assert!(!template.contains('\r'), "{name} has CRLF line ends");
+    }
 }
 
 #[test]
@@ -215,53 +241,37 @@ fn svc(owner: Owner) -> Installed {
     }
 }
 
-/// The opt-in table: a Go service is never replaced without GOAT_PEN_IMPL=rust and never run beside; a new service
-/// needs the opt-in; goat2-pen-rust's own service and a start without any service need none.
+/// Only a start without a service is refused, and only beside another program's service: it would start that program on
+/// this node again. A start with a service replaces it.
 #[test]
-fn the_opt_in_rules() {
+fn only_a_start_beside_another_programs_service_is_refused() {
     let go = svc(Owner::Go);
     let rust = svc(Owner::Rust);
-    for (mode, installed, opted_in, want) in [
-        (Mode::Launchd, Some(&go), false, Some(1)),
-        (Mode::None, Some(&go), false, Some(1)),
-        (Mode::None, Some(&go), true, Some(1)),
-        (Mode::Launchd, Some(&go), true, None),
-        (Mode::Launchd, Some(&rust), false, None),
-        (Mode::None, Some(&rust), false, None),
-        (Mode::Launchd, None, false, Some(2)),
-        (Mode::Systemd, None, false, Some(2)),
-        (Mode::Task, None, false, Some(2)),
-        (Mode::Launchd, None, true, None),
-        (Mode::None, None, false, None),
+    for (mode, installed, starts) in [
+        (Mode::Launchd, Some(&go), true),
+        (Mode::Systemd, Some(&go), true),
+        (Mode::Task, Some(&go), true),
+        (Mode::None, Some(&go), false),
+        (Mode::Launchd, Some(&rust), true),
+        (Mode::None, Some(&rust), true),
+        (Mode::Launchd, None, true),
+        (Mode::Systemd, None, true),
+        (Mode::Task, None, true),
+        (Mode::None, None, true),
     ] {
-        let got = match up_guard(mode, installed, opted_in) {
-            Guard::Proceed => None,
-            Guard::Refuse(code, why) => {
-                assert!(!why.is_empty());
-                Some(code)
-            }
-        };
-        assert_eq!(got, want, "{mode:?} {installed:?} {opted_in}");
+        assert_eq!(
+            up_guard(mode, installed).is_ok(),
+            starts,
+            "{mode:?} {installed:?}"
+        );
     }
-    let Guard::Refuse(_, why) = up_guard(Mode::Launchd, Some(&go), false) else {
-        unreachable!()
-    };
+    let why = up_guard(Mode::None, Some(&go)).unwrap_err();
     assert!(
-        why.contains("\"/Users/x/.local/bin/goat2-pen\"") && why.contains("GOAT_PEN_IMPL=rust"),
+        why.contains("\"/Users/x/.local/bin/goat2-pen\"")
+            && why.ends_with("run goat2-pen-rust up without --no-service to replace it"),
         "{why}"
     );
-}
-
-#[test]
-fn only_the_exact_value_rust_opts_in() {
-    let f = Fake::new(Os::Darwin, "/u".into());
-    assert!(!opted_in(&f));
-    for v in ["", "go", "Rust", " rust"] {
-        f.set_env(PEN_IMPL_ENV, v);
-        assert!(!opted_in(&f), "{v:?}");
-    }
-    f.set_env(PEN_IMPL_ENV, "rust");
-    assert!(opted_in(&f));
+    assert!(!why.contains("GOAT_PEN_IMPL"), "{why}");
 }
 
 #[test]

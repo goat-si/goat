@@ -877,6 +877,7 @@ pub(super) async fn execute_remote_launch(
             client_request_id: first_key.clone(),
             model_override: None,
             quoted_message: None,
+            trigger: None,
         };
         match crate::mcp::agent_attachments::deliver(
             host,

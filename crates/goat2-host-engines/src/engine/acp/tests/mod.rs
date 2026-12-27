@@ -299,6 +299,32 @@ async fn the_configured_programs_reach_the_probes() {
     }
 }
 
+/// The host asks a person's own `agy` for its version as it starts, and later lookups know it.
+#[cfg(unix)]
+#[test]
+fn the_version_of_a_persons_own_agy_is_learned_at_host_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let agy = dir.path().join("agy");
+    write_test_script(&agy, "#!/bin/sh\n[ \"$*\" = --version ] && echo 1.6.4\n");
+    let lookup = || {
+        resolve_antigravity_runtime(
+            Some(&agy),
+            Path::new(RUNTIME_PROGRAM),
+            &BTreeMap::new(),
+            None,
+        )
+        .unwrap()
+    };
+    assert_eq!(lookup().version, None);
+    antigravity_factory(dir.path(), Some(&agy));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while lookup().version.is_none() && std::time::Instant::now() < deadline {
+        // discipline-allow: test-fixed-sleep bounded poll for the background read, not a fixed wait
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(lookup().version.as_deref(), Some("1.6.4"));
+}
+
 /// An Antigravity catalog check that ended reaches the host's probe changes, which refresh
 /// that instance (the same stream as registry probes that waited for consent).
 #[cfg(unix)]

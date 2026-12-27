@@ -2,7 +2,7 @@
 // with the approved provider frames (docs/part2/provider-wire.md) on a HostClient, real host or fake host alike.
 import { newId, type HostClient } from "../host/client.ts";
 import type { ProviderFeedState } from "@goat2/client";
-import type { ClientFrame, MachineRef } from "@goat2/contracts-rs";
+import type { ClientFrame, CommandValue, MachineRef } from "@goat2/contracts-rs";
 import type { ProviderPortMethod, ProviderPortShape, ProviderPortStream } from "./providerPortTypes.ts";
 import type { ProviderAuthState, ProviderCommandBody, ProviderCommandValue, ProviderInstallState, ServerProviderEntry } from "./wire.ts";
 import { webT } from "../i18n/index.ts";
@@ -11,7 +11,11 @@ import { outcomeUnknown, targetAnswered } from "../host/remoteMutationKeys.ts";
 export type HostProviderMethod = ProviderPortMethod | "goat2.deleteProviderInstance";
 export type HostProviderCommandBody =
   | ProviderCommandBody
-  | Omit<Extract<ClientFrame, { type: "delete_provider_instance" }>, "reqId" | "clientRequestId">;
+  | Omit<Extract<ClientFrame, { type: "delete_provider_instance" }>, "reqId" | "clientRequestId">
+  | Omit<Extract<ClientFrame, { type: "provider_consume_reset_credit" }>, "reqId" | "clientRequestId">;
+
+/** The host starts Codex, reads its account and then asks the service: up to 30 s for each half. */
+const RESET_CREDIT_TIMEOUT_MS = 75_000;
 
 type Obj = Record<string, unknown>;
 const str = (o: Obj, k: string): string | undefined => (typeof o[k] === "string" ? (o[k] as string) : undefined);
@@ -50,6 +54,13 @@ export function toCommand(method: HostProviderMethod, payload: unknown): HostPro
     }
     case "goat2.deleteProviderInstance":
       return { type: "delete_provider_instance", instanceId };
+    // A hub's account names no instance, and this host has no way to it. Without the account it was confirmed on,
+    // nothing says whose reset it is.
+    case "provider.consumeResetCredit": {
+      const accountKey = str(p, "accountKey");
+      const creditId = str(p, "creditId");
+      return instanceId && accountKey ? { type: "provider_consume_reset_credit", instanceId, accountKey, ...(creditId ? { creditId } : {}) } : null;
+    }
     case "providerInstall.start": return { type: "provider_install_start", instanceId };
     case "providerInstall.cancel": return { type: "provider_install_cancel", instanceId, operationId: str(p, "operationId") ?? "" };
     case "providerAuth.start": {
@@ -76,8 +87,9 @@ export function toCommand(method: HostProviderMethod, payload: unknown): HostPro
 }
 
 /** The v1 result a method resolves with, from the command_result value and the latest provider list. */
-function toResult(method: ProviderPortMethod, value: ProviderCommandValue): unknown {
+function toResult(method: ProviderPortMethod, value: ProviderCommandValue & Pick<CommandValue, "resetCreditOutcome">): unknown {
   switch (method) {
+    case "provider.consumeResetCredit": return { outcome: value.resetCreditOutcome };
     case "server.searchAcpRegistry": return value.registrySearch;
     case "server.prepareAcpRegistryAgent": return value.registryPrepare;
     case "server.acceptAcpRegistryUrlAuth": return { accepted: value.accepted === true };
@@ -202,7 +214,9 @@ export function hostProviderPort(client: HostClient, machine?: MachineRef | null
     const settle = (answered: boolean) => {
       if (slot && answered && setupKeys.get(slot) === clientRequestId) setupKeys.delete(slot);
     };
-    const attempt = () => client.providerCommand(scopedBody, clientRequestId);
+    const attempt = () => scopedBody.type === "provider_consume_reset_credit"
+      ? client.command(scopedBody, clientRequestId, { timeoutMs: RESET_CREDIT_TIMEOUT_MS })
+      : client.providerCommand(scopedBody, clientRequestId);
     const settled = targetMachine
       // A retry that could not be sent at all (no connection) leaves the first answer: still unknown.
       ? attempt().then((r) => (outcomeUnknown(r) ? attempt().catch(() => r) : r))
@@ -273,7 +287,8 @@ export function hostProviderPort(client: HostClient, machine?: MachineRef | null
       if (method === "server.updateProvider" && str((payload ?? {}) as Obj, "targetVersion")) {
         throw new Error(webT("providers.port.updateLatestOnly"));
       }
-      const body = toCommand(method, payload);
+      // The frame names no machine: sent for another one, it would use a reset of this host's own account.
+      const body = method === "provider.consumeResetCredit" && targetMachine ? null : toCommand(method, payload);
       if (!body) throw new Error(webT("providers.port.notServed", { method }));
       const before = frames;
       const r = await send(body);

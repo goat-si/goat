@@ -1,5 +1,7 @@
 package si.goat.mobile.features.inbox
 
+import si.goat.mobile.features.threads.mayBeCutSummary
+
 /** Focus defaults from RN features/threads/PendingApprovalCard.tsx:49-145, 150-156. */
 fun inboxFocusApprovalOptions(item: InboxQueueItem): List<InboxApprovalOption> {
     item.approvalOptions?.takeIf { it.isNotEmpty() }?.let { return it }
@@ -44,7 +46,8 @@ fun inboxFocusApprovalHeading(item: InboxQueueItem): Pair<String, String> {
                 InboxApprovalRequestKind.FILE_CHANGE -> "Change files"
                 InboxApprovalRequestKind.MCP_ELICITATION -> "App access"
                 InboxApprovalRequestKind.PERMISSION -> "App permission"
-                null -> item.title
+                // The start of a longer text is no name for it, and the card has the text below.
+                null -> if (mayBeCutSummary(item.title)) "Permission required" else item.title
             }
         }
     }

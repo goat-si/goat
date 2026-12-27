@@ -233,8 +233,7 @@ pub(super) async fn reserve(host: &Host, v: &View, target: Option<&str>) -> Outc
             let refused = if v.me == v.hub.owner {
                 archive::boards::required(host, &v.hub.roster).await?
             } else {
-                let clean = v.hub.clean.as_ref();
-                !clean.is_some_and(|c| c.receipts.iter().any(|r| r.replica == m))
+                !v.hub.copies().iter().any(|r| r.replica == m)
             };
             require(!refused, "Hub target cannot receive boards")?;
         }
@@ -878,7 +877,7 @@ pub(super) async fn copy(host: &Host, receipt: &HubReceipt) -> Outcome<(rank::Ra
     Ok((manifest.rank, body))
 }
 
-fn expected(v: &View, replica: &str, digest: &str) -> Outcome<HubReceipt> {
+pub(super) fn expected(v: &View, replica: &str, digest: &str) -> Outcome<HubReceipt> {
     let d = v.hub.dirty.as_ref().ok_or("no Hub revision")?;
     require(
         d.replicas.contains(replica) && v.members.contains(replica),

@@ -15,6 +15,8 @@ fn silent_reply_matches_exact_markers_and_silent_prefix_only() {
     // Prose and code blocks quoting markers are NEVER suppressed.
     assert!(!is_silent_reply("```\nNO_REPLY\n```"));
     assert!(!is_silent_reply("`NO_REPORT`"));
+    assert!(!is_silent_reply("  HEARTBEAT_OK  "));
+    assert!(!is_silent_reply("`HEARTBEAT_OK`"));
     assert!(!is_silent_reply(
         "I checked and will not send NO_REPLY here."
     ));
@@ -210,4 +212,25 @@ fn bot_no_reply_stream_hold_handles_chunks_divergence_short_replies_and_long_sil
     );
     assert!(long_silent.buffer.is_empty());
     assert_eq!(long_silent.finish(), None);
+}
+
+#[test]
+fn bot_controls_with_directives_and_mixed_wrappers_stay_silent() {
+    for text in [
+        "NO_REPLY\n::browser-complete{title=\"Done\"}",
+        ":mark[NO_REPLY]{rank=1}",
+        "- `NO_REPLY`",
+        "(`HEARTBEAT_OK`)",
+    ] {
+        assert!(visible_bot_reply(text).is_none(), "{text}");
+        let mut hold = BotNoReplyStreamHold::new();
+        for c in text.chars() {
+            assert_eq!(
+                hold.push(&c.to_string()),
+                StreamHoldAction::Holding,
+                "{text}"
+            );
+        }
+        assert_eq!(hold.finish(), None);
+    }
 }

@@ -410,7 +410,7 @@ describe("debugger: error mapping & orphan reconciliation", () => {
         if (method === "DOM.setFileInputFiles") {
           throw new Error('{"code":-32000,"message":"Not allowed"}');
         }
-        return {};
+        return method === "Page.createIsolatedWorld" ? { executionContextId: 42 } : method === "Page.getFrameTree" ? { frameTree: { frame: { id: "frame-main" } } } : {};
       },
     });
     await expect(

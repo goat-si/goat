@@ -3794,3 +3794,102 @@ mod first_run_tests {
         host.shutdown().await;
     }
 }
+
+#[cfg(test)]
+mod consume_reset_credit_tests {
+    use super::*;
+    use crate::api::WsHost;
+    use crate::core::HostOptions;
+    use goat2_contracts::{ClientFrame, ProviderResetCreditOutcome};
+    use goat2_engine_api::{ConsumeResetCreditOutcome, ConsumeResetCreditRequest};
+
+    #[derive(Default)]
+    struct ResetFactory {
+        asked: Mutex<Vec<(String, ConsumeResetCreditRequest)>>,
+    }
+
+    #[async_trait::async_trait]
+    impl EngineFactory for ResetFactory {
+        async fn start(
+            &self,
+            _: crate::engine::SessionSpec,
+        ) -> Result<crate::engine::EngineHandle, EngineError> {
+            Err(EngineError::Unavailable("test".into()))
+        }
+        fn capabilities(&self) -> goat2_contracts::ProviderCapabilities {
+            crate::engine::codex::codex_capabilities()
+        }
+        async fn probe_instance_full(
+            &self,
+            target: &ProviderTarget,
+            _: &goat2_engine_api::ProbeOptions,
+        ) -> Result<goat2_engine_api::ProbeOutcome, EngineError> {
+            let read = |value| serde_json::from_value(value).unwrap();
+            let usage = serde_json::from_value(serde_json::json!({
+                "providerInstanceId": target.instance_id, "checkedAt": "2026-12-26T00:00:00Z",
+                "windows": [], "accountId": "acct-1", "resetCredits": {"availableCount": 1},
+            }));
+            Ok(goat2_engine_api::ProbeOutcome {
+                probe: read(serde_json::json!({
+                    "installed": true, "status": "ready", "checkedAt": "2026-12-26T00:00:00Z", "models": [],
+                    "auth": {"status": "authenticated", "email": "ana@example.com"},
+                })),
+                usage: goat2_engine_api::ProbeUsageUpdate::Snapshot(usage.unwrap()),
+            })
+        }
+        async fn consume_reset_credit(
+            &self,
+            target: &ProviderTarget,
+            req: ConsumeResetCreditRequest,
+        ) -> Result<ConsumeResetCreditOutcome, EngineError> {
+            let mut asked = self.asked.lock().unwrap();
+            asked.push((target.instance_id.to_string(), req));
+            Ok(ConsumeResetCreditOutcome::Reset)
+        }
+    }
+
+    /// The frame as a window sends it. Its request key is the attempt's key, and a repeat gets the same answer.
+    #[tokio::test]
+    async fn the_command_uses_one_reset_and_a_repeat_uses_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let opts = HostOptions::new(path.clone(), 1, "secret".into(), "/".into());
+        let (store, _) = crate::store::LaneAStore::open(&path).unwrap();
+        let stall = crate::stall::StallRecorder::open(&path).unwrap();
+        let driver = Arc::new(ResetFactory::default());
+        let factories =
+            BTreeMap::from([("codex".to_owned(), driver.clone() as Arc<dyn EngineFactory>)]);
+        let host = Host::open_with_factories(opts, Arc::new(store), factories, stall).unwrap();
+        let refreshed = host.inner.providers.refresh(&host, Some("codex")).await;
+        refreshed.unwrap();
+        let account = goat2_contracts::usage_account_identity(
+            "codex",
+            Some("ana@example.com"),
+            Some("acct-1"),
+        );
+        let account = account.unwrap().key;
+        let send = |key: &str, instance: &str| {
+            let frame: ClientFrame = serde_json::from_value(serde_json::json!({
+                "type": "provider_consume_reset_credit", "reqId": key, "clientRequestId": key,
+                "instanceId": instance, "accountKey": account, "creditId": "credit-1",
+            }))
+            .unwrap();
+            host.command(frame)
+        };
+        for _ in 0..2 {
+            let answer = send("attempt", "codex").await.unwrap();
+            assert_eq!(
+                answer.reset_credit_outcome,
+                Some(ProviderResetCreditOutcome::Reset)
+            );
+        }
+        let refused = send("other", "nobody").await.unwrap_err();
+        assert_eq!(refused.reason, "provider_not_found");
+        let asked = driver.asked.lock().unwrap();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0].0, "codex");
+        assert_eq!(asked[0].1.idempotency_key, "attempt");
+        assert_eq!(asked[0].1.credit_id.as_deref(), Some("credit-1"));
+        assert_eq!(asked[0].1.expected_account_id.as_deref(), Some("acct-1"));
+    }
+}

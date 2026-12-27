@@ -462,6 +462,7 @@ impl Actor {
                     target_boundary: None,
                     model_override: accepted.model_override,
                     quoted_message: accepted.quoted_message,
+                    trigger: None,
                 },
                 rid,
                 automatic,

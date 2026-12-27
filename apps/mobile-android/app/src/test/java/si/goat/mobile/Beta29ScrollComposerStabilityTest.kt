@@ -159,7 +159,8 @@ class Beta29ScrollComposerStabilityTest : Beta23BranchingHarness() {
     fun rowsThatFoldUnderAReaderDoNotMoveWhatHeReads() {
         val state = LazyListState()
         val old = history(40)
-        var rows by mutableStateOf(old + (1..12).map { answer("w$it", "Step $it") })
+        // Enough steps that the scroll below ends among them. A step of a running turn is one line with no footer.
+        var rows by mutableStateOf(old + (1..30).map { answer("w$it", "Step $it") })
         feed(state, { rows }) {
             state.dispatchRawDelta(1_100f)
             frames(6)

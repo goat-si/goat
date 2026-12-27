@@ -1678,6 +1678,7 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
         }
         _ = try await client.loadWorkspaceSnapshot()
         Self.connectEnv(env1, label: "Host 1", bridge: bridge)
+        await client.waitForDrainIdle() // Another thread takes the socket over and may send the first requests.
         let sock1 = Self.socketID(for: env1, bridge: bridge)
         bridge.emitInboundFrame(
             environmentID: env1,
@@ -1698,7 +1699,7 @@ final class LiveWave2CTransportThreadsPerfTests: XCTestCase {
             socketID: sock1,
             rawJSON: LiveGoatCoreClientProjections.encodeJSON([
                 "type": "cards_caught_up",
-                "subId": "sub-cards-1",
+                "subId": bridge.cardsSubID,
             ])
         )
 

@@ -293,6 +293,9 @@ impl Actor {
                 goat2_contracts::ProviderInteractionMode::Default
             },
         };
+        let run_mode = Some((run_id.clone(), settings.runtime_mode.clone()));
+        self.host
+            .runtime_update(&self.id, |rt| rt.run_mode = run_mode);
         // A completed run proves the engine accepted this fork's context before this start.
         // Other outcomes may be declines, so retain the log check for those cases.
         let portable = self.portable_fork_payload(&card).await;
@@ -741,7 +744,8 @@ impl Actor {
                 if self.append_async(events).await.is_some() {
                     self.portable_delivered = true;
                 } else {
-                    self.host.running_items_clear(&self.id);
+                    self.host
+                        .running_items_end(&self.id, &self.outlived_items());
                 }
                 self.forget_settled_turn();
                 self.turn_runs.push_back((turn_id.clone(), run_id.clone()));
@@ -786,6 +790,7 @@ impl Actor {
                     digest_capture: Box::new(digest_capture),
                     usage_limited: false,
                     retry_recovery: Box::default(),
+                    held_reply: None,
                 });
                 if let Some(stop) = &start_stop {
                     if stop.holds_once_accepted() {
@@ -927,6 +932,7 @@ impl Actor {
                     digest_capture: Box::default(),
                     usage_limited: false,
                     retry_recovery: Box::default(),
+                    held_reply: None,
                 });
                 // Keep finish_run's large state out of the reused-session start future: this
                 // path is nested inside the actor handler on the worker's stack.

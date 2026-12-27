@@ -6,10 +6,10 @@ import type { HostSocket } from "./host-client.ts";
 import { replayScript, SEED_ARTIFACT, SEED_BOT_ARTIFACT_PROMPT } from "./fixtures.ts";
 
 /** Makes the artifact and puts its id into the replay script. Call it before the bot's agent starts and reads the script. */
-export async function makeBotArtifact(ws: HostSocket, replayFile: string): Promise<void> {
+export async function makeBotArtifact(ws: HostSocket, replayFile: string, botFiles: ReadonlyArray<string>): Promise<void> {
   const made = await ws.command({ type: "artifact_create", ...SEED_ARTIFACT });
   const artifactId = (made.artifactWrite as { artifact: { artifactId: string } }).artifact.artifactId;
-  fs.writeFileSync(replayFile, JSON.stringify(replayScript(undefined, artifactId)));
+  fs.writeFileSync(replayFile, JSON.stringify(replayScript(undefined, artifactId, botFiles)));
 }
 
 /** Asks the bot. The answer is there once its card is idle again and has moved on. */

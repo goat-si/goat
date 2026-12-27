@@ -1,5 +1,5 @@
-//! The local management page (Phase 2b): the `dashboard` and `dashboard-stop` ops and the HTTP server, serving Go's
-//! assets in `pen/internal/daemon/dashboard/` by `include_str!`; the host keys this node publishes and the
+//! The local management page (Phase 2b): the `dashboard` and `dashboard-stop` ops and the HTTP server, serving the
+//! files in `assets/` by `include_str!`; the host keys this node publishes and the
 //! `known_hosts` it writes; and the ssh config `ssh-config` writes and the daemon keeps current.
 //!
 //! [`DashboardLane`] attaches all of it ([`crate::runtime::Lane`]). `crate::wiring::NodeLanes` installs it after the

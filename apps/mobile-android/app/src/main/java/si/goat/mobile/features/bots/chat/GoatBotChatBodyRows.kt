@@ -3,6 +3,7 @@ package si.goat.mobile.features.bots.chat
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.HISTORY_GAP_STUCK
 import si.goat.mobile.core.rpc.isHistoryGapId
 import si.goat.mobile.core.rpc.isTooLargeLineId
@@ -59,11 +60,12 @@ internal fun GoatBotEntryBody(
             onActionError = onActionError,
         )
         is GoatBotEntry.Bot -> {
-            if (entry.text.isNotBlank()) {
+            if (entry.text.isNotBlank() || entry.attachments.isNotEmpty()) {
                 val snap = state.snapshot
                 GoatBotProseRow(
                     text = entry.failure?.sentence() ?: entry.text,
                     failureDetail = entry.failure?.detail,
+                    attachments = entry.attachments,
                     botName = botName,
                     tone = entry.tone,
                     proactive = entry.proactive,
@@ -114,6 +116,9 @@ internal fun GoatBotEntryBody(
             respondingApprovalId = state.respondingApprovalId,
             closed = entry.request.requestId in state.closedApprovalIds,
             onRespond = { optionId -> onRespond(entry.request.requestId, optionId) },
+            threadId = state.snapshot?.let { chat ->
+                chat.activeThreadId?.let { HostScopedThreadId.format(chat.environmentId.orEmpty(), HostScopedThreadId.parse(it).threadId) }
+            },
         )
         is GoatBotEntry.Proposal -> GoatBotProposalCard(
             proposal = entry.proposal,

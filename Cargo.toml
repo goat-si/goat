@@ -214,20 +214,100 @@ opt-level = 2
 # (goat2-host's own strip below wins over CARGO_PROFILE_RELEASE_STRIP):
 # CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo build --release
 #   --config 'profile.release.package.goat2-host.strip="none"'.
+#
+# Everything is built for size (opt-level "s") except the CPU-heavy crates listed below. On macOS arm64 this took goat2-host
+# from 414.1 to 301.4 MB (devlog 2026-12-27-host-size-opt-level-s). The ceilings of the shipped sizes are in
+# scripts/release/host-size-budget.json. Dev and test builds do not read this.
 [profile.release]
+opt-level = "s"
 lto = "thin"
 strip = "symbols"
 
-# goat2-host and goat2 are built for size on every OS (P1-18). Their crate instantiates most of the host's async code,
-# so on macOS this alone took goat2-host from 384.9 to 348.0 MB with the same startup and /health times (devlog
-# 2026-12-17-macos-release-size). strip is repeated because Cargo 1.95 left the symbol table in with only an opt-level
-# override. The ceilings of the shipped sizes are in scripts/release/host-size-budget.json. Dev and test builds do not
-# read this.
-#
-# One codegen unit per crate stops each unit from keeping its own copy of the same serde and drop code. The MCP tool
-# dispatch is built for size too: its work is requests, JSON and small patches. goat2-host-cli keeps opt-level 3 on
-# purpose. With both at "s", goat2 grew from 40.9 to 52.2 MB, most likely because each then keeps its own copy of the
-# same generic code (devlog 2026-12-25-cut5-cli-size). The search, embedding, parser and crypto crates keep opt-level 3.
+# These keep opt-level 3 as a caution, because a person waits for their CPU time. The list as a whole wins back about 14%
+# of the thread store's CPU time, and no crate was measured on its own (same devlog). The level also reaches the C code
+# that the cc crate builds (SQLite, zstd, ring, the tree-sitter grammars, QuickJS). A new CPU-heavy crate gets a line here
+# and one in [profile.release-mobile.package]. All of these are libraries. A binary would also need strip = "symbols",
+# because Cargo 1.95 resets strip to "debuginfo" in a package override that does not name it.
+[profile.release.package]
+# Search, memory, the repository map, redaction and the thread log.
+goat2-host-search = { opt-level = 3 }
+goat2-memory = { opt-level = 3 }
+goat2-repo-map = { opt-level = 3 }
+goat2-secret-redaction = { opt-level = 3 }
+goat2-thread-store = { opt-level = 3 }
+# Parsing and text.
+aho-corasick = { opt-level = 3 }
+memchr = { opt-level = 3 }
+regex-automata = { opt-level = 3 }
+serde_json = { opt-level = 3 }
+simdutf8 = { opt-level = 3 }
+tree-sitter = { opt-level = 3 }
+tree-sitter-go = { opt-level = 3 }
+tree-sitter-kotlin-ng = { opt-level = 3 }
+tree-sitter-python = { opt-level = 3 }
+tree-sitter-rust = { opt-level = 3 }
+tree-sitter-swift = { opt-level = 3 }
+tree-sitter-typescript = { opt-level = 3 }
+unicode-normalization = { opt-level = 3 }
+unicode-segmentation = { opt-level = 3 }
+# Embeddings and SQLite.
+libsqlite3-sys = { opt-level = 3 }
+ort = { opt-level = 3 }
+tokenizers = { opt-level = 3 }
+# Compression.
+crc32fast = { opt-level = 3 }
+libbz2-rs-sys = { opt-level = 3 }
+lzma-rust2 = { opt-level = 3 }
+miniz_oxide = { opt-level = 3 }
+simd-adler32 = { opt-level = 3 }
+zstd-sys = { opt-level = 3 }
+# Cryptography.
+aes = { opt-level = 3 }
+aes-gcm = { opt-level = 3 }
+argon2 = { opt-level = 3 }
+blake2 = { opt-level = 3 }
+blake3 = { opt-level = 3 }
+chacha20 = { opt-level = 3 }
+chacha20poly1305 = { opt-level = 3 }
+crypto-bigint = { opt-level = 3 }
+curve25519-dalek = { opt-level = 3 }
+ed25519-dalek = { opt-level = 3 }
+ghash = { opt-level = 3 }
+keccak = { opt-level = 3 }
+ml-dsa = { opt-level = 3 }
+ml-kem = { opt-level = 3 }
+module-lattice = { opt-level = 3 }
+p256 = { opt-level = 3 }
+poly1305 = { opt-level = 3 }
+polyval = { opt-level = 3 }
+primefield = { opt-level = 3 }
+primeorder = { opt-level = 3 }
+ring = { opt-level = 3 }
+sha1 = { opt-level = 3 }
+sha2 = { opt-level = 3 }
+sha3 = { opt-level = 3 }
+x25519-dalek = { opt-level = 3 }
+# Images and audio.
+fdeflate = { opt-level = 3 }
+image = { opt-level = 3 }
+moxcms = { opt-level = 3 }
+opus-pure = { opt-level = 3 }
+png = { opt-level = 3 }
+pxfm = { opt-level = 3 }
+symphonia-codec-aac = { opt-level = 3 }
+symphonia-common = { opt-level = 3 }
+symphonia-core = { opt-level = 3 }
+symphonia-format-isomp4 = { opt-level = 3 }
+zune-core = { opt-level = 3 }
+zune-jpeg = { opt-level = 3 }
+# The QuickJS interpreter of goat2-screen-cell, where one synchronous slice has 60 ms of CPU time.
+rquickjs = { opt-level = 3 }
+rquickjs-core = { opt-level = 3 }
+rquickjs-sys = { opt-level = 3 }
+
+# One codegen unit per crate stops each unit from keeping its own copy of the same serde and drop code (devlog
+# 2026-12-25-cut5-cli-size). goat2-host-cli keeps opt-level 3: goat2 is 0.2 MB smaller than with "s". strip is repeated for the
+# host because of the reset described above.
 [profile.release.package.goat2-host]
 opt-level = "s"
 strip = "symbols"
@@ -238,6 +318,7 @@ opt-level = "s"
 codegen-units = 1
 
 [profile.release.package.goat2-host-cli]
+opt-level = 3
 codegen-units = 1
 
 # The phone's Rust library (goat2-client-ffi staticlib/cdylib, P12-8): small over fast, one codegen unit for the
@@ -251,3 +332,75 @@ panic = "unwind"
 # Keep the symbol table: Xcode strips the app when it links the staticlib, and the Android Gradle plugin strips the
 # .so it packages while keeping the unstripped copy for crash symbolication. Still no debug info (release default).
 strip = "none"
+
+# release-mobile inherits the package list of [profile.release]. These lines give each crate on it the phone's own
+# opt-level and strip back. host-size.test.ts fails when one is missing.
+[profile.release-mobile.package]
+goat2-host-search = { opt-level = "s", strip = "none" }
+goat2-memory = { opt-level = "s", strip = "none" }
+goat2-repo-map = { opt-level = "s", strip = "none" }
+goat2-secret-redaction = { opt-level = "s", strip = "none" }
+goat2-thread-store = { opt-level = "s", strip = "none" }
+aho-corasick = { opt-level = "s", strip = "none" }
+memchr = { opt-level = "s", strip = "none" }
+regex-automata = { opt-level = "s", strip = "none" }
+serde_json = { opt-level = "s", strip = "none" }
+simdutf8 = { opt-level = "s", strip = "none" }
+tree-sitter = { opt-level = "s", strip = "none" }
+tree-sitter-go = { opt-level = "s", strip = "none" }
+tree-sitter-kotlin-ng = { opt-level = "s", strip = "none" }
+tree-sitter-python = { opt-level = "s", strip = "none" }
+tree-sitter-rust = { opt-level = "s", strip = "none" }
+tree-sitter-swift = { opt-level = "s", strip = "none" }
+tree-sitter-typescript = { opt-level = "s", strip = "none" }
+unicode-normalization = { opt-level = "s", strip = "none" }
+unicode-segmentation = { opt-level = "s", strip = "none" }
+libsqlite3-sys = { opt-level = "s", strip = "none" }
+ort = { opt-level = "s", strip = "none" }
+tokenizers = { opt-level = "s", strip = "none" }
+crc32fast = { opt-level = "s", strip = "none" }
+libbz2-rs-sys = { opt-level = "s", strip = "none" }
+lzma-rust2 = { opt-level = "s", strip = "none" }
+miniz_oxide = { opt-level = "s", strip = "none" }
+simd-adler32 = { opt-level = "s", strip = "none" }
+zstd-sys = { opt-level = "s", strip = "none" }
+aes = { opt-level = "s", strip = "none" }
+aes-gcm = { opt-level = "s", strip = "none" }
+argon2 = { opt-level = "s", strip = "none" }
+blake2 = { opt-level = "s", strip = "none" }
+blake3 = { opt-level = "s", strip = "none" }
+chacha20 = { opt-level = "s", strip = "none" }
+chacha20poly1305 = { opt-level = "s", strip = "none" }
+crypto-bigint = { opt-level = "s", strip = "none" }
+curve25519-dalek = { opt-level = "s", strip = "none" }
+ed25519-dalek = { opt-level = "s", strip = "none" }
+ghash = { opt-level = "s", strip = "none" }
+keccak = { opt-level = "s", strip = "none" }
+ml-dsa = { opt-level = "s", strip = "none" }
+ml-kem = { opt-level = "s", strip = "none" }
+module-lattice = { opt-level = "s", strip = "none" }
+p256 = { opt-level = "s", strip = "none" }
+poly1305 = { opt-level = "s", strip = "none" }
+polyval = { opt-level = "s", strip = "none" }
+primefield = { opt-level = "s", strip = "none" }
+primeorder = { opt-level = "s", strip = "none" }
+ring = { opt-level = "s", strip = "none" }
+sha1 = { opt-level = "s", strip = "none" }
+sha2 = { opt-level = "s", strip = "none" }
+sha3 = { opt-level = "s", strip = "none" }
+x25519-dalek = { opt-level = "s", strip = "none" }
+fdeflate = { opt-level = "s", strip = "none" }
+image = { opt-level = "s", strip = "none" }
+moxcms = { opt-level = "s", strip = "none" }
+opus-pure = { opt-level = "s", strip = "none" }
+png = { opt-level = "s", strip = "none" }
+pxfm = { opt-level = "s", strip = "none" }
+symphonia-codec-aac = { opt-level = "s", strip = "none" }
+symphonia-common = { opt-level = "s", strip = "none" }
+symphonia-core = { opt-level = "s", strip = "none" }
+symphonia-format-isomp4 = { opt-level = "s", strip = "none" }
+zune-core = { opt-level = "s", strip = "none" }
+zune-jpeg = { opt-level = "s", strip = "none" }
+rquickjs = { opt-level = "s", strip = "none" }
+rquickjs-core = { opt-level = "s", strip = "none" }
+rquickjs-sys = { opt-level = "s", strip = "none" }

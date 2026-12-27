@@ -473,6 +473,10 @@ impl WsHost for Host {
             .is_some_and(|current| Arc::ptr_eq(current, item))
     }
 
+    fn live_work(&self, thread_id: &ThreadId) -> Option<Arc<goat2_contracts::ThreadLiveWork>> {
+        Host::live_work(self, thread_id)
+    }
+
     async fn command(&self, command: Command) -> CommandReply {
         handle(self, command).await
     }

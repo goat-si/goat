@@ -348,6 +348,7 @@ async fn admit(host: Host, id: ThreadId, b: Binding, msg: Inbound, fence: Fence)
         target_boundary: None,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     };
     ask(&host, &id, |tx| {
         Msg::InputWithCeiling(input, msg.ceiling, tx)

@@ -52,10 +52,6 @@ const PLAN_DENY_KEY: &str = "goatPlanDeny";
 
 /// Allow rules for the extra folders the person gave a thread: each folder and what is in it. A folder that a
 /// pattern could widen (relative, a whole drive, with ".." or a wildcard in its name) gets no rule, so OpenCode asks.
-#[allow(
-    dead_code,
-    reason = "the session start parameters do not carry the folders yet"
-)]
 pub(super) fn external_directory_rules(additional_workspace_roots: &[PathBuf]) -> Vec<Rule> {
     let mut rules: Vec<Rule> = Vec::new();
     for root in additional_workspace_roots {
@@ -138,6 +134,14 @@ pub(super) fn permission_rules(requested: &RuntimeMode) -> Vec<Rule> {
         rules.push(Rule::new("edit", "*", "allow"));
     }
     rules
+}
+
+/// GOAT's base of one session: [permission_rules] and what opens the thread's folders ([external_directory_rules]).
+/// They are part of the base, so the next base replaces them and no folder outlives its grant.
+pub(super) fn session_base(mode: &RuntimeMode, folders: &[Rule]) -> Vec<Rule> {
+    let mut base = permission_rules(mode);
+    base.extend_from_slice(folders);
+    base
 }
 
 /// Port of `permissions.ts:28-31` (`ownsSubagentDeny`).
@@ -258,15 +262,14 @@ fn child_restrictions(
 /// from earlier parent bases, and ends with GOAT's subagent deny when subagents are off. A child that was created in
 /// Plan mode keeps the edit deny it inherited.
 pub(super) fn child_permission_rules(
-    mode: &RuntimeMode,
+    base: &[Rule],
     native: &[Rule],
     previous_parents: &[Vec<Rule>],
     subagents_denied: bool,
     metadata: Option<&Map<String, Value>>,
 ) -> Vec<Rule> {
-    let mut rules = permission_rules(mode);
-    let own = child_restrictions(&rules, native, previous_parents, metadata);
-    rules.extend(own);
+    let mut rules = base.to_vec();
+    rules.extend(child_restrictions(base, native, previous_parents, metadata));
     if subagents_denied {
         rules.push(subagent_deny());
     }
@@ -297,14 +300,14 @@ fn push_plan_deny(rules: &mut Vec<Rule>) {
 
 /// The policy of a root session that has the native rules: [resume_permission_rules] with Plan mode's edit deny.
 pub(super) fn session_policy(
-    mode: &RuntimeMode,
+    base: &[Rule],
     plan: bool,
     native: &[Rule],
     metadata: Option<&Map<String, Value>>,
 ) -> ResumePolicy {
     let owned = owns_plan_deny(metadata);
-    let mut policy = resume_permission_rules(mode, native, metadata);
-    let base = permission_rules(mode).len();
+    let mut policy = resume_permission_rules(base, native, metadata);
+    let base = base.len();
     let added = policy.permission[base..]
         .iter()
         .rposition(|rule| *rule == plan_deny());
@@ -322,7 +325,8 @@ pub(super) fn session_policy(
 
 /// What a root session gives its children.
 pub(super) struct Parent<'a> {
-    pub mode: &'a RuntimeMode,
+    /// Its [session_base].
+    pub base: &'a [Rule],
     pub plan: bool,
     /// The parent had [plan_deny] until now, so a child may have inherited it.
     pub was_plan: bool,
@@ -336,9 +340,9 @@ pub(super) fn child_policy(
     previous_parents: &[Vec<Rule>],
     metadata: Option<&Map<String, Value>>,
 ) -> (Vec<Rule>, Map<String, Value>) {
-    let base = permission_rules(parent.mode);
+    let base = parent.base;
     let owned = owns_plan_deny(metadata);
-    let mut own = child_restrictions(&base, native, previous_parents, metadata);
+    let mut own = child_restrictions(base, native, previous_parents, metadata);
     if owned {
         // GOAT added the last one. One before it is the child's own.
         if let Some(index) = own.iter().rposition(|rule| *rule == plan_deny()) {
@@ -350,7 +354,7 @@ pub(super) fn child_policy(
     }
     let mut seen = false;
     own.retain(|rule| *rule != plan_deny() || !std::mem::replace(&mut seen, true));
-    let mut rules = base.clone();
+    let mut rules = base.to_vec();
     rules.extend(own);
     if parent.subagents_denied {
         rules.push(subagent_deny());
@@ -360,7 +364,7 @@ pub(super) fn child_policy(
     }
     let owned = owned || parent.was_plan;
     let mut recorded = metadata.cloned().unwrap_or_default();
-    recorded.insert("goatPermissionBase".into(), rules_json(&base));
+    recorded.insert("goatPermissionBase".into(), rules_json(base));
     recorded.insert("goatSubagentDeny".into(), json!(parent.subagents_denied));
     if parent.plan || owned {
         recorded.insert(PLAN_DENY_KEY.into(), json!(parent.plan));
@@ -425,11 +429,10 @@ pub(super) struct ResumePolicy {
 /// current one while keeping native rules after it and the metadata. With no recorded or known
 /// base, a legacy `*` prefix keeps only deny and ask rules and reports dropped allows.
 pub(super) fn resume_permission_rules(
-    mode: &RuntimeMode,
+    base: &[Rule],
     native: &[Rule],
     metadata: Option<&Map<String, Value>>,
 ) -> ResumePolicy {
-    let base = permission_rules(mode);
     let mut previous: Vec<Vec<Rule>> = array_field(metadata, "goatPreviousPermissionBases")
         .iter()
         .filter_map(parse_base)
@@ -449,7 +452,11 @@ pub(super) fn resume_permission_rules(
     }
     if recorded.is_none() {
         if let Some((offset, found)) = last_base(native, &known_bases()) {
-            kept = native[offset + found.len()..].to_vec();
+            // Nobody recorded which folders were open then, so none stays open.
+            let is_folder =
+                |rule: &&Rule| rule.permission == "external_directory" && rule.action == "allow";
+            let after = native[offset + found.len()..].iter();
+            kept = after.skip_while(is_folder).cloned().collect();
         } else if native.first().is_some_and(|first| {
             first.permission == "*"
                 && first.pattern == "*"
@@ -464,7 +471,7 @@ pub(super) fn resume_permission_rules(
         }
     }
     if let Some(recorded) = recorded
-        && (recorded.len() != base.len() || !starts_with(&recorded, &base, 0))
+        && (recorded.len() != base.len() || !starts_with(&recorded, base, 0))
         && !previous
             .iter()
             .any(|item| item.len() == recorded.len() && starts_with(item, &recorded, 0))
@@ -481,9 +488,9 @@ pub(super) fn resume_permission_rules(
             .collect();
         merged.insert("goatPreviousPermissionBases".into(), Value::Array(recent));
     }
-    merged.insert("goatPermissionBase".into(), rules_json(&base));
+    merged.insert("goatPermissionBase".into(), rules_json(base));
     merged.insert("goatSubagentDeny".into(), Value::Bool(owns_deny));
-    let mut permission = base;
+    let mut permission = base.to_vec();
     permission.extend(kept);
     ResumePolicy {
         permission,

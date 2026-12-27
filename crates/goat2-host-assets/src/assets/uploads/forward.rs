@@ -152,6 +152,21 @@ impl AttachmentUploads {
         Some((upload.attachment(attachment_id)?, upload.sha256.clone()?))
     }
 
+    /// The name a finished upload of `thread_id` was sent under, by its blob's file name.
+    pub fn name_of_blob(&self, thread_id: &ThreadId, blob: &str) -> Option<String> {
+        let lock = self.thread_lock(thread_id);
+        let _guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let record = Self::read_record(&self.thread_dir(thread_id)?).ok()?;
+        record
+            .uploads
+            .iter()
+            .filter(|(_, upload)| upload.sha256.is_some())
+            .find(|(id, upload)| Self::blob_name(id, upload) == blob)
+            .and_then(|(id, upload)| Some(upload.attachment(id)?.name))
+    }
+
     /// The uploads of `thread_id` whose key starts with `prefix` (and, when `peer_owner` is set,
     /// staged by that Pen-authenticated peer): a finished one holding bytes of digest `sha256`,
     /// else one still unfinished whose URL is good after `open_after` (Unix ms), and how many keys

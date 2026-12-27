@@ -102,6 +102,7 @@ import type { ThreadCursor } from "./ThreadCursor.ts";
 import type { ThreadFindMatchCoord } from "./ThreadFindMatchCoord.ts";
 import type { ThreadGroup } from "./ThreadGroup.ts";
 import type { ThreadId } from "./ThreadId.ts";
+import type { ThreadLiveWork } from "./ThreadLiveWork.ts";
 import type { ThreadTokenUsageSnapshot } from "./ThreadTokenUsageSnapshot.ts";
 import type { TurnItem } from "./TurnItem.ts";
 import type { UsageLedgerSnapshot } from "./UsageLedgerSnapshot.ts";
@@ -959,7 +960,11 @@ machine?: MachineRef, subId: string, threadId: ThreadId, usage: ThreadTokenUsage
 /**
  * Forwarded origin; absent for this host.
  */
-machine?: MachineRef, subId: string, threadId: ThreadId, suggestion: PromptSuggestion | null, } | { "type": "thread_caught_up",
+machine?: MachineRef, subId: string, threadId: ThreadId, suggestion: PromptSuggestion | null, } | { "type": "thread_live_work",
+/**
+ * Forwarded origin; absent for this host.
+ */
+machine?: MachineRef, subId: string, threadId: ThreadId, work: ThreadLiveWork, } | { "type": "thread_caught_up",
 /**
  * Forwarded origin; absent for this host.
  */

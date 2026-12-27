@@ -287,6 +287,12 @@ async fn resolve_element(handle: &TabHandle, target: &Target) -> Result<(TabHand
     super::oopif::localize(handle, id).await
 }
 
+/// [resolve_element] for a click, which may also put the focus on a sensitive field in a child frame.
+async fn resolve_clicked(handle: &TabHandle, target: &Target) -> Result<(TabHandle, u64), Value> {
+    let id = resolve_node(handle, target).await?;
+    super::oopif::localize_field(handle, id).await
+}
+
 /// Sends one input event. A JavaScript dialog the input opens blocks the page, and with it the
 /// event's answer, until the dialog is answered: a dialog opening counts as the input having landed,
 /// and once a dialog is open further events are not sent (pageAdapter.ts raceWithDialog).

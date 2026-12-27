@@ -2,6 +2,7 @@
 
 mod child_events;
 
+use super::actor_turns::{MAX_DETAIL_CHARS, MAX_NAME_CHARS, notice_text};
 use super::*;
 
 impl Actor {
@@ -82,6 +83,7 @@ impl Actor {
                     Some(owned) if owned.turn_id == turn => {
                         owned.started = true;
                         self.announce();
+                        self.tell_waiting_notices();
                         let mut ready: Vec<u64> = self
                             .steers
                             .iter()
@@ -98,6 +100,8 @@ impl Actor {
                     Some(owned) if owned.hold.is_some() => {
                         owned.hold = None;
                         owned.turn_id = turn.clone();
+                        owned.active_settings = self.thread_settings.clone();
+                        owned.settings_unknown = owned.active_settings.is_none();
                         owned.persistent = false;
                         owned.started = true;
                         owned.saw_user_message = false;
@@ -292,16 +296,7 @@ impl Actor {
                 self.after_quiet().await;
             }
             Notification::ItemStarted(n) => {
-                if let crate::protocol::server::ThreadItem::FileChange { id, changes, .. } = &n.item
-                {
-                    self.file_change_kinds.insert(
-                        id.clone(),
-                        changes
-                            .iter()
-                            .map(|c| (c.path.clone(), c.kind.clone()))
-                            .collect(),
-                    );
-                }
+                self.note_file_change(&n);
                 let activity = matches!(
                     &n.item,
                     crate::protocol::server::ThreadItem::SubAgentActivity { kind, .. }
@@ -314,15 +309,14 @@ impl Actor {
                 }
             }
             Notification::ItemCompleted(n) => {
+                self.forget_file_change(&n);
                 if self.on_subagent_item(&n) {
                     return;
                 }
                 if self.owned.as_ref().is_none_or(|o| o.turn_id != n.turn_id) {
                     return;
                 }
-                if let Some(id) = n.item.id() {
-                    self.file_change_kinds.remove(id);
-                }
+                let review = n.item.id().and_then(|id| self.take_review(id));
                 if matches!(
                     n.item,
                     crate::protocol::server::ThreadItem::UserMessage { .. }
@@ -415,6 +409,9 @@ impl Actor {
                     root: Some(self.cwd.as_str()),
                 };
                 if let Some(mut item) = items::completed_item(&n.item, &ctx) {
+                    if let Some(native) = item.native_item_ref.as_mut() {
+                        native.auto_review = review;
+                    }
                     if had_streamed_output
                         && matches!(
                             &n.item,
@@ -455,10 +452,15 @@ impl Actor {
                     };
                     if let Some(path) = image_file_path {
                         let cwd = self.cwd.clone();
-                        if let Ok(Some(block)) = tokio::task::spawn_blocking(move || {
+                        let read = tokio::task::spawn_blocking(move || {
                             crate::detail::load_raster_image_block(&path, Some(&cwd))
-                        })
-                        .await
+                        });
+                        // A file on a disk that does not answer does not hold up a forced stop.
+                        let block = tokio::select! {
+                            block = read => block.ok().flatten(),
+                            Ok(_) = self.force_stop.wait_for(Option::is_some) => None,
+                        };
+                        if let Some(block) = block
                             && let goat2_contracts::TurnItemBody::DynamicTool {
                                 output,
                                 output_omitted,
@@ -702,7 +704,13 @@ impl Actor {
                     }
                 }
             }
-            Notification::HookStarted(_) => {}
+            Notification::HookStarted(_) | Notification::AutoReviewStarted(_) => {}
+            Notification::AutoReviewCompleted(n) => self.on_review_completed(n),
+            Notification::StrictReviewRequired(n) => self.on_strict_review(&n.turn_id),
+            Notification::GuardianWarning(n) => self.on_guardian_warning(&n.message),
+            Notification::ModelRerouted(n) => self.on_model_rerouted(&n),
+            Notification::SafetyBuffering(n) => self.on_safety_buffering(&n),
+            Notification::McpStartupStatus(n) => self.on_mcp_startup(&n),
             Notification::HookCompleted(n) => {
                 self.on_hook_completed(n);
             }
@@ -718,6 +726,26 @@ impl Actor {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// A file change that starts, in this thread or a native subagent's: its approval request names
+    /// no files, only the item.
+    fn note_file_change(&mut self, n: &crate::protocol::server::ItemNotification) {
+        if let crate::protocol::server::ThreadItem::FileChange { id, changes, .. } = &n.item {
+            let files = changes
+                .iter()
+                .map(|c| (c.path.clone(), c.kind.clone()))
+                .collect();
+            self.file_change_kinds
+                .insert(file_change_key(&n.thread_id, id), files);
+        }
+    }
+
+    fn forget_file_change(&mut self, n: &crate::protocol::server::ItemNotification) {
+        if let crate::protocol::server::ThreadItem::FileChange { id, .. } = &n.item {
+            self.file_change_kinds
+                .remove(&file_change_key(&n.thread_id, id));
         }
     }
 
@@ -850,25 +878,10 @@ impl Actor {
         } else {
             n.run.event_name.trim()
         };
-        let scrubbed_event = self
-            .output_redaction
-            .scrub_output_text(&self.redact.diagnostic(raw_event_name));
-        let clean_event: String = scrubbed_event
-            .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .collect();
-        let clean_event = clean_event.trim();
-        const MAX_HOOK_EVENT_NAME_CHARS: usize = 64;
-        let event_name = if clean_event.is_empty() {
-            "hook".to_owned()
-        } else if clean_event.chars().count() > MAX_HOOK_EVENT_NAME_CHARS {
-            let cut: String = clean_event
-                .chars()
-                .take(MAX_HOOK_EVENT_NAME_CHARS - 1)
-                .collect();
-            format!("{cut}…")
-        } else {
-            clean_event.to_owned()
+        let clean = |raw: &str, max| notice_text(&self.redact, &self.output_redaction, raw, max);
+        let event_name = match clean(raw_event_name, MAX_NAME_CHARS) {
+            name if name.is_empty() => "hook".to_owned(),
+            name => name,
         };
         let has_stop_entry = n.run.entries.iter().any(|entry| {
             entry.kind.trim().eq_ignore_ascii_case("stop") && !entry.text.trim().is_empty()
@@ -900,22 +913,7 @@ impl Actor {
         {
             parts.push(msg.to_owned());
         }
-        let raw_detail = parts.join(" — ");
-        let scrubbed = self
-            .output_redaction
-            .scrub_output_text(&self.redact.diagnostic(&raw_detail));
-        let cleaned: String = scrubbed
-            .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .collect();
-        let cleaned = cleaned.trim();
-        const MAX_HOOK_REASON_CHARS: usize = 500;
-        let detail = if cleaned.chars().count() > MAX_HOOK_REASON_CHARS {
-            let cut: String = cleaned.chars().take(MAX_HOOK_REASON_CHARS - 1).collect();
-            format!("{cut}…")
-        } else {
-            cleaned.to_owned()
-        };
+        let detail = clean(&parts.join(" — "), MAX_DETAIL_CHARS);
 
         let verb = match status.as_str() {
             "blocked" if event_name.eq_ignore_ascii_case("userPromptSubmit") => {

@@ -7,6 +7,9 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+mod settings;
+pub use settings::{ThreadSettingsUpdateParams, TurnSettingsUpdateParams};
+
 /// `initialize` params.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]

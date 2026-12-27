@@ -260,13 +260,13 @@ fn files(home: &Path) -> BTreeMap<String, (u32, Vec<String>)> {
     m
 }
 
-/// Go's daemon on a home, stopped (and awaited) with `goat2-pen down` when dropped.
-struct GoDaemon<'a>(&'a Path, &'a str);
+/// The daemon a command of this program started on a home, stopped (and awaited) with its `down` when dropped.
+struct Background<'a>(&'static Path, &'a Path, &'a str);
 
-impl Drop for GoDaemon<'_> {
+impl Drop for Background<'_> {
     fn drop(&mut self) {
-        let r = run(go_pen(), self.0, self.1, &["down"], None);
-        assert!(r.code.is_some(), "goat2-pen down ended: {r:?}");
+        let r = run(self.0, self.1, self.2, &["down"], None);
+        assert!(r.code.is_some(), "down ended: {r:?}");
     }
 }
 
@@ -336,80 +336,56 @@ fn login_and_logout_against_go() {
     let svc = Service::start();
     let url = svc.url.clone();
 
-    // (1) Found and bind with no daemon running, Rust first (it registers nothing), then Go on its own fresh home.
+    // (1) Found and bind with no daemon running: each founds its own mesh at its own service (an account has one mesh),
+    // starts its daemon in the background, binds the mesh through it and registers.
+    let r_svc = Service::start();
+    let r_url = r_svc.url.clone();
     let r_home = scratch("p2g-r-");
     let g_home = scratch("p2g-g-");
-    let rust = run(rust_pen(), r_home.path(), &url, &login_args(&url), None);
+    let rust = run(rust_pen(), r_home.path(), &r_url, &login_args(&r_url), None);
+    let _rust_daemon = Background(rust_pen(), r_home.path(), &r_url);
     let go = run(go_pen(), g_home.path(), &url, &login_args(&url), None);
-    let _go_daemon = GoDaemon(g_home.path(), &url);
+    let _go_daemon = Background(go_pen(), g_home.path(), &url);
     let (ro, go_o) = (
-        mask(&rust.out, r_home.path(), &url),
+        mask(&rust.out, r_home.path(), &r_url),
         mask(&go.out, g_home.path(), &url),
     );
     let (re, ge) = (
-        mask(&rust.err, r_home.path(), &url),
+        mask(&rust.err, r_home.path(), &r_url),
         mask(&go.err, g_home.path(), &url),
     );
     report("found, no daemon: stdout", &go_o, &ro);
     report("found, no daemon: stderr", &ge, &re);
+    assert_eq!((rust.code, &ro), (go.code, &go_o));
     assert_eq!(go.code, Some(0), "{go:?}");
     assert_eq!(
-        rust.code,
-        Some(1),
-        "D6: the Rust login starts no daemon: {rust:?}"
-    );
-    let (gl, rl): (Vec<&str>, Vec<&str>) = (go_o.lines().collect(), ro.lines().collect());
-    assert_eq!(rl.len(), 5, "{ro}");
-    assert_eq!(gl[..5], rl[..], "the sign-in and the question are Go's");
-    assert_eq!(
-        gl[5],
-        format!("mesh <MESH> is bound to {EMAIL}; other machines join it with goat2-pen login")
-    );
-    assert_eq!(
-        re,
-        "pen: the pen daemon is not running; start it with goat2-pen-rust up --foreground and run this login again (goat2-pen-rust does not start its daemon in the background)\npen: goat2-pen up failed"
+        ro.lines().last(),
+        Some(
+            format!("mesh <MESH> is bound to {EMAIL}; other machines join it with goat2-pen login")
+                .as_str()
+        )
     );
     let (gf, rf) = (files(g_home.path()), files(r_home.path()));
     eprintln!("=== found, no daemon: files\n--- Go\n{gf:#?}\n--- Rust\n{rf:#?}");
-    for name in ["identity.json", "config.json", "mesh.json"] {
+    for name in ["identity.json", "config.json", "mesh.json", "login.json"] {
+        assert!(rf.contains_key(name), "{name}");
         assert_eq!(gf.get(name), rf.get(name), "{name}: mode and keys");
     }
-    for (name, v) in &rf {
-        assert_eq!(gf.get(name), Some(v), "Rust wrote {name} as Go");
+    for (home, url) in [(g_home.path(), &url), (r_home.path(), &r_url)] {
+        let v = MeshFile::load(&open(home))
+            .unwrap()
+            .unwrap()
+            .set
+            .compute_view();
+        let acct = v.account.expect("the mesh is bound");
+        assert_eq!(
+            (acct.login_url.as_str(), acct.sub.as_str(), v.members.len()),
+            (url.as_str(), SUB, 1)
+        );
     }
-    assert_eq!(
-        gf["login.json"],
-        (
-            0o600,
-            vec![
-                "loginUrl".into(),
-                "sub".into(),
-                "email".into(),
-                "meshId".into()
-            ]
-        ),
-        "the shape the Rust save_login writes (unit test found_and_bind_through_a_rust_daemon...)"
-    );
-    let gview = MeshFile::load(&open(g_home.path()))
-        .unwrap()
-        .unwrap()
-        .set
-        .compute_view();
-    let gacct = gview.account.expect("Go bound its mesh");
-    assert_eq!(
-        (gacct.login_url.as_str(), gacct.sub.as_str()),
-        (url.as_str(), SUB)
-    );
-    let rview = MeshFile::load(&open(r_home.path()))
-        .unwrap()
-        .unwrap()
-        .set
-        .compute_view();
-    assert!(
-        rview.account.is_none(),
-        "the Rust home's mesh is founded and unbound"
-    );
-    assert_eq!(rview.members.len(), gview.members.len());
+    // the Rust login left a running Rust daemon behind
+    let ls = run(rust_pen(), r_home.path(), &r_url, &["account"], None);
+    assert_eq!(ls.code, Some(0), "{ls:?}");
 
     // (2) The account's mesh is Go's now. With Go's daemon down and a relay that refuses connections, both join
     // attempts fail on the dial (not a 4404 offline answer, so no retry). The dial error's text is the transport's (Go's
@@ -578,7 +554,7 @@ fn login_and_logout_against_go() {
     // (5) Go's daemon running on Go's signed-in home: the Rust logout and login refuse it before any request.
     let up = run(go_pen(), g_home.path(), &url, &["up", "--no-service"], None);
     assert_eq!(up.code, Some(0), "{up:?}");
-    let _go_daemon = GoDaemon(g_home.path(), &url);
+    let _go_daemon = Background(go_pen(), g_home.path(), &url);
     let before = files(g_home.path());
     let rust = run(rust_pen(), g_home.path(), &url, &["logout"], None);
     eprintln!("=== Rust logout against Go's daemon\n{rust:?}");
@@ -596,21 +572,17 @@ fn login_and_logout_against_go() {
         "login.json stays, nothing written"
     );
     let rust = run(rust_pen(), g_home.path(), &url, &login_args(&url), None);
-    let ro = mask(&rust.out, g_home.path(), &url);
-    eprintln!("=== Rust login against Go's daemon\n{ro}\n{}", rust.err);
-    assert_eq!(rust.code, Some(1));
-    assert_eq!(
-        ro.lines().nth(4),
-        Some("this machine is already a member of mesh <MESH>")
-    );
-    let el: Vec<&str> = rust.err.lines().collect();
+    eprintln!("=== Rust login against Go's daemon\n{rust:?}");
+    assert_eq!((rust.code, rust.out.as_str()), (Some(1), ""));
     assert!(
-        el[0].starts_with("pen: the daemon at ")
-            && el[0].ends_with("goat2-pen-rust drives only a Rust daemon"),
+        rust.err.starts_with("pen: the daemon at ")
+            && rust
+                .err
+                .ends_with("goat2-pen-rust drives only a Rust daemon\n"),
         "{}",
         rust.err
     );
-    assert_eq!(el[1..], ["pen: goat2-pen up failed"]);
+    assert_eq!(files(g_home.path()), before, "refused before the sign-in");
     let ls = run(go_pen(), g_home.path(), &url, &["account"], None);
     assert_eq!(ls.code, Some(0), "Go's daemon still answers: {ls:?}");
     assert!(

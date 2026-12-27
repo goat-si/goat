@@ -10,6 +10,14 @@ impl Dispatch {
     }
 }
 
+/// The mode's sandbox with the thread's extra folders writable.
+pub(super) fn sandbox_policy(mut policy: Value, extra_roots: &[String]) -> Value {
+    if policy["type"] == "workspaceWrite" && !extra_roots.is_empty() {
+        policy["writableRoots"] = json!(extra_roots);
+    }
+    policy
+}
+
 impl Actor {
     pub(super) async fn start_turn(
         &mut self,
@@ -90,14 +98,7 @@ impl Actor {
             settings.runtime_mode = RuntimeMode::ApprovalRequired;
             settings.interaction_mode = goat2_contracts::ProviderInteractionMode::Default;
         }
-        // v1 endSessionApprovalsOnModeChange (CodexAdapterV2.ts:1150-1158): a mode change ends
-        // every session allowance, so A -> B -> A does not bring A's allowances back.
-        if settings.runtime_mode != self.runtime_mode {
-            self.allowance = SessionAllowance::default();
-            self.subagent_allowances.clear();
-            self.allowance_epoch += 1;
-        }
-        self.runtime_mode = settings.runtime_mode.clone();
+        self.change_runtime_mode(&settings.runtime_mode);
         self.configured_settings = Some(ActiveTurnSettings::from_selection(
             &settings.model_selection,
         ));
@@ -686,7 +687,7 @@ impl Actor {
         dispatch.phase = DispatchPhase::Sending;
         let settings = &dispatch.settings;
         let selection = &settings.model_selection;
-        let mut defaults =
+        let defaults =
             runtime::turn_defaults(settings.runtime_mode.clone(), &settings.interaction_mode);
         let effort = runtime::reasoning_effort(selection);
         let client_id = dispatch.inputs.first().map(|i| i.input_id.to_string());
@@ -720,12 +721,10 @@ impl Actor {
         params.cwd = Some(PathBuf::from(&self.cwd));
         params.approval_policy = Some(defaults.approval_policy);
         params.approvals_reviewer = Some(defaults.approvals_reviewer.to_string());
-        if defaults.sandbox_policy["type"] == "workspaceWrite"
-            && !self.additional_workspace_roots.is_empty()
-        {
-            defaults.sandbox_policy["writableRoots"] = json!(self.additional_workspace_roots);
-        }
-        params.sandbox_policy = Some(defaults.sandbox_policy);
+        params.sandbox_policy = Some(sandbox_policy(
+            defaults.sandbox_policy,
+            &self.additional_workspace_roots,
+        ));
         params.summary = Some(summary.unwrap_or_else(|| "auto".into()));
         params.service_tier = runtime::service_tier(selection);
         params.collaboration_mode = Some(runtime::collaboration_mode(
@@ -762,12 +761,24 @@ impl Actor {
     }
 
     fn steer_settings_mismatch(&self) -> Option<String> {
-        let active = self.owned.as_ref()?.active_settings.as_ref()?;
+        let owned = self.owned.as_ref()?;
         let configured = self.configured_settings.as_ref()?;
-        (active != configured).then(|| {
+        if self.turn_settings_in_flight > 0 {
+            return Some(
+                "Codex has not answered a settings change of this turn yet, so this message must wait for the next turn.".into(),
+            );
+        }
+        let active = owned
+            .active_settings
+            .as_ref()
+            .filter(|_| !owned.settings_unknown);
+        if active.is_none() && !owned.settings_unknown {
+            return None;
+        }
+        (active != Some(configured)).then(|| {
             format!(
                 "Active turn settings ({}) differ from requested settings ({}); turn/steer cannot change model, effort, or service tier, so this message must wait for the next turn.",
-                active.summary(),
+                active.map_or_else(|| "unknown".into(), ActiveTurnSettings::summary),
                 configured.summary(),
             )
         })

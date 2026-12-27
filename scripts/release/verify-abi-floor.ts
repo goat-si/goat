@@ -13,12 +13,9 @@ export const LINUX_MAX_GLIBCXX_VERSION: readonly [number, number, number] = [3, 
 export const LINUX_MAX_GLIBCXX_VERSION_STRING = "3.4.25";
 export const LINUX_MAX_CXXABI_VERSION: readonly [number, number, number] = [1, 3, 11];
 export const LINUX_MAX_CXXABI_VERSION_STRING = "1.3.11";
+// The desktop app declares this minimum, so every bundled binary must run on macOS 13.5.
 export const MACOS_MAX_MINOS_VERSION: readonly [number, number] = [13, 5];
 export const MACOS_MAX_MINOS_VERSION_STRING = "13.5";
-// Upstream Node.js v26.x darwin-arm64 official binary ships with LC_BUILD_VERSION minos 13.5 (sdk 15.5);
-// The desktop app declares the same minimum, so every bundled binary must run on macOS 13.5.
-export const MACOS_SERVER_NODE_MAX_MINOS_VERSION: readonly [number, number] = [13, 5];
-export const MACOS_SERVER_NODE_MAX_MINOS_VERSION_STRING = "13.5";
 
 export const WINDOWS_RUST_FORBIDDEN_HARD_IMPORTS: readonly string[] = [
   "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll",
@@ -581,15 +578,13 @@ function isMachOCandidateHeader(hdr: Buffer, size: number): boolean {
 /** Walk a macOS bundle/directory and fail closed on minos > limit, missing minos, non-system dylibs, or 0 Mach-Os. */
 export async function auditMacTreeMachOFloors(params: {
   readonly rootDir: string; readonly label: string; readonly maxMinos?: readonly number[] | undefined;
-  readonly perPathMaxMinos?: Readonly<Record<string, readonly number[]>> | undefined;
   readonly problems: string[]; readonly checks: string[];
 }): Promise<readonly MachOFloorAuditEntry[]> {
   const candidates = await collectMatchingFiles(params.rootDir, params.label, params.problems, 8, 40, isMachOCandidateHeader);
   if (candidates === null) return [];
-  const defaultMaxLimit = params.maxMinos ?? MACOS_MAX_MINOS_VERSION;
+  const maxLimit = params.maxMinos ?? MACOS_MAX_MINOS_VERSION;
   const entries: MachOFloorAuditEntry[] = [];
   for (const { filePath, relPath } of candidates) {
-    const maxLimit = params.perPathMaxMinos?.[relPath] ?? defaultMaxLimit;
     const info = await inspectMachOAbi(filePath);
     if (!info.ok) {
       entries.push({ relPath, format: "macho64", maxMinos: null, dylibs: [], ok: false, error: info.error });

@@ -390,6 +390,23 @@ pub trait EngineSession: Send + Sync {
         let _ = item_id;
         Ok(None)
     }
+    /// Stop one native subagent or workflow of this session, named by its `subagent_id`, and
+    /// nothing else: its turn, when one still runs, goes on. Ok means the engine took the request.
+    /// The end arrives as a terminal [EngineEvent::SubagentUpdate]. Unavailable means that it does not
+    /// run. Default: Unsupported.
+    async fn stop_subagent(&self, target_id: &str) -> Result<(), EngineError> {
+        let _ = target_id;
+        Err(EngineError::Unsupported(
+            "stopping one native subagent".into(),
+        ))
+    }
+    /// The final output of background task `task_id` (a `subagent_id`) from the engine's own
+    /// record, for get_turn_item when [Self::read_subagent_detail] has nothing. Bounded and redacted
+    /// by the driver. Default Ok(None): nothing to read, as for [Self::read_subagent_detail].
+    async fn read_task_output(&self, task_id: &str) -> Result<Option<String>, EngineError> {
+        let _ = task_id;
+        Ok(None)
+    }
     /// true: sends [EngineEvent::TurnStarted] for every GOAT-started turn whose `start_turn`
     /// carried a `run_id` (the host always fills it) and that ran, before that turn's first
     /// item, request, delta or subagent update, so the host can bind the agent's GOAT calls to

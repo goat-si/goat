@@ -117,6 +117,7 @@ fn input_accepted_context_records_fold_into_queued_input_and_round_trip() {
             starts_run: false,
             model_override: None,
             quoted_message: None,
+            trigger: None,
         }),
     );
     apply(&mut card, &mut fold, &line);
@@ -154,6 +155,7 @@ fn input_accepted_context_records_fold_into_queued_input_and_round_trip() {
             starts_run: false,
             model_override: None,
             quoted_message: None,
+            trigger: None,
         }),
     );
     apply(&mut card, &mut fold, &plain_line);

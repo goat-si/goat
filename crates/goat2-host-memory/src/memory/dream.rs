@@ -44,6 +44,8 @@ use super::service::{FamilyWrite, FamilyWriteOutcome, MemoryService};
 #[cfg(test)]
 mod async_now_tests;
 #[cfg(test)]
+mod drain_race_tests;
+#[cfg(test)]
 mod family_tests;
 #[cfg(test)]
 mod fearless_pruning_recovery_tests;
@@ -649,7 +651,7 @@ impl Default for TransactionalDreamOptions {
         Self {
             dry_run: false,
             force: false,
-            require_l1_approval: true,
+            require_l1_approval: false,
             episodic_retention: MemoryEpisodicRetention::Days90,
             max_entries_per_run: MEMORY_DREAM_MAX_ENTRIES_PER_RUN,
             auto_interval_secs: MEMORY_DREAM_INTERVAL_SECS,

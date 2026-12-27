@@ -618,6 +618,7 @@ pub fn validate_rewind_request_input_size(req: &RewindBranchReq) -> Result<(), &
         creation_source: Some(goat2_contracts::CreationSource::Web),
         model_override: None,
         quoted_message: req.quoted_message.clone(),
+        trigger: None,
     });
     if serde_json::to_vec(&ev).map_or(true, |b| {
         b.len() > goat2_contracts::limits::BLOB_THRESHOLD_BYTES
@@ -763,6 +764,7 @@ pub fn build_rewind_events(
             creation_source: Some(goat2_contracts::CreationSource::Web),
             model_override: None,
             quoted_message: req.quoted_message,
+            trigger: None,
         }));
         id
     });

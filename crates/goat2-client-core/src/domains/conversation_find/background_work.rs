@@ -21,6 +21,7 @@ pub enum BackgroundWorkKind {
     Command,
     Monitor,
     BackgroundTask,
+    Workflow,
 }
 
 impl BackgroundWorkKind {
@@ -30,6 +31,7 @@ impl BackgroundWorkKind {
             Self::Command => 1,
             Self::Monitor => 2,
             Self::BackgroundTask => 3,
+            Self::Workflow => 4,
         }
     }
 
@@ -39,6 +41,7 @@ impl BackgroundWorkKind {
             Self::Command => "Command",
             Self::Monitor => "Monitor",
             Self::BackgroundTask => "Background task",
+            Self::Workflow => "Workflow",
         }
     }
 
@@ -48,6 +51,7 @@ impl BackgroundWorkKind {
             Self::Command => "command",
             Self::Monitor => "monitor",
             Self::BackgroundTask => "background task",
+            Self::Workflow => "workflow",
         }
     }
 }
@@ -316,6 +320,7 @@ fn background_title(items: &[BackgroundWorkItemInput], waiting: bool) -> String 
         "command",
         "monitor",
         "background task",
+        "workflow",
     ] {
         let count = items.iter().filter(|i| i.singular_noun() == noun).count();
         if count == 0 {

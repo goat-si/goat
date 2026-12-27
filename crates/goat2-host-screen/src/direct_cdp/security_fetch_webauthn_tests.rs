@@ -3,7 +3,7 @@
 
 use super::browser::{Browser, SessionRole};
 use super::egress::AgentPolicy;
-use super::fetch_fence::{FetchFenceState, evaluate_browser_paused};
+use super::fetch_fence::FetchFenceState;
 use super::guard::LoopbackGrants;
 use super::lifecycle::HeadlessChromiumLifecycle;
 use super::socks::{EgressProxy, ProxyConfig};
@@ -182,6 +182,11 @@ pub(super) fn insert_tab(browser: &Browser, ctx: &Arc<Context>, main_url: &str) 
             load_fired: true,
         },
     );
+}
+
+fn evaluate_browser_paused(browser: &Browser, params: &Value) -> bool {
+    let mut state = browser.state.lock().unwrap();
+    super::fetch_fence::evaluate_browser_paused(browser, &mut state, params)
 }
 
 #[tokio::test]
@@ -570,4 +575,228 @@ async fn malformed_request_paused_without_url_replies_fail_and_untracked_or_oopi
             .await
             .expect("malformed and per-tab SSRF Fetch.failRequest should be dispatched");
     }
+}
+
+/// Chromium reports a document's first requests and its commit from different processes, in no fixed order. A loopback
+/// page's request that comes first waits until its document is named and is judged by it. Nothing else gets in this way.
+#[tokio::test(start_paused = true)]
+async fn a_request_that_beats_its_pages_commit_is_judged_by_the_document_that_made_it() {
+    const BLANK: &str = "about:blank";
+    const LOCAL: &str = "http://127.0.0.1:3000/app";
+    const PUBLIC: &str = "https://public.example/";
+    const MAIN: &str = "main-frame-1";
+    #[derive(Clone, Copy, Default)]
+    struct Case {
+        what: &'static str,
+        /// The page before, whose loader is "before".
+        before: &'static str,
+        child: bool,
+        redirected: bool,
+        unnamed: bool,
+        /// The document that made the request was named before the request was paused.
+        known: bool,
+        /// Documents (address, loader) the frame shows after the request was paused.
+        commits: &'static [(&'static str, &'static str)],
+        /// The loader of the document that made the request.
+        sender: Option<&'static str>,
+        waits: bool,
+        goes_on: bool,
+    }
+    let early = Case {
+        what: "a local page's own request",
+        before: BLANK,
+        commits: &[(LOCAL, "next")],
+        sender: Some("next"),
+        waits: true,
+        goes_on: true,
+        ..Case::default()
+    };
+    let refused = Case {
+        goes_on: false,
+        ..early
+    };
+    let at_once = Case {
+        waits: false,
+        ..refused
+    };
+    let cases = [
+        early,
+        Case {
+            what: "after a public page",
+            before: PUBLIC,
+            ..early
+        },
+        Case {
+            what: "a local frame in the page",
+            child: true,
+            ..early
+        },
+        Case {
+            what: "a late request of the public page before",
+            before: PUBLIC,
+            sender: Some("before"),
+            ..refused
+        },
+        Case {
+            what: "a late request of the blank page before",
+            sender: Some("before"),
+            ..refused
+        },
+        Case {
+            what: "a public page's own request",
+            commits: &[(PUBLIC, "next")],
+            ..refused
+        },
+        Case {
+            what: "a blank page after the local page",
+            commits: &[(LOCAL, "next"), (BLANK, "last")],
+            sender: Some("last"),
+            ..refused
+        },
+        Case {
+            what: "a local page that is gone",
+            commits: &[(LOCAL, "next"), (PUBLIC, "last")],
+            ..refused
+        },
+        Case {
+            what: "a srcdoc frame",
+            child: true,
+            commits: &[("about:srcdoc", "next")],
+            ..refused
+        },
+        Case {
+            what: "a document that is never named",
+            sender: None,
+            ..refused
+        },
+        Case {
+            what: "a redirect",
+            redirected: true,
+            ..at_once
+        },
+        Case {
+            what: "no Network id",
+            unnamed: true,
+            ..at_once
+        },
+        Case {
+            what: "a public page known before",
+            before: PUBLIC,
+            known: true,
+            sender: Some("before"),
+            ..at_once
+        },
+    ];
+    let page = CdpTarget::session("sess-1");
+    for target in [page.clone(), CdpTarget::browser()] {
+        for case in cases {
+            let what = case.what;
+            let transport = Arc::new(RecordingTransport::new());
+            let (browser, ctx, _tx) = make_test_browser(transport.clone(), vec![]).await;
+            insert_tab(&browser, &ctx, PUBLIC);
+            let emit = |target: &CdpTarget, method: &str, params: Value| {
+                let (target, method) = (target.clone(), method.to_owned());
+                let event = TransportEvent::Cdp {
+                    target,
+                    method,
+                    params,
+                };
+                super::events::handle_transport_event(&browser, event);
+            };
+            let frame_id = if case.child { "child-1" } else { MAIN };
+            let show = |(url, loader): (&str, &str)| {
+                let mut frame = json!({"id": frame_id, "url": url, "loaderId": loader});
+                if case.child {
+                    frame["parentId"] = json!(MAIN);
+                }
+                emit(&page, "Page.frameNavigated", json!({"frame": frame}));
+            };
+            let name_sender = || {
+                if let Some(loader) = case.sender {
+                    let request = json!({"url": "http://127.0.0.1:3000/app.css", "method": "GET", "headers": {}});
+                    let sent = json!({"requestId": "net-1", "loaderId": loader, "frameId": frame_id, "request": request});
+                    emit(&page, "Network.requestWillBeSent", sent);
+                }
+            };
+            let answer = || {
+                let calls = transport.recorded().into_iter();
+                let mut answers = calls.filter(|(_, _, p)| p["requestId"] == "early");
+                answers.next().map(|(to, method, _)| (to, method))
+            };
+            show((case.before, "before"));
+            if case.known {
+                name_sender();
+            }
+            let mut paused = json!({
+                "requestId": "early", "networkId": "net-1", "frameId": frame_id, "resourceType": "Stylesheet",
+                "request": {"url": "http://127.0.0.1:3000/app.css", "headers": {}},
+            });
+            if case.unnamed {
+                paused.as_object_mut().unwrap().remove("networkId");
+            }
+            if case.redirected {
+                paused["redirectedRequestId"] = json!("forgotten-hop");
+            }
+            emit(&target, "Fetch.requestPaused", paused);
+            // discipline-allow: test-fixed-sleep the paused clock moves on only when every other task waits, so the request was answered or waits by now
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            assert_eq!(answer().is_none(), case.waits, "{what}: waits");
+            for document in case.commits {
+                show(*document);
+            }
+            // discipline-allow: test-fixed-sleep as above: a commit alone answers nothing
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            assert_eq!(answer().is_none(), case.waits, "{what}: waits for the name");
+            name_sender();
+            let answered = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let notified = transport.notify.notified();
+                    if let Some(answer) = answer() {
+                        return answer;
+                    }
+                    notified.await;
+                }
+            });
+            let expected = match case.goes_on {
+                true => "Fetch.continueRequest",
+                false => "Fetch.failRequest",
+            };
+            let answered = answered.await.expect("the paused request is answered");
+            assert_eq!(answered, (target.clone(), expected.to_owned()), "{what}");
+            let connects = ctx.grants.allows_endpoint("127.0.0.1", 3000);
+            assert_eq!(connects, case.goes_on, "{what}: the proxy");
+        }
+    }
+}
+
+/// Requests over the cap are refused at once, and a wait that ended makes room.
+#[tokio::test(start_paused = true)]
+async fn only_so_many_requests_wait_for_their_document() {
+    use super::network_record::MAX_UNNAMED;
+    let transport = Arc::new(RecordingTransport::new());
+    let (browser, ctx, _tx) = make_test_browser(transport.clone(), vec![]).await;
+    insert_tab(&browser, &ctx, "about:blank");
+    let pause = async |from: usize, count: usize| {
+        for n in from..from + count {
+            let params = json!({
+                "requestId": format!("early-{n}"), "networkId": format!("net-{n}"), "frameId": "main-frame-1",
+                "resourceType": "Image", "request": {"url": "http://127.0.0.1:3000/a.png", "headers": {}},
+            });
+            let event = TransportEvent::Cdp {
+                target: CdpTarget::session("sess-1"),
+                method: "Fetch.requestPaused".to_owned(),
+                params,
+            };
+            super::events::handle_transport_event(&browser, event);
+        }
+        // discipline-allow: test-fixed-sleep the paused clock moves on only when every other task waits
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let calls = transport.recorded().into_iter();
+        calls.filter(|(_, m, _)| m == "Fetch.failRequest").count()
+    };
+    assert_eq!(pause(0, MAX_UNNAMED).await, 0);
+    assert_eq!(pause(1_000, 3).await, 3);
+    // discipline-allow: test-fixed-sleep moves the paused clock past every wait
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(pause(2_000, 1).await, MAX_UNNAMED + 3);
 }

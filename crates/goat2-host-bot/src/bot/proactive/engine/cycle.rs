@@ -593,6 +593,7 @@ fn say(
     delivery: &Delivery,
 ) -> Result<(), String> {
     let event = LogEvent::UserNotified(UserNotified {
+        work: None,
         run_id: None,
         kind: NotifyKind::Result,
         text: delivery.text.clone(),

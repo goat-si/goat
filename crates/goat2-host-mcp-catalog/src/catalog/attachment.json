@@ -1,5 +1,64 @@
 [
   {
+    "path": "attachment.deliver",
+    "name": "goat_attachment_deliver",
+    "summary": "Attach files to your reply",
+    "description": "Give the person files with your reply: each shows as a card under your final message, which they can open, save or share on phone and desktop. Pass absolute paths on this machine, any file type. A path or link in the text does not deliver a file.",
+    "guide": "Call it once the files are finished and before you write your final message; the cards join that message. The bytes are copied when you call, so a later change to a file needs another call. At most 8 files per call, 32 per reply, 50 MB per file and 10 MB per image. Allowed places are this thread's workspace, thread folder and scratch folder, and for a full-access thread also the documents in the person's home folder (Downloads, Documents, Desktop). Copy a file from anywhere else, such as /tmp or a worker's folder, into the thread folder first. Links, secret-like files (.env, keys, credential stores) and GOAT's own records are refused. A file a worker sent you is under this thread's blobs/ folder and keeps the name it was sent under. For a file on another machine use goat_artifact_pull first. In a Slack, Discord or Telegram conversation use that channel's upload tool.",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "thread.read",
+    "effect": "write",
+    "capability": "none",
+    "capabilityReason": "Adds files to the calling thread's own reply.",
+    "hostRoutable": false,
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "paths": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "pattern": "\\S"
+          },
+          "description": "Absolute paths of the files on this machine."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "paths",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "examples": [
+      {
+        "title": "Hand over a finished document",
+        "args": {
+          "paths": [
+            "/Users/me/Downloads/report.docx",
+            "/Users/me/Downloads/report.pdf"
+          ],
+          "clientRequestId": "deliver-report-1"
+        }
+      }
+    ]
+  },
+  {
     "path": "attachment.prepare_upload",
     "name": "goat_attachment_prepare_upload",
     "summary": "Create the app's signed upload URL.",

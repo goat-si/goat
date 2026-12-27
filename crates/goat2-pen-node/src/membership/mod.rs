@@ -53,6 +53,7 @@ pub use account::{ACCOUNT_DELETING, AccountHooks, TakenJoin};
 pub(crate) use book::Held;
 pub use book::{EndHook, Ended, ExpiryState, InviteBook, Signals};
 pub use invite::{DEFAULT_TTL_MS, NO_RELAYS};
+pub(crate) use join::join_session;
 pub use join::{JoinError, NOT_MEMBER_REASON, already_in_mesh, join_error};
 pub use leave::{
     ADDRS_FILE, ERR_NOT_LEAVING, finish_leave, finish_leave_or_empty, remove_node_files,

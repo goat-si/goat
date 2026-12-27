@@ -281,3 +281,38 @@ fn agent_versions_are_bounded() {
     );
     assert_eq!(blank_snapshot.version, None);
 }
+
+/// A command an agent tags as a skill in its description is a skill, listed once.
+#[test]
+fn commands_tagged_as_skills_are_listed_as_skills() {
+    let long = format!("{} (user skill)", "x".repeat(3_000));
+    let commands = normalize_registry_commands(&[
+        json!({"name": "deploy", "description": "Ship it (project skill)", "input": {"hint": "env"}}),
+        json!({"name": "notes", "description": long}),
+        json!({"name": "plain", "description": " (builtin skill) "}),
+        json!({"name": "$review", "description": "Own spelling"}),
+        json!({"name": "Review", "description": "Same skill again (project skill)"}),
+        json!({"name": "$Deploy", "description": "Same skill again"}),
+        json!({"name": "help", "description": "Explains the (project skill) tag"}),
+        json!({"name": "glued", "description": "not a tag(user skill)"}),
+        json!({"name": "other", "description": "Unknown tag (team skill)"}),
+    ]);
+    let skills: Vec<(&str, Option<&str>)> = commands
+        .skills
+        .iter()
+        .map(|skill| (skill.name.as_str(), skill.description.as_deref()))
+        .collect();
+    assert_eq!(skills[0], ("deploy", Some("Ship it")));
+    assert_eq!(skills[1].0, "notes");
+    assert!(skills[1].1.is_some_and(|d| d.starts_with("xxx")));
+    assert_eq!(skills[2], ("plain", None));
+    assert_eq!(skills[3], ("review", Some("Own spelling")));
+    assert_eq!(skills.len(), 4, "{skills:?}");
+    assert_eq!(commands.skills[0].path, "acp://skill/deploy");
+    let slash: Vec<&str> = commands
+        .slash_commands
+        .iter()
+        .map(|command| command.name.as_str())
+        .collect();
+    assert_eq!(slash, ["help", "glued", "other"]);
+}

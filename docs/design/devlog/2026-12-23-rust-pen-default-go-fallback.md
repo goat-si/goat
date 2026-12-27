@@ -152,19 +152,24 @@ NOT RUN: any build or test on macOS or Windows, and the packaged desktop app.
 
 ## Phase 4c checklist
 
+Boxes marked "Part 1" are closed by [Phase 4c Part 1](./2026-12-26-pen-go-retirement-4c-part1.md).
+
 Counted in this tree: 511 `.go` files and 35 Rust files that run `go`.
 
 - [ ] Two releases on the Rust default without use of the opt-out or a fallback, and the owner's sign-off.
 - [ ] Release and dev relays run `goat2-pen-relay` for two releases (`relay serve` is ported, the live relay is unchanged).
-- [ ] Port `relay check` (`crates/goat2-pen-cli/src/verbs/relay/check.rs` still exits 2).
-- [ ] Start the daemon from `join` and `login` in `goat2-pen-rust`.
-- [ ] Remove the `GOAT_PEN_IMPL=rust` condition for installing a service (`os_service/mod.rs` `up_guard`).
+- [x] Port `relay check` (`crates/goat2-pen-cli/src/verbs/relay/check.rs`). Part 1.
+- [ ] Port `ls --watch --until-revoked` (`crates/goat2-pen-cli/src/verbs/ls.rs:40` exits 2). Found in Part 1.
+- [x] Start the daemon from `join` and `login` in `goat2-pen-rust`. Part 1.
+- [x] Remove the `GOAT_PEN_IMPL=rust` condition for installing a service (`os_service/mod.rs` `up_guard`). Part 1.
 - [ ] Ship Rust as `goat2-pen`, or keep `goat2-pen` as a link to it, so installed commands and scripts keep working.
-- [ ] Replace a Go daemon without a service on Windows (open gap 1).
-- [ ] Move `pen/internal/daemon/dashboard/*` next to `crates/goat2-pen-node/src/dashboard/assets.rs`.
-- [ ] Move `pen/internal/relays/{release,dev}.txt`, read by `goat2-pen-proto/src/pen/wire.rs:665` and `goat2-host-mesh/src/phones.rs:392`.
-- [ ] Drop the template comparison with `pen/install/` in `os_service/tests.rs:23`.
-- [ ] Replace the `pathrace.go` source check and the issuer isolation test in `crates/goat2-host/tests/seam_contracts.rs`.
+- [x] Replace a Go daemon without a service on Windows (open gap 1). Part 1, not yet run on Windows.
+- [x] Move `pen/internal/daemon/dashboard/*` next to `crates/goat2-pen-node/src/dashboard/assets.rs`. Part 1 (Go's copy goes with `pen/`).
+- [x] Move `pen/internal/relays/{release,dev}.txt`, read by `goat2-pen-proto/src/pen/wire.rs:665` and `goat2-host-mesh/src/phones.rs:392`. Part 1
+      (Go's copy goes with `pen/`).
+- [x] Drop the template comparison with `pen/install/` in `os_service/tests.rs:23`. Part 1.
+- [x] Replace the `pathrace.go` source check and the issuer isolation test in `crates/goat2-host/tests/seam_contracts.rs`. Part 1 (the second
+      is now `crates/goat2-pen-cli/tests/relay_entitlement_room.rs`).
 - [ ] Replace the Go login service, relay and phone helpers that the 35 Rust files run. Prove it with a full run without `go` installed.
 - [ ] Freeze `pen/protocol/`, `pen/conformance-vectors/*.json` and their state fixtures. They stay.
 - [ ] Move the `Pen (Go)` check out of the release gates first (`goat2-release.yml:314,319`, `scripts/goat2-release.ts:22`,

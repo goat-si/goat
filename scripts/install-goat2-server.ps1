@@ -40,7 +40,7 @@ function Invoke-LockRetry([scriptblock]$op) {
 # Every piece a Windows server archive must hold, relative to its folder (scripts/release/release-types.ts
 # requiredServerArchiveEntries; scripts/release/fetch-server-runtime.test.ts keeps the lists equal). goat2-host.exe finds
 # each one beside itself, so the whole archive folder becomes the version folder.
-$windowsServerPieces = @('goat2-host.exe', 'goat2.exe', 'goat2-acp-mcp-bridge.exe', 'goat2-screen-cell.exe', 'goat2-pen.exe', 'onnxruntime.dll', 'LICENSE', 'NOTICE', 'runtime-manifest.json', 'release-public-key.pem', 'node/node.exe', 'node/LICENSE', 'hc.exe', 'conpty/conpty.dll', 'conpty/x64/OpenConsole.exe', 'herdr-core/LICENSE', 'herdr-core/THIRD-PARTY-NOTICES/', 'cua-driver.exe', 'cua-cursor-theme.exe', 'cua-driver-uia.exe')
+$windowsServerPieces = @('goat2-host.exe', 'goat2.exe', 'goat2-acp-mcp-bridge.exe', 'goat2-screen-cell.exe', 'goat2-pen.exe', 'onnxruntime.dll', 'LICENSE', 'NOTICE', 'runtime-manifest.json', 'release-public-key.pem', 'hc.exe', 'conpty/conpty.dll', 'conpty/x64/OpenConsole.exe', 'herdr-core/LICENSE', 'herdr-core/THIRD-PARTY-NOTICES/', 'cua-driver.exe', 'cua-cursor-theme.exe', 'cua-driver-uia.exe')
 function Test-ServerPiece([string]$dir, [string]$piece) {
   $path = Join-Path $dir ($piece.TrimEnd('/').Replace('/', '\'))
   if ($piece.EndsWith('/')) { return Test-Path -LiteralPath $path -PathType Container }
@@ -369,10 +369,8 @@ try {
       $extra = @(Get-ChildItem -LiteralPath $unpack -Recurse -File -Filter $binName)
       if ($extra.Count -gt 1) { Fail "multiple $binName binaries in archive" }
     }
-    # The archive folder is the version: helpers, Node, hc and the Pen 2 node sit beside goat2-host.exe, where it looks for them.
+    # The archive folder is the version: hc and the Pen 2 node sit beside goat2-host.exe, where it looks for them.
     Get-ChildItem -LiteralPath $root -Force | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $stage -Recurse -Force }
-    & (Join-Path $stage 'node\node.exe') --version | Out-Null
-    if ($LASTEXITCODE -ne 0) { Fail 'the bundled Node (node\node.exe) does not run on this machine' }
   } else { Copy-Item -LiteralPath $built -Destination (Join-Path $stage 'goat2-host.exe') }
   $target = Join-Path $versions $Version
   if (Test-Path -LiteralPath $target) {

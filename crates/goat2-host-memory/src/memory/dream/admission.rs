@@ -59,6 +59,15 @@ impl MemoryDreamEngine {
         true
     }
 
+    /// Waits until no run or recovery holds the slot, then claims it without a run id.
+    pub(super) async fn claim_slot_when_free(&self) {
+        let mut running = self.running_tx.subscribe();
+        while !self.claim_slot(None) {
+            // Never an error: `self` owns the sender.
+            let _ = running.wait_for(|busy| !*busy).await;
+        }
+    }
+
     /// Frees the slot: the stage and run id first, then `running`, so a run admitted right after
     /// never has its state cleared by the previous one. Watchers hear `false` after `is_running()`
     /// already says so.

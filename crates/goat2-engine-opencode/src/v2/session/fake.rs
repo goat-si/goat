@@ -732,6 +732,7 @@ pub(crate) fn params() -> StartParams {
         skills: Default::default(),
         instance_id: "opencode".into(),
         external: None,
+        additional_workspace_roots: Vec::new(),
     }
 }
 

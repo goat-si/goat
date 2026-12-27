@@ -1,7 +1,7 @@
 // Server core archive checks for verify-release-artifacts.ts (mac, linux, windows): the pieces a headless host
 // needs beside goat2-host (rt.releaseServerArchiveEntries: rt.requiredServerArchiveEntries, the Rust Pen 2 node
 // and, on Linux and macOS, the sandbox launcher).
-import { lstat } from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import * as rt from "./release-types.ts";
 import type { CommandRunner, CrossArch, ReleasePlatform } from "./release-types.ts";
@@ -9,15 +9,16 @@ import { WINDOWS_ORT_FORBIDDEN_HARD_IMPORTS, WINDOWS_RUST_FORBIDDEN_HARD_IMPORTS
 import { inspectElfArch, inspectMachOArch, inspectPeMachine, readBundledPublicKeySha256 } from "./verify-binary-format.ts";
 
 /**
- * The server pieces of an extracted host archive (rt.releaseServerArchiveEntries): every helper tree, the bundled Node,
- * hc (+ conpty on Windows), the Pen 2 nodes goat2-pen and goat2-pen-rust, ONNX Runtime (Linux/Windows), and
+ * The server pieces of an extracted host archive (rt.releaseServerArchiveEntries): hc (+ conpty on Windows),
+ * the Pen 2 nodes goat2-pen and goat2-pen-rust, ONNX Runtime (Linux/Windows), and
  * release-public-key.pem must be present as regular files or real directories, built for the target, runnable
- * (node --version, hc --version, goat2-pen version and goat2-pen-rust version printing this release's version), and
- * key-matched. Fail-closed.
+ * (hc --version, goat2-pen version and goat2-pen-rust version printing this release's version), and
+ * key-matched. The stand-ins older updaters require (rt.legacyUpdateCompatEntries) must be there too, and the retired
+ * Node's must be this archive's goat2-screen-cell byte for byte and answer --version with exit code 0. Fail-closed.
  */
 export async function checkServerPieces(params: {
   readonly rootDir: string; readonly cliName: string; readonly platform: ReleasePlatform; readonly arch: CrossArch;
-  readonly runNode: boolean; readonly runner: CommandRunner; readonly problems: string[]; readonly checks: string[];
+  readonly runPrograms: boolean; readonly runner: CommandRunner; readonly problems: string[]; readonly checks: string[];
   /** The release version both Pen 2 nodes must report (`pen <version>`, build-pen.sh and build-pen-rust.sh --version). */
   readonly version: string;
   /** sha256 of each key the server key must equal, with where it came from. */
@@ -43,11 +44,11 @@ export async function checkServerPieces(params: {
     present.add(rel);
     checks.push(`${cliName}: ${rel}`);
   }
-  const nodeRel = rt.serverNodeRelPath(platform);
+  const nodeStandInRel = rt.legacyNodeStandInRelPath(platform);
   const hcRel = rt.serverHcRelPath(platform);
   const penRels = rt.serverPenRelPaths(platform);
   const ortRel = rt.serverOrtRelPath(platform);
-  let nodeArchOk = false;
+  let nodeStandInOk = false;
   let hcArchOk = false;
   const penArchOk = new Map<string, boolean>();
 
@@ -75,7 +76,15 @@ export async function checkServerPieces(params: {
     return true;
   };
 
-  nodeArchOk = await checkBin(nodeRel, arch, true);
+  nodeStandInOk = await checkBin(nodeStandInRel, arch, true);
+  if (nodeStandInOk) {
+    const source = rt.legacyNodeStandInSource(platform);
+    const sourceBytes = await readFile(join(rootDir, source)).catch(() => null);
+    if (sourceBytes === null || !sourceBytes.equals(await readFile(join(rootDir, nodeStandInRel)))) {
+      problems.push(`${cliName}: ${nodeStandInRel} is not a copy of ${source}: server archives ship no Node runtime, only the stand-in older updaters require`);
+      nodeStandInOk = false;
+    } else checks.push(`${cliName}: ${nodeStandInRel} is a copy of ${source}`);
+  }
   // Windows herdr-core 0.1.22 ships x64 only (native on x64, Windows 11 ARM64 emulation on arm64).
   hcArchOk = await checkBin(hcRel, platform === "windows" ? "x64" : arch, true);
   for (const penRel of penRels) penArchOk.set(penRel, await checkBin(penRel, arch, true));
@@ -98,21 +107,19 @@ export async function checkServerPieces(params: {
     }
   }
 
-  if (params.runNode && nodeArchOk) {
-    const want = `v${rt.GOAT2_SERVER_NODE_VERSION}`;
-    const res = await params.runner(join(rootDir, nodeRel), ["--version"]);
-    const got = res.stdout.trim();
-    if (res.exitCode !== 0) problems.push(`${cliName}: ${nodeRel} --version failed (exit ${res.exitCode})`);
-    else if (got !== want) problems.push(`${cliName}: ${nodeRel} --version printed ${got}, expected ${want}`);
-    else checks.push(`${cliName}: ${nodeRel} --version (${want})`);
+  if (params.runPrograms && nodeStandInOk) {
+    // What every updater up to 0.1.0-nightly.20261226.4 runs before it accepts the archive.
+    const res = await params.runner(join(rootDir, nodeStandInRel), ["--version"]);
+    if (res.exitCode !== 0) problems.push(`${cliName}: ${nodeStandInRel} --version failed (exit ${res.exitCode}); older hosts would refuse this update`);
+    else checks.push(`${cliName}: ${nodeStandInRel} --version (${res.stdout.trim() || "ok"})`);
   }
-  if (params.runNode && hcArchOk) {
+  if (params.runPrograms && hcArchOk) {
     const res = await params.runner(join(rootDir, hcRel), ["--version"]);
     if (res.exitCode !== 0) problems.push(`${cliName}: ${hcRel} --version failed (exit ${res.exitCode})`);
     else checks.push(`${cliName}: ${hcRel} --version (${res.stdout.trim() || "ok"})`);
   }
   for (const penRel of penRels) {
-    if (!params.runNode || penArchOk.get(penRel) !== true) continue;
+    if (!params.runPrograms || penArchOk.get(penRel) !== true) continue;
     const want = `pen ${params.version}`;
     const res = await params.runner(join(rootDir, penRel), ["version"]);
     const got = res.stdout.trim();

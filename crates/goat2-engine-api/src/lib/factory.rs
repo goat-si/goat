@@ -81,6 +81,31 @@ impl InteractiveUiEligibility {
     }
 }
 
+/// One redemption of an earned rate-limit reset ([EngineFactory::consume_reset_credit]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConsumeResetCreditRequest {
+    /// The provider's opaque id of the reset to redeem; None lets the provider pick the next one.
+    pub credit_id: Option<String>,
+    /// Names one attempt. A retry of the same attempt sends the same key, so it never spends twice.
+    pub idempotency_key: String,
+    /// The provider account the person saw the reset on. The driver redeems nothing when this is
+    /// None, or the instance is signed in to another account or to one the provider does not name.
+    pub expected_account_id: Option<String>,
+}
+
+/// What a redemption did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsumeResetCreditOutcome {
+    /// A reset was spent and the account's limits started over.
+    Reset,
+    /// No limit can be reset now; nothing was spent.
+    NothingToReset,
+    /// The account has no reset to spend.
+    NoCredit,
+    /// This attempt already spent its reset earlier.
+    AlreadyRedeemed,
+}
+
 /// Host-backed live eligibility policy for interactive CLI `ui_request` prompts.
 ///
 /// Drivers default to fail-closed when no policy is attached.
@@ -335,6 +360,20 @@ pub trait EngineFactory: Send + Sync + 'static {
     ) -> Result<serde_json::Value, EngineError> {
         let _ = (target, request);
         Err(EngineError::Unsupported("generate_text_isolated".into()))
+    }
+
+    /// Redeem one earned reset of the instance's plan limits. This spends something of the
+    /// person's account, so it runs only on their explicit request, and a driver checks the
+    /// signed-in account ([ConsumeResetCreditRequest::expected_account_id]) before it sends
+    /// anything. Unsupported means nothing was sent or the provider does not know the call. Any
+    /// other error leaves the outcome open: the caller repeats it with the same key.
+    async fn consume_reset_credit(
+        &self,
+        target: &ProviderTarget,
+        req: ConsumeResetCreditRequest,
+    ) -> Result<ConsumeResetCreditOutcome, EngineError> {
+        let _ = (target, req);
+        Err(EngineError::Unsupported("consume_reset_credit".into()))
     }
 
     /// Whether this driver enforces a strictly isolated MCP-only sandbox session via

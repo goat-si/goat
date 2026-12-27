@@ -223,9 +223,39 @@ fn encode_uri_component(value: &str) -> String {
     out
 }
 
-/// v1 `normalizeAcpRegistryCommands` (probe.ts:301-335).
+/// The description of a command its agent tags as a skill: `<what it does> (project skill)`, or
+/// `user` / `builtin`. Without the tag; None when the command is not tagged.
+fn tagged_skill_description(description: &str) -> Option<&str> {
+    let description = description.trim();
+    let rest = ["(project skill)", "(user skill)", "(builtin skill)"]
+        .iter()
+        .find_map(|tag| description.strip_suffix(tag))?;
+    (rest.is_empty() || rest.ends_with(char::is_whitespace)).then(|| rest.trim_end())
+}
+
+/// Whether `commands` lists a skill `name` that the agent runs as the command `/name`, and none it
+/// spells `$name` itself. A picked skill is written `$name` in a message.
+pub(crate) fn is_tagged_skill(commands: &[Value], name: &str) -> bool {
+    let named = |wanted: &str| {
+        commands
+            .iter()
+            .filter(|command| command.get("name").and_then(Value::as_str) == Some(wanted))
+            .collect::<Vec<_>>()
+    };
+    named(&format!("${name}")).is_empty()
+        && named(name).iter().any(|command| {
+            command
+                .get("description")
+                .and_then(Value::as_str)
+                .is_some_and(|description| tagged_skill_description(description).is_some())
+        })
+}
+
+/// v1 `normalizeAcpRegistryCommands` (probe.ts:301-335), plus the commands an agent tags as skills
+/// in their description. A skill listed both ways is listed once.
 pub fn normalize_registry_commands(commands: &[Value]) -> AvailableCommands {
     let mut seen = HashSet::new();
+    let mut skills = HashSet::new();
     let mut out = AvailableCommands::default();
     for command in commands {
         if seen.len() >= MAX_COMMANDS {
@@ -241,13 +271,12 @@ pub fn normalize_registry_commands(commands: &[Value]) -> AvailableCommands {
         if !seen.insert(name.to_lowercase()) {
             continue;
         }
-        let description = bounded_text(
-            command
-                .get("description")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-            MAX_DESCRIPTION_LENGTH,
-        );
+        let description = command
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let tagged = tagged_skill_description(description);
+        let description = bounded_text(tagged.unwrap_or(description), MAX_DESCRIPTION_LENGTH);
         let description = (!description.is_empty()).then_some(description);
         let hint = command
             .get("input")
@@ -255,10 +284,13 @@ pub fn normalize_registry_commands(commands: &[Value]) -> AvailableCommands {
             .and_then(Value::as_str)
             .map(|h| bounded_text(h, MAX_DESCRIPTION_LENGTH))
             .filter(|h| !h.is_empty());
-        if let Some(skill) = name.strip_prefix('$') {
+        if let Some(skill) = name.strip_prefix('$').or(tagged.map(|_| name.as_str())) {
             let Some(skill) = bounded_opaque_value(skill, MAX_ID_LENGTH) else {
                 continue;
             };
+            if !skills.insert(skill.to_lowercase()) {
+                continue;
+            }
             out.skills.push(AgentSkill {
                 path: format!("acp://skill/{}", encode_uri_component(&skill)),
                 name: skill,

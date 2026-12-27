@@ -80,6 +80,7 @@ fn an_instruction_not_to_write_a_secret_does_not_make_an_empty_field_one() {
     for hint in [
         "현관 비밀번호는 여기 적지 마세요",
         "비밀번호를 입력하지 마세요",
+        "패스코드는 여기 적지 마세요",
         "카드번호는 메모에 남기지 말아 주세요",
         "Do not write passwords here",
         "Please don’t enter your card number in the notes",
@@ -156,6 +157,11 @@ fn a_word_that_holds_a_hint_is_not_one_and_a_real_one_stays() {
         "카드번호",
         "계좌",
         "인증번호",
+        "패스코드",
+        "패스워드",
+        "기기 패스코드 입력",
+        "Passcode",
+        "One-time code",
         "CVC",
         "otp",
     ] {
@@ -177,6 +183,19 @@ fn sensitive_fields_and_cards() {
         autocomplete: Some("one-time-code".into()),
         ..Default::default()
     }));
+    for name in ["oneTimeCode", "one_time_code", "loginOneTimeCode"] {
+        let named = |name: Option<String>, id: Option<String>| {
+            is_sensitive_field(&FieldDescriptor {
+                type_: Some("text".into()),
+                name,
+                id,
+                value: Some("482913".into()),
+                ..Default::default()
+            })
+        };
+        assert!(named(Some(name.into()), None), "{name}");
+        assert!(named(None, Some(name.into())), "{name}");
+    }
     assert!(contains_luhn_card_number("4111 1111 1111 1111"));
     assert!(!redact_url("https://example.org/?token=abcdef").contains("abcdef"));
 }

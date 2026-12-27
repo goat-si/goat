@@ -295,6 +295,7 @@ pub(crate) async fn unattended_run(host: &Host, like: &ThreadId) -> Caller {
         target_boundary: None,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     };
     ask(host, &id, |tx| Msg::Input(input, tx)).await.unwrap();
     let limit = std::time::Duration::from_secs(10);

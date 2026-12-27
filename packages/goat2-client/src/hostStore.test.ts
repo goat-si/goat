@@ -158,6 +158,24 @@ describe("hostStore apply", () => {
     expect(s.threads.t?.promptSuggestion).toBeNull();
   });
 
+  it("keeps the thread's running work, replaces it whole, and drops it on an empty list, a catch-up and a reset", () => {
+    const work = (revision: number, ...ids: string[]): HostFrame => ({
+      type: "thread_live_work", subId: "s1", threadId: "t",
+      work: { revision, total: ids.length, items: ids.map((taskId) => ({ taskId, kind: "workflow", driver: "claudeAgent", status: "running", startedAt: at, updatedAt: at })) },
+    });
+    const at = "2026-12-27T00:00:00Z";
+    const shown = (state: HostState) => state.threads.t?.liveWork?.items.map((item) => item.taskId) ?? null;
+    const s = run(withSub(), work(1, "a", "b"), work(2, "b"));
+    expect(shown(s)).toEqual(["b"]);
+    expect(shown(run(s, { ...work(3, "c"), subId: "stale" } as HostFrame))).toEqual(["b"]);
+    expect(shown(run(s, work(3)))).toBeNull();
+    // After a reconnect the host names no work when none runs any more.
+    const caughtUp: HostFrame = { type: "thread_caught_up", subId: "s1", threadId: "t", cursor: { epoch: "e", seq: 1 } };
+    expect(shown(run(s, caughtUp))).toBeNull();
+    expect(shown(run(s, caughtUp, work(4, "d")))).toEqual(["d"]);
+    expect(shown(run(s, { type: "thread_reset", subId: "s1", threadId: "t", reason: "too_far_behind", epoch: "e" }))).toBeNull();
+  });
+
   it("treats command and file change output as tool output, and other streams only once their item holds output", () => {
     const delta = (streamKind: string) => ({ type: "text_append", subId: "s1", threadId: "t", runId: "r", itemId: "i", streamKind, offset: 0, text: "x" }) as unknown as HostFrame;
     expect(isToolOutputFrame(withSub(), delta("command_output"))).toBe(true);

@@ -27,6 +27,8 @@ export function quotedRowIndex(rows: readonly MessagesTimelineRow[], quote: Quot
   const id = quote.messageId;
   if (id === undefined || quote.sourceMachineId !== undefined) return -1;
   const source = quote.sourceThreadId;
+  const folded = rows.findIndex((row) => row.kind === "bot-work" && row.results.some((result) => result.messageId === id));
+  if (folded >= 0) return folded;
   const found = rows.flatMap((row, index) => {
     if (row.kind !== "message") return [];
     const { message, projectedItem } = row;

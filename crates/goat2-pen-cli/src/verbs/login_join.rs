@@ -12,64 +12,11 @@ use goat2_pen_node::account::{
 };
 use goat2_pen_proto::identity::fingerprint;
 use goat2_pen_proto::mesh::set::RecordSet;
-use goat2_pen_proto::tokens::invite::valid_relay_list;
-use goat2_pen_proto::wire::compiled_relays;
-use goat2_pen_store::Home;
-use goat2_pen_store::config::Config;
 use goat2_pen_store::mesh_file::{MESH_FILE, MeshFile};
 use serde_json::json;
 
-use super::super::common::{default_name, valid_name};
 use super::super::revoke::{CallError, call, fingerprint_of};
 use super::{Failure, LoginRun, confirm, no_members, now_ms, safe, shown_email};
-use crate::pq_flag::quote;
-
-/// Go's `startConfig` (`cli/startconfig.go`): `--relay` (when given) and `--name` applied to config.json in one
-/// change under the state lock; with `default_relays`, a config with no relay gets this build's channel list unless
-/// every relay was removed on purpose (`relays_off`). `login`'s own pass gives `false` (cli/login.go:125); its
-/// `goat2-pen up` pass gives what `up` reads with no `--default-relays` flag, the channel's `DEFAULT_RELAYS`
-/// variable (cli/login.go:37-45, cli/up.go:42-45,113). `up` (lane P2-A) keeps its own copy.
-pub(super) fn start_config(
-    home: &Home,
-    relays: &[String],
-    name: &str,
-    default_relays: bool,
-) -> Result<Config, String> {
-    let list: Vec<String> = relays
-        .iter()
-        .map(|u| u.trim_end_matches('/').to_owned())
-        .collect();
-    if !list.is_empty() {
-        valid_relay_list(&list).map_err(|e| e.to_string())?;
-    }
-    let mut bad = None;
-    let mut out = Config::default();
-    home.update_config(|c| {
-        let mut next = c.clone();
-        if !list.is_empty() {
-            next.set_relays(&list);
-        } else if default_relays && next.relay_list().is_empty() && !next.relays_off {
-            next.set_relays(&compiled_relays(home.channel()));
-        }
-        if !name.is_empty() {
-            next.name = name.to_owned();
-        }
-        if next.name.is_empty() {
-            next.name = default_name();
-        }
-        if valid_name(&next.name) {
-            *c = next;
-        } else {
-            bad = Some(format!(
-                "invalid name {} (1-32 of a-z 0-9 - _ ., starting with a letter or digit)",
-                quote(&next.name)
-            ));
-        }
-        out = c.clone();
-    })
-    .map_err(|e| e.to_string())?;
-    bad.map_or(Ok(out), Err)
-}
 
 impl LoginRun<'_> {
     fn join_ctx(&self) -> JoinCtx<'_> {
@@ -136,6 +83,8 @@ impl LoginRun<'_> {
         if !confirm(self.out, self.input, self.yes, &q) {
             return Err("nothing changed".into());
         }
+        // asked again after the sign-in, which can take minutes, and before a member admits this machine
+        (self.setup.may_start)(&self.home, self.start.no_service)?;
         let s = self.join_loop(&offer).await?;
         let me = self.id.sign_pub_b64();
         let s = Mutex::new(s);

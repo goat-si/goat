@@ -53,7 +53,7 @@ describe("packagePlatformRelease --windows-stage-dir", () => {
       assert.ok((await readdir(join(stageDir, "app", "resources", "bin"))).includes("goat2-host.exe"));
       const uninstallHelper = await readFile(join(stageDir, "app", "resources", "goat2-uninstall-close.ps1"), "utf8");
       assert.ok(uninstallHelper.includes("goat2-host.exe"), "the packed uninstaller helper scopes the host process");
-      // No Node runtime in the desktop app (no Node helper ships; the server zip keeps its own).
+      // No Node runtime in the desktop app (no Node helper ships).
       assert.ok(!(await readdir(join(stageDir, "app", "resources"))).includes("node"), "the desktop app ships no Node runtime");
       assert.doesNotMatch(nsi, /resources\\node\\/u);
       assert.match(nsi, /StrCpy \$R0 "\$INSTDIR\\resources\\goat2-uninstall-close\.ps1"\n {2}Call un\.goat2_delete/u);

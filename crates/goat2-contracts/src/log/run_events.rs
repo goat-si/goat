@@ -536,6 +536,41 @@ pub struct UserNotified {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub stall: Option<WorkStall>,
+    /// The finished work this line reports, when the host wrote the line itself. Clients group and
+    /// fold by it. A bot's own answer never carries it, so an answer is never folded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub work: Option<NotifiedWork>,
+}
+
+crate::open_enum! {
+    /// What kind of work a [NotifiedWork] names.
+    pub enum NotifiedWorkKind {
+    /// A worker thread of the bot.
+    Child => "child",
+    /// A scheduled task.
+    Schedule => "schedule",
+    }
+}
+
+/// [UserNotified::work]. The whole report of a worker is in its `child.reported` line and its thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NotifiedWork {
+    pub kind: NotifiedWorkKind,
+    /// The title as the line's text shows it.
+    pub title: String,
+    pub state: ChildResultStatus,
+    /// The thread the work ran in: the same thread is the same work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread_id: Option<ThreadId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub run_id: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub task_id: Option<String>,
 }
 
 /// [UserNotified::stall]: a bot's worker run with no progress for 20 minutes (GOAT 1

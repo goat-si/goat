@@ -235,7 +235,7 @@ const PLAIN_WORDS: &[&str] = &[
 static SECRET_ENTRY_WARNING: std::sync::LazyLock<Option<regex::Regex>> = std::sync::LazyLock::new(
     || {
         regex::Regex::new(concat!(
-            r"(?i)(?:비밀\s?번호|비번|인증\s?번호|주민\s?(?:등록\s?)?번호|카드\s?번호|계좌\s?번호|암호|패스워드)",
+            r"(?i)(?:비밀\s?번호|비번|인증\s?번호|주민\s?(?:등록\s?)?번호|카드\s?번호|계좌\s?번호|암호|패스워드|패스코드)",
             r"(?:은|는|을|를|이나|나|\s?등은|\s?등을)\s?(?:절대로?\s?)?(?:(?:여기|이곳|이\s?칸|메모|댓글)(?:에는|에)?\s?)?",
             r"(?:적|쓰|남기|넣|입력하|기입하|기재하|작성하)지\s?(?:마세요|마십시오|마시오|말아\s?주세요|말\s?것)",
             r"|\b(?:do not|don['’]t|never) (?:enter|type|write|include|put|leave) (?:(?:your|any|the|a) )?",
@@ -313,6 +313,9 @@ pub(crate) fn is_sensitive_field(d: &FieldDescriptor) -> bool {
                 "card",
                 "cvv",
                 "cvc",
+                "passcode",
+                "패스코드",
+                "패스워드",
                 "계좌",
                 "주민",
                 "인증",

@@ -481,9 +481,11 @@ impl Actor {
             let run_id = is_resume.then(|| RunId::new(new_id("run")));
             if let (Some(run_id), Some(permit)) = (run_id.as_ref(), permit.as_ref()) {
                 let slot = permit.slot();
-                // A resumed goal carries no message.
-                self.host
-                    .runtime_update(&self.id, |rt| rt.run_has_person = false);
+                self.host.runtime_update(&self.id, |rt| {
+                    // A resumed goal carries no message.
+                    rt.run_has_person = false;
+                    rt.run_mode = Some((run_id.clone(), card.engine.runtime_mode.clone()));
+                });
                 if session.reports_turn_started() {
                     self.host.open_start_gate(
                         &self.id,
@@ -577,6 +579,7 @@ impl Actor {
                                     digest_capture: Box::default(),
                                     usage_limited: false,
                                     retry_recovery: Box::default(),
+                                    held_reply: None,
                                 });
                             } else {
                                 self.host.refuse_start_gate(&self.id, &run_id);
@@ -897,7 +900,8 @@ impl Actor {
         // Clear any live running items so no pending handoff card ever dangles, while preserving
         // `fold.pending_handoff` so Resend (or a follow-up switch) still delivers the conversation
         // context on a fresh session (GOAT 1 ProviderHandoffPending.ts:17-27).
-        self.host.running_items_clear(&self.id);
+        self.host
+            .running_items_end(&self.id, &self.outlived_items());
         let reason = match &restore_failure {
             Some(why) => format!("{reason}; the missing worktree could not be restored: {why}"),
             None => reason.to_owned(),

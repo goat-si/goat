@@ -576,6 +576,26 @@ macro_rules! host_frame_cards_threads {
                 thread_id: ThreadId,
                 suggestion: Option<crate::PromptSuggestion>,
             },
+            /// The native subagents and workflows of the thread that run now, also after the turn
+            /// that started them ended. Live and non-stored: each frame replaces the one before
+            /// it, and changes in quick succession arrive as one frame. The host sends it to the
+            /// person's own UI sockets (never to a peer) when something changes, and after
+            /// `thread_caught_up` when work runs. A new subscription starts with none. A client
+            /// that does not know this frame type ignores it.
+            ThreadLiveWork {
+                /// Forwarded origin; absent for this host.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::serde_util::present_nonnull"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "crate::MachineRef")]
+                machine: Option<crate::MachineRef>,
+                sub_id: String,
+                thread_id: ThreadId,
+                work: crate::ThreadLiveWork,
+            },
             /// Replay done; live events follow.
             ThreadCaughtUp {
                 /// Forwarded origin; absent for this host.

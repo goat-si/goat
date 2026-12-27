@@ -230,7 +230,13 @@ pub enum EngineEvent {
     /// and replaces only one with the same key. Sent by Muse and Pi; OpenCode
     /// only for its background turns. A continuation still queued when its session ends (or the
     /// host restarts) is dropped, never sent as a fresh prompt.
-    ContinuationRequested { key: String, text: String },
+    ContinuationRequested {
+        key: String,
+        text: String,
+        /// The background work whose end the engine continues from, when it names one. The host
+        /// keeps it on the continuation's `input.accepted`.
+        trigger: Option<Box<goat2_contracts::ContinuationTrigger>>,
+    },
     /// The engine withdrew a pending continuation it no longer holds: the host cancels its input
     /// while still queued; once its run has started this is ignored. A GOAT 2 event: v1 Muse
     /// drops a held wake when it is consumed, fails or its session closes, and v1 OpenCode keeps
@@ -286,8 +292,10 @@ pub enum EngineEvent {
     /// reset, never provider text. Session-level, sent beside [Self::UsageLimited] and for refused,
     /// revoked or unpaid accounts. The host keeps the account's health from it.
     AccountSignal { signal: crate::AccountSignal },
-    /// Progress of an engine-native subagent (Claude `task_*`, ACP `subagent_update`). Not stored;
-    /// the finished subagent arrives as `ItemCompleted` with `TurnItemBody::Subagent`.
+    /// Progress of an engine-native subagent or workflow (Claude `task_*`, ACP `subagent_update`),
+    /// also after the turn that started it ended. Not stored: the host sends it live
+    /// (`thread_live_work`) until a terminal status, and the finished work arrives as
+    /// `ItemCompleted` with `TurnItemBody::Subagent`, whose `workflow` the driver fills itself.
     SubagentUpdate {
         turn_id: Option<String>,
         subagent_id: String,
@@ -295,6 +303,8 @@ pub enum EngineEvent {
         status: TurnItemStatus,
         title: Option<String>,
         progress: Option<String>,
+        /// What else the driver knows. None changes nothing the host already shows.
+        detail: Option<Box<SubagentUpdateDetail>>,
     },
     /// A steer the driver already answered `Accepted` settled later (v1 provider event
     /// `steer.updated`, `ProviderAdapter.ts:149-157`; Claude `command_lifecycle`, Pi). An
@@ -434,6 +444,22 @@ impl std::fmt::Debug for EngineHandle {
             .field("engine_ref", &self.engine_ref)
             .finish_non_exhaustive()
     }
+}
+
+/// The structured part of an [EngineEvent::SubagentUpdate]. A field left None keeps the value an
+/// earlier update of the same subagent gave.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SubagentUpdateDetail {
+    /// The task that started this one.
+    pub parent_task_id: Option<String>,
+    /// The workflow this task runs, whole: it replaces the one before it.
+    pub workflow: Option<goat2_contracts::WorkflowRunSnapshot>,
+    pub last_tool_name: Option<String>,
+    pub last_tool_summary: Option<String>,
+    pub tokens: Option<u64>,
+    pub tool_calls: Option<u32>,
+    pub duration_ms: Option<u64>,
+    pub transcript_path: Option<String>,
 }
 
 /// G25 2C: one native subagent's run as its driver read it (EngineSession::read_subagent_detail).

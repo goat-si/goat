@@ -7,6 +7,13 @@ export interface RedactionRect {
   readonly height: number;
 }
 
+/** The visual viewport of a pinch zoomed page: its place in the layout viewport and its scale. */
+export interface PinchZoom {
+  readonly x: number;
+  readonly y: number;
+  readonly scale: number;
+}
+
 export interface CollectedField {
   readonly index: number;
   readonly type: string | null;
@@ -93,6 +100,8 @@ export interface FrameVerification {
   readonly viewportWidth?: number;
   /** Frame CSS viewport height at verification time. */
   readonly viewportHeight?: number;
+  /** Screenshots: set while the page is pinch zoomed. */
+  readonly pinch?: PinchZoom;
 }
 
 export type LiveFieldCandidate = CollectedField;
@@ -136,4 +145,5 @@ export interface MaskGeometry {
   readonly viewportWidth: number;
   readonly viewportHeight: number;
   readonly dpr: number;
+  readonly pinch?: PinchZoom;
 }

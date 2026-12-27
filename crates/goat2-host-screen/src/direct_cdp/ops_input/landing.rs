@@ -5,7 +5,7 @@ use super::super::outcome::{lost_channel, refused};
 use super::super::pierce::{self, CLOSED_SHADOW_ID_OFFSET};
 use super::super::scripts;
 use super::super::tab::{FrameScope, OpError, TabHandle};
-use super::{Effect, Target, expired, resolve_element};
+use super::{Effect, Target, expired, resolve_clicked, resolve_element};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::time::Instant;
@@ -353,7 +353,11 @@ pub(super) async fn resolve_point(
         }
         _ => {}
     }
-    let (on, id) = match resolve_element(handle, target).await {
+    let found = match hit {
+        Some(_) => resolve_clicked(handle, target).await,
+        None => resolve_element(handle, target).await,
+    };
+    let (on, id) = match found {
         Ok(found) => found,
         Err(refusal) => {
             return Err(if effect.started {

@@ -237,6 +237,7 @@ impl Translator {
             "continuation_requested" => EngineEvent::ContinuationRequested {
                 key: text("key")?,
                 text: text("text")?,
+                trigger: None,
             },
             "continuation_withdrawn" => EngineEvent::ContinuationWithdrawn { key: text("key")? },
             "auth_required" => EngineEvent::AuthRequired {
@@ -271,6 +272,7 @@ impl Translator {
                     .map_err(|error| format!("bad subagent status: {error}"))?,
                 title: optional_text("title"),
                 progress: optional_text("progress"),
+                detail: None,
             },
             "turn_finished" => {
                 let outcome = event.get("outcome").ok_or("missing outcome")?;

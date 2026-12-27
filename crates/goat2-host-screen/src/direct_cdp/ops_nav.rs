@@ -566,62 +566,54 @@ pub(crate) async fn select_tab(
     if want_id.is_none() && want_url.is_none() {
         return refused("params_not_allowed");
     }
-    let picked = {
+    let owned: Vec<_> = {
         let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-        let owned: Vec<&TabEntry> = state
-            .tabs
-            .values()
-            .filter(|t| t.thread_key == thread)
-            .collect();
-        let matches_url = |t: &TabEntry, exact: bool| {
-            want_url.as_ref().is_none_or(|u| {
-                if exact {
-                    &t.url == u
-                } else {
-                    t.url.contains(u.as_str())
-                }
+        let wanted = |t: &&TabEntry| {
+            t.thread_key == thread && want_id.as_ref().is_none_or(|id| *id == t.tab_id)
+        };
+        let owned = state.tabs.values().filter(wanted);
+        owned
+            .map(|t| {
+                let popup = t.popup.is_some();
+                (
+                    t.tab_id.clone(),
+                    t.tab_ref(),
+                    t.url.clone(),
+                    t.title.clone(),
+                    popup,
+                )
             })
+            .collect()
+    };
+    // Matched as the agent is shown them, so a url can never test for a secret the reply would hide.
+    let mut shown = Vec::new();
+    for (tab_id, tab_ref, raw_url, raw_title, is_popup) in owned {
+        let Some(handle) = read_handle(browser, &tab_id, deadline) else {
+            continue;
         };
-        let chosen = if let Some(id) = &want_id {
-            owned
-                .iter()
-                .find(|t| &t.tab_id == id && matches_url(t, false))
-                .copied()
+        let (url, title) = safe_page_text(&handle, &raw_url, &raw_title).await;
+        let url = if is_popup {
+            super::popup::scrub_popup_url(&url)
         } else {
-            owned
-                .iter()
-                .find(|t| matches_url(t, true))
-                .or_else(|| owned.iter().find(|t| matches_url(t, false)))
-                .copied()
+            url
         };
-        chosen.map(|tab| {
-            (
-                tab.tab_id.clone(),
-                tab.tab_ref(),
-                tab.url.clone(),
-                tab.title.clone(),
-                tab.popup.is_some(),
-            )
-        })
-    };
-    let Some((tab_id, tab_ref, raw_url, raw_title, is_popup)) = picked else {
+        shown.push((tab_id, tab_ref, url, title));
+    }
+    let exact = |url: &str| want_url.as_ref().is_none_or(|u| url == u);
+    let partial = |url: &str| want_url.as_ref().is_none_or(|u| url.contains(u.as_str()));
+    let picked = shown
+        .iter()
+        .position(|(_, _, url, _)| exact(url))
+        .or_else(|| shown.iter().position(|(_, _, url, _)| partial(url)));
+    let Some((tab_id, tab_ref, url, title)) = picked.map(|at| shown.swap_remove(at)) else {
         return refused("tab_closed");
     };
-    let Some(handle) = read_handle(browser, &tab_id, deadline) else {
-        return refused("tab_closed");
-    };
-    let (url, title) = safe_page_text(&handle, &raw_url, &raw_title).await;
-    let url = if is_popup {
-        // Selecting a popup adopts it (the agent now drives it).
-        browser.with_tab(&tab_id, |t| {
-            if let Some(popup) = &mut t.popup {
-                popup.adopted = true;
-            }
-        });
-        super::popup::scrub_popup_url(&url)
-    } else {
-        url
-    };
+    // Selecting a popup adopts it (the agent now drives it).
+    browser.with_tab(&tab_id, |t| {
+        if let Some(popup) = &mut t.popup {
+            popup.adopted = true;
+        }
+    });
     json!({
         "kind": "ok",
         "tabRef": tab_ref,
