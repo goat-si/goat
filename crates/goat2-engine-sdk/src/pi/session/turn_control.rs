@@ -186,11 +186,17 @@ impl PiSession {
         } else {
             live["model"].clone()
         };
-        self.shared
-            .lock()
-            .await
-            .translator
-            .set_model(&reported_model);
+        {
+            let mut state = self.shared.lock().await;
+            let before = state.translator.omo_usage();
+            state.translator.set_model(&reported_model);
+            // The limits that count are those of the provider the model runs on.
+            if let Some(usage) =
+                (state.translator.omo_usage()).filter(|now| before.as_ref() != Some(now))
+            {
+                let _ = self.events.send(usage);
+            }
+        }
         let thinking = settings
             .model_selection
             .options
