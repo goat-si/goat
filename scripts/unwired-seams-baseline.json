@@ -36,6 +36,7 @@
         "export:apps/desktop/src/cua/sessionLockGuard.ts#formatSessionLockSummary",
         "export:apps/desktop/src/electron/ElectronProtocol.ts#LIVE_VISUAL_SHELL_PATH",
         "export:apps/desktop/src/permissions/guideController.ts#isTrustedGuideTarget",
+        "export:apps/desktop/src/preview/GuestProtocol.ts#POINTER_DOWN_HOST_CHANNEL",
         "export:apps/desktop/src/preview/automation/AutomationLeaseHelpers.ts#focusEmulationClaimCount",
         "export:apps/desktop/src/snapShot/MacSnapShot.ts#MacSnapShotCapturer",
         "export:apps/desktop/src/updates/updateChannels.ts#usesNightlyDesktopState",
