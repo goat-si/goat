@@ -109,7 +109,7 @@ To check in PR B: its licence file in the notices, its coverage of rare syllable
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `goat2_office_pack_hwp` | this lane | PR A, on-demand pack for docx, xlsx, pptx | `1271237165` plus this commit |
+| `goat2_office_pack_hwp` | this lane | PR A, on-demand pack for docx, xlsx, pptx | `1ab0801858` plus this commit |
 
 ## Verification Proofs
 
@@ -168,11 +168,28 @@ The packaged ad-hoc app stops at a macOS keychain request, and GOAT refuses a mo
 NOT RUN: the flow inside the packaged app itself, a download from a real published pack, hosted sign-in, Windows and Linux, and
 captures with `screen.tab()` (see Open Gaps 3).
 
+### Review and re-run on `1ab0801858`
+
+Independent review of `81ecfe969b` (gpt-6.1-terra, xhigh): no P0 or P1. Its three findings are fixed, each with a test that failed
+before the fix:
+
+1. P2: a server that accepted a request and never answered left the download running for good. It now ends after 30 seconds.
+2. P2: a stored font with changed bytes was refused, but the engines drew the text without it and said nothing. The viewer now shows
+   the damaged state, and Try again repairs the font.
+3. P3: a second window waited without progress or Cancel. It now shows the progress of the running download and can be cancelled.
+
+Re-run on `1ab0801858`: Office unit tests 25 passed, Office browser tests 9 passed, web typecheck exit 0, web build 1,455 files and
+82,807,132 bytes, desktop flow 11 of 11, file on another machine 5 of 5, hosted build 6 of 6, light and dark captures retaken. The
+packaged size and the first-page times were measured on `1271237165` and not repeated.
+
+After release, on the first signed Nightly that carries this: open a Word, Excel and PowerPoint file in the installed app, which
+covers the packaged app, the macOS keychain and the published pack together.
+
 ## Open Gaps
 
 1. The packs are not published, so PR A must not ship in a Nightly before PR C.
 2. The five @betteroffice entries of `third-party-licenses.config.json` named older versions and no longer applied. They are removed
    instead of corrected: the packages now ship their own texts, and the generator reads every file in a `LICENSES` folder.
 3. In GOAT's built-in browser (host `goat2-v0.1.0-nightly.20261223.1`), the Office viewer ends with "took too long to preview". The
-   base build does the same, and both builds work in Chromium at the same address. The page fetches the document and
+   base build does the same, and both builds work in Chromium at the same address. Filed in `docs/backlog/P1.md`. The page fetches the document and
    `officePreview.worker` completely, then the worker never answers. The cause is not known. Outside PR A.
