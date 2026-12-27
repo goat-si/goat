@@ -46,7 +46,7 @@ serveWorker<SlideMethods>({
   open: async (input) => {
     if (state.deck) throw new Error("The worker already holds a deck");
     useOfficePack(input.pack);
-    await prepareOfficePackFiles(["pptx_wasm_bg.wasm", "metafile_svg_wasm_bg.wasm"]);
+    await prepareOfficePackFiles(["pptx_wasm_bg.wasm"]);
     await initWasm();
 
     const bytes = new Uint8Array(input.bytes);

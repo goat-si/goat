@@ -52,9 +52,9 @@ const PACK_SOURCES: Readonly<Record<string, readonly Source[]>> = {
   office: [
     { package: "@betteroffice/docx", path: "dist/generated/edit/docx_edit_bg.wasm" },
     { package: "@betteroffice/docx", path: "dist/generated/parse/docx_parse_bg.wasm" },
+    { package: "@betteroffice/docx", path: "dist/generated/opc/ooxml_opc_bg.wasm" },
     { package: "@betteroffice/xlsx", path: "dist/generated/xlsx_wasm_bg.wasm" },
     { package: "@betteroffice/pptx", path: "dist/generated/pptx_wasm_bg.wasm" },
-    { package: "@betteroffice/pptx", path: "dist/generated/metafile_svg_wasm_bg.wasm" },
     cjk("NotoSansJP-Regular"),
     cjk("NotoSansKR-Regular"),
     cjk("NotoSansSC-Regular"),

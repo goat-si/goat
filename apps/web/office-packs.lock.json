@@ -5,9 +5,9 @@
       "files": [
         "docx_edit_bg.wasm",
         "docx_parse_bg.wasm",
+        "ooxml_opc_bg.wasm",
         "xlsx_wasm_bg.wasm",
         "pptx_wasm_bg.wasm",
-        "metafile_svg_wasm_bg.wasm",
         "NotoSansJP-Regular.otf.zst",
         "NotoSansKR-Regular.otf.zst",
         "NotoSansSC-Regular.otf.zst",
@@ -33,6 +33,14 @@
       "downloadBytes": 3961461,
       "encoding": "gzip"
     },
+    "ooxml_opc_bg.wasm": {
+      "package": "@betteroffice/docx",
+      "path": "dist/generated/opc/ooxml_opc_bg.wasm",
+      "sha256": "5d38cf58f16088b047bbcc0d6398d9140797d7a51b55c0caa8dbd7fea718cc7d",
+      "bytes": 441660,
+      "downloadBytes": 199367,
+      "encoding": "gzip"
+    },
     "xlsx_wasm_bg.wasm": {
       "package": "@betteroffice/xlsx",
       "path": "dist/generated/xlsx_wasm_bg.wasm",
@@ -47,14 +55,6 @@
       "sha256": "34250e97ee2254cf547a1ad3bc2841ba12051e9f858334b1ef67db45ff7e4137",
       "bytes": 7416735,
       "downloadBytes": 2877475,
-      "encoding": "gzip"
-    },
-    "metafile_svg_wasm_bg.wasm": {
-      "package": "@betteroffice/pptx",
-      "path": "dist/generated/metafile_svg_wasm_bg.wasm",
-      "sha256": "e31bb2c5d4927a4476fd82049dd92de78c8c905aaf5fd86a7624283ae3e919f2",
-      "bytes": 302177,
-      "downloadBytes": 147607,
       "encoding": "gzip"
     },
     "NotoSansJP-Regular.otf.zst": {

@@ -14,7 +14,7 @@ serveWorker<WordMethods>({
   open: async (input) => {
     if (opened.value) throw new Error("The worker already holds a document");
     useOfficePack(input.pack);
-    await prepareOfficePackFiles(["docx_edit_bg.wasm", "docx_parse_bg.wasm"]);
+    await prepareOfficePackFiles(["docx_edit_bg.wasm", "docx_parse_bg.wasm", "ooxml_opc_bg.wasm"]);
     const fonts = "fonts" in self ? (self.fonts as FontFaceSet) : undefined;
     const loaded = await openWordDocument(new Uint8Array(input.bytes), fonts);
     opened.value = loaded;

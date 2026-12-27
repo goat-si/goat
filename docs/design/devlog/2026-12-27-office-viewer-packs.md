@@ -11,7 +11,11 @@ file, GOAT downloads the engine and its fonts, checks them and keeps them. The s
 Baseline `2254122407` (2026-12-27).
 
 - Reported (owner, Nightly 20261226.4, macOS arm64): `app.asar` 163 MB, Office wasm 51.7 MB in 5 files, CJK fonts 26.9 MB.
-- Observed: the five wasm files pinned in the lock are 26.1, 10.4, 7.3, 7.4 and 0.3 MB. The pack is about 46 MB to download.
+- Observed in a web build of the baseline: the five shipped engine files are `docx_edit` 26,086,230, `docx_parse` 10,371,832,
+  `pptx_wasm` 7,416,735, `xlsx_wasm` 7,334,411 and `ooxml_opc` 441,660 bytes, and the five CJK fonts are 26,661,554 bytes. The
+  whole web build is 1,463 files and 160,869,562 bytes. About 5 MB of Latin, Arabic and Hebrew fonts stay in the app.
+- The first version of the pack listed `metafile_svg_wasm`, which nothing uses, and missed `ooxml_opc`, which Word files can need.
+  No test document needed it. The build guard for files outside the lock stopped the build and showed it.
 - Observed: documents are drawn in two places only, the desktop renderer (from `app.asar`) and the hosted web build. No crate
   serves the web bundle.
 - Observed: every engine loads its wasm through `new URL("./<name>.wasm", import.meta.url)`, so one build transform covers them.
@@ -119,7 +123,8 @@ On `7fb3bed933` unless noted:
 - `vitest --project browser src/office-pack/officePack.browser.test.tsx` (working tree before that commit): 2 passed. A stored
   engine with 4 changed bytes is refused, and Retry repairs it.
 - Web unit tests under `src/i18n`, `src/office`, `src/office-pack`, `HostedSecurity` and `entryIsolation`: 195 passed, 2 failed.
-  Both failures are `startLanguage.test.ts` and fail the same way on the base commit `2254122407`.
+  Both failures were `startLanguage.test.ts`, on the base commit too, while the Mac was overloaded. On `69647ec81e` with the load
+  gone, 255 of 255 passed, so those two tests depend on load and not on this change.
 - `pnpm check:i18n`: 0 missing keys, 0 problems.
 - Desktop relay and protocol tests: 10 passed. Desktop `tsc`: exit 0.
 - `cef0887443`: `pnpm check:ratchets` exit 0, web `tsc` exit 0.
