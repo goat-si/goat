@@ -213,6 +213,8 @@ async fn start_with_strategy(
             .is_some_and(|w| w.preparation == Some(WorktreePreparation::Ready))
             && c.active_run_id.is_none()
             && c.latest_run_completed_at.is_some()
+            // The log ends the run before the host clears its busy flag, which refuses a restore.
+            && !host.card_runtime_busy(c)
     })
     .await;
     let wt = PathBuf::from(card.workspace.unwrap().worktree_path.unwrap());
