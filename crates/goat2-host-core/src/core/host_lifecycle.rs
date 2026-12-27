@@ -430,10 +430,14 @@ impl Host {
                 let mut pending: HashMap<tokio::task::Id, Option<i32>> = HashMap::new();
                 for (id, (_, session)) in sessions {
                     let group = session.process_group_id();
-                    let line = goat2_host_kit::idle_reclaim::dropped_work_line(&*session);
-                    if let Some(line) = line.filter(|_| !self.is_bot_conversation(&id)) {
+                    if let Some(line) = goat2_host_kit::idle_reclaim::dropped_work_line(&*session) {
                         let host = self.clone();
-                        notices.spawn(async move { host.append_async(&id, vec![line]).await });
+                        // Every store access is in here, also this read of the card.
+                        notices.spawn(async move {
+                            if !host.is_bot_conversation(&id) {
+                                let _ = host.append_async(&id, vec![line]).await;
+                            }
+                        });
                     }
                     let task = set.spawn(async move { session.shutdown().await });
                     pending.insert(task.id(), group);
