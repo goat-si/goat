@@ -86,7 +86,7 @@ private fun ThreadListV2Input.block(
     val isWhole = scope.isComplete && fill.groups.none { it.kind == RustMainGroupKind.OTHER && !it.isRead && (selectedMachineId == null || it.machineId == selectedMachineId) }
     val (busy, quiet) = threads.partition { it.isBusy }
     val listed = quiet.filterIndexed { index, row -> isOpen && index < limit || row.thread.id in launched.onScreen }
-    val hidden = (quiet.size - limit).coerceAtLeast(0)
+    val hidden = quiet.size - listed.size
     val waitsForFill = hidden == 0
     val count = if (isWhole) threads.size else maxOf(threads.size, countOnMachines(section, threads, elsewhere))
     val paging = ThreadListV2PagingState(

@@ -126,6 +126,19 @@ class ThreadsProjectViewTest {
         assertEquals(480 to false, list.header("goat").run { count to isAtLeast })
     }
 
+    /** The thread on the screen keeps its row below the first ten, so nothing is left to show. */
+    @Test
+    fun noMoreIsOfferedWhenTheLastThreadIsTheOpenOne() = runs {
+        val host = ZeroIdleHost(this)
+        repeat(11) { host.thread("t$it", minute = it) }
+        val list = show(host)
+        assertTrue(list.more("goat")!!.paging.canLoadMore)
+        host.computer.client.enterThread(si.goat.mobile.Beta26Computer.ENV, "t0", "screen")
+        host.serve()
+        assertEquals(11, list.rows("goat").size)
+        assertEquals(null, list.more("goat"))
+    }
+
     @Test
     fun tappingMoreReachesTheThreadsBehindTheLimit() = runs {
         val host = ZeroIdleHost(this)
