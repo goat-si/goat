@@ -24,3 +24,9 @@ Base `ec552f629f58270a248a636c8b0fc0f9b07bf389` on `origin/goat2`. Branch
 - Review of `097a3bcfd9fd4a8e05b4601a0f8708eaf61e644c` identified that Actions variable bindings can be older than a hold. Two new regressions failed on `c68b3c7cd77caad22dd356145e16fd86ec5f0b6f` for the workflow call sites and the real promotion write port.
 - Both workflows now read the live source variable list before creating a write token and again at publication. A failed request or incomplete list blocks the write. The runbook covers legacy holds and read access. The preflight, promotion and publish suites passed 43 tests, including a second-page hold, a canonical hold, denied access and incomplete pagination.
 - NOT RUN: live repository variable reads or credential configuration. Tests use controlled responses.
+
+## Local CLI variable access
+
+- The second independent review confirmed the workflow and runbook fixes at `728f9d44075c6b09effdb1c52496fc56d9a1b163`. It flagged that both local CLI ports still accepted an ambiguous HTTP 404 as an absent variable.
+- Two local tests reproduced the bypass before the correction. Both CLI ports now use the same complete, paginated collection validation as the workflow. The targeted cut and promotion suites passed 37 tests, including HTTP 404, incomplete results, verified absence and a second-page legacy hold.
+- The coordinator will inspect this last commit directly under the two-round limit. NOT RUN: third independent review.

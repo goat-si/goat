@@ -24,6 +24,7 @@ import {
   type ReleaseGatePorts,
 } from "./goat2-release.ts";
 import type { VerifiedPromotedNightly } from "./release/promoted-nightly.ts";
+import { createLivePromotionPorts } from "./release/promotion-ladder.ts";
 
 const TARGET_SHA = "d23021ae6611223344556677889900aabbccddee";
 const SHORT_SHA = TARGET_SHA.slice(0, 12);
@@ -935,3 +936,34 @@ NodeTest.test("a legacy hold blocks a Stable cut even when the canonical flag is
   });
   await NodeAssert.rejects(() => planReleaseCut(makeInput({ channel: "stable" }), held.ports), /GOAT_STABLE_HOLD/);
 });
+
+for (const path of ["cut", "promotion"] as const) {
+  NodeTest.test(`local Stable ${path} requires a complete variable list before treating a hold as absent`, {
+    skip: process.platform === "win32" && "POSIX gh shim",
+  }, async (t) => {
+    const actions = process.env.GITHUB_ACTIONS;
+    delete process.env.GITHUB_ACTIONS;
+    t.after(() => {
+      if (actions !== undefined) process.env.GITHUB_ACTIONS = actions;
+    });
+    await withShimDirOnPath(async (dir) => {
+      const options = { repo: DEFAULT_SOURCE_REPO, releasesRepo: DEFAULT_RELEASES_REPO, cwd: dir };
+      const ports = path === "cut" ? createLiveReleaseGatePorts(options) : createLivePromotionPorts(options);
+      const reply = (script: string) => NodeFS.writeFileSync(NodePath.join(dir, "gh"), "#!/bin/sh\n" + script + "\n", { mode: 0o755 });
+      reply('echo "HTTP 404 Not Found" >&2; exit 1');
+      for (const name of ["GOAT2_STABLE_HOLD", "GOAT_STABLE_HOLD"]) {
+        await NodeAssert.rejects(ports.getRepoVariable(name), /404/);
+      }
+      reply(`echo '{"total_count":1,"variables":[]}'`);
+      await NodeAssert.rejects(ports.getRepoVariable("GOAT_STABLE_HOLD"), /incomplete/i);
+      reply(`echo '{"total_count":0,"variables":[]}'`);
+      NodeAssert.equal(await ports.getRepoVariable("GOAT_STABLE_HOLD"), null);
+      reply(`case "$2" in
+        "repos/goat-si/goat/actions/variables?per_page=100&page=1") echo '{"total_count":2,"variables":[{"name":"GOAT2_STABLE_HOLD","value":"off"}]}' ;;
+        "repos/goat-si/goat/actions/variables?per_page=100&page=2") echo '{"total_count":2,"variables":[{"name":"GOAT_STABLE_HOLD","value":"yes"}]}' ;;
+        *) exit 1 ;;
+      esac`);
+      NodeAssert.equal(await ports.getRepoVariable("GOAT_STABLE_HOLD"), "yes");
+    });
+  });
+}

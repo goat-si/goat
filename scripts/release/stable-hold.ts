@@ -25,21 +25,15 @@ export function environmentHold(env: NodeJS.ProcessEnv) {
   return HOLD_NAMES.find((name) => isStableHoldActive(holdVariable(env, name)));
 }
 
-// A workflow's vars snapshot can predate a hold. Read the collection so an inaccessible
-// repository (including a 404) cannot be mistaken for two absent variables.
-export async function assertLiveHoldsClear(repo: string): Promise<void> {
-  const token = process.env.GOAT2_STABLE_HOLD_READ_TOKEN || process.env.GH_TOKEN;
-  if (!token || repo !== "goat-si/goat") throw new Error("Cannot verify live Stable holds on the source repository.");
-  const seen = new Set<string>();
+// An inaccessible collection (including a 404) must never look like an absent variable.
+export async function readRepositoryVariables(repo: string, readPage: (endpoint: string) => unknown): Promise<ReadonlyMap<string, string>> {
+  const seen = new Map<string, string>();
   let total: number | undefined;
   for (let page = 1; ; page++) {
-    const response = await fetch(`https://api.github.com/repos/${repo}/actions/variables?per_page=100&page=${page}`, {
-      headers: { Authorization: `Bearer ${token}`, "Cache-Control": "no-cache" },
-      redirect: "error",
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok) throw new Error(`Cannot read live Stable holds (HTTP ${response.status}). Check Variables read access.`);
-    const data = await response.json() as { total_count?: number; variables?: { name: string; value: string }[] };
+    const data = await readPage(`repos/${repo}/actions/variables?per_page=100&page=${page}`) as {
+      total_count?: number;
+      variables?: { name: string; value: string }[];
+    };
     const count = data?.total_count;
     if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0 ||
         !Array.isArray(data.variables) || (total !== undefined && total !== count)) {
@@ -51,12 +45,29 @@ export async function assertLiveHoldsClear(repo: string): Promise<void> {
         throw new Error("Invalid repository variable.");
       }
       const name = variable.name.toUpperCase();
-      if (HOLD_NAMES.includes(name) && isStableHoldActive(variable.value)) throw new Error(`Stable blocked: ${name} is active.`);
       if (seen.has(name)) throw new Error("Duplicate repository variable.");
-      seen.add(name);
+      seen.set(name, variable.value);
     }
-    if (seen.size === total) return;
+    if (seen.size === total) return seen;
     if (seen.size > total || !data.variables.length) throw new Error("Incomplete repository variable list.");
+  }
+}
+
+// A workflow's vars snapshot can predate a hold.
+export async function assertLiveHoldsClear(repo: string): Promise<void> {
+  const token = process.env.GOAT2_STABLE_HOLD_READ_TOKEN || process.env.GH_TOKEN;
+  if (!token || repo !== "goat-si/goat") throw new Error("Cannot verify live Stable holds on the source repository.");
+  const variables = await readRepositoryVariables(repo, async (endpoint) => {
+    const response = await fetch(`https://api.github.com/${endpoint}`, {
+      headers: { Authorization: `Bearer ${token}`, "Cache-Control": "no-cache" },
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) throw new Error(`Cannot read live Stable holds (HTTP ${response.status}). Check Variables read access.`);
+    return response.json();
+  });
+  for (const name of HOLD_NAMES) {
+    if (isStableHoldActive(variables.get(name))) throw new Error(`Stable blocked: ${name} is active.`);
   }
 }
 

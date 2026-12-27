@@ -19,7 +19,7 @@ import {
   type SignableDesktopFeedManifest,
   type SignedDesktopFeedChannel,
 } from "./desktop-feed.ts";
-import { assertLiveHoldsClear, HOLD_NAMES, holdVariable, repositoryHold } from "./stable-hold.ts";
+import { assertLiveHoldsClear, HOLD_NAMES, holdVariable, readRepositoryVariables, repositoryHold } from "./stable-hold.ts";
 import { checkMldsa65PublishContinuity, SHA256SUMS_MLDSA65_SIG_FILE } from "./mldsa65.ts";
 import {
   computeMonotonicFeedSerial,
@@ -659,10 +659,8 @@ export function createLivePromotionPorts(input: {
       if (NodeProcess.env.GITHUB_ACTIONS === "true" && HOLD_NAMES.includes(name)) {
         return holdVariable(NodeProcess.env, name);
       }
-      const raw = ghJson(`repos/${input.repo}/actions/variables/${encodeURIComponent(name)}`, { allowNotFound: true });
-      if (raw === null) return null;
-      if (!isObj(raw) || typeof raw.value !== "string") throw new PromotionGateError(`Unexpected repo variable payload for ${name}.`);
-      return raw.value;
+      const variables = await readRepositoryVariables(input.repo, ghJson);
+      return variables.get(name.toUpperCase()) ?? null;
     },
     countOpenReleaseBlockers: async () => {
       const pages = ghJson(`repos/${input.repo}/issues?labels=release-blocker&state=open&per_page=100`, { paginate: true });
