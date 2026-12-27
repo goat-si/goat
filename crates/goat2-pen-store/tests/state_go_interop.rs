@@ -7,6 +7,8 @@
 //! `TestStateHelper` holds locks and loads and saves homes with Go's own code. Children run with a cleared
 //! environment and a scratch home.
 
+mod lock_peer;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead as _, BufReader};
@@ -24,6 +26,45 @@ use goat2_pen_store::mesh_file::MeshFile;
 use goat2_pen_store::offers::{Invite, Offers};
 use goat2_pen_store::pending::PendingBook;
 use goat2_pen_store::{ChannelTag, Home, StoreError};
+
+/// Keeps Go's answer when the test records (`PEN_RECORD_GO=1`).
+fn record(section: &str, name: &str, value: serde_json::Value) {
+    static FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    if std::env::var_os("PEN_RECORD_GO").is_none() {
+        return;
+    }
+    let _one = FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/go_recorded/state_go_interop.json");
+    let mut all: serde_json::Value = fs::read(&path).map_or(serde_json::json!({}), |b| {
+        serde_json::from_slice(&b).unwrap()
+    });
+    all[section][name] = value;
+    fs::write(path, serde_json::to_string_pretty(&all).unwrap() + "\n").unwrap();
+}
+
+/// The home Rust wrote once, for Go to read in every recording.
+fn rust_written(version: i64, dir: &Path) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/go_recorded/rust_homes.json");
+    let mut all: serde_json::Value = fs::read(&path).map_or(serde_json::json!({}), |b| {
+        serde_json::from_slice(&b).unwrap()
+    });
+    let key = format!("v{version}");
+    if all.get(&key).is_none() {
+        rust_home(dir, version);
+        let texts: BTreeMap<String, String> = files(dir)
+            .into_iter()
+            .map(|(n, b)| (n, String::from_utf8(b).unwrap()))
+            .collect();
+        all[&key] = serde_json::json!(texts);
+        fs::write(path, serde_json::to_string_pretty(&all).unwrap() + "\n").unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+    drop(Home::open_dir_with(ChannelTag::Release, dir, None).unwrap());
+    for (name, text) in all[&key].as_object().unwrap() {
+        fs::write(dir.join(name), text.as_str().unwrap()).unwrap();
+    }
+}
 
 fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -272,6 +313,27 @@ fn go_homes_load_and_save_through_rust_unchanged() {
             &format!("{name}: Rust vs Go rewrite"),
             legacy,
         );
+        let mut texts = serde_json::Map::new();
+        for (file, bytes) in files(&gohome) {
+            let same = files(&src).get(&file) == Some(&bytes);
+            if name == "legacy" && file == "offers.json" {
+                // Go writes this book from a map: its entries, sorted.
+                let entries = offers_entries(&bytes).into_iter();
+                let entries: Vec<_> = entries.map(|e| String::from_utf8(e).unwrap()).collect();
+                texts.insert(file, entries.into());
+                continue;
+            }
+            let text = String::from_utf8(bytes).unwrap();
+            texts.insert(file, if same { true.into() } else { text.into() });
+        }
+        assert_eq!(pen(&gohome, &["identity", "--json"]), identity);
+        let masked = |t: &str| t.replace(&*root.to_string_lossy(), "ROOT");
+        record(
+            "goHomes",
+            &name,
+            serde_json::json!({"rewritten": texts, "identity": identity,
+                "ls": {"ok": ls.0, "stdout": masked(&ls.1), "stderr": masked(&ls.2)}}),
+        );
         // Where Go's own load and save leaves a file as it was, Rust's does too; the two full homes stay unchanged
         // whole. (Go itself rewrites some inputs: an empty pending list as null, an earlier-form offers book.)
         let (fixture, rewritten) = (files(&src), files(&rust));
@@ -442,7 +504,10 @@ fn rust_homes_load_and_save_through_go_unchanged() {
     let root = scratch("rust-homes");
     for version in [1, 2] {
         let dir = root.join(format!("v{version}"));
-        let (me, mesh_id) = rust_home(&dir, version);
+        rust_written(version, &dir);
+        let home = Home::open_dir_with(ChannelTag::Release, &dir, None).expect("open");
+        let me = home.load_identity().expect("load").expect("identity");
+        let mesh_id = MeshFile::load(&home).unwrap().unwrap().set.mesh_id.clone();
         let copy = root.join(format!("v{version}-go"));
         copy_dir(&dir, &copy);
         assert_eq!(
@@ -456,6 +521,12 @@ fn rust_homes_load_and_save_through_go_unchanged() {
             false,
         );
 
+        record(
+            "rustHomes",
+            &format!("v{version}"),
+            serde_json::json!({"rewritten": "unchanged", "identity": pen(&dir, &["identity", "--json"]),
+                "ls": pen(&dir, &["ls", "--json"])}),
+        );
         let ident = strictjson::parse(pen(&dir, &["identity", "--json"]).as_bytes())
             .expect("identity json");
         assert_eq!(*get(&ident, "nodeId"), Value::str(me.node_id()));
@@ -535,7 +606,21 @@ impl GoHolder {
 
 #[test]
 fn locks_exclude_go_and_rust_both_ways() {
+    if lock_peer::serve() {
+        return;
+    }
     let root = scratch("locks");
+    const ME: &str = "locks_exclude_go_and_rust_both_ways";
+    let shared = root.join("peer.lock");
+    let go_holds = GoHolder::hold(&shared, &root);
+    assert_eq!(lock_peer::try_lock(ME, &shared), "busy", "Go holds it");
+    go_holds.release();
+    let peer_holds = lock_peer::Holder::hold(ME, &shared);
+    let go_tries = || helper_line(&format!("try {}", shared.display()), &root);
+    assert_eq!(go_tries(), "busy", "the peer holds it");
+    peer_holds.release();
+    assert_eq!(go_tries(), "got", "free after the peer released");
+    assert_eq!(lock_peer::try_lock(ME, &shared), "got");
     let home = Home::open_dir_with(ChannelTag::Release, &root.join("home"), None).expect("open");
     for name in ["state.lock", "daemon.lock"] {
         let path = home.path(name);
@@ -581,6 +666,12 @@ fn locks_exclude_go_and_rust_both_ways() {
 #[test]
 fn opening_a_home_repairs_and_refuses_as_go_does() {
     let root = scratch("open");
+    let helper_line = |mode: &str, user_home: &Path| {
+        let line = helper_line(mode, user_home);
+        let masked = |t: &str| t.replace(&*root.to_string_lossy(), "ROOT");
+        record("open", &masked(mode), masked(&line).into());
+        line
+    };
     // The other channel's default folder is refused before anything exists there.
     let users = root.join("user");
     fs::create_dir_all(&users).expect("user home");
