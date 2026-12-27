@@ -238,6 +238,32 @@ impl Actor {
         }
     }
 
+    /// The settings of `card` for a run, or (without one) for the idle session.
+    pub(super) fn settings_of(&self, card: &ThreadCard, run_id: Option<RunId>) -> TurnSettings {
+        TurnSettings {
+            run_id,
+            model_selection: card.engine.model_selection.clone(),
+            runtime_mode: card.engine.runtime_mode.clone(),
+            interaction_mode: match self.host.is_thread_in_plan_mode(&self.id) {
+                true => goat2_contracts::ProviderInteractionMode::Plan,
+                false => goat2_contracts::ProviderInteractionMode::Default,
+            },
+        }
+    }
+
+    /// Gives the live session a changed access mode before work that carries no settings of its own.
+    pub(super) async fn set_changed_modes(&mut self, to: &TurnSettings) -> Result<(), EngineError> {
+        let live = self.session.as_ref();
+        let Some(live) = live.filter(|live| live.modes != self.wanted_modes()) else {
+            return Ok(());
+        };
+        let session = live.session.clone();
+        let set = tokio::time::timeout(IDLE_SETTINGS_BOUND, session.set_config(to)).await;
+        set.map_err(|_| EngineError::Unavailable("no answer to a mode change".into()))??;
+        self.note_modes(to);
+        Ok(())
+    }
+
     fn watch_settings(&self) -> Option<SettingsWatch> {
         if self.switches_in_session() == (false, false) {
             return None;
@@ -309,16 +335,7 @@ impl Actor {
             return;
         }
         let session = live.session.clone();
-        let settings = TurnSettings {
-            run_id: None,
-            model_selection: card.engine.model_selection.clone(),
-            runtime_mode: card.engine.runtime_mode.clone(),
-            interaction_mode: if self.host.is_thread_in_plan_mode(&self.id) {
-                goat2_contracts::ProviderInteractionMode::Plan
-            } else {
-                goat2_contracts::ProviderInteractionMode::Default
-            },
-        };
+        let settings = self.settings_of(&card, None);
         match tokio::time::timeout(IDLE_SETTINGS_BOUND, session.set_config(&settings)).await {
             Ok(Ok(())) => self.note_modes(&settings),
             // Claude's effort, for one: the next turn starts a new process with it.

@@ -10,7 +10,7 @@ fn ensure_compact_output_writable(meta: &mut goat2_contracts::CompactToolOutput)
 }
 
 /// Takes secrets out of what a started item shows live: the patch of a file change, and what a subagent was
-/// asked and said. `clean` is the host's rule for live text. A completed item is cleaned as it is stored.
+/// asked and said. `clean` is the host's rule for live text. [redact_approval_item] does it for completed ones.
 pub fn clean_started_item(
     values: &ApprovalValues,
     item: &mut TurnItem,
@@ -210,6 +210,16 @@ pub fn redact_approval_item(values: &ApprovalValues, item: &mut TurnItem) {
                     ensure_compact_output_writable(meta);
                 }
             }
+        }
+        TurnItemBody::Subagent {
+            prompt,
+            progress,
+            result,
+            ..
+        } => {
+            let more = [progress, result, &mut item.title].into_iter().flatten();
+            more.chain([prompt])
+                .for_each(|text| *text = scrub_live_and_pattern(text));
         }
         _ => {
             if let Some(title) = &mut item.title {

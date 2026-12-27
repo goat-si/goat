@@ -136,8 +136,8 @@ impl Fixture {
         self.events().iter().filter(|event| ended(event)).count()
     }
 
-    /// What the engine was asked, in order: process starts (with whether they resume), stops, turns
-    /// and continuations.
+    /// What the engine was asked, in order: process starts (with whether they resume), stops, turns,
+    /// continuations, modes set between turns and goal changes.
     fn calls(&self) -> Vec<String> {
         self.fake
             .calls()
@@ -148,6 +148,8 @@ impl Fixture {
                 FakeCall::Shutdown { .. } => Some("stop".into()),
                 FakeCall::Turn { texts, .. } => Some(texts.join("|")),
                 FakeCall::Continuation { .. } => Some("continuation".into()),
+                FakeCall::SetConfig { runtime_mode, .. } => Some(runtime_mode.as_str().into()),
+                FakeCall::GoalControl { .. } => Some("goal".into()),
                 _ => None,
             })
             .collect()
@@ -268,6 +270,35 @@ async fn a_mode_changed_while_the_process_starts_never_runs_on_it() {
     }
 }
 
+/// A resumed goal carries no settings: the session must have the thread's mode before it goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_goal_resumes_only_in_the_mode_the_thread_asks_for() {
+    let f = Fixture::idle(true).await;
+    f.fake.set_takes_settings(false);
+    f.change("ask", json!({"runtimeMode": "approval-required"}))
+        .await;
+    until("the refusal", || {
+        let told = |event: &LogEvent| matches!(event, LogEvent::UserNotified(_));
+        f.events().iter().any(told)
+    })
+    .await;
+    let resume = |key: &str| {
+        f.host.command(frame(json!({
+            "type": "goal_control", "reqId": key, "clientRequestId": key,
+            "threadId": f.thread, "action": "resume"
+        })))
+    };
+    let refused = resume("refused").await.map(|_| f.calls());
+    let refused = refused.expect_err("the old mode").message;
+    assert!(refused.contains("this mode is refused"), "{refused}");
+    assert_eq!(f.calls(), ["start", "first"]);
+
+    f.fake.set_takes_settings(true);
+    resume("taken").await.unwrap();
+    assert_eq!(f.calls(), ["start", "first", "approval-required", "goal"]);
+    f.host.shutdown().await;
+}
+
 fn subagent(id: &str, thread: &ThreadId, prompt: &str) -> TurnItem {
     TurnItem {
         id: ItemId::new(format!("item-{id}")),
@@ -316,7 +347,7 @@ async fn a_subagent_started_after_its_turn_is_shown_on_that_run_without_secrets(
     assert!(f.fake.emit(
         &f.thread,
         EngineEvent::ItemStarted {
-            turn_id: turn,
+            turn_id: turn.clone(),
             item: Box::new(item),
         },
     ));
@@ -326,6 +357,32 @@ async fn a_subagent_started_after_its_turn_is_shown_on_that_run_without_secrets(
     assert_eq!((&rows[0].run_id, rows[0].id.as_str()), (&run, "item-late"));
     let shown = serde_json::to_string(&*rows[0]).unwrap();
     assert!(!shown.contains(secret), "{shown}");
+
+    // The row that is stored in the end says no more than the live one.
+    let mut done = subagent("late", &f.thread, &format!("use {secret}"));
+    done.status = TurnItemStatus::Completed;
+    if let TurnItemBody::Subagent { result, .. } = &mut done.body {
+        *result = Some(format!("used {secret}"));
+    }
+    assert!(f.fake.emit(
+        &f.thread,
+        EngineEvent::ItemCompleted {
+            turn_id: turn,
+            item: Box::new(done),
+            locator: None,
+        },
+    ));
+    let stored = || {
+        f.events().into_iter().find_map(|event| match event {
+            LogEvent::ItemCompleted(done) if done.item.id.as_str() == "item-late" => {
+                Some(serde_json::to_string(&done.item).unwrap())
+            }
+            _ => None,
+        })
+    };
+    until("the stored row", || stored().is_some()).await;
+    let stored = stored().unwrap();
+    assert!(!stored.contains(secret), "{stored}");
 
     // A turn this session did not start has no run to show it on.
     let stray = subagent("stray", &f.thread, "look");

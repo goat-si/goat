@@ -521,7 +521,15 @@ impl Actor {
                     });
                 }
             }
-            let result = session.goal_control(action, run_id.clone()).await;
+            let settings = self.settings_of(&card, run_id.clone());
+            let ready = match is_resume {
+                true => self.set_changed_modes(&settings).await,
+                false => Ok(()),
+            };
+            let result = match ready {
+                Ok(()) => session.goal_control(action, run_id.clone()).await,
+                Err(refused) => Err(refused),
+            };
             match result {
                 Ok(outcome) => {
                     let mut events = Vec::new();
@@ -533,16 +541,6 @@ impl Actor {
                     match (outcome.resumed_turn_id, run_id, permit) {
                         (Some(turn_id), Some(run_id), Some(permit)) => {
                             permit.turn_accepted();
-                            let settings = TurnSettings {
-                                run_id: Some(run_id.clone()),
-                                model_selection: card.engine.model_selection.clone(),
-                                runtime_mode: card.engine.runtime_mode.clone(),
-                                interaction_mode: if self.host.is_thread_in_plan_mode(&self.id) {
-                                    goat2_contracts::ProviderInteractionMode::Plan
-                                } else {
-                                    goat2_contracts::ProviderInteractionMode::Default
-                                },
-                            };
                             events.push(LogEvent::RunStarted(RunStarted {
                                 run_id: run_id.clone(),
                                 input_ids: Vec::new(),

@@ -14,6 +14,8 @@ Observed (new tests on the unchanged sources):
 - The live row of a native subagent went out with a credential of its prompt unmasked.
 - The child sessions of an ACP v2 agent without a tool adapter in GOAT were read but never shown.
 - Mistral Vibe's provider retries were notices only.
+- The stored row of a finished native subagent kept a credential of its prompt and its answer.
+- After the engine had refused a changed mode, resuming a paused goal ran it on in the old one.
 - `get_turn_item` answered "item not found" for an agent of a native workflow.
 
 Already in the baseline, now covered by tests here: a native subagent that starts after its turn is shown on the run
@@ -35,6 +37,8 @@ Observed with the real Grok CLI (`@xai-official/grok` 1.0.116 and the alpha 1.0.
 - The restart follows the rule for changed MCP servers: not for a continuation, which is the rest of a turn the process
   runs, and not for a session that cannot resume.
 - A mode changed during a start is checked again before the session is admitted.
+- Resuming a goal sends the engine no settings, so the session is given a changed mode first. When it refuses, the
+  goal stays paused and the person gets the reason.
 - Claude reports no switch in its session, so it now gets a new process for every mode change, Plan included.
 - Grok keeps the `default` launch for auto-accept-edits: Grok asks, and GOAT's policy answers for edits in the
   workspace. Grok stays out of the additional folders, since a chat would silently lack them. The coordinator confirmed

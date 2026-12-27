@@ -102,24 +102,24 @@ pub(super) async fn get_turn_item(
     };
     bound_item_detail(&mut item);
     let mut subagent_activity = None;
-    if matches!(item.body, TurnItemBody::Subagent { .. }) && !running_other_run {
-        if let Some(session) = live_session(host, thread) {
-            let detail = tokio::time::timeout(
-                SUBAGENT_DETAIL_TIMEOUT,
-                session.read_subagent_detail(item.id.as_str()),
-            )
-            .await;
-            if let Ok(Ok(Some(detail))) = detail {
-                subagent_activity = Some(apply_subagent_detail(&mut item, detail));
-            }
-            let output = missing_output(session.as_ref(), &item);
-            let output = tokio::time::timeout(SUBAGENT_DETAIL_TIMEOUT, output).await;
-            if let (Ok(Some(output)), TurnItemBody::Subagent { result, .. }) =
-                (output, &mut item.body)
-            {
-                *result = Some(host.inner.secrets.approval_values().redact(&output));
-                bound_item_detail(&mut item);
-            }
+    if matches!(item.body, TurnItemBody::Subagent { .. })
+        && !running_other_run
+        && let Some(session) = live_session(host, thread)
+    {
+        let detail = tokio::time::timeout(
+            SUBAGENT_DETAIL_TIMEOUT,
+            session.read_subagent_detail(item.id.as_str()),
+        )
+        .await;
+        if let Ok(Ok(Some(detail))) = detail {
+            subagent_activity = Some(apply_subagent_detail(&mut item, detail));
+        }
+        let output = missing_output(session.as_ref(), &item);
+        let output = tokio::time::timeout(SUBAGENT_DETAIL_TIMEOUT, output).await;
+        if let (Ok(Some(output)), TurnItemBody::Subagent { result, .. }) = (output, &mut item.body)
+        {
+            *result = Some(host.inner.secrets.approval_values().redact(&output));
+            bound_item_detail(&mut item);
         }
     }
     goat2_host_kit::genui_sanitize::sanitize_turn_item(&mut item);

@@ -172,7 +172,7 @@ async fn grok_refuses_additional_folders() {
     std::fs::create_dir(&extra).unwrap();
     let mode = RuntimeMode::FullAccess;
     let refused = start(grok(), dir.path(), mode, &[], &[&extra]).await;
-    let error = refused.err().expect("refused").to_string();
+    let error = refused.expect_err("refused").to_string();
     assert!(error.contains("additional workspace folders"), "{error}");
 }
 
