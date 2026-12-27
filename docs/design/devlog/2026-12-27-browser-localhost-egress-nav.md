@@ -52,7 +52,7 @@ Base `2d0452f744`. Observed with Chrome 157 on Linux x64:
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `fix/browser-localhost-egress-nav-transition` | SECURITY-LOCALHOST-EGRESS-NAV | this entry | on `2d0452f744` |
+| `fix/browser-localhost-egress-nav-transition` | SECURITY-LOCALHOST-EGRESS-NAV | this entry | on `2d0452f744`, `goat2` merged at `de19dfc1d1` |
 
 ## Review
 
@@ -81,6 +81,8 @@ Linux x64, Chrome 157, on the final code:
 - The repeated runs were one copy at a time beside two busy loops on 4 cores. #7542 ran 16 copies at a time, which this machine cannot
   carry, so they are weaker evidence for the timing. The failing order itself is covered by #7542's test, which sends it.
 - Three of the 20 changes went unnoticed at first. Two led to better tests, and the third had not broken the part it was meant to.
+- After merging `goat2` at `de19dfc1d1` (#7540 changed the same function in `events.rs`), merge commit `b77cc790cb`: 1345 passed,
+  0 failed, 1 ignored. Clippy, fmt, discipline and ratchets pass. The repeated runs and the 20 changes were not run again.
 
 ## Open Gaps
 
@@ -90,5 +92,8 @@ Linux x64, Chrome 157, on the final code:
   sends as it goes can pass as the localhost page's. The request itself has no Network id and is refused.
 - Stricter for localhost pages than before: what is sent without a Network id (from `pagehide`, with `fetchLater`, by a worker) needs a
   Referer, and new WebSockets are refused while the tab is being left.
+- When a page asks "leave this page?" and the answer is no, Chrome reports no end for a navigation that the browser started (an address,
+  reload, Back). The tab then counts as being left until its next page, and a localhost page is refused new WebSockets that long.
+  Observed with Chrome 157. It only refuses too much. A fix has to end that one navigation without ending another one under way.
 - A worker's fetch does not arrive in a headless tab even for a localhost page's own origin. The base does the same.
 - NOT RUN: macOS, Windows, an attached Chrome tab with the real extension.
