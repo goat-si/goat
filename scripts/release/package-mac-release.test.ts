@@ -372,14 +372,9 @@ describe("packageMacRelease", () => {
       }
       assert.deepEqual(capturedMacServerFiles.filter((e) => e.endsWith("@")), [], "macOS server archive holds no symlinks");
       assert.ok(nodeStandInIsScreenCell, "node/bin/node is a copy of the signed goat2-screen-cell");
-      assert.ok(
-        !calls.some((c) => c.program === "codesign" && c.args.includes("--sign") && c.args.some((a) => a.endsWith("node/bin/node"))),
-        "the stand-in keeps goat2-screen-cell's signature",
-      );
-      assert.ok(
-        calls.some((c) => c.program === "codesign" && c.args.includes("--verify") && c.args.some((a) => a.endsWith("node/bin/node"))),
-        "the signature of the retired Node's stand-in is checked",
-      );
+      const standInCodesign = calls.filter((c) => c.program === "codesign" && c.args.some((a) => a.endsWith("node/bin/node")));
+      assert.ok(!standInCodesign.some((c) => c.args.includes("--sign")), "the stand-in keeps goat2-screen-cell's signature");
+      assert.ok(standInCodesign.some((c) => c.args.includes("--verify")), "the stand-in's signature is checked");
 
       assert.deepEqual(capturedRuntimeManifest, {
         schemaVersion: 1,
