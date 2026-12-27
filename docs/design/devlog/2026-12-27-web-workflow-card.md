@@ -29,8 +29,8 @@ Baseline `b647ab1ddfa6c9874a49f7ed94cda13d7e3e19c9`, 2026-12-27. Read from code:
 - A turn that is cut short takes only the work with it that had reported nothing (`end_turn`,
   `crates/goat2-engine-api/src/native_work/state.rs`). Such a row still has `updatedAt` equal to `startedAt`. Other work
   goes on and waits for its stored end like any other.
-- An engine may use an agent's id again. A stored item, a task text or a script is of a live row only when the item or the
-  run is the same.
+- An engine may use an agent's id again, also in one run. A stored item, a task text or a script is of a live row only when
+  the item is the same, or the run where the item is not known. The host stores an end for each started item.
 - A workflow's agents have no rows of their own in the timeline. The card shows them. In the agents list each has a key
   made of the workflow and its start position, so an open drawer stays on an agent that gets an id or is started again.
 - A running agent's time counts from the start in its live row. The snapshot says only how long it had run by then, and the
@@ -62,7 +62,14 @@ Independent reviews (gpt-6.1-terra, xhigh, read-only), all findings fixed on thi
   turn had been cut short. Three P2, all about a reused agent id: a late end of the earlier call, its task text, its script.
   Each of these fixes has a test that fails without it, but for the script, which has none.
 
+The reviewer then checked the round 2 fixes at `3e9dfda028`: three closed, and the two about a late end and a task text not
+for two calls of one run, which is fixed after that check. It holds the first gap below open as a P1. The lane takes it as
+P2, since it needs a rare order of events, lasts seconds and loses nothing that is stored.
+
 ## Open Gaps
+- Work whose turn was cut short can still leave its card for the seconds until its item is stored. That takes a report that
+  changed nothing in the live row, or one that came less than 250 ms (`LIVE_WORK_EVERY`) before the end, so that the client
+  never saw it. The host would have to say in `thread_live_work` why a task left the list.
 - The host refuses `get_turn_item` for a workflow's agent until the fallback in `turn_item.rs` lands (separate Rust lane).
   Until then the drawer shows the snapshot's facts: state, current tool, tokens, tool calls, elapsed time, model and error.
 - A thread this client has not opened shows no live work in the sidebar. The host's card would have to say it.

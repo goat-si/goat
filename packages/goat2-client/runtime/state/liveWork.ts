@@ -50,7 +50,7 @@ function withoutWorkflowAgents(current: ReadonlyArray<CurrentWork>): ReadonlyArr
 }
 
 const sameWork = (work: LiveWorkItem, item: SubagentItem | undefined): SubagentItem | undefined =>
-  item !== undefined && (work.itemId === undefined ? isItemOfWork(work, item) : item.id === work.itemId) ? item : undefined;
+  item !== undefined && isItemOfWork(work, item) ? item : undefined;
 
 function liveItem(threadId: string, work: LiveWorkItem, base: SubagentItem | undefined, ordinal: number): SubagentItem {
   const title = work.workflow?.workflowName ?? work.title ?? base?.title ?? null;

@@ -27,10 +27,13 @@ export function loggedNativeSubagents(lines: ReadonlyArray<LogLine>): ReadonlyMa
 /** Tasks one thread keeps between the end of their live row and their stored item. */
 const ENDING_WORK_MAX = 64;
 
-/** Whether a stored item is of this very call. An engine may use an agent's id again for a later one. */
+/**
+ * Whether an item is of this very call. An engine may use an agent's id again for a later one, also in the same run. The
+ * host stores an end for each started item, so the run decides only where an item id is not known.
+ */
 export function isItemOfWork(work: Pick<LiveWorkItem, "itemId" | "runId">, item: { readonly id: string; readonly runId: string | null }): boolean {
-  if (work.itemId === undefined && work.runId === undefined) return true;
-  return item.id === work.itemId || (work.runId !== undefined && item.runId === work.runId);
+  if (work.itemId !== undefined && item.id !== "") return item.id === work.itemId;
+  return work.runId === undefined || item.runId === work.runId;
 }
 
 /**

@@ -104,6 +104,15 @@ describe("work whose stored item is still to come", () => {
     expect(endingWorkWithLine([again], ended(row("call-2", "agent", { runId: "r2", status: "completed", updatedAt: at(9) })))).toBeNull();
   });
 
+  it("tells two calls of one run apart, and goes by the run where the call's item is not known", () => {
+    const late = ended(row("call-1", "agent", { status: "completed", updatedAt: at(9) }));
+    const again = work("agent", { itemId: "call-2", runId: "r1" });
+    expect(endingWorkWithLine([again], late)).toEqual([again]);
+    expect(currentWork({ liveWork: live(again), lines: [late] })).toHaveLength(1);
+    expect(currentWork({ liveWork: live(work("agent", { runId: "r1" })), lines: [late] })).toEqual([]);
+    expect(currentWork({ liveWork: live(work("agent", { runId: "r2" })), lines: [late] })).toHaveLength(1);
+  });
+
   it("is live again when the host lists it again", () => {
     expect(endingWorkAfter({ endingWork: [wf], lines: [] }, live(wf))).toBeNull();
   });

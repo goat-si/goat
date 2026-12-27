@@ -79,6 +79,7 @@ describe('live work in the agents list', () => {
       type: 'subagent', subagentId: 'sub', origin: 'provider_native', driver: 'claudeAgent', providerInstanceId: 'claudeAgent', childThreadId: null, prompt: 'Read the old tests', result: 'Old answer', model: 'old-model' }) })
     const again = (extra: Partial<LiveWorkItem>) => project({ lines: [first], liveWork: { revision: 1, total: 1, items: [work('sub', { startedAt: at(30), updatedAt: at(40), ...extra })] } }).entries[0]
     expect(again({ itemId: 'call-2', runId: 'r2' })).toMatchObject({ itemId: 'call-2', lifecycle: 'running', task: null, model: null, summary: null, createdAt: Date.parse(at(30)) })
+    expect(again({ itemId: 'call-2' })).toMatchObject({ itemId: 'call-2', task: null, createdAt: Date.parse(at(30)) })
     expect(again({ itemId: 'call-1' })).toMatchObject({ itemId: 'call-1', lifecycle: 'running', task: 'Read the old tests', model: 'old-model' })
   })
 
