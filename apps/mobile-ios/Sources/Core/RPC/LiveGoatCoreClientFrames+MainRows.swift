@@ -42,13 +42,14 @@ extension LiveGoatCoreClientFrames {
 
     /// Every group of the main list, of the hosts that send only their active threads first. A machine that is paired and also
     /// linked reports twice. The planner reads its first report, so its own comes first, and one that is away last.
-    func mainListGroups(hosts: [String], homeID: String?) -> MainListGroups {
+    func mainListGroups(hosts: [String], connected: Set<String>, homeID: String?) -> MainListGroups {
         var result = MainListGroups(), needed = Set<String>()
         var reports: [(rank: Int, hostID: String, machineID: String, isStale: Bool, groups: FfiMainGroups)] = []
         for hostID in hosts {
-            // An older host answers with its whole list, and one that said nothing yet may miss some.
+            // An older host answers with its whole list. A connected one that said nothing yet may miss some, and one that never
+            // connected has reported nothing that the list could wait for.
             guard fleetPages.supportsZeroIdle(for: hostID) else {
-                if !fleetPages.hasNegotiatedHello(for: hostID) { result.hasEveryRow = false }
+                if connected.contains(hostID), !fleetPages.hasNegotiatedHello(for: hostID) { result.hasEveryRow = false }
                 continue
             }
             needed.insert(hostID)

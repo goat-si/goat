@@ -41,12 +41,12 @@ final class ThreadsListPartitionTests: XCTestCase {
             "priority-header", "row:approval", "row:running", "row:unread",
             "row:active",
             "shelf:Working", "row:working",
-            "shelf:Snoozed", "row:snoozedSoon", "row:snoozedLate",
             "shelf:Settled", "row:settled",
+            "shelf:Snoozed", "row:snoozedSoon", "row:snoozedLate",
         ])
         XCTAssertEqual(result.priorityThreadIDs, ["approval", "running", "unread"])
         let slim = result.rows.filter { $0.variant == .slim }.map(\.id)
-        XCTAssertEqual(slim, ["snoozedSoon", "snoozedLate", "settled"])
+        XCTAssertEqual(slim, ["settled", "snoozedSoon", "snoozedLate"])
     }
 
     func testThreadsDividerOnlyWhenPriorityHasRows() {
@@ -63,7 +63,7 @@ final class ThreadsListPartitionTests: XCTestCase {
             "z1": ThreadListLifecycle(snoozedUntil: F.now.addingTimeInterval(60)),
         ])
         let collapsed = layout(threads, lifecycle) { $0.selectedThreadID = "s2" }
-        XCTAssertEqual(ids(collapsed), ["shelf:Snoozed", "shelf:Settled", "row:s2"])
+        XCTAssertEqual(ids(collapsed), ["shelf:Settled", "row:s2", "shelf:Snoozed"])
         XCTAssertTrue(collapsed.items.contains(.shelfHeader(.settled, count: 2, expanded: false)))
         XCTAssertTrue(collapsed.items.contains(.shelfHeader(.snoozed, count: 1, expanded: false)))
     }

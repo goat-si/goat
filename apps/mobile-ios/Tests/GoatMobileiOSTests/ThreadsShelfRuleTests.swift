@@ -43,6 +43,12 @@ final class ThreadsShelfRuleTests: XCTestCase {
             thread("running", status: .working), thread("waiting", status: .waiting), thread("asks", status: .input), thread("news", unread: 1), thread("queued"),
         ], ["queued": ThreadListLifecycle(hasQueuedSend: true)]))
         XCTAssertEqual(shelf(layout), [])
+        // A delegated task of another computer has no rank of its own, and still does not drop into the shelf while it runs.
+        for isWorkingShelfOn in [true, false] {
+            var remote = input([thread("remote", status: .working).copying()], ["remote": ThreadListLifecycle(isWorking: true)])
+            remote.preferences.workingShelfEnabled = isWorkingShelfOn
+            XCTAssertEqual(ThreadListPartition.build(remote).settledCount, 0)
+        }
     }
 
     func testAReadThreadStaysInPriorityUntilItsHoldEnds() {
@@ -109,6 +115,7 @@ final class ThreadsShelfRuleTests: XCTestCase {
         XCTAssertEqual(paging(574, isAtLeast: true).remainingLabel, "574+ left")
         XCTAssertEqual(paging(7).label, "Show 7 more")
         XCTAssertNil(paging(20).remainingLabel)
+        XCTAssertEqual(ThreadListShelf.settled.countLabel(12, locale: Locale(identifier: "fr")), "12 conversations", "the word of the Threads tab")
         XCTAssertEqual(ThreadListShelf.settled.countLabel(12, isAtLeast: true, locale: Locale(identifier: "ko")), "스레드 12+개")
         XCTAssertEqual(GoatL10n.sourceTextInContext("thread-list", "\("574+") left", locale: Locale(identifier: "ko")), "574+개 남음")
     }

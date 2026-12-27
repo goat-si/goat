@@ -340,17 +340,18 @@ public enum ThreadListPartition {
                 appendRow(thread, variant: .card, snoozed: false, pinned: false, into: &items)
             }
         }
-        if !orderedSnoozed.isEmpty {
-            items.append(.shelfHeader(.snoozed, count: orderedSnoozed.count, expanded: prefs.snoozedShelfExpanded))
-            for thread in visibleSnoozed {
-                appendRow(thread, variant: .slim, snoozed: true, pinned: false, into: &items)
-            }
-        }
         let hiddenSettled = max(0, settled.count - pagedSettled.count)
         if !settled.isEmpty {
             items.append(.shelfHeader(.settled, count: settled.count, expanded: prefs.settledShelfExpanded))
             for thread in visibleSettled {
                 appendRow(thread, variant: .slim, snoozed: false, pinned: false, into: &items)
+            }
+        }
+        // Last, as on the web.
+        if !orderedSnoozed.isEmpty {
+            items.append(.shelfHeader(.snoozed, count: orderedSnoozed.count, expanded: prefs.snoozedShelfExpanded))
+            for thread in visibleSnoozed {
+                appendRow(thread, variant: .slim, snoozed: true, pinned: false, into: &items)
             }
         }
         var foldedUnseenByParentID: [String: [String]] = [:]

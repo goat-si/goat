@@ -221,8 +221,8 @@ public enum ThreadListShelf: String, Sendable, CaseIterable {
         case .snoozed:
             count == 1 ? GoatL10n.sourceText("\(count) snoozed thread", locale: locale) : GoatL10n.sourceText("\(count) snoozed threads", locale: locale)
         case .settled:
-            count == 1 && !isAtLeast ? GoatL10n.sourceText("\(count) thread", locale: locale)
-                : GoatL10n.sourceText("\("\(count)\(isAtLeast ? "+" : "")") threads", locale: locale)
+            count == 1 && !isAtLeast ? GoatL10n.sourceTextInContext("thread-list", "\(count) thread", locale: locale)
+                : GoatL10n.sourceTextInContext("thread-list", "\("\(count)\(isAtLeast ? "+" : "")") threads", locale: locale)
         }
     }
 

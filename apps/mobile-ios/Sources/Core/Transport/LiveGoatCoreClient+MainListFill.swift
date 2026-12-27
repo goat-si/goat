@@ -20,9 +20,9 @@ extension LiveGoatCoreClient {
     func continueMainListFill() {
         let fills = frames.mainListFills
         guard let planner = fills.planner else { return }
-        let (hosts, active) = lock.withLock { (machineOrder, activeMachineID) }
+        let (hosts, active, connected) = lock.withLock { (machineOrder, activeMachineID, Set(socketIDByEnv.keys)) }
         let homeID = socketGovernor.currentHomeEnvironmentID ?? active ?? hosts.first
-        fills.update { frames.mainListGroups(hosts: hosts, homeID: homeID) }
+        fills.update { frames.mainListGroups(hosts: hosts, connected: connected, homeID: homeID) }
         for read in planner.nextReads() { send(read, planner: planner) }
     }
 
