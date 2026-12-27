@@ -1,6 +1,7 @@
-//! The quota stop that agy writes as an ordinary answer (#7517): the prompt ends with end_turn and
-//! its last message is only the notice. Any other text in that message makes it a normal answer, so
-//! one that quotes the notice stays one.
+//! The quota stop that agy writes as an ordinary answer (#7517). agy 1.6.4 sends an error step as a
+//! message of its own, "\n⚠ {error}\n", and then ends the prompt with end_turn. Nothing else on the
+//! wire marks it. A model's reply has no such lines around it, so one that quotes or repeats the
+//! notice stays an answer.
 
 use goat2_engine_api::{AccountSignal, now_ms, rfc3339_ms};
 use serde_json::json;
@@ -8,36 +9,42 @@ use serde_json::json;
 use crate::flavor::PromptError;
 
 /// Longer than any notice.
-const MAX_BYTES: usize = 512;
+const MAX_NOTICE_BYTES: usize = 512;
 
-/// The message for the person and the stated reset, when answer is only agy's quota notice.
+/// The limits of an account for which agy 1.6.4 stops at once instead of trying again.
+const LIMITS: &[&str] = &[
+    "individual quota reached",
+    "third-party quota reached",
+    "5-hour usage limit reached",
+    "5-hour third-party usage limit reached",
+];
+
+/// The message for the person and the stated reset, when answer is only agy's quota stop. answer is
+/// the whole message as it came, with its line breaks.
 pub(crate) fn usage_limit(answer: &str) -> Option<(String, Option<String>)> {
-    if !is_quota_notice(answer) {
+    let text = answer.strip_prefix("\n\u{26a0} ")?.strip_suffix('\n')?;
+    if !is_quota_notice(text) && !is_api_quota_error(text) {
         return None;
     }
-    let reset_at = AccountSignal::from_error(None, &[answer], None, now_ms())
+    let reset_at = AccountSignal::from_error(None, &[text], None, now_ms())
         .and_then(|signal| signal.reset_at_ms)
         .map(rfc3339_ms);
     let error = PromptError {
         code: 429,
-        message: answer.to_owned(),
+        message: text.to_owned(),
         data: reset_at.map(|at| json!({ "quotaResetTimeStamp": at })),
     };
     let plan = super::classify_prompt_error(&error)?;
     Some((plan.user_message?, plan.usage_limit_reset_at))
 }
 
-fn is_quota_notice(answer: &str) -> bool {
-    if answer.len() > MAX_BYTES {
+/// What an account signed in with Google gets: the limit, and only the sentences known to follow it.
+fn is_quota_notice(text: &str) -> bool {
+    if text.len() > MAX_NOTICE_BYTES {
         return false;
     }
-    let lower = answer.trim().to_ascii_lowercase();
-    let Some(text) = lower.strip_prefix('\u{26a0}') else {
-        return false;
-    };
-    // The sign can carry the selector that shows it as an emoji.
-    let text = text.trim_start_matches('\u{fe0f}').trim_start();
-    let Some(rest) = text.strip_prefix("individual quota reached") else {
+    let lower = text.to_ascii_lowercase();
+    let Some(rest) = LIMITS.iter().find_map(|limit| lower.strip_prefix(limit)) else {
         return false;
     };
     rest.split(". ")
@@ -47,6 +54,13 @@ fn is_quota_notice(answer: &str) -> bool {
                 || sentence == "please upgrade your subscription to increase your limits"
                 || sentence.strip_prefix("resets in ").is_some_and(is_duration)
         })
+}
+
+/// What an account with an API key gets: the API's error as it is.
+fn is_api_quota_error(text: &str) -> bool {
+    text.starts_with("agent executor error: ")
+        && text.contains("Error 429, Message: ")
+        && text.contains(", Status: RESOURCE_EXHAUSTED")
 }
 
 /// "2h53m16s", "3 days", "about 128 h".
@@ -67,27 +81,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_whole_notice_is_a_limit() {
+    fn only_an_error_step_with_nothing_but_the_limit_is_a_limit() {
         for text in [
-            "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h52m9s.",
-            "⚠️ Individual quota reached. Resets in 3 days",
-            "\n⚠ Individual quota reached.\n",
+            "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h52m9s.",
+            "Individual quota reached.",
+            "Third-party quota reached. Resets in 3 days",
+            "5-hour usage limit reached. Resets in 2h.",
+            "5-hour third-party usage limit reached. Resets in 2h.",
+            "agent executor error: generating and executing: Error 429, Message: You exceeded your current quota, please check your plan and billing details., Status: RESOURCE_EXHAUSTED, Details: []",
         ] {
-            let (message, reset_at) = usage_limit(text).unwrap_or_else(|| panic!("{text}"));
+            let (message, reset_at) =
+                usage_limit(&format!("\n⚠ {text}\n")).unwrap_or_else(|| panic!("{text}"));
             assert!(message.contains("quota"), "{message}");
             assert_eq!(reset_at.is_some(), text.contains("Resets in"), "{text}");
+            // The same words in a reply of the model.
+            for reply in [
+                text.to_owned(),
+                format!("⚠ {text}"),
+                format!("⚠ {text}\n"),
+                format!("\n⚠ {text}"),
+                format!("\n> ⚠ {text}\n"),
+            ] {
+                assert_eq!(usage_limit(&reply), None, "{reply:?}");
+            }
         }
         for text in [
             "",
-            "⚠",
-            "Individual quota reached.",
-            "> ⚠ Individual quota reached.",
-            "⚠ Individual quota reached for the test account.",
-            "⚠ Individual quota reached. Resets in 2h, so I stopped.",
-            "⚠ Individual quota reached. Resets in 2h. I fixed the parser for it.",
-            "⚠ Disk quota reached. Resets in 2h.",
+            "Individual quota reached for the test account.",
+            "Individual quota reached. Resets in 2h, so I stopped.",
+            "Individual quota reached. Resets in 2h. I fixed the parser for it.",
+            "Disk quota reached. Resets in 2h.",
+            "Agent execution terminated due to error.",
+            "agent executor error: generating and executing: Error 503, Message: Overloaded., Status: UNAVAILABLE, Details: []",
         ] {
-            assert_eq!(usage_limit(text), None, "{text}");
+            assert_eq!(usage_limit(&format!("\n⚠ {text}\n")), None, "{text}");
         }
     }
 }

@@ -640,9 +640,11 @@ impl TurnProjector {
         (item_id, delta, release)
     }
 
-    /// The latest assistant message when the turn's output ends with it. A long one is cut.
+    /// The latest assistant message when the turn's output ends with it, with the line breaks around
+    /// it. A long one is cut.
     pub fn last_reply(&self) -> Option<&str> {
-        self.reply_ends_in_text.then(|| self.last_message.trim())
+        self.reply_ends_in_text
+            .then_some(self.last_message.as_str())
     }
 
     /// Monotonic sequence of non-empty assistant text chunks observed in this turn.

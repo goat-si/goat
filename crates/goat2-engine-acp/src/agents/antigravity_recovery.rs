@@ -443,6 +443,8 @@ fn is_quota_exhausted(lower: &str) -> bool {
         // Some quota stops (for example a third-party model's quota) arrive as a bare -32603 whose
         // text says only "quota reached", with no 429 or RESOURCE_EXHAUSTED.
         "quota reached",
+        // agy 1.6.4: "5-hour usage limit reached", also of the third-party models.
+        "usage limit reached",
         "model quota",
         "too many requests",
         "rate_limit_exceeded",
@@ -1027,6 +1029,7 @@ mod tests {
     fn quota_reached_without_429_or_resource_exhausted_classifies_as_quota_without_restart() {
         for message in [
             "third-party quota reached",
+            "5-hour usage limit reached",
             "Internal error: Individual quota reached, resets in about 128 h",
         ] {
             let err = prompt_err(-32603, message, None);

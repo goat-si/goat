@@ -846,6 +846,11 @@ async fn quota_exhausted_emits_usage_limited_without_restarting_process() {
 /// What agy 1.6.4 answers when the account's quota ends (#7517).
 const QUOTA_NOTICE: &str = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h53m16s.";
 
+/// The text of an error step: agy 1.6.4 sends each one as a message of its own, a line of its own.
+fn error_step(notice: &str) -> String {
+    format!("\n{notice}\n")
+}
+
 fn said(message_id: &str, text: &str) -> Value {
     json!({"update": {"sessionUpdate": "agent_message_chunk", "messageId": message_id, "content": {"type": "text", "text": text}}})
 }
@@ -886,21 +891,40 @@ async fn ended_normally(updates: &[Value]) -> (TurnOutcome, Vec<EngineEvent>) {
 async fn a_quota_notice_as_the_answer_is_a_usage_limit_with_its_reset() {
     let tool = json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "call_1", "title": "ls", "kind": "execute", "status": "completed"}});
     for updates in [
-        vec![said("step-1", QUOTA_NOTICE)],
+        vec![said("step-1", &error_step(QUOTA_NOTICE))],
         // The notice can arrive in pieces, after work, or right after other text.
         vec![
             said("step-1", "I will look at the files."),
             tool,
-            said("step-2", "⚠ Individual quota reached. Please upgrade your "),
             said(
                 "step-2",
-                "subscription to increase your limits. Resets in 2h53m16s.",
+                "\n⚠ Individual quota reached. Please upgrade your ",
+            ),
+            said(
+                "step-2",
+                "subscription to increase your limits. Resets in 2h53m16s.\n",
             ),
         ],
         vec![
             said("step-1", "I will look at the files."),
-            said("step-2", QUOTA_NOTICE),
+            said("step-2", &error_step(QUOTA_NOTICE)),
         ],
+        // The limits of the other models and of the short window.
+        vec![said(
+            "step-1",
+            &error_step("⚠ Third-party quota reached. Resets in 2h53m16s."),
+        )],
+        vec![said(
+            "step-1",
+            &error_step("⚠ 5-hour usage limit reached. Resets in 2h53m16s."),
+        )],
+        // An account with an API key gets the API's error, as agy 1.6.4 wrote it.
+        vec![said(
+            "step-1",
+            &error_step(
+                "⚠ agent executor error: generating and executing: Error 429, Message: Individual quota reached. Resets in 2h53m16s., Status: RESOURCE_EXHAUSTED, Details: []",
+            ),
+        )],
     ] {
         let wait = 1000 * (2 * 3600 + 53 * 60 + 16);
         let earliest = goat2_engine_api::now_ms() + wait;
@@ -908,7 +932,14 @@ async fn a_quota_notice_as_the_answer_is_a_usage_limit_with_its_reset() {
         let latest = goat2_engine_api::now_ms() + wait;
         assert!(
             matches!(&outcome, TurnOutcome::Failed { reason } if reason.contains("quota")),
-            "{outcome:?}"
+            "{updates:?}: {outcome:?}"
+        );
+        // The host drops a limit that comes after the end of its turn.
+        let at = |wanted: fn(&EngineEvent) -> bool| events.iter().position(wanted);
+        assert!(
+            at(|e| matches!(e, EngineEvent::UsageLimited { .. }))
+                < at(|e| matches!(e, EngineEvent::TurnFinished { .. })),
+            "{events:#?}"
         );
         let limits: Vec<_> = events
             .iter()
@@ -946,6 +977,12 @@ async fn an_answer_that_quotes_the_quota_notice_stays_completed() {
         format!("{QUOTA_NOTICE}\n\nThat is the message agy shows when the quota ends."),
         format!("`{QUOTA_NOTICE}`"),
         "Individual quota reached. is the text to search for.".to_owned(),
+        // Asked to repeat the notice, the model writes it without the lines around an error step.
+        QUOTA_NOTICE.to_owned(),
+        "⚠ agent executor error: Error 429, Message: Quota reached., Status: RESOURCE_EXHAUSTED"
+            .to_owned(),
+        // An error step that is no limit.
+        error_step("⚠ Agent execution terminated due to error."),
     ] {
         let (outcome, events) = ended_normally(&[said("step-1", &text)]).await;
         assert_eq!(outcome, TurnOutcome::Done, "{text}");
