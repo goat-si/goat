@@ -11,4 +11,3 @@ export function projectGroupTitleNeedsUpdate(
     members.some((member) => member.title !== nextTitle || member.hasCustomTitle !== true)
   );
 }
-

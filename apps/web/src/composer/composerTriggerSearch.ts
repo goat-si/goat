@@ -161,4 +161,3 @@ export function slashCommandItemsForPromptPosition<T extends { readonly kind: st
   }
   return items.filter((item) => item.kind !== "provider-slash-command");
 }
-

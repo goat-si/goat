@@ -214,4 +214,3 @@ export function resolveUserMessageContext(message: {
     recordsById: new Map(resolved.records.map((record) => [record.contextId, record])),
   };
 }
-

@@ -7,4 +7,3 @@ export function DiscoveryList({ children }: { readonly children: ReactNode }) {
     </div>
   );
 }
-

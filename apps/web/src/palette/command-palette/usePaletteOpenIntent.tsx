@@ -95,4 +95,3 @@ export function usePaletteOpenIntent(ctx: PaletteOpenIntentInput) {
   }, [openIntent, projectThreadItemCount]);
   return {};
 }
-

@@ -263,4 +263,3 @@ export async function searchWorkspaceContents(
   }
   return found as unknown as ProjectSearchContentsResult;
 }
-

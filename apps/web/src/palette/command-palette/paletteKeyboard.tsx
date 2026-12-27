@@ -314,4 +314,3 @@ export function createPaletteKeyboard(ctx: PaletteKeyboardInput) {
   }
   return { executeItem, handleKeyDown };
 }
-

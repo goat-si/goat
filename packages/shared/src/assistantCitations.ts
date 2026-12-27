@@ -213,4 +213,3 @@ export function renderAssistantCitationsAsText(prompt: string): string {
   parts.push(prompt.slice(cursor));
   return parts.join("");
 }
-

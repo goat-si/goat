@@ -24,4 +24,3 @@ export interface TimerPort<Handle = unknown> {
   readonly setTimeout: (callback: () => void, ms: number) => Handle;
   readonly clearTimeout: (handle: Handle) => void;
 }
-

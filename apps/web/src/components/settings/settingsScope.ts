@@ -4,4 +4,3 @@ export interface SettingsScopeSearch {
   machine?: string | undefined;
   checkout?: string | undefined;
 }
-

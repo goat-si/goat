@@ -802,4 +802,3 @@ export function sortLogicalProjectsForSidebar<
       left.title.localeCompare(right.title) || left.projectKey.localeCompare(right.projectKey),
   );
 }
-

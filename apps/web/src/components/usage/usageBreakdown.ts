@@ -34,4 +34,3 @@ export function tokenTypeSegments(
     { label: "Output", value: tokens.outputTokens, color: TYPE_COLORS.output },
   ];
 }
-

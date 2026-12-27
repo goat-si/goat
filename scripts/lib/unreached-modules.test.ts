@@ -71,6 +71,23 @@ test("a lazy import that names its export leaves the module's other exports to b
   }), ["export:apps/web/src/views.tsx#Forgotten"]);
 });
 
+test("a use inside code nothing runs is no use, in the entry file too", () => {
+  assert.deepEqual(audit({
+    [MAIN]: "import { NewPicker } from \"./NewPicker\";\nimport \"./screen\";\nfunction unused() { NewPicker(); }",
+    "apps/web/src/screen.tsx": "const later = () => import(\"./Later\");",
+    "apps/web/src/NewPicker.tsx": "export const NewPicker = () => null;",
+    "apps/web/src/Later.tsx": "export const Later = () => null;",
+  }), ["export:apps/web/src/NewPicker.tsx#NewPicker", "file:apps/web/src/Later.tsx"]);
+});
+
+test("an unread const that calls something runs that call, so what it calls is used", () => {
+  assert.deepEqual(audit({
+    [MAIN]: "import \"./setup\";",
+    "apps/web/src/setup.ts": "import { register } from \"./register\";\nconst registration = register();\nconst unusedHelper = () => skipped();\nimport { skipped } from \"./register\";",
+    "apps/web/src/register.ts": "export const register = () => 1;\nexport const skipped = () => 2;",
+  }), ["export:apps/web/src/register.ts#skipped"]);
+});
+
 test("build scripts are consumers; types, test support, parity pairs, contracts and generated code are not reported", () => {
   assert.deepEqual(audit({
     [MAIN]: "start();",

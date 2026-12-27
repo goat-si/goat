@@ -51,4 +51,3 @@ export function getSourceControlPresentation(
   const definition = sourceControlClients.get(provider?.kind);
   return presentDefinition(definition, provider?.name || definition.label);
 }
-

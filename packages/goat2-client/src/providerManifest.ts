@@ -122,4 +122,3 @@ export function summarizeModelCapabilities(model: Pick<ServerProviderModel, "cap
     isRetiring: typeof caps?.retirementAt === "string" && caps.retirementAt.trim().length > 0,
   };
 }
-

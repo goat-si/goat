@@ -25,4 +25,3 @@ export interface ThreadCheckpointSummary {
   readonly assistantMessageId: MessageId | null;
   readonly completedAt: string;
 }
-

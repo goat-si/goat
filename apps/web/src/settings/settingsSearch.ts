@@ -377,4 +377,3 @@ export function searchGeneralPageAndOtherSettings(
   }
   return { onThisPage, otherPages };
 }
-

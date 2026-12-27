@@ -174,4 +174,3 @@ export function createPaletteFolderPicker(ctx: PaletteFolderPickerInput) {
   };
   return { handleOpenProjectFromFileManager };
 }
-

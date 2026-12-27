@@ -30,4 +30,3 @@ export function markdownFileEditorTarget(
     ? formatFilePathPosition({ ...meta, path: hostPath.absolutePath })
     : meta.targetPath;
 }
-

@@ -105,4 +105,3 @@ export const secretSpans = (text: string, forms: ReadonlyArray<SecretForm>, cut 
 const ASCII_DROPPED = new Uint8Array(128);
 for (const code of [0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0x2f, 0x5b, 0x5c, 0x5d])
   ASCII_DROPPED[code] = 1;
-

@@ -149,4 +149,3 @@ export function buildSidebarProjectPickerEntries(input: {
   if (!preferred) return entries;
   return [preferred, ...entries.filter((entry) => entry !== preferred)];
 }
-

@@ -167,4 +167,3 @@ export function createGitDiffFileContentsLoader<E>(
     return result.value;
   }, source.cacheKey);
 }
-

@@ -185,4 +185,3 @@ export function parseManualDirectRoute(input: string, defaultPort: number): Manu
   if (name === null) return { ok: false, reason: "name" };
   return { ok: true, route: `${name}:${port}`, kind: "magicdns" };
 }
-

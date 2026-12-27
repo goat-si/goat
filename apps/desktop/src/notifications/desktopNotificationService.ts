@@ -138,4 +138,3 @@ export function createDesktopNotificationService(deps: DesktopNotificationDeps) 
     size: () => retained.size,
   };
 }
-

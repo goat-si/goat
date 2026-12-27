@@ -207,4 +207,3 @@ export function resolvePreviewMiniPlayerFrame(input: {
         });
   return { ...clampPreviewMiniPlayerPosition(anchored, container, size, obstacles), ...size };
 }
-

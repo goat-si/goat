@@ -176,4 +176,3 @@ export function XIcon({ size, style }: MemoryIconProps = {}) {
     </Svg>
   );
 }
-

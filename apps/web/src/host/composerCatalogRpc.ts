@@ -10,4 +10,3 @@ export {
   type ComposerSkillCatalogAnswer,
   type ComputerUseTargetsAnswer,
 } from "@goat2/client";
-

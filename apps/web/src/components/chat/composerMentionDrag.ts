@@ -10,4 +10,3 @@ export function composerMentionFromTreePath(treePath: string): string | null {
   }
   return serializeComposerFileLink(relativePath);
 }
-

@@ -8,4 +8,3 @@ export function threadWorkspaceNeedsAttention(status: ThreadWorkspaceStatus | nu
     (status.state === "cleaned" || status.state === "missing" || status.setupIncomplete === true)
   );
 }
-

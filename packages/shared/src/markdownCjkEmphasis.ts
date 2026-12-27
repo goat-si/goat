@@ -69,8 +69,3 @@ export function remarkCjkEmphasis(this: Processor) {
     }
   }
 }
-
-
-
-
-

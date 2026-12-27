@@ -33,4 +33,3 @@ export const UNKNOWN_FLEET_CONNECTION: FleetConnection = Object.freeze({
   label: "Status unknown",
   reason: null,
 });
-

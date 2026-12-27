@@ -96,4 +96,3 @@ function hubPool(
   const pools = collectLimitPools(collectLimitAccounts(presentations), now);
   return pools.length > 0 ? { kind: "pool", windows: pools.flatMap(displayLimitWindows) } : null;
 }
-

@@ -9,4 +9,3 @@ export function isTurnMemorySendPending(snapshot: HostSnapshot, threadId: string
       (!entry.target.threadId && !!botId && entry.target.botId === botId)),
   ) ?? false;
 }
-

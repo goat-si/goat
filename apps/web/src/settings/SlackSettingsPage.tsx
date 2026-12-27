@@ -982,4 +982,3 @@ export function SlackSettingsPage({
 export function SlackSettingsMain(props: Partial<SlackSettingsPageProps> = {}): ReactNode {
   return <SlackSettingsPage {...props} config={props.config ?? null} />;
 }
-

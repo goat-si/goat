@@ -736,4 +736,3 @@ export function releaseDraftAttachment(
   }
   releaseAttachmentUpload(attachment.id, environmentId);
 }
-

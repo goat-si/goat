@@ -3,4 +3,3 @@ import { replaceComposerContextReferences } from "@goat2/shared/composerContextR
 export function stripInlineContextReferences(prompt: string): string {
   return replaceComposerContextReferences(prompt, () => "");
 }
-

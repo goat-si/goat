@@ -6,8 +6,9 @@
 // Test files are never read, so an import from a test proves nothing.
 //
 // Lenient on purpose, so a report is never a guess: an identifier counts as a use wherever it stands in a live
-// declaration, side-effect statements of a reached module are live, and a dynamic import whose names cannot be read keeps
-// every export. Types, ambient declarations, test support and wire contracts are not reported.
+// declaration, statements a reached module runs when it loads are live (an unread const that calls something too), and a
+// dynamic import whose names cannot be read keeps every export. Types, ambient declarations, test support and wire contracts
+// are not reported.
 import ts from "typescript";
 
 import { GENERATED_PATTERN, IGNORED_DIRS_PATTERN, isTestCode, scriptKindFor } from "./ratchet-source.ts";
@@ -58,7 +59,9 @@ interface Declaration {
   readonly file: string;
   readonly names: readonly string[];
   /** A statement that runs when its module loads, live as soon as the module is reached. */
-  readonly effect: boolean;
+  effect: boolean;
+  /** A variable whose value comes from a call. */
+  readonly calls: boolean;
   /** Types and ambient declarations carry liveness but ship no code. */
   readonly erased: boolean;
   readonly locals: Set<string>;
@@ -72,7 +75,8 @@ interface Module {
   readonly imports: Map<string, Binding>;
   readonly exports: Map<string, Binding | { readonly local: string }>;
   readonly stars: string[];
-  readonly targets: Set<string>;
+  /** Modules that load with this one. import(), require() and workers load only when the code around them runs. */
+  readonly loads: Set<string>;
 }
 
 type ExportMap = Readonly<Record<string, unknown>>;
@@ -160,6 +164,13 @@ function dynamicNames(call: ts.CallExpression): readonly string[] | undefined {
   return ts.isVariableDeclaration(holder) ? patternKeys(holder.name) : undefined;
 }
 
+/** Whether evaluating the expression calls something, outside the functions it only creates. */
+function runsCall(node: ts.Node): boolean {
+  if (ts.isCallExpression(node) || ts.isNewExpression(node) || ts.isTaggedTemplateExpression(node) || ts.isAwaitExpression(node)) return true;
+  if (ts.isFunctionLike(node)) return false;
+  return ts.forEachChild(node, (child) => runsCall(child) || undefined) ?? false;
+}
+
 /** A name that is only a member or key, so it refers to no binding of the module. */
 function isMemberName(node: ts.Identifier): boolean {
   const parent = node.parent;
@@ -171,22 +182,24 @@ function isMemberName(node: ts.Identifier): boolean {
 
 function parseModule(file: string, text: string, resolve: (from: string, specifier: string) => string | undefined): Module {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
-  const module: Module = { declarations: [], byName: new Map(), imports: new Map(), exports: new Map(), stars: [], targets: new Set() };
+  const module: Module = { declarations: [], byName: new Map(), imports: new Map(), exports: new Map(), stars: [], loads: new Set() };
   const nodes: ts.Node[] = [];
-  const add = (node: ts.Node, names: readonly string[], effect: boolean, erased: boolean): void => {
-    const declaration: Declaration = { file, names, effect, erased, locals: new Set(), imports: [], dynamic: [] };
+  const add = (node: ts.Node, names: readonly string[], effect: boolean, erased: boolean, calls = false): void => {
+    const declaration: Declaration = { file, names, effect, erased, calls, locals: new Set(), imports: [], dynamic: [] };
     module.declarations.push(declaration);
     nodes.push(node);
     for (const name of names) module.byName.set(name, [...(module.byName.get(name) ?? []), declaration]);
   };
-  const target = (specifier: ts.Expression | undefined): string | undefined => {
-    const found = specifier !== undefined && ts.isStringLiteralLike(specifier) ? resolve(file, specifier.text) : undefined;
-    if (found !== undefined) module.targets.add(found);
+  const target = (specifier: ts.Expression | undefined): string | undefined =>
+    specifier !== undefined && ts.isStringLiteralLike(specifier) ? resolve(file, specifier.text) : undefined;
+  const loaded = (specifier: ts.Expression | undefined): string | undefined => {
+    const found = target(specifier);
+    if (found !== undefined) module.loads.add(found);
     return found;
   };
   for (const statement of source.statements) {
     if (ts.isImportDeclaration(statement)) {
-      const from = target(statement.moduleSpecifier);
+      const from = loaded(statement.moduleSpecifier);
       const clause = statement.importClause;
       if (from === undefined || clause === undefined) continue;
       if (clause.name !== undefined) module.imports.set(clause.name.text, { target: from, name: "default" });
@@ -196,7 +209,7 @@ function parseModule(file: string, text: string, resolve: (from: string, specifi
       continue;
     }
     if (ts.isExportDeclaration(statement)) {
-      const from = target(statement.moduleSpecifier);
+      const from = loaded(statement.moduleSpecifier);
       const clause = statement.exportClause;
       if (clause === undefined) { if (from !== undefined) module.stars.push(from); continue; }
       if (ts.isNamespaceExport(clause)) { if (from !== undefined) module.exports.set(clause.name.text, { target: from, name: "*" }); continue; }
@@ -214,7 +227,7 @@ function parseModule(file: string, text: string, resolve: (from: string, specifi
     if (ts.isVariableStatement(statement)) {
       for (const declaration of statement.declarationList.declarations) {
         const names = bindingNames(declaration.name);
-        add(declaration, names, false, erased);
+        add(declaration, names, false, erased, declaration.initializer !== undefined && runsCall(declaration.initializer));
         if (has(ts.SyntaxKind.ExportKeyword)) for (const name of names) module.exports.set(name, { local: name });
       }
     } else if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) || ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement) || ts.isEnumDeclaration(statement)) {
@@ -285,13 +298,29 @@ export function auditUnreachedModules(repo: ModuleRepo, entries: readonly string
     return imported === undefined ? [] : find(imported.target, imported.name, seen);
   };
 
+  // A const nobody reads whose value comes from a call exists for that call ("const registration = register()").
+  for (const module of modules.values()) {
+    const read = new Set([...module.exports.values()].flatMap((exported) => ("local" in exported ? [exported.local] : [])));
+    for (const declaration of module.declarations) for (const local of declaration.locals) if (!declaration.names.includes(local)) read.add(local);
+    for (const declaration of module.declarations) if (declaration.calls && !declaration.names.some((name) => read.has(name))) declaration.effect = true;
+  }
+
   const roots = [...entries, ...files.filter((file) => TOOLING.test(file) || FEATURE_MANIFEST.test(file))];
-  const reached = new Set(roots);
-  for (const file of reached) for (const target of modules.get(file)?.targets ?? []) reached.add(target);
+  const reached = new Set<string>();
   const live = new Set<Declaration>();
   const keep = (declarations: readonly Declaration[]): void => { for (const declaration of declarations) live.add(declaration); };
-  for (const file of reached) keep((modules.get(file)?.declarations ?? []).filter((declaration) => declaration.effect));
-  for (const root of roots) { keep(modules.get(root)?.declarations ?? []); keep(find(root, "*")); }
+  const reach = (root: string): void => {
+    const pending = [root];
+    for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
+      if (reached.has(file)) continue;
+      reached.add(file);
+      const module = modules.get(file);
+      if (module === undefined) continue;
+      keep(module.declarations.filter((declaration) => declaration.effect));
+      pending.push(...module.loads);
+    }
+  };
+  for (const root of roots) { reach(root); keep(find(root, "*")); }
   for (const declaration of live) {
     const module = modules.get(declaration.file);
     if (module === undefined) continue;
@@ -300,7 +329,7 @@ export function auditUnreachedModules(repo: ModuleRepo, entries: readonly string
       const imported = module.imports.get(local);
       if (imported !== undefined) keep(find(imported.target, member ?? imported.name));
     }
-    for (const { target, names } of declaration.dynamic) keep(names === undefined ? find(target, "*") : names.flatMap((name) => find(target, name)));
+    for (const { target, names } of declaration.dynamic) { reach(target); keep(names === undefined ? find(target, "*") : names.flatMap((name) => find(target, name))); }
   }
 
   const items: string[] = [];

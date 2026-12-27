@@ -21,4 +21,3 @@ export function isTextFieldFocused(target: EventTarget | null = document.activeE
   while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
   return element !== null && element.closest("input, textarea, select") !== null;
 }
-

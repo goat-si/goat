@@ -63,4 +63,3 @@ export function announce(message: string, source?: string) {
   if (pending.at(-1)?.message !== message) pending.push({ message, source });
   scheduleFlush();
 }
-

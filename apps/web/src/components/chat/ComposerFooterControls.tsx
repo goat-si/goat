@@ -186,4 +186,3 @@ export function ComposerPinnedSkillChips({ skills, editorRef }: { readonly skill
     </div>
   );
 }
-

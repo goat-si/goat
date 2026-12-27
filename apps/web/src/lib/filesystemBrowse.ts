@@ -28,4 +28,3 @@ export { canPreloadBrowsePath } from "@goat2/client/connection-phase";
 export function filterFilesystemBrowseEntries(entries: ReadonlyArray<FilesystemBrowseEntry>, query: string) {
   return filterEntries(entries, query);
 }
-

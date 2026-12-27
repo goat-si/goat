@@ -232,4 +232,3 @@ export function ResetCredits({
     </div>
   );
 }
-

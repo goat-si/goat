@@ -28,5 +28,3 @@ export function eventPathContainsSelector(event: Event, selector: string): boole
   }
   return path.some((target) => target instanceof Element && target.closest(selector));
 }
-
-

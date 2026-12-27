@@ -731,4 +731,3 @@ export function resolveGoatBotModelSelection(settings: ServerSettings): ModelSel
     settings.textGenerationModelSelection
   );
 }
-

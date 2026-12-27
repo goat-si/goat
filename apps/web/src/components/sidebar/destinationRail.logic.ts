@@ -114,4 +114,3 @@ export function setRailItemShown(
     ? { ...preferences, shown: [...shownIds, id], hidden: hiddenIds }
     : { ...preferences, shown: shownIds, hidden: [...hiddenIds, id] };
 }
-

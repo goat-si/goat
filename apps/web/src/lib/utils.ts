@@ -70,4 +70,3 @@ export function randomUUID(): string {
 }
 
 export const newProjectId = (): ProjectId => ProjectId.make(randomUUID());
-

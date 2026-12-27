@@ -9,4 +9,3 @@ export function buildThreadRouteParams(ref: ScopedThreadRef): {
     threadId: ref.threadId,
   };
 }
-

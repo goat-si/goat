@@ -483,4 +483,3 @@ export function buildDiffReviewComment(input: {
     },
   };
 }
-

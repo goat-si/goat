@@ -63,4 +63,3 @@ export function deriveRevertTurnCountByUserMessageId(input: {
 function isRewindableCheckpoint(checkpoint: Pick<OrchestrationV2Checkpoint, "status">) {
   return checkpoint.status !== "stale";
 }
-

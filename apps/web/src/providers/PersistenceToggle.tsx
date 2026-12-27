@@ -14,4 +14,3 @@ export function PersistenceIcon({ paused = false }: { paused?: boolean }) {
     </svg>
   );
 }
-

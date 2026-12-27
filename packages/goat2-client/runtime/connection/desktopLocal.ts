@@ -11,4 +11,3 @@ export function isDesktopLocalConnectionTarget(
     target.connectionId.startsWith(DESKTOP_LOCAL_CONNECTION_ID_PREFIX)
   );
 }
-

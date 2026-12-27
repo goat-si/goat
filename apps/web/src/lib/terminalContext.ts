@@ -41,4 +41,3 @@ export function formatTerminalContextLabel(selection: {
 }): string {
   return `${selection.terminalLabel} ${formatTerminalContextRange(selection)}`;
 }
-

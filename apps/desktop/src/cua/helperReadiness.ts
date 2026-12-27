@@ -351,5 +351,3 @@ export function formatGrantReadLog(
     `waitedMs=${waited}`,
   ].join(" ");
 }
-
-

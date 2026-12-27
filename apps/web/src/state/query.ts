@@ -69,5 +69,3 @@ export function useEnvironmentQuery<A, E>(
     refresh,
   };
 }
-
-

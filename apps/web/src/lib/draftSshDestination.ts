@@ -6,4 +6,3 @@ export const DraftSshDestinationSchema = Schema.Struct({
   environmentId: EnvironmentId,
 });
 export type DraftSshDestination = typeof DraftSshDestinationSchema.Type;
-

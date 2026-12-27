@@ -13,4 +13,3 @@ export const WINDOW_OPTIONS = [
   { days: 30, label: "30 days", command: "usage.period.month" },
   { days: 90, label: "90 days", command: "usage.period.quarter" },
 ] as const;
-

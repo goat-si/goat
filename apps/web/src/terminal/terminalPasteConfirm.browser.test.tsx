@@ -73,6 +73,14 @@ function paste(text: string) {
   surface!.input.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, cancelable: true, bubbles: true }));
 }
 
+it("loads the terminal's symbol font and draws on a sized canvas", async () => {
+  expect(box.querySelector("canvas")?.width).toBeGreaterThan(1);
+  await vi.waitFor(() => {
+    const fonts = Array.from(document.fonts, (face) => ({ family: face.family, status: face.status }));
+    expect(fonts).toContainEqual({ family: '"Symbols Nerd Font Mono"', status: "loaded" });
+  }, { timeout: 15_000 });
+});
+
 it("focuses Cancel, so Enter right after the paste sends nothing", async () => {
   paste("echo safe\x1b[201~\rrm -rf ~");
   await expect.poll(() => document.activeElement?.textContent).toBe("Cancel");

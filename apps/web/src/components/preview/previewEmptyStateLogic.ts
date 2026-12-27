@@ -8,4 +8,3 @@ export function previewNavigationStatus(
   if (snapshot && native && native._tag !== "Idle") return native;
   return snapshot?.navStatus ?? { _tag: "Idle" };
 }
-

@@ -20,4 +20,3 @@ export {
 export function remoteProviderFlowsOutdatedError(machine: MachineRef): CommandError {
   return remoteOutdatedCommandError(webT("providers.port.hostOutdated", { machine: remoteMachineLabel(machine) }));
 }
-

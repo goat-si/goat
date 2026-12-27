@@ -347,11 +347,11 @@ export function ThreadHeader({ icon, project, title }: { icon: ReactNode; projec
   );
 }
 
-// frozen-config ThreadSidebarCol: ["Priority (2)", "top: ReactNode; search: ReactNode; list: ReactNode", {"slots": {"0": "{top}", "1": "{search}", "2": "{list}"}}]
+// frozen-config ThreadSidebarCol: ["Priority (2)", "top: ReactNode; search: ReactNode; list: ReactNode", {"attrs": {"": "data-slot=\"sidebar-inner\""}, "slots": {"0": "{top}", "1": "{search}", "2": "{list}"}}]
 /** 1NEM-1 0.0.4.1 */
 export function ThreadSidebarCol({ top, search, list }: { top: ReactNode; search: ReactNode; list: ReactNode }) {
   return (
-    <div style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', height: '100%', minWidth: 0, position: 'relative' }}>
+    <div data-slot="sidebar-inner" style={{ boxSizing: 'border-box', display: 'flex', flexDirection: 'column', height: '100%', minWidth: 0, position: 'relative' }}>
       {top}
       {search}
       {list}

@@ -52,4 +52,3 @@ export function resolveCompatibleRuntimeMode(
     : (compatibleOptions[0]?.mode ?? runtimeMode);
   return { options: compatibleOptions, mode };
 }
-

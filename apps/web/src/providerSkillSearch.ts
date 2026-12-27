@@ -60,4 +60,3 @@ export function scoreProviderSkill(skill: ServerProviderSkill, query: string): n
 
   return Math.min(...scores);
 }
-

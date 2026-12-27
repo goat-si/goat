@@ -58,4 +58,3 @@ export function normalizeElementContextSelection(
     styles: truncateString(normalizeText(raw.styles), ELEMENT_CONTEXT_STYLES_LIMIT),
   };
 }
-
