@@ -109,6 +109,12 @@ export {
   type PullRequestCheckStatusKnown,
 } from "../pullRequestWire.ts";
 export {
+  PROJECT_SERVER_LOG_CHARS,
+  isActiveProjectServer,
+  mergeProjectServerLog,
+  withProjectServers,
+} from "../projectServers.ts";
+export {
   RemoteProjectsFeedController,
   hostOutdatedMessage,
   type MachineProjectsFeed,

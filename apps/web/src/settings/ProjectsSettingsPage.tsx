@@ -21,6 +21,7 @@ import {
   projectSettingsToast,
   projectTitleNeedsUpdate,
 } from "../surfaces.ts";
+import { ProjectServersCard } from "../project-servers/ProjectServersCard.tsx";
 import { AddProjectCard } from "./projects/AddProjectCard.tsx";
 import { ProjectCheckoutsCard } from "./projects/ProjectCheckoutsCard.tsx";
 import { ProjectIconBadge, ProjectIconEditorRow } from "./projects/ProjectIconBadge.tsx";
@@ -552,6 +553,8 @@ export function ProjectDetails({
           />
         </SettingRow>
       </div>
+
+      <ProjectServersCard projectId={project.id} />
 
       {/* Scripts */}
       <ProjectScriptsCard project={project} allScriptIds={allScriptIds} busy={busy} onSaveScripts={saveScripts} onSaveRepositoryActions={saveRepositoryActions} />
