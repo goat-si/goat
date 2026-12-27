@@ -64,11 +64,18 @@ export function hangulFailure(cause: unknown): PreviewError {
   return new PreviewError({ code: "hangul-invalid" });
 }
 
-/** A call into rhwp. It can also end in a WebAssembly trap, whose text means nothing to a person. */
+let trapped = false;
+
+/**
+ * Every call into rhwp goes through here. One can end in a WebAssembly trap, whose text means nothing to a person. The engine's memory
+ * is in an unknown state after that, so it is not called again.
+ */
 function engine<T>(call: () => T): T {
+  if (trapped) throw new PreviewError({ code: "hangul-invalid" });
   try {
     return call();
   } catch (cause) {
+    trapped = cause instanceof WebAssembly.RuntimeError;
     throw hangulFailure(cause);
   }
 }
@@ -114,7 +121,7 @@ export function openHangulDocument(bytes: Uint8Array, password: string | undefin
   });
   const measure = new OffscreenCanvas(1, 1).getContext("2d");
   const surface = new OffscreenCanvas(1, 1);
-  const pictures = createPictureLedger<typeof Placement.Type>((key) => document.supplyViewportImage(key, null));
+  const pictures = createPictureLedger<typeof Placement.Type>((key) => engine(() => document.supplyViewportImage(key, null)));
 
   /** Hands rhwp a decoded picture. Without one its place stays blank and the viewer says that the preview is limited. */
   const supply = (key: string, bitmap: ImageBitmap | undefined) => {
@@ -131,19 +138,20 @@ export function openHangulDocument(bytes: Uint8Array, password: string | undefin
       else context.drawImage(bitmap, x, y, width, height);
     }
     bitmap.close();
-    document.supplyViewportImage(key, canvas);
+    engine(() => document.supplyViewportImage(key, canvas));
   };
 
   /** Draws the page, or answers the pictures rhwp cannot decode by itself. */
-  const draw = (index: number, scale: number): typeof MissingImages.Type => {
-    try {
-      document.renderViewportPageToCanvas(index, surface, scale);
-      return [];
-    } catch (cause) {
-      if (isMissingImages(cause)) return cause;
-      throw hangulFailure(cause);
-    }
-  };
+  const draw = (index: number, scale: number): typeof MissingImages.Type =>
+    engine(() => {
+      try {
+        document.renderViewportPageToCanvas(index, surface, scale);
+        return [];
+      } catch (cause) {
+        if (isMissingImages(cause)) return cause;
+        throw cause;
+      }
+    });
 
   return {
     pages,

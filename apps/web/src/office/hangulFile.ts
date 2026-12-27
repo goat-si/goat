@@ -59,18 +59,37 @@ function boundedReader(): ReadText {
     });
 }
 
-/** Whether an entry is well-formed XML. `visit` sees each element's name without its prefix. */
+/** Far above any real document. The parser keeps every open element, which nothing else would limit. */
+const MAX_XML_DEPTH = 256;
+const MAX_XML_ATTRIBUTES = 1024;
+
+const localName = (name: string): string => name.replace(/^.*:/, "");
+
+/** Whether an entry is well-formed XML within the limits. `visit` sees each element's name without its prefix, and its depth. */
 async function isWellFormed(
   read: ReadText,
   entry: JSZip.JSZipObject,
-  visit?: (name: string, attributes: Readonly<Record<string, string>>) => void,
+  visit?: (name: string, attributes: Readonly<Record<string, string>>, depth: number) => void,
 ): Promise<boolean> {
   let sound = true;
   const parser = new SaxesParser();
   parser.on("error", () => {
     sound = false;
   });
-  if (visit) parser.on("opentag", (tag) => visit(tag.name.replace(/^.*:/, ""), tag.attributes));
+  let depth = 0;
+  let attributes = 0;
+  parser.on("attribute", () => {
+    if (++attributes > MAX_XML_ATTRIBUTES) sound = false;
+  });
+  parser.on("opentag", (tag) => {
+    attributes = 0;
+    if (++depth > MAX_XML_DEPTH) sound = false;
+    visit?.(localName(tag.name), tag.attributes, depth);
+  });
+  parser.on("closetag", () => {
+    depth--;
+  });
+  // The text comes in parts of 16 KB, so not much is parsed after a limit was passed.
   await read(entry, (text) => {
     if (sound) parser.write(text);
   });
@@ -104,14 +123,17 @@ async function isHwpx(archive: JSZip, read: ReadText): Promise<boolean> {
 async function encryptedEntries(archive: JSZip, read: ReadText): Promise<ReadonlySet<string>> {
   const encrypted = new Set<string>();
   const manifest = archive.file("META-INF/manifest.xml");
-  let path: string | undefined;
-  if (manifest) {
-    await isWellFormed(read, manifest, (name, attributes) => {
-      if (name === "file-entry") path = attributes["full-path"] ?? attributes["odf:full-path"];
-      else if (name === "encryption-data" && path !== undefined) encrypted.add(path);
-    });
-  }
-  return encrypted;
+  if (!manifest) return encrypted;
+  let entry: { readonly path: string | undefined; readonly depth: number } | undefined;
+  const sound = await isWellFormed(read, manifest, (name, attributes, depth) => {
+    if (entry && depth <= entry.depth) entry = undefined;
+    if (name === "file-entry") {
+      entry = { path: Object.entries(attributes).find(([key]) => localName(key) === "full-path")?.[1], depth };
+    } else if (name === "encryption-data" && entry?.path !== undefined && depth === entry.depth + 1) {
+      encrypted.add(entry.path);
+    }
+  });
+  return sound ? encrypted : new Set();
 }
 
 /** rhwp opens a damaged section as blank pages and says nothing, so damage is found here. */

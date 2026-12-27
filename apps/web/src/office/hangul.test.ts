@@ -107,12 +107,27 @@ describe("checkHangulFile", () => {
     }
   }, 30_000);
 
+  it("refuses XML that would fill the memory with open elements or attributes", async () => {
+    const section = (xml: string) => zip({ mimetype: "application/hwp+zip", "Contents/section0.xml": xml });
+    const nested = (depth: number) => "<a>".repeat(depth) + "</a>".repeat(depth);
+    const attributes = (count: number) => "<a " + Array.from({ length: count }, (_, index) => `b${index}="" `).join("") + "/>";
+    await checkHangulFile(await section(nested(256)));
+    await checkHangulFile(await section(`<x>${attributes(1024)}${attributes(1024)}</x>`));
+    for (const xml of [nested(257), nested(1_000_000), attributes(1025), attributes(1_000_000)]) {
+      await expect(checkHangulFile(await section(xml)), xml.slice(0, 20)).rejects.toHaveProperty("code", "hangul-invalid");
+    }
+  }, 30_000);
+
   it("skips only the sections the manifest lists as encrypted", async () => {
     const file = (manifest: string) =>
       zip({ mimetype: "application/hwp+zip", "META-INF/manifest.xml": manifest, "Contents/section0.xml": "\u0001 not XML" });
     const entry = (path: string) => `<odf:file-entry full-path="${path}"><odf:encryption-data/></odf:file-entry>`;
     await checkHangulFile(await file(`<odf:manifest>${entry("Contents/section0.xml")}</odf:manifest>`));
+    await checkHangulFile(await file('<m:manifest><m:file-entry m:full-path="Contents/section0.xml"><m:encryption-data/></m:file-entry></m:manifest>'));
     for (const manifest of [
+      '<manifest><file-entry full-path="Contents/section0.xml"/><other><encryption-data/></other></manifest>',
+      '<manifest><file-entry full-path="Contents/section0.xml"><other><encryption-data/></other></file-entry></manifest>',
+      `<odf:manifest>${entry("Contents/section0.xml")}`,
       "<odf:manifest><!-- encryption-data --></odf:manifest>",
       `<odf:manifest>${entry("Contents/header.xml")}</odf:manifest>`,
     ]) {

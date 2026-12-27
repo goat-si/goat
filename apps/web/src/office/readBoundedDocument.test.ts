@@ -66,4 +66,11 @@ describe("readBoundedDocument", () => {
       readBoundedDocument("/file", new AbortController().signal, Infinity, { stallMs: 20 }),
     ).rejects.toMatchObject({ code: "document-unavailable" });
   }, 2_000);
+
+  it("does not wait for a stalled stream to confirm that it was cancelled", async () => {
+    serve(new ReadableStream({ cancel: () => new Promise(() => undefined) }));
+    await expect(
+      readBoundedDocument("/file", new AbortController().signal, 10_000, { stallMs: 20 }),
+    ).rejects.toMatchObject({ code: "document-unavailable" });
+  }, 2_000);
 });

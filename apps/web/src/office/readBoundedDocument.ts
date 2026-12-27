@@ -56,7 +56,8 @@ export async function readBoundedDocument(
       chunks.push(value);
     }
   } finally {
-    await reader.cancel().catch(() => undefined);
+    // Not awaited: a stream that stalls may never confirm it.
+    void reader.cancel().catch(() => undefined);
   }
   return new Blob(chunks).arrayBuffer();
 }
