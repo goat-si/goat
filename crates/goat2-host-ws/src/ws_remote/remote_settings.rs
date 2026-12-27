@@ -284,12 +284,11 @@ impl<'a> PeerSecretFilter<'a> {
             {
                 return false;
             }
-            if let Some(display_name) = entry.display_name.as_ref() {
-                if self.is_short_exact(display_name) {
-                    entry.display_name = None;
-                } else {
-                    entry.display_name = Some(self.redact_str(display_name));
+            for name in [&mut entry.display_name, &mut entry.account_name] {
+                if name.as_deref().is_some_and(|n| self.is_short_exact(n)) {
+                    *name = None;
                 }
+                self.redact_opt(name);
             }
             self.redact_opt(&mut entry.acp_agent_id);
             self.redact_opt(&mut entry.catalog_digest);

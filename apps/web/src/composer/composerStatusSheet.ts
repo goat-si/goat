@@ -79,6 +79,7 @@ function resolveProviderModelLabel(
     const matchedProvider = providers?.find((entry) => entry.instanceId === engineInstanceId);
     const providerLabel =
       matchedProvider?.displayName?.trim() ||
+      matchedProvider?.accountName?.trim() ||
       matchedProvider?.driver?.trim() ||
       engineInstanceId;
     if (providerLabel && engineModel) {
@@ -93,6 +94,7 @@ function resolveProviderModelLabel(
   if (fallbackProvider) {
     const providerLabel =
       fallbackProvider.displayName?.trim() ||
+      fallbackProvider.accountName?.trim() ||
       fallbackProvider.driver?.trim() ||
       fallbackProvider.instanceId;
     const fallbackModel =

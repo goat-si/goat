@@ -119,6 +119,15 @@ class Beta29MultiAccountTest {
     }
 
     @Test
+    fun theCatalogShowsTheTypedNameElseTheAutomaticOne() {
+        val automatic = provider("codex-2", "codex").put("accountName", "jun@example.com")
+        val option = catalog(provider("codex", "codex"), automatic).of("codex-2")
+        assertEquals("j•••@example.com", option.provider)
+        val typed = catalog(automatic.put("displayName", "Work")).single()
+        assertEquals("Work", typed.provider)
+    }
+
+    @Test
     fun theUsageLabelStandsInForAMissingSignInLabelAndAddressesStayMasked() {
         val labelled = provider("codex", "codex", "Codex").put("usage", JSONObject().put("accountLabel", "j•••@goat.si"))
         assertEquals("j•••@goat.si", catalog(labelled).single().providerAccountLabel)
@@ -153,8 +162,12 @@ class Beta29MultiAccountTest {
     fun namesAndColoursFollowTheDesktopRules() {
         assertEquals("Codex", providerInstanceDisplayName("codex", "codex", null))
         assertEquals("Codex 2", providerInstanceDisplayName("codex", "codex-2", "Codex"))
+        assertEquals("Max", providerInstanceDisplayName("codex", "codex-2", "Codex", "Max"))
         assertEquals("Work", providerInstanceDisplayName("codex", "codex-2", " Work "))
         assertEquals("Claude", providerInstanceDisplayName("claudeAgent", "claudeAgent", null))
+        assertEquals("j•••@example.com", providerInstanceDisplayName("codex", "codex-2", null, "jun@example.com"))
+        assertEquals("Work", providerInstanceDisplayName("codex", "codex-2", "Work", "jun@example.com"))
+        assertEquals("Codex 2", providerInstanceDisplayName("codex", "codex-2", null, null))
         assertEquals("#aB12cd", normalizeProviderAccent(" #aB12cd "))
         listOf(null, "", "red", "#fff", "#12345G").forEach { assertNull(normalizeProviderAccent(it)) }
     }

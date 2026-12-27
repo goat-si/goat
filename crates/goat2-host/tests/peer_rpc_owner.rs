@@ -72,6 +72,7 @@ fn a_peer_settings_command_fits_a_small_thread_stack() {
             let frame = ClientFrame::SetProviderInstance {
                 req_id: "p1".into(),
                 client_request_id: "p1".into(),
+                create_only: false,
                 machine: None,
                 instance_id: ProviderInstanceId::new("codex-peer"),
                 driver: "codex".into(),

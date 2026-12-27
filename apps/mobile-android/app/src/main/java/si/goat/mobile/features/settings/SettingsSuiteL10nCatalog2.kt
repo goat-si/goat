@@ -473,6 +473,7 @@ internal val SETTINGS_TEXT_CATALOG_2: Map<String, Int> = hashMapOf(
     // The account sheet of the model picker.
     "Add another account" to R.string.b29_account_add_another,
     "Edit account" to R.string.b29_account_edit,
+    "Name is optional. The account name appears after sign-in." to R.string.b29_account_name_after_signin,
     "Automatic color" to R.string.b29_account_automatic_color,
     "The color is kept on this phone." to R.string.b29_account_color_on_phone,
     "Another account already has this name." to R.string.b29_account_name_taken,

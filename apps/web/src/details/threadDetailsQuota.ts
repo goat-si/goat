@@ -125,9 +125,9 @@ export function resolveThreadDetailsQuota(input: {
 
   const sameDriverCount = entries.filter((item) => item.driver === entry.driver).length;
   const showAccount = sameDriverCount > 1 || entry.instanceId !== entry.driver;
-  // Privacy-safe account label: displayName -> host-masked usage.accountLabel -> instanceId (never raw email).
+  // Privacy-safe account label: the chosen name, host-masked account name, usage label, then instance id.
   const accountLabel = showAccount
-    ? (nonBlank(entry.displayName) ?? nonBlank(entry.usage.accountLabel) ?? entry.instanceId)
+    ? (nonBlank(entry.displayName) ?? nonBlank(entry.accountName) ?? nonBlank(entry.usage.accountLabel) ?? entry.instanceId)
     : null;
   const shown = resolved.kind === "pool" ? resolved.windows : resolved.limits.windows;
   return { windows, summary: summaryOf(entry.driver, shown, windows), accountLabel };

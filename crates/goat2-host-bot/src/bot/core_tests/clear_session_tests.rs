@@ -81,6 +81,7 @@ async fn open_host(data_dir: &Path) -> (Host, Arc<FakeEngine>) {
         display_name: Some("Codex Account 2".into()),
         config: Default::default(),
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     })
     .await

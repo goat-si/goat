@@ -3506,6 +3506,7 @@ mod first_run_tests {
             display_name: None,
             config: Default::default(),
             environment: Vec::new(),
+            create_only: false,
             machine: None,
         })
         .await
@@ -3575,6 +3576,7 @@ mod first_run_tests {
                 window.map(str::to_owned),
             )])),
             environment: Vec::new(),
+            create_only: false,
             machine: None,
         };
         host.command(save("set", Some("400000"))).await.unwrap();

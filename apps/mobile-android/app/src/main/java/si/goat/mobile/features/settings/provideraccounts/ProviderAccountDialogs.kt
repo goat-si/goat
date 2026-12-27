@@ -41,7 +41,7 @@ internal fun ProviderAccountDialogs(state: ProviderAccountsUiState, controller: 
 private fun ProviderAccountEditorDialog(editor: ProviderAccountEditor, controller: ProviderAccountsController) {
     val colors = GoatTheme.colors
     val adding = editor.record == null
-    val canSave = !editor.saving && (!adding || editor.name.isNotBlank())
+    val canSave = !editor.saving
     // The first account shows a dot only beside others, and a colour set on the computer wins over one picked here.
     val offersColor = adding || (editor.record?.wireAccentColor == null && (editor.record?.hasSiblings == true || editor.record?.isAccountRemovable == true))
     AlertDialog(
@@ -61,6 +61,7 @@ private fun ProviderAccountEditorDialog(editor: ProviderAccountEditor, controlle
                     value = editor.name,
                     onValueChange = controller::changeName,
                     label = { Text(localizedSettingsText("Name")) },
+                    placeholder = editor.record?.accountName?.let { name -> { Text(name) } },
                     enabled = !editor.saving,
                     singleLine = true,
                     isError = editor.error != null,
@@ -68,6 +69,9 @@ private fun ProviderAccountEditorDialog(editor: ProviderAccountEditor, controlle
                     keyboardActions = KeyboardActions(onDone = { if (canSave) controller.save() }),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (adding) {
+                    Text(localizedSettingsText("Name is optional. The account name appears after sign-in."), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                }
                 if (offersColor) {
                     Text(stringResource(R.string.bot_profile_color), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
                     FlowRow(modifier = Modifier.selectableGroup()) {

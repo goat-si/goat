@@ -12,9 +12,6 @@ private var expiredSignIn: GoatCoreError {
 private var providerAccountsDesktopOnly: GoatCoreError {
     .rpcFailure(message: ProviderAccountL10n.text("Provider accounts can only be changed from GOAT on desktop.", "공급자 계정은 데스크톱의 GOAT에서만 변경할 수 있습니다."))
 }
-private var providerAccountExists: GoatCoreError {
-    .rpcFailure(message: ProviderAccountL10n.text("An account with this name already exists. Choose another name.", "같은 이름의 계정이 이미 있습니다. 다른 이름을 선택하세요."))
-}
 private var defaultAccountStays: GoatCoreError {
     .rpcFailure(message: ProviderAccountL10n.text("The built-in account cannot be removed.", "기본 계정은 제거할 수 없습니다."))
 }
@@ -75,7 +72,7 @@ private struct ProviderEntry: Decodable {
     }
     struct Manifest: Decodable { let catalogFreshness: String? }
     let instanceId, driver: String
-    let displayName, authSourceInstanceId, acpAgentId: String?
+    let displayName, accountName, authSourceInstanceId, acpAgentId: String?
     let enabled: Bool
     let setup: Setup?
     let probe: Probe
@@ -100,7 +97,7 @@ private struct ProviderEntry: Decodable {
             authStatus: probe.auth.status, authType: probe.auth.type, email: probe.auth.email,
             canLogout: allowAuth ? probe.auth.canLogout : false, canAuthenticate: allowAuth ? setup?.canAuthenticate : false,
             documentationURL: setup?.documentationUrl, modelRoute: nil,
-            status: probe.status, freshness: freshness, authSourceInstanceID: authSourceInstanceId,
+            status: probe.status, freshness: freshness, authSourceInstanceID: authSourceInstanceId, accountName: accountName,
             accentColor: accent, hasHostAccent: hostAccent != nil, configuredKeys: configuredKeys)
     }
 
@@ -156,8 +153,9 @@ private struct ProviderEntry: Decodable {
         default: probe.auth.status.lowercased() == "unauthenticated" ? .reauth : (!windows.isEmpty ? (isBlocked ? .blocked : .ready) : .unknown)
         }
         let accountID = wire.accountKey?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil ?? instanceId
-        let name = displayName?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil
-            ?? SettingsProviderAccountsSelection.label(driver: driver, instanceID: nil) ?? instanceId
+        let name = SettingsProviderAccountsSelection.displayName(
+            driver: driver, instanceID: instanceId, displayName: displayName, accountName: accountName, modelRoute: nil
+        )
         let email = wire.accountLabel?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil
             ?? probe.auth.email?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyOrNil
         let resetCredits = wire.resetCredits.map { UsageResetCredits(availableCount: max(0, $0.availableCount), expiresIn: $0.expiresIn, canManage: false) }
@@ -538,17 +536,20 @@ extension LiveGoatCoreClient {
         let before = try providerSnapshot(environmentID)
         guard before.environment.canManageProviders, before.environment.canMutateProviderInstance else { throw providerAccountsDesktopOnly }
         let method: String, params: [String: Any]
+        let clientRequestID: String
         let isApplied: (ProviderSnapshot) -> Bool
         switch mutation {
-        case let .create(id, instance):
-            // The host would overwrite an account with the same id, and refuses one that differs only in case.
-            guard !before.entries.contains(where: { $0.instanceId.caseInsensitiveCompare(id) == .orderedSame }) else { throw providerAccountExists }
+        case let .create(id, instance, requestID):
+            clientRequestID = requestID
             let fields = Self.fields(instance)
             guard let driver = Self.text(fields["driver"]), ProviderAccountIdentity.supportsSeparateAccounts(driver) else { throw providerUnavailable }
             method = "set_provider_instance"
-            params = Self.instanceParams(id: id, driver: driver, enabled: true, acpAgentID: nil, fields: fields)
+            var createParams = Self.instanceParams(id: id, driver: driver, enabled: true, acpAgentID: nil, fields: fields)
+            createParams["createOnly"] = true
+            params = createParams
             isApplied = { $0.entries.contains { $0.instanceId == id } }
         case let .upsert(id, instance, _):
+            clientRequestID = UUID().uuidString
             // Everything the form does not show comes from the newest entry: the frame replaces the whole account.
             let entry = try before.entry(id), fields = Self.fields(instance), name = Self.text(fields["displayName"])
             guard Self.text(fields["driver"]) == entry.driver else { throw providerUnavailable }
@@ -556,14 +557,20 @@ extension LiveGoatCoreClient {
             params = Self.instanceParams(id: id, driver: entry.driver, enabled: entry.enabled, acpAgentID: entry.acpAgentId, fields: fields)
             isApplied = { snapshot in snapshot.entries.contains { $0.instanceId == id && $0.displayName == name } }
         case let .remove(id):
+            clientRequestID = UUID().uuidString
             let entry = try before.entry(id)
             guard SettingsProviderAccountPlan.canRemove(instanceID: id, driver: entry.driver) else { throw defaultAccountStays }
             method = "delete_provider_instance"
             params = ["instanceId": id]
             isApplied = { !$0.entries.contains { $0.instanceId == id } }
         }
-        _ = try await performCanonicalRPC(environmentID: environmentID, method: method, paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
-            clientRequestID: UUID().uuidString, expectedSocketID: before.socketID)
+        if case .create = mutation {
+            _ = try await performCanonicalRPCWithStructuredError(environmentID: environmentID, method: method,
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params), clientRequestID: clientRequestID, expectedSocketID: before.socketID)
+        } else {
+            _ = try await performCanonicalRPC(environmentID: environmentID, method: method,
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params), clientRequestID: clientRequestID, expectedSocketID: before.socketID)
+        }
         if case let .remove(id) = mutation { frames.catalog.accents.forget(environmentID: environmentID, instanceID: id) }
         // The computer has made the change. A slow list or a lost connection must not look like a failure: the page watches both.
         for _ in 0..<50 {

@@ -63,6 +63,7 @@ async fn raw_peer_settings_redacts_mcp_servers_long_short_and_approval_secrets()
         ClientFrame::SetProviderInstance {
             req_id: "s1".into(),
             client_request_id: "s1".into(),
+            create_only: false,
             machine: None,
             instance_id: ProviderInstanceId::new("codex-sec"),
             driver: "codex".into(),
@@ -203,6 +204,7 @@ async fn peer_patch_provider_atomic_interleaving_preserves_concurrent_rename_ena
         ClientFrame::SetProviderInstance {
             req_id: "seed-1".into(),
             client_request_id: "seed-1".into(),
+            create_only: false,
             machine: None,
             instance_id: ProviderInstanceId::new("codex-race"),
             driver: "codex".into(),
@@ -365,6 +367,7 @@ async fn peer_patch_provider_durable_idempotency_survives_restart_lru_eviction_a
         ClientFrame::SetProviderInstance {
             req_id: "seed-dur".into(),
             client_request_id: "seed-dur".into(),
+            create_only: false,
             machine: None,
             instance_id: ProviderInstanceId::new("codex-dur"),
             driver: "codex".into(),
@@ -614,6 +617,7 @@ async fn peer_mcp_patch_keeps_hidden_keys_sends_no_text_and_replays_by_request_k
         ClientFrame::SetProviderInstance {
             req_id: "s1".into(),
             client_request_id: "s1".into(),
+            create_only: false,
             machine: None,
             instance_id: ProviderInstanceId::new("codex-sec"),
             driver: "codex".into(),
@@ -756,6 +760,7 @@ async fn peer_mcp_upsert_keeps_what_the_sender_saw_redacted_and_echoes_no_secret
         ClientFrame::SetProviderInstance {
             req_id: "s1".into(),
             client_request_id: "s1".into(),
+            create_only: false,
             machine: None,
             instance_id: ProviderInstanceId::new("codex-sec"),
             driver: "codex".into(),
@@ -894,6 +899,7 @@ async fn peer_storage_cleanup_snapshot_filters_target_secrets_and_fails_closed_o
         ClientFrame::SetProviderInstance {
             req_id: "s1".into(),
             client_request_id: "s1".into(),
+            create_only: false,
             machine: None,
             instance_id: ProviderInstanceId::new("codex-sec"),
             driver: "codex".into(),
@@ -1098,6 +1104,7 @@ async fn peer_providers_redact_plan_mode_reason_plan_tier_and_catalog_time() {
         ClientFrame::SetProviderInstance {
             req_id: "s1".into(),
             client_request_id: "s1".into(),
+            create_only: false,
             machine: None,
             instance_id: ProviderInstanceId::new("codex-sec"),
             driver: "codex".into(),

@@ -83,7 +83,9 @@ function AccountCard({ e, accounts, view, position, current, now, busy, actions 
   const account = parts.account ?? t("providers.detail.accountN", { count: position });
   const auth = e.probe.auth;
   const signedIn = auth.status === "authenticated";
-  const who = signedIn ? [auth.email ? maskEmail(auth.email) : null, auth.label].filter(Boolean).join(" · ") : "";
+  const maskedEmail = auth.email ? maskEmail(auth.email) : null;
+  const namedByAddress = Boolean((maskedEmail && account.includes(maskedEmail)) || (e.accountName && account === e.accountName && e.accountName.includes("@")));
+  const who = signedIn ? [maskedEmail, auth.label].filter((item) => item && !account.includes(item)).join(" · ") : "";
   const paused = isPaused(e, view);
   const status = accountStatus(t, e, view, now);
   const isDefault = position === 1 && e.enabled;
@@ -95,8 +97,8 @@ function AccountCard({ e, accounts, view, position, current, now, busy, actions 
       <div data-account-head="">
         <Logo icon={iconOf(e)} size={20} accountIndex={position} />
         {renaming ? (
-          <RenameForm name={parts.account ?? ""} label={t("providers.account.nameLabel")} save={t("providers.action.save")} busy={busy}
-            onSave={(name) => { stopRenaming(); if (name !== parts.account) actions.onRename(e.instanceId, name); }} onCancel={stopRenaming} />
+          <RenameForm name={e.displayName ?? ""} placeholder={e.accountName ?? ""} label={t("providers.account.nameLabel")} save={t("providers.action.save")} busy={busy}
+            onSave={(name) => { stopRenaming(); if (name !== (e.displayName ?? "")) actions.onRename(e.instanceId, name); }} onCancel={stopRenaming} />
         ) : (
           <>
             <span data-account-number="" aria-hidden="true">#{position}</span>
@@ -140,14 +142,14 @@ function AccountCard({ e, accounts, view, position, current, now, busy, actions 
         <Button disabled={busy} onClick={() => actions.onPause(e.instanceId, !paused)} label={t(paused ? "providers.account.resumeAria" : "providers.account.pauseAria", { account })}>
           {t(paused ? "providers.account.resume" : "providers.account.pause")}
         </Button>
-        {signedIn && auth.canLogout ? <Button disabled={busy} onClick={() => actions.onSignOut(e.instanceId)}>{t("providers.account.signOutOnly", { account })}</Button> : null}
+        {signedIn && auth.canLogout ? <Button disabled={busy} label={t("providers.account.signOutOnly", { account })} onClick={() => actions.onSignOut(e.instanceId)}>{namedByAddress ? t("providers.auth.signOut") : t("providers.account.signOutOnly", { account })}</Button> : null}
       </div>
     </li>
   );
 }
 
-function RenameForm({ name, label, save, busy, onSave, onCancel }: {
-  readonly name: string; readonly label: string; readonly save: string; readonly busy: boolean;
+function RenameForm({ name, placeholder, label, save, busy, onSave, onCancel }: {
+  readonly name: string; readonly placeholder: string; readonly label: string; readonly save: string; readonly busy: boolean;
   readonly onSave: (name: string) => void; readonly onCancel: () => void;
 }) {
   const [draft, setDraft] = useState(name);
@@ -162,10 +164,10 @@ function RenameForm({ name, label, save, busy, onSave, onCancel }: {
   });
   const trimmed = draft.trim();
   return (
-    <form {...imeForm} data-account-rename="" onSubmit={(event) => { event.preventDefault(); if (trimmed && !busy) onSave(trimmed); }}>
-      <input aria-label={label} value={draft} maxLength={60} autoComplete="off" onChange={(event) => setDraft(event.currentTarget.value)}
+    <form {...imeForm} data-account-rename="" onSubmit={(event) => { event.preventDefault(); if (!busy) onSave(trimmed); }}>
+      <input aria-label={label} value={draft} placeholder={placeholder} maxLength={60} autoComplete="off" onChange={(event) => setDraft(event.currentTarget.value)}
         ref={(node) => { if (node && !focused.current) { focused.current = true; node.focus(); node.select(); } }} />
-      <button type="submit" disabled={!trimmed || busy}>{save}</button>
+      <button type="submit" disabled={busy}>{save}</button>
     </form>
   );
 }

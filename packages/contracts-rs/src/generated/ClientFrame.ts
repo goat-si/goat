@@ -1124,6 +1124,11 @@ config?: ProviderConfigPatch,
  */
 environment?: Array<ProviderEnvironmentPatch>,
 /**
+ * Only add a new instance: refused with `conflict` / `instance_exists` when the id is taken in any letter
+ * case, where the frame would otherwise change that instance. A host without this field changes it.
+ */
+createOnly?: boolean,
+/**
  * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
  */
 machine?: MachineRef, } | { "type": "delete_provider_instance", reqId: string, clientRequestId: string, instanceId: ProviderInstanceId,

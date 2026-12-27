@@ -141,7 +141,7 @@ function providerLookup(providers: ReadonlyArray<ServerProviderEntry> | null): R
     const driver = ProviderDriverKind.make(provider.driver);
     const instanceId = ProviderInstanceId.make(provider.instanceId);
     byId.set(provider.instanceId, {
-      label: resolveProviderInstanceDisplayName({ instanceId, driver, displayName: provider.displayName }),
+      label: resolveProviderInstanceDisplayName({ instanceId, driver, displayName: provider.displayName, accountName: provider.accountName }),
       driver,
     });
   }

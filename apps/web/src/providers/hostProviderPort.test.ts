@@ -19,6 +19,16 @@ const setup = (opts: { providers?: boolean; connect?: "open" | "never" } = {}) =
 const LOCAL_KINDS = ["codex", "claudeAgent", "grok", "fx", "antigravity", "acpRegistry", "opencode", "cursor", "muse", "pi", "omo"];
 
 describe("hostProviderPort + fake host", () => {
+  it("creates only once per request and refuses another window without overwriting", async () => {
+    const { port, fake, providers } = setup();
+    await tick(5);
+    const first = { instanceId: "codex-3", driver: "codex", enabled: true, displayName: "First", createOnly: true, clientRequestId: "first-create" };
+    await port.call("goat2.setProviderInstance", first);
+    await port.call("goat2.setProviderInstance", first);
+    await expect(port.call("goat2.setProviderInstance", { ...first, instanceId: "CODEX-3", displayName: "Second", clientRequestId: "second-create" })).rejects.toMatchObject({ reason: "instance_exists" });
+    expect(providers.entries.filter((e) => e.instanceId.toLowerCase() === "codex-3")).toMatchObject([{ displayName: "First" }]);
+    expect(fake.received.filter((f) => f.type === "set_provider_instance").slice(-3)).toMatchObject([{ clientRequestId: "first-create", createOnly: true }, { clientRequestId: "first-create", createOnly: true }, { clientRequestId: "second-create", createOnly: true }]);
+  });
   it("forwards cwd and instance when refreshing a workspace", async () => {
     const { port, fake } = setup();
     await tick(5);

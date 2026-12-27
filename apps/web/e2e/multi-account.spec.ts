@@ -127,8 +127,8 @@ for (const scheme of ["light", "dark"] as const) {
 
     await main.getByRole("button", { name: "Add another account" }).click();
     const add = page.getByRole("dialog", { name: "Add a Codex account" });
-    await expect(add.getByLabel("Account name")).toBeFocused();
-    await add.getByLabel("Account name").fill("Side");
+    await expect(add.getByLabel("Account name (optional)")).toBeFocused();
+    await add.getByLabel("Account name (optional)").fill("Side");
     await page.screenshot({ path: SHOTS + "/add-name-" + scheme + ".png" });
     await page.keyboard.press("Enter");
     const signIn = page.getByRole("dialog", { name: "Sign in to Side" });
@@ -171,6 +171,46 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(chip.locator("[data-provider-account-index]")).toHaveAttribute("data-provider-account-index", "2");
     await expect(bar).toHaveCount(0);
     expect(await sent(page, "update_settings")).toEqual([]);
+  });
+}
+
+for (const scheme of ["light", "dark"] as const) for (const width of [1440, 390]) {
+  test(`unnamed account sign-in and rename (${scheme}, ${width})`, async ({ page }) => {
+    await open(page, "1PBB-2", scheme);
+    await page.setViewportSize({ width, height: 900 });
+    await page.evaluate(() => { window.open = () => null; });
+    const main = page.locator("[data-providers-main]");
+    await main.getByRole("button", { name: "Add another account" }).click();
+    const add = page.getByRole("dialog", { name: "Add a Codex account" });
+    await add.screenshot({ path: `${SHOTS}/add-dialog-${scheme}-${width}.png` });
+    await add.getByLabel("Account name (optional)").press("Enter");
+    await expect(page.getByRole("dialog", { name: "Sign in to Codex" })).toBeVisible();
+    expect((await sent(page, "set_provider_instance")).at(-1)).not.toHaveProperty("displayName");
+    await page.evaluate(() => (window as unknown as Win).__goat2FakeProviders.completeAuth("codex-3", "alice@example.com"));
+    await page.getByRole("dialog", { name: "a•••@example.com is ready" }).getByRole("button", { name: "Done" }).click();
+    const card = main.locator('[data-account-card="codex-3"]');
+    await expect(card.locator("[data-account-name]")).toHaveText("a•••@example.com");
+    await card.getByRole("button", { name: "Rename a•••@example.com" }).click();
+    await expect(card.locator("input")).toHaveValue("");
+    await card.locator("input").fill("Work 2");
+    await card.getByRole("button", { name: "Save" }).click();
+    await expect(card.locator("[data-account-name]")).toHaveText("Work 2");
+    await card.getByRole("button", { name: "Rename Work 2" }).click();
+    await card.locator("input").fill("");
+    await card.getByRole("button", { name: "Save" }).click();
+    await expect(card.locator("[data-account-name]")).toHaveText("a•••@example.com");
+    await main.screenshot({ path: `${SHOTS}/account-cards-${scheme}-${width}.png` });
+    await page.getByRole("button", { name: "Threads", exact: true }).click();
+    await page.mouse.move(5, 5);
+    const chip = page.getByRole("button", { name: /^New thread model:/ });
+    await chip.click();
+    const picker = page.locator("[data-model-chip-popup]");
+    await picker.locator('[data-rail-provider="codex"]').click();
+    await picker.locator("[data-account-pill]").click();
+    await expect(picker.locator('[data-account-menu-row="codex-3"]')).toContainText("a•••@example.com");
+    await picker.screenshot({ path: `${SHOTS}/picker-dropdown-${scheme}-${width}.png` });
+    await picker.locator('[data-account-menu-row="codex-3"] [data-choice-row]').click();
+    await expect(chip).toHaveAccessibleName(/a•••@example.com/);
   });
 }
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { readFileSync, chmodSync, copyFileSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -729,4 +729,10 @@ describe("bundled Node helpers and the RunAsNode fuse", () => {
   it("no Node helper ships (forge Step 6B and Node Exit EH-2 retired both)", () => {
     assert.deepEqual(BUNDLED_NODE_HELPERS, []);
   });
+});
+
+it("stamps the macOS main bundle with boolean downgrade prevention before packing", () => {
+  const build = readFileSync(new URL("./build-dev-app.sh", import.meta.url), "utf8");
+  const metadata = build.slice(build.indexOf('INFO="$APP/Contents/Info.plist"'), build.indexOf('echo "==> packing Resources/app.asar'));
+  assert.match(metadata, /^plutil -replace ElectronSquirrelPreventDowngrades -bool true "\$INFO"$/mu);
 });

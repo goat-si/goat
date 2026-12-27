@@ -2597,6 +2597,13 @@
       ],
       "description": "Whether this account can take work and, if not, why and until when. Absent while the account is open\nwith nothing to say, on an older host, and before the first check."
     },
+    "accountName": {
+      "description": "What to call the account while the person gave it no name (`displayName` always wins): its masked\naddress (`b•••@example.com`), else its organization or plan. The host reads it from the account's own\nsign-in and never stores it, so a client must not send it back as `displayName`. Absent while the\naccount is signed out, when its provider has only one account, for registry agents and on older hosts.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "acpAgentId": {
       "type": [
         "string",

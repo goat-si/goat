@@ -32,7 +32,9 @@ pub fn handles(path: &str) -> bool {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProviderAddArgs {
-    pub instance_id: String,
+    /// None: the next free id of the driver (codex-2, codex-3 and so on).
+    #[serde(default)]
+    pub instance_id: Option<String>,
     pub driver: String,
     #[serde(default)]
     pub display_name: Option<String>,

@@ -71,10 +71,10 @@ export function providerState(e: ServerProviderEntry): ProviderState {
   return { dot: "grey", word: webT("providers.state.unknown"), need: "unknown", busy: null };
 }
 
-/** "Codex", or "Codex" with the account label the person gave it ("Personal"); registry agents use their name. */
+/** "Codex", with the chosen or automatic account label; registry agents use their name. */
 export function titleParts(e: ServerProviderEntry): { name: string; account: string | null } {
   if (e.driver === "acpRegistry") return { name: e.displayName ?? e.acpAgentId ?? e.instanceId, account: null };
-  return { name: driverLabel(e.driver), account: e.displayName ?? null };
+  return { name: driverLabel(e.driver), account: e.displayName || e.accountName || null };
 }
 export const title = (e: ServerProviderEntry) => { const t = titleParts(e); return t.account ? `${t.name} \u00b7 ${t.account}` : t.name; };
 
@@ -141,7 +141,7 @@ export function isAdded(e: ServerProviderEntry, keptOff: ReadonlyArray<string>, 
   if (isUnserved(e)) return false;
   // Removed from the list here (no delete command on the wire): switched off and hidden until it is added again.
   if (!e.enabled && hidden.includes(e.instanceId)) return false;
-  return e.enabled || e.acpAgentId !== undefined || e.displayName !== undefined || keptOff.includes(e.instanceId);
+  return e.enabled || e.acpAgentId !== undefined || e.displayName !== undefined || (e.driver !== "acpRegistry" && e.instanceId.toLowerCase() !== e.driver.toLowerCase()) || keptOff.includes(e.instanceId);
 }
 
 /** Sidebar order of board 1PBB-2. */
@@ -174,7 +174,7 @@ export function moveProvider(ids: ReadonlyArray<string>, id: string, toIndex: nu
 
 export function matches(e: ServerProviderEntry, query: string): boolean {
   const q = query.trim().toLowerCase();
-  return !q || [title(e), e.driver, e.probe.auth.label ?? "", e.probe.auth.email ?? ""].some((s) => s.toLowerCase().includes(q));
+  return !q || [title(e), e.accountName ?? "", e.driver, e.probe.auth.label ?? "", e.probe.auth.email ?? ""].some((s) => s.toLowerCase().includes(q));
 }
 
 // ---------------------------------------------------------------- catalog (board 1QAN-2)
@@ -350,6 +350,6 @@ export function customAcpInstanceId(
 
 /** The next free instance id for another account of a driver: codex-2, codex-3, ... */
 export function nextInstanceId(entries: ReadonlyArray<ServerProviderEntry>, driver: string, held: (id: string) => boolean = () => false): string {
-  for (let n = 2; ; n++) if (!entries.some((e) => e.instanceId === `${driver}-${n}`) && !held(`${driver}-${n}`)) return `${driver}-${n}`;
+  for (let n = 2; ; n++) if (!entries.some((e) => e.instanceId.toLowerCase() === `${driver}-${n}`.toLowerCase()) && !held(`${driver}-${n}`)) return `${driver}-${n}`;
 }
 

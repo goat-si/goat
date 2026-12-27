@@ -871,7 +871,7 @@ export function captureRedactionPage(
       }
       return {
         fields: fields.map((element, index) => describeField(element, index, fieldValues[index] ?? "", fieldHiddenEmpty[index] === true)),
-        texts: collected, used, overflow, origin: globalThis.origin,
+        texts: collected, used, overflow, origin: globalThis.origin, ...(notes?.sharesOpaqueOrigin() ? { sharesOpaqueOrigin: true } : {}),
       };
     },
     apply: (decision: FrameDecision, remask = false): boolean => {
