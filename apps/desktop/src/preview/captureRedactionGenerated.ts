@@ -39,16 +39,19 @@ export type GeneratedTextReader = (page: GeneratedTextPage) => GeneratedText;
 export const captureRedactionGenerated: GeneratedTextReader = function captureRedactionGenerated(page) {
   const PARTS = ["::before", "::after"] as const;
   /** Elements read at once when something changed: a recording reads the whole page again four times a second. */
-  const MAX_AT_ONCE = 500, MAX_CHANGED_CHARS = 256 * 1024, MAX_KNOWN = 64;
+  const MAX_AT_ONCE = 500, MAX_CHANGED_CHARS = 256 * 1024, MAX_KNOWN = 64, MAX_RUN_CHARS = 4 * 1024 * 1024;
   interface Item { readonly text: string; readonly leadingSep?: string; readonly maskedByCss?: boolean; readonly node: Text | Element }
-  interface Entry { readonly key: string; readonly own: string[]; readonly run: Item[] }
+  /** key: the number of the run's text, the same for every element in that run. size: its length. */
+  interface Entry { readonly key: number; readonly size: number; readonly own: string[]; readonly run: Item[] }
   let entries = new Map<Element, Entry>();
+  const runKeys = new Map<string, number>();
+  let lastKey = 0, runChars = 0;
   const masked = new Set<Element>();
   /** The runs of an element main has let through. Text that is animated comes back to them. */
-  let shown = new WeakMap<Element, Set<string>>(), declined = new WeakMap<Element, string>();
+  let shown = new WeakMap<Element, Set<number>>(), declined = new WeakMap<Element, number>();
   let decided = false, maskAll = false, used = 0, group = 0;
-  const changed: Array<Omit<CollectedText, "index">> = [], noted = new Set<string>();
-  let offered: Array<{ readonly host: Element; readonly key: string }> = [], offeredFrom = 0;
+  const changed: Array<Omit<CollectedText, "index">> = [], noted = new Set<number>();
+  let offered: Array<{ readonly host: Element; readonly key: number }> = [], offeredFrom = 0;
 
   const px = (value: string): number => parseFloat(value) || 0;
   const isSet = (value: string | undefined): value is string => value !== undefined && value !== "" && value !== "none" && value !== "normal";
@@ -56,12 +59,12 @@ export const captureRedactionGenerated: GeneratedTextReader = function captureRe
     node.parentElement ?? (node.parentNode instanceof ShadowRoot ? node.parentNode.host : null);
   /** The strings of a computed content value. Pictures, counters and the alternative text after a slash are left out. */
   const stringsOf = (content: string): string => {
-    let text = "";
+    const parts: string[] = [];
     for (const [whole, string] of content.matchAll(/url\("(?:[^"\\]|\\[\s\S])*"\)|"((?:[^"\\]|\\[\s\S])*)"|\//g)) {
       if (whole === "/") break;
-      text += (string ?? "").replace(/\\([0-9a-f]{1,6})\s?|\\([\s\S])/gi, (_all, hex?: string, plain?: string) => (hex ? String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff)) : plain ?? ""));
+      parts.push((string ?? "").replace(/\\([0-9a-f]{1,6})\s?|\\([\s\S])/gi, (_all, hex?: string, plain?: string) => (hex ? String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff)) : plain ?? "")));
     }
-    return text;
+    return parts.join("");
   };
   /** An element with display: contents has no box of its own. */
   const boxOf = (host: Element): Element => {
@@ -119,8 +122,20 @@ export const captureRedactionGenerated: GeneratedTextReader = function captureRe
     visit(scope);
     return run;
   };
+  /** Counts on when the texts are forgotten: a run is then taken for a new one. */
+  const keyOf = (run: Item[]): { readonly key: number; readonly size: number } => {
+    const text = JSON.stringify(run.map((item) => [item.leadingSep, item.text, item.maskedByCss]));
+    let key = runKeys.get(text);
+    if (key === undefined) {
+      runChars += text.length;
+      if (runChars > MAX_RUN_CHARS) { runKeys.clear(); runChars = text.length; }
+      key = lastKey += 1;
+      runKeys.set(text, key);
+    }
+    return { key, size: text.length };
+  };
   const read = (elements: Iterable<Element>): Map<Element, Entry> => {
-    const found = new Map<Element, Entry>(), runs = new Map<Node, { readonly run: Item[]; readonly key: string }>();
+    const found = new Map<Element, Entry>(), runs = new Map<Node, Omit<Entry, "own">>();
     for (const host of elements) {
       const own = partsOf(host);
       if (own.length === 0) continue;
@@ -128,10 +143,10 @@ export const captureRedactionGenerated: GeneratedTextReader = function captureRe
       let known = runs.get(scope);
       if (!known) {
         const run = runOf(scope);
-        known = { run, key: JSON.stringify(run.map((item) => [item.leadingSep, item.text, item.maskedByCss])) };
+        known = { run, ...keyOf(run) };
         runs.set(scope, known);
       }
-      found.set(host, { own: own.map((item) => item.text), run: known.run, key: own.map((item) => item.text).join("\u0000") + "\u0001" + known.key });
+      found.set(host, { ...known, own: own.map((item) => item.text) });
     }
     return found;
   };
@@ -151,16 +166,16 @@ export const captureRedactionGenerated: GeneratedTextReader = function captureRe
     }
     return found;
   };
-  const letThrough = (host: Element, key: string): void => {
-    const known = shown.get(host) ?? new Set<string>();
+  const letThrough = (host: Element, key: number): void => {
+    const known = shown.get(host) ?? new Set<number>();
     if (known.size >= MAX_KNOWN) known.clear();
     shown.set(host, known.add(key));
     masked.delete(host);
   };
   const withoutNode = ({ node: _node, ...item }: Item): Omit<Item, "node"> => item;
-  const note = (host: Element, { key, run }: Entry): boolean => {
+  const note = (host: Element, { key, size, run }: Entry): boolean => {
     if (!noted.has(key)) {
-      used += key.length;
+      used += size;
       if (used > MAX_CHANGED_CHARS) return false;
       noted.add(key);
       group -= 1;
@@ -309,7 +324,7 @@ export const captureRedactionGenerated: GeneratedTextReader = function captureRe
       for (const host of masked) {
         const entry = entries.get(host);
         if (maskAll || !entry || declined.get(host) === entry.key) continue;
-        size += entry.key.length;
+        size += entry.size;
         if (size > budget) break;
         const groupTexts = entry.run.map(({ text, leadingSep, node }) => ({ text, ...(leadingSep ? { leadingSep } : {}), ...(node === host ? { own: true } : {}) }));
         found.push({
