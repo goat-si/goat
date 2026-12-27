@@ -2,9 +2,10 @@
 //! tabNavActions.ts): open, navigate, history, reload, status, list_tabs, select_tab, claim, keep.
 
 use super::browser::Browser;
+use super::ops::race_with_dialog;
 use super::outcome::{dispatched_ok, lost_channel, navigation_failed, ok_value, refused};
 use super::redact::{redact_observed_with, redact_url_with};
-use super::tab::{Controller, OpError, TabEntry, TabHandle};
+use super::tab::{Controller, LoadWait, OpError, TabEntry, TabHandle};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
@@ -15,6 +16,10 @@ const NAV_REPLY_RESERVE: std::time::Duration = std::time::Duration::from_millis(
 /// What a navigation ended as.
 enum Nav {
     Done,
+    /// A dialog that waits for an answer holds the page. landed: the new document is there already.
+    Dialog {
+        landed: bool,
+    },
     Blocked,
     /// The browser named the error that kept the page from loading.
     Failed,
@@ -38,7 +43,7 @@ async fn navigate_to(handle: &TabHandle, url: &str) -> Nav {
         None
     };
     let nav = drive_navigation(handle, url).await;
-    if matches!(nav, Nav::Done)
+    if matches!(nav, Nav::Done | Nav::Dialog { landed: true })
         && let Some(grant) = grant
     {
         grant.commit();
@@ -50,7 +55,7 @@ async fn drive_navigation(handle: &TabHandle, url: &str) -> Nav {
     let Some(before) = handle.with_tab(|t| {
         t.load_fired = false;
         t.nav_phase = "loading";
-        t.url.clone()
+        t.loader_id.clone()
     }) else {
         return Nav::Lost;
     };
@@ -58,11 +63,10 @@ async fn drive_navigation(handle: &TabHandle, url: &str) -> Nav {
         .deadline
         .checked_sub(NAV_REPLY_RESERVE)
         .unwrap_or(handle.deadline);
-    let started = match handle
-        .cdp_until("Page.navigate", json!({"url": url}), settle_by)
-        .await
-    {
-        Ok(started) => started,
+    let sent = handle.cdp_until("Page.navigate", json!({"url": url}), settle_by);
+    let started = match race_with_dialog(handle, sent).await {
+        Ok(Some(started)) => started,
+        Ok(None) => return held_by_dialog(handle, &before),
         Err(OpError::Expired) => {
             stop_pending(handle).await;
             return Nav::Lost;
@@ -88,13 +92,14 @@ async fn drive_navigation(handle: &TabHandle, url: &str) -> Nav {
         });
         return Nav::Done;
     }
-    let _ = before;
     let loader = started
         .get("loaderId")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    if handle.wait_loaded_until(settle_by).await {
-        return Nav::Done;
+    match handle.wait_loaded_until(settle_by).await {
+        LoadWait::Loaded => return Nav::Done,
+        LoadWait::Dialog => return held_by_dialog(handle, &before),
+        LoadWait::Over => {}
     }
     match handle.with_tab(|t| t.loader_id.is_some() && t.loader_id == loader) {
         Some(true) => Nav::Done,
@@ -104,6 +109,70 @@ async fn drive_navigation(handle: &TabHandle, url: &str) -> Nav {
         }
         None => Nav::Lost,
     }
+}
+
+/// A dialog opened while the page `before` was being left.
+fn held_by_dialog(handle: &TabHandle, before: &Option<String>) -> Nav {
+    let landed = handle.with_tab(|t| {
+        let landed = t.loader_id != *before;
+        // Until "leave this page?" is answered nothing loads; the browser says so again once it does.
+        if !landed && t.dialog.as_ref().is_some_and(|d| d.kind == "beforeunload") {
+            t.nav_phase = "loaded";
+            t.load_fired = true;
+        }
+        landed
+    });
+    landed.map_or(Nav::Lost, |landed| Nav::Dialog { landed })
+}
+
+/// The number of the tab's last dialog, for an op that may open one. Err: one waits already, which holds the page
+/// and every navigation of it, so nothing is sent.
+fn before_leaving(handle: &TabHandle) -> Result<u64, Value> {
+    match handle.with_tab(|t| (t.dialog.is_some(), t.dialog_seq)) {
+        Some((false, seq)) => Ok(seq),
+        Some((true, _)) => Err(refused("dialog_open")),
+        None => Err(refused("tab_closed")),
+    }
+}
+
+/// The dialogs of a navigation: the one that waits for an answer, and those accepted since the dialog `seq`.
+async fn dialogs_since(handle: &TabHandle, seq: u64) -> Map<String, Value> {
+    let mut value = Map::new();
+    if let Some(open) = handle.with_tab(|t| t.dialog.clone()).flatten() {
+        value.insert(
+            "pendingDialog".into(),
+            json!({"seq": open.seq, "type": open.kind, "message": open.message}),
+        );
+    }
+    let accepted = {
+        let state = handle.browser.state.lock();
+        let state = state.unwrap_or_else(|e| e.into_inner());
+        state.frames.page.accepted_since(&handle.tab_id, seq)
+    };
+    let mut told = Vec::new();
+    for dialog in accepted {
+        let mut entry = json!({"seq": dialog.seq, "type": dialog.kind, "at": dialog.at});
+        if let Some(origin) = &dialog.origin {
+            entry["origin"] = json!(safe_page_text(handle, origin, "").await.0);
+        }
+        told.push(entry);
+    }
+    if !told.is_empty() {
+        value.insert("acceptedDialogs".into(), Value::Array(told));
+    }
+    value
+}
+
+/// The ok answer of a navigation that landed or that a dialog holds.
+async fn navigated(handle: &TabHandle, seq: u64) -> Value {
+    if let Some(title) = page_title(handle).await {
+        handle.with_tab(|t| t.title = title);
+    }
+    let dialogs = dialogs_since(handle, seq).await;
+    dispatched_ok(
+        &handle.request_id,
+        (!dialogs.is_empty()).then_some(Value::Object(dialogs)),
+    )
 }
 
 /// Stops a navigation that did not commit by its deadline, within the op's reply reserve, so a later op finds the
@@ -119,22 +188,28 @@ async fn stop_pending(handle: &TabHandle) {
     }
 }
 
-async fn page_title(handle: &TabHandle) -> String {
-    match handle.call_world(TITLE_FN, &[]).await {
-        Ok(Value::String(title)) => title,
-        _ => handle.with_tab(|t| t.title.clone()).unwrap_or_default(),
+/// The page's title; None while a dialog holds its scripts.
+async fn page_title(handle: &TabHandle) -> Option<String> {
+    match race_with_dialog(handle, handle.call_world(TITLE_FN, &[])).await {
+        Ok(None) => None,
+        Ok(Some(Value::String(title))) => Some(title),
+        _ => Some(handle.with_tab(|t| t.title.clone()).unwrap_or_default()),
     }
 }
 
 /// A page's URL and title as they may leave the host: the static rules plus every cookie and
 /// sensitive field value the page holds (a page can put any of them in its title, a query
-/// parameter or the fragment). Without a complete read of those values both are withheld.
+/// parameter or the fragment). Without a complete read of those values, as while a dialog holds the page's
+/// scripts, both are withheld.
 pub(crate) async fn safe_page_text(
     handle: &TabHandle,
     raw_url: &str,
     raw_title: &str,
 ) -> (String, String) {
-    let Some(secrets) = super::ops::known_secrets(handle).await else {
+    let known = race_with_dialog(handle, async {
+        Ok(super::ops::known_secrets(handle).await)
+    });
+    let Ok(Some(Some(secrets))) = known.await else {
         let withheld = crate::secrets::redact::replacement().to_owned();
         return (withheld.clone(), withheld);
     };
@@ -166,31 +241,38 @@ fn read_handle(
 
 /// Navigates a freshly opened tab and answers the open outcome.
 pub(crate) async fn open_navigate(handle: &TabHandle, url: &str) -> Value {
+    let seq = handle.with_tab(|t| t.dialog_seq).unwrap_or_default();
     if !url.eq_ignore_ascii_case("about:blank") {
         match navigate_to(handle, url).await {
-            Nav::Done => {}
+            Nav::Done | Nav::Dialog { landed: true } => {}
             Nav::Blocked => return refused("params_not_allowed"),
             Nav::Failed => return navigation_failed(),
+            Nav::Dialog { landed: false } => return lost_channel(),
             Nav::Lost => return lost_channel(),
         }
     }
-    let title = page_title(handle).await;
+    let title = page_title(handle).await.unwrap_or_default();
     let Some((final_url, tab_ref)) = handle.with_tab(|t| {
         t.title = title.clone();
-        t.nav_phase = "loaded";
+        if t.dialog.is_none() {
+            t.nav_phase = "loaded";
+        }
         (t.url.clone(), t.tab_ref())
     }) else {
         return refused("disconnected");
     };
     let (safe_url, safe_title) = safe_page_text(handle, &final_url, &title).await;
+    let mut value = dialogs_since(handle, seq).await;
+    value.insert("url".into(), json!(safe_url));
+    value.insert("title".into(), json!(safe_title));
+    value.insert(
+        "_verification".into(),
+        json!({"verdict": "confirmed", "evidence": ["observed:tab_opened"]}),
+    );
     json!({
         "kind": "ok",
         "tabRef": tab_ref,
-        "value": {
-            "url": safe_url,
-            "title": safe_title,
-            "_verification": {"verdict": "confirmed", "evidence": ["observed:tab_opened"]},
-        },
+        "value": value,
         "receipt": {"kind": "dispatched", "requestId": handle.request_id},
     })
 }
@@ -206,12 +288,12 @@ pub(crate) async fn navigate(handle: &TabHandle, request: &Map<String, Value>) -
     if (handle.browser.policy)().refusal(url).is_some() {
         return refused("blocked_host");
     }
+    let seq = match before_leaving(handle) {
+        Ok(seq) => seq,
+        Err(refusal) => return refusal,
+    };
     match navigate_to(handle, url).await {
-        Nav::Done => {
-            let title = page_title(handle).await;
-            handle.with_tab(|t| t.title = title);
-            dispatched_ok(&handle.request_id, None)
-        }
+        Nav::Done | Nav::Dialog { .. } => navigated(handle, seq).await,
         Nav::Blocked => refused("params_not_allowed"),
         Nav::Failed | Nav::Lost => lost_channel(),
     }
@@ -232,27 +314,30 @@ async fn history_state(handle: &TabHandle) -> Option<(i64, Vec<i64>)> {
     Some((index, ids))
 }
 
-/// Waits until the URL or document changed from `before` and the main frame finished loading.
-async fn wait_moved(handle: &TabHandle, before: &(String, Option<String>)) -> bool {
+/// Waits until the URL or document changed from `before` and the main frame finished loading, or a dialog holds it.
+async fn wait_moved(handle: &TabHandle, before: &(String, Option<String>)) -> LoadWait {
     loop {
-        let Some((moved, loaded, changed)) = handle.with_tab(|t| {
-            (
-                t.url != before.0 || t.loader_id != before.1,
-                t.load_fired,
-                t.changed.clone(),
-            )
-        }) else {
-            return false;
+        let Some(changed) = handle.with_tab(|t| t.changed.clone()) else {
+            return LoadWait::Over;
         };
-        if moved && loaded {
-            return true;
-        }
         let notified = changed.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let now = handle.with_tab(|t| {
+            let moved = t.url != before.0 || t.loader_id != before.1;
+            (moved && t.load_fired, t.dialog.is_some())
+        });
+        match now {
+            Some((true, _)) => return LoadWait::Loaded,
+            Some((false, true)) => return LoadWait::Dialog,
+            Some((false, false)) => {}
+            None => return LoadWait::Over,
+        }
         if tokio::time::timeout_at(handle.deadline, notified)
             .await
             .is_err()
         {
-            return false;
+            return LoadWait::Over;
         }
     }
 }
@@ -264,6 +349,10 @@ pub(crate) async fn history(handle: &TabHandle, request: &Map<String, Value>) ->
         Some("forward") => 1,
         _ => return refused("params_not_allowed"),
     };
+    let seq = match before_leaving(handle) {
+        Ok(seq) => seq,
+        Err(refusal) => return refusal,
+    };
     let Some((index, ids)) = history_state(handle).await else {
         return refused("unavailable");
     };
@@ -273,19 +362,15 @@ pub(crate) async fn history(handle: &TabHandle, request: &Map<String, Value>) ->
     let Some(before) = handle.with_tab(|t| (t.url.clone(), t.loader_id.clone())) else {
         return refused("tab_closed");
     };
-    if handle
-        .cdp("Page.navigateToHistoryEntry", json!({"entryId": entry}))
-        .await
-        .is_err()
-    {
-        return lost_channel();
-    }
-    if wait_moved(handle, &before).await {
-        let title = page_title(handle).await;
-        handle.with_tab(|t| t.title = title);
-        dispatched_ok(&handle.request_id, None)
-    } else {
-        lost_channel()
+    let sent = handle.cdp("Page.navigateToHistoryEntry", json!({"entryId": entry}));
+    let moved = match race_with_dialog(handle, sent).await {
+        Ok(Some(_)) => wait_moved(handle, &before).await,
+        Ok(None) => LoadWait::Dialog,
+        Err(_) => LoadWait::Over,
+    };
+    match moved {
+        LoadWait::Loaded | LoadWait::Dialog => navigated(handle, seq).await,
+        LoadWait::Over => lost_channel(),
     }
 }
 
@@ -295,6 +380,10 @@ pub(crate) async fn reload(handle: &TabHandle, request: &Map<String, Value>) -> 
         None => false,
         Some(Value::Bool(b)) => *b,
         Some(_) => return refused("params_not_allowed"),
+    };
+    let seq = match before_leaving(handle) {
+        Ok(seq) => seq,
+        Err(refusal) => return refusal,
     };
     let Some(before) = handle.with_tab(|t| {
         t.load_fired = false;
@@ -309,39 +398,43 @@ pub(crate) async fn reload(handle: &TabHandle, request: &Map<String, Value>) -> 
         .deadline
         .checked_sub(NAV_REPLY_RESERVE)
         .unwrap_or(handle.deadline);
-    match handle
-        .cdp_until(
-            "Page.reload",
-            json!({"ignoreCache": ignore_cache}),
-            settle_by,
-        )
-        .await
-    {
-        Ok(_) => {}
+    let sent = handle.cdp_until(
+        "Page.reload",
+        json!({"ignoreCache": ignore_cache}),
+        settle_by,
+    );
+    let ended = match race_with_dialog(handle, sent).await {
+        Ok(Some(_)) => handle.wait_loaded_until(settle_by).await,
+        Ok(None) => LoadWait::Dialog,
         Err(OpError::Expired) => {
             stop_pending(handle).await;
             return lost_channel();
         }
         Err(_) => return lost_channel(),
-    }
-    if !handle.wait_loaded_until(settle_by).await {
-        match handle.with_tab(|t| t.loader_id.is_some() && t.loader_id != before) {
+    };
+    match ended {
+        LoadWait::Loaded => {}
+        LoadWait::Dialog => match held_by_dialog(handle, &before) {
+            Nav::Dialog { landed: true } => {}
+            Nav::Dialog { landed: false } => return navigated(handle, seq).await,
+            _ => return lost_channel(),
+        },
+        LoadWait::Over => match handle.with_tab(|t| t.loader_id.is_some() && t.loader_id != before)
+        {
             Some(true) => {}
             Some(false) => {
                 stop_pending(handle).await;
                 return lost_channel();
             }
             None => return lost_channel(),
-        }
+        },
     }
-    let title = page_title(handle).await;
     handle.with_tab(|t| {
-        t.title = title;
         // A reload always replaces the document (tabNavActions.ts forceCrossDoc).
         t.doc_generation += 1;
         t.world = None;
     });
-    dispatched_ok(&handle.request_id, None)
+    navigated(handle, seq).await
 }
 
 fn summary_of(

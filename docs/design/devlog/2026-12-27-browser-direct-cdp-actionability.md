@@ -1,0 +1,50 @@
+# Direct CDP browser: actionability, dialogs, drag and drop, form and shadow parity (wave 3)
+
+Base `0ce2afeb5d`. Class C4: it decides which clicks reach a page, which files a frame gets and which dialogs are
+answered without asking. Everything is in `crates/goat2-host-screen/src/direct_cdp` unless a path says otherwise.
+
+## Goal
+
+The headless and attached-Chrome browser treats clicks, dialogs, drags and form controls the way the desktop browser
+does: a covered button is refused instead of clicked through, leaving a page never hangs, an HTML5 drag drops, and
+controls in shadow roots and frames work.
+
+## What was wrong
+
+| Area | Before | Now |
+|---|---|---|
+| Click on a covered target | The click went to whatever was on top and answered ok | Refused as `occluded` before the scroll, or as `scrolled_occluded` / `scrolled_not_in_viewport` after it; `timeoutMs` waits for the layer to leave (`js/center_by_id.js`, `ops_input/landing.rs`) |
+| Targets in frames | Tested nowhere | Tested in the frame and in every document around it |
+| `beforeunload` | The navigation waited until its deadline and ended `lost_channel` | Accepted on a tab the agent drives, and listed in the navigation's `acceptedDialogs`; a person's tab still asks |
+| A dialog during a navigation | Waited until the deadline | Answers at once with `pendingDialog`; with a dialog already open nothing is sent (`dialog_open`) |
+| HTML5 drag | The source's links went to the drop target | Intercepted, and dropped without files and links (`ops_input/drag.rs`) |
+| `set_value` | Changed the value of buttons and checkboxes; wrote into the hidden textarea of code editors | Refused; typed as keys |
+| `select`, `select_text`, checked clicks in closed shadow roots | Refused | Work for the nodes the last observation admitted |
+| Checked click | ok, whatever the page did | Reads the state back, clicks once more when it did not take, and says `suspected_noop` when it still has not |
+| CSS selectors | The page's own document only | Falls back to open shadow roots and same-origin frames, five levels deep |
+| Upload through a button in a child frame | `unsupported_oopif_upload` | The frame's own chooser is used |
+
+## Decisions
+
+- **One hit test.** `js/center_by_id.js` scrolls, measures and tests in one call, so nothing moves in between. It follows
+  `packages/browser-core/src/shared/clickTargetProbe.ts` and adds what an element of a closed shadow root needs.
+- **Pinned bars.** A cover that is fixed or sticky at an edge and leaves the middle free does not refuse the click: the
+  target is scrolled to the middle and tested again. A layer over the middle does refuse it.
+- **Only clicks are tested.** Hover, typing and scrolling are not, as on the desktop: the textarea of a code editor
+  always lies under the editor's own drawing.
+- **A test that cannot run does not refuse.** A document around a frame that cannot be read leaves the decision to the
+  frame's own test.
+- **Upload triggers.** A file input laid over its styled button counts as the button, as on the desktop.
+- **Custom drag types stay.** Only files and `text/uri-list` are removed: page builders pass their own types, and the
+  desktop and the Chrome extension draw the line in the same place.
+- **State beside the tabs.** `TabEntry` is built field by field in files of other lanes, so intercepted drags and accepted
+  dialogs live in `PageEvents` (`tab.rs`), by tab id.
+- **Selectors and withheld frames.** A selector does not reach into a frame the observation withholds.
+
+## Open
+
+- `witness.rs` replaces `_verification` with `confirmed` when it saw any effect, so a checked click that did not take can
+  read `confirmed: observed:focus_changed` next to `suspected_noop: true`. `attach_evidence` in `scripts.rs` should keep a
+  `suspected_noop` verdict that is already there.
+- `observe({ scope })` finds a scope in a shadow root or frame now, but its filter in `ops.rs` still looks in the page's own
+  document, so it answers `unavailable` where it answered `field_mismatch`.

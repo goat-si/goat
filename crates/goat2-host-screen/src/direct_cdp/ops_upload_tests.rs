@@ -199,3 +199,110 @@ async fn one_directory_goes_to_a_webkitdirectory_input_only() {
     assert_eq!(refusal(refused), "params_not_allowed");
     port.shutdown().await;
 }
+const CHOOSER_HOLDER: &str = r#"<!doctype html><body style="margin:0">
+<iframe src="__CROSS__/frame" style="position:absolute;left:50px;top:50px;width:400px;height:200px"></iframe>
+<iframe src="/frame?same" style="position:absolute;left:500px;top:50px;width:400px;height:200px"></iframe></body>"#;
+const CHOOSER_FRAME: &str = r#"<!doctype html><body><button onclick="file.click()"></button><input id="file" type="file" hidden
+ onchange="out.textContent = who + ' got ' + this.files[0].name"><p id="out">-</p>
+<script>var who = location.search.includes('same') ? 'Same' : 'Cross'; document.querySelector('button').textContent = who + ' pick';</script></body>"#;
+
+async fn labelled(port: &super::DirectCdpTabPort, tab: &Value, label: &str) -> Value {
+    let found = tokio::sync::Mutex::new(Value::Null);
+    let shown = eventually(|| async {
+        let seen = ok_parts(send(port, json!({"op": "observe", "tabRef": tab})).await)
+            .1
+            .unwrap();
+        let hit = seen["elements"].as_array().unwrap().iter().find(|e| {
+            [&e["name"], &e["text"]]
+                .iter()
+                .any(|v| v.as_str().is_some_and(|s| s.contains(label)))
+        });
+        let Some(hit) = hit else { return false };
+        *found.lock().await = json!({"kind": "ref", "elementRef": {
+            "frameId": hit["frameId"], "backendNodeId": hit["backendNodeId"]}});
+        true
+    })
+    .await;
+    assert!(shown, "{label} never appeared");
+    found.into_inner()
+}
+
+/// A button inside a frame opens that frame's chooser, whichever process the frame runs in.
+#[tokio::test]
+async fn a_button_in_a_child_frame_uploads_through_its_chooser() {
+    let Some(port) = port_or_skip() else { return };
+    let base = tempfile::tempdir().unwrap();
+    let file = base.path().join("report.txt");
+    std::fs::write(&file, "report").unwrap();
+    let roots = vec![base.path().to_path_buf()];
+    for own_process in [true, false] {
+        let route: Route = std::sync::Arc::new(|path: &str| {
+            let cross = path.split_once("cross=").map_or("", |(_, c)| c).to_owned();
+            let body = if path.starts_with("/frame") {
+                CHOOSER_FRAME
+            } else {
+                CHOOSER_HOLDER
+            };
+            (
+                "text/html".to_owned(),
+                Vec::new(),
+                body.replace("__CROSS__", &format!("http://{cross}")),
+            )
+        });
+        let page = Server::start(route.clone()).await;
+        let other = Server::start(route).await;
+        let cross = if own_process {
+            format!("localhost:{}", page.port)
+        } else {
+            format!("127.0.0.1:{}", other.port)
+        };
+        let tab = open(&port, &page.url(&format!("/?cross={cross}"))).await;
+        for who in ["Cross", "Same"] {
+            let target = labelled(&port, &tab, &format!("{who} pick")).await;
+            let request = json!({"op": "upload", "tabRef": tab, "target": target, "files": [file]});
+            let sent = port
+                .send(
+                    &thread(),
+                    serde_json::from_value(request).unwrap(),
+                    soon(),
+                    &roots,
+                )
+                .await;
+            let TabSend::Answered(outcome) = sent else {
+                panic!("not answered")
+            };
+            assert!(
+                matches!(outcome, ScreenTabOutcome::Ok { .. }),
+                "{who} own_process={own_process}: {outcome:?}"
+            );
+            labelled(&port, &tab, &format!("{who} got report.txt")).await;
+        }
+    }
+    port.shutdown().await;
+}
+
+const COVERED_TRIGGERS: &str = r#"<html><head><link rel="icon" href="data:,"></head><body style="margin:0">
+<div style="position:relative;width:200px;height:40px"><button id="styled" style="width:200px;height:40px">Choose</button>
+<input id="over" type="file" style="position:absolute;inset:0;opacity:0" onchange="out.textContent='over=' + this.files[0].name"></div>
+<button id="hidden" style="position:absolute;left:20px;top:100px;width:100px;height:40px" onclick="over.click()">Hidden</button>
+<div style="position:absolute;left:0;top:90px;width:200px;height:80px;background:#ccc" onclick="out.textContent='layer'"></div>
+<p id="out" style="position:absolute;top:200px">-</p></body></html>"#;
+
+/// A transparent file input over a styled button opens the button's chooser. Any other layer covers the trigger.
+#[tokio::test]
+async fn a_covered_trigger_is_refused_unless_a_file_input_covers_it() {
+    let Some(port) = port_or_skip() else { return };
+    let base = tempfile::tempdir().unwrap();
+    let file = base.path().join("a.txt");
+    std::fs::write(&file, "a").unwrap();
+    let roots = vec![base.path().to_path_buf()];
+    let server = Server::start(html(COVERED_TRIGGERS)).await;
+    let tab = open(&port, &server.url("/")).await;
+    assert_eq!(
+        refusal(upload(&port, &tab, "#hidden", &[&file], &roots).await),
+        "occluded"
+    );
+    ok_parts(upload(&port, &tab, "#styled", &[&file], &roots).await);
+    assert!(read_until(&port, &tab, "over=a.txt").await);
+    port.shutdown().await;
+}

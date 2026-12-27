@@ -154,3 +154,148 @@ async fn reload_of_a_slow_page_answers_ok_by_the_deadline() {
     assert_eq!(kind(&home), "ok", "{home:?}");
     port.shutdown().await;
 }
+/// Every page asks before it is left, once a click gave it the user activation the browser wants for that.
+const ASKS: &str = "<html><body><h1>Draft</h1><button id=\"edit\" style=\"position:absolute;left:20px;top:80px;width:100px;height:40px\" onclick=\"this.textContent='edited'\">Edit</button>\
+<script>addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = 'stay'; });</script></body></html>";
+
+async fn edit(port: &crate::direct_cdp::port::DirectCdpTabPort, tab: &Value) {
+    let click =
+        json!({"op": "click", "tabRef": tab, "target": {"kind": "selector", "selector": "#edit"}});
+    ok_parts(send(port, click).await);
+    assert!(read_until(port, tab, "edited").await);
+}
+
+/// A tab the agent drives leaves a page that asks to stay: the question is accepted, and the answer says so.
+#[tokio::test]
+async fn an_agent_tab_never_waits_on_beforeunload() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(html(ASKS)).await;
+    let tab = open(&port, &server.url("/one")).await;
+    for (request, path) in [
+        (json!({"op": "navigate", "url": server.url("/two")}), "/two"),
+        (json!({"op": "reload"}), "/two"),
+        (json!({"op": "history", "direction": "back"}), "/one"),
+    ] {
+        edit(&port, &tab).await;
+        let mut request = request;
+        request["tabRef"] = tab.clone();
+        let left = send_by(
+            &port,
+            request.clone(),
+            Instant::now() + Duration::from_secs(8),
+        )
+        .await;
+        assert_eq!(kind(&left), "ok", "{request}: {left:?}");
+        let (_, value) = ok_parts(left);
+        let value = value.unwrap();
+        assert_eq!(
+            value["acceptedDialogs"][0]["type"], "beforeunload",
+            "{request}: {value}"
+        );
+        let now = status(&port, &tab).await;
+        assert!(
+            now["url"].as_str().unwrap().ends_with(path),
+            "{request}: {now}"
+        );
+    }
+    port.shutdown().await;
+}
+
+/// A dialog that a page opens while it loads answers the navigation at once, with the dialog that waits.
+#[tokio::test]
+async fn a_dialog_that_opens_during_a_navigation_answers_it_at_once() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(Arc::new(|path: &str| {
+        let body = if path == "/alert" {
+            "<html><body><script>alert('hello')</script>Loaded</body></html>"
+        } else {
+            "<html><body>Home</body></html>"
+        };
+        ("text/html".to_owned(), Vec::new(), body.to_owned())
+    }))
+    .await;
+    let tab = open(&port, &server.url("/")).await;
+    let answer = json!({"op": "dialog", "tabRef": tab, "accept": true});
+    for request in [
+        json!({"op": "navigate", "tabRef": tab, "url": server.url("/alert")}),
+        json!({"op": "reload", "tabRef": tab}),
+    ] {
+        let started = Instant::now();
+        let landed = send_by(&port, request, Instant::now() + Duration::from_secs(20)).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "answered at once: {landed:?}"
+        );
+        let (_, value) = ok_parts(landed);
+        assert_eq!(value.unwrap()["pendingDialog"]["type"], "alert");
+        ok_parts(send(&port, answer.clone()).await);
+        assert!(read_until(&port, &tab, "Loaded").await);
+    }
+    // A new tab on such a page opens, and can be answered and used.
+    let opened = send_by(
+        &port,
+        json!({"op": "open", "url": server.url("/alert")}),
+        Instant::now() + Duration::from_secs(20),
+    )
+    .await;
+    let (tab, value) = ok_parts(opened);
+    assert_eq!(value.unwrap()["pendingDialog"]["type"], "alert");
+    // Nothing is sent to a page that already waits on a dialog.
+    let blocked = send(&port, json!({"op": "reload", "tabRef": tab})).await;
+    assert_eq!(refusal(blocked), "dialog_open");
+    ok_parts(
+        send(
+            &port,
+            json!({"op": "dialog", "tabRef": tab, "accept": true}),
+        )
+        .await,
+    );
+    assert!(read_until(&port, &tab.unwrap(), "Loaded").await);
+    port.shutdown().await;
+}
+/// A person's tab keeps the question: the page stays, the dialog waits, and nothing of the agent answers it.
+#[tokio::test]
+async fn a_persons_tab_keeps_its_beforeunload_question() {
+    let Some(port) = port_or_skip() else { return };
+    let server = Server::start(html(ASKS)).await;
+    let tab = open(&port, &server.url("/one")).await;
+    ok_parts(send(&port, json!({"op": "human_take_control", "tabRef": tab})).await);
+    edit_as_person(&port, &tab).await;
+    let reload = json!({"op": "human_input", "tabRef": tab, "event": {"type": "reload"}});
+    let started = Instant::now();
+    let _ = send_by(&port, reload, Instant::now() + Duration::from_secs(20)).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the question answers at once"
+    );
+    ok_parts(send(&port, json!({"op": "human_release_control", "tabRef": tab})).await);
+    ok_parts(send(&port, json!({"op": "claim", "tabRef": tab})).await);
+    let (_, seen) = ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
+    assert_eq!(seen.unwrap()["dialog"]["type"], "beforeunload");
+    ok_parts(
+        send(
+            &port,
+            json!({"op": "dialog", "tabRef": tab, "accept": false}),
+        )
+        .await,
+    );
+    assert!(
+        read_until(&port, &tab, "edited").await,
+        "the page and its draft stayed"
+    );
+    port.shutdown().await;
+}
+
+async fn edit_as_person(port: &crate::direct_cdp::port::DirectCdpTabPort, tab: &Value) {
+    for (action, buttons) in [("move", 0), ("down", 1), ("up", 0)] {
+        let event = json!({"type": "mouse", "action": action, "x": 60, "y": 100, "button": "left",
+            "buttons": buttons, "clickCount": 1, "modifiers": 0});
+        ok_parts(
+            send(
+                port,
+                json!({"op": "human_input", "tabRef": tab, "event": event}),
+            )
+            .await,
+        );
+    }
+}

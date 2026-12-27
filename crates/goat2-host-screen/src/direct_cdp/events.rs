@@ -12,8 +12,10 @@ pub(crate) use transport::run_transport_events;
 use super::browser::{Browser, SessionRole};
 use super::guard::{self, PausedRequest};
 use super::oopif::LogSource;
-use super::tab::{FileChooserEvent, PendingDialog, sanitize_dialog_location};
-use super::transport::{CdpEvent, CdpEvents, CdpTarget};
+use super::tab::{
+    AcceptedDialog, Controller, FileChooserEvent, PendingDialog, sanitize_dialog_location,
+};
+use super::transport::{CdpError, CdpEvent, CdpEvents, CdpTarget};
 use serde_json::{Value, json};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -227,9 +229,9 @@ pub(super) fn handle_with_target(
                 let kind = str_at(params, "/type").unwrap_or("alert").to_owned();
                 let message = crate::secrets::redact::replacement().to_owned();
                 let (origin, url) = sanitize_dialog_location(str_at(params, "/url"));
-                browser.with_tab(&tab, |t| {
+                let accept = browser.with_tab(&tab, |t| {
                     t.dialog_seq = t.dialog_seq.saturating_add(1);
-                    t.dialog = Some(PendingDialog {
+                    let dialog = PendingDialog {
                         seq: t.dialog_seq,
                         kind,
                         // The dialog blocks the page's scripts, so the field values it might quote cannot
@@ -237,9 +239,30 @@ pub(super) fn handle_with_target(
                         message,
                         origin,
                         url,
-                    });
+                    };
+                    // A tab the agent drives never waits on "leave this page?". A person's tab asks the person.
+                    if dialog.kind == "beforeunload" && t.controller == Controller::Agent {
+                        return Some(dialog);
+                    }
+                    t.dialog = Some(dialog);
                     t.changed.notify_waiters();
+                    None
                 });
+                if let Some(dialog) = accept.flatten() {
+                    accept_beforeunload(browser, tab, reply_target(session, raw_target), dialog);
+                }
+            }
+        }
+        "Input.dragIntercepted" => {
+            if let (Some(tab), Some(data)) = (
+                tab_of_session_or_child(browser, session),
+                params.get("data"),
+            ) {
+                {
+                    let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+                    state.frames.page.drag_reported(&tab, data);
+                }
+                browser.with_tab(&tab, |t| t.changed.notify_waiters());
             }
         }
         "Page.javascriptDialogClosed" => {
@@ -393,6 +416,66 @@ fn on_socket_created(browser: &Browser, session: Option<&str>, params: &Value) {
     }
 }
 
+/// The target that answers an event: the one it came from.
+fn reply_target(session: Option<&str>, raw_target: Option<&CdpTarget>) -> CdpTarget {
+    match (raw_target, session) {
+        (Some(target), _) => target.clone(),
+        (None, Some(session)) => CdpTarget::session(session.to_owned()),
+        (None, None) => CdpTarget::browser(),
+    }
+}
+
+/// Lets an agent's tab leave a page that asks to stay, and keeps a record that its unsaved work was left. The
+/// record comes first, so the navigation the answer sets free finds it. A dialog the browser would not close is
+/// shown like any other.
+fn accept_beforeunload(
+    browser: &Arc<Browser>,
+    tab: String,
+    target: CdpTarget,
+    dialog: PendingDialog,
+) {
+    {
+        let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *state;
+        let record = AcceptedDialog {
+            seq: dialog.seq,
+            kind: dialog.kind.clone(),
+            origin: dialog.origin.clone(),
+            at: chrono::Utc::now().timestamp_millis(),
+        };
+        let tabs = &state.tabs;
+        let is_open = |id: &str| tabs.contains_key(id);
+        state.frames.page.dialog_accepted(&tab, record, is_open);
+    }
+    tracing::info!("direct CDP: a page that asked to stay was left for the agent");
+    let browser = browser.clone();
+    tokio::spawn(async move {
+        let answer = browser
+            .call_target(
+                &target,
+                "Page.handleJavaScriptDialog",
+                json!({"accept": true}),
+                Instant::now() + CALL_BUDGET,
+            )
+            .await;
+        let Err(error) = answer else { return };
+        {
+            let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.frames.page.dialog_not_accepted(&tab, dialog.seq);
+        }
+        if matches!(&error, CdpError::Protocol { message, .. } if message.contains("No dialog is showing"))
+        {
+            return;
+        }
+        browser.with_tab(&tab, |t| {
+            if t.dialog_seq == dialog.seq {
+                t.dialog = Some(dialog);
+                t.changed.notify_waiters();
+            }
+        });
+    });
+}
+
 fn on_request_paused(
     browser: &Arc<Browser>,
     session: Option<&str>,
@@ -402,13 +485,7 @@ fn on_request_paused(
     let Some(request_id) = str_at(params, "/requestId") else {
         return;
     };
-    let reply_target = match raw_target {
-        Some(target) => target.clone(),
-        None => match session {
-            Some(s) => CdpTarget::session(s.to_owned()),
-            None => CdpTarget::browser(),
-        },
-    };
+    let reply_target = reply_target(session, raw_target);
     let is_browser_level = session.is_none()
         && raw_target.is_none_or(|t| t.external_tab_id.is_none() && t.session_id.is_none());
     let allowed = guard_allows(browser, session, is_browser_level, params);
