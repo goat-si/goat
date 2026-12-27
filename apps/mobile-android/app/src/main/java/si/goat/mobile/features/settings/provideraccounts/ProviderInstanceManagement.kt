@@ -1,6 +1,7 @@
 package si.goat.mobile.features.settings.provideraccounts
 
 import java.util.Locale
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,9 +22,12 @@ import si.goat.mobile.features.threads.providerDriverLabel
  * `set_provider_instance` as the desktop app sends it (`apps/web/src/providers/providerInstance.ts` wireInstance). The computer
  * replaces the name and the on/off state with what is sent, so an edit always carries both.
  */
-data class ProviderInstanceWrite(val instanceId: String, val driver: String, val enabled: Boolean, val displayName: String?) {
+data class ProviderInstanceWrite(
+    val instanceId: String, val driver: String, val enabled: Boolean, val displayName: String?,
+    val createOnly: Boolean = false, val clientRequestId: String? = null,
+) {
     fun toParams(): JSONObject = JSONObject().put("instanceId", instanceId).put("driver", driver).put("enabled", enabled)
-        .apply { displayName?.let { put("displayName", it) } }
+        .apply { displayName?.let { put("displayName", it) }; if (createOnly) put("createOnly", true) }
 }
 
 /** Accounts of these drivers can be added and edited. */
@@ -108,7 +112,9 @@ class ProviderAccountsController internal constructor(
     fun save() {
         val editor = _uiState.value.editor?.takeUnless { it.saving } ?: return
         val name = editor.name.trim()
-        val others = records(editor.environmentId).filter { it.driver == editor.driver && it.instanceId != (editor.record ?: editor.asked)?.let(::idOf) }
+        val repeated = editor.asked?.takeIf { it.displayName == name.ifEmpty { null } }
+        val excludedId = editor.record?.instanceId ?: repeated?.instanceId
+        val others = records(editor.environmentId).filter { it.driver == editor.driver && !it.instanceId.equals(excludedId, ignoreCase = true) }
         when {
             name.isNotEmpty() && others.any { it.wireDisplayName.equals(name, ignoreCase = true) } -> edit { it.copy(error = MSG_NAME_TAKEN) }
             else -> {
@@ -118,12 +124,6 @@ class ProviderAccountsController internal constructor(
         }
     }
 
-    private fun idOf(source: Any): String = when (source) {
-        is ProviderAccountRecord -> source.instanceId
-        is ProviderInstanceWrite -> source.instanceId
-        else -> ""
-    }
-
     private suspend fun add(editor: ProviderAccountEditor, name: String) {
         val environmentId = editor.environmentId
         val listed = records(environmentId)
@@ -131,14 +131,37 @@ class ProviderAccountsController internal constructor(
         if (listed.none { it.driver == editor.driver }) return fail(LiveProviderAuthClient.MSG_PROVIDER_UNAVAILABLE)
         val requested = requestedIds.getOrPut(environmentId) { HashSet() }
         requested.removeAll { id -> listed.any { it.instanceId.equals(id, ignoreCase = true) } }
-        val id = editor.asked?.takeIf { asked -> listed.none { it.instanceId.equals(asked.instanceId, true) } || adopted(environmentId, asked) != null }?.instanceId
-            ?: nextProviderInstanceId(listed, editor.driver, requested)
-        requested += id
-        val write = ProviderInstanceWrite(id, editor.driver, enabled = true, displayName = name.ifEmpty { null })
-        _uiState.update { it.copy(editor = it.editor?.copy(asked = write)) }
-        val result = client.setProviderInstance(environmentId, write)
-        // The answer can be lost after the computer took the account; then it is on the list.
-        if (result is CoreValueResult.Failure && adopted(environmentId, write) == null) return fail(result.message)
+        val displayName = name.ifEmpty { null }
+        var write = editor.asked?.takeIf { it.displayName == displayName }
+        if (write == null) editor.asked?.let { requested += it.instanceId }
+        repeat(16) {
+            if (write == null) {
+                val id = nextProviderInstanceId(records(environmentId), editor.driver, requested)
+                write = ProviderInstanceWrite(id, editor.driver, enabled = true, displayName = displayName, createOnly = true, clientRequestId = "crq-${UUID.randomUUID()}")
+            }
+            val attempt = checkNotNull(write)
+            val id = attempt.instanceId
+            requested += id
+            _uiState.update { it.copy(editor = it.editor?.copy(asked = attempt)) }
+            when (val result = client.setProviderInstance(environmentId, attempt)) {
+                is CoreValueResult.Success -> return finishAdd(editor, id)
+                is CoreValueResult.Failure -> {
+                    if (result.errorCode != "instance_exists") {
+                        if (!result.isUnavailable && result.errorCode !in setOf("unknown_outcome", "outcome_unknown")) {
+                            _uiState.update { it.copy(editor = it.editor?.copy(asked = null)) }
+                        }
+                        return fail(result.message)
+                    }
+                    write = null
+                }
+            }
+        }
+        _uiState.update { it.copy(editor = it.editor?.copy(asked = null)) }
+        fail(MSG_SAVE_FAILED)
+    }
+
+    private suspend fun finishAdd(editor: ProviderAccountEditor, id: String) {
+        val environmentId = editor.environmentId
         // Also without a colour: an account that had this id before may have left one, or an error on its row.
         client.pickAccent(environmentId, id, editor.accent)
         auth.clearAccountError(environmentId, id)
@@ -150,10 +173,6 @@ class ProviderAccountsController internal constructor(
         }
         if (ready == null) auth.reportEnvironmentError(environmentId, MSG_SIGN_IN_LATER) else if (!ready.isSignedIn) auth.chooseSignIn(environmentId, ready)
     }
-
-    /** The listed account that [asked] made: the same id, driver and name, and nobody signed in to it yet. */
-    private fun adopted(environmentId: String, asked: ProviderInstanceWrite): ProviderAccountRecord? = records(environmentId)
-        .firstOrNull { it.instanceId == asked.instanceId && it.driver == asked.driver && it.wireDisplayName == asked.displayName && !it.isSignedIn }
 
     private suspend fun change(editor: ProviderAccountEditor, record: ProviderAccountRecord, name: String) {
         // The list can have moved on while the dialog was open; the on/off state must be the current one.

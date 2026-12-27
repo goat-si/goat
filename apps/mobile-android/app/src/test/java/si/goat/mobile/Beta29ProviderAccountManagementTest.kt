@@ -101,6 +101,19 @@ class Beta29ProviderAccountManagementTest {
         keys().asSequence().filterNot { it == "clientRequestId" || it == "reqId" }.associateWith { get(it) }
 
     @Test
+    fun explicitCreateRequestIdReachesTheFrameButEditOmitsCreateOnly() = runTest {
+        val host = Host(this)
+        host.list(entry("codex", "codex"))
+        runCurrent()
+        host.client.setProviderInstance("env-1", ProviderInstanceWrite("codex-2", "codex", true, "Work", createOnly = true, clientRequestId = "crq-explicit"))
+        host.client.setProviderInstance("env-1", ProviderInstanceWrite("codex", "codex", true, "Office"))
+        val writes = host.bridge.sentRpcs.filter { it.method == "set_provider_instance" }
+        assertEquals("crq-explicit", writes[0].clientRequestId)
+        assertTrue(JSONObject(writes[0].paramsJson).getBoolean("createOnly"))
+        assertFalse(JSONObject(writes[1].paramsJson).has("createOnly"))
+    }
+
+    @Test
     fun unnamedAccountIsAddedAndStartsSignIn() = runTest {
         val host = Host(this)
         host.list(entry("codex", "codex", signedIn = true))
@@ -108,7 +121,8 @@ class Beta29ProviderAccountManagementTest {
         host.accounts.openAdd("env-1", "Mac", "codex")
         host.accounts.save()
         runCurrent()
-        assertEquals(mapOf("instanceId" to "codex-2", "driver" to "codex", "enabled" to true), host.sent("set_provider_instance").single().body())
+        assertEquals(mapOf("instanceId" to "codex-2", "driver" to "codex", "enabled" to true, "createOnly" to true), host.sent("set_provider_instance").single().body())
+        assertFalse(host.bridge.sentRpcs.single { it.method == "set_provider_instance" }.clientRequestId.isNullOrBlank())
         host.list(entry("codex", "codex", signedIn = true), entry("codex-2", "codex"))
         runCurrent()
         assertEquals("codex-2", host.sent("provider_auth_start").single().getString("instanceId"))
@@ -145,20 +159,29 @@ class Beta29ProviderAccountManagementTest {
     }
 
     @Test
-    fun retryAdoptsAnUnnamedAccountWhenTheAnswerWasLost() = runTest {
+    fun lostAnswerRepeatsTheIdenticalCreateAndStartsSignIn() = runTest {
         val host = Host(this)
         host.list(entry("codex", "codex"))
         runCurrent()
-        host.refuse = "set_provider_instance"
-        host.accounts.openAdd("env-1", "Mac", "codex")
-        host.accounts.save()
+        val writes = mutableListOf<ProviderInstanceWrite>()
+        val client = object : ProviderAuthClient by host.client {
+            override suspend fun setProviderInstance(environmentId: String, write: ProviderInstanceWrite): CoreValueResult<Unit> {
+                writes += write
+                return if (writes.size == 1) CoreValueResult.Failure("Lost answer", isUnavailable = true, errorCode = "outcome_unknown")
+                else CoreValueResult.Success(Unit)
+            }
+        }
+        val accounts = ProviderAuthController(client, backgroundScope).accounts
+        accounts.openAdd("env-1", "Mac", "codex")
+        accounts.save()
         runCurrent()
         host.list(entry("codex", "codex"), entry("codex-2", "codex"))
-        host.refuse = null
-        host.accounts.save()
+        accounts.save()
         runCurrent()
-        assertEquals(listOf("codex-2", "codex-2"), host.sent("set_provider_instance").map { it.getString("instanceId") })
-        assertTrue(host.sent("set_provider_instance").none { it.has("displayName") })
+        assertEquals(2, writes.size)
+        assertEquals(writes.first(), writes.last())
+        assertTrue(writes.first().createOnly)
+        assertFalse(writes.first().clientRequestId.isNullOrBlank())
         assertEquals("codex-2", host.sent("provider_auth_start").single().getString("instanceId"))
     }
 
@@ -174,7 +197,7 @@ class Beta29ProviderAccountManagementTest {
             host.accounts.changeAccent(PROVIDER_ACCOUNT_COLORS[2])
             host.accounts.save()
             runCurrent()
-            assertEquals(mapOf("instanceId" to "$driver-2", "driver" to driver, "enabled" to true, "displayName" to "Work"), host.sent("set_provider_instance").single().body())
+            assertEquals(mapOf("instanceId" to "$driver-2", "driver" to driver, "enabled" to true, "displayName" to "Work", "createOnly" to true), host.sent("set_provider_instance").single().body())
             assertNull("the dialog closes", host.accounts.uiState.value.editor)
             assertTrue("sign-in waits for the account to be listed", host.sent("provider_auth_start").isEmpty())
             host.list(entry(driver, driver, signedIn = true), entry("$driver-2", driver, "Work"))
@@ -186,41 +209,60 @@ class Beta29ProviderAccountManagementTest {
     }
 
     @Test
-    fun aRefusedAddKeepsTheDialogAndARetryWritesTheSameAccount() = runTest {
+    fun takenIdIsSkippedWithoutChangingTheOtherAccount() = runTest {
         val host = Host(this)
         host.list(entry("codex", "codex"))
         runCurrent()
-        host.refuse = "set_provider_instance"
-        host.accounts.openAdd("env-1", "Mac", "codex")
-        host.accounts.changeName("Work")
-        host.accounts.save()
+        val writes = mutableListOf<ProviderInstanceWrite>()
+        val client = object : ProviderAuthClient by host.client {
+            override suspend fun setProviderInstance(environmentId: String, write: ProviderInstanceWrite): CoreValueResult<Unit> {
+                writes += write
+                return if (writes.size == 1) {
+                    host.list(entry("codex", "codex"), entry("codex-2", "codex", "Other"))
+                    CoreValueResult.Failure("Taken", errorCode = "instance_exists")
+                } else CoreValueResult.Success(Unit)
+            }
+        }
+        val accounts = ProviderAuthController(client, backgroundScope).accounts
+        accounts.openAdd("env-1", "Mac", "codex")
+        accounts.changeName("Work")
+        accounts.save()
         runCurrent()
-        val editor = checkNotNull(host.accounts.uiState.value.editor)
-        assertFalse(editor.saving)
-        assertNotNull(editor.error)
-        // The computer had taken it after all, and lists it before the person tries again.
-        host.list(entry("codex", "codex"), entry("codex-2", "codex", "Work"))
-        host.refuse = null
-        host.accounts.save()
-        runCurrent()
-        assertEquals(listOf("codex-2", "codex-2"), host.sent("set_provider_instance").map { it.getString("instanceId") })
+        assertEquals(listOf("codex-2", "codex-3"), writes.map { it.instanceId })
+        assertTrue(writes.all { it.createOnly })
+        assertEquals(2, writes.map { it.clientRequestId }.distinct().size)
+        assertEquals("Other", host.record("codex-2").wireDisplayName)
     }
 
     @Test
-    fun aHeldIdThatSomebodyElseTookIsLeftAlone() = runTest {
+    fun lostAnswerForSomebodyElsesAccountIsNotAdopted() = runTest {
         val host = Host(this)
         host.list(entry("codex", "codex"))
         runCurrent()
-        host.refuse = "set_provider_instance"
-        host.accounts.openAdd("env-1", "Mac", "codex")
-        host.accounts.changeName("Work")
-        host.accounts.save()
+        val writes = mutableListOf<ProviderInstanceWrite>()
+        val client = object : ProviderAuthClient by host.client {
+            override suspend fun setProviderInstance(environmentId: String, write: ProviderInstanceWrite): CoreValueResult<Unit> {
+                writes += write
+                return when (writes.size) {
+                    1 -> CoreValueResult.Failure("Lost answer", isUnavailable = true, errorCode = "outcome_unknown")
+                    2 -> CoreValueResult.Failure("Taken", errorCode = "instance_exists")
+                    else -> CoreValueResult.Success(Unit)
+                }
+            }
+        }
+        val accounts = ProviderAuthController(client, backgroundScope).accounts
+        accounts.openAdd("env-1", "Mac", "codex")
+        accounts.changeName("Work")
+        accounts.save()
         runCurrent()
-        host.list(entry("codex", "codex"), entry("codex-2", "codex", "Lab", signedIn = true))
-        host.refuse = null
-        host.accounts.save()
+        host.list(entry("codex", "codex"), entry("codex-2", "codex", "Work"))
+        accounts.save()
         runCurrent()
-        assertEquals("codex-3", host.sent("set_provider_instance").last().getString("instanceId"))
+        assertEquals(listOf("codex-2", "codex-2", "codex-3"), writes.map { it.instanceId })
+        assertEquals(writes[0], writes[1])
+        assertTrue(writes[1].clientRequestId != writes[2].clientRequestId)
+        assertEquals("Work", host.record("codex-2").wireDisplayName)
+        assertTrue(host.sent("provider_auth_start").isEmpty())
     }
 
     @Test
