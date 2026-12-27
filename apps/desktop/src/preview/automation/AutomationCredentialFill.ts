@@ -51,6 +51,7 @@ const FIELD_LOOKUP_SOURCE = `
   const goatShown = (el) => {
     if (typeof el.getBoundingClientRect !== "function") return true;
     if (typeof el.closest === "function" && el.closest("[aria-hidden='true'],[inert]")) return false;
+    if (typeof el.checkVisibility === "function" && !el.checkVisibility({ opacityProperty: true })) return false;
     const view = el.ownerDocument && el.ownerDocument.defaultView;
     const style = view && typeof view.getComputedStyle === "function" ? view.getComputedStyle(el) : null;
     if (style && (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse")) return false;

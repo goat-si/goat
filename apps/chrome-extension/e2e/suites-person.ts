@@ -6,7 +6,17 @@ import { AGENT_INPUT_ECHO_MS, OVERLAY_HOST_ID } from "../src/humanYield.ts";
 import { isRecord, type ExternalTabSummary } from "../src/protocol.ts";
 import { waitForCondition, type ChromeExtensionE2EHarness } from "./bridge-harness.ts";
 import type { FixtureServers } from "./fixtures.ts";
-import { assertOkResult, assertOkValue, dispatchMouseClick, evalTabValue, waitForTabReady } from "./helpers.ts";
+import {
+  assertOkResult,
+  assertOkValue,
+  dispatchMouseClick,
+  evalTabValue,
+  findDomNode,
+  getDomAttr,
+  getNodeCenterViaBoxModel,
+  waitForTabReady,
+  type DomNodeLike,
+} from "./helpers.ts";
 
 const read = <T>(harness: ChromeExtensionE2EHarness, tabId: number, expression: string) =>
   evalTabValue<T>(harness, tabId, expression, { readOnly: true });
@@ -80,6 +90,30 @@ async function runPersonInput(harness: ChromeExtensionE2EHarness, fixtures: Fixt
   }
 }
 
+/** The person presses the real Take over button, which sits in a closed shadow root. */
+async function runTakeOver(harness: ChromeExtensionE2EHarness, fixtures: FixtureServers): Promise<void> {
+  const url = `${fixtures.originA}/yield-test?suite=7-take-over`;
+  harness.clearEvents();
+  const tabId = await openTab(harness, url);
+  const button = await waitForCondition("Take over button", async () => {
+    const doc = await harness.cdpCall(tabId, "DOM.getDocument", { depth: -1, pierce: true });
+    if (!doc.ok || !isRecord(doc.result)) return null;
+    return findDomNode(doc.result["root"] as DomNodeLike, (node) => getDomAttr(node, "data-goat2-action") === "take-over")?.nodeId ?? null;
+  }, 10_000, 50);
+  const point = await getNodeCenterViaBoxModel(harness, tabId, button);
+  const person = await personAt(harness, url);
+  try {
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await person.send("Input.dispatchMouseEvent", { type, ...point, button: "left", clickCount: 1 });
+    }
+    const yielded = await harness.waitForEvent((frame) => frame["t"] === "human.yield" && frame["tabId"] === tabId, 10_000);
+    assert.equal(yielded["reason"], "take_over_button");
+  } finally {
+    await person.leave();
+    await harness.lifecycleReq("close_tab", { externalTabId: tabId }).catch(() => {});
+  }
+}
+
 async function runHiddenSecretFields(harness: ChromeExtensionE2EHarness, fixtures: FixtureServers): Promise<number> {
   let refusals = 0;
   const refused = (res: Awaited<ReturnType<ChromeExtensionE2EHarness["cdpCall"]>>, label: string) => {
@@ -113,6 +147,7 @@ async function runHiddenSecretFields(harness: ChromeExtensionE2EHarness, fixture
 
 export async function runSuite7PersonInputAndHiddenSecrets(harness: ChromeExtensionE2EHarness, fixtures: FixtureServers): Promise<string> {
   await runPersonInput(harness, fixtures);
+  await runTakeOver(harness, fixtures);
   const refusals = await runHiddenSecretFields(harness, fixtures);
-  return `agent clicks and a person's scrolling keep control, a person's key and press take it; secret fields in nested shadow roots refused (${refusals} refusals), ordinary ones usable`;
+  return `agent clicks and a person's scrolling keep control, a person's key, press and Take over click take it; secret fields in nested shadow roots refused (${refusals} refusals), ordinary ones usable`;
 }

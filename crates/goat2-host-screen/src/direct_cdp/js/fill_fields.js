@@ -60,6 +60,7 @@
   // Whether a person can see the field.
   function shown(el) {
     if (el.closest("[aria-hidden='true'],[inert]")) return false;
+    if (typeof el.checkVisibility === "function" && !el.checkVisibility({ opacityProperty: true })) return false;
     var own = el.ownerDocument.defaultView;
     var style = own.getComputedStyle(el);
     if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") return false;

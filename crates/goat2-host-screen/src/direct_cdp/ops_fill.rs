@@ -23,6 +23,8 @@ use tokio::time::timeout_at;
 const FILL_FIELDS_FN: &str = include_str!("js/fill_fields.js");
 /// Distinct values remembered per thread; a fill past it is refused, as its value could not be masked.
 const MAX_FILLED_SECRETS: usize = 256;
+/// Threads without an open tab whose filled values stay masked, should they open one again.
+const MAX_IDLE_THREADS: usize = 64;
 
 /// The document a tab shows: its loader, and its place in the tab's history (a page that comes back
 /// from the back/forward cache, or is reloaded, keeps that place).
@@ -77,6 +79,8 @@ struct ThreadFills {
     scripted: HashMap<String, HashMap<String, Documents>>,
     /// Held shared by scripts and alone by a fill, so none runs while a secret is being typed.
     gate: Arc<RwLock<()>>,
+    /// When the thread last filled a secret.
+    filled_at: Option<tokio::time::Instant>,
 }
 
 /// What fills left behind, per thread (no Debug: it would print secrets).
@@ -87,6 +91,25 @@ impl FillMemory {
     fn with<T>(&self, thread: &str, f: impl FnOnce(&mut ThreadFills) -> T) -> T {
         let mut threads = self.0.lock().unwrap_or_else(|e| e.into_inner());
         f(threads.entry(thread.to_owned()).or_default())
+    }
+
+    /// Forgets threads without an open tab: at once when they filled nothing, else the longest ago
+    /// past MAX_IDLE_THREADS.
+    fn trim(&self, open: &HashSet<String>) {
+        let mut threads = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let idle = |thread: &String, fills: &ThreadFills| {
+            !open.contains(thread) && Arc::strong_count(&fills.gate) == 1
+        };
+        threads.retain(|thread, fills| !fills.secrets.is_empty() || !idle(thread, fills));
+        let mut ended: Vec<_> = threads
+            .iter()
+            .filter(|(thread, fills)| idle(thread, fills))
+            .map(|(thread, fills)| (fills.filled_at, thread.clone()))
+            .collect();
+        ended.sort();
+        for (_, thread) in ended.iter().rev().skip(MAX_IDLE_THREADS) {
+            threads.remove(thread);
+        }
     }
 
     /// Every value filled in the thread.
@@ -122,6 +145,15 @@ async fn document_of(handle: &TabHandle, tab_id: &str) -> Option<DocIdentity> {
     });
     let loader = tab.with_tab(|t| t.loader_id.clone())?;
     Some(DocIdentity { loader, entry })
+}
+
+/// Forgets threads that ended.
+fn trim(browser: &Browser) {
+    let open = {
+        let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.tabs.values().map(|t| t.thread_key.clone()).collect()
+    };
+    browser.fills.trim(&open);
 }
 
 /// Forgets tabs that closed.
@@ -191,6 +223,7 @@ async fn is_scripted(handle: &TabHandle, thread: &str, origin: &str) -> bool {
 
 /// Notes that a script runs on this tab: its page and every open page of the thread it could reach.
 async fn note_script(handle: &TabHandle, thread: &str) {
+    trim(&handle.browser);
     let origin = handle.with_tab(|t| origin_of(&t.url)).flatten();
     let tabs: Vec<String> = {
         let state = handle
@@ -431,6 +464,7 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
         args["id"] = json!(id);
     }
     let origin = args["origin"].as_str().unwrap_or_default().to_owned();
+    trim(&handle.browser);
     let memory = &handle.browser.fills;
     let gate = memory.with(&thread, |fills| fills.gate.clone());
     let Ok(_gate): Result<OwnedRwLockWriteGuard<()>, _> =
@@ -455,6 +489,7 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
             return Err(());
         }
         fills.secrets.extend(new);
+        fills.filled_at = Some(tokio::time::Instant::now());
         let earlier = fills.filled.get(&handle.tab_id).cloned();
         let (documents, origins) = fills.filled.entry(handle.tab_id.clone()).or_default();
         documents.add(&before);
@@ -513,4 +548,36 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
         value["filledFields"] = answer["filledFields"].clone();
     }
     dispatched_ok(&handle.request_id, Some(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ended_threads_are_forgotten_oldest_first_and_open_ones_never() {
+        let memory = FillMemory::default();
+        let start = tokio::time::Instant::now();
+        let name = |i: usize| format!("thread-{i}");
+        for i in 0..MAX_IDLE_THREADS + 3 {
+            memory.with(&name(i), |fills| {
+                fills.secrets.push(format!("value-{i}"));
+                fills.filled_at = Some(start + std::time::Duration::from_secs(i as u64));
+            });
+        }
+        memory.with("script-only", |_| ());
+        let running = memory.with("script-running", |fills| fills.gate.clone());
+        memory.trim(&HashSet::from([name(0)]));
+        let left = memory.0.lock().unwrap();
+        assert!(!left.contains_key("script-only"));
+        assert!(
+            left.contains_key("script-running"),
+            "its script still holds the gate"
+        );
+        // The open one stays; of the others the two that filled longest ago went.
+        assert!(left.contains_key(&name(0)) && left.contains_key(&name(3)));
+        assert!(!left.contains_key(&name(1)) && !left.contains_key(&name(2)));
+        assert_eq!(left.len(), MAX_IDLE_THREADS + 2);
+        drop(running);
+    }
 }

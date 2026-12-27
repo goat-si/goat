@@ -41,6 +41,9 @@ function watchedPage() {
     fire: (type: string, event: Record<string, unknown> = {}) => {
       for (const listener of [...(listeners.get(type) ?? [])]) listener({ type, isTrusted: true, ...event });
     },
+    /** The control bar GOAT put on the page: what its presses are aimed at. */
+    controlBar: () => vm.runInContext("globalThis.__goat2OverlayHost = { id: 'bar' }", context) as unknown,
+    clickTakeOver: () => vm.runInContext("globalThis.__goat2ResolveYield('take_over_button')", context),
     watched: () => [...listeners].filter(([, all]) => all.size > 0).map(([type]) => type).sort(),
     yielded: async () => {
       await new Promise((resolve) => setImmediate(resolve));
@@ -68,6 +71,28 @@ describe("the person taking over", () => {
     const page = watchedPage();
     page.fire("keydown", { key: "a", code: "KeyA" });
     expect(await page.yielded()).toEqual(["trusted_click"]);
+  });
+});
+
+describe("the Take over button", () => {
+  it("names itself as the reason: the press that starts its click does not answer first", async () => {
+    const page = watchedPage();
+    const target = page.controlBar();
+    page.fire("pointerdown", { target });
+    page.fire("keydown", { target, key: "Enter", code: "Enter" });
+    page.fire("keydown", { target, key: " ", code: "Space" });
+    expect(await page.yielded()).toEqual([]);
+    page.clickTakeOver();
+    expect(await page.yielded()).toEqual(["take_over_button"]);
+  });
+
+  it("does not cover other keys, or an element of the page that has the bar's id", async () => {
+    for (const event of [["keydown", { key: "a" }], ["pointerdown", { target: { id: "bar" } }]] as const) {
+      const page = watchedPage();
+      const target = page.controlBar();
+      page.fire(event[0], { target, ...event[1] });
+      expect(await page.yielded()).toEqual(["trusted_click"]);
+    }
   });
 });
 

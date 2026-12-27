@@ -39,6 +39,10 @@ Baseline: `goat2` @ `4bd4fa0f99`, 2026-12-27. Each item failed a test on the bas
   document. When no such world can be made, the action is refused.
 - **What the probe did not walk counts as holding a secret** (lane): shadow roots more than 32 deep, frames more than 8 deep
   or past 64 documents. This only refuses script fills.
+- **A tab is selected by the address the agent is shown** (review finding). The headless browser matched the real one, also
+  in part, so a password that a page puts in its address could be guessed piece by piece. The desktop already did this.
+  A page that a dialog blocks shows no address, so it is selected by its id.
+- **The press that clicks Take over does not answer for it** (review finding). It was reported as a click on the page.
 - **Checkboxes and buttons are not secret fields** (lane). "비밀번호 표시" (show password) is a control, and it holds no secret.
 - **The label pattern is a copy** (lane). The shared package does not export it. A test compares the two. "패스코드" is not in
   the shared pattern and is added in the extension only.
@@ -63,5 +67,6 @@ NOT RUN: macOS and Windows, a packaged desktop app, a signed extension build, th
 - The extension watches the page's own document. A person's press inside a frame of the page is not noticed, as before.
 - A closed shadow root cannot be read by the probe, as before.
 - The extension has no exemption for hints such as "do not write passwords here", so it refuses to type there.
-- The desktop case that chooses a file through a button in an iframe fails with full Chromium on the baseline too, 8 of 8
-  runs. With the headless shell the whole desktop suite passes.
+- The desktop case that chooses a file through a button in an iframe can fail in a run of its whole file, on the baseline
+  too (8 of 8 runs with full Chromium). Alone it passes. The cause is not known.
+- Filled values of a thread stay masked after its last tab closes, for the 64 such threads that filled last.

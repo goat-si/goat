@@ -24,6 +24,12 @@ const LOGIN: &str = r##"<form><input id="user" name="username" aria-label="Email
 /// Asks for the password on its next step; its field is on the page all along.
 const STEPS: &str = r##"<form><input id="user" type="email" aria-label="Email"><input id="pass" type="password" aria-label="Password" style="display:none"></form>
 <script>track(user); track(pass); user.addEventListener("change", () => { pass.style.display = ""; });</script>"##;
+/// The same with a password field that is there but drawn with no opacity, by its own style or a box around it.
+const CLEAR_STEPS: &str = r##"<form><input id="user" type="email" aria-label="Email"><div style="opacity:__BOX__"><input id="pass" type="password" aria-label="Password" style="opacity:__FIELD__"></div></form>
+<script>track(user); track(pass);</script>"##;
+/// Puts what was typed into its own address.
+const ADDRESS: &str = r##"<form><input id="pass" type="password" aria-label="Password"></form>
+<script>track(pass); pass.addEventListener("change", () => { history.replaceState(null, "", "/address?ticket=" + pass.value + "&step=2"); });</script>"##;
 const CARD: &str = r##"<form><input id="num" autocomplete="cc-number"><input id="exp" autocomplete="cc-exp"><input id="cvc" autocomplete="cc-csc"><input id="holder" autocomplete="cc-name"></form>
 <script>for (const el of [num, exp, cvc, holder]) track(el);</script>"##;
 const FIELDS: &str = r##"<input id="note" aria-label="Note"><textarea id="bio"></textarea><input id="off" type="password" disabled>
@@ -46,6 +52,13 @@ async fn site(cross_host: Option<&str>) -> (Server, Server, String) {
         let body = match path {
             "/login" => LOGIN,
             "/steps" => STEPS,
+            "/clear-field" => &CLEAR_STEPS
+                .replace("__BOX__", "1")
+                .replace("__FIELD__", "0"),
+            "/clear-box" => &CLEAR_STEPS
+                .replace("__BOX__", "0")
+                .replace("__FIELD__", "1"),
+            "/address" => ADDRESS,
             "/card" => CARD,
             "/fields" => FIELDS,
             "/outer" => OUTER,
@@ -229,6 +242,68 @@ async fn a_username_step_leaves_the_page_readable_and_the_password_step_fences_i
         evaluate(&port, &tab, "1").await,
         Err("redaction_refused".to_owned())
     );
+    port.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_password_field_nobody_can_see_is_left_to_a_later_step() {
+    let Some(port) = port_or_skip() else { return };
+    let (server, _other, _) = site(None).await;
+    let mut tabs = Vec::new();
+    for path in ["/clear-field", "/clear-box"] {
+        let address = server.url(path);
+        let tab = open(&port, &address).await;
+        let (_, value) = ok_parts(send(&port, login(&tab, &origin(&address))).await);
+        assert_eq!(
+            value,
+            Some(json!({"filled": true, "delivery": "partial", "filledFields": ["username"]})),
+            "{path}"
+        );
+        tabs.push(tab);
+    }
+    // Only now: a script on this origin would keep the next fill away.
+    for tab in tabs {
+        assert_eq!(evaluate(&port, &tab, "pass.value").await, Ok(json!("")));
+    }
+    port.shutdown().await;
+}
+
+#[tokio::test]
+async fn selecting_a_tab_by_address_tells_nothing_about_a_filled_secret_in_it() {
+    let Some(port) = port_or_skip() else { return };
+    let (server, _other, _) = site(None).await;
+    let address = server.url("/address");
+    let tab = open(&port, &address).await;
+    let fill = json!({"op": "fill_secret", "tabRef": tab, "origin": origin(&address), "kind": "secret", "value": PASSWORD,
+        "target": {"kind": "selector", "selector": "#pass"}});
+    ok_parts(send(&port, fill).await);
+    let select = |request: Value| {
+        let port = &port;
+        async move {
+            let mut request = request;
+            request["op"] = json!("select_tab");
+            send(port, request).await
+        }
+    };
+    // What the agent is shown still finds the tab.
+    for known in ["/address?ticket=", "&step=2", "127.0.0.1"] {
+        let (_, value) = ok_parts(select(json!({"url": known})).await);
+        assert!(!value.unwrap().to_string().contains(PASSWORD), "{known}");
+    }
+    for guess in [
+        PASSWORD,
+        "ticket=Pw",
+        "ticket=P",
+        &server.url(&format!("/address?ticket={PASSWORD}&step=2")),
+    ] {
+        assert_eq!(
+            refusal(select(json!({"url": guess})).await),
+            "tab_closed",
+            "{guess}"
+        );
+        let both = json!({"url": guess, "tabId": tab["tabId"]});
+        assert_eq!(refusal(select(both).await), "tab_closed", "{guess}");
+    }
     port.shutdown().await;
 }
 

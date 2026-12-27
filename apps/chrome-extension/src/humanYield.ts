@@ -145,6 +145,7 @@ export function buildOverlayInstallScript(autoFadeMs: number = OVERLAY_AUTO_FADE
     bar.appendChild(btn);
     shadow.appendChild(bar);
     rootEl.appendChild(host);
+    globalThis.__goat2OverlayHost = host;
 
     host.style.display = "block";
     host.style.opacity = "1";
@@ -302,9 +303,12 @@ export function buildTrustedInputWatcherScript(): string {
       }
       return (active && globalThis.__goat2AgentInputUnknown === true) || now < (globalThis.__goat2AgentInputUnknownUntil ?? 0);
     };
+    // The press or key that clicks the control bar's button: its click answers, with the button's own reason.
+    const startsBarClick = (event) => event.target !== undefined && event.target === globalThis.__goat2OverlayHost
+      && (event.type === "pointerdown" || event.key === "Enter" || event.key === " ");
     const onTrusted = (event) => {
       if (!event || event.isTrusted !== true) return;
-      if (isAgentInput(event)) return;
+      if (isAgentInput(event) || startsBarClick(event)) return;
       finish("trusted_click");
     };
     globalThis.__goat2ResolveYield = finish;

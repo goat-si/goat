@@ -205,7 +205,7 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
 
   it("types only the username while the page keeps its password field out of sight", async () => {
     const login = { username: "jun", password: "pw-1" };
-    const hidden = ["pw.style.display = 'none'", "pw.style.visibility = 'hidden'", "pw.setAttribute('aria-hidden', 'true')", "pw.style.cssText = 'position:fixed;width:0;height:0;border:0;padding:0'", "pw.style.cssText = 'position:absolute;left:-9999px'"];
+    const hidden = ["pw.style.display = 'none'", "pw.style.visibility = 'hidden'", "pw.setAttribute('aria-hidden', 'true')", "pw.style.cssText = 'position:fixed;width:0;height:0;border:0;padding:0'", "pw.style.cssText = 'position:absolute;left:-9999px'", "pw.style.opacity = '0'", "const box = document.createElement('div'); box.style.opacity = '0'; pw.before(box); box.append(pw); 1"];
     for (const hide of hidden) {
       await open("/steps");
       await evaluate(hide);
