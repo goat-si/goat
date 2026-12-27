@@ -7,7 +7,7 @@ import { IPC_CHANNELS } from "../ipcChannels.ts";
 import { parseZoomDirection, requestAppZoom } from "./appWindowLifecycle.ts";
 import { panelZoomBridge } from "./panelZoomPreload.ts";
 
-function fakeWindow(options: { url?: string; crashed?: boolean } = {}) {
+function fakeWindow(options: { url?: string; crashed?: boolean; loading?: boolean } = {}) {
   const sent: Array<[string, unknown]> = [];
   const state = { level: 0, destroyed: false };
   const win = {
@@ -15,6 +15,7 @@ function fakeWindow(options: { url?: string; crashed?: boolean } = {}) {
     webContents: {
       isDestroyed: () => state.destroyed,
       isCrashed: () => options.crashed === true,
+      isLoadingMainFrame: () => options.loading === true,
       getURL: () => options.url ?? "goat2-dev://app/",
       getZoomLevel: () => state.level,
       setZoomLevel: (level: number) => { state.level = level; },
@@ -34,7 +35,7 @@ describe("View menu zoom", () => {
   });
 
   it("zooms the window itself when no app page can answer", () => {
-    for (const options of [{ url: "data:text/html,down" }, { crashed: true }]) {
+    for (const options of [{ url: "data:text/html,down" }, { crashed: true }, { loading: true }]) {
       const { win, sent, state } = fakeWindow(options);
       requestAppZoom("in", win, () => [win], "linux", isAppUrl);
       assert.deepEqual(sent, []);

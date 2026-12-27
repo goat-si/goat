@@ -4,7 +4,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { ArtifactRender } from "@goat2/contracts-rs";
 import { userEvent } from "vitest/browser";
-import { ARTIFACT_SHELL_PATH, HOSTED_DOCUMENT_LOADS, attachArtifactBridge, attachFrameZoom, attachHostedDocument } from "./ArtifactFrame.tsx";
+import { ARTIFACT_SHELL_PATH, HOSTED_DOCUMENT_LOADS, attachArtifactBridge, attachHostedDocument } from "./ArtifactFrame.tsx";
 
 const RENDER: ArtifactRender = {
   renderUrl: "/api/artifacts/render/t/index.html", expiresAt: 0, artifactId: "a", version: 1, versionId: "v", contentSha256: "x",
@@ -43,12 +43,11 @@ describe("hosted artifact frame (ART-UX)", () => {
     const ours = shellFrame();
     ours.dataset.shown = "true";
     const seen: string[] = [];
-    const detachZoom = attachFrameZoom(ours, HOSTED_DOCUMENT_LOADS, (direction) => seen.push(direction));
     const html = "<!doctype html><html><body><button id=b>b</button><script>document.addEventListener('keydown',function(e){if(e.key==='-')e.preventDefault();});" +
       "addEventListener('message',function(e){if(e.data==='forge')parent.postMessage({type:'goat.artifact.zoom',direction:'in'},'*');if(e.data==='junk')parent.postMessage({type:'goat.artifact.zoom',direction:'max'},'*');});" +
       "parent.postMessage({marker:'up',data:1},'*');</script></body></html>";
     const up = marker("up");
-    const detachDocument = attachHostedDocument(ours, Promise.resolve(html), () => undefined);
+    const detachDocument = attachHostedDocument(ours, Promise.resolve(html), () => undefined, (direction) => seen.push(direction));
     document.body.append(ours);
     await up;
     const settle = () => new Promise((r) => setTimeout(r, 150));
@@ -75,7 +74,6 @@ describe("hosted artifact frame (ART-UX)", () => {
     await settle();
     expect(seen).toEqual(["in", "reset"]);
     detachDocument();
-    detachZoom();
   });
 
   it("writes the document read through the tunnel and bridges its storage over the same session", async () => {

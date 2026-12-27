@@ -7,7 +7,7 @@ import { ARTIFACT_MAX_PINNED_VERSIONS, artifactPinToggle, isArtifactPinLimitReas
 import type { ArtifactRecord } from "@goat2/contracts-rs";
 import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
-import { useLatestRef } from "../lib/useLatest.ts";
+import { useLatestRef, useStableCallback } from "../lib/useLatest.ts";
 import { consumeEscape, escapeOwnedAbove, isNonBlockingOverlay, MODAL_SELECTOR } from "../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { useImeSafeFormProps } from "../ui-state/imeForm.ts";
@@ -177,6 +177,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const liveVersion = record?.latestVersion ?? null;
   const zoomKey = artifactZoomKey(props.panelId ?? "", machineKey, artifact.artifactId);
   const zoomLevel = useArtifactZoom(zoomKey).level;
+  const zoomPage = useStableCallback((direction: ZoomDirection) => artifactZooms.step(zoomKey, direction, false));
   // The artifact is named by its id and machineKey: a new object for the same artifact reads nothing again.
   const artifactRef = useLatestRef(artifact);
   const keptDraftRef = useLatestRef(keptDraft);
@@ -273,10 +274,6 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const kind = current?.kind ?? "code";
   const framed = kind === "html";
   const wantText = tab !== "preview" || !framed;
-  // SVG and Mermaid are drawn on the canvas, which has its own zoom control; everything else zooms as a page.
-  const onCanvas = tab === "preview" && (kind === "svg" || kind === "mermaid");
-  const pageZoom = onCanvas ? 1 : documentZoom(zoomLevel);
-  const zoomPage = (direction: ZoomDirection) => artifactZooms.step(zoomKey, direction, false);
   const text = useVersionText(client, artifact, shown, wantText, attempt);
   const baseText = useVersionText(client, artifact, diffBase, tab === "diff", attempt);
   const remote = artifact.machine !== null;
@@ -286,11 +283,22 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
     isMachineOfflineReason(loadError?.reason) ||
     (text !== null && "error" in text && isMachineOfflineReason(text.reason))
   );
+  // Nothing of this version is here yet and its machine is out of reach: say so instead of an error or a blank frame.
+  const unreachable = offline && (detail === null || (wantText && text !== null && "error" in text));
+  // SVG and Mermaid are drawn on the canvas, which has its own zoom control; everything else zooms as a page.
+  const onCanvas = tab === "preview" && (kind === "svg" || kind === "mermaid") && current !== null && !unreachable;
+  const pageZoom = onCanvas ? 1 : documentZoom(zoomLevel);
+  const zoomed = {
+    "data-artifact-zoom-key": zoomKey,
+    "data-artifact-zoom-canvas": onCanvas ? "" : undefined,
+    "data-zoomed": pageZoom === 1 ? undefined : "",
+    style: pageZoom === 1 ? undefined : { "--artifact-zoom": pageZoom } as CSSProperties,
+  };
   const machineLabel = props.machineLabel ?? artifact.machine?.name ?? artifact.machine?.nodeId ?? connectedHostName();
   const retry = () => { setLoadError(null); setAttempt((n) => n + 1); };
   const offlineState = (
-    <SavedCopyFallback key={artifact.artifactId + "@" + machineKey} machine={artifact.machine} artifactId={artifact.artifactId} renderMarkdown={props.renderMarkdown}
-      actions={<button className="artifact-action artifact-ghost" type="button" data-artifact-offline-retry="" onClick={retry}>{webT("artifacts.offline.retry")}</button>}>
+    <SavedCopyFallback key={artifact.artifactId + "@" + machineKey} machine={artifact.machine} artifactId={artifact.artifactId} renderMarkdown={props.renderMarkdown} onZoom={zoomPage}
+      actions={<>{current ? null : <PanelZoomControl level={pageZoom} onZoom={zoomPage} />}<button className="artifact-action artifact-ghost" type="button" data-artifact-offline-retry="" onClick={retry}>{webT("artifacts.offline.retry")}</button></>}>
       <ArtifactMachineOffline machineLabel={machineLabel} onRetry={retry} />
     </SavedCopyFallback>
   );
@@ -301,7 +309,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
 
   if (!current) {
     return (
-      <div className="artifact-viewer" data-artifact-viewer="" data-placement={props.placement}>
+      <div className="artifact-viewer" data-artifact-viewer="" data-placement={props.placement} {...zoomed}>
         {offline ? offlineState : <div className="artifact-viewer-empty" role="status">{loadError?.message ?? webT("artifacts.viewer.loading")}</div>}
       </div>
     );
@@ -467,8 +475,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const codeText = text !== null && !("error" in text) ? text.text : null;
 
   let body: ReactNode;
-  // Nothing of this version is here yet and its machine is out of reach: say so instead of an error or a blank frame.
-  if (offline && (detail === null || (wantText && text !== null && "error" in text))) body = offlineState;
+  if (unreachable) body = offlineState;
   else if (shown === null) body = <div className="artifact-viewer-empty" role="status">{webT("artifacts.viewer.loading")}</div>;
   else if (tab === "preview" && framed) {
     body = (
@@ -532,8 +539,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
   const starred = starOverride ?? current.starred ?? false;
   const pinLabel = pin === null ? "" : webT(pin.action === "pin" ? "artifacts.viewer.pin" : "artifacts.viewer.unpin");
   return (
-    <div ref={viewerRoot} className="artifact-viewer" data-artifact-viewer="" data-placement={props.placement} data-artifact-id={current.artifactId}
-      data-artifact-zoom-key={zoomKey} data-artifact-zoom-canvas={onCanvas ? "" : undefined}>
+    <div ref={viewerRoot} className="artifact-viewer" data-artifact-viewer="" data-placement={props.placement} data-artifact-id={current.artifactId} {...zoomed}>
       <ArtifactPaletteBridge perform={(action) => {
         if (action === "rename") { setRenameDraft(current.title); setRenameError(null); }
         else if (action === "star") void toggleStar();
@@ -685,8 +691,7 @@ export function ArtifactViewer(props: ArtifactViewerProps) {
         ) : null}
       </div>
       {/* The panel's focus default (workspaceFocus.ts): opening the artifact focuses its content, never the first control. */}
-      <div className="artifact-viewer-body" data-artifact-body={tab} data-artifact-kind={kind} data-zoomed={pageZoom === 1 ? undefined : ""}
-        style={pageZoom === 1 ? undefined : { "--artifact-zoom": pageZoom } as CSSProperties} tabIndex={-1} data-workspace-focus-default="">{body}</div>
+      <div className="artifact-viewer-body" data-artifact-body={tab} data-artifact-kind={kind} tabIndex={-1} data-workspace-focus-default="">{body}</div>
     </div>
   );
 }

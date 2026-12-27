@@ -67,15 +67,15 @@ async function render(kind: string, title: string, texts: Record<number, string>
 const click = async (el: Element | null | undefined) => { act(() => { (el as HTMLElement | null)?.click(); }); await flush(); };
 
 const KEY = artifactZoomKey("thread-1", "", "art_1");
-const body = (c: Element) => c.querySelector<HTMLElement>("[data-artifact-body]");
+const root = (c: Element) => c.querySelector<HTMLElement>("[data-artifact-viewer]");
 const control = (c: Element) => c.querySelector("[data-panel-zoom]");
-const shownZoom = (c: Element) => body(c)?.style.getPropertyValue("--artifact-zoom");
+const shownZoom = (c: Element) => root(c)?.style.getPropertyValue("--artifact-zoom");
 
 describe("ArtifactViewer zoom", () => {
   it("shows nothing at 100%, then the level with minus, plus and a click back to 100%", async () => {
     const c = await render("markdown", "Plan", { 1: "# One", 2: "# Two" });
     expect(control(c)).toBeNull();
-    expect(body(c)?.hasAttribute("data-zoomed")).toBe(false);
+    expect(root(c)?.hasAttribute("data-zoomed")).toBe(false);
     act(() => artifactZooms.step(KEY, "in", false));
     expect(control(c)?.querySelector("[data-panel-zoom-level]")?.textContent).toBe("110%");
     expect(shownZoom(c)).toBe("1.1");
@@ -128,6 +128,19 @@ describe("ArtifactViewer zoom", () => {
     expect(shownZoom(again)).toBe("0.9");
     unmount();
     expect(control(await render("markdown", "Plan", { 1: "a", 2: "b" }, "thread-2"))).toBeNull();
+  });
+
+  it("belongs to its tab while the artifact is still loading", () => {
+    const client = new HostClient(new Host({ artifactId: "art_1" } as unknown as ArtifactRecord, {}), { outbox: memoryStorage(), cache: null, demo: null });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    act(() => root.render(createElement(ArtifactViewer, {
+      client, artifact: { artifactId: "art_1", machine: null }, record: null, machineLabel: null, placement: "panel", panelId: "thread-1", confirmDelete: async () => false, renderMarkdown: () => null,
+    })));
+    cleanup = () => { act(() => root.unmount()); container.remove(); client.close(); };
+    expect(container.querySelector("[data-artifact-title]")).toBeNull();
+    expect(container.querySelector("[data-artifact-viewer]")?.getAttribute("data-artifact-zoom-key")).toBe(KEY);
   });
 
   it("puts a moved drawing back when it is reset from the keyboard route", async () => {

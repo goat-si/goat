@@ -28,7 +28,7 @@ export interface AppWindowLifecycleDeps {
   readonly shouldSyncBackgroundColor?: () => boolean;
 }
 
-/** The built-in browser's pages in every app window (a page leaves with its window or its tab). */
+/** The built-in browser's live pages in every app window. */
 const browserPages = new Set<Electron.WebContents>();
 
 export function attachAppWindowLifecycle(win: Electron.BrowserWindow, deps: AppWindowLifecycleDeps): void {
@@ -43,6 +43,7 @@ export function attachAppWindowLifecycle(win: Electron.BrowserWindow, deps: AppW
   });
   contents.on("did-attach-webview", (_event, page) => {
     browserPages.add(page);
+    page.once("destroyed", () => browserPages.delete(page));
   });
   contents.on("zoom-changed", (_event, direction) => {
     if (!win.isDestroyed()) deps.onZoom(direction);
@@ -106,11 +107,7 @@ export function zoomAppWindow(
   if (win === undefined || win.isDestroyed()) return;
   const contents = win.webContents;
   // Electron gives a window's zoom to the pages inside it; each browser tab keeps its own (preview/TabLife.ts zoomFactor).
-  const kept: Array<readonly [Electron.WebContents, number]> = [];
-  for (const page of browserPages) {
-    if (page.isDestroyed()) browserPages.delete(page);
-    else kept.push([page, page.getZoomFactor()]);
-  }
+  const kept = [...browserPages].map((page) => [page, page.getZoomFactor()] as const);
   contents.setZoomLevel(direction === "reset" ? 0 : contents.getZoomLevel() + (direction === "in" ? 0.5 : -0.5));
   for (const [page, factor] of kept) page.setZoomFactor(factor);
   if (platform !== "darwin") return;
@@ -125,7 +122,7 @@ export function parseZoomDirection(value: unknown): MainWindowZoomDirection | nu
 /**
  * View > Zoom In, Zoom Out and Actual Size (and their accelerators, for a keydown no page took): the window's page answers
  * first, since focus may be in its right panel's Browser or Artifact tab, and sends ZOOM_WINDOW back when it is not
- * (panelZoomPreload.ts). A window without a live app page zooms at once.
+ * (panelZoomPreload.ts). A window whose page is loading, gone or not the app's zooms at once.
  */
 export function requestAppZoom(
   direction: MainWindowZoomDirection,
@@ -136,6 +133,6 @@ export function requestAppZoom(
 ): void {
   if (win === undefined || win.isDestroyed()) return;
   const contents = win.webContents;
-  if (contents.isCrashed() || !isAppUrl(contents.getURL())) zoomAppWindow(direction, win, appWindows, platform);
+  if (contents.isCrashed() || contents.isLoadingMainFrame() || !isAppUrl(contents.getURL())) zoomAppWindow(direction, win, appWindows, platform);
   else contents.send(IPC_CHANNELS.ZOOM_REQUEST, direction);
 }

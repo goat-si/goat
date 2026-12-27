@@ -961,18 +961,18 @@ html.dark .artifact-viewer { --artifact-paper: var(--fg-primary); }
 
 /* A zoomed artifact (ui-state/panelZoom.ts). Text zooms as a page does: larger type on the same width. The editor's own
    buttons keep their size. The frame is another document, so it is scaled and given the room it then has. */
-.artifact-viewer-body[data-zoomed] :is(.artifact-viewer-scroll:not(.artifact-edit), .artifact-edit > textarea, .artifact-edit-latest > pre, .artifact-compare-pane-body > *) {
+.artifact-viewer[data-zoomed] :is(.artifact-viewer-scroll:not(.artifact-edit), .artifact-edit > textarea, .artifact-edit-latest > pre, .artifact-compare-pane-body > *) {
   zoom: var(--artifact-zoom);
 }
-.artifact-viewer-body[data-zoomed] .artifact-frame {
+.artifact-viewer[data-zoomed] .artifact-frame {
   height: calc(100% / var(--artifact-zoom));
   transform: scale(var(--artifact-zoom));
   transform-origin: 0 0;
   width: calc(100% / var(--artifact-zoom));
 }
 /* The phone preview stays a phone to its document: the phone grows, and the well scrolls when it no longer fits. */
-.artifact-viewer-body[data-zoomed] .artifact-viewport[data-viewport="mobile"] { overflow: auto; }
-.artifact-viewer-body[data-zoomed] .artifact-viewport[data-viewport="mobile"] .artifact-frame-stack {
+.artifact-viewer[data-zoomed] .artifact-viewport[data-viewport="mobile"] { overflow: auto; }
+.artifact-viewer[data-zoomed] .artifact-viewport[data-viewport="mobile"] .artifact-frame-stack {
   flex: none;
   height: calc(min(52rem, 100% - 2.5rem) * var(--artifact-zoom));
   max-height: none;

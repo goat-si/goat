@@ -10,6 +10,7 @@ import { installPanelZoom, zoomChord } from "./panelZoom.ts";
 const chord = (init: Partial<KeyboardEventInit> & { key: string }) => new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
 const KEY = artifactZoomKey("thread-1", "", "art_1");
 const actions: string[] = [];
+const tabs: Array<string | undefined> = [];
 const cleanups: Array<() => void> = [];
 let request: ((direction: "in" | "out" | "reset") => boolean) | null = null;
 
@@ -39,10 +40,11 @@ function press(target: Element | null, init: Partial<KeyboardEventInit> & { key:
 }
 const focus = (id: string) => { const el = document.getElementById(id); el?.focus(); return el; };
 
-beforeEach(() => { cleanups.push(subscribePreviewAction((action) => actions.push(action))); });
+beforeEach(() => { cleanups.push(subscribePreviewAction((action, tab) => { actions.push(action); tabs.push(tab); })); });
 afterEach(() => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
   actions.length = 0;
+  tabs.length = 0;
   document.body.innerHTML = "";
   artifactZooms.step(KEY, "reset", false);
   vi.restoreAllMocks();
@@ -136,6 +138,29 @@ describe("installPanelZoom", () => {
     page.focus();
     expect(request?.("out")).toBe(true);
     expect(actions).toEqual(["zoom-out"]);
+  });
+
+  it("names the one Browser tab the chord is for when two are on screen", () => {
+    install();
+    panel(BROWSER.replace("data-preview-view", 'data-preview-view data-browser-runtime-tab="left"'));
+    panel(BROWSER.replace("data-preview-view", 'data-preview-view data-browser-runtime-tab="right"').replace('id="address"', 'id="other"'));
+    document.body.insertAdjacentHTML("beforeend", '<div data-preview-viewport="page"><webview id="page" tabindex="0"></webview></div>');
+    press(focus("address"), { key: "=" });
+    press(focus("other"), { key: "=" });
+    focus("page");
+    request?.("in");
+    expect(tabs).toEqual(["left", "right", "page"]);
+  });
+
+  it("keeps the tab while a menu it opened holds the focus, and the window while the chat's does", () => {
+    install();
+    panel(ARTIFACT);
+    document.body.insertAdjacentHTML("beforeend", '<textarea id="composer"></textarea><div role="menu"><button id="item" role="menuitem">Zoom</button></div>');
+    focus("more");
+    expect(press(focus("item"), { key: "=" })).toBe(true);
+    focus("composer");
+    expect(press(focus("item"), { key: "=" })).toBe(false);
+    expect(artifactZooms.read(KEY).level).toBe(1.1);
   });
 
   it("leaves a web browser its own zoom for a Browser tab this window cannot zoom", () => {

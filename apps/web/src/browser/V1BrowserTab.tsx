@@ -24,6 +24,7 @@ import { commitBrowserViewportChange } from "./browserViewportActions";
 import { resolveResponsiveBrowserViewportSize } from "./browserViewportLayout";
 import { openEnvironmentUrlExternally } from "./openEnvironmentUrl";
 import { useBrowserLayoutZoomFactor } from "./useBrowserLayoutZoomFactor";
+import { browserTabOf } from "../lib/previewFocus";
 import { PreviewChromeRow } from "../components/preview/PreviewChromeRow";
 import {
   desktopPreviewAction,
@@ -114,6 +115,12 @@ function resolveDesktopMenuPreviewAction(action: string): PreviewAction | undefi
     default:
       return undefined;
   }
+}
+
+/** A zoom chord forwarded out of a page is for that page's tab, which holds the focus. */
+function zoomedPage(action: PreviewAction): string | undefined {
+  const zooms = action === "zoom-in" || action === "zoom-out" || action === "reset-zoom";
+  return zooms ? browserTabOf(document.activeElement) : undefined;
 }
 
 interface V1BrowserTabProps {
@@ -429,7 +436,9 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
     }
   }, [annotationBridge, canSendAnnotation, isUnreachable, pickActive, runtimeTabId, visible]);
 
-  const onPreviewAction = useEffectEvent((action: PreviewAction) => {
+  // With two Browser tabs on screen an action may be for one of them.
+  const onPreviewAction = useEffectEvent((action: PreviewAction, forTab?: string) => {
+    if (forTab !== undefined && forTab !== runtimeTabId) return;
     switch (action) {
       case "refresh":
         handleRefresh();
@@ -465,14 +474,14 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
   // ratchet-allow react-effect-hooks -- subscribes to preview action bus and desktop menu-action IPC while this browser tab is visible
   useEffect(() => {
     if (!visible) return;
-    const unsubscribeAction = subscribePreviewAction((action) => onPreviewAction(action));
+    const unsubscribeAction = subscribePreviewAction((action, tab) => onPreviewAction(action, tab));
     const unsubscribeGoat2Menu = window.goat2Desktop?.onMenuAction?.((action) => {
       const previewAction = resolveDesktopMenuPreviewAction(action);
-      if (previewAction) onPreviewAction(previewAction);
+      if (previewAction) onPreviewAction(previewAction, zoomedPage(previewAction));
     });
     const unsubscribeDesktopMenu = window.desktopBridge?.onMenuAction?.((action) => {
       const previewAction = resolveDesktopMenuPreviewAction(action);
-      if (previewAction) onPreviewAction(previewAction);
+      if (previewAction) onPreviewAction(previewAction, zoomedPage(previewAction));
     });
     return () => {
       unsubscribeAction();
@@ -572,6 +581,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
     <div
       className="@container/browser-tab flex min-h-0 flex-1 flex-col bg-background"
       data-preview-view
+      data-browser-runtime-tab={runtimeTabId ?? undefined}
       data-goat2-browser-tab={tabId ?? "new"}
       onKeyDown={handleContainerKeyDown}
     >

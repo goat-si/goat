@@ -103,11 +103,13 @@ export async function readHostedRender(http: HostedHttp, render: ArtifactRender)
 /**
  * ART-UX: hands one render's document to the hosted frame page in this iframe. The page says it is ready once (from the
  * iframe's own window, sandboxed origin "null"); only then, and only once, the document goes to it. A message from any
- * other window, or a second ready, gets nothing. Returns the cleanup.
+ * other window, or a second ready, gets nothing. With onZoom, the zoom chords the document leaves unhandled come back
+ * through it (attachFrameZoom). Returns the cleanup.
  */
-export function attachHostedDocument(iframe: HTMLIFrameElement, document: Promise<string>, onError: (message: string) => void): () => void {
+export function attachHostedDocument(iframe: HTMLIFrameElement, document: Promise<string>, onError: (message: string) => void, onZoom?: (direction: ZoomDirection) => void): () => void {
   let delivered = false;
   let live = true;
+  const detachZoom = onZoom ? attachFrameZoom(iframe, HOSTED_DOCUMENT_LOADS, onZoom) : null;
   const onMessage = (event: MessageEvent) => {
     if (delivered || event.source !== iframe.contentWindow || event.origin !== "null") return;
     const data = event.data as { readonly type?: unknown } | null;
@@ -116,8 +118,9 @@ export function attachHostedDocument(iframe: HTMLIFrameElement, document: Promis
     document.then(
       (html) => {
         if (live) {
+          const hardened = injectSandboxEgressLockdown(html);
           iframe.contentWindow?.postMessage(
-            { type: "goat.artifact.document", html: withFrameZoomKeys(injectSandboxEgressLockdown(html)) },
+            { type: "goat.artifact.document", html: onZoom ? withFrameZoomKeys(hardened) : hardened },
             "*",
           );
         }
@@ -128,6 +131,7 @@ export function attachHostedDocument(iframe: HTMLIFrameElement, document: Promis
   window.addEventListener("message", onMessage);
   return () => {
     live = false;
+    detachZoom?.();
     window.removeEventListener("message", onMessage);
   };
 }
@@ -196,7 +200,7 @@ const FRAME_ZOOM_TYPE = "goat.artifact.zoom";
 const FRAME_ZOOM_SCRIPT = '<script>(function(){var up=window.parent,mac=/mac|iphone|ipad|ipod/i.test(navigator.platform);window.addEventListener("keydown",function(e){if(e.defaultPrevented||!e.isTrusted||e.altKey||e.isComposing||(mac?!e.metaKey||e.ctrlKey:!e.ctrlKey||e.metaKey))return;var d=e.key==="="||e.key==="+"?"in":e.key==="-"?"out":e.key==="0"||(e.code==="Digit0"&&!e.shiftKey)?"reset":null;if(!d)return;e.preventDefault();up.postMessage({type:"goat.artifact.zoom",direction:d},"*");});})();</script>';
 
 /** The script goes right behind the egress lockdown, which stays the document's first script. */
-export function withFrameZoomKeys(hardened: string): string {
+function withFrameZoomKeys(hardened: string): string {
   const end = hardened.indexOf("</script>");
   return end === -1 ? hardened : hardened.slice(0, end + 9) + FRAME_ZOOM_SCRIPT + hardened.slice(end + 9);
 }
@@ -205,7 +209,7 @@ export function withFrameZoomKeys(hardened: string): string {
  * Hears the zoom chords of the document this iframe was opened with. An artifact can send the message by itself, so it is
  * only a request about its own tab: it counts while the frame is shown and holds the focus, never after a navigation.
  */
-export function attachFrameZoom(iframe: HTMLIFrameElement, documentLoads: number, onZoom: (direction: ZoomDirection) => void): () => void {
+function attachFrameZoom(iframe: HTMLIFrameElement, documentLoads: number, onZoom: (direction: ZoomDirection) => void): () => void {
   let loads = 0;
   const onLoad = () => { loads += 1; };
   const onMessage = (event: MessageEvent) => {
@@ -253,9 +257,8 @@ function BridgedFrame(props: { readonly slot: FrameSlot; readonly title: string;
     const detach = attachArtifactBridge(iframe, slot.render, base, fetcher, hosted ? HOSTED_DOCUMENT_LOADS : 1, ai);
     if (ai) { onAiRef.current(slot.key, ai); void ai.refresh(); }
     const detachDocument = hosted
-      ? attachHostedDocument(iframe, readHostedRender(hosted, slot.render), (message) => onErrorRef.current(message))
+      ? attachHostedDocument(iframe, readHostedRender(hosted, slot.render), (message) => onErrorRef.current(message), (direction) => onZoomRef.current(direction))
       : null;
-    const detachZoom = hosted ? attachFrameZoom(iframe, HOSTED_DOCUMENT_LOADS, (direction) => onZoomRef.current(direction)) : null;
     // The frame is shown once its document has loaded and settled across two animation frames:
     // the route's first load, or on the hosted web the document the frame page wrote (its second load),
     // so a new version never flashes blank or unstyled before first paint.
@@ -273,7 +276,6 @@ function BridgedFrame(props: { readonly slot: FrameSlot; readonly title: string;
       cancelReveal?.();
       iframe.removeEventListener("load", loaded);
       detachDocument?.();
-      detachZoom?.();
       detach();
       if (ai) { ai.close(); onAiRef.current(slot.key, null); }
     };

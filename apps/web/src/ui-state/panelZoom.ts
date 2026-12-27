@@ -4,7 +4,7 @@
 // the page never sees (inside an artifact's sandboxed frame) or a click on View > Zoom In reaches the desktop, which
 // asks here first (apps/desktop/src/window/panelZoomPreload.ts). Chords inside a web page: preview/Input.ts.
 import { artifactZooms, type ZoomDirection } from "../artifacts/artifactZoom.ts";
-import { dispatchPreviewAction } from "../uiHelpersEntry.ts";
+import { browserTabOf, dispatchPreviewAction } from "../uiHelpersEntry.ts";
 import { isMacPlatform } from "./shortcuts.ts";
 
 type ZoomKeyEvent = Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "isComposing">;
@@ -21,17 +21,20 @@ export function zoomChord(event: ZoomKeyEvent, platform: string): ZoomDirection 
 const PANEL = "[data-preview-panel-mode], [data-workspace-area='panel']";
 const REGION = `[data-artifact-viewer], [data-browser-surface-overlay], webview, ${PANEL}`;
 const AWAY = "[inert], [data-workspace-unavailable='true']";
+/** A menu is drawn outside the panel it belongs to: while it holds the focus, where the person was before decides. */
+const MENU = "[role='menu']";
 
-type PanelZoomTarget = { readonly kind: "browser" } | { readonly kind: "artifact"; readonly viewer: Element };
+type PanelZoomTarget = { readonly kind: "browser"; readonly tab: string | undefined } | { readonly kind: "artifact"; readonly viewer: Element };
 
 /** The zoomable tab an element belongs to. A panel's own chrome (its tab strip) stands for the tab it shows. */
 function zoomTargetOf(element: Element | null): PanelZoomTarget | null {
   const region = element?.closest(REGION);
   if (!region?.isConnected || region.closest(AWAY)) return null;
-  if (region.matches("webview, [data-browser-surface-overlay]")) return { kind: "browser" };
+  if (region.matches("webview, [data-browser-surface-overlay]")) return { kind: "browser", tab: browserTabOf(region) };
   const viewer = region.matches("[data-artifact-viewer]") ? region : region.querySelector("[data-artifact-viewer]");
   if (viewer) return { kind: "artifact", viewer };
-  return region.querySelector("[data-preview-view]") ? { kind: "browser" } : null;
+  const browser = region.querySelector("[data-preview-view]");
+  return browser ? { kind: "browser", tab: browserTabOf(browser) } : null;
 }
 
 export interface PanelZoomOptions {
@@ -49,14 +52,14 @@ export function installPanelZoom(options: PanelZoomOptions): () => void {
   let last: Element | null = null;
   const remember = (event: Event) => {
     const element = event.target instanceof Element ? event.target : null;
-    last = element?.closest(REGION) ?? null;
+    if (!element?.closest(MENU)) last = element?.closest(REGION) ?? null;
   };
   const zoom = (direction: ZoomDirection): boolean => {
     const active = document.activeElement;
-    const target = zoomTargetOf(active === null || active === document.body ? last : active);
+    const target = zoomTargetOf(active === null || active === document.body || active.closest(MENU) ? last : active);
     if (target === null || (target.kind === "browser" && !options.browserZoom)) return false;
     if (target.kind === "browser") {
-      dispatchPreviewAction(direction === "in" ? "zoom-in" : direction === "out" ? "zoom-out" : "reset-zoom");
+      dispatchPreviewAction(direction === "in" ? "zoom-in" : direction === "out" ? "zoom-out" : "reset-zoom", target.tab);
       return true;
     }
     const key = target.viewer.getAttribute("data-artifact-zoom-key");
