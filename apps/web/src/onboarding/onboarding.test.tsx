@@ -139,6 +139,14 @@ describe("residencyStore & formatSasCode", () => {
 });
 
 describe("onboarding copy", () => {
+  it("names the system tray on Windows and Linux instead of the macOS menu bar (P2-I18N-01)", () => {
+    for (const platform of ["win32", "linux"]) {
+      (window as { goat2Desktop?: unknown }).goat2Desktop = { platform };
+      const notice = mount(<FirstCloseResidencyNotice ignorePersistedDismissal />).container;
+      expect(notice.textContent).toContain("GOAT is still running in the system tray");
+      expect(notice.textContent).not.toContain("menu bar");
+    }
+  });
 
   it("keeps onboarding Korean in one polite register: ~해요, never ~습니다 (P2-I18N)", () => {
     const catalog = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "../i18n/translations/ko/onboarding.json"), "utf8")) as Record<string, string>;

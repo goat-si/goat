@@ -62,6 +62,24 @@ Reading the dead code before deleting it showed five places where the swap had d
 - `packages/channels-bridge` first looked unused. It is the Cloudflare worker behind the channel sign-in, so it is an entry point.
 - Files in open pull requests, client parity pairs, wire contracts, and TypeScript that native code cites as its reference.
 
+## Follow-up lane: iOS and Android
+
+Starts after #7560 and #7569 land: both change the same screens. Nothing under `apps/mobile-ios` or `apps/mobile-android` changed here.
+
+The candidates come from a search for names, taken before those two pull requests. They are not findings yet. The search cannot see
+calls the system makes (`applicationDidEnterBackground` is on the list), calls through a protocol or interface, or generated FFI code.
+
+| App | No use found | Used only by tests | Most candidates in |
+|---|---|---|---|
+| iOS | 341 | 505 | Features/Threads 176, Settings 76, LiveView 62, Core/Transport 56, PRs 49, Library 40 |
+| Android | 304 | 555 | core/ffi 246 (check for generated code first), features/threads 108, settings 51, library 39 |
+
+1. Search again on the `goat2` tip of that day, and leave out generated code, system callbacks, overrides and protocol members.
+2. Confirm each candidate has no caller, then delete it together with the tests that cover only it. The app has to build.
+3. Android `assets/pele-mermaid-1.8.0.js` and `assets/live_visual/chart_runtime.js` are loaded by file name. Look for the name in strings
+   before calling them unused.
+4. Capture the touched screens in Light and Dark from the head, as AGENTS.md section 8 asks.
+
 ## After the review
 
 An independent review of `2c6e1fe378d` found no P0 or P1 and three P2 points. All three are fixed:
@@ -72,6 +90,9 @@ An independent review of `2c6e1fe378d` found no P0 or P1 and three P2 points. Al
 
 Merging #7575 showed one more fault: code that only moved to another file was reported as new. An entry now follows a move, one
 for one, and the count still cannot rise. The list went from 599 to 505, mostly because #7575 removed the same leftovers.
+
+A later look at every removed test case found two that also covered code that stays: the `/clear` check of the bot chat and thread
+screens, and the system tray wording on Windows and Linux. Both are back.
 
 ## Verification
 
