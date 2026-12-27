@@ -345,7 +345,7 @@ val cloudAgentsRequiredUniFfiExports = listOf(
     "func_cloud_agents_step_outcome",
     "func_project_cloud_agents_json",
 )
-// Groups of threads and external jobs (thread_groups_ffi, external_jobs_ffi).
+// Workflow runs and the running work of a thread (workflows_ffi).
 val workflowRequiredUniFfiExports = listOf(
     "func_workflow_item_view_json",
     "constructor_liveworkhandle_new",
@@ -354,6 +354,7 @@ val workflowRequiredUniFfiExports = listOf(
     "method_liveworkhandle_items",
     "method_liveworkhandle_hidden_count",
 )
+// Groups of threads and external jobs (thread_groups_ffi, external_jobs_ffi).
 val threadGroupsRequiredUniFfiExports = listOf(
     "func_group_summary_parts",
     "func_initial_cards_page_json",
