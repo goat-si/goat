@@ -31,9 +31,9 @@ struct DreamRun {
     deferred_entry_ids: BTreeSet<String>,
     deferred_contradictions: u32,
     duplicates_pruned: u32,
-    pending_l1_archived_keys: BTreeSet<String>,
-    pending_l1_archive_deps: BTreeSet<String>,
-    prior_pending_run_id: Option<String>,
+    pending_l1_archived_keys: BTreeMap<String, BTreeSet<String>>,
+    pending_l1_archive_deps: BTreeMap<String, BTreeSet<String>>,
+    prior_pending_run_ids: BTreeMap<String, String>,
     executed_tier: DreamExecutionTier,
     executed_mode: String,
     resolved_model: Option<String>,
@@ -41,7 +41,7 @@ struct DreamRun {
     agent_turns: Option<u32>,
     usage_summary: Option<String>,
     agentic_telemetry: Option<AgenticRunTelemetry>,
-    prior_memory_pending_pruned: bool,
+    prior_pending_pruned_paths: BTreeSet<String>,
 }
 
 struct Consolidated {
@@ -321,7 +321,13 @@ impl MemoryDreamEngine {
 
         if local && !opts.dry_run {
             self.recover_incomplete_dreams_inner(service).await?;
-            self.expire_stale_pending_l1_approvals(service).await?;
+            self.expire_stale_pending_l1_approvals_at(service, now)
+                .await?;
+            if !opts.require_l1_approval {
+                let _ = self
+                    .drain_pending_l1_for_auto_apply(service, now, true)
+                    .await?;
+            }
         }
 
         // Bound the original ordered scan before partitioning. All sessions share a single
@@ -384,24 +390,11 @@ impl MemoryDreamEngine {
             let Some(svc_arc) = service.upgrade_arc() else {
                 return Ok(fail("memory_service_unavailable".into()));
             };
+            let mut pre_run_pending_cleaned = false;
             let bounds = AgenticDreamBounds::default();
             for (project, digests) in groups {
                 let cleanup = project.is_none() && needs_cleanup_migration;
                 let compaction_targets = scan_compaction_targets(service, project.as_deref()).await;
-                let (user_l1_chars, rules_l1_chars) = if project.is_none() {
-                    (
-                        service
-                            .read_file("USER.md".into(), false)
-                            .await
-                            .map_or(0, |d| d.content.chars().count()),
-                        service
-                            .read_file("MEMORY.md".into(), false)
-                            .await
-                            .map_or(0, |d| d.content.chars().count()),
-                    )
-                } else {
-                    (0, 0)
-                };
                 let mut failed = None;
                 let mut reason = None;
                 loop {
@@ -427,6 +420,35 @@ impl MemoryDreamEngine {
                             reason.unwrap_or_else(|| "no_eligible_model_in_authorized_pool".into()),
                         ));
                     }
+                    // Expire >7d or already-stale pending L1 (and auto-apply clean pending L1
+                    // when `!opts.require_l1_approval`) only for shared-scope runs (never
+                    // project-only runs), AFTER confirming a live agentic model is available (so
+                    // unavailable runs stay read-only) and BEFORE the agent reads L1 files (so
+                    // concurrent user edits during the run still reach Stage 3/4).
+                    if project.is_none() && !opts.dry_run && !pre_run_pending_cleaned {
+                        pre_run_pending_cleaned = true;
+                        self.expire_stale_pending_l1_approvals_at(service, now)
+                            .await?;
+                        if !opts.require_l1_approval {
+                            let _ = self
+                                .drain_pending_l1_for_auto_apply(service, now, true)
+                                .await?;
+                        }
+                    }
+                    let (user_l1_chars, rules_l1_chars) = if project.is_none() {
+                        (
+                            service
+                                .read_file("USER.md".into(), false)
+                                .await
+                                .map_or(0, |d| d.content.chars().count()),
+                            service
+                                .read_file("MEMORY.md".into(), false)
+                                .await
+                                .map_or(0, |d| d.content.chars().count()),
+                        )
+                    } else {
+                        (0, 0)
+                    };
                     let sandbox = Arc::new(match &project {
                         Some(key) => DreamMemorySandbox::for_project(
                             svc_arc.clone(),
@@ -570,7 +592,7 @@ impl MemoryDreamEngine {
             mut pending_l1_list,
             pending_l1_archived_keys,
             pending_l1_archive_deps,
-            prior_pending_run_id,
+            prior_pending_run_ids,
             executed_tier,
             executed_mode,
             resolved_model,
@@ -579,13 +601,13 @@ impl MemoryDreamEngine {
             usage_summary,
             agentic_telemetry,
         ) = if let Some(batch) = agentic_stage2 {
-            let prior_pending_run_id = if !batch.pending_l1.is_empty() {
+            let prior_pending_run_ids: BTreeMap<String, String> = if !batch.pending_l1.is_empty() {
                 self.pending_l1_approvals()?
                     .into_iter()
-                    .find(|p| p.path.as_deref().unwrap_or("MEMORY.md") == "MEMORY.md")
-                    .map(|p| p.run_id)
+                    .map(|p| (p.path.unwrap_or_else(|| "MEMORY.md".to_owned()), p.run_id))
+                    .collect()
             } else {
-                None
+                BTreeMap::new()
             };
             let ran = batch.usage.turns > 0;
             let label = resolved_model_for_tier(&batch.tier);
@@ -600,9 +622,9 @@ impl MemoryDreamEngine {
                 Vec::new(),
                 0u32,
                 batch.pending_l1,
-                BTreeSet::new(),
-                BTreeSet::new(),
-                prior_pending_run_id,
+                BTreeMap::new(),
+                BTreeMap::new(),
+                prior_pending_run_ids,
                 batch.tier,
                 "agentic".to_owned(),
                 label,
@@ -775,7 +797,7 @@ impl MemoryDreamEngine {
             let pending_l1 = staged_l1.pending_l1;
             let pending_l1_archived_keys = staged_l1.pending_l1_archived_keys;
             let pending_l1_archive_deps = staged_l1.pending_l1_archive_deps;
-            let prior_pending_run_id = staged_l1.prior_pending_run_id;
+            let prior_pending_run_ids = staged_l1.prior_pending_run_ids;
 
             (
                 plans,
@@ -787,10 +809,10 @@ impl MemoryDreamEngine {
                 family_conflicts,
                 l1_conflicts,
                 duplicates_pruned,
-                pending_l1.into_iter().collect::<Vec<_>>(),
+                pending_l1,
                 pending_l1_archived_keys,
                 pending_l1_archive_deps,
-                prior_pending_run_id,
+                prior_pending_run_ids,
                 DreamExecutionTier::Tier0Deterministic,
                 "deterministic".into(),
                 None,
@@ -832,15 +854,23 @@ impl MemoryDreamEngine {
             }
         }
 
-        // True ONLY when local Stage 2 explicitly pruned every carried-over
-        // MEMORY.md pending candidate as stale/junk before Stage 3/4 gating begins.
-        // Never true when Stage 3 or Stage 4 later rejects/skips a valid MEMORY.md proposal.
-        let prior_memory_pending_pruned = executed_mode != "agentic"
-            && prior_pending_run_id.is_some()
-            && !skipped_paths_pre.contains("MEMORY.md")
-            && pending_l1_list
-                .iter()
-                .all(|p| p.path.as_deref().unwrap_or("MEMORY.md") != "MEMORY.md");
+        // Tracks L1 paths whose carried-over pending candidates were explicitly pruned as
+        // stale/junk during local Stage 2 before Stage 3/4 gating begins.
+        // Never includes paths rejected/skipped later in Stage 3 or Stage 4.
+        let prior_pending_pruned_paths: BTreeSet<String> = if executed_mode != "agentic" {
+            prior_pending_run_ids
+                .keys()
+                .filter(|path| {
+                    !skipped_paths_pre.contains(path.as_str())
+                        && pending_l1_list
+                            .iter()
+                            .all(|p| p.path.as_deref().unwrap_or("MEMORY.md") != path.as_str())
+                })
+                .cloned()
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
 
         let run = DreamRun {
             mixed_agentic,
@@ -867,7 +897,7 @@ impl MemoryDreamEngine {
             duplicates_pruned,
             pending_l1_archived_keys,
             pending_l1_archive_deps,
-            prior_pending_run_id,
+            prior_pending_run_ids,
             executed_tier,
             executed_mode,
             resolved_model,
@@ -875,7 +905,7 @@ impl MemoryDreamEngine {
             agent_turns,
             usage_summary,
             agentic_telemetry,
-            prior_memory_pending_pruned,
+            prior_pending_pruned_paths,
         };
         let stage = Consolidated {
             plans,

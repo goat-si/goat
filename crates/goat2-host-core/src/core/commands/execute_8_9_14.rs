@@ -420,6 +420,18 @@ pub(super) async fn execute_9(
                         .into());
                     }
                 }
+            } else if memory_dream_require_l1_approval == Some(true)
+                && !host.inner.secrets.memory().dream_require_l1_approval()
+            {
+                // An automatic L1 write holds the fence shared: it ends before approval is on.
+                let Some(fence) = host.inner.secrets.memory().send_fence_pause().await else {
+                    return Err(command_error(
+                        Reason::NotAllowed,
+                        "Approval was not turned on: a memory write is still in progress. Try again.",
+                    )
+                    .into());
+                };
+                Some(fence)
             } else {
                 None
             };

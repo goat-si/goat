@@ -375,6 +375,14 @@ fn pressured_memory_md() -> String {
 async fn red_first_pressure_dream_memory_md_stages_approval_instead_of_writing() {
     let dir = TempDir::new().unwrap();
     let svc = open_at(dir.path());
+    svc.update_settings_v2(
+        true,
+        false,
+        MemoryEpisodicRetention::Days90,
+        true,
+        true,
+        false,
+    );
     let original = pressured_memory_md();
     fs::write(svc.memory_root().join("MEMORY.md"), &original).unwrap();
     let res = ran(svc.run_pressure_dream_if_due(t0()).await.unwrap());
@@ -438,6 +446,14 @@ async fn pressure_demotion_spares_an_l1_file_whose_own_slot_is_not_pressured() {
 async fn race_pending_during_gate(replace: bool) {
     let dir = TempDir::new().unwrap();
     let svc = open_at(dir.path());
+    svc.update_settings_v2(
+        true,
+        false,
+        MemoryEpisodicRetention::Days90,
+        true,
+        true,
+        false,
+    );
     let root = svc.memory_root().to_path_buf();
     fs::write(root.join("MEMORY.md"), pressured_memory_md()).unwrap();
     let engine = Arc::clone(svc.dream_engine());
