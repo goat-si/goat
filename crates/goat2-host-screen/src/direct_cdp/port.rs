@@ -505,14 +505,22 @@ impl DirectCdpTabPort {
         }
         // While a paired person holds the tab, every agent op waits, the close included
         // (tabActions.ts takeover gate, tabManager.ts close).
-        if held && !super::ops_live::allowed_during_takeover(op, request) {
+        // A person closing a headless tab from a live view (host-only flag, live_control/close.rs) may
+        // close the one they or another viewer took: nobody else can hold a headless tab.
+        let person_closes = op == "close"
+            && external_tab_id.is_none()
+            && request.get("byPerson") == Some(&Value::Bool(true));
+        if held && !person_closes && !super::ops_live::allowed_during_takeover(op, request) {
             return refused("user_in_control");
         }
         let effecting = outcome::is_effecting(op);
         // Clearing routes only gives the page back its own answers: it is never held up, so routes cannot
         // outlive the cell that made them.
         let clears_routes = op == "unroute";
-        if (op == "close" || (effecting && op != "keep" && !clears_routes))
+        if effecting
+            && op != "keep"
+            && !clears_routes
+            && !person_closes
             && let Err(conflict) = self.inner.presence_leases.check_interactive(
                 thread,
                 tab_id,
@@ -523,7 +531,7 @@ impl DirectCdpTabPort {
             return refused(conflict.wire_code());
         }
         if op == "close" {
-            if controller == Controller::Human {
+            if controller == Controller::Human && !person_closes {
                 return refused("user_in_control");
             }
             if external_tab_id.is_some() && !agent_owned {
@@ -600,7 +608,11 @@ impl DirectCdpTabPort {
         }
         // Box the dispatch future off the caller's stack: `ops::dispatch` spans all CDP ops and
         // its unoptimized debug state machine otherwise overflows the 2 MiB Linux test stack.
-        let result = Box::pin(super::ops::dispatch(&handle, op, request, upload_roots)).await;
+        let result = if op == "human_navigate" {
+            Box::pin(super::ops_live::run(&handle, op, request)).await
+        } else {
+            Box::pin(super::ops::dispatch(&handle, op, request, upload_roots)).await
+        };
         super::ops_live::settle_presence(leases, thread, tab_id, op, &result);
         if let Some(lease_id) = agent_lease {
             let _ = leases.renew(thread, tab_id, lease_id, thread, None);
@@ -633,3 +645,7 @@ impl DirectCdpTabPort {
 #[cfg(test)]
 #[path = "port_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "port_live_view_tests.rs"]
+mod live_view_tests;

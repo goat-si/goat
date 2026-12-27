@@ -1970,6 +1970,7 @@
   "src/remoteWorkspace.screen.test.tsx",
   "src/rightPanel/AgentsSelection.browser.test.tsx",
   "src/rightPanel/ArtifactPanelSurface.tsx",
+  "src/rightPanel/PanelZoomControl.tsx",
   "src/rightPanel/RightPanelLoadFailed.tsx",
   "src/rightPanel/ThreadModeAgentsIntegration.browser.test.tsx",
   "src/rightPanel/V1ThreadRightPanel.browser.test.tsx",

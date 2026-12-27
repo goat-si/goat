@@ -178,6 +178,7 @@ async fn after_a_refused_frame(listed: ScreenTabOutcome) -> Vec<String> {
                 max_width: None,
                 quality: None,
                 allow_human_owner: None,
+                frame_cap: None,
             },
             soon(),
         )

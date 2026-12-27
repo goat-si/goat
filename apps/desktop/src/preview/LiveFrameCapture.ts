@@ -31,6 +31,8 @@ export interface LiveJpegOptions {
   readonly maxWidth: number;
   readonly quality: number;
   readonly maxBytes: number;
+  /** Device pixels per CSS pixel the viewer can show (1 when absent): the frame gets up to that many. */
+  readonly dpr?: number;
   /** The request's deadline on [deadlineClock]; no step starts after it and every wait ends by it. */
   readonly deadlineAt?: number;
 }
@@ -49,12 +51,20 @@ interface LiveImage {
   isEmpty?(): boolean;
   toJPEG?(quality: number): Uint8Array;
   getSize?(scaleFactor?: number): { width: number; height: number };
+  getScaleFactors?(): number[];
   resize?(options: { width?: number; height?: number; quality?: "good" | "better" | "best" }): LiveImage;
 }
 
+/** The pixels the image really has across: its DIP width at the densest scale it holds. */
+const backingPixelWidth = (image: LiveImage): number => {
+  const dip = image.getSize?.().width;
+  return dip === undefined ? Number.POSITIVE_INFINITY : Math.max(1, Math.round(dip * Math.max(1, ...(image.getScaleFactors?.() ?? []))));
+};
+
 /**
- * Bounded JPEG of a captured image whose page is `size` wide and high (CSS px, else the image's DIP size): at most
- * maxWidth wide, quality then scale lowered until it fits maxBytes.
+ * Bounded JPEG of a captured image whose page is `size` wide and high (CSS px, else the image's DIP size): the page's
+ * width at the viewer's DPR, never more than the captured pixels or maxWidth, quality then scale lowered until it fits
+ * maxBytes.
  */
 export function encodeLiveJpeg(
   image: LiveImage,
@@ -70,7 +80,7 @@ export function encodeLiveJpeg(
     const encoded = readJpegDimensions(jpeg);
     return encoded ? { jpeg, width: encoded.width, height: encoded.height } : null;
   };
-  let width = Math.max(1, Math.min(Math.round(size.width), options.maxWidth));
+  let width = Math.max(1, Math.min(Math.round(size.width * (options.dpr ?? 1)), backingPixelWidth(image), options.maxWidth));
   let quality = options.quality;
   let frame = encodeAt(width, quality);
   for (const lower of LIVE_FALLBACK_QUALITIES) {

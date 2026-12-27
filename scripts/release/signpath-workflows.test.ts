@@ -43,7 +43,7 @@ const RELEASE_VAR_SETTINGS: ReleaseVars[] = ["on", "off", ""].flatMap((lidge) =>
 );
 
 /** Runs prepare's "Choose this run's build legs" step with jq, as the hosted runner does, and returns its outputs. */
-function chooseReleaseLegs(releaseYml: string, signpathEnabled: string): Record<string, string> {
+function chooseReleaseLegs(releaseYml: string, signpathEnabled: string, hostedXbuild = ""): Record<string, string> {
   const step = jobSteps(releaseJobBlock(releaseYml, "prepare")).get("Choose this run's build legs");
   NodeAssert.ok(step, "prepare has no step \"Choose this run's build legs\"");
   const env: Record<string, string> = {};
@@ -62,7 +62,7 @@ function chooseReleaseLegs(releaseYml: string, signpathEnabled: string): Record<
     const outFile = NodePath.join(dir, "out");
     NodeFS.writeFileSync(outFile, "");
     const result = NodeChild.spawnSync("bash", ["-c", script], {
-      env: { PATH: process.env["PATH"] ?? "", GITHUB_OUTPUT: outFile, GOAT2_SIGNPATH_ENABLED: signpathEnabled, ...env },
+      env: { PATH: process.env["PATH"] ?? "", GITHUB_OUTPUT: outFile, GOAT2_SIGNPATH_ENABLED: signpathEnabled, GOAT2_WINDOWS_HOSTED_XBUILD: hostedXbuild, ...env },
       encoding: "utf8",
     });
     NodeAssert.equal(result.status, 0, result.stderr);
@@ -141,6 +141,29 @@ NodeTest.test("goat2-release.yml: the Windows legs leave this run exactly when S
       NodeAssert.ok(desktopTimeout >= waitLimit + 30, key + " has " + desktopTimeout + " min for a " + waitLimit + "-min wait plus packaging " + label);
     }
   }
+});
+
+NodeTest.test("goat2-release.yml: GOAT2_WINDOWS_HOSTED_XBUILD=off compiles Windows on its own runner", { skip: HAS_JQ ? false : "jq is not installed" }, () => {
+  const releaseYml = NodeFS.readFileSync(RELEASE_YML_URL, "utf8");
+  const legs = (signpath: string, hostedXbuild: string) => {
+    const out = chooseReleaseLegs(releaseYml, signpath, hostedXbuild);
+    const keys = (name: string) => (JSON.parse(out[name] ?? "") as MatrixLeg[]);
+    return { desktop: keys("desktop_other_legs"), xbuild: keys("host_xbuild_legs").map((leg) => leg.key) };
+  };
+  const native = legs("off", "off");
+  NodeAssert.deepEqual(native.desktop.map((leg) => [leg.key, leg.xbuild]), [["linux-x64", false], ["linux-arm64", true], ["win-x64", false], ["win-arm64", false]]);
+  NodeAssert.deepEqual(native.xbuild, ["linux-arm64"]);
+  NodeAssert.deepEqual(legs("on", "off").desktop.map((leg) => leg.key), ["linux-x64", "linux-arm64"]);
+  NodeAssert.deepEqual(legs("off", "").xbuild, ["win-x64", "win-x64", "win-arm64", "win-arm64", "linux-arm64"]);
+});
+
+NodeTest.test("goat2-release.yml: a dispatch of an older commit packages with this workflow's host version check", () => {
+  const steps = jobSteps(releaseJobBlock(NodeFS.readFileSync(RELEASE_YML_URL, "utf8"), "desktop_other"));
+  const names = [...steps.keys()];
+  const order = ["Checkout tagged commit", "Checkout this workflow's host version check", "Use this workflow's host version check", "Package platform desktop and server release"]
+    .map((name) => names.indexOf(name));
+  NodeAssert.ok(order.every((at, i) => at >= 0 && (i === 0 || at > (order[i - 1] ?? -1))), names.join(" | "));
+  NodeAssert.match(steps.get("Checkout this workflow's host version check") ?? "", /ref: \$\{\{ github\.workflow_sha \}\}/u);
 });
 
 NodeTest.test("goat2-release.yml cannot submit SignPath requests: its run has self-hosted jobs", () => {
