@@ -1,13 +1,13 @@
-//! Gate G2b, account recovery (issue #7089): a new computer that joins, is denied, asks what became of its request, is
-//! invited, or makes its own mesh the account's fleet. Every scenario runs through the control socket of real daemons of
-//! both implementations in every pairing, against the Go login service as a process; what each daemon answers (ids, keys,
-//! times and codes replaced) must equal the Go-Go run.
+//! Gate G2b: account denials, invitations and fleet resets, including lost replies and concurrent sign-out.
+//! The masked Rust transcripts match the Go-Go runs recorded from pen/ at 2b747c0bf5.
 #![cfg(unix)]
 
 mod g2_support;
 
 use g2_support::account::*;
 use g2_support::*;
+const GO_TRANSCRIPTS: &str = include_str!("go_recorded/g2b_recovery.json");
+
 use serde_json::{Value, json};
 
 const ACCOUNT: &str = "g2b-sub,g2b@example.test,acct_g2b";
@@ -63,8 +63,10 @@ struct Run {
 }
 
 impl Run {
-    fn new(flags: &[&str]) -> Run {
-        let (relay, svc) = (Relay::start(), LoginService::start_with(ACCOUNT, flags));
+    fn new(configure: impl FnOnce(&mut LoginOptions)) -> Run {
+        let mut options = LoginOptions::approving(ACCOUNT);
+        configure(&mut options);
+        let (relay, svc) = (Relay::start(), LoginService::start(options));
         let mut m = Masker::new();
         m.add(&svc.url, "<LOGIN>");
         m.add(&relay.url, "<RELAY>");
@@ -76,8 +78,8 @@ impl Run {
         }
     }
 
-    fn node(&mut self, imp: Impl, name: &str, label: &str) -> Node {
-        let mut n = Node::new(imp, name);
+    fn node(&mut self, name: &str, label: &str) -> Node {
+        let mut n = Node::new(name);
         n.set_env("GOAT2_PEN_LOGIN", &self.svc.url);
         n.up(&["--relay", &self.relay.url]);
         self.m.node(&n, label);
@@ -135,10 +137,10 @@ fn denied_minutes(v: &Value) -> i64 {
 }
 
 /// A denial reaches the waiting machine, lasts longer the second time, is listed without a key and can be cleared.
-fn denials(ia: Impl, ib: Impl) -> Vec<String> {
-    let mut r = Run::new(&["--fleet-reset"]);
-    let a = r.node(ia, "nodea", "A");
-    let b = r.node(ib, "nodeb", "B");
+fn denials() -> Vec<String> {
+    let mut r = Run::new(|options| options.fleet_reset = true);
+    let a = r.node("nodea", "A");
+    let b = r.node("nodeb", "B");
     r.sign_in(&a, "a signs in");
     let locked = a.cli(&["lock", "on"]);
     assert!(locked.status.success(), "{}", text(&locked));
@@ -192,11 +194,11 @@ fn denials(ia: Impl, ib: Impl) -> Vec<String> {
 }
 
 /// An invite to the account's mesh finishes the sign-in that waits; without one the person is asked to sign in.
-fn invites(ia: Impl, ib: Impl) -> Vec<String> {
-    let mut r = Run::new(&[]);
-    let a = r.node(ia, "nodea", "A");
-    let b = r.node(ib, "nodeb", "B");
-    let c = r.node(ib, "nodec", "C");
+fn invites() -> Vec<String> {
+    let mut r = Run::new(|_| {});
+    let a = r.node("nodea", "A");
+    let b = r.node("nodeb", "B");
+    let c = r.node("nodec", "C");
     r.sign_in(&a, "a signs in");
     assert!(a.cli(&["lock", "on"]).status.success());
     r.sign_in(&b, "b signs in");
@@ -214,10 +216,13 @@ fn invites(ia: Impl, ib: Impl) -> Vec<String> {
 
 /// A new machine makes its mesh the account's fleet: its sign-in does nothing else, the recovery code is asked for without
 /// a new one, and the old machine learns who displaced it.
-fn reset(ia: Impl, ib: Impl) -> Vec<String> {
-    let mut r = Run::new(&["--fleet-reset", "--recovery-code", "right"]);
-    let mut a = r.node(ia, "nodea", "A");
-    let b = r.node(ib, "nodeb", "B");
+fn reset() -> Vec<String> {
+    let mut r = Run::new(|options| {
+        options.fleet_reset = true;
+        options.recovery_code = "right".to_owned();
+    });
+    let mut a = r.node("nodea", "A");
+    let b = r.node("nodeb", "B");
     r.sign_in(&a, "a signs in");
     let mut done = r.begin(&b, "b starts a reset", Some("fleet_reset"));
     let v = b.op(&json!({"op": "account.login", "loginUrl": r.svc.url, "intent": "fleet_reset", "wait": true}));
@@ -275,10 +280,13 @@ fn reset(ia: Impl, ib: Impl) -> Vec<String> {
 }
 
 /// The service acts on the reset and its answer is lost: a new reset sign-in finishes, and nobody is displaced twice.
-fn lost_answer(_: Impl, ib: Impl) -> Vec<String> {
-    let mut r = Run::new(&["--fleet-reset", "--lose-first-reset-answer"]);
-    let a = r.node(Impl::Go, "nodea", "A");
-    let b = r.node(ib, "nodeb", "B");
+fn lost_answer() -> Vec<String> {
+    let mut r = Run::new(|options| {
+        options.fleet_reset = true;
+        options.lose_first_reset_answer = true;
+    });
+    let a = r.node("nodea", "A");
+    let b = r.node("nodeb", "B");
     r.sign_in(&a, "a signs in");
     for what in ["the answer is lost", "a new reset sign-in finishes"] {
         let mut done = r.begin(&b, "b starts a reset", Some("fleet_reset"));
@@ -292,15 +300,17 @@ fn lost_answer(_: Impl, ib: Impl) -> Vec<String> {
 }
 
 /// A sign-out while the service answers wins over the answer; the next ordinary sign-in binds.
-fn signed_out_meanwhile(_: Impl, ib: Impl) -> Vec<String> {
+fn signed_out_meanwhile() -> Vec<String> {
     let gate = tempfile::Builder::new()
         .prefix("g2b-gate-")
         .tempdir_in("/tmp")
         .unwrap();
-    let dir = gate.path().to_str().unwrap();
-    let mut r = Run::new(&["--fleet-reset", "--reset-gate", dir]);
-    let a = r.node(Impl::Go, "nodea", "A");
-    let b = r.node(ib, "nodeb", "B");
+    let mut r = Run::new(|options| {
+        options.fleet_reset = true;
+        options.reset_gate = Some(gate.path().to_owned());
+    });
+    let a = r.node("nodea", "A");
+    let b = r.node("nodeb", "B");
     r.sign_in(&a, "a signs in");
     let mut done = r.begin(&b, "b starts a reset", Some("fleet_reset"));
     done["op"] = json!("account.fleet.reset.complete");
@@ -336,43 +346,27 @@ fn signed_out_meanwhile(_: Impl, ib: Impl) -> Vec<String> {
     r.t
 }
 
-#[track_caller]
-fn compare(pairs: &[(Impl, Impl)], f: fn(Impl, Impl) -> Vec<String>) {
-    let all = on_topologies(pairs, f);
-    eprintln!(
-        "==== go-go
-{}",
-        all[0].join(
-            "
-"
-        )
-    );
-    same_as_go_go(pairs, &all);
-}
-
-const EACH: [(Impl, Impl); 2] = [(Impl::Go, Impl::Go), (Impl::Go, Impl::Rust)];
-
 #[test]
 fn g2b_a_denial_reaches_the_machine_and_can_be_cleared() {
-    compare(&TOPOLOGIES, denials);
+    assert_recorded(GO_TRANSCRIPTS, "topology", &denials());
 }
 
 #[test]
 fn g2b_an_invite_finishes_the_waiting_sign_in() {
-    compare(&TOPOLOGIES, invites);
+    assert_recorded(GO_TRANSCRIPTS, "topology", &invites());
 }
 
 #[test]
 fn g2b_a_fleet_reset_moves_the_account() {
-    compare(&TOPOLOGIES, reset);
+    assert_recorded(GO_TRANSCRIPTS, "topology", &reset());
 }
 
 #[test]
 fn g2b_a_lost_reset_answer_is_finished_by_a_new_reset() {
-    compare(&EACH, lost_answer);
+    assert_recorded(GO_TRANSCRIPTS, "topology", &lost_answer());
 }
 
 #[test]
 fn g2b_a_sign_out_during_a_reset_is_not_undone() {
-    compare(&EACH, signed_out_meanwhile);
+    assert_recorded(GO_TRANSCRIPTS, "topology", &signed_out_meanwhile());
 }

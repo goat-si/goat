@@ -1,8 +1,5 @@
-//! Gate G2b, the dashboard (lane P2-I NOT RUN list, `pen/internal/daemon/dashboard.go`, `pen/internal/cli/dashboard.go`): the
-//! `dashboard` verb and op on a node signed in to the Go login service run as a process, a session on the page, the state
-//! answer with account requests queued on the node and its members, `approve` and `deny` through the page against the
-//! serving account lane, and `dashboard-stop`. Each topology (the page's node, the joiners) runs on its own relay and login
-//! service; its transcript (ports, tokens, ids, keys, homes and times masked) must equal Go-Go's.
+//! Gate G2b: the dashboard verb, its control op and the live page session, account state changes, and stop.
+//! The masked Rust transcript matches the Go-Go run recorded from pen/ at 2b747c0bf5.
 #![cfg(unix)]
 
 mod g2_support;
@@ -10,6 +7,8 @@ mod g2_support;
 use g2_support::account::*;
 use g2_support::http::{port_and_token, request};
 use g2_support::*;
+const GO_TRANSCRIPTS: &str = include_str!("go_recorded/g2b_dashboard.json");
+
 use serde_json::{Value, json};
 
 fn login_args<'a>(url: &'a str, name: &'a str) -> Vec<&'a str> {
@@ -69,12 +68,12 @@ fn answer(m: &Masker, what: &str, r: Result<g2_support::http::Reply, String>) ->
     }
 }
 
-fn dashboard(ia: Impl, ib: Impl) -> Vec<String> {
+fn dashboard() -> Vec<String> {
     let relay = Relay::start();
-    let svc = LoginService::start();
-    let mut a = Node::new(ia, "nodea");
-    let mut b = Node::new(ib, "nodeb");
-    let mut c = Node::new(ib, "nodec");
+    let svc = login_service();
+    let mut a = Node::new("nodea");
+    let mut b = Node::new("nodeb");
+    let mut c = Node::new("nodec");
     for n in [&mut a, &mut b, &mut c] {
         n.set_env("GOAT2_PEN_LOGIN", &svc.url);
         n.up(&["--relay", &relay.url]);
@@ -163,7 +162,7 @@ fn dashboard(ia: Impl, ib: Impl) -> Vec<String> {
     ));
     // c's request is denied through the page, while this node is the mesh's only member (a joiner's request is
     // queued on whichever member it reaches)
-    let cl = Bg::start(&c, ib, &login_args(&svc.url, "nodec"));
+    let cl = Bg::start(&c, &login_args(&svc.url, "nodec"));
     cl.wait_stdout("the mesh is locked");
     let p = wait_op(&a, &json!({"op": "pending"}), "c's request queued", |v| {
         v["pending"].as_array().is_some_and(|l| l.len() == 1)
@@ -184,7 +183,7 @@ fn dashboard(ia: Impl, ib: Impl) -> Vec<String> {
         },
     );
     drop(cl);
-    let bl = Bg::start(&b, ib, &login_args(&svc.url, "nodeb"));
+    let bl = Bg::start(&b, &login_args(&svc.url, "nodeb"));
     bl.wait_stdout("the mesh is locked");
     wait_op(&a, &json!({"op": "pending"}), "b's request queued", |v| {
         v["pending"].as_array().is_some_and(|l| l.len() == 1)
@@ -236,9 +235,6 @@ fn dashboard(ia: Impl, ib: Impl) -> Vec<String> {
 
 #[test]
 fn g2b_dashboard_link_state_approve_deny_and_stop_in_every_topology() {
-    let all = per_topology(dashboard);
-    for (tr, (a, b)) in all.iter().zip(TOPOLOGIES) {
-        eprintln!("==== {}-{}\n{}", a.label(), b.label(), tr.join("\n"));
-    }
-    same_as_go_go(&TOPOLOGIES, &all);
+    let recorded = account_recording_for_host(GO_TRANSCRIPTS);
+    assert_recorded(&recorded, "topology", &dashboard());
 }

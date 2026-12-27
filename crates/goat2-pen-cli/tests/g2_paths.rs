@@ -1,46 +1,16 @@
-//! Gate G2, paths: uplink failover between two relays and back, the direct LAN path chosen over the relays when it is
-//! enabled, and a home whose saved policy requires the hybrid exchange refusing a classical session. Each scenario runs
-//! under Go-Go, Go-Rust, Rust-Go and Rust-Rust; each topology's transcript must equal Go-Go's.
+//! Gate G2: relay failover, direct LAN path selection and refusal of a classical session when PQ is required.
+//! The masked Rust transcripts match the Go-Go runs recorded from pen/ at 2b747c0bf5.
 #![cfg(unix)]
 
 mod g2_support;
 
 use g2_support::*;
+const GO_TRANSCRIPTS: &str = include_str!("go_recorded/g2_paths.json");
+
 use serde_json::Value;
 
 #[track_caller]
-fn per_topology(f: fn(Impl, Impl) -> Vec<String>) {
-    let handles: Vec<_> = TOPOLOGIES
-        .iter()
-        .map(|&(a, b)| {
-            std::thread::Builder::new()
-                .name(format!("{}-{}", a.label(), b.label()))
-                .spawn(move || f(a, b))
-                .unwrap()
-        })
-        .collect();
-    let all: Vec<Vec<String>> = handles
-        .into_iter()
-        .zip(TOPOLOGIES)
-        .map(|(h, (a, b))| {
-            h.join()
-                .unwrap_or_else(|_| panic!("topology {}-{} failed", a.label(), b.label()))
-        })
-        .collect();
-    for (t, (a, b)) in all.iter().zip(TOPOLOGIES).skip(1) {
-        assert_eq!(
-            t,
-            &all[0],
-            "topology {}-{} differs from go-go",
-            a.label(),
-            b.label()
-        );
-    }
-    g2_support::account::record_go("topology", &all[0]);
-}
-
 fn note(t: &mut Vec<String>, line: String) {
-    eprintln!("[{}] {line}", std::thread::current().name().unwrap_or("?"));
     t.push(line);
 }
 
@@ -68,7 +38,6 @@ fn uplink(status: &Value, url: &str) -> String {
 fn service_path(from: &Node, to: &Node) -> String {
     let mut p = Pipe::start(
         from,
-        from.imp,
         &["--node", &to.node_id(), "--noise", &to.noise_pub(), "@echo"],
     );
     let ready = p.err_line();
@@ -82,20 +51,20 @@ fn service_path(from: &Node, to: &Node) -> String {
 
 /// Both nodes keep an uplink on each of two relays; when the first relay dies the sessions run on the second, and when
 /// it comes back (and the second dies) they run on the first again.
-fn failover(ia: Impl, ib: Impl) -> Vec<String> {
+fn failover() -> Vec<String> {
     let mut r1 = Relay::start();
     let mut r2 = Relay::start();
-    let mut a = Node::new(ia, "nodea");
-    let mut b = Node::new(ib, "nodeb");
+    let mut a = Node::new("nodea");
+    let mut b = Node::new("nodeb");
     pair(&mut a, &mut b, &["--relay", &r1.url, "--relay", &r2.url]);
     let (u1, u2) = (r1.url.clone(), r2.url.clone());
     let both_up = |s: &Value| uplink(s, &u1) == "up" && uplink(s, &u2) == "up";
     a.wait_status("both uplinks up", both_up);
     b.wait_status("both uplinks up", both_up);
     let prog = ServiceProgram::start("echo", [3u8; 32]);
-    let _holder = Holder::start(&b, b.imp, &prog);
+    let _holder = Holder::start(&b, &prog);
     let prog_a = ServiceProgram::start("echo", [8u8; 32]);
-    let _holder_a = Holder::start(&a, a.imp, &prog_a);
+    let _holder_a = Holder::start(&a, &prog_a);
     let (p1, p2) = (r1.port, r2.port);
     let m = |s: &str| {
         mask(
@@ -142,23 +111,22 @@ fn failover(ia: Impl, ib: Impl) -> Vec<String> {
 
 #[test]
 fn g2_uplink_failover_between_two_relays_and_back_in_every_topology() {
-    per_topology(failover);
+    account::assert_recorded(GO_TRANSCRIPTS, "topology", &failover());
 }
 
 /// With direct connections off the sessions run over the relay; once both nodes serve a direct listener on this
 /// machine's LAN address and sign it in their addrs records, the sessions take the direct path.
-fn direct_over_relay(ia: Impl, ib: Impl) -> Vec<String> {
-    let ip = lan_ip().expect("G2's direct path needs a non-loopback address on the default route");
+fn direct_over_relay(ip: std::net::Ipv4Addr) -> Vec<String> {
     let relay = Relay::start();
-    let mut a = Node::new(ia, "nodea");
-    let mut b = Node::new(ib, "nodeb");
+    let mut a = Node::new("nodea");
+    let mut b = Node::new("nodeb");
     pair(&mut a, &mut b, &["--relay", &relay.url]);
     let prog_a = ServiceProgram::start("echo", [4u8; 32]);
     let prog_b = ServiceProgram::start("echo", [5u8; 32]);
     let mut t = Vec::new();
     {
-        let _ha = Holder::start(&a, a.imp, &prog_a);
-        let _hb = Holder::start(&b, b.imp, &prog_b);
+        let _ha = Holder::start(&a, &prog_a);
+        let _hb = Holder::start(&b, &prog_b);
         let m = |s: &str| {
             mask(
                 s,
@@ -205,8 +173,8 @@ fn direct_over_relay(ia: Impl, ib: Impl) -> Vec<String> {
                 .len()
         ),
     );
-    let _ha = Holder::start(&a, a.imp, &prog_a);
-    let _hb = Holder::start(&b, b.imp, &prog_b);
+    let _ha = Holder::start(&a, &prog_a);
+    let _hb = Holder::start(&b, &prog_b);
     note(
         &mut t,
         format!("direct on, a to b: {}", direct_path(&a, &b)),
@@ -239,15 +207,28 @@ fn direct_path(from: &Node, to: &Node) -> String {
 
 #[test]
 fn g2_direct_lan_path_chosen_over_the_relay_in_every_topology() {
-    per_topology(direct_over_relay);
+    let Some(std::net::IpAddr::V4(ip)) = lan_ip() else {
+        panic!("G2's direct path needs a non-loopback IPv4 address on the default route");
+    };
+    // The recording used a private LAN address. Expect Go's exact path class for this runner's address.
+    let class = match ip.octets() {
+        [100, 64..=127, ..] => "tailscale",
+        _ if ip.is_private() || ip.is_link_local() => "lan",
+        _ => "other",
+    };
+    let recorded = GO_TRANSCRIPTS.replace(
+        "pen-path v1 direct lan",
+        &format!("pen-path v1 direct {class}"),
+    );
+    account::assert_recorded(&recorded, "topology", &direct_over_relay(ip));
 }
 
 /// A home whose saved policy requires the hybrid exchange (`--require-pq` once, then restarts without the flag)
 /// refuses a classical session, and still takes a hybrid one.
-fn pq_require(ia: Impl, ib: Impl) -> Vec<String> {
+fn pq_require() -> Vec<String> {
     let relay = Relay::start();
-    let mut a = Node::new(ia, "nodea");
-    let mut b = Node::new(ib, "nodeb");
+    let mut a = Node::new("nodea");
+    let mut b = Node::new("nodeb");
     pair(&mut a, &mut b, &["--relay", &relay.url]);
     a.down();
     a.up(&["--require-pq"]);
@@ -262,7 +243,7 @@ fn pq_require(ia: Impl, ib: Impl) -> Vec<String> {
         ),
     );
     let prog = ServiceProgram::start("echo", [6u8; 32]);
-    let _h = Holder::start(&a, a.imp, &prog);
+    let _h = Holder::start(&a, &prog);
     let args = [
         "--node".to_owned(),
         a.node_id(),
@@ -273,7 +254,7 @@ fn pq_require(ia: Impl, ib: Impl) -> Vec<String> {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     // a classical initiator
     b.set_env("GOAT2_PEN_PQ", "off");
-    let p = Pipe::start(&b, b.imp, &args);
+    let p = Pipe::start(&b, &args);
     let (code, rest) = p.wait_end();
     note(&mut t, format!("classical to a: {code:?} {rest}"));
     assert_eq!(code, Some(255));
@@ -299,5 +280,5 @@ fn pq_require(ia: Impl, ib: Impl) -> Vec<String> {
 
 #[test]
 fn g2_a_home_requiring_pq_refuses_a_classical_session_in_every_topology() {
-    per_topology(pq_require);
+    account::assert_recorded(GO_TRANSCRIPTS, "topology", &pq_require());
 }

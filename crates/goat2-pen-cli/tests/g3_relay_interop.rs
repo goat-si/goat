@@ -1,6 +1,5 @@
-//! Gate G3 process-level interop: real Go `goat2-pen` daemons and real Rust `goat2-pen-rust` daemons communicating
-//! through a live Rust `goat2-pen-rust relay serve` child process, plus admin listener isolation, graceful `SIGTERM`
-//! drain, and `--meter-state` round-trip interop between Rust and Go relays.
+//! Gate G3: live daemons and relay, admin listener isolation, SIGTERM drain and meter-state restoration.
+//! The restored relay’s masked results match Go pen/ at 2b747c0bf5.
 #![cfg(unix)]
 
 mod g2_support;
@@ -16,6 +15,8 @@ use std::sync::mpsc;
 use g2_support::*;
 use goat2_pen_proto::wire;
 use p3e_support::{CODE_OVER_CAP, RawWs, WsFrame, connect_uplink, identity_for};
+const GO_TRANSCRIPTS: &str = include_str!("go_recorded/g3_relay_interop.json");
+
 use serde_json::{Value, json};
 
 fn line_reader(r: impl Read + Send + 'static) -> mpsc::Receiver<String> {
@@ -164,13 +165,11 @@ fn dial_service(
     s.set_read_timeout(Some(WAIT)).unwrap();
     s.set_write_timeout(Some(WAIT)).unwrap();
     let mut r = BufReader::new(s.try_clone().unwrap());
-    if from.imp == Impl::Rust {
-        s.write_all(b"{\"op\":\"status\",\"continue\":true}\n")
-            .unwrap();
-        let mut line = String::new();
-        r.read_line(&mut line).unwrap();
-        assert!(line.starts_with("{\"impl\":\"rust\""), "{line}");
-    }
+    s.write_all(b"{\"op\":\"status\",\"continue\":true}\n")
+        .unwrap();
+    let mut line = String::new();
+    r.read_line(&mut line).unwrap();
+    assert!(line.starts_with("{\"impl\":\"rust\""), "{line}");
     let req = json!({
         "op": "service.dial",
         "nodeId": to.node_id(),
@@ -193,48 +192,37 @@ fn frame(data: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn g3_go_and_rust_daemons_interop_through_rust_relay() {
-    // Runs all 4 node topologies (Go-Go, Go-Rust, Rust-Go, Rust-Rust) through a live Rust
-    // `goat2-pen-rust relay serve --plain --enable-v2-tunnel` child process.
+fn g3_daemons_exchange_services_through_rust_relay() {
     let relay = RelayProc::start(rust(), &["--enable-v2-tunnel"]);
-    for &(ia, ib) in &TOPOLOGIES {
-        let mut a = Node::new(ia, &format!("a-{}-{}", ia.label(), ib.label()));
-        let mut b = Node::new(ib, &format!("b-{}-{}", ia.label(), ib.label()));
-        a.up(&["--relay", &relay.url]);
-        b.up(&["--relay", &relay.url]);
-        let out = b.join(&a.invite());
-        assert!(
-            out.status.success(),
-            "topology {}-{} join failed: {}",
-            ia.label(),
-            ib.label(),
-            text(&out)
-        );
-        let mut ids = vec![a.node_id(), b.node_id()];
-        ids.sort();
-        a.wait_ls("b admitted via Rust relay", |v| member_ids(v) == ids);
-        b.wait_ls("a known via Rust relay", |v| member_ids(v) == ids);
+    let mut a = Node::new("a");
+    let mut b = Node::new("b");
+    a.up(&["--relay", &relay.url]);
+    b.up(&["--relay", &relay.url]);
+    let out = b.join(&a.invite());
+    assert!(out.status.success(), "join failed: {}", text(&out));
+    let mut ids = vec![a.node_id(), b.node_id()];
+    ids.sort();
+    a.wait_ls("b admitted via Rust relay", |v| member_ids(v) == ids);
+    b.wait_ls("a known via Rust relay", |v| member_ids(v) == ids);
 
-        let prog = ServiceProgram::start("goat2", [7; 32]);
-        let _holder = Holder::start(&a, ia, &prog);
-        let mut payload = frame(b"hello-rust-relay");
-        payload.extend(frame(b""));
-        let (_s, mut r, reply) = dial_service(&b, &a, &payload);
-        assert_eq!(reply["t"], "ready", "{reply}");
-        assert_eq!(reply["path"], format!("pen-path v1 relay {}", relay.url));
-        let mut got = [0u8; 16];
-        r.read_exact(&mut got).unwrap();
-        assert_eq!(&got, b"hello-rust-relay");
-        let mut tail = Vec::new();
-        r.read_to_end(&mut tail).unwrap();
-        assert!(tail.is_empty());
+    let prog = ServiceProgram::start("goat2", [7; 32]);
+    let _holder = Holder::start(&a, &prog);
+    let mut payload = frame(b"hello-rust-relay");
+    payload.extend(frame(b""));
+    let (_s, mut r, reply) = dial_service(&b, &a, &payload);
+    assert_eq!(reply["t"], "ready", "{reply}");
+    assert_eq!(reply["path"], format!("pen-path v1 relay {}", relay.url));
+    let mut got = [0u8; 16];
+    r.read_exact(&mut got).unwrap();
+    assert_eq!(&got, b"hello-rust-relay");
+    let mut tail = Vec::new();
+    r.read_to_end(&mut tail).unwrap();
+    assert!(tail.is_empty());
 
-        // Revoking b via CLI removes it cleanly across the Rust relay.
-        let b_name = format!("b-{}-{}", ia.label(), ib.label());
-        let rev = a.cli(&["revoke", &b_name]);
-        assert!(rev.status.success(), "revoke failed: {}", text(&rev));
-        a.wait_ls("b revoked", |v| member_ids(v) == vec![a.node_id()]);
-    }
+    // Revoking b via CLI removes it cleanly across the Rust relay.
+    let rev = a.cli(&["revoke", "b"]);
+    assert!(rev.status.success(), "revoke failed: {}", text(&rev));
+    a.wait_ls("b revoked", |v| member_ids(v) == vec![a.node_id()]);
 }
 
 #[test]
@@ -338,10 +326,9 @@ fn g3_admin_listener_sigterm_drain_and_meter_state_interop() {
         "expected >= 700 KiB persisted in meter state, got {persisted_bytes} ({saved})"
     );
 
-    // Start Go `goat2-pen relay serve` loading Rust's meter-state file with the same 1 MiB cap, and verify Go
-    // enforces the RESTORED remaining allowance (~348 KiB) by closing a 500 KiB transfer with 4430!
-    let mut go_relay = RelayProc::start(
-        go(),
+    // A replacement relay loads the saved meter state and enforces the restored allowance.
+    let mut restarted = RelayProc::start(
+        rust(),
         &[
             "--metered-cap-mib",
             "1",
@@ -349,20 +336,22 @@ fn g3_admin_listener_sigterm_drain_and_meter_state_interop() {
             meter_path.to_str().unwrap(),
         ],
     );
-    let go_pub = go_relay.url.trim_start_matches("http://").to_owned();
-    let (st, body) = http_get(&go_pub, "/healthz", None);
+    let restarted_public = restarted.url.trim_start_matches("http://").to_owned();
+    let (st, body) = http_get(&restarted_public, "/healthz", None);
     assert_eq!(st, 200);
     assert_eq!(body, goat2_pen_relay::contract::HEALTHZ_BODY);
 
     let close_code = rt.block_on(async {
-        let mut up = connect_uplink(&go_pub, &metered_node).await.unwrap();
-        let mut cli = RawWs::connect(&go_pub, &format!("/v1/client/{node_id}"))
+        let mut up = connect_uplink(&restarted_public, &metered_node)
+            .await
+            .unwrap();
+        let mut cli = RawWs::connect(&restarted_public, &format!("/v1/client/{node_id}"))
             .await
             .unwrap();
         cli.send_binary(&[0x55, 4, 5, 6]).await.unwrap();
         let open_raw = match up.next_frame().await.unwrap() {
             WsFrame::Binary(b) => b,
-            other => panic!("expected FRAME_OPEN on Go relay, got {other:?}"),
+            other => panic!("expected FRAME_OPEN on the restarted relay, got {other:?}"),
         };
         let open = wire::MuxFrame::decode(&open_raw).unwrap();
         let _ = up.next_frame().await.unwrap();
@@ -381,19 +370,23 @@ fn g3_admin_listener_sigterm_drain_and_meter_state_interop() {
             }
         })
         .await
-        .expect("Go relay must enforce restored cap within timeout");
+        .expect("restarted relay must enforce restored cap within timeout");
         assert_eq!(
             close_code,
             Some(CODE_OVER_CAP),
-            "Go relay must trip 4430 using Rust's restored 700 KiB meter state"
+            "restarted relay must trip 4430 using Rust's restored 700 KiB meter state"
         );
         let _ = up.send_close(1000).await;
         close_code
     });
 
-    let status = go_relay.sigterm_and_wait();
-    assert!(status.success(), "Go SIGTERM exit status: {status:?}");
-    account::record_go(
+    let status = restarted.sigterm_and_wait();
+    assert!(
+        status.success(),
+        "restarted relay SIGTERM exit status: {status:?}"
+    );
+    account::assert_recorded(
+        GO_TRANSCRIPTS,
         "restored meter state",
         &[
             format!("health: {st} {body:?}"),

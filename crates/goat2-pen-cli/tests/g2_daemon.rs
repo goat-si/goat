@@ -1,5 +1,5 @@
 //! Gate G2: process ports of the socket-visible scenarios of `pen/internal/daemon/daemon_test.go`, run against a Rust
-//! daemon with a Go peer (and the mirror where cheap) on a live Go relay:
+//! mesh of Rust daemons on a live Rust relay:
 //!
 //! | Go test | here |
 //! |---|---|
@@ -33,23 +33,21 @@ fn pair(a: &mut Node, b: &mut Node, relay: &Relay) {
 }
 #[test]
 fn join_admits_in_both_views() {
-    for (ia, ib) in [(Impl::Rust, Impl::Go), (Impl::Go, Impl::Rust)] {
-        let relay = Relay::start();
-        let mut a = Node::new(ia, "a");
-        let mut b = Node::new(ib, "b");
-        pair(&mut a, &mut b, &relay);
-        let va = a.ls();
-        let vb = b.ls();
-        assert_eq!(va["meshId"], vb["meshId"]);
-        assert_eq!(member(&vb, &b.node_id()).unwrap()["admittedByName"], "a");
-    }
+    let relay = Relay::start();
+    let mut a = Node::new("a");
+    let mut b = Node::new("b");
+    pair(&mut a, &mut b, &relay);
+    let va = a.ls();
+    let vb = b.ls();
+    assert_eq!(va["meshId"], vb["meshId"]);
+    assert_eq!(member(&vb, &b.node_id()).unwrap()["admittedByName"], "a");
 }
 #[test]
 fn competing_joins_consume_invite_once() {
     let relay = Relay::start();
-    let mut a = Node::new(Impl::Rust, "a");
-    let mut b = Node::new(Impl::Go, "b");
-    let mut c = Node::new(Impl::Go, "c");
+    let mut a = Node::new("a");
+    let mut b = Node::new("b");
+    let mut c = Node::new("c");
     for n in [&mut a, &mut b, &mut c] {
         n.up(&["--relay", &relay.url]);
     }
@@ -75,14 +73,14 @@ fn competing_joins_consume_invite_once() {
 #[test]
 fn tcp_echo_and_refused_port() {
     let relay = Relay::start();
-    let mut a = Node::new(Impl::Rust, "a");
-    let mut b = Node::new(Impl::Go, "b");
+    let mut a = Node::new("a");
+    let mut b = Node::new("b");
     pair(&mut a, &mut b, &relay);
     let echo = TcpEcho::start();
     let id = a.node_id();
     let noise = a.noise_pub();
     let port = echo.port.to_string();
-    let mut p = Pipe::start(&b, Impl::Go, &["--node", &id, "--noise", &noise, &port]);
+    let mut p = Pipe::start(&b, &["--node", &id, "--noise", &noise, &port]);
     let payload = vec![0x52; 4096];
     assert_eq!(p.echo(&payload), payload);
     let (code, rest) = p.finish();
@@ -90,7 +88,7 @@ fn tcp_echo_and_refused_port() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let closed = listener.local_addr().unwrap().port().to_string();
     drop(listener);
-    let p = Pipe::start(&b, Impl::Go, &["--node", &id, "--noise", &noise, &closed]);
+    let p = Pipe::start(&b, &["--node", &id, "--noise", &noise, &closed]);
     let (code, rest) = p.wait_end();
     assert_eq!(code, Some(255), "{rest}");
     // Go pipe translates 4404 into a port-refused diagnostic.
@@ -99,14 +97,14 @@ fn tcp_echo_and_refused_port() {
 #[test]
 fn revoke_closes_live_tcp_session() {
     let relay = Relay::start();
-    let mut a = Node::new(Impl::Rust, "a");
-    let mut b = Node::new(Impl::Go, "b");
+    let mut a = Node::new("a");
+    let mut b = Node::new("b");
     pair(&mut a, &mut b, &relay);
     let echo = TcpEcho::start();
     let id = a.node_id();
     let noise = a.noise_pub();
     let port = echo.port.to_string();
-    let mut p = Pipe::start(&b, Impl::Go, &["--node", &id, "--noise", &noise, &port]);
+    let mut p = Pipe::start(&b, &["--node", &id, "--noise", &noise, &port]);
     assert_eq!(p.echo(b"live"), b"live");
     let out = a.cli(&["revoke", "b"]);
     assert!(out.status.success(), "{}", text(&out));
@@ -117,8 +115,8 @@ fn revoke_closes_live_tcp_session() {
 #[test]
 fn offline_member_receives_rename_on_return() {
     let relay = Relay::start();
-    let mut a = Node::new(Impl::Rust, "a");
-    let mut b = Node::new(Impl::Go, "b");
+    let mut a = Node::new("a");
+    let mut b = Node::new("b");
     pair(&mut a, &mut b, &relay);
     b.down();
     let r = a.op(&json!({"op":"name","name":"alpha"}));
@@ -132,10 +130,10 @@ fn offline_member_receives_rename_on_return() {
 #[test]
 fn three_nodes_revoke_reaches_watch() {
     let relay = Relay::start();
-    let mut a = Node::new(Impl::Rust, "a");
-    let mut b = Node::new(Impl::Go, "b");
+    let mut a = Node::new("a");
+    let mut b = Node::new("b");
     pair(&mut a, &mut b, &relay);
-    let mut c = Node::new(Impl::Go, "c");
+    let mut c = Node::new("c");
     c.up(&["--relay", &relay.url]);
     let out = c.join(&b.invite());
     assert!(out.status.success(), "{}", text(&out));
@@ -173,8 +171,8 @@ fn three_nodes_revoke_reaches_watch() {
 #[test]
 fn expired_invite_is_refused() {
     let relay = Relay::start();
-    let mut a = Node::new(Impl::Rust, "a");
-    let mut b = Node::new(Impl::Go, "b");
+    let mut a = Node::new("a");
+    let mut b = Node::new("b");
     // Go's founder() keeps its uplink whatever its invites: here the uplink must outlive the expired invite too
     a.up(&["--relay", &relay.url, "--zero-relay-anonymous=false"]);
     b.up(&["--relay", &relay.url]);
@@ -203,8 +201,8 @@ fn unknown_invite_secret_is_refused() {
     // daemon_test.go:285: a CLI reports 4401 but does not expose whether Noise message 2 was sent.
     use goat2_pen_proto::{tokens::invite::InviteToken, wire::ChannelTag};
     let relay = Relay::start();
-    let mut a = Node::new(Impl::Rust, "a");
-    let mut b = Node::new(Impl::Go, "b");
+    let mut a = Node::new("a");
+    let mut b = Node::new("b");
     a.up(&["--relay", &relay.url]);
     b.up(&["--relay", &relay.url]);
     let token = a.invite();
@@ -217,41 +215,38 @@ fn unknown_invite_secret_is_refused() {
 }
 
 /// daemon_test.go:308 TestNonMemberSessionIsClosed4401: a stranger (a fresh identity no mesh lists) asking a node for a
-/// tcp stream is closed 4401. Go is the baseline beside Rust.
+/// tcp stream is closed 4401.
 #[test]
 fn non_member_session_is_closed_4401() {
-    for imp in [Impl::Go, Impl::Rust] {
-        let relay = Relay::start();
-        let mut a = Node::new(imp, "a");
-        // a founder alone keeps its uplink only when asked to (Go's founder() in the test has one)
-        a.up(&["--relay", &relay.url, "--zero-relay-anonymous=false"]);
-        a.wait_status("uplink up", |s| s["uplink"] == "up");
-        let got = stranger_session(
-            &relay.url,
-            &a.node_id(),
-            &a.noise_pub(),
-            goat2_pen_node::services::Target::Tcp(22),
-        );
-        assert_eq!(got.map_err(|(code, _)| code), Err(4401), "{}", imp.label());
-    }
+    let relay = Relay::start();
+    let mut a = Node::new("a");
+    // a founder alone keeps its uplink only when asked to (Go's founder() in the test has one)
+    a.up(&["--relay", &relay.url, "--zero-relay-anonymous=false"]);
+    a.wait_status("uplink up", |s| s["uplink"] == "up");
+    let got = stranger_session(
+        &relay.url,
+        &a.node_id(),
+        &a.noise_pub(),
+        goat2_pen_node::services::Target::Tcp(22),
+    );
+    assert_eq!(got.map_err(|(code, _)| code), Err(4401));
 }
 
 /// A revoke that leaves the node alone also closes its zero-relay gate and halts its uplink. The revoked member's live
 /// session must still read the node's 4401 ("did not admit this node") before the relay drops it as offline (4404,
-/// "refused port"); Go writes the close before its reach loop runs. Twelve meshes at once under each implementation:
+/// "refused port"); Go writes the close before its reach loop runs. Twelve meshes run at once:
 /// before the Rust node waited for its close frames (`runtime/closes.rs`) 2 of 36 such revokes ended 4404.
 #[test]
 fn revoke_that_leaves_the_node_alone_closes_live_sessions_4401_first() {
-    fn one(ia: Impl) -> String {
+    fn one() -> String {
         let relay = Relay::start();
-        let mut a = Node::new(ia, "a");
-        let mut b = Node::new(Impl::Go, "b");
+        let mut a = Node::new("a");
+        let mut b = Node::new("b");
         pair(&mut a, &mut b, &relay);
         let echo = TcpEcho::start();
         let port = echo.port.to_string();
         let mut p = Pipe::start(
             &b,
-            Impl::Go,
             &["--node", &a.node_id(), "--noise", &a.noise_pub(), &port],
         );
         assert_eq!(p.echo(b"live"), b"live");
@@ -259,25 +254,17 @@ fn revoke_that_leaves_the_node_alone_closes_live_sessions_4401_first() {
         assert!(out.status.success(), "{}", text(&out));
         p.wait_end().1
     }
-    for ia in [Impl::Go, Impl::Rust] {
-        let runs: Vec<_> = (0..12)
-            .map(|_| std::thread::spawn(move || one(ia)))
-            .collect();
-        for r in runs {
-            let rest = r.join().unwrap();
-            assert!(
-                rest.contains("did not admit this node"),
-                "{}: {rest}",
-                ia.label()
-            );
-        }
+    let runs: Vec<_> = (0..12).map(|_| std::thread::spawn(one)).collect();
+    for r in runs {
+        let rest = r.join().unwrap();
+        assert!(rest.contains("did not admit this node"), "{rest}");
     }
 }
 
 /// Review finding (round 1, P1): a token join whose inviter is offline retries 4404 after 300 ms, 1 s and 2 s
 /// (`push.go:189,289-296`); once its cancel fires (the daemon's admission gate cancels it on the fail-closed state and
 /// on the stop) it must end at once and dial nothing more, as Go's join ends on `ctx`. The dials are counted by a
-/// proxy in front of a live Go relay where the inviter never connected.
+/// proxy in front of a live relay where the inviter never connected.
 #[test]
 fn a_cancelled_join_stops_dialing_during_its_retries() {
     use goat2_pen_proto::tokens::invite::InviteToken;

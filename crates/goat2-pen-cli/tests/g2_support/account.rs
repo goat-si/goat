@@ -1,118 +1,23 @@
-//! Gate G2b harness (Phase 0 blueprint, "Gate G2b"): the Go login service (`pen/internal/logintest/cmd/logintest`, built from
-//! this checkout) as a child that approves every device flow for one account, CLI children that run in the background
-//! (a `login` waiting for a member's approval), the topology matrix shared by the G2b files, and the masking that makes
-//! two runs' transcripts compare (ids, keys, fingerprints, mesh ids, URLs, device codes and times).
-//!
-//! As in the rest of the harness, every child proves it started before a deadline is armed (the service by its `url`
-//! line), runs with a cleared environment and a scratch `HOME`, and is killed and reaped on drop. The production login
-//! service is never reached: every `login` passes `--login-url` and `GOAT2_PEN_LOGIN` names the same child.
+//! Gate G2b harness: an in-process login service, background CLI children and transcript comparison.
+//! Children are isolated in scratch homes and reaped on drop.
 
-use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::process::{Child, Output, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::{Impl, Node, TOPOLOGIES, WAIT};
+pub use goat2_pen_testkit::{LoginOptions, LoginService};
+
+use super::{Node, WAIT};
 
 /// The account every G2b sign-in is approved as.
 pub const SUB: &str = "g2b-sub";
 pub const EMAIL: &str = "g2b@example.test";
 
-/// Builds a Go package of this checkout once per test binary, under a lock shared by the test binaries cargo runs at
-/// once, into a staging name renamed over the binary (a running copy keeps its file).
-pub fn go_build(package: &str, name: &str) -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("g2b-go");
-    std::fs::create_dir_all(&dir).unwrap();
-    let lock = std::fs::File::create(dir.join("build.lock")).unwrap();
-    lock.lock().unwrap(); // released when `lock` closes
-    let out = dir.join(name);
-    let staging = dir.join(format!(".{name}.building"));
-    let mut cmd = Command::new("go");
-    goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
-    let ok = cmd
-        .env("GOTOOLCHAIN", "local")
-        .current_dir(root.join("pen"))
-        .args(["build", "-o"])
-        .arg(&staging)
-        .arg(package)
-        .status()
-        .expect("go is required")
-        .success();
-    assert!(ok, "go build {package} failed");
-    std::fs::rename(&staging, &out).unwrap();
-    drop(lock);
-    out
-}
-
-/// The Go login service binary.
-pub fn logintest() -> &'static Path {
-    static B: OnceLock<PathBuf> = OnceLock::new();
-    B.get_or_init(|| go_build("./internal/logintest/cmd/logintest", "logintest"))
-}
-
-/// A `logintest` child approving every sign-in as [`SUB`] / [`EMAIL`], killed and reaped on drop.
-pub struct LoginService {
-    child: Child,
-    _dir: tempfile::TempDir,
-    pub url: String,
-}
-
-impl LoginService {
-    pub fn start() -> LoginService {
-        LoginService::start_with(&format!("{SUB},{EMAIL}"), &[])
-    }
-
-    /// A service that approves every sign-in as `approve` (`sub,email[,accountId]`), started with more flags.
-    pub fn start_with(approve: &str, flags: &[&str]) -> LoginService {
-        let dir = tempfile::Builder::new()
-            .prefix("g2b-login-")
-            .tempdir_in("/tmp")
-            .unwrap();
-        let mut cmd = Command::new(logintest());
-        goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
-        let child = cmd
-            .env_clear()
-            .env("HOME", dir.path())
-            .args(["--listen", "127.0.0.1:0", "--approve"])
-            .arg(approve)
-            .args(flags)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn logintest");
-        // owned (and reaped on drop) before the readiness wait below can panic
-        let mut s = LoginService {
-            child,
-            _dir: dir,
-            url: String::new(),
-        };
-        let out = s.child.stdout.take().unwrap();
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut l = String::new();
-            let _ = BufReader::new(out).read_line(&mut l);
-            let _ = tx.send(l);
-        });
-        let line = rx.recv_timeout(WAIT).expect("logintest printed its url");
-        s.url = line
-            .trim_end()
-            .strip_prefix("url ")
-            .unwrap_or_else(|| panic!("logintest line {line:?}"))
-            .to_owned();
-        s
-    }
-}
-
-impl Drop for LoginService {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
+/// A service approving every sign-in as [`SUB`] / [`EMAIL`].
+pub fn login_service() -> LoginService {
+    LoginService::start(LoginOptions::approving(&format!("{SUB},{EMAIL}")))
 }
 
 /// A CLI child left running (a `login` that waits for an approval); its output is collected as it comes.
@@ -139,9 +44,9 @@ fn collect(
 }
 
 impl Bg {
-    pub fn start(node: &Node, imp: Impl, args: &[&str]) -> Bg {
+    pub fn start(node: &Node, args: &[&str]) -> Bg {
         let mut child = node
-            .cmd(imp)
+            .cmd()
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -231,9 +136,8 @@ pub fn wait_op(node: &Node, req: &Value, what: &str, pred: impl Fn(&Value) -> bo
         }
         assert!(
             Instant::now() < deadline,
-            "{} ({}): {what} did not happen; last answer to {req}:\n{v:#}",
-            node.name,
-            node.imp.label()
+            "{}: {what} did not happen; last answer to {req}:\n{v:#}",
+            node.name
         );
         // discipline-allow: test-fixed-sleep bounded poll of a condition after the child proved it started, never a sleep then read
         std::thread::sleep(Duration::from_millis(100));
@@ -405,123 +309,44 @@ fn mask_ages(s: &str) -> String {
     out
 }
 
-/// Runs `f` once per topology on its own thread; the transcripts in [`TOPOLOGIES`] order.
-pub fn per_topology(f: fn(Impl, Impl) -> Vec<String>) -> Vec<Vec<String>> {
-    on_topologies(&TOPOLOGIES, f)
+/// Supplies the platform value Go's runtime reported in the pending request.
+pub fn account_recording_for_host(recording: &str) -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        os => os,
+    };
+    recording.replace(
+        r#"\"deviceOs\":\"linux\""#,
+        &format!(r#"\"deviceOs\":\"{os}\""#),
+    )
 }
 
-/// [`per_topology`] over `pairs` (Go-Go first).
-pub fn on_topologies(pairs: &[(Impl, Impl)], f: fn(Impl, Impl) -> Vec<String>) -> Vec<Vec<String>> {
-    let handles: Vec<_> = pairs
-        .iter()
-        .map(|&(a, b)| {
-            std::thread::Builder::new()
-                .name(format!("{}-{}", a.label(), b.label()))
-                .spawn(move || f(a, b))
-                .unwrap()
-        })
-        .collect();
-    // every thread is joined before any failure is reported, so no topology's children outlive the test
-    let results: Vec<_> = handles.into_iter().map(|h| h.join()).collect();
-    results
-        .into_iter()
-        .zip(pairs)
-        .map(|(r, (a, b))| {
-            r.unwrap_or_else(|_| {
-                panic!(
-                    "topology {}-{} failed (its panic is printed above)",
-                    a.label(),
-                    b.label()
-                )
-            })
-        })
-        .collect()
-}
-
-/// Record the original Go transcript, keyed by its test and scenario, for later replay.
+/// Compare every masked transcript line with the reference Go run.
 #[track_caller]
-pub fn record_go(what: &str, transcript: &[String]) {
-    if std::env::var("PEN_GO_RECORD").as_deref() != Ok("1") {
-        return;
-    }
-    static LOCK: Mutex<()> = Mutex::new(());
-    let _guard = LOCK.lock().unwrap();
-    let caller = std::panic::Location::caller();
-    let suite = Path::new(caller.file())
-        .file_stem()
-        .unwrap()
-        .to_str()
-        .unwrap();
-    let dir = std::env::var_os("PEN_GO_RECORD_DIR").map_or_else(
-        || Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/go_recorded"),
-        PathBuf::from,
-    );
-    let path = dir.join(format!("{suite}.json"));
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let mut data: serde_json::Map<String, Value> = std::fs::read(&path)
-        .ok()
-        .map(|bytes| serde_json::from_slice(&bytes).unwrap())
-        .unwrap_or_default();
+pub fn assert_recorded(recording: &str, scenario: &str, actual: &[String]) {
+    let recorded: std::collections::BTreeMap<String, Vec<String>> =
+        serde_json::from_str(recording).expect("valid Go transcript fixture");
     let current = std::thread::current();
-    let test = current.name().expect("named test thread");
-    let key = format!("{test}:{what}");
-    let value = serde_json::to_value(transcript).unwrap();
-    if let Some(previous) = data.insert(key.clone(), value.clone()) {
-        assert_eq!(previous, value, "Go recording changed within a run: {key}");
+    let key = format!("{}:{scenario}", current.name().expect("named test thread"));
+    let expected = recorded
+        .get(&key)
+        .unwrap_or_else(|| panic!("missing Go transcript for {key}"));
+    if expected != actual {
+        let first = expected
+            .iter()
+            .zip(actual)
+            .position(|(go, rust)| go != rust)
+            .unwrap_or_else(|| expected.len().min(actual.len()));
+        panic!(
+            "{key}: differs on line {}\n--- recorded Go\n{}\n--- Rust\n{}",
+            first + 1,
+            expected.join("\n"),
+            actual.join("\n")
+        );
     }
-    std::fs::write(path, serde_json::to_vec(&data).unwrap()).unwrap();
 }
 
-/// Every topology's transcript equals the first (Go-Go): the first differing line of each is reported, with both.
-#[track_caller]
-pub fn same_as_go_go(pairs: &[(Impl, Impl)], all: &[Vec<String>]) {
-    let mut diffs = Vec::new();
-    for (t, (a, b)) in all.iter().zip(pairs).skip(1) {
-        if t == &all[0] {
-            continue;
-        }
-        let i = t
-            .iter()
-            .zip(&all[0])
-            .position(|(x, y)| x != y)
-            .unwrap_or(t.len().min(all[0].len()));
-        diffs.push(format!(
-            "topology {}-{} differs from go-go at step {i}:\n--- go-go\n{}\n--- {}-{}\n{}",
-            a.label(),
-            b.label(),
-            all[0].get(i).map_or("<none>", String::as_str),
-            a.label(),
-            b.label(),
-            t.get(i).map_or("<none>", String::as_str),
-        ));
-    }
-    assert!(diffs.is_empty(), "{}", diffs.join("\n\n"));
-    record_go("topology", &all[0]);
-}
-/// Two runs' transcripts (Go's first) are equal: both are printed, and the first differing step is reported.
-#[track_caller]
-pub fn report_same(what: &str, go: &[String], rust: &[String]) {
-    eprintln!(
-        "==== {what}\n--- go\n{}\n--- rust\n{}",
-        go.join("\n"),
-        rust.join("\n")
-    );
-    if go == rust {
-        record_go(what, go);
-        return;
-    }
-    let i = go
-        .iter()
-        .zip(rust)
-        .position(|(x, y)| x != y)
-        .unwrap_or(go.len().min(rust.len()));
-    panic!(
-        "{what}: differs from Go at step {i}:\n--- go\n{}\n--- rust\n{}",
-        go.get(i).map_or("<none>", String::as_str),
-        rust.get(i).map_or("<none>", String::as_str)
-    );
-}
-/// `ls --json` without what changes with time (times, presence, traffic, the uplink and relay shown by status).
+/// The stable portion of `ls --json`.
 pub fn ls_view(v: &Value) -> Value {
     const VOLATILE: [&str; 9] = [
         "since", "lastSeen", "online", "rttMs", "rttAt", "traffic", "uplink", "relay", "path",

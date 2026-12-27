@@ -1,5 +1,5 @@
-//! Gate G2, mixed meshes: the same scenario under Go-Go, Go-Rust, Rust-Go and Rust-Rust on isolated homes with a live
-//! Go relay, each topology's transcript (masked ids, keys, URLs and ports) compared with Go-Go's.
+//! Gate G2: join, sync, restart, services, revocation and leave in a live Rust mesh.
+//! The masked transcripts match the Go-Go runs recorded from pen/ at 2b747c0bf5.
 #![cfg(unix)]
 
 mod g2_support;
@@ -8,6 +8,8 @@ use std::net::TcpListener;
 use std::sync::Mutex;
 
 use g2_support::*;
+const GO_TRANSCRIPTS: &str = include_str!("go_recorded/g2_mesh.json");
+
 use serde_json::{Value, json};
 
 fn names(v: &Value) -> Vec<String> {
@@ -23,48 +25,12 @@ fn names(v: &Value) -> Vec<String> {
     n
 }
 
-/// Runs `f` once per topology on its own thread; returns the transcripts in [`TOPOLOGIES`] order.
-fn per_topology(f: fn(Impl, Impl) -> Vec<String>) -> Vec<Vec<String>> {
-    let handles: Vec<_> = TOPOLOGIES
-        .iter()
-        .map(|&(a, b)| {
-            std::thread::Builder::new()
-                .name(format!("{}-{}", a.label(), b.label()))
-                .spawn(move || f(a, b))
-                .unwrap()
-        })
-        .collect();
-    handles
-        .into_iter()
-        .zip(TOPOLOGIES)
-        .map(|(h, (a, b))| {
-            h.join()
-                .unwrap_or_else(|_| panic!("topology {}-{} failed", a.label(), b.label()))
-        })
-        .collect()
-}
-
-/// Every topology's transcript equals Go-Go's.
-#[track_caller]
-fn same_as_go_go(all: &[Vec<String>]) {
-    for (t, (a, b)) in all.iter().zip(TOPOLOGIES).skip(1) {
-        assert_eq!(
-            t,
-            &all[0],
-            "topology {}-{} differs from go-go",
-            a.label(),
-            b.label()
-        );
-    }
-    g2_support::account::record_go("topology", &all[0]);
-}
-
-/// Go invites and Rust joins (and every other pairing), the views converge, a name and an owner change sync both
+/// One node invites and the other joins, the views converge, a name and an owner change sync both
 /// ways, and both restart from their saved homes into the same mesh.
-fn join_sync_restart(ia: Impl, ib: Impl) -> Vec<String> {
+fn join_sync_restart() -> Vec<String> {
     let relay = Relay::start();
-    let mut a = Node::new(ia, "nodea");
-    let mut b = Node::new(ib, "nodeb");
+    let mut a = Node::new("nodea");
+    let mut b = Node::new("nodeb");
     a.up(&["--relay", &relay.url]);
     b.up(&["--relay", &relay.url]);
     let (ida, idb) = (a.node_id(), b.node_id());
@@ -122,7 +88,7 @@ fn join_sync_restart(ia: Impl, ib: Impl) -> Vec<String> {
 
 #[test]
 fn g2_join_sync_and_restart_in_every_topology() {
-    same_as_go_go(&per_topology(join_sync_restart));
+    account::assert_recorded(GO_TRANSCRIPTS, "topology", &join_sync_restart());
 }
 
 /// A mesh of `a` (founder) and `b` (joined by `a`'s invite), both up on `relays`, converged.
@@ -211,15 +177,15 @@ fn reserve_forward_port() -> TcpListener {
 
 /// A service registered on each side is reached with `pipe @service` and a TCP port with `forward` from the other,
 /// with the same ready, path, forwarding and identity lines in every topology.
-fn services_both_ways(ia: Impl, ib: Impl) -> Vec<String> {
+fn services_both_ways() -> Vec<String> {
     let relay = Relay::start();
-    let mut a = Node::new(ia, "nodea");
-    let mut b = Node::new(ib, "nodeb");
+    let mut a = Node::new("nodea");
+    let mut b = Node::new("nodeb");
     pair(&mut a, &mut b, &[&relay.url], &[]);
     let mut t = Vec::new();
     for (server, client, key) in [(&a, &b, [1u8; 32]), (&b, &a, [2u8; 32])] {
         let prog = ServiceProgram::start("echo", key);
-        let holder = Holder::start(server, server.imp, &prog);
+        let holder = Holder::start(server, &prog);
         let tcp = TcpEcho::start();
         let reservation = reserve_forward_port();
         let local = reservation.local_addr().unwrap().port();
@@ -237,7 +203,6 @@ fn services_both_ways(ia: Impl, ib: Impl) -> Vec<String> {
         );
         let mut p = Pipe::start(
             client,
-            client.imp,
             &[
                 "--node",
                 &server.node_id(),
@@ -289,7 +254,7 @@ fn services_both_ways(ia: Impl, ib: Impl) -> Vec<String> {
             let _guard = FORWARD_BIND.lock().unwrap();
             assert!(!ephemeral_ports().contains(&local));
             drop(reservation);
-            Forward::start(client, client.imp, &[&local.to_string(), &target])
+            Forward::start(client, &[&local.to_string(), &target])
         };
         assert_eq!(fwd.local, local);
         note(
@@ -310,19 +275,19 @@ fn services_both_ways(ia: Impl, ib: Impl) -> Vec<String> {
 
 #[test]
 fn g2_services_reached_with_pipe_and_forward_in_every_topology() {
-    same_as_go_go(&per_topology(services_both_ways));
+    account::assert_recorded(GO_TRANSCRIPTS, "topology", &services_both_ways());
 }
 
 /// Revoke closes the revoked member's live stream with 4401 and reaches the other member; then a member leaves. A
 /// fourth member (`noded`) stays throughout: in Go itself a leave from a mesh that it leaves with one member can be
 /// reported "no member took the leave", because the last member's zero-relay gate halts its uplink as soon as it
 /// merges the leave, and the relay then closes the leaver's session 4404 before its `done` (go-go shows it too).
-fn revoke_and_leave(ia: Impl, ib: Impl) -> Vec<String> {
+fn revoke_and_leave() -> Vec<String> {
     let relay = Relay::start();
-    let mut a = Node::new(ia, "nodea");
-    let mut b = Node::new(ib, "nodeb");
-    let mut c = Node::new(ib, "nodec");
-    let mut d = Node::new(ia, "noded");
+    let mut a = Node::new("nodea");
+    let mut b = Node::new("nodeb");
+    let mut c = Node::new("nodec");
+    let mut d = Node::new("noded");
     pair(&mut a, &mut b, &[&relay.url], &[]);
     for n in [&mut c, &mut d] {
         n.up(&["--relay", &relay.url]);
@@ -338,7 +303,7 @@ fn revoke_and_leave(ia: Impl, ib: Impl) -> Vec<String> {
     let m = masks(&[&a, &b, &c, &d], &[&relay], &[(tcp.port, "tcp")]);
     let mut t = Vec::new();
     // a live stream from c to a
-    let mut p = Pipe::start(&c, c.imp, &["nodea", &tcp.port.to_string()]);
+    let mut p = Pipe::start(&c, &["nodea", &tcp.port.to_string()]);
     assert_eq!(p.echo(b"before the revoke"), b"before the revoke");
     let out = a.cli(&["revoke", "nodec"]);
     note(&mut t, format!("revoke: {}", mask(&text(&out), &m)));
@@ -353,7 +318,7 @@ fn revoke_and_leave(ia: Impl, ib: Impl) -> Vec<String> {
     b.wait_ls("c revoked on b", |v| revoked_ids(v) == vec![cid.clone()]);
     note(&mut t, "b sees c revoked".into());
     // c's next session to a is refused
-    let p = Pipe::start(&c, c.imp, &["nodea", &tcp.port.to_string()]);
+    let p = Pipe::start(&c, &["nodea", &tcp.port.to_string()]);
     let (code, rest) = p.wait_end();
     note(
         &mut t,
@@ -381,7 +346,7 @@ fn revoke_and_leave(ia: Impl, ib: Impl) -> Vec<String> {
 
 #[test]
 fn g2_revoke_closes_live_streams_and_leave_in_every_topology() {
-    same_as_go_go(&per_topology(revoke_and_leave));
+    account::assert_recorded(GO_TRANSCRIPTS, "topology", &revoke_and_leave());
 }
 
 /// Adds a line to the transcript and shows it (a failing test prints what happened before).

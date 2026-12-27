@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use goat2_pen_proto::tokens::service::{parse_answer, service_challenge_line, service_mac};
 use goat2_pen_proto::wire::ChannelTag;
 
-use super::{Impl, Node, WAIT, line_reader};
+use super::{Node, WAIT, line_reader};
 
 /// Ends an accept loop when dropped: it marks the loop stopped and connects once to wake its accept.
 pub struct Stopper {
@@ -211,9 +211,9 @@ pub struct Holder {
 }
 
 impl Holder {
-    pub fn start(node: &Node, imp: Impl, prog: &ServiceProgram) -> Holder {
+    pub fn start(node: &Node, prog: &ServiceProgram) -> Holder {
         let child = node
-            .cmd(imp)
+            .cmd()
             .args([
                 "service",
                 "register",
@@ -301,9 +301,9 @@ pub struct Pipe {
 }
 
 impl Pipe {
-    pub fn start(node: &Node, imp: Impl, args: &[&str]) -> Pipe {
+    pub fn start(node: &Node, args: &[&str]) -> Pipe {
         let mut child = node
-            .cmd(imp)
+            .cmd()
             .arg("pipe")
             .args(args)
             .stdin(Stdio::piped())
@@ -429,9 +429,9 @@ pub struct Forward {
 }
 
 impl Forward {
-    pub fn start(node: &Node, imp: Impl, args: &[&str]) -> Forward {
+    pub fn start(node: &Node, args: &[&str]) -> Forward {
         let child = node
-            .cmd(imp)
+            .cmd()
             .arg("forward")
             .args(args)
             .stdin(Stdio::piped())

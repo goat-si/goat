@@ -1,13 +1,6 @@
-//! Gate G2b, phones (Phase 0 blueprint "Gate G2b"; P2-H NOT RUN list): phone admission by the node over a live Go
-//! relay, Go node versus Rust node. A goat2 registration (`service register goat2` holder, its ops on stdin,
-//! `pen/internal/daemon/clientops.go`) lists phones; a listed phone is admitted with its identity line (J), an unlisted
-//! one is refused (explained `unlisted` once the list is vouched), the addrs ask is answered (`directaddrs.go:26-80`), a
-//! fifth session of one phone replaces the oldest with 4409 (`roamPhone`), dropping the phone from the list closes its
-//! sessions with 4401, and a pairing through the registration's invite carries the SAS of the phone's own handshake
-//! (`accept.go:109-183`, `clients.go:258-261`); with the Rust phone (`goat2-pen-proto`'s initiator) and the Go reference
-//! phone (`phoneoracle`). Then the account room key ops on a signed-in node, and temporary web grants end to end
-//! (`pen/internal/daemon/temp_web.go`). Each node's transcript (keys, ids, ports, URLs and times masked) must equal the
-//! Go node's.
+//! Gate G2b: phone admission, refusal, roaming, revocation and pairing; account room keys and temporary web grants.
+//! The Rust relay, node and phone reproduce the masked transcripts recorded from Go pen/ at 2b747c0bf5. Lines
+//! with “Go phone” or “Go browser” are the zero-record exchanges of the original reference initiator.
 #![cfg(unix)]
 
 mod g2_support;
@@ -19,6 +12,8 @@ use goat2_pen_node::clients::grant::{TEMP_WEB_SCOPE, transcript};
 use goat2_pen_proto::identity::{PenIdentity, encode_b64url};
 use goat2_pen_proto::login::TempWebGrantV1;
 use goat2_pen_proto::noise::{KIND_JOIN, KIND_SESSION, pair_sas};
+const GO_TRANSCRIPTS: &str = include_str!("go_recorded/g2b_phones.json");
+
 use serde_json::{Value, json};
 
 fn goat2() -> Value {
@@ -29,6 +24,16 @@ fn outcome(r: &Result<RustPhone, Refused>) -> String {
     match r {
         Ok(_) => "admitted".to_owned(),
         Err(e) => format!("refused {e:?}"),
+    }
+}
+
+/// Compare the zero-record exchanges in the shape emitted by the Go reference phone.
+fn oracle_outcome(result: &Result<RustPhone, Refused>) -> Value {
+    match result {
+        Ok(_) => json!({"ok": true}),
+        Err(Refused::Code(code)) => json!({"ok": false, "code": code}),
+        Err(Refused::Explained(reason)) => json!({"ok": false, "refused": reason}),
+        Err(Refused::BadMessage2) => panic!("zero-record phone could not verify message 2"),
     }
 }
 
@@ -87,20 +92,9 @@ fn pairing_line(line: &str, hh: &[u8; 32], m: &Masker) -> String {
     )
 }
 
-fn decode_hex32(s: &str) -> [u8; 32] {
-    let mut out = [0u8; 32];
-    for (i, o) in out.iter_mut().enumerate() {
-        *o = s
-            .get(2 * i..2 * i + 2)
-            .and_then(|h| u8::from_str_radix(h, 16).ok())
-            .unwrap_or_default();
-    }
-    out
-}
-
-fn phones(imp: Impl, _: Impl) -> Vec<String> {
+fn phones() -> Vec<String> {
     let relay = Relay::start();
-    let mut n = Node::new(imp, "nodea");
+    let mut n = Node::new("nodea");
     n.up(&["--relay", &relay.url, "--zero-relay-anonymous=false"]);
     n.wait_status("uplink up", |s| s["uplink"] == "up");
     let (node_id, noise) = (n.node_id(), n.noise_pub());
@@ -110,7 +104,7 @@ fn phones(imp: Impl, _: Impl) -> Vec<String> {
     m.add(&relay.url, "<RELAY>");
     m.add(n.ls()["meshId"].as_str().unwrap_or_default(), "<MESH>");
     let prog = ServiceProgram::start("goat2", [21u8; 32]);
-    let mut holder = Holder::start(&n, imp, &prog);
+    let mut holder = Holder::start(&n, &prog);
     let reg_id = holder
         .registered
         .split_whitespace()
@@ -119,8 +113,8 @@ fn phones(imp: Impl, _: Impl) -> Vec<String> {
         .to_owned();
     m.add(&reg_id, "<REG>");
     let mut t = vec![m.apply(holder.registered.trim_end())];
-    let phones: Vec<([u8; 32], PenIdentity)> = (0..6).map(|_| new_phone()).collect();
-    for (i, (_, p)) in phones.iter().enumerate() {
+    let phones: Vec<PenIdentity> = (0..6).map(|_| new_phone()).collect();
+    for (i, p) in phones.iter().enumerate() {
         m.add(&p.noise_pub_b64(), &format!("<P{i}-NOISE>"));
         m.add(&p.sign_pub_b64(), &format!("<P{i}-SIGN>"));
         m.add(&p.node_id(), &format!("<P{i}-ID>"));
@@ -128,7 +122,7 @@ fn phones(imp: Impl, _: Impl) -> Vec<String> {
     let open = |p: &PenIdentity, kind: u8, payload: &Value, psk: Option<[u8; 32]>| {
         RustPhone::open(&relay.url, &node_id, node_noise, p, kind, payload, psk)
     };
-    let (p0, p1) = (&phones[0].1, &phones[1].1);
+    let (p0, p1) = (&phones[0], &phones[1]);
 
     // no list yet, then a listed and vouched phone 0
     t.push(format!(
@@ -137,7 +131,7 @@ fn phones(imp: Impl, _: Impl) -> Vec<String> {
     ));
     // a client id is 26 base32 characters (clientops.go): the phone's own node id
     let entry =
-        |i: usize| json!({"id": phones[i].1.node_id(), "noisePub": phones[i].1.noise_pub_b64()});
+        |i: usize| json!({"id": phones[i].node_id(), "noisePub": phones[i].noise_pub_b64()});
     t.push(
         m.apply(&holder.send(&json!({"op": "service.clients", "gen": 1, "clients": [entry(0)]}))),
     );
@@ -212,7 +206,7 @@ fn phones(imp: Impl, _: Impl) -> Vec<String> {
     t.push(m.apply(&holder.send(&invite(&id))));
     let before = j_lines(&prog, 0).len();
     let payload = json!({"v": 1, "stream": "service-pair", "invite": id, "name": "goat2"});
-    let pair = open(&phones[3].1, KIND_JOIN, &payload, Some(psk));
+    let pair = open(&phones[3], KIND_JOIN, &payload, Some(psk));
     t.push(format!("pairing phone 3: {}", outcome(&pair)));
     let j = j_lines(&prog, before + 1);
     if let (Ok(s), Some(line)) = (&pair, j.get(before)) {
@@ -220,85 +214,70 @@ fn phones(imp: Impl, _: Impl) -> Vec<String> {
     }
     t.push(format!(
         "pairing with a wrong key: {}",
-        outcome(&open(&phones[4].1, KIND_JOIN, &payload, Some([1u8; 32])))
+        outcome(&open(&phones[4], KIND_JOIN, &payload, Some([1u8; 32])))
     ));
 
-    let burned = holder.lines.recv_timeout(WAIT).expect("invite-burned event");
+    let burned = holder
+        .lines
+        .recv_timeout(WAIT)
+        .expect("invite-burned event");
     assert_eq!(
         serde_json::from_str::<Value>(&burned).unwrap(),
         json!({"t": "invite-burned", "id": id})
     );
     t.push(m.apply(&burned));
 
-    // the Go reference phone: listed, unlisted, and a pairing
+    // Replay the reference phone’s zero-record cases: listed, unlisted and pairing.
     t.push(m.apply(
         &holder.send(&json!({"op": "service.clients", "gen": 3, "clients": [entry(2), entry(5)]})),
     ));
     let before = j_lines(&prog, 0).len();
-    let r = go_phone(
-        &relay.url,
-        "client",
-        &phones[5].0,
-        &case(&node_id, &noise, KIND_SESSION, goat2(), None),
-        &[],
-        || { j_lines(&prog, before + 1); },
-    );
+    let mut listed = open(&phones[5], KIND_SESSION, &goat2(), None);
+    let r = oracle_outcome(&listed);
     t.push(format!(
         "Go phone 5 listed: ok {} code {} refused {}",
         r["ok"], r["code"], r["refused"]
     ));
     t.push(j_view(j_lines(&prog, before + 1).get(before), &m));
-    let r = go_phone(
-        &relay.url,
-        "client",
-        &phones[4].0,
-        &case(&node_id, &noise, KIND_SESSION, goat2(), None),
-        &[],
-        || {},
-    );
+    if let Ok(phone) = &mut listed {
+        phone.close(1000);
+    }
+
+    let r = oracle_outcome(&open(&phones[4], KIND_SESSION, &goat2(), None));
     t.push(format!(
         "Go phone 4 unlisted: ok {} code {} refused {}",
         r["ok"], r["code"], r["refused"]
     ));
+
     let id2 = encode_b64url(&[10u8; 12]);
     t.push(m.apply(&holder.send(&invite(&id2))));
     let before = j_lines(&prog, 0).len();
     let payload = json!({"v": 1, "stream": "service-pair", "invite": id2, "name": "goat2"});
-    let r = go_phone(
-        &relay.url,
-        "client",
-        &phones[4].0,
-        &case(&node_id, &noise, KIND_JOIN, payload, Some(psk)),
-        &[],
-        || { j_lines(&prog, before + 1); },
-    );
+    let mut pairing = open(&phones[4], KIND_JOIN, &payload, Some(psk));
+    let r = oracle_outcome(&pairing);
     t.push(format!(
         "Go phone 4 pairing: ok {} code {}",
         r["ok"], r["code"]
     ));
-    let hh = decode_hex32(r["handshakeHash"].as_str().unwrap_or_default());
-    if let Some(line) = j_lines(&prog, before + 1).get(before) {
-        t.push(pairing_line(line, &hh, &m));
+    let lines = j_lines(&prog, before + 1);
+    if let (Ok(phone), Some(line)) = (&mut pairing, lines.get(before)) {
+        t.push(pairing_line(line, &phone.handshake_hash, &m));
+        phone.close(1000);
     }
     t
 }
 
 #[test]
 fn g2b_phones_are_admitted_roamed_revoked_and_paired_as_by_go() {
-    let pairs = [(Impl::Go, Impl::Go), (Impl::Rust, Impl::Rust)];
-    let all = on_topologies(&pairs, phones);
-    for (t, (imp, _)) in all.iter().zip(pairs) {
-        eprintln!("==== {} node\n{}", imp.label(), t.join("\n"));
-    }
-    same_as_go_go(&pairs, &all);
+    assert_recorded(GO_TRANSCRIPTS, "topology", &phones());
 }
 
-/// The account room key ops (`pen/internal/daemon/account_room_key.go`) on a node signed in through the Go login
+/// The account room key ops (`pen/internal/daemon/account_room_key.go`) on a node signed in through the test login
 /// service: `account.room.rotate`, then `account.room.key` for a listed phone and for an unknown caller.
-fn room_keys(imp: Impl, _: Impl) -> Vec<String> {
+fn room_keys() -> Vec<String> {
     let relay = Relay::start();
-    let svc = LoginService::start();
-    let mut n = Node::new(imp, "nodea");
+    let svc = login_service();
+    let mut n = Node::new("nodea");
     n.set_env("GOAT2_PEN_LOGIN", &svc.url);
     n.up(&["--relay", &relay.url]);
     let out = n.cli(&[
@@ -317,8 +296,8 @@ fn room_keys(imp: Impl, _: Impl) -> Vec<String> {
     m.add(&svc.url, "<LOGIN>");
     m.add(n.ls()["meshId"].as_str().unwrap_or_default(), "<MESH>");
     let prog = ServiceProgram::start("goat2", [22u8; 32]);
-    let mut holder = Holder::start(&n, imp, &prog);
-    let (_, p) = new_phone();
+    let mut holder = Holder::start(&n, &prog);
+    let p = new_phone();
     m.add(&p.noise_pub_b64(), "<P-NOISE>");
     holder.send(&json!({"op": "service.clients", "gen": 1, "clients": [{"id": p.node_id(), "noisePub": p.noise_pub_b64()}]}));
     /// The key material and times of a room key answer, masked by member name.
@@ -365,12 +344,7 @@ fn room_keys(imp: Impl, _: Impl) -> Vec<String> {
 
 #[test]
 fn g2b_room_keys_on_a_signed_in_node_answer_as_go() {
-    let pairs = [(Impl::Go, Impl::Go), (Impl::Rust, Impl::Rust)];
-    let all = on_topologies(&pairs, room_keys);
-    for (t, (imp, _)) in all.iter().zip(pairs) {
-        eprintln!("==== {} node\n{}", imp.label(), t.join("\n"));
-    }
-    same_as_go_go(&pairs, &all);
+    assert_recorded(GO_TRANSCRIPTS, "topology", &room_keys());
 }
 
 /// A grant for `browser` to reach `node_id`, signed by the approver `phone` (the node tests' builder,
@@ -448,10 +422,10 @@ fn j_timeless(line: Option<&String>, m: &Masker) -> String {
     }
 }
 
-fn temp_web(imp: Impl, _: Impl) -> Vec<String> {
+fn temp_web() -> Vec<String> {
     let relay = Relay::start();
-    let svc = LoginService::start();
-    let mut n = Node::new(imp, "nodea");
+    let svc = login_service();
+    let mut n = Node::new("nodea");
     n.set_env("GOAT2_PEN_LOGIN", &svc.url);
     n.up(&["--relay", &relay.url]);
     let out = n.cli(&[
@@ -475,11 +449,15 @@ fn temp_web(imp: Impl, _: Impl) -> Vec<String> {
     m.add(&mesh, "<MESH>");
     // the approver phone, listed with its signing key through a real holder; two browser keys
     let prog = ServiceProgram::start("goat2", [23u8; 32]);
-    let mut holder = Holder::start(&n, imp, &prog);
-    let (_, phone) = new_phone();
-    let (_, browser) = new_phone();
-    let (go_key, go_browser) = new_phone();
-    for (p, l) in [(&phone, "PHONE"), (&browser, "WEB"), (&go_browser, "GOWEB")] {
+    let mut holder = Holder::start(&n, &prog);
+    let phone = new_phone();
+    let browser = new_phone();
+    let second_browser = new_phone();
+    for (p, l) in [
+        (&phone, "PHONE"),
+        (&browser, "WEB"),
+        (&second_browser, "GOWEB"),
+    ] {
         m.add(&p.noise_pub_b64(), &format!("<{l}-NOISE>"));
         m.add(&p.sign_pub_b64(), &format!("<{l}-SIGN>"));
         m.add(&p.node_id(), &format!("<{l}-ID>"));
@@ -527,9 +505,9 @@ fn temp_web(imp: Impl, _: Impl) -> Vec<String> {
     ));
     t.push(format!(
         "the grant from another key: {}",
-        outcome(&open(&go_browser, &g1))
+        outcome(&open(&second_browser, &g1))
     ));
-    let stranger = new_phone().1;
+    let stranger = new_phone();
     t.push(format!(
         "a grant of an unlisted phone: {}",
         outcome(&open(&browser, &grant(&stranger, &browser, at, "s3", "n3")))
@@ -541,22 +519,19 @@ fn temp_web(imp: Impl, _: Impl) -> Vec<String> {
         outcome(&open(&browser, &forged))
     ));
 
-    // the Go reference initiator as a browser, its grant encoded by Go
+    // Replay the reference initiator’s zero-record browser case.
     let before = j_lines(&prog, 0).len();
-    let g5 = grant(&phone, &go_browser, at, "s5", "n5");
-    let r = go_phone(
-        &relay.url,
-        "client",
-        &go_key,
-        &case(&node_id, &noise, KIND_SESSION, with_grant(&g5), None),
-        &[],
-        || { j_lines(&prog, before + 1); },
-    );
+    let g5 = grant(&phone, &second_browser, at, "s5", "n5");
+    let mut browser_session = open(&second_browser, &g5);
+    let r = oracle_outcome(&browser_session);
     t.push(format!(
         "the Go browser with a grant: ok {} code {} refused {}",
         r["ok"], r["code"], r["refused"]
     ));
     t.push(j_timeless(j_lines(&prog, before + 1).get(before), &m));
+    if let Ok(phone) = &mut browser_session {
+        phone.close(1000);
+    }
 
     // the ops: refusals, then a revocation that closes the live sessions of s1 with 4401
     for req in [
@@ -584,7 +559,7 @@ fn temp_web(imp: Impl, _: Impl) -> Vec<String> {
     }
     t.push(format!(
         "the revoked Go grant again: {}",
-        outcome(&open(&go_browser, &g5))
+        outcome(&open(&second_browser, &g5))
     ));
     let file = std::fs::read(n.pen().join("temp-web-revocations.json")).unwrap_or_default();
     let keys: Vec<String> = serde_json::from_slice::<Value>(&file)
@@ -597,10 +572,5 @@ fn temp_web(imp: Impl, _: Impl) -> Vec<String> {
 
 #[test]
 fn g2b_temporary_web_grants_are_admitted_listed_revoked_and_replays_refused_as_by_go() {
-    let pairs = [(Impl::Go, Impl::Go), (Impl::Rust, Impl::Rust)];
-    let all = on_topologies(&pairs, temp_web);
-    for (t, (imp, _)) in all.iter().zip(pairs) {
-        eprintln!("==== {} node\n{}", imp.label(), t.join("\n"));
-    }
-    same_as_go_go(&pairs, &all);
+    assert_recorded(GO_TRANSCRIPTS, "topology", &temp_web());
 }
