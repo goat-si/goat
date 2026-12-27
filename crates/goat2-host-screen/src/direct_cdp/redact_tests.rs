@@ -21,6 +21,7 @@ fn short_secret_in_text_and_screenshot() {
                 index: 1,
                 text,
                 at: Some((0.0, 0.0, 10.0)),
+                masked_by_css: false,
             }],
             ..Default::default()
         };
@@ -61,6 +62,7 @@ fn encoded_filled_secret_is_masked() {
             index: 1,
             text: "hello%20world".into(),
             at: Some((0.0, 0.0, 10.0)),
+            masked_by_css: false,
         }],
         ..Default::default()
     };
@@ -219,6 +221,7 @@ fn screenshot_masks_secrets_and_overflow() {
             index: 3,
             text: "my secret value".into(),
             at: Some((0.0, 0.0, 10.0)),
+            masked_by_css: false,
         }],
         overflow: true,
     };
@@ -249,6 +252,7 @@ fn fragments_side_by_side_on_screen_mask_all_text() {
         index,
         text: text.into(),
         at: Some((x, y, 20.0)),
+        masked_by_css: false,
     };
     // DOM order: "Visu", an unrelated label far below, "alSecret77" placed right after "Visu".
     let frame = CollectedFrame {
@@ -479,4 +483,21 @@ fn a_known_value_in_a_parameter_name_keeps_its_value_hidden() {
         DynamicSecretRedactor::new(&inner).as_ref(),
     );
     assert!(!shown.contains("AbCdEf"), "{shown}");
+}
+
+/// What the page draws as dots says itself that it is a secret, whatever its words are.
+#[test]
+fn text_drawn_as_dots_is_masked_without_any_rule() {
+    let text = |index: usize, masked_by_css: bool| CollectedText {
+        index,
+        text: "plain words".to_owned(),
+        at: Some((0.0, 30.0 * index as f64, 20.0)),
+        masked_by_css,
+    };
+    let frame = CollectedFrame {
+        texts: vec![text(0, false), text(1, true)],
+        ..Default::default()
+    };
+    let decision = decide_screenshot_frame(&frame, &DynamicSecrets::default());
+    assert_eq!((decision.mask, decision.mask_all_text), (vec![1], false));
 }

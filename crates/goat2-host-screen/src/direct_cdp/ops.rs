@@ -186,9 +186,9 @@ async fn observe_value_filtered(
         .with_tab(|t| (t.tab_ref(), t.surface_generation, t.dialog.clone()))
         .ok_or(OpError::Closed)?;
     let has_filters = filters.interactive_only || filters.viewport_only || filters.scope.is_some();
-    // When post-walk filters are active, collect up to the default cap first so caller-lowered
-    // maxElements applies AFTER scope/interactiveOnly/fullPage filtering (parity with Desktop).
-    let walk_cap = if has_filters {
+    // When post-walk filters or a query are active, collect up to the default cap first so caller-lowered
+    // maxElements applies AFTER scope/interactiveOnly/fullPage/query filtering (parity with Desktop).
+    let walk_cap = if has_filters || query.is_some() {
         redact::lower_limits(None).max_elements
     } else {
         limits.max_elements
@@ -212,6 +212,9 @@ async fn observe_value_filtered(
             }
         }
     };
+    if dialog.is_none() && shows_pdf(handle, &raw).await {
+        raw["contentType"] = json!("application/pdf");
+    }
     // Cookie values and sensitive field values are redacted out of everything observed (the
     // helper's dynamic redactor). A page could echo any of them in ordinary text, so an unreadable
     // cookie list or a partial field sweep withholds the observation. While a dialog is open only
@@ -293,7 +296,17 @@ async fn observe_value_filtered(
     {
         secrets.sensitive_values.extend(seen);
     }
-    let (mut observation, truncated) = redact::finalize_observation(&raw, limits, &secrets);
+    let whole = redact::ObserveLimits {
+        max_text_chars: usize::MAX,
+        ..redact::lower_limits(None)
+    };
+    let first_limits = if query.is_some() { &whole } else { limits };
+    let (mut observation, mut truncated) =
+        redact::finalize_observation(&raw, first_limits, &secrets);
+    if let Some(query) = query {
+        filter_observation_by_query(&mut observation, query);
+        truncated = limits.cut(&mut observation);
+    }
     if let Value::Object(map) = &mut observation {
         map.insert("ref".into(), tab_ref);
         map.insert("surfaceGeneration".into(), json!(surface));
@@ -306,6 +319,73 @@ async fn observe_value_filtered(
         }
     }
     Ok((observation, truncated))
+}
+
+/// Keeps the elements a query asks for (AutomationSecretFence.ts filterObservationByQuery). Name and text are only
+/// compared with what is delivered: an element that holds a secret has neither, and a masked value reads as masked.
+fn filter_observation_by_query(observation: &mut Value, query: &Value) {
+    let wanted = |key: &str| query[key].as_str().map(|w| w.trim().to_lowercase());
+    let (role, name, text) = (wanted("role"), wanted("name"), wanted("text"));
+    let has = |value: &str, wanted: &Option<String>| {
+        let wanted = wanted.as_deref();
+        wanted.is_none_or(|wanted| value.to_lowercase().contains(wanted))
+    };
+    if let Some(elements) = observation["elements"].as_array_mut() {
+        elements.retain(|e| {
+            let shown = |key: &str| e[key].as_str().unwrap_or("");
+            let named = shown("name");
+            has(shown("role"), &role)
+                && (name.is_none() && text.is_none() || e.get("omitted").is_none())
+                && has(named, &name)
+                && has(&format!("{named} {}", shown("text")), &text)
+        });
+    }
+}
+
+/// Chrome's PDF viewer: an extension whose frame sits right under the document that shows a PDF.
+const PDF_VIEWER: &str = "chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/";
+/// Longest a read waits for the frame tree that may name a PDF.
+const FRAME_TREE_BUDGET: Duration = Duration::from_secs(2);
+
+/// Whether the tab shows a PDF that the page itself did not name: by the type its document was recorded with, or by
+/// the browser's frames when the page has no words, as around the viewer. A page that embeds a PDF is no PDF.
+async fn shows_pdf(handle: &TabHandle, raw: &Value) -> bool {
+    use super::ops_fetch::is_pdf_type;
+    if raw["contentType"] == "application/pdf" {
+        return true;
+    }
+    let recorded = handle.with_tab(|t| {
+        let url = super::network_record::recordable_url(&t.url)?;
+        let same =
+            |e: &&super::network_record::HttpEntry| e.resource_type == "document" && e.url == url;
+        let newest = t.network.http().filter(same).last()?;
+        newest.mime_type.as_deref().map(is_pdf_type)
+    });
+    if recorded.flatten() == Some(true) {
+        return true;
+    }
+    let has_words = |e: &Value| e["name"].is_string() || e["text"].is_string();
+    if raw["elements"]
+        .as_array()
+        .is_some_and(|all| all.iter().any(has_words))
+    {
+        return false;
+    }
+    let until = Instant::now() + FRAME_TREE_BUDGET;
+    let asked = handle.cdp_until("Page.getFrameTree", json!({}), until);
+    // Without an answer the page is just not known to be a PDF. A dialog has its own report.
+    let Ok(Some(answer)) = race_with_dialog(handle, asked).await else {
+        return false;
+    };
+    let top = &answer["frameTree"];
+    let is_viewer = |child: &Value| {
+        let url = child["frame"]["url"].as_str();
+        url.is_some_and(|url| url.starts_with(PDF_VIEWER))
+    };
+    top["frame"]["mimeType"].as_str().is_some_and(is_pdf_type)
+        || top["childFrames"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(is_viewer))
 }
 
 fn parse_limits(request: &Map<String, Value>) -> Result<redact::ObserveLimits, ()> {
@@ -661,3 +741,7 @@ pub(crate) async fn known_and_seen_secrets(handle: &TabHandle) -> Option<Dynamic
     secrets.sensitive_values.extend(seen_secrets(handle)?);
     Some(secrets)
 }
+
+#[cfg(test)]
+#[path = "ops_observe_tests.rs"]
+pub(crate) mod observe_tests;
