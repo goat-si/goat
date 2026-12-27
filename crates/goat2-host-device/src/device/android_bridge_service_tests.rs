@@ -1096,6 +1096,29 @@ async fn a_revoke_before_the_first_answer_ends_the_pairing() {
         .expect("the pairing outlived the revoke");
 }
 
+/// Such a phone could not refuse an input that was on its way while the person paused and resumed.
+#[tokio::test]
+async fn a_phone_that_tells_no_pause_epoch_is_not_connected() {
+    let host = host_with(Vec::new()).await;
+    let invite = host.svc.pair_android_bridge(None).unwrap();
+    let mut phone =
+        FakeBridgePhone::connect_with(&invite.uri, "install-a", &fresh_nonce(), |script| {
+            script.pause_epoch = None;
+        })
+        .await
+        .unwrap();
+    phone.asked("health", 1).await;
+    tokio::time::timeout(Duration::from_secs(5), phone.ended())
+        .await
+        .expect("the host kept a phone it cannot fence");
+    assert!(
+        host.engine
+            .claim_control(&invite.device_id, OWNER)
+            .await
+            .is_err()
+    );
+}
+
 #[tokio::test]
 async fn a_code_the_host_does_not_know_is_an_unknown_outcome_and_never_shown() {
     let host = host_with(Vec::new()).await;
@@ -1555,7 +1578,7 @@ async fn a_protected_app_added_in_settings_closes_a_companion_phone_at_once() {
 fn a_missing_service_is_named_without_repeating_the_phone() {
     let health = |extra: Value| {
         let mut all = json!({
-            "protocol": "goat2-android-bridge/v1", "paused": false, "revoked": false,
+            "protocol": "goat2-android-bridge/v1", "pauseEpoch": 0, "paused": false, "revoked": false,
         });
         if let (Some(all), Some(extra)) = (all.as_object_mut(), extra.as_object()) {
             all.extend(extra.clone());

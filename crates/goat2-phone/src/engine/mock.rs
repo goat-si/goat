@@ -12,6 +12,8 @@ pub struct MockPhoneDriver {
     command_count: AtomicU64,
     release_hid_count: AtomicU64,
     release_hid_transport_fault: AtomicBool,
+    release_hid_busy: AtomicBool,
+    release_hid_hold: StdMutex<Option<Arc<tokio::sync::Semaphore>>>,
     stop_streams_count: AtomicU64,
     keep_awake_active: AtomicBool,
     stop_keep_awake_count: AtomicU64,
@@ -50,6 +52,8 @@ impl MockPhoneDriver {
             command_count: AtomicU64::new(0),
             release_hid_count: AtomicU64::new(0),
             release_hid_transport_fault: AtomicBool::new(false),
+            release_hid_busy: AtomicBool::new(false),
+            release_hid_hold: StdMutex::new(None),
             stop_streams_count: AtomicU64::new(0),
             keep_awake_active: AtomicBool::new(false),
             stop_keep_awake_count: AtomicU64::new(0),
@@ -86,6 +90,18 @@ impl MockPhoneDriver {
     pub fn arm_release_hid_transport_fault(&self) {
         self.release_hid_transport_fault
             .store(true, Ordering::SeqCst);
+    }
+
+    /// Refuses the next HID release before anything is sent.
+    pub fn arm_release_hid_busy(&self) {
+        self.release_hid_busy.store(true, Ordering::SeqCst);
+    }
+
+    /// Makes each HID release wait for a permit.
+    pub fn hold_release_hid(&self, permits: Arc<tokio::sync::Semaphore>) {
+        if let Ok(mut hold) = self.release_hid_hold.lock() {
+            *hold = Some(permits);
+        }
     }
 
     pub fn arm_unknown_fault(&self) {
@@ -470,6 +486,16 @@ impl PhoneDriver for MockPhoneDriver {
             return Err(PhoneError::DeviceNotFound(device_id.to_owned()));
         }
         self.release_hid_count.fetch_add(1, Ordering::SeqCst);
+        let hold = self.release_hid_hold.lock().ok().and_then(|h| h.clone());
+        if let Some(hold) = hold {
+            let _ = hold.acquire().await.map(|permit| permit.forget());
+        }
+        if self.release_hid_busy.swap(false, Ordering::SeqCst) {
+            return Err(PhoneError::Busy {
+                code: "busy".to_owned(),
+                reason: "another client is using the phone".to_owned(),
+            });
+        }
         if self
             .release_hid_transport_fault
             .swap(false, Ordering::SeqCst)

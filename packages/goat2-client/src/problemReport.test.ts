@@ -84,6 +84,22 @@ describe("problemReport client helpers", () => {
     expect(bundle.markdownSummary).toContain("Offline or demo mode");
   });
 
+  it("offline fallback leaves out the devices, addresses, people and secrets a person typed", () => {
+    const bundle = buildOfflineProblemReport({
+      category: "broken",
+      summary: "userId: alice on 192.168.1.24 lost 00008140-001A2B3C4D5E001E, Bearer abcdefgh12345678",
+      includeDiagnostics: false,
+      includeThreadOutline: false,
+      includeRedactedTranscript: false,
+    });
+    expect(bundle.summary).toBe("userId: [PERSON_1] on [IP_1] lost [DEVICE_1], Bearer [REDACTED]");
+    expect(bundle.markdownSummary).toContain(bundle.summary);
+    for (const value of ["alice", "192.168", "001A2B3C", "abcdefgh"]) {
+      expect(JSON.stringify(bundle)).not.toContain(value);
+    }
+    expect(bundle.redactionSummary).toMatchObject({ totalRedactions: 4, secrets: 1, privateContext: 3 });
+  });
+
   it("fetches bundled user guides from GET /help/docs", async () => {
     const docs = await fetchBundledHelpDocs(
       "http://127.0.0.1:4321",

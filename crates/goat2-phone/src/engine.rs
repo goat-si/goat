@@ -35,6 +35,7 @@ mod execution_fill;
 mod execution_surface;
 mod mock;
 mod observation;
+mod release;
 
 pub use mock::MockPhoneDriver;
 
@@ -49,6 +50,10 @@ struct DeviceSession {
     wait_auth: WaitAuthController,
     last_observation: Option<Observation>,
     emergency_stopped: bool,
+    /// A stop has to lift the finger and did not yet. No input runs before that.
+    release_owed: bool,
+    /// Held while a finger is lifted, so a late release cannot end a newer touch.
+    release_turn: Arc<Mutex<()>>,
     /// A companion phone that connects to this host. Its session outlives the connection.
     companion: bool,
     /// False while a companion phone is away.
@@ -301,6 +306,8 @@ impl CommandEngine {
                 wait_auth: WaitAuthController::new(),
                 last_observation: None,
                 emergency_stopped: false,
+                release_owed: false,
+                release_turn: Arc::default(),
                 companion: false,
                 online: true,
             },
@@ -362,6 +369,8 @@ impl CommandEngine {
                 wait_auth: WaitAuthController::new(),
                 last_observation: None,
                 emergency_stopped: false,
+                release_owed: false,
+                release_turn: Arc::default(),
                 companion: false,
                 online: true,
             },
@@ -529,24 +538,18 @@ impl CommandEngine {
     }
 
     pub async fn pause(&self, device_id: &str) -> Result<u64, PhoneError> {
-        let (epoch, driver) = {
+        let epoch = {
             let mut state = self.state.lock().await;
             let epoch = state.locks.pause(device_id)?;
             self.privacy_curtain.count_stop(Some(device_id));
             state.sync_fence(device_id);
             self.note_device_paused(device_id, true);
-            let driver = state.sessions.get(device_id).map(|s| Arc::clone(&s.driver));
-            (epoch, driver)
-        };
-        if let Some(drv) = driver {
-            // A finger may still be down. The lease that put it there is over, so input waits for an observation, and
-            // phone.releaseHid, which needs no lease, can lift it.
-            if let Err(err) = drv.release_hid(device_id).await
-                && !execution::release_never_left(&err)
-            {
-                self.record_release_taint(device_id, epoch).await;
+            if let Some(session) = state.sessions.get_mut(device_id) {
+                session.release_owed = true;
             }
-        }
+            epoch
+        };
+        self.settle_release(device_id).await;
         Ok(epoch)
     }
 

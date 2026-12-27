@@ -340,6 +340,9 @@ pub struct HealthResult {
     pub sdk_int: u32,
     #[serde(default)]
     pub app_version: String,
+    /// The phone's count of its pauses. Every input names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_epoch: Option<u64>,
     pub paused: bool,
     pub revoked: bool,
     #[serde(default)]

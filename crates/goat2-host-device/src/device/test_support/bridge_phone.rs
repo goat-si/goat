@@ -30,6 +30,8 @@ pub struct PhoneScript {
     pub paused: bool,
     /// The pause was pressed on the phone, so the host cannot lift it.
     pub paused_on_phone: bool,
+    /// None is an app from before the pause epoch.
+    pub pause_epoch: Option<u64>,
     /// Operations answered with this error code.
     pub refuse: HashMap<&'static str, &'static str>,
     /// Why the service is away, in every refusal.
@@ -107,6 +109,7 @@ impl PhoneScript {
             }]),
             paused: false,
             paused_on_phone: false,
+            pause_epoch: Some(0),
             refuse: HashMap::new(),
             disconnect_reason: None,
             url_handler: "com.example.browser",
@@ -132,7 +135,7 @@ impl PhoneScript {
         }
         let result = match op {
             "health" => json!({
-                "protocol": "goat2-android-bridge/v1", "deviceId": "emulator-5554",
+                "protocol": "goat2-android-bridge/v1", "pauseEpoch": self.pause_epoch, "deviceId": "emulator-5554",
                 "model": "Pixel 9", "osVersion": "16", "sdkInt": 36, "appVersion": "0.1.0",
                 "paused": self.paused, "revoked": false, "locked": false,
             }),

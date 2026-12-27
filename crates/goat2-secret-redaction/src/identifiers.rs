@@ -39,6 +39,14 @@ impl IdentifierKind {
 
 /// Shortest value that is looked for again where nothing announces it. A shorter one could be any word or count.
 const MIN_KNOWN: usize = 5;
+/// The same for the name of a person or chat, which a field called an id.
+const MIN_NAME: usize = 3;
+/// Values of such fields that are words of the report itself and name nobody.
+const COMMON_NAMES: &[&str] = &[
+    "admin", "agent", "app", "bot", "discord", "error", "general", "goat", "group", "guest",
+    "host", "imessage", "main", "nightly", "owner", "person", "phone", "root", "self", "signal",
+    "slack", "stable", "system", "telegram", "test", "user", "web", "whatsapp",
+];
 /// Shortest start or end of a device id that counts as its short form, and the same next to an ellipsis.
 const MIN_SHORT: usize = 6;
 const MIN_ELIDED: usize = 4;
@@ -296,7 +304,10 @@ impl Pseudonyms {
 
     fn marker(&mut self, kind: IdentifierKind, value: &str) -> String {
         let plain = value.to_ascii_lowercase();
-        if value.len() >= MIN_KNOWN && value.bytes().any(|b| b.is_ascii_digit()) {
+        let name = matches!(kind, IdentifierKind::Chat | IdentifierKind::Person)
+            && value.len() >= MIN_NAME
+            && !COMMON_NAMES.contains(&plain.as_str());
+        if name || value.len() >= MIN_KNOWN && value.bytes().any(|b| b.is_ascii_digit()) {
             self.known.entry(plain.clone()).or_insert(kind);
             let bare = plain.replace('-', "");
             if kind == IdentifierKind::Device

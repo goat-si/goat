@@ -196,6 +196,10 @@ impl AndroidBridgeSession {
         if health.protocol != ANDROID_BRIDGE_PROTOCOL {
             return Err(BridgeError::refused("protocol_mismatch"));
         }
+        // Without it the phone cannot tell an input from before a pause, so it may not be controlled.
+        if health.pause_epoch.is_none() {
+            return Err(BridgeError::refused("protocol_mismatch"));
+        }
         Ok(health)
     }
 

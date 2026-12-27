@@ -162,6 +162,7 @@ impl CommandEngine {
         let lifts_touch = event.lifts_touch();
         let is_cancel = matches!(event, LiveInputEvent::TouchCancel { .. });
 
+        self.settle_release_before_input(device_id).await;
         let (driver, platform, last_obs, call_id) = {
             let mut state = self.state.lock().await;
             if state.emergency_stopped
@@ -180,7 +181,7 @@ impl CommandEngine {
                 .sessions
                 .get(device_id)
                 .ok_or_else(|| PhoneError::DeviceNotFound(device_id.to_owned()))?;
-            if session.taint.is_tainted() {
+            if session.taint.is_tainted() || session.release_owed {
                 return Err(PhoneError::TaintedSession {
                     call_id: 0,
                     reason: "session is tainted; observe and clear_taint before live input"
@@ -348,7 +349,7 @@ impl CommandEngine {
                 .sessions
                 .get(device_id)
                 .ok_or_else(|| PhoneError::DeviceNotFound(device_id.to_owned()))?;
-            if session.taint.is_tainted() {
+            if session.taint.is_tainted() || session.release_owed {
                 return Err(PhoneError::TaintedSession {
                     call_id: 0,
                     reason: "session is tainted; observe and clear_taint before live input"

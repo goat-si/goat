@@ -222,3 +222,27 @@ fn a_hostile_text_costs_no_more_than_its_length() {
         let _ = scrub_fresh(&text);
     }
 }
+
+#[test]
+fn the_client_and_the_host_clean_a_text_the_same_way() {
+    let vectors: serde_json::Value =
+        serde_json::from_str(include_str!("../tests/fixtures/identifiers.json")).unwrap();
+    for case in vectors["cases"].as_array().unwrap() {
+        let text = case["text"].as_str().unwrap();
+        assert_eq!(
+            Pseudonyms::new().scrub(text),
+            case["scrubbed"].as_str().unwrap()
+        );
+    }
+}
+
+#[test]
+fn a_name_that_a_field_called_an_id_is_replaced_everywhere() {
+    let mut ids = Pseudonyms::new();
+    ids.learn_json(&json!({ "userId": "alice", "channelId": "general" }));
+    assert_eq!(
+        ids.scrub("Alice failed, malice did not"),
+        "[PERSON_1] failed, malice did not"
+    );
+    assert_eq!(ids.scrub("a general failure"), "a general failure");
+}

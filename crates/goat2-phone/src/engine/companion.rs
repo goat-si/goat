@@ -52,6 +52,8 @@ impl CommandEngine {
                         wait_auth: WaitAuthController::new(),
                         last_observation: None,
                         emergency_stopped: false,
+                        release_owed: false,
+                        release_turn: Arc::default(),
                         companion: true,
                         online: true,
                     },

@@ -220,6 +220,81 @@ async fn a_finger_that_a_pause_could_not_lift_blocks_input_and_can_still_be_rele
     }
 }
 
+fn hello() -> LiveInputEvent {
+    LiveInputEvent::Text {
+        text: "hello".to_owned(),
+    }
+}
+
+/// A release that was refused before it was sent left the finger down. The next input lifts it first.
+#[tokio::test]
+async fn a_release_that_was_refused_is_made_up_for_before_the_next_input() {
+    let (adapter, driver, id) = adapter();
+    control(&adapter, &id).await;
+    driver.arm_release_hid_busy();
+    adapter.pause(&id).await.unwrap();
+    assert_eq!(driver.release_hid_count(), 1);
+    adapter.resume(&id).await.unwrap();
+    let lease = adapter.claim_control(&id, "agent").await.unwrap();
+
+    driver.arm_release_hid_busy();
+    assert!(matches!(
+        adapter
+            .send_live_input(&id, lease.control_epoch, hello())
+            .await,
+        Err(PhoneError::TaintedSession { .. })
+    ));
+    assert_eq!(driver.release_hid_count(), 2);
+    let sent = adapter
+        .send_live_input(&id, lease.control_epoch, hello())
+        .await;
+    assert_eq!(sent, Ok(ActionEffect::Done));
+    assert_eq!(driver.release_hid_count(), 3);
+    let again = adapter
+        .send_live_input(&id, lease.control_epoch, hello())
+        .await;
+    assert_eq!(again, Ok(ActionEffect::Done));
+    assert_eq!(driver.release_hid_count(), 3, "nothing is owed any more");
+}
+
+#[tokio::test]
+async fn input_waits_for_the_release_of_a_pause_that_is_still_running() {
+    let (adapter, driver, id) = adapter();
+    control(&adapter, &id).await;
+    let permits = Arc::new(tokio::sync::Semaphore::new(0));
+    driver.hold_release_hid(Arc::clone(&permits));
+    let pause = {
+        let (adapter, id) = (Arc::clone(&adapter), id.clone());
+        tokio::spawn(async move { adapter.pause(&id).await })
+    };
+    let released = async {
+        while driver.release_hid_count() == 0 {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), released)
+        .await
+        .expect("the pause lifts the finger");
+    adapter.resume(&id).await.unwrap();
+    let epoch = adapter
+        .claim_control(&id, "agent")
+        .await
+        .unwrap()
+        .control_epoch;
+    let input = {
+        let (adapter, id) = (Arc::clone(&adapter), id.clone());
+        tokio::spawn(async move { adapter.send_live_input(&id, epoch, hello()).await })
+    };
+    for _ in 0..200 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!input.is_finished(), "the finger is not up yet");
+    permits.add_permits(1);
+    pause.await.unwrap().unwrap();
+    assert_eq!(input.await.unwrap(), Ok(ActionEffect::Done));
+    assert_eq!(driver.release_hid_count(), 1);
+}
+
 #[cfg(unix)]
 mod sidecar {
     use serde_json::{Value, json};

@@ -187,7 +187,8 @@ fn report_with_private_ids() -> ProblemReportBundle {
                 { "level": "warn", "message": "serial R5CT10ABCDE left", "fields": { "serial": "R5CT10ABCDE", "udid": "00008140-001A2B3C4D5E001E" } },
                 { "level": "warn", "message": "slack failed", "fields": { "channel_id": "C01ABCDEF23", "user_id": "U01ABCDEF23" } },
                 { "level": "warn", "message": "bssid a4:83:e7:12:9b:0c (a483e7129b0c), simulator 7F48C86F-2ED9-4006-9172-0D77F2046F44" },
-                { "level": "warn", "message": "userId: alice, simulator 7f48c86f-2ed9-4006-9172-0d77f2046f45, no route to dead:beef::cafe" }
+                { "level": "warn", "message": "userId: alice, simulator 7f48c86f-2ed9-4006-9172-0d77f2046f45, no route to dead:beef::cafe" },
+                { "level": "warn", "message": "alice stopped answering", "fields": { "userId": "alice" } }
             ]
         })),
         thread_outline: Some(ThreadOutline {
