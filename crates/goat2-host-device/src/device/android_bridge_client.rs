@@ -5,7 +5,9 @@
 //! before the frame is handed to anyone, and the host raises it for its own pauses and lost control
 //! leases. The writer reads it again right before each frame, with nothing awaited in between, so an
 //! operation that was already waiting is dropped instead of sent. An operation carries the number of
-//! pauses it was admitted under ([ControlPass]), so a resume does not bring it back either.
+//! pauses it was admitted under ([ControlPass]), so a resume does not bring it back either. A frame can
+//! also wait on its way, where nothing here can take it back. So it names the phone's own pause epoch,
+//! and the phone refuses one from before a pause.
 
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -99,6 +101,8 @@ impl BridgeError {
 pub struct ControlPass {
     epoch: u64,
     pauses: u64,
+    /// The phone's own count of its pauses. None from an app that does not say.
+    phone_epoch: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -134,6 +138,8 @@ struct FenceState {
     pauses: u64,
     /// The control epoch input may carry (see `PhoneDriver::fence_control`).
     live_epoch: Option<u64>,
+    /// The last pause epoch the phone named.
+    phone_epoch: Option<u64>,
     /// Why the connection ended: the first reason counts, the others follow from it.
     cause: Option<DisconnectCause>,
 }
@@ -167,6 +173,7 @@ impl Fence {
                 closed: false,
                 pauses: 0,
                 live_epoch: None,
+                phone_epoch: None,
                 cause: None,
             })
             .0,
@@ -203,6 +210,17 @@ impl Fence {
         });
     }
 
+    /// Takes the pause epoch out of what the phone says. It only grows.
+    fn note_phone_epoch(&self, said: Option<&Value>) {
+        let epoch = said
+            .and_then(|v| v.get("pauseEpoch"))
+            .and_then(Value::as_u64);
+        if epoch.is_some() {
+            self.0
+                .send_modify(|s| s.phone_epoch = s.phone_epoch.max(epoch));
+        }
+    }
+
     /// The reason this host is about to end the connection for, before the phone reacts to it.
     fn will_end(&self, cause: DisconnectCause) {
         self.0.send_modify(|s| {
@@ -226,6 +244,7 @@ impl Fence {
         let pass = ControlPass {
             epoch,
             pauses: state.pauses,
+            phone_epoch: state.phone_epoch,
         };
         Self::check_state(&state, true, Some(pass))?;
         Ok(pass)
@@ -445,6 +464,7 @@ impl AndroidBridgeClient {
             id: id.clone(),
             command,
             operation_id,
+            pause_epoch: pass.and_then(|p| p.phone_epoch),
         })
         .map_err(|_| BridgeError::refused("invalid_request"))?;
         if frame.len() > MAX_OUTBOUND_FRAME_BYTES {
@@ -583,6 +603,7 @@ async fn read_loop(
         };
         match inbound {
             BridgeInbound::Event(event) => {
+                fence.note_phone_epoch(Some(&event.payload));
                 let says =
                     |key: &str| event.payload.get(key).and_then(Value::as_bool) == Some(true);
                 match event.event {
@@ -604,6 +625,7 @@ async fn read_loop(
                 on_event(&event);
             }
             BridgeInbound::Response(response) => {
+                fence.note_phone_epoch(response.result.as_ref());
                 let waiting = pending
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())

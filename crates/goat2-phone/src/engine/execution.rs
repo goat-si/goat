@@ -65,15 +65,7 @@ impl CommandEngine {
                 },
                 // Errors raised before anything reached the device are refusals; any other
                 // failure (transport, driver) leaves the release's effect unknown.
-                Err(
-                    err @ (PhoneError::DeviceNotFound(_)
-                    | PhoneError::InvalidArgument(_)
-                    | PhoneError::Unimplemented(_)
-                    | PhoneError::ControlLocked(_)
-                    | PhoneError::StaleControlEpoch { .. }
-                    | PhoneError::PolicyDenied { .. }
-                    | PhoneError::Busy { .. }),
-                ) => refused(
+                Err(err) if release_never_left(&err) => refused(
                     None,
                     error_code_for(&err),
                     json!({ "method": method, "reason": err.to_string() }),
@@ -769,4 +761,18 @@ impl CommandEngine {
         })
         .await
     }
+}
+
+/// Whether a failed release was refused before anything reached the device.
+pub(super) fn release_never_left(err: &PhoneError) -> bool {
+    matches!(
+        err,
+        PhoneError::DeviceNotFound(_)
+            | PhoneError::InvalidArgument(_)
+            | PhoneError::Unimplemented(_)
+            | PhoneError::ControlLocked(_)
+            | PhoneError::StaleControlEpoch { .. }
+            | PhoneError::PolicyDenied { .. }
+            | PhoneError::Busy { .. }
+    )
 }

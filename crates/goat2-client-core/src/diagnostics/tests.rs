@@ -305,6 +305,7 @@ fn an_exported_bundle_names_no_device_network_chat_or_person() {
         "bssid a4:83:e7:12:9b:0c, chat 98765, phone 00008140-001a2b3c4d5e001e",
         BTreeMap::new(),
     );
+    collector.record_startup_metric("connecting 192.168.1.24", 12, 3);
     let json = collector
         .export_support_bundle_json("2.5.0", "ios", 999)
         .expect("export");

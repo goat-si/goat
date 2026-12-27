@@ -294,7 +294,10 @@ class BridgeRuntime(
         DeviceBridgeForegroundService.stop(context)
     }
 
-    private fun statePayload(state: ControlSnapshot) = JSONObject().put("paused", state.paused).put("revoked", state.revoked)
+    private fun statePayload(state: ControlSnapshot) = JSONObject()
+        .put("paused", state.paused)
+        .put("revoked", state.revoked)
+        .put("pauseEpoch", state.pauseEpoch)
 
     private fun health() = HealthInfo(
         deviceId = pairing.deviceId,

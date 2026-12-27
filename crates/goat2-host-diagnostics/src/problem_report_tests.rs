@@ -163,6 +163,9 @@ const PRIVATE_IDS: &[&str] = &[
     "U01ABCDEF23",
     "821012345678",
     "98765",
+    "alice",
+    "7f48c86f-2ed9-4006-9172-0d77f2046f45",
+    "dead:beef::cafe",
 ];
 
 fn report_with_private_ids() -> ProblemReportBundle {
@@ -183,7 +186,8 @@ fn report_with_private_ids() -> ProblemReportBundle {
                 { "level": "error", "message": "dial tcp [fe80::1c3e:aff:fe12:9b%en0]:443: refused for 4D5E001E" },
                 { "level": "warn", "message": "serial R5CT10ABCDE left", "fields": { "serial": "R5CT10ABCDE", "udid": "00008140-001A2B3C4D5E001E" } },
                 { "level": "warn", "message": "slack failed", "fields": { "channel_id": "C01ABCDEF23", "user_id": "U01ABCDEF23" } },
-                { "level": "warn", "message": "bssid a4:83:e7:12:9b:0c (a483e7129b0c), simulator 7F48C86F-2ED9-4006-9172-0D77F2046F44" }
+                { "level": "warn", "message": "bssid a4:83:e7:12:9b:0c (a483e7129b0c), simulator 7F48C86F-2ED9-4006-9172-0D77F2046F44" },
+                { "level": "warn", "message": "userId: alice, simulator 7f48c86f-2ed9-4006-9172-0d77f2046f45, no route to dead:beef::cafe" }
             ]
         })),
         thread_outline: Some(ThreadOutline {
@@ -244,13 +248,21 @@ fn device_network_chat_and_person_ids_never_reach_any_file_of_a_report() {
 
 #[test]
 fn a_support_share_with_an_id_that_was_not_replaced_is_refused() {
-    let mut bundle = report_with_private_ids();
-    bundle.thread_outline.as_mut().unwrap().recent_stop_reasons = vec!["lost 10.1.2.3".into()];
-    let refused = crate::support_share::build_support_share(bundle, None, &[], str::to_owned);
-    assert_eq!(
-        refused.err(),
-        Some(crate::support_share::SupportShareError::RedactionVerificationFailed)
-    );
+    for left in [
+        "lost 10.1.2.3",
+        "userId: alice",
+        "simulator 7f48c86f-2ed9-4006-9172-0d77f2046f44",
+        "no route to dead:beef::cafe",
+    ] {
+        let mut bundle = report_with_private_ids();
+        bundle.thread_outline.as_mut().unwrap().recent_stop_reasons = vec![left.into()];
+        let refused = crate::support_share::build_support_share(bundle, None, &[], str::to_owned);
+        assert_eq!(
+            refused.err(),
+            Some(crate::support_share::SupportShareError::RedactionVerificationFailed),
+            "{left}"
+        );
+    }
 }
 
 fn zip_entries(bytes: &[u8]) -> Vec<(String, String)> {

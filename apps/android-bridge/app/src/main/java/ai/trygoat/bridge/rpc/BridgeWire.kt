@@ -59,7 +59,19 @@ class BridgeException(
     val disconnectReason: String? = null,
 ) : Exception(message)
 
-class BridgeRequest(val id: String, val op: String, val operationId: String?, val params: JSONObject)
+/**
+ * [pauseEpoch] is the pause epoch of this phone that the host knew when it was asked for this. A request can wait on its way or in the
+ * queue here while the person pauses and resumes, and then it no longer counts.
+ */
+class BridgeRequest(
+    val id: String,
+    val op: String,
+    val operationId: String?,
+    val params: JSONObject,
+    val pauseEpoch: Long? = null,
+) {
+    fun heldTo(epoch: Long) = if (pauseEpoch != null) this else BridgeRequest(id, op, operationId, params, epoch)
+}
 
 object BridgeWire {
     private const val MAX_DEPTH = 200
@@ -101,7 +113,13 @@ object BridgeWire {
             is JSONObject -> value
             else -> throw InvalidRequest(id, "params is not an object.")
         }
-        return BridgeRequest(id, op, operationId, params)
+        val pauseEpoch = when (val value = json.opt("pauseEpoch")) {
+            null, JSONObject.NULL -> null
+            is Int -> value.toLong()
+            is Long -> value
+            else -> throw InvalidRequest(id, "pauseEpoch is not a number.")
+        }
+        return BridgeRequest(id, op, operationId, params, pauseEpoch)
     }
 
     fun success(id: String, result: JSONObject): String =

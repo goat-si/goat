@@ -72,6 +72,9 @@ class BridgeRpcDispatcher(
         BridgeWire.failure(request.id, BridgeException(ErrorCode.INTERNAL, "The phone could not finish this ($kind)."))
     }
 
+    /** Holds a request that names no pause epoch to the one it arrived in. Called before it waits for its turn. */
+    fun onArrival(request: BridgeRequest): BridgeRequest = request.heldTo(control.snapshot().pauseEpoch)
+
     private suspend fun run(request: BridgeRequest): JSONObject {
         when (request.op) {
             "health" -> return health()
@@ -95,6 +98,10 @@ class BridgeRpcDispatcher(
             else -> throw BridgeException(ErrorCode.UNKNOWN_OP, "This phone does not know the operation.")
         }
         val generation = control.requireActive()
+        // Read after the generation: a pause from here on is noticed by that one.
+        if (request.op in ACTING_OPS && request.pauseEpoch != null && request.pauseEpoch != control.snapshot().pauseEpoch) {
+            throw BridgeException(ErrorCode.STALE_SNAPSHOT, "The phone was paused after this was asked for. Observe again.")
+        }
         onActivity()
         return operation(request, generation)
     }
@@ -102,7 +109,22 @@ class BridgeRpcDispatcher(
     private suspend fun health(): JSONObject {
         val info = health.invoke()
         val before = control.snapshot()
-        val read = if (before.paused || before.revoked) null else runCatching { readForHealth() }.getOrNull()
+        var screenError: String? = null
+        val read = if (before.paused || before.revoked) {
+            null
+        } else {
+            try {
+                readForHealth()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: BridgeException) {
+                // Said and not thrown: the phone is there, and a host ends the connection when health fails.
+                screenError = error.code.wire
+                null
+            } catch (_: Exception) {
+                null
+            }
+        }
         val state = control.snapshot()
         val active = if (state.generation == before.generation) read?.active else null
         // The name of a protected app is private too.
@@ -116,6 +138,8 @@ class BridgeRpcDispatcher(
             .put("appVersion", info.appVersion)
             .put("paused", state.paused)
             .put("revoked", state.revoked)
+            .put("pauseEpoch", state.pauseEpoch)
+            .putOpt("screenError", screenError)
             .put("locked", info.locked)
             .put("accessibilityEnabled", info.accessibilityEnabled)
             .put("notificationAccessEnabled", info.notificationAccessEnabled)
@@ -142,7 +166,7 @@ class BridgeRpcDispatcher(
             else -> throw BridgeException(ErrorCode.INVALID_PARAMS, "action is not known.")
         }
         val state = control.snapshot()
-        return JSONObject().put("paused", state.paused).put("revoked", state.revoked)
+        return JSONObject().put("paused", state.paused).put("revoked", state.revoked).put("pauseEpoch", state.pauseEpoch)
     }
 
     private suspend fun observe(generation: Long): JSONObject {
@@ -562,6 +586,9 @@ class BridgeRpcDispatcher(
     companion object {
         /** Answered at once, also while another operation runs. A pause has to get through. */
         val IMMEDIATE_OPS = setOf("health", "control_state")
+
+        /** The operations that change something on the phone. */
+        val ACTING_OPS = setOf("tap", "swipe", "type", "press", "open_app", "notification_reply", "file_remove", "file_put")
         const val OVERLAY_SETTLE_MS = 40L
         const val MAX_SWIPE_MS = 3000
         const val MAX_HOLD_MS = 3000

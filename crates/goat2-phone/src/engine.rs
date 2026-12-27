@@ -539,7 +539,13 @@ impl CommandEngine {
             (epoch, driver)
         };
         if let Some(drv) = driver {
-            let _ = drv.release_hid(device_id).await;
+            // A finger may still be down. The lease that put it there is over, so input waits for an observation, and
+            // phone.releaseHid, which needs no lease, can lift it.
+            if let Err(err) = drv.release_hid(device_id).await
+                && !execution::release_never_left(&err)
+            {
+                self.record_release_taint(device_id, epoch).await;
+            }
         }
         Ok(epoch)
     }

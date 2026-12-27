@@ -135,6 +135,8 @@ fn is_no_value(value: &str) -> bool {
         value.to_ascii_lowercase().as_str(),
         "null"
             | "none"
+            // The name before the brackets in "chat_id: Some(..)".
+            | "some"
             | "nil"
             | "unknown"
             | "true"
@@ -144,6 +146,14 @@ fn is_no_value(value: &str) -> bool {
             | "default"
             | "missing"
             | "invalid"
+            | "is"
+            | "was"
+            | "not"
+            | "and"
+            | "or"
+            | "must"
+            | "required"
+            | "empty"
     )
 }
 
@@ -192,12 +202,13 @@ fn word_before(before: &str) -> String {
 }
 
 /// The IPv6 address in a run of hex digits and colons, as byte offsets into it. The run can start with the end of a word and
-/// end with a port or the colon of a sentence.
-fn ipv6_in(run: &str) -> Option<(usize, usize)> {
+/// end with a port or the colon of a sentence. "expected" says that an address belongs here.
+fn ipv6_in(run: &str, expected: bool) -> Option<(usize, usize)> {
     let read = |start: usize, end: usize| {
         let text = run.get(start..end)?;
-        // Paths in code ("a::b") are valid addresses too.
-        let real = text.bytes().any(|b| b.is_ascii_digit());
+        // Paths in code ("a::b") are valid addresses too. They have no single colon and seldom a digit.
+        let single = text.replace("::", "").contains(':');
+        let real = expected || single || text.bytes().any(|b| b.is_ascii_digit());
         (real && text.parse::<Ipv6Addr>().is_ok()).then_some((start, end))
     };
     let colons: Vec<usize> = run
@@ -367,7 +378,6 @@ impl Pseudonyms {
             let value = whole.trim_end_matches([':', '.', '!', '?']);
             let is_id = if certain {
                 !is_no_value(value)
-                    && (c[2].contains('=') || value.bytes().any(|b| b.is_ascii_digit()))
             } else {
                 looks_like_id(kind, value)
             };
@@ -393,13 +403,18 @@ impl Pseudonyms {
         out = self.shaped(&UUID, IdentifierKind::Device, &out, |value, before, _| {
             let capital = value.bytes().any(|b| b.is_ascii_uppercase())
                 && !value.bytes().any(|b| b.is_ascii_lowercase());
-            !before.ends_with('-') && (capital || before.ends_with("/Devices/"))
+            let named = matches!(
+                word_before(before).as_str(),
+                "device" | "devices" | "simulator" | "sim" | "udid" | "iphone" | "ipad" | "phone"
+            );
+            !before.ends_with('-') && (capital || named)
         });
         out = self.shaped(&MAC, IdentifierKind::Mac, &out, is_mac);
         out = self.each(&IPV6, &out, |me, c, before, after| {
             let run = &c[1];
             let zone = c.get(2).map_or("", |zone| zone.as_str());
-            let (start, end) = ipv6_in(run)?;
+            let expected = before.ends_with(['[', '=', '/', '@']) || !zone.is_empty();
+            let (start, end) = ipv6_in(run, expected)?;
             let (lead, tail) = (&run[..start], &run[end..]);
             let clean = (if lead.is_empty() {
                 begins(before)

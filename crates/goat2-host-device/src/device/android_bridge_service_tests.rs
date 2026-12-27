@@ -1577,6 +1577,11 @@ fn a_missing_service_is_named_without_repeating_the_phone() {
         away.notifications,
         Some(DisconnectCause::NotificationListenerUnbound)
     );
-    let odd = health(json!({ "accessibilityDisconnectReason": "text of a screen" }));
+    let odd = health(json!({
+        "accessibilityDisconnectReason": "text of a screen", "screenError": "text of a screen",
+    }));
+    assert_eq!(odd.screen, Some("phone_refused"));
+    let hung = health(json!({ "screenError": "deadline_exceeded" }));
+    assert_eq!(hung.screen, Some("deadline_exceeded"));
     assert_eq!(odd.accessibility, Some(DisconnectCause::Other));
 }

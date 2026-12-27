@@ -175,6 +175,51 @@ async fn live_input_that_waited_is_refused_and_a_finger_still_goes_up() {
     assert_eq!(cancel.await.unwrap(), Ok(ActionEffect::Done));
 }
 
+/// The pause lifts a held finger. When that fails, the lease of the touch is over and its own TouchCancel is refused.
+#[tokio::test]
+async fn a_finger_that_a_pause_could_not_lift_blocks_input_and_can_still_be_released() {
+    for resumed in [false, true] {
+        let (adapter, driver, id) = adapter();
+        let held = control(&adapter, &id).await;
+        let begin = LiveInputEvent::TouchBegin {
+            contact_id: 1,
+            x: 0.5,
+            y: 0.5,
+            edge: crate::DigitizerEdge::None,
+        };
+        assert_eq!(
+            adapter.send_live_input(&id, held, begin).await,
+            Ok(ActionEffect::Done)
+        );
+        driver.arm_release_hid_transport_fault();
+        adapter.pause(&id).await.unwrap();
+        if resumed {
+            adapter.resume(&id).await.unwrap();
+            let lease = adapter.claim_control(&id, "agent").await.unwrap();
+            let text = LiveInputEvent::Text {
+                text: "hello".to_owned(),
+            };
+            assert!(matches!(
+                adapter
+                    .send_live_input(&id, lease.control_epoch, text)
+                    .await,
+                Err(PhoneError::TaintedSession { .. })
+            ));
+        }
+        let cancel = LiveInputEvent::TouchCancel { contact_id: 1 };
+        assert!(adapter.send_live_input(&id, held, cancel).await.is_err());
+        let before = driver.release_hid_count();
+        let target = CommandTarget::with_epoch(&id, held);
+        let receipt = adapter.act(target, PhoneCommand::ReleaseHid).await;
+        assert_eq!(
+            receipt.verdict,
+            CommandVerdict::Confirmed,
+            "resumed: {resumed}"
+        );
+        assert_eq!(driver.release_hid_count(), before + 1);
+    }
+}
+
 #[cfg(unix)]
 mod sidecar {
     use serde_json::{Value, json};

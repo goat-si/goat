@@ -52,6 +52,9 @@ fn addresses_are_replaced_in_every_form_errors_use() {
         (r"failed\n192.168.1.24\nfe80::1", r"failed\n[IP_2]\n[IP_1]"),
         ("http://192.168.1.24:80/x", "http://[IP_1]:80/x"),
         ("ws://[fd00::12]:9/x", "ws://[IP_1]:9/x"),
+        ("no route to dead:beef::cafe", "no route to [IP_1]"),
+        ("dial [dead::beef]:443", "dial [IP_1]:443"),
+        ("peer=dead::beef", "peer=[IP_1]"),
     ] {
         assert_eq!(scrub(text), want);
     }
@@ -62,7 +65,7 @@ fn text_that_only_resembles_an_address_stays() {
     for text in [
         "listening on 127.0.0.1:4310 and [::1]:4310 and 0.0.0.0",
         "goat2_host::ws::phone failed at 12:34:56.789",
-        "std::f32::consts and a::b and de::Error",
+        "std::f32::consts and a::b and de::Error and dead::beef",
         "version v1.2.3.4, build 10.0.19045.4291, 1.2.3.4.5",
         "2026-12-27T10:11:12.123456789+00:00",
         "SHA256 AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89",
@@ -119,6 +122,10 @@ fn device_ids_are_replaced_in_full_and_short_and_keep_one_name() {
         "udid: [DEVICE_1], serial=[DEVICE_2]"
     );
     assert_eq!(scrub("device=bridge-0123456789abcdef"), "device=[DEVICE_1]");
+    for word in ["simulator", "Device", "udid:"] {
+        let text = format!("{word} 7f48c86f-2ed9-4006-9172-0d77f2046f44 is gone");
+        assert_eq!(scrub(&text), format!("{word} [DEVICE_1] is gone"));
+    }
     let path = "/CoreSimulator/Devices/7f48c86f-2ed9-4006-9172-0d77f2046f44/data";
     assert_eq!(scrub(path), "/CoreSimulator/Devices/[DEVICE_1]/data");
     // Ids of this app, models and words stay.
@@ -153,12 +160,17 @@ fn chat_and_person_ids_are_replaced_by_name_and_by_shape() {
             "personId: Some(\"[PERSON_1]\")",
         ),
         ("userId=dave", "userId=[PERSON_1]"),
+        ("userId: alice", "userId: [PERSON_1]"),
+        (
+            "chatId: general, senderId: \"mina\"",
+            "chatId: [CHAT_1], senderId: \"[PERSON_1]\"",
+        ),
     ] {
         assert_eq!(scrub(text), want);
     }
     for text in [
         "chat: the reply failed, user: none, channel closed",
-        "user_id=null chat_id=None",
+        "user_id=null chat_id=None user_id: missing, chat_id is required, chat_id: required",
         "CONTINUED UNAVAILABLE DEADLINE",
         "slack: 3 messages",
     ] {

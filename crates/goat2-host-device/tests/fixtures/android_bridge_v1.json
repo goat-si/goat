@@ -61,7 +61,8 @@
         "y2": 200.5,
         "durationMs": 300,
         "holdMs": 650
-      }
+      },
+      "pauseEpoch": 3
     },
     {
       "id": "6",

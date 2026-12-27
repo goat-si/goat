@@ -182,6 +182,9 @@ pub struct BridgeRequest {
     pub command: BridgeCommand,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_id: Option<String>,
+    /// The phone's pause epoch that this was admitted under. The phone refuses it after another pause.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_epoch: Option<u64>,
 }
 
 /// The phone's refusal. `message` is never shown or logged: it could repeat typed text.
@@ -350,6 +353,9 @@ pub struct HealthResult {
     pub screenshot_supported: Option<bool>,
     #[serde(default)]
     pub screen_covered: bool,
+    /// Why the phone could not read its screen, although it is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_error: Option<String>,
 }
 
 /// The services the phone misses: screen control, then notifications. None while one is there.
@@ -357,6 +363,8 @@ pub struct HealthResult {
 pub struct MissingServices {
     pub accessibility: Option<DisconnectCause>,
     pub notifications: Option<DisconnectCause>,
+    /// The code of a screen that could not be read.
+    pub screen: Option<&'static str>,
 }
 
 impl HealthResult {
@@ -366,6 +374,7 @@ impl HealthResult {
         MissingServices {
             accessibility: cause(&self.accessibility_disconnect_reason),
             notifications: cause(&self.notification_disconnect_reason),
+            screen: self.screen_error.as_deref().map(|code| safe_code(code).0),
         }
     }
 }

@@ -17,6 +17,7 @@
         "appVersion",
         "paused",
         "revoked",
+        "pauseEpoch",
         "locked",
         "accessibilityEnabled",
         "notificationAccessEnabled",
@@ -28,6 +29,7 @@
       ],
       "optionalKeys": [
         "activePackage",
+        "screenError",
         "accessibilityDisconnectReason",
         "notificationDisconnectReason"
       ]
@@ -376,6 +378,22 @@
       }
     },
     {
+      "name": "tap from before a pause",
+      "request": {
+        "id": "r21",
+        "op": "tap",
+        "params": {
+          "x": 100,
+          "y": 200
+        },
+        "pauseEpoch": 7
+      },
+      "error": {
+        "code": "stale_snapshot",
+        "retryable": true
+      }
+    },
+    {
       "name": "control_state pause",
       "request": {
         "id": "r13",
@@ -386,7 +404,8 @@
       },
       "result": {
         "paused": true,
-        "revoked": false
+        "revoked": false,
+        "pauseEpoch": 1
       }
     },
     {
@@ -412,7 +431,8 @@
       },
       "result": {
         "paused": false,
-        "revoked": false
+        "revoked": false,
+        "pauseEpoch": 1
       }
     },
     {
@@ -426,7 +446,8 @@
       },
       "result": {
         "paused": false,
-        "revoked": true
+        "revoked": true,
+        "pauseEpoch": 2
       }
     },
     {

@@ -27,7 +27,13 @@ Baseline `33da927b80` (2026-12-27). Read from the code:
   automatic resume of an emulator must only yield to a pause somebody made.
 - A command is stamped when it comes in, before it waits for the device. The check sits where every acting sidecar call gets its
   parameters. The refusal keeps the code `stale_control_epoch`, whose advice (claim again) is right, with `stale_pause_epoch` in the detail.
-- A finger always goes up: `TouchEnd`, `TouchCancel` and `phone.releaseHid` are not held back.
+- The new check never holds back `TouchEnd`, `TouchCancel` or `phone.releaseHid`. The control lease still does for the first two, as
+  before: the pause itself lifts the finger, and a late `TouchEnd` could finish a tap that the person stopped.
+- When the pause cannot lift the finger, the session needs a new observation before any input. `phone.releaseHid` needs no lease and
+  lifts it, while paused and after the resume.
+- A frame can also wait on its way to a companion phone or in the phone's queue. So the phone tells its own pause epoch, each input
+  names the one it was admitted under, and the phone refuses an older one. A review found this path.
+- `health` answers although the screen cannot be read, with `screenError`. A failed health would end the connection.
 - Disconnect causes are a closed list with fixed texts, so no words of the phone reach an agent or a log. The first cause counts.
 - Exports use numbered markers (`[DEVICE_1]`) and one numbering per report. The local log keeps the real values, because the person
   needs them there. The scanner lives in `goat2-secret-redaction`, so the host and the mobile bundle share it.

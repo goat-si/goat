@@ -838,6 +838,7 @@ fn note_missing(known: &mut MissingServices, now: MissingServices) {
             notifications = now
                 .notifications
                 .map_or("connected", DisconnectCause::subcode),
+            screen = now.screen.unwrap_or("readable"),
             "companion phone services changed"
         );
         *known = now;

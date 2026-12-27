@@ -257,6 +257,44 @@ async fn an_input_that_waited_through_a_pause_and_a_resume_is_never_written() {
     after.await.unwrap().unwrap();
 }
 
+/// The writer had a frame in hand when the phone was paused and resumed. Nothing here can take it back, so the phone has to be
+/// able to tell.
+#[tokio::test]
+async fn an_input_names_the_pause_epoch_it_was_admitted_under() {
+    let (client, mut phone) = pair();
+    let ask = |command, given| {
+        let caller = client.clone();
+        tokio::spawn(async move { caller.call_raw(command, given, SOON).await })
+    };
+    let first = ask(tap(), Some(pass(&client)));
+    let request = next(&mut phone).await;
+    assert!(request.get("pauseEpoch").is_none(), "the phone named none");
+    let answer = json!({ "id": request["id"], "ok": true, "result": { "pauseEpoch": 4 } });
+    say(&mut phone, answer).await;
+    first.await.unwrap().unwrap();
+
+    let given = pass(&client);
+    say(
+        &mut phone,
+        json!({ "event": "service_state", "tsMs": 1, "payload": { "paused": false, "pauseEpoch": 5 } }),
+    )
+    .await;
+    // Read after the event, so the epoch has arrived.
+    let read = ask(BridgeCommand::Observe {}, None);
+    let request = next(&mut phone).await;
+    assert!(request.get("pauseEpoch").is_none(), "looking is no input");
+    say(
+        &mut phone,
+        json!({ "id": request["id"], "ok": true, "result": {} }),
+    )
+    .await;
+    read.await.unwrap().unwrap();
+    for (given, epoch) in [(given, 4), (pass(&client), 5)] {
+        let _input = ask(tap(), Some(given));
+        assert_eq!(next(&mut phone).await["pauseEpoch"], epoch);
+    }
+}
+
 #[tokio::test]
 async fn the_first_reason_a_connection_ended_for_is_the_one_told() {
     // The phone hangs up.

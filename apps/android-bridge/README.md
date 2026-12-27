@@ -29,6 +29,9 @@ and limit, and one handshake with its proofs. `WireFixtureTest` runs them throug
   app that does not answer gives `deadline_exceeded`, never a part of the screen. Nothing was touched then, so the host may retry.
 - `swipe` takes an optional `holdMs` (3 seconds at most): the finger rests at the start for that time and then drags. A pause, a
   revoke or a lost connection takes the finger away, during the hold as well as during the move.
+- `health`, `control_state` and the pause events carry `pauseEpoch`, which grows with every pause and revoke. A request that acts may name
+  the one it was made under. One from before a pause answers `stale_snapshot`, also after the person resumed.
+- When the app in front does not answer, `health` still does and says so in `screenError`.
 - A refusal for a missing service carries `disconnectReason`, in the words of `health`.
 - `health` says whether the phone can take screenshots (`screenshotSupported`) and whether the person covered the screen
   (`screenCovered`).

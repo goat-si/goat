@@ -222,6 +222,9 @@ impl DiagnosticsCollector {
         exported_at_ms: u64,
     ) -> SupportBundle {
         let mut ids = Pseudonyms::new();
+        for metric in &self.startup_metrics {
+            ids.learn(&metric.phase);
+        }
         for entry in &self.entries {
             ids.learn(&entry.message);
             for (name, value) in &entry.fields {
@@ -254,14 +257,24 @@ impl DiagnosticsCollector {
             })
             .collect();
 
+        let startup_metrics = self
+            .startup_metrics
+            .iter()
+            .map(|metric| StartupMetric {
+                phase: ids.scrub(&metric.phase),
+                ..metric.clone()
+            })
+            .collect();
+
         SupportBundle {
             schema_version: 1,
             redacted: true,
+            // Set by the app when it is built. A version with four parts reads like an address.
             app_version: truncate_utf8(&redact_text(app_version.trim()), 64),
-            platform: truncate_utf8(&redact_text(platform.trim()), 32),
+            platform: truncate_utf8(&ids.scrub(&redact_text(platform.trim())), 32),
             exported_at_ms,
             dropped_count: self.dropped_count,
-            startup_metrics: self.startup_metrics.clone(),
+            startup_metrics,
             entries,
         }
     }

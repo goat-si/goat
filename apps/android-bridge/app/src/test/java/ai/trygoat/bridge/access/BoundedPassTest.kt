@@ -85,6 +85,8 @@ class BoundedPassTest {
         val health = withTimeout(PATIENCE_MS) { rig.call("health") }
         assertTrue(health.getBoolean("ok"))
         assertFalse(health.result.has("activePackage"))
+        assertEquals("deadline_exceeded", health.result.getString("screenError"))
+        assertFalse(Rig().call("health").result.has("screenError"))
     }
 
     @Test

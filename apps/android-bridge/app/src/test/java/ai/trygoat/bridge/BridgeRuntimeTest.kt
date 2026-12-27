@@ -30,6 +30,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.CopyOnWriteArrayList
 
 /** The wiring of the real runtime with a transport in memory. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -38,8 +39,9 @@ import org.robolectric.annotation.Config
 class BridgeRuntimeTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val scope = CoroutineScope(SupervisorJob() + UnconfinedTestDispatcher())
-    private val sent = ArrayList<JSONObject>()
+    private val sent = CopyOnWriteArrayList<JSONObject>()
     private var closed = 0
+    private var asked = 0
     private var listener: BridgeTransport.Listener? = null
     private val transport = object : BridgeTransport {
         override fun open(pairing: PairingLink, deviceId: String, listener: BridgeTransport.Listener): BridgeTransport.Link {
@@ -173,8 +175,15 @@ class BridgeRuntimeTest {
     }
 
     private fun health(): JSONObject {
-        listener!!.onText("""{"id":"why","op":"health"}""")
-        return sent.last { it.optString("id") == "why" }.getJSONObject("result")
+        val id = "why${asked++}"
+        listener!!.onText("""{"id":"$id","op":"health"}""")
+        // The screen is read on a thread of its own.
+        val giveUp = System.nanoTime() + 10_000_000_000
+        while (System.nanoTime() < giveUp) {
+            sent.lastOrNull { it.optString("id") == id }?.let { return it.getJSONObject("result") }
+            Thread.sleep(5) // discipline-allow: test-fixed-sleep the pause between two looks, bounded by giveUp
+        }
+        throw AssertionError("health was not answered")
     }
 
     @Test
