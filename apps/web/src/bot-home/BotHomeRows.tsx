@@ -11,6 +11,7 @@ import { fillCopy } from "./copy.ts";
 import { Face } from "./Face.tsx";
 import { ProactiveDot } from "./proactiveAttention.tsx";
 import { useBotSidebarCopy, type BotSidebarCopy } from "./sidebarCopy.ts";
+import type { BotManagementTrigger } from "./BotManagementMenu.tsx";
 
 export const SHELF_FACE = 52;
 const ROW_FACE = 40;
@@ -60,16 +61,25 @@ interface TileProps extends Marks {
   readonly onUnpin: (() => void) | null;
   /** Prewarming and dragging, from the list that owns them. */
   readonly hot: Hot;
+  readonly management?: BotManagementTrigger;
 }
 
-export function ShelfTile({ row, selected, unread, proactive, onOpen, onUnpin, hot }: TileProps) {
+export function ShelfTile({ row, selected, unread, proactive, onOpen, onUnpin, hot, management }: TileProps) {
   const copy = useBotSidebarCopy();
   const main = row.role === "main";
+  const activate = onActivate(onOpen);
   return (
-    <div role="listitem" className="bh-tile">
+    <div role="listitem" className="bh-tile" onContextMenu={management?.onContextMenu}>
       <div role="button" tabIndex={0} className="bh-tile-main bh-focus" aria-label={label(row.name, row.state, { proactive, unread }, copy, main ? copy.roleMain : null)}
         {...(selected ? { "aria-current": "true" as const } : {})} data-tile={row.botId} data-selected={selected} data-bot-state={row.state} data-unread={unread}
-        {...hot} {...onActivate(onOpen)} {...(onUnpin ? { onContextMenu: (e) => { e.preventDefault(); onUnpin(); } } : {})}>
+        {...hot} {...activate}
+        onKeyDown={(event) => {
+          if (management && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {
+            management.onKeyboardContextMenu(event);
+            return;
+          }
+          activate.onKeyDown(event);
+        }}>
         <span className="bh-face bh-tile-face" style={{ height: SHELF_FACE, width: SHELF_FACE }}>
           <Face bot={row} size={SHELF_FACE} />
           {/* The face marks a bot that needs the person itself. */}
@@ -78,7 +88,7 @@ export function ShelfTile({ row, selected, unread, proactive, onOpen, onUnpin, h
         </span>
         <span className="bh-tile-name">{main ? <MainMark /> : null}{row.name}</span>
       </div>
-      {onUnpin ? (
+      {management ? management.moreButton : onUnpin ? (
         <button type="button" className="bh-pin-action" data-unpin={row.botId} aria-label={fillCopy(copy.unpinLabel, { name: row.name })} onClick={onUnpin}>
           <PinGlyph off />
         </button>
@@ -94,9 +104,10 @@ interface RowProps extends Marks {
   readonly onOpen: () => void;
   readonly pin: { readonly off: boolean; readonly act: () => void } | null;
   readonly hot: Hot;
+  readonly management?: BotManagementTrigger;
 }
 
-export function HomeRow({ item, now, selected, unread, proactive, onOpen, pin, hot }: RowProps) {
+export function HomeRow({ item, now, selected, unread, proactive, onOpen, pin, hot, management }: RowProps) {
   const copy = useBotSidebarCopy();
   const locale = useWebLocale();
   const name = item.kind === "bot" ? item.row.name : item.kind === "chat" ? item.chat.title : item.title;
@@ -104,11 +115,19 @@ export function HomeRow({ item, now, selected, unread, proactive, onOpen, pin, h
   const state = item.kind === "bot" ? item.row.state : "idle";
   const word = stateText(state, copy);
   const id = item.kind === "bot" ? { "data-bot-row": item.row.botId } : item.kind === "chat" ? { "data-chat-row": item.chat.threadId } : { "data-room-row": item.room.boardId };
+  const activate = onActivate(onOpen);
   return (
-    <div role="listitem" className="bh-row" data-selected={selected}>
+    <div role="listitem" className="bh-row" data-selected={selected} onContextMenu={management?.onContextMenu}>
       <div role="button" tabIndex={0} className="bh-row-main bh-focus" aria-label={label(name, state, { proactive, unread }, copy)}
         {...(selected ? { "aria-current": "true" as const } : {})} {...id} data-selected={selected} data-bot-state={state} data-unread={unread}
-        {...hot} {...onActivate(onOpen)}>
+        {...hot} {...activate}
+        onKeyDown={(event) => {
+          if (management && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {
+            management.onKeyboardContextMenu(event);
+            return;
+          }
+          activate.onKeyDown(event);
+        }}>
         {item.kind === "room" ? (
           <span className="bh-face bh-face-pair" data-faces={item.members.length} style={{ height: ROW_FACE, width: ROW_FACE }}>
             {item.members.slice(0, 2).map((member) => <span key={member.botId}><Face bot={member} size={ROOM_FACE} /></span>)}
@@ -131,7 +150,7 @@ export function HomeRow({ item, now, selected, unread, proactive, onOpen, pin, h
           ) : null}
         </span>
       </div>
-      {pin ? (
+      {management ? management.moreButton : pin ? (
         <button type="button" className="bh-pin-action" {...(item.kind === "bot" ? (pin.off ? { "data-unpin": item.row.botId } : { "data-pin": item.row.botId }) : {})}
           aria-label={fillCopy(pin.off ? copy.unpinLabel : copy.pinLabel, { name })} onClick={pin.act}>
           <PinGlyph off={pin.off} />{pin.off ? copy.unpin : copy.pin}
