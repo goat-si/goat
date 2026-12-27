@@ -106,6 +106,12 @@ fn accounts() -> Vec<String> {
     a.wait_ls("b admitted", |v| member_ids(v) == ids);
     b.wait_ls("b joined a's mesh", |v| member_ids(v) == ids);
     b.wait_status("b's uplink up in a's mesh", |s| s["uplink"] == "up");
+    // Membership converges before the peer's version is necessarily persisted.
+    let pushed = a.op(&json!({"op": "push"}));
+    assert!(pushed.get("error").is_none(), "sync to b: {pushed}");
+    b.wait_status("b persisted the peer version", |_| {
+        b.pen().join("versions.json").is_file()
+    });
     t.push(m.json("a pending after", &a.op(&json!({"op": "pending"}))));
     t.push(m.json(
         "a account.status joined",
