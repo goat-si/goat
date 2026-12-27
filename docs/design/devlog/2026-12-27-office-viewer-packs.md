@@ -110,7 +110,10 @@ To check in PR B: its licence file in the notices, its coverage of rare syllable
 - rhwp's normal opener, not `openForViewport`: the latter refuses password files. Both draw the same page in a worker.
 - `hangul.worker.ts` answers the Word viewer's calls, so pages, fit to width, text selection and pictures are shared code.
 - `hangulFile.ts` checks the bytes before any download. `hangulEngine.ts` gives rhwp's WebAssembly a 1 GiB memory ceiling after the
-  hash check, because the module declares none. A call that takes 30 seconds ends the worker. At most 1,000 pages are shown.
+  hash check, because the module declares none. A call that takes 30 seconds ends the worker, also when its caller gave up. At most
+  1,000 pages are shown.
+- `hangulPictures.ts` bounds what the memory ceiling does not cover: 64 million pixels in all, 128 pictures and 64 MB per page. SVGs
+  are drawn one at a time. A page that leaves pictures out says that the preview is limited.
 - Pictures rhwp cannot decode come back as bytes. SVG goes through the existing sanitiser, other formats through the bounded decoder.
 - Linked pictures are never fetched, and the viewer says so. DRM, distribution HWPX and old encryption get their own message.
 - Pack: `rhwp_bg.wasm`, Noto Sans KR (shared with the Office pack) and Nanum Myeongjo Regular from
@@ -126,7 +129,8 @@ Reference comparison against PDFs that Hancom Office made from the same files:
 | Equation catalogue | rhwp's own generated file, MIT | 66 / 66 | not measured |
 
 Pages looked at side by side: 1 of the press release, 1 and 2 of the notice, 2 of the catalogue. What does not match: letter shapes of
-headings and Latin text, wider gaps around dates, slightly different letters in formulas, and text up to about 3 pixels higher. Bold
+headings and Latin text, wider gaps around dates, slightly different letters in formulas, one middle dot drawn low like a full stop, and text up to about
+3 pixels higher. Bold
 headings look right and break where Hancom breaks them, so Bold stays out. This is three files. It is no claim of full
 compatibility with Hancom Office. The files stay outside the repository.
 
@@ -134,7 +138,7 @@ compatibility with Hancom Office. The files stay outside the repository.
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `goat2_hwp_viewer` | this lane | PR B, Hangul documents, stacked on PR A | `98e32dc98c` plus this commit |
+| `goat2_hwp_viewer` | this lane | PR B, Hangul documents, stacked on PR A | `ece5021c2c` plus this commit |
 | `goat2_office_pack_hwp` | this lane | PR A, on-demand pack for docx, xlsx, pptx | `1ab0801858` plus this commit |
 
 ## Verification Proofs
@@ -227,6 +231,28 @@ covers the packaged app, the macOS keychain and the published pack together.
 
 NOT RUN for PR B: a real DRM or distribution file, HWP 3 files, a document of more than 1,000 pages, Windows and Linux.
 
+### PR B review and re-run on `ece5021c2c`, after merging `goat2` at `b647ab1ddf`
+
+Independent review of `3fba527e4e` (gpt-6.1-terra, xhigh): two P1 and four P2, all fixed.
+
+1. P1: pictures outside the engine's memory had no common limit. They now share one budget, claimed before decoding.
+2. P1: "Load anyway" had no limit. Hangul files keep 256 MB and end when nothing arrives for 30 seconds. Word, Excel and PowerPoint
+   keep their older behaviour without a limit.
+3. P2: pages drawn together could take each other's pictures. P2: an aborted call lost its time limit. P2: words anywhere in a file
+   counted as Hangul. P2: the network test could pass without the hostile picture being handled.
+
+Found while fixing: rhwp opens an HWPX file with a damaged body as blank pages and reports nothing. Such a file is now refused before
+the download. The type check was compared with rhwp on 226 files of its test corpus and the references: all 185 that rhwp opens pass.
+
+Results: web unit tests 258 passed before the last fix and the Office ones 39 passed after it, Office and Hangul browser tests 17
+passed, file type tests 86 and 97 passed, release and notice tests 19 passed, web typecheck exit 0, discipline check 0 findings.
+Desktop 11 of 11 and 13 of 13 for Hangul, other machine 5 of 5. Web build 1,461 files and 83,475,318 bytes, `app.asar` 85,882,444
+bytes with these web files, other changes of `goat2` included.
+
+Hosted: since `b647ab1ddf` a hosted page never honours `?host=`, so the earlier check without sign-in no longer works. The re-run
+served the ordinary web build with the pack files and headers of the hosted build, 8 of 8. NOT RUN: the hosted build itself after the
+merge, which needs a sign-in.
+
 ## Open Gaps
 
 1. The packs are not published, so PR A must not ship in a Nightly before PR C.
@@ -235,3 +261,5 @@ NOT RUN for PR B: a real DRM or distribution file, HWP 3 files, a document of mo
 3. In GOAT's built-in browser (host `goat2-v0.1.0-nightly.20261223.1`), the Office viewer ends with "took too long to preview". The
    base build does the same, and both builds work in Chromium at the same address. Filed in `docs/backlog/P1.md`. The page fetches the document and
    `officePreview.worker` completely, then the worker never answers. The cause is not known. Outside PR A.
+4. rhwp can open a damaged `.hwp` file as blank pages without a warning: 4 of 82 damaged places in one sample. Not detected yet.
+5. "Load anyway" for Word, Excel and PowerPoint has no size limit. Older than this work.
