@@ -3,9 +3,10 @@
 //! While the drag runs the browser hands HTML5 drags over (Input.setInterceptDrags) instead of starting one of
 //! the computer's own. What it carries goes to the drop target without files and links.
 
-use super::super::browser::Browser;
+use super::super::browser::{Browser, State};
+use super::super::ops::race_with_dialog;
 use super::super::outcome::{dispatched_ok, lost_channel, refused};
-use super::super::tab::{OpError, TabHandle};
+use super::super::tab::{OpError, TabHandle, call_while};
 use super::super::transport::CdpTarget;
 use super::landing::resolve_point;
 use super::{Effect, Target, dispatch, expired, is_screenshot_point, mouse, parse_target};
@@ -40,8 +41,8 @@ struct DragIntercept {
 }
 
 impl DragIntercept {
-    /// Switches interception on, and says whether the browser took it.
-    async fn arm(handle: &TabHandle) -> (Self, bool) {
+    /// Switches interception on; the reason beside the guard says why it is not.
+    async fn arm(handle: &TabHandle) -> (Self, Option<&'static str>) {
         let mut targets = vec![handle.target()];
         let tab = TabHandle {
             frame: None,
@@ -57,13 +58,17 @@ impl DragIntercept {
             armed: true,
         };
         guard.with_events(|events| events.watch_drag(&guard.tab_id));
-        let mut armed = true;
+        let mut refusal = None;
         for on in [Some(handle), (guard.targets.len() > 1).then_some(&tab)] {
             let Some(on) = on else { continue };
-            let answer = dispatch(on, "Input.setInterceptDrags", json!({"enabled": true})).await;
-            armed &= answer.is_ok();
+            let call = on.cdp("Input.setInterceptDrags", json!({"enabled": true}));
+            match race_with_dialog(on, call).await {
+                Ok(Some(_)) => {}
+                Ok(None) => refusal = Some("dialog_open"),
+                Err(_) => refusal = Some("unsupported_op"),
+            }
         }
-        (guard, armed)
+        (guard, refusal)
     }
 
     fn with_events<T>(&self, f: impl FnOnce(&mut super::super::tab::PageEvents) -> T) -> T {
@@ -93,23 +98,21 @@ impl DragIntercept {
         }
     }
 
-    /// Switches interception off, and cancels a drag the browser reported and nothing dropped.
-    async fn release(browser: &Browser, targets: &[CdpTarget], undropped: bool) {
+    /// Switches interception off, and cancels a drag the browser reported and nothing dropped. A clean-up that comes
+    /// late leaves the next drag of the tab alone.
+    async fn release(browser: &Browser, tab: &str, targets: &[CdpTarget], undropped: bool) {
         let until = Instant::now() + DISARM_BUDGET;
+        let is_last = |state: &mut State| !state.frames.page.is_watching_drag(tab);
         if undropped && let Some(target) = targets.first() {
             let nothing = json!({"items": [], "dragOperationsMask": 1});
             let cancel = json!({"type": "dragCancel", "x": 0, "y": 0, "data": nothing});
-            let _ = browser
-                .transport
-                .call(target, "Input.dispatchDragEvent", cancel, until)
-                .await;
+            let call = browser.call_target(target, "Input.dispatchDragEvent", cancel, until);
+            let _ = call_while(browser, call, is_last).await;
         }
         for target in targets {
             let off = json!({"enabled": false});
-            let _ = browser
-                .transport
-                .call(target, "Input.setInterceptDrags", off, until)
-                .await;
+            let call = browser.call_target(target, "Input.setInterceptDrags", off, until);
+            let _ = call_while(browser, call, is_last).await;
         }
     }
 
@@ -117,7 +120,7 @@ impl DragIntercept {
         let undropped = self
             .with_events(|events| events.end_drag(&self.tab_id))
             .is_some();
-        Self::release(&self.browser, &self.targets, undropped).await;
+        Self::release(&self.browser, &self.tab_id, &self.targets, undropped).await;
         self.armed = false;
     }
 }
@@ -132,7 +135,8 @@ impl Drop for DragIntercept {
             .is_some();
         let (browser, targets) = (self.browser.clone(), std::mem::take(&mut self.targets));
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move { Self::release(&browser, &targets, undropped).await });
+            let tab = self.tab_id.clone();
+            runtime.spawn(async move { Self::release(&browser, &tab, &targets, undropped).await });
         }
     }
 }
@@ -307,6 +311,10 @@ pub(super) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
             Err(reason) => return refused(reason),
         },
     };
+    // An open dialog holds every input back, so nothing would be dragged.
+    if handle.with_tab(|t| t.dialog.is_some()) == Some(true) {
+        return refused("dialog_open");
+    }
     let mut effect = Effect::default();
     let mut on = handle.clone();
     let points = match explicit {
@@ -354,11 +362,11 @@ pub(super) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
         return effect.fail("expired");
     }
     let source = source_at(&on, points[0]).await;
-    let (intercept, armed) = DragIntercept::arm(&on).await;
+    let (intercept, refusal) = DragIntercept::arm(&on).await;
     // Any press may start a drag of the browser's own, of selected text for example, with its files and links.
-    if !armed {
+    if let Some(reason) = refusal {
         intercept.disarm().await;
-        return refused("unsupported_op");
+        return effect.fail(reason);
     }
     effect.started = true;
     let dragged = perform(&on, &points, steps, &source, &intercept).await;
@@ -372,7 +380,97 @@ pub(super) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
 
 #[cfg(test)]
 mod tests {
+    use super::super::super::security_fetch_webauthn_tests::{insert_tab, make_test_browser};
+    use super::super::super::tab::PendingDialog;
+    use super::super::super::transport::{CdpError, CdpTransport};
     use super::*;
+    use std::sync::Mutex;
+
+    /// Records what is sent, with the switch of the interception calls.
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<String>>);
+
+    #[async_trait::async_trait]
+    impl CdpTransport for Recorder {
+        async fn call(
+            &self,
+            _target: &CdpTarget,
+            method: &str,
+            params: Value,
+            _deadline: Instant,
+        ) -> Result<Value, CdpError> {
+            let what = match params["enabled"].as_bool() {
+                Some(on) => format!("intercept {on}"),
+                None => params["type"].as_str().unwrap_or(method).to_owned(),
+            };
+            self.0.lock().unwrap().push(what);
+            Ok(json!({}))
+        }
+
+        fn is_closed(&self) -> bool {
+            false
+        }
+
+        async fn close(&self) {}
+    }
+
+    async fn tab() -> (Arc<Recorder>, TabHandle, impl Sized) {
+        let recorder = Arc::new(Recorder::default());
+        let (browser, context, events) = make_test_browser(recorder.clone(), Vec::new()).await;
+        insert_tab(&browser, &context, "https://app.example/");
+        let handle = TabHandle {
+            browser,
+            tab_id: "tab-1".to_owned(),
+            session_id: "sess-1".to_owned(),
+            external_tab_id: None,
+            request_id: "req-1".to_owned(),
+            deadline: Instant::now() + Duration::from_secs(10),
+            frame: None,
+        };
+        (recorder, handle, events)
+    }
+
+    /// The clean-up of a cancelled drag runs on its own and may come after the next drag armed: it must not switch
+    /// that one's interception off.
+    #[tokio::test]
+    async fn a_cancelled_drags_cleanup_leaves_the_next_drag_armed() {
+        let (recorder, handle, _events) = tab().await;
+        drop(DragIntercept::arm(&handle).await);
+        let next = DragIntercept::arm(&handle).await;
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        let sent = recorder.0.lock().unwrap().clone();
+        assert_eq!(sent, ["intercept true", "intercept true"]);
+        drop(next);
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            recorder.0.lock().unwrap().last().unwrap(),
+            "intercept false"
+        );
+    }
+
+    /// An open dialog holds every input back, the switch for interception included: the drag is refused.
+    #[tokio::test]
+    async fn a_drag_is_refused_while_a_dialog_is_open() {
+        let (recorder, handle, _events) = tab().await;
+        handle.with_tab(|t| {
+            t.dialog = Some(PendingDialog {
+                seq: 1,
+                kind: "alert".to_owned(),
+                message: String::new(),
+                origin: None,
+                url: None,
+            });
+        });
+        let point = |x: i32| json!({"kind": "point", "point": {"x": x, "y": 10}});
+        let request = json!({"from": point(10), "to": point(200)});
+        let outcome = run(&handle, request.as_object().unwrap()).await;
+        assert_eq!(outcome, refused("dialog_open"));
+        assert!(recorder.0.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn a_drag_keeps_its_strings_and_loses_files_and_links() {

@@ -1,13 +1,15 @@
 //! Per-tab state and the [TabHandle] ops use to talk to one tab.
 
-use super::browser::Browser;
+use super::browser::{Browser, State};
 use super::guard::LoopbackGrants;
 use super::socks::EgressProxy;
 use super::stability::{CallFence, ReattachError};
 use super::transport::{CdpError, CdpTarget};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::future::Future;
 use std::sync::Arc;
+use std::task::Poll;
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
@@ -238,6 +240,27 @@ impl TabEntry {
     }
 }
 
+/// Runs a browser call only while `allowed` holds, and answers None once it does not. Every poll runs under the state
+/// lock, after the check: a transport queues its command during a poll and never takes that lock, so nothing that
+/// needs the lock, such as a person's takeover, fits between the check and the command.
+pub(crate) async fn call_while<F: Future>(
+    browser: &Browser,
+    call: F,
+    mut allowed: impl FnMut(&mut State) -> bool,
+) -> Option<F::Output> {
+    tokio::pin!(call);
+    std::future::poll_fn(|cx| {
+        let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !allowed(&mut state) {
+            return Poll::Ready(None);
+        }
+        let polled = call.as_mut().poll(cx).map(Some);
+        drop(state);
+        polled
+    })
+    .await
+}
+
 /// A dialog that was answered without asking the agent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AcceptedDialog {
@@ -273,6 +296,10 @@ impl PageEvents {
         }
     }
 
+    pub(crate) fn is_watching_drag(&self, tab: &str) -> bool {
+        self.drags.contains_key(tab)
+    }
+
     pub(crate) fn drag(&self, tab: &str) -> Option<&Value> {
         self.drags.get(tab)?.as_ref()
     }
@@ -304,9 +331,13 @@ impl PageEvents {
         kept.push_back(dialog);
     }
 
-    /// The tab's open dialog closed, or another one opened.
-    pub(crate) fn dialog_changed(&mut self, tab: &str) {
-        self.accepting.remove(tab);
+    /// The tab's open dialog closed, accepted or not, or another one took its place.
+    pub(crate) fn dialog_ended(&mut self, tab: &str, accepted: bool) {
+        if let Some(seq) = self.accepting.remove(tab)
+            && !accepted
+        {
+            self.dialog_not_accepted(tab, seq);
+        }
     }
 
     /// Whether the dialog is still the open one its accepting answer is meant for.

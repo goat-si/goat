@@ -308,6 +308,8 @@ async fn edit_as_person(port: &crate::direct_cdp::port::DirectCdpTabPort, tab: &
 struct Recorder {
     browser: std::sync::OnceLock<std::sync::Weak<crate::direct_cdp::browser::Browser>>,
     calls: std::sync::Mutex<Vec<(String, bool)>>,
+    /// Holds an answer to a dialog back until it is notified, as a full queue to the browser does.
+    full: Option<tokio::sync::Notify>,
 }
 
 #[async_trait::async_trait]
@@ -319,6 +321,13 @@ impl CdpTransport for Recorder {
         _params: Value,
         _deadline: Instant,
     ) -> Result<Value, CdpError> {
+        if let Some(full) = self
+            .full
+            .as_ref()
+            .filter(|_| method == "Page.handleJavaScriptDialog")
+        {
+            full.notified().await;
+        }
         let browser = self.browser.get().and_then(std::sync::Weak::upgrade);
         let locked = browser.is_some_and(|b| b.state.try_lock().is_err());
         self.calls.lock().unwrap().push((method.to_owned(), locked));
@@ -332,12 +341,17 @@ impl CdpTransport for Recorder {
     async fn close(&self) {}
 }
 
-async fn recorded_tab() -> (
+async fn recorded_tab(
+    full: Option<tokio::sync::Notify>,
+) -> (
     Arc<Recorder>,
     Arc<crate::direct_cdp::browser::Browser>,
     impl Sized,
 ) {
-    let recorder = Arc::new(Recorder::default());
+    let recorder = Arc::new(Recorder {
+        full,
+        ..Default::default()
+    });
     let (browser, context, events) = make_test_browser(recorder.clone(), Vec::new()).await;
     recorder.browser.set(Arc::downgrade(&browser)).unwrap();
     insert_tab(&browser, &context, "https://app.example/");
@@ -348,7 +362,7 @@ async fn recorded_tab() -> (
 /// and the answer.
 #[tokio::test]
 async fn beforeunload_is_answered_in_the_same_step_as_the_control_check() {
-    let (recorder, browser, _events) = recorded_tab().await;
+    let (recorder, browser, _events) = recorded_tab(None).await;
     handle_transport_event(
         &browser,
         TransportEvent::Cdp {
@@ -379,7 +393,7 @@ async fn beforeunload_is_answered_in_the_same_step_as_the_control_check() {
 #[tokio::test]
 async fn a_takeover_or_another_dialog_keeps_beforeunload_unanswered() {
     for person_takes_over in [true, false] {
-        let (recorder, browser, _events) = recorded_tab().await;
+        let (recorder, browser, _events) = recorded_tab(None).await;
         let event = |method: &str, params: Value| {
             handle_transport_event(
                 &browser,
@@ -427,4 +441,32 @@ async fn a_takeover_or_another_dialog_keeps_beforeunload_unanswered() {
         let state = browser.state.lock().unwrap();
         assert!(state.frames.page.accepted_since("tab-1", 0).is_empty());
     }
+}
+
+/// An answer that still waits for room in the queue to the browser is dropped when the person takes the tab.
+#[tokio::test]
+async fn a_takeover_stops_an_answer_that_was_not_queued_yet() {
+    let (recorder, browser, _events) = recorded_tab(Some(tokio::sync::Notify::new())).await;
+    handle_transport_event(
+        &browser,
+        TransportEvent::Cdp {
+            target: CdpTarget::session("sess-1"),
+            method: "Page.javascriptDialogOpening".to_owned(),
+            params: json!({"type": "beforeunload", "url": "https://app.example/"}),
+        },
+    );
+    let settle = || async {
+        for _ in 0..16 {
+            tokio::task::yield_now().await;
+        }
+    };
+    settle().await;
+    browser.with_tab("tab-1", |t| t.controller = Controller::Human);
+    recorder.full.as_ref().unwrap().notify_one();
+    settle().await;
+    assert!(recorder.calls.lock().unwrap().is_empty());
+    let open = browser.with_tab("tab-1", |t| t.dialog.clone()).flatten();
+    assert_eq!(open.unwrap().kind, "beforeunload");
+    let state = browser.state.lock().unwrap();
+    assert!(state.frames.page.accepted_since("tab-1", 0).is_empty());
 }

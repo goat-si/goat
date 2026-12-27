@@ -13,13 +13,12 @@ use super::browser::{Browser, SessionRole, State};
 use super::guard::{self, PausedRequest};
 use super::oopif::LogSource;
 use super::tab::{
-    AcceptedDialog, Controller, FileChooserEvent, PendingDialog, sanitize_dialog_location,
+    AcceptedDialog, Controller, FileChooserEvent, PendingDialog, call_while,
+    sanitize_dialog_location,
 };
 use super::transport::{CdpError, CdpEvent, CdpEvents, CdpTarget};
 use serde_json::{Value, json};
-use std::future::Future;
 use std::sync::{Arc, Weak};
-use std::task::Poll;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -231,7 +230,7 @@ pub(super) fn handle_with_target(
                 let kind = str_at(params, "/type").unwrap_or("alert").to_owned();
                 let message = crate::secrets::redact::replacement().to_owned();
                 let (origin, url) = sanitize_dialog_location(str_at(params, "/url"));
-                dialog_changed(browser, &tab);
+                dialog_ended(browser, &tab, false);
                 let accept = browser.with_tab(&tab, |t| {
                     t.dialog_seq = t.dialog_seq.saturating_add(1);
                     let dialog = PendingDialog {
@@ -270,7 +269,8 @@ pub(super) fn handle_with_target(
         }
         "Page.javascriptDialogClosed" => {
             if let Some(tab) = tab_of_session_or_child(browser, session) {
-                dialog_changed(browser, &tab);
+                let accepted = params.get("result").and_then(Value::as_bool) == Some(true);
+                dialog_ended(browser, &tab, accepted);
                 browser.with_tab(&tab, |t| t.dialog = None);
             }
         }
@@ -429,26 +429,27 @@ fn reply_target(session: Option<&str>, raw_target: Option<&CdpTarget>) -> CdpTar
     }
 }
 
-fn dialog_changed(browser: &Browser, tab: &str) {
+fn dialog_ended(browser: &Browser, tab: &str, accepted: bool) {
     let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-    state.frames.page.dialog_changed(tab);
+    state.frames.page.dialog_ended(tab, accepted);
 }
 
 /// Whether the question may still be answered for the agent. One that waits on a tab the person took meanwhile is
-/// shown to them; one that closed is nobody's.
+/// shown to them; one that ended needs no answer.
 fn may_still_accept(state: &mut State, tab: &str, dialog: &PendingDialog) -> bool {
     let events = &mut state.frames.page;
-    let is_open = events.is_accepting(tab, dialog.seq);
-    if let Some(entry) = state.tabs.get_mut(tab)
-        && is_open
-    {
-        if entry.controller == Controller::Agent {
-            return true;
-        }
-        entry.dialog = Some(dialog.clone());
-        entry.changed.notify_waiters();
+    if !events.is_accepting(tab, dialog.seq) {
+        return false;
+    }
+    let Some(entry) = state.tabs.get_mut(tab) else {
+        return false;
+    };
+    if entry.controller == Controller::Agent {
+        return true;
     }
     events.dialog_not_accepted(tab, dialog.seq);
+    entry.dialog = Some(dialog.clone());
+    entry.changed.notify_waiters();
     false
 }
 
@@ -482,31 +483,22 @@ fn accept_beforeunload(
             json!({"accept": true}),
             Instant::now() + CALL_BUDGET,
         );
-        tokio::pin!(call);
-        let mut sent = false;
-        let answer = std::future::poll_fn(|cx| {
-            if sent {
-                return call.as_mut().poll(cx).map(Some);
-            }
-            // The first poll queues the command. It runs under the lock a takeover needs, so none fits between the
-            // check and the answer.
-            let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-            if !may_still_accept(&mut state, &tab, &dialog) {
-                return Poll::Ready(None);
-            }
-            sent = true;
-            let first = call.as_mut().poll(cx).map(Some);
-            drop(state);
-            first
-        })
-        .await;
-        let Some(answer) = answer else { return };
-        tracing::info!("direct CDP: a page that asked to stay is left for the agent");
-        let Err(error) = answer else { return };
-        let gone = matches!(&error, CdpError::Protocol { message, .. } if message.contains("No dialog is showing"));
+        let allowed = |state: &mut State| may_still_accept(state, &tab, &dialog);
+        let Some(answer) = call_while(&browser, call, allowed).await else {
+            return;
+        };
         let mut state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
         let state = &mut *state;
         let events = &mut state.frames.page;
+        let Err(error) = answer else {
+            // Another question may have opened since: only this one is settled here.
+            if events.is_accepting(&tab, dialog.seq) {
+                events.dialog_ended(&tab, true);
+            }
+            tracing::info!("direct CDP: a page that asked to stay was left for the agent");
+            return;
+        };
+        let gone = matches!(&error, CdpError::Protocol { message, .. } if message.contains("No dialog is showing"));
         let is_open = !gone && events.is_accepting(&tab, dialog.seq);
         events.dialog_not_accepted(&tab, dialog.seq);
         if let Some(entry) = state.tabs.get_mut(&tab)

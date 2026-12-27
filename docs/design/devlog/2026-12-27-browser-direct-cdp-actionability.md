@@ -42,8 +42,9 @@ controls in shadow roots and frames work.
   tab's session as well, because the browser starts that drag from the page around the frame.
 - **Choosers stay in the trigger's document.** Files go to a chooser of the exact frame the trigger is in, not of a
   sibling, even one of the same origin, and only while that frame still shows the same document.
-- **One step for check and answer.** `beforeunload` is accepted while the tab state is locked: the transports queue a
-  command on its first poll and never take that lock.
+- **One step for check and answer.** `call_while` (`tab.rs`) polls a call only while its condition holds, under the state
+  lock: the transports queue a command during a poll and never take that lock. `beforeunload` is accepted that way,
+  and the clean-up of a cancelled drag leaves the next drag's interception on that way.
 - **State beside the tabs.** `TabEntry` is built field by field in files of other lanes, so intercepted drags and accepted
   dialogs live in `PageEvents` (`tab.rs`), by tab id.
 - **Selectors and withheld frames.** A selector does not reach into a frame the observation withholds.
@@ -61,6 +62,11 @@ A test written for the drag finding showed that drags in frames with their own p
 Round 2 on `b8eb57df55` confirmed those fixes and found 3 P1, each fixed with a test that failed first: control could
 still change between the check and the queued `beforeunload` answer, a drag of selected text was pressed without
 interception, and a chooser opened by another document in the trigger's frame was accepted.
+
+Round 3, by a fresh reviewer on `2ee396cc5d`, found 3 P1 and 1 P2, all fixed, the P1s with tests that failed first: an answer
+waiting for room in the queue to Chrome was not checked again, a drag could go on unarmed when a dialog was open while it
+armed, and a cancelled drag's late clean-up could switch off the next one's interception. The P2: a drag refused after its
+target was scrolled into view claimed that nothing was sent.
 
 ## Proof
 
