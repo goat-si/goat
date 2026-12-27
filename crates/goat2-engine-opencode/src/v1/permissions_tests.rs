@@ -62,7 +62,13 @@ fn child_rules_keep_native_restrictions_and_drop_child_allows() {
         rule("bash", "*", "allow"),
         rule("edit", "/private/*", "deny"),
     ];
-    let rules = child_permission_rules(&RuntimeMode::ApprovalRequired, &native, &[], false, None);
+    let rules = child_permission_rules(
+        &permission_rules(&RuntimeMode::ApprovalRequired),
+        &native,
+        &[],
+        false,
+        None,
+    );
     assert!(
         rules
             .iter()
@@ -81,7 +87,13 @@ fn child_rules_strip_an_earlier_parent_base_and_keep_the_owned_subagent_deny() {
     let prior = vec![rule("*", "*", "deny"), rule("bash", "*", "deny")];
     let mut native = prior.clone();
     native.push(rule("edit", "/private/*", "deny"));
-    let rules = child_permission_rules(&RuntimeMode::FullAccess, &native, &[prior], true, None);
+    let rules = child_permission_rules(
+        &permission_rules(&RuntimeMode::FullAccess),
+        &native,
+        &[prior],
+        true,
+        None,
+    );
     assert!(
         !rules
             .iter()
@@ -93,8 +105,13 @@ fn child_rules_strip_an_earlier_parent_base_and_keep_the_owned_subagent_deny() {
     let mut owned = permission_rules(&RuntimeMode::FullAccess);
     owned.push(subagent_deny());
     let metadata = meta(json!({"goatSubagentDeny": true}));
-    let again =
-        child_permission_rules(&RuntimeMode::FullAccess, &owned, &[], true, Some(&metadata));
+    let again = child_permission_rules(
+        &permission_rules(&RuntimeMode::FullAccess),
+        &owned,
+        &[],
+        true,
+        Some(&metadata),
+    );
     assert_eq!(again.iter().filter(|r| **r == subagent_deny()).count(), 1);
 }
 
@@ -117,7 +134,11 @@ fn resume_replaces_the_recorded_base_and_records_the_previous_one() {
     let metadata = meta(json!({"goatPermissionBase": rules_json(&old), "keep": 1}));
     let mut native = old.clone();
     native.push(rule("edit", "/protected/*", "deny"));
-    let policy = resume_permission_rules(&RuntimeMode::ApprovalRequired, &native, Some(&metadata));
+    let policy = resume_permission_rules(
+        &permission_rules(&RuntimeMode::ApprovalRequired),
+        &native,
+        Some(&metadata),
+    );
     let base = permission_rules(&RuntimeMode::ApprovalRequired);
     assert_eq!(&policy.permission[..base.len()], &base[..]);
     assert_eq!(
@@ -144,7 +165,11 @@ fn resume_finds_a_previous_base_after_a_native_prefix() {
         "goatPermissionBase": [{"permission": "unmatched", "pattern": "*", "action": "ask"}],
         "goatPreviousPermissionBases": [rules_json(&old)],
     }));
-    let policy = resume_permission_rules(&RuntimeMode::ApprovalRequired, &native, Some(&metadata));
+    let policy = resume_permission_rules(
+        &permission_rules(&RuntimeMode::ApprovalRequired),
+        &native,
+        Some(&metadata),
+    );
     assert!(
         !policy
             .permission
@@ -168,7 +193,11 @@ fn resume_finds_a_previous_base_after_a_native_prefix() {
 fn resume_without_metadata_recognizes_a_known_base_or_keeps_only_restrictions() {
     let mut native = permission_rules(&RuntimeMode::FullAccess);
     native.push(rule("edit", "*", "deny"));
-    let policy = resume_permission_rules(&RuntimeMode::ApprovalRequired, &native, None);
+    let policy = resume_permission_rules(
+        &permission_rules(&RuntimeMode::ApprovalRequired),
+        &native,
+        None,
+    );
     assert_eq!(policy.permission.last(), Some(&rule("edit", "*", "deny")));
     assert!(!policy.dropped_unverified_allows);
 
@@ -178,7 +207,11 @@ fn resume_without_metadata_recognizes_a_known_base_or_keeps_only_restrictions() 
         rule("edit", "/private/*", "deny"),
         rule("bash", "*", "allow"),
     ];
-    let policy = resume_permission_rules(&RuntimeMode::ApprovalRequired, &legacy, None);
+    let policy = resume_permission_rules(
+        &permission_rules(&RuntimeMode::ApprovalRequired),
+        &legacy,
+        None,
+    );
     assert!(policy.dropped_unverified_allows);
     assert!(
         policy
@@ -212,7 +245,11 @@ fn unchanged_policies_need_no_update() {
 
 /// Without metadata too (an older server), a stricter mode never keeps the allows of the last one.
 fn base_after_another_mode_is_the_one_that_counts(native: &[Rule]) {
-    let policy = resume_permission_rules(&RuntimeMode::ApprovalRequired, native, None);
+    let policy = resume_permission_rules(
+        &permission_rules(&RuntimeMode::ApprovalRequired),
+        native,
+        None,
+    );
     assert_eq!(
         policy.permission,
         permission_rules(&RuntimeMode::ApprovalRequired)
@@ -259,19 +296,29 @@ fn plan_denies_edits_in_every_mode_and_leaves_no_trace_when_it_ends() {
             "goatPermissionBase": rules_json(&permission_rules(&mode)),
             "goatSubagentDeny": true,
         }));
-        let plan = session_policy(&mode, true, &native, Some(&metadata));
+        let plan = session_policy(&permission_rules(&mode), true, &native, Some(&metadata));
         assert_eq!(action(&plan.permission, "edit"), Some("deny"));
         assert_eq!(plan.permission.last(), Some(&subagent_deny()));
         assert!(owns_plan_deny(Some(&plan.metadata)));
         assert!(owns_subagent_deny(&plan.permission, Some(&plan.metadata)));
         // Again in Plan nothing changes, and after it the session's own edit deny is still there.
-        let again = session_policy(&mode, true, &plan.permission, Some(&plan.metadata));
+        let again = session_policy(
+            &permission_rules(&mode),
+            true,
+            &plan.permission,
+            Some(&plan.metadata),
+        );
         assert_eq!(again.permission, plan.permission);
-        let after = session_policy(&mode, false, &plan.permission, Some(&plan.metadata));
+        let after = session_policy(
+            &permission_rules(&mode),
+            false,
+            &plan.permission,
+            Some(&plan.metadata),
+        );
         assert_eq!(after.permission, native);
         assert!(!owns_plan_deny(Some(&after.metadata)));
     }
-    let plain = session_policy(&RuntimeMode::Auto, false, &[], None);
+    let plain = session_policy(&permission_rules(&RuntimeMode::Auto), false, &[], None);
     assert!(!plain.metadata.contains_key("goatPlanDeny"));
 }
 
@@ -280,10 +327,11 @@ fn a_child_keeps_an_edit_deny_that_follows_its_parents_base() {
     let mode = RuntimeMode::Auto;
     let mut native = inherited_only(&permission_rules(&mode));
     native.push(plan_deny());
-    let rules = child_permission_rules(&mode, &native, &[], false, None);
+    let rules = child_permission_rules(&permission_rules(&mode), &native, &[], false, None);
     assert_eq!(action(&rules, "edit"), Some("deny"));
+    let base = permission_rules(&mode);
     let parent = |plan, was_plan| Parent {
-        mode: &mode,
+        base: &base,
         plan,
         was_plan,
         subagents_denied: true,
@@ -332,4 +380,19 @@ fn granted_folders_open_only_themselves() {
         ])
         .is_empty()
     );
+}
+
+/// A server that keeps no metadata forgets which folders GOAT opened.
+#[cfg(unix)]
+#[test]
+fn folders_that_nobody_recorded_are_closed_again() {
+    let mode = RuntimeMode::ApprovalRequired;
+    let mut native = session_base(&mode, &external_directory_rules(&["/work/old".into()]));
+    native.push(rule("edit", "/protected/*", "deny"));
+    let folders = external_directory_rules(&["/work/new".into()]);
+    let policy = session_policy(&session_base(&mode, &folders), false, &native, None);
+    let mut expected = permission_rules(&mode);
+    expected.extend(folders);
+    expected.push(rule("edit", "/protected/*", "deny"));
+    assert_eq!(policy.permission, expected);
 }

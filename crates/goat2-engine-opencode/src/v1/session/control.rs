@@ -9,9 +9,12 @@
 //! that fails or ends after the start breaks the session instead; the host's next start resumes it
 //! (idle check, child scan, history reconciliation in `start.rs`).
 
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, atomic::Ordering},
+};
 
-use goat2_engine_api::{EngineError, Instructions, TurnOutcome};
+use goat2_engine_api::{EngineError, Instructions, TurnOutcome, TurnStartResult};
 use serde_json::Value;
 
 use super::{
@@ -19,10 +22,16 @@ use super::{
     api::{READ_TIMEOUT, within},
     finish::{has_unknown_roles, prepare_terminal_steers, stop_outcome},
     state::{State, parsed_model, text},
+    turns::declined,
 };
 use crate::{runtime::sse::SseStream, seam::Settings};
 
 const MAX_DESCENDANTS: usize = 2048;
+const CLOSED: &str = "OpenCode session is closed";
+
+fn refused(reason: &str) -> EngineError {
+    EngineError::Transport(reason.into())
+}
 
 impl Inner {
     /// `session.ts:205-216` `broken`: the session is gone for good. Offers are withdrawn, an admitted
@@ -127,23 +136,91 @@ impl Inner {
         self.lock().s.instructions = instructions;
     }
 
-    /// `session.ts:769-775` `setConfig`: a model switch within the instance; never a mode switch.
-    pub(super) fn set_config(&self, settings: Settings) -> Result<(), EngineError> {
-        let mut st = self.lock();
-        if settings.runtime_mode != st.s.config.runtime_mode {
-            return Err(EngineError::Unsupported(
-                "OpenCode 1.x cannot change runtime mode in a session".into(),
-            ));
-        }
-        if settings.model_selection.instance_id.as_str() != self.instance_id
-            || parsed_model(&settings.model_selection.model).is_none()
+    /// `session.ts:769-775` `setConfig`: a model is recorded for the next prompt. Beyond the TS, which refused it,
+    /// another mode is written to the live session and its children, as a turn does it ([Inner::apply_policy]).
+    pub(super) async fn set_config(
+        self: &Arc<Self>,
+        settings: Settings,
+    ) -> Result<(), EngineError> {
+        let asked = {
+            let mut st = self.lock();
+            if st.s.closed {
+                return Err(refused(CLOSED));
+            }
+            if settings.model_selection.instance_id.as_str() != self.instance_id
+                || parsed_model(&settings.model_selection.model).is_none()
+            {
+                return Err(refused(
+                    "OpenCode model selection is invalid for this session",
+                ));
+            }
+            let asked = self.settings_asked.fetch_add(1, Ordering::SeqCst) + 1;
+            // While something is on its way, the recorded mode says little about the one that comes out.
+            if !st.s.starting
+                && settings.runtime_mode == st.s.config.runtime_mode
+                && settings.interaction_mode == st.s.config.interaction_mode
+            {
+                st.s.config = settings;
+                return Ok(());
+            }
+            asked
+        };
+        // It runs to its end also when the caller gives up: a half written policy would look like a whole one.
+        let inner = Arc::clone(self);
+        tokio::spawn(async move { inner.change_mode(asked, settings).await })
+            .await
+            .unwrap_or_else(|_| Err(refused("OpenCode settings change ended early")))
+    }
+
+    /// No turn starts while the mode changes, and the mode does not change while a turn starts.
+    ///
+    /// `asked` is the number of this change in [Self::settings_asked].
+    async fn change_mode(
+        self: Arc<Self>,
+        asked: u64,
+        settings: Settings,
+    ) -> Result<(), EngineError> {
+        let free = self.wait_until(|st| st.s.closed || !st.s.starting);
+        // Another change alone can take [READ_TIMEOUT].
+        let _ = tokio::time::timeout(2 * READ_TIMEOUT, free).await;
         {
-            return Err(EngineError::Transport(
-                "OpenCode model selection is invalid for this session".into(),
-            ));
+            let mut st = self.lock();
+            if st.s.closed {
+                return Err(refused(CLOSED));
+            }
+            if self.settings_asked.load(Ordering::SeqCst) != asked {
+                // The host asked for something else since, and that is what the session gets.
+                return Ok(());
+            }
+            if st.s.uncertain {
+                return Err(refused("OpenCode admission requires session recovery"));
+            }
+            if st.s.starting {
+                return Err(refused("OpenCode is still starting a turn"));
+            }
+            st.s.starting = true;
         }
-        st.s.config = settings;
-        Ok(())
+        let applied = tokio::select! {
+            biased;
+            () = self.stopped() => Err(declined(CLOSED)),
+            applied = self.apply_policy(&settings) => applied,
+        };
+        let mut st = self.lock();
+        st.s.starting = false;
+        match applied {
+            Ok(()) => {
+                st.s.config = settings;
+                Ok(())
+            }
+            Err(
+                TurnStartResult::Declined { reason }
+                | TurnStartResult::RefusedUnowned { reason }
+                | TurnStartResult::Unknown { reason },
+            ) => Err(refused(&reason)),
+            Err(TurnStartResult::Accepted { .. }) => {
+                Err(refused("OpenCode settings change could not be confirmed"))
+            }
+        }
     }
 
     /// `session.ts:804-831` `interrupt`: abort the session and every native descendant (within 10

@@ -5,7 +5,7 @@
 
 use std::{
     collections::{HashSet, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::AtomicU64},
 };
 
 use goat2_contracts::ProviderInteractionMode;
@@ -24,9 +24,9 @@ use crate::{
     v1::{
         goat_mcp::{external_config, goat_remote_config, reserved_name},
         permissions::{
-            Parent, Rule, child_policy, owns_plan_deny, owns_subagent_deny,
-            parent_permission_bases, parse_rules, permission_update_needed, rules_json,
-            session_policy, subagent_deny,
+            Parent, Rule, child_policy, external_directory_rules, owns_plan_deny,
+            owns_subagent_deny, parent_permission_bases, parse_rules, permission_update_needed,
+            rules_json, session_base, session_policy, subagent_deny,
         },
         redact::register_server_secrets,
     },
@@ -104,7 +104,8 @@ async fn open(
     // is open could lose its terminal and approval events, so a failed first connect fails the
     // start (review R1 P1-2). A later failure breaks the session (control.rs `consume`).
     let events = api.subscribe().await.map_err(|_| StartError::Other)?;
-    let mode = params.settings.runtime_mode.clone();
+    let folders = external_directory_rules(&params.additional_workspace_roots);
+    let base = session_base(&params.settings.runtime_mode, &folders);
     let resumed = match &params.resume {
         Some(id) => {
             let found = api.session_get(id).await.map_err(|_| StartError::Other)?;
@@ -181,7 +182,7 @@ async fn open(
     let response = match resumed {
         Some(found) => found,
         None => {
-            let mut policy = session_policy(&mode, plan, &[], None);
+            let mut policy = session_policy(&base, plan, &[], None);
             if deny_subagents {
                 policy.permission.push(subagent_deny());
                 policy
@@ -201,7 +202,7 @@ async fn open(
     if params.resume.is_some() {
         require_idle(&api, &ids(&engine_ref)).await?;
         let native = parse_rules(response.get("permission")).map_err(|()| StartError::Other)?;
-        let policy = session_policy(&mode, plan, &native, metadata_of(&response).as_ref());
+        let policy = session_policy(&base, plan, &native, metadata_of(&response).as_ref());
         let already = owns_subagent_deny(&policy.permission, Some(&policy.metadata));
         let (mut permission, mut metadata) = (policy.permission, policy.metadata);
         if deny_subagents && !already {
@@ -232,6 +233,8 @@ async fn open(
         sink,
         instance_id: params.settings.model_selection.instance_id.to_string(),
         subagents_denied,
+        folders,
+        settings_asked: AtomicU64::new(0),
         state: Mutex::new(State {
             active: None,
             s: Shared::new(params.resume.is_none(), params.instructions.clone(), config),
@@ -242,7 +245,7 @@ async fn open(
     });
     if params.resume.is_some() {
         let parent = Parent {
-            mode: &mode,
+            base: &base,
             plan,
             was_plan,
             subagents_denied: inner.subagents_denied,

@@ -104,6 +104,8 @@ pub(crate) struct StartParams {
     pub skills: SessionSkills,
     pub instance_id: String,
     pub external: Option<ExternalServer>,
+    /// Folders beside `cwd` that the person gave the thread.
+    pub additional_workspace_roots: Vec<PathBuf>,
 }
 
 impl std::fmt::Debug for StartParams {
@@ -117,6 +119,10 @@ impl std::fmt::Debug for StartParams {
             .field("native_subagent_limit", &self.native_subagent_limit)
             .field("instance_id", &self.instance_id)
             .field("external", &self.external)
+            .field(
+                "additional_workspace_roots",
+                &self.additional_workspace_roots.len(),
+            )
             .finish_non_exhaustive()
     }
 }
