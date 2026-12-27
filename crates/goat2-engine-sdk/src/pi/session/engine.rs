@@ -611,7 +611,7 @@ impl EngineSession for PiSession {
         self.flags.exited.load(Ordering::SeqCst)
     }
     fn has_pending_background_work(&self) -> bool {
-        self.flags.needs_process()
+        self.flags.background_busy.load(Ordering::SeqCst)
     }
     async fn background_work_now(&self) -> bool {
         self.needed_now().await
@@ -629,7 +629,7 @@ impl EngineSession for PiSession {
     /// A replaced program waits while this process still has work: a restart for it would end that.
     fn program_status(&self) -> goat2_engine_api::ProgramStatus {
         match self.program.status() {
-            goat2_engine_api::ProgramStatus::Stale if self.has_pending_background_work() => {
+            goat2_engine_api::ProgramStatus::Stale if self.flags.needs_process() => {
                 goat2_engine_api::ProgramStatus::Unknown
             }
             status => status,

@@ -1,34 +1,37 @@
 use super::super::dialog_lifecycle_tests::{pumped, test_session};
 use super::*;
 
-/// OmO says done as soon as a monitor fired and starts the wake's turn seconds later
-/// (goat2-releases#4), so the process is kept until that turn, or until none can come any more.
+/// OmO says done as soon as a monitor fired and starts the wake's turn later (goat2-releases#4), so
+/// the process is kept until that turn, or until none can come any more. The monitor can also fire
+/// just before the turn that started it ends.
 #[tokio::test(start_paused = true)]
-async fn work_that_ends_between_turns_leaves_time_for_its_wake() {
+async fn work_that_ended_leaves_time_for_its_wake() {
     let monitor = json!({"state":"waiting_background","seq":4});
     let done = json!({"state":"done","seq":5});
-    for wakes in [false, true] {
+    for (in_turn, wakes) in [(false, false), (false, true), (true, false), (true, true)] {
         let (session, _outbound) = test_session();
         let mut state = session.shared.lock().await;
-        state.turn = None;
+        state.turn = in_turn.then(|| "turn".into());
         state.record_owed(OwedWork::from_lifecycle(&monitor));
         drop(state);
-        assert!(session.has_pending_background_work());
-        session
-            .shared
-            .lock()
-            .await
-            .record_owed(OwedWork::from_lifecycle(&done));
+        assert!(session.flags.needs_process());
+        let mut state = session.shared.lock().await;
+        state.record_owed(OwedWork::from_lifecycle(&done));
+        drop(state);
+        session.shared.lock().await.turn = None;
+        assert!(!session.has_pending_background_work(), "nothing runs");
         tokio::time::advance(lifecycle::WAKE_GRACE - Duration::from_millis(1)).await;
-        assert!(session.has_pending_background_work(), "the wake can come");
+        assert!(session.flags.needs_process(), "the wake can come");
         if wakes {
-            // The wake's turn takes over and ends.
-            session.shared.lock().await.turn = Some("wake".into());
-            session.shared.lock().await.turn = None;
+            session.shared.lock().await.wake = Some(("wake".into(), vec![]));
+            session.shared.lock().await.wake = None;
         } else {
             tokio::time::advance(Duration::from_millis(1)).await;
         }
-        assert!(!session.has_pending_background_work(), "wakes={wakes}");
+        assert!(
+            !session.flags.needs_process(),
+            "in_turn={in_turn} wakes={wakes}"
+        );
         session.shutdown().await;
     }
 }

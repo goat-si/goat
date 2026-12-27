@@ -426,12 +426,19 @@ impl Host {
                 let mut set = tokio::task::JoinSet::new();
                 let mut pending: HashMap<tokio::task::Id, Option<i32>> = HashMap::new();
                 for (id, (_, session)) in sessions {
-                    let line = goat2_host_kit::idle_reclaim::dropped_work_line(&*session);
-                    if let Some(line) = line.filter(|_| !self.is_bot_conversation(&id)) {
-                        let _ = self.append_async(&id, vec![line]).await;
-                    }
                     let group = session.process_group_id();
-                    let task = set.spawn(async move { session.shutdown().await });
+                    let host = self.clone();
+                    // The notice is written beside the stop, so a slow store holds back no engine.
+                    let task = set.spawn(async move {
+                        let line = goat2_host_kit::idle_reclaim::dropped_work_line(&*session);
+                        let line = line.filter(|_| !host.is_bot_conversation(&id));
+                        let told = async {
+                            if let Some(line) = line {
+                                let _ = host.append_async(&id, vec![line]).await;
+                            }
+                        };
+                        tokio::join!(session.shutdown(), told);
+                    });
                     pending.insert(task.id(), group);
                 }
                 let deadline = tokio::time::Instant::now() + ENGINE_SHUTDOWN_BUDGET;

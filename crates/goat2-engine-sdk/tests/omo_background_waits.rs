@@ -50,8 +50,6 @@ async fn what_the_engine_waits_for_decides_whether_it_is_needed() {
         .as_millis() as u64;
     let quiet = |blockers: &[&str]| json!({"quiet":blockers.is_empty(),"blockers":blockers});
     let failed = |at: u64| json!({"state":"failed","seq":4,"failure":{"reason":"provider_error","retryAtMs":at}});
-    let host = Host::new().plays("turn", &[settled()]);
-    let mut handle = after_a_turn(&host).await;
     for (needed, fields) in [
         (false, json!({})),
         (
@@ -119,10 +117,9 @@ async fn what_the_engine_waits_for_decides_whether_it_is_needed() {
             json!({"lifecycle":failed(now - 1),"quiescence":quiet(&["retry"]),"retryWait":{"until":"x"}}),
         ),
     ] {
-        // The engine says so when a turn ends: work that ends between turns still holds it for a while.
+        let host = Host::new().plays("turn", &[settled()]);
         state(&host, fields.clone());
-        turn(&handle, FULL).await;
-        until(&mut handle, finished).await;
+        let handle = after_a_turn(&host).await;
         assert_eq!(
             handle.session.background_work_now().await,
             needed,
@@ -133,11 +130,10 @@ async fn what_the_engine_waits_for_decides_whether_it_is_needed() {
             needed,
             "{fields}"
         );
+        // The next message is taken while the process is held.
+        turn(&handle, FULL).await;
+        handle.session.force_shutdown("done").await;
     }
-    // The next message is taken while the process is held.
-    state(&host, json!({"lifecycle":monitor(4)}));
-    turn(&handle, FULL).await;
-    handle.session.shutdown().await;
 }
 
 #[tokio::test]
@@ -252,19 +248,19 @@ async fn ending_the_engine_names_the_work_it_takes_along() {
 async fn a_replaced_program_waits_for_the_background_work() {
     let host = Host::new().plays("turn", &[settled()]);
     state(&host, json!({"lifecycle":monitor(4)}));
-    let mut handle = after_a_turn(&host).await;
+    let handle = after_a_turn(&host).await;
     let program = host.0.join("omo");
     let next = host.0.join("next");
     std::fs::copy(&program, &next).unwrap();
     std::fs::rename(&next, &program).unwrap();
     assert_eq!(handle.session.program_status(), ProgramStatus::Unknown);
+    // Its wake can still come right after the work ended.
     state(
         &host,
         json!({"lifecycle":lifecycle("done", 5, Value::Null)}),
     );
-    turn(&handle, FULL).await;
-    until(&mut handle, finished).await;
-    assert!(!handle.session.background_work_now().await);
-    assert_eq!(handle.session.program_status(), ProgramStatus::Stale);
+    assert!(handle.session.background_work_now().await);
+    assert!(!handle.session.has_pending_background_work());
+    assert_eq!(handle.session.program_status(), ProgramStatus::Unknown);
     handle.session.shutdown().await;
 }

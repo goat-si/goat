@@ -8,7 +8,7 @@ const IDLE_READ: Duration = PROBE_TIMEOUT;
 /// Idle checks in a row that keep an engine whose answer did not come. After them the last state it
 /// reported decides, so an engine that hangs is still stopped.
 const UNANSWERED_READS: u8 = 2;
-/// How long the engine is kept after its last background work ended between turns. OmO holds a
+/// How long the engine is kept after its last background work ended, in a turn or after it. OmO holds a
 /// monitor's event back to join it with later ones (terminal setting coalesceWindowMs, 2 s unless set,
 /// 60 s at most) and says done and quiet meanwhile, so the wake is on its way without a sign of it.
 pub(super) const WAKE_GRACE: Duration = Duration::from_secs(60);
@@ -238,7 +238,7 @@ impl PiSession {
         {
             return true;
         }
-        self.has_pending_background_work()
+        self.flags.needs_process()
     }
     /// What to tell the person when this process ends before the work it waited for did, once.
     pub(super) fn dropped_work(&self) -> Option<String> {

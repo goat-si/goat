@@ -18,6 +18,7 @@ pub(super) struct SessionFlags {
     pub(super) wake_due: Arc<std::sync::Mutex<Option<tokio::time::Instant>>>,
 }
 impl SessionFlags {
+    /// The work that is known, or the wake of work that just ended.
     pub(super) fn needs_process(&self) -> bool {
         let due = *self.wake_due.lock().unwrap_or_else(|e| e.into_inner());
         self.background_busy.load(Ordering::SeqCst)
@@ -61,11 +62,11 @@ impl Drop for StateGuard<'_> {
         let flags = &self.0.flags;
         let waited = flags.background.swap(background, Ordering::SeqCst)
             | flags.children.swap(children, Ordering::SeqCst);
-        let mut due = flags.wake_due.lock().unwrap_or_else(|e| e.into_inner());
-        if self.0.turn.is_some() || self.0.wake.is_some() || background | children > 0 {
-            *due = None;
-        } else if waited > 0 {
-            *due = Some(tokio::time::Instant::now() + lifecycle::WAKE_GRACE);
+        if self.0.wake.is_some() {
+            *flags.wake_due.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        } else if waited > 0 && background == 0 && children == 0 {
+            let due = tokio::time::Instant::now() + lifecycle::WAKE_GRACE;
+            *flags.wake_due.lock().unwrap_or_else(|e| e.into_inner()) = Some(due);
         }
     }
 }
