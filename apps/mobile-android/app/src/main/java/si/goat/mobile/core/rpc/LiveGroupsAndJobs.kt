@@ -54,7 +54,11 @@ internal class LiveGroupsAndJobs(
     }
 
     /** The groups of the main list that one paired computer named, by machine. */
-    class HostGroups(val environmentId: String, val isAway: Boolean, val machines: List<RustMainGroups>)
+    class HostGroups(
+        val environmentId: String, val isAway: Boolean, val machines: List<RustMainGroups>,
+        /** The groups of the threads a coordinator started, on one machine. */
+        val countedGroups: (nodeId: String?) -> Set<String>,
+    )
 
     private class Wait(val environmentId: String, val answer: CompletableDeferred<CoreValueResult<SheetAnswer>>) { val cards = ArrayList<JSONObject>() }
 
@@ -140,7 +144,9 @@ internal class LiveGroupsAndJobs(
     }
 
     fun mainGroups(): List<HostGroups> =
-        hosts.entries.sortedBy { it.key }.map { (id, host) -> HostGroups(id, host.isAway, host.groups.mainGroups()) }.filter { it.machines.isNotEmpty() }
+        hosts.entries.sortedBy { it.key }.map { (id, host) -> 
+            HostGroups(id, host.isAway, host.groups.mainGroups()) { node -> host.groups.threadGroups(node).mapTo(HashSet()) { it.groupKey } }
+        }.filter { it.machines.isNotEmpty() }
 
     /**
      * A machine that is paired itself and also linked to another computer reports its groups twice. Its own report is used, or the other one

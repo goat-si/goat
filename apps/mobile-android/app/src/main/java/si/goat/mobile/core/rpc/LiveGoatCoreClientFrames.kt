@@ -424,7 +424,11 @@ internal class LiveGoatCoreClientFrames(
                 handleHostStatusFrame(environmentId, root)
                 HostLiveFeatureFrameBus.dispatch(environmentId, root)
             }
-            "cards_reset" -> { cardDigests.clearEnvironment(environmentId); cardsStore.handleCardsReset(environmentId, root); firstCards?.noteReset(environmentId, root) }
+            "cards_reset" -> {
+                cardDigests.clearEnvironment(environmentId)
+                cardsStore.handleCardsReset(environmentId, root, keepsRows = firstCards?.keepsRowsOver(environmentId, root) == true)
+                firstCards?.noteReset(environmentId, root)
+            }
             "card_changed", "cards_changed" -> {
                 val list = if (type == "card_changed") listOfNotNull(root.optJSONObject("card"))
                 else collectJsonObjects(root.optJSONArray("cards") ?: return type)

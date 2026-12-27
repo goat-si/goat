@@ -1,5 +1,6 @@
 package si.goat.mobile.core.rpc
 
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -16,6 +17,7 @@ import si.goat.mobile.core.ffi.RustFilledGroup
 import si.goat.mobile.core.ffi.RustMainGroupKind
 import si.goat.mobile.core.ffi.ThreadListFfi
 import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
@@ -44,6 +46,15 @@ internal class LiveThreadFill(private val rt: LiveGoatCoreClientRuntime, rules: 
     /** Threads the answers left out, by computer and thread. Nobody knows yet whether they still exist. */
     private val kept = HashMap<String, HashMap<String, Kept>>()
 
+    /** The pages that are on their way. One that is not here any more was asked for before a reset or on an old connection. */
+    private val asked = HashMap<Long, RustFillGroupId>()
+
+    /** What the groups that were read to their end hold. */
+    private val filled = HashMap<RustFillGroupId, Set<String>>()
+
+    /** The groups that are only counted, of the machines that could not name all of theirs. */
+    private var counted = emptyMap<String, Set<String>>()
+
     private val _state = MutableStateFlow(MainListFill())
     val state: StateFlow<MainListFill> = _state
 
@@ -57,7 +68,7 @@ internal class LiveThreadFill(private val rt: LiveGoatCoreClientRuntime, rules: 
     /** The first answer of this connection is on screen. */
     fun start(environmentId: String) {
         val socketId = rt.attachedSockets[environmentId]?.socketId ?: return
-        synchronized(lock) { if (shown.put(environmentId, socketId) != socketId) planner.restartHost(environmentId) }
+        synchronized(lock) { if (shown.put(environmentId, socketId) != socketId) restart(environmentId) }
         refresh()
     }
 
@@ -65,7 +76,7 @@ internal class LiveThreadFill(private val rt: LiveGoatCoreClientRuntime, rules: 
     fun stop(environmentId: String) {
         synchronized(lock) {
             if (shown.remove(environmentId) == null) return
-            planner.restartHost(environmentId)
+            restart(environmentId)
         }
         refresh()
     }
@@ -77,8 +88,15 @@ internal class LiveThreadFill(private val rt: LiveGoatCoreClientRuntime, rules: 
 
     /** The computer dropped the cards of one machine, or all of them. */
     fun reset(environmentId: String, nodeId: String?) {
-        synchronized(lock) { if (nodeId == null) planner.restartHost(environmentId) else planner.restartMachine(environmentId, nodeId) }
+        synchronized(lock) { restart(environmentId, nodeId) }
         refresh()
+    }
+
+    private fun restart(environmentId: String, nodeId: String? = null) {
+        fun isMeant(id: RustFillGroupId) = id.hostId == environmentId && (nodeId == null || id.nodeId == nodeId)
+        if (nodeId == null) planner.restartHost(environmentId) else planner.restartMachine(environmentId, nodeId)
+        asked.values.removeAll(::isMeant)
+        filled.keys.removeAll(::isMeant)
     }
 
     fun loadMore(only: List<RustFillGroupId>) = change { planner.loadMore(only) }
@@ -94,6 +112,7 @@ internal class LiveThreadFill(private val rt: LiveGoatCoreClientRuntime, rules: 
             val complete = HashSet<String>()
             val topLevel = HashSet<String>()
             val named = HashSet<String>()
+            val onlyCounted = HashMap<String, Set<String>>()
             // A machine's own report goes before what another computer says of it, and one that can be asked before one that cannot.
             for (isAway in listOf(false, true)) for (isLinked in listOf(false, true)) for (host in hosts) {
                 if (host.isAway != isAway) continue
@@ -104,6 +123,7 @@ internal class LiveThreadFill(private val rt: LiveGoatCoreClientRuntime, rules: 
                     if (named.add(machineId)) {
                         if (machine.hasEveryGroup) complete += machineId
                         if (machine.hasAllTopLevel) topLevel += machineId
+                        if (!machine.hasEveryGroup) onlyCounted[machineId] = host.countedGroups(machine.nodeId)
                     }
                     for (group in machine.groups) {
                         if (group.kind == RustMainGroupKind.BOT && !withBots) continue
@@ -114,6 +134,7 @@ internal class LiveThreadFill(private val rt: LiveGoatCoreClientRuntime, rules: 
             }
             groups = found
             reported = named
+            counted = onlyCounted
             val hasEveryRow = complete.containsAll(reported) && rt.allHostsProvider().all { it.environmentId in reported || sendsWholeList(it.environmentId) } &&
                 rt.frames.fleetState.allMachines().none { it.isOnline && !it.isLocalHub && isUnreported(it, reported, nodes) }
             planner.setGroups(
@@ -122,7 +143,8 @@ internal class LiveThreadFill(private val rt: LiveGoatCoreClientRuntime, rules: 
             )
             reports = MainListFill(isActive = reported.isNotEmpty(), completeMachineIds = complete, topLevelMachineIds = topLevel)
             kept.flatMap { (environmentId, threads) ->
-                val left = threads.filter { (_, thread) -> !mayHold(environmentId, thread.machineId, thread.groupKey) }.keys
+                // A machine that starts over names its groups in a moment.
+                val left = threads.filter { (_, thread) -> thread.machineId in reported && !mayHold(environmentId, thread.machineId, thread.groupKey) }.keys.toList()
                 threads.keys.removeAll(left)
                 left.map { environmentId to it }
             }
@@ -143,13 +165,16 @@ internal class LiveThreadFill(private val rt: LiveGoatCoreClientRuntime, rules: 
     /** Whether a thread of this group can still be in the list of this computer. A group that is not named may only be cut off. */
     private fun mayHold(environmentId: String, machineId: String, groupKey: String): Boolean {
         if (groups.any { it.id.hostId == environmentId && it.machineId == machineId && it.id.groupKey == groupKey }) return true
-        return (groupKey == "other" || groupKey.startsWith("project:")) && machineId in reported && machineId !in reports.topLevelMachineIds
+        if (machineId !in reported) return false
+        if (groupKey == "other" || groupKey.startsWith("project:")) return machineId !in reports.topLevelMachineIds
+        // Threads under a coordinator have rows only when it is gone, and the row that says so may be among those cut off.
+        return groupKey.startsWith("thread:") && counted[machineId]?.contains(groupKey) == false
     }
 
     private inline fun change(act: () -> Unit) {
         val reads = synchronized(lock) {
             act()
-            val reads = planner.nextReads()
+            val reads = planner.nextReads().onEach { asked[it.token] = it.id }
             val states = planner.groupStates()
             _state.value = reports.copy(status = planner.status(), groups = groups.mapNotNull { group -> states[group.id]?.let { group.copy(state = it) } })
             reads
@@ -164,6 +189,7 @@ internal class LiveThreadFill(private val rt: LiveGoatCoreClientRuntime, rules: 
                 rt.sendFireAndForgetFrame(environmentId, JSONObject().put("type", "unsubscribe").put("subId", subId))
             }
         }
+        if (synchronized(lock) { asked.remove(read.token) } == null) return
         val page = (answer as? CoreValueResult.Success)?.value
         if (page?.page == null) {
             change { planner.failRead(read.token) }
@@ -175,25 +201,40 @@ internal class LiveThreadFill(private val rt: LiveGoatCoreClientRuntime, rules: 
             val owner = LiveGoatCoreClientProjections.canonicalizeMachineNodeId(node, nodes) ?: environmentId
             HostScopedThreadId.format(owner, card.optNonNullString("id").trim())
         }
-        synchronized(lock) { kept[environmentId]?.keys?.removeAll(cards.keys) }
+        synchronized(lock) { kept.values.forEach { it.keys.removeAll(cards.keys) } }
         val known = rt.frames.cardsStore.heldCards(environmentId)
         // A page of a linked machine can be older than what the computer sent since.
         rt.frames.cardsStore.upsertCards(environmentId, cards.filter { (id, card) -> hasRow(card) && (known[id]?.cardSequence ?: 0L) <= card.optLong("appliedSeq", 0L) }.values.toList())
         val oldest = page.cards.mapNotNull { LiveGoatCoreClientProjections.parseRfc3339Ms(it.optNonNullString("updatedAt")) }.minOrNull()
-        var filled: RustFilledGroup? = null
-        change { filled = planner.finishRead(read.token, cards.keys.toList(), page.page.optNullableString("before"), oldest) }
-        filled?.let(::dropMissing)
+        var whole: RustFilledGroup? = null
+        change {
+            whole = planner.finishRead(read.token, cards.keys.toList(), page.page.optNullableString("before"), oldest)
+                ?.also { filled[it.id] = it.threadIds.toHashSet() }
+        }
+        whole?.let { dropMissing(it.id) }
     }
 
-    /** What its group no longer holds is gone, unless a computer has sent it since. */
-    private fun dropMissing(group: RustFilledGroup) {
-        val environmentId = group.id.hostId
-        val gone = synchronized(lock) {
-            val machineId = groups.firstOrNull { it.id == group.id }?.machineId ?: return
-            val threads = kept[environmentId] ?: return
-            threads.filterValues { it.machineId == machineId && it.groupKey == group.id.groupKey }.keys.toList().also { threads.keys.removeAll(it.toSet()) }
+    /**
+     * What a group no longer holds is gone, unless a computer has sent it since. A thread that changed while the pages were read is on none of
+     * them, and its card can come a moment after the last one. A machine that is paired and also linked is read once, for both.
+     */
+    private fun dropMissing(id: RustFillGroupId) {
+        val missing = synchronized(lock) {
+            val machineId = groups.firstOrNull { it.id == id }?.machineId ?: return
+            val held = filled[id] ?: return
+            kept.flatMap { (environmentId, threads) ->
+                threads.filter { (thread, kept) -> thread !in held && kept.machineId == machineId && kept.groupKey == id.groupKey }.map { Triple(environmentId, it.key, it.value) }
+            }
         }
-        drop(environmentId, gone)
+        if (missing.isEmpty()) return
+        rt.scope.launch {
+            delay(LATE_CHANGE_MS)
+            val gone = synchronized(lock) {
+                if (id !in filled) return@launch
+                missing.filter { (environmentId, thread, was) -> kept[environmentId]?.let { it[thread] === was && it.remove(thread) != null } == true }
+            }
+            for ((environmentId, threads) in gone.groupBy({ it.first }, { it.second })) drop(environmentId, threads)
+        }
     }
 
     private fun drop(environmentId: String, threads: List<String>) = rt.frames.dropCards(
@@ -212,8 +253,10 @@ internal class LiveThreadFill(private val rt: LiveGoatCoreClientRuntime, rules: 
             threads.filter { (_, thread) -> mayHold(environmentId, thread.environmentId, thread.groupKey) }
                 .onEach { (id, thread) -> kept.getOrPut(environmentId) { HashMap() }[id] = Kept(thread.environmentId, thread.groupKey) }.keys
         }
+        // Another computer may have read the group already.
+        for (id in synchronized(lock) { filled.keys.filter { it.hostId != environmentId } }) dropMissing(id)
         if (keep.isNotEmpty()) rt.frames.cardsStore.changeLocally(
-            keep, { it.copy(isRunning = false, needsAttention = false, activeRunStartedAtMs = null, workingDurationLabel = null, threadStatus = it.threadStatus?.idle()) },
+            keep, { it.atRest() },
         ) { it.copy(status = it.status.idle(), hasActiveRun = false, isBusyOnHost = false, isWorkingShelfCandidate = false, workingDurationLabel = null) }
         return keep
     }
@@ -226,7 +269,8 @@ internal class LiveThreadFill(private val rt: LiveGoatCoreClientRuntime, rules: 
     private companion object {
         const val PAGE_TIMEOUT_MS = 20_000L
 
-        fun ThreadListStatus.idle() = if (this == ThreadListStatus.FAILED || this == ThreadListStatus.LIMITED) this else ThreadListStatus.READY
+        /** A computer sends changed cards at most this much later. */
+        const val LATE_CHANGE_MS = 1_000L
 
         /** Subagents, side chats and delegated tasks have no row, also when their launcher is gone. */
         fun hasRow(card: JSONObject): Boolean {
@@ -236,3 +280,9 @@ internal class LiveThreadFill(private val rt: LiveGoatCoreClientRuntime, rules: 
         }
     }
 }
+
+private fun ThreadListStatus.idle() = if (this == ThreadListStatus.FAILED || this == ThreadListStatus.LIMITED) this else ThreadListStatus.READY
+
+/** A thread that its computer did not name among the active ones. */
+internal fun ThreadSummary.atRest() =
+    copy(isRunning = false, needsAttention = false, activeRunStartedAtMs = null, workingDurationLabel = null, threadStatus = threadStatus?.idle())

@@ -3,6 +3,8 @@ package si.goat.mobile.core.persistence
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,7 +41,7 @@ import si.goat.mobile.features.threads.ThreadsTerminalClient
  * lightweight L1 [HotShellDiskSnapshot] onto a single shared hot [workspace] [StateFlow] while
  * `.so` / Keystore / SQLite live client hydration and initial socket connect are in flight, then
  * latches permanently onto live data once authoritative live threads or a connected/auth-expired
- * host state arrives.
+ * host state arrives. The saved threads then leave computer by computer ([SavedThreadsHandover]).
  *
  * Fail-closed guarantee (`AND-P0-2`): if [cutoverState] enters [CutoverMigrationState.Failed] or
  * [CutoverMigrationState.Incomplete], the overlay yields immediately to [gated] so retryable
@@ -50,7 +52,7 @@ internal class HotShellOverlayGoatCoreClient(
     private val cutoverState: StateFlow<CutoverMigrationState>,
     private val hotShellWorkspace: StateFlow<WorkspaceSnapshot?>,
     scope: CoroutineScope,
-    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val onClearHotShell: () -> Unit = {},
 ) : GoatCoreClient by gated,
     GoatCoreClientWrapper,
@@ -77,6 +79,8 @@ internal class HotShellOverlayGoatCoreClient(
 
     private val mergeLock = Any()
     private var liveAuthoritativeLatched = false
+    private val handover = SavedThreadsHandover()
+    private var handoverEnd: Pair<Set<String>, Job>? = null
 
     private val _workspace = MutableStateFlow(
         computeMergedLocked(gated.workspace.value, hotShellWorkspace.value, cutoverState.value),
@@ -88,14 +92,25 @@ internal class HotShellOverlayGoatCoreClient(
         // Single serialized producer feeding `_workspace` so all UI/VM collectors observe one
         // consistent stream with zero cold-collector latch races.
         scope.launch(dispatcher) {
-            combine(gated.workspace, hotShellWorkspace, cutoverState) { live, cached, cutover ->
-                Triple(live, cached, cutover)
-            }.collect { (live, cached, cutover) ->
-                val merged = synchronized(mergeLock) {
-                    computeMergedLocked(live, cached, cutover)
-                }
-                _workspace.value = merged
+            combine(gated.workspace, hotShellWorkspace, cutoverState, gated.mainListFill) { live, _, _, fill -> live to fill }.collect { (live, fill) ->
+                publish()
+                endHandover(scope, synchronized(mergeLock) { handover.finished(live, fill) })
             }
+        }
+    }
+
+    private fun publish() = synchronized(mergeLock) {
+        _workspace.value = computeMergedLocked(gated.workspace.value, hotShellWorkspace.value, cutoverState.value)
+    }
+
+    /** The last threads of a computer reach the list a moment after they were read. */
+    private fun endHandover(scope: CoroutineScope, machineIds: Set<String>) {
+        if (handoverEnd?.first == machineIds) return
+        handoverEnd?.second?.cancel()
+        handoverEnd = if (machineIds.isEmpty()) null else machineIds to scope.launch(dispatcher) {
+            delay(HANDOVER_END_MS)
+            synchronized(mergeLock) { handover.finish(machineIds) }
+            publish()
         }
     }
 
@@ -108,7 +123,7 @@ internal class HotShellOverlayGoatCoreClient(
         if (cutover is CutoverMigrationState.Failed || cutover is CutoverMigrationState.Incomplete) {
             return live
         }
-        if (liveAuthoritativeLatched) return live
+        if (liveAuthoritativeLatched) return handover.merge(live, cached, gated.mainListFill.value)
 
         // Only latch once live emits real threads or reaches Connected/AuthExpired.
         // LiveGoatCoreClient starts as Disconnected with 0 threads before startStartupDialing() runs,
@@ -121,7 +136,7 @@ internal class HotShellOverlayGoatCoreClient(
             )
         if (isLiveAuthoritative) {
             liveAuthoritativeLatched = true
-            return live
+            return handover.merge(live, cached, gated.mainListFill.value)
         }
         if (cached == null) return live
         if (!cutover.allowsClientStartup || live.connectionState is CoreConnectionState.Unbound) {
@@ -136,6 +151,7 @@ internal class HotShellOverlayGoatCoreClient(
     }
 
     override suspend fun clearVolatileCache(): CoreActionResult {
+        synchronized(mergeLock) { handover.forget() }
         onClearHotShell()
         return gated.clearVolatileCache()
     }
@@ -148,4 +164,9 @@ internal class HotShellOverlayGoatCoreClient(
 
     override suspend fun setThreadPersistenceEnabled(threadId: String, enabled: Boolean) =
         gated.setThreadPersistenceEnabled(threadId, enabled)
+
+    private companion object {
+        /** Longer than the list waits before it shows new cards. */
+        const val HANDOVER_END_MS = 1_500L
+    }
 }

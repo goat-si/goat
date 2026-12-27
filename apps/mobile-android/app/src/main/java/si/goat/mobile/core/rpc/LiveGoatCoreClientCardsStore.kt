@@ -223,11 +223,7 @@ internal class LiveGoatCoreClientCardsStore(
         updatedAtMs: Long = clockMs(),
     ): RustShellCardV3Record? = MobileWireFfi.remoteCatalogSynthesizeShellCard(hydrated, updatedAtMs)
 
-    private fun buildMachineNamesJson(): String? {
-        val hosts = workspaceFlow.value.hosts
-        if (hosts.isEmpty()) return null
-        return JSONObject().apply { hosts.forEach { if (it.id.isNotBlank() && it.name.isNotBlank()) put(it.id, it.name) } }.toString()
-    }
+    private fun buildMachineNamesJson(): String? = LiveGoatCoreClientCardsPolicy.machineNamesJson(workspaceFlow.value.hosts)
 
     private fun clearRawBaselineLocked(environmentId: String) {
         rawCardsByEnv.remove(environmentId)
@@ -436,7 +432,8 @@ internal class LiveGoatCoreClientCardsStore(
         onFleetUpdated()
     }
 
-    fun handleCardsReset(environmentId: String, root: JSONObject) {
+    /** [keepsRows]: the cards stay until the computer has said again which ones it has. */
+    fun handleCardsReset(environmentId: String, root: JSONObject, keepsRows: Boolean = false) {
         val remoteNodeId = root.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim()
         val canonicalRemoteId = if (remoteNodeId.isNotEmpty()) {
             LiveGoatCoreClientProjections.canonicalizeMachineNodeId(remoteNodeId, localNodeIdMapProvider()) ?: remoteNodeId
@@ -445,8 +442,8 @@ internal class LiveGoatCoreClientCardsStore(
             authoritativeCardEnvs.add(environmentId)
             if (remoteNodeId.isEmpty()) {
                 resettingCardEnvs.add(environmentId); partialCardEnvs.remove(environmentId); baselineOverflowEnvs.remove(environmentId)
-                evictEnvCardStorageLocked(environmentId)
-            } else {
+                if (!keepsRows) evictEnvCardStorageLocked(environmentId)
+            } else if (!keepsRows) {
                 val removedKeys = HashSet<String>()
                 cardsByEnv[environmentId]?.entries?.removeAll { (key, card) ->
                     (card.environmentId == canonicalRemoteId || card.environmentId == remoteNodeId).also { if (it) removedKeys.add(key) }
@@ -555,10 +552,13 @@ internal class LiveGoatCoreClientCardsStore(
     fun removeCard(transportEnvironmentId: String, cardEnvironmentId: String, rawThreadId: String) {
         val scopedId = HostScopedThreadId.format(cardEnvironmentId, rawThreadId)
         val removed = synchronized(cardsLock) {
-            val r1 = cardsByEnv[transportEnvironmentId]?.remove(scopedId) != null
-            val r2 = metadataByEnv[transportEnvironmentId]?.remove(scopedId) != null
-            rawCardsByEnv[transportEnvironmentId]?.remove(scopedId)?.let { prev ->
-                rawCardBytesByEnv[transportEnvironmentId] = ((rawCardBytesByEnv[transportEnvironmentId] ?: 0) - LiveGoatCoreClientCardsPolicy.utf8ByteLength(prev)).coerceAtLeast(0)
+            var r1 = false; var r2 = false // Its own computer knows best. One that is linked to it can still hold a copy.
+            for (holder in if (cardEnvironmentId == transportEnvironmentId) cardsByEnv.keys.toSet() else setOf(transportEnvironmentId)) {
+                r1 = cardsByEnv[holder]?.remove(scopedId) != null || r1
+                r2 = metadataByEnv[holder]?.remove(scopedId) != null || r2
+                rawCardsByEnv[holder]?.remove(scopedId)?.let { prev ->
+                    rawCardBytesByEnv[holder] = ((rawCardBytesByEnv[holder] ?: 0) - LiveGoatCoreClientCardsPolicy.utf8ByteLength(prev)).coerceAtLeast(0)
+                }
             }
             if (cardsByEnv.values.none { it.containsKey(scopedId) }) {
                 cardProjectIdByScopedId.remove(scopedId); threadModels.remove(scopedId)

@@ -23,6 +23,7 @@ import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClientCardsPolicy
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
+import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.launched.ExternalJobRef
 import java.io.File
@@ -127,7 +128,7 @@ internal data class HotShellCardRecord(
         if (childrenFailed > 0) put("childrenFailed", childrenFailed)
         threadStatus?.let { put("threadStatus", it) }
         if (isSettled) put("isSettled", true)
-        if (restsWhenIdle) put("restsWhenIdle", true)
+        put("restsWhenIdle", restsWhenIdle)
         snoozedUntilEpochMs?.let { put("snoozedUntilEpochMs", it) }
         providerId?.let { put("providerId", it) }
         pullRequestState?.let { put("pullRequestState", it) }
@@ -202,7 +203,7 @@ internal data class HotShellCardRecord(
                 childrenFailed = obj.optInt("childrenFailed", 0).coerceAtLeast(0),
                 threadStatus = obj.optString("threadStatus", "").takeIf { it.isNotBlank() && !obj.isNull("threadStatus") },
                 isSettled = obj.optBoolean("isSettled", false),
-                restsWhenIdle = obj.optBoolean("restsWhenIdle", false),
+                restsWhenIdle = obj.optBoolean("restsWhenIdle", true),
                 snoozedUntilEpochMs = obj.optLong("snoozedUntilEpochMs", 0L).takeIf { it > 0L },
                 providerId = obj.optString("providerId", "").takeIf { it.isNotBlank() && !obj.isNull("providerId") },
                 pullRequestState = obj.optString("pullRequestState", "").takeIf { it.isNotBlank() && !obj.isNull("pullRequestState") },
@@ -546,7 +547,9 @@ internal class HotShellColdStartCoordinator(
             collectorJob?.cancel()
             collectorJob = scope.launch(dispatcher) {
                 client.workspace.collect { ws ->
-                    onLiveWorkspaceSnapshot(ws, scope, dispatcher)
+                    // Half a list would replace the whole one that is saved.
+                    val isPartial = ws.awaitsThreads || (client as? ThreadsListClient)?.mainListFill?.value?.status?.isLoading == true
+                    if (!isPartial) onLiveWorkspaceSnapshot(ws, scope, dispatcher)
                 }
             }
         }

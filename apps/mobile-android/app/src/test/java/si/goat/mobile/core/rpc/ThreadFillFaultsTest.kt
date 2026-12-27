@@ -1,0 +1,235 @@
+package si.goat.mobile.core.rpc
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runTest
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import si.goat.mobile.Beta26Computer.Companion.ENV
+import si.goat.mobile.Beta26Computer.Companion.MINI
+import si.goat.mobile.ZeroIdleHost
+import si.goat.mobile.ZeroIdleHost.Companion.MACMINI
+import si.goat.mobile.core.persistence.HotShellOverlayGoatCoreClient
+import si.goat.mobile.app.CutoverMigrationState
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.core.transport.PenChannel
+
+/** What may not happen to a list while its computer is read in the background: threads that vanish, stay for ever, or a wait without end. */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class ThreadFillFaultsTest {
+    private val ZeroIdleHost.titles get() = computer.client.workspace.value.threads.map { it.title }.toSet()
+
+    private fun TestScope.host(isMacminiPaired: Boolean = false, fill: ZeroIdleHost.() -> Unit) = ZeroIdleHost(this, isMacminiPaired).apply(fill)
+
+    /** Every state of the list from now on. */
+    private fun TestScope.watch(host: ZeroIdleHost) = ArrayList<Set<String>>().also { states ->
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { host.computer.client.workspace.collect { states += host.titles } }
+    }
+
+    private fun all(count: Int) = List(count) { "t$it" }.toSet()
+
+    @Test
+    fun theFirstPageOfAGroupStaysWhenTheSecondOneFailedAndIsAskedAgain() = runTest(UnconfinedTestDispatcher()) {
+        val host = host { repeat(150) { thread("t$it", minute = it) } }
+        host.answer()
+        host.disconnect()
+        host.reconnect()
+        host.refusesPage = { !it.isNull("before") }
+        host.answer()
+        assertTrue(host.fill.status.hasFailed)
+        assertEquals(all(150), host.titles)
+        host.refusesPage = { false }
+        host.runtime.threadFill.retry()
+        host.serve()
+        assertTrue(host.fill.status.isComplete)
+        assertEquals(all(150), host.titles)
+    }
+
+    @Test
+    fun theLastThreadOfAProjectThatWasDeletedMeanwhileLeaves() = runTest(UnconfinedTestDispatcher()) {
+        val host = host { thread("only", project = "p1"); thread("other", project = "p2") }
+        host.answer()
+        host.disconnect()
+        host.cards.getValue(null).remove("only")
+        host.reconnect()
+        host.answer()
+        assertEquals(setOf("other"), host.titles)
+        assertTrue(host.fill.status.isComplete)
+    }
+
+    @Test
+    fun aThreadThatChangesBetweenTwoPagesOfItsGroupStays() = runTest(UnconfinedTestDispatcher()) {
+        for (isLate in listOf(false, true)) {
+            val host = host { repeat(150) { thread("t$it", minute = it) } }
+            host.answer()
+            host.disconnect()
+            host.reconnect()
+            val states = watch(host)
+            host.beforePage = { page ->
+                if (!page.isNull("before")) {
+                    val card = host.cards.getValue(null).getValue("t0").put("updatedAt", "2026-12-26T00:00:00Z").put("appliedSeq", 9_000)
+                    if (isLate) backgroundScope.launch { delay(500); host.send(listOf(card)) } else host.send(listOf(card))
+                }
+            }
+            host.answer()
+            assertTrue("late=$isLate", states.all { "t0" in it })
+            assertEquals(all(150), host.titles)
+            host.disconnect()
+        }
+    }
+
+    @Test
+    fun aLostConnectionEndsTheLoading() = runTest(UnconfinedTestDispatcher()) {
+        val host = host { repeat(150) { thread("t$it", minute = it) } }
+        host.isSilent = true
+        host.answer()
+        assertTrue(host.fill.status.isLoading)
+        host.disconnect()
+        assertFalse(host.fill.status.isLoading)
+        assertFalse(host.fill.scope().isLoading)
+        advanceTimeBy(30_000)
+        assertFalse("and nothing failed either", host.fill.status.isLoading || host.fill.status.hasFailed)
+    }
+
+    @Test
+    fun aThreadDeletedOnAComputerThatIsPairedAndLinkedLeavesBothTimes() = runTest(UnconfinedTestDispatcher()) {
+        for (isHubFirst in listOf(true, false)) {
+            val host = host(isMacminiPaired = true) {
+                thread("here")
+                repeat(3) { thread("t$it", node = MACMINI, minute = it) }
+            }
+            host.connectMacmini()
+            host.answer()
+            host.answer(MINI)
+            assertEquals(all(3) + "here", host.titles)
+            host.disconnect()
+            host.disconnect(MINI)
+            host.cards.getValue(MACMINI).remove("t1")
+            host.reconnect()
+            host.reconnect(MINI)
+            for (env in if (isHubFirst) listOf(ENV, MINI) else listOf(MINI, ENV)) host.answer(env)
+            assertEquals("hub first=$isHubFirst", setOf("here", "t0", "t2"), host.titles)
+            host.cards.getValue(MACMINI).remove("t2")
+            host.computer.emit(JSONObject().put("type", "card_removed").put("subId", host.subId(MINI)).put("threadId", "t2").put("cardSeq", 99), MINI)
+            advanceTimeBy(2_000)
+            assertEquals("its own word counts for the linked copy too", setOf("here", "t0"), host.titles)
+            host.disconnect()
+            host.disconnect(MINI)
+        }
+    }
+
+    @Test
+    fun theSavedListStaysUntilTheComputerWasRead() = runTest(UnconfinedTestDispatcher()) {
+        val before = host { repeat(30) { thread("t$it", minute = it) }; thread("busy", minute = 90) { put("status", "running") } }
+        before.answer()
+        val saved = MutableStateFlow(before.computer.client.workspace.value)
+        assertEquals(31, saved.value.threads.size)
+        before.disconnect()
+
+        val host = host { repeat(30) { if (it != 7) thread("t$it", minute = it) }; thread("busy", minute = 90) }
+        val client = host.computer.client
+        host.disconnect()
+        host.reconnect()
+        val cutover = MutableStateFlow<CutoverMigrationState>(CutoverMigrationState.NoLegacyData)
+        val app = HotShellOverlayGoatCoreClient(
+            gated = CutoverGatedGoatCoreClient(
+                PenChannel.DEV, cutoverState = cutover, underlyingProvider = { client }, scope = backgroundScope, ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            ),
+            cutoverState = cutover, hotShellWorkspace = saved, scope = backgroundScope, dispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+        val sizes = ArrayList<Int>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { app.workspace.collect { sizes += it.threads.size } }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { app.loadPaletteProjects() }
+        testScheduler.runCurrent()
+        assertTrue(app.workspace.value.connectionState is CoreConnectionState.Connected)
+        assertEquals("connected, and nothing has come yet", 31, app.workspace.value.threads.size)
+        host.isSilent = true
+        host.answer()
+        assertEquals("only the active threads have come", 31, app.workspace.value.threads.size)
+        assertFalse("what the answer does not name has ended", app.workspace.value.threads.single { it.title == "busy" }.isRunning)
+        host.isSilent = false
+        host.serve()
+        assertEquals(all(30) - "t7" + "busy", app.workspace.value.threads.map { it.title }.toSet())
+        assertTrue("the list never got shorter than it is", sizes.all { it >= 30 })
+        host.computer.emit(JSONObject().put("type", "card_removed").put("subId", host.subId()).put("threadId", "t3").put("cardSeq", 99))
+        advanceTimeBy(2_000)
+        assertFalse("a thread that left does not come back", app.workspace.value.threads.any { it.title == "t3" })
+    }
+
+    @Test
+    fun aComputerThatStartsOverKeepsItsRowsUntilTheyWereReadAgain() = runTest(UnconfinedTestDispatcher()) {
+        for (node in listOf(MACMINI, null)) {
+            val host = host { repeat(5) { thread("t$it", node = node) }; if (node != null) thread("here") }
+            host.answer()
+            val states = watch(host)
+            host.cards.getValue(node).remove("t4")
+            host.startOver(node)
+            assertTrue("node=$node", states.all { it.containsAll(all(4)) })
+            assertFalse("t4" in host.titles)
+            assertTrue(host.fill.status.isComplete)
+            host.disconnect()
+        }
+    }
+
+    @Test
+    fun aMachineThatLeftTakesItsRowsWithIt() = runTest(UnconfinedTestDispatcher()) {
+        val host = host { thread("here"); thread("there", node = MACMINI) }
+        host.answer()
+        host.cards.remove(MACMINI)
+        host.computer.emit(
+            JSONObject().put("type", "cards_reset").put("subId", host.subId()).put("reason", "thread_missing")
+                .put("machine", JSONObject().put("nodeId", MACMINI).put("name", "macmini")),
+        )
+        advanceTimeBy(2_000)
+        assertEquals(setOf("here"), host.titles)
+    }
+
+    @Test
+    fun aThreadWhoseGroupTheComputerCouldNotNameIsNotTakenAsDeleted() = runTest(UnconfinedTestDispatcher()) {
+        fun JSONObject.under(owner: String) = put("launchedBy", JSONObject().put("threadId", owner).put("kind", "launch").put("via", "launch"))
+        val host = host {
+            thread("lead")
+            thread("orphan") { under("gone") }
+            thread("child") { under("lead") }
+        }
+        host.answer()
+        host.send(listOf(host.cards.getValue(null).getValue("child")))
+        assertEquals(setOf("lead", "orphan", "child"), host.titles)
+        host.disconnect()
+        host.unnamed[null] = 100
+        host.cutOff += "thread:gone"
+        host.reconnect()
+        host.answer()
+        assertEquals("the group of a coordinator that is there is only counted", setOf("lead", "orphan"), host.titles)
+        assertFalse(host.fill.status.isComplete)
+    }
+
+    @Test
+    fun anAnswerFromBeforeAResetChangesNothing() = runTest(UnconfinedTestDispatcher()) {
+        val host = host { thread("t0") }
+        host.isSilent = true
+        host.answer()
+        val old = host.pageFrames().last().getString("subId")
+        host.startOver(null)
+        val ghost = JSONObject(host.cards.getValue(null).getValue("t0").toString()).put("id", "ghost").put("title", "ghost")
+        host.computer.emit(JSONObject().put("type", "cards_changed").put("subId", old).put("cards", JSONArray().put(ghost)))
+        host.computer.emit(JSONObject().put("type", "card_page").put("subId", old).put("pages", JSONArray().put(JSONObject().put("before", JSONObject.NULL))))
+        advanceTimeBy(500)
+        assertFalse("ghost" in host.titles)
+        assertTrue("the new read still waits", host.fill.status.isLoading)
+    }
+}

@@ -147,6 +147,27 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
     fun noteReset(environmentId: String, frame: JSONObject) =
         rt.threadFill.reset(environmentId, frame.optJSONObject("machine")?.optNullableString("nodeId"))
 
+    /**
+     * Whether the threads of a computer or machine that starts over stay on screen until they were read again: it counts its groups, and
+     * [leftOut] then says which of them are gone. A machine that left takes its threads along.
+     */
+    fun keepsRowsOver(environmentId: String, reset: JSONObject): Boolean {
+        val current = rt.rpcCoordinator.subscriptionIdForScope(environmentId, "ws:cards:$environmentId")
+        if (!sendsOnlyActive(environmentId) || current == null || reset.optNonNullString("subId") != current) return false
+        if (reset.optNonNullString("reason") !in STARTS_OVER) return false
+        val nodes = rt.frames.localNodeIdToEnvironmentIdSnapshot()
+        val node = reset.optJSONObject("machine")?.optNullableString("nodeId")
+        synchronized(answers) {
+            val answer = answers[environmentId] ?: return false
+            if (node == null) answers[environmentId] = Answer() else {
+                val machineId = LiveGoatCoreClientProjections.canonicalizeMachineNodeId(node, nodes) ?: node
+                answer.complete -= machineId
+                answer.ids.removeAll { HostScopedThreadId.parse(it, environmentId).environmentId == machineId }
+            }
+        }
+        return true
+    }
+
     /** The whole list of this computer is on the screen, or nobody waits for it any more. */
     fun noteAnswer(environmentId: String) = publishUnanswered { remove(environmentId) }
 
@@ -270,6 +291,7 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
         /** As long as the host gives its own hello (MESH_HELLO_WAIT_SECS). */
         const val HELLO_WAIT_MS = 10_000L
         private const val ROSTER_WAIT_MS = 45_000L
+        private val STARTS_OVER = setOf("epoch_changed", "too_far_behind")
         private val CARDS_SUBSCRIPTION_FRAMES = setOf(
             "cards_reset", "card_changed", "cards_changed", "card_removed", "card_page", "cards_caught_up", "group_rollups", "bot_changed", "bot_removed",
             "error",

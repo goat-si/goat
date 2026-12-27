@@ -16,6 +16,9 @@ import java.util.TreeMap
  * and 100-machine Home-only / `push/1` sync policy helpers backing [LiveGoatCoreClientCardsStore].
  */
 internal object LiveGoatCoreClientCardsPolicy {
+    fun machineNamesJson(hosts: List<si.goat.mobile.core.auth.HostConnectionSummary>): String? = if (hosts.isEmpty()) null else
+        JSONObject().apply { hosts.forEach { if (it.id.isNotBlank() && it.name.isNotBlank()) put(it.id, it.name) } }.toString()
+
     const val CAPABILITY_PUSH_V1: String = "push/1"
     const val DEFAULT_PUSH_COALESCE_MS: Int = 300
     const val MIN_PUSH_COALESCE_MS: Int = 100

@@ -39,6 +39,8 @@ internal class ThreadsViewChoices(
     val byProject: Boolean = false,
     /** Null while this app cannot list threads by project. */
     val onByProject: ((Boolean) -> Unit)? = null,
+    /** False until the saved choices were read. */
+    val isReady: Boolean = true,
 )
 
 /** The button at the end of the filters that opens the choices. */
@@ -67,7 +69,7 @@ internal fun ThreadsViewMenuItems(choices: ThreadsViewChoices, onPicked: () -> U
     choices.onByProject?.let { onByProject ->
         MenuTitle(stringResource(R.string.threads_group_by))
         for ((byProject, title) in listOf(false to R.string.threads_group_default, true to R.string.threads_group_project)) {
-            MenuChoice(stringResource(title), isChosen = choices.byProject == byProject) {
+            MenuChoice(stringResource(title), isChosen = choices.byProject == byProject, choices.isReady) {
                 onPicked()
                 onByProject(byProject)
             }
@@ -76,7 +78,7 @@ internal fun ThreadsViewMenuItems(choices: ThreadsViewChoices, onPicked: () -> U
     }
     MenuTitle(stringResource(R.string.threads_sort_by))
     for ((order, title) in listOf(RustThreadOrder.LAST_ACTIVITY to R.string.threads_sort_activity, RustThreadOrder.CREATED to R.string.threads_sort_created)) {
-        MenuChoice(stringResource(title), isChosen = choices.order == order) {
+        MenuChoice(stringResource(title), isChosen = choices.order == order, choices.isReady) {
             onPicked()
             choices.onOrder(order)
         }
@@ -90,12 +92,13 @@ private fun MenuTitle(text: String) = Text(
 )
 
 @Composable
-private fun MenuChoice(text: String, isChosen: Boolean, onClick: () -> Unit) {
+private fun MenuChoice(text: String, isChosen: Boolean, isEnabled: Boolean, onClick: () -> Unit) {
     val colors = GoatTheme.colors
     DropdownMenuItem(
         text = { Text(text, color = colors.foreground) },
         trailingIcon = if (isChosen) { { Icon(Icons.Outlined.Check, contentDescription = null, tint = colors.foreground, modifier = Modifier.size(18.dp)) } } else null,
         onClick = onClick,
+        enabled = isEnabled,
         modifier = Modifier.semantics { selected = isChosen },
     )
 }

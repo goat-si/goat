@@ -414,6 +414,7 @@ fun ThreadsScreen(
 
             val viewChoices = ThreadsViewChoices(
                 state.threadOrder, activeViewModel::setThreadOrder, state.byProject, (activeViewModel::setByProject).takeIf { activeViewModel.canListByProject },
+                isReady = state.shelfPreferencesLoaded,
             )
             ThreadsFilterRow(
                 state = state,
