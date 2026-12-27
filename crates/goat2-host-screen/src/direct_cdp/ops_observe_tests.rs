@@ -283,6 +283,17 @@ async fn a_secret_is_recognised_across_the_edge_of_what_is_read() {
         assert_eq!(seen["truncated"] == true, count == 4096, "{request}");
         page.port.shutdown().await;
     }
+    // Nothing can be picked from what is only read to recognise a secret: its own edge has nothing behind it.
+    let rows = "<i>x</i>".repeat(4350);
+    let Some(page) = Page::open(&format!("{rows}{field}<div id=s>zebra</div><p>fish</p>")).await
+    else {
+        return;
+    };
+    assert!(page.query(json!({"text": "zebra"})).await.is_empty());
+    let scoped = page.op(json!({"op": "observe", "scope": "#s"})).await;
+    assert!(elements(&scoped).is_empty(), "{scoped}");
+    assert_eq!(scoped["truncated"], true);
+    page.port.shutdown().await;
 }
 
 /// The parts of an editor that cannot be edited are still what a secret editor holds.

@@ -192,11 +192,13 @@ async fn observe_value_filtered(
     let has_filters = filters.interactive_only || filters.viewport_only || filters.scope.is_some();
     // Everything is read a little past the default cap and redacted before anything is taken away: a secret split over
     // elements is only recognised while all of them are there. The filters, the query and the caller's limits come after.
-    let most = redact::lower_limits(None);
+    let most = redact::ObserveLimits {
+        max_text_chars: usize::MAX,
+        ..redact::lower_limits(None)
+    };
     let whole = redact::ObserveLimits {
         max_elements: most.max_elements + CONTEXT_ELEMENTS,
-        max_text_chars: usize::MAX,
-        ..most
+        ..most.clone()
     };
     let walk_cap = whole.max_elements;
     let mut kept = None;
@@ -298,6 +300,8 @@ async fn observe_value_filtered(
         secrets.sensitive_values.extend(seen);
     }
     let (mut observation, _) = redact::finalize_observation(&raw, &whole, &secrets);
+    // The extra elements go before anything can pick one of them: what follows the last of those was never read.
+    most.cut(&mut observation);
     if let Some(kept) = &kept {
         redact::ObserveLimits::retain(&mut observation, |el| {
             let id = el["backendNodeId"].as_u64();
