@@ -424,21 +424,18 @@ impl Host {
                 // All engines at once, within one budget; a group whose shutdown did not finish in
                 // time is killed (only those: a group that ended cleanly is never signalled again).
                 let mut set = tokio::task::JoinSet::new();
+                // Written beside the stops, apart from them: a slow store holds back no engine, and a
+                // group that ended is never taken for one that did not.
+                let mut notices = tokio::task::JoinSet::new();
                 let mut pending: HashMap<tokio::task::Id, Option<i32>> = HashMap::new();
                 for (id, (_, session)) in sessions {
                     let group = session.process_group_id();
-                    let host = self.clone();
-                    // The notice is written beside the stop, so a slow store holds back no engine.
-                    let task = set.spawn(async move {
-                        let line = goat2_host_kit::idle_reclaim::dropped_work_line(&*session);
-                        let line = line.filter(|_| !host.is_bot_conversation(&id));
-                        let told = async {
-                            if let Some(line) = line {
-                                let _ = host.append_async(&id, vec![line]).await;
-                            }
-                        };
-                        tokio::join!(session.shutdown(), told);
-                    });
+                    let line = goat2_host_kit::idle_reclaim::dropped_work_line(&*session);
+                    if let Some(line) = line.filter(|_| !self.is_bot_conversation(&id)) {
+                        let host = self.clone();
+                        notices.spawn(async move { host.append_async(&id, vec![line]).await });
+                    }
+                    let task = set.spawn(async move { session.shutdown().await });
                     pending.insert(task.id(), group);
                 }
                 let deadline = tokio::time::Instant::now() + ENGINE_SHUTDOWN_BUDGET;
@@ -454,6 +451,9 @@ impl Host {
                     }
                 }
                 set.abort_all();
+                let told = async { while notices.join_next().await.is_some() {} };
+                let _ = tokio::time::timeout_at(deadline, told).await;
+                notices.abort_all();
                 // Retirements in flight end within the same budget (their own bound may run
                 // longer); those that do not are taken over below: group killed, then task aborted.
                 let mut retiring_left = Vec::new();
