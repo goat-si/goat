@@ -83,10 +83,28 @@ CI jobs: `pen` (`Pen (Go)`, full suite) and `pr-pen` (`PR Pen (Go) (opt-in)`). S
 
 Linux x86_64, rustc 1.95.0, Node 26.12.1. A stub `go` that logs its call and exits 127 was first on `PATH` for every Rust test. It was never called.
 
-@@RESULTS@@
+Code head `e533a6e013`. The commit that adds this section changes only this file.
 
-Failed before the fix and passes after: `an_unusable_socket_without_a_service_does_not_keep_the_node_down`, the standby test in
+- `cargo test` for 13 crates (`goat2-contracts`, `goat2-mesh`, `goat2-host-mesh`, `goat2-host-diagnostics`, `goat2-mobile-transport` and the eight `goat2-pen-*`): 3831 passed, 0 failed, 3 ignored.
+- `cargo test` for `goat2-host-mcp-dispatch` and `goat2-host-service`: no failures. `goat2-host`: the `pen` unit tests and 16 of 17 integration targets passed.
+- The 17th, `worktree_restore`, fails now and then with "The thread is running or has pending work": 2 of 4 runs passed, each failure in another test. This
+  change only drops a removed field from it. NOT RUN: the same test on the base, so it is unproven that the race was there before.
+- `cargo clippy --all-targets -- -D warnings` for 16 changed crates, `cargo fmt --check`.
+- `pnpm -r typecheck`, `check:ratchets` (no baseline raised: `host-core-src-lines` 87,960 of 88,000, `rust-file-lines-over-1000` 117 of 118), `check:parity`, `lint:oxlint`,
+  `check-discipline` (0 findings), `check-layers`, `check-workflow-pins`, actionlint 1.7.11, `git diff --check`.
+- Web settings and i18n unit tests: 1541 passed. `@goat2/client`: 4385 passed. Script and release tests: 974 passed, 2 failed (below).
+
+Failed before the fix and passes after: `an_unusable_socket_without_a_service_does_not_keep_the_node_down`, `a_service_with_other_arguments_is_never_stopped`,
+`a_running_daemon_is_not_stopped_for_a_service_the_host_may_not_move`, the three `down` tests for a Go node, the standby test in
 `pen_supervisor_idle.rs`, and the installer and publishing tests in `pen-install-trust.test.ts`.
+
+The recorded Go transcripts compare JSON text, so they need `serde_json` without `preserve_order`. They fail when `goat2-pen-cli` is tested in one cargo command with
+`goat2-host-mcp-dispatch` or `goat2-host-service`. No CI shard does that: the full `core` shard and this change's `core` PR shard have the feature off.
+
+Independent review by `gpt-6.1-terra` (xhigh), two rounds. Round 1 found two P1 and two P2: a Go daemon no command could stop, a changed service the host stopped,
+partial publishing, and the Pen row in Settings › Developer. Round 2 found two P1 and two P2: a daemon stopped before its service was known to be movable, `down` missing a Go
+daemon beside an idle service, a Dev command name, and publishing that could not be repeated. All are fixed but the Pen row. The fixes for round 2 (`e533a6e013`) were not
+reviewed again.
 
 Known failures that are not from this change: the `ko` and `ru` cases of `scripts/pairing-route-labels.test.ts` fail the same way on the merge commit.
 
