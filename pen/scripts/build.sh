@@ -70,7 +70,7 @@ if command -v sha256sum >/dev/null 2>&1; then sha256="sha256sum"; else sha256="s
 (cd "$stage/dl" && $sha256 "$BIN"-*.gz) | sed 's/^\([0-9a-f]*\) [ *]/\1  /' >"$stage/SHA256SUMS"
 # macOS has LibreSSL as openssl, and Homebrew's OpenSSL 3 (Apple silicon, then Intel) may not be on PATH.
 openssl=''
-for candidate in openssl /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl; do
+for candidate in openssl /opt/homebrew/bin/openssl /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/bin/openssl /usr/local/opt/openssl@3/bin/openssl; do
 	if command -v "$candidate" >/dev/null 2>&1 && "$candidate" version 2>/dev/null | grep -Eq '^OpenSSL ([3-9]|[1-9][0-9])\.'; then
 		openssl="$candidate"
 		break

@@ -379,12 +379,17 @@ describe("pen/scripts/build.sh", () => {
       await writeFile(join(shims, "openssl"), libreSsl, { mode: 0o755 });
       await writeFile(join(shims, "python3"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
 
-      // The script as it is, with Homebrew's two folders moved into this test's folder.
+      // The script as it is, with Homebrew's candidate binaries moved into this test's folder.
       const source = await readFile(join(repoRoot, "pen", "scripts", "build.sh"), "utf8");
-      const prefixes = ["/opt/homebrew/opt/openssl@3", "/usr/local/opt/openssl@3"];
-      const moved = (prefix: string) => join(dir, "root", prefix);
+      const candidates = [
+        "/opt/homebrew/bin/openssl",
+        "/opt/homebrew/opt/openssl@3/bin/openssl",
+        "/usr/local/bin/openssl",
+        "/usr/local/opt/openssl@3/bin/openssl",
+      ];
+      const moved = (candidate: string) => join(dir, "root", candidate);
       const script = join(penDir, "scripts", "build.sh");
-      await writeFile(script, prefixes.reduce((text, prefix) => text.replaceAll(prefix, moved(prefix)), source));
+      await writeFile(script, candidates.reduce((text, candidate) => text.replaceAll(candidate, moved(candidate)), source));
       await symlink(join(repoRoot, "pen", "install"), join(penDir, "install"));
       for (const file of ["LICENSE", "NOTICE"]) await symlink(join(repoRoot, file), join(dir, file));
 
@@ -407,25 +412,26 @@ describe("pen/scripts/build.sh", () => {
         encoding: "utf8",
         env: { PATH: shims + ":" + systemPath, GOAT2_PEN_BINS: bins, GOAT2_PEN_PUBLIC: publicDir, GOAT2_PEN_SIGNING_KEY_FILE: keyFile },
       });
-      for (const prefix of prefixes) {
-        const bin = join(moved(prefix), "bin");
-        const publicDir = join(dir, "public" + prefix.replaceAll("/", "-"));
+      for (const candidate of candidates) {
+        const binPath = moved(candidate);
+        const bin = join(binPath, "..");
+        const publicDir = join(dir, "public" + candidate.replaceAll("/", "-"));
         await mkdir(bin, { recursive: true });
         // Only the version counts: another program at that path does not sign.
-        await writeFile(join(bin, "openssl"), libreSsl, { mode: 0o755 });
+        await writeFile(binPath, libreSsl, { mode: 0o755 });
         const refused = build(publicDir);
         assert.equal(refused.status, 1);
         assert.match(refused.stderr, /signing needs OpenSSL 3\+ or Python 3 with cryptography/u);
         assert.equal(existsSync(join(publicDir, "dl")), false);
 
-        await rm(join(bin, "openssl"));
-        await symlink(openSsl3, join(bin, "openssl"));
+        await rm(binPath);
+        await symlink(openSsl3, binPath);
         const built = build(publicDir);
-        assert.equal(built.status, 0, prefix + ": " + built.stderr);
+        assert.equal(built.status, 0, candidate + ": " + built.stderr);
         const out = join(publicDir, "dl", "1.2.3");
         const signature = Buffer.from(await readFile(join(out, "SHA256SUMS.sig"), "utf8"), "base64");
         assert.ok(verify(null, await readFile(join(out, "SHA256SUMS")), key.publicKey, signature));
-        await rm(moved(prefix), { recursive: true });
+        await rm(binPath);
       }
     } finally {
       await rm(dir, { recursive: true, force: true });
