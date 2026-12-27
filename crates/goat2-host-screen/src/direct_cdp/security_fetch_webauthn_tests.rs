@@ -1261,10 +1261,53 @@ async fn a_public_pages_early_socket_is_not_the_local_pages() {
 /// the localhost page before the last ones of the public page: none of them reaches this computer.
 #[tokio::test]
 async fn a_public_page_shown_again_reaches_nothing_on_this_computer() {
+    let explicit = std::env::var_os("GOAT2_DIRECT_CDP_TEST_BROWSER").map(std::path::PathBuf::from);
+    let Some(browser) = super::process::resolve_browser(explicit.as_deref(), None) else {
+        eprintln!("NOT RUN: no Chromium on this machine");
+        return;
+    };
+    let kept_alive = show_a_public_page_again(&browser).await;
+    if !is_headless_shell(&browser) {
+        assert!(
+            kept_alive > 0,
+            "the browser never kept the public page alive"
+        );
+        return;
+    }
+    // The shell loads the page anew, so only a full browser covers the page that comes back alive. Without one,
+    // [a_public_pages_early_socket_is_not_the_local_pages] still covers the order of its events.
+    let full = goat2_host_kit::chromium::system_browser().filter(|path| !is_headless_shell(path));
+    let Some(full) = full.filter(|_| explicit.is_none()) else {
+        // Past the test harness, which hides the output of a test that passes.
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr(),
+            "NOT RUN: a page kept alive, the headless shell never keeps one"
+        );
+        return;
+    };
+    assert!(
+        show_a_public_page_again(&full).await > 0,
+        "the browser never kept the public page alive"
+    );
+}
+
+/// Chromium's headless shell keeps no page alive for Back: its answer in Page.backForwardCacheNotUsed is
+/// BackForwardCacheDisabledForDelegate, for every page.
+fn is_headless_shell(browser: &std::path::Path) -> bool {
+    let target = browser.canonicalize().unwrap_or_else(|_| browser.into());
+    let name = target.file_stem().and_then(std::ffi::OsStr::to_str);
+    matches!(name, Some("chrome-headless-shell" | "headless_shell"))
+}
+
+/// Goes back to a public page and on to the localhost page before it, 12 times. Nothing may reach this computer.
+/// Returns how often the browser had kept the public page alive.
+async fn show_a_public_page_again(browser: &std::path::Path) -> u32 {
     use super::test_support::*;
     use goat2_contracts::screen_relay::ScreenTabOutcome;
     const PUBLIC: &str = "https://public.example/";
-    let Some(port) = port_or_skip() else { return };
+    let config = super::DirectCdpConfig::for_host(Some(browser.to_path_buf()), None);
+    let port = super::DirectCdpTabPort::new(config);
     let server = Server::start(html("<title>local</title><script>fetch('/own')</script>")).await;
     // The agent never opens this one. The proxy lets every page of the tab reach the origins it opened.
     let other = Server::start(html("other")).await;
@@ -1307,10 +1350,6 @@ async fn a_public_page_shown_again_reaches_nothing_on_this_computer() {
         let local = eventually(|| async { evaluate("document.title").await == "local" }).await;
         assert!(local, "the localhost page before it is shown again");
     }
-    assert!(
-        kept_alive > 0,
-        "the browser never kept the public page alive"
-    );
     assert!(other.hits().is_empty(), "{:?}", other.hits());
     let own = server
         .hits()
@@ -1319,6 +1358,7 @@ async fn a_public_page_shown_again_reaches_nothing_on_this_computer() {
         .count();
     assert!(own >= 12, "the localhost page's own requests: {own}");
     port.shutdown().await;
+    kept_alive
 }
 
 /// A localhost page that sends no referrer keeps its requests to its API on another port, the preflight too.
