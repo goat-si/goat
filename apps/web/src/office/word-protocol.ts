@@ -53,7 +53,13 @@ export type WordMethods = {
   readonly layout: Method<undefined, WordLayoutStep>;
   readonly paint: Method<
     { readonly index: number; readonly scale: number; readonly ratio: number },
-    { readonly bitmap: ImageBitmap; readonly vectors: readonly VectorRequest[] } | undefined
+    | {
+        readonly bitmap: ImageBitmap;
+        readonly vectors: readonly VectorRequest[];
+        /** Pictures were left out. */
+        readonly limited?: boolean;
+      }
+    | undefined
   >;
   readonly vectors: Method<readonly VectorBitmap[], undefined>;
   readonly build: Method<{ readonly index: number }, undefined>;

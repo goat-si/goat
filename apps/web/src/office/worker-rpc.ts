@@ -73,15 +73,24 @@ type ClientState = { next: number; failure: Error | undefined };
 export function createWorkerClient<M extends Methods>(worker: Worker) {
   const pending = new Map<number, Pending>();
   const state: ClientState = { next: 0, failure: undefined };
+  /** One per call until the worker answers it, an aborted call included: only the answer shows that the worker still runs. */
+  const deadlines = new Map<number, ReturnType<typeof setTimeout>>();
+  const answered = (id: number) => {
+    clearTimeout(deadlines.get(id));
+    deadlines.delete(id);
+  };
 
   const fail = (error: Error) => {
     state.failure ??= error;
+    deadlines.forEach((deadline) => clearTimeout(deadline));
+    deadlines.clear();
     pending.forEach((call) => call.reject(error));
     pending.clear();
     worker.terminate();
   };
 
   worker.addEventListener("message", (event: MessageEvent<Response>) => {
+    answered(event.data.id);
     const call = pending.get(event.data.id);
 
     if (!call) {
@@ -119,12 +128,11 @@ export function createWorkerClient<M extends Methods>(worker: Worker) {
       const id = ++state.next;
 
       return new Promise<M[K]["output"]>((resolve, reject) => {
-        const timeout = setTimeout(
-          () => fail(new PreviewError({ code: "office-timeout" })),
-          30_000,
+        deadlines.set(
+          id,
+          setTimeout(() => fail(new PreviewError({ code: "office-timeout" })), 30_000),
         );
         const abort = () => {
-          clearTimeout(timeout);
           pending.delete(id);
           reject(new WorkerClosedError({ message: "The call was aborted" }));
           worker.postMessage({ cancel: id } satisfies Cancel, []);
@@ -133,7 +141,6 @@ export function createWorkerClient<M extends Methods>(worker: Worker) {
         options.signal?.addEventListener("abort", abort, { once: true });
         pending.set(id, {
           settle: (response) => {
-            clearTimeout(timeout);
             options.signal?.removeEventListener("abort", abort);
 
             if (!response.ok) {
@@ -150,7 +157,6 @@ export function createWorkerClient<M extends Methods>(worker: Worker) {
             resolve(response.value as M[K]["output"]);
           },
           reject: (error) => {
-            clearTimeout(timeout);
             options.signal?.removeEventListener("abort", abort);
             reject(error);
           },
@@ -195,6 +201,10 @@ export function serveWorker<M extends Methods>(
 
   const reply = (response: Response, transfer: readonly Transferable[] = []) =>
     self.postMessage(response, { transfer: [...transfer] });
+
+  /** The caller is gone, but its time limit runs until it hears that the call is over. */
+  const confirmAborted = (id: number) =>
+    reply({ id, ok: false, superseded: true, message: "The call was aborted" });
 
   const run = async () => {
     if (state.running) return;
@@ -243,7 +253,10 @@ export function serveWorker<M extends Methods>(
         .then(
           (result) => {
             const transfer = result instanceof Transfer ? result.transfer : [];
-            if (controller.signal.aborted) return closeBitmaps(transfer);
+            if (controller.signal.aborted) {
+              closeBitmaps(transfer);
+              return confirmAborted(request.id);
+            }
 
             reply(
               {
@@ -256,7 +269,7 @@ export function serveWorker<M extends Methods>(
             );
           },
           (cause: unknown) => {
-            if (controller.signal.aborted) return;
+            if (controller.signal.aborted) return confirmAborted(request.id);
 
             reply({
               id: request.id,
@@ -278,7 +291,10 @@ export function serveWorker<M extends Methods>(
     if ("cancel" in event.data) {
       const id = event.data.cancel;
       const queued = queue.findIndex((request) => request.id === id);
-      if (queued !== -1) queue.splice(queued, 1);
+      if (queued !== -1) {
+        queue.splice(queued, 1);
+        confirmAborted(id);
+      }
       if (state.current?.id === id) state.current.controller.abort();
       return;
     }

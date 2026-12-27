@@ -48,6 +48,7 @@ export default function HangulDocument(props: {
         threadRef={props.threadRef}
         onDetails={props.onDetails}
         onOpened={(result) => setNotices({ truncated: result.truncated ?? false, linkedPictures: result.linkedPictures ?? false })}
+        onLimited={() => setNotices((last) => (last.truncated ? last : { ...last, truncated: true }))}
         onError={(cause) => {
           const code = isPreviewError(cause) ? cause.code : undefined;
           if (code === "password-required" || code === "password-incorrect") setLocked({ incorrect: code === "password-incorrect" });

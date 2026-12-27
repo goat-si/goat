@@ -2,6 +2,7 @@
 // document becomes HTML or SVG in the page.
 import { HwpDocument } from "@rhwp/core";
 import * as Schema from "effect/Schema";
+import { createPictureLedger } from "./hangulPictures";
 import { officeImageBitmap } from "./image-bitmap";
 import { PreviewError } from "./previewFailure";
 import { maxImageSide, type VectorBitmap, type VectorRequest } from "./vector-pictures";
@@ -98,29 +99,24 @@ export function openHangulDocument(bytes: Uint8Array, password: string | undefin
   });
   const measure = new OffscreenCanvas(1, 1).getContext("2d");
   const surface = new OffscreenCanvas(1, 1);
-  const waiting = new Map<string, typeof Placement.Type>();
-  /** Drawn pictures of the page being painted. rhwp keeps them until they are taken back. */
-  const supplied = new Set<string>();
+  const pictures = createPictureLedger<typeof Placement.Type>((key) => document.supplyViewportImage(key, null));
 
-  const releaseSupplied = () => {
-    for (const key of supplied) document.supplyViewportImage(key, null);
-    supplied.clear();
-  };
-
-  /** Hands rhwp a decoded picture. Without one the place stays blank, so the page still finishes. */
-  const supply = (key: string, placement: typeof Placement.Type, bitmap: ImageBitmap | undefined) => {
+  /** Hands rhwp a decoded picture. Without one its place stays blank and the viewer says that the preview is limited. */
+  const supply = (key: string, bitmap: ImageBitmap | undefined) => {
+    if (!bitmap) return pictures.skip(key);
+    const placement = pictures.placement(key);
+    if (!placement) return bitmap.close();
     const canvas = new OffscreenCanvas(Math.max(1, placement.width), Math.max(1, placement.height));
     const context = canvas.getContext("2d");
-    if (bitmap && context) {
+    if (context) {
       const [a, b, c, d, e, f] = placement.matrix;
       context.setTransform(a, b, c, d, e - placement.left, f - placement.top);
       const [x, y, width, height] = placement.dst;
       if (placement.src) context.drawImage(bitmap, ...placement.src, x, y, width, height);
       else context.drawImage(bitmap, x, y, width, height);
     }
-    bitmap?.close();
+    bitmap.close();
     document.supplyViewportImage(key, canvas);
-    supplied.add(key);
   };
 
   /** Draws the page, or answers the pictures rhwp cannot decode by itself. */
@@ -142,53 +138,48 @@ export function openHangulDocument(bytes: Uint8Array, password: string | undefin
       index: number,
       requestedScale: number,
       signal: AbortSignal,
-    ): Promise<{ readonly bitmap: ImageBitmap; readonly vectors: readonly VectorRequest[] } | undefined> {
+    ): Promise<{ readonly bitmap: ImageBitmap; readonly vectors: readonly VectorRequest[]; readonly limited: boolean } | undefined> {
       const page = pages[index];
       if (!page || signal.aborted) return undefined;
       const scale = Math.min(requestedScale, Math.sqrt(MAX_PAGE_PIXELS / (page.width * page.height)));
-      const vectors: VectorRequest[] = [];
-      waiting.clear();
-      let missing = draw(index, scale);
-      const bitmaps = missing.filter(([, type]) => type !== "image/svg+xml");
-      if (bitmaps.length > 0) {
-        for (const [key, type, data, where] of bitmaps) {
-          const bitmap = await officeImageBitmap(new Blob([new Uint8Array(data)], { type })).catch(() => undefined);
-          supply(key, decodePlacement(where), bitmap);
-        }
-        if (signal.aborted) {
-          releaseSupplied();
-          return undefined;
-        }
-        missing = draw(index, scale);
-      }
-      // The rest needs an image element, which only the window has. It sends them back and asks for the page again.
-      for (const [key, type, data, where] of missing) {
-        const placement = decodePlacement(where);
-        waiting.set(key, placement);
-        const [a, b, c, d] = placement.matrix;
-        vectors.push({
-          asset: key,
-          blob: new Blob([new Uint8Array(data)], { type }),
+      pictures.begin(index, scale);
+
+      /** The pictures that may be decoded, each with its size and its part of the budget. */
+      const claimed = (missing: typeof MissingImages.Type) =>
+        missing.flatMap(([key, type, data, where]) => {
+          const placement = decodePlacement(where);
+          const [a, b, c, d] = placement.matrix;
           // A cropped picture is measured in its own size, so it keeps that size.
-          size: placement.src
+          const size = placement.src
             ? undefined
             : {
                 width: Math.min(maxImageSide, Math.max(1, placement.dst[2] * Math.hypot(a, b))),
                 height: Math.min(maxImageSide, Math.max(1, placement.dst[3] * Math.hypot(c, d))),
-              },
+              };
+          const decoded = size ? size.width * size.height : maxImageSide ** 2;
+          const pixels = Math.ceil(Math.max(decoded, placement.width * placement.height));
+          return pictures.claim(index, key, placement, pixels, data.length) ? [{ key, type, data, size }] : [];
         });
+
+      let wanted = claimed(draw(index, scale));
+      const bitmaps = wanted.filter(({ type }) => type !== "image/svg+xml");
+      if (bitmaps.length > 0) {
+        for (const { key, type, data } of bitmaps) {
+          if (signal.aborted) return undefined;
+          supply(key, await officeImageBitmap(new Blob([new Uint8Array(data)], { type })).catch(() => undefined));
+        }
+        wanted = claimed(draw(index, scale));
       }
-      if (missing.length === 0) releaseSupplied();
-      return { bitmap: surface.transferToImageBitmap(), vectors };
+      // The rest needs an image element, which only the window has. It sends them back and asks for the page again.
+      const vectors = wanted.map(
+        ({ key, type, data, size }): VectorRequest => ({ asset: key, blob: new Blob([new Uint8Array(data)], { type }), size }),
+      );
+      if (vectors.length === 0) pictures.finish(index);
+      return { bitmap: surface.transferToImageBitmap(), vectors, limited: pictures.limited() };
     },
     /** Takes the window's pictures. */
-    vectors(pictures: readonly VectorBitmap[]) {
-      for (const { asset, bitmap } of pictures) {
-        const placement = waiting.get(asset);
-        if (placement) supply(asset, placement, bitmap);
-        else bitmap?.close();
-      }
-      waiting.clear();
+    vectors(decoded: readonly VectorBitmap[]) {
+      for (const { asset, bitmap } of decoded) supply(asset, bitmap);
     },
     text(index: number): readonly WordSpan[] {
       const page = pages[index];

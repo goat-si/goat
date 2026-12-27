@@ -1,7 +1,8 @@
 import "~/i18n/groups/office";
 import { webT } from "~/timeline/webI18n";
 import {
-  OFFICE_PREVIEW_MAX_BYTES,
+  isHangulKind,
+  previewMaxBytes,
   type OfficeWorkerResult,
   type DocumentKind,
 } from "./officePreviewProtocol";
@@ -132,8 +133,9 @@ export function createOpenXmlSession(deps: OpenXmlSessionDeps): OpenXmlSession {
     void readBoundedDocument(
       deps.src,
       activeController.signal,
-      deps.allowLargeFile ? Infinity : OFFICE_PREVIEW_MAX_BYTES,
-      { sizeBytes: deps.sizeBytes },
+      previewMaxBytes(deps.kind, deps.allowLargeFile),
+      // Without "Load anyway" the 30 seconds above cover the download too.
+      { sizeBytes: deps.sizeBytes, ...(isHangulKind(deps.kind) ? { stallMs: 30_000 } : {}) },
     )
       .then((bytes) => {
         if (activeController.signal.aborted || worker !== activeWorker) return;

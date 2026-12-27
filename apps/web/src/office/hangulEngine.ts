@@ -37,8 +37,9 @@ export function withMemoryCeiling(module: Uint8Array<ArrayBuffer>, maxBytes: num
       const count = readNumber(module, size.end);
       const flags = readNumber(module, count.end);
       const minimum = readNumber(module, flags.end);
+      const declared = flags.value === 1 ? readNumber(module, minimum.end).value : Infinity;
       if (count.value !== 1 || flags.value > 1) throw new Error("The Hangul engine's memory is not the expected kind");
-      const body = [1, 1, ...writeNumber(minimum.value), ...writeNumber(Math.floor(maxBytes / PAGE_BYTES))];
+      const body = [1, 1, ...writeNumber(minimum.value), ...writeNumber(Math.min(declared, Math.floor(maxBytes / PAGE_BYTES)))];
       const section = [MEMORY_SECTION, ...writeNumber(body.length), ...body];
       const limited = new Uint8Array(offset + section.length + module.length - sectionEnd);
       limited.set(module.subarray(0, offset));

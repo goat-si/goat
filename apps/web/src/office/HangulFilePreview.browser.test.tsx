@@ -18,6 +18,7 @@ type Kind = "hwp" | "hwpx";
 const KINDS: readonly Kind[] = ["hwp", "hwpx"];
 const RED = [220, 38, 38] as const;
 const GREEN = [22, 163, 74] as const;
+const BLUE = [29, 78, 216] as const;
 const encoder = new TextEncoder();
 const urls: string[] = [];
 let cleanup: (() => void) | null = null;
@@ -52,9 +53,9 @@ function sample(text: string, edit: (document: HwpDocument) => void = () => unde
 
 const save = (document: HwpDocument, kind: Kind) => (kind === "hwp" ? document.exportHwp() : document.exportHwpx());
 
-function addPicture(document: HwpDocument, bytes: Uint8Array, extension: string) {
+function addPicture(document: HwpDocument, bytes: Uint8Array, extension: string, paraIdx = 0, width = 24_000) {
   document.insertPictureEx(
-    JSON.stringify({ sectionIdx: 0, paraIdx: 0, charOffset: 0, width: 24_000, height: 16_000, naturalWidthPx: 120, naturalHeightPx: 80, extension }),
+    JSON.stringify({ sectionIdx: 0, paraIdx, charOffset: 0, width, height: (width * 2) / 3, naturalWidthPx: 120, naturalHeightPx: 80, extension }),
     bytes,
   );
 }
@@ -67,9 +68,9 @@ async function redPng(): Promise<Uint8Array> {
   return new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer());
 }
 
-const svg = (body: string) =>
+const svg = (body: string, color: readonly number[] = GREEN) =>
   encoder.encode(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="rgb(${GREEN.join(",")})"/>${body}</svg>`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="rgb(${color.join(",")})"/>${body}</svg>`,
   );
 
 function open(bytes: Uint8Array, kind: Kind): HTMLElement {
@@ -96,9 +97,9 @@ function open(bytes: Uint8Array, kind: Kind): HTMLElement {
 
 const text = (container: HTMLElement) => container.textContent ?? "";
 
-/** How many pixels of the first page have about this colour. */
-function pixels(container: HTMLElement, [red, green, blue]: readonly [number, number, number]): number {
-  const page = container.querySelector<HTMLCanvasElement>("[data-office-pages] canvas");
+/** How many pixels of a page, the first by default, have about this colour. */
+function pixels(container: HTMLElement, [red, green, blue]: readonly [number, number, number], index = 0): number {
+  const page = container.querySelectorAll<HTMLCanvasElement>("[data-office-pages] canvas")[index];
   if (!page || page.width < 2) return 0;
   const copy = new OffscreenCanvas(page.width, page.height);
   const context = copy.getContext("2d")!;
@@ -181,10 +182,39 @@ describe("Hangul documents in the Office viewer", () => {
   }, 120_000);
 
   it("reports a document the engine cannot read", async () => {
-    const bytes = save(sample("broken"), "hwp");
-    bytes.fill(0xff, bytes.length >> 1);
-    const container = open(bytes, "hwp");
-    await expect.poll(() => text(container), { timeout: 30_000 }).toContain("This file could not be read as a Hangul document.");
+    const damaged = save(sample("broken"), "hwp");
+    damaged.fill(0xff, damaged.length >> 1);
+    // This one passes the check of its type, so only the engine finds out.
+    const emptied = await JSZip.loadAsync(save(sample("broken"), "hwpx"));
+    emptied.file("Contents/section0.xml", "<not-a-section");
+    for (const [bytes, kind] of [[damaged, "hwp"], [await emptied.generateAsync({ type: "uint8array" }), "hwpx"]] as const) {
+      const container = open(bytes, kind);
+      await expect.poll(() => text(container), { timeout: 30_000 }).toContain("This file could not be read as a Hangul document.");
+    }
+  }, 60_000);
+
+  it("keeps the pictures of pages that are drawn together apart", async () => {
+    const document = sample("첫 쪽 둘째 쪽", (it) => {
+      it.insertPageBreak(0, 0, 4);
+      addPicture(it, svg("", GREEN), "svg", 0);
+      addPicture(it, svg("", BLUE), "svg", 1);
+    });
+    const container = open(save(document, "hwpx"), "hwpx");
+    await expect.poll(() => text(container), { timeout: 30_000 }).toContain("2 pages");
+    await expect
+      .poll(() => [pixels(container, GREEN) > 5_000, pixels(container, BLUE, 1) > 5_000], { timeout: 30_000 })
+      .toEqual([true, true]);
+    expect([pixels(container, BLUE), pixels(container, GREEN, 1)]).toEqual([0, 0]);
+    expect(text(container)).not.toContain("Preview limited.");
+  }, 60_000);
+
+  it("draws a page with too many pictures and says that it is limited", async () => {
+    const document = sample("그림이 많은 문서", (it) => {
+      for (let index = 0; index < 140; index++) addPicture(it, svg(`<text>${index}</text>`), "svg", 0, 600);
+    });
+    const container = open(save(document, "hwpx"), "hwpx");
+    await expect.poll(() => text(container), { timeout: 30_000 }).toContain("Preview limited.");
+    await expect.poll(() => pixels(container, GREEN), { timeout: 30_000 }).toBeGreaterThan(0);
   }, 60_000);
 
   it("fetches nothing a document names: linked pictures, SVG references or scripts", async () => {
@@ -193,7 +223,13 @@ describe("Hangul documents in the Office viewer", () => {
     expect((await commands.readOfficeExfilTrap()).tcp).toBe(1);
     const hostile = svg(
       `<image href="${trap}/svg-img.png" width="40" height="40"/><style>@import url(${trap}/svg.css);</style><script>fetch("${trap}/svg-script")</script>`,
+      BLUE,
     );
+    // Both pictures are handled in one turn. Once the harmless one shows, the hostile one was handled too.
+    const both = (document: HwpDocument) => {
+      addPicture(document, svg(""), "svg");
+      addPicture(document, hostile, "svg");
+    };
     const linked = await JSZip.loadAsync(save(sample("연결 그림", (document) => addPicture(document, encoder.encode("not a picture"), "png")), "hwpx"));
     const manifest = await linked.file("Contents/content.hpf")!.async("string");
     const outside = manifest.replace(/href="BinData\/[^"]+"( media-type="[^"]*") isEmbeded="1"/, `href="${trap}/linked.png"$1 isEmbeded="0"`);
@@ -201,20 +237,24 @@ describe("Hangul documents in the Office viewer", () => {
     linked.file("Contents/content.hpf", outside);
 
     const cases: readonly (readonly [string, Uint8Array, Kind])[] = [
-      ["svg hwp", save(sample("그림 문서", (document) => addPicture(document, hostile, "svg")), "hwp"), "hwp"],
-      ["svg hwpx", save(sample("그림 문서", (document) => addPicture(document, hostile, "svg")), "hwpx"), "hwpx"],
+      ["svg hwp", save(sample("그림 문서", both), "hwp"), "hwp"],
+      ["svg hwpx", save(sample("그림 문서", both), "hwpx"), "hwpx"],
       ["linked hwpx", await linked.generateAsync({ type: "uint8array" }), "hwpx"],
     ];
     for (const [name, bytes, kind] of cases) {
       await commands.resetOfficeExfilTrap();
       const container = open(bytes, kind);
       await expect.poll(() => text(container), { timeout: 30_000 }).toContain("그림");
-      await expect.poll(() => pixels(container, [0, 0, 0]), { timeout: 10_000 }).toBeGreaterThan(0);
+      if (name === "linked hwpx") {
+        await expect.poll(() => text(container)).toContain("This document links to pictures stored elsewhere. They are not shown.");
+      } else {
+        await expect.poll(() => pixels(container, GREEN), { timeout: 30_000 }).toBeGreaterThan(5_000);
+        await expect.poll(() => text(container)).toContain("Preview limited.");
+      }
       // discipline-allow: test-fixed-sleep proving absence: any outbound fetch would hit the loopback trap within 600ms.
       await new Promise((resolve) => setTimeout(resolve, 600));
       expect(await commands.readOfficeExfilTrap(), name).toEqual({ tcp: 0, udp: 0, lines: [] });
-      expect(pixels(container, GREEN), name).toBe(0);
-      if (name === "linked hwpx") expect(text(container)).toContain("This document links to pictures stored elsewhere. They are not shown.");
+      expect(pixels(container, BLUE), name).toBe(0);
     }
   }, 120_000);
 });

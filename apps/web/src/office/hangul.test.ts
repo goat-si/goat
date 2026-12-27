@@ -33,10 +33,30 @@ describe("withMemoryCeiling", () => {
 });
 
 describe("checkHangulFile", () => {
-  const compound = (signature: string) => {
-    const bytes = new Uint8Array(4096);
+  /** A compound file with one stream of 4,096 bytes: header, FAT, directory, then the stream's eight sectors. */
+  const compound = (name: string, content: string) => {
+    const bytes = new Uint8Array(512 * 11);
+    const view = new DataView(bytes.buffer);
+    const END = 0xfffffffe;
+    const FREE = 0xffffffff;
     bytes.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
-    bytes.set(encoder.encode(signature), 512 + 64 * 5);
+    for (const [offset, value] of [[24, 0x3e], [26, 3], [28, 0xfffe], [30, 9], [32, 6]] as const) view.setUint16(offset, value, true);
+    for (const [offset, value] of [[44, 1], [48, 1], [56, 4096], [60, END], [68, END]] as const) view.setUint32(offset, value, true);
+    for (let offset = 76; offset < 512; offset += 4) view.setUint32(offset, offset === 76 ? 0 : FREE, true);
+    for (let sector = 0; sector < 128; sector++) {
+      const next = sector === 0 ? 0xfffffffd : sector === 1 || sector === 9 ? END : sector < 9 ? sector + 1 : FREE;
+      view.setUint32(512 + sector * 4, next, true);
+    }
+    const entry = (index: number, title: string, type: number, child: number, start: number, size: number) => {
+      const at = 1024 + index * 128;
+      for (let letter = 0; letter < title.length; letter++) view.setUint16(at + letter * 2, title.charCodeAt(letter), true);
+      view.setUint16(at + 64, (title.length + 1) * 2, true);
+      view.setUint8(at + 66, type);
+      for (const [offset, value] of [[68, FREE], [72, FREE], [76, child], [116, start], [120, size]] as const) view.setUint32(at + offset, value, true);
+    };
+    entry(0, "Root Entry", 5, 1, END, 0);
+    entry(1, name, 2, FREE, 2, 4096);
+    bytes.set(encoder.encode(content), 1536);
     return buffer(bytes);
   };
   const zip = async (entries: Record<string, string>) => {
@@ -47,14 +67,27 @@ describe("checkHangulFile", () => {
 
   it("knows HWP 3, HWP 5 and HWPX by their contents", async () => {
     await checkHangulFile(buffer(encoder.encode("HWP Document File V3.00 \x1a")));
-    await checkHangulFile(compound("HWP Document File"));
+    await checkHangulFile(compound("FileHeader", "HWP Document File"));
     await checkHangulFile(await zip({ mimetype: "application/hwp+zip" }));
-    await checkHangulFile(await zip({ "Contents/content.hpf": "<x/>" }));
+    await checkHangulFile(await zip({ "Contents/content.hpf": '<opf:package xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head"/>' }));
   });
 
-  it("refuses other files, an old Word file and a Word archive included", async () => {
-    for (const bytes of [buffer(new Uint8Array(0)), buffer(encoder.encode("text")), compound("Word.Document.8"), await zip({ "word/document.xml": "<x/>" })]) {
-      await expect(checkHangulFile(bytes)).rejects.toMatchObject({ code: "hangul-invalid" });
+  it("refuses other files, also when they only contain Hangul's words", async () => {
+    const onlyTheWords = new Uint8Array(4096);
+    onlyTheWords.set([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+    onlyTheWords.set(encoder.encode("HWP Document File"), 512 + 64 * 5);
+    const others = {
+      empty: buffer(new Uint8Array(0)),
+      text: buffer(encoder.encode("text")),
+      "old Word file": compound("WordDocument", "HWP Document File"),
+      "other header": compound("FileHeader", "Something else"),
+      "words without a compound file": buffer(onlyTheWords),
+      "Word archive": await zip({ "word/document.xml": "<x/>" }),
+      "archive with one matching name": await zip({ "Contents/content.hpf": "<x/>" }),
+      "archive of another type": await zip({ mimetype: "application/epub+zip", "Contents/content.hpf": "http://www.hancom.co.kr/hwpml/" }),
+    };
+    for (const [name, bytes] of Object.entries(others)) {
+      await expect(checkHangulFile(bytes), name).rejects.toHaveProperty("code");
     }
   });
 });

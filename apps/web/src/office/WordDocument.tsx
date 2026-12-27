@@ -19,6 +19,7 @@ export default function WordDocument(props: {
   readonly password?: string | undefined;
   readonly createWorker?: (() => Worker) | undefined;
   readonly onOpened?: ((result: WordOpened) => void) | undefined;
+  readonly onLimited?: (() => void) | undefined;
   readonly threadRef?: ScopedThreadRef | undefined;
   readonly onDetails: (text: string) => void;
   readonly onError: (cause: unknown) => void;
@@ -30,6 +31,7 @@ export default function WordDocument(props: {
       password: props.password,
       createWorker: props.createWorker,
       onOpened: props.onOpened,
+      onLimited: props.onLimited,
       onDetails: props.onDetails,
       onError: props.onError,
     }),

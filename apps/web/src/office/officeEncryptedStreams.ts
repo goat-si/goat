@@ -13,11 +13,25 @@ export function isCompoundOfficeFile(bytes: ArrayBuffer): boolean {
   return header.getUint32(0) === 0xd0cf11e0 && header.getUint32(4) === 0xa1b11ae1;
 }
 
-// Encrypted OOXML uses two root streams in an MS-CFB container.
+/** Encrypted OOXML uses two root streams in an MS-CFB container. */
 export function readOfficeEncryptedStreams(bytes: ArrayBuffer): {
   readonly info: Uint8Array;
   readonly package: Uint8Array;
 } {
+  const [info, pkg] = readRootStreams(bytes, ["EncryptionInfo", "EncryptedPackage"], ([infoSize, packageSize]) => {
+    if (infoSize === undefined || packageSize === undefined) throw new PreviewError({ code: "office-not-open-xml" });
+    if (infoSize < 8 || infoSize > 64 * 1024 || packageSize < 24 || packageSize > bytes.byteLength) invalid();
+  });
+  if (!info || !pkg) invalid();
+  return { info, package: pkg };
+}
+
+/** Reads the named streams of the root storage. `check` sees their sizes, undefined for a missing one, before any is read. */
+export function readRootStreams(
+  bytes: ArrayBuffer,
+  names: readonly string[],
+  check: (sizes: readonly (number | undefined)[]) => void,
+): readonly (Uint8Array | undefined)[] {
   const view = new DataView(bytes);
   if (bytes.byteLength < 512) invalid();
   const version = view.getUint16(26, true);
@@ -112,7 +126,7 @@ export function readOfficeEncryptedStreams(bytes: ArrayBuffer): {
     const length = entries.getUint16(entry.offset + 64, true);
     if (length < 2 || length > 64 || length % 2 !== 0) invalid();
     const name = decoder.decode(directory.subarray(entry.offset, entry.offset + length - 2));
-    if (entry.type === 2 && (name === "EncryptionInfo" || name === "EncryptedPackage")) {
+    if (entry.type === 2 && names.includes(name)) {
       if (streams.has(name)) invalid();
       streams.set(name, entry);
     }
@@ -122,12 +136,8 @@ export function readOfficeEncryptedStreams(bytes: ArrayBuffer): {
     );
   }
 
-  const info = streams.get("EncryptionInfo");
-  const pkg = streams.get("EncryptedPackage");
-  if (!info || !pkg) throw new PreviewError({ code: "office-not-open-xml" });
-  if (info.size < 8 || info.size > 64 * 1024 || pkg.size < 24 || pkg.size > bytes.byteLength) {
-    invalid();
-  }
+  const found = names.map((name) => streams.get(name));
+  check(found.map((entry) => entry?.size));
   const miniUsed = new Set<number>();
   let miniStream: Uint8Array | undefined;
   let miniFat: DataView | undefined;
@@ -151,5 +161,5 @@ export function readOfficeEncryptedStreams(bytes: ArrayBuffer): {
     if (id !== END_OF_CHAIN) invalid();
     return result;
   }
-  return { info: readStream(info), package: readStream(pkg) };
+  return found.map((entry) => (entry ? readStream(entry) : undefined));
 }
