@@ -25020,6 +25020,44 @@
         }
       ]
     },
+    "PreviewFrameCap": {
+      "description": "What a viewer of a browser live view can show and take. Sending it lets frames be wider than 960 px, up to\n[PREVIEW_FRAME_CAP_MAX_WIDTH], within its byte and frame-rate limits (the host clamps every number). An older\nhost ignores it and stays at 960 px.",
+      "properties": {
+        "cssWidth": {
+          "description": "Width (CSS px) the viewer draws the page at; multiplied by the dpr.",
+          "format": "uint32",
+          "maximum": 1920,
+          "minimum": 16,
+          "type": "integer"
+        },
+        "dpr": {
+          "$ref": "#/$defs/PreviewFrameDpr",
+          "description": "Absent means 1."
+        },
+        "maxBytes": {
+          "description": "Largest JPEG (bytes) per frame.",
+          "format": "uint32",
+          "maximum": 262144,
+          "minimum": 1024,
+          "type": "integer"
+        },
+        "maxFps": {
+          "description": "Most frames per second.",
+          "format": "uint32",
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maxWidth": {
+          "description": "Widest frame (px) wanted.",
+          "format": "uint32",
+          "maximum": 1920,
+          "minimum": 16,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "PreviewFrameCursor": {
       "description": "Legacy cursor position paired with a live preview frame at `captured_at`\n(v1 `PreviewSessionLegacyCursor`, `packages/contracts/src/previewSession.ts:20-24`).",
       "properties": {
@@ -25050,6 +25088,13 @@
         "resting"
       ],
       "type": "string"
+    },
+    "PreviewFrameDpr": {
+      "description": "Device pixels per CSS pixel a viewer's display shows: finite and in 1..=3 (so equality is total).",
+      "format": "double",
+      "maximum": 3.0,
+      "minimum": 1.0,
+      "type": "number"
     },
     "PreviewFrameEvent": {
       "description": "One live preview update on a `subscribe_preview_frames` subscription.\nMatches v1 `PreviewSessionFrameEvent` (`packages/contracts/src/previewSession.ts:159-186`).",
@@ -25118,8 +25163,9 @@
               "type": "integer"
             },
             "width": {
+              "description": "More than 960 only for a viewer that sent a [PreviewFrameCap].",
               "format": "uint32",
-              "maximum": 960,
+              "maximum": 1920,
               "minimum": 1,
               "type": "integer"
             },
@@ -35337,6 +35383,10 @@
             "allowHumanOwner": {
               "description": "When true, permits capturing a redacted frame while `controller == \"human\"` because a\npaired operator holds an active live-view takeover lease on this tab.",
               "type": "boolean"
+            },
+            "frameCap": {
+              "$ref": "#/$defs/PreviewFrameCap",
+              "description": "Lets the frame be wider than 960 px, up to its own `maxWidth`. The host then leaves out a `maxWidth`\nabove 960, which a desktop before this field refuses."
             },
             "maxWidth": {
               "format": "uint32",

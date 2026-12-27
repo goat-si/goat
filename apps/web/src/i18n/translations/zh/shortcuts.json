@@ -8,6 +8,7 @@
   "shortcuts.help.builtin.focusPane": "聚焦相邻窗格",
   "shortcuts.help.builtin.forceReload": "强制重新加载",
   "shortcuts.help.builtin.newLine": "插入换行",
+  "shortcuts.help.builtin.panelZoom": "缩放当前浏览器或产物标签页",
   "shortcuts.help.builtin.reload": "重新加载",
   "shortcuts.help.builtin.resetZoom": "实际大小",
   "shortcuts.help.builtin.sendPrompt": "发送提示词",

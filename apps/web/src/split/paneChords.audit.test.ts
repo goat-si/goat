@@ -1,5 +1,5 @@
 // The pane chords are matched in code, outside the editable keybindings, so nothing else warns when a default takes one.
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/shared/keybindings";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/client/runtime/shared/keybindings";
 import { expect, it } from "vitest";
 import { matchTerminalsChord } from "../terminals/terminalsKeys.ts";
 import { matchMuxShortcut } from "../mux/muxShortcuts.ts";

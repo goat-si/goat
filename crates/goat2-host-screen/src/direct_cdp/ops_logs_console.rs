@@ -178,11 +178,16 @@ pub(crate) async fn enable_if_wanted(
     }
 }
 
+/// Whether the tab can have a console. A person's own Chrome tab cannot: its pages would see the client that turns it
+/// on, and no history tells which values to mask in what they logged before. A read says so instead of showing nothing.
+pub(super) fn is_available(handle: &TabHandle) -> bool {
+    handle.external_tab_id.is_none()
+}
+
 /// Turns the console of the tab and its child frames on and waits, bounded, until what they logged
-/// earlier is in the ring. An attached Chrome tab never gets it, and a page that waits on a dialog
-/// cannot answer.
+/// earlier is in the ring. A page that waits on a dialog cannot answer.
 pub(crate) async fn enable(handle: &TabHandle) {
-    if handle.external_tab_id.is_some() {
+    if !is_available(handle) {
         return;
     }
     let Some(sessions) = handle.with_tab(|t| {

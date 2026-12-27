@@ -3,6 +3,17 @@
 use super::*;
 
 impl Actor {
+    /// The engine went on after the held message, so it was not the answer: stored as it is.
+    pub(super) async fn release_held_reply(&mut self, turn_id: &str) {
+        if let Phase::Running(run) = &mut self.phase
+            && run.turn_id == turn_id
+            && let Some(line) = run.held_reply.take()
+        {
+            self.host.stream_done(&self.id, &line.item.id);
+            self.append_async(vec![LogEvent::ItemCompleted(line)]).await;
+        }
+    }
+
     #[inline(never)]
     pub(super) fn on_engine(&mut self, event: EngineEvent) -> BoxFuture<'_, ()> {
         // A finished item or usage report of a running turn retries the board wakes it queued.
@@ -21,6 +32,22 @@ impl Actor {
     pub(super) async fn on_engine_inner(&mut self, event: EngineEvent) {
         self.watch_engine_event(&event);
         self.note_account_event(&event);
+        // The late end or output of a tool call from before the answer does not make it a note.
+        match &event {
+            EngineEvent::TextDelta { turn_id, .. }
+            | EngineEvent::ItemStarted { turn_id, .. }
+            | EngineEvent::RequestOpened { turn_id, .. } => self.release_held_reply(turn_id).await,
+            EngineEvent::ItemCompleted { turn_id, item, .. }
+                if matches!(item.body, TurnItemBody::AssistantMessage { .. })
+                    // Codex reports some work only when it is done, so it never had a start. The plan that ACP
+                    // closes after the answer is no work.
+                    || !(matches!(item.body, TurnItemBody::TodoList { .. })
+                        || self.host.is_item_running(&self.id, &item.id)) =>
+            {
+                self.release_held_reply(turn_id).await;
+            }
+            _ => {}
+        }
         match event {
             // Recorded by [Self::note_account_event].
             EngineEvent::AccountSignal { .. } => {}
@@ -88,26 +115,11 @@ impl Actor {
                         .cell_recovery()
                         .hydrate_started_code(&self.id, &run_id, &mut item);
                     redact_approval_item(&self.host, &mut item);
-                    if matches!(item.body, TurnItemBody::FileChange { .. }) {
-                        redact_tool_output_values(&self.host, &mut item.body);
-                        if let TurnItemBody::FileChange {
-                            patch, diff_str, ..
-                        } = &mut item.body
-                        {
-                            if let Some(patch) = patch {
-                                *patch = goat2_thread_store::scrub_unified_patch_with(
-                                    patch,
-                                    crate::secrets::redact::redact_text,
-                                );
-                            }
-                            if let Some(diff_str) = diff_str {
-                                *diff_str = goat2_thread_store::scrub_unified_patch_with(
-                                    diff_str,
-                                    crate::secrets::redact::redact_text,
-                                );
-                            }
-                        }
-                    }
+                    goat2_host_ports::core::redaction::clean_started_item(
+                        self.host.inner.secrets.approval_values(),
+                        &mut item,
+                        |text| self.host.clean_live_text(text),
+                    );
                     self.host.clean_item_workflow(&mut item);
                     self.note_started_work(&turn_id, &item);
                     self.host.item_started(&self.id, item);
@@ -131,11 +143,7 @@ impl Actor {
                 let run_id = if active {
                     self.active_run_id()
                 } else {
-                    self.turn_runs
-                        .iter()
-                        .rev()
-                        .find(|(t, _)| *t == turn_id)
-                        .map(|(_, r)| r.clone())
+                    self.run_of_turn(&turn_id)
                 };
                 let Some(run_id) = run_id else {
                     tracing::warn!(thread = %self.id, "item for a turn this session did not start: dropped");
@@ -272,12 +280,25 @@ impl Actor {
                     }
                     push_path(file_name);
                 }
+                let files_wait = active
+                    && goat2_host_kit::reply_files::may_carry_files(&item)
+                    && self
+                        .host
+                        .runtime_of(&self.id)
+                        .is_some_and(|rt| rt.reply_files.count(&run_id) > 0);
+                let line = Box::new(ItemCompleted::new(run_id, item, locator));
+                if files_wait && let Phase::Running(run) = &mut self.phase {
+                    // Its text stays live until the line is stored.
+                    run.held_reply = Some(line);
+                    if !pre_events.is_empty() {
+                        self.append_async(pre_events).await;
+                    }
+                    return;
+                }
                 // The stream leaves the live set before its item.completed is appended: a
                 // subscriber never sends its text after that line (core/mod.rs StreamingText).
                 self.host.stream_done(&self.id, &item_id);
-                pre_events.push(LogEvent::ItemCompleted(Box::new(ItemCompleted::new(
-                    run_id, item, locator,
-                ))));
+                pre_events.push(LogEvent::ItemCompleted(line));
                 self.append_async(pre_events).await;
             }
             EngineEvent::RequestOpened {

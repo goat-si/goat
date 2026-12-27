@@ -209,6 +209,7 @@ async fn remote_live_view_input_queue_overflow_returns_overloaded() {
             target: None,
             max_width: None,
             frame_interval_ms: None,
+            frame_cap: None,
         },
         &host,
         &tx,
@@ -468,4 +469,78 @@ async fn remote_terminal_resize_overflow_and_live_view_priority_release_and_work
 
     subs.clear();
     gate.notify_waiters();
+}
+
+/// A thread's machine that serves browser previews and hands each frame it reads to the test.
+struct ReadingOwner(mpsc::UnboundedSender<Value>);
+
+#[async_trait::async_trait]
+impl PeerDialer for ReadingOwner {
+    async fn open_rpc_stream(&self, _host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        use futures_util::{SinkExt as _, StreamExt as _};
+        use tokio_tungstenite::tungstenite::Message;
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let read = self.0.clone();
+        tokio::spawn(async move {
+            let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+            let hello = HostFrame::MeshHello {
+                hello: goat2_contracts::MeshHello {
+                    protocol_version: 1,
+                    min_protocol_version: 1,
+                    capabilities: vec![
+                        MESH_CAP_UI_REMOTE_PANELS.into(),
+                        MESH_CAP_UI_REMOTE_BROWSER_PREVIEW.into(),
+                    ],
+                    host_version: "test".into(),
+                },
+                machine: remote_machine(),
+            };
+            let hello = serde_json::to_string(&hello).unwrap();
+            ws.send(Message::Text(hello.into())).await.unwrap();
+            while let Some(Ok(message)) = ws.next().await {
+                if let Message::Text(text) = message {
+                    let _ = read.send(serde_json::from_str(&text).unwrap());
+                }
+            }
+        });
+        Ok(OpenedPeerStream {
+            stream: crate::ws::peer::peer_io(Vec::new(), client),
+            peer_node_id: "node-remote-1".into(),
+            peer_name: "Remote Box".into(),
+            expect_device: Some("device-remote-1".into()),
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_frame_cap_is_relayed_to_the_threads_machine() {
+    let (read, mut frames) = mpsc::unbounded_channel();
+    let host: Arc<dyn WsHost> = Arc::new(RemotePanelTestHost {
+        dialer: Arc::new(ReadingOwner(read)),
+        rpc_calls: Arc::default(),
+    });
+    let (raw_tx, _rx) = mpsc::unbounded_channel();
+    // Dropping them would end the subscription.
+    let (mut conn, mut subs) = (RemotePanelConn::default(), HashMap::new());
+    let mut subscribe = serde_json::json!({
+        "type": "subscribe_preview_frames", "subId": "pf", "threadId": "t", "machine": remote_machine(),
+        "surface": "browser", "maxWidth": 1920, "frameCap": {"dpr": 2.0, "maxWidth": 1920, "maxBytes": 204800},
+    });
+    handle_ui_frame(
+        serde_json::from_value(subscribe.clone()).unwrap(),
+        &host,
+        &Tx::new(raw_tx, 1 << 20),
+        &mut conn,
+        &mut subs,
+    );
+    let relayed = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let frame: Value = frames.recv().await.unwrap();
+            if frame["type"] == "subscribe_preview_frames" {
+                return frame;
+            }
+        }
+    });
+    subscribe.as_object_mut().unwrap().remove("machine");
+    assert_eq!(relayed.await.expect("the subscription"), subscribe);
 }

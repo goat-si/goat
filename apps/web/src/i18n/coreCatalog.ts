@@ -142,6 +142,8 @@ const domains = import.meta.glob<Readonly<Record<string, string>>>(
     "!./translations/en/providerSetup.json",
     // groups/usageView.ts
     "!./translations/en/usageView.json",
+    // groups/workflow.ts
+    "!./translations/en/workflow.json",
     // groups/workLabels.ts
     "!./translations/en/workLabels.json",
     // groups/goatSteps.ts

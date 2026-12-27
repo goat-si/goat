@@ -57,6 +57,7 @@ pub(super) fn subscribe_preview_frames(
     target: Option<String>,
     max_width: Option<u32>,
     frame_interval_ms: Option<u32>,
+    frame_cap: Option<goat2_contracts::PreviewFrameCap>,
 ) -> Option<Sub> {
     if max_width == Some(0) || frame_interval_ms == Some(0) {
         error(
@@ -86,9 +87,10 @@ pub(super) fn subscribe_preview_frames(
             let watch = crate::screen::live_frames::BrowserPreviewWatch {
                 thread_id: thread_id.clone(),
                 tab_id: tab_id.map(|id| id.as_str().to_owned()),
-                ask: crate::screen::live_frames::BrowserViewerAsk::clamped(
+                ask: crate::screen::live_frames::BrowserViewerAsk::negotiated(
                     max_width,
                     frame_interval_ms,
+                    frame_cap,
                 ),
             };
             let mut rx = hub.subscribe(watch);

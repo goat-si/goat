@@ -18,9 +18,23 @@ enum SentAttachmentAccess {
         if let live = client as? LiveGoatCoreClient, !live.canReadSentAttachments(thread) { return nil }
         return client as? any SentAttachmentLoading
     }
+
+    /// The computer is paired but not connected now, so its files can be asked for again later.
+    static func isOffline(_ client: any GoatCoreClientProtocol, for thread: GoatThreadRef) -> Bool {
+        if let gate = client as? CutoverGatedGoatCoreClient { return isOffline(gate.underlying, for: thread) }
+        if let deferred = client as? DeferredLiveGoatCoreClient {
+            return deferred.resolvedClientIfReady().map { isOffline($0, for: thread) } ?? false
+        }
+        return (client as? LiveGoatCoreClient)?.isSentAttachmentHostOffline(thread) ?? false
+    }
 }
 
 extension LiveGoatCoreClient {
+    func isSentAttachmentHostOffline(_ thread: GoatThreadRef) -> Bool {
+        guard let env = (try? resolveSentMediaTarget(thread: thread))?.transportEnvironmentID else { return false }
+        return lock.withLock { pairedMachines[env] != nil && socketIDByEnv[env] == nil && !revokedEnvIDs.contains(env) }
+    }
+
     func canReadSentAttachments(_ thread: GoatThreadRef) -> Bool {
         guard let target = try? resolveSentMediaTarget(thread: thread) else { return false }
         let env = target.transportEnvironmentID

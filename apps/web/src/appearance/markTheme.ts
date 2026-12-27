@@ -2,7 +2,7 @@
 // marks.css reads. Loaded with the Markdown renderer, never with the entry.
 import "./marks.css";
 import "../i18n/groups/marks.ts";
-import { MARK_RANKS, MARK_TONES, type MarkTone } from "@goat2/shared/inlineMarks";
+import { MARK_RANKS, MARK_TONES, type MarkTone } from "../lib/markdown/inlineMarks.ts";
 import type { ThemeAppearance } from "@goat2/client/theme-palettes";
 import { shownCustomTheme, subscribeAppearancePalette } from "../appearanceHostSync.ts";
 import {

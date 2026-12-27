@@ -2927,6 +2927,7 @@ async fn card_link_status_ignores_stale_generation() {
         device: "device-a".into(),
         link_gen: generation,
         pen_links: Arc::downgrade(&pen),
+        text_only: Arc::default(),
     };
     let status = goat2_contracts::MachineLinkStatus {
         phase: goat2_contracts::MachineLinkPhase::Reconnecting,
@@ -3888,6 +3889,7 @@ fn direct_fixture(hello_device: &str, path: PenPath) -> DirectFixture {
         device: "device-a".into(),
         link_gen,
         pen_links: Arc::downgrade(&pen),
+        text_only: Arc::default(),
     };
     DirectFixture {
         pen,

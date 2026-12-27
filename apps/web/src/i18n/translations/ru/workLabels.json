@@ -79,6 +79,7 @@
   "workLabels.goat.device_open": "Открытие устройства на панели устройств",
   "workLabels.goat.device_screenshot": "Снимок экрана устройства",
   "workLabels.goat.goat_acp_session_list": "Просмотр сеансов ACP",
+  "workLabels.goat.goat_attachment_deliver": "Прикрепление файлов к ответу",
   "workLabels.goat.goat_attachment_discard": "Удаление ожидающего вложения",
   "workLabels.goat.goat_attachment_pending_list": "Просмотр ожидающих загрузок вложений",
   "workLabels.goat.goat_attachment_prepare_upload": "Подготовка загрузки вложения",

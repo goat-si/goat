@@ -11,6 +11,7 @@ import type {
 } from "@goat2/contracts-rs";
 import { computeProactiveSnoozeUntilMs, type ProactiveSnoozePreset } from "@goat2/client";
 import { useClient, useHostContext, useHostSelector } from "../host/HostProvider.tsx";
+import "../i18n/groups/bot.ts";
 import { useWebT } from "../i18n/index.ts";
 import { localizeHostError } from "../i18n/hostErrors.ts";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";

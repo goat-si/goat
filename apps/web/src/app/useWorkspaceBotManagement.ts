@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useLatestRef } from "../lib/useLatest.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import type { BotRowData } from "../host/store.ts";
 import { useClient } from "../host/HostProvider.tsx";
@@ -58,7 +59,7 @@ export function useWorkspaceBotManagement({
 }): { readonly controller: BotManagementController; readonly headerManagement: ReactNode } {
   const client = useClient();
   const copy = useBotSidebarCopy();
-  const rowsRef = useRef(rows);
+  const rowsRef = useLatestRef(rows);
   const returnToAfterArchive = useRef(new Set<string>());
   const archiveTargets = useRef(new Map<string, { readonly botId: string; readonly machine: MachineRef | null }>());
   const archiveObserved = useRef(new Set<string>());
@@ -87,13 +88,8 @@ export function useWorkspaceBotManagement({
   const selectedManagementKey = selectedBotId && selectedRow
     ? managementKey(selectedBotId, { nodeId: rowMachineKey(selectedRow), name: rowMachineKey(selectedRow) })
     : selectedBotId ? managementKey(selectedBotId, null) : null;
-  const selectedManagementKeyRef = useRef<string | null>(selectedManagementKey);
-  const modeRef = useRef(mode);
-  useEffect(() => {
-    rowsRef.current = rows;
-    selectedManagementKeyRef.current = selectedManagementKey;
-    modeRef.current = mode;
-  }, [rows, selectedBotId, selectedManagementKey, mode]);
+  const selectedManagementKeyRef = useLatestRef(selectedManagementKey);
+  const modeRef = useLatestRef(mode);
   const mainRowForScope = (machine: MachineRef | null): BotRowData | undefined => rowsRef.current.find((row) => row.role === "main" && rowMachineKey(row) === machineKey(machine));
   const selectionCanFollowOperation = (key: string, operation: LifecycleOperation): boolean => {
     if (!operation.shouldReturn || modeRef.current !== "bots") return false;

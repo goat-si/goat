@@ -2,10 +2,9 @@
 // fleet feed's live heads, so an unlinked busy machine's work shows with no card link open. A thread whose full card is
 // loaded here is left out (its card row wins), and a click opens the machine-scoped key, the path a remote card's row
 // takes (ThreadMode's RemoteThreadPending holds the machine open until its card arrives).
-import { fleetLiveHeadRows, keepFleetLiveHeadRows, type FleetLiveHeadRow, type MachineThreadCounts } from "@goat2/client";
+import { fleetLiveHeadRows, keepFleetLiveHeadRows, type FleetLiveHeadRow, type MachineThreadCounts, type FleetFeed } from "@goat2/client";
 import type { FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";
-import type { FleetFeed } from "../host/client.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
 import { useHostCountedMachines } from "./sidebarStatusCounts.ts";

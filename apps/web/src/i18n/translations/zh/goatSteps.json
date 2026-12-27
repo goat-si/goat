@@ -15,6 +15,8 @@
   "goatSteps.ask-for-a-secret.done": "已请求密钥",
   "goatSteps.attach-a-disposable-machine.active": "正在连接临时设备",
   "goatSteps.attach-a-disposable-machine.done": "已连接临时设备",
+  "goatSteps.attach-files-to-the-reply.active": "正在将文件附加到回复",
+  "goatSteps.attach-files-to-the-reply.done": "已将文件附加到回复",
   "goatSteps.browse-folders-over-ssh.active": "正在通过 SSH 浏览文件夹",
   "goatSteps.browse-folders-over-ssh.done": "已通过 SSH 浏览文件夹",
   "goatSteps.call-a-goat-capability.active": "正在调用 GOAT 功能",

@@ -3,7 +3,7 @@
 // or the Artifacts HubCard into the first-frame entry bundle.
 import type { FleetSnapshot } from "@goat2/contracts-rs";
 import { machineOnline } from "../fleet/machineState.ts";
-import type { FleetFeed } from "../host/client.ts";
+import type { FleetFeed } from "@goat2/client";
 import { fillCopy } from "./copy.ts";
 import type { BotSidebarCopy } from "./sidebarCopy.ts";
 

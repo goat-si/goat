@@ -42,7 +42,8 @@ import type {
   ThreadId,
   ThreadPullRequestStatus,
 } from "@goat2/contracts-rs";
-import type { HostClient, WorkspaceFileScope } from "../host/client.ts";
+import type { HostClient } from "../host/client.ts";
+import type { WorkspaceFileScope } from "@goat2/client";
 import { findThreadCard } from "../host/threadIdentity.ts";
 import type { CommandBody, CommandError } from "../host/wire.ts";
 import {

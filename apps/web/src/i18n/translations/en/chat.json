@@ -201,6 +201,7 @@
   "chat.threadNotFound": "This thread isn't on any machine that answered",
   "chat.tokenTransitionOne": "{before} → {after} token",
   "chat.tokenTransitionOther": "{before} → {after} tokens",
+  "chat.valueDisplayTruncated": "Showing the end ({size} bytes in total). The beginning is hidden; use the copy button to copy all of it.",
   "chat.videoLoadFailed": "Video could not be loaded.",
   "chat.videoUnavailable": "Video unavailable",
   "chat.viewCitation": "View cited assistant text: {label}",

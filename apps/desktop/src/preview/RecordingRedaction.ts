@@ -34,6 +34,7 @@ import {
   matchesFilledSecret,
   type RedactionDebuggee,
 } from "./CaptureRedaction.ts";
+import { captureRedactionGenerated } from "./captureRedactionGenerated.ts";
 import { mayHideFilled, showFrame, showLive, textsOf, type CaptureExemption } from "./captureRedactionPolicy.ts";
 import { markSplitSecretNodes } from "./captureRedactionDecide.ts";
 import type { CollectedText } from "./captureRedactionTypes.ts";
@@ -198,7 +199,7 @@ export const prepareRecordingRedaction = async (input: {
   const key = `goat2CaptureRedaction${token}`;
   const bindingName = `goat2RecordingShadow${token}`;
   const json = JSON.stringify;
-  const isolatedSource = `(${captureRedactionPage.toString()})(${json(showAttribute)}, ${json(maskAttribute)}, ${json(key)}, true)`;
+  const isolatedSource = `(${captureRedactionPage.toString()})(${json(showAttribute)}, ${json(maskAttribute)}, ${json(key)}, true, undefined, undefined, ${captureRedactionGenerated.toString()})`;
   const refuse = (reason: PreviewCaptureRedactionError["reason"], cause?: unknown) =>
     new PreviewCaptureRedactionError({ tabId, webContentsId, reason }, { cause });
   const commandTimeoutMs = input.timeouts?.commandMs ?? CAPTURE_REDACTION_COMMAND_TIMEOUT_MS;

@@ -215,6 +215,7 @@ impl SecretRequests {
                 code_setup,
                 code_fills: None,
                 code_expires_at: None,
+                password_expires_at: None,
                 unconfirmed: Some(true),
             };
             let encoded = serde_json::to_vec(&stored).map_err(|_| Reason::StoreFailed)?;

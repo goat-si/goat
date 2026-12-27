@@ -13,7 +13,7 @@ import { draftWithInsert, NEW_THREAD_COMPOSER, publishMainComposer, useMainCompo
 import { useWebLocale, webT, useWebT } from "../../i18n/index.ts";
 import { FROM_SIDE_CHAT_PREFIX } from "./constants.ts";
 import { pastedTextInlineSendRefusal } from "../../composer/largePaste.ts";
-import type { HostSnapshot } from "../../host/client.ts";
+import type { HostSnapshot } from "@goat2/client";
 import type { ThreadColumnFollowUp, ThreadComposerInputRef } from "./threadColumnHelpers.ts";
 import "../../i18n/groups/threadView.ts";
 
