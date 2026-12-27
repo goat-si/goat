@@ -319,6 +319,30 @@ NodeTest.test("setup-cargo-xwin action never writes remote Actions cache from PR
   NodeAssert.match(yml, /HOME\/\.cache\/goat-ci\/xwin-cache-v0\.24\.2/);
 });
 
+// Pull requests only restore the SDK, so a job on goat2 has to save it, or each Windows check downloads it (median 8.7 minutes).
+NodeTest.test("windows-sdk-cache.yml saves on goat2 the SDK entry that pull requests restore", () => {
+  const action = NodeFS.readFileSync(XWIN_ACTION_PATH, "utf8");
+  const field = (name: string) => [...action.matchAll(new RegExp("\\n        " + name + ": (.+)", "g"))].map((match) => match[1]);
+  // The SDK folder alone, without the links cargo-xwin makes beside it for the runner's own LLVM.
+  NodeAssert.deepEqual(field("path"), ["${{ runner.temp }}/xwin-cache/xwin", "${{ runner.temp }}/xwin-cache/xwin"]);
+  const version = /cargo-xwin\/releases\/download\/(v[0-9.]+)\//.exec(action)?.[1];
+  NodeAssert.ok(version);
+  const key = "xwin-cache-" + version + "-x86_64-pc-windows-msvc";
+  NodeAssert.deepEqual(field("key"), [key, key], "a new cargo-xwin gets an entry of its own");
+
+  const yml = NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, "windows-sdk-cache.yml"), "utf8");
+  const job = parseWorkflowJobs(yml).get("save") ?? "";
+  NodeAssert.match(yml, /\n  schedule:\n    - cron: "/, "an evicted entry comes back without a person");
+  NodeAssert.match(yml, /\n    branches: \[goat2\]\n    paths:\n      - '\.github\/actions\/setup-cargo-xwin\/action\.yml'\n/);
+  NodeAssert.doesNotMatch(yml, /pull_request|: write\b/);
+  NodeAssert.match(job, /\n    if: github\.repository == 'goat-si\/goat' && github\.ref == 'refs\/heads\/goat2'\n/);
+  NodeAssert.match(job, /\n    runs-on: ubuntu-latest\n/, "the runner kind of Fast Windows Rust check: the restored path is the same");
+  const steps = parseStepBlocks(job);
+  const setup = steps.findIndex((step) => step.includes("uses: ./.github/actions/setup-cargo-xwin"));
+  const download = steps.findIndex((step) => step.includes("cargo xwin cache xwin\n"));
+  NodeAssert.ok(setup > 0 && download > setup, "restore first, then download what is missing");
+});
+
 NodeTest.test("wire-budget.yml restricts rust-cache saves to refs/heads/goat2", () => {
   const yml = NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, "wire-budget.yml"), "utf8");
   NodeAssert.match(yml, /uses: Swatinem\/rust-cache@[0-9a-f]{40}[^\n]*\n\s+with:\n\s+key: wire-budget\n\s+save-if: \$\{\{ github\.ref == 'refs\/heads\/goat2' \}\}/);
