@@ -8,8 +8,12 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use goat2_aside_acp::config::AsideAcpConfig;
 use goat2_aside_acp::remote::RemoteControlClient;
+#[cfg(unix)]
 use goat2_aside_acp::server::run_server;
-use serde_json::{Value, json};
+#[cfg(unix)]
+use serde_json::Value;
+use serde_json::json;
+#[cfg(unix)]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
