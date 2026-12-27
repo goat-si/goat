@@ -73,12 +73,18 @@ pub(crate) async fn dispatch(
     {
         return refusal;
     }
-    super::witness::with_action_witness(
+    let script = match super::ops_fill::admit(handle, op, request).await {
+        Ok(script) => script,
+        Err(refusal) => return refusal,
+    };
+    let outcome = super::witness::with_action_witness(
         handle,
         op,
         dispatch_core(handle, op, request, upload_roots),
     )
-    .await
+    .await;
+    super::ops_fill::finish(handle, script).await;
+    outcome
 }
 
 async fn dispatch_core(
@@ -119,8 +125,10 @@ async fn dispatch_core(
         "route" => super::ops_routes::route(handle, request).await,
         "unroute" => super::ops_routes::unroute(handle, request).await,
         "wait_for_download" => super::ops_download::wait(handle, request).await,
-        // human_navigate and fill_* (the fallback port refuses them first): refused before anything
-        // happens.
+        "fill_secret" | "fill_login" | "fill_card" => {
+            super::ops_fill::run(handle, op, request).await
+        }
+        // human_navigate (the fallback port refuses it first): refused before anything happens.
         _ => refused("unsupported_op"),
     }
 }
@@ -626,7 +634,7 @@ pub(crate) async fn cookie_values(handle: &TabHandle) -> Option<Vec<(String, Str
     )
 }
 
-/// The values of every sensitive field on the page and whether the sweep saw all of them (false
+/// The values of every sensitive field on the page, with every secret filled in the thread, and whether the sweep saw all of them (false
 /// past its value cap or for a value too large to keep); None while a dialog blocks page scripts or
 /// when the page cannot be read.
 pub(crate) async fn field_secrets(handle: &TabHandle) -> Option<(Vec<String>, bool)> {
@@ -634,11 +642,14 @@ pub(crate) async fn field_secrets(handle: &TabHandle) -> Option<(Vec<String>, bo
         return None;
     }
     let swept = handle.call_world(SENSITIVE_VALUES_FN, &[]).await.ok()?;
-    let values: Vec<String> = swept["values"]
+    let mut values: Vec<String> = swept["values"]
         .as_array()?
         .iter()
         .filter_map(|v| v.as_str().map(str::to_owned))
         .collect();
+    // A page can move a filled value out of its field, or show it on a later page.
+    let thread = handle.with_tab(|t| t.thread_key.clone())?;
+    values.extend(handle.browser.fills.secrets(&thread));
     handle.with_tab(|t| remember_secrets(t, &values));
     Some((values, swept["complete"].as_bool()?))
 }

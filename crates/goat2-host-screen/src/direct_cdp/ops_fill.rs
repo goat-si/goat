@@ -1,0 +1,516 @@
+//! fill_secret, fill_login and fill_card: typing a saved credential into the page, and what stays shut
+//! after it.
+//!
+//! The host chose the credential for an origin. The fill runs in the isolated world, where one script
+//! proves that the field's own document has that origin and then types (js/fill_fields.js), so no
+//! navigation fits in between. As on the desktop (AutomationSecretFence.ts):
+//! - a page where the agent ran a script, or another of the thread's pages on the field's origin, gets
+//!   no fill until that document is gone;
+//! - a page that may hold a secret answers no script, picture or record until it shows a new document;
+//! - every value typed stays masked in all the thread's tabs.
+
+use super::browser::Browser;
+use super::ops_input::{Target, parse_target};
+use super::outcome::{dispatched_ok, lost_channel, refused};
+use super::tab::{OpError, TabHandle};
+use super::transport::CdpError;
+use serde_json::{Map, Value, json};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
+use tokio::time::timeout_at;
+
+const FILL_FIELDS_FN: &str = include_str!("js/fill_fields.js");
+/// Distinct values remembered per thread; a fill past it is refused, as its value could not be masked.
+const MAX_FILLED_SECRETS: usize = 256;
+
+/// The document a tab shows: its loader, and its place in the tab's history (a page that comes back
+/// from the back/forward cache, or is reloaded, keeps that place).
+#[derive(Clone, Default)]
+struct DocIdentity {
+    loader: Option<String>,
+    entry: Option<i64>,
+}
+
+/// The documents of one tab a rule holds for.
+#[derive(Clone, Default)]
+struct Documents {
+    /// The document could not be told apart from others: the rule holds until the tab closes.
+    any: bool,
+    loaders: HashSet<String>,
+    entries: HashSet<i64>,
+}
+
+impl Documents {
+    fn add(&mut self, doc: &DocIdentity) {
+        match (&doc.loader, doc.entry) {
+            (Some(loader), Some(entry)) => {
+                self.loaders.insert(loader.clone());
+                self.entries.insert(entry);
+            }
+            _ => self.any = true,
+        }
+    }
+
+    /// Whether the rule holds for `doc`. A document known by one of its two marks teaches the other.
+    fn hold(&mut self, doc: &DocIdentity) -> bool {
+        let (Some(loader), Some(entry)) = (&doc.loader, doc.entry) else {
+            return true;
+        };
+        if self.any {
+            return true;
+        }
+        let known = self.loaders.contains(loader) || self.entries.contains(&entry);
+        if known {
+            self.add(doc);
+        }
+        known
+    }
+}
+
+#[derive(Default)]
+struct ThreadFills {
+    secrets: Vec<String>,
+    /// Tab -> the documents that may hold a filled secret, and the origins the secrets were for.
+    filled: HashMap<String, (Documents, HashSet<String>)>,
+    /// Tab -> origin -> the documents the agent ran a script in, or could reach from one it did.
+    scripted: HashMap<String, HashMap<String, Documents>>,
+    /// Held shared by scripts and alone by a fill, so none runs while a secret is being typed.
+    gate: Arc<RwLock<()>>,
+}
+
+/// What fills left behind, per thread (no Debug: it would print secrets).
+#[derive(Default)]
+pub(crate) struct FillMemory(Mutex<HashMap<String, ThreadFills>>);
+
+impl FillMemory {
+    fn with<T>(&self, thread: &str, f: impl FnOnce(&mut ThreadFills) -> T) -> T {
+        let mut threads = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        f(threads.entry(thread.to_owned()).or_default())
+    }
+
+    /// Every value filled in the thread.
+    pub(crate) fn secrets(&self, thread: &str) -> Vec<String> {
+        let threads = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        threads
+            .get(thread)
+            .map(|fills| fills.secrets.clone())
+            .unwrap_or_default()
+    }
+}
+
+fn thread_of(handle: &TabHandle) -> Option<String> {
+    handle.with_tab(|t| t.thread_key.clone())
+}
+
+fn origin_of(url: &str) -> Option<String> {
+    let origin = url::Url::parse(url).ok()?.origin();
+    origin.is_tuple().then(|| origin.ascii_serialization())
+}
+
+/// The document tab `tab_id` shows now; None when the tab is gone.
+async fn document_of(handle: &TabHandle, tab_id: &str) -> Option<DocIdentity> {
+    let tab = TabHandle {
+        tab_id: tab_id.to_owned(),
+        frame: None,
+        ..handle.clone()
+    };
+    let history = tab.cdp("Page.getNavigationHistory", json!({})).await.ok();
+    let entry = history.and_then(|h| {
+        let index = usize::try_from(h["currentIndex"].as_u64()?).ok()?;
+        h["entries"].get(index)?["id"].as_i64()
+    });
+    let loader = tab.with_tab(|t| t.loader_id.clone())?;
+    Some(DocIdentity { loader, entry })
+}
+
+/// Forgets tabs that closed.
+fn prune(browser: &Browser, fills: &mut ThreadFills) {
+    let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
+    fills.filled.retain(|tab, _| state.tabs.contains_key(tab));
+    fills.scripted.retain(|tab, _| state.tabs.contains_key(tab));
+}
+
+/// Whether a filled secret may be readable from this tab: it was filled here, or into a page of the
+/// origin this tab shows.
+async fn is_fenced(handle: &TabHandle, thread: &str) -> bool {
+    let memory = &handle.browser.fills;
+    let origin = handle.with_tab(|t| origin_of(&t.url)).flatten();
+    let candidates: Vec<String> = memory.with(thread, |fills| {
+        prune(&handle.browser, fills);
+        let reaches = |tab: &String, origins: &HashSet<String>| {
+            *tab == handle.tab_id || origin.as_ref().is_some_and(|o| origins.contains(o))
+        };
+        let filled = fills.filled.iter();
+        filled
+            .filter(|(tab, (_, origins))| reaches(tab, origins))
+            .map(|(tab, _)| tab.clone())
+            .collect()
+    });
+    for tab in candidates {
+        let Some(doc) = document_of(handle, &tab).await else {
+            continue;
+        };
+        let held = memory.with(thread, |fills| {
+            let found = fills.filled.get_mut(&tab);
+            found.is_some_and(|(documents, _)| documents.hold(&doc))
+        });
+        if held {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether the agent ran a script that could still watch a field of `origin` on this tab: in the
+/// page itself, or in another of the thread's pages on that origin.
+async fn is_scripted(handle: &TabHandle, thread: &str, origin: &str) -> bool {
+    let memory = &handle.browser.fills;
+    let candidates: Vec<(String, String)> = memory.with(thread, |fills| {
+        prune(&handle.browser, fills);
+        let all = fills.scripted.iter();
+        all.flat_map(|(tab, origins)| origins.keys().map(move |o| (tab.clone(), o.clone())))
+            .filter(|(tab, on)| *tab == handle.tab_id || on == origin)
+            .collect()
+    });
+    for (tab, on) in candidates {
+        let Some(doc) = document_of(handle, &tab).await else {
+            continue;
+        };
+        let held = memory.with(thread, |fills| {
+            let origins = fills.scripted.get_mut(&tab);
+            let documents = origins.and_then(|origins| origins.get_mut(&on));
+            documents.is_some_and(|documents| documents.hold(&doc))
+        });
+        if held {
+            return true;
+        }
+    }
+    false
+}
+
+/// Notes that a script runs on this tab: its page and every open page of the thread it could reach.
+async fn note_script(handle: &TabHandle, thread: &str) {
+    let origin = handle.with_tab(|t| origin_of(&t.url)).flatten();
+    let tabs: Vec<String> = {
+        let state = handle
+            .browser
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let reachable = |id: &String, tab: &super::tab::TabEntry| {
+            *id == handle.tab_id
+                || (tab.thread_key == thread && origin.is_some() && origin_of(&tab.url) == origin)
+        };
+        let open = state.tabs.iter();
+        open.filter(|(id, tab)| reachable(id, tab))
+            .map(|(id, _)| id.clone())
+            .collect()
+    };
+    for tab in tabs {
+        let doc = document_of(handle, &tab).await.unwrap_or_default();
+        handle.browser.fills.with(thread, |fills| {
+            let origins = fills.scripted.entry(tab).or_default();
+            let documents = origins.entry(origin.clone().unwrap_or_default());
+            documents.or_default().add(&doc);
+        });
+    }
+}
+
+/// Keeps fills away while an op that runs the agent's script is under way.
+pub(crate) struct ScriptGuard {
+    _gate: OwnedRwLockReadGuard<()>,
+    thread: String,
+}
+
+fn runs_script(op: &str) -> bool {
+    matches!(op, "evaluate" | "wait_for_function")
+}
+
+/// Whether `op` can show what a page holds, beyond the observation that masks it.
+fn reads_page(op: &str, request: &Map<String, Value>) -> bool {
+    match op {
+        "evaluate" | "wait_for_function" | "fetch" | "screenshot" | "pdf" | "network"
+        | "ws_frames" | "analyze" | "export_har" => true,
+        // Comparing a field with a guess tells what it holds.
+        "wait_for" | "verify_state" => request
+            .get("condition")
+            .and_then(|condition| condition.get("value"))
+            .is_some_and(|value| !value.is_null()),
+        _ => false,
+    }
+}
+
+/// Lets `op` run, or refuses it on a page that may hold a filled secret. The guard is held while the
+/// agent's script runs.
+pub(crate) async fn admit(
+    handle: &TabHandle,
+    op: &str,
+    request: &Map<String, Value>,
+) -> Result<Option<ScriptGuard>, Value> {
+    if !reads_page(op, request) {
+        return Ok(None);
+    }
+    let Some(thread) = thread_of(handle) else {
+        return Err(refused("tab_closed"));
+    };
+    let gate = handle
+        .browser
+        .fills
+        .with(&thread, |fills| fills.gate.clone());
+    let Ok(gate) = timeout_at(handle.deadline, gate.read_owned()).await else {
+        return Err(refused("expired"));
+    };
+    if is_fenced(handle, &thread).await {
+        let mut refusal = refused("redaction_refused");
+        if op == "screenshot" {
+            refusal["diagnostic"] = json!({
+                "rule": "secret_fill_fence",
+                "category": "sensitive_field",
+                "phase": "prepare",
+                "elementRole": "field",
+                "frameKind": "none",
+            });
+        }
+        return Err(refusal);
+    }
+    let expression = request.get("expression").and_then(Value::as_str);
+    let never_runs = expression.is_none_or(|expression| {
+        super::evaluate_guard::check_blocked_evaluate_expression(expression).blocked
+    });
+    if !runs_script(op) || never_runs {
+        return Ok(None);
+    }
+    note_script(handle, &thread).await;
+    Ok(Some(ScriptGuard {
+        _gate: gate,
+        thread,
+    }))
+}
+
+/// Ends a script op: a script that moved the page ran in the new one too.
+pub(crate) async fn finish(handle: &TabHandle, guard: Option<ScriptGuard>) {
+    if let Some(guard) = guard {
+        note_script(handle, &guard.thread).await;
+    }
+}
+
+/// The script's arguments for a request, and the values that count as secrets.
+fn fill_args(op: &str, request: &Map<String, Value>) -> Option<(Value, Vec<String>)> {
+    let text = |key: &str| {
+        let value = request.get(key).and_then(Value::as_str);
+        value.filter(|v| !v.is_empty()).map(str::to_owned)
+    };
+    let origin = text("origin")?;
+    Some(match op {
+        "fill_secret" => {
+            let kind = match request.get("kind").and_then(Value::as_str) {
+                None => "secret",
+                Some(kind @ ("secret" | "one_time_code")) => kind,
+                Some(_) => return None,
+            };
+            let value = text("value")?;
+            let args = json!({"kind": kind, "origin": origin, "value": value});
+            (args, vec![value])
+        }
+        "fill_login" => {
+            let (username, password) = (text("username")?, text("password")?);
+            let args = json!({"kind": "login", "origin": origin, "username": username, "password": password});
+            (args, vec![password])
+        }
+        "fill_card" => {
+            let (number, cvc) = (text("number")?, text("cvc")?);
+            let args = json!({
+                "kind": "card", "origin": origin, "number": number, "cvc": cvc, "name": text("name")?,
+                "expiryMonth": text("expiryMonth")?, "expiryYear": text("expiryYear")?,
+            });
+            (args, vec![number, cvc])
+        }
+        _ => return None,
+    })
+}
+
+/// The document the field is in and the field's id there, or no id for the focused field.
+async fn locate(
+    handle: &TabHandle,
+    request: &Map<String, Value>,
+) -> Result<(TabHandle, Option<u64>), Value> {
+    let target = match request.get("target") {
+        None | Some(Value::Null) => return Ok((handle.clone(), None)),
+        some => parse_target(some).ok_or_else(|| refused("params_not_allowed"))?,
+    };
+    if matches!(target, Target::Point(..) | Target::ScreenshotPoint(..)) {
+        return Err(refused("params_not_allowed"));
+    }
+    let id = super::ops_input::resolve_node(handle, &target).await?;
+    let (on, id) = super::oopif::localize_field(handle, id).await?;
+    if id >= super::pierce::CLOSED_SHADOW_ID_OFFSET {
+        return Err(refused("field_mismatch"));
+    }
+    Ok((on, Some(id)))
+}
+
+/// Whether a fill's answer leaves the page readable: nothing was typed, or a login's username alone.
+fn typed_no_secret(op: &str, answer: &Value) -> bool {
+    let fields = answer["filledFields"].as_array();
+    match answer["delivery"].as_str() {
+        Some("none") => true,
+        Some("partial") if op == "fill_login" => {
+            fields.is_some_and(|f| !f.is_empty() && f.iter().all(|name| name == "username"))
+        }
+        _ => false,
+    }
+}
+
+/// How the fill script ended.
+enum Typing {
+    /// What it answered.
+    Answered(Value),
+    /// It never started.
+    NotStarted(Value),
+    /// It started, and what it typed is not known.
+    Unknown,
+}
+
+/// Runs the fill script once. It is never retried: a second run could reach another document.
+async fn type_values(on: &TabHandle, args: Value) -> Typing {
+    let context = match on.world().await {
+        Ok(context) => context,
+        Err(OpError::Expired) => return Typing::NotStarted(refused("expired")),
+        Err(OpError::Closed) => return Typing::NotStarted(refused("tab_closed")),
+        Err(OpError::Failed) => return Typing::NotStarted(refused("field_mismatch")),
+    };
+    let call = json!({
+        "functionDeclaration": FILL_FIELDS_FN,
+        "executionContextId": context,
+        "arguments": [{"value": args}],
+        "returnByValue": true,
+        "userGesture": true,
+    });
+    // A dialog the page opens on the input holds the script until it is answered.
+    let run = async {
+        Ok(on
+            .cdp_raw("Runtime.callFunctionOn", call, on.deadline)
+            .await)
+    };
+    match super::ops::race_with_dialog(on, run).await {
+        Ok(Some(Ok(ran))) if ran.get("exceptionDetails").is_none() => {
+            Typing::Answered(ran["result"]["value"].clone())
+        }
+        // The document was replaced before the call reached it, and its world with it.
+        Ok(Some(Err(CdpError::Protocol { message, .. })))
+            if message.contains("Cannot find context") =>
+        {
+            on.with_tab(|t| t.world = None);
+            Typing::NotStarted(refused("params_not_allowed"))
+        }
+        _ => Typing::Unknown,
+    }
+}
+
+/// Serves fill_secret, fill_login and fill_card.
+pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Value>) -> Value {
+    // An attached Chrome tab is the person's own browser: its extension leaves secrets to the person.
+    if handle.external_tab_id.is_some() {
+        return refused("unsupported_op");
+    }
+    let Some((mut args, secrets)) = fill_args(op, request) else {
+        return refused("params_not_allowed");
+    };
+    let Some(thread) = thread_of(handle) else {
+        return refused("tab_closed");
+    };
+    if handle.with_tab(|t| t.dialog.is_some()) == Some(true) {
+        return refused("unavailable");
+    }
+    let (on, id) = match locate(handle, request).await {
+        Ok(found) => found,
+        Err(refusal) => return refusal,
+    };
+    if let Some(id) = id {
+        args["id"] = json!(id);
+    }
+    let origin = args["origin"].as_str().unwrap_or_default().to_owned();
+    let memory = &handle.browser.fills;
+    let gate = memory.with(&thread, |fills| fills.gate.clone());
+    let Ok(_gate): Result<OwnedRwLockWriteGuard<()>, _> =
+        timeout_at(handle.deadline, gate.write_owned()).await
+    else {
+        return refused("expired");
+    };
+    if is_scripted(handle, &thread, &origin).await {
+        return refused("redaction_refused");
+    }
+    let Some(before) = document_of(handle, &handle.tab_id).await else {
+        return refused("tab_closed");
+    };
+    if tokio::time::Instant::now() >= handle.deadline {
+        return refused("expired");
+    }
+    // Masked and fenced before anything is typed, so a fill that is cut short leaves both behind.
+    let earlier = memory.with(&thread, |fills| {
+        let new = secrets.iter().filter(|s| !fills.secrets.contains(s));
+        let new: Vec<String> = new.cloned().collect();
+        if fills.secrets.len() + new.len() > MAX_FILLED_SECRETS {
+            return Err(());
+        }
+        fills.secrets.extend(new);
+        let earlier = fills.filled.get(&handle.tab_id).cloned();
+        let (documents, origins) = fills.filled.entry(handle.tab_id.clone()).or_default();
+        documents.add(&before);
+        origins.insert(origin.clone());
+        Ok(earlier)
+    });
+    let Ok(earlier) = earlier else {
+        return refused("redaction_history_lost");
+    };
+    handle.with_tab(|t| super::ops::remember_secrets(t, &secrets));
+    let lift_fence = || {
+        memory.with(&thread, |fills| match earlier.clone() {
+            Some(earlier) => fills.filled.insert(handle.tab_id.clone(), earlier),
+            None => fills.filled.remove(&handle.tab_id),
+        });
+    };
+    let answer = match type_values(&on, args).await {
+        Typing::Answered(answer) => answer,
+        Typing::NotStarted(refusal) => {
+            lift_fence();
+            return refusal;
+        }
+        Typing::Unknown => {
+            memory.with(&thread, |fills| {
+                if let Some((documents, _)) = fills.filled.get_mut(&handle.tab_id) {
+                    documents.any = true;
+                }
+            });
+            return lost_channel();
+        }
+    };
+    if let Some(reason) = answer.as_str() {
+        lift_fence();
+        return refused(match reason {
+            "target_gone" => "params_not_allowed",
+            "origin_mismatch" => "origin_mismatch",
+            _ => "field_mismatch",
+        });
+    }
+    if typed_no_secret(op, &answer) {
+        lift_fence();
+    } else {
+        // The input may have moved the page on already; what it shows now may hold the secret too.
+        let after = document_of(handle, &handle.tab_id)
+            .await
+            .unwrap_or_default();
+        memory.with(&thread, |fills| {
+            if let Some((documents, _)) = fills.filled.get_mut(&handle.tab_id) {
+                documents.any |= after.loader != before.loader;
+                documents.add(&after);
+            }
+        });
+    }
+    let mut value = json!({"filled": answer["delivery"] != "none", "delivery": answer["delivery"]});
+    if answer["filledFields"].is_array() {
+        value["filledFields"] = answer["filledFields"].clone();
+    }
+    dispatched_ok(&handle.request_id, Some(value))
+}

@@ -843,16 +843,10 @@ impl TabPort for FallbackTabPort {
             return TabSend::Unavailable;
         };
 
-        // The headless browser has no credential fill ops and no named browser profiles; refuse before a secret value
-        // or a named-profile tab leaves the host (a profile tab never falls back to the headless default profile). An
+        // The headless browser has no named browser profiles: a profile tab never falls back to its default profile. An
         // incognito tab goes through: the headless browser opens it in its own throwaway context.
         if matches!(backend, TabBackend::Headless)
-            && (matches!(
-                request,
-                ScreenTabRequest::FillSecret { .. }
-                    | ScreenTabRequest::FillLogin { .. }
-                    | ScreenTabRequest::FillCard { .. }
-            ) || matches!(&request, ScreenTabRequest::OpenWithProfile { profile, .. } if profile.incognito != Some(true)))
+            && matches!(&request, ScreenTabRequest::OpenWithProfile { profile, .. } if profile.incognito != Some(true))
         {
             return TabSend::Answered(ScreenTabOutcome::Refused {
                 reason: ScreenTabRefusalReason::UnsupportedOp,

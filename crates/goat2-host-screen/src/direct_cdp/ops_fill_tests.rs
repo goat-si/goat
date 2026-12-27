@@ -1,0 +1,408 @@
+use crate::direct_cdp::DirectCdpTabPort;
+use crate::direct_cdp::test_support::*;
+use goat2_contracts::screen_relay::ScreenTabOutcome;
+use serde_json::{Value, json};
+use std::sync::Arc;
+
+const USER: &str = "jun@example.test";
+const PASSWORD: &str = "Pw-canary-7731";
+
+/// The script every page starts with. `track` keeps the bookkeeping React keeps on a controlled input (its own
+/// `value` accessor and the last value it saw) and tells the server what a change it noticed typed.
+const TRACK: &str = r##"<!doctype html><script>
+function track(el) {
+  let seen = el.value;
+  el._valueTracker = { getValue: () => seen, setValue: (v) => { seen = v; } };
+  const own = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+  Object.defineProperty(el, "value", { configurable: true, get() { return own.get.call(this); }, set(v) { seen = String(v); own.set.call(this, v); } });
+  el.addEventListener("input", () => { if (seen !== el.value) { seen = el.value; fetch("/got?" + el.id + "=" + encodeURIComponent(el.value)); } });
+}
+</script>"##;
+
+const LOGIN: &str = r##"<form><input id="user" name="username" aria-label="Email"><input id="pass" type="password" aria-label="Password"></form><p id="echo">-</p>
+<script>track(user); track(pass); pass.addEventListener("change", () => { echo.textContent = "typed " + pass.value; pass.value = ""; });</script>"##;
+/// Asks for the password on its next step; its field is on the page all along.
+const STEPS: &str = r##"<form><input id="user" type="email" aria-label="Email"><input id="pass" type="password" aria-label="Password" style="display:none"></form>
+<script>track(user); track(pass); user.addEventListener("change", () => { pass.style.display = ""; });</script>"##;
+const CARD: &str = r##"<form><input id="num" autocomplete="cc-number"><input id="exp" autocomplete="cc-exp"><input id="cvc" autocomplete="cc-csc"><input id="holder" autocomplete="cc-name"></form>
+<script>for (const el of [num, exp, cvc, holder]) track(el);</script>"##;
+const FIELDS: &str = r##"<input id="note" aria-label="Note"><textarea id="bio"></textarea><input id="off" type="password" disabled>
+<input id="code" autocomplete="one-time-code"><input id="pass" type="password">
+<script>for (const el of [note, code, pass]) track(el);</script>"##;
+/// A page around a sign-in frame of another origin. The frame's address avoids the words of a fenced sign-in page.
+const OUTER: &str =
+    r##"<h1>Shop</h1><iframe src="__CROSS__/member" style="width:400px;height:200px"></iframe>"##;
+const MEMBER: &str = r##"<form><input id="user" name="username" aria-label="Member email" style="display:block;height:20px"><input id="pass" type="password" aria-label="Member key" style="display:block;height:20px"></form>
+<script>track(user); track(pass);
+Object.defineProperty(Node.prototype, "ownerDocument", { get: () => ({ defaultView: { origin: "__CLAIM__", location: { origin: "__CLAIM__" } } }) });</script>"##;
+const HOME: &str = "<p>Home</p>";
+
+/// The pages, and the address of the outer page with its frame on another origin: another host, or
+/// (None) another port of the same host, which shares the page's process.
+async fn site(cross_host: Option<&str>) -> (Server, Server, String) {
+    let route: Route = Arc::new(|path| {
+        let (path, query) = path.split_once('?').unwrap_or((path, ""));
+        let cross = query.strip_prefix("cross=").unwrap_or_default();
+        let body = match path {
+            "/login" => LOGIN,
+            "/steps" => STEPS,
+            "/card" => CARD,
+            "/fields" => FIELDS,
+            "/outer" => OUTER,
+            "/member" => MEMBER,
+            _ => HOME,
+        };
+        let body = format!("{TRACK}{body}")
+            .replace("__CROSS__", &format!("http://{cross}"))
+            .replace("__CLAIM__", "http://claimed.example");
+        ("text/html".to_owned(), Vec::new(), body)
+    });
+    let page = Server::start(route.clone()).await;
+    let other = Server::start(route).await;
+    let cross = match cross_host {
+        Some(host) => format!("{host}:{}", other.port),
+        None => format!("127.0.0.1:{}", other.port),
+    };
+    let outer = page.url(&format!("/outer?cross={cross}"));
+    (page, other, outer)
+}
+
+fn origin(address: &str) -> String {
+    url::Url::parse(address)
+        .unwrap()
+        .origin()
+        .ascii_serialization()
+}
+
+/// What a page noticed being typed, in order.
+fn typed(server: &Server) -> Vec<String> {
+    server
+        .hits()
+        .into_iter()
+        .filter_map(|(path, _)| Some(path.strip_prefix("/got?")?.to_owned()))
+        .collect()
+}
+
+async fn typed_until(server: &Server, count: usize) -> Vec<String> {
+    eventually(|| async { typed(server).len() >= count }).await;
+    typed(server)
+}
+
+fn login(tab: &Value, origin: &str) -> Value {
+    json!({"op": "fill_login", "tabRef": tab, "origin": origin, "username": USER, "password": PASSWORD})
+}
+
+async fn evaluate(port: &DirectCdpTabPort, tab: &Value, expression: &str) -> Result<Value, String> {
+    let sent = json!({"op": "evaluate", "tabRef": tab, "expression": expression});
+    match send(port, sent).await {
+        ScreenTabOutcome::Ok { value, .. } => Ok(value.unwrap().as_value()["result"].clone()),
+        other => Err(refusal(other)),
+    }
+}
+
+async fn go(port: &DirectCdpTabPort, tab: &Value, address: &str) {
+    ok_parts(
+        send(
+            port,
+            json!({"op": "navigate", "tabRef": tab, "url": address}),
+        )
+        .await,
+    );
+}
+
+/// Observes until an element with this name shows up, and answers its ref target and its frame.
+async fn element(port: &DirectCdpTabPort, tab: &Value, pick: impl Fn(&Value) -> bool) -> Value {
+    let found = tokio::sync::Mutex::new(Value::Null);
+    let shown = eventually(|| async {
+        let (_, observed) = ok_parts(send(port, json!({"op": "observe", "tabRef": tab})).await);
+        let observed = observed.unwrap();
+        let hit = observed["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| pick(e));
+        *found.lock().await = hit.cloned().unwrap_or(observed.clone());
+        hit.is_some()
+    })
+    .await;
+    let found = found.into_inner();
+    assert!(shown, "not shown: {found}");
+    json!({"kind": "ref", "elementRef": {"frameId": found["frameId"], "backendNodeId": found["backendNodeId"]}})
+}
+
+fn in_child_frame(e: &Value) -> bool {
+    e["frameId"]
+        .as_str()
+        .is_some_and(|f| f.starts_with("child-"))
+}
+
+#[tokio::test]
+async fn a_login_fill_is_noticed_by_the_page_and_never_readable_by_the_agent() {
+    let Some(port) = port_or_skip() else { return };
+    let (server, _other, _) = site(None).await;
+    let address = server.url("/login");
+    let tab = open(&port, &address).await;
+    let (_, value) = ok_parts(send(&port, login(&tab, &origin(&address))).await);
+    assert_eq!(
+        value,
+        Some(
+            json!({"filled": true, "delivery": "complete", "filledFields": ["username", "password"]})
+        )
+    );
+    assert_eq!(
+        typed_until(&server, 2).await,
+        [
+            "user=jun%40example.test".to_owned(),
+            format!("pass={PASSWORD}")
+        ]
+    );
+    // The page moved the password into its text and emptied the field: it is masked all the same.
+    let (_, observed) = ok_parts(send(&port, json!({"op": "observe", "tabRef": tab})).await);
+    let observed = observed.unwrap().to_string();
+    assert!(observed.contains("typed "), "{observed}");
+    assert!(!observed.contains(PASSWORD), "{observed}");
+    // Nothing that can read the page back runs while it is up.
+    for op in [
+        json!({"op": "evaluate", "expression": "document.body.innerText"}),
+        json!({"op": "wait_for_function", "expression": "true", "timeoutMs": 1000}),
+        json!({"op": "fetch", "url": address}),
+        json!({"op": "network", "query": {}}),
+        json!({"op": "ws_frames", "query": {}}),
+        json!({"op": "analyze"}),
+        json!({"op": "export_har", "query": {}}),
+        json!({"op": "pdf", "pdf": {}}),
+        json!({"op": "verify_state", "condition": {"value": "x"}}),
+    ] {
+        let mut request = op.clone();
+        request["tabRef"] = tab.clone();
+        assert_eq!(
+            refusal(send(&port, request).await),
+            "redaction_refused",
+            "{op}"
+        );
+    }
+    let shot = send(&port, json!({"op": "screenshot", "tabRef": tab})).await;
+    let shot = serde_json::to_value(shot).unwrap();
+    assert_eq!(shot["reason"], "redaction_refused", "{shot}");
+    assert_eq!(shot["diagnostic"]["rule"], "secret_fill_fence", "{shot}");
+    // A new document ends the fence. The value stays masked in this thread's tabs.
+    go(&port, &tab, &server.url("/home")).await;
+    let echoed = evaluate(&port, &tab, &format!("'got {PASSWORD}'"))
+        .await
+        .unwrap();
+    assert!(!echoed.to_string().contains(PASSWORD), "{echoed}");
+    // Going back to the filled page brings the fence back.
+    ok_parts(
+        send(
+            &port,
+            json!({"op": "history", "tabRef": tab, "direction": "back"}),
+        )
+        .await,
+    );
+    assert_eq!(
+        evaluate(&port, &tab, "1").await,
+        Err("redaction_refused".to_owned())
+    );
+    port.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_username_step_leaves_the_page_readable_and_the_password_step_fences_it() {
+    let Some(port) = port_or_skip() else { return };
+    let (server, _other, _) = site(None).await;
+    let address = server.url("/steps");
+    let tab = open(&port, &address).await;
+    let (_, value) = ok_parts(send(&port, login(&tab, &origin(&address))).await);
+    assert_eq!(
+        value,
+        Some(json!({"filled": true, "delivery": "partial", "filledFields": ["username"]}))
+    );
+    assert_eq!(typed_until(&server, 1).await, ["user=jun%40example.test"]);
+    // The next page is the password step; scripts on the first one would close it for the fill.
+    ok_parts(send(&port, json!({"op": "screenshot", "tabRef": tab})).await);
+    let password = json!({"op": "fill_secret", "tabRef": tab, "origin": origin(&address), "kind": "secret", "value": PASSWORD,
+        "target": {"kind": "selector", "selector": "input[type=\"password\"]"}});
+    let (_, value) = ok_parts(send(&port, password).await);
+    assert_eq!(value, Some(json!({"filled": true, "delivery": "complete"})));
+    assert_eq!(typed_until(&server, 2).await[1], format!("pass={PASSWORD}"));
+    assert_eq!(
+        evaluate(&port, &tab, "1").await,
+        Err("redaction_refused".to_owned())
+    );
+    port.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_card_and_a_code_go_only_into_fields_made_for_them() {
+    let Some(port) = port_or_skip() else { return };
+    let (server, _other, _) = site(None).await;
+    let address = server.url("/card");
+    let at = origin(&address);
+    let tab = open(&port, &address).await;
+    let card = json!({"op": "fill_card", "tabRef": tab, "origin": at, "number": "4111111111111111", "expiryMonth": "7",
+        "expiryYear": "2031", "cvc": "839", "name": "Jun Kim"});
+    let (_, value) = ok_parts(send(&port, card).await);
+    assert_eq!(
+        value,
+        Some(
+            json!({"filled": true, "delivery": "complete", "filledFields": ["number", "expMonth", "expYear", "cvc", "name"]})
+        )
+    );
+    assert_eq!(
+        typed_until(&server, 4).await,
+        [
+            "num=4111111111111111",
+            "exp=07%2F31",
+            "cvc=839",
+            "holder=Jun%20Kim"
+        ]
+    );
+    let tab = open(&port, &server.url("/fields")).await;
+    let fill = |selector: &str, kind: &str| {
+        json!({"op": "fill_secret", "tabRef": tab, "origin": at, "kind": kind, "value": "551903",
+            "target": {"kind": "selector", "selector": selector}})
+    };
+    for (selector, kind) in [
+        ("#note", "secret"),
+        ("#bio", "secret"),
+        ("#off", "secret"),
+        ("#code", "secret"),
+        ("#note", "one_time_code"),
+        ("#gone", "secret"),
+    ] {
+        let refused = refusal(send(&port, fill(selector, kind)).await);
+        assert_eq!(refused, "field_mismatch", "{selector} {kind}");
+    }
+    let mut point = fill("#pass", "secret");
+    point["target"] = json!({"kind": "point", "point": {"x": 5, "y": 5}});
+    assert_eq!(refusal(send(&port, point).await), "params_not_allowed");
+    // Without a target the focused field is filled, and here nothing has the focus.
+    let mut focused = fill("#pass", "secret");
+    focused.as_object_mut().unwrap().remove("target");
+    assert_eq!(
+        refusal(send(&port, focused.clone()).await),
+        "field_mismatch"
+    );
+    ok_parts(send(&port, fill("#code", "one_time_code")).await);
+    ok_parts(send(&port, json!({"op": "click", "tabRef": tab, "target": {"kind": "selector", "selector": "#pass"}})).await);
+    ok_parts(send(&port, focused).await);
+    assert_eq!(
+        typed_until(&server, 6).await[4..],
+        ["code=551903", "pass=551903"]
+    );
+    port.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_frame_of_another_origin_takes_only_its_own_origins_login() {
+    for cross_host in [Some("localhost"), None] {
+        let Some(port) = port_or_skip() else { return };
+        let (page, other, outer) = site(cross_host).await;
+        let framed = format!(
+            "http://{}:{}",
+            cross_host.unwrap_or("127.0.0.1"),
+            other.port
+        );
+        let tab = open(&port, &outer).await;
+        let email = element(&port, &tab, |e| e["name"] == "Member email").await;
+        let fill = |origin: &str| {
+            let mut request = login(&tab, origin);
+            request["target"] = email.clone();
+            request
+        };
+        // Neither the page's origin nor the one the frame's scripts claim opens the field.
+        for wrong in [origin(&outer), "http://claimed.example".to_owned()] {
+            assert_eq!(refusal(send(&port, fill(&wrong)).await), "origin_mismatch");
+        }
+        assert_eq!(
+            refusal(send(&port, login(&tab, &framed)).await),
+            "origin_mismatch"
+        );
+        ok_parts(send(&port, json!({"op": "screenshot", "tabRef": tab})).await);
+        let (_, value) = ok_parts(send(&port, fill(&framed)).await);
+        assert_eq!(
+            value.unwrap()["filledFields"],
+            json!(["username", "password"])
+        );
+        assert_eq!(
+            typed_until(&other, 2).await,
+            [
+                "user=jun%40example.test".to_owned(),
+                format!("pass={PASSWORD}")
+            ]
+        );
+        assert!(typed(&page).is_empty());
+        assert_eq!(
+            evaluate(&port, &tab, "1").await,
+            Err("redaction_refused".to_owned())
+        );
+        // Another tab on the frame's origin could read what the frame stored.
+        let sibling = open(&port, &format!("{framed}/home")).await;
+        assert_eq!(
+            evaluate(&port, &sibling, "1").await,
+            Err("redaction_refused".to_owned())
+        );
+        port.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_password_field_in_a_frame_can_be_clicked_and_filled_but_not_typed_into() {
+    let Some(port) = port_or_skip() else { return };
+    let (_page, other, outer) = site(Some("localhost")).await;
+    let framed = format!("http://localhost:{}", other.port);
+    let tab = open(&port, &outer).await;
+    element(&port, &tab, |e| e["name"] == "Member email").await;
+    let field = element(&port, &tab, |e| {
+        in_child_frame(e) && e["omitted"] == "sensitive"
+    })
+    .await;
+    let typing = json!({"op": "type_text", "tabRef": tab, "target": field, "text": "plain"});
+    assert_eq!(refusal(send(&port, typing).await), "field_mismatch");
+    ok_parts(
+        send(
+            &port,
+            json!({"op": "click", "tabRef": tab, "target": field}),
+        )
+        .await,
+    );
+    let fill = json!({"op": "fill_secret", "tabRef": tab, "origin": framed, "kind": "secret", "value": PASSWORD, "target": field});
+    ok_parts(send(&port, fill).await);
+    assert_eq!(typed_until(&other, 1).await, [format!("pass={PASSWORD}")]);
+    port.shutdown().await;
+}
+
+#[tokio::test]
+async fn no_fill_goes_to_an_origin_a_script_ran_on_until_every_such_page_is_gone() {
+    let Some(port) = port_or_skip() else { return };
+    let (server, _other, _) = site(None).await;
+    let address = server.url("/login");
+    let at = origin(&address);
+    let first = open(&port, &address).await;
+    let second = open(&port, &address).await;
+    evaluate(&port, &first, "1").await.unwrap();
+    for tab in [&first, &second] {
+        assert_eq!(
+            refusal(send(&port, login(tab, &at)).await),
+            "redaction_refused"
+        );
+    }
+    // The other tab was on the origin when the script ran, so it holds the fill back too.
+    go(&port, &first, &address).await;
+    assert_eq!(
+        refusal(send(&port, login(&first, &at)).await),
+        "redaction_refused"
+    );
+    ok_parts(send(&port, json!({"op": "close", "tabRef": second})).await);
+    assert!(typed(&server).is_empty());
+    ok_parts(send(&port, login(&first, &at)).await);
+    // An expression that is refused before it runs leaves no mark.
+    let third = open(&port, &server.url("/steps")).await;
+    go(&port, &first, "about:blank").await;
+    assert_eq!(
+        evaluate(&port, &third, "document.cookie").await,
+        Err("redaction_refused".to_owned())
+    );
+    ok_parts(send(&port, login(&third, &at)).await);
+    port.shutdown().await;
+}

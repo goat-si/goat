@@ -451,7 +451,15 @@ pub(super) async fn handle_secret_fill(
                                 Ok(spent_unless_sent_nothing(delivery))
                             }
                             Err((err_body, false)) => {
-                                let delivery = delivery_after_refusal(&err_body);
+                                // A page without its password field yet: a fill of one value looks for
+                                // its field before it types, so the login keeps its second step.
+                                let delivery = if password_step
+                                    && err_body["error"]["code"] == "field_mismatch"
+                                {
+                                    crate::secrets::LoginDelivery::None
+                                } else {
+                                    delivery_after_refusal(&err_body)
+                                };
                                 *refused_slot.lock().unwrap_or_else(|e| e.into_inner()) =
                                     Some((err_body, false));
                                 Ok(delivery)

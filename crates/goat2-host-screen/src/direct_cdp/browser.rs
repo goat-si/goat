@@ -40,6 +40,8 @@ pub(crate) struct Browser {
     pub(crate) fetch_fence: BrowserFetchFence,
     /// Where each browser context saves its downloads (ops_download.rs).
     pub(crate) downloads: super::ops_download::ContextDownloads,
+    /// Secrets filled into pages, and what stays shut because of them (ops_fill.rs).
+    pub(crate) fills: super::ops_fill::FillMemory,
     pub(crate) call_fences: CallFenceRegistry,
     pub(crate) reattaching_tabs: Mutex<HashSet<String>>,
     pub(crate) egress: EgressOptions,
@@ -119,6 +121,7 @@ impl Browser {
             state: Mutex::new(State::default()),
             fetch_fence: BrowserFetchFence::default(),
             downloads: Default::default(),
+            fills: Default::default(),
             call_fences: CallFenceRegistry::default(),
             reattaching_tabs: Mutex::new(HashSet::new()),
             egress: EgressOptions {
@@ -165,6 +168,7 @@ impl Browser {
             state: Mutex::new(State::default()),
             fetch_fence: BrowserFetchFence::default(),
             downloads: Default::default(),
+            fills: Default::default(),
             call_fences: CallFenceRegistry::default(),
             reattaching_tabs: Mutex::new(HashSet::new()),
             egress: EgressOptions { allow_loopback },

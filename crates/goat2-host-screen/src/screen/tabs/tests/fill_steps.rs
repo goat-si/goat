@@ -343,3 +343,131 @@ async fn a_username_the_browser_cannot_take_never_turns_a_first_step_into_a_pass
     assert_eq!(out[0]["nothingSent"], true, "{out}");
     assert!(fills.lock().unwrap().is_empty());
 }
+/// The whole way on a real headless browser: the person's saved login, a cell, and the pages it signs in on.
+mod on_a_real_browser {
+    use super::*;
+    use crate::direct_cdp::test_support::{Route, Server, eventually, port_or_skip};
+    use crate::screen::headless_browser::{
+        FallbackTabPort, HeadlessBrowser, HeadlessBrowserConfig,
+    };
+
+    const SEND: &str =
+        r##"<!doctype html><script>const got = (what) => fetch("/got?" + what);</script>"##;
+    const EMAIL: &str = r##"<form action="/key"><input name="email" type="email" aria-label="Email"><button>Next</button></form>"##;
+    const KEY: &str = r##"<h1>Second step</h1><input id="key" type="password"><script>key.addEventListener("change", () => got("key=" + key.value));</script>"##;
+    const SHOP: &str =
+        r##"<h1>Shop</h1><iframe src="__MEMBER__" style="width:400px;height:200px"></iframe>"##;
+    const MEMBER: &str = r##"<form><input id="who" name="username" aria-label="Member email"><input id="key" type="password"></form>
+<script>who.addEventListener("change", () => got("who=" + who.value)); key.addEventListener("change", () => got("key=" + key.value));</script>"##;
+
+    async fn site() -> Server {
+        let route: Route = Arc::new(|path| {
+            let (path, query) = path.split_once('?').unwrap_or((path, ""));
+            let body = match path {
+                "/email" => EMAIL.to_owned(),
+                "/key" => KEY.to_owned(),
+                "/shop" => SHOP.replace("__MEMBER__", &format!("http://{query}/member")),
+                "/member" => MEMBER.to_owned(),
+                _ => String::new(),
+            };
+            ("text/html".to_owned(), Vec::new(), format!("{SEND}{body}"))
+        });
+        Server::start(route).await
+    }
+
+    fn headless() -> Option<(tempfile::TempDir, Arc<FallbackTabPort>, Supervisor)> {
+        port_or_skip()?;
+        let data = tempfile::tempdir().unwrap();
+        let config = HeadlessBrowserConfig::from_vars(
+            None,
+            std::env::var_os("GOAT2_DIRECT_CDP_TEST_BROWSER"),
+            None,
+            data.path(),
+        )?;
+        let relay = TabRelay::new().disabled();
+        relay.set_environment("env".to_owned());
+        let port = Arc::new(FallbackTabPort::new(
+            Arc::new(relay),
+            Some(Arc::new(HeadlessBrowser::new(config))),
+        ));
+        let supervisor =
+            Supervisor::with_app_engine(crate::screen::test_support::ensure_helper(), None)
+                .with_tab_port(Some(port.clone() as Arc<dyn TabPort>))
+                .with_browser_policy(Arc::new(
+                    crate::screen::browser_policy::AllowAllBrowserPolicy,
+                ));
+        Some((data, port, supervisor))
+    }
+
+    async fn received(server: &Server, what: &str) -> bool {
+        let wanted = format!("/got?{what}");
+        eventually(|| async { server.hits().iter().any(|(path, _)| *path == wanted) }).await
+    }
+
+    #[tokio::test]
+    async fn a_two_step_sign_in_finishes_with_one_saved_login() {
+        let Some((_data, port, s)) = headless() else {
+            return;
+        };
+        let server = site().await;
+        let origin = server.url("");
+        let (_dir, secrets, secret_ref) = saved_login_of(&origin, "jun@example.test").await;
+        let s = s.with_secret_requests(Some(secrets));
+        let r = secret_ref.as_str();
+        let steps = format!(
+            "await t.observe(); await attempt(() => t.fillLogin('{r}', 'Email')); await attempt(() => t.fillLogin('{r}')); \
+             await t.observe(); await t.click({{ name: 'Next' }}); await t.waitFor({{ text: 'Second step' }}); \
+             await attempt(() => t.fillLogin('{r}')); \
+             await attempt(() => t.evaluate('key.value')); await attempt(() => t.fillLogin('{r}'));"
+        );
+        let out = run(&s, "real-steps", &server.url("/email"), &steps).await;
+        assert_eq!(out[0]["passwordRemaining"], true, "{out}");
+        // The email page has no password field yet: nothing was typed, and the login still works.
+        assert_eq!(out[1]["code"], "field_mismatch", "{out}");
+        assert_eq!(
+            out[2],
+            json!({"filled": true, "delivery": "complete"}),
+            "{out}"
+        );
+        assert_eq!(out[3]["code"], "redaction_refused", "{out}");
+        assert_eq!(out[4]["code"], "credential_unavailable", "{out}");
+        assert!(
+            server
+                .hits()
+                .iter()
+                .any(|(path, _)| *path == "/key?email=jun%40example.test"),
+            "{:?}",
+            server.hits()
+        );
+        assert!(received(&server, &format!("key={PASSWORD}")).await);
+        port.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_sign_in_frame_of_another_origin_is_filled_with_its_own_login() {
+        let Some((_data, port, s)) = headless() else {
+            return;
+        };
+        let server = site().await;
+        let member = format!("localhost:{}", server.port);
+        let (_dir, secrets, secret_ref) = saved_login(&format!("http://{member}")).await;
+        let s = s.with_secret_requests(Some(secrets));
+        let r = secret_ref.as_str();
+        let steps = format!(
+            "for (let i = 0; i < 50; i++) {{ const seen = await t.observe(); if (JSON.stringify(seen).includes('Member email')) break; await sleep(100); }} \
+             await attempt(() => t.fillLogin('{r}')); await attempt(() => t.fillLogin('{r}', 'Member email'));"
+        );
+        let out = run(
+            &s,
+            "real-frame",
+            &server.url(&format!("/shop?{member}")),
+            &steps,
+        )
+        .await;
+        assert_eq!(out[0]["code"], "origin_mismatch", "{out}");
+        assert_eq!(out[1]["delivery"], "complete", "{out}");
+        assert!(received(&server, &format!("who={USER}")).await);
+        assert!(received(&server, &format!("key={PASSWORD}")).await);
+        port.shutdown().await;
+    }
+}
