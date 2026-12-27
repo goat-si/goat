@@ -43,7 +43,8 @@ final class LiveThreadWorkStore: @unchecked Sendable {
     init(makeHandle: @escaping @Sendable () -> any LiveWorkReading = { LiveWorkHandle() }) { self.makeHandle = makeHandle }
 
     func work(environmentID: String, threadID: String) -> ThreadLiveWork {
-        let key = Key(environmentID: environmentID, threadID: HostScopedThreadID.rawThreadID(from: threadID))
+        let parsed = ComposerRemoteThreadIDParser.parse(threadID)
+        let key = Key(environmentID: parsed.remoteNodeID ?? environmentID, threadID: parsed.rawThreadID)
         return lock.withLock { entries[key]?.work ?? ThreadLiveWork() }
     }
 

@@ -52,6 +52,9 @@ enum ThreadWorkflowCopy {
     }
 
     static func workflow(_ locale: Locale) -> String { text("Workflow", "워크플로", locale) }
+    static func subagent(_ locale: Locale) -> String { text("Subagent", "하위 에이전트", locale) }
+    static func backgroundWork(_ locale: Locale) -> String { text("background work", "백그라운드 작업", locale) }
+    static func continuedAfter(_ name: String, _ locale: Locale) -> String { text("Continued after \(name)", "\(name) 후 이어서 진행", locale) }
     static func agentsDone(_ done: UInt32, _ total: UInt32, _ locale: Locale) -> String {
         text("\(Int(done)) of \(Int(total)) agents done", "에이전트 \(total)개 중 \(done)개 완료", locale)
     }

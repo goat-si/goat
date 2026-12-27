@@ -141,6 +141,21 @@ extension LiveGoatCoreClient {
         guard !targets.isEmpty else {
             throw GoatCoreError.rpcFailure(message: ThreadConversationL10n.agentNotRunning)
         }
+        try await stopAgents(targets, on: route)
+    }
+
+    /// Stops one running task by the target the core made for its live row.
+    func stopLiveWork(environmentID: String, threadID: String, targetJSON: String) async throws {
+        guard let target = LiveGoatCoreClientProjections.parseJSONObject(targetJSON) else {
+            throw GoatCoreError.rpcFailure(message: ThreadConversationL10n.agentStopFailed)
+        }
+        let route = try resolveDevSurfaceThreadRoute(
+            scopedOrRawThreadID: threadID, explicitEnvironmentID: environmentID.isEmpty ? nil : environmentID
+        )
+        try await stopAgents([target], on: route)
+    }
+
+    private func stopAgents(_ targets: [[String: Any]], on route: DevSurfaceThreadRoute) async throws {
         var payload: [String: Any] = ["threadId": route.rawThreadID, "targets": targets]
         if let remote = route.remoteMachine { payload["machine"] = remote.wireObject }
         let params = LiveGoatCoreClientProjections.encodeJSON(payload)

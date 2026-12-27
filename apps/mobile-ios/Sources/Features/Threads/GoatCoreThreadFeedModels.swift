@@ -115,6 +115,8 @@ public struct ThreadFeedSubagent: Sendable, Equatable, Hashable {
     public let detail: String?
     public let startedAt: Date?
     public let completedAt: Date?
+    /// Set when this agent is a workflow run.
+    var workflow: FfiWorkflowRunView?
 
     public init(
         id: String,

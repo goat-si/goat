@@ -82,7 +82,9 @@ struct ThreadWorkflowCardView: View {
             .buttonStyle(ThreadWorkLogRowButtonStyle())
             .accessibilityLabel("\(title), \(summary)")
             .accessibilityValue(ThreadWorkLogCopy.disclosure(isExpanded: isOpen, effectiveLocale))
-            if let onStop { stopButton(onStop) }
+            if let onStop {
+                ThreadWorkflowStopButton(title: title, isStopping: $isStopping, failure: $stopError, stop: onStop).padding(.trailing, 4)
+            }
         }
     }
 
@@ -93,30 +95,6 @@ struct ThreadWorkflowCardView: View {
         }
         if run.failureCount > 0 { parts.append(ThreadWorkflowCopy.failed(run.failureCount, effectiveLocale)) }
         return parts.joined(separator: " · ")
-    }
-
-    private func stopButton(_ stop: @escaping () async throws -> Void) -> some View {
-        Button {
-            isStopping = true
-            stopError = nil
-            Task {
-                // A stop that was taken keeps the button off until the run says that it ended.
-                do { try await stop() } catch {
-                    isStopping = false
-                    stopError = GoatCoreError.userFacingMessage(for: error)
-                }
-            }
-        } label: {
-            Image(systemName: "stop.fill")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(palette.foreground.color)
-                .opacity(isStopping ? 0.4 : 1)
-                .goatMinTouchTarget()
-        }
-        .buttonStyle(.plain)
-        .disabled(isStopping)
-        .padding(.trailing, 4)
-        .accessibilityLabel(ThreadWorkflowCopy.stopNamed(title, effectiveLocale))
     }
 
     @ViewBuilder

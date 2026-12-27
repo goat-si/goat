@@ -367,7 +367,7 @@ extension LiveGoatCoreClientFeedProjection {
                 fallbackCreated: createdAt,
                 fallbackUpdated: updatedAt
             )
-            let subagent = ThreadFeedSubagent(
+            var subagent = ThreadFeedSubagent(
                 id: subagentID,
                 title: rawTitle,
                 status: status,
@@ -379,6 +379,9 @@ extension LiveGoatCoreClientFeedProjection {
                 startedAt: startedAt,
                 completedAt: completedAt
             )
+            if item["workflow"] is [String: Any] {
+                subagent.workflow = workflowItemViewJson(itemJson: LiveGoatCoreClientProjections.encodeJSON(item))
+            }
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
                 kind: .subagent, lifecycle: lifecycle, action: .other,
