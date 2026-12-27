@@ -3,6 +3,7 @@ import {
   droppedProviderFieldsWarning,
   sanitizeProviderAuthFields,
   sanitizeProviderModel,
+  sanitizeProviderModelSource,
   sanitizeProviderSlashCommand,
   type DroppedProviderFields,
 } from "./providerSanitize.ts";
@@ -135,5 +136,21 @@ describe("providerSanitize", () => {
     expect(malformed?.slug).toBe("gpt-6.3-astra");
     expect(malformed?.capabilities?.audioInput).toBeUndefined();
     expect(malformedDropped).toContain("models.capabilities.audioInput");
+  });
+
+  it("sanitizes providerSources, clamps remainingPercent, and drops malformed sources", () => {
+    const dropped: DroppedProviderFields = [];
+    expect(
+      sanitizeProviderModelSource(
+        { id: "aside", label: "Aside Free", status: "100%", remainingPercent: 100, available: true },
+        dropped,
+      ),
+    ).toEqual({ id: "aside", label: "Aside Free", status: "100%", remainingPercent: 100, available: true });
+    expect(dropped).toEqual([]);
+
+    expect(
+      sanitizeProviderModelSource({ id: "", label: "Bad", available: true }, dropped),
+    ).toBeNull();
+    expect(dropped).toContain("providerSources");
   });
 });

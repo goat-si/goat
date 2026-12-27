@@ -1,6 +1,7 @@
 // What a provider needs before it can run: the repair card, the install card and the install progress (board 2LEU-2).
 import "../i18n/groups/providers.ts";
 import { useState } from "react";
+import { localizeHostError } from "../i18n/hostErrors";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { Button, Chevron, INK, LinkButton, MUTED, Section, text } from "./ui.tsx";
 import { isNonReinstallableFailure, titleParts } from "./view.ts";
@@ -36,10 +37,15 @@ const lower = (s: string) => { const t = s.replace(/\.$/, ""); return t.charAt(0
 export function InstallCard({ e, onInstall, busy }: { e: ServerProviderEntry; onInstall: (() => void) | null; busy: boolean }) {
   const tr = useWebT();
   const name = titleParts(e).name;
+  const note = onInstall
+    ? tr("providers.install.auto", { name })
+    : e.driver === "aside" && e.probe.message
+      ? localizeHostError(e.probe.message)
+      : tr("providers.install.manual", { name });
   return (
     <div role="group" aria-label={tr("providers.badge.notInstalled")} style={{ borderRadius: "var(--radius-control)", boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset", display: "flex", flexDirection: "column", gap: 10, marginTop: 10, padding: 14 }}>
       <div style={text(14, INK, 600)}>{tr("providers.install.notInstalled", { name })}</div>
-      <div style={text(13, MUTED)}>{onInstall ? tr("providers.install.auto", { name }) : tr("providers.install.manual", { name })}</div>
+      <div style={text(13, MUTED)}>{note}</div>
       {onInstall ? <div style={{ display: "flex", gap: 8 }}><Button primary onClick={onInstall} disabled={busy}>{tr("providers.action.install")}</Button></div> : null}
     </div>
   );

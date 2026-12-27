@@ -127,6 +127,7 @@ export function shortEffortLabel(step: EffortStep | undefined, t: ReturnType<typ
     case "medium": return t("modelChip.short.medium");
     case "minimal": return t("modelChip.short.minimal");
     case "ultracode": return t("modelChip.short.ultracode");
+    case "ultrabrowse": return t("modelChip.short.ultrabrowse");
     default: return translateTrait(step.label, t);
   }
 }

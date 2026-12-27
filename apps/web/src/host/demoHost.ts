@@ -47,7 +47,171 @@ export function createDemoHost(params: URLSearchParams, fakeScene: string | null
   const frozen = fakeScene !== null;
   // Providers of Paper board 1PBB-2 (fakeProviders.ts); demo flows only, never a real provider.
   const nowIso = () => (frozen ? DEMO_NOW : new Date()).toISOString();
-  world.providers = new FakeProviders(scene === "2LEV-2" ? firstRunProviderEntries(nowIso()) : scene === "new-machine" ? newMachineProviderEntries(nowIso()) : demoProviderEntries(nowIso()), undefined, { now: nowIso });
+  const baseDemoEntries = demoProviderEntries(nowIso());
+  const { displayName: _baseDisplayName, ...baseAsideTemplate } = baseDemoEntries[0]!;
+  const providerEntries = scene === "2LEV-2"
+    ? firstRunProviderEntries(nowIso())
+    : scene === "new-machine"
+      ? newMachineProviderEntries(nowIso())
+      : scene === "aside-picker"
+        ? [
+            ...baseDemoEntries,
+            {
+              ...baseAsideTemplate,
+              instanceId: "aside",
+              driver: "aside",
+              enabled: true,
+              config: ["apiToken"],
+              setup: { canAuthenticate: false, canInstall: false },
+              probe: {
+                installed: true,
+                version: "0.1.0",
+                cli: "present" as const,
+                status: "ready" as const,
+                binaryPath: "/Applications/GOAT 2.app/Contents/Resources/bin/aside-acp",
+                auth: { status: "authenticated" as const, type: "remoteControl", label: "Opencodex" },
+                providerSources: [
+                  { id: "opencodex", label: "Opencodex", available: true },
+                  { id: "aside", label: "Aside Free", status: "100%", remainingPercent: 100, available: true },
+                  { id: "openai-codex", label: "ChatGPT", status: "Expired", available: false },
+                ],
+                models: [
+                  {
+                    slug: "opencodex/gpt-6.1-terra",
+                    name: "GPT-6.1 Terra",
+                    shortName: "GPT-6.1 Terra",
+                    subProvider: "Opencodex",
+                    isCustom: false,
+                    isDefault: true,
+                    capabilities: {
+                      contextWindowTokens: 400_000,
+                      supportsReasoning: true,
+                      supportsFastMode: true,
+                      optionDescriptors: [
+                        {
+                          type: "select" as const,
+                          id: "thought_level",
+                          label: "Thinking",
+                          role: "reasoning" as const,
+                          currentValue: "ultrabrowse",
+                          options: [
+                            { id: "low", label: "Low" },
+                            { id: "medium", label: "Medium" },
+                            { id: "high", label: "High", isDefault: true },
+                            { id: "xhigh", label: "XHigh" },
+                            { id: "ultrabrowse", label: "Ultrabrowse" },
+                          ],
+                        },
+                        {
+                          type: "select" as const,
+                          id: "serviceTier",
+                          label: "Speed",
+                          currentValue: "ultrafast",
+                          options: [
+                            { id: "standard", label: "Standard", isDefault: true },
+                            { id: "fast", label: "Fast" },
+                            { id: "ultrafast", label: "Ultrafast" },
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                  {
+                    slug: "opencodex/gpt-5.4",
+                    name: "GPT-5.4",
+                    shortName: "GPT-5.4",
+                    subProvider: "Opencodex",
+                    isCustom: false,
+                    capabilities: {
+                      contextWindowTokens: 272_000,
+                      supportsReasoning: true,
+                      optionDescriptors: [
+                        {
+                          type: "select" as const,
+                          id: "thought_level",
+                          label: "Thinking",
+                          role: "reasoning" as const,
+                          currentValue: "high",
+                          options: [
+                            { id: "low", label: "Low" },
+                            { id: "medium", label: "Medium" },
+                            { id: "high", label: "High", isDefault: true },
+                            { id: "ultrabrowse", label: "Ultrabrowse" },
+                          ],
+                        },
+                        {
+                          type: "select" as const,
+                          id: "serviceTier",
+                          label: "Speed",
+                          currentValue: "standard",
+                          options: [
+                            { id: "standard", label: "Standard", isDefault: true },
+                            { id: "fast", label: "Fast" },
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                  {
+                    slug: "aside/normal",
+                    name: "Normal",
+                    shortName: "Aside Normal",
+                    subProvider: "Aside Free",
+                    isCustom: false,
+                    capabilities: {
+                      contextWindowTokens: 200_000,
+                      supportsReasoning: true,
+                      optionDescriptors: [
+                        {
+                          type: "select" as const,
+                          id: "thought_level",
+                          label: "Thinking",
+                          role: "reasoning" as const,
+                          currentValue: "high",
+                          options: [
+                            { id: "low", label: "Low" },
+                            { id: "medium", label: "Medium" },
+                            { id: "high", label: "High", isDefault: true },
+                            { id: "max", label: "Max" },
+                            { id: "ultrabrowse", label: "Ultrabrowse" },
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                  {
+                    slug: "aside/instant",
+                    name: "Instant",
+                    shortName: "Aside Instant",
+                    subProvider: "Aside Free",
+                    isCustom: false,
+                    capabilities: {
+                      contextWindowTokens: 200_000,
+                      supportsReasoning: true,
+                      optionDescriptors: [
+                        {
+                          type: "select" as const,
+                          id: "thought_level",
+                          label: "Thinking",
+                          role: "reasoning" as const,
+                          currentValue: "low",
+                          options: [
+                            { id: "off", label: "Off" },
+                            { id: "low", label: "Low", isDefault: true },
+                            { id: "medium", label: "Medium" },
+                          ],
+                        },
+                      ],
+                    },
+                  },
+                ],
+                checkedAt: nowIso(),
+                catalogFreshness: "live" as const,
+              },
+            },
+          ]
+        : demoProviderEntries(nowIso());
+  world.providers = new FakeProviders(providerEntries, undefined, { now: nowIso });
   // The bots' machine answers its own model list: the bot chat's picker changes a bot there (e2e/bot-remote-model.spec.ts).
   if (scene === "bot-file-links-remote") world.machineOptions = { [REMOTE_SCRIPTS_MACHINE.nodeId]: { projects: [], providers: world.providers.entries.filter((p) => p.enabled), worktreeProjectIds: [] } };
   if (!world.projects && !world.projectsRefused && scene !== "12P-1" && scene !== "1N65-1") {

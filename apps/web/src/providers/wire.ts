@@ -3,7 +3,7 @@
 // acpRegistry}.ts at goat 916b5ccc1b2); this file only narrows the unions for the provider code.
 export type {
   AcpRegistryPrepareResult, AcpRegistrySearchAgent, AcpRegistrySearchResult, ProviderAuthState, ProviderCodeMode, ProviderInstallState,
-  ProviderProbeResult, ServerProviderEntry, ServerProviderModel,
+  ProviderModelSource, ProviderProbeResult, ServerProviderEntry, ServerProviderModel,
 } from "@goat2/contracts-rs";
 import type { ClientFrame, CommandValue, HostFrame } from "@goat2/contracts-rs";
 
