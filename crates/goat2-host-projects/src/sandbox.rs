@@ -313,6 +313,16 @@ impl Drop for SandboxTempDir {
     }
 }
 
+/// Refuses a network share or a Git Bash drive by its text alone. The first look at a share already sends the user's
+/// NTLM credentials to its server. Other systems have neither.
+fn refuse_remote_path(field: &'static str, path: &Path) -> Result<(), SandboxError> {
+    if cfg!(windows) {
+        // A path that is no UTF-8 is refused by the policy.
+        goat2_sandbox::validate_windows_file_link_target(field, &path.to_string_lossy())?;
+    }
+    Ok(())
+}
+
 fn resolve_existing_canonical_dir(base: &Path, raw: &str) -> Option<PathBuf> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.contains('\0') {
@@ -324,6 +334,7 @@ fn resolve_existing_canonical_dir(base: &Path, raw: &str) -> Option<PathBuf> {
     } else {
         base.join(raw_path)
     };
+    refuse_remote_path("gitdir", &candidate).ok()?;
     let resolved = std::fs::canonicalize(&candidate).ok()?;
     if !resolved.is_absolute()
         || !resolved.is_dir()
@@ -373,6 +384,12 @@ pub fn resolve_verified_worktree_git_dirs_for(
     trusted_repo_root: Option<&Path>,
     disallowed_write_roots: &[PathBuf],
 ) -> Option<VerifiedWorktreeGitDirs> {
+    let given = (disallowed_write_roots.iter().map(PathBuf::as_path))
+        .chain(trusted_repo_root)
+        .chain([workspace_root]);
+    for path in given {
+        refuse_remote_path("workspace_root", path).ok()?;
+    }
     let canonical_workspace = std::fs::canonicalize(workspace_root).ok()?;
     let dot_git = workspace_root.join(".git");
     let contents = read_small_regular_file(&dot_git)?;
@@ -432,6 +449,7 @@ pub fn resolve_verified_worktree_git_dirs_for(
             worktree_git_dir.join(p)
         }
     };
+    refuse_remote_path("gitdir", &back_pointer_candidate).ok()?;
     let canonical_back_pointer = std::fs::canonicalize(&back_pointer_candidate).ok()?;
     if canonical_back_pointer != canonical_dot_git {
         return None;
@@ -492,9 +510,11 @@ pub fn build_workspace_policy(
             reason: "workspace_root must be an absolute path",
         });
     }
-    // Before anything looks it up, see [refuse_remote_windows_path].
-    #[cfg(windows)]
-    refuse_remote_windows_path("workspace_root", workspace_root)?;
+    // Before anything looks one of them up. The policy checks the paths it gets once more.
+    refuse_remote_path("workspace_root", workspace_root)?;
+    if let Some(root) = &config.trusted_repo_root {
+        refuse_remote_path("trusted_repo_root", root)?;
+    }
 
     let mut read_paths = default_runtime_read_paths();
     for path in extra_read_paths.iter().chain(&config.extra_read_paths) {
@@ -529,6 +549,9 @@ pub fn build_workspace_policy(
 
     // Verify worktree gitdir AFTER collecting all writable roots so any gitdir/commondir nested
     // under the workspace, temp dir, or another write path is rejected fail-closed.
+    for path in &write_paths {
+        refuse_remote_path("write_paths", path)?;
+    }
     if let Some(git_dirs) = resolve_verified_worktree_git_dirs_for(
         workspace_root,
         config.trusted_repo_root.as_deref(),
@@ -593,15 +616,6 @@ pub fn build_workspace_policy(
     }
     validate_platform_plan(&policy)?;
     Ok(policy)
-}
-
-/// Refuses a network share or a Git Bash drive by its text alone. The first look at a share already sends the user's
-/// NTLM credentials to its server.
-#[cfg(windows)]
-fn refuse_remote_windows_path(field: &'static str, path: &Path) -> Result<(), HostSandboxError> {
-    // A path that is no UTF-8 is refused by the policy.
-    goat2_sandbox::validate_windows_file_link_target(field, &path.to_string_lossy())?;
-    Ok(())
 }
 
 /// Eagerly compile and validate the current target OS's native sandbox plan so misconfigurations
@@ -890,8 +904,8 @@ where
     validate_platform_plan(policy)?;
     #[cfg(windows)]
     {
-        refuse_remote_windows_path("program", program)?;
-        refuse_remote_windows_path("working_dir", cwd)?;
+        refuse_remote_path("program", program)?;
+        refuse_remote_path("working_dir", cwd)?;
         policy.validate()?;
         if policy.network != NetworkPolicy::Deny {
             return Err(HostSandboxError::Policy(SandboxError::PlatformUnsupported(

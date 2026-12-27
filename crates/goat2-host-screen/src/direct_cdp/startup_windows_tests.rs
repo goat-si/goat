@@ -77,6 +77,27 @@ async fn a_browser_that_never_gets_ready_ends_after_25_seconds_with_its_tree() {
     assert_nothing_is_left(dir.path()).await;
 }
 
+/// The start of the program itself goes on when nobody waits for it any more. What it brings up is ended there.
+#[tokio::test]
+async fn a_browser_that_starts_too_late_is_ended_as_well() {
+    let dir = tempfile::tempdir().unwrap();
+    let spec = spec(stuck_browser(dir.path(), None));
+    let error = BrowserProcess::launch(&spec, Instant::now())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, LaunchError::Timeout), "{error}");
+    // Longer than the fake browser takes to start its child, which nothing else would end for minutes.
+    let mut tick = tokio::time::interval(Duration::from_millis(100));
+    for _ in 0..40 {
+        tick.tick().await;
+    }
+    let held = dir.path().join("held");
+    assert!(!held.exists() || std::fs::remove_file(held).is_ok());
+    if let Ok(profile) = std::fs::read_to_string(dir.path().join("profile")) {
+        assert!(!Path::new(profile.trim()).exists());
+    }
+}
+
 /// Connecting to a browser that takes the connection and then says nothing is part of the start.
 #[tokio::test]
 async fn a_silent_devtools_port_does_not_extend_the_deadline() {

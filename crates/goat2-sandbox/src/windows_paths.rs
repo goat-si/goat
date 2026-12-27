@@ -137,22 +137,20 @@ fn is_network_share(raw: &str) -> bool {
     server.is_some_and(|server| server.bytes().any(|byte| !is_slash(byte)))
 }
 
-/// Whether Git Bash finds a drive, or the list of them, at "raw". "." and ".." are taken out first. A path that climbs
-/// may start anywhere, so it counts as one from the root.
+/// Whether Git Bash finds a drive, or the list of them, at "raw". "." and ".." are taken out first. A relative path that
+/// climbs out of the folder it starts in may end up anywhere, so it counts as one from the root.
 fn is_git_bash_drive(raw: &str) -> bool {
-    let climbs = raw == ".." || raw.starts_with("../") || raw.starts_with(r"..\");
-    if !climbs && !raw.as_bytes().first().is_some_and(|&byte| is_slash(byte)) {
-        return false;
-    }
+    let mut from_root = raw.as_bytes().first().is_some_and(|&byte| is_slash(byte));
     let mut names: Vec<&str> = Vec::new();
     for name in raw.split(['/', '\\']) {
         match name {
             "" | "." => {}
-            ".." => {
-                names.pop();
-            }
+            ".." => from_root |= names.pop().is_none(),
             _ => names.push(name),
         }
+    }
+    if !from_root {
+        return false;
     }
     let is =
         |name: Option<&&str>, wanted: &str| name.is_some_and(|n| n.eq_ignore_ascii_case(wanted));

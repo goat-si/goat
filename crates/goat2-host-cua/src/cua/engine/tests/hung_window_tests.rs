@@ -67,13 +67,18 @@ mod hung_window {
         let window = TestWindow::open(Answers::Never);
         let (driver, asked) = driver_stuck_on(window.id).await;
         let target = json!({"pid": 27016, "window_id": window.id});
-        for tool in ["get_window_state", "click"] {
+        let typed = json!({"target": {"kind": "window", "pid": 27016, "window_id": window.id}});
+        for (tool, target) in [
+            ("get_window_state", &target),
+            ("click", &target),
+            ("press_key", &typed),
+        ] {
             let started = std::time::Instant::now();
             let reply = driver
                 .call_envelope(tool, target.clone(), in_seconds(8))
                 .await;
             let took = started.elapsed();
-            let error = driver_error(&reply.envelope, Some(tool), Some(&target)).expect(tool);
+            let error = driver_error(&reply.envelope, Some(tool), Some(target)).expect(tool);
             assert_eq!(error.code, "window_not_responding", "{tool}");
             assert!(!error.effect_started, "{tool}");
             assert!(took < Duration::from_secs(5), "{tool} took {took:?}");
@@ -91,5 +96,76 @@ mod hung_window {
             .await;
         assert_eq!(reply.envelope["status"], "settled", "{}", reply.envelope);
         assert_eq!(*asked.lock().unwrap(), ["get_window_state"]);
+    }
+
+    #[tokio::test]
+    async fn a_stop_does_not_wait_for_the_window() {
+        let window = TestWindow::open(Answers::Never);
+        let (driver, asked) = driver_stuck_on(window.id).await;
+        let mut stop = driver.kill_handle();
+        let target = json!({"pid": 27016, "window_id": window.id});
+        let started = std::time::Instant::now();
+        // The call is polled first, so it already waits for the window when the stop comes.
+        let (reply, ()) = tokio::join!(
+            driver.call_envelope("click", target, in_seconds(30)),
+            async { stop.kill_now() }
+        );
+        let took = started.elapsed();
+        assert!(took < window_liveness::REFUSE_AFTER, "{took:?}");
+        assert_eq!(reply.envelope["error"]["transportLost"], true);
+        assert!(asked.lock().unwrap().is_empty(), "the driver was asked");
+    }
+
+    /// Through the engine: the agent gets a refusal it can go on from, and the input was never sent.
+    #[tokio::test]
+    async fn an_input_to_a_hung_window_is_refused_through_the_engine() {
+        let window = TestWindow::open(Answers::Never);
+        let (driver, asked) = driver_stuck_on(window.id).await;
+        let dir = tempfile::tempdir().unwrap();
+        let launch = DriverLaunch {
+            executable: dir.path().join("in-memory-test-driver"),
+            state_dir: dir.path().to_path_buf(),
+            helper: None,
+        };
+        let desk = Arc::new(Desk::default());
+        desk.full_access
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let engine = Arc::new(CuaAppEngine::new(Some(launch), None, desk));
+        let thread = ThreadId::new("thr_hung");
+        {
+            let mut inner = engine.inner.lock().await;
+            inner.driver = Some(driver);
+            inner.generation = 1;
+            let app = "com.example.notepad".to_owned();
+            inner.admitted.insert(app.clone());
+            // As binding leaves it. A window of this process itself cannot be bound.
+            let window = (thread.clone(), 27016, window.id);
+            inner.bindings.insert(window, (app.clone(), Some(app)));
+        }
+        let ctx = AppCallCtx {
+            binding_hints: crate::screen::ScreenBindingHints::default(),
+            thread,
+            run_id: RunId::new("run_hung"),
+            turn_id: "turn-1".into(),
+            cell_id: "cell-1".into(),
+            call_id: 1,
+            binding: Some(AppBinding {
+                pid: 27016,
+                window_id: window.id,
+            }),
+            target_ref: Some(json!({"id": "target-1", "surfaceGeneration": 1})),
+            limits: AppLimits::default(),
+            secret_requests: None,
+            deadline: in_seconds(30),
+        };
+        let reply = engine
+            .call(ctx, AppMethod::PressKey, json!({"key": "a"}))
+            .await
+            .expect("a refusal the cell can go on from");
+        assert_eq!(reply.value["category"], "refused", "{}", reply.value);
+        assert!(reply.value.to_string().contains("window_not_responding"));
+        assert_eq!(reply.effect, Effect::NotSent);
+        let asked = asked.lock().unwrap();
+        assert!(!asked.iter().any(|tool| tool == "press_key"), "{asked:?}");
     }
 }

@@ -397,6 +397,7 @@ fn link_targets_on_shares_and_git_bash_drives_are_refused() {
         "/proc/self/root/proc/cygdrive/c",
         r"\proc\cygdrive\c",
         "../../proc/cygdrive/c",
+        "docs/../../proc/cygdrive/c",
         "/cygdrive/c",
     ] {
         assert!(reason(drive).contains("Git Bash"), "{drive}");

@@ -20,7 +20,8 @@ Baseline 33da927b80d256ca04b77491354ffe38920ca47f, observed on Windows 11.
 
 - One WM_NULL waits 250 ms. A window may stay silent for 2 seconds, so that an app that is only busy is not refused. When Windows
   already calls the app hung, the refusal comes at once.
-- The check sits in the driver call, so reads, waits, live view and saved secrets have it too. Input asks before the cursor moves.
+- The check sits in the driver call, so reads, waits, live view and saved secrets have it too. Inputs name their window under
+  "target" or not at all, so the engine asks about the bound window itself, before the cursor moves. Stop ends the wait.
 - The code is "window_not_responding" with nothing sent, and the way on is to try again. A window that is gone or may not be sent
   to is left to the driver.
 - Waiting for a window to close is not refused, because apps often hang while they close.
@@ -28,6 +29,8 @@ Baseline 33da927b80d256ca04b77491354ffe38920ca47f, observed on Windows 11.
   is only written in the profile folder is now part of that. Other systems keep 30 seconds, but nothing is added after it.
 - Shares and Git Bash drives are refused by their text, before anything looks them up. The policy checks do so on every system.
   Program and PATH checks refuse two leading slashes on Windows only, where they name a server.
+- The workspace's ".git" file can name a folder on a server, and a script can write that file. What it names is checked before it
+  is looked up, and so are the extra folders and the repository's root.
 
 ## Verification Proofs
 

@@ -521,6 +521,40 @@ fn a_workspace_or_program_on_a_share_or_a_git_bash_drive_is_refused() {
     let drive = "/proc/cygdrive/c/Windows/System32/cmd.exe";
     assert_eq!(field(start(drive, dir.path()).err().unwrap()), "program");
     assert!(start("cmd.exe", dir.path()).is_ok());
+
+    // The other folders are looked up with the workspace's repository.
+    std::fs::write(dir.path().join(".git"), "gitdir: nowhere").unwrap();
+    let share = PathBuf::from("//127.0.0.1/goat2-no-share/work");
+    let build = |extra: &[PathBuf], config: &HostSandboxConfig| {
+        field(build_workspace_policy(dir.path(), &[], extra, config).unwrap_err())
+    };
+    assert_eq!(build(&[share.clone()], &config), "write_paths");
+    let with_temp = HostSandboxConfig {
+        sandbox_temp_dir: Some(share.clone()),
+        ..config.clone()
+    };
+    assert_eq!(build(&[], &with_temp), "write_paths");
+    let with_repository = HostSandboxConfig {
+        trusted_repo_root: Some(share),
+        ..config.clone()
+    };
+    assert_eq!(build(&[], &with_repository), "trusted_repo_root");
+}
+
+/// A script can write the workspace's ".git", so what stands there is not looked up on a server either.
+#[cfg(windows)]
+#[test]
+fn a_repository_folder_on_a_share_is_not_looked_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let local = dir.path().to_str().unwrap();
+    assert!(resolve_existing_canonical_dir(dir.path(), local).is_some());
+    // The same folder through this computer's own server, where that is allowed.
+    let share = format!(r"\\localhost\{}", local.replacen(':', "$", 1));
+    if !Path::new(&share).is_dir() {
+        eprintln!("NOT RUN: this user has no administrative share");
+        return;
+    }
+    assert_eq!(resolve_existing_canonical_dir(dir.path(), &share), None);
 }
 
 #[cfg(windows)]

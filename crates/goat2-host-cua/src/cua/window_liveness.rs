@@ -11,6 +11,7 @@
 
 use std::time::{Duration, Instant};
 
+use cua_driver_contract::window_id::window_id_from_json;
 use serde_json::{Value, json};
 
 /// The refusal's code, for the driver's reply and for the agent.
@@ -19,6 +20,8 @@ pub const NOT_RESPONDING: &str = "window_not_responding";
 pub const PROBE: Duration = Duration::from_millis(250);
 /// How long a window may stay silent before a call is refused.
 pub const REFUSE_AFTER: Duration = Duration::from_secs(2);
+/// What is left of a call's time to answer it once the probes are over.
+const TO_ANSWER: Duration = Duration::from_millis(50);
 
 /// What one probe found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,17 +57,22 @@ fn stays_silent(patience: Duration, probe: impl Fn(Duration) -> Answer) -> bool 
 }
 
 /// Whether the window's app hangs. It takes up to [REFUSE_AFTER], but never past "deadline", and holds up no other task.
+/// Without the time to tell a busy window from a hung one it says no, and the call ends at its deadline anyway.
 pub async fn is_hung(window_id: u64, deadline: tokio::time::Instant) -> bool {
     #[cfg(windows)]
     {
-        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-        // Too little time to tell a busy window from a hung one: the call ends at its deadline anyway.
-        if left < PROBE || super::uipi::window_owner_pid(window_id).is_none() {
+        if super::uipi::window_owner_pid(window_id).is_none() {
             return false;
         }
-        let patience = REFUSE_AFTER.min(left);
-        let probing = move || stays_silent(patience, |wait| win::probe(window_id, wait));
-        tokio::task::spawn_blocking(probing).await.unwrap_or(false)
+        let until = deadline.into_std();
+        // Its turn may come late, when other blocking work fills the threads for it.
+        let probing = tokio::task::spawn_blocking(move || {
+            let left = until.saturating_duration_since(Instant::now());
+            let patience = REFUSE_AFTER.min(left.saturating_sub(TO_ANSWER));
+            patience >= PROBE && stays_silent(patience, |wait| win::probe(window_id, wait))
+        });
+        let hung = tokio::time::timeout_at(deadline, probing).await;
+        matches!(hung, Ok(Ok(true)))
     }
     #[cfg(not(windows))]
     {
@@ -73,12 +81,16 @@ pub async fn is_hung(window_id: u64, deadline: tokio::time::Instant) -> bool {
     }
 }
 
-/// The window a driver call works on. None for a call that only reads the driver's own state or its last picture.
+/// The window a driver call works on. Reads name it themselves, most inputs in their "target". None for a call that only
+/// reads the driver's own state or its last picture.
 pub fn target_of(tool: &str, args: &Value) -> Option<u64> {
     if tool == "zoom" || only_asks_for_the_window(tool, args) {
         return None;
     }
-    args.get("window_id").and_then(Value::as_u64)
+    [args.get("window_id"), args.pointer("/target/window_id")]
+        .into_iter()
+        .flatten()
+        .find_map(window_id_from_json)
 }
 
 /// Whether a verify_state only asks if the window exists. An app that hangs while it closes must not end such a wait.

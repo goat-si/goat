@@ -44,6 +44,11 @@ fn calls_that_do_not_touch_the_app_are_not_probed() {
     assert_eq!(call("verify_state", window), None);
     assert_eq!(call("zoom", Value::Null), None);
     assert_eq!(target_of("list_windows", &json!({"pid": 1})), None);
+    // How inputs name their window.
+    let target = json!({"target": {"kind": "window", "pid": 1, "window_id": 7}, "key": "a"});
+    assert_eq!(target_of("press_key", &target), Some(7));
+    let screen = json!({"target": {"kind": "desktop"}});
+    assert_eq!(target_of("click", &screen), None);
 }
 
 /// The agent gets a typed error that says nothing happened, and the driver is not taken for stuck.
@@ -127,5 +132,29 @@ mod windows {
         assert!(!asked(gone, 30).await.0);
         assert!(!asked(0, 30).await.0);
         assert!(!asked(u64::MAX, 30).await.0);
+    }
+
+    /// Other blocking work can fill the threads the probe needs. The call still ends on time.
+    #[test]
+    fn a_probe_that_gets_no_thread_ends_with_the_call() {
+        let window = TestWindow::open(Answers::Never);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let (busy_tx, busy) = tokio::sync::oneshot::channel();
+            tokio::task::spawn_blocking(move || {
+                let _ = busy_tx.send(());
+                let _ = released.recv_timeout(Duration::from_secs(10));
+            });
+            busy.await.unwrap();
+            let (hung, took) = asked(window.id, 1).await;
+            drop(release);
+            assert!(!hung);
+            assert!(took < Duration::from_secs(5), "{took:?}");
+        });
     }
 }
