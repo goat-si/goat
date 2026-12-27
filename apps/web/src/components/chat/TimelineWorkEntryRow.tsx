@@ -42,7 +42,7 @@ import {
   computerUseRunStatus,
 } from "@goat2/client/work-log";
 import { computerUseRun, hasComputerUseHistory } from "@goat2/client/runtime/work-log/computerUse";
-import { claudeSkillInvocation } from "@goat2/shared/toolActivity";
+import { claudeSkillInvocation } from "@goat2/client/runtime/shared/toolActivity";
 import { memo, use, useState, type KeyboardEvent } from "react";
 import { useNoticeCutOff } from "./useNoticeCutOff";
 

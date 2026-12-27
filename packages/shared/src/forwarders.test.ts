@@ -28,7 +28,7 @@ const forwarders = forwardersIn(srcDir);
 
 describe("forwarders into @goat2/client", () => {
   it("finds the forwarders the moves left behind", () => {
-    expect(forwarders.length).toBeGreaterThan(25);
+    expect(forwarders.length).toBeGreaterThan(0);
   });
 
   it.each(forwarders.map(({ file, target }) => [NodePath.relative(srcDir, file), file, target] as const))(

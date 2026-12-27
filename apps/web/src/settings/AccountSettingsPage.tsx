@@ -36,7 +36,7 @@ import { findLocalFleetMachine } from "../fleet/localMachine.ts";
 import { machineOnline } from "../fleet/machineState.ts";
 import { signOutHostedAuth, startHostedProviderSignIn, useHostedAuthStore } from "../hosted/hostedAuth.ts";
 import { isHostedBrowserOrigin } from "../hosted/hostedRuntime.ts";
-import type { FleetFeed } from "../host/client.ts";
+import type { FleetFeed } from "@goat2/client";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import type { PhonesFeed } from "../host/phones.ts";
 import type { ConnectionState } from "../host/transport.ts";

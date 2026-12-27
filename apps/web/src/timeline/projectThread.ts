@@ -25,7 +25,7 @@ import { localizeAskAnswer } from "../i18n/askAnswerText.ts";
 import { webT } from "../i18n/index.ts";
 import type { ContentStreamKind, LineOf, LogLine, RequestOpened, TurnItem } from "../host/wire.ts";
 import { askAnswer } from "../host/askAnswer.ts";
-import { upgradeLegacyContextMessage } from "@goat2/shared/composerContextLegacy";
+import { upgradeLegacyContextMessage } from "../lib/composerContext/composerContextLegacy.ts";
 import { extractCapabilityContextForDisplay } from "../composer/composerCapabilityContext.ts";
 import { userMessageIdForRequest } from "./outboxTimeline.tsx";
 import { createBotNotifyDeduper, createBotResultWatermarks, type BotResultWatermarkSeed } from "../host/botNotifyDedup.ts";

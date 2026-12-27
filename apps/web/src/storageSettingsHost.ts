@@ -10,7 +10,8 @@ import type {
   StorageCleanupReport,
   StorageCleanupSettings as HostStorageCleanupSettings,
 } from "@goat2/contracts-rs";
-import type { FleetFeed, HostClient, StorageCleanupFeed } from "./host/client.ts";
+import type { FleetFeed, StorageCleanupFeed } from "@goat2/client";
+import type { HostClient } from "./host/client.ts";
 import { useHostSettingsFeed, type HostSettingsFeedStatus } from "./hostSettingsFeed.ts";
 import "./i18n/groups/providerSetup.ts";
 import { webT } from "./i18n/index.ts";

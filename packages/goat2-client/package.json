@@ -204,10 +204,6 @@
       "types": "./src/shared/mobileAppIdentity.ts",
       "import": "./src/shared/mobileAppIdentity.ts"
     },
-    "./mobile-pairing-link": {
-      "types": "./src/shared/mobilePairingLink.ts",
-      "import": "./src/shared/mobilePairingLink.ts"
-    },
     "./delimited-preview": {
       "types": "./src/shared/delimitedPreview.ts",
       "import": "./src/shared/delimitedPreview.ts"
@@ -267,10 +263,6 @@
     "./proposed-plan-text": {
       "types": "./src/shared/proposedPlanText.ts",
       "import": "./src/shared/proposedPlanText.ts"
-    },
-    "./relay-url": {
-      "types": "./src/shared/relayUrl.ts",
-      "import": "./src/shared/relayUrl.ts"
     },
     "./thread-sort": {
       "types": "./src/shared/threadSort.ts",
@@ -440,21 +432,9 @@
       "types": "./src/shared/inlineSkills.ts",
       "import": "./src/shared/inlineSkills.ts"
     },
-    "./opencodex-compat": {
-      "types": "./src/shared/opencodexCompat.ts",
-      "import": "./src/shared/opencodexCompat.ts"
-    },
     "./thread-pull-requests": {
       "types": "./src/shared/threadPullRequests.ts",
       "import": "./src/shared/threadPullRequests.ts"
-    },
-    "./goat-bot-templates": {
-      "types": "./src/shared/goatBotTemplates.ts",
-      "import": "./src/shared/goatBotTemplates.ts"
-    },
-    "./goat-bot-names": {
-      "types": "./src/shared/goatBotNames.ts",
-      "import": "./src/shared/goatBotNames.ts"
     },
     "./composer-pull-request-matches": {
       "types": "./src/shared/composerPullRequestMatches.ts",

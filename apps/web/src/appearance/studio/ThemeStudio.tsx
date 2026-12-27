@@ -4,7 +4,7 @@ import "./studio.css";
 import { lazy, Suspense, useId, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import { flushSync } from "react-dom";
 import { THEME_CSS_HOOKS, type ThemeCssHook } from "@goat2/shared/themeCssHooks";
-import { MARK_RANKS, MARK_TONES } from "@goat2/shared/inlineMarks";
+import { MARK_RANKS, MARK_TONES } from "../../lib/markdown/inlineMarks.ts";
 import type { ThemeAppearance } from "@goat2/client/theme-palettes";
 import { MousePointerClickIcon, XIcon } from "~/components/solar";
 import { getAppearancePaletteState, setThemePreview, subscribeAppearancePalette, useAppearancePaletteState } from "../../appearanceHostSync.ts";

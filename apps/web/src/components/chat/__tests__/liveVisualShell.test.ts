@@ -4,11 +4,7 @@ import { fileURLToPath } from "node:url";
 import NodeVM from "node:vm";
 import { SANDBOX_EGRESS_LOCKDOWN_SNIPPET } from "@goat2/client/sandbox-lockdown";
 import { describe, expect, it } from "vitest";
-import {
-  GOAT_VIZ_CSP,
-  GOAT_VIZ_HANDSHAKE_TYPE,
-  GOAT_VIZ_THEME_TYPE,
-} from "@goat2/shared/htmlRender";
+import { GOAT_VIZ_CSP, GOAT_VIZ_HANDSHAKE_TYPE, GOAT_VIZ_THEME_TYPE } from "@goat2/client/html-render";
 import {
   GOAT_VIZ_VISIBILITY_TYPE,
   LIVE_VISUAL_SHELL_CSP,

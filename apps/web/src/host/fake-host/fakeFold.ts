@@ -7,7 +7,7 @@
 // also waits for the checkpoint it writes right after).
 import { isBotNoReplyPlaceholder } from "@goat2/client/bot-notify-dedup";
 import type { FoldedTurnDigest, LogLine } from "@goat2/contracts-rs";
-import { isSubstantiveAssistantReplyText } from "@goat2/shared/assistantReplyText";
+import { isSubstantiveAssistantReplyText } from "@goat2/client/runtime/shared/assistantReplyText";
 import { encodedBytes } from "./helpers.ts";
 
 const INTERMEDIATE = new Set(["reasoning", "command_execution", "dynamic_tool", "web_search", "file_search", "screen_cell", "workspace_preparation"]);

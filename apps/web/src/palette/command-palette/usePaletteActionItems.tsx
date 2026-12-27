@@ -16,7 +16,7 @@ import { usePrivacyMaskEnabled } from "../../privacy/privacyMaskStore.ts";
 import { rightPanelPaletteItems } from "../../components/commandPaletteRightPanelItem";
 import { validateMemorySettingsSearch } from "../../components/settings/MemorySettings.logic";
 import { threadPullRequestLinkMode } from "@goat2/client/runtime/threadPullRequestCompatibility";
-import { visibleThreadPullRequests } from "@goat2/shared/threadPullRequests";
+import { visibleThreadPullRequests } from "@goat2/client/thread-pull-requests";
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
 import { threadIdCopyAction } from "../../lib/copyThreadReference";

@@ -51,7 +51,7 @@ describe("web entry chunk isolation", () => {
 
   it("walks the real graph (sanity: HostClient, the shell seam and the right panel controls are in the entry)", () => {
     const files = [...graph.keys()].map((file) => file.slice(src.length + 1));
-    expect(files).toContain("host/client/hostClient.ts");
+    expect(files).toContain("host/client.ts");
     expect(files).toContain("surfaces.shell.ts");
     expect(files).toContain("rightPanel/rightPanelControls.ts");
     expect(graph.size).toBeGreaterThan(500);

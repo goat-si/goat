@@ -1,5 +1,6 @@
 import { CLOSED_THREADS_KEPT } from '@goat2/client'
-import type { HostClient, HostSnapshot } from '../host/client.ts'
+import type { HostClient } from "../host/client.ts";
+import type { HostSnapshot } from "@goat2/client";
 import type { TurnItem } from '../host/wire.ts'
 import type { AgentProjection, NativeAgentRecord, RecoveredNativeSnapshot } from './model.ts'
 import { projectAgents } from './project.ts'

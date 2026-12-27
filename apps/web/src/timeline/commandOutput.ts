@@ -6,7 +6,7 @@
 // when the log omitted it, the host's get_turn_item (hostItems.ts).
 // Perf: the live text is fed to v1's terminal model incrementally (only the new tail of each wake), so a 1 MiB stream costs
 // one pass, not one per wake; nothing is recomputed when the row's own text and status did not change.
-import { appendTerminalOutput, EMPTY_TERMINAL_OUTPUT, type TerminalOutputState } from "@goat2/shared/terminalOutput";
+import { appendTerminalOutput, EMPTY_TERMINAL_OUTPUT, type TerminalOutputState } from "../lib/terminalOutput.ts";
 import * as Cause from "effect/Cause";
 import { AsyncResult, Atom } from "effect/reactivity";
 import type { HostClient } from "../host/client.ts";

@@ -1,4 +1,4 @@
-// The text a computer-use call types, raw or redacted. @goat2/shared/toolActivity re-exports the public names.
+// The text a computer-use call types, raw or redacted.
 import { asRecord, cuaDriverToolName } from "./toolSurface.ts";
 
 /** The input field that holds what a computer-use tool types into the screen. */
