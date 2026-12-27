@@ -6,10 +6,12 @@ use std::net::TcpListener;
 #[cfg(unix)]
 use std::os::unix::net::UnixListener;
 use std::pin::Pin;
+use std::sync::Arc;
+#[cfg(unix)]
+use std::sync::Mutex;
 #[cfg(unix)]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use goat2_pen_net::clock::Cancel;

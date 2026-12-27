@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
+use goat2_engine_api::spawn_guard::{NoConsoleWindow as _, spawn_locked};
+
 /// Builds (once per test binary, into the target folder this test runs from) and returns `goat2-pen-rust`.
 pub fn pen_binary() -> &'static Path {
     static BIN: OnceLock<PathBuf> = OnceLock::new();
@@ -53,11 +55,16 @@ fn build() -> PathBuf {
             if profile == "debug" { "dev" } else { &profile },
         ])
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
+    cmd.no_console_window();
     if let Some(t) = &triple {
         cmd.args(["--target", t]);
     }
-    let out = cmd.output().expect("run cargo build for goat2-pen-rust");
+    let child = spawn_locked(|| cmd.spawn()).expect("run cargo build for goat2-pen-rust");
+    let out = child
+        .wait_with_output()
+        .expect("read cargo's build messages");
     assert!(
         out.status.success(),
         "cargo build of goat2-pen-rust failed: {}",

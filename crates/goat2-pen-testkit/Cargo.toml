@@ -21,7 +21,7 @@ same_layer_deps = ["goat2-engine-api", "goat2-pen-proto"]
 blake2 = { version = "0.10.6", default-features = false }
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
 futures-util.workspace = true
-# scrub_host_runtime_env for the cargo child that builds goat2-pen-rust.
+# scrub_host_runtime_env, the spawn lock and the hidden console for the cargo child that builds goat2-pen-rust.
 goat2-engine-api.workspace = true
 goat2-pen-proto.workspace = true
 serde_json.workspace = true
