@@ -284,11 +284,10 @@ pub async fn handle_peer_rpc_body(
                     ),
                 );
             }
-            goat2_host_core::control::machine::apply_peer_drain_action(
-                host,
-                action,
-                if_fence.as_deref(),
-            )
+            match &host.options().control_runtime {
+                Some(rt) => rt.apply_peer_drain_action(host, action, if_fence.as_deref()),
+                None => control_runtime_unavailable(),
+            }
         }
         // Both teardown and forgetting change the fleet. Check full-peer
         // access again here for callers without the stream gate.
@@ -315,11 +314,11 @@ pub async fn handle_peer_rpc_body(
                 rt.handle_peer_decommission(host, step, &confirm_device_id, request)
                     .await
             }
-            None => goat2_host_core::control::runtime_unavailable(),
+            None => control_runtime_unavailable(),
         },
         PeerRpcBody::MachineForget { device_id } => match &host.options().control_runtime {
             Some(rt) => rt.handle_peer_forget(host, &device_id).await,
-            None => goat2_host_core::control::runtime_unavailable(),
+            None => control_runtime_unavailable(),
         },
         PeerRpcBody::FleetUpdateApply {
             server_ids,
@@ -418,15 +417,17 @@ pub async fn handle_peer_rpc_body(
                     false,
                 );
             }
-            let reply = Box::pin(
-                crate::ws::remote_settings::execute_peer_patch_provider_instance(
-                    host,
-                    client_request_id,
-                    instance_id,
-                    enabled,
-                    code_mode,
-                ),
-            )
+            let reply = Box::pin(async {
+                host.ws_remote()?
+                    .execute_peer_patch_provider_instance(
+                        host,
+                        client_request_id,
+                        instance_id,
+                        enabled,
+                        code_mode,
+                    )
+                    .await
+            })
             .await;
             return match serde_json::to_value(reply) {
                 Ok(value) => PeerRpcResponse::ok(req_id, value),

@@ -53,11 +53,11 @@ pub(super) async fn handle_peer_rpc_ui_settings(
         return denied(goat2_host_peer::thread_commands::MANAGE_THREADS_DENIED);
     }
     let channel = matches!(*frame, goat2_contracts::ClientFrame::BotChannel { .. });
-    let action = Box::pin(crate::ws::remote_settings::execute_peer_settings_frame(
-        host,
-        frame,
-        &peer.node_id,
-    ));
+    let action = Box::pin(async {
+        host.ws_remote()?
+            .execute_peer_settings_frame(host, frame, &peer.node_id)
+            .await
+    });
     let reply = if channel {
         goat2_host_mesh::caller_authority::peer_channel(access, &peer.node_id, action).await
     } else {
@@ -96,9 +96,11 @@ pub(super) async fn handle_peer_rpc_ui_provider_flow(
             false,
         );
     }
-    let reply = Box::pin(
-        crate::ws::remote_settings::execute_peer_provider_flow_frame(host, frame, &peer.node_id),
-    )
+    let reply = Box::pin(async {
+        host.ws_remote()?
+            .execute_peer_provider_flow_frame(host, frame, &peer.node_id)
+            .await
+    })
     .await;
     match serde_json::to_value(reply) {
         Ok(value) => PeerRpcResponse::ok(req_id, value),
@@ -130,11 +132,11 @@ pub(super) async fn handle_peer_rpc_ui_projects(
             false,
         );
     }
-    let reply = Box::pin(crate::ws::remote_projects::execute_peer_projects_frame(
-        host,
-        frame,
-        &peer.node_id,
-    ))
+    let reply = Box::pin(async {
+        host.ws_remote()?
+            .execute_peer_projects_frame(host, frame, &peer.node_id)
+            .await
+    })
     .await;
     match serde_json::to_value(reply) {
         Ok(value) => PeerRpcResponse::ok(req_id, value),
@@ -521,12 +523,11 @@ async fn handle_peer_rpc_patch_accounts(
             false,
         );
     }
-    let reply = crate::ws::remote_settings::execute_peer_patch_provider_accounts(
-        host,
-        client_request_id,
-        driver,
-        edit,
-    )
+    let reply = async {
+        host.ws_remote()?
+            .execute_peer_patch_provider_accounts(host, client_request_id, driver, edit)
+            .await
+    }
     .await;
     match serde_json::to_value(reply) {
         Ok(value) => PeerRpcResponse::ok(req_id, value),
@@ -564,12 +565,11 @@ async fn handle_peer_rpc_ui_panel(
         Arc::new(move || a.peer_may(&node_id, PeerCapability::ControlThreads))
             as crate::terminal::client::FrameGuard
     });
-    let mut reply = Box::pin(crate::ws::remote_panel::execute_peer_panel_frame(
-        host,
-        frame,
-        allow_guard,
-        &peer.node_id,
-    ))
+    let mut reply = Box::pin(async {
+        host.ws_remote()?
+            .execute_peer_panel_frame(host, frame, allow_guard, &peer.node_id)
+            .await
+    })
     .await;
     if !include_review_hunks && let Ok(value) = &mut reply {
         goat2_host_peer::machine_surface::strip_peer_review_hunks(value);
@@ -631,4 +631,13 @@ pub async fn handle_peer_rpc_with_access(
         &resp,
     );
     resp
+}
+
+pub(super) fn control_runtime_unavailable() -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::Unavailable,
+        "unavailable",
+        "This host was opened without its control-plane runtime (goat2-host installs it).",
+        false,
+    )
 }

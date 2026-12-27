@@ -514,10 +514,7 @@ pub(super) async fn validate_peer_workspace_control(
         crate::api::command_error(crate::api::Reason::ThreadNotFound, "no such thread")
     })?;
     let restore_project = if restore {
-        Some(
-            goat2_host_core::worktree::restore::validate_peer_restore_workspace(host, &card)
-                .await?,
-        )
+        Some(validate_restore_workspace(host, &card).await?)
     } else {
         let ws = goat2_host_ports::ws::remote_panel::validate::validate_peer_card_cwd(
             &card,
@@ -571,13 +568,9 @@ pub(super) async fn ui_asset_open(
             relative_path,
             ..
         } => {
-            crate::ws::remote_panel::mint_peer_workspace_asset(
-                host,
-                &thread_id,
-                cwd.as_str(),
-                relative_path,
-            )
-            .await
+            host.ws_remote()?
+                .mint_peer_workspace_asset(host, &thread_id, cwd.as_str(), relative_path)
+                .await
         }
         _ => Err(crate::api::command_error(
             crate::api::Reason::InvalidRequest,
@@ -714,4 +707,21 @@ pub(super) async fn ui_artifact_read(
         kind: content.artifact.kind,
     };
     PeerRpcResponse::ok(req_id, serde_json::to_value(value).unwrap_or_default())
+}
+
+/// The worktree runtime's check of the project a peer restores a thread's workspace into.
+async fn validate_restore_workspace(
+    host: &Host,
+    card: &ThreadCard,
+) -> Result<PathBuf, goat2_contracts::CommandError> {
+    match &host.options().worktree_runtime {
+        Some(rt) => rt.validate_peer_restore_workspace(host, card).await,
+        None => {
+            tracing::warn!(target: "goat2_host_core::worktree::restore", "worktree runtime is not installed on this host");
+            Err(crate::api::command_error(
+                crate::api::Reason::NotAvailable,
+                "worktree runtime is not installed on this host",
+            ))
+        }
+    }
 }

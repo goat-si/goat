@@ -1,6 +1,6 @@
 # host-core: the owner side of peer RPC moves up
 
-- Date: 2026-12-27. Base: `c1a0d191f8`. Pattern: [ADR host-core upward split](../adr-host-core-upward-mcp-bot-split.md) S2.
+- Date: 2026-12-27. Base: `126b894c87`. Pattern: [ADR host-core upward split](../adr-host-core-upward-mcp-bot-split.md) S2.
 - Goal: give `host-core-src-lines` real headroom with no behaviour change, no new crate and no new external dependency.
 
 ## Why this cut
@@ -33,3 +33,15 @@ answers `unavailable`, as its MCP tools already did. `goat2-host`'s server insta
   core's ports (`apply_peer_drain_action`, `drain_registry_for_host`, `runtime_unavailable`,
   `validate_peer_restore_workspace`) name `goat2_host_core` explicitly, so they take the same route as before.
 - Core items the moved code calls became `pub`. No field of `Inner` did.
+- Forwarders whose only callers moved are gone from core: the seven frame executors in `ws.rs`,
+  `control::machine::apply_peer_drain_action`, `control::runtime_unavailable` and
+  `worktree::restore::validate_peer_restore_workspace`. The moved handlers call the installed port themselves.
+- Tests in crates below layer 7 that need the owner side moved up: `pool_6312_tests` (goat2-host-bot) and the decommission
+  permission test (goat2-host-control-runtime) to goat2-host-mcp-dispatch, and three goat2-host-ws cases to
+  `crates/goat2-host/tests/peer_rpc_owner.rs`.
+
+## Result
+
+`host-core-src-lines` 87,893 -> 81,182 (measured on the base and on this branch); the ceiling goes from 88,000 to 81,182.
+`host-core-inner-locks` ceiling 20 -> 19, the count the base already had. `host-core-internal-deps` 34, `host-core-inner-fields` 50,
+`rust-file-lines-over-1000` 118 are unchanged. Test functions in the seven affected crates: 5,598 -> 5,599.

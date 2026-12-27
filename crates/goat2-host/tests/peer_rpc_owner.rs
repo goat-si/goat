@@ -215,3 +215,117 @@ async fn ui_projects_browse_open_and_create_run_here_for_a_full_peer() {
 
     host.shutdown().await;
 }
+
+/// A Fleet Hub request needs its own negotiated session: on an ordinary peer RPC stream it closes the stream, as the
+/// first request and after an answered one. Moved from goat2-host-ws (`ws/peer/rpc.rs`).
+#[tokio::test]
+async fn fleet_hub_requires_negotiation_for_first_and_subsequent_requests() {
+    use std::collections::BTreeSet;
+
+    use futures_util::{SinkExt, StreamExt};
+    use goat2_host::ws::WsOptions;
+    use goat2_host::ws::peer::{Peer, PeerAccess, peer_io, peer_router, serve_peers};
+    use goat2_host_peer::peer::{FLEET_HUB_HEADER, MESH_CAP_FLEET_HUB, PEER_RPC_PATH};
+    use tokio::sync::mpsc;
+    use tokio_tungstenite::tungstenite::{Message as Frame, client::IntoClientRequest};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let (store, _) = LaneAStore::open_unsynced(path).unwrap();
+    let host = Arc::new(
+        Host::open(
+            HostOptions::new(
+                path.to_path_buf(),
+                1,
+                "test".into(),
+                path.display().to_string(),
+            )
+            .with_peer_tools(Arc::new(goat2_host_mcp_dispatch::McpDispatch)),
+            Arc::new(store),
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(path).unwrap(),
+        )
+        .unwrap(),
+    );
+    host.set_machine(goat2_contracts::MachineRef {
+        node_id: "desktop".into(),
+        name: "Desktop".into(),
+    });
+    let access = PeerAccess::new("local-node");
+    access.set_members(BTreeSet::from(["peer".into()]));
+    access.set_fleet_hub_mesh(Some("mesh"));
+    let (tx, rx) = mpsc::channel(4);
+    let router = peer_router(host.clone(), access, WsOptions::default());
+    let server = tokio::spawn(serve_peers(rx, router));
+    for prior_request in [false, true] {
+        let (client, stream) = tokio::io::duplex(65536);
+        tx.send((
+            peer_io(Vec::new(), stream),
+            Peer {
+                node_id: "peer".into(),
+                name: "Peer".into(),
+            },
+        ))
+        .await
+        .unwrap();
+        let (mut ws, _) =
+            tokio_tungstenite::client_async(format!("ws://peer{PEER_RPC_PATH}"), client)
+                .await
+                .unwrap();
+        let hello: Value =
+            serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert!(
+            !hello["hello"]["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == MESH_CAP_FLEET_HUB)
+        );
+        if prior_request {
+            ws.send(Frame::Text(
+                json!({"reqId":"prior","body":{"op":"ui_list_refs","request":{"cwd":""}}})
+                    .to_string()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+            let reply: Value =
+                serde_json::from_str(ws.next().await.unwrap().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(reply["reqId"], "prior");
+            assert_eq!(reply["error"]["reason"], "invalid_request");
+        }
+        let request = json!({"reqId":"hub","body":{"op":"fleet_hub","v":1,"scope":"a".repeat(64),"request":{"kind":"describe"}}});
+        ws.send(Frame::Text(request.to_string().into()))
+            .await
+            .unwrap();
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
+            .await
+            .unwrap();
+        assert!(matches!(
+            reply,
+            None | Some(Err(_)) | Some(Ok(Frame::Close(_)))
+        ));
+    }
+    let (client, stream) = tokio::io::duplex(65536);
+    tx.send((
+        peer_io(Vec::new(), stream),
+        Peer {
+            node_id: "peer".into(),
+            name: "Peer".into(),
+        },
+    ))
+    .await
+    .unwrap();
+    let mut upgrade = format!("ws://peer{PEER_RPC_PATH}")
+        .into_client_request()
+        .unwrap();
+    upgrade
+        .headers_mut()
+        .insert(FLEET_HUB_HEADER, "a".repeat(64).parse().unwrap());
+    let outcome = tokio_tungstenite::client_async(upgrade, client).await;
+    assert!(
+        matches!(outcome, Err(tokio_tungstenite::tungstenite::Error::Http(ref response)) if response.status() == 403)
+    );
+    server.abort();
+    host.shutdown().await;
+}
