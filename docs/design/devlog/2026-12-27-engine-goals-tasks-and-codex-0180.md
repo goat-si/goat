@@ -1,0 +1,48 @@
+# Native goals and task control for OpenCode, Muse and OmO, and Codex 0.180.0 hardening
+
+## Goal
+
+Show and control what the engines already offer (a goal, one running agent, tasks and graphs, account limits), and close three gaps
+around Codex: the 0.180.0 protocol, log files other accounts can read, and repeated pictures that fill the disk. Adapter crates and
+`goat2-host-assets` only. `crates/goat2-host-core/src` is unchanged. Based on `ec552f629f`.
+
+## What changed
+
+| Engine | Change |
+|---|---|
+| OpenCode 1.x and 2.x | Stops one subagent. 2.x reads the session's goal, follows its changes, and pauses, resumes and clears it |
+| Muse | Follows the session's goal, and pauses, resumes and clears it. Stops one native agent or a whole workflow |
+| OmO | Tasks and graphs become agent and workflow rows with their end. One task can be stopped. Account limits are read at the start and followed |
+| Codex | Schema pinned to 0.180.0. New log files are closed to other accounts |
+| Every engine | A picture a thread keeps again is one file on disk |
+
+## Decisions
+
+- **OpenCode goals** need server 2.2.5 or newer. A resumed goal starts work of its own, so the adapter treats it as background work.
+- **OmO task sets** are repeated whole. A task that had ended before the session is not told, and one that runs again gets a row of its own.
+  What still ran when the process ends is settled before the exit is reported.
+- **Codex 0.180.0** adds optional fields and requests GOAT does not send. The server sends the same 88 notifications and 10 requests as
+  0.179.0. `agentMessage.fileEnvironment` and `functionCallOutput.kind` / `isSteer` are accepted and not shown: GOAT's items have no field
+  for them, and adding one is a contract change.
+- **Codex logs** (`logs_<n>.sqlite` with its side files, and `log/*.log`) are made by Codex itself, readable by everyone. A umask for the
+  Codex process would also close every file its agent writes, so GOAT changes the mode once Codex answered `initialize`, and again when
+  the process ends. A file counts as new by its creation time. Logs from before keep their mode. GOAT's own diagnostics log was 0600 already.
+- **Repeated pictures** become hard links after SHA-256 of the linked file itself matched. Each attachment keeps its name and index
+  entry, so removing one never touches another. Only pictures, only inside one thread. Without hard links a full copy is kept, as before.
+  An upload is shared when the thread takes it, so a draft still has its own copy until it is sent. A new link changes the file's
+  status time and with it the revision of the earlier picture, so a client may load that picture once more.
+
+## Verification Proofs
+
+Linux x64.
+
+- Failed before, pass after: `a_repeated_picture_is_one_file_that_each_attachment_still_names`,
+  `an_uploaded_picture_shares_the_file_the_thread_already_has`, `new_codex_log_files_are_for_the_owner_only` (mode 0644 instead of 0600).
+- Real Codex CLI 0.180.0 in an empty home: `live_codex_logs_are_for_the_owner_only` passed. No prompt was sent.
+- Real OpenCode 2.6.7 server with a scripted local model: goal read, change, pause and resume.
+- `goat2-host-assets` `real_browser_capture_when_configured` fails on this machine with and without the change (its browser draws no WebGL).
+
+## Open Gaps
+
+- A log database is readable by others for the moment between its creation and Codex's first answer.
+- NOT RUN: a real Muse or OmO engine, macOS, Windows, CI.
