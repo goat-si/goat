@@ -360,4 +360,75 @@ describe("pen/scripts/build.sh", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("signs with Homebrew's OpenSSL 3 when the openssl on PATH is LibreSSL and python3 has no cryptography", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "goat2-pen-openssl-"));
+    try {
+      const bins = join(dir, "bins");
+      const shims = join(dir, "shims");
+      const penDir = join(dir, "pen");
+      for (const folder of [bins, shims, join(penDir, "scripts")]) await mkdir(folder, { recursive: true });
+      const key = generateKeyPairSync("ed25519");
+      const keyFile = join(dir, "key.pem");
+      await writeFile(keyFile, key.privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+      await writeFile(join(bins, "THIRD-PARTY-NOTICES.txt"), "crate licenses\n");
+      for (const target of targets) {
+        await writeFile(join(bins, "goat2-pen-rust-" + target), "#!/bin/sh\necho 'pen 1.2.3'\n", { mode: 0o755 });
+      }
+      const libreSsl = "#!/bin/sh\necho 'LibreSSL 3.3.6'\n";
+      await writeFile(join(shims, "openssl"), libreSsl, { mode: 0o755 });
+      await writeFile(join(shims, "python3"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+
+      // The script as it is, with Homebrew's two folders moved into this test's folder.
+      const source = await readFile(join(repoRoot, "pen", "scripts", "build.sh"), "utf8");
+      const prefixes = ["/opt/homebrew/opt/openssl@3", "/usr/local/opt/openssl@3"];
+      const moved = (prefix: string) => join(dir, "root", prefix);
+      const script = join(penDir, "scripts", "build.sh");
+      await writeFile(script, prefixes.reduce((text, prefix) => text.replaceAll(prefix, moved(prefix)), source));
+      await symlink(join(repoRoot, "pen", "install"), join(penDir, "install"));
+      for (const file of ["LICENSE", "NOTICE"]) await symlink(join(repoRoot, file), join(dir, file));
+
+      // An OpenSSL 3 with the two commands the script uses, so this runs on machines without one.
+      const openSsl3 = join(dir, "openssl3");
+      await writeFile(join(dir, "openssl3.cjs"), [
+        'const { readFileSync, writeFileSync } = require("node:fs");',
+        'const { sign } = require("node:crypto");',
+        "const [command, ...args] = process.argv.slice(2);",
+        "const value = (flag) => args[args.indexOf(flag) + 1];",
+        'if (command === "version") console.log("OpenSSL 3.5.0 1 Apr 2025");',
+        'else if (command === "pkeyutl" && args.includes("-sign") && args.includes("-rawin")) writeFileSync(value("-out"), sign(null, readFileSync(value("-in")), readFileSync(value("-inkey"))));',
+        'else if (command === "base64" && args.includes("-A")) process.stdout.write(readFileSync(value("-in")).toString("base64"));',
+        "else process.exit(1);",
+        "",
+      ].join("\n"));
+      await writeFile(openSsl3, `#!/bin/sh\nexec '${process.execPath}' '${join(dir, "openssl3.cjs")}' "$@"\n`, { mode: 0o755 });
+
+      const build = (publicDir: string) => spawnSync("sh", [script, "1.2.3", "https://dl.example"], {
+        encoding: "utf8",
+        env: { PATH: shims + ":" + systemPath, GOAT2_PEN_BINS: bins, GOAT2_PEN_PUBLIC: publicDir, GOAT2_PEN_SIGNING_KEY_FILE: keyFile },
+      });
+      for (const prefix of prefixes) {
+        const bin = join(moved(prefix), "bin");
+        const publicDir = join(dir, "public" + prefix.replaceAll("/", "-"));
+        await mkdir(bin, { recursive: true });
+        // Only the version counts: another program at that path does not sign.
+        await writeFile(join(bin, "openssl"), libreSsl, { mode: 0o755 });
+        const refused = build(publicDir);
+        assert.equal(refused.status, 1);
+        assert.match(refused.stderr, /signing needs OpenSSL 3\+ or Python 3 with cryptography/u);
+        assert.equal(existsSync(join(publicDir, "dl")), false);
+
+        await rm(join(bin, "openssl"));
+        await symlink(openSsl3, join(bin, "openssl"));
+        const built = build(publicDir);
+        assert.equal(built.status, 0, prefix + ": " + built.stderr);
+        const out = join(publicDir, "dl", "1.2.3");
+        const signature = Buffer.from(await readFile(join(out, "SHA256SUMS.sig"), "utf8"), "base64");
+        assert.ok(verify(null, await readFile(join(out, "SHA256SUMS")), key.publicKey, signature));
+        await rm(moved(prefix), { recursive: true });
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });

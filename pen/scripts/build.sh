@@ -68,9 +68,17 @@ done
 # "<sum>  <archive>" lines, without the binary marker of Git Bash's sha256sum: the installers match the ending " <archive>".
 if command -v sha256sum >/dev/null 2>&1; then sha256="sha256sum"; else sha256="shasum -a 256"; fi
 (cd "$stage/dl" && $sha256 "$BIN"-*.gz) | sed 's/^\([0-9a-f]*\) [ *]/\1  /' >"$stage/SHA256SUMS"
-if command -v openssl >/dev/null 2>&1 && openssl version 2>/dev/null | grep -Eq '^OpenSSL ([3-9]|[1-9][0-9])\.'; then
-	openssl pkeyutl -sign -rawin -inkey "$key" -in "$stage/SHA256SUMS" -out "$stage/sig.bin"
-	{ openssl base64 -A -in "$stage/sig.bin"; echo; } >"$stage/SHA256SUMS.sig"
+# macOS has LibreSSL as openssl, and Homebrew's OpenSSL 3 (Apple silicon, then Intel) may not be on PATH.
+openssl=''
+for candidate in openssl /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl; do
+	if command -v "$candidate" >/dev/null 2>&1 && "$candidate" version 2>/dev/null | grep -Eq '^OpenSSL ([3-9]|[1-9][0-9])\.'; then
+		openssl="$candidate"
+		break
+	fi
+done
+if [ -n "$openssl" ]; then
+	"$openssl" pkeyutl -sign -rawin -inkey "$key" -in "$stage/SHA256SUMS" -out "$stage/sig.bin"
+	{ "$openssl" base64 -A -in "$stage/sig.bin"; echo; } >"$stage/SHA256SUMS.sig"
 else
 	python3 -I - "$key" "$stage/SHA256SUMS" "$stage/SHA256SUMS.sig" <<'PYTHON' || fail "signing needs OpenSSL 3+ or Python 3 with cryptography"
 import base64, pathlib, sys
