@@ -39,6 +39,8 @@ runs:
         fi
         "$tools_dir/bin/cargo-xwin" --version
 
+    # Only xwin/ (CRT, SDK and the DONE mark): cargo-xwin makes the clang-cl and LLVM links beside it fresh on each runner.
+    # .github/workflows/windows-sdk-cache.yml keeps the entry saved on goat2.
     # The CRT and SDK download depends only on the cargo-xwin version (it pins the xwin manifest), so one key serves
     # every hosted job. Only refs/heads/goat2 saves the entry; pull requests and feature branches restore read-only
     # (preventing duplicate 131 MB per-PR caches from evicting release caches), and self-hosted lidge slots use their
@@ -47,12 +49,12 @@ runs:
       if: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/goat2' }}
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ runner.temp }}/xwin-cache
+        path: ${{ runner.temp }}/xwin-cache/xwin
         key: xwin-cache-v0.24.2-x86_64-pc-windows-msvc
 
     - name: Restore the MSVC CRT and Windows SDK (read-only)
       if: ${{ runner.environment == 'github-hosted' && github.ref != 'refs/heads/goat2' }}
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: ${{ runner.temp }}/xwin-cache
+        path: ${{ runner.temp }}/xwin-cache/xwin
         key: xwin-cache-v0.24.2-x86_64-pc-windows-msvc
