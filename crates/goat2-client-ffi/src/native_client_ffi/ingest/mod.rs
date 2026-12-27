@@ -60,6 +60,12 @@ pub(crate) struct IngestFrameReport {
     pub(crate) stale_socket: bool,
 }
 
+#[derive(Default, serde::Deserialize)]
+struct HostHello {
+    #[serde(default)]
+    capabilities: Vec<String>,
+}
+
 impl MegazordInner {
     /// Core zero-ping-pong Rust ingress pipeline:
     /// `Pen/WS -> Supervisor -> Single-Pass RawValue Peek -> HostRpc -> ClientCoreEngine
@@ -189,8 +195,15 @@ impl MegazordInner {
             },
         };
         let handled_by_rust = !matches!(parsed, ParsedPipelineFrame::Other { .. });
+        let hello = (peeked_kind == "phone_hello")
+            .then(|| serde_json::from_str::<HostHello>(raw_json).unwrap_or_default());
         let (decision, visible_stream_epoch) = {
             let mut guard = self.lock_runtime()?;
+            if let Some(hello) = hello {
+                guard
+                    .runtime
+                    .note_host_hello(environment_id, &hello.capabilities);
+            }
             let decision = guard
                 .runtime
                 .process_parsed_frame(environment_id, parsed, now_ms);

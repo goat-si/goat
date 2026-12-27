@@ -720,7 +720,11 @@ impl NativeClientRuntime {
                     normalized.push(card);
                 }
                 self.push_workspace_invalidated(target_env.clone());
-                if self.keeps_saved_cards_on_reset && !has_left && normalized.is_empty() {
+                if self.keeps_saved_cards_on_reset
+                    && self.paging_hosts.contains(environment_id)
+                    && !has_left
+                    && normalized.is_empty()
+                {
                     return PipelineDecision::empty();
                 }
                 PipelineDecision {

@@ -237,7 +237,13 @@ fn a_reset_keeps_saved_cards_when_the_app_asks_for_it() {
         total_after(json!({"type": "cards_changed", "subId": "s1", "cards": cards})),
         2
     );
+    let hello =
+        |capabilities: &[&str]| json!({"type": "phone_hello", "capabilities": capabilities});
     let reset = |reason: &str| json!({"type": "cards_reset", "subId": "s1", "reason": reason, "epoch": "e2", "machine": machine});
+    assert_eq!(
+        total_after(hello(&["launch_pages/1", "zero_idle_bootstrap/1"])),
+        2
+    );
     assert_eq!(total_after(reset("epoch_changed")), 2);
     assert_eq!(
         total_after(
@@ -246,6 +252,14 @@ fn a_reset_keeps_saved_cards_when_the_app_asks_for_it() {
         2
     );
     assert_eq!(total_after(reset("thread_missing")), 1);
+    // Nothing would remove the saved threads of a host that does not page them, so its reset does.
+    assert_eq!(total_after(hello(&["launch_pages/1"])), 1);
+    assert_eq!(
+        total_after(
+            json!({"type": "cards_reset", "subId": "s1", "reason": "epoch_changed", "epoch": "e3"})
+        ),
+        0
+    );
 }
 
 #[test]

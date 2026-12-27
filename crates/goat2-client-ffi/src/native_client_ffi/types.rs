@@ -95,8 +95,9 @@ pub struct FfiNativeClientConfig {
     /// `open_managed_socket`. Defaults to `false` for backward compatibility.
     #[uniffi(default = false)]
     pub include_schema_binary: bool,
-    /// A `cards_reset` leaves the saved threads of its machine, unless the machine left. Only for an app that removes
-    /// the ones that did not come again with a `card_removed` of its own. Defaults to `false`: a reset clears them.
+    /// A `cards_reset` of a host with `zero_idle_bootstrap/1` leaves the saved threads of its machine, unless the machine
+    /// left. Only for an app that removes the ones that the answer and the pages did not have, with a `card_removed` of
+    /// its own. Defaults to `false`: a reset clears them, as it always does for an older host.
     #[uniffi(default = false)]
     pub keep_saved_cards_on_reset: bool,
 }
