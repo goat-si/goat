@@ -3,6 +3,7 @@
 // (preventing LRU eviction of native Windows release caches) and proves slot-local isolation + bounded disk caps.
 // Also guards the per-slot worker counts of scripts/ci-runner-env.sh (no hardcoded counts, every lidge job sized).
 import * as NodeAssert from "node:assert/strict";
+import * as NodeCrypto from "node:crypto";
 import * as NodeChild from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -306,9 +307,80 @@ NodeTest.test("ci.yml: every lidge Rust job uses slot-local target cache and rel
   }
 
   // Warm jobs must still save on refs/heads/goat2.
-  for (const warmId of ["warm-hosted-rust-cache", "warm-windows-xbuild-cache", "warm-windows-native-cache"]) {
+  for (const warmId of ["warm-hosted-rust-cache", "warm-hosted-windows-cache", "warm-windows-xbuild-cache", "warm-windows-native-cache"]) {
     const block = jobs.get(warmId) ?? "";
     NodeAssert.match(block, /\n          save-if: \$\{\{ github\.ref == 'refs\/heads\/goat2' \}\}\n/, `ci.yml:${warmId} must save on refs/heads/goat2`);
+  }
+});
+
+// rust-cache builds its key from the shared key, the toolchain and every CARGO*, CC*, CFLAGS*, CXX*, CMAKE* and RUST* variable.
+// An entry is never replaced, so the jobs that check some crates must not write it.
+NodeTest.test("ci.yml: the warm jobs write the caches of the Fast Rust checks under the key the checks restore", () => {
+  const jobs = parseWorkflowJobs(NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, "ci.yml"), "utf8"));
+  const cacheStep = (jobId: string) => parseStepBlocks(jobs.get(jobId) ?? "").find((step) => step.includes("uses: Swatinem/rust-cache@")) ?? "";
+  const keyInputs = (jobId: string) => {
+    const block = jobs.get(jobId) ?? "";
+    NodeAssert.ok(block, "ci.yml has job " + jobId);
+    const steps = parseStepBlocks(block);
+    const before = steps.slice(0, steps.findIndex((step) => step.includes("uses: Swatinem/rust-cache@")));
+    return {
+      runsOn: /\n    runs-on: (.+)\n/.exec(block)?.[1],
+      env: /\n    env:\n((?:      .+\n)+)/.exec(block)?.[1],
+      toolchain: before.map((step) => /\n          toolchain: (.+)/.exec(step)?.[1]).filter(Boolean),
+      removesOthers: before.some((step) => step.includes("rustup toolchain uninstall")),
+      setsEnv: before.some((step) => step.includes("GITHUB_ENV")),
+      action: /uses: (Swatinem\/rust-cache@[0-9a-f]{40})/.exec(cacheStep(jobId))?.[1],
+      sharedKey: /\n          shared-key: (.+)/.exec(cacheStep(jobId))?.[1],
+      otherKeys: /\n          (?:key|prefix-key|env-vars|workspaces|cache-directories): /.test(cacheStep(jobId)),
+    };
+  };
+  for (const [warmer, sharedKey, checks] of [
+    ["warm-hosted-rust-cache", "fast-check", ["fast-rust", "fast-rust-more", "fast-rust-golden"]],
+    ["warm-hosted-windows-cache", "fast-check-windows", ["fast-windows", "fast-windows-more"]],
+  ] as const) {
+    const written = keyInputs(warmer);
+    NodeAssert.equal(written.sharedKey, sharedKey);
+    NodeAssert.equal(written.runsOn, "ubuntu-latest");
+    NodeAssert.match(jobs.get(warmer) ?? "", /cargo (?:xwin )?check .*--workspace --all-targets --locked --keep-going\n/, warmer + " builds the dependencies of every part");
+    for (const check of checks) {
+      NodeAssert.deepEqual(keyInputs(check), written, check + " restores what " + warmer + " saves");
+      NodeAssert.match(cacheStep(check) + "\n", /\n          save-if: false\n/, check + " only restores");
+    }
+  }
+});
+
+NodeTest.test("ci.yml: every part of the Fast Rust checks runs, and PR Fast Gate waits for all of them", () => {
+  const ciYml = NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, "ci.yml"), "utf8");
+  const jobs = parseWorkflowJobs(ciYml);
+  const planned = NodeChild.spawnSync("python3", ["scripts/ci-select-rust-crates.py", "--check-parts", "--force-workspace", "--changed-stdin"], { cwd: REPO_ROOT, input: "", encoding: "utf8" });
+  const allParts = planned.stdout.trim();
+  NodeAssert.deepEqual(JSON.parse(allParts), ["other", "host-1", "host-2", "contracts"], planned.stderr);
+  // A dispatched run has no "changes" job, so it starts every part.
+  const matrixParts = "\n        part: $"+"{{ fromJSON(needs.changes.outputs.rust_parts || '" + allParts + "') }}\n";
+  NodeAssert.ok((jobs.get("changes") ?? "").includes("\n      rust_parts: $"+"{{ steps.rust_parts.outputs.parts }}\n"));
+  const gate = jobs.get("ci-pr-gate") ?? "";
+  const needs = /\n    needs: \[(.+)\]\n/.exec(gate)?.[1]?.split(", ") ?? [];
+  for (const [single, matrix, platform] of [["fast-rust", "fast-rust-more", "linux"], ["fast-windows", "fast-windows-more", "windows"]] as const) {
+    const crates = jobs.get(single) ?? "";
+    const host = jobs.get(matrix) ?? "";
+    NodeAssert.ok(crates.includes("run: scripts/ci-fast-check.sh select crates | tee"), single);
+    NodeAssert.ok(host.includes("run: scripts/ci-fast-check.sh select $"+"{{ matrix.part }} | tee"), matrix);
+    NodeAssert.ok(host.includes(matrixParts), matrix + " runs the planned parts");
+    for (const block of [crates, host]) {
+      NodeAssert.ok(block.includes("run: scripts/ci-fast-check.sh " + platform + "\n"), platform);
+      // Without it "select | tee" would hide a failed selection, and an empty one passes.
+      const select = parseStepBlocks(block).find((step) => step.includes("ci-fast-check.sh select")) ?? "";
+      NodeAssert.match(select, /\n        shell: bash\n/, "shell: bash sets pipefail");
+    }
+    NodeAssert.equal(/\n    if: (.+)\n/.exec(host)?.[1], /\n    if: (.+)\n/.exec(crates)?.[1], matrix + " runs whenever " + single + " does");
+  }
+  for (const [id, variable] of [
+    ["fast-rust", "FAST_RUST"], ["fast-rust-more", "FAST_RUST_MORE"], ["fast-rust-golden", "FAST_RUST_GOLDEN"],
+    ["fast-windows", "FAST_WINDOWS"], ["fast-windows-more", "FAST_WINDOWS_MORE"],
+  ] as const) {
+    NodeAssert.ok(needs.includes(id), "PR Fast Gate needs " + id);
+    NodeAssert.ok(gate.includes("\n          R_" + variable + ": $"+"{{ needs." + id + ".result }}\n"), id);
+    NodeAssert.match(gate, new RegExp('\\n          for res in .*"\\$R_' + variable + '"'), "a failed " + id + " fails the gate");
   }
 });
 
@@ -365,7 +437,7 @@ NodeTest.test("native-android.yml: the Gradle key is the dependency versions, an
   const saves = jobs.flatMap(parseStepBlocks).filter((step) => step.includes("uses: actions/cache/save@"));
   NodeAssert.equal(saves.length, 2);
   for (const step of saves) {
-    NodeAssert.match(step, /\n        if: \$\{\{ github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/goat2' && steps\.[a-z-]+\.outputs\.cache-hit != 'true' \}\}\n/);
+    NodeAssert.match(step, /\n        if: \$\{\{ github\.event_name != 'pull_request' && github\.ref == 'refs\/heads\/goat2' && steps\.[a-z-]+\.outputs\.cache-hit != 'true'(?: && steps\.gradle-size\.outputs\.save == 'true')? \}\}\n/);
   }
   NodeAssert.doesNotMatch(yml, /uses: actions\/cache@/, "restore and save stay separate steps");
   // goat2 pushes start this hour-long build for a new key only.
@@ -373,6 +445,52 @@ NodeTest.test("native-android.yml: the Gradle key is the dependency versions, an
   NodeAssert.deepEqual([...push.matchAll(/- '(.+)'/g)].map((match) => match[1]), [
     "apps/mobile-android/gradle/libs.versions.toml", "apps/mobile-android/gradle/wrapper/gradle-wrapper.properties", ".github/workflows/native-android.yml",
   ]);
+});
+
+// actions/cache matches whole paths (implicitDescendants: false), so an exclusion inside a folder that is itself listed does
+// nothing: "~/.gradle/caches" saved build-cache-*, which grew with every run.
+NodeTest.test("native-android.yml: the Gradle entry leaves out the build cache and is saved only up to 1 GiB", () => {
+  const yml = NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, "native-android.yml"), "utf8");
+  const lists = [...yml.matchAll(/\n          path: \|\n((?:            .+\n)+)/g)].map((match) => (match[1] ?? "").trim().split(/\n\s+/));
+  NodeAssert.equal(lists.length, 3, "two restores and one save");
+  for (const list of lists) NodeAssert.deepEqual(list, ["~/.gradle/caches/*", "~/.gradle/wrapper", "!~/.gradle/caches/build-cache-*"]);
+
+  const steps = parseStepBlocks(parseWorkflowJobs(yml).get("android") ?? "");
+  const size = steps.findIndex((step) => step.includes("\n        id: gradle-size\n"));
+  const save = steps.findIndex((step) => step.includes("name: Save Gradle cache\n"));
+  NodeAssert.ok(size > 0 && save === size + 1);
+  NodeAssert.match(steps[save] ?? "", /&& steps\.gradle-size\.outputs\.save == 'true' \}\}\n/);
+  NodeAssert.match(steps[size] ?? "", /-le 1073741824 \]/);
+});
+
+NodeTest.test("native-android.yml: the size check measures the entry without the build cache", { skip: NodeChild.spawnSync("zstd", ["--version"]).status === 0 ? false : "zstd is not installed" }, () => {
+  const yml = NodeFS.readFileSync(NodePath.join(WORKFLOWS_DIR, "native-android.yml"), "utf8");
+  const step = parseStepBlocks(parseWorkflowJobs(yml).get("android") ?? "").find((text) => text.includes("\n        id: gradle-size\n")) ?? "";
+  const script = step.slice(step.indexOf("\n        run: |\n") + "\n        run: |\n".length).replace(/^ {10}/gm, "");
+  const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-gradle-size-"));
+  try {
+    for (const [folder, bytes] of [["caches/modules-2", 3], ["caches/build-cache-1", 40], ["wrapper", 1]] as const) {
+      NodeFS.mkdirSync(NodePath.join(home, ".gradle", folder), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(home, ".gradle", folder, "x"), NodeCrypto.randomBytes(bytes * 1024 * 1024));
+    }
+    const measure = (text: string) => {
+      const output = NodePath.join(home, "output");
+      NodeFS.writeFileSync(output, "");
+      const res = NodeChild.spawnSync("bash", ["-eo", "pipefail", "-c", text], {
+        env: { PATH: process.env["PATH"] ?? "", HOME: home, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: NodePath.join(home, "summary") }, encoding: "utf8",
+      });
+      NodeAssert.equal(res.status, 0, res.stderr);
+      return { log: res.stdout, output: NodeFS.readFileSync(output, "utf8") };
+    };
+    const small = measure(script);
+    NodeAssert.match(small.log, /Gradle cache entry: 4 MiB/);
+    NodeAssert.equal(small.output, "save=true\n");
+    const large = measure(script.replace("1073741824", "1048576"));
+    NodeAssert.equal(large.output, "", "an entry over the limit is not saved");
+    NodeAssert.match(large.log, /::warning::/);
+  } finally {
+    NodeFS.rmSync(home, { recursive: true, force: true });
+  }
 });
 
 NodeTest.test("jobs that can run self-hosted use the pnpm, Go and generic GitHub caches on hosted runners only", () => {

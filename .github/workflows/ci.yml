@@ -2,10 +2,11 @@
 # * Owner and contributor pull requests run only the fast subset by default: Repo Hygiene,
 #   plus path-filtered "Fast TypeScript checks" (pnpm -r typecheck, check:ratchets, pnpm lint:oxlint with the
 #   @goat2/oxlint-plugin tests, the @goat2/client suite and the web core parity gate) and changed-crate-scoped
-#   "Fast Rust check" (cargo fmt --check, cargo check --locked --all-targets on affected crates + reverse dependents
-#   via scripts/ci-select-rust-crates.py; falls back fail-open to --workspace on root manifest/lockfile/toolchain/CI
+#   "Fast Rust check" (cargo fmt --check, and cargo check of every target of the affected crates + reverse dependents
+#   via scripts/ci-select-rust-crates.py; falls back fail-open to every crate on root manifest/lockfile/toolchain/CI
 #   changes) with its "Fast Windows Rust check" twin (cargo xwin check for x86_64-pc-windows-msvc, same crates, same
-#   hosted runner), and the wire budget (wire-budget.yml) when a path it measures changed. Docs/governance-only changes
+#   hosted runner), each as four parallel jobs (five when goat2-contracts changed), "Fast Rust golden vectors" when goat2-contracts or the vectors changed,
+#   and the wire budget (wire-budget.yml) when a path it measures changed. Docs/governance-only changes
 #   and native iOS/Android app changes (apps/mobile-ios/, apps/mobile-android/, unless touching JS/TS, SQL, or
 #   package.json) skip both fast code checks (native-ios.yml and native-android.yml own those apps); Rust-free UI/v1
 #   changes skip Rust.
@@ -18,9 +19,9 @@
 # * Dependabot PRs skip every job in 0s (no runner) until a maintainer adds `ci:run` (fast subset) or `ci:full` (every
 #   PR slice); while DEPENDABOT_PAUSED is 'true' they skip even with those labels (dependabot-policy.yml closes them).
 # * Contributor fork PRs and Dependabot PRs NEVER run on self-hosted `lidge` runners (`ubuntu-latest` only); `warm-hosted-rust-cache`
-#   refreshes the hosted `shared-key: fast-check` cache on manual lane=warm-hosted-cache (run it on goat2 after
-#   Rust manifests/lockfile change) so fork PRs restore warm dependencies instead of compiling 48 crates cold.
-#   The same lane runs `warm-windows-xbuild-cache` and `warm-windows-native-cache` (goat2 only; the latter can also be
+#   and `warm-hosted-windows-cache` save the hosted caches `fast-check` and `fast-check-windows` on goat2, so every PR
+#   restores warm dependencies. fast-check-cache-refresh.yml starts them (lane=warm-fast-cache) when an entry is missing or old.
+#   lane=warm-hosted-cache runs them by hand and also `warm-windows-xbuild-cache` and `warm-windows-native-cache` (goat2 only; the latter can also be
 #   dispatched directly via lane=warm-windows-native-cache): they save the dependency caches that nightly Windows
 #   release cross-builds (`host_xbuild`) and native builds (`desktop_windows` / `desktop_other`) restore; stable releases restore nothing.
 #   windows-release-cache-refresh.yml dispatches lane=warm-windows-native-cache by itself when that cache is missing or out of date.
@@ -46,10 +47,10 @@ on:
   workflow_dispatch:
     inputs:
       lane:
-        description: "full (every job; what a release needs), rust (with Windows and macOS), windows, macos, web, pen, fast, rust-crates, warm-hosted-cache (hosted PR cache and, on goat2, Windows release xbuild + native caches), or warm-windows-native-cache (goat2 native Windows release cache only)"
+        description: "full (every job; what a release needs), rust (with Windows and macOS), windows, macos, web, pen, fast, rust-crates, warm-fast-cache (the caches of the Fast Rust checks), warm-hosted-cache (those and, on goat2, Windows release xbuild + native caches), or warm-windows-native-cache (goat2 native Windows release cache only)"
         type: choice
         default: full
-        options: [full, rust, windows, macos, web, pen, fast, rust-crates, warm-hosted-cache, warm-windows-native-cache]
+        options: [full, rust, windows, macos, web, pen, fast, rust-crates, warm-fast-cache, warm-hosted-cache, warm-windows-native-cache]
       crates:
         description: "Optional comma-separated Rust crates for lane=rust-crates (or lane=fast), e.g. goat2-host-ws,goat2-contracts (ignored for lane=full)"
         type: string
@@ -962,7 +963,7 @@ jobs:
       # the Windows release cache refresh rules (Node built-ins, bash and jq only).
       - name: Check CI cache policy and slot target cache helper
         shell: bash
-        run: node --test scripts/check-ci-cache-policy.test.ts .github/scripts/windows-release-cache.test.cjs
+        run: node --test scripts/check-ci-cache-policy.test.ts .github/scripts/windows-release-cache.test.cjs .github/scripts/fast-check-cache.test.cjs
 
       # File-level mirror of crates/goat2-host-testkit/tests/links.rs (#4118; dropped in #4321): an integration test in a
       # crate that dev-depends on goat2-host-testkit must name it, or its git runs with the user's global config. Without
@@ -1164,6 +1165,8 @@ jobs:
       pr_web: ${{ steps.detect.outputs.pr_web }}
       pr_pen: ${{ steps.detect.outputs.pr_pen }}
       wire: ${{ steps.detect.outputs.wire }}
+      golden: ${{ steps.detect.outputs.golden }}
+      rust_parts: ${{ steps.rust_parts.outputs.parts }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1199,13 +1202,14 @@ jobs:
               echo "pr_web=$HAS_CI_WEB"
               echo "pr_pen=$HAS_CI_PEN"
               echo "wire=$5"
+              echo "golden=$6"
             } >> "$GITHUB_OUTPUT"
-            echo "changes: mode=$1 ts=$2 rust=$3 rust_full=$HAS_CI_RUST_FULL rust_deps=$4 wire=$5 opt-in(rust_test=$HAS_CI_RUST_TEST clippy=$HAS_CI_RUST_FULL macos=$HAS_CI_MACOS web=$HAS_CI_WEB pen=$HAS_CI_PEN)"
+            echo "changes: mode=$1 ts=$2 rust=$3 rust_full=$HAS_CI_RUST_FULL rust_deps=$4 wire=$5 golden=$6 opt-in(rust_test=$HAS_CI_RUST_TEST clippy=$HAS_CI_RUST_FULL macos=$HAS_CI_MACOS web=$HAS_CI_WEB pen=$HAS_CI_PEN)"
           }
 
           fail_open() {
             echo "changes: $1 -> running both fast checks and the wire budget (fail-open)"
-            emit_outputs "fail-open" "true" "true" "true" "true"
+            emit_outputs "fail-open" "true" "true" "true" "true" "true"
             exit 0
           }
 
@@ -1213,7 +1217,7 @@ jobs:
           # Individual slice labels (ci:rust-test, ci:web, ci:pen) still work standalone on a Draft PR!
           if [ "$EVENT_NAME" = "pull_request" ] && [ "$IS_DRAFT" = "true" ] && \
              [ "$HAS_CI_RUN" != "true" ] && [ "$HAS_CI_FULL" != "true" ] && [ "$HAS_CI_RUST_FULL" != "true" ]; then
-            emit_outputs "draft-skip" "false" "false" "false" "false"
+            emit_outputs "draft-skip" "false" "false" "false" "false" "false"
             exit 0
           fi
 
@@ -1253,11 +1257,14 @@ jobs:
           # What wire-budget.yml measures: the same list as its push paths (scripts/ci-wire-budget-gate.test.ts).
           wire_re='^(crates/goat2-host[^/]*/|crates/goat2-contracts/|crates/goat2-thread-store/|scripts/metrics/wire/|\.github/workflows/wire-budget\.yml$|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|package\.json$)'
           rust_deps_re='^(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?|\.cargo/.*|crates/[^/]+/Cargo\.toml)$'
+          # Fast Rust golden vectors: the crate, its generated files, the vectors, and what changes every Rust build.
+          golden_re='^(crates/goat2-contracts/|packages/contracts-rs/|packages/goat2-client/fixtures/golden/|Cargo\.(toml|lock)$|rust-toolchain(\.toml)?$|\.cargo/|\.github/workflows/ci\.yml$|scripts/(ci-select-rust-crates\.py|ci-rust-tests\.sh)$)'
 
           need_ts="false"
           need_rust="false"
           rust_deps_changed="false"
           need_wire="false"
+          need_golden="false"
           while IFS= read -r path; do
             [ -n "$path" ] || continue
             if ! [[ "$path" =~ $docs_only_re ]] && ! { [[ "$path" =~ $native_mobile_re ]] && ! [[ "$path" =~ $native_ts_checked_re ]]; }; then
@@ -1272,15 +1279,36 @@ jobs:
             if [[ "$path" =~ $wire_re ]]; then
               need_wire="true"
             fi
+            if [[ "$path" =~ $golden_re ]]; then
+              need_golden="true"
+            fi
           done <<< "$diff_files"
 
           if [ "$HAS_CI_RUST_FULL" = "true" ]; then
             need_rust="true"
+            need_golden="true"
           fi
 
           mode="fast"
           [ "$EVENT_NAME" = "push" ] && mode="push"
-          emit_outputs "$mode" "$need_ts" "$need_rust" "$rust_deps_changed" "$need_wire"
+          emit_outputs "$mode" "$need_ts" "$need_rust" "$rust_deps_changed" "$need_wire" "$need_golden"
+
+      # The jobs of fast-rust-more and fast-windows-more. Pure Python over the Cargo.toml files, like the next step.
+      - name: Plan the parts of the Fast Rust checks
+        id: rust_parts
+        if: ${{ steps.detect.outputs.rust == 'true' }}
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          RUST_FULL: ${{ steps.detect.outputs.rust_full }}
+        run: |
+          set -euo pipefail
+          args=(--git-diff --event "$EVENT_NAME" --before-sha "$BEFORE_SHA")
+          if [ "$RUST_FULL" = "true" ]; then args+=(--force-workspace); fi
+          parts="$(python3 scripts/ci-select-rust-crates.py --check-parts "${args[@]}")"
+          echo "fast rust parts: crates $parts"
+          echo "parts=$parts" >> "$GITHUB_OUTPUT"
 
       # ci:rust-test: the lane=full rust-tests buckets (core, engines, host-crates, host-lib, host-it-<i>-of-<n>) that hold
       # a touched crate or goat2-host test target, or smoke for Cargo.lock/CI-only changes. Pure Python over the Cargo.toml
@@ -1388,6 +1416,10 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm --filter @goat2/features test
 
+  # The two Rust checks each run as parallel jobs: this one (part "crates") and fast-rust-more, and fast-windows with
+  # fast-windows-more. One job took 13 to 17 minutes with a warm cache: rust-cache keeps dependencies only, and four large
+  # workspace crates build one after the other. scripts/ci-select-rust-crates.py (CHECK_PARTS) says which part has what,
+  # scripts/ci-fast-check.sh runs it, and scripts/ci-rustc-wrapper.sh lets one rustc use all cores.
   fast-rust:
     name: Fast Rust check
     needs: [changes]
@@ -1412,13 +1444,12 @@ jobs:
       - name: Remove toolchains other than the pinned 1.95
         run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
 
-      # shared-key shares the hosted dependency cache with warm-hosted-rust-cache and PR opt-in slices;
-      # save-if restricts writes to refs/heads/goat2 so PR runs never evict the 10 GB repo cache LRU.
+      # Written by warm-hosted-rust-cache only. An entry cannot be replaced, and a check of some crates would store some of
+      # the dependencies under the key that every other run restores.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: fast-check
-          save-if: ${{ github.ref == 'refs/heads/goat2' }}
-          cache-on-failure: true
+          save-if: false
 
       - name: Select affected Rust crates
         id: select
@@ -1426,25 +1457,9 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BEFORE_SHA: ${{ github.event.before }}
-          FORCE_WORKSPACE: ${{ github.event_name == 'pull_request' && needs.changes.outputs.rust_full == 'true' && '1' || '' }}
+          FORCE_WORKSPACE: ${{ github.event_name == 'pull_request' && needs.changes.outputs.rust_full }}
           INPUT_CRATES: ${{ github.event_name == 'workflow_dispatch' && inputs.crates || '' }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            if [ -n "$INPUT_CRATES" ]; then
-              out="$(python3 scripts/ci-select-rust-crates.py --crates "$INPUT_CRATES" --format github-output)"
-            else
-              out="$(printf 'rust=true\nmode=workspace\ncrates=\ntouched=\ncheck_args=--workspace\nrust_deps_changed=false\nreason=dispatch-fast\n')"
-            fi
-          else
-            args=(--git-diff --event "$EVENT_NAME" --before-sha "$BEFORE_SHA" --format github-output)
-            if [ -n "$FORCE_WORKSPACE" ]; then
-              args+=(--force-workspace)
-            fi
-            out="$(python3 scripts/ci-select-rust-crates.py "${args[@]}")"
-          fi
-          printf '%s\n' "$out"
-          printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
+        run: scripts/ci-fast-check.sh select crates | tee -a "$GITHUB_OUTPUT"
 
       # Every workspace crate runs in a lane=full rust-tests shard (19 crates ran in none until 2026-12-12), and the
       # crate selection above maps each path to its crate. cargo metadata only.
@@ -1453,48 +1468,98 @@ jobs:
           scripts/ci-rust-tests.sh coverage
           python3 scripts/ci-rust-tests.test.py
           python3 scripts/ci-select-rust-crates.test.py
-
-      - name: Check formatting
-        run: cargo fmt --check
+          python3 scripts/ci-fast-check.test.py
 
       - name: Check affected Rust targets
-        shell: bash
         env:
-          SELECT_MODE: ${{ steps.select.outputs.mode }}
-          CHECK_ARGS: ${{ steps.select.outputs.check_args }}
-        run: |
-          set -euo pipefail
-          if [ "$SELECT_MODE" = "none" ]; then
-            echo "fast-rust: no Rust crates affected; skipping cargo check"
-            exit 0
-          fi
-          read -r -a cargo_args <<< "${CHECK_ARGS:---workspace}"
-          echo "+ cargo check --locked --all-targets ${cargo_args[*]}"
-          cargo check --locked --all-targets "${cargo_args[@]}"
+          FIRST_ARGS: ${{ steps.select.outputs.first_args }}
+          SECOND_ARGS: ${{ steps.select.outputs.second_args }}
+          CHECK_FORMAT: "true"
+        run: scripts/ci-fast-check.sh linux
 
-      # The Rust reader of the golden wire vectors (packages/goat2-client/fixtures/golden/, scripts/surface-parity.json):
-      # when goat2-contracts or the vectors change, the host's serde rules must still read every vector the way
-      # @goat2/client (Fast TypeScript checks) and Pen (Repo Hygiene) do.
-      - name: Golden wire vectors (Rust)
+  fast-rust-more:
+    name: Fast Rust check (${{ matrix.part }})
+    needs: [changes]
+    if: ${{ !failure() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.lane == 'fast') || (github.event_name != 'workflow_dispatch' && needs.changes.outputs.rust == 'true')) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.changes.outputs.rust_parts || '["other","host-1","host-2","contracts"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      # Matches rust-toolchain.toml (channel = "1.95", components = ["rustfmt", "clippy"]).
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
+        with:
+          toolchain: "1.95"
+      # See rust-lint: keep only the pinned toolchain on hosted images so the cache key stays stable.
+      - name: Remove toolchains other than the pinned 1.95
+        run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
+
+      # The entry of fast-rust: warm-hosted-rust-cache builds the dependencies of every part.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: fast-check
+          save-if: false
+
+      - name: Select affected Rust crates
+        id: select
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
-          SELECT_MODE: ${{ steps.select.outputs.mode }}
-          TOUCHED: ${{ steps.select.outputs.touched }}
-        run: |
-          set -euo pipefail
-          run=false
-          case " $TOUCHED " in *" goat2-contracts "*) run=true ;; esac
-          if [ "$SELECT_MODE" = "workspace" ]; then run=true; fi
-          if [ "$EVENT_NAME" = "pull_request" ] && git rev-parse --verify -q 'HEAD^1' >/dev/null \
-            && git diff --name-only 'HEAD^1' HEAD -- packages/goat2-client/fixtures/golden | grep -q .; then
-            run=true
-          fi
-          if [ "$run" = true ]; then
-            cargo test --locked -p goat2-contracts --test golden_fixtures
-          else
-            echo "golden (Rust): goat2-contracts and the vectors are unchanged"
-          fi
+          BEFORE_SHA: ${{ github.event.before }}
+          FORCE_WORKSPACE: ${{ github.event_name == 'pull_request' && needs.changes.outputs.rust_full }}
+          INPUT_CRATES: ${{ github.event_name == 'workflow_dispatch' && inputs.crates || '' }}
+        run: scripts/ci-fast-check.sh select ${{ matrix.part }} | tee -a "$GITHUB_OUTPUT"
+
+      - name: Check affected Rust targets
+        env:
+          FIRST_ARGS: ${{ steps.select.outputs.first_args }}
+          SECOND_ARGS: ${{ steps.select.outputs.second_args }}
+        run: scripts/ci-fast-check.sh linux
+
+  # The Rust reader of the golden wire vectors (packages/goat2-client/fixtures/golden/, scripts/surface-parity.json): when
+  # goat2-contracts or the vectors change, the host's serde rules must still read every vector the way @goat2/client (Fast
+  # TypeScript checks) and Pen (Repo Hygiene) do. A job of its own, because it compiles goat2-contracts to run it (over two
+  # minutes), which the check jobs do not.
+  fast-rust-golden:
+    name: Fast Rust golden vectors
+    needs: [changes]
+    if: ${{ !failure() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.lane == 'fast') || (github.event_name != 'workflow_dispatch' && needs.changes.outputs.golden == 'true')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Matches rust-toolchain.toml (channel = "1.95", components = ["rustfmt", "clippy"]).
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
+        with:
+          toolchain: "1.95"
+      # See rust-lint: keep only the pinned toolchain on hosted images so the cache key stays stable.
+      - name: Remove toolchains other than the pinned 1.95
+        run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: fast-check
+          save-if: false
+
+      - name: Golden wire vectors (Rust)
+        run: cargo test --locked -p goat2-contracts --test golden_fixtures
 
   # Windows twin of Fast Rust check on the same hosted runner (never lidge): cargo xwin check of the affected crates for
   # x86_64-pc-windows-msvc, so #[cfg(windows)] breakage shows up on the pull request instead of in the release build.
@@ -1525,80 +1590,94 @@ jobs:
 
       - uses: ./.github/actions/setup-cargo-xwin
 
-      # A cache of its own: the Windows target builds every dependency again. Written only on goat2, as in fast-rust.
+      # A cache of its own: the Windows target builds every dependency again. Written by warm-hosted-windows-cache only.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: fast-check-windows
-          save-if: ${{ github.ref == 'refs/heads/goat2' }}
-          cache-on-failure: true
+          save-if: false
 
-      # Same selection as fast-rust.
+      # Same selection as fast-rust. A diff that touches a platform cfg also gets the touched crates linted.
       - name: Select affected Rust crates
         id: select
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
           BEFORE_SHA: ${{ github.event.before }}
-          FORCE_WORKSPACE: ${{ github.event_name == 'pull_request' && needs.changes.outputs.rust_full == 'true' && '1' || '' }}
+          FORCE_WORKSPACE: ${{ github.event_name == 'pull_request' && needs.changes.outputs.rust_full }}
           INPUT_CRATES: ${{ github.event_name == 'workflow_dispatch' && inputs.crates || '' }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            if [ -n "$INPUT_CRATES" ]; then
-              out="$(python3 scripts/ci-select-rust-crates.py --crates "$INPUT_CRATES" --format github-output)"
-            else
-              out="$(printf 'rust=true\nmode=workspace\ncrates=\ntouched=\ncheck_args=--workspace\nrust_deps_changed=false\nreason=dispatch-fast\n')"
-            fi
-          else
-            args=(--git-diff --event "$EVENT_NAME" --before-sha "$BEFORE_SHA" --format github-output)
-            if [ -n "$FORCE_WORKSPACE" ]; then
-              args+=(--force-workspace)
-            fi
-            out="$(python3 scripts/ci-select-rust-crates.py "${args[@]}")"
-          fi
-          printf '%s\n' "$out"
-          printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
+        run: scripts/ci-fast-check.sh select crates | tee -a "$GITHUB_OUTPUT"
 
       - name: Check affected Windows targets
+        env:
+          FIRST_ARGS: ${{ steps.select.outputs.first_args }}
+          SECOND_ARGS: ${{ steps.select.outputs.second_args }}
+          CLIPPY_CRATES: ${{ steps.select.outputs.clippy_crates }}
+        run: scripts/ci-fast-check.sh windows
+
+  fast-windows-more:
+    name: Fast Windows Rust check (${{ matrix.part }})
+    needs: [changes]
+    if: ${{ !failure() && !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.lane == 'fast') || (github.event_name != 'workflow_dispatch' && needs.changes.outputs.rust == 'true')) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.changes.outputs.rust_parts || '["other","host-1","host-2","contracts"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
+        with:
+          toolchain: "1.95"
+          components: clippy
+          targets: x86_64-pc-windows-msvc
+      - name: Remove toolchains other than the pinned 1.95
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
+
+      - uses: ./.github/actions/setup-cargo-xwin
+
+      # The entry of fast-windows.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: fast-check-windows
+          save-if: false
+
+      - name: Select affected Rust crates
+        id: select
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
-          FORCE_WORKSPACE: ${{ github.event_name == 'pull_request' && needs.changes.outputs.rust_full == 'true' && '1' || '' }}
-          SELECT_MODE: ${{ steps.select.outputs.mode }}
-          CHECK_ARGS: ${{ steps.select.outputs.check_args }}
-        run: |
-          set -euo pipefail
-          if [ "$SELECT_MODE" = "none" ]; then
-            echo "fast-windows: no Rust crates affected; skipping cargo xwin check"
-            exit 0
-          fi
-          read -r -a cargo_args <<< "${CHECK_ARGS:---workspace}"
-          run_clippy="false"
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            if [ -n "$FORCE_WORKSPACE" ]; then
-              run_clippy="true"
-            elif git rev-parse --verify HEAD^1 >/dev/null 2>&1 && \
-                 git -c core.quotepath=false diff -U0 HEAD^1 HEAD -- crates/ | \
-                 grep -E '^[+-].*cfg(_attr)?\((target_os|unix|windows|not\()' >/dev/null; then
-              run_clippy="true"
-            fi
-          fi
-          if [ "$run_clippy" = "true" ]; then
-            echo "+ cargo xwin clippy --target x86_64-pc-windows-msvc --locked --all-targets --keep-going ${cargo_args[*]} -- -D warnings"
-            cargo xwin clippy --target x86_64-pc-windows-msvc --locked --all-targets --keep-going "${cargo_args[@]}" -- -D warnings
-          else
-            echo "+ cargo xwin check --target x86_64-pc-windows-msvc --locked --all-targets ${cargo_args[*]}"
-            cargo xwin check --target x86_64-pc-windows-msvc --locked --all-targets "${cargo_args[@]}"
-          fi
+          BEFORE_SHA: ${{ github.event.before }}
+          FORCE_WORKSPACE: ${{ github.event_name == 'pull_request' && needs.changes.outputs.rust_full }}
+          INPUT_CRATES: ${{ github.event_name == 'workflow_dispatch' && inputs.crates || '' }}
+        run: scripts/ci-fast-check.sh select ${{ matrix.part }} | tee -a "$GITHUB_OUTPUT"
 
-  # Keeps the hosted ubuntu-latest `shared-key: fast-check` cache warm when goat2 runs on self-hosted `lidge`
-  # (Ubuntu 26.04 glibc != ubuntu-latest glibc). Without this job nothing writes the hosted cache and every
-  # contributor fork PR compiles 48 crates cold on 4-vCPU ubuntu-latest. Runs only on manual lane=warm-hosted-cache
-  # (dispatch it on goat2 after Rust manifests/lockfile/toolchain change) and never on lane=full release runs.
+      - name: Check affected Windows targets
+        env:
+          FIRST_ARGS: ${{ steps.select.outputs.first_args }}
+          SECOND_ARGS: ${{ steps.select.outputs.second_args }}
+          CLIPPY_CRATES: ${{ steps.select.outputs.clippy_crates }}
+        run: scripts/ci-fast-check.sh windows
+
+  # Save the dependency caches that the Fast Rust checks restore (shared-key fast-check and fast-check-windows). Those jobs
+  # run on pull requests, which never save, and are skipped after a merge, so no other job writes these entries. For
+  # fast-check-windows none did until 2026-12-27, and every Windows check compiled over 500 crates cold.
+  # Started by fast-check-cache-refresh.yml (lane=warm-fast-cache) when an entry is missing or old, or by hand; never on
+  # lane=full. The env, toolchain and cache steps are those of the check jobs, because rust-cache hashes them into the key
+  # (scripts/check-ci-cache-policy.test.ts compares them).
   warm-hosted-rust-cache:
     name: Warm hosted Rust cache
     needs: [changes]
-    if: ${{ !failure() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.lane == 'warm-hosted-cache' }}
+    if: ${{ !failure() && !cancelled() && github.event_name == 'workflow_dispatch' && (inputs.lane == 'warm-hosted-cache' || inputs.lane == 'warm-fast-cache') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -1623,7 +1702,44 @@ jobs:
           cache-on-failure: true
 
       - name: Warm hosted workspace dependency cache
-        run: cargo check --workspace --all-targets --locked
+        # --keep-going: a workspace crate that does not compile must not keep later dependencies out of the entry.
+        run: cargo check --workspace --all-targets --locked --keep-going
+
+  # The same for fast-windows and fast-windows-more, with the Windows SDK entry that setup-cargo-xwin saves on goat2.
+  warm-hosted-windows-cache:
+    name: Warm hosted Windows check cache
+    needs: [changes]
+    if: ${{ !failure() && !cancelled() && github.event_name == 'workflow_dispatch' && (inputs.lane == 'warm-hosted-cache' || inputs.lane == 'warm-fast-cache') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, resolved 2026-12-10
+        with:
+          toolchain: "1.95"
+          components: clippy
+          targets: x86_64-pc-windows-msvc
+      - name: Remove toolchains other than the pinned 1.95
+        if: ${{ runner.environment == 'github-hosted' }}
+        run: rustup toolchain list | awk '{print $1}' | grep -v '^1\.95' | xargs -r -n1 rustup toolchain uninstall
+
+      - uses: ./.github/actions/setup-cargo-xwin
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: fast-check-windows
+          save-if: ${{ github.ref == 'refs/heads/goat2' }}
+          cache-on-failure: true
+
+      - name: Warm hosted Windows dependency cache
+        run: cargo xwin check --target x86_64-pc-windows-msvc --workspace --all-targets --locked --keep-going
 
   # Warms the dependency cache of the Windows release cross-builds (goat2-windows-release.yml host_xbuild, nightly) and
   # their MSVC CRT and Windows SDK download, on manual lane=warm-hosted-cache on goat2 only (dispatch it after the Rust
@@ -2430,7 +2546,7 @@ jobs:
   # was asked for must succeed: skipped fails too.
   ci-pr-gate:
     name: PR Fast Gate
-    needs: [hygiene, changes, fast-typescript, fast-rust, fast-windows, pr-rust-test, pr-rust-clippy, pr-macos, pr-web, pr-pen, wire-budget]
+    needs: [hygiene, changes, fast-typescript, fast-rust, fast-rust-more, fast-rust-golden, fast-windows, fast-windows-more, pr-rust-test, pr-rust-clippy, pr-macos, pr-web, pr-pen, wire-budget]
     if: ${{ always() && github.event_name == 'pull_request' && !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]' && (vars.DEPENDABOT_PAUSED == 'true' || (!contains(github.event.pull_request.labels.*.name, 'ci:run') && !contains(github.event.pull_request.labels.*.name, 'ci:full')))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -2443,7 +2559,10 @@ jobs:
           R_CHANGES: ${{ needs.changes.result }}
           R_FAST_TS: ${{ needs.fast-typescript.result }}
           R_FAST_RUST: ${{ needs.fast-rust.result }}
+          R_FAST_RUST_MORE: ${{ needs.fast-rust-more.result }}
+          R_FAST_RUST_GOLDEN: ${{ needs.fast-rust-golden.result }}
           R_FAST_WINDOWS: ${{ needs.fast-windows.result }}
+          R_FAST_WINDOWS_MORE: ${{ needs.fast-windows-more.result }}
           R_PR_RUST_TEST: ${{ needs.pr-rust-test.result }}
           R_PR_RUST_CLIPPY: ${{ needs.pr-rust-clippy.result }}
           R_PR_MACOS: ${{ needs.pr-macos.result }}
@@ -2453,12 +2572,12 @@ jobs:
           R_WIRE_BUDGET: ${{ needs.wire-budget.result }}
         run: |
           set -euo pipefail
-          echo "PR Fast Gate (mode=${PR_MODE:-unknown}): hygiene=$R_HYGIENE changes=$R_CHANGES fast-ts=$R_FAST_TS fast-rust=$R_FAST_RUST fast-windows=$R_FAST_WINDOWS pr-rust-test=$R_PR_RUST_TEST pr-rust-clippy=$R_PR_RUST_CLIPPY pr-macos=$R_PR_MACOS pr-web=$R_PR_WEB pr-pen=$R_PR_PEN wire-budget=$R_WIRE_BUDGET (needed=${WIRE_NEEDED:-false})"
+          echo "PR Fast Gate (mode=${PR_MODE:-unknown}): hygiene=$R_HYGIENE changes=$R_CHANGES fast-ts=$R_FAST_TS fast-rust=$R_FAST_RUST fast-rust-more=$R_FAST_RUST_MORE fast-rust-golden=$R_FAST_RUST_GOLDEN fast-windows=$R_FAST_WINDOWS fast-windows-more=$R_FAST_WINDOWS_MORE pr-rust-test=$R_PR_RUST_TEST pr-rust-clippy=$R_PR_RUST_CLIPPY pr-macos=$R_PR_MACOS pr-web=$R_PR_WEB pr-pen=$R_PR_PEN wire-budget=$R_WIRE_BUDGET (needed=${WIRE_NEEDED:-false})"
           if [ "$R_HYGIENE" != "success" ] || [ "$R_CHANGES" != "success" ]; then
             echo "ERROR: mandatory PR gate job failed (hygiene=$R_HYGIENE, changes=$R_CHANGES)"
             exit 1
           fi
-          for res in "$R_FAST_TS" "$R_FAST_RUST" "$R_FAST_WINDOWS" "$R_PR_RUST_TEST" "$R_PR_RUST_CLIPPY" "$R_PR_MACOS" "$R_PR_WEB" "$R_PR_PEN" "$R_WIRE_BUDGET"; do
+          for res in "$R_FAST_TS" "$R_FAST_RUST" "$R_FAST_RUST_MORE" "$R_FAST_RUST_GOLDEN" "$R_FAST_WINDOWS" "$R_FAST_WINDOWS_MORE" "$R_PR_RUST_TEST" "$R_PR_RUST_CLIPPY" "$R_PR_MACOS" "$R_PR_WEB" "$R_PR_PEN" "$R_WIRE_BUDGET"; do
             case "$res" in
               success|skipped) ;;
               *)

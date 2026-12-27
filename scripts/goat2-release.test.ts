@@ -841,7 +841,7 @@ NodeTest.test("ci.yml runs every required job but Repo Hygiene only on a lane=fu
   const gate = jobs.get("PR Fast Gate");
   NodeAssert.ok(gate, "ci.yml has no job named PR Fast Gate");
   const gateNeeds = /\n    needs: \[(.+)\]\n/.exec(gate)?.[1]?.split(",").map((id) => id.trim()) ?? [];
-  const fastPrJobIds = ["hygiene", "changes", "fast-typescript", "fast-rust", "fast-windows", "ci-pr-gate"] as const;
+  const fastPrJobIds = ["hygiene", "changes", "fast-typescript", "fast-rust", "fast-rust-more", "fast-rust-golden", "fast-windows", "fast-windows-more", "ci-pr-gate"] as const;
   for (const id of fastPrJobIds) {
     if (id !== "ci-pr-gate") {
       NodeAssert.ok(gateNeeds.includes(id), `PR Fast Gate must wait on ${id}`);

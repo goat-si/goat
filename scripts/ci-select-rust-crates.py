@@ -41,7 +41,7 @@ RUST_FREE_RE = re.compile(
 WORKSPACE_FALLBACK_RE = re.compile(
     r"^(?:Cargo\.toml|Cargo\.lock|rust-toolchain(?:\.toml)?|"
     r"\.cargo/.*|\.github/workflows/ci\.yml|"
-    r"scripts/ci-select-rust-crates\.py|scripts/ci-rust-tests\.sh)$"
+    r"scripts/ci-select-rust-crates\.py|scripts/ci-rust-tests\.sh|scripts/ci-fast-check\.sh|scripts/ci-rustc-wrapper\.sh)$"
 )
 
 # Files whose modification warrants refreshing the hosted `ubuntu-latest` rust-cache
@@ -545,6 +545,95 @@ def plan_pr_rust_tests(
     return plan
 
 
+# Fast Rust check and Fast Windows Rust check split their targets over parallel jobs (ci.yml fast-rust, fast-rust-more and
+# the Windows pair). goat2-contracts, goat2-host-core, goat2-host-mcp-dispatch and goat2-host build one after the other, so
+# a job that needs goat2-host has idle cores for most of its time and starts its tests late.
+# - "crates": the goat2-host-* crates up to goat2-host-core, and the client, phone and Pen crates goat2-host does not use.
+# - "other": the crates built on goat2-host-core, and the crates below goat2-host outside goat2-host-*.
+# - "host-1" and "host-2": goat2-host, each with half of its integration tests.
+# - "contracts": the tests of goat2-contracts, only when that crate is selected (--check-parts).
+# A part is up to two cargo check commands, one after the other. The library and the unit tests of goat2-contracts take
+# about 7 GB of memory each, and checking both at once got the compiler killed on a 16 GB machine. So the first command of
+# "contracts" checks one small test, which builds the library, and the second one the rest.
+# Together the parts check exactly the targets of cargo check --all-targets (scripts/ci-fast-check.test.py).
+# Timings: docs/design/devlog/2026-12-27-ci-fast-rust-under-10m.md.
+CHECK_HOST_PARTS = ("host-1", "host-2")
+CHECK_PARTS = ("crates", "other", *CHECK_HOST_PARTS, "contracts")
+HOST_CORE_CRATE = "goat2-host-core"
+CONTRACTS_CRATE = "goat2-contracts"
+LIB_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
+# Source bytes that take about as long to check as starting one more test target.
+CHECK_TARGET_BASE_WEIGHT = 8000
+
+
+def rust_source_bytes(path: pathlib.Path) -> int:
+    files = path.rglob("*.rs") if path.is_dir() else [path]
+    return sum(f.stat().st_size for f in files if f.is_file())
+
+
+def other_part_crates(meta: dict[str, Any]) -> set[str]:
+    """Crates of the part "other", from the real dependencies only (not IMPLICIT_REVERSE_DEPS)."""
+    deps: dict[str, set[str]] = {pkg["name"]: set() for pkg in meta["packages"]}
+    rdeps: dict[str, set[str]] = {name: set() for name in deps}
+    for pkg in meta["packages"]:
+        for dep in pkg.get("dependencies", []):
+            # A dev-dependency delays only the tests of its crate.
+            if dep.get("name") in deps and dep.get("kind") != "dev":
+                deps[pkg["name"]].add(dep["name"])
+                rdeps[dep["name"]].add(pkg["name"])
+    above_core = set(expand_rdeps({HOST_CORE_CRATE}, rdeps)) if HOST_CORE_CRATE in deps else set()
+    below_host = set(expand_rdeps({HOST_CRATE}, deps)) if HOST_CRATE in deps else set()
+    other = above_core | {name for name in below_host if not name.startswith(f"{HOST_CRATE}-")}
+    return other - {HOST_CORE_CRATE, HOST_CRATE, CONTRACTS_CRATE}
+
+
+def needed_check_parts(crates: list[str]) -> list[str]:
+    """The parts ci.yml starts beside "crates". No workspace crate is below goat2-contracts, so few changes select it."""
+    return [part for part in CHECK_PARTS[1:] if part != "contracts" or CONTRACTS_CRATE in crates]
+
+
+def plan_check_parts(crates: list[str], meta: dict[str, Any]) -> dict[str, dict[str, str]]:
+    """Arguments of the two cargo check commands of each part, first_args and second_args. An empty one runs nothing.
+
+    The host parts name their integration tests, because --all-targets cannot be split. --profile test checks the library
+    and the binaries of goat2-host with cfg(test), and the second command checks them without it.
+    """
+    packages = {pkg["name"]: pkg for pkg in meta["packages"]}
+    in_other = other_part_crates(meta)
+    parts = {name: {"first_args": "", "second_args": ""} for name in CHECK_PARTS}
+    for name in ("crates", "other"):
+        group = [c for c in crates if c not in (HOST_CRATE, CONTRACTS_CRATE) and (c in in_other) == (name == "other")]
+        if group:
+            parts[name]["first_args"] = "--all-targets " + " ".join(f"-p {c}" for c in group)
+    if CONTRACTS_CRATE in crates:
+        small_test = min(t["name"] for t in packages[CONTRACTS_CRATE]["targets"] if "test" in t["kind"])
+        parts["contracts"]["first_args"] = f"-p {CONTRACTS_CRATE} --test {small_test}"
+        parts["contracts"]["second_args"] = f"--all-targets -p {CONTRACTS_CRATE}"
+    if HOST_CRATE not in crates:
+        return parts
+
+    # Heaviest test first into the lighter part.
+    weighted: list[tuple[int, str]] = []
+    for target in packages[HOST_CRATE]["targets"]:
+        if "test" in target["kind"]:
+            source = pathlib.Path(target["src_path"])
+            source = source.parent if source.name == "main.rs" else source
+            weighted.append((CHECK_TARGET_BASE_WEIGHT + rust_source_bytes(source), target["name"]))
+    loads = {name: 0 for name in CHECK_HOST_PARTS}
+    tests: dict[str, list[str]] = {name: [] for name in CHECK_HOST_PARTS}
+    for weight, test in sorted(weighted, key=lambda item: (-item[0], item[1])):
+        part = min(CHECK_HOST_PARTS, key=lambda name: loads[name])
+        loads[part] += weight
+        tests[part].append(test)
+    for name in CHECK_HOST_PARTS:
+        flags = [f"--test {t}" for t in sorted(tests[name])]
+        parts[name]["first_args"] = " ".join(["--profile test", f"-p {HOST_CRATE}", *flags])
+    # The library and the binaries of goat2-host themselves are small, so one part checks them.
+    parts[CHECK_HOST_PARTS[0]]["first_args"] += " --lib --bins"
+    parts[CHECK_HOST_PARTS[0]]["second_args"] = f"-p {HOST_CRATE} --lib --bins --examples --benches"
+    return parts
+
+
 def format_output(result: dict[str, Any], fmt: str) -> str:
     if fmt == "json":
         return json.dumps(result, sort_keys=True)
@@ -558,6 +647,7 @@ def format_output(result: dict[str, Any], fmt: str) -> str:
             f"rust_deps_changed={'true' if result['rust_deps_changed'] else 'false'}",
             f"reason={result['reason']}",
         ]
+        lines += [f"{key}={result[key]}" for key in ("first_args", "second_args") if key in result]
         return "\n".join(lines)
     raise ValueError(f"unsupported format: {fmt}")
 
@@ -576,6 +666,16 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--include-rdeps", dest="include_rdeps", action="store_true", default=None)
     parser.add_argument("--no-rdeps", dest="include_rdeps", action="store_false")
     parser.add_argument("--format", choices=("json", "github-output"), default="json")
+    parser.add_argument(
+        "--check-part",
+        choices=CHECK_PARTS,
+        help="Also print the cargo check arguments of one part of the Fast Rust checks (first_args and second_args)",
+    )
+    parser.add_argument(
+        "--check-parts",
+        action="store_true",
+        help="Print the parts of the Fast Rust checks to start beside crates (JSON array); reads Cargo.toml, no cargo",
+    )
     parser.add_argument(
         "--pr-shards",
         action="store_true",
@@ -598,10 +698,12 @@ def main(argv: list[str]) -> int:
     if args.pr_shards or args.pr_shard is not None:
         return pr_main(args, repo_root)
     try:
-        meta = load_metadata(repo_root, args.metadata)
+        # The changes job plans the parts with --check-parts and installs no Rust.
+        meta = load_toml_workspace(repo_root) if args.check_parts else load_metadata(repo_root, args.metadata)
         crate_dirs, rdeps = build_workspace_graph(meta)
     except Exception as exc:
-        if args.crates is not None:
+        # A part cannot be planned without the crate list, and an empty one must not pass as a green check.
+        if args.crates is not None or args.check_part is not None or args.check_parts:
             print(f"ci-select-rust-crates: metadata error: {exc}", file=sys.stderr)
             return 2
         fallback = {
@@ -616,6 +718,14 @@ def main(argv: list[str]) -> int:
         print(format_output(fallback, args.format))
         return 0
 
+    def show(result: dict[str, Any]) -> None:
+        if args.check_part is not None:
+            result = {**result, **plan_check_parts(result["crates"], meta)[args.check_part]}
+        if args.check_parts:
+            print(json.dumps(needed_check_parts(result["crates"]), separators=(",", ":")))
+        else:
+            print(format_output(result, args.format))
+
     if args.crates is not None:
         include_rdeps = False if args.include_rdeps is None else args.include_rdeps
         try:
@@ -625,7 +735,7 @@ def main(argv: list[str]) -> int:
         except ValueError as exc:
             print(f"ci-select-rust-crates: {exc}", file=sys.stderr)
             return 2
-        print(format_output(result, args.format))
+        show(result)
         return 0
 
     changed: list[str] = list(args.changed_file)
@@ -643,7 +753,7 @@ def main(argv: list[str]) -> int:
                 "rust_deps_changed": False,
                 "reason": diff_err or "diff-error",
             }
-            print(format_output(result, args.format))
+            show(result)
             return 0
         changed.extend(diff_paths)
 
@@ -655,7 +765,7 @@ def main(argv: list[str]) -> int:
         force_workspace=args.force_workspace,
         include_rdeps=include_rdeps,
     )
-    print(format_output(result, args.format))
+    show(result)
     return 0
 
 
