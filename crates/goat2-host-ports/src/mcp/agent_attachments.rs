@@ -25,6 +25,8 @@ pub trait AttachmentHost: crate::api::WsHost + Clone {
     fn attachment_data_dir(&self) -> &Path;
     fn attachment_home(&self) -> Option<PathBuf>;
     fn attachment_uploads(&self) -> &Arc<AttachmentUploads>;
+    /// The runtime mode the caller's run started in. A mode the person picks later is for the next run.
+    fn run_runtime_mode(&self, caller: &Caller) -> Option<goat2_contracts::RuntimeMode>;
     fn thread_scratch_dir(
         workspace: Option<&goat2_contracts::ThreadWorkspace>,
         cwd: &str,
@@ -183,18 +185,22 @@ pub async fn admit_for_caller(
     admit_paths(host, caller, paths, false).await
 }
 
-/// Files for the caller's own reply. A full-access thread may also hand over a document in the
+/// Files for the caller's own reply. A full-access run may also hand over a document in the
 /// person's home folder ([RootKind::Home]): it could copy the file into its own folder anyway, and
-/// the reply goes to the person whose folder it is.
+/// the reply goes to the person whose folder it is. Both the run and its thread now must have full
+/// access: a run that started with less gains nothing when the person raises the thread, and one
+/// that started with it loses it when they lower the thread.
 pub async fn admit_for_reply(
     host: &impl AttachmentHost,
     caller: &Caller,
     paths: &[String],
 ) -> Result<Vec<AdmittedFile>, SurfaceResult> {
-    let full_access = host
-        .store()
-        .card(&caller.thread_id)
-        .is_some_and(|card| card.engine.runtime_mode == goat2_contracts::RuntimeMode::FullAccess);
+    let full = goat2_contracts::RuntimeMode::FullAccess;
+    let full_access = host.run_runtime_mode(caller).as_ref() == Some(&full)
+        && host
+            .store()
+            .card(&caller.thread_id)
+            .is_some_and(|card| card.engine.runtime_mode == full);
     admit_paths(host, caller, Some(paths), full_access).await
 }
 

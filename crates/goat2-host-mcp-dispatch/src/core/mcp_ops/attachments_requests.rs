@@ -497,6 +497,16 @@ impl McpSurface {
                 file.name = name;
             }
         }
+        let scanned = tokio::task::spawn_blocking(move || {
+            let checked =
+                goat2_host_mcp::outbound_upload_guard::check_admitted_files(&mut admitted);
+            (admitted, checked.err())
+        });
+        let admitted = match scanned.await {
+            Ok((admitted, None)) => admitted,
+            Ok((_, Some(refusal))) => return refusal,
+            Err(error) => return internal(error),
+        };
         let request = format!("{}:{}", caller.run_id, args.client_request_id);
         let key = mcp_command_key(caller, "attachment.deliver", &request);
         let _guard = match crate::mcp::agent_attachments::guard(self, &format!("deliver:{key}")) {

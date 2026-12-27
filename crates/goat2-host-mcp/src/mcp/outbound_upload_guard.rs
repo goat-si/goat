@@ -13,9 +13,12 @@
 //!   path-name rules still run without failing on missing files so downstream tier/gate tests
 //!   keep their exact error ordering.
 
+use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::Path;
 
+use goat2_host_assets::assets::agent_files::AdmittedFile;
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 
 use crate::api::{ErrorCode, SurfaceError, SurfaceResult};
 
@@ -141,9 +144,92 @@ pub fn check_mcp_call_outbound_upload(path: &str, args: &Value) -> Option<Surfac
     result.err().map(|v| upload_guard_surface_error(&v))
 }
 
+/// Scans the bytes that are sent: the ones the open file gives, when they are the ones its digest was taken from. The check
+/// before the call reads the path, which may name another file by the time it is opened to be sent. The upload keeps no other
+/// bytes than those of the digest.
+#[allow(clippy::result_large_err)] // reason: the existing unboxed MCP refusal type
+pub fn check_admitted_files(files: &mut [AdmittedFile]) -> Result<(), SurfaceResult> {
+    for admitted in files {
+        let mut bytes = Vec::new();
+        let read = (&mut admitted.file)
+            .take(admitted.size_bytes.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .and_then(|_| admitted.file.seek(SeekFrom::Start(0)));
+        let digest: String = Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        if read.is_err() || digest != admitted.sha256 {
+            return Err(SurfaceResult::err(
+                ErrorCode::FailedPrecondition,
+                "attachment_unreadable",
+                "an attachment changed while it was sent; nothing was sent",
+                true,
+            ));
+        }
+        check_outbound_upload_bytes(Some(&admitted.name), &bytes)
+            .map_err(|violation| upload_guard_surface_error(&violation))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The path held a harmless file when the call was checked, and another one when it was opened.
+    #[test]
+    fn the_bytes_that_are_sent_are_scanned_and_not_only_the_path() {
+        use goat2_host_assets::assets::agent_files::{
+            BoundaryPolicy, RootCandidate, RootKind, Roots, admit,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let policy = BoundaryPolicy {
+            home: None,
+            data_dirs: &[],
+            managed_worktrees: &[],
+            temp_roots: &[],
+        };
+        let roots = Roots::hold(
+            &[RootCandidate {
+                path: root.clone(),
+                kind: RootKind::Workspace,
+            }],
+            &policy,
+        );
+        let path = root.join("report.txt");
+        let call = json!({"paths": [path.to_str().unwrap()]});
+        let open = || admit(path.to_str().unwrap(), &roots, None).unwrap();
+        let reason = |file| match check_admitted_files(&mut [file]) {
+            Ok(()) => None,
+            Err(SurfaceResult::Error { error }) => Some(error.reason),
+            Err(other) => panic!("{other:?}"),
+        };
+
+        std::fs::write(&path, "minutes").unwrap();
+        assert!(check_mcp_call_outbound_upload("attachment.deliver", &call).is_none());
+        let mut fine = [open()];
+        assert!(check_admitted_files(&mut fine).is_ok());
+        let mut sent = String::new();
+        fine[0].file.read_to_string(&mut sent).unwrap();
+        assert_eq!(sent, "minutes", "the copy starts at the first byte");
+
+        let key = [
+            "-----BEGIN RSA PRIVATE",
+            " KEY-----\nMIIE\n-----END RSA PRIVATE",
+            " KEY-----",
+        ];
+        std::fs::write(&path, key.concat()).unwrap();
+        assert_eq!(
+            reason(open()).as_deref(),
+            Some(ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED)
+        );
+
+        let changed = open();
+        std::fs::write(&path, "minutes").unwrap();
+        assert_eq!(reason(changed).as_deref(), Some("attachment_unreadable"));
+    }
 
     /// "notes.txt " with a space at its end was sent unscanned, because the guard looked for "notes.txt".
     #[cfg(unix)]

@@ -28,4 +28,20 @@ Owner report: a .docx or .hwp the bot made did not show under its message, and t
 before the run ends, and so is an answer held for them that finished in that moment. A person's next message, or work
 after the answer, sends the held answer without its files, and the files follow as a message of their own at the end of
 the run. A folded turn then keeps the words too (replay_fold.rs, turnFolds.ts). On a phone, a coding thread may still
-fold them. The secret scan and the copy open the file separately, so a file changed in between is not scanned again.
+fold them. A plan that closes after a held answer stands before that answer in the log.
+
+## Security review of 2026-12-27
+
+An independent review of the merge with goat2 at 9965b10b3dd found three ways around the limits of the home folder. All are closed:
+
+- The secret scan read the path, and the copy opened it again, so a file swapped in between was sent unscanned. The bytes of the
+  open file are now scanned too, and they must be the ones its digest was taken from (outbound_upload_guard.rs,
+  "check_admitted_files").
+- A hard link gave a private file a second name in an open folder. A file with more than one name is refused in the home folder
+  (agent_files.rs, "open_checked").
+- Only the mode of the thread was read, which the person can change while a run is active. The run must have started with full
+  access and its thread must still have it (agent_attachments.rs, "admit_for_reply").
+
+"thread.send_attachments" and "origin.report" still scan by path only. They do not reach the home folder.
+
+NOT RUN: the hard-link count on Windows (GetFileInformationByHandleEx), which was written without a Windows build.

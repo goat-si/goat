@@ -219,6 +219,8 @@ pub struct Runtime {
     /// How the live session was started, while the Vault fence is turned on.
     pub vault_fence: Option<Box<session_fence::StartedFence>>,
     pub active_run: Option<RunId>,
+    /// The latest run that started, and the runtime mode its engine was given.
+    pub run_mode: Option<(RunId, goat2_contracts::RuntimeMode)>,
     /// The provider sign-in the live session's latest turn went to (Google Workspace AI transfer).
     pub transfer_receiver: Option<google_ai_transfer::TransferReceiver>,
     /// A Workspace call was refused because the live session's sign-in is no longer the current one.

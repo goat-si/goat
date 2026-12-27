@@ -293,6 +293,9 @@ impl Actor {
                 goat2_contracts::ProviderInteractionMode::Default
             },
         };
+        let run_mode = Some((run_id.clone(), settings.runtime_mode.clone()));
+        self.host
+            .runtime_update(&self.id, |rt| rt.run_mode = run_mode);
         // A completed run proves the engine accepted this fork's context before this start.
         // Other outcomes may be declines, so retain the log check for those cases.
         let portable = self.portable_fork_payload(&card).await;

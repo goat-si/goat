@@ -195,6 +195,10 @@ struct T {
 }
 
 async fn setup() -> T {
+    setup_with_home(None).await
+}
+
+async fn setup_with_home(home: Option<&std::path::Path>) -> T {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let (store, _) = LaneAStore::open(&path).unwrap();
@@ -203,8 +207,12 @@ async fn setup() -> T {
         auto_finish: false,
         ..FakeScript::default()
     });
+    let mut options = HostOptions::new(path.clone(), 1, "token".into(), "/tmp".into());
+    if let Some(home) = home {
+        options.skills_home_dir = Some(home.to_owned());
+    }
     let host = Host::open(
-        HostOptions::new(path.clone(), 1, "token".into(), "/tmp".into()),
+        options,
         Arc::new(FailingStore {
             inner: store,
             fail_decided: fail_decided.clone(),
@@ -232,6 +240,22 @@ async fn setup() -> T {
 impl T {
     /// A thread with a running turn and that run's MCP caller.
     async fn running(&self, key: &str) -> (ThreadId, Caller) {
+        self.start(key, None).await
+    }
+
+    async fn running_in(
+        &self,
+        key: &str,
+        mode: goat2_contracts::RuntimeMode,
+    ) -> (ThreadId, Caller) {
+        self.start(key, Some(mode)).await
+    }
+
+    async fn start(
+        &self,
+        key: &str,
+        runtime_mode: Option<goat2_contracts::RuntimeMode>,
+    ) -> (ThreadId, Caller) {
         let id = self
             .host
             .command(ClientFrame::StartThread {
@@ -251,7 +275,7 @@ impl T {
                     model: "test-model".into(),
                     options: None,
                 }),
-                runtime_mode: None,
+                runtime_mode,
                 cwd: Some("/tmp".into()),
                 text: Some("go".into()),
                 mode: None,
@@ -1205,6 +1229,14 @@ async fn delivery_refuses_links_secrets_and_files_of_others() {
     std::fs::write(&good, b"docx").unwrap();
     let secret = folder.join(".env");
     std::fs::write(&secret, b"KEY=1").unwrap();
+    // A harmless name. This call skips the check of the path, as a file swapped in after that check does.
+    let key = folder.join("notes.txt");
+    let words = [
+        "-----BEGIN RSA PRIVATE",
+        " KEY-----\nMIIE\n-----END RSA PRIVATE",
+        " KEY-----",
+    ];
+    std::fs::write(&key, words.concat()).unwrap();
     let foreign = t.folder(&other).join("theirs.pdf");
     std::fs::write(&foreign, b"pdf").unwrap();
     #[cfg(unix)]
@@ -1213,6 +1245,7 @@ async fn delivery_refuses_links_secrets_and_files_of_others() {
     std::os::unix::fs::symlink(&foreign, &link).unwrap();
     let cases = [
         (secret, "attachment_secret_path"),
+        (key, "outbound_upload_secret_blocked"),
         (folder.join("card.json"), "attachment_host_file"),
         (foreign.clone(), "attachment_outside_boundary"),
         (folder.join("gone.pdf"), "attachment_not_found"),
@@ -1231,6 +1264,55 @@ async fn delivery_refuses_links_secrets_and_files_of_others() {
     assert_eq!(
         reason(t.deliver(&caller, &[&good], "late").await),
         "no_active_run"
+    );
+    t.host.shutdown().await;
+}
+
+/// The home folder is open to a run only while both it and its thread have full access. The person may change the
+/// thread while a run is active, and that run keeps the engine it started with.
+#[tokio::test]
+async fn the_home_folder_needs_full_access_of_the_run_and_of_its_thread() {
+    use goat2_contracts::RuntimeMode;
+    let home_dir = tempfile::tempdir().unwrap();
+    let home = std::fs::canonicalize(home_dir.path()).unwrap();
+    std::fs::create_dir(home.join("Downloads")).unwrap();
+    let report = home.join("Downloads/report.docx");
+    std::fs::write(&report, b"docx").unwrap();
+    let t = setup_with_home(Some(&home)).await;
+    let set_mode = async |thread: &ThreadId, mode: RuntimeMode, key: &str| {
+        t.host
+            .command(ClientFrame::ChangeThread {
+                machine: None,
+                req_id: key.into(),
+                client_request_id: key.into(),
+                thread_id: thread.clone(),
+                model_selection: None,
+                runtime_mode: Some(mode),
+                interaction_mode: None,
+                follow_up_mode: None,
+            })
+            .await
+            .unwrap();
+    };
+
+    let (full, full_caller) = t.running("full").await;
+    ok(t.deliver(&full_caller, &[&report], "d1").await);
+    set_mode(&full, RuntimeMode::ApprovalRequired, "lower").await;
+    assert_eq!(
+        reason(t.deliver(&full_caller, &[&report], "d2").await),
+        "attachment_outside_boundary"
+    );
+
+    let (limited, limited_caller) = t.running_in("limited", RuntimeMode::ApprovalRequired).await;
+    assert_eq!(
+        reason(t.deliver(&limited_caller, &[&report], "d3").await),
+        "attachment_outside_boundary"
+    );
+    set_mode(&limited, RuntimeMode::FullAccess, "raise").await;
+    assert_eq!(
+        reason(t.deliver(&limited_caller, &[&report], "d4").await),
+        "attachment_outside_boundary",
+        "the run still has the engine it started with"
     );
     t.host.shutdown().await;
 }

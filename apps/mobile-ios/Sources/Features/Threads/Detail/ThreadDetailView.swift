@@ -60,6 +60,8 @@ public struct ThreadDetailView: View {
         _chrome = State(initialValue: chrome)
     }
 
+    private var isAttachmentHostOffline: Bool { SentAttachmentAccess.isOffline(viewModel.client, for: sentAttachmentThreadRef) }
+
     public var body: some View {
         ThreadComposerColumn(
             pendingTopReserve: bandReserve,
@@ -69,8 +71,10 @@ public struct ThreadDetailView: View {
         ) {
             feedBody
                 .environment(\.goatActiveThreadRef, sentAttachmentThreadRef)
-                .environment(\.sentAttachmentLoader, viewModel.sentAttachmentLoader(host: SentAttachmentAccess.loader(viewModel.client, for: sentAttachmentThreadRef)))
-                .environment(\.sentAttachmentHostOffline, SentAttachmentAccess.isOffline(viewModel.client, for: sentAttachmentThreadRef))
+                .environment(\.sentAttachmentLoader, viewModel.sentAttachmentLoader(
+                    host: SentAttachmentAccess.loader(viewModel.client, for: sentAttachmentThreadRef), isHostOffline: isAttachmentHostOffline
+                ))
+                .environment(\.sentAttachmentHostOffline, isAttachmentHostOffline)
                 .environment(\.sentAttachmentConnection, viewModel.opening.liveSocketID)
                 .environment(\.threadFeedAttachmentURL, viewModel.threadFeedAttachmentURLResolver())
                 .environment(\.threadFeedAttachmentURLLoader, viewModel.makeThreadFeedAttachmentURLLoader())

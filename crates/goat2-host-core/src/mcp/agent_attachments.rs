@@ -28,6 +28,11 @@ impl AttachmentHost for Host {
         self.inner.files.uploads()
     }
 
+    fn run_runtime_mode(&self, caller: &Caller) -> Option<goat2_contracts::RuntimeMode> {
+        let (run, mode) = self.runtime_of(&caller.thread_id)?.run_mode?;
+        (run == caller.run_id).then_some(mode)
+    }
+
     fn thread_scratch_dir(
         workspace: Option<&goat2_contracts::ThreadWorkspace>,
         cwd: &str,

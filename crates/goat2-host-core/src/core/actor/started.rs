@@ -501,6 +501,7 @@ impl Actor {
                         }
                         rt.busy = true;
                         rt.active_run = Some(run_id.clone());
+                        rt.run_mode = Some((run_id.clone(), card.engine.runtime_mode.clone()));
                         rt.stopping = false;
                         rt.start_hold = None;
                         rt.start_hold_pending_run = None;

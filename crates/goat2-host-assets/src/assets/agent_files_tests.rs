@@ -71,6 +71,19 @@ fn the_home_folder_gives_documents_and_no_private_data() {
             "{path}: {error:?}"
         );
     }
+    // A private file does not come out through a second name in an open folder, nor does GOAT's own.
+    for (i, private) in [".config/app/a.txt", "goat-hosts/threads/t/blobs/a.pdf"]
+        .iter()
+        .enumerate()
+    {
+        let second = home.join(format!("Downloads/second-{i}.txt"));
+        fs::hard_link(home.join(private), &second).unwrap();
+        let error = admit(&s(&second), &roots, None).err();
+        assert!(
+            matches!(error, Some(AdmitError::Symlink)),
+            "{private}: {error:?}"
+        );
+    }
     // Only the home folder itself is a home root.
     assert!(Roots::hold(&[candidate(&home.join("Downloads"))], &policy).is_empty());
 }

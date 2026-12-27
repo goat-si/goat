@@ -333,6 +333,11 @@ fn open_checked(
     if private {
         return Err(AdmitError::Outside);
     }
+    // A second name of a file says nothing about where its first one is: a private file, or one of
+    // GOAT's own, may lie behind it. Read from the open file, so no swap comes in between.
+    if super::link_count::link_count(&file).map_err(|_| AdmitError::Unreadable)? > 1 {
+        return Err(AdmitError::Symlink);
+    }
     Ok(file)
 }
 
