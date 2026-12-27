@@ -127,6 +127,7 @@ async fn rust_runtime_to_go_browser_and_goodbye() {
         assert_eq!(next(&browser, second).await.as_ref(), Some(p));
     }
     // Past the once-a-second limit on multicasting one record.
+    // discipline-allow: test-fixed-sleep the paused clock steps, no real time passes
     tokio::time::sleep(second).await;
     browser.send_to(&given[1], None).await.unwrap();
     assert_eq!(next(&browser, second).await.as_ref(), Some(&given[0]));
@@ -142,6 +143,7 @@ async fn rust_runtime_to_go_browser_and_goodbye() {
     assert_eq!(got["host"], format!("{instance}.local."));
     // The runtime hears its own announcements over loopback, and never lists itself.
     browser.send_to(&given[0], None).await.unwrap();
+    // discipline-allow: test-fixed-sleep the paused clock steps, no real time passes
     tokio::time::sleep(second).await;
     assert_eq!(discovery.cache().len(), 1, "it heard its own announcement");
     assert!(discovery.peers(node, mesh).is_empty());
