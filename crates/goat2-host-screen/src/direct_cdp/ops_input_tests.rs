@@ -1095,6 +1095,7 @@ async fn a_click_with_a_timeout_waits_for_the_covering_layer_to_leave() {
         run_op(
             &port,
             &tab,
+            // discipline-allow: test-fixed-sleep the page itself takes its layer away while the click waits
             json!({"op": "evaluate", "expression": "setTimeout(() => document.getElementById('spinner').remove(), 400)"}),
         )
         .await,
