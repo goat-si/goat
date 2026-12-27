@@ -28,6 +28,7 @@ What the causes named in the task turned out to be:
 |---|---|
 | The Android cache fills the 10 GB | Confirmed: 5.29 GiB of 10.06 GB. The reason is new: `!~/.gradle/caches/build-cache-*` never excluded anything. actions/cache 6.1.0 matches whole paths (`implicitDescendants: false`), so listing `~/.gradle/caches` saves all of it. A run log shows 40 tasks "from cache". |
 | `add-job-id-key` splits the cache | Wrong: rust-cache 2.9.3 ignores the job id when `shared-key` is set (`src/config.ts`), and the live key has none. |
+| New `fast-check` entries are evicted, or fail to save | Neither: nothing tried. The last save was a warm run started by hand (50673019961, 12-20 20:16Z). All 588 goat2 push runs since then were skipped, because a merged pull request runs no job, and nobody started the lane again. |
 | The Windows caches are never saved | Confirmed for the SDK and for `fast-check-windows`: only goat2 may save, and no job that restores them runs there. |
 | Clippy on 65 crates causes the 26 minutes | In part. 45 of 108 Windows runs used clippy. In the logs read, the SDK download took 350 to 790 before anything compiled, and over 480 dependencies were then built cold. |
 | Linux is slow for lack of a cache | In part: an entry from 12-20 restored most dependencies. The rest is workspace crates, which rust-cache never stores. |
