@@ -508,6 +508,9 @@ impl AcpFlavor for Antigravity {
     fn answer_usage_limit(&self, answer: &str) -> Option<(String, Option<String>)> {
         crate::agents::antigravity_recovery::answer::usage_limit(answer)
     }
+    fn answer_failure(&self, answer: &str) -> Option<String> {
+        antigravity_recovery::answer::service_failure(answer)
+    }
     fn retire_session(&self, session_id: &str) {
         self.retired_sessions.retire(session_id);
     }
@@ -773,7 +776,7 @@ impl AcpFlavor for Antigravity {
                 } else {
                     let safe = crate::stderr::sanitize_error_text(line, extra_secrets);
                     StderrLine::Fail(
-                        antigravity_recovery::service_failures::fatal_line_message(&safe)
+                        antigravity_recovery::service_failures::ending_message(&safe)
                             .unwrap_or_else(|| {
                                 crate::stderr::sanitize_error_text(&msg, extra_secrets)
                             }),

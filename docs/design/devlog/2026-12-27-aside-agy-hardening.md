@@ -25,9 +25,10 @@ Baseline `33da927b80` (2026-12-27). Read from code and then observed with failin
 
 ## Decisions
 
-- The usage wait is 20 s and the engine's check 30 s, below the host's 44 s bound.
+- Remote Control gets 17 s, then the CLI 19 s; the engine's check waits 38 s, below the host's 44 s bound.
 - A closed browser gives the sign-in status `unknown`; a signed-out account gives `unauthenticated`.
 - A usage reply with neither a plan nor a weekly allowance no longer counts as a verified account.
+- agy can write a service failure as its answer and end the prompt normally; that turn fails, without a usage limit.
 - The account's own quota wins when an error names both. Words of a tool or an MCP server never count.
 - After a certificate failure the process is replaced, since it reads the trusted certificates once. Nothing
   is sent again by itself.

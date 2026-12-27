@@ -20,9 +20,15 @@ struct Failed {
 
 /// Runs one turn whose prompt fails with `error`.
 async fn failed_turn(error: Value) -> Failed {
+    failed_turn_of(&[json!({"error": error})]).await
+}
+
+/// Runs one turn whose prompt plays `steps`, and which fails.
+async fn failed_turn_of(steps: &[Value]) -> Failed {
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("script.jsonl");
-    std::fs::write(&script, json!({"error": error}).to_string()).unwrap();
+    let lines: Vec<String> = steps.iter().map(Value::to_string).collect();
+    std::fs::write(&script, lines.join("\n")).unwrap();
     let selection = ModelSelection {
         instance_id: "agent".into(),
         model: "gemini-test-low".into(),
@@ -181,4 +187,28 @@ async fn the_accounts_own_quota_still_limits_it() {
         failed.account_codes,
         [(Some(AccountErrorCode::UsageLimit), None)]
     );
+}
+
+/// agy can write the failure as its answer and then end the prompt as if it were done.
+#[tokio::test]
+async fn a_full_model_written_as_the_answer_fails_the_turn() {
+    for error in [
+        "Error 429, Message: No capacity available for model x, Status: RESOURCE_EXHAUSTED, Details: []",
+        "Error 503, Message: Overloaded., Status: UNAVAILABLE, Details: []",
+    ] {
+        let text = format!("\n\u{26a0} agent executor error: generating and executing: {error}\n");
+        let failed = failed_turn_of(&[
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "messageId": "step-1",
+                "content": {"type": "text", "text": text}}}),
+            json!({"respond": {"stopReason": "end_turn"}}),
+        ])
+        .await;
+        assert!(
+            failed.reason.contains("out of capacity"),
+            "{}",
+            failed.reason
+        );
+        assert!(!failed.usage_limited, "{error}");
+        assert_eq!(failed.account_codes, [], "{error}");
+    }
 }

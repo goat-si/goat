@@ -9,11 +9,13 @@ impl State {
     /// reuses an id for the next question of the same step (final review 7-1 finding 3), and the key names
     /// the question's item: a second one under it would replace the first in the thread.
     fn question_key(&mut self, key: String) -> String {
-        if self.question_keys.insert(key.clone()) {
-            return key;
+        let mut unused = key.clone();
+        // A numbered key can itself be an id the agent used.
+        while !self.question_keys.insert(unused.clone()) {
+            self.request_counter += 1;
+            unused = format!("{key}:{}", self.request_counter);
         }
-        self.request_counter += 1;
-        format!("{key}:{}", self.request_counter)
+        unused
     }
 }
 

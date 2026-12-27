@@ -144,6 +144,15 @@ impl AsideAcpConfig {
             .filter(|token| !token.is_empty())
     }
 
+    /// text without the token in use, which the CLI or the API can repeat in an error. Patterns alone miss a
+    /// token of an unknown form.
+    pub fn without_token(&self, text: &str) -> String {
+        match self.active_token() {
+            Some(token) => text.replace(token, "[REDACTED]"),
+            None => text.to_owned(),
+        }
+    }
+
     /// The account the CLI is told to use. None beside a token, which names its own account: the CLI
     /// refuses the two together.
     pub fn account_selector(&self) -> Option<&str> {

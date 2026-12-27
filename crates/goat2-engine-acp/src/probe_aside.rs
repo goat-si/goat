@@ -30,9 +30,9 @@ use super::{ProbeConfig, checked_at_now, effective_command, probe_spec};
 use crate::engine::AcpEngineFactory;
 use crate::wire::find_model_config_option;
 
-/// Longer than the bridge waits for `aside usage` (goat2-aside-acp cli.rs, 20 s), and well under the
-/// host's bound on one check (44 s).
-const ASIDE_PROBE_TIMEOUT_MS: u64 = 30_000;
+/// Longer than the bridge waits for Remote Control and then for `aside usage` (goat2-aside-acp remote.rs
+/// 17 s, cli.rs 19 s), and 6 s under the host's bound on one check.
+const ASIDE_PROBE_TIMEOUT_MS: u64 = 38_000;
 
 fn empty_probe(
     installed: bool,

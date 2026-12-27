@@ -24,8 +24,8 @@ use crate::errors::AsideError;
 use crate::usage::AsideUsageSummary;
 
 /// Longest wait for `aside usage`: its billing reply can take 15 s. The host's status check of Aside
-/// (goat2-engine-acp probe_aside.rs) waits longer than this.
-const USAGE_TIMEOUT_SECS: u64 = 20;
+/// (goat2-engine-acp probe_aside.rs) waits longer than this and the Remote Control probe together.
+const USAGE_TIMEOUT_SECS: u64 = 19;
 
 /// Real-time events streamed from a single `aside` CLI turn.
 #[derive(Debug, Clone)]
@@ -167,6 +167,7 @@ pub async fn probe_usage(cfg: &AsideAcpConfig) -> Result<AsideUsageSummary, Asid
     let reply: Value = serde_json::from_str(output.trim())
         .map_err(|_| AsideError::internal("aside usage did not answer with JSON"))?;
     AsideUsageSummary::from_cli(&reply)
+        .map_err(|error| AsideError::classify(&cfg.without_token(&error.to_string())))
 }
 
 /// Stop an in-flight Aside session via `aside session stop <id>`.
@@ -216,7 +217,7 @@ async fn run_short_command(
         } else {
             format!("aside CLI exited with status {}", output.status)
         };
-        Err(AsideError::classify(&msg))
+        Err(AsideError::classify(&cfg.without_token(&msg)))
     }
 }
 
@@ -371,7 +372,7 @@ pub async fn run_streaming_turn(
         } else {
             format!("aside CLI exited with status {status}")
         };
-        return Err(AsideError::classify(&message));
+        return Err(AsideError::classify(&cfg.without_token(&message)));
     }
 
     Ok(CliTurnResult {

@@ -116,7 +116,7 @@ impl ServerContext {
                 Ok((host_id, catalog)) => (Some(host_id), catalog),
                 Err(err) => {
                     let mut fallback = self.cli_catalog().await;
-                    fallback.remote_error = Some(err.to_string());
+                    fallback.remote_error = Some(self.config.without_token(&err.to_string()));
                     (None, fallback)
                 }
             }

@@ -5,10 +5,11 @@
 
 use super::{
     AntigravityMidTurnFailure, AntigravityRecoveryPlan, MAX_SCAN_BYTES, answer, bounded_slice,
-    data_strings, error_text, history, is_credits_depleted, quotes_a_tool, truncate_chars,
+    error_text, history, is_credits_depleted, quotes_a_tool, truncate_chars,
 };
 use crate::flavor::PromptError;
 use crate::stderr::sanitize_error_text;
+use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Class {
@@ -17,7 +18,7 @@ enum Class {
     ModelUnavailable,
 }
 
-/// Reasons and error codes, matched as a whole string of the error's data.
+/// Reasons and error codes, matched whole against the error's own code fields ([codes_of]).
 const CODES: &[(Class, &str)] = &[
     (Class::Tls, "certificate_verify_failed"),
     (Class::Tls, "cert_has_expired"),
@@ -43,6 +44,7 @@ const PHRASES: &[(Class, &[&str])] = &[
     (Class::Tls, &["unable to verify the first certificate"]),
     (Class::Tls, &["unable to get local issuer certificate"]),
     (Class::Tls, &["tls", "certificate has expired"]),
+    (Class::Capacity, &["model_capacity_exhausted"]),
     (Class::Capacity, &["no capacity available"]),
     (Class::Capacity, &["model is overloaded"]),
     (Class::Capacity, &["overloaded", "unavailable"]),
@@ -71,6 +73,9 @@ const PHRASES: &[(Class, &[&str])] = &[
 fn states_account_quota(lower: &str) -> bool {
     const MARKERS: &[&str] = &[
         "quota_exhausted",
+        "quota_exceeded",
+        "quota exhausted",
+        "quota exceeded",
         "quota reached",
         "quota will reset",
         "exhausted your capacity",
@@ -94,14 +99,31 @@ fn class_of_words(own: &str) -> Option<Class> {
         .map(|(class, _)| *class)
 }
 
+/// The error's own code fields. Other strings of its data can repeat a request or a tool's output.
+fn codes_of(error: &PromptError) -> Vec<&str> {
+    let Some(data) = error.data.as_ref() else {
+        return Vec::new();
+    };
+    let own = [Some(data), data.get("error"), data.get("cause")];
+    own.into_iter()
+        .flatten()
+        .flat_map(|object| {
+            let details = object.get("details").and_then(Value::as_array);
+            std::iter::once(object).chain(details.into_iter().flatten())
+        })
+        .flat_map(|object| [object.get("reason"), object.get("code")])
+        .filter_map(|code| code?.as_str())
+        .collect()
+}
+
 fn class_of(error: &PromptError) -> Option<Class> {
     if states_account_quota(&error_text(error, &[]).to_ascii_lowercase()) {
         return None;
     }
-    let data = data_strings(error);
+    let codes = codes_of(error);
     CODES
         .iter()
-        .find(|(_, code)| data.iter().any(|text| text.eq_ignore_ascii_case(code)))
+        .find(|(_, code)| codes.iter().any(|own| own.eq_ignore_ascii_case(code)))
         .map(|(class, _)| *class)
         .or_else(|| {
             let own: Vec<&str> = history::error_texts(error)
@@ -155,8 +177,9 @@ pub(crate) fn spares_the_account(error: &PromptError) -> bool {
     class_of(error).is_some()
 }
 
-/// What to tell the person when a log line that ends the process names one of these. `line` is scrubbed.
-pub(crate) fn fatal_line_message(line: &str) -> Option<String> {
+/// What to tell the person when a text of the agent that ends the turn names one of these: a log line, or
+/// the notice agy writes as its answer. `line` is scrubbed.
+pub(crate) fn ending_message(line: &str) -> Option<String> {
     let lower = bounded_slice(line, MAX_SCAN_BYTES).to_ascii_lowercase();
     if states_account_quota(&lower) {
         return None;
@@ -166,7 +189,7 @@ pub(crate) fn fatal_line_message(line: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     use super::super::classify_prompt_error;
     use super::*;
@@ -242,6 +265,15 @@ mod tests {
                 None,
             ),
             ("Out of AI credits: no capacity available", None),
+            (
+                "RESOURCE_EXHAUSTED: quota exceeded; model is overloaded",
+                None,
+            ),
+            ("Quota exhausted. No capacity available", None),
+            (
+                "RESOURCE_EXHAUSTED",
+                Some(json!({"request": {"text": "MODEL_CAPACITY_EXHAUSTED"}})),
+            ),
             // A request the error repeats is not the error's own words.
             (
                 "RESOURCE_EXHAUSTED",

@@ -166,3 +166,24 @@ async fn a_question_with_unusable_options_is_never_answered_as_an_approval() {
         assert!(session.shared.state.lock().unwrap().pending.is_empty());
     }
 }
+
+/// The numbered key of a repeated id can be the very id the agent uses next.
+#[tokio::test]
+async fn a_numbered_key_never_meets_an_id_of_the_agent() {
+    let (session, mut events) = session(goat2_contracts::RuntimeMode::FullAccess);
+    let mut keys = HashSet::new();
+    let mut open = Vec::new();
+    for id in [
+        "interaction_7",
+        "interaction_7",
+        "interaction_7:1",
+        "interaction_7:2",
+    ] {
+        let mut params = interaction("Which?", json!([{"optionId": "a", "name": "a"}]));
+        params["toolCall"]["toolCallId"] = json!(id);
+        open.push(ask(&session, "session/request_permission", params).await);
+        let (key, ..) = opened(&mut events);
+        assert!(keys.insert(key.clone()), "{key} is used twice");
+    }
+    assert_eq!(session.shared.state.lock().unwrap().pending.len(), 4);
+}

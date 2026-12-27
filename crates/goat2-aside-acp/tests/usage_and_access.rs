@@ -296,3 +296,69 @@ async fn remote_control_sends_only_allowlisted_procedures() {
     );
     server.abort();
 }
+
+/// The CLI can repeat the token in an error, in a form no pattern knows.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_token_the_cli_repeats_never_reaches_the_session() {
+    let token = "opaque value 99887766";
+    for script in [
+        format!("echo 'Not signed in: {token}' >&2; exit 1"),
+        format!(r#"echo '{{"error":"Not signed in: {token}"}}'"#),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg = AsideAcpConfig {
+            api_token: Some(token.to_owned()),
+            api_url: "http://127.0.0.1:9".to_owned(),
+            ..config(dir.path(), fake_cli(dir.path(), &script))
+        };
+        let meta = new_session_model_meta(cfg).await;
+        assert_eq!(meta["diagnostic"]["kind"], "signed_out", "{meta}");
+        assert!(!meta.to_string().contains("99887766"), "{meta}");
+    }
+}
+
+/// Remote Control that never answers leaves the CLI its whole wait inside the host's check.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_silent_remote_control_hands_over_to_the_cli_within_seventeen_seconds() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let asked = dir.path().join("asked");
+    let marker = asked.clone();
+    let app = Router::new().route(
+        "/remote/hosts",
+        get(move || async move {
+            std::fs::write(&marker, "").expect("marker");
+            std::future::pending::<()>().await;
+        }),
+    );
+    let (api_url, server) = serve(app).await;
+    let started = dir.path().join("started");
+    let cli = fake_cli(
+        dir.path(),
+        &format!(
+            r#": > "{}"; echo '{{"plan":{{"name":"Pro"}}}}'"#,
+            started.display()
+        ),
+    );
+    let session = tokio::spawn(new_session_answer(AsideAcpConfig {
+        api_token: Some("test-rc-token".to_owned()),
+        api_url,
+        ..config(dir.path(), cli)
+    }));
+    wait_for_file(asked).await;
+    let (hold, held) = std::sync::mpsc::channel::<()>();
+    let holder = tokio::task::spawn_blocking(move || {
+        let _ = held.recv();
+    });
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_millis(17_100)).await;
+    // The clock stands still here, so only a wait that is over lets the CLI start.
+    wait_for_file(started).await;
+    tokio::time::resume();
+    drop(hold);
+    holder.await.expect("holder");
+    let meta = model_meta(&session.await.expect("session"));
+    assert_eq!(meta["transport"], "cli_fallback", "{meta}");
+    server.abort();
+}

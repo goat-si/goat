@@ -1153,6 +1153,11 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn answer_usage_limit(&self, _answer: &str) -> Option<(String, Option<String>)> {
         None
     }
+    /// The message for the person when that last message is only the agent's notice of a failure that is
+    /// no limit of the account.
+    fn answer_failure(&self, _answer: &str) -> Option<String> {
+        None
+    }
     /// Record `session_id` as retired so subsequent handshakes open a fresh session instead of
     /// resuming the poisoned history.
     fn retire_session(&self, _session_id: &str) {}

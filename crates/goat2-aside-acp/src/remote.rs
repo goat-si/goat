@@ -23,6 +23,10 @@ use crate::config::AsideAcpConfig;
 use crate::errors::AsideError;
 use crate::usage::AsideUsageSummary;
 
+/// Longest wait of the catalog probe for Remote Control and for its billing reply, which can take 15 s. The
+/// CLI's turn comes after it (cli.rs), inside the host's check (goat2-engine-acp probe_aside.rs).
+const PROBE_TIMEOUT: Duration = Duration::from_secs(17);
+
 /// The host procedures this bridge may call; [RemoteControlClient::trpc_call] refuses every other one.
 const ALLOWED_PROCEDURES: &[&str] = &[
     "models.listAvailable",
@@ -254,12 +258,31 @@ impl RemoteControlClient {
 
     /// Probe live dynamic models and billing usage over official Remote Control.
     pub async fn probe_catalog(&self) -> Result<(String, AsideCatalog), AsideError> {
-        let host_id = self.discover_host_id().await?;
-        let (models_res, usage) = tokio::join!(
-            self.trpc_call(&host_id, "models.listAvailable", json!({})),
-            self.fetch_usage()
-        );
-        let models_val = models_res?;
+        let models = async {
+            let read = async {
+                let host_id = self.discover_host_id().await?;
+                let models = self
+                    .trpc_call(&host_id, "models.listAvailable", json!({}))
+                    .await?;
+                Ok((host_id, models))
+            };
+            tokio::time::timeout(PROBE_TIMEOUT, read)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(AsideError::remote_unavailable(
+                        "NETWORK",
+                        "Aside Remote Control did not answer in time.",
+                    ))
+                })
+        };
+        // Billing needs no host, so it is read beside the models; without it the catalog still stands.
+        let usage = async {
+            Ok(tokio::time::timeout(PROBE_TIMEOUT, self.fetch_usage())
+                .await
+                .ok()
+                .flatten())
+        };
+        let ((host_id, models_val), usage) = tokio::try_join!(models, usage)?;
         let Some(models_slice) = models_val.as_array().map(Vec::as_slice) else {
             return Err(AsideError::remote_unavailable(
                 "INVALID_MODELS",

@@ -120,7 +120,7 @@ async fn the_account_label_names_the_trial_and_the_add_on_credits() {
     );
 }
 
-/// The bridge waits up to 20 s for Aside's billing. The clock is moved by hand once the bridge
+/// The bridge can wait 17 s for Remote Control and then 19 s for the CLI. The clock is moved by hand once the bridge
 /// holds the request, so no real time passes.
 #[tokio::test]
 async fn the_check_outlasts_the_bridges_wait_for_billing() {
@@ -141,7 +141,7 @@ async fn the_check_outlasts_the_bridges_wait_for_billing() {
         let _ = on_hold.recv();
     });
     tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(22)).await;
+    tokio::time::advance(Duration::from_secs(37)).await;
     for _ in 0..50 {
         tokio::task::yield_now().await;
     }

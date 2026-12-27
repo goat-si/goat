@@ -359,7 +359,7 @@ pub fn classify_stderr_line_with_secrets(line: &str, extra_secrets: &[String]) -
     }
 
     if is_transient_transport_drop(&lower, false) {
-        return StderrLine::Fail(service_failures::fatal_line_message(&safe).unwrap_or_else(|| {
+        return StderrLine::Fail(service_failures::ending_message(&safe).unwrap_or_else(|| {
             let detail = truncate_chars(&safe, 240);
             format!(
                 "Antigravity's connection dropped mid-turn ({detail}). The local agent process will restart on your next retry."

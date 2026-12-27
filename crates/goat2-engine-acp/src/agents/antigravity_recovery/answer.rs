@@ -7,6 +7,7 @@ use goat2_engine_api::{AccountSignal, now_ms, rfc3339_ms};
 use serde_json::json;
 
 use crate::flavor::PromptError;
+use crate::stderr::sanitize_error_text;
 
 /// Longer than any notice.
 const MAX_NOTICE_BYTES: usize = 512;
@@ -43,6 +44,20 @@ pub(crate) fn usage_limit(answer: &str) -> Option<(String, Option<String>)> {
         return None;
     }
     Some((plan.user_message?, plan.usage_limit_reset_at))
+}
+
+/// The message for the person when answer is only agy's notice of a failure of Google's service
+/// ([super::service_failures]), whose prompt then ends as if it were done.
+pub(crate) fn service_failure(answer: &str) -> Option<String> {
+    let text = answer.strip_prefix("\n\u{26a0} ")?.strip_suffix('\n')?;
+    let is_error = text.starts_with("RESOURCE_EXHAUSTED (code 429): ")
+        || (text.starts_with("agent executor error: ")
+            && text.contains(", Message: ")
+            && text.contains(", Status: "));
+    if !is_error {
+        return None;
+    }
+    super::service_failures::ending_message(&sanitize_error_text(text, &[]))
 }
 
 /// What an account signed in with Google gets: the limit, and only the sentences known to follow it.
@@ -88,6 +103,22 @@ fn is_duration(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The same words in a reply of the model are an answer.
+    #[test]
+    fn only_an_error_step_is_a_failure_of_the_service() {
+        let error = "agent executor error: Error 503, Message: Overloaded., Status: UNAVAILABLE";
+        assert!(service_failure(&format!("\n\u{26a0} {error}\n")).is_some());
+        for reply in [
+            error.to_owned(),
+            format!("\u{26a0} {error}\n"),
+            "\n\u{26a0} The model is overloaded.\n".to_owned(),
+            "\n\u{26a0} agent executor error: Error 500, Message: Internal., Status: INTERNAL\n"
+                .to_owned(),
+        ] {
+            assert_eq!(service_failure(&reply), None, "{reply:?}");
+        }
+    }
 
     #[test]
     fn only_an_error_step_with_nothing_but_the_limit_is_a_limit() {
