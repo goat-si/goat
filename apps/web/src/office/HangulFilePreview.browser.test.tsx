@@ -184,10 +184,15 @@ describe("Hangul documents in the Office viewer", () => {
   it("reports a document the engine cannot read", async () => {
     const damaged = save(sample("broken"), "hwp");
     damaged.fill(0xff, damaged.length >> 1);
-    // This one passes the check of its type, so only the engine finds out.
-    const emptied = await JSZip.loadAsync(save(sample("broken"), "hwpx"));
-    emptied.file("Contents/section0.xml", "<not-a-section");
-    for (const [bytes, kind] of [[damaged, "hwp"], [await emptied.generateAsync({ type: "uint8array" }), "hwpx"]] as const) {
+    const change = async (name: string, value: string) =>
+      (await JSZip.loadAsync(save(sample("broken"), "hwpx"))).file(name, value).generateAsync({ type: "uint8array" });
+    for (const [bytes, kind] of [
+      [damaged, "hwp"],
+      // The engine alone would show this one as a blank page.
+      [await change("Contents/section0.xml", "<not-a-section"), "hwpx"],
+      // This one passes the check before the download, so only the engine finds out.
+      [await change("Contents/header.xml", "<not-a-header"), "hwpx"],
+    ] as const) {
       const container = open(bytes, kind);
       await expect.poll(() => text(container), { timeout: 30_000 }).toContain("This file could not be read as a Hangul document.");
     }
