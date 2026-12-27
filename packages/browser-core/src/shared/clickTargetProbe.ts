@@ -35,93 +35,111 @@ const LABEL_INTERACTIVE_SELECTOR =
  * label of an enabled checkbox or radio is via_label, unless something interactive inside the label takes the click.
  * What covers the target is a sticky bar when it, or what holds it up to the ancestor it shares with the target, is fixed
  * or sticky, is no dialog, and takes less than half of the area at the edge it is pinned to. The answer is then an object
- * with that inset.
+ * with that inset. A target in a frame of the same origin is tested in every document from this one down to its own.
  */
 export const CLICK_TARGET_SCRIPT = `function(px, py) {
-  var el = this;
-  if (el && el.nodeType === 3) el = el.parentElement;
-  if (!el || el.nodeType !== 1 || !el.isConnected) return "unknown";
-  var tag = String(el.tagName || "").toUpperCase();
-  if (tag === "OPTION" || tag === "AREA") return "unknown";
-  var box = el.getBoundingClientRect();
-  if (!(box.width > 0 && box.height > 0)) return "unknown";
-  var x = typeof px === "number" ? px : box.left + box.width / 2;
-  var y = typeof py === "number" ? py : box.top + box.height / 2;
-  if (!(x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight)) return "not_in_viewport";
-  var up = function(n) { return n.assignedSlot || n.parentNode || n.host || null; };
-  var clippedBetween = function(from, stop) {
-    for (var a = up(from), steps = 0; a && a !== stop && steps < 512; a = up(a), steps++) {
-      if (a.nodeType !== 1) continue;
-      var style = getComputedStyle(a);
-      if (style.overflowX === "visible" && style.overflowY === "visible") continue;
-      var r = a.getBoundingClientRect();
-      if (x < r.left || x >= r.right || y < r.top || y >= r.bottom) return true;
+  var test = function(el, px, py) {
+    var doc = el.ownerDocument || document, win = doc.defaultView || window;
+    var tag = String(el.tagName || "").toUpperCase();
+    if (tag === "OPTION" || tag === "AREA") return "unknown";
+    var box = el.getBoundingClientRect();
+    if (!(box.width > 0 && box.height > 0)) return "unknown";
+    var x = typeof px === "number" ? px : box.left + box.width / 2;
+    var y = typeof py === "number" ? py : box.top + box.height / 2;
+    if (!(x >= 0 && y >= 0 && x < win.innerWidth && y < win.innerHeight)) return "not_in_viewport";
+    var up = function(n) { return n.assignedSlot || n.parentNode || n.host || null; };
+    var clippedBetween = function(from, stop) {
+      for (var a = up(from), steps = 0; a && a !== stop && steps < 512; a = up(a), steps++) {
+        if (a.nodeType !== 1) continue;
+        var style = getComputedStyle(a);
+        if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+        var r = a.getBoundingClientRect();
+        if (x < r.left || x >= r.right || y < r.top || y >= r.bottom) return true;
+      }
+      return false;
+    };
+    var hit = doc.elementFromPoint(x, y);
+    for (var depth = 0; hit && hit.shadowRoot && depth < 32; depth++) {
+      var inner = hit.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === hit) break;
+      hit = inner;
     }
-    return false;
+    if (!hit) return "not_in_viewport";
+    var hitsOwnLabel = function() {
+      if (tag !== "INPUT" || (el.type !== "checkbox" && el.type !== "radio") || el.matches(":disabled")) return false;
+      for (var n = hit, s = 0; n && s < 512; n = up(n), s++) {
+        if (n.nodeType !== 1) continue;
+        if (String(n.tagName).toUpperCase() === "LABEL") return n.control === el;
+        if (n.matches(${JSON.stringify(LABEL_INTERACTIVE_SELECTOR)})) return false;
+      }
+      return false;
+    };
+    for (var n = hit, s = 0; n && s < 512; n = up(n), s++) if (n === el) return "visible";
+    for (var a = up(el), t = 0; a && t < 512; a = up(a), t++) {
+      if (a === hit) return !clippedBetween(el, hit) ? "visible" : hitsOwnLabel() ? "via_label" : "not_in_viewport";
+    }
+    var stickyInset = function() {
+      var shared = new Set();
+      for (var t = el, i = 0; t && i < 512; t = up(t), i++) shared.add(t);
+      var bar = null, position = "";
+      for (var n = hit, s = 0; n && !shared.has(n) && s < 512; n = up(n), s++) {
+        if (n.nodeType !== 1) continue;
+        if (typeof n.matches === "function" && n.matches(${JSON.stringify(DIALOG_SELECTOR)})) return null;
+        var p = getComputedStyle(n).position;
+        if (p === "fixed" || p === "sticky") { bar = n; position = p; }
+      }
+      if (!bar) return null;
+      var area = { left: 0, top: 0, right: win.innerWidth, bottom: win.innerHeight };
+      for (var a = position === "sticky" ? up(bar) : null, c = 0; a && c < 512; a = up(a), c++) {
+        if (a.nodeType !== 1 || a === doc.body || a === doc.documentElement) continue;
+        var style = getComputedStyle(a);
+        if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+        var box = a.getBoundingClientRect();
+        area = { left: Math.max(0, box.left), top: Math.max(0, box.top), right: Math.min(area.right, box.right), bottom: Math.min(area.bottom, box.bottom) };
+        break;
+      }
+      var r = bar.getBoundingClientRect();
+      var width = area.right - area.left, height = area.bottom - area.top;
+      var across = r.height < height / 2 && (r.width >= r.height || r.width >= width / 2);
+      if (!across && r.width >= width / 2) return null;
+      var near = function(gap, spans) { return position === "sticky" || spans || gap <= ${STICKY_EDGE_GAP_PX}; };
+      var inset = { top: 0, right: 0, bottom: 0, left: 0 };
+      if (across) {
+        var above = r.top - area.top, below = area.bottom - r.bottom;
+        if (!near(Math.min(above, below), r.width >= width / 2)) return null;
+        if (above <= below) inset.top = r.bottom - area.top; else inset.bottom = area.bottom - r.top;
+        if (Math.max(inset.top, inset.bottom) >= height / 2) return null;
+      } else {
+        var before = r.left - area.left, after = area.right - r.right;
+        if (!near(Math.min(before, after), r.height >= height / 2)) return null;
+        if (before <= after) inset.left = r.right - area.left; else inset.right = area.right - r.left;
+        if (Math.max(inset.left, inset.right) >= width / 2) return null;
+      }
+      return inset;
+    };
+    if (hitsOwnLabel()) return "via_label";
+    if (clippedBetween(el, null)) return "not_in_viewport";
+    var inset = stickyInset();
+    return inset ? { state: "occluded_by_sticky", inset: inset } : "occluded";
+
   };
-  var hit = document.elementFromPoint(x, y);
-  for (var depth = 0; hit && hit.shadowRoot && depth < 32; depth++) {
-    var inner = hit.shadowRoot.elementFromPoint(x, y);
-    if (!inner || inner === hit) break;
-    hit = inner;
+  var target = this;
+  if (target && target.nodeType === 3) target = target.parentElement;
+  if (!target || target.nodeType !== 1 || !target.isConnected) return "unknown";
+  var frames = [];
+  for (var view = target.ownerDocument && target.ownerDocument.defaultView; view && view !== window; view = view.parent) {
+    if (!view.frameElement || frames.length > 32) return "unknown";
+    frames.unshift(view.frameElement);
   }
-  if (!hit) return "not_in_viewport";
-  var hitsOwnLabel = function() {
-    if (tag !== "INPUT" || (el.type !== "checkbox" && el.type !== "radio") || el.matches(":disabled")) return false;
-    for (var n = hit, s = 0; n && s < 512; n = up(n), s++) {
-      if (n.nodeType !== 1) continue;
-      if (String(n.tagName).toUpperCase() === "LABEL") return n.control === el;
-      if (n.matches(${JSON.stringify(LABEL_INTERACTIVE_SELECTOR)})) return false;
-    }
-    return false;
-  };
-  for (var n = hit, s = 0; n && s < 512; n = up(n), s++) if (n === el) return "visible";
-  for (var a = up(el), t = 0; a && t < 512; a = up(a), t++) {
-    if (a === hit) return !clippedBetween(el, hit) ? "visible" : hitsOwnLabel() ? "via_label" : "not_in_viewport";
+  for (var f = 0; f < frames.length; f++) {
+    var frame = frames[f], state = test(frame, px, py);
+    if (state !== "visible") return typeof state === "string" ? state : "occluded";
+    if (typeof px !== "number" || typeof py !== "number") continue;
+    var at = frame.getBoundingClientRect(), look = getComputedStyle(frame);
+    px = (px - at.left) / (at.width / frame.offsetWidth) - frame.clientLeft - (parseFloat(look.paddingLeft) || 0);
+    py = (py - at.top) / (at.height / frame.offsetHeight) - frame.clientTop - (parseFloat(look.paddingTop) || 0);
   }
-  var stickyInset = function() {
-    var shared = new Set();
-    for (var t = el, i = 0; t && i < 512; t = up(t), i++) shared.add(t);
-    var bar = null, position = "";
-    for (var n = hit, s = 0; n && !shared.has(n) && s < 512; n = up(n), s++) {
-      if (n.nodeType !== 1) continue;
-      if (typeof n.matches === "function" && n.matches(${JSON.stringify(DIALOG_SELECTOR)})) return null;
-      var p = getComputedStyle(n).position;
-      if (p === "fixed" || p === "sticky") { bar = n; position = p; }
-    }
-    if (!bar) return null;
-    var area = { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
-    for (var a = position === "sticky" ? up(bar) : null, c = 0; a && c < 512; a = up(a), c++) {
-      if (a.nodeType !== 1 || a === document.body || a === document.documentElement) continue;
-      var style = getComputedStyle(a);
-      if (style.overflowX === "visible" && style.overflowY === "visible") continue;
-      var box = a.getBoundingClientRect();
-      area = { left: Math.max(0, box.left), top: Math.max(0, box.top), right: Math.min(area.right, box.right), bottom: Math.min(area.bottom, box.bottom) };
-      break;
-    }
-    var r = bar.getBoundingClientRect();
-    var width = area.right - area.left, height = area.bottom - area.top;
-    var across = r.height < height / 2 && (r.width >= r.height || r.width >= width / 2);
-    if (!across && r.width >= width / 2) return null;
-    var near = function(gap, spans) { return position === "sticky" || spans || gap <= ${STICKY_EDGE_GAP_PX}; };
-    var inset = { top: 0, right: 0, bottom: 0, left: 0 };
-    if (across) {
-      var above = r.top - area.top, below = area.bottom - r.bottom;
-      if (!near(Math.min(above, below), r.width >= width / 2)) return null;
-      if (above <= below) inset.top = r.bottom - area.top; else inset.bottom = area.bottom - r.top;
-      if (Math.max(inset.top, inset.bottom) >= height / 2) return null;
-    } else {
-      var before = r.left - area.left, after = area.right - r.right;
-      if (!near(Math.min(before, after), r.height >= height / 2)) return null;
-      if (before <= after) inset.left = r.right - area.left; else inset.right = area.right - r.left;
-      if (Math.max(inset.left, inset.right) >= width / 2) return null;
-    }
-    return inset;
-  };
-  if (hitsOwnLabel()) return "via_label";
-  if (clippedBetween(el, null)) return "not_in_viewport";
-  var inset = stickyInset();
-  return inset ? { state: "occluded_by_sticky", inset: inset } : "occluded";
+  return test(target, px, py);
 }`;
 
 /**
@@ -135,10 +153,10 @@ const CLEAR_STICKY_SCRIPT = `function(inset) {
   el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" });
   for (var a = el.assignedSlot || el.parentNode || el.host, steps = 0; a && steps < 512; a = a.assignedSlot || a.parentNode || a.host, steps++) {
     if (a.nodeType !== 1) continue;
-    var root = a === document.scrollingElement;
+    var root = a === el.ownerDocument.scrollingElement, view = el.ownerDocument.defaultView;
     var style = getComputedStyle(a);
     if (!root && !/auto|scroll/.test(style.overflowX + style.overflowY)) continue;
-    var box = root ? { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight } : a.getBoundingClientRect();
+    var box = root ? { left: 0, top: 0, right: view.innerWidth, bottom: view.innerHeight } : a.getBoundingClientRect();
     var r = el.getBoundingClientRect();
     var x = r.left + r.width / 2, y = r.top + r.height / 2;
     var left = box.left + inset.left, right = box.right - inset.right, top = box.top + inset.top, bottom = box.bottom - inset.bottom;

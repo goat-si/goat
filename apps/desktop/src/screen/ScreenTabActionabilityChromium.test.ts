@@ -35,6 +35,22 @@ const PAGES: Record<string, string> = {
     <div id="bar" role="dialog">Sign in</div>${list(80)}${COUNT_CLICKS}`,
   "/stuck": `<!doctype html><style>${ROWS}#bar{position:fixed;top:0;left:0;right:0;height:60px;background:#ccc}</style>
     <div id="bar">Header</div>${list(3)}${COUNT_CLICKS}`,
+  "/selection": `<!doctype html><input id="text" value="one two"><textarea id="area">one two</textarea>
+    <input id="mail" type="email" value="one@two.kr"><input id="num" type="number" value="1234"><input id="day" type="date" value="2026-12-27">`,
+  "/roots": `<!doctype html><style>body{margin:0}iframe{border:0;position:absolute;top:200px;left:100px}#boxed{top:400px}</style>
+    <x-card id="host"></x-card><x-card id="sealed"></x-card>
+    <iframe id="same" srcdoc="<button id='framed' onclick='parent.clicked.push(this.id)'>In a frame</button>"></iframe>
+    <iframe id="boxed" sandbox srcdoc="<button id='sandboxed'>Boxed</button>"></iframe>
+    <script>
+      const inner = document.createElement("x-inner");
+      host.attachShadow({ mode: "open" }).append(inner);
+      inner.attachShadow({ mode: "open" }).innerHTML = "<button id='deep' style='width:90px;height:30px'>Deep</button>";
+      sealed.attachShadow({ mode: "closed" }).innerHTML = "<button id='closed'>Closed</button>";
+      window.clicked = [];
+      inner.shadowRoot.getElementById("deep").onclick = () => clicked.push("deep");
+      // What a page answers for its own elements is not asked.
+      Element.prototype.querySelector = () => document.body;
+    </script>`,
 };
 
 describe("Desktop actions on real Chrome", { skip: TEST_CHROME === undefined ? "no Chrome or Chromium installed" : false }, () => {
@@ -114,5 +130,27 @@ describe("Desktop actions on real Chrome", { skip: TEST_CHROME === undefined ? "
     await tab.open("/stuck");
     assert.deepEqual(await tab.run("click", { target: css("#row0") }), { kind: "refused", reason: "scrolled_occluded" });
     assert.deepEqual(await tab.evaluate("clicked"), []);
+  });
+
+  it("select_text selects in a text field and says so when the field has no text selection", async () => {
+    await tab.open("/selection");
+    for (const id of ["text", "area"]) {
+      assert.equal((await tab.run("select_text", { target: css(`#${id}`), text: "two" })).kind, "ok", id);
+      assert.deepEqual(await tab.evaluate(`[${id}.selectionStart, ${id}.selectionEnd, document.activeElement.id]`), [4, 7, id]);
+    }
+    await tab.evaluate("document.activeElement.blur()");
+    for (const [id, text] of [["mail", "two"], ["num", "23"], ["day", "12"]] as const)
+      assert.deepEqual(await tab.run("select_text", { target: css(`#${id}`), text }), { kind: "refused", reason: "field_mismatch" }, id);
+    assert.equal(await tab.evaluate("document.activeElement.tagName"), "BODY", "a refusal does not move the focus");
+  });
+
+  it("finds a selector in open shadow roots and in frames of the page's own origin", async () => {
+    await tab.open("/roots");
+    for (const id of ["deep", "framed"]) assert.equal((await tab.run("click", { target: css(`#${id}`) })).kind, "ok", id);
+    assert.deepEqual(await tab.evaluate("clicked"), ["deep", "framed"]);
+    for (const id of ["closed", "sandboxed", "nowhere"]) assert.deepEqual(await tab.run("click", { target: css(`#${id}`) }), { kind: "refused", reason: "field_mismatch" }, id);
+    // A layer of the page over the frame covers what is in it.
+    await tab.evaluate("document.body.insertAdjacentHTML('beforeend', '<div style=\"position:fixed;inset:0\"></div>')");
+    assert.deepEqual(await tab.run("click", { target: css("#framed") }), { kind: "refused", reason: "occluded" });
   });
 });

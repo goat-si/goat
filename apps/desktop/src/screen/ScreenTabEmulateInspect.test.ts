@@ -165,6 +165,7 @@ function harness(failFirstEnable = false) {
   let dialogOpen = false;
   let incidental = false;
   let cdpAvailable = true;
+  let zoom = 1;
   const setState = (id: string, state: DesktopPreviewTabState) => {
     states.set(id, state);
     for (const l of [...subs]) l(id, state);
@@ -210,6 +211,7 @@ function harness(failFirstEnable = false) {
       hasOpenDialog: () => dialogOpen,
       isIncidentalHumanInput: () => incidental,
       fillSecretField: async () => "ok",
+      zoomControl: () => ({ getZoomFactor: () => zoom, setZoomFactor: (factor) => { zoom = factor; } }),
     },
   });
   return {
@@ -217,6 +219,8 @@ function harness(failFirstEnable = false) {
     sent,
     states,
     setState,
+    zoom: () => zoom,
+    setZoom: (factor: number) => { zoom = factor; },
     emit: (method: string, params: unknown) => { for (const l of [...listeners]) l(method, params); },
     setDialog: (open: boolean) => { dialogOpen = open; },
     setIncidental: (value: boolean) => { incidental = value; },
@@ -378,6 +382,35 @@ test("a reset during a JS dialog is accepted as pending and lands when the dialo
   await waitUntil(() => h.sent.length >= 1, "the retried clear");
   assert.deepEqual(h.sent, [{ method: "Emulation.setEmulatedMedia", params: { media: "", features: [{ name: "prefers-color-scheme", value: "light" }] } }]);
   assert.deepEqual(mediaFeaturesFor(91, "light"), [{ name: "prefers-color-scheme", value: "light" }]);
+});
+
+test("a reset puts back the page zoom a viewport emulation set to 1", async () => {
+  const h = harness();
+  const opened = await serveRequest(h.port, reqId(1), { op: "open", url: "https://app.example.test/" }, 60_000, () => 0);
+  const tabRef = (opened as { tabRef?: unknown }).tabRef;
+  const emulate = (n: number, emulation: Record<string, unknown>) => serveRequest(h.port, reqId(n), { op: "emulate", tabRef, emulation }, 60_000, () => 0);
+  h.setZoom(1.25);
+  await emulate(2, { colorScheme: "dark" });
+  assert.equal(h.zoom(), 1.25, "only a viewport needs a zoom of 1");
+  await emulate(3, { viewport: { width: 390, height: 844 } });
+  await emulate(4, { viewport: { width: 800, height: 600 } });
+  assert.equal(h.zoom(), 1);
+  await emulate(5, { reset: true });
+  assert.equal(h.zoom(), 1.25);
+  h.setZoom(1);
+  await emulate(6, { reset: true });
+  assert.equal(h.zoom(), 1, "a zoom is put back once");
+});
+
+test("a thread that ends clears the emulation of its tabs", async () => {
+  const h = harness();
+  h.setZoom(1.5);
+  const opened = await serveRequest(h.port, reqId(1), { op: "open", url: "https://app.example.test/" }, 60_000, () => 0);
+  await serveRequest(h.port, reqId(2), { op: "emulate", tabRef: (opened as { tabRef?: unknown }).tabRef, emulation: { viewport: { width: 390, height: 844 }, offline: true } }, 60_000, () => 0);
+  h.sent.length = 0;
+  h.port.dispose();
+  await waitUntil(() => h.zoom() === 1.5, "the clear");
+  assert.deepEqual(h.sent.map((each) => each.method), ["Emulation.clearDeviceMetricsOverride", "Network.emulateNetworkConditions"]);
 });
 
 test("a script execution override survives unrelated changes and resets", () => {

@@ -41,9 +41,11 @@ export function createAgentScopeKeeper(deps: {
       routes.afterState(runtimeTabId, tab);
       emulation.afterState(runtimeTabId, tab);
     },
-    /** The port of a thread went away: let every held request of its tabs go. */
+    /** The port of a thread went away: let every held request of its tabs go, and give their pages back as they were. */
     disposeThread(threadKey: string): void {
-      routes.clearAll([...deps.tabIds()].filter((id) => deps.tabOf(id)?.threadKey === threadKey));
+      const ids = [...deps.tabIds()].filter((id) => deps.tabOf(id)?.threadKey === threadKey);
+      routes.clearAll(ids);
+      for (const id of ids) void emulation.requestClear(id);
     },
   };
 }

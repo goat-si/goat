@@ -32,23 +32,22 @@ export interface ZoomControlHandle {
   setZoomFactor(factor: number): void;
 }
 
-/** Resets Electron webContents zoom to 1.0 before viewport resize/emulation and returns a restorer. */
-function normalizeZoomForResize(zoom: ZoomControlHandle | undefined): () => void {
-  if (!zoom) return () => undefined;
-  let previous = 1;
+/** Sets Electron's webContents zoom to 1.0 before a viewport emulation. Returns what puts the zoom back, or null when it was 1.0. */
+function normalizeZoomForResize(zoom: ZoomControlHandle): (() => void) | null {
   try {
-    previous = zoom.getZoomFactor();
-    if (previous !== 1) zoom.setZoomFactor(1);
+    const previous = zoom.getZoomFactor();
+    if (previous === 1) return null;
+    zoom.setZoomFactor(1);
+    return () => {
+      try {
+        zoom.setZoomFactor(previous);
+      } catch {
+        // Guest already destroyed.
+      }
+    };
   } catch {
-    return () => undefined;
+    return null;
   }
-  return () => {
-    try {
-      if (previous !== 1) zoom.setZoomFactor(previous);
-    } catch {
-      // Guest already destroyed.
-    }
-  };
 }
 
 /** Sends the steps in order; stops at an open dialog (nothing more is sent) or a failed or unanswered step. */
@@ -58,10 +57,13 @@ export async function runEmulationPlan(
   dialogOpen: () => boolean,
   timeoutMs: number = EMULATION_STEP_TIMEOUT_MS,
   zoom?: ZoomControlHandle,
+  /** Told how to put the zoom back when a viewport emulation set it to 1.0: a reset does it. */
+  keepZoom?: (restore: () => void) => void,
 ): Promise<EmulationRun> {
   const hasViewportResize = steps.some((step) => step.method === "Emulation.setDeviceMetricsOverride");
   if (hasViewportResize && zoom) {
-    normalizeZoomForResize(zoom);
+    const restore = normalizeZoomForResize(zoom);
+    if (restore) keepZoom?.(restore);
   }
   for (const step of steps) {
     if (dialogOpen()) return "dialog_open";
@@ -123,6 +125,8 @@ export interface AgentEmulationFields {
   /** The emulation must be cleared; retried on every state event until the clear lands. */
   emulationMustClear?: boolean;
   emulationClearing?: boolean;
+  /** Puts back the page zoom a viewport emulation set to 1.0. */
+  restoreZoom?: (() => void) | undefined;
 }
 
 interface EmulatedTab extends AgentEmulationFields {
@@ -147,6 +151,7 @@ export function createAgentEmulationKeeper(deps: {
     setAgentMedia(tab.webContentsId, null);
     tab.emulation = null;
     tab.emulationMustClear = false;
+    tab.restoreZoom = undefined;
   };
   /** True when nothing is left to clear. */
   const tryClear = async (runtimeTabId: string, tab: EmulatedTab): Promise<boolean> => {
@@ -167,7 +172,10 @@ export function createAgentEmulationKeeper(deps: {
         ...(waitForClosed ? { dialogClosed: () => waitForClosed(runtimeTabId) } : {}),
       });
       if (ran !== "ok") return false;
-      if (tab.emulation === previous) drop(tab);
+      if (tab.emulation === previous) {
+        tab.restoreZoom?.();
+        drop(tab);
+      }
       return true;
     } catch {
       return false;
