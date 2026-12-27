@@ -83,8 +83,17 @@ pub fn load_key_pair(cert_file: &Path, key_file: &Path) -> Result<Arc<CertifiedK
 /// [`load_key_pair`] over the files' bytes.
 pub fn certified_key(cert_pem: &[u8], key_pem: &[u8]) -> Result<Arc<CertifiedKey>, Error> {
     let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert_pem)
-        .filter_map(Result::ok)
-        .collect();
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| Error::Config("tls: failed to parse certificate PEM".to_owned()))?;
+    // Reject truncated/unclosed PEM blocks that `pem_slice_iter` stops before returning.
+    let pem_text = std::str::from_utf8(cert_pem).unwrap_or("");
+    let begin_cert_count = pem_text.matches("-----BEGIN CERTIFICATE-----").count();
+    let end_cert_count = pem_text.matches("-----END CERTIFICATE-----").count();
+    if begin_cert_count != end_cert_count || begin_cert_count != certs.len() {
+        return Err(Error::Config(
+            "tls: failed to parse certificate PEM".to_owned(),
+        ));
+    }
     if certs.is_empty() {
         return Err(Error::Config(
             "tls: failed to find any PEM data in certificate input".to_owned(),
@@ -287,9 +296,8 @@ impl ReloadingCertResolver {
 
 impl ResolvesServerCert for ReloadingCertResolver {
     fn resolve(&self, _hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        if let Ok(mut state) = self.reload_state.try_lock() {
-            let _ = self.check_and_reload_locked(&mut state, false);
-        }
+        // Pure non-blocking in-memory read: disk I/O and PEM parsing run strictly off the
+        // handshake thread via `watch()` (periodic `spawn_blocking` + SIGHUP) or explicit reload.
         Some(self.current_cert())
     }
 }
@@ -469,17 +477,39 @@ mod tests {
         std::fs::write(&c, &cert_a).unwrap();
         std::fs::write(&k, &key_a).unwrap();
 
-        let cfg = static_server_config(&c, &k).unwrap();
+        let (cfg, resolver) = reloading_server_config(&c, &k, None).unwrap();
         assert_eq!(presented_leaf_der(&cfg, &cert_a).await, leaf_der(&cert_a));
 
-        // Rotate cert + key on disk without recreating ServerConfig.
+        // Rotate cert + key on disk: resolve() never performs synchronous disk I/O during
+        // handshakes, so cert_a remains active until background watch() or reload runs.
         std::fs::write(&c, &cert_b).unwrap();
         std::fs::write(&k, &key_b).unwrap();
-        assert_eq!(presented_leaf_der(&cfg, &cert_b).await, leaf_der(&cert_b));
+        assert_eq!(presented_leaf_der(&cfg, &cert_a).await, leaf_der(&cert_a));
+
+        // Background watcher reloads the updated pair off the handshake thread without restart.
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let stop = async move {
+            let _ = stop_rx.await;
+        };
+        let stop_shared = futures_util::FutureExt::shared(Box::pin(stop));
+        resolver.watch(Duration::from_millis(20), stop_shared);
+
+        let want = leaf_der(&cert_b);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while resolver.current_cert().cert[0].as_ref() != want.as_slice() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "background watcher must hot-reload updated TLS certificate"
+            );
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(presented_leaf_der(&cfg, &cert_b).await, want);
+        let _ = stop_tx.send(());
     }
 
     #[tokio::test]
-    async fn hot_reload_keeps_last_valid_cert_on_malformed_partial_or_missing_files() {
+    async fn hot_reload_keeps_last_valid_cert_on_malformed_partial_truncated_chain_or_missing_files()
+     {
         let dir = tempfile::tempdir().unwrap();
         let (cert_a, key_a) = self_signed(&["127.0.0.1"]);
         let (cert_b, key_b) = self_signed(&["127.0.0.1"]);
@@ -488,24 +518,43 @@ mod tests {
         std::fs::write(&c, &cert_a).unwrap();
         std::fs::write(&k, &key_a).unwrap();
 
-        let cfg = static_server_config(&c, &k).unwrap();
+        let (cfg, resolver) = reloading_server_config(&c, &k, None).unwrap();
         assert_eq!(presented_leaf_der(&cfg, &cert_a).await, leaf_der(&cert_a));
 
         // Partial rotation: new cert written while old key is still on disk (mismatch).
         std::fs::write(&c, &cert_b).unwrap();
+        assert!(resolver.check_and_reload().is_err());
         assert_eq!(presented_leaf_der(&cfg, &cert_a).await, leaf_der(&cert_a));
 
         // Malformed/truncated cert file: previous valid cert stays active.
         std::fs::write(&c, "-----BEGIN CERTIFICATE-----\nTRUNCATED").unwrap();
+        assert!(resolver.check_and_reload().is_err());
+        assert_eq!(presented_leaf_der(&cfg, &cert_a).await, leaf_der(&cert_a));
+
+        // Valid leaf followed by a malformed/truncated intermediate PEM entry must fail reload
+        // instead of publishing a truncated chain.
+        let malformed_chain = format!(
+            "{cert_b}\n-----BEGIN CERTIFICATE-----\n!!!INVALID_BASE64!!!\n-----END CERTIFICATE-----\n"
+        );
+        std::fs::write(&c, &malformed_chain).unwrap();
+        std::fs::write(&k, &key_b).unwrap();
+        assert!(resolver.check_and_reload().is_err());
+        assert_eq!(presented_leaf_der(&cfg, &cert_a).await, leaf_der(&cert_a));
+
+        let truncated_chain = format!("{cert_b}\n-----BEGIN CERTIFICATE-----\nMIIBIjANBg");
+        std::fs::write(&c, &truncated_chain).unwrap();
+        assert!(resolver.check_and_reload().is_err());
         assert_eq!(presented_leaf_der(&cfg, &cert_a).await, leaf_der(&cert_a));
 
         // Temporarily missing cert file during non-atomic replacement: previous cert stays active.
         std::fs::remove_file(&c).unwrap();
+        assert!(resolver.check_and_reload().is_err());
         assert_eq!(presented_leaf_der(&cfg, &cert_a).await, leaf_der(&cert_a));
 
-        // Complete renewal with valid matching pair: resolver picks up cert_b immediately.
+        // Complete renewal with valid matching pair: reload swaps in cert_b cleanly.
         std::fs::write(&c, &cert_b).unwrap();
         std::fs::write(&k, &key_b).unwrap();
+        assert!(resolver.check_and_reload().unwrap());
         assert_eq!(presented_leaf_der(&cfg, &cert_b).await, leaf_der(&cert_b));
     }
 

@@ -364,15 +364,24 @@ pub async fn discover_with_hint_cached(
     cache: &DiscoveryCooldownCache,
     bypass_cooldown: bool,
 ) -> Result<Discovered, McpOAuthErrorCode> {
-    discover_with_hint_cached_at(
-        guard,
-        server_url,
-        resource_metadata_hint,
-        cache,
-        bypass_cooldown,
-        Instant::now(),
-    )
-    .await
+    if bypass_cooldown {
+        cache.clear(server_url);
+    } else if let Some(cached_err) = cache.check_at(server_url, Instant::now()) {
+        return Err(cached_err);
+    }
+    match discover_with_hint_classified(guard, server_url, resource_metadata_hint).await {
+        Ok(discovered) => {
+            cache.clear(server_url);
+            Ok(discovered)
+        }
+        Err((code, true)) => {
+            // Start the cooldown after the failed network probe finishes so slow timeouts do not
+            // exhaust the cooldown window before discovery returns.
+            cache.record_unreachable_at(server_url, code, Instant::now());
+            Err(code)
+        }
+        Err((code, false)) => Err(code),
+    }
 }
 
 /// Deterministic version of [`discover_with_hint_cached`] accepting caller-supplied `now`.
@@ -433,36 +442,57 @@ async fn discover_with_hint_classified(
                 .collect()
         })
         .unwrap_or_default();
-    let mut prm_candidates = Vec::new();
+    let mut prm_candidates: Vec<(String, bool)> = Vec::new();
     if let Some(hint) = resource_metadata_hint
         && let Ok(valid_hint) = super::challenge::validate_challenge_metadata_url(hint, policy)
     {
-        prm_candidates.push(valid_hint);
+        prm_candidates.push((valid_hint, true));
     }
     if let Some(url) = challenge
         .as_deref()
         .and_then(|h| fetch::auth_param(h, "resource_metadata"))
-        && !prm_candidates.iter().any(|existing| existing == &url)
+        && !prm_candidates.iter().any(|(existing, _)| existing == &url)
     {
-        prm_candidates.push(url);
+        prm_candidates.push((url, true));
     }
-    prm_candidates.extend(well_known(&server, "oauth-protected-resource"));
+    prm_candidates.extend(
+        well_known(&server, "oauth-protected-resource")
+            .into_iter()
+            .map(|u| (u, false)),
+    );
 
     let mut prm = None;
-    for candidate in prm_candidates {
+    let mut saw_prm_unreachable = false;
+    let mut saw_prm_reachable = false;
+    let mut hinted_prm_unreachable = false;
+    for (candidate, is_hinted) in prm_candidates {
         match fetch::get_json(guard, policy, &candidate).await {
             Ok(Some(doc)) => {
+                saw_prm_reachable = true;
                 prm = Some(doc);
                 break;
             }
-            Ok(None) => {}
+            Ok(None) => {
+                saw_prm_reachable = true;
+            }
             Err(err) => {
                 let code = guard_error(err);
                 if code == McpOAuthErrorCode::UnsafeEndpoint {
                     return Err((code, false));
                 }
+                if is_unreachable_fetch_error(err) {
+                    saw_prm_unreachable = true;
+                    if is_hinted {
+                        hinted_prm_unreachable = true;
+                    }
+                } else {
+                    saw_prm_reachable = true;
+                }
             }
         }
+    }
+    if prm.is_none() && saw_prm_unreachable && !saw_prm_reachable {
+        return Err((McpOAuthErrorCode::Discovery, true));
     }
 
     // The issuer identifiers the metadata may state, exactly.
@@ -503,6 +533,9 @@ async fn discover_with_hint_classified(
     let (meta, issuer) =
         match authorization_server_metadata_classified(guard, policy, &issuer, &accepted).await? {
             Some(found) => found,
+            None if prm.is_none() && hinted_prm_unreachable => {
+                return Err((McpOAuthErrorCode::Discovery, true));
+            }
             None if prm.is_none() => return Err((McpOAuthErrorCode::OauthUnsupported, false)),
             None => return Err((McpOAuthErrorCode::Discovery, false)),
         };
@@ -715,5 +748,49 @@ mod tests {
             cache.check_at("https://c.example/mcp", t0 + Duration::from_secs(32)),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn offline_hinted_protected_resource_metadata_triggers_cooldown() {
+        use axum::http::StatusCode;
+        use axum::routing::{get, post};
+
+        // Reserve and immediately drop a loopback port to simulate an offline hinted PRM host.
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let offline_prm = format!("http://{closed_addr}/.well-known/oauth-protected-resource");
+
+        // Reachable MCP server that returns 404 on its own well-known paths while pointing
+        // `resource_metadata_hint` to the offline endpoint.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server_addr = listener.local_addr().unwrap();
+        let server_url = format!("http://{server_addr}/mcp");
+        let app = axum::Router::new()
+            .route("/mcp", post(|| async { StatusCode::UNAUTHORIZED }))
+            .fallback(get(|| async { StatusCode::NOT_FOUND }));
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cache = DiscoveryCooldownCache::new(Duration::from_secs(60), 16);
+        let t0 = Instant::now();
+        let err = discover_with_hint_cached_at(
+            &NetGuard::system(),
+            &server_url,
+            Some(&offline_prm),
+            &cache,
+            false,
+            t0,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, McpOAuthErrorCode::Discovery);
+        assert_eq!(
+            cache.check_at(&server_url, t0 + Duration::from_secs(5)),
+            Some(McpOAuthErrorCode::Discovery),
+            "offline hinted PRM endpoint must enter discovery cooldown"
+        );
+        handle.abort();
     }
 }

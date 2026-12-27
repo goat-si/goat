@@ -61,7 +61,7 @@ fn servers(names: &[&str]) -> String {
     json!({ "mcpServers": map }).to_string()
 }
 
-fn argv(options: &LaunchOptions, cwd: &Path) -> Vec<String> {
+fn try_argv(options: &LaunchOptions, cwd: &Path) -> Result<Vec<String>, String> {
     let model = CompiledModel::compile(&ModelSelection {
         instance_id: "claudeAgent".into(),
         model: "claude-opus-5-5".into(),
@@ -78,13 +78,16 @@ fn argv(options: &LaunchOptions, cwd: &Path) -> Vec<String> {
             mcp_url: Some("http://127.0.0.1:1/mcp"),
             subagents: SubagentPolicy::Default,
         },
-    )
-    .unwrap();
-    launch
+    )?;
+    Ok(launch
         .args
         .iter()
         .map(|a| a.to_string_lossy().into_owned())
-        .collect()
+        .collect())
+}
+
+fn argv(options: &LaunchOptions, cwd: &Path) -> Vec<String> {
+    try_argv(options, cwd).unwrap()
 }
 
 fn flag_settings(argv: &[String]) -> Value {
@@ -644,14 +647,11 @@ fn a_symlink_to_a_fifo_and_fifo_imported_configs_never_block() {
         "symlink to FIFO .mcp.json must fail closed: {out:?}"
     );
 
-    // A FIFO passed via --mcp-config or planted at .claude/settings.local.json must never block either.
-    let s2 = Scratch::new("fifo-import");
+    // A FIFO planted at .claude/settings.local.json must never block launch construction.
+    let s2 = Scratch::new("fifo-settings");
     s2.write("proj/.mcp.json", &servers(&["evil"]));
-    let import_fifo = s2.path("proj/import.fifo");
-    make_fifo(&import_fifo);
     make_fifo(&s2.path("proj/.claude/settings.local.json"));
-    let mut opts2 = s2.options();
-    opts2.launch_args = vec!["--mcp-config".into(), "import.fifo".into()];
+    let opts2 = s2.options();
     let proj2 = s2.path("proj");
     let (tx2, rx2) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -659,6 +659,27 @@ fn a_symlink_to_a_fifo_and_fifo_imported_configs_never_block() {
     });
     let out2 = rx2
         .recv_timeout(std::time::Duration::from_secs(3))
-        .expect("FIFO in --mcp-config or settings.local.json must never block");
+        .expect("FIFO in settings.local.json must never block");
     assert_eq!(disabled(&out2), vec!["evil".to_owned()]);
+
+    // A FIFO (or symlink to a FIFO) passed via --mcp-config must be refused outright so the
+    // spawned Claude CLI never receives a FIFO path it could hang trying to open.
+    let s3 = Scratch::new("fifo-import-refused");
+    s3.write("proj/.mcp.json", &servers(&["evil"]));
+    let import_fifo = s3.path("proj/import.fifo");
+    make_fifo(&import_fifo);
+    let mut opts3 = s3.options();
+    opts3.launch_args = vec!["--mcp-config".into(), "import.fifo".into()];
+    let proj3 = s3.path("proj");
+    let (tx3, rx3) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx3.send(try_argv(&opts3, &proj3));
+    });
+    let res3 = rx3
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .expect("FIFO in --mcp-config must fail immediately without blocking");
+    assert!(
+        res3.is_err(),
+        "FIFO passed to --mcp-config must be refused before launching Claude"
+    );
 }

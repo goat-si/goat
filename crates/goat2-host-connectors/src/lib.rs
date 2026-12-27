@@ -91,6 +91,70 @@ struct CachedAccountToolSurface {
     surface_hash: String,
     tools: BTreeMap<String, ConsentedToolMetadata>,
     billable_tools: BTreeSet<String>,
+    billable_surface_loaded: bool,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+struct PersistedBillableTools {
+    #[serde(default)]
+    connectors: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
+}
+
+const BILLABLE_TOOLS_FILENAME: &str = "connector_billable_tools.json";
+
+fn load_persisted_billable_tools(
+    data_dir: &Path,
+) -> BTreeMap<(String, String), CachedAccountToolSurface> {
+    let path = data_dir.join(BILLABLE_TOOLS_FILENAME);
+    let Ok(raw) = std::fs::read(&path) else {
+        return BTreeMap::new();
+    };
+    let Ok(parsed) = serde_json::from_slice::<PersistedBillableTools>(&raw) else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for (connector_id, accounts) in parsed.connectors {
+        for (account_id, billable_tools) in accounts {
+            out.insert(
+                (connector_id.clone(), account_id),
+                CachedAccountToolSurface {
+                    billable_tools,
+                    billable_surface_loaded: true,
+                    ..CachedAccountToolSurface::default()
+                },
+            );
+        }
+    }
+    out
+}
+
+fn persist_billable_tools(
+    data_dir: &Path,
+    cache: &BTreeMap<(String, String), CachedAccountToolSurface>,
+) {
+    let mut persisted = PersistedBillableTools::default();
+    for ((connector_id, account_id), surface) in cache {
+        if surface.billable_surface_loaded || !surface.billable_tools.is_empty() {
+            persisted
+                .connectors
+                .entry(connector_id.clone())
+                .or_default()
+                .insert(account_id.clone(), surface.billable_tools.clone());
+        }
+    }
+    let Ok(bytes) = serde_json::to_vec(&persisted) else {
+        return;
+    };
+    let path = data_dir.join(BILLABLE_TOOLS_FILENAME);
+    let tmp = data_dir.join(format!("{BILLABLE_TOOLS_FILENAME}.tmp"));
+    if std::fs::write(&tmp, &bytes).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        }
+        let _ = std::fs::rename(&tmp, &path);
+    }
 }
 
 pub struct ConnectorService {
@@ -171,7 +235,7 @@ impl ConnectorService {
             approvals: HumanConnectorApprovalStore::default(),
             health: ConnectorHealthMonitor::default(),
             proxy_pool: PeerMcpProxyPool::open(data_dir),
-            tool_meta_cache: std::sync::Mutex::new(BTreeMap::new()),
+            tool_meta_cache: std::sync::Mutex::new(load_persisted_billable_tools(data_dir)),
             draft_send_receipts: std::sync::Mutex::new(BTreeMap::new()),
             dispatch_bound_receipts: std::sync::Mutex::new(BTreeMap::new()),
             pending_draft_dispatches: std::sync::Mutex::new(BTreeMap::new()),
@@ -572,7 +636,7 @@ impl ConnectorService {
     }
 
     /// Records tool names observed with credit/billable spend markers in `tools/list` annotations
-    /// for `(connector_id, account_id)`.
+    /// or `inputSchema` for `(connector_id, account_id)` and persists them across host restarts.
     pub fn record_billable_tools_for_account(
         &self,
         connector_id: &str,
@@ -588,6 +652,29 @@ impl ConnectorService {
             .entry((connector_id.to_owned(), acct_key))
             .or_default();
         entry.billable_tools = tools.into_iter().collect();
+        entry.billable_surface_loaded = true;
+        persist_billable_tools(&self.data_dir, &cache);
+    }
+
+    /// Returns `true` when `(connector_id, account_id)` already has an observed tool surface (in
+    /// memory or loaded from disk) so billable tool metadata is known without a fresh `tools/list`.
+    pub fn has_observed_tool_surface_for_account(
+        &self,
+        connector_id: &str,
+        account_id: Option<&str>,
+    ) -> bool {
+        let acct_key = account_id.unwrap_or("default").to_owned();
+        let cache = self
+            .tool_meta_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cache
+            .get(&(connector_id.to_owned(), acct_key))
+            .is_some_and(|s| s.billable_surface_loaded || !s.tools.is_empty())
+            || (account_id.is_some()
+                && cache
+                    .get(&(connector_id.to_owned(), "default".to_owned()))
+                    .is_some_and(|s| s.billable_surface_loaded || !s.tools.is_empty()))
     }
 
     /// Returns `true` when `(connector_id, account_id)`'s observed tool surface marked `tool_name`

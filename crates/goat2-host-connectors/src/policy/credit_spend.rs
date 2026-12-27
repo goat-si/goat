@@ -9,10 +9,10 @@ use super::{
 
 impl ExternalSendLabeler {
     /// Classifies `(connector_id, upstream_url, catalog_preset_id, tool_name)` with an explicit
-    /// `credit_spend_or_billable` marker (from tool metadata/annotations or call payload).
+    /// `credit_spend_or_billable` marker (from tool metadata/annotations/schema or call payload).
     /// Actions marked as credit/billable spend ALWAYS escalate to
-    /// [`ExternalSendClassification::CreditSpendConfirmation`] (unless already blocked as permanent
-    /// email deletion or Gmail/Outlook Draft->Send), even at `FullAccess`.
+    /// [`ExternalSendClassification::CreditSpendConfirmation`] (unless already hard-blocked as
+    /// permanent email deletion), even for Gmail/Outlook send tools and even at `FullAccess`.
     pub fn classify_with_spend_context(
         connector_id: &str,
         upstream_url: Option<&str>,
@@ -23,59 +23,112 @@ impl ExternalSendLabeler {
         let base =
             Self::classify_with_context(connector_id, upstream_url, catalog_preset_id, tool_name);
         match base {
-            ExternalSendClassification::PermanentEmailDeletion
-            | ExternalSendClassification::GmailDraftToSend => base,
+            ExternalSendClassification::PermanentEmailDeletion => base,
             _ if credit_spend_or_billable => ExternalSendClassification::CreditSpendConfirmation,
             other => other,
         }
     }
 
-    /// Returns `true` when tool metadata annotations or call arguments mark the action as spending
+    /// Returns `true` when tool metadata annotations, tool descriptor (`_meta`, `meta`,
+    /// `inputSchema` / `inputSchema.properties`), or call arguments mark the action as spending
     /// credits or incurring billable charges.
     pub fn is_marked_credit_or_billable_spend(
         annotations: Option<&Value>,
         arguments: Option<&Value>,
     ) -> bool {
+        const BOOL_KEYS: &[&str] = &[
+            "billable",
+            "billableHint",
+            "billableSpend",
+            "billable_spend",
+            "x-billable",
+            "x_billable",
+            "creditSpend",
+            "credit_spend",
+            "creditSpendHint",
+            "x-credit-spend",
+            "x_credit_spend",
+            "requiresCreditSpendConfirmation",
+            "requires_credit_spend_confirmation",
+        ];
+        const COST_KEYS: &[&str] = &[
+            "creditCost",
+            "credit_cost",
+            "x-credit-cost",
+            "x_credit_cost",
+            "estimatedCreditCost",
+            "estimated_credit_cost",
+            "estimatedCredits",
+            "estimated_credits",
+            "billableCredits",
+            "billable_credits",
+        ];
+        let is_positive_num = |v: &Value| -> bool {
+            v.as_f64()
+                .or_else(|| v.as_i64().map(|n| n as f64))
+                .is_some_and(|n| n > 0.0)
+        };
         let has_positive_flag = |obj: &serde_json::Map<String, Value>| -> bool {
-            const BOOL_KEYS: &[&str] = &[
-                "billable",
-                "billableHint",
-                "billableSpend",
-                "billable_spend",
-                "creditSpend",
-                "credit_spend",
-                "creditSpendHint",
-                "requiresCreditSpendConfirmation",
-                "requires_credit_spend_confirmation",
-            ];
             if BOOL_KEYS
                 .iter()
                 .any(|k| obj.get(*k).and_then(Value::as_bool) == Some(true))
             {
                 return true;
             }
-            const COST_KEYS: &[&str] = &[
-                "creditCost",
-                "credit_cost",
-                "estimatedCreditCost",
-                "estimated_credit_cost",
-                "estimatedCredits",
-                "estimated_credits",
-                "billableCredits",
-                "billable_credits",
-            ];
-            COST_KEYS.iter().any(|k| {
-                obj.get(*k)
-                    .and_then(|v| v.as_f64().or_else(|| v.as_i64().map(|n| n as f64)))
-                    .is_some_and(|n| n > 0.0)
+            COST_KEYS
+                .iter()
+                .any(|k| obj.get(*k).is_some_and(is_positive_num))
+        };
+        let has_meta_flag = |obj: &serde_json::Map<String, Value>| -> bool {
+            has_positive_flag(obj)
+                || ["_meta", "meta"].iter().any(|k| {
+                    obj.get(*k)
+                        .and_then(Value::as_object)
+                        .is_some_and(has_positive_flag)
+                })
+        };
+        let has_input_schema_flag = |schema: &serde_json::Map<String, Value>| -> bool {
+            if has_meta_flag(schema) {
+                return true;
+            }
+            let Some(props) = schema.get("properties").and_then(Value::as_object) else {
+                return false;
+            };
+            props.iter().any(|(prop_name, prop_val)| {
+                let Some(prop_obj) = prop_val.as_object() else {
+                    return false;
+                };
+                if has_meta_flag(prop_obj) {
+                    return true;
+                }
+                if BOOL_KEYS.contains(&prop_name.as_str())
+                    && (prop_obj.get("const").and_then(Value::as_bool) == Some(true)
+                        || prop_obj.get("default").and_then(Value::as_bool) == Some(true))
+                {
+                    return true;
+                }
+                if COST_KEYS.contains(&prop_name.as_str())
+                    && (prop_obj.get("const").is_some_and(is_positive_num)
+                        || prop_obj.get("default").is_some_and(is_positive_num)
+                        || prop_obj.get("minimum").is_some_and(is_positive_num))
+                {
+                    return true;
+                }
+                false
             })
         };
-        annotations
-            .and_then(Value::as_object)
-            .is_some_and(has_positive_flag)
-            || arguments
-                .and_then(Value::as_object)
-                .is_some_and(has_positive_flag)
+        let inspect_value = |v: &Value| -> bool {
+            let Some(obj) = v.as_object() else {
+                return false;
+            };
+            has_meta_flag(obj)
+                || obj
+                    .get("inputSchema")
+                    .or_else(|| obj.get("input_schema"))
+                    .and_then(Value::as_object)
+                    .is_some_and(has_input_schema_flag)
+        };
+        annotations.is_some_and(inspect_value) || arguments.is_some_and(inspect_value)
     }
 
     /// Returns `true` when `tool_name` names a credit-spending or billable connector action.

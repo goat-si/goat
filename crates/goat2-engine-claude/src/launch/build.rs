@@ -48,6 +48,33 @@ pub fn build_launch(
     let mut settings = Map::new();
     let mut thinking = thinking::ThinkingArgs::default();
     let mut launch_append: Option<String> = None;
+    // Refuse any explicitly imported `--mcp-config` path that points to a FIFO/special file so
+    // neither GOAT nor the spawned Claude CLI blocks trying to open it.
+    let mut importing_mcp_config = false;
+    for arg in &options.launch_args {
+        let raw = if let Some(value) = arg.strip_prefix("--mcp-config=") {
+            importing_mcp_config = true;
+            value
+        } else if arg.starts_with('-') {
+            importing_mcp_config = arg == "--mcp-config";
+            continue;
+        } else if importing_mcp_config {
+            arg.as_str()
+        } else {
+            continue;
+        };
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with('{') {
+            let resolved = resolve_path(request.cwd, trimmed);
+            if crate::project_mcp::is_non_regular_special_file(&resolved) {
+                return Err(format!(
+                    "Claude refused the --mcp-config launch argument at {} because it is not a regular file. Fix the path in the Claude launch arguments, then send the message again.",
+                    resolved.display()
+                ));
+            }
+        }
+    }
+
     // `--settings` files, so a project-owned one never approves project MCP servers.
     let mut settings_files: Vec<PathBuf> = Vec::new();
     for (name, value, words) in parse_launch_args(&options.launch_args) {

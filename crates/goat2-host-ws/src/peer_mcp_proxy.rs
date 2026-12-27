@@ -400,6 +400,45 @@ async fn handle_peer_mcp_proxy_inner(
                 .get("params")
                 .and_then(|p| p.get("arguments"))
                 .unwrap_or(&Value::Null);
+            // If this executing peer has never observed `tools/list` for this account (neither in
+            // memory nor persisted on disk), hydrate billable tool markers before enforcing policy.
+            if !svc.has_observed_tool_surface_for_account(&connector_id, active_account.as_deref())
+                && let Some(ref oauth_api) = oauth_api_opt
+                && let Ok((200..=299, list_body)) = oauth_api
+                    .forward_peer_mcp_call(
+                        &connector_id,
+                        active_account.as_deref(),
+                        allow_legacy_fallback,
+                        is_non_oauth_managed,
+                        &upstream_url,
+                        &json!({
+                            "jsonrpc": "2.0",
+                            "id": "goat-surface-hydrate",
+                            "method": "tools/list",
+                            "params": {}
+                        }),
+                    )
+                    .await
+                && let Ok(val) = serde_json::from_slice::<Value>(&list_body)
+                && let Some(tools_arr) = val.pointer("/result/tools").and_then(Value::as_array)
+            {
+                let billable: Vec<String> = tools_arr
+                    .iter()
+                    .filter_map(|t| {
+                        let name = t.get("name").and_then(Value::as_str)?;
+                        ExternalSendLabeler::is_marked_credit_or_billable_spend(
+                            t.get("annotations"),
+                            Some(t),
+                        )
+                        .then(|| name.to_owned())
+                    })
+                    .collect();
+                svc.record_billable_tools_for_account(
+                    &connector_id,
+                    active_account.as_deref(),
+                    billable,
+                );
+            }
             let credit_spend_marked =
                 svc.is_tool_marked_billable_for_account(
                     &connector_id,
