@@ -259,7 +259,10 @@ fn the_real_engine_registers_codex_claude_and_the_acp_drivers() {
     use goat2_engine_acp::agents::{antigravity::Antigravity, aside::Aside, fx::Fx, grok::Grok};
     assert_eq!(real["grok"].capabilities(), Grok::default().capabilities());
     assert_eq!(real["fx"].capabilities(), Fx::default().capabilities());
-    assert_eq!(real["aside"].capabilities(), Aside::default().capabilities());
+    assert_eq!(
+        real["aside"].capabilities(),
+        Aside::default().capabilities()
+    );
     assert_eq!(
         real["antigravity"].capabilities(),
         Antigravity::default().capabilities()

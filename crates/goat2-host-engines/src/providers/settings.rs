@@ -365,9 +365,7 @@ fn validate_value(driver: &str, key: &str, value: &str) -> Result<String, String
                 return Err(format!("config key {key}: must be a single line"));
             }
             if value.len() < 6 {
-                return Err(format!(
-                    "config key {key}: must be at least 6 characters"
-                ));
+                return Err(format!("config key {key}: must be at least 6 characters"));
             }
             Ok(value.to_owned())
         }

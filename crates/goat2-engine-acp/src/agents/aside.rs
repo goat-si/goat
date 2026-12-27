@@ -124,7 +124,10 @@ impl AcpFlavor for Aside {
         c
     }
 
-    fn with_target(&self, target: &ProviderTarget) -> Result<Option<Arc<dyn AcpFlavor>>, EngineError> {
+    fn with_target(
+        &self,
+        target: &ProviderTarget,
+    ) -> Result<Option<Arc<dyn AcpFlavor>>, EngineError> {
         let mut next = self.clone();
         let mut changed = false;
         if let Some(token) = target
@@ -267,7 +270,9 @@ impl AcpFlavor for Aside {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use goat2_contracts::{ProviderInstanceId, ProviderOptionSelection, ProviderOptionSelectionValue};
+    use goat2_contracts::{
+        ProviderInstanceId, ProviderOptionSelection, ProviderOptionSelectionValue,
+    };
     use serde_json::json;
 
     #[test]
@@ -331,10 +336,8 @@ mod tests {
         };
         match flavor.model_write(&selection, &setup) {
             ModelWrite::ConfigOptions(writes) => {
-                let pairs: Vec<(String, Value)> = writes
-                    .into_iter()
-                    .map(|w| (w.config_id, w.value))
-                    .collect();
+                let pairs: Vec<(String, Value)> =
+                    writes.into_iter().map(|w| (w.config_id, w.value)).collect();
                 assert_eq!(
                     pairs,
                     vec![
@@ -371,8 +374,14 @@ mod tests {
         let spec = crate::probe::probe_spec(Path::new("."), None);
         let cmd = bound.launch(&spec).unwrap();
         assert_eq!(cmd.program, PathBuf::from("/opt/aside/aside-acp"));
-        assert!(cmd.env.contains(&("ASIDE_API_TOKEN".into(), "aside_tok_secret_123456".into())));
-        assert!(cmd.env.contains(&("ASIDE_API_URL".into(), "https://api.aside.example".into())));
+        assert!(
+            cmd.env
+                .contains(&("ASIDE_API_TOKEN".into(), "aside_tok_secret_123456".into()))
+        );
+        assert!(
+            cmd.env
+                .contains(&("ASIDE_API_URL".into(), "https://api.aside.example".into()))
+        );
         assert!(cmd.env.contains(&("ASIDE_ACCOUNT".into(), "u0".into())));
         assert!(cmd.env.contains(&("ASIDE_PROFILE".into(), "work".into())));
         assert!(cmd.env.contains(&("ASIDE_HOST".into(), "local".into())));

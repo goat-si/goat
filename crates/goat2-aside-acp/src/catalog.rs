@@ -396,7 +396,8 @@ impl AsideCatalog {
             let mut fallback = Self::fallback(usage, None);
             fallback.transport_mode = TransportMode::RemoteControl;
             fallback.catalog_verified = false;
-            fallback.remote_error = Some("Aside Remote Control returned no usable models.".to_owned());
+            fallback.remote_error =
+                Some("Aside Remote Control returned no usable models.".to_owned());
             return fallback;
         }
 

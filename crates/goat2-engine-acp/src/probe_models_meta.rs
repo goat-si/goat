@@ -70,7 +70,12 @@ pub fn advertised_reasoning_effort(
                 .get("label")
                 .and_then(Value::as_str)
                 .map(str::to_owned)
-                .or_else(|| existing_labels.get(value).filter(|s| !s.is_empty()).cloned())
+                .or_else(|| {
+                    existing_labels
+                        .get(value)
+                        .filter(|s| !s.is_empty())
+                        .cloned()
+                })
                 .unwrap_or_else(|| value.to_owned());
             Some(serde_json::json!({"value": value, "name": name}))
         })
@@ -123,7 +128,12 @@ pub fn advertised_speed_option(
                 .get("label")
                 .and_then(Value::as_str)
                 .map(str::to_owned)
-                .or_else(|| existing_labels.get(value).filter(|s| !s.is_empty()).cloned())
+                .or_else(|| {
+                    existing_labels
+                        .get(value)
+                        .filter(|s| !s.is_empty())
+                        .cloned()
+                })
                 .unwrap_or_else(|| speed_display_label(value));
             Some(serde_json::json!({"value": value, "name": name}))
         })

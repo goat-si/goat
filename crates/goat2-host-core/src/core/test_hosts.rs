@@ -78,7 +78,8 @@ pub async fn make_host_with(
             .unwrap(),
         ],
         catalog_freshness: None,
-        catalog_fetched_at: None, provider_sources: None,
+        catalog_fetched_at: None,
+        provider_sources: None,
         checked_at: "2026-12-01T00:00:00Z".into(),
         message: None,
     }));

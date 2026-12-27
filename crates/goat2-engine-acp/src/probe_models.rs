@@ -40,8 +40,8 @@ const MAX_DESCRIPTION_LENGTH: usize = 1_024;
 
 #[path = "probe_models_meta.rs"]
 mod meta;
-pub use meta::{advertised_reasoning_effort, advertised_speed_option};
 use meta::parse_provider_sources;
+pub use meta::{advertised_reasoning_effort, advertised_speed_option};
 
 /// v1 probe.ts:67-68, probeHelpers.ts:9.
 pub const MAX_MODELS: usize = 256;
@@ -442,9 +442,7 @@ pub fn normalize_live_configuration(
                 Some(ProbeModel {
                     id: str_of(model, "modelId")?.to_owned(),
                     name: str_of(model, "name").unwrap_or_default().to_owned(),
-                    short_name: meta
-                        .and_then(|m| str_of(m, "shortName"))
-                        .map(str::to_owned),
+                    short_name: meta.and_then(|m| str_of(m, "shortName")).map(str::to_owned),
                     sub_provider: meta
                         .and_then(|m| str_of(m, "subProvider").or_else(|| str_of(m, "sourceId")))
                         .map(str::to_owned),

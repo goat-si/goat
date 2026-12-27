@@ -286,7 +286,12 @@ fn aside_grouped_models_sources_efforts_and_speeds_parse_cleanly() {
             &["off", "low", "medium", "high", "xhigh", "ultrabrowse"],
             "medium",
         ),
-        select("serviceTier", "other", &["standard", "fast", "ultrafast"], "standard"),
+        select(
+            "serviceTier",
+            "other",
+            &["standard", "fast", "ultrafast"],
+            "standard",
+        ),
     ];
     let live = normalize_live_configuration(&options, None, None, true);
     assert_eq!(live.provider_sources.len(), 3);
@@ -300,7 +305,11 @@ fn aside_grouped_models_sources_efforts_and_speeds_parse_cleanly() {
     assert_eq!(models[0].sub_provider.as_deref(), Some("opencodex"));
     assert_eq!(models[0].short_name.as_deref(), Some("GPT-5.4"));
     assert_eq!(
-        models[0].capabilities.as_ref().unwrap().context_window_tokens,
+        models[0]
+            .capabilities
+            .as_ref()
+            .unwrap()
+            .context_window_tokens,
         Some(400_000)
     );
     assert_eq!(models[1].slug, "aside/instant");

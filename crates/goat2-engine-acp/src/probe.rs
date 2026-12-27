@@ -165,8 +165,8 @@ impl AcpProbeSession {
             self.session.delete_session(PROBE_SESSION_DELETE_TIMEOUT),
         )
         .await;
-        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), self.session.shutdown())
-            .await;
+        let _ =
+            tokio::time::timeout(std::time::Duration::from_secs(5), self.session.shutdown()).await;
     }
 }
 

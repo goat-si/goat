@@ -65,7 +65,9 @@ fn configured_aside_api_token(
     cmd_env
         .iter()
         .rev()
-        .find_map(|(k, v)| (k == "ASIDE_API_TOKEN" && !v.trim().is_empty()).then(|| v.trim().to_owned()))
+        .find_map(|(k, v)| {
+            (k == "ASIDE_API_TOKEN" && !v.trim().is_empty()).then(|| v.trim().to_owned())
+        })
         .or_else(|| {
             env_map
                 .get("ASIDE_API_TOKEN")
@@ -185,8 +187,8 @@ pub async fn check_aside_provider_status(
     let models = models_from_discovery(Some(&live), &config.custom_models, &[]);
     let (slash_commands, skills) = normalize_registry_commands(&available_commands).to_wire();
 
-    let model_meta = find_model_config_option(&setup.config_options)
-        .and_then(|opt| opt.get("_meta"));
+    let model_meta =
+        find_model_config_option(&setup.config_options).and_then(|opt| opt.get("_meta"));
     let reported_transport = model_meta
         .and_then(|m| m.get("transport"))
         .and_then(Value::as_str);
@@ -215,8 +217,7 @@ pub async fn check_aside_provider_status(
     // Fail closed on unverified/missing catalog verification, empty sources/models, or rejected tokens.
     let token_rejected = has_token && reported_transport != Some("remote_control");
     let unverified_fallback = catalog_verified != Some(true);
-    let ready =
-        has_available_source && has_live_models && !token_rejected && !unverified_fallback;
+    let ready = has_available_source && has_live_models && !token_rejected && !unverified_fallback;
 
     let mut auth = if ready {
         auth_status(ServerProviderAuthStatus::Authenticated)
@@ -333,7 +334,11 @@ mod tests {
             let res = check_aside_provider_status(&factory, &config).await;
             assert!(!res.installed);
             assert_eq!(res.status, ServerProviderState::Warning);
-            assert!(res.message.unwrap_or_default().contains("https://aside.com"));
+            assert!(
+                res.message
+                    .unwrap_or_default()
+                    .contains("https://aside.com")
+            );
         }
     }
 
@@ -388,7 +393,10 @@ done
                 binary: None,
                 args: Vec::new(),
                 env: BTreeMap::from([
-                    ("PATH".into(), format!("{}:/usr/bin:/bin", dir.path().display())),
+                    (
+                        "PATH".into(),
+                        format!("{}:/usr/bin:/bin", dir.path().display()),
+                    ),
                     ("ASIDE_API_TOKEN".into(), String::new()),
                 ]),
             }),
@@ -396,9 +404,17 @@ done
         };
         let res = check_aside_provider_status(&factory, &config).await;
         assert!(res.installed, "msg={:?}", res.message);
-        assert_eq!(res.status, ServerProviderState::Warning, "msg={:?}", res.message);
+        assert_eq!(
+            res.status,
+            ServerProviderState::Warning,
+            "msg={:?}",
+            res.message
+        );
         assert_eq!(res.auth.status, ServerProviderAuthStatus::Unauthenticated);
-        assert_eq!(res.catalog_freshness, Some(CatalogFreshness::CuratedFallback));
+        assert_eq!(
+            res.catalog_freshness,
+            Some(CatalogFreshness::CuratedFallback)
+        );
 
         // 2. Configured opaque token that fell back to CLI must fail closed and redact the token.
         let opaque_token = "opaque_test_token_77665544";
@@ -418,7 +434,10 @@ done
                 binary: None,
                 args: Vec::new(),
                 env: BTreeMap::from([
-                    ("PATH".into(), format!("{}:/usr/bin:/bin", dir.path().display())),
+                    (
+                        "PATH".into(),
+                        format!("{}:/usr/bin:/bin", dir.path().display()),
+                    ),
                     ("ASIDE_API_TOKEN".into(), opaque_token.into()),
                 ]),
             }),
@@ -426,10 +445,16 @@ done
         };
         let res_rejected = check_aside_provider_status(&factory_rejected, &config_rejected).await;
         assert_eq!(res_rejected.status, ServerProviderState::Warning);
-        assert_eq!(res_rejected.auth.status, ServerProviderAuthStatus::Unauthenticated);
+        assert_eq!(
+            res_rejected.auth.status,
+            ServerProviderAuthStatus::Unauthenticated
+        );
         let msg = res_rejected.message.unwrap_or_default();
         assert!(!msg.contains(opaque_token), "opaque token leaked: {msg}");
-        assert!(msg.contains("[REDACTED]"), "expected redaction marker: {msg}");
+        assert!(
+            msg.contains("[REDACTED]"),
+            "expected redaction marker: {msg}"
+        );
 
         // 3. Missing catalogVerified must also fail closed (never treated as verified).
         let missing_verified_bridge = write_fake_bridge(
@@ -443,7 +468,10 @@ done
         .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
         let res_missing = check_aside_provider_status(&factory_missing, &config).await;
         assert_eq!(res_missing.status, ServerProviderState::Warning);
-        assert_eq!(res_missing.auth.status, ServerProviderAuthStatus::Unauthenticated);
+        assert_eq!(
+            res_missing.auth.status,
+            ServerProviderAuthStatus::Unauthenticated
+        );
 
         // 4. Empty providerSources must fail closed even when catalogVerified is true.
         let empty_sources_bridge = write_fake_bridge(
@@ -457,7 +485,10 @@ done
         .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
         let res_empty = check_aside_provider_status(&factory_empty, &config_rejected).await;
         assert_eq!(res_empty.status, ServerProviderState::Warning);
-        assert_eq!(res_empty.auth.status, ServerProviderAuthStatus::Unauthenticated);
+        assert_eq!(
+            res_empty.auth.status,
+            ServerProviderAuthStatus::Unauthenticated
+        );
 
         // 5. Verified remote_control catalog reports Ready / Authenticated / Live + provider_sources.
         let verified_bridge = write_fake_bridge(

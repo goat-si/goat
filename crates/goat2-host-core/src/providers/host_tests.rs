@@ -2775,7 +2775,8 @@ mod late_refresh_result_tests {
                 capabilities: None,
             }],
             catalog_freshness: None,
-            catalog_fetched_at: None, provider_sources: None,
+            catalog_fetched_at: None,
+            provider_sources: None,
             checked_at: "2026-12-04T00:00:00Z".to_owned(),
             message: None,
         }

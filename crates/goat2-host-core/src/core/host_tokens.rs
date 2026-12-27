@@ -32,7 +32,8 @@ impl Host {
                             | "acpRegistry"
                             | "grok"
                             | "cursor"
-                            | "fx" | "aside"
+                            | "fx"
+                            | "aside"
                     )
                     .then(|| instance_id.to_owned())
                 });
