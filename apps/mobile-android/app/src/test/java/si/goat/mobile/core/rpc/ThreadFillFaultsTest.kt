@@ -2,7 +2,9 @@ package si.goat.mobile.core.rpc
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -21,6 +23,9 @@ import si.goat.mobile.Beta26Computer.Companion.ENV
 import si.goat.mobile.Beta26Computer.Companion.MINI
 import si.goat.mobile.ZeroIdleHost
 import si.goat.mobile.ZeroIdleHost.Companion.MACMINI
+import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.core.persistence.HotShellColdStartCoordinator
+import si.goat.mobile.core.persistence.HotShellDiskSnapshotStore
 import si.goat.mobile.core.persistence.HotShellOverlayGoatCoreClient
 import si.goat.mobile.app.CutoverMigrationState
 import si.goat.mobile.core.models.CoreConnectionState
@@ -226,6 +231,104 @@ class ThreadFillFaultsTest {
         assertTrue(host.fill.status.hasFailed)
         assertEquals("the rows of the project that failed stay", all(20), app.workspace.value.threads.map { it.title }.toSet())
         assertEquals(20, store.loadSync()!!.cards.size)
+    }
+
+    /** The app as a person sees it, with [saved] from the last start. */
+    private fun TestScope.shown(host: ZeroIdleHost, saved: StateFlow<WorkspaceSnapshot?>): HotShellOverlayGoatCoreClient {
+        val io = UnconfinedTestDispatcher(testScheduler)
+        val cutover = MutableStateFlow<CutoverMigrationState>(CutoverMigrationState.NoLegacyData)
+        val client = host.computer.client
+        // A new connection that has not answered yet.
+        host.disconnect()
+        host.reconnect()
+        val app = HotShellOverlayGoatCoreClient(
+            gated = CutoverGatedGoatCoreClient(PenChannel.DEV, cutoverState = cutover, underlyingProvider = { client }, scope = backgroundScope, ioDispatcher = io),
+            cutoverState = cutover, hotShellWorkspace = saved, scope = backgroundScope, dispatcher = io,
+        )
+        backgroundScope.launch(io) { app.loadPaletteProjects() }
+        return app
+    }
+
+    @Test
+    fun aPartOfTheListIsNotSavedBeforeTheSavedOneWasRead() = runTest(UnconfinedTestDispatcher()) {
+        for (isInBackground in listOf(false, true)) {
+            fun ZeroIdleHost.seed() { repeat(20) { thread("t$it") }; thread("busy") { put("status", "running") } }
+            val before = host { seed() }
+            before.answer()
+            val file = java.io.File.createTempFile("shell", ".json").apply { deleteOnExit() }
+            val store = HotShellDiskSnapshotStore(fileProvider = { file })
+            store.saveFromWorkspaceSync(before.computer.client.workspace.value)
+            before.disconnect()
+
+            val disk = ArrayDeque<Runnable>()
+            val slowDisk = object : CoroutineDispatcher() {
+                override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) { disk += block }
+            }
+            val host = host { seed() }
+            host.isSilent = true
+            val coordinator = HotShellColdStartCoordinator(store, saveDebounceMs = 50L)
+            coordinator.preloadAsync(backgroundScope, slowDisk)
+            val app = shown(host, coordinator.hotShellWorkspace)
+            coordinator.attachLiveClient(host.computer.client, backgroundScope, UnconfinedTestDispatcher(testScheduler)) { app.workspace }
+            host.answer()
+            assertEquals("only what is active has come", setOf("busy"), app.workspace.value.threads.map { it.title }.toSet())
+            if (isInBackground) coordinator.flushPendingToDiskAsync() else advanceTimeBy(5_000)
+            assertEquals("background=$isInBackground", 21, store.loadSync()!!.cards.size)
+            while (disk.isNotEmpty()) disk.removeFirst().run()
+            advanceTimeBy(5_000)
+            assertEquals(all(20) + "busy", app.workspace.value.threads.map { it.title }.toSet())
+            assertEquals(21, store.loadSync()!!.cards.size)
+            host.disconnect()
+        }
+    }
+
+    @Test
+    fun aThreadThatItsOwnComputerRemovedStaysAwayFromThePageOfAnother() = runTest(UnconfinedTestDispatcher()) {
+        val host = host(isMacminiPaired = true) { repeat(3) { thread("t$it", node = MACMINI, minute = it) } }
+        host.connectMacmini()
+        host.beforePage = { host.computer.emit(JSONObject().put("type", "card_removed").put("subId", host.subId(MINI)).put("threadId", "t1").put("cardSeq", 99), MINI) }
+        host.answer()
+        assertTrue("the page came from the computer it is linked to", host.asked.isNotEmpty())
+        assertEquals(setOf("t0", "t2"), host.titles)
+    }
+
+    @Test
+    fun aSavedThreadThatWasRemovedBeforeItCameLeavesAtOnce() = runTest(UnconfinedTestDispatcher()) {
+        val before = host { repeat(3) { thread("t$it") } }
+        before.answer()
+        val saved = MutableStateFlow<WorkspaceSnapshot?>(before.computer.client.workspace.value)
+        before.disconnect()
+        val host = host { repeat(3) { thread("t$it") } }
+        host.isSilent = true
+        val app = shown(host, saved)
+        host.answer()
+        assertEquals(all(3), app.workspace.value.threads.map { it.title }.toSet())
+        host.computer.emit(JSONObject().put("type", "card_removed").put("subId", host.subId()).put("threadId", "t1").put("cardSeq", 99))
+        advanceTimeBy(1_000)
+        assertEquals(setOf("t0", "t2"), app.workspace.value.threads.map { it.title }.toSet())
+    }
+
+    /** The reset comes on another thread after the page was found valid and before its cards are in the list. */
+    @Test
+    fun aResetThatComesWhileAPageIsAppliedStillClearsIt() = runTest(UnconfinedTestDispatcher()) {
+        val host = host { thread("here"); repeat(3) { thread("t$it", node = MACMINI) } }
+        host.isSilent = true
+        host.answer()
+        val page = host.pageFrames().single { it.getJSONObject("projectPage").optString("nodeId") == MACMINI }
+        val reset = JSONObject().put("type", "cards_reset").put("subId", host.subId()).put("reason", "thread_missing")
+            .put("machine", JSONObject().put("nodeId", MACMINI).put("name", "macmini"))
+        var other: Thread? = null
+        host.computer.onClock = {
+            if (other == null && Thread.currentThread().stackTrace.any { it.methodName == "upsertSerializedCards" }) {
+                other = host.computer.emitFromAnotherThread(reset).also { it.join(500) }
+            }
+        }
+        host.computer.emit(JSONObject().put("type", "cards_changed").put("subId", page.getString("subId")).put("cards", JSONArray(host.cards.getValue(MACMINI).values.toList())))
+        host.computer.emit(JSONObject().put("type", "card_page").put("subId", page.getString("subId")).put("pages", JSONArray().put(JSONObject().put("before", JSONObject.NULL))))
+        checkNotNull(other) { "the page was never applied" }.join(10_000)
+        host.computer.onClock = {}
+        advanceTimeBy(2_000)
+        assertTrue("${host.titles}", host.titles.none { it.startsWith("t") })
     }
 
     @Test

@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -297,7 +298,11 @@ class ThreadsViewModel(
                 refreshIndexPageScope()
             }
         }
-        if (listClient != null) scope.launch { listClient.projectsVersion.drop(1).collectLatest { reloadProjects() } }
+        if (listClient != null) {
+            // The first load below covers this version. One that came before the collector began is still a new one.
+            val first = listClient.projectsVersion.value
+            scope.launch { listClient.projectsVersion.dropWhile { it == first }.collectLatest { reloadProjects() } }
+        }
         scope.launch {
             coreClient.workspace
                 .map { snapshot ->

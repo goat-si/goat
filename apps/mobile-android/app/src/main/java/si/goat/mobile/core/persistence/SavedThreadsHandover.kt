@@ -31,6 +31,7 @@ internal class SavedThreadsHandover {
         if (left.isEmpty()) return live
         // A thread that was here once and leaves is gone.
         live.threads.forEach { left.remove(it.id) }
+        left.keys.removeAll(fill.goneThreadIds)
         val unpaired = cached?.hosts.orEmpty().map { it.id } - live.hosts.map { it.id }.toSet()
         if (live.hosts.isNotEmpty() && unpaired.isNotEmpty()) left.values.removeAll { it.environmentId in unpaired }
         if (left.isEmpty()) return live

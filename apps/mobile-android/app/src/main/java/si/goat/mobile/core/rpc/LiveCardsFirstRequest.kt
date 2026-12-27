@@ -245,7 +245,7 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
             HostScopedThreadId.format(owner, card.optNonNullString("id").trim())
         }
         synchronized(answers) { answers[environmentId]?.ids?.addAll(ids) }
-        rt.threadFill.noteSent(ids)
+        rt.threadFill.noteSent(environmentId, ids)
     }
 
     /**

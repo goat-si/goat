@@ -507,6 +507,7 @@ internal class HotShellColdStartCoordinator(
     val hotShellWorkspace: StateFlow<WorkspaceSnapshot?> = _hotShellWorkspace.asStateFlow()
 
     private val preloadStarted = AtomicBoolean(false)
+    private val preloaded = Job()
     private val liveSuperseded = AtomicBoolean(false)
     private val stateLock = Any()
     private var collectorJob: Job? = null
@@ -528,9 +529,13 @@ internal class HotShellColdStartCoordinator(
     fun preloadAsync(scope: CoroutineScope, dispatcher: CoroutineDispatcher = Dispatchers.IO) {
         if (!preloadStarted.compareAndSet(false, true)) return
         scope.launch(dispatcher) {
-            val loaded = store.loadSync()?.toColdWorkspaceSnapshot(clockMs()) ?: return@launch
-            if (!liveSuperseded.get()) {
-                _hotShellWorkspace.value = loaded
+            try {
+                val loaded = store.loadSync()?.toColdWorkspaceSnapshot(clockMs()) ?: return@launch
+                if (!liveSuperseded.get()) {
+                    _hotShellWorkspace.value = loaded
+                }
+            } finally {
+                preloaded.complete()
             }
         }
     }
@@ -547,6 +552,8 @@ internal class HotShellColdStartCoordinator(
         synchronized(stateLock) {
             collectorJob?.cancel()
             collectorJob = scope.launch(dispatcher) {
+                // Before the saved list is read, the live one can be a part of it, and must not take its place.
+                if (preloadStarted.get()) preloaded.join()
                 shown().collect { ws ->
                     onLiveWorkspaceSnapshot(ws, scope, dispatcher)
                 }

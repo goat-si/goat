@@ -66,6 +66,15 @@ internal class Beta26Computer private constructor(val bridge: FakeNativeClientBr
     fun refuse(method: String, code: String? = null) { refused[method] = code }
     fun accept(method: String) { refused -= method }
 
+    /** Runs whenever the app asks for the time, which lets a test stop it in the middle of a step. */
+    @Volatile var onClock: () -> Unit = {}
+
+    /** A frame on a thread of its own, as frames of a second socket come. */
+    fun emitFromAnotherThread(frame: JSONObject, env: String = ENV): Thread {
+        val socket = sockets.getValue(env)
+        return kotlin.concurrent.thread { bridge.emitInboundFrame(env, socket, frame.toString()) }
+    }
+
     fun emit(frame: JSONObject, env: String = ENV) {
         bridge.emitInboundFrame(env, sockets.getValue(env), frame.toString())
         scope.runCurrent()
@@ -199,7 +208,7 @@ internal class Beta26Computer private constructor(val bridge: FakeNativeClientBr
                 JSONArray().put(paired(ENV, "Mac Studio", "node-$ENV")).apply { if (pairsMacmini) put(paired(MINI, "macmini", REMOTE)) }.toString(),
             )
             pc.client = LiveGoatCoreClient(
-                PenChannel.DEV, pc.bridge, store, UnconfinedTestDispatcher(scope.testScheduler), clockMs = { NOW_MS + scope.testScheduler.currentTime },
+                PenChannel.DEV, pc.bridge, store, UnconfinedTestDispatcher(scope.testScheduler), clockMs = { pc.onClock(); NOW_MS + scope.testScheduler.currentTime },
                 penHttpExecute = { request, bytes ->
                     val body = bytes?.toString(Charsets.UTF_8)?.takeIf { it.isNotBlank() }?.let(::JSONObject)
                     val path = request.optString("path")
