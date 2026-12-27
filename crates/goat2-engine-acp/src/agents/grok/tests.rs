@@ -137,7 +137,7 @@ fn stored_key_fills_only_an_empty_environment() {
     assert_eq!(command.program, PathBuf::from("/opt/grok"));
     assert_eq!(
         command.args,
-        ["--permission-mode", "default", "agent", "stdio"]
+        ["--permission-mode", "acceptEdits", "agent", "stdio"]
     );
     assert!(
         command
@@ -470,6 +470,7 @@ fn custom_instance_without_target_binding_resolves_its_own_home_and_private_infe
 fn capabilities_advertise_proposed_plan_emission() {
     let caps = Grok::default().capabilities();
     assert!(caps.planning.emits_proposed_plan);
+    assert!(caps.approvals.approvals_can_originate_from_subagents);
 }
 
 #[test]

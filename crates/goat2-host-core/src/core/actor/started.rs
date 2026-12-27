@@ -139,8 +139,13 @@ impl Actor {
                         )
                     })
                 });
+                // So can the access mode, which an engine that fixes it at launch cannot follow.
+                let instance = &capabilities.provider_instance_id;
+                let mode_changed = !self.switches_of(handle.session.as_ref(), instance).1
+                    && self.wanted_modes() != capabilities.modes;
                 if self.memory_reset_pending
                     || bot_reset_fenced
+                    || mode_changed
                     || !capability_policy_current(&self.host, &self.id, capabilities.policy)
                 {
                     self.memory_reset_pending = false;
@@ -148,6 +153,7 @@ impl Actor {
                     drop(policy_fence);
                     handle.session.shutdown().await;
                     drop(permit);
+                    self.fail_pending_goal_control(Reason::NotAvailable, FENCE_CHANGED);
                     self.maybe_start();
                     return;
                 }
@@ -218,6 +224,7 @@ impl Actor {
                         pgen,
                         session,
                         cwd,
+                        modes: capabilities.modes,
                         engine_ref: handle.engine_ref.clone(),
                         driver: handle.engine_ref.driver.clone(),
                         usage_epoch,

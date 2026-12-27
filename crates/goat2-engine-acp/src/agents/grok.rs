@@ -82,12 +82,13 @@ pub fn grok_launch_runtime_mode(policy: &RuntimePolicy) -> RuntimeMode {
 }
 
 /// v1 `grokAcpSpawnArgs` (acpSupport.ts:125-144): argv overrides Grok's config so Supervised cannot
-/// inherit always-approve; Grok has no auto-accept-edits launch mode, which asks like Supervised.
+/// inherit always-approve.
 pub fn grok_spawn_args(mode: RuntimeMode) -> Vec<&'static str> {
     match mode {
         RuntimeMode::Auto => vec!["--permission-mode", "auto", "agent", "stdio"],
         RuntimeMode::FullAccess => vec!["agent", "--always-approve", "stdio"],
-        RuntimeMode::ApprovalRequired | RuntimeMode::AutoAcceptEdits | RuntimeMode::Unknown(_) => {
+        RuntimeMode::AutoAcceptEdits => vec!["--permission-mode", "acceptEdits", "agent", "stdio"],
+        RuntimeMode::ApprovalRequired | RuntimeMode::Unknown(_) => {
             vec!["--permission-mode", "default", "agent", "stdio"]
         }
     }
@@ -345,6 +346,7 @@ impl AcpFlavor for Grok {
         c.threads.can_fork_from_turn = false;
         c.planning.emits_proposed_plan = true;
         c.tools.supports_mcp_tools = true;
+        c.approvals.approvals_can_originate_from_subagents = true;
         c.checkpointing.provider_can_read_conversation_snapshot = true;
         c.subagents.supports_subagents = true;
         c.subagents.exposes_subagent_thread_ids = true;
@@ -353,7 +355,8 @@ impl AcpFlavor for Grok {
     }
     /// v1 `buildGrokAcpSpawnInput` (acpSupport.ts:146-162) and `resolveSessionLaunch`
     /// (adapter.ts:400-416), extended with dual isolated `GROK_HOME` slot pinning and zero-collision
-    /// `OCX_*` / `OPENCODEX_*` env scrubbing.
+    /// `OCX_*` / `OPENCODEX_*` env scrubbing. Each additional workspace folder goes before the subcommand, as
+    /// Grok's other global options do.
     fn launch(&self, spec: &SessionSpec) -> Result<LaunchCommand, EngineError> {
         let mode = grok_launch_runtime_mode(&RuntimePolicy {
             runtime_mode: spec.engine.runtime_mode.clone(),
@@ -363,8 +366,12 @@ impl AcpFlavor for Grok {
         let instance_id = self.instance_id_for_spec(spec);
         let slot_cfg = self.effective_slot_config(instance_id);
         let program = self.effective_program(&slot_cfg);
-        let mut command = LaunchCommand::new(program, grok_spawn_args(mode))
-            .env(GROK_OAUTH2_REFERRER_ENV, GOAT_OAUTH_REFERRER);
+        let folders = spec.engine.additional_workspace_roots.iter().flatten();
+        let args = folders
+            .flat_map(|folder| ["--add-dir", folder.as_str()])
+            .chain(grok_spawn_args(mode));
+        let mut command =
+            LaunchCommand::new(program, args).env(GROK_OAUTH2_REFERRER_ENV, GOAT_OAUTH_REFERRER);
         command.env_remove.extend(
             goat2_engine_api::process::unrelated_provider_auth_env_keys(&[
                 "XAI_API_KEY",

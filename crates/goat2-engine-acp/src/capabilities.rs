@@ -111,10 +111,12 @@ pub fn negotiated_capabilities(
     base: &ProviderCapabilities,
     init: &InitializeInfo,
     can_switch_model: bool,
+    can_switch_mode: bool,
     steers_with_prompt: bool,
 ) -> ProviderCapabilities {
     let mut caps = base.clone();
     caps.sessions.supports_model_switch_in_session = can_switch_model;
+    caps.sessions.supports_runtime_mode_switch_in_session |= can_switch_mode;
     caps.threads.can_read_thread_snapshot = init.load_session;
     // Native fork is backed by session/fork (src/engine/fork.rs) only when the agent advertises
     // it and can reopen the forked session; a fork from a turn also needs an agent that forks at
@@ -181,8 +183,9 @@ mod tests {
             session_fork: true,
             ..InitializeInfo::default()
         };
-        let caps = negotiated_capabilities(&base, &init, true, true);
+        let caps = negotiated_capabilities(&base, &init, true, true, true);
         assert!(caps.sessions.supports_model_switch_in_session);
+        assert!(caps.sessions.supports_runtime_mode_switch_in_session);
         assert!(caps.threads.can_read_thread_snapshot);
         assert!(
             caps.threads.can_fork_thread,
@@ -194,7 +197,7 @@ mod tests {
             ..InitializeInfo::default()
         };
         assert!(
-            !negotiated_capabilities(&base, &unreopenable, true, true)
+            !negotiated_capabilities(&base, &unreopenable, true, false, true)
                 .threads
                 .can_fork_thread,
             "a fork without session/load or resume cannot be resumed, so portable fork runs"

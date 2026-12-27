@@ -69,7 +69,7 @@ fn grok_resumes_the_session_with_the_thread_runtime_mode() {
         ),
         (
             RuntimeMode::AutoAcceptEdits,
-            vec!["--permission-mode", "default"],
+            vec!["--permission-mode", "acceptEdits"],
         ),
     ] {
         let launch = grok()

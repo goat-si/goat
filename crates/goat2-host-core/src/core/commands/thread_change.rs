@@ -6,7 +6,7 @@ use goat2_host_kit::archive_teardown::DEFAULT_ARCHIVE_TEARDOWN_STEP_TIMEOUT as S
 pub(crate) use goat2_host_ports::core::driver_names::driver_display_name;
 
 /// Why a chat with additional workspace folders cannot run on a provider.
-pub(crate) const ADDITIONAL_FOLDERS_UNSUPPORTED: &str = "Additional workspace folders require Codex, Claude, Antigravity or an ACP agent that supports them";
+pub(crate) const ADDITIONAL_FOLDERS_UNSUPPORTED: &str = "Additional workspace folders require Codex, Claude, Antigravity, Grok, Muse, OpenCode or an ACP agent that supports them";
 
 /// Whether sessions of `driver` can work in a chat's additional workspace folders. Which ACP registry
 /// agents can is only known once one runs, so its session start refuses the others
@@ -14,7 +14,7 @@ pub(crate) const ADDITIONAL_FOLDERS_UNSUPPORTED: &str = "Additional workspace fo
 pub(crate) fn takes_additional_workspace_roots(driver: &str) -> bool {
     matches!(
         driver,
-        "codex" | "claudeAgent" | "antigravity" | "acpRegistry"
+        "codex" | "claudeAgent" | "antigravity" | "acpRegistry" | "grok" | "muse" | "opencode"
     )
 }
 

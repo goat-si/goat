@@ -744,6 +744,7 @@ impl Actor {
                     self.host
                         .running_items_end(&self.id, &self.outlived_items());
                 }
+                self.note_modes(&settings);
                 self.forget_settled_turn();
                 self.turn_runs.push_back((turn_id.clone(), run_id.clone()));
                 if let Some((_, brief)) = brief {
