@@ -2,8 +2,6 @@
 // Shared across Web and Mobile without React, DOM, or Effect dependencies.
 import type {
   CatalogFreshness,
-  ProviderAuthSource,
-  ProviderCapabilityManifest,
   ProviderLoginState,
   ServerProviderEntry,
   ServerProviderModel,
@@ -48,15 +46,6 @@ export function resolveProviderLoginState(entry: Pick<ServerProviderEntry, "prob
   }
   if (probe.status === "error") return "error";
   return "logged_out";
-}
-
-export function resolveProviderAuthSource(entry: Pick<ServerProviderEntry, "probe" | "capabilityManifest">): ProviderAuthSource | undefined {
-  if (entry.capabilityManifest?.authSource !== undefined) return entry.capabilityManifest.authSource;
-  if (entry.probe.auth.source !== undefined) return entry.probe.auth.source;
-  const login = resolveProviderLoginState(entry);
-  if (login === "api_key") return "byok_api_key";
-  if (login === "signed_in") return "subscription_oauth";
-  return undefined;
 }
 
 export function resolveCatalogFreshness(entry: Pick<ServerProviderEntry, "probe" | "capabilityManifest">): CatalogFreshness {
@@ -134,60 +123,3 @@ export function summarizeModelCapabilities(model: Pick<ServerProviderModel, "cap
   };
 }
 
-export function summarizeProviderManifest(entry: ServerProviderEntry): ProviderCapabilityManifest {
-  if (entry.capabilityManifest !== undefined) return entry.capabilityManifest;
-  const loginState = resolveProviderLoginState(entry);
-  const authSource = resolveProviderAuthSource(entry);
-  const catalogFreshness = resolveCatalogFreshness(entry);
-  let maxContextWindowTokens: number | undefined;
-  let supportsImageInput = false;
-  let supportsVideoInput = false;
-  let supportsAudioInput = false;
-  let supportsPdfInput = false;
-  let supportsImageGeneration = false;
-  let supportsVideoGeneration = false;
-  let supportsWebSearch = false;
-  for (const model of entry.probe.models) {
-    const summary = summarizeModelCapabilities(model);
-    if (summary.hasImage) supportsImageInput = true;
-    if (summary.hasVideo) supportsVideoInput = true;
-    if (summary.hasAudio) supportsAudioInput = true;
-    if (summary.hasPdf) supportsPdfInput = true;
-    if (summary.hasWebSearch) supportsWebSearch = true;
-    if (model.capabilities?.outputModalities?.imageGen === true) supportsImageGeneration = true;
-    if (model.capabilities?.outputModalities?.videoGen === true) supportsVideoGeneration = true;
-    const ctx = model.capabilities?.contextWindowTokens;
-    if (typeof ctx === "number" && ctx > (maxContextWindowTokens ?? 0)) {
-      maxContextWindowTokens = ctx;
-    }
-  }
-  return {
-    loginState,
-    ...(authSource !== undefined ? { authSource } : {}),
-    ...(entry.probe.auth.planTier !== undefined ? { planTier: entry.probe.auth.planTier } : {}),
-    planRequired: entry.probe.auth.planRequired === true,
-    catalogFreshness,
-    supportsPlanMode: entry.planMode?.supported === true,
-    supportsNativeCodeMode:
-      entry.driver === "codex" ||
-      entry.driver === "opencode" ||
-      entry.driver === "opencode2" ||
-      entry.driver === "pi",
-    supportsMcpTools: entry.capabilities.tools.supportsMcpTools === true,
-    supportsSubagents: entry.capabilities.subagents.supportsSubagents === true,
-    supportsModelSwitchInSession: entry.capabilities.sessions.supportsModelSwitchInSession === true,
-    supportsRuntimeModeSwitchInSession: entry.capabilities.sessions.supportsRuntimeModeSwitchInSession === true,
-    supportsNativeResume: entry.capabilities.turns.supportsNativeResume === true,
-    supportsActiveSteering: entry.capabilities.turns.supportsActiveSteering === true,
-    supportsFork: entry.capabilities.threads.canForkThread === true,
-    supportsImageInput,
-    supportsAudioInput,
-    supportsVideoInput,
-    supportsPdfInput,
-    supportsImageGeneration,
-    supportsVideoGeneration,
-    supportsWebSearch,
-    ...(maxContextWindowTokens !== undefined ? { maxContextWindowTokens } : {}),
-    supportedRuntimeModes: ["approval-required", "auto-accept-edits", "auto", "full-access"],
-  };
-}

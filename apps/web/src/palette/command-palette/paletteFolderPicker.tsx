@@ -175,4 +175,3 @@ export function createPaletteFolderPicker(ctx: PaletteFolderPickerInput) {
   return { handleOpenProjectFromFileManager };
 }
 
-export type PaletteFolderPickerBag = ReturnType<typeof createPaletteFolderPicker>;

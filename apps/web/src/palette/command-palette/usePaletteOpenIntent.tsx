@@ -96,4 +96,3 @@ export function usePaletteOpenIntent(ctx: PaletteOpenIntentInput) {
   return {};
 }
 
-export type PaletteOpenIntentBag = ReturnType<typeof usePaletteOpenIntent>;

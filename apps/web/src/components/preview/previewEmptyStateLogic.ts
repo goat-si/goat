@@ -1,4 +1,4 @@
-import type { PreviewSessionSnapshot, ProjectScript } from "@goat2/contracts";
+import type { PreviewSessionSnapshot } from "@goat2/contracts";
 
 export function previewNavigationStatus(
   snapshot: PreviewSessionSnapshot | null,
@@ -9,8 +9,3 @@ export function previewNavigationStatus(
   return snapshot?.navStatus ?? { _tag: "Idle" };
 }
 
-export function getConfiguredPreviewUrls(
-  scripts: ReadonlyArray<ProjectScript> | undefined,
-): ReadonlyArray<string> {
-  return scripts?.flatMap((script) => (script.previewUrl ? [script.previewUrl] : [])) ?? [];
-}

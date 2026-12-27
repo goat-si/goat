@@ -1,63 +1,10 @@
-import type { DevicePlatform, PreviewViewportSetting } from "@goat2/contracts";
-
-import type { BrowserSurfaceContentPresentation } from "~/browser/browserSurfaceStore";
-import {
-  resolveFittedBrowserViewport,
-  type BrowserViewportResizeDirection,
-} from "~/browser/browserViewportLayout";
 import type { PreviewMiniPlayerPosition, PreviewMiniPlayerSize } from "~/previewMiniPlayerStore";
 
-import type { DeviceScreenSize } from "~/device/stream.ts";
-
 export const PREVIEW_MINI_PLAYER_EDGE_GAP = 12;
-export const PREVIEW_MINI_PLAYER_CORNER_RADIUS = 12;
-// The mini-player shell straddles this webview at 47 and 49: above --z-sheet, under dialogs (50).
-export const PREVIEW_MINI_PLAYER_WEBVIEW_Z_INDEX = 48;
 const PREVIEW_MINI_PLAYER_DEFAULT_BOX = { width: 320, height: 320 } as const;
 const PREVIEW_MINI_PLAYER_MIN_SIZE = { width: 240, height: 150 } as const;
 
 export interface PreviewMiniPlayerFrame extends PreviewMiniPlayerPosition, PreviewMiniPlayerSize {}
-
-export function resolvePreviewMiniPlayerSourceSize(
-  viewport: PreviewViewportSetting,
-  fittedSourceContent: BrowserSurfaceContentPresentation | null,
-  zoomFactor: number,
-): PreviewMiniPlayerSize {
-  const normalizedZoomFactor = Number.isFinite(zoomFactor) && zoomFactor > 0 ? zoomFactor : 1;
-  const fitted = resolveFittedBrowserViewport(viewport, fittedSourceContent, normalizedZoomFactor);
-  return {
-    width: fitted.width * normalizedZoomFactor,
-    height: fitted.height * normalizedZoomFactor,
-  };
-}
-
-export function resolveDeviceMiniPlayerSourceSize(
-  platform: DevicePlatform,
-  screen: DeviceScreenSize | null,
-): PreviewMiniPlayerSize {
-  if (!screen) {
-    const width = 1_000;
-    return { width, height: width / (platform === "ios" ? 9 / 19.5 : 9 / 20) };
-  }
-  const landscape =
-    screen.orientation === "landscape_left" || screen.orientation === "landscape_right";
-  const long = Math.max(screen.width, screen.height);
-  const short = Math.min(screen.width, screen.height);
-  return landscape ? { width: long, height: short } : { width: short, height: long };
-}
-
-/** Android frames include black corner wedges; clip at a matching radius. iOS streams rectangles and
- * retains the frame radius. */
-export function resolveDeviceMiniPlayerCornerRadius(
-  platform: DevicePlatform,
-  player: PreviewMiniPlayerSize,
-): number {
-  if (platform !== "android") return PREVIEW_MINI_PLAYER_CORNER_RADIUS;
-  return Math.max(
-    PREVIEW_MINI_PLAYER_CORNER_RADIUS,
-    Math.round(Math.min(player.width, player.height) * 0.14),
-  );
-}
 
 interface HorizontalSpan {
   readonly left: number;
@@ -261,67 +208,3 @@ export function resolvePreviewMiniPlayerFrame(input: {
   return { ...clampPreviewMiniPlayerPosition(anchored, container, size, obstacles), ...size };
 }
 
-export function resizePreviewMiniPlayer(input: {
-  readonly start: PreviewMiniPlayerFrame;
-  readonly direction: BrowserViewportResizeDirection;
-  readonly delta: PreviewMiniPlayerPosition;
-  readonly source: PreviewMiniPlayerSize;
-  readonly container: PreviewMiniPlayerSize;
-  readonly obstacles?: PreviewMiniPlayerObstacles;
-}): PreviewMiniPlayerFrame {
-  const {
-    start,
-    direction,
-    delta,
-    source,
-    container,
-    obstacles = NO_PREVIEW_MINI_PLAYER_OBSTACLES,
-  } = input;
-  const east = direction.includes("east");
-  const west = direction.includes("west");
-  const north = direction.includes("north");
-  const south = direction.includes("south");
-  const right = start.x + start.width;
-  const bottom = start.y + start.height;
-  const span = spanOf(start.x, start.width);
-  const floor = floorFor(span, container, obstacles);
-  const ceiling = ceilingFor(span, obstacles);
-  const max = {
-    width: west
-      ? right - PREVIEW_MINI_PLAYER_EDGE_GAP
-      : east
-        ? container.width - PREVIEW_MINI_PLAYER_EDGE_GAP - start.x
-        : container.width - PREVIEW_MINI_PLAYER_EDGE_GAP * 2,
-    height: north
-      ? bottom - ceiling - PREVIEW_MINI_PLAYER_EDGE_GAP
-      : south
-        ? floor - PREVIEW_MINI_PLAYER_EDGE_GAP - start.y
-        : floor - ceiling - PREVIEW_MINI_PLAYER_EDGE_GAP * 2,
-  };
-  const desiredWidth = start.width + (east ? delta.x : west ? -delta.x : 0);
-  const desiredHeight = start.height + (south ? delta.y : north ? -delta.y : 0);
-  const horizontal = east || west;
-  const vertical = north || south;
-  const aspectRatio = source.width / source.height;
-  // Project onto the aspect-ratio diagonal; dominant-axis switching jumps when axes move in opposite
-  // directions.
-  const desired =
-    horizontal && vertical
-      ? (desiredWidth + desiredHeight / aspectRatio) / (1 + 1 / aspectRatio ** 2)
-      : horizontal
-        ? desiredWidth
-        : desiredHeight * aspectRatio;
-  const size = fitPreviewMiniPlayerWidth(
-    desired,
-    source,
-    max,
-    Math.min(start.width, minimumPreviewMiniPlayerWidth(source)),
-  );
-  const position = clampPreviewMiniPlayerPosition(
-    { x: west ? right - size.width : start.x, y: north ? bottom - size.height : start.y },
-    container,
-    size,
-    obstacles,
-  );
-  return { ...position, ...size };
-}

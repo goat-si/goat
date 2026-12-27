@@ -187,14 +187,6 @@ export function ChevronDownIcon({ className = "size-3.5" }: IconProps) {
   );
 }
 
-export function ArrowUpIcon({ className = "size-3.5" }: IconProps) {
-  return (
-    <svg {...svgProps(className)}>
-      <path d="M8 13V3.5M4 7.25 8 3.25l4 4" />
-    </svg>
-  );
-}
-
 /** Official Google Gemini 4-point star brand mark (unique `useId` gradient per render). */
 export function GeminiBrandIcon({ size = 14, className }: { readonly size?: number; readonly className?: string | undefined }) {
   const gradId = `gemini-star-${useId().replace(/[^A-Za-z0-9_-]/g, "")}`;

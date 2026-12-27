@@ -23,7 +23,6 @@ import type {
 } from "./imageCompression.worker";
 
 const MAX_DIMENSION = IMAGE_ATTACHMENT_MAX_EDGE;
-export const MAX_STASH_IMAGE_DATA_URL_CHARS = 1_300_000;
 /** Bound source decoding: enormous ImageBitmaps can OOM the tab before resizing. */
 export const MAX_COMPRESSIBLE_SOURCE_BYTES = 50 * 1024 * 1024;
 const MAX_HEIC_DECODE_PIXELS = 64_000_000;
@@ -32,19 +31,7 @@ const FALLBACK_SCALE_STEPS = [0.75, 0.55] as const;
 const HEIC_IMAGE_MIME_TYPE = /^image\/hei(?:c|f)$/i;
 const HEIC_IMAGE_EXTENSION = /\.(?:heic|heif)$/i;
 
-export interface CompressedStashImage {
-  imageSize?: ImageSize;
-  dataUrl: string;
-  mimeType: string;
-  sizeBytes: number;
-  recompressed: boolean;
-}
-
 export type ImageCompressionFailureReason = "too-large" | "unreadable";
-
-export type CompressStashImageResult =
-  | { ok: true; image: CompressedStashImage }
-  | { ok: false; reason: ImageCompressionFailureReason };
 
 export type CompressImageFileResult =
   | { ok: true; file: File; recompressed: boolean; imageSize?: ImageSize }
@@ -176,16 +163,6 @@ function dataUrlLength(blob: Blob): number {
   );
 }
 
-export function dataUrlToFile(dataUrl: string, name: string, mimeType: string): File {
-  const payload = dataUrl.slice(dataUrl.indexOf(",") + 1);
-  const binary = atob(payload);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return new File([bytes], name, { type: mimeType });
-}
-
 function fileNameForMimeType(name: string, mimeType: string): string {
   const extension = mimeType === "image/webp" ? ".webp" : ".jpg";
   const dotIndex = name.lastIndexOf(".");
@@ -296,30 +273,10 @@ function cacheComposerImageThumbnail(
   return thumbnail;
 }
 
-/** `undefined` until the thumbnail settles, so a tile can paint a known thumbnail immediately. */
-export function readComposerImageThumbnail(file: File): string | null | undefined {
-  return settledComposerThumbnails.get(file);
-}
-
 export function createComposerImageThumbnail(file: File): Promise<string | null> {
   return (
     composerThumbnails.get(file) ??
     cacheComposerImageThumbnail(file, renderComposerImageThumbnail(file))
-  );
-}
-
-/**
- * Pasted images are re-encoded after their placeholder already shows the source's thumbnail.
- * Reusing it keeps the tile from flashing back to its fallback while the new file is decoded.
- */
-export function inheritComposerImageThumbnail(source: File, target: File): void {
-  const sourceThumbnail = composerThumbnails.get(source);
-  if (source === target || !sourceThumbnail || composerThumbnails.has(target)) return;
-  const settled = settledComposerThumbnails.get(source);
-  if (settled) settledComposerThumbnails.set(target, settled);
-  cacheComposerImageThumbnail(
-    target,
-    sourceThumbnail.then((src) => src ?? renderComposerImageThumbnail(target)),
   );
 }
 
@@ -439,41 +396,6 @@ async function reencodeWithinBudget(
     return { ok: false, reason: encodeFailed ? "unreadable" : "too-large" };
   } finally {
     bitmap.close();
-  }
-}
-
-export async function compressImageForStash(
-  file: File,
-  budgetChars: number = MAX_STASH_IMAGE_DATA_URL_CHARS,
-): Promise<CompressStashImageResult> {
-  try {
-    if (dataUrlLength(file) <= budgetChars) {
-      return {
-        ok: true,
-        image: {
-          dataUrl: await readFileAsDataUrl(file),
-          mimeType: file.type,
-          sizeBytes: file.size,
-          recompressed: false,
-        },
-      };
-    }
-    const reencoded = await reencodeWithinBudget(file, budgetChars);
-    if (!reencoded.ok) {
-      return reencoded;
-    }
-    return {
-      ok: true,
-      image: {
-        dataUrl: await readFileAsDataUrl(reencoded.blob),
-        mimeType: reencoded.mimeType,
-        sizeBytes: reencoded.blob.size,
-        recompressed: true,
-        imageSize: reencoded.imageSize,
-      },
-    };
-  } catch {
-    return { ok: false, reason: "unreadable" };
   }
 }
 

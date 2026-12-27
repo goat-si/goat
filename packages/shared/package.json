@@ -27,37 +27,13 @@
       "types": "./src/memoryGenerationCapabilities.ts",
       "import": "./src/memoryGenerationCapabilities.ts"
     },
-    "./sshRuntimeProtocolComparison": {
-      "types": "./src/sshRuntimeProtocolComparison.ts",
-      "import": "./src/sshRuntimeProtocolComparison.ts"
-    },
-    "./socketFrameParts": {
-      "types": "./src/socketFrameParts.ts",
-      "import": "./src/socketFrameParts.ts"
-    },
-    "./stallAwareQuiet": {
-      "types": "./src/stallAwareQuiet.ts",
-      "import": "./src/stallAwareQuiet.ts"
-    },
-    "./goatBotPreviewText": {
-      "types": "./src/goatBotPreviewText.ts",
-      "import": "./src/goatBotPreviewText.ts"
-    },
     "./goatBotNames": {
       "types": "./src/goatBotNames.ts",
       "import": "./src/goatBotNames.ts"
     },
-    "./opencodexCompat": {
-      "types": "./src/opencodexCompat.ts",
-      "import": "./src/opencodexCompat.ts"
-    },
     "./channelEvidence": {
       "types": "./src/channelEvidence.ts",
       "import": "./src/channelEvidence.ts"
-    },
-    "./sshFailure": {
-      "types": "./src/sshFailure.ts",
-      "import": "./src/sshFailure.ts"
     },
     "./changedFileKind": {
       "types": "./src/changedFileKind.ts",
@@ -71,10 +47,6 @@
       "types": "./src/mobilePairingLink.ts",
       "import": "./src/mobilePairingLink.ts"
     },
-    "./sshRuntimeProtocol": {
-      "types": "./src/sshRuntimeProtocol.ts",
-      "import": "./src/sshRuntimeProtocol.ts"
-    },
     "./authScopeOptions": {
       "types": "./src/authScopeOptions.ts",
       "import": "./src/authScopeOptions.ts"
@@ -82,10 +54,6 @@
     "./standingInstructions": {
       "types": "./src/standingInstructions.ts",
       "import": "./src/standingInstructions.ts"
-    },
-    "./orchestrationV2ThreadError": {
-      "types": "./src/orchestrationV2ThreadError.ts",
-      "import": "./src/orchestrationV2ThreadError.ts"
     },
     "./delimitedPreview": {
       "types": "./src/delimitedPreview.ts",
@@ -115,17 +83,9 @@
       "types": "./src/model.ts",
       "import": "./src/model.ts"
     },
-    "./advertisedEndpoint": {
-      "types": "./src/advertisedEndpoint.ts",
-      "import": "./src/advertisedEndpoint.ts"
-    },
     "./git": {
       "types": "./src/git.ts",
       "import": "./src/git.ts"
-    },
-    "./httpObservability": {
-      "types": "./src/httpObservability.ts",
-      "import": "./src/httpObservability.ts"
     },
     "./semver": {
       "types": "./src/semver.ts",
@@ -191,10 +151,6 @@
       "types": "./src/orchestrationTiming.ts",
       "import": "./src/orchestrationTiming.ts"
     },
-    "./remote": {
-      "types": "./src/remote.ts",
-      "import": "./src/remote.ts"
-    },
     "./relaySigning": {
       "types": "./src/relaySigning.ts",
       "import": "./src/relaySigning.ts"
@@ -207,26 +163,6 @@
       "types": "./src/dpopCommon.ts",
       "import": "./src/dpopCommon.ts"
     },
-    "./telemetryId": {
-      "types": "./src/telemetryId.ts",
-      "import": "./src/telemetryId.ts"
-    },
-    "./relayAuth": {
-      "types": "./src/relayAuth.ts",
-      "import": "./src/relayAuth.ts"
-    },
-    "./relayUrl": {
-      "types": "./src/relayUrl.ts",
-      "import": "./src/relayUrl.ts"
-    },
-    "./relayJwt": {
-      "types": "./src/relayJwt.ts",
-      "import": "./src/relayJwt.ts"
-    },
-    "./oauthScope": {
-      "types": "./src/oauthScope.ts",
-      "import": "./src/oauthScope.ts"
-    },
     "./searchRanking": {
       "types": "./src/searchRanking.ts",
       "import": "./src/searchRanking.ts"
@@ -238,10 +174,6 @@
     "./qrApproval": {
       "types": "./src/qrApproval.ts",
       "import": "./src/qrApproval.ts"
-    },
-    "./connectAuth": {
-      "types": "./src/connectAuth.ts",
-      "import": "./src/connectAuth.ts"
     },
     "./goatConnect": {
       "types": "./src/goatConnect.ts",
@@ -311,10 +243,6 @@
     "./terminalLabels": {
       "types": "./src/terminalLabels.ts",
       "import": "./src/terminalLabels.ts"
-    },
-    "./relayTracing": {
-      "types": "./src/relayTracing.ts",
-      "import": "./src/relayTracing.ts"
     },
     "./preview": {
       "types": "./src/preview.ts",
@@ -427,10 +355,6 @@
     "./goatMcpToolPresentation": {
       "types": "./src/goatMcpToolPresentation.ts",
       "import": "./src/goatMcpToolPresentation.ts"
-    },
-    "./Array": {
-      "types": "./src/Array.ts",
-      "import": "./src/Array.ts"
     },
     "./orchestrationV2PendingBackgroundWork": {
       "types": "./src/orchestrationV2PendingBackgroundWork.ts",

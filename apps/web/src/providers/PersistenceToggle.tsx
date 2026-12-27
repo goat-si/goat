@@ -1,6 +1,3 @@
-import { HintTooltip } from "../HintTooltip.tsx";
-import { useWebT } from "../i18n/index.ts";
-import { isMacPlatform } from "../ui-state/shortcuts.ts";
 
 export type PersistenceChoice = {
   readonly enabled: boolean;
@@ -18,21 +15,3 @@ export function PersistenceIcon({ paused = false }: { paused?: boolean }) {
   );
 }
 
-export function PersistenceToggle({ choice, panel = false }: { choice: PersistenceChoice; panel?: boolean }) {
-  const t = useWebT();
-  if (!choice.supported) return null;
-  const label = t("thread.persistence.mode");
-  const description = t("thread.persistence.hint");
-  const mac = typeof navigator !== "undefined" && isMacPlatform(navigator.platform);
-  const shortcut = mac ? "⌘⌥P" : "Ctrl+Alt+P";
-  return (
-    <HintTooltip label={`${label} · ${shortcut}. ${description}`} describe>
-      <button type="button" data-persistence-toggle={panel ? "panel" : "composer"}
-        aria-label={label} aria-pressed={choice.enabled} aria-keyshortcuts={mac ? "Meta+Alt+P" : "Control+Alt+P"}
-        disabled={choice.disabled} onClick={choice.toggle}>
-        <PersistenceIcon />
-        {panel && <><span>{label}</span><span>{choice.enabled ? t("thread.persistence.on") : t("thread.persistence.off")}</span></>}
-      </button>
-    </HintTooltip>
-  );
-}

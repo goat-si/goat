@@ -11,8 +11,6 @@ import type { Cookie } from "./pageSecrets.ts";
 
 /** Values (and forms) of 3 characters or more are tracked for Tier 1 sensitive fields and filledSecrets. */
 export const COVERAGE_MIN_VALUE = 3;
-/** Reference length for long-form cookie tokens (matches prior DeliverySession constant). */
-export const COVERAGE_MIN_COOKIE_VALUE = 12;
 
 const HIGH_ENTROPY_SINGLE_CLASS_BITS = 3.5;
 const LOW_ENTROPY_COVERAGE_TOKENS: ReadonlySet<string> = new Set(["on", "off", "true", "false", "yes", "no"]);

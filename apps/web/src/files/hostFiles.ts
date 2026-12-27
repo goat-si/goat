@@ -264,17 +264,3 @@ export async function searchWorkspaceContents(
   return found as unknown as ProjectSearchContentsResult;
 }
 
-/** A host URL for a workspace file (images, PDF, media, large-file pages), relative to the host's origin. */
-export async function workspaceAssetUrl(
-  cwd: string,
-  relativePath: string,
-  scope?: WorkspaceFileScope,
-): Promise<{
-  readonly relativeUrl: string;
-  readonly expiresAt: number;
-}> {
-  const answer = await connected().workspaceAssetUrl(cwd, relativePath, scope);
-  const url = answer.ok ? answer.value?.assetUrl : undefined;
-  if (!url) throw new Error(answer.error?.message ?? webT("files.showFileFailed"));
-  return url as { relativeUrl: string; expiresAt: number };
-}

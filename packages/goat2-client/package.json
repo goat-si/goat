@@ -260,17 +260,9 @@
       "types": "./src/shared/markdownFrontmatter.ts",
       "import": "./src/shared/markdownFrontmatter.ts"
     },
-    "./motion-tokens": {
-      "types": "./src/shared/motionTokens.ts",
-      "import": "./src/shared/motionTokens.ts"
-    },
     "./proposed-plan-text": {
       "types": "./src/shared/proposedPlanText.ts",
       "import": "./src/shared/proposedPlanText.ts"
-    },
-    "./relay-url": {
-      "types": "./src/shared/relayUrl.ts",
-      "import": "./src/shared/relayUrl.ts"
     },
     "./thread-sort": {
       "types": "./src/shared/threadSort.ts",
@@ -440,10 +432,6 @@
       "types": "./src/shared/inlineSkills.ts",
       "import": "./src/shared/inlineSkills.ts"
     },
-    "./opencodex-compat": {
-      "types": "./src/shared/opencodexCompat.ts",
-      "import": "./src/shared/opencodexCompat.ts"
-    },
     "./thread-pull-requests": {
       "types": "./src/shared/threadPullRequests.ts",
       "import": "./src/shared/threadPullRequests.ts"
@@ -475,10 +463,6 @@
     "./scheduled-task-webhook": {
       "types": "./src/shared/scheduledTaskWebhook.ts",
       "import": "./src/shared/scheduledTaskWebhook.ts"
-    },
-    "./model-search": {
-      "types": "./src/shared/modelSearch.ts",
-      "import": "./src/shared/modelSearch.ts"
     },
     "./provider-instance-ids": {
       "types": "./src/shared/providerInstanceIds.ts",

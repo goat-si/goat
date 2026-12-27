@@ -14,7 +14,6 @@ import type {
   GitActionProgressEvent,
   HostFrame,
   InboxUnreadable,
-  LiveViewControlState,
   LogLine,
   MachineRef,
   Project,
@@ -26,7 +25,6 @@ import type {
   ThreadId,
   ThreadSearchResults,
   UsageLedgerSnapshot,
-  VcsListRefsResult,
 } from "@goat2/contracts-rs";
 import type { BackoffPolicy } from "./backoff.ts";
 import type { ComputerUseStateSnapshot } from "./computerUseState.ts";
@@ -95,8 +93,6 @@ export interface CommandOptions {
   readonly onGitActionProgress?: (event: GitActionProgressEvent) => void;
 }
 
-/** list_refs's answer: v1 VcsListRefsResult, or the host's command error. */
-export type ListRefsAnswer = { readonly ok: true; readonly value: VcsListRefsResult } | { readonly ok: false; readonly error: CommandError };
 /** search_threads's answer (P5-S): the host's ThreadSearchResults, or its command error. */
 export type SearchThreadsAnswer = { readonly ok: true; readonly value: ThreadSearchResults } | { readonly ok: false; readonly error: CommandError };
 /** Forward-compatible host appearance read/update answers (<dataDir>/settings/client.json). */
@@ -123,7 +119,6 @@ export interface AgentCursorFrameEvent {
   readonly machine?: MachineRef | undefined;
 }
 export type VcsAnswer = FrameOf<HostFrame, "vcs_commits" | "vcs_diff" | "vcs_patch" | "vcs_diff_file_contents" | "checkpoint_restore" | "checkpoint_redo" | "error">;
-export type LiveViewControlListener = (control: LiveViewControlState) => void;
 
 export interface CacheSnapshot extends Pick<HostState, "cards" | "bots"> {
   /** Last lines of recently shown threads, so a cold start draws them at once. */

@@ -1,8 +1,6 @@
 import {
-  DEFAULT_MODEL_BY_PROVIDER,
   defaultInstanceIdForDriver,
   resolveProjectProviderInstanceEnabled,
-  type ModelSelection,
   type ProjectId,
   type ProviderDriverKind,
   ProviderInstanceId,
@@ -18,12 +16,6 @@ import {
 } from "@goat2/client/runtime/state/providerInstanceDisplay";
 
 export { normalizeProviderAccentColor, shouldShowInstanceBadge };
-
-/** Placeholder for untargetable drafts. Never persist or dispatch it; disable send until replaced. */
-export const NO_PROVIDER_MODEL_SELECTION: ModelSelection = {
-  instanceId: ProviderInstanceId.make("goat2_no_provider"),
-  model: "",
-};
 
 export interface ProviderInstanceEntry {
   readonly instanceId: ProviderInstanceId;
@@ -42,42 +34,8 @@ export interface ProviderInstanceEntry {
   readonly models: ReadonlyArray<ServerProviderModel>;
 }
 
-export type ProviderCatalogAvailability = "loading" | "ready" | "unavailable" | "unconfigured";
-
 export function hasInstanceBadge(entries: ReadonlyArray<ProviderInstanceEntry>): boolean {
   return entries.some((entry) => shouldShowInstanceBadge(entry, entries));
-}
-
-/** Initial null config is still loading; treating it as empty would strand recoverable threads. */
-export function resolveProviderCatalogAvailability(input: {
-  readonly catalogLoaded: boolean;
-  readonly entries: ReadonlyArray<ProviderInstanceEntry>;
-  readonly selectedEntry: ProviderInstanceEntry | undefined;
-}): ProviderCatalogAvailability {
-  if (!input.catalogLoaded) return "loading";
-  if (input.selectedEntry !== undefined) return "ready";
-  return input.entries.length === 0 ? "unconfigured" : "unavailable";
-}
-
-/** Disabled instances may retain ready status until reconciliation. */
-function isProviderInstanceHealthy(entry: ProviderInstanceEntry): boolean {
-  return entry.enabled && entry.isAvailable && entry.status === "ready";
-}
-
-export function isProviderInstancePickerReady(entry: ProviderInstanceEntry): boolean {
-  if (isProviderInstanceHealthy(entry)) return true;
-  if (!entry.enabled || !entry.isAvailable) return false;
-  if (entry.snapshot.modelsRetained === true) return true;
-  return (
-    entry.status === "warning" &&
-    entry.installed &&
-    entry.snapshot.auth.status === "authenticated" &&
-    entry.models.length > 0
-  );
-}
-
-export function isProviderInstancePickerVisible(entry: ProviderInstanceEntry): boolean {
-  return entry.enabled;
 }
 
 export function deriveProviderInstanceEntries(
@@ -106,28 +64,6 @@ export function deriveProviderInstanceEntries(
       models: snapshot.models,
     } satisfies ProviderInstanceEntry;
   });
-}
-
-/** Instance ids repeat across environments; lookups must stay scoped. */
-export function deriveProviderEntriesByEnvironment(
-  providersByEnvironment: Iterable<
-    readonly [
-      string,
-      ReadonlyArray<ServerProvider>,
-      Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">?,
-    ]
-  >,
-): ReadonlyMap<string, ReadonlyMap<string, ProviderInstanceEntry>> {
-  const byEnvironment = new Map<string, ReadonlyMap<string, ProviderInstanceEntry>>();
-  for (const [environmentId, providers, settings] of providersByEnvironment) {
-    const derived = deriveProviderInstanceEntries(providers);
-    const entries = settings ? brandProviderInstanceEntries(derived, settings) : derived;
-    byEnvironment.set(
-      environmentId,
-      new Map(entries.map((entry) => [entry.instanceId as string, entry] as const)),
-    );
-  }
-  return byEnvironment;
 }
 
 // The snapshot includes instances enabled by any project; machine settings alone do not.
@@ -181,82 +117,3 @@ function applyProviderInstanceBranding(
   };
 }
 
-export function sortProviderInstanceEntries(
-  entries: ReadonlyArray<ProviderInstanceEntry>,
-): ReadonlyArray<ProviderInstanceEntry> {
-  const byKind = new Map<ProviderDriverKind, ProviderInstanceEntry[]>();
-  for (const entry of entries) {
-    const bucket = byKind.get(entry.driverKind);
-    if (bucket) {
-      bucket.push(entry);
-    } else {
-      byKind.set(entry.driverKind, [entry]);
-    }
-  }
-  const sorted: ProviderInstanceEntry[] = [];
-  for (const bucket of byKind.values()) {
-    const defaults = bucket.filter((entry) => entry.isDefault);
-    const customs = bucket.filter((entry) => !entry.isDefault);
-    sorted.push(...defaults, ...customs);
-  }
-  return sorted;
-}
-
-function getProviderInstanceEntry(
-  providers: ReadonlyArray<ServerProvider>,
-  instanceId: ProviderInstanceId,
-): ProviderInstanceEntry | undefined {
-  return deriveProviderInstanceEntries(providers).find((entry) => entry.instanceId === instanceId);
-}
-
-export function getDefaultProviderInstanceModel(
-  providers: ReadonlyArray<ServerProvider>,
-  instanceId: ProviderInstanceId,
-): string | undefined {
-  const entry = getProviderInstanceEntry(providers, instanceId);
-  if (!entry) return undefined;
-  return (
-    entry.models.find((model) => model.isDefault && !model.isCustom)?.slug ??
-    entry.models.find((model) => !model.isCustom)?.slug ??
-    entry.models[0]?.slug ??
-    DEFAULT_MODEL_BY_PROVIDER[entry.driverKind]
-  );
-}
-
-const isSelectableProviderInstanceEntry = (entry: ProviderInstanceEntry): boolean =>
-  entry.enabled && entry.isAvailable;
-
-export function resolveSelectableProviderInstanceEntry(
-  entries: ReadonlyArray<ProviderInstanceEntry>,
-  instanceId: ProviderInstanceId | undefined,
-): ProviderInstanceEntry | undefined {
-  if (instanceId !== undefined) {
-    const requested = entries.find((entry) => entry.instanceId === instanceId);
-    if (requested && isSelectableProviderInstanceEntry(requested)) {
-      return requested;
-    }
-  }
-  return (
-    entries.find(isProviderInstanceHealthy) ??
-    entries.find((entry) => isSelectableProviderInstanceEntry(entry) && entry.status !== "error")
-  );
-}
-
-export function resolveSelectableProviderInstance(
-  providers: ReadonlyArray<ServerProvider>,
-  instanceId: ProviderInstanceId | undefined,
-): ProviderInstanceId | undefined {
-  const entries = deriveProviderInstanceEntries(providers);
-  return resolveSelectableProviderInstanceEntry(entries, instanceId)?.instanceId;
-}
-
-export function resolveDefaultProviderModelSelection(
-  providers: ReadonlyArray<ServerProvider>,
-  selection: ModelSelection | null | undefined,
-): ModelSelection | null {
-  const instanceId = resolveSelectableProviderInstance(providers, selection?.instanceId);
-  if (instanceId === undefined) return null;
-  if (selection?.instanceId === instanceId) return selection;
-  const model = getDefaultProviderInstanceModel(providers, instanceId);
-  return model ? { instanceId, model } : null;
-}

@@ -315,4 +315,3 @@ export function createPaletteKeyboard(ctx: PaletteKeyboardInput) {
   return { executeItem, handleKeyDown };
 }
 
-export type PaletteKeyboardBag = ReturnType<typeof createPaletteKeyboard>;

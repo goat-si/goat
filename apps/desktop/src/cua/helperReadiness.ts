@@ -352,34 +352,4 @@ export function formatGrantReadLog(
   ].join(" ");
 }
 
-export type MacHelperArch = "arm64" | "x86_64" | "universal";
-export type MacHelperChannel = "dev" | "nightly" | "stable";
 
-export interface MacHelperBuildPlan {
-  readonly channel: MacHelperChannel;
-  readonly arch: MacHelperArch;
-  readonly identity?: string;
-  readonly adHoc?: boolean;
-}
-
-/**
- * Builds deterministic CLI arguments for `scripts/build-computer-use-helper.sh`, enforcing
- * dev-only ad-hoc signing and valid target architectures (`arm64`, `x86_64`, or `universal`).
- */
-export function planMacHelperBuildArgs(plan: MacHelperBuildPlan): readonly string[] {
-  if (plan.adHoc && plan.channel !== "dev") {
-    throw new Error(`Ad-hoc signing is dev-only and cannot be used for channel "${plan.channel}".`);
-  }
-  if (plan.adHoc && plan.identity) {
-    throw new Error("Cannot combine adHoc with an explicit signing identity.");
-  }
-  const args: string[] = ["--channel", plan.channel, "--arch", plan.arch];
-  if (plan.adHoc) {
-    args.push("--ad-hoc");
-  } else if (plan.identity) {
-    const cleanIdentity = sanitizeToken(plan.identity, 160);
-    if (!cleanIdentity) throw new Error("Signing identity must not be blank.");
-    args.push("--identity", cleanIdentity);
-  }
-  return args;
-}

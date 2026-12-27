@@ -2,14 +2,11 @@
 // module keeps the web import path and binds the shared registry to the web provider sanitizer, i18n and console.
 import type { CommandError, MachineRef } from "@goat2/contracts-rs";
 import {
-  RemoteSettingsFeedRegistry as SharedRemoteSettingsFeedRegistry,
   remoteMachineLabel,
   remoteOutdatedCommandError,
   type RemoteSettingsFeedTransport,
 } from "@goat2/client";
 import { webT } from "../i18n/index.ts";
-import { sanitizeProviderEntries } from "../providers/sanitize.ts";
-import type { ServerProviderEntry } from "../providers/wire.ts";
 
 export {
   remoteSettingsOutdatedError,
@@ -24,11 +21,3 @@ export function remoteProviderFlowsOutdatedError(machine: MachineRef): CommandEr
   return remoteOutdatedCommandError(webT("providers.port.hostOutdated", { machine: remoteMachineLabel(machine) }));
 }
 
-export class RemoteSettingsFeedRegistry extends SharedRemoteSettingsFeedRegistry<ServerProviderEntry> {
-  constructor(transport: RemoteSettingsFeedTransport) {
-    super(transport, {
-      sanitizeProviders: sanitizeProviderEntries,
-      onWatcherError: (error) => console.error("Remote host settings watcher failed", error),
-    });
-  }
-}

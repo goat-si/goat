@@ -8,9 +8,6 @@ export const ANNOTATION_THEME_CHANNEL = "preview:annotation-theme";
 export const ANNOTATION_SEND_ENABLED_CHANNEL = "preview:annotation-send-enabled";
 export const PAGE_UNHANDLED_SHORTCUT_CHANNEL = "preview:page-unhandled-shortcut";
 export const HUMAN_INPUT_CHANNEL = "preview:human-input";
-// Sent to the hosting <webview> element (ipc-message). The web app mirrors this
-// literal in HostedBrowserWebview because it cannot import from the desktop app.
-export const POINTER_DOWN_HOST_CHANNEL = "preview:pointer-down";
 export const FIRST_PAINT_CHANNEL = "preview:first-paint";
 export const REQUEST_PAINT_CHANNEL = "preview:request-paint";
 export const RECORDING_CURSOR_CHANNEL = "preview:recording-cursor";

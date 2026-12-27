@@ -1,5 +1,5 @@
-// Static audit of four wiring seams where GOAT 2 has built a capability but left a layer unwired (Track 0, T0-1).
-// Pure text parsing: no cargo, no tsc, no module resolution, so it runs in well under 3 s on the whole repository.
+// Static audit of the wiring seams where GOAT 2 has built a capability but left a layer unwired (Track 0, T0-1).
+// Seams A to D are text parsing: no cargo, no tsc. Seam E parses the TypeScript import graph (unreached-modules.ts), about 5 s.
 //
 //   A phone-command-wiring           PhoneCommand variants vs. the phone adapter/engine, the screen-run phone port and
 //                                    the screen.phone() prelude
@@ -7,13 +7,16 @@
 //                                    the session instructions
 //   C device-action-and-frame-parity DeviceActionInput, ClientFrame and HostFrame variants vs. production Rust and
 //                                    shipped TypeScript
-//   D ts-orphan-exports-and-stubs    exported TS declarations nothing else uses, and "not implemented" throws
+//   D ts-not-implemented-stubs       "not implemented" throws
+//   E ts-unreached-modules           TypeScript no shipped entry point reaches: test-only replacements, the old code a
+//                                    replacement left behind, and dead modules that only import each other
 //
 // An item is a (variant, layer) pair with no reference in that layer, keyed without line numbers so the baseline in
 // scripts/unwired-seams-baseline.json stays stable. Limits are deliberate and lenient (a match can be a coincidence,
 // never a flake): a common tag string such as "error" satisfies the TS layer wherever it appears, and code that names a
 // variant through Self:: or a glob import is not seen.
 import { isBudgetedFile, isProductionRust, isTestCode, rustProductionMask as maskRustSource } from "./ratchet-source.ts";
+import { auditUnreachedModules } from "./unreached-modules.ts";
 
 // One audit masks the same large Rust files several times (builtin.rs, the frame parts); auditUnwiredSeams clears this.
 const maskCache = new Map<string, string>();
@@ -28,7 +31,8 @@ export const SEAM_IDS = [
   "phone-command-wiring",
   "builtin-skill-core-wiring",
   "device-action-and-frame-parity",
-  "ts-orphan-exports-and-stubs",
+  "ts-not-implemented-stubs",
+  "ts-unreached-modules",
 ] as const;
 export type SeamId = (typeof SEAM_IDS)[number];
 
@@ -39,8 +43,9 @@ export const SEAM_DESCRIPTIONS: Record<SeamId, string> = {
     "Built-in skill cores (goat2-host-skills *_SKILL_CORE) missing from the skill registry, skill.set_enabled or the session instructions",
   "device-action-and-frame-parity":
     "DeviceActionInput, ClientFrame and HostFrame variants with no production Rust use or no shipped TypeScript use",
-  "ts-orphan-exports-and-stubs":
-    "Exported TS declarations no other production file uses (and unused in their own file), and 'not implemented' throws",
+  "ts-not-implemented-stubs": "'not implemented' throws in authored TypeScript",
+  "ts-unreached-modules":
+    "TypeScript modules and exported values no shipped entry point or build script reaches (tests do not count): wire the replacement into the real screen, or delete it",
 };
 
 export interface SeamResult {
@@ -417,56 +422,15 @@ export function auditDeviceActionAndFrameParity(repo: SeamRepo): string[] {
 
 // ---------- Seam D ----------
 
-const EXPORT_DECL = /^export\s+(?:declare\s+)?(?:async\s+)?(?:function\s*\*?|const\s+enum|const|let|var|abstract\s+class|class|enum)\s+([A-Za-z_$][\w$]*)/gmu;
 const NOT_IMPLEMENTED_THROW = /\bthrow\s+new\s+Error\s*\(\s*(["'\x60])([^"'\x60\n]*?\b(?:not\s+(?:yet\s+)?implemented|unimplemented)\b[^"'\x60\n]*)\1/giu;
-/** Authored TS whose exports should be used: budgeted product code in apps/ and packages/ (scripts export for tests). */
-export function isOrphanScanned(file: string): boolean {
+/** Authored product TypeScript in apps/ and packages/. */
+export function isStubScanned(file: string): boolean {
   return /\.[cm]?tsx?$/u.test(file) && isBudgetedFile(file) && !isTestCode(file) && /^(?:apps|packages)\//u.test(file);
 }
-/** Code that can consume an export: every non-test code file outside generated output (lifted v1 code included). */
-export function isExportConsumer(file: string): boolean {
-  if (!/\.[cm]?[jt]sx?$/u.test(file) || /\.d\.[cm]?ts$/u.test(file) || isTestCode(file)) return false;
-  return !/(?:^|\/)(?:node_modules|dist|build|e2e|_?generated)\//u.test(file) && !/\.(?:gen|generated)\.[cm]?[jt]sx?$/u.test(file);
-}
 
-export function auditTsOrphanExportsAndStubs(repo: SeamRepo): string[] {
-  const exports: { file: string; name: string }[] = [];
-  const items: string[] = [];
-  const texts = new Map<string, string>();
-  for (const file of repo.files) {
-    if (!isExportConsumer(file) && !isOrphanScanned(file)) continue;
-    const text = repo.read(file);
-    if (text === undefined) continue;
-    texts.set(file, text);
-    if (!isOrphanScanned(file)) continue;
-    for (const m of text.matchAll(EXPORT_DECL)) exports.push({ file, name: m[1] ?? "" });
-    for (const m of text.matchAll(NOT_IMPLEMENTED_THROW)) items.push("stub:" + file + "#" + (m[2] ?? "").trim());
-  }
-  const wanted = new Set(exports.map((e) => e.name));
-  // name -> files that mention it, and per-file mention counts for the declaring files.
-  const mentionedIn = new Map<string, Set<string>>();
-  const ownCounts = new Map<string, number>();
-  const declaring = new Set(exports.map((e) => e.file));
-  for (const [file, text] of texts) {
-    const consumer = isExportConsumer(file);
-    const own = declaring.has(file);
-    if (!consumer && !own) continue;
-    for (const m of text.matchAll(/[A-Za-z_$][\w$]*/gu)) {
-      const word = m[0];
-      if (!wanted.has(word)) continue;
-      if (consumer) {
-        let set = mentionedIn.get(word);
-        if (!set) mentionedIn.set(word, (set = new Set()));
-        set.add(file);
-      }
-      if (own) ownCounts.set(file + "#" + word, (ownCounts.get(file + "#" + word) ?? 0) + 1);
-    }
-  }
-  for (const { file, name } of exports) {
-    const others = [...(mentionedIn.get(name) ?? [])].some((f) => f !== file);
-    if (!others && (ownCounts.get(file + "#" + name) ?? 0) <= 1) items.push("orphan:" + file + "#" + name);
-  }
-  return items;
+export function auditTsNotImplementedStubs(repo: SeamRepo): string[] {
+  return repo.files.filter(isStubScanned).flatMap((file) =>
+    [...(repo.read(file) ?? "").matchAll(NOT_IMPLEMENTED_THROW)].map((m) => "stub:" + file + "#" + (m[2] ?? "").trim()));
 }
 
 // ---------- Runner and ratchet ----------
@@ -476,7 +440,8 @@ export function auditUnwiredSeams(repo: SeamRepo): SeamResult[] {
     "phone-command-wiring": auditPhoneCommandWiring,
     "builtin-skill-core-wiring": auditBuiltinSkillCoreWiring,
     "device-action-and-frame-parity": auditDeviceActionAndFrameParity,
-    "ts-orphan-exports-and-stubs": auditTsOrphanExportsAndStubs,
+    "ts-not-implemented-stubs": auditTsNotImplementedStubs,
+    "ts-unreached-modules": (r) => auditUnreachedModules(r),
   };
   try {
     return SEAM_IDS.map((id) => ({ id, items: [...new Set(run[id](repo))].sort() }));
@@ -547,7 +512,7 @@ export function formatSeamReport(evaluations: readonly SeamEvaluation[], elapsed
     if (verbose || e.status !== "fail") for (const item of e.removed) lines.push("      - wired now: " + item);
   }
   if (evaluations.some((e) => e.status === "fail")) {
-    lines.push("", "A seam gained unwired items: wire them through every layer (or remove the variant). The baseline only goes down.");
+    lines.push("", "A seam gained unwired items: wire them through every layer, or delete them (AGENTS.md, Swap-and-Delete). The baseline only goes down.");
   } else if (evaluations.some((e) => e.status === "improved" || e.removed.length > 0)) {
     lines.push("", "Tip: unwired items went away; run \x60node scripts/audit-unwired-seams.ts --update-baseline\x60 to lock in the gains.");
   }

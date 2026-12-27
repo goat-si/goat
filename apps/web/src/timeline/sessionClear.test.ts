@@ -1,16 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { isStandaloneClearCommand } from "../composer-logic.ts";
 import { buildSlashMenuItems } from "../composer/composerSkillSlashSources.ts";
 import { projectGoat2Thread } from "./testing/projectGoat2Thread.ts";
 import type { LogLine } from "../host/wire.ts";
 
 describe("Web /clear slash command and timeline divider projection", () => {
-  it("detects standalone /clear command without swallowing follow-up text", () => {
-    expect(isStandaloneClearCommand("/clear")).toBe(true);
-    expect(isStandaloneClearCommand("  /CLEAR  ")).toBe(true);
-    expect(isStandaloneClearCommand("/clear now")).toBe(false);
-    expect(isStandaloneClearCommand("please /clear")).toBe(false);
-  });
 
   it("includes built-in /clear in slash catalog and dedupes provider /clear", () => {
     const items = buildSlashMenuItems({

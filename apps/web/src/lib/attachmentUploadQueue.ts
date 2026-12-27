@@ -11,7 +11,6 @@ import {
   deletePendingAttachmentUpload,
   runAttachmentUploadCycle,
   verifyPersistedAttachmentUpload,
-  type PersistedAttachmentVerification,
 } from "~/lib/attachmentUpload.ts";
 import { create } from "zustand";
 import * as Option from "effect/Option";
@@ -689,42 +688,6 @@ export function retryAttachmentUpload(input: {
   startAttachmentUpload(input);
 }
 
-/** Verifies uploads before stash restore; pending uploads expire after 24 hours. */
-export function verifyStashedAttachmentUpload(input: {
-  readonly environmentId: EnvironmentId;
-  readonly attachmentId: string;
-}): Promise<PersistedAttachmentVerification> {
-  return verifyPersistedAttachmentUpload({
-    registry: appAtomRegistry,
-    createAssetUrl: assetEnvironment.createUrl,
-    environmentId: input.environmentId,
-    attachmentId: input.attachmentId,
-  });
-}
-
-export async function awaitAttachmentUploads(
-  imageIds: ReadonlyArray<string>,
-  environmentId?: EnvironmentId,
-): Promise<void> {
-  await Promise.all(
-    imageIds.map(async (imageId) => {
-      const job = heldUploadsByImageId.get(imageId);
-      if (!job || (environmentId !== undefined && job.environmentId !== environmentId)) return;
-      job.waiters++;
-      try {
-        const error = await job.settled;
-        if (error) throw error;
-      } finally {
-        job.waiters--;
-        if (job.draftReleased && job.waiters === 0) {
-          job.release();
-          job.release = () => {};
-        }
-      }
-    }),
-  );
-}
-
 export function getUploadedAttachments(input: {
   readonly environmentId: EnvironmentId;
   readonly images: ReadonlyArray<ComposerImageAttachment | ComposerFileAttachment>;
@@ -774,11 +737,3 @@ export function releaseDraftAttachment(
   releaseAttachmentUpload(attachment.id, environmentId);
 }
 
-export function releaseDraftAttachments(
-  attachments: ReadonlyArray<ComposerImageAttachment | ComposerFileAttachment>,
-  environmentId?: EnvironmentId,
-): void {
-  for (const attachment of attachments) {
-    releaseDraftAttachment(attachment, environmentId);
-  }
-}

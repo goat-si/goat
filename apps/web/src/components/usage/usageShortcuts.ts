@@ -1,8 +1,6 @@
-import type { KeybindingCommand, ResolvedKeybindingsConfig } from "@goat2/contracts";
-import type { UsageChartMetric } from "./UsageProviderChart";
-import { resolveShortcutCommand, type ShortcutEventLike } from "../../keybindings";
+import type { KeybindingCommand } from "@goat2/contracts";
 
-export type UsageMetric = UsageChartMetric | "limits";
+export type UsageMetric = "tokens" | "cost" | "limits";
 export const METRIC_OPTIONS = [
   { value: "cost", label: "Cost", command: "usage.cost" },
   { value: "tokens", label: "Tokens", command: "usage.tokens" },
@@ -16,43 +14,3 @@ export const WINDOW_OPTIONS = [
   { days: 90, label: "90 days", command: "usage.period.quarter" },
 ] as const;
 
-function resolveUsageShortcut(
-  event: ShortcutEventLike & { target: EventTarget | null },
-  keybindings: ResolvedKeybindingsConfig,
-) {
-  const target = event.target;
-  if (
-    target instanceof HTMLElement &&
-    (target.tagName === "INPUT" ||
-      target.tagName === "TEXTAREA" ||
-      target.tagName === "SELECT" ||
-      target.isContentEditable ||
-      target.closest(
-        '[role="dialog"]:not([data-app-modal]), [aria-modal="true"]:not([data-app-modal]), [data-slot$="popup"]:not([data-app-modal])',
-      ))
-  ) {
-    return null;
-  }
-
-  return resolveShortcutCommand(event, keybindings, {
-    context: { usagePageOpen: true },
-  });
-}
-
-export type UsageShortcutAction =
-  | { readonly type: "close" }
-  | { readonly type: "metric"; readonly value: UsageMetric }
-  | { readonly type: "window"; readonly days: (typeof WINDOW_OPTIONS)[number]["days"] };
-
-export function resolveUsageShortcutAction(
-  event: ShortcutEventLike & { target: EventTarget | null },
-  keybindings: ResolvedKeybindingsConfig,
-): UsageShortcutAction | null {
-  const command = resolveUsageShortcut(event, keybindings);
-  if (command === "usage.open") return { type: "close" };
-  const metricOption = METRIC_OPTIONS.find((option) => option.command === command);
-  if (metricOption) return { type: "metric", value: metricOption.value };
-  const periodOption = WINDOW_OPTIONS.find((option) => option.command === command);
-  if (periodOption) return { type: "window", days: periodOption.days };
-  return null;
-}

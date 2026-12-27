@@ -139,4 +139,3 @@ export function createDesktopNotificationService(deps: DesktopNotificationDeps) 
   };
 }
 
-export type DesktopNotificationService = ReturnType<typeof createDesktopNotificationService>;

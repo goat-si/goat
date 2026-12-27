@@ -8,10 +8,8 @@ import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
 import { FakeHost } from "../host/fakeHost.ts";
 import { memoryStorage } from "../host/outbox.ts";
-import {
-  CUA_EMERGENCY_STOP_EVENT,
-  ThreadComputerUseStrip,
-} from "./index.ts";
+import { CUA_EMERGENCY_STOP_EVENT } from "./ComputerUseEscStopNotice.tsx";
+import { ThreadComputerUseStrip } from "./ThreadComputerUseStrip.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 

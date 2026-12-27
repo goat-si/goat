@@ -169,11 +169,6 @@ export interface MentionUnavailableNoticeRow {
   readonly settingsAction?: string | undefined;
 }
 
-export interface MentionAppEntry {
-  readonly app: CuApp;
-  readonly nestedWindows: ReadonlyArray<CuWindow>;
-}
-
 /** Deduplicates apps by `bundleId`, merging running state, windows, and aliases. */
 export function dedupeCuApps(apps: ReadonlyArray<CuApp>): CuApp[] {
   const byBundle = new Map<string, CuApp>();

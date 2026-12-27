@@ -20,7 +20,6 @@ export function withWorktreeRestore(world: FakeWorld): FakeWorld {
 }
 const at = (h: number, m: number, s = 0, dayOffset = 0) => new Date(2026, 10, 28 + dayOffset, h, m, s).toISOString();
 const MODEL = { instanceId: "codex", model: "gpt-6.1-sol" };
-const ENGINE = MODEL;
 
 type Ev = Parameters<typeof line>[2];
 function thread(card: ThreadCard, events: Array<[string, Ev]>): FakeThread {

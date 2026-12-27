@@ -17,7 +17,7 @@ import {
   auditBuiltinSkillCoreWiring,
   auditDeviceActionAndFrameParity,
   auditPhoneCommandWiring,
-  auditTsOrphanExportsAndStubs,
+  auditTsNotImplementedStubs,
   baselineFrom,
   evaluateSeams,
   macroPartVariants,
@@ -201,22 +201,9 @@ test("a peer-only host frame needs no shipped TS use but still needs production 
 
 // ---------- Seam D ----------
 
-test("ts-orphan-exports-and-stubs reports exports only tests use and not-implemented throws", () => {
-  const files = {
-    "apps/web/src/lib.ts": [
-      "export function used() {}",
-      "export function onlyTests() {}",
-      "export const selfUsed = 1;",
-      "const y = selfUsed;",
-      "export default function d() {}",
-      "export type Shape = { a: 1 };",
-      "export async function stub() { throw new Error(\"Thing is not implemented yet\"); }",
-    ].join("\n"),
-    "apps/web/src/main.ts": "import { used, stub } from \"./lib\";\nused();",
-    "apps/web/src/lib.test.ts": "import { onlyTests } from \"./lib\";\nonlyTests();",
-  };
-  assert.deepEqual(auditTsOrphanExportsAndStubs(repoOf(files)).sort(), [
-    "orphan:apps/web/src/lib.ts#onlyTests",
+test("ts-not-implemented-stubs reports not-implemented throws outside tests", () => {
+  const stub = "export async function stub() { throw new Error(\"Thing is not implemented yet\"); }";
+  assert.deepEqual(auditTsNotImplementedStubs(repoOf({ "apps/web/src/lib.ts": stub, "apps/web/src/lib.test.ts": stub })), [
     "stub:apps/web/src/lib.ts#Thing is not implemented yet",
   ]);
 });
@@ -237,7 +224,8 @@ const results = (items: string[]): SeamResult[] => [
   { id: "phone-command-wiring", items },
   { id: "builtin-skill-core-wiring", items: [] },
   { id: "device-action-and-frame-parity", items: [] },
-  { id: "ts-orphan-exports-and-stubs", items: [] },
+  { id: "ts-not-implemented-stubs", items: [] },
+  { id: "ts-unreached-modules", items: [] },
 ];
 
 test("the baseline fails a rise or a swapped-in item, reports a fall, and never rises on update", () => {

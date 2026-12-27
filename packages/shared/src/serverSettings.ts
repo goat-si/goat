@@ -732,4 +732,3 @@ export function resolveGoatBotModelSelection(settings: ServerSettings): ModelSel
   );
 }
 
-export { sourceControlTokenPatch } from "./sourceControlHostSettings.ts";

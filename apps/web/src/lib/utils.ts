@@ -1,9 +1,8 @@
-import { MessageId, ProjectId, ThreadId } from "@goat2/contracts";
+import { ProjectId } from "@goat2/contracts";
 import { isMacPlatform } from "@goat2/shared/keybindings";
 import { type CxOptions, cx } from "class-variance-authority";
 import * as Hex from "effect/encoding/Hex";
 import { extendTailwindMerge } from "tailwind-merge";
-import { DraftId } from "./draftIdentity";
 import { uiText } from "./uiText.ts";
 
 // Register extra font sizes, background images, z-index layers and durations so tailwind-merge
@@ -72,8 +71,3 @@ export function randomUUID(): string {
 
 export const newProjectId = (): ProjectId => ProjectId.make(randomUUID());
 
-export const newThreadId = (): ThreadId => ThreadId.make(randomUUID());
-
-export const newDraftId = (): DraftId => DraftId.make(randomUUID());
-
-export const newMessageId = (): MessageId => MessageId.make(randomUUID());

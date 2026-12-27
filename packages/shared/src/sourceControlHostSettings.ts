@@ -24,10 +24,3 @@ export function mergeSourceControlHostSettings(
   };
 }
 
-export function sourceControlTokenPatch(
-  kind: string,
-  host: string,
-  token: string | import("@goat2/contracts").SecretReference,
-) {
-  return { sourceControlHosts: { [kind]: { tokens: { [host]: token } } } };
-}

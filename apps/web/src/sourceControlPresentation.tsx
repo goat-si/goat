@@ -52,7 +52,3 @@ export function getSourceControlPresentation(
   return presentDefinition(definition, provider?.name || definition.label);
 }
 
-export function getSourceControlPresentationForKind(kind: string): SourceControlPresentation {
-  const definition = sourceControlClients.get(kind);
-  return presentDefinition(definition, definition.label);
-}

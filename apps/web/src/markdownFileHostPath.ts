@@ -1,6 +1,5 @@
 import { formatFilePathPosition, resolvePathLinkTarget } from "@goat2/shared/fileLinks";
 
-import { workspaceRelativeFilePath } from "@goat2/shared/path";
 import type { MarkdownFileLinkMeta } from "./markdown-links";
 
 interface MarkdownFileHostPath {
@@ -32,17 +31,3 @@ export function markdownFileEditorTarget(
     : meta.targetPath;
 }
 
-export function markdownFileCopyPaths(
-  meta: MarkdownFileLinkMeta,
-  hostPath: MarkdownFileHostPath,
-  cwd: string | undefined,
-) {
-  const fullPath = markdownFileEditorTarget(meta, hostPath);
-  return {
-    fullPath,
-    relativePath: formatFilePathPosition({
-      ...meta,
-      path: workspaceRelativeFilePath(hostPath.absolutePath, cwd) ?? meta.filePath,
-    }),
-  };
-}

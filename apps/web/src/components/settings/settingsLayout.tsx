@@ -3,7 +3,7 @@ import { SettingsGroup } from "./SettingsGroup";
 import { AuthSettingsWriteScope } from "@goat2/contracts";
 import { usePrimaryEnvironmentId, usePrimaryEnvironment } from "../../state/environments";
 import { useEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
-import { InfoIcon, UndoIcon as Undo2Icon } from "~/components/solar";
+import { UndoIcon as Undo2Icon } from "~/components/solar";
 import { DEFAULT_SERVER_SETTINGS, type ServerSettings } from "@goat2/contracts";
 import * as Equal from "effect/Equal";
 import { useLocation, useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
@@ -208,31 +208,6 @@ export function SettingsSearchTarget({
   );
 }
 
-// Settings pickers reuse composer controls but match the bordered selects beside them.
-export const SETTINGS_PICKER_TRIGGER_CLASSNAME =
-  "min-w-0 max-w-none shrink-0 border-input bg-background font-normal text-foreground shadow-xs/5 hover:bg-accent/50 dark:bg-input/32 [&_svg[data-composer-control-chevron]]:stroke-[1.75] [&_svg[data-composer-control-chevron]]:opacity-70";
-
-export function PolicyTooltip({ children }: { readonly children: string }) {
-  const gt = useGT();
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        delay={200}
-        render={
-          <Button
-            size="icon-micro"
-            variant="ghost-muted"
-            aria-label={gt("Background policy details")}
-          >
-            <InfoIcon className="size-3.5" />
-          </Button>
-        }
-      />
-      <TooltipPopup side="top">{children}</TooltipPopup>
-    </Tooltip>
-  );
-}
-
 export function SettingsSection({
   title,
   hideTitle = false,
@@ -284,26 +259,6 @@ export function SettingsSection({
         {children}
       </SettingsGroup>
     </section>
-  );
-}
-
-export function SettingsUnavailableGroup({
-  children,
-  message,
-}: {
-  children: ReactNode;
-  message?: ReactNode;
-}) {
-  if (message === undefined) return children;
-
-  return (
-    <div className="border-border/60 bg-muted/20 py-1.5">
-      <div className="flex items-start gap-2 px-3 py-2 text-[max(12px,0.75rem)] leading-relaxed text-muted-foreground sm:px-4">
-        <InfoIcon className="mt-0.5 size-3.5 shrink-0 text-warning" />
-        <p>{message}</p>
-      </div>
-      <div className="[&_h3]:opacity-64 [&_p]:opacity-64">{children}</div>
-    </div>
   );
 }
 

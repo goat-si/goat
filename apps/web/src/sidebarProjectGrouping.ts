@@ -1,23 +1,7 @@
 import { selectGroupDefaultProject } from "@goat2/client/runtime/state/projectGrouping";
-import type { EnvironmentId, ScopedProjectRef, SidebarProjectGroupingMode } from "@goat2/contracts";
-import {
-  buildProjectGroups,
-  derivePhysicalProjectKey,
-  type ProjectGroupingSettings,
-} from "./logicalProject";
-import { resolveScratchProjectScopeKey } from "@goat2/client/runtime/state/projectGrouping";
+import type { EnvironmentId, ScopedProjectRef } from "@goat2/contracts";
+import { buildProjectGroups, type ProjectGroupingSettings } from "./logicalProject";
 import type { Project } from "./types";
-
-export function withProjectGroupingOverride(
-  overrides: Readonly<Record<string, SidebarProjectGroupingMode>> | undefined,
-  overrideKey: string,
-  selection: SidebarProjectGroupingMode | "inherit",
-): Record<string, SidebarProjectGroupingMode> {
-  const next = { ...overrides };
-  if (selection === "inherit") delete next[overrideKey];
-  else next[overrideKey] = selection;
-  return next;
-}
 
 export type EnvironmentPresence = "local-only" | "remote-only" | "mixed";
 
@@ -57,75 +41,6 @@ export interface SidebarProjectPickerEntry {
   group: SidebarProjectSnapshot;
   targetProject: SidebarProjectGroupMember;
   isPreferred: boolean;
-}
-
-export function getSidebarProjectSettingsKey(
-  group: SidebarProjectSnapshot,
-  settings: ProjectGroupingSettings,
-  projects: ReadonlyArray<Project>,
-  projectRef?: ScopedProjectRef,
-): string {
-  if (!group.isScratch) return group.projectKey;
-  const project =
-    group.memberProjects.find(
-      (member) =>
-        member.environmentId === projectRef?.environmentId && member.id === projectRef.projectId,
-    ) ??
-    group.memberProjects.find((member) => member.environmentId === projectRef?.environmentId) ??
-    group;
-  return (
-    buildPhysicalToLogicalProjectKeyMap({ projects, settings, primaryEnvironmentId: null }).get(
-      derivePhysicalProjectKey(project),
-    ) ?? group.projectKey
-  );
-}
-
-export function resolveSidebarProjectScopeKey(input: {
-  readonly groups: ReadonlyArray<SidebarProjectSnapshot>;
-  readonly key: string | null;
-  readonly settings?: ProjectGroupingSettings;
-  readonly canClearMissingScope?: boolean;
-}): string | null {
-  if (input.key === null) return null;
-  const group =
-    input.groups.find((candidate) => candidate.projectKey === input.key) ??
-    input.groups.find(
-      (candidate) =>
-        candidate.isScratch &&
-        resolveScratchProjectScopeKey(input.key, candidate.memberProjects, input.settings) ===
-          candidate.projectKey,
-    );
-  return group?.projectKey ?? (input.canClearMissingScope ? null : input.key);
-}
-
-export function resolveSidebarProjectScopeKeys(input: {
-  readonly groups: ReadonlyArray<SidebarProjectSnapshot>;
-  readonly keys: ReadonlyArray<string>;
-  readonly settings?: ProjectGroupingSettings;
-  readonly canClearMissingScope?: boolean;
-}): string[] {
-  return [
-    ...new Set(input.keys.flatMap((key) => resolveSidebarProjectScopeKey({ ...input, key }) ?? [])),
-  ];
-}
-
-export function buildPhysicalToLogicalProjectKeyMap(input: {
-  projects: ReadonlyArray<Project>;
-  settings: ProjectGroupingSettings;
-  primaryEnvironmentId: EnvironmentId | null;
-}): Map<string, string> {
-  const mapping = new Map<string, string>();
-  const groups = buildProjectGroups({
-    projects: input.projects,
-    settings: input.settings,
-    preferredEnvironmentId: input.primaryEnvironmentId,
-  });
-  for (const group of groups) {
-    for (const member of group.members) {
-      mapping.set(member.physicalProjectKey, group.key);
-    }
-  }
-  return mapping;
 }
 
 export function buildSidebarProjectSnapshots(input: {
@@ -235,13 +150,3 @@ export function buildSidebarProjectPickerEntries(input: {
   return [preferred, ...entries.filter((entry) => entry !== preferred)];
 }
 
-export function projectGroupingModeDescription(mode: SidebarProjectGroupingMode): string {
-  switch (mode) {
-    case "repository":
-      return "Projects from the same repository share one sidebar row.";
-    case "repository_path":
-      return "Projects group only when both the repository and repo-relative path match.";
-    case "separate":
-      return "Every project path gets its own sidebar row.";
-  }
-}
