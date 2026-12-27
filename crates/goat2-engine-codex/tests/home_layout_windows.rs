@@ -378,6 +378,79 @@ fn state_codex_left_in_a_second_home_does_not_lock_it_out() {
     ));
 }
 
+/// Which folder Codex is told to keep its databases in.
+fn database_home(layout: &HomeLayout) -> Option<PathBuf> {
+    let mut env = vec![("CODEX_SQLITE_HOME".into(), "".into())];
+    layout.push_env(&mut env);
+    let (name, folder) = env.pop().unwrap();
+    assert_eq!(name, "CODEX_SQLITE_HOME");
+    Some(PathBuf::from(folder)).filter(|folder| !folder.as_os_str().is_empty())
+}
+
+/// A second account that already has databases of its own (goals, for example, are nowhere else) goes
+/// on with them, also once the first account has some. A new one uses the shared ones.
+#[test]
+fn an_account_with_its_own_databases_goes_on_with_them() {
+    let homes = homes();
+    let layout = homes.layout();
+    layout.materialize().unwrap();
+    assert_eq!(database_home(&layout), Some(homes.shared.clone()));
+    // An empty file is not a database.
+    fs::write(homes.second.join("goals_1.sqlite"), "").unwrap();
+    assert_eq!(database_home(&layout), Some(homes.shared.clone()));
+
+    fs::write(homes.second.join("goals_1.sqlite"), "own goals").unwrap();
+    for _ in 0..2 {
+        layout.materialize().unwrap();
+        assert_eq!(database_home(&layout), Some(homes.second.clone()));
+        fs::write(homes.shared.join("goals_1.sqlite"), "shared goals").unwrap();
+    }
+    assert_eq!(
+        fs::read_to_string(homes.second.join("goals_1.sqlite")).unwrap(),
+        "own goals"
+    );
+}
+
+/// A Codex that an older GOAT started in the second home (one in a terminal outlives the host) has a
+/// shared database open under its old name, with a log of its own. Another Codex must not open that
+/// database by its shared name meanwhile. Nothing else holds the second account up.
+#[test]
+fn a_codex_still_using_an_old_database_link_is_waited_for() {
+    const READ_AND_WRITE: u32 = 0x1 | 0x2;
+    let open = |path: &Path| {
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).share_mode(READ_AND_WRITE);
+        options.open(path).unwrap()
+    };
+    let homes = homes();
+    let layout = homes.layout();
+    layout.materialize().unwrap();
+    let (database, log) = ("state_5.sqlite", "state_5.sqlite-wal");
+    fs::write(homes.shared.join(database), "shared pages").unwrap();
+    fs::hard_link(homes.shared.join(database), homes.second.join(database)).unwrap();
+    fs::write(homes.second.join(log), "own log").unwrap();
+
+    let old = (
+        open(&homes.second.join(database)),
+        open(&homes.second.join(log)),
+    );
+    let refused = layout.materialize().unwrap_err();
+    assert!(
+        matches!(&refused, HomeLayoutError::DatabaseInUse { entry, .. } if entry == database),
+        "{refused}"
+    );
+    assert!(refused.to_string().contains("still running"), "{refused}");
+    drop(old);
+
+    // Only the first account runs. The log beside the old link is left over.
+    let first = open(&homes.shared.join(database));
+    layout.materialize().unwrap();
+    assert_eq!(database_home(&layout), Some(homes.shared.clone()));
+    drop(first);
+    layout.materialize().unwrap();
+    assert!(missing(&homes.second.join(database)));
+}
+
 /// Homes set up before this change hold hard links to the databases. They go, also when the first
 /// account's Codex has the database open at that moment: then a later setup removes them.
 #[test]

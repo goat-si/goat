@@ -380,8 +380,9 @@ pub(super) fn materialize_overlay_with_ops(
 
 /// Removes the links to the shared databases that older setups made. A database the instance made
 /// itself stays, and so does a copy: the log beside it may hold what only this account wrote. Windows
-/// does not remove a name of a file that a running Codex holds open, the first account's included.
-/// Such a link waits for a later setup, since no Codex started from now on opens it.
+/// does not remove a name of a file that a running Codex holds open. When that is the first account's
+/// Codex, the link waits for a later setup. When it is one this account's older setup started, with a
+/// log of its own, nothing else may open the database until that Codex ends.
 fn release_database_links(
     shared: &Path,
     effective: &Path,
@@ -401,7 +402,11 @@ fn release_database_links(
         let key = manifest_key(&name, ci);
         let state = ops.link_state(&link)?;
         let removed = match &state {
-            LinkState::Symlink { .. } => ops.remove_link(&link, &state),
+            LinkState::Symlink {
+                target: existing, ..
+            } if ops.paths_match(&absolute(&effective.join(existing)), &target) => {
+                ops.remove_link(&link, &state)
+            }
             LinkState::PlainFile
                 if private_fs::same_file_identity(&link, &target).map_err(fs_error(
                     "readLink",
@@ -415,12 +420,74 @@ fn release_database_links(
         };
         match removed {
             Ok(()) => {}
-            Err(err) if is_in_use_error(&err) => continue,
+            Err(err) if is_in_use_error(&err) => {
+                let log = format!("{name}-wal");
+                if is_own_file_in_use(&effective.join(&log), &shared.join(&log))? {
+                    return Err(HomeLayoutError::DatabaseInUse {
+                        entry: name,
+                        path: link,
+                    });
+                }
+                continue;
+            }
             Err(err) => return Err(fs_error("remove", &link, None)(err)),
         }
         manifest.entries.remove(&key);
     }
     Ok(())
+}
+
+/// Whether another program has `own` open, a file that is not the one at `shared`.
+fn is_own_file_in_use(own: &Path, shared: &Path) -> Result<bool, HomeLayoutError> {
+    if private_fs::same_file_identity(own, shared).map_err(fs_error(
+        "readLink",
+        own,
+        Some(shared),
+    ))? {
+        return Ok(false);
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+    match options.open(own) {
+        Ok(_) => Ok(false),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) if is_in_use_error(&err) => Ok(true),
+        Err(err) => Err(fs_error("readFile", own, None)(err)),
+    }
+}
+
+/// Whether the instance keeps databases of its own: at least one that is not the shared one, and none
+/// that is still linked to it (see [release_database_links]).
+#[cfg(windows)]
+pub(super) fn keeps_own_databases(shared: &Path, effective: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(effective) else {
+        return false;
+    };
+    let mut own = false;
+    for name in entries.flatten().map(|entry| entry.file_name()) {
+        let (path, target) = (effective.join(&name), shared.join(&name));
+        let database = name
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with(".sqlite")
+            && std::fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+        if !database {
+            continue;
+        }
+        let linked = match WindowsOps.link_state(&path) {
+            Ok(LinkState::Symlink {
+                target: existing, ..
+            }) => WindowsOps.paths_match(&absolute(&effective.join(existing)), &target),
+            _ => private_fs::same_file_identity(&path, &target).unwrap_or(true),
+        };
+        if linked {
+            return false;
+        }
+        own = true;
+    }
+    own
 }
 
 /// Unix strict symlink path (exact v1 `ensureSymlink` semantics).

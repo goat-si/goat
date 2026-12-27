@@ -89,6 +89,11 @@ pub enum HomeLayoutError {
         #[source]
         source: io::Error,
     },
+    /// Two programs must not open one database by two names (see overlay `release_database_links`).
+    #[error(
+        "a Codex that an earlier version of GOAT started for this account is still running and uses '{entry}'. Close it, also in GOAT's terminals, then check this account again"
+    )]
+    DatabaseInUse { entry: String, path: PathBuf },
     #[error("symlinks are not supported on this platform yet")]
     Unsupported,
 }
@@ -158,17 +163,30 @@ impl HomeLayout {
         format!("codex:home:{}", self.shared().display())
     }
 
-    /// Adds the homes Codex runs with to `env`, after everything else: CODEX_HOME, and for an overlay on
-    /// Windows CODEX_SQLITE_HOME. SQLite follows a symlink to the real database on Unix, but on
-    /// Windows it keeps the log beside the name it was given, so there both accounts open the
-    /// databases in the shared home. A folder the person chose stays: their CODEX_SQLITE_HOME is
-    /// kept, and Codex itself prefers `sqlite_home` in config.toml.
+    /// The folder an overlay's Codex keeps its databases in by default. SQLite follows a symlink to the
+    /// real database on Unix, but on Windows it keeps the log beside the name it was given, so there
+    /// both accounts open the databases in the shared home. An account that already has databases of
+    /// its own goes on with them. `None` leaves Codex's own default, its CODEX_HOME.
+    pub(crate) fn database_home(&self) -> Option<&Path> {
+        #[cfg(windows)]
+        if let HomeLayout::AuthOverlay { shared, effective } = self {
+            return Some(match overlay::keeps_own_databases(shared, effective) {
+                true => effective,
+                false => shared,
+            });
+        }
+        None
+    }
+
+    /// Adds the homes Codex runs with to `env`, after everything else and once the home is laid out:
+    /// CODEX_HOME, and CODEX_SQLITE_HOME for the [Self::database_home]. A folder the person chose stays:
+    /// their CODEX_SQLITE_HOME is kept, and Codex itself prefers `sqlite_home` in config.toml.
     pub fn push_env(&self, env: &mut Vec<(OsString, OsString)>) {
         const SQLITE_HOME: &str = "CODEX_SQLITE_HOME";
         if let Some(home) = self.codex_home() {
             env.push(("CODEX_HOME".into(), home.as_os_str().to_owned()));
         }
-        let HomeLayout::AuthOverlay { shared, .. } = self else {
+        let Some(databases) = self.database_home() else {
             return;
         };
         let chosen = env
@@ -177,8 +195,8 @@ impl HomeLayout {
             .find(|(key, _)| key.eq_ignore_ascii_case(SQLITE_HOME))
             .map(|(_, value)| value.clone())
             .or_else(|| std::env::var_os(SQLITE_HOME));
-        if cfg!(windows) && chosen.is_none_or(|folder| folder.is_empty()) {
-            env.push((SQLITE_HOME.into(), shared.as_os_str().to_owned()));
+        if chosen.is_none_or(|folder| folder.is_empty()) {
+            env.push((SQLITE_HOME.into(), databases.as_os_str().to_owned()));
         }
     }
 

@@ -412,6 +412,12 @@ pub fn resolve_codex_state_paths(
     {
         paths.push(codex_home);
     }
+    // An account on Windows can have databases of its own beside the shared ones.
+    if let Some(own) = layout.and_then(HomeLayout::database_home)
+        && !paths.iter().any(|path| path == own)
+    {
+        paths.push(own.to_path_buf());
+    }
     paths
 }
 
