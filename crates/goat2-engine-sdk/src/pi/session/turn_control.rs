@@ -37,33 +37,22 @@ impl PiSession {
     /// Pi's state, read behind every earlier native event (the reply is routed through the
     /// pump). None when Pi is idle and the turn may start.
     pub(super) async fn idle_barrier(&self) -> Option<TurnStartResult> {
-        let barrier_id = self.client.next_id();
-        let (barrier_tx, barrier_rx) = oneshot::channel();
-        {
-            let mut state = self.shared.lock().await;
-            // Checked with the barrier inserted under the same lock: after Exited nothing is
-            // written to Pi and there is nothing to wait for.
-            if state.exited {
+        let (barrier_id, barrier_rx) = match ask_state(&self.shared, &self.client).await {
+            Ok(asked) => asked,
+            Err(AskError::Exited) => {
                 return Some(TurnStartResult::Declined {
                     reason: self.says("exited; the session is over"),
                 });
             }
-            state.barriers.insert(barrier_id.clone(), barrier_tx);
-        }
-        if let Err(error) = self
-            .client
-            .conn
-            .send(&json!({"type":"get_state","id":barrier_id.clone()}))
-            .await
-        {
-            self.shared.lock().await.barriers.remove(&barrier_id);
-            return Some(TurnStartResult::Unknown {
-                reason: error.to_string(),
-            });
-        }
+            Err(AskError::Unsent(error)) => {
+                return Some(TurnStartResult::Unknown {
+                    reason: error.to_string(),
+                });
+            }
+        };
         match tokio::time::timeout(TIMEOUT, barrier_rx).await {
-            Ok(Ok(true)) => {}
-            Ok(Ok(false)) => {
+            Ok(Ok(reply)) if reply.idle => {}
+            Ok(Ok(_)) => {
                 return Some(TurnStartResult::RefusedUnowned {
                     reason: self.says("is not idle"),
                 });

@@ -17,7 +17,7 @@ export type NoticeCommand = (
 ) => Promise<string>;
 
 /** The workspace packages whose binaries a release ships. */
-export const SHIPPED_CARGO_PACKAGES = ["goat2-host", "goat2-acp-mcp-bridge", "goat2-screen-cell", "goat2-sandbox", "goat2-pen-cli"] as const;
+export const SHIPPED_CARGO_PACKAGES = ["goat2-host", "goat2-acp-mcp-bridge", "goat2-aside-acp", "goat2-screen-cell", "goat2-sandbox", "goat2-pen-cli"] as const;
 const LICENSE_FILE = /^(?:licen[cs]es?|copying|copyright|notices?|unlicense|third[._ -]?party[._ -]?(?:notices?|licen[cs]es?))(?:[._-].*)?$/iu;
 const LICENSE_FOLDER = /^licen[cs]es$/iu;
 /** At the top of a package these accompany its license and do not replace it. */

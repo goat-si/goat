@@ -195,7 +195,7 @@ pub(super) fn classify_effort_tier(raw: &str) -> Option<EffortTier> {
         "medium" | "med" | "standard" | "normal" | "default" | "auto" => Some(EffortTier::Medium),
         "high" => Some(EffortTier::High),
         "xhigh" | "max" | "extra_high" | "extrahigh" | "extra high" | "extra-high"
-        | "very_high" | "highest" => Some(EffortTier::Max),
+        | "very_high" | "highest" | "ultrabrowse" => Some(EffortTier::Max),
         _ => None,
     }
 }
@@ -210,6 +210,7 @@ pub(super) fn canonical_effort(raw: &str) -> Option<&'static str> {
         "high" => Some("high"),
         "xhigh" | "extra high" | "extra_high" | "extra-high" => Some("xhigh"),
         "max" => Some("max"),
+        "ultrabrowse" => Some("ultrabrowse"),
         _ => None,
     }
 }

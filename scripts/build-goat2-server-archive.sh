@@ -46,9 +46,10 @@ DOWNLOADS="${HOME}/.cache/goat2/server-runtime-downloads"
 
 [[ -n "${CI:-}" || ! -x scripts/disk-preflight.sh ]] || scripts/disk-preflight.sh
 
-echo "==> goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell, goat2-sandbox-exec (release, ${SHA:0:12})"
-GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked -p goat2-host --features goat2-host/semantic-onnx-dynamic -p goat2-acp-mcp-bridge -p goat2-screen-cell -p goat2-sandbox
+echo "==> goat2-host, goat2, goat2-acp-mcp-bridge, aside-acp, goat2-screen-cell, goat2-sandbox-exec (release, ${SHA:0:12})"
+GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked -p goat2-host --features goat2-host/semantic-onnx-dynamic -p goat2-acp-mcp-bridge -p goat2-aside-acp -p goat2-screen-cell -p goat2-sandbox
 [[ -f target/release/goat2-sandbox-exec ]] || { echo "build-goat2-server-archive: goat2-sandbox-exec was not built: no archive" >&2; exit 1; }
+[[ -f target/release/aside-acp ]] || { echo "build-goat2-server-archive: aside-acp was not built: no archive" >&2; exit 1; }
 
 echo "==> goat2-pen-rust (Pen 2 node, release channel, $VERSION)"
 bash scripts/release/build-pen-rust.sh --target host --version "$VERSION" --out target/release/goat2-pen-rust

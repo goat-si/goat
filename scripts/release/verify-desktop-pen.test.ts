@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { stampWindowsExeIdentity } from "../../apps/desktop/scripts/windows-exe-identity.ts";
-import { GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, GOAT2_SERVER_HELPERS, type CommandRunner, type CrossArch } from "./release-types.ts";
+import { GOAT2_ASIDE_ACP_BINARY, GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, GOAT2_SERVER_HELPERS, type CommandRunner, type CrossArch } from "./release-types.ts";
 import {
   buildMinimalElfBuffer, buildMinimalPeBuffer, checkBundledPenVersion, inspectLinuxDesktopTree, inspectWindowsStagedAppDir,
 } from "./verify-binary-format.ts";
@@ -37,7 +37,7 @@ async function seedLinuxApp(appRoot: string, arch: CrossArch): Promise<void> {
   await writeFile(join(appRoot, "goat2-desktop.desktop"), "[Desktop Entry]\nType=Application\nExec=goat2-desktop.sh %U\n");
   await writeFile(join(appRoot, "resources", "app.asar"), "asar-payload");
   await writeFile(join(appRoot, "resources", "THIRD-PARTY-NOTICES.txt"), "notices\n");
-  for (const bin of [...GOAT2_CLI_BINARIES, "hc", ...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, "libonnxruntime.so"]) {
+  for (const bin of [...GOAT2_CLI_BINARIES, "hc", ...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, GOAT2_ASIDE_ACP_BINARY, "libonnxruntime.so"]) {
     await writeFile(join(appRoot, "resources", "bin", bin), elf, { mode: 0o755 });
   }
   await mkdir(join(appRoot, "resources", "herdr-core"), { recursive: true });
@@ -54,7 +54,7 @@ async function seedWindowsApp(stagedDir: string, arch: CrossArch): Promise<void>
   const iconPath = fileURLToPath(new URL("../../assets/goat2/goat2-windows.ico", import.meta.url));
   await stampWindowsExeIdentity(join(stagedDir, "GOAT 2.exe"), { displayName: "GOAT 2", version: "0.0.0", iconPath });
   await writeFile(join(stagedDir, "resources", "app.asar"), "asar-payload");
-  for (const name of [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES]) await writeFile(join(bin, `${name}.exe`), pe);
+  for (const name of [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES, GOAT2_ASIDE_ACP_BINARY]) await writeFile(join(bin, `${name}.exe`), pe);
   await writeFile(join(bin, "onnxruntime.dll"), pe);
   await writeFile(join(bin, "hc.exe"), buildMinimalPeBuffer("x64"));
   await writeFile(join(bin, "conpty", "conpty.dll"), buildMinimalPeBuffer("x64"));

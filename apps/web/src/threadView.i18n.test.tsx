@@ -7,7 +7,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadWebLocale, setWebLocaleForTest } from "./i18n/index.ts";
 import { V1I18n } from "./i18n.tsx";
-import { AgentRunningChip } from "./agents/AgentRunningChip.tsx";
 import { AgentsSurface } from "./agents/AgentsSurface.tsx";
 import type { AgentProjection } from "./agents/model.ts";
 import { TimelineReplaySkeleton } from "./threads/settledLines.tsx";
@@ -79,16 +78,6 @@ afterEach(() => {
 });
 
 describe("thread view in Korean", () => {
-  it("the running-agents chip counts in Korean", () => {
-    const view = mount(createElement(AgentRunningChip, {
-      projection: projection({ counts: { total: 6, running: 2, needsYou: 1, failed: 0, done: 3 } }),
-      onReveal: () => {},
-    }));
-    const chip = view.querySelector("[data-testid=agent-running-chip]");
-    expect(chip?.getAttribute("aria-label")).toBe(text("ko", "agents.chip.aria", { running: 2, needsYou: 1 }));
-    expect(chip?.textContent).toContain(text("ko", "agents.chip.running", { count: 2 }));
-    expect(chip?.textContent).toContain(text("ko", "agents.chip.needYou", { count: 1 }));
-  });
 
   it("the Agents panel's empty state is Korean", () => {
     const view = mount(createElement(AgentsSurface, {
@@ -192,14 +181,10 @@ describe("thread view in Korean", () => {
 });
 
 describe("thread view in Japanese", () => {
-  it("the running-agents chip and the fork menu follow Japanese once its catalog loads", async () => {
+  it("the fork menu follows Japanese once its catalog loads", async () => {
     await loadWebLocale("ja");
     setWebLocaleForTest("ja");
     const view = mount(createElement("div", null,
-      createElement(AgentRunningChip, {
-        projection: projection({ counts: { total: 6, running: 3, needsYou: 0, failed: 0, done: 3 } }),
-        onReveal: () => {},
-      }),
       createElement(TurnForkMenu, {
         state: { sourceThreadId: "t1", runId: "r1", anchor: { x: 10, y: 10 }, inWorktree: true },
         busy: false,
@@ -207,7 +192,6 @@ describe("thread view in Japanese", () => {
         onForkNewWorktree: () => {},
         onClose: () => {},
       })));
-    expect(view.querySelector("[data-testid=agent-running-chip]")?.textContent).toContain(text("ja", "agents.chip.running", { count: 3 }));
     expect(view.querySelector("[data-turn-fork-option=same]")?.textContent).toBe(text("ja", "timeline.fork.sameWorktree"));
   });
 });

@@ -14,7 +14,6 @@
 // Restart (owner decision 2026-11-30, option A): sessions live in memory only (no secrets at rest).
 import { type AutomationRefusal, refusal } from "./AutomationPort.ts";
 import {
-  COVERAGE_MIN_COOKIE_VALUE,
   COVERAGE_MIN_VALUE,
   expandRedactedCookies,
   shouldRedactCookie,
@@ -24,7 +23,12 @@ import {
 import { buildObservationMasking, maskAcrossSlots, type ObservationMasking, type Slot } from "./Observation.ts";
 import type { Cookie, Cookies } from "./pageSecrets.ts";
 
-export { COVERAGE_MIN_COOKIE_VALUE, COVERAGE_MIN_VALUE, shouldRedactCookie, shouldTrackCookieCoverage, shouldTrackValueCoverage };
+export {
+  COVERAGE_MIN_VALUE,
+  shouldRedactCookie,
+  shouldTrackCookieCoverage,
+  shouldTrackValueCoverage,
+};
 
 export const TAIL_CHARS = 4096;
 export const MIN_FRAGMENT = 3;

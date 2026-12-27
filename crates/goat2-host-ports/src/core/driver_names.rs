@@ -10,6 +10,7 @@ pub fn driver_display_name(driver: &str) -> &str {
         "cursor" => "Cursor",
         "grok" => "Grok",
         "fx" => "fx",
+        "aside" => "Aside",
         "muse" => "Muse Code",
         "acpRegistry" => "ACP Registry",
         "pi" => "Pi",

@@ -32,7 +32,7 @@ pub use spec::{
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rand::RngCore;
@@ -826,12 +826,6 @@ impl Drop for PooledStdioLease {
         let slot = self.slot.lock().unwrap_or_else(|e| e.into_inner()).clone();
         self.pool.release_lease_on_slot(&slot);
     }
-}
-
-/// Process-wide shared [`SharedMcpStdioPool`] instance.
-pub fn global_stdio_pool() -> &'static SharedMcpStdioPool {
-    static GLOBAL: OnceLock<SharedMcpStdioPool> = OnceLock::new();
-    GLOBAL.get_or_init(SharedMcpStdioPool::with_default_config)
 }
 
 fn spawn_idle_reaper(

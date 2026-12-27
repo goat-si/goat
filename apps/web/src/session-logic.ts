@@ -51,7 +51,7 @@ import * as Equal from "effect/Equal";
 import { shallow } from "zustand/vanilla/shallow";
 import { workflowOfItem } from "./timeline/workflowItems.ts";
 
-export { deriveRevertTurnCountByUserMessageId, findRevertCheckpoint } from "./sessionRevert";
+export { deriveRevertTurnCountByUserMessageId } from "./sessionRevert";
 export { formatDuration } from "@goat2/shared/orchestrationTiming";
 export {
   workEntryDisplayIndicatesToolFailure,

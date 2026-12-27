@@ -269,6 +269,7 @@ mod tests {
                 email: Some("person@example.com".into()),
                 ..ServerProviderAuth::with_status(ServerProviderAuthStatus::Authenticated)
             },
+            provider_sources: None,
             models: models
                 .into_iter()
                 .map(|slug| ServerProviderModel {

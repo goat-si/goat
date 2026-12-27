@@ -2,7 +2,6 @@
 // callers and brands parsed ids with the contract makers, as before.
 import {
   EnvironmentId,
-  ProjectId,
   ThreadId,
   type EnvironmentId as EnvironmentIdType,
   type ProjectId as ProjectIdType,
@@ -31,10 +30,6 @@ export function scopedProjectKey(ref: ScopedProjectRef): string {
 
 export function scopedThreadKey(ref: ScopedThreadRef): string {
   return Scoped.scopedThreadKey(ref);
-}
-
-export function parseScopedProjectKey(key: string): ScopedProjectRef | null {
-  return Scoped.parseScopedProjectKey(key, { environmentId: EnvironmentId.make, projectId: ProjectId.make });
 }
 
 export function parseScopedThreadKey(key: string): ScopedThreadRef | null {

@@ -188,7 +188,6 @@ describe("GOAT 2 Recessed Precision — Wave 3C invariants", () => {
       "components/ui/switch.tsx",
       "components/ui/textarea.tsx",
       "components/ui/toggle.tsx",
-      "components/ui/radio-group.tsx",
     ]) {
       const src = readWeb(rel);
       expect(src, rel).not.toContain("transition-shadow");

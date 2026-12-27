@@ -92,7 +92,7 @@ export async function verifyAppBundle(
     const binFiles = (await readdir(resBinDir, { withFileTypes: true })).filter((e) => e.isFile() && !e.isSymbolicLink());
     const binNames = new Set(binFiles.map((e) => e.name));
     if (binFiles.length === 0) ctx.problems.push(`${label}: Contents/Resources/bin contains no binaries`);
-    for (const reqBin of [...rt.GOAT2_CLI_BINARIES, "hc", ...rt.GOAT2_PEN_BINARIES, rt.GOAT2_SANDBOX_BINARY]) {
+    for (const reqBin of [...rt.GOAT2_CLI_BINARIES, "hc", ...rt.GOAT2_PEN_BINARIES, rt.GOAT2_SANDBOX_BINARY, rt.GOAT2_ASIDE_ACP_BINARY]) {
       if (!binNames.has(reqBin)) ctx.problems.push(`${label}: missing required binary Contents/Resources/bin/${reqBin}`);
     }
     for (const entry of binFiles) {

@@ -64,7 +64,7 @@ function skip(level: SigningLevel, message: string): SigningPlan {
  * artifact configuration must name every file here (docs/operations/windows-signpath.md).
  */
 export function firstPartyWindowsBinaries(): string[] {
-  return [...rt.GOAT2_CLI_BINARIES.map((name) => `${name}.exe`), ...rt.serverPenRelPaths("windows")];
+  return [...rt.GOAT2_CLI_BINARIES.map((name) => `${name}.exe`), rt.serverAsideAcpRelPath("windows"), ...rt.serverPenRelPaths("windows")];
 }
 
 /** Copies the first-party executables from binDir into an emptied outDir (the artifact SignPath signs). */

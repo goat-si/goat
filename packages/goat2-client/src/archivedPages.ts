@@ -4,8 +4,6 @@
 import type { ProjectCardPage, ProjectCardRequest, ProjectCardScope, ThreadCard } from "@goat2/contracts-rs";
 import type { ProjectPageAnswer } from "./projectPages.ts";
 
-/** What a host that serves it advertises. The first subscription asks for it before that is known (hostClient/connection.ts). */
-export const GOAT2_ARCHIVED_PAGES_CAPABILITY = "archived_pages/1";
 /** Threads one page asks for. */
 export const ARCHIVED_PAGE_STEP = 50;
 /** Most project scopes one read may name (ProjectCardScope in the contract). */

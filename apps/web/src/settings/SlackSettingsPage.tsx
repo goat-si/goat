@@ -36,9 +36,22 @@ export {
 } from "./slackSettingsModel.ts";
 
 export type {
-  RuntimeMode, SlackAuthMode, SlackBotBinding, SlackBotOption, SlackChannelOption, SlackChannelScope, SlackConnectionConfig,
-  SlackConnectionStatus, SlackCredentialsDraft, SlackDeliveryError, SlackLeaseState, SlackLinkCodeResult,
-  SlackLinkedUser, SlackPingResult, SlackSettingsPageProps, SlackSettingsSavePayload, SlackUnlinkedRuntimeMode,
+  RuntimeMode,
+  SlackAuthMode,
+  SlackBotBinding,
+  SlackBotOption,
+  SlackChannelOption,
+  SlackChannelScope,
+  SlackConnectionConfig,
+  SlackConnectionStatus,
+  SlackCredentialsDraft,
+  SlackDeliveryError,
+  SlackLeaseState,
+  SlackLinkCodeResult,
+  SlackLinkedUser,
+  SlackPingResult,
+  SlackSettingsPageProps,
+  SlackSettingsSavePayload,
 } from "./slackSettingsModel.ts";
 
 const SCOPED_STYLES = `
@@ -969,5 +982,3 @@ export function SlackSettingsPage({
 export function SlackSettingsMain(props: Partial<SlackSettingsPageProps> = {}): ReactNode {
   return <SlackSettingsPage {...props} config={props.config ?? null} />;
 }
-
-export default SlackSettingsMain;

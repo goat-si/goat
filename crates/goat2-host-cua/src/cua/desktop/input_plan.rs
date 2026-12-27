@@ -137,14 +137,6 @@ const NO_WINDOW_WATCH: &[&str] = &[
     "set_value",
 ];
 
-pub fn desktop_call_args(args: &Value) -> Map<String, Value> {
-    let args = args.as_array().map_or(Some(args), |a| a.first());
-    let mut result = args.and_then(Value::as_object).cloned().unwrap_or_default();
-    result.remove("targetRef");
-    result.remove("batch");
-    result
-}
-
 pub fn without_window_watch(
     method: &str,
     forwarded: &Map<String, Value>,
@@ -217,23 +209,6 @@ pub fn build_wait_expectation(args: &Map<String, Value>) -> Result<Value, Box<Sc
         element.insert("selected".into(), json!(v));
     }
     Ok(json!({"element": element}))
-}
-
-pub fn availability_from_control_state(state: &Map<String, Value>) -> Value {
-    let tag = state.get("_tag").and_then(Value::as_str);
-    if tag == Some("active") && state.get("idle") != Some(&Value::Bool(true)) {
-        return json!([{"kind":"app", "available":true}]);
-    }
-    let reason = if tag == Some("paused") {
-        if state.get("reason").and_then(Value::as_str) == Some("private") {
-            "private"
-        } else {
-            "paused"
-        }
-    } else {
-        "no_lease"
-    };
-    json!([{"kind":"app", "available":false, "reason":reason}])
 }
 
 #[cfg(test)]

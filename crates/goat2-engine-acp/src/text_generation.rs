@@ -192,6 +192,7 @@ fn provider_label(driver: &str) -> &'static str {
         "grok" => "Grok Agent",
         "antigravity" => "Antigravity",
         "fx" => "fx",
+        "aside" => "Aside",
         _ => "ACP agent",
     }
 }

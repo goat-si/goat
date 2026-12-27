@@ -314,7 +314,7 @@ export async function inspectLinuxDesktopTree(params: {
   let penRustOk = false;
   // The Pen 2 node under both its names, beside goat2-host where the host looks for goat2-pen-rust first.
   const penBins: readonly string[] = rt.GOAT2_PEN_BINARIES;
-  for (const bin of [...rt.GOAT2_CLI_BINARIES, "hc", ...penBins, rt.GOAT2_SANDBOX_BINARY, "libonnxruntime.so"]) {
+  for (const bin of [...rt.GOAT2_CLI_BINARIES, "hc", ...penBins, rt.GOAT2_SANDBOX_BINARY, rt.GOAT2_ASIDE_ACP_BINARY, "libonnxruntime.so"]) {
     const binPath = join(appRoot, "resources", "bin", bin);
     const elf = await inspectElfArch(binPath);
     if (!elf.ok) problems.push(`${label}: resources/bin/${bin}: ${elf.error}`);
@@ -322,7 +322,7 @@ export async function inspectLinuxDesktopTree(params: {
       problems.push(`${label}: resources/bin/${bin}: ELF arch mismatch (expected ${arch}, got ${elf.arch})`);
     } else {
       let executable = true;
-      if (bin === "hc" || bin === rt.GOAT2_SANDBOX_BINARY || penBins.includes(bin)) {
+      if (bin === "hc" || bin === rt.GOAT2_SANDBOX_BINARY || bin === rt.GOAT2_ASIDE_ACP_BINARY || penBins.includes(bin)) {
         const st = await lstat(binPath);
         executable = (st.mode & 0o111) !== 0;
         if (!executable) problems.push(`${label}: resources/bin/${bin} is not executable`);
@@ -423,7 +423,7 @@ export async function inspectWindowsStagedAppDir(params: {
   if (!asarSt.ok || asarSt.size === 0) params.problems.push(`${label}: missing or empty resources/app.asar`);
   else params.checks.push(`${label}: resources/app.asar`);
 
-  for (const bin of rt.GOAT2_CLI_BINARIES) {
+  for (const bin of [...rt.GOAT2_CLI_BINARIES, rt.GOAT2_ASIDE_ACP_BINARY]) {
     const exe = `${bin}.exe`;
     const exePath = join(params.stagedAppDir, "resources", "bin", exe);
     const pe = await inspectPeMachine(exePath);

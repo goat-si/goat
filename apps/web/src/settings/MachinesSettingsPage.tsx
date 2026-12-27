@@ -61,7 +61,6 @@ import { CARD_SURFACE, STRIP_SURFACE } from "../cardSurface.ts";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
 
-export const SETTINGS_MACHINES_PATH = "/settings/machines";
 export type { MachinesSubpage };
 
 const GIB = 2 ** 30;

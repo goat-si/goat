@@ -9,10 +9,6 @@ const CommandDialog = CommandDialogPrimitive.Root;
 
 const CommandDialogPortal = CommandDialogPrimitive.Portal;
 
-function CommandDialogTrigger(props: CommandDialogPrimitive.Trigger.Props) {
-  return <CommandDialogPrimitive.Trigger data-slot="command-dialog-trigger" {...props} />;
-}
-
 function CommandDialogBackdrop({ className, ...props }: CommandDialogPrimitive.Backdrop.Props) {
   return (
     <CommandDialogPrimitive.Backdrop
@@ -68,4 +64,4 @@ function CommandDialogPopup({
   );
 }
 
-export { CommandDialog, CommandDialogPopup, CommandDialogTrigger };
+export { CommandDialog, CommandDialogPopup };

@@ -4806,6 +4806,7 @@ async fn remote_plan_is_enforced_on_capable_peer() {
         binary_path: None,
         status: ServerProviderState::Ready,
         auth: ServerProviderAuth::with_status(ServerProviderAuthStatus::Authenticated),
+        provider_sources: None,
         models: vec![],
         catalog_freshness: None,
         catalog_fetched_at: None,

@@ -1,9 +1,6 @@
 // GOAT 2 port of packages/client-runtime/src/state/filesystem.ts @ 916b5ccc1b2.
 import type { FilesystemBrowseEntry } from "@goat2/contracts";
-import {
-  filterFilesystemBrowseEntries as filterEntries,
-  getFilesystemBrowseTabCompletion as tabCompletion,
-} from "@goat2/client/filesystem-browse";
+import { filterFilesystemBrowseEntries as filterEntries } from "@goat2/client/filesystem-browse";
 import {
   canNavigateUp,
   getBrowseDirectoryPath,
@@ -30,8 +27,4 @@ export { canPreloadBrowsePath } from "@goat2/client/connection-phase";
 
 export function filterFilesystemBrowseEntries(entries: ReadonlyArray<FilesystemBrowseEntry>, query: string) {
   return filterEntries(entries, query);
-}
-
-export function getFilesystemBrowseTabCompletion(visibleEntries: ReadonlyArray<FilesystemBrowseEntry>, filterQuery: string) {
-  return tabCompletion(visibleEntries, filterQuery);
 }

@@ -96,7 +96,7 @@ pub fn supported_transports_for_driver_kind(driver_kind: &str) -> &'static [McpT
         "codex" | "claudeAgent" | "cursor" | "opencode" | "muse" | "pi" | "omo" | "mhc" => {
             &[McpTransportKind::Stdio, McpTransportKind::Http]
         }
-        "grok" | "antigravity" | "acpRegistry" | "fx" => &[McpTransportKind::Stdio],
+        "grok" | "antigravity" | "acpRegistry" | "fx" | "aside" => &[McpTransportKind::Stdio],
         _ => &[],
     }
 }

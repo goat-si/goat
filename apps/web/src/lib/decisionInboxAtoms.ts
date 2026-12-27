@@ -7,18 +7,9 @@ import type {
   DecisionHandoff,
   DecisionItem as DurableDecision,
   Handoff,
-  OrchestrationV2TurnItem,
   ScopedThreadRef,
 } from "@goat2/contracts";
-import {
-  BotId,
-  ChannelTaskId,
-  EnvironmentId,
-  isHandoffPending,
-  RuntimeRequestId,
-  ThreadId,
-  TurnItemId,
-} from "@goat2/contracts";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import * as DateTime from "effect/DateTime";
 import { Atom } from "effect/reactivity";
 import type { EnvironmentPresentation } from "./environmentPresentation.ts";
@@ -50,112 +41,8 @@ export type DecisionItem = {
   | { readonly kind: "handoff"; readonly handoff: Handoff }
 );
 
-export type DecisionRequestTarget = ScopedThreadRef & {
-  readonly requestId: RuntimeRequestId;
-  readonly requestKind?: "handoff";
-  readonly originEnvironmentId?: EnvironmentId;
-  readonly originTaskId?: ChannelTaskId;
-  readonly originBotId?: BotId;
-  readonly originDetail?: "external";
-};
-
-export function readDecisionRequestTarget(
-  search: Readonly<Record<string, unknown>> | undefined,
-): DecisionRequestTarget | undefined {
-  const { environmentId, threadId, requestId } = search ?? {};
-  if (
-    typeof environmentId !== "string" ||
-    !environmentId ||
-    typeof threadId !== "string" ||
-    !threadId ||
-    typeof requestId !== "string" ||
-    !requestId
-  )
-    return undefined;
-  return {
-    environmentId: EnvironmentId.make(environmentId),
-    threadId: ThreadId.make(threadId),
-    requestId: RuntimeRequestId.make(requestId),
-    ...(search?.requestKind === "handoff"
-      ? {
-          requestKind: "handoff",
-          ...(typeof search.originEnvironmentId === "string" &&
-          search.originEnvironmentId &&
-          typeof search.originTaskId === "string" &&
-          search.originTaskId
-            ? {
-                originEnvironmentId: EnvironmentId.make(search.originEnvironmentId),
-                originTaskId: ChannelTaskId.make(search.originTaskId),
-                ...(typeof search.originBotId === "string" && search.originBotId
-                  ? { originBotId: BotId.make(search.originBotId) }
-                  : {}),
-                ...(search.originDetail === "external" ? { originDetail: "external" } : {}),
-              }
-            : {}),
-        }
-      : {}),
-  };
-}
-
-export function targetedHandoffRead(target: DecisionRequestTarget | undefined) {
-  return target?.requestKind === "handoff"
-    ? {
-        environmentId: target.environmentId,
-        input: { threadId: target.threadId, itemId: TurnItemId.make(target.requestId) },
-      }
-    : undefined;
-}
-
-export function targetedHandoffItem(
-  target: DecisionRequestTarget,
-  item: OrchestrationV2TurnItem | null,
-): DecisionItem | undefined {
-  if (
-    item?.type !== "human_handoff" ||
-    item.threadId !== target.threadId ||
-    item.handoff.requestedBy.threadId !== target.threadId ||
-    item.handoff.handoffId !== String(target.requestId) ||
-    item.handoff.kind !== "approval" ||
-    !isHandoffPending(item.handoff.state)
-  )
-    return undefined;
-  return handoffDecision(target.environmentId, item.handoff, PERSON);
-}
-
-export function matchesDecisionRequest(item: DecisionItem, target: DecisionRequestTarget) {
-  return (
-    item.ref.environmentId === target.environmentId &&
-    item.ref.threadId === target.threadId &&
-    (item.kind === "handoff"
-      ? String(item.handoff.handoffId) === target.requestId
-      : item.kind !== "decision" && item.request.requestId === target.requestId)
-  );
-}
-
 const PERSON: DecisionRouting = { routedTo: "person" };
 
-/** What the inbox says about approvals open beyond the ones its capped feed lists. */
-export function unlistedApprovalsNotice(count: number) {
-  return count === 1
-    ? "1 older approval is not listed here. It is docked in its thread, which the thread list shows as waiting for you."
-    : `${count} older approvals are not listed here. Each is docked in its thread, which the thread list shows as waiting for you.`;
-}
-
-/**
- * The reason sent with a person's answer. The server requires one: a projected request passes it
- * to its asking thread's response, a durable decision drops it. A blank reason names the choice.
- */
-export function decisionAnswerReason(reason: string, choice: string) {
-  const typed = reason.trim();
-  return typed.length > 0 ? typed : `Chose ${choice}.`.slice(0, 2000);
-}
-
-/** A durable decision delivers only the chosen option, so clients ask for no reason. */
-export function durableDecisionAnswer(decision: DurableDecision, optionId: string) {
-  const option = decision.options.find((entry) => entry.id === optionId);
-  if (option === undefined) return null;
-  return { id: decision.id, optionId, reason: decisionAnswerReason("", option.label) };
-}
 const compareStrings = (left: string, right: string) => (left < right ? -1 : left > right ? 1 : 0);
 const pendingKey = (environmentId: string, threadId: string, requestId: string) =>
   JSON.stringify([environmentId, threadId, requestId]);
@@ -211,55 +98,6 @@ function listedFeedItems(feed: DecisionFeed) {
       (item.source === "pending_request"
         ? item.pending !== undefined
         : item.from.threadId !== undefined),
-  );
-}
-
-export function isDecisionItemRemoved(
-  snapshot: {
-    readonly items: ReadonlyArray<DecisionItem>;
-    readonly authoritativeRefs: ReadonlyArray<ScopedThreadRef>;
-    readonly feedEnvironments?: ReadonlyArray<EnvironmentId>;
-    readonly catalogEnvironments?: ReadonlyArray<EnvironmentId>;
-  },
-  id: string,
-): boolean {
-  if (snapshot.items.some((item) => item.id === id)) return false;
-  // Pending ids are [environmentId, threadId, requestId]; feed-owned ones [kind, environmentId, id].
-  const [first, second] = JSON.parse(id) as [string, string, string];
-  if (first === "decision" || first === "handoff")
-    return (
-      (snapshot.feedEnvironments ?? []).some((environmentId) => environmentId === second) ||
-      (snapshot.catalogEnvironments !== undefined &&
-        !snapshot.catalogEnvironments.some((environmentId) => environmentId === second))
-    );
-  return snapshot.authoritativeRefs.some(
-    (ref) => ref.environmentId === first && ref.threadId === second,
-  );
-}
-
-/**
- * Whether an item cannot be answered yet but has not gone: a feed-owned item (durable decision or
- * approval handoff) while its still-enabled environment's feed is away, a thread request while its
- * thread loads or fails to. An environment removed or disabled has taken its items with it.
- */
-export function isDecisionItemWaiting(
-  snapshot: {
-    readonly feedEnvironments: ReadonlyArray<EnvironmentId>;
-    readonly catalogEnvironments?: ReadonlyArray<EnvironmentId>;
-    readonly loadingRefs: ReadonlyArray<ScopedThreadRef>;
-    readonly errors: ReadonlyArray<{ readonly ref: ScopedThreadRef }>;
-  },
-  item: DecisionItem,
-): boolean {
-  if (item.kind === "decision" || item.kind === "handoff")
-    return (
-      !snapshot.feedEnvironments.includes(item.ref.environmentId) &&
-      (snapshot.catalogEnvironments === undefined ||
-        snapshot.catalogEnvironments.includes(item.ref.environmentId))
-    );
-  return (
-    snapshot.loadingRefs.some((ref) => threadRefsEqual([ref], [item.ref])) ||
-    snapshot.errors.some(({ ref }) => threadRefsEqual([ref], [item.ref]))
   );
 }
 
