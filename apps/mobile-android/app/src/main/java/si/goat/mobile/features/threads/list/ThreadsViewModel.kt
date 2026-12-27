@@ -297,7 +297,7 @@ class ThreadsViewModel(
                 refreshIndexPageScope()
             }
         }
-        if (listClient != null) scope.launch { listClient.projectsVersion.collectLatest { reloadProjects() } }
+        if (listClient != null) scope.launch { listClient.projectsVersion.drop(1).collectLatest { reloadProjects() } }
         scope.launch {
             coreClient.workspace
                 .map { snapshot ->

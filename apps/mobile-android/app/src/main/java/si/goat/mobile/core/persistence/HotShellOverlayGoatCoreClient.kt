@@ -104,12 +104,12 @@ internal class HotShellOverlayGoatCoreClient(
     }
 
     /** The last threads of a computer reach the list a moment after they were read. */
-    private fun endHandover(scope: CoroutineScope, machineIds: Set<String>) {
-        if (handoverEnd?.first == machineIds) return
+    private fun endHandover(scope: CoroutineScope, threadIds: Set<String>) {
+        if (handoverEnd?.first == threadIds) return
         handoverEnd?.second?.cancel()
-        handoverEnd = if (machineIds.isEmpty()) null else machineIds to scope.launch(dispatcher) {
+        handoverEnd = if (threadIds.isEmpty()) null else threadIds to scope.launch(dispatcher) {
             delay(HANDOVER_END_MS)
-            synchronized(mergeLock) { handover.finish(machineIds) }
+            synchronized(mergeLock) { handover.finish(threadIds) }
             publish()
         }
     }

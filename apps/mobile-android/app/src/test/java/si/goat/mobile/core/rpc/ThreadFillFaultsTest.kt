@@ -184,6 +184,10 @@ class ThreadFillFaultsTest {
         host.answer()
         assertEquals("only the active threads have come", 31, app.workspace.value.threads.size)
         assertFalse("what the answer does not name has ended", app.workspace.value.threads.single { it.title == "busy" }.isRunning)
+        host.disconnect()
+        assertEquals("the connection is lost before the list was read", 31, app.workspace.value.threads.size)
+        host.reconnect()
+        host.answer()
         host.isSilent = false
         host.serve()
         assertEquals(all(30) - "t7" + "busy", app.workspace.value.threads.map { it.title }.toSet())
@@ -191,6 +195,68 @@ class ThreadFillFaultsTest {
         host.computer.emit(JSONObject().put("type", "card_removed").put("subId", host.subId()).put("threadId", "t3").put("cardSeq", 99))
         advanceTimeBy(2_000)
         assertFalse("a thread that left does not come back", app.workspace.value.threads.any { it.title == "t3" })
+    }
+
+    @Test
+    fun aListThatCouldNotBeReadWholeDoesNotReplaceTheSavedOne() = runTest(UnconfinedTestDispatcher()) {
+        val before = host { repeat(20) { thread("t$it", project = "p${it % 2}") } }
+        before.answer()
+        val file = java.io.File.createTempFile("shell", ".json").apply { deleteOnExit() }
+        val store = si.goat.mobile.core.persistence.HotShellDiskSnapshotStore(fileProvider = { file })
+        store.saveFromWorkspaceSync(before.computer.client.workspace.value)
+        before.disconnect()
+
+        val io = UnconfinedTestDispatcher(testScheduler)
+        val host = host { repeat(20) { thread("t$it", project = "p${it % 2}") } }
+        val client = host.computer.client
+        host.disconnect()
+        host.reconnect()
+        val coordinator = si.goat.mobile.core.persistence.HotShellColdStartCoordinator(store, saveDebounceMs = 50L)
+        coordinator.preloadAsync(backgroundScope, io)
+        val cutover = MutableStateFlow<CutoverMigrationState>(CutoverMigrationState.NoLegacyData)
+        val app = HotShellOverlayGoatCoreClient(
+            gated = CutoverGatedGoatCoreClient(PenChannel.DEV, cutoverState = cutover, underlyingProvider = { client }, scope = backgroundScope, ioDispatcher = io),
+            cutoverState = cutover, hotShellWorkspace = coordinator.hotShellWorkspace, scope = backgroundScope, dispatcher = io,
+        )
+        backgroundScope.launch(io) { app.loadPaletteProjects() }
+        coordinator.attachLiveClient(client, backgroundScope, io) { app.workspace }
+        host.refused += "project:p1"
+        host.answer()
+        advanceTimeBy(5_000)
+        assertTrue(host.fill.status.hasFailed)
+        assertEquals("the rows of the project that failed stay", all(20), app.workspace.value.threads.map { it.title }.toSet())
+        assertEquals(20, store.loadSync()!!.cards.size)
+    }
+
+    @Test
+    fun savedThreadsStayWhereAMachineCouldNotNameItsGroups() {
+        fun thread(id: String, machine: String, parent: String? = null) = si.goat.mobile.core.models.ThreadSummary(
+            id = "$machine::$id", title = id, projectName = "", environmentName = "", updatedRelativeLabel = "", environmentId = machine, parentThreadId = parent,
+        )
+        val saved = listOf(thread("a", "whole"), thread("b", "unknown"), thread("c", "top"), thread("d", "top", parent = "gone"))
+        val live = si.goat.mobile.core.models.WorkspaceSnapshot(
+            connectionState = CoreConnectionState.Connected("whole", "whole", "Pen"), activeEnvironmentName = "whole", accountInitial = "J", needsYouCount = 0,
+            bots = emptyList(), threads = emptyList(), inboxItems = emptyList(), librarySections = emptyList(),
+        )
+        val fill = si.goat.mobile.features.threads.list.MainListFill(
+            isActive = true, completeMachineIds = setOf("whole"), topLevelMachineIds = setOf("whole", "top"), unknownMachineIds = setOf("unknown", "top"),
+        )
+        val handover = si.goat.mobile.core.persistence.SavedThreadsHandover()
+        assertEquals(4, handover.merge(live, live.copy(threads = saved), fill).threads.size)
+        assertEquals(setOf("whole::a", "top::c"), handover.finished(live, fill))
+        handover.finish(handover.finished(live, fill))
+        assertEquals(setOf("b", "d"), handover.merge(live, live.copy(threads = saved), fill).threads.map { it.title }.toSet())
+    }
+
+    @Test
+    fun aThreadDeletedWhileItsPageWasOnTheWayDoesNotComeBack() = runTest(UnconfinedTestDispatcher()) {
+        val host = host { repeat(3) { thread("t$it", minute = it) } }
+        host.beforePage = { host.computer.emit(JSONObject().put("type", "card_removed").put("subId", host.subId()).put("threadId", "t1").put("cardSeq", 99)) }
+        host.answer()
+        assertEquals(setOf("t0", "t2"), host.titles)
+        host.beforePage = {}
+        host.change("t1") { put("title", "t1") }
+        assertEquals("one that is sent again is there", all(3), host.titles)
     }
 
     @Test

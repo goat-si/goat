@@ -538,7 +538,7 @@ class GoatNativeApplication : Application() {
             lifecycleDriver.registerLifecycleParticipant(client)
             lifecycleDriver.registerMemoryParticipant(client)
             liveCoreClient = client
-            hotShellCoordinator.attachLiveClient(client, appScope, Dispatchers.IO)
+            hotShellCoordinator.attachLiveClient(client, appScope, Dispatchers.IO) { coreClient.workspace }
             GoatPushMessageHandler.syncTokenForClient(this, client)
             val status = "Active core client: LiveGoatCoreClient (penChannel=${channel.wireName}, secretStore=encrypted)"
             lastCoreStartupStatus = status

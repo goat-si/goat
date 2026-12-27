@@ -23,7 +23,6 @@ import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.core.models.WorkspaceSnapshot
 import si.goat.mobile.core.rpc.LiveGoatCoreClientCardsPolicy
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
-import si.goat.mobile.features.threads.ThreadsListClient
 import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.launched.ExternalJobRef
 import java.io.File
@@ -540,16 +539,16 @@ internal class HotShellColdStartCoordinator(
         client: GoatCoreClient,
         scope: CoroutineScope,
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        /** What the person sees. While the computers are read it also has the saved threads that have not come yet. */
+        shown: () -> StateFlow<WorkspaceSnapshot> = { client.workspace },
     ) {
         attachedScope = scope
         attachedDispatcher = dispatcher
         synchronized(stateLock) {
             collectorJob?.cancel()
             collectorJob = scope.launch(dispatcher) {
-                client.workspace.collect { ws ->
-                    // Half a list would replace the whole one that is saved.
-                    val isPartial = ws.awaitsThreads || (client as? ThreadsListClient)?.mainListFill?.value?.status?.isLoading == true
-                    if (!isPartial) onLiveWorkspaceSnapshot(ws, scope, dispatcher)
+                shown().collect { ws ->
+                    onLiveWorkspaceSnapshot(ws, scope, dispatcher)
                 }
             }
         }

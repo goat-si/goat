@@ -227,9 +227,14 @@ internal class LiveGoatCoreClientFrames(
         cardsStore.markThreadsVisitedLocally(scopedIds, visitedAtEpochMs)
     }
     /** The computer no longer has these threads. They leave the saved list too. */
-    internal fun dropCards(environmentId: String, threads: List<HostScopedThreadId>) = threads.forEach {
-        cardDigests.invalidate(it.compositeId); cardsStore.removeCard(environmentId, it.environmentId, it.threadId); firstCards?.forgetSaved(environmentId, it)
+    internal fun dropCards(environmentId: String, threads: List<HostScopedThreadId>) {
+        removeCards(environmentId, threads)
+        forgetSavedCards(environmentId, threads)
     }
+    internal fun removeCards(environmentId: String, threads: List<HostScopedThreadId>) = threads.forEach {
+        cardDigests.invalidate(it.compositeId); cardsStore.removeCard(environmentId, it.environmentId, it.threadId)
+    }
+    internal fun forgetSavedCards(environmentId: String, threads: List<HostScopedThreadId>) = threads.forEach { firstCards?.forgetSaved(environmentId, it) }
     fun onEnvironmentDisconnected(environmentId: String) {
         cardDigests.clearEnvironment(environmentId)
         cardsStore.onEnvironmentDisconnected(environmentId); groupsAndJobs.disconnect(environmentId)
@@ -426,8 +431,10 @@ internal class LiveGoatCoreClientFrames(
             }
             "cards_reset" -> {
                 cardDigests.clearEnvironment(environmentId)
-                cardsStore.handleCardsReset(environmentId, root, keepsRows = firstCards?.keepsRowsOver(environmentId, root) == true)
-                firstCards?.noteReset(environmentId, root)
+                val keepsRows = firstCards?.keepsRowsOver(environmentId, root) == true
+                firstCards?.noteReset(environmentId, root) // First, so that no page from before it comes after it.
+                cardsStore.handleCardsReset(environmentId, root, keepsRows)
+                firstCards?.readAgain()
             }
             "card_changed", "cards_changed" -> {
                 val list = if (type == "card_changed") listOfNotNull(root.optJSONObject("card"))
@@ -439,7 +446,7 @@ internal class LiveGoatCoreClientFrames(
             "card_page" -> cardsStore.handleCardPageFrame(environmentId, root)
             "card_removed" -> {
                 val threadId = (routed?.threadId ?: root.optNullableString("threadId"))?.trim().orEmpty()
-                if (threadId.isNotEmpty()) { cardDigests.invalidate(HostScopedThreadId.format(targetEnv, threadId)); cardsStore.removeCard(environmentId, targetEnv, threadId) }
+                if (threadId.isNotEmpty()) { val id = HostScopedThreadId.format(targetEnv, threadId); firstCards?.noteRemoved(environmentId, id); cardDigests.invalidate(id); cardsStore.removeCard(environmentId, targetEnv, threadId) }
             }
             "cards_caught_up" -> {
                 firstCards?.leftOut(environmentId, root)?.let { dropCards(environmentId, it) }

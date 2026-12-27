@@ -144,8 +144,12 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
         if (sendsOnlyActive(environmentId)) rt.threadFill.start(environmentId)
     }
 
+    fun noteRemoved(environmentId: String, threadId: String) = rt.threadFill.noteRemoved(environmentId, threadId)
+
     fun noteReset(environmentId: String, frame: JSONObject) =
         rt.threadFill.reset(environmentId, frame.optJSONObject("machine")?.optNullableString("nodeId"))
+
+    fun readAgain() = rt.threadFill.refresh()
 
     /**
      * Whether the threads of a computer or machine that starts over stay on screen until they were read again: it counts its groups, and

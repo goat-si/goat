@@ -35,6 +35,8 @@ data class MainListFill(
     val completeMachineIds: Set<String> = emptySet(),
     /** Machines that named at least every project and the threads without one. */
     val topLevelMachineIds: Set<String> = emptySet(),
+    /** Machines that did not name every group, or none yet. A thread that is missing there may still exist. */
+    val unknownMachineIds: Set<String> = emptySet(),
 ) {
     /** The part of the list that a filter leaves: one machine, the groups that can hold threads of one project, or both. */
     fun scope(machineId: String? = null, isInProject: ((MainGroup) -> Boolean)? = null): MainListScope {

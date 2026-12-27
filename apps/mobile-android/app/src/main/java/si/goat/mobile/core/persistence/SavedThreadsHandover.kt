@@ -14,29 +14,37 @@ import si.goat.mobile.features.threads.list.MainListFill
 internal class SavedThreadsHandover {
     private var saved: LinkedHashMap<String, ThreadSummary>? = null
 
-    /** The machines that sent all their threads. What is still saved of them is gone. */
-    fun finish(machineIds: Set<String>) {
-        saved?.values?.removeAll { it.environmentId in machineIds }
+    /** These saved threads are gone. */
+    fun finish(threadIds: Set<String>) {
+        saved?.keys?.removeAll(threadIds)
     }
 
     fun forget() { saved = LinkedHashMap() }
 
     fun merge(live: WorkspaceSnapshot, cached: WorkspaceSnapshot?, fill: MainListFill): WorkspaceSnapshot {
-        if (live.connectionState !is CoreConnectionState.Connected) return live
-        if (!live.awaitsThreads && !fill.isActive) forget()
+        val isConnected = live.connectionState is CoreConnectionState.Connected
+        val isAway = live.connectionState !is CoreConnectionState.AuthExpired && live.connectionState !is CoreConnectionState.Unbound
+        // It starts with the first connection, and a lost one does not end it.
+        if (!isConnected && (saved == null || !isAway || live.hosts.isEmpty())) return live
+        if (isConnected && !live.awaitsThreads && !fill.isActive) forget()
         val left = saved ?: LinkedHashMap<String, ThreadSummary>().also { all -> cached?.threads?.associateByTo(all) { it.id }; if (cached != null) saved = all }
         if (left.isEmpty()) return live
         // A thread that was here once and leaves is gone.
         live.threads.forEach { left.remove(it.id) }
+        val unpaired = cached?.hosts.orEmpty().map { it.id } - live.hosts.map { it.id }.toSet()
+        if (live.hosts.isNotEmpty() && unpaired.isNotEmpty()) left.values.removeAll { it.environmentId in unpaired }
         if (left.isEmpty()) return live
-        return live.copy(threads = live.threads + if (live.awaitsThreads) left.values else left.values.map { it.atRest() })
+        return live.copy(threads = live.threads + if (live.awaitsThreads || !isConnected) left.values else left.values.map { it.atRest() })
     }
 
-    /** The machines of the saved threads that have nothing more to send. */
+    /** The saved threads that their machine would have sent by now. One that could not name all its groups may still have the others. */
     fun finished(live: WorkspaceSnapshot, fill: MainListFill): Set<String> {
         val left = saved.orEmpty()
         if (left.isEmpty() || live.awaitsThreads || live.connectionState !is CoreConnectionState.Connected) return emptySet()
         val waits = fill.groups.filterNot { it.isRead }.mapTo(HashSet()) { it.machineId }
-        return left.values.mapTo(HashSet()) { it.environmentId } - waits
+        return left.values.filter { thread ->
+            val machine = thread.environmentId
+            machine !in waits && (machine !in fill.unknownMachineIds || machine in fill.topLevelMachineIds && thread.parentThreadId == null)
+        }.mapTo(HashSet()) { it.id }
     }
 }
