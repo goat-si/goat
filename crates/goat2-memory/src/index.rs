@@ -11,6 +11,8 @@ use crate::MemoryError;
 use crate::io::ensure_dir_no_symlinks;
 use crate::paths::INDEX_DIR;
 
+mod refresh;
+
 const INDEX_DB_FILE: &str = "fts.sqlite";
 const SQLITE_BUSY_TIMEOUT_MS: u64 = 5000;
 const SQLITE_WAL_AUTOCHECKPOINT_PAGES: u32 = 1000;
@@ -188,28 +190,8 @@ impl MemoryIndex {
         };
         let tx = conn.transaction()?;
         tx.execute("DELETE FROM docs_fts WHERE path = ?1", params![doc.path])?;
-        tx.execute(
-            "INSERT INTO docs (path, kind, revision, updated_at, bytes, content)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(path) DO UPDATE SET
-               kind = excluded.kind,
-               revision = excluded.revision,
-               updated_at = excluded.updated_at,
-               bytes = excluded.bytes,
-               content = excluded.content",
-            params![
-                doc.path,
-                doc.kind,
-                doc.revision,
-                doc.updated_at,
-                doc.bytes as i64,
-                doc.content,
-            ],
-        )?;
-        tx.execute(
-            "INSERT INTO docs_fts (path, body) VALUES (?1, ?2)",
-            params![doc.path, doc.content],
-        )?;
+        put_doc(&tx, doc)?;
+        put_terms(&tx, doc)?;
         tx.commit()?;
         self.record_write();
         Ok(())
@@ -307,22 +289,8 @@ impl MemoryIndex {
             tx.execute("DELETE FROM docs", [])?;
             tx.execute("DELETE FROM docs_fts", [])?;
             for doc in docs {
-                tx.execute(
-                    "INSERT INTO docs (path, kind, revision, updated_at, bytes, content)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![
-                        doc.path,
-                        doc.kind,
-                        doc.revision,
-                        doc.updated_at,
-                        doc.bytes as i64,
-                        doc.content,
-                    ],
-                )?;
-                tx.execute(
-                    "INSERT INTO docs_fts (path, body) VALUES (?1, ?2)",
-                    params![doc.path, doc.content],
-                )?;
+                put_doc(&tx, doc)?;
+                put_terms(&tx, doc)?;
             }
             tx.execute(
                 "INSERT INTO index_meta (key, value) VALUES ('state', 'ready')
@@ -384,6 +352,35 @@ impl MemoryIndex {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
+}
+
+fn put_doc(conn: &Connection, doc: &IndexDoc) -> Result<(), rusqlite::Error> {
+    conn.prepare_cached(
+        "INSERT INTO docs (path, kind, revision, updated_at, bytes, content)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(path) DO UPDATE SET
+           kind = excluded.kind,
+           revision = excluded.revision,
+           updated_at = excluded.updated_at,
+           bytes = excluded.bytes,
+           content = excluded.content",
+    )?
+    .execute(params![
+        doc.path,
+        doc.kind,
+        doc.revision,
+        doc.updated_at,
+        doc.bytes as i64,
+        doc.content,
+    ])?;
+    Ok(())
+}
+
+/// Adds the searchable text of a document that has none.
+fn put_terms(conn: &Connection, doc: &IndexDoc) -> Result<(), rusqlite::Error> {
+    conn.prepare_cached("INSERT INTO docs_fts (path, body) VALUES (?1, ?2)")?
+        .execute(params![doc.path, doc.content])?;
+    Ok(())
 }
 
 fn configure_auto_vacuum(conn: &Connection) -> Result<(), rusqlite::Error> {

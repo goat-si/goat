@@ -481,9 +481,10 @@ fn spawn_frame_producer(
             let watch = crate::screen::live_frames::BrowserPreviewWatch {
                 thread_id: thread_id.clone(),
                 tab_id: meta.target_id.clone(),
-                ask: crate::screen::live_frames::BrowserViewerAsk::clamped(
+                ask: crate::screen::live_frames::BrowserViewerAsk::negotiated(
                     meta.max_width,
                     meta.frame_interval_ms,
+                    meta.frame_cap,
                 ),
             };
             let mut rx = hub.subscribe(watch);

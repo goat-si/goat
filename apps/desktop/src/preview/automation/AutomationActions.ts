@@ -130,6 +130,7 @@ export function createAutomationActions(ctx: ActionContext): Omit<Pick<Automatio
   captureLiveFrame(ref: AgentTabRef, options?: LiveFrameCaptureOptions): Promise<CapturePngResult | AutomationRefusal>;
   scrollAtPoint(ref: AgentTabRef, input: { readonly x: number; readonly y: number; readonly deltaX: number; readonly deltaY: number; readonly frameId?: string }): Promise<{ readonly scrolled: boolean } | AutomationRefusal>;
   scrollOffsetsAtPoint(ref: AgentTabRef, point: { readonly x: number; readonly y: number; readonly frameId?: string }): Promise<{ readonly left: number; readonly top: number } | AutomationRefusal>;
+  scrollClearOfSticky(ref: AgentTabRef, target: { readonly backendNodeId: number; readonly frameId?: string }): Promise<{ readonly scrolled: boolean } | AutomationRefusal>;
   settleFrame?(ref: AgentTabRef, frameId?: string): Promise<void>;
   surfaceOf(ref: AgentTabRef): number | null;
 } {
@@ -481,6 +482,14 @@ export function createAutomationActions(ctx: ActionContext): Omit<Pick<Automatio
       if (probed === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
       if (probed === null) return refusal("tab_closed", `Tab ${ref.tabId} has no live page.`);
       return probed === "unavailable" ? refusal("unavailable", "Click target probe unavailable.") : { state: probed };
+    },
+    async scrollClearOfSticky(ref, target) {
+      const checked = ctx.live(ref);
+      if ("kind" in checked) return checked;
+      if (!ctx.tabs.scrollClearOfSticky) return refusal("unavailable", "The sticky bar scroll is not wired on this desktop build.");
+      const status = await ctx.tabs.scrollClearOfSticky(ref.tabId, target.backendNodeId, target.frameId);
+      if (typeof status === "boolean") return { scrolled: status };
+      return mapDomActionStatus(status, ref.tabId) ?? refusal("unavailable", "The target could not be scrolled; try again.");
     },
     async scrollAtPoint(ref, input) {
       const checked = ctx.live(ref);

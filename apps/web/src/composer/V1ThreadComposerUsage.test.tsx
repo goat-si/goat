@@ -2,7 +2,8 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HostClient, HostSnapshot } from "../host/client.ts";
+import type { HostClient } from "../host/client.ts";
+import type { HostSnapshot } from "@goat2/client";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import { HostProvider } from "../host/HostProvider.tsx";
 import type { HostProviderPort } from "../providers/hostProviderPort.ts";

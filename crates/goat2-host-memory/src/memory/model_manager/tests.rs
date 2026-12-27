@@ -13,7 +13,7 @@ use super::metered::{
 };
 use super::*;
 
-mod support;
+pub(super) mod support;
 use self::support::{
     FakeInferenceBackend, MockArtifactData, MockByteSource, SlowInferenceBackend,
     build_test_manifest,
@@ -413,7 +413,7 @@ async fn idle_unload_follows_the_last_embedding_use_even_while_sessions_run() {
     mgr.prewarm();
     assert!(mgr.is_vector_ready());
     tokio::time::advance(idle + Duration::from_secs(1)).await;
-    assert!(mgr.maybe_unload_if_idle_nonblocking());
+    assert!(mgr.maybe_unload_if_idle());
     assert!(!mgr.is_vector_ready());
     assert_eq!(mgr.active_sessions(), 1);
 }
@@ -471,7 +471,7 @@ async fn embedding_longer_than_the_idle_timeout_is_not_idle_when_it_ends() {
             .expect("embed")
     });
     assert!(
-        !mgr.maybe_unload_if_idle_nonblocking(),
+        !mgr.maybe_unload_if_idle(),
         "a use that just ended is not idle"
     );
     assert!(mgr.is_vector_ready());

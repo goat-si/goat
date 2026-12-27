@@ -618,12 +618,12 @@ export const createGuestInput = (deps: {
       // A composition is not dropped: it bypasses before-input-event, so the agent must hear that text reached its page.
       const kind = (raw as { readonly kind?: unknown } | undefined)?.kind;
       if (kind === "key" && keyboardShield?.stoppedKeysAt(tabId, seenAt(raw))) return;
-      // Scrolling past an agent's page to watch it takes nothing over.
-      if (kind === "wheel" && keyboardShield?.shields(tabId)) return;
+      if (kind === "wheel" && keyboardShield?.letsScroll(tabId)) return;
       handleHumanInput(raw);
     };
     const onBlur = (): void => {
       if (!wc.isDestroyed()) applyIgnoreMenuShortcuts(wc, true);
+      if (!explicitHumanTakeoverTabs.has(tabId)) keyboardShield?.pageBlurred(tabId);
     };
     // Chromium navigates the outermost WebContents (the host app) on thumb buttons, even from guest iframes.
     const pointerGuard = createBackgroundPointerGuard({ platform: hostPlatform, inBackground: () => port.windowInBackground?.(wc) === true });

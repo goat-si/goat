@@ -1,5 +1,5 @@
 import { msg } from "gt-react";
-import { workspaceRelativeFilePath } from "@goat2/shared/path";
+import { workspaceRelativeFilePath } from "@goat2/client/path";
 import type {
   EnvironmentId,
   EnvironmentMachineKind,
@@ -8,7 +8,7 @@ import type {
   WorktreeSubmodules,
 } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
-import { sanitizeNewRefName } from "@goat2/shared/git";
+import { sanitizeNewRefName } from "@goat2/client/runtime/shared/git";
 import type { ThreadStructureRuntime } from "@goat2/client/runtime/state/models";
 import { deriveCanInterruptRunningThread } from "../session-logic";
 import "../i18n/groups/composerView.ts";
@@ -17,7 +17,7 @@ export {
   dedupeRemoteBranchesWithLocalMatches,
   deriveLocalBranchNameFromRemoteRef,
   sanitizeNewRefName,
-} from "@goat2/shared/git";
+} from "@goat2/client/runtime/shared/git";
 
 export interface EnvironmentOption {
   environmentId: EnvironmentId;

@@ -206,9 +206,11 @@ reading. Everything but the last point is fixed, with a test that fails without 
 - After round 2, found by the web unit suite once goat2 was merged in: the P3 fix for partial caches skipped every direct save until the
   first card sync, so a cold start that ended early lost its projects and transcripts. Now only a reset holds saves back, until
   the next catch-up. A client test covers the cold start. With several machines resetting at once, the first one's catch-up ends
-  the hold, so a copy can miss another machine's cards until the next save (P3, open).
+  the hold, so a copy can miss another machine's cards until the next save (P3). Closed 2026-12-27, see
+  [memory sweep, wave 3](./2026-12-27-mem-sweep-w3-web-desktop.md).
 - Round 3 at 53aca6af75, with goat2 merged in: PASS, 0 P0, 0 P1. Only this devlog changed after it.
-- Open (P3): every page load counts as use, so a parked page that reloads itself more often than every 90 s is never throttled.
+- P3: every page load counts as use, so a parked page that reloads itself more often than every 90 s is never throttled. Closed 2026-12-27, see
+  [memory sweep, wave 3](./2026-12-27-mem-sweep-w3-web-desktop.md).
 
 ## Checks on the reviewed code
 - Client 3,378 tests, web unit 10,098 tests, typecheck of web, desktop and client, ratchets, frontend layers, lint, entry bundle, parity

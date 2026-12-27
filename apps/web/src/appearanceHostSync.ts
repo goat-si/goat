@@ -12,12 +12,9 @@ import type {
   EnvironmentThemeRecord,
   MachineColorRecord,
 } from "@goat2/contracts-rs";
-import type { AppearanceSettingsPatch, HostClient } from "./host/client.ts";
-import type {
-  ThemeAppearance,
-  ThemeColors,
-  ThemeDefinition,
-} from "@goat2/client/theme-palettes";
+import type { AppearanceSettingsPatch } from "@goat2/client";
+import type { HostClient } from "./host/client.ts";
+import type { ThemeAppearance, ThemeColors, ThemeDefinition } from "@goat2/client/theme-palettes";
 import {
   BUILT_IN_THEMES,
   GOAT_DARK_THEME_COLORS,

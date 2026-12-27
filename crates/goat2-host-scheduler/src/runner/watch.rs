@@ -372,7 +372,7 @@ async fn finish_watched_run(
         }
     });
     let nothing_to_do = succeeded
-        && (reply_text.is_some() && visible.is_none()
+        && (reply_text.as_deref().is_some_and(|t| !t.trim().is_empty()) && visible.is_none()
             || visible.as_deref().is_some_and(quiet::is_silent_reply));
     let withheld =
         bot && run_id.is_some_and(|id| host.scheduled_tasks().bot_result_withheld(firing_id, id));

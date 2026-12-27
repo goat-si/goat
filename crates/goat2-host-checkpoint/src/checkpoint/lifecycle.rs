@@ -14,7 +14,7 @@ impl CheckpointService {
             seals_ended: Mutex::new(HashMap::new()),
             index_locks: Mutex::new(HashMap::new()),
             not_repositories: Mutex::new(std::collections::HashSet::new()),
-            issued: Mutex::new(HashMap::new()),
+            issued: Mutex::default(),
             patch_permits: tokio::sync::Semaphore::new(4),
             baseline_budget: std::sync::Mutex::new(INITIAL_BASELINE_BUDGET),
             live_snapshots: Mutex::new(HashMap::new()),
@@ -399,14 +399,35 @@ impl CheckpointService {
     }
 
     pub(super) fn thread_lock(&self, thread: &ThreadId) -> Arc<tokio::sync::Mutex<()>> {
-        let mut locks = self.thread_locks.lock().unwrap_or_else(|e| e.into_inner());
-        locks.entry(thread.clone()).or_default().clone()
+        lock_in(&self.thread_locks, thread.clone())
     }
 }
 
-type FolderLocks = Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>;
-
-pub(super) fn lock_in(locks: &FolderLocks, key: PathBuf) -> Arc<tokio::sync::Mutex<()>> {
+/// The lock of `key`. A new key first drops the locks nobody holds or waits for, so the table never grows
+/// past the ones in use: every handle is cloned here, under the table's own lock.
+pub(super) fn lock_in<K: Eq + std::hash::Hash, L: Default>(
+    locks: &Mutex<HashMap<K, Arc<L>>>,
+    key: K,
+) -> Arc<L> {
     let mut locks = locks.lock().unwrap_or_else(|e| e.into_inner());
+    if !locks.contains_key(&key) {
+        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
     locks.entry(key).or_default().clone()
+}
+
+#[cfg(test)]
+mod lock_table_tests {
+    use super::*;
+
+    #[test]
+    fn a_lock_in_use_is_shared_and_an_idle_one_is_dropped() {
+        let table: Mutex<HashMap<u32, Arc<Mutex<()>>>> = Mutex::default();
+        let held = lock_in(&table, 1);
+        for key in 2..1_000 {
+            drop(lock_in(&table, key));
+        }
+        assert!(Arc::ptr_eq(&held, &lock_in(&table, 1)));
+        assert!(table.lock().unwrap().len() <= 2);
+    }
 }

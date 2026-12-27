@@ -250,3 +250,107 @@ fn tracked_requests_are_dropped_oldest_first() {
         ]
     );
 }
+
+#[test]
+fn console_kinds_are_the_desktops_and_a_canceled_request_is_no_failure() {
+    use super::ops_logs::{LogBuffer, finalize_buffer};
+    let mut buffer = LogBuffer::default();
+    let types = [
+        "log", "info", "warning", "warn", "error", "assert", "debug", "trace", "table",
+    ];
+    for kind in types {
+        let args = json!([{"type": "string", "value": kind}]);
+        buffer.record(
+            "Runtime.consoleAPICalled",
+            &json!({"type": kind, "args": args}),
+        );
+    }
+    for (id, canceled) in [("1", json!(true)), ("2", json!(false)), ("3", Value::Null)] {
+        let request = json!({"method": "GET", "url": format!("https://a.example/{id}")});
+        buffer.record(
+            "Network.requestWillBeSent",
+            &json!({"requestId": id, "request": request}),
+        );
+        let failure =
+            json!({"requestId": id, "errorText": "net::ERR_ABORTED", "canceled": canceled});
+        buffer.record("Network.loadingFailed", &failure);
+        // Its end was seen either way: a second one names no known request.
+        buffer.record("Network.loadingFailed", &json!({"requestId": id}));
+    }
+    let logs = finalize_buffer(&buffer, 0);
+    let kinds: Vec<Value> = entries(&logs).iter().map(|e| e["kind"].clone()).collect();
+    let expected = [
+        "console.log",
+        "console.info",
+        "console.warn",
+        "console.warn",
+        "console.error",
+        "console.error",
+        "console.debug",
+        "console.debug",
+        "console.log",
+        "network_failed",
+        "network_failed",
+    ];
+    assert_eq!(kinds, expected);
+    let urls: Vec<Value> = entries(&logs)
+        .iter()
+        .filter_map(|e| e.pointer("/network/url").cloned())
+        .collect();
+    assert_eq!(urls, ["https://a.example/2", "https://a.example/3"]);
+}
+
+/// Three console lines of the tab in a scripted browser, logged at these times.
+async fn logged_at(times: &[f64]) -> super::ops::observe_tests::Fixture {
+    let fixture = super::ops::observe_tests::scripted("https://app.example/", |_, _| None).await;
+    fixture.handle.with_tab(|t| {
+        for at in times {
+            let args = json!([{"type": "string", "value": format!("at {at}")}]);
+            let line = json!({"type": "log", "timestamp": at, "args": args});
+            t.logs.record("Runtime.consoleAPICalled", &line);
+        }
+    });
+    fixture
+}
+
+#[tokio::test]
+async fn logs_can_start_at_a_time() {
+    let fixture = logged_at(&[1000.0, 2000.0, 3000.0]).await;
+    let read = |request: Value| {
+        let handle = fixture.handle.clone();
+        async move { super::ops_logs::run(&handle, request.as_object().unwrap()).await }
+    };
+    let seqs = |outcome: &Value| -> Vec<u64> {
+        let all = entries(&outcome["value"]);
+        all.iter().map(|e| e["seq"].as_u64().unwrap()).collect()
+    };
+    for (request, expected) in [
+        (json!({}), vec![1, 2, 3]),
+        (json!({"sinceTimestampMs": 2000}), vec![2, 3]),
+        (json!({"sinceTimestampMs": 2001}), vec![3]),
+        (json!({"sinceTimestampMs": 1000, "since": 2}), vec![3]),
+        (json!({"sinceTimestampMs": null}), vec![1, 2, 3]),
+        (json!({"sinceTimestampMs": 9000}), vec![]),
+    ] {
+        assert_eq!(seqs(&read(request.clone()).await), expected, "{request}");
+    }
+    for bad in [json!("2000"), json!(-1), json!(1.5), json!(1u64 << 60)] {
+        let outcome = read(json!({"sinceTimestampMs": bad})).await;
+        assert_eq!(outcome["reason"], "params_not_allowed", "{bad}");
+    }
+}
+
+/// Turning the console on is visible to the page, so a person's own Chrome tab never gets it: the answer says that
+/// its console is missing instead of looking like a page that logged nothing.
+#[tokio::test]
+async fn an_attached_chrome_tab_says_its_console_is_unavailable() {
+    let mut fixture = logged_at(&[]).await;
+    let headless = super::ops_logs::run(&fixture.handle, &serde_json::Map::new()).await;
+    assert_eq!(headless["value"].get("consoleUnavailable"), None);
+    let asked = fixture.transport.sent("Runtime.enable");
+    fixture.handle.external_tab_id = Some(7);
+    fixture.handle.with_tab(|t| t.external_tab_id = Some(7));
+    let attached = super::ops_logs::run(&fixture.handle, &serde_json::Map::new()).await;
+    assert_eq!(attached["value"]["consoleUnavailable"], true, "{attached}");
+    assert_eq!(fixture.transport.sent("Runtime.enable"), asked);
+}

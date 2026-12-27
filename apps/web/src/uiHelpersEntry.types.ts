@@ -12,8 +12,11 @@ export declare function observeResize(elements: Element | readonly Element[], ca
 export declare function observeVisibleAnimation(element: HTMLElement | SVGElement | null): (() => void) | undefined;
 
 export type PreviewAction = "toggle-panel" | "refresh" | "hard-reload" | "back" | "forward" | "focus-url" | "find" | "zoom-in" | "zoom-out" | "reset-zoom";
-/** Sends an action to the open preview panel. */
-export declare function dispatchPreviewAction(action: PreviewAction): void;
+/** Sends an action to the open preview panel, or to one of several visible Browser tabs by its runtime id. */
+export declare function dispatchPreviewAction(action: PreviewAction, tab?: string): void;
+
+/** The runtime id of the Browser tab an element belongs to: its page, an overlay on the page, or the tab's own chrome. */
+export declare function browserTabOf(element: Element | null): string | undefined;
 
 /** True when focus is in a browser surface of the preview panel (narrower than any preview panel focus). */
 export declare function isBrowserSurfaceFocused(): boolean;

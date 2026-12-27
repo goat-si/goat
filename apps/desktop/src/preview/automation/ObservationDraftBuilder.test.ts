@@ -131,11 +131,11 @@ test("document order, roles and names from the AX tree, links, fields with kind 
   ];
   const { draft } = build(snap, ax);
   const summary = draft.elements.map((each) => [each.role, each.name ?? each.text ?? "", each.field?.kind ?? "", each.sensitive ? "S" : ""]);
-  assert.deepEqual(summary.slice(0, 4), [
+  // The text runs that only repeat those names are left out.
+  assert.deepEqual(summary.slice(0, 3), [
     ["heading", "Checkout", "", ""],
-    ["text", "Checkout", "", ""],
     ["link", "Terms", "", ""],
-    ["text", "Terms", "", ""],
+    ["textbox", "Email", "email", ""],
   ]);
   assert.equal(draft.elements.find((each) => each.role === "link")?.href, "/terms");
   assert.equal(draft.elements.find((each) => each.role === "heading")?.level, 1);
@@ -144,7 +144,9 @@ test("document order, roles and names from the AX tree, links, fields with kind 
   assert.deepEqual(draft.elements.find((each) => each.name === "Country")?.field, { kind: "select", filled: true, selected: ["Korea"] });
   // Hidden, unrendered and script text never become runs; field text never does either.
   const runs = draft.elements.filter((each) => each.role === "text").map((each) => each.text);
-  assert.deepEqual(runs, ["Checkout", "Terms"]);
+  assert.deepEqual(runs, []);
+  // Without names from the accessibility tree the same runs are the only place that text is.
+  assert.deepEqual(build(snap).draft.elements.filter((each) => each.role === "text").map((each) => each.text), ["Checkout", "Terms"]);
 });
 
 test("password, card and OTP fields are sensitive and their values go only to sensitiveValues; contenteditable text is never a run", () => {

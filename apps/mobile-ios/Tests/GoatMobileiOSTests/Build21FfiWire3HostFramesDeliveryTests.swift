@@ -35,20 +35,20 @@ final class Build21FfiWire3HostFramesDeliveryTests: XCTestCase {
         return try String(contentsOf: url, encoding: .utf8)
     }
 
-    // MARK: - 1. R-19C Exhaustive 91-HostFrame Router Against Golden Contract Fixtures
+    // MARK: - 1. R-19C Exhaustive 92-HostFrame Router Against Golden Contract Fixtures
 
-    func testHostFrameRouterCoversAll90CanonicalWireTypesAndGoldenFixtures() throws {
+    func testHostFrameRouterCoversEveryCanonicalWireTypeAndGoldenFixture() throws {
         let wireTypes = HostFrameRouter.knownWireTypes()
-        XCTAssertEqual(wireTypes.count, 91, "R-19C router must enumerate all 91 canonical HostFrame wire types")
-        XCTAssertEqual(Set(wireTypes).count, 91, "All 91 wire types must be unique")
-        XCTAssertEqual(HostFrameRouteKind.allCases.count, 91)
+        XCTAssertEqual(wireTypes.count, 92, "R-19C router must enumerate all 92 canonical HostFrame wire types")
+        XCTAssertEqual(Set(wireTypes).count, 92, "All 92 wire types must be unique")
+        XCTAssertEqual(HostFrameRouteKind.allCases.count, 92)
 
         // Route EVERY golden `host_frame/*.json` contract fixture on disk through `routeStrict`.
         let files = try FileManager.default.contentsOfDirectory(
             at: Self.goldenFixturesDir,
             includingPropertiesForKeys: nil
         ).filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
-        XCTAssertGreaterThanOrEqual(files.count, 91, "Expected golden fixtures covering all 91 HostFrame variants")
+        XCTAssertGreaterThanOrEqual(files.count, 92, "Expected golden fixtures covering all 92 HostFrame variants")
 
         var seenWireTypes = Set<String>()
         for file in files {
@@ -68,6 +68,12 @@ final class Build21FfiWire3HostFramesDeliveryTests: XCTestCase {
         XCTAssertEqual(jobs.kind, .externalJobs)
         XCTAssertEqual(jobs.domain, .externalJobs)
         XCTAssertEqual(jobs.count, 1)
+
+        let live = try HostFrameRouter.routeStrict(rawJSON: try Self.loadGoldenFixture("thread_live_work"))
+        XCTAssertEqual(live.kind, .threadLiveWork)
+        XCTAssertEqual(live.domain, .threadMeta)
+        XCTAssertNotNil(live.threadID)
+        XCTAssertEqual(live.count, 2)
 
         // Strict routing rejects empty, malformed, and unknown frame types.
         XCTAssertThrowsError(try HostFrameRouter.routeStrict(rawJSON: "   "))

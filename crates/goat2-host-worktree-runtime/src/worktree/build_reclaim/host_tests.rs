@@ -11,7 +11,7 @@ use goat2_contracts::{BuildOutputCleanup, ClientFrame, ThreadId};
 use goat2_host_core::core::Host;
 use serde_json::json;
 
-use super::{AHEAD, AUTOMATIC_FOR, Ask, LOW, SIZES_FILE, pass};
+use super::{AHEAD, AUTOMATIC_FOR, Ask, Kept, LOW, SIZES_FILE, pass};
 use crate::worktree::host_tests::removal_tests::{
     Fixture, eventually_true, fixture, project_host_with, send_to, worktree, worktree_thread_host,
 };
@@ -113,15 +113,37 @@ impl Home {
             .insert(self.f.data.clone(), HOUR * hours);
     }
 
+    /// One pass. The host can run a git of its own in the worktree at any moment, and a pass keeps what
+    /// a program uses. So while something stays for that reason alone, a pass runs again, for a while;
+    /// what the earlier ones removed counts too.
     async fn run(&self, dry_run: bool, asked: bool) -> BuildOutputCleanup {
-        let ask = Ask {
-            dry_run,
-            asked,
-            work: AUTOMATIC_FOR,
-        };
-        pass(&self.host, ask, Arc::new(AtomicBool::new(false)))
-            .await
-            .unwrap()
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let mut gone: Vec<goat2_contracts::BuildOutputRow> = Vec::new();
+        loop {
+            let ask = Ask {
+                dry_run,
+                asked,
+                work: AUTOMATIC_FOR,
+            };
+            let mut report = pass(&self.host, ask, Arc::new(AtomicBool::new(false)))
+                .await
+                .unwrap();
+            let in_use = Kept::InUse.reason();
+            let is_held = report.rows.iter().any(|row| row.reason == in_use);
+            if !is_held || tokio::time::Instant::now() >= deadline {
+                report.removed += gone.len() as u64;
+                report.bytes_freed += gone.iter().filter_map(|row| row.bytes).sum::<u64>();
+                report.rows.append(&mut gone);
+                report
+                    .rows
+                    .sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
+                return report;
+            }
+            if !dry_run {
+                gone.extend(report.rows.into_iter().filter(|row| row.removed));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     async fn automatic(&self) -> BuildOutputCleanup {
@@ -260,7 +282,8 @@ async fn git_must_track_the_manifest_and_ignore_the_output() {
     sh(&h.wt, &["rm", "-q", "--cached", "Cargo.toml"]);
     h.is_left_alone("the manifest is no tracked file").await;
     sh(&h.wt, &["add", "Cargo.toml"]);
-    assert_eq!(h.automatic().await.removed, 1);
+    let done = h.automatic().await;
+    assert_eq!(done.removed, 1, "{done:?}");
     h.host.shutdown().await;
 }
 

@@ -147,4 +147,4 @@ export {
   generalWorkCopy,
   projectGeneralWork,
   type GeneralState,
-} from "@goat2/shared/generalWorkTimeline";
+} from "@goat2/client/runtime/shared/generalWorkTimeline";

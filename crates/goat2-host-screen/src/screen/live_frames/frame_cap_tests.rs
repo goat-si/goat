@@ -271,3 +271,123 @@ async fn multi_viewer_tight_max_bytes_does_not_poison_healthy_coviewer() {
         "only the viewer whose 64 KiB budget was exceeded should receive CaptureFailed"
     );
 }
+
+/// A port that keeps each live_frame request and answers with a frame as wide as it asked for.
+#[derive(Default)]
+struct RecordingPort(Mutex<Vec<serde_json::Value>>);
+
+#[async_trait]
+impl BrowserLiveFramePort for RecordingPort {
+    fn enabled(&self) -> bool {
+        true
+    }
+
+    fn thread_key(&self, thread_id: &ThreadId) -> Option<String> {
+        Some(format!("goat2-local:{}", thread_id.as_str()))
+    }
+
+    fn resolve_live_tab(&self, _: &ThreadId, _: Option<&str>) -> Option<ScreenTabRef> {
+        serde_json::from_value(
+            json!({"threadId": "goat2-local:t-1", "tabId": "tab-1", "generation": 1}),
+        )
+        .ok()
+    }
+
+    fn forget_live_tab(&self, _: &ThreadId, _: &str) {}
+
+    async fn send_live_frame(
+        &self,
+        _: &ThreadId,
+        request: ScreenTabRequest,
+        _: Instant,
+    ) -> TabSend {
+        let wire = serde_json::to_value(&request).unwrap();
+        let asked = wire.pointer("/frameCap/maxWidth");
+        let width = asked.or(wire.get("maxWidth")).cloned().unwrap();
+        self.0.lock().unwrap().push(wire);
+        TabSend::Answered(ScreenTabOutcome::Ok {
+            tab_ref: None,
+            value: goat2_contracts::screen_relay::ScreenRelayValue::new(json!({
+                "mimeType": "image/jpeg", "base64": valid_jpeg_b64(), "width": width, "height": 600,
+                "viewportWidth": 960, "viewportHeight": 600,
+            })),
+            receipt: None,
+            truncated: false,
+        })
+    }
+
+    fn subscribe_desktop_owners(&self) -> Option<tokio::sync::broadcast::Receiver<TabOwner>> {
+        None
+    }
+}
+
+#[tokio::test]
+async fn viewers_of_one_tab_each_get_at_most_the_width_they_asked_for() {
+    let port = Arc::new(RecordingPort::default());
+    let hub = BrowserLiveFramesHub::new(port.clone());
+    let watch = |max_width: u32, frame_cap: Option<PreviewFrameCap>| BrowserPreviewWatch {
+        thread_id: ThreadId::new("t-1"),
+        tab_id: None,
+        ask: BrowserViewerAsk::negotiated(Some(max_width), Some(100), frame_cap),
+    };
+    let cap = PreviewFrameCap {
+        dpr: PreviewFrameDpr::new(2.0),
+        max_bytes: Some(200 * 1024),
+        ..PreviewFrameCap::default()
+    };
+    let mut plain = hub.subscribe(watch(1920, None));
+    let mut hd = hub.subscribe(watch(1920, Some(cap)));
+    let mut mid = hub.subscribe(watch(1440, Some(cap)));
+    for (viewer, expected) in [(&mut plain, 960), (&mut hd, 1920), (&mut mid, 1440)] {
+        let next = tokio::time::timeout(Duration::from_secs(2), viewer.next_stamped());
+        let (event, ..) = next.await.expect("frame timeout").expect("stream ended");
+        let PreviewFrameEvent::Frame {
+            width,
+            viewport_width,
+            ..
+        } = event
+        else {
+            panic!("no frame: {event:?}");
+        };
+        assert_eq!((width, viewport_width), (expected, Some(960)));
+    }
+    let requests = port.0.lock().unwrap().clone();
+    let plain = requests.iter().find(|r| r.get("frameCap").is_none());
+    assert_eq!(plain.unwrap()["maxWidth"], 960);
+    // A width above 960 travels only inside the cap: a desktop before it would refuse the request.
+    let hd_cap = json!({"maxWidth": 1920, "dpr": 2.0, "maxBytes": 200 * 1024});
+    let hd = requests.iter().find(|r| r["frameCap"] == hd_cap);
+    assert!(hd.expect("an HD request").get("maxWidth").is_none());
+}
+
+#[test]
+fn a_wire_frame_cap_is_clamped_to_the_same_limits() {
+    let cap = PreviewFrameCap {
+        css_width: Some(700),
+        dpr: PreviewFrameDpr::new(2.0),
+        ..PreviewFrameCap::default()
+    };
+    let width = |max_width, cap| BrowserViewerAsk::negotiated(max_width, None, cap).max_width;
+    assert_eq!(width(Some(1920), Some(cap)), 1400);
+    assert_eq!(width(Some(1200), Some(cap)), 1200);
+    let lower = PreviewFrameCap {
+        max_width: Some(800),
+        ..cap
+    };
+    assert_eq!(width(Some(1920), Some(lower)), 800);
+    let huge = PreviewFrameCap {
+        css_width: Some(u32::MAX),
+        max_width: Some(u32::MAX),
+        ..cap
+    };
+    assert_eq!(width(None, Some(huge)), HD_BROWSER_MAX_WIDTH);
+    let small_bytes = PreviewFrameCap {
+        max_bytes: Some(1),
+        ..cap
+    };
+    assert_eq!(width(None, Some(small_bytes)), LEGACY_BROWSER_MAX_WIDTH);
+    assert_eq!(
+        BrowserViewerAsk::negotiated(Some(1920), Some(125), None),
+        BrowserViewerAsk::clamped(Some(1920), Some(125))
+    );
+}

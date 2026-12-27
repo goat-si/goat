@@ -9,6 +9,14 @@ import { withEnglishInCode } from "./testing/interfaceWords.ts";
 // that the remainder is still the v1 lift byte for byte.
 const V1 = "369891e01ddff3e839e1a470a68ceb86ebcb527d13780e2cfa21a2a8d964d35a";
 const ADAPTATIONS: ReadonlyArray<readonly [string, string]> = [
+  // A turn the agent began after background work ended opens with a line that leads back to that work.
+  [
+    `import { backgroundWakeOf } from "../../timeline/workflowItems.ts";
+import { WorkflowWakeDivider } from "../../timeline/workflow/WorkflowWakeDivider.tsx";
+`,
+    "",
+  ],
+  ["  const wake = backgroundWakeOf(item);\n  if (wake) return <WorkflowWakeDivider trigger={wake.trigger} />;\n", ""],
   // Audit of the desktop parity work (2026-12-24): the row's ink is not thinned, so it reads above 4.5:1.
   ['? "text-secondary-label"', '? "text-secondary-label/85"'],
   // The thumbnail's corner follows the corner setting.
@@ -444,11 +452,14 @@ const ADAPTATIONS: ReadonlyArray<readonly [string, string]> = [
 
 // Stage 3 PR-4 renamed the lifted packages' specifiers @goat/<pkg> -> @goat2/<pkg> (packages/v1 moved to packages/),
 // Stage 3 PR-6 named the web's alias answers by path when it flattened the lift, and Part 13 P13-2 imports the scoped-ref
-// helpers from @goat2/client, as P13-M1-A does the tool presentation; map them back before comparing with the GOAT 1 bytes.
+// helpers from @goat2/client, as P13-M1-A does the tool presentation. The modules the web alone used left
+// @goat2/shared (devlog 2026-12-27-web-v1-debt-shared-modules); map them back before
+// comparing with the GOAT 1 bytes.
 const undoPackageRename = (source: string) =>
   source
     .replaceAll('"@goat2/client/scoped-refs"', '"@goat2/client-runtime/environment"')
     .replaceAll('"@goat2/client/runtime/work-log/toolPresentation"', '"@goat2/client-runtime/work-log/tool-presentation"')
+    .replaceAll('"@goat2/client/runtime/shared/toolActivity"', '"@goat2/shared/toolActivity"')
     .replaceAll('"~/npm-shims/tanstack-react-router.tsx"', '"@tanstack/react-router"')
     .replace(/(["'])@goat2\/(contracts|shared|client-runtime|pen-protocol)(?=["'/])/g, "$1@goat/$2");
 

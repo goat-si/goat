@@ -7,14 +7,14 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EnvironmentId, MessageId, RunId } from "@goat2/contracts";
 import { deriveMessagesTimelineRows } from "../MessagesTimeline.logic.ts";
+import { goatVizBootstrapHtml } from "@goat2/client/runtime/shared/htmlRender";
 import {
-  goatVizBootstrapHtml,
   GOAT_VIZ_CSP,
   LIVE_VISUAL_HEIGHT_DEBOUNCE_MS,
   LIVE_VISUAL_HEIGHT_STEP_PX,
   LIVE_VISUAL_PATCH_THROTTLE_MS,
   WIDGET_STREAM_MAX_BYTES,
-} from "@goat2/shared/htmlRender";
+} from "@goat2/client/html-render";
 import {
   parseLiveHtmlFenceMeta,
   stepLiveVisualHeight,
@@ -63,7 +63,7 @@ describe("Part 12 Visualize — Static Security, CSP & Clean-Slate Invariants", 
     ["HtmlRenderDialog.tsx", "../HtmlRenderDialog.tsx"],
     ["BrowserDocumentFrame.tsx", "../../files/BrowserDocumentFrame.tsx"],
     ["useHtmlRenderTheme.ts", "../../../hooks/useHtmlRenderTheme.ts"],
-    ["shared htmlRender.ts", "../../../../../../packages/shared/src/htmlRender.ts"],
+    ["shared htmlRender.ts", "../../../../../../packages/goat2-client/runtime/shared/htmlRender.ts"],
   ];
 
   it("bans allow-same-origin across all Visualize frames and shared modules", () => {
@@ -85,13 +85,13 @@ describe("Part 12 Visualize — Static Security, CSP & Clean-Slate Invariants", 
     }
   });
 
-  it("bundles the workspace shared htmlRender.ts, the one copy the phone uses too", () => {
-    // The web imports @goat2/shared/htmlRender (HtmlRenderFrame.tsx); the package export names its one source file.
-    const shared = JSON.parse(readWorkspaceFile("../../../../../../packages/shared/package.json")) as {
+  it("bundles the one htmlRender.ts of @goat2/client", () => {
+    // HtmlRenderFrame.tsx imports it by its package path; the package export maps that path to the audited file.
+    const client = JSON.parse(readWorkspaceFile("../../../../../../packages/goat2-client/package.json")) as {
       readonly exports: Record<string, { readonly import?: string }>;
     };
-    expect(shared.exports["./htmlRender"]?.import).toBe("./src/htmlRender.ts");
-    expect(readWorkspaceFile("../HtmlRenderFrame.tsx")).toMatch(/from "@goat2\/shared\/htmlRender"/);
+    expect(client.exports["./runtime/*"]?.import).toBe("./runtime/*.ts");
+    expect(readWorkspaceFile("../HtmlRenderFrame.tsx")).toMatch(/from "@goat2\/client\/runtime\/shared\/htmlRender"/);
   });
 
   it("enforces strict zero-egress CSP and opaque-origin sandbox in LiveVisualFrame and bootstrap", () => {
@@ -1354,7 +1354,7 @@ describe("Live Visuals — Streaming Declarative Tabs, Offline Kit & Scroll Perf
   });
 
   it("keeps static GOAT_VIZ_BOOTSTRAP_HTML 100% unlayered while liveVisualShell mounts layered #goat-live-visual-kit", () => {
-    // Static GOAT_VIZ_BOOTSTRAP_HTML from @goat2/shared/htmlRender stays 100% unlayered base CSS
+    // Static GOAT_VIZ_BOOTSTRAP_HTML from @goat2/client/runtime/shared/htmlRender stays 100% unlayered base CSS
     const staticStyle = /<style id="goat-theme">([\s\S]*?)<\/style>/.exec(GOAT_VIZ_BOOTSTRAP_HTML)?.[1] ?? "";
     expect(staticStyle).toContain("#goat-viz-root{width:100%;min-width:0;overflow-y:hidden;touch-action:pan-y}");
     expect(staticStyle).not.toContain("@layer");

@@ -6,7 +6,7 @@ import type { MessagesTimelineRow } from "../components/chat/MessagesTimeline.lo
 import type { ChatMessage } from "../types.ts";
 import type { OutboxStatus } from "../host/outbox.ts";
 import { webT, type WebLocale } from "../i18n/index.ts";
-import { upgradeLegacyContextMessage } from "@goat2/shared/composerContextLegacy";
+import { upgradeLegacyContextMessage } from "../lib/composerContext/composerContextLegacy.ts";
 import { extractCapabilityContextForDisplay } from "../composer/composerCapabilityContext.ts";
 
 import { USER_REQUEST_MESSAGE_ID_PREFIX, userMessageIdForRequest } from "../host/botNotifyDedup.ts";

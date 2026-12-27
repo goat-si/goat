@@ -100,7 +100,9 @@ class AttachmentRowAffordanceTest {
                 assertNotNull("Open label for $name", row)
                 assertNotNull("tap action for $name", row!!.config.getOrNull(SemanticsActions.OnClick))
             }
-            assertEquals(2, nodes.count { it.config.getOrNull(SemanticsProperties.TestTag) == ATTACHMENT_OPEN_CHEVRON_TAG })
+            // The file card's trailing place holds its save button; the audio card keeps the chevron.
+            assertEquals(1, nodes.count { it.config.getOrNull(SemanticsProperties.TestTag) == ATTACHMENT_OPEN_CHEVRON_TAG })
+            assertNotNull(nodes.firstOrNull { it.descriptions().contains("Save or share report.docx") })
         }
     }
 
@@ -110,7 +112,7 @@ class AttachmentRowAffordanceTest {
             val row = nodes.firstOrNull { it.descriptions().contains("Open spec.pdf") }
             assertNotNull(row)
             assertNotNull(row!!.config.getOrNull(SemanticsActions.OnClick))
-            assertTrue(nodes.any { it.config.getOrNull(SemanticsProperties.TestTag) == ATTACHMENT_OPEN_CHEVRON_TAG })
+            assertTrue(nodes.any { it.descriptions().contains("Save or share spec.pdf") })
         }
     }
 

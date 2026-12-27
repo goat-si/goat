@@ -201,6 +201,7 @@
   "chat.threadNotFound": "Este hilo no está en ningún equipo que respondió",
   "chat.tokenTransitionOne": "{before} → {after} token",
   "chat.tokenTransitionOther": "{before} → {after} tokens",
+  "chat.valueDisplayTruncated": "Se muestra el final ({size} bytes en total). El principio está oculto; usa el botón de copiar para copiarlo todo.",
   "chat.videoLoadFailed": "No se ha podido cargar el vídeo.",
   "chat.videoUnavailable": "Vídeo no disponible",
   "chat.viewCitation": "Ver el texto citado del asistente: {label}",

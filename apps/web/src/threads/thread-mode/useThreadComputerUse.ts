@@ -8,7 +8,8 @@ import { useComposerDock } from "../../requests/useDock.tsx";
 import { useWebLocale, webT } from "../../i18n/index.ts";
 import { useDesktopAgentCursor } from "../../host/useDesktopAgentCursor.ts";
 import { executeReturnToBotAction, resolveThreadEmergencyStopState, sendComputerUseControl, type ScopedRemoteCuaStop } from "./computerUse.ts";
-import type { HostClient, HostSnapshot } from "../../host/client.ts";
+import type { HostClient } from "../../host/client.ts";
+import type { HostSnapshot } from "@goat2/client";
 import type { ThreadColumnRun } from "./threadColumnHelpers.ts";
 
 /** A thread column's Computer Use emergency stop state (scoped per remote machine), its stop and resume, and Return to bot. */

@@ -101,22 +101,23 @@ pub fn derive_login_state(probe: &ProviderProbeResult, driver: &str) -> Provider
     ProviderLoginState::LoggedOut
 }
 
-/// Supported runtime modes per driver.
+/// The runtime modes a driver has a mode of its own for. A mode it would run as another one is left out:
+/// fx edits only after asking or by its own review, Pi and MHC have no mode that reviews by itself.
 pub fn supported_runtime_modes(driver: &str) -> Vec<RuntimeMode> {
-    match driver {
-        "fx" => vec![
-            RuntimeMode::ApprovalRequired,
-            RuntimeMode::AutoAcceptEdits,
-            RuntimeMode::Auto,
-            RuntimeMode::FullAccess,
-        ],
-        _ => vec![
-            RuntimeMode::ApprovalRequired,
-            RuntimeMode::AutoAcceptEdits,
-            RuntimeMode::Auto,
-            RuntimeMode::FullAccess,
-        ],
-    }
+    let left_out = match driver {
+        "fx" => Some(RuntimeMode::AutoAcceptEdits),
+        "pi" | "mhc" => Some(RuntimeMode::Auto),
+        _ => None,
+    };
+    [
+        RuntimeMode::ApprovalRequired,
+        RuntimeMode::AutoAcceptEdits,
+        RuntimeMode::Auto,
+        RuntimeMode::FullAccess,
+    ]
+    .into_iter()
+    .filter(|mode| Some(mode) != left_out.as_ref())
+    .collect()
 }
 
 /// Build the unified `ProviderCapabilityManifest` attached to `ServerProviderEntry`.
@@ -271,6 +272,36 @@ mod tests {
             derive_login_state(&p, "codex"),
             ProviderLoginState::NotInstalled
         );
+    }
+
+    #[test]
+    fn a_driver_offers_only_the_modes_it_runs_as_such() {
+        let modes = |driver: &str| -> Vec<String> {
+            let modes = supported_runtime_modes(driver);
+            modes.iter().map(|mode| mode.as_str().to_owned()).collect()
+        };
+        let all = [
+            "approval-required",
+            "auto-accept-edits",
+            "auto",
+            "full-access",
+        ];
+        for driver in [
+            "codex",
+            "claudeAgent",
+            "grok",
+            "antigravity",
+            "muse",
+            "acpRegistry",
+            "omo",
+        ] {
+            assert_eq!(modes(driver), all, "{driver}");
+        }
+        assert_eq!(modes("fx"), ["approval-required", "auto", "full-access"]);
+        for driver in ["pi", "mhc"] {
+            let expected = ["approval-required", "auto-accept-edits", "full-access"];
+            assert_eq!(modes(driver), expected, "{driver}");
+        }
     }
 
     #[test]

@@ -367,6 +367,8 @@ export async function serveScreenshotOp(input: ExtraOpInput): Promise<ScreenTabO
 }
 
 const LIVE_FRAME_MAX_WIDTH = 960;
+/** The widest frame of a viewer that sent a frameCap (its fields are checked in AutomationLiveFrameAction.ts). */
+const LIVE_FRAME_HD_MAX_WIDTH = 1920;
 const LIVE_FRAME_MIN_WIDTH = 16;
 const LIVE_FRAME_DEFAULT_QUALITY = 70;
 const LIVE_FRAME_MAX_BYTES = 256 * 1024;
@@ -376,8 +378,11 @@ export async function serveLiveFrameOp(input: ExtraOpInput): Promise<ScreenTabOu
   const maxWidth = request["maxWidth"];
   const quality = request["quality"];
   const allowHumanOwner = request["allowHumanOwner"];
+  const frameCap = request["frameCap"];
+  const widthLimit = frameCap === undefined ? LIVE_FRAME_MAX_WIDTH : LIVE_FRAME_HD_MAX_WIDTH;
   if (
-    (maxWidth !== undefined && (!Number.isSafeInteger(maxWidth) || (maxWidth as number) < LIVE_FRAME_MIN_WIDTH || (maxWidth as number) > LIVE_FRAME_MAX_WIDTH)) ||
+    (frameCap !== undefined && (typeof frameCap !== "object" || frameCap === null || Array.isArray(frameCap))) ||
+    (maxWidth !== undefined && (!Number.isSafeInteger(maxWidth) || (maxWidth as number) < LIVE_FRAME_MIN_WIDTH || (maxWidth as number) > widthLimit)) ||
     (quality !== undefined && (!Number.isSafeInteger(quality) || (quality as number) < 1 || (quality as number) > 100)) ||
     (allowHumanOwner !== undefined && typeof allowHumanOwner !== "boolean")
   ) {
@@ -390,10 +395,11 @@ export async function serveLiveFrameOp(input: ExtraOpInput): Promise<ScreenTabOu
   const capturedAt = Date.now();
   const captured = await port.captureLiveFrame(tabRef, {
     deadlineAt: deadline,
-    maxWidth: typeof maxWidth === "number" ? maxWidth : LIVE_FRAME_MAX_WIDTH,
+    ...(typeof maxWidth === "number" ? { maxWidth } : frameCap === undefined ? { maxWidth: LIVE_FRAME_MAX_WIDTH } : {}),
     quality: typeof quality === "number" ? quality : LIVE_FRAME_DEFAULT_QUALITY,
     maxBytes: LIVE_FRAME_MAX_BYTES,
     allowHumanOwner: allowHumanOwner === true,
+    ...(frameCap !== undefined ? { frameCap } : {}),
   });
   if (isRefusal(captured)) return refused(captured.reason);
   if (

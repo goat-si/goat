@@ -8,6 +8,7 @@
   "shortcuts.help.builtin.focusPane": "隣のペインへ移動",
   "shortcuts.help.builtin.forceReload": "強制再読み込み",
   "shortcuts.help.builtin.newLine": "改行を挿入",
+  "shortcuts.help.builtin.panelZoom": "選択中のブラウザ・アーティファクトタブを拡大/縮小",
   "shortcuts.help.builtin.reload": "再読み込み",
   "shortcuts.help.builtin.resetZoom": "実際のサイズ",
   "shortcuts.help.builtin.sendPrompt": "プロンプトを送信",

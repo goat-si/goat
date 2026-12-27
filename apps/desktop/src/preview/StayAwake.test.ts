@@ -277,7 +277,7 @@ it("B021/B061: background_agent_tab_holds_rendering_active_and_main_window_throt
   const guest = makeListenedWebContents(888);
   let guestThrottled = true;
   let debuggerAttached = false;
-  Object.assign(guest.webContents, {
+  const page = {
     hostWebContents: fakeMainWindow.webContents,
     setBackgroundThrottling: (allowed: boolean) => { guestThrottled = allowed; },
     isCurrentlyAudible: () => false,
@@ -299,8 +299,11 @@ it("B021/B061: background_agent_tab_holds_rendering_active_and_main_window_throt
         return {};
       },
     },
-  });
-  kit.setFromId((id) => (id === 888 ? (guest.webContents as never) : undefined));
+  };
+  Object.assign(guest.webContents, page);
+  const replacement = makeListenedWebContents(889);
+  Object.assign(replacement.webContents, page);
+  kit.setFromId((id) => (id === 888 ? guest.webContents : id === 889 ? replacement.webContents : undefined));
 
   const manager = createPreviewManager(kit.port, {
     backgroundThrottling: bgThrottling,
@@ -364,10 +367,14 @@ it("B021/B061: background_agent_tab_holds_rendering_active_and_main_window_throt
     assert.equal(guestThrottled, false, "a tab the agent keeps reading stays at full speed");
   }
 
-  // A new guest starts unthrottled; without the agent it is throttled in turn.
+  // The same guest registers again on every page load: a page that reloads itself stays throttled.
   kit.clock.advance(90_000);
   assert.equal(guestThrottled, true);
   await manager.registerWebview(ref.tabId, 888);
+  assert.equal(guestThrottled, true);
+
+  // A new guest starts unthrottled; without the agent it is throttled in turn.
+  await manager.registerWebview(ref.tabId, 889);
   assert.equal(guestThrottled, false);
   kit.clock.advance(90_000);
   assert.equal(guestThrottled, true);

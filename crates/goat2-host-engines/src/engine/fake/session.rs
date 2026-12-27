@@ -430,6 +430,24 @@ impl EngineSession for FakeSession {
         Ok(goat2_contracts::StopHeldTurnOutcome::Stopping)
     }
 
+    async fn set_config(
+        &self,
+        settings: &goat2_engine_api::TurnSettings,
+    ) -> Result<(), EngineError> {
+        let mut shared = self.engine.lock_shared();
+        let Some(takes) = shared.takes_settings else {
+            return Err(EngineError::Unsupported("set_config".into()));
+        };
+        if !takes {
+            return Err(EngineError::NotAllowed("this mode is refused".into()));
+        }
+        shared.calls.push(FakeCall::SetConfig {
+            thread_id: self.thread_id.clone(),
+            runtime_mode: settings.runtime_mode.clone(),
+        });
+        Ok(())
+    }
+
     async fn goal_control(
         &self,
         action: goat2_contracts::GoalControlAction,

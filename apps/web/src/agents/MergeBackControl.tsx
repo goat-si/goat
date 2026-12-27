@@ -1,7 +1,8 @@
 import { useState, useSyncExternalStore } from "react";
 import type { ThreadCard } from "@goat2/contracts-rs";
 import { ThreadDetailsControl } from "../components/chat/ThreadDetailsControl";
-import { newId, type HostClient } from "../host/client.ts";
+import { newId } from "@goat2/client";
+import type { HostClient } from "../host/client.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import type { LogLine } from "../host/wire.ts";
 import { useWebT } from "../i18n/index.ts";

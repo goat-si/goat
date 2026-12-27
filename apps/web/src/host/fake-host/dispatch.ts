@@ -164,6 +164,7 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         this.emit({ type: "thread_caught_up", subId: frame.subId, threadId: frame.threadId, cursor: { epoch: t.card.epoch, seq: last }, ...(inherited ? { inheritedHistory: inherited } : {}), ...(folded && folded.foldedTurns.length > 0 ? { foldedTurns: folded.foldedTurns } : {}), ...relayed } as HostFrame);
         for (const [tabId, owner] of this.browserOwners.get(frame.threadId) ?? []) this.emit({ type: "browser_tab_owner", subId: frame.subId, threadId: frame.threadId, tabId, ...owner });
         this.emit({ type: "browser_tab_owners_caught_up", subId: frame.subId, threadId: frame.threadId, ownerEpoch: this.browserOwnerEpoch });
+        if (t.liveWork) this.emit({ type: "thread_live_work", subId: frame.subId, threadId: frame.threadId, work: t.liveWork });
         for (const r of t.running ?? []) {
           const subId = frame.subId;
           this.emit({ type: "item_started", subId, threadId: frame.threadId, item: r.item });

@@ -3,7 +3,8 @@
 // Threads never show here: those that need the person live in Inbox and Threads. Pinning has a visible button; dragging
 // and right-click are shortcuts for it, never the only way. Pins are the host's (botPins.ts), so every device shows them.
 // A bot made with New bot gets an undoable pin offer instead of being pinned silently.
-import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useId, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useLatestRef } from "../lib/useLatest.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { Button } from "../components/ui/button.tsx";
 import { toastManager } from "../components/ui/toast.tsx";
@@ -80,10 +81,7 @@ function ClearIcon() {
 export function BotSidebar({ rows, ui, setUi, connection, onNewBot, onOpenPalette, onPrewarm, onSelectBot, onOpenRoom, owner, appConnections, proactiveUnread = false, botManagement }: BotSidebarProps) {
   const copy = useBotSidebarCopy();
   const client = useClient();
-  const rowsRef = useRef(rows);
-  useEffect(() => {
-    rowsRef.current = rows;
-  }, [rows]);
+  const rowsRef = useLatestRef(rows);
   const localBotManagement = useBotManagementController({
     onOpenSettings: () => {},
     onDeleted: () => {},

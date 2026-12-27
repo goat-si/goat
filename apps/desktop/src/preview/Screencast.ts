@@ -15,7 +15,7 @@
 // right before capturePage; captures of one tab run one at a time. v1's SynchronizedRef over the session map is
 // one AsyncLock here.
 import * as path from "node:path";
-import { screenshotClip, surfaceCssSize, surfaceMissesViewport, type CaptureClip } from "./screenshotClip.ts";
+import { screenshotClip, startsBeforeOrigin, surfaceCssSize, surfaceMissesViewport, type CaptureClip } from "./screenshotClip.ts";
 import type { EmulatedViewport } from "../screen/ScreenTabEmulate.ts";
 import { AsyncLock } from "./asyncLock.ts";
 import { captureWithExponentialBackoff } from "./captureBackoff.ts";
@@ -566,14 +566,15 @@ export const createScreencast = (deps: {
         let attemptPageScaleFactor: number | undefined;
         let attemptVisualViewport: { readonly offsetX: number; readonly offsetY: number; readonly scale: number; readonly width: number; readonly height: number } | undefined;
         if (options?.viewport || options?.fullPage) await confirmPreviewPaint(control.debugger, port);
-        const readClip = async () => screenshotClip(
-          await control.debugger.sendCommand("Page.getLayoutMetrics", {}),
-          options?.viewport,
-          !!options?.fullPage,
-        );
+        let beforeOrigin = false;
+        const readClip = async () => {
+          const metrics: unknown = await control.debugger.sendCommand("Page.getLayoutMetrics", {});
+          beforeOrigin = startsBeforeOrigin(metrics);
+          return screenshotClip(metrics, options?.viewport, !!options?.fullPage);
+        };
         const clip = options?.viewport || options?.fullPage ? await readClip() : undefined;
         const redaction = await prepareCaptureRedaction({
-          ...(clip && options?.fullPage ? { documentSize: { width: clip.width, height: clip.height } } : {}),
+          ...(clip && options?.fullPage ? { documentSize: { width: clip.width, height: clip.height, startsBeforeOrigin: beforeOrigin } } : {}),
           debuggee: control.debugger as unknown as RedactionDebuggee,
           tabId,
           webContentsId: wc.id,

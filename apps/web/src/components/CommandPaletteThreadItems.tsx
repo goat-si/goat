@@ -8,12 +8,8 @@ import {
   type EnvironmentThreadSearchMatch,
   type ShownOrder,
 } from "~/threads/threadSearch.ts";
-import {
-  foldSearchQuery,
-  PALETTE_MESSAGE_LIMIT,
-  pickedQuery,
-  rankMessageMatches,
-} from "@goat2/shared/paletteSearch";
+import { foldSearchQuery } from "@goat2/client/runtime/shared/paletteSearch";
+import { PALETTE_MESSAGE_LIMIT, pickedQuery, rankMessageMatches } from "@goat2/client/runtime/shared/paletteRanking";
 import type { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";

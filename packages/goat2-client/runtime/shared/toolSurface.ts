@@ -1,4 +1,4 @@
-// Which dynamic tool calls drive the computer. @goat2/shared/toolActivity re-exports these names (P13-M1-A).
+// Which dynamic tool calls drive the computer.
 
 export function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)

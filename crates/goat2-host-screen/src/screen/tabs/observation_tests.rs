@@ -6,13 +6,14 @@ use serde_json::{Value, json};
 
 /// Order of the compact state prefix: value states, then states that block or limit actuation, then visibility.
 fn state_prefix_rank(state: &str) -> usize {
-    const ORDER: [&str; 12] = [
+    const ORDER: [&str; 13] = [
         "checked",
         "mixed",
         "selected",
         "pressed",
         "expanded",
         "collapsed",
+        "filled",
         "disabled",
         "readonly",
         "required",
@@ -63,10 +64,12 @@ fn reference_body(element: &Value) -> String {
         .and_then(|field| field.get("required"))
         .and_then(Value::as_bool)
         == Some(true);
+    let filled = element["field"]["filled"] == true;
     let raw = element["states"].as_array().into_iter().flatten();
     for state in raw
         .filter_map(Value::as_str)
         .chain(required.then_some("required"))
+        .chain(filled.then_some("filled"))
     {
         if !state.is_empty() && !states.contains(&state) {
             states.push(state);
@@ -145,7 +148,8 @@ fn sample_elements() -> Vec<Value> {
     ];
     let fields = [
         json!(null),
-        json!({"kind": "file", "required": true}),
+        json!({"kind": "file", "required": true, "filled": true}),
+        json!({"kind": "text", "filled": true}),
         json!({"kind": "email", "placeholder": "a@b.c \"x\"", "value": ""}),
         json!({"kind": "select", "selected": ["One"], "value": "1"}),
         json!({"selected": ["A \"1\"", "", "\u{301}B'\n", 3, "C"], "required": false}),
@@ -261,4 +265,191 @@ fn full_and_diff_snapshots_keep_their_text_with_one_shared_buffer() {
         "{}",
         third.shown["indexedText"]
     );
+}
+
+fn page_text(page: &Value, previous: Option<&StoredTabObservation>) -> super::BuiltObservation {
+    let meta = ObserveMeta {
+        interactive_only: false,
+        full_page: true,
+        scope: None,
+        want_diff: previous.is_some(),
+        base_observation_id: None,
+        delta_capable: false,
+    };
+    build_observation(page, &json!({"id": "tab-1"}), 1, false, &meta, previous)
+}
+
+fn page(elements: Value) -> Value {
+    json!({"url": "https://example.com", "surfaceGeneration": 1, "elements": elements})
+}
+
+fn text_of(built: &super::BuiltObservation) -> &str {
+    built.shown["indexedText"].as_str().unwrap()
+}
+
+#[test]
+fn a_field_that_gets_filled_or_cleared_shows_in_the_row_and_the_diff() {
+    let field = |kind: &str, filled: bool| json!([{"backendNodeId": 1, "role": "textbox", "name": "Email", "field": {"kind": kind, "filled": filled}}]);
+    let empty = page_text(&page(field("email", false)), None);
+    assert_eq!(text_of(&empty), "[1] textbox \"Email\"");
+    let filled = page_text(&page(field("email", true)), Some(&empty.snapshot));
+    assert_eq!(text_of(&filled), "~ [1] textbox [filled] \"Email\"");
+    let cleared = page_text(&page(field("email", false)), Some(&filled.snapshot));
+    assert_eq!(text_of(&cleared), "~ [1] textbox \"Email\"");
+}
+
+#[test]
+fn filled_is_left_out_where_the_row_already_says_it() {
+    for (element, row) in [
+        (
+            json!({"role": "checkbox", "name": "Terms", "states": ["checked"], "field": {"kind": "checkbox", "filled": true}}),
+            "checkbox [checked] \"Terms\"",
+        ),
+        (
+            json!({"role": "radio", "name": "Red", "field": {"kind": "radio", "filled": true}}),
+            "radio \"Red\"",
+        ),
+        (
+            json!({"role": "combobox", "name": "Size", "field": {"kind": "select", "filled": true, "selected": ["Large"]}}),
+            "combobox \"Size\" selected=\"Large\"",
+        ),
+        (
+            json!({"role": "slider", "name": "Volume", "field": {"kind": "range", "filled": true, "value": "4"}}),
+            "slider \"Volume\" value=\"4\"",
+        ),
+        (
+            json!({"role": "button", "name": "Upload", "field": {"kind": "file", "filled": true}}),
+            "button (type=file) [filled] \"Upload\"",
+        ),
+        (
+            json!({"role": "textbox", "omitted": "sensitive", "field": {"kind": "password", "filled": true}}),
+            "textbox (omitted: sensitive)",
+        ),
+    ] {
+        let mut out = String::new();
+        render_element_body(&mut out, &element);
+        assert_eq!(out, row);
+    }
+}
+
+/// A change the row's text cannot show still names the row, so "no change" is only said when nothing changed.
+#[test]
+fn a_change_the_row_text_cannot_show_still_names_the_row() {
+    let heading = |level: u64| {
+        page(json!([{"backendNodeId": 1, "role": "heading", "name": "Plan", "level": level}]))
+    };
+    let first = page_text(&heading(2), None);
+    let second = page_text(&heading(3), Some(&first.snapshot));
+    assert_eq!(text_of(&second), "~ [1] heading \"Plan\"");
+}
+
+#[test]
+fn rows_that_only_moved_are_reported_as_an_order_change() {
+    let row =
+        |id: u64| json!({"backendNodeId": id, "role": "listitem", "name": format!("Task {id}")});
+    let first = page_text(&page(json!([row(1), row(2), row(3)])), None);
+    let moved = page_text(
+        &page(json!([row(3), row(1), row(2)])),
+        Some(&first.snapshot),
+    );
+    assert_eq!(text_of(&moved), "(order changed)");
+    let same = page_text(
+        &page(json!([row(3), row(1), row(2)])),
+        Some(&moved.snapshot),
+    );
+    assert!(
+        text_of(&same).starts_with("no change since "),
+        "{}",
+        text_of(&same)
+    );
+}
+
+#[test]
+fn a_child_that_only_repeats_its_parents_name_gets_no_row_and_keeps_the_numbers() {
+    let elements = json!([
+        {"frameId": "f", "backendNodeId": 1, "role": "button", "name": "Save  all"},
+        {"frameId": "f", "backendNodeId": 2, "parentBackendNodeId": 1, "role": "generic", "name": "Save all", "states": ["offscreen"]},
+        {"frameId": "f", "backendNodeId": 3, "parentBackendNodeId": 2, "role": "text", "text": " Save all "},
+        // Each of these says or does something its parent's row does not.
+        {"frameId": "f", "backendNodeId": 4, "parentBackendNodeId": 1, "role": "text", "text": "Save all files"},
+        {"frameId": "f", "backendNodeId": 5, "parentBackendNodeId": 1, "role": "link", "name": "Save all"},
+        {"frameId": "f", "backendNodeId": 6, "parentBackendNodeId": 1, "role": "generic", "name": "Save all", "states": ["pointer"]},
+        {"frameId": "f", "backendNodeId": 7, "parentBackendNodeId": 1, "role": "generic", "name": "Save all", "href": "https://example.com/"},
+        {"frameId": "g", "backendNodeId": 8, "parentBackendNodeId": 1, "role": "text", "text": "Save all"},
+        {"frameId": "f", "backendNodeId": 9, "parentBackendNodeId": 77, "role": "text", "text": "Save all"},
+        {"frameId": "f", "backendNodeId": 10, "parentBackendNodeId": 1, "role": "text", "omitted": "sensitive", "text": "Save all"},
+        {"frameId": "f", "backendNodeId": 11, "parentBackendNodeId": 1, "role": "generic"},
+    ]);
+    let built = page_text(&page(elements.clone()), None);
+    let numbers = |built: &super::BuiltObservation| -> Vec<u64> {
+        built.shown["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["index"].as_u64().unwrap())
+            .collect()
+    };
+    assert_eq!(numbers(&built), [1, 4, 5, 6, 7, 8, 9, 10, 11]);
+    let rows: Vec<&str> = text_of(&built).lines().collect();
+    assert_eq!(rows.len(), built.rows.len());
+    assert_eq!(rows[0], "[1] button \"Save  all\"");
+    assert_eq!(rows[1], "[4] text Save all files");
+
+    // A new element is numbered after every element of the base, left out or not.
+    let mut next = elements;
+    next.as_array_mut()
+        .unwrap()
+        .push(json!({"frameId": "f", "backendNodeId": 12, "role": "button", "name": "New"}));
+    let second = page_text(&page(next), Some(&built.snapshot));
+    assert_eq!(text_of(&second), "+ [12] button \"New\"");
+}
+
+#[test]
+fn a_scrolled_page_says_where_it_is_in_one_line() {
+    let at = |scroll: Value| {
+        let mut page = page(json!([{"backendNodeId": 1, "role": "button", "name": "Save"}]));
+        page["scroll"] = scroll;
+        page
+    };
+    let first = page_text(&at(json!({"x": 0, "y": 1200.4, "maxY": 5400})), None);
+    assert_eq!(text_of(&first), "scroll: y=1200/5400\n[1] button \"Save\"");
+    let still = page_text(
+        &at(json!({"x": 0, "y": 1200, "maxY": 5400})),
+        Some(&first.snapshot),
+    );
+    assert!(
+        text_of(&still).starts_with("no change since "),
+        "{}",
+        text_of(&still)
+    );
+    let moved = page_text(
+        &at(json!({"x": 40, "y": 2000, "maxX": 80, "maxY": 5400})),
+        Some(&still.snapshot),
+    );
+    let text = text_of(&moved);
+    assert!(
+        text.starts_with("scroll: y=2000/5400 x=40/80\nno change since "),
+        "{text}"
+    );
+    for (scroll, line) in [
+        (json!({"x": 0, "y": 700}), Some("scroll: y=700")),
+        (
+            json!({"x": 0, "y": 0, "maxY": 900}),
+            Some("scroll: y=0/900"),
+        ),
+        // A page that does not scroll, or a backend that only says its boxes count from the viewport.
+        (json!({"x": 0, "y": 0, "maxX": 0, "maxY": 0}), None),
+        (json!({"x": 0, "y": 0}), None),
+        (json!({"x": null, "y": "9"}), None),
+        (json!(null), None),
+    ] {
+        let built = page_text(&at(scroll), None);
+        let first_line = text_of(&built).lines().next().unwrap().to_owned();
+        assert_eq!(
+            first_line
+                .starts_with("scroll:")
+                .then_some(first_line.as_str()),
+            line
+        );
+    }
 }

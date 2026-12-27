@@ -25,6 +25,7 @@ pub mod git;
 mod git_probe;
 mod index_files;
 mod index_store;
+mod issued;
 mod lifecycle;
 mod lists;
 mod local_commits;
@@ -371,7 +372,7 @@ pub struct CheckpointService {
     /// (review r2). A neighbour's seal changes nothing a thread's list shows.
     seals_ended: Mutex<HashMap<ThreadId, u64>>,
     /// Commit pairs a list answered with, per thread, and the paths it listed (newest last).
-    issued: Mutex<HashMap<ThreadId, std::collections::VecDeque<IssuedRange>>>,
+    issued: Mutex<issued::IssuedRanges>,
     /// v1 review.ts:48 (`patchReads`, 4 at once).
     patch_permits: tokio::sync::Semaphore,
     /// v1's 5 s; tests shorten it only around a start they hold up on purpose.
@@ -614,16 +615,6 @@ impl IndexTurn {
     }
 }
 
-struct IssuedRange {
-    from: String,
-    to: String,
-    paths: std::collections::HashSet<String>,
-    commit_range: bool,
-    root: bool,
-}
-
-/// Ranges remembered per thread for `vcs_patch`.
-const ISSUED_RANGES_KEPT: usize = 32;
 /// Longest path one `vcs_patch` accepts, in bytes.
 const PATCH_PATH_MAX_BYTES: usize = 4_096;
 

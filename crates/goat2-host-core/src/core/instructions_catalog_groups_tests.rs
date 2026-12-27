@@ -166,6 +166,7 @@ pub(in super::super) const MCP_CATALOG_GROUPS: &[CatalogGroup] = &[
             "html.list",
             "html.preview",
             "html.render",
+            "attachment.deliver",
             "attachment.prepare_upload",
             "attachment.pending_list",
             "attachment.discard",
