@@ -24,8 +24,16 @@ Read in the code at the baseline:
    Found with it and fixed: memory pressure during a load now unloads the model after the load; a repeated enable no
    longer reports a warm model as unloaded; a model whose files are gone is really unloaded; the Unload action and the
    failure path no longer wait for the embedder on a Tokio worker.
-2. An external edit compares the index with the files and writes the difference. The old rebuild also repaired edits made
-   while the host was off, so the comparison covers every file.
+2. **Text index.** An edit made outside GOAT compares the index with the files and writes the difference
+   (`MemoryStore::refresh_index`). It compares every file, because the old rebuild also repaired edits made while the
+   host was off, and it compares the stored text itself, not only the revision.
+   A rebuild remains for the Rebuild action, for a missing, unreadable or not-ready index, for damage that SQLite or the
+   FTS5 integrity check reports, and for a peer's sync snapshot, which can carry a permanent forget: a new file keeps
+   none of the old text.
+   One more case comes from the measurement below: when more than 8 texts and more than one in 20 must be replaced, a
+   rebuild costs less, because the secure delete takes each old text out of the terms in place.
+3. **Integrity check on every refresh.** It costs about 20 ms per MB of text and writes nothing. Without it, a damaged
+   term index with intact rows would stay until someone presses Rebuild, which the old code repaired by accident.
 
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip or landed SHA (date) |
@@ -36,6 +44,19 @@ Read in the code at the baseline:
 Model state (`state_order_tests.rs`, 7 tests): on the old code 6 of 7 failed; the reported race ended as `ready_warm` with
 93,323,264 bytes after the switch. The seventh (order of watch updates) depends on timing and passed there too. After the
 fix all pass, 50 of 50 runs.
+
+Text index, `cargo run -p goat2-memory --example fts_refresh_bench --release` (Linux, 16 cores under load, 8 KiB per file,
+written bytes from `/proc/self/io`):
+
+| Case | 124 files | 1,000 files |
+|---|---|---|
+| 1 file edited, rebuild (before) | 187 ms, 16.2 MB | 1,204 ms, 131.7 MB |
+| 1 file edited, refresh (after) | 41 ms, 0.13 MB | 220 ms, 0.16 MB |
+| nothing edited, refresh | 26 ms, 0 | 190 ms, 0 |
+| 10% edited, row by row (now a rebuild) | 271 ms, 7.7 MB | 2,797 ms, 81.2 MB |
+
+`an_external_edit_embeds_and_indexes_only_that_file` failed on the old code: the outside edit replaced the database file.
+`tests/index_refresh.rs` compares a refresh with a rebuild row by row for 12 kinds of change.
 
 ## Open Gaps
 In progress.

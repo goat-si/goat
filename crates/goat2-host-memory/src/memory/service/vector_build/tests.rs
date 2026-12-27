@@ -146,9 +146,18 @@ async fn editing_one_file_embeds_only_that_file_and_reports_it() {
 }
 
 #[tokio::test]
-async fn an_external_edit_embeds_only_that_file() {
+async fn an_external_edit_embeds_and_indexes_only_that_file() {
     let dir = tempfile::tempdir().unwrap();
     let (svc, backend, _) = indexed_vault(dir.path()).await;
+    let fts = svc.memory_root().join(INDEX_DIR).join("fts.sqlite");
+    // Only a rebuild deletes the database file and this mark with it.
+    rusqlite::Connection::open(&fts)
+        .unwrap()
+        .execute(
+            "INSERT INTO index_meta (key, value) VALUES ('kept', 'yes')",
+            [],
+        )
+        .unwrap();
     let edited = page("p3", "Edited in another editor.");
     fs::write(svc.memory_root().join(&edited.path), &edited.content).unwrap();
     let mut triggers = svc.sync_triggers.subscribe();
@@ -168,6 +177,17 @@ async fn an_external_edit_embeds_only_that_file() {
     assert_eq!(texts.len(), CHUNKS_PER_FILE as usize);
     assert!(texts.iter().all(|t| t.starts_with("projects/p3.md")));
     assert_eq!(last_build(&svc).reason, "changed_files");
+    let (kept, found): (i64, i64) = rusqlite::Connection::open(&fts)
+        .unwrap()
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM index_meta WHERE key = 'kept'),
+                    (SELECT COUNT(*) FROM docs_fts WHERE docs_fts MATCH '\"another editor\"')",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(kept, 1, "an outside edit rebuilt the whole text index");
+    assert_eq!(found, 1);
 }
 
 #[tokio::test]

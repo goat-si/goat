@@ -162,13 +162,21 @@ impl MemoryService {
         });
     }
 
-    /// Rebuilds the FTS index and updates the vector index: only changed files with
-    /// `only_if_needed`, every chunk without it.
+    /// Brings the FTS and vector indexes up to date: only what changed with `only_if_needed`, both from
+    /// scratch without it.
     pub(super) async fn rebuild_fts_and_vectors(
         &self,
         only_if_needed: bool,
     ) -> Result<(MemoryRebuildIndexResult, u32), MemoryError> {
-        let fts = self.run_blocking(|s| s.rebuild_index()).await?;
+        let fts = self
+            .run_blocking(move |s| {
+                if only_if_needed {
+                    s.refresh_index()
+                } else {
+                    s.rebuild_index()
+                }
+            })
+            .await?;
         let mm = Arc::clone(&self.model_manager);
         let store = Arc::clone(&self.store);
         let cancel = Arc::clone(&self.rebuild_cancel);

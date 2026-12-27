@@ -177,7 +177,7 @@ impl MemoryService {
             rt.spawn(async move {
                 if svc_clone.is_memory_pressure_active() {
                     // Under memory pressure, refresh FTS only and leave vectors stale until clear.
-                    let _ = svc_clone.run_blocking(|s| s.rebuild_index()).await;
+                    let _ = svc_clone.run_blocking(|s| s.refresh_index()).await;
                 } else {
                     let _ = svc_clone.rebuild_fts_and_vectors(true).await;
                 }
