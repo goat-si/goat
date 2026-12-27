@@ -169,11 +169,9 @@ describe("ensureOfficePack", () => {
 
   it("tells offline from a release that has no such file", async () => {
     const never: OfficePackDeps["fetch"] = () => new Promise(() => undefined);
+    // Without its own time limit this never settles, and the test runner's limit fails the test.
     await expect(
-      Promise.race([
-        ensureOfficePack([wasm.spec], keep, { storage: memoryStorage().storage, fetch: never, stallMs: 20 }, live(), quiet),
-        new Promise((resolve) => setTimeout(resolve, 2_000, "still waiting")),
-      ]),
+      ensureOfficePack([wasm.spec], keep, { storage: memoryStorage().storage, fetch: never, stallMs: 20 }, live(), quiet),
     ).rejects.toMatchObject({ code: "office-pack-offline" });
     const { storage } = memoryStorage();
     const run = (fetch: OfficePackDeps["fetch"]) => ensureOfficePack([wasm.spec], keep, { storage, fetch }, live(), quiet);
