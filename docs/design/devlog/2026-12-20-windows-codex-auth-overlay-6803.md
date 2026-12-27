@@ -49,13 +49,16 @@ Decisions:
 
 - Databases are neither linked nor copied on Windows. `HomeLayout::push_env` sets `CODEX_SQLITE_HOME` to the shared home
   for an overlay. Checked with Codex 0.180.0: `sqlite_home` in `config.toml` wins over it, and a `CODEX_SQLITE_HOME` the
-  person set is kept. Older links go at the next setup, or at a later one while the first account's Codex holds the file.
+  person set is kept. Older links go at the next setup, also while the first account's Codex runs.
 - A second account that already has databases of its own (made there, or copied across drives by an older setup) goes on
   with them, so rows that are nowhere else (goals, for example) stay visible. Its conversations and the first account's
   still meet in `sessions`: Codex 0.180.0 read, listed and resumed a thread from its file there, with fresh databases and
   with databases that were already complete.
-- A Codex started by an older GOAT in a terminal outlives the host. While it uses an old link with a log of its own, the
-  account's setup stops with `DatabaseInUse` and says to close it. The first account's Codex never causes this.
+- A Codex started by an older GOAT in a terminal outlives the host. While it uses an old link, the account's setup stops
+  with `DatabaseInUse` and says to close it. Observed on Windows 11 (build 26200): a hard link is removed while its file
+  is open by another name, and refused (error 32) while it is open by its own. So the first account's Codex never
+  causes this. Checked with the real Codex 0.180.0 in all three states: first account running (links removed), old
+  second account running through the links (stopped), and after it ended (links removed).
 - The folders Codex makes for itself are created in the shared home and linked. State an account already holds is kept.
   `config.toml`, `AGENTS.md` and any other entry still conflict instead of being replaced.
 - Folders now try `symlink_dir` first and fall back to a junction (requested in the lane brief). Existing junctions stay.
@@ -65,12 +68,12 @@ Verification on Windows x64:
 
 - RED on the baseline: 4 of the first 10 tests in `tests/home_layout_windows.rs` failed, and the state test failed before
   its fix. The real Codex test failed on `.sandbox` before its fix.
-- GREEN: `cargo test --locked -p goat2-engine-codex` 620 passed, 0 failed, 5 ignored.
-- Reviews (`gpt-6.1-terra`, xhigh): round 1 on `0edd974815` and round 2 on `e4812e9893`, each 0 P0 and 3 P1. Fixed: an
-  unchanged copy of a database was deleted although its log could hold the account's own data (test failed first), a
-  database of the account's own was no longer opened, an older Codex in a terminal could share a database by its old
-  name, and a database link a person made to another place was removed. The tests for the second and third fail when
-  the fix is taken out. The last has no test of its own.
+- GREEN: `cargo test --locked -p goat2-engine-codex` 623 passed, 0 failed, 5 ignored.
+- Reviews (`gpt-6.1-terra`, xhigh): rounds 1 to 3 on `0edd974815`, `e4812e9893` and `96f65b3389`, each 0 P0 and 3 P1. All
+  are fixed with tests, except that a database link a person made to another place (now kept) has no test of its own:
+  an unchanged copy of a database was deleted although its log could hold the account's own data, a database of the
+  account's own was no longer opened, an older Codex in a terminal could share a database by its old name, and naming
+  the account's own home as the database folder led to new, empty databases.
 - Follow-up, on the base already and on every platform: `state_volume.rs` prefers `CODEX_SQLITE_HOME` over `sqlite_home` in
   `config.toml`, and Codex does the reverse.
 - `real_codex_runs_a_second_account_on_windows` (opt-in, Codex 0.180.0, temporary homes): passed.

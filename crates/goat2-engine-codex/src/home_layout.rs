@@ -15,6 +15,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+mod databases;
 mod overlay;
 mod overlay_manifest;
 mod overlay_ops;
@@ -89,7 +90,7 @@ pub enum HomeLayoutError {
         #[source]
         source: io::Error,
     },
-    /// Two programs must not open one database by two names (see overlay `release_database_links`).
+    /// See databases `release_links`.
     #[error(
         "a Codex that an earlier version of GOAT started for this account is still running and uses '{entry}'. Close it, also in GOAT's terminals, then check this account again"
     )]
@@ -170,7 +171,7 @@ impl HomeLayout {
     pub(crate) fn database_home(&self) -> Option<&Path> {
         #[cfg(windows)]
         if let HomeLayout::AuthOverlay { shared, effective } = self {
-            return Some(match overlay::keeps_own_databases(shared, effective) {
+            return Some(match databases::keeps_own(shared, effective) {
                 true => effective,
                 false => shared,
             });
@@ -180,7 +181,8 @@ impl HomeLayout {
 
     /// Adds the homes Codex runs with to `env`, after everything else and once the home is laid out:
     /// CODEX_HOME, and CODEX_SQLITE_HOME for the [Self::database_home]. A folder the person chose stays:
-    /// their CODEX_SQLITE_HOME is kept, and Codex itself prefers `sqlite_home` in config.toml.
+    /// their CODEX_SQLITE_HOME is kept, and Codex itself prefers `sqlite_home` in config.toml. Naming
+    /// CODEX_HOME itself is no choice but Codex's default.
     pub fn push_env(&self, env: &mut Vec<(OsString, OsString)>) {
         const SQLITE_HOME: &str = "CODEX_SQLITE_HOME";
         if let Some(home) = self.codex_home() {
@@ -195,7 +197,13 @@ impl HomeLayout {
             .find(|(key, _)| key.eq_ignore_ascii_case(SQLITE_HOME))
             .map(|(_, value)| value.clone())
             .or_else(|| std::env::var_os(SQLITE_HOME));
-        if chosen.is_none_or(|folder| folder.is_empty()) {
+        let is_default = |folder: &OsString| {
+            folder.is_empty()
+                || self
+                    .codex_home()
+                    .is_some_and(|home| overlay_ops::paths_equal_platform(Path::new(folder), home))
+        };
+        if chosen.as_ref().is_none_or(is_default) {
             env.push((SQLITE_HOME.into(), databases.as_os_str().to_owned()));
         }
     }

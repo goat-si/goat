@@ -133,10 +133,9 @@ pub(super) fn is_link_refused_error(err: &io::Error) -> bool {
     cfg!(windows) && matches!(err.raw_os_error(), Some(1 | 50 | 1314))
 }
 
-/// Another program has the file open or mapped (ERROR_ACCESS_DENIED while it is being deleted or
-/// mapped, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION, ERROR_USER_MAPPED_FILE).
+/// Another program has the file open (ERROR_SHARING_VIOLATION).
 pub(super) fn is_in_use_error(err: &io::Error) -> bool {
-    cfg!(windows) && matches!(err.raw_os_error(), Some(5 | 32 | 33 | 1224))
+    cfg!(windows) && err.raw_os_error() == Some(32)
 }
 
 pub(super) fn is_directory_symlink_meta(meta: &std::fs::Metadata) -> bool {

@@ -445,14 +445,92 @@ fn a_codex_still_using_an_old_database_link_is_waited_for() {
     // Only the first account runs. The log beside the old link is left over.
     let first = open(&homes.shared.join(database));
     layout.materialize().unwrap();
+    assert!(missing(&homes.second.join(database)));
     assert_eq!(database_home(&layout), Some(homes.shared.clone()));
     drop(first);
-    layout.materialize().unwrap();
-    assert!(missing(&homes.second.join(database)));
 }
 
-/// Homes set up before this change hold hard links to the databases. They go, also when the first
-/// account's Codex has the database open at that moment: then a later setup removes them.
+/// A symbolic link, unlike a hard link, goes also while its database is open. So the old Codex is
+/// looked for before anything is removed. (Shared deletion stands in for the symbolic link here.)
+#[test]
+fn an_old_codex_is_looked_for_before_its_link_is_removed() {
+    const EVERYTHING: u32 = 0x1 | 0x2 | 0x4;
+    let open = |path: &Path| {
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).share_mode(EVERYTHING);
+        options.open(path).unwrap()
+    };
+    let homes = homes();
+    let layout = homes.layout();
+    layout.materialize().unwrap();
+    let (link, log) = (
+        homes.second.join("state_5.sqlite"),
+        homes.second.join("state_5.sqlite-wal"),
+    );
+    fs::write(homes.shared.join("state_5.sqlite"), "shared pages").unwrap();
+    fs::hard_link(homes.shared.join("state_5.sqlite"), &link).unwrap();
+    fs::write(&log, "own log").unwrap();
+    let old = (open(&link), open(&log));
+    assert!(matches!(
+        layout.materialize(),
+        Err(HomeLayoutError::DatabaseInUse { .. })
+    ));
+    assert!(!missing(&link));
+    drop(old);
+    layout.materialize().unwrap();
+    assert!(missing(&link));
+}
+
+/// A home with databases of its own and an old link to a shared one goes on with its own at once, also
+/// while the first account has the shared one open.
+#[test]
+fn an_account_with_own_and_linked_databases_settles_on_its_own() {
+    const READ_AND_WRITE: u32 = 0x1 | 0x2;
+    let homes = homes();
+    let layout = homes.layout();
+    layout.materialize().unwrap();
+    fs::write(homes.second.join("goals_1.sqlite"), "own goals").unwrap();
+    let database = homes.shared.join("state_5.sqlite");
+    fs::write(&database, "shared pages").unwrap();
+    fs::hard_link(&database, homes.second.join("state_5.sqlite")).unwrap();
+    let first = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(READ_AND_WRITE)
+        .open(&database)
+        .unwrap();
+    layout.materialize().unwrap();
+    assert_eq!(database_home(&layout), Some(homes.second.clone()));
+    drop(first);
+    layout.materialize().unwrap();
+    assert_eq!(database_home(&layout), Some(homes.second.clone()));
+}
+
+/// Naming the account's own home as the database folder was the same as the old default, whose files
+/// were links to the shared ones. It still leads to the same data.
+#[test]
+fn the_own_home_as_the_chosen_database_folder_keeps_its_data() {
+    let homes = homes();
+    let layout = homes.layout();
+    let database = homes.shared.join("state_5.sqlite");
+    fs::write(&database, "shared pages").unwrap();
+    layout.materialize().unwrap();
+    let link = homes.second.join("state_5.sqlite");
+    fs::hard_link(&database, &link).unwrap();
+    layout.materialize().unwrap();
+    let mut env = vec![("CODEX_SQLITE_HOME".into(), homes.second.clone().into())];
+    layout.push_env(&mut env);
+    assert_eq!(env.pop().unwrap().1, homes.shared.clone().into_os_string());
+
+    // Named in the shared config.toml, both accounts open the databases there, by one name.
+    fs::hard_link(&database, &link).unwrap();
+    let config = format!("sqlite_home = '{}'", homes.second.display());
+    fs::write(homes.shared.join("config.toml"), config).unwrap();
+    layout.materialize().unwrap();
+    assert!(!missing(&link));
+}
+
+/// Homes set up before this change hold hard links to the databases. They go, also while the first
+/// account's Codex has the database open: Windows refuses only while it is open by the link's name.
 #[test]
 fn older_database_links_are_let_go_even_while_the_first_account_runs() {
     let homes = homes();
@@ -471,9 +549,8 @@ fn older_database_links_are_let_go_even_while_the_first_account_runs() {
         .open(&database)
         .unwrap();
     homes.layout().materialize().unwrap();
-    drop(open);
-    homes.layout().materialize().unwrap();
     assert!(missing(&link));
+    drop(open);
     assert_eq!(fs::read_to_string(&database).unwrap(), "shared pages");
 }
 

@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use goat2_engine_api::private_fs;
 
+use super::databases::{self, is_database_file};
 use super::overlay_manifest::{
     ManagedEntry, ManagedKind, OVERLAY_MANIFEST_NAME, OVERLAY_TEMP_PREFIX, OverlayManifest,
     atomic_private_copy, entry_filename, load_manifest, manifest_key, save_or_remove_manifest,
@@ -29,7 +30,7 @@ use super::overlay_ops::UnixOps;
 use super::overlay_ops::WindowsOps;
 use super::overlay_ops::{
     FallbackMode, LinkState, OverlayOps, SimulatedFallbackOps, fs_error, is_directory_symlink_meta,
-    is_in_use_error, is_link_refused_error, is_symlink_fallback_error,
+    is_link_refused_error, is_symlink_fallback_error,
 };
 use super::{HomeLayoutError, Materialized, absolute};
 
@@ -153,14 +154,6 @@ fn is_replaceable_runtime_entry(name: &str, case_insensitive: bool) -> bool {
 /// Whether `names` (Codex's own state) has `name`. Only the Windows path asks.
 fn is_state_entry(names: &[&str], name: &str) -> bool {
     names.iter().any(|n| n.eq_ignore_ascii_case(name))
-}
-
-/// A SQLite database, or one of the files SQLite keeps beside it.
-fn is_database_file(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    [".sqlite", ".sqlite-wal", ".sqlite-shm", ".sqlite-journal"]
-        .iter()
-        .any(|suffix| name.ends_with(suffix))
 }
 
 fn ensure_plain_effective_dir(effective: &Path) -> Result<(), HomeLayoutError> {
@@ -367,7 +360,7 @@ pub(super) fn materialize_overlay_with_ops(
     }
 
     if ops.allow_fallback() {
-        release_database_links(shared, effective, &mut manifest, ops)?;
+        databases::release_links(shared, effective, &mut manifest, ops)?;
         cleanup_stale_manifest_entries(effective, &entries, &mut manifest, ops)?;
         if manifest != original_manifest || (manifest_existed && manifest.entries.is_empty()) {
             save_or_remove_manifest(effective, &manifest)?;
@@ -376,118 +369,6 @@ pub(super) fn materialize_overlay_with_ops(
 
     verify_auth_isolated(shared, effective, ops)?;
     Ok(out)
-}
-
-/// Removes the links to the shared databases that older setups made. A database the instance made
-/// itself stays, and so does a copy: the log beside it may hold what only this account wrote. Windows
-/// does not remove a name of a file that a running Codex holds open. When that is the first account's
-/// Codex, the link waits for a later setup. When it is one this account's older setup started, with a
-/// log of its own, nothing else may open the database until that Codex ends.
-fn release_database_links(
-    shared: &Path,
-    effective: &Path,
-    manifest: &mut OverlayManifest,
-    ops: &dyn OverlayOps,
-) -> Result<(), HomeLayoutError> {
-    let ci = ops.case_insensitive();
-    for entry in std::fs::read_dir(effective).map_err(fs_error("readDirectory", effective, None))? {
-        let entry = entry.map_err(fs_error("readDirectory", effective, None))?;
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if !is_database_file(&name) {
-            continue;
-        }
-        let (link, target) = (effective.join(&name), shared.join(&name));
-        let key = manifest_key(&name, ci);
-        let state = ops.link_state(&link)?;
-        let removed = match &state {
-            LinkState::Symlink {
-                target: existing, ..
-            } if ops.paths_match(&absolute(&effective.join(existing)), &target) => {
-                ops.remove_link(&link, &state)
-            }
-            LinkState::PlainFile
-                if private_fs::same_file_identity(&link, &target).map_err(fs_error(
-                    "readLink",
-                    &link,
-                    Some(&target),
-                ))? =>
-            {
-                std::fs::remove_file(&link)
-            }
-            _ => Ok(()),
-        };
-        match removed {
-            Ok(()) => {}
-            Err(err) if is_in_use_error(&err) => {
-                let log = format!("{name}-wal");
-                if is_own_file_in_use(&effective.join(&log), &shared.join(&log))? {
-                    return Err(HomeLayoutError::DatabaseInUse {
-                        entry: name,
-                        path: link,
-                    });
-                }
-                continue;
-            }
-            Err(err) => return Err(fs_error("remove", &link, None)(err)),
-        }
-        manifest.entries.remove(&key);
-    }
-    Ok(())
-}
-
-/// Whether another program has `own` open, a file that is not the one at `shared`.
-fn is_own_file_in_use(own: &Path, shared: &Path) -> Result<bool, HomeLayoutError> {
-    if private_fs::same_file_identity(own, shared).map_err(fs_error(
-        "readLink",
-        own,
-        Some(shared),
-    ))? {
-        return Ok(false);
-    }
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(windows)]
-    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
-    match options.open(own) {
-        Ok(_) => Ok(false),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(err) if is_in_use_error(&err) => Ok(true),
-        Err(err) => Err(fs_error("readFile", own, None)(err)),
-    }
-}
-
-/// Whether the instance keeps databases of its own: at least one that is not the shared one, and none
-/// that is still linked to it (see [release_database_links]).
-#[cfg(windows)]
-pub(super) fn keeps_own_databases(shared: &Path, effective: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(effective) else {
-        return false;
-    };
-    let mut own = false;
-    for name in entries.flatten().map(|entry| entry.file_name()) {
-        let (path, target) = (effective.join(&name), shared.join(&name));
-        let database = name
-            .to_string_lossy()
-            .to_ascii_lowercase()
-            .ends_with(".sqlite")
-            && std::fs::metadata(&path).is_ok_and(|meta| meta.is_file() && meta.len() > 0);
-        if !database {
-            continue;
-        }
-        let linked = match WindowsOps.link_state(&path) {
-            Ok(LinkState::Symlink {
-                target: existing, ..
-            }) => WindowsOps.paths_match(&absolute(&effective.join(existing)), &target),
-            _ => private_fs::same_file_identity(&path, &target).unwrap_or(true),
-        };
-        if linked {
-            return false;
-        }
-        own = true;
-    }
-    own
 }
 
 /// Unix strict symlink path (exact v1 `ensureSymlink` semantics).
@@ -844,7 +725,7 @@ fn cleanup_stale_manifest_entries(
         .iter()
         .filter(|(key, entry)| {
             let name = entry_filename(key, entry);
-            // [release_database_links] decides about databases.
+            // [databases::release_links] decides about databases.
             !is_database_file(name) && !active_entries.iter().any(|a| name_matches(a, name, ci))
         })
         .map(|(k, v)| (k.clone(), v.clone()))
