@@ -319,10 +319,7 @@ fn update_needs_no_node_and_never_runs_its_legacy_stand_in() {
         fs::create_dir_all(node.parent().unwrap()).unwrap();
         fs::write(
             &node,
-            format!("#!/bin/sh
-: > '{}'
-exit 1
-", ran.display()),
+            format!("#!/bin/sh\n: > '{}'\nexit 1\n", ran.display()),
         )
         .unwrap();
         fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
