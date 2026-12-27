@@ -30,7 +30,9 @@ final class IOSAuditSafeguardRegressionTests: XCTestCase {
     }
 
     func testTheQrApprovalHttpsRefusalIsTranslated() {
-        XCTAssertEqual(GoatL10n.sourceText("HTTPS is required for QR approval requests.", locale: Self.ko), "QR 승인 요청에는 HTTPS가 필요해요.")
+        let korean = GoatL10n.sourceText("HTTPS is required for QR approval requests.", locale: Self.ko)
+        XCTAssertNotEqual(korean, "HTTPS is required for QR approval requests.")
+        XCTAssertEqual(korean, "QR 승인 요청에는 HTTPS가 필요합니다.")
         XCTAssertEqual(
             GoatL10n.sourceText("HTTPS is required for QR approval requests.", locale: Locale(identifier: "de")),
             "Für QR-Freigabeanfragen ist HTTPS erforderlich."
