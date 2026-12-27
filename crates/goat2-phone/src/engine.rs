@@ -51,7 +51,7 @@ struct DeviceSession {
     wait_auth: WaitAuthController,
     last_observation: Option<Observation>,
     emergency_stopped: bool,
-    /// The releases of the finger, and whether a stop still waits for one. No input runs before that.
+    /// The releases of the finger, and whether one is still owed. No input runs before that.
     release: Arc<ReleaseFence>,
     /// A companion phone that connects to this host. Its session outlives the connection.
     companion: bool,
@@ -519,14 +519,18 @@ impl CommandEngine {
             let mut state = self.state.lock().await;
             let epoch = state.locks.release(device_id, owner, expected_epoch)?;
             state.sync_fence(device_id);
-            let driver = state
-                .sessions
-                .get(device_id)
-                .map(|s| (Arc::clone(&s.driver), Arc::clone(&s.release)));
+            let driver = state.sessions.get(device_id).map(|s| {
+                (
+                    Arc::clone(&s.driver),
+                    Arc::clone(&s.release),
+                    s.release.owe(),
+                )
+            });
             (epoch, driver)
         };
-        if let Some((drv, release)) = driver {
-            release.lift_and_keep_awake(drv, device_id).await;
+        if let Some((drv, release, debt)) = driver {
+            // When it fails, the next input makes up for it.
+            let _ = release.settle_and_keep_awake(drv, device_id, debt).await;
         }
         Ok(epoch)
     }

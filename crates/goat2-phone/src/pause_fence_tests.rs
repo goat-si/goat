@@ -356,6 +356,78 @@ async fn an_emergency_stop_never_releases_next_to_a_pause() {
     }
 }
 
+/// A pause holds the turn, a stop queues behind it, and a third release behind both. The release of the stop must not open the way
+/// for input while the third one is still to come.
+#[tokio::test]
+async fn input_never_overtakes_a_release_that_queued_behind_a_stop() {
+    for give_back in [true, false] {
+        let (adapter, driver, id) = adapter();
+        control(&adapter, &id).await;
+        let permits = Arc::new(tokio::sync::Semaphore::new(0));
+        driver.hold_release_hid(Arc::clone(&permits));
+        let settle = || async {
+            for _ in 0..500 {
+                tokio::task::yield_now().await;
+            }
+        };
+        let pause = {
+            let (adapter, id) = (Arc::clone(&adapter), id.clone());
+            tokio::spawn(async move { adapter.pause(&id).await })
+        };
+        released(&driver, 1).await;
+        adapter
+            .command_engine()
+            .emergency_stop_device_report(&id)
+            .await;
+        let queued = {
+            let (adapter, id) = (Arc::clone(&adapter), id.clone());
+            tokio::spawn(async move {
+                if give_back {
+                    adapter.release_control(&id, None, None).await.unwrap();
+                } else {
+                    let target = CommandTarget::new(id.as_str());
+                    let engine = adapter.command_engine();
+                    let receipt = engine.execute_one(target, PhoneCommand::ReleaseHid).await;
+                    assert_eq!(receipt.verdict, CommandVerdict::Confirmed);
+                }
+            })
+        };
+        settle().await;
+        assert_eq!(driver.release_hid_count(), 1, "one at a time");
+        adapter.resume(&id).await.unwrap();
+        let epoch = adapter
+            .claim_control(&id, "agent")
+            .await
+            .unwrap()
+            .control_epoch;
+
+        // The pause and the stop get their releases. A third that starts now is still running below.
+        permits.add_permits(2);
+        released(&driver, 2).await;
+        settle().await;
+        let input = {
+            let (adapter, id) = (Arc::clone(&adapter), id.clone());
+            tokio::spawn(async move { adapter.send_live_input(&id, epoch, hello()).await })
+        };
+        settle().await;
+        let started = driver.release_hid_count();
+        assert!(
+            !input.is_finished() || started == 2,
+            "give_back: {give_back}, the input overtook a release"
+        );
+        permits.add_permits(10);
+        assert_eq!(input.await.unwrap(), Ok(ActionEffect::Done));
+        pause.await.unwrap().unwrap();
+        queued.await.unwrap();
+        settle().await;
+        assert_eq!(
+            driver.release_hid_count(),
+            started,
+            "none starts after the input"
+        );
+    }
+}
+
 /// Giving control back lifts the finger too. A phone that never answers that one cannot keep a stop from trying.
 #[tokio::test(start_paused = true)]
 async fn a_hung_release_of_control_does_not_hold_up_a_later_stop_for_good() {

@@ -9,15 +9,21 @@ impl CommandEngine {
         reason: &str,
         timeout_ms: u64,
     ) -> Result<WaitAuthIssue, PhoneError> {
-        let (driver, release) = {
+        let (driver, release, debt) = {
             let state = self.state.lock().await;
             state
                 .sessions
                 .get(device_id)
-                .map(|s| (Arc::clone(&s.driver), Arc::clone(&s.release)))
+                .map(|s| {
+                    (
+                        Arc::clone(&s.driver),
+                        Arc::clone(&s.release),
+                        s.release.owe(),
+                    )
+                })
                 .ok_or_else(|| PhoneError::DeviceNotFound(device_id.to_owned()))?
         };
-        let _ = release.lift(driver, device_id).await;
+        let _ = release.settle(driver, device_id, debt).await;
         let mut state = self.state.lock().await;
         let session = state
             .sessions

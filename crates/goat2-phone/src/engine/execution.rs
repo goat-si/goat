@@ -47,14 +47,18 @@ impl CommandEngine {
         }
 
         if let PhoneCommand::ReleaseHid = &command {
-            let (driver, release) = {
+            let (driver, release, debt) = {
                 let state = self.state.lock().await;
                 let Some(session) = state.sessions.get(device_id) else {
                     return refused(None, "device_not_found", json!({ "method": method }));
                 };
-                (Arc::clone(&session.driver), Arc::clone(&session.release))
+                (
+                    Arc::clone(&session.driver),
+                    Arc::clone(&session.release),
+                    session.release.owe(),
+                )
             };
-            return match release.lift(driver, device_id).await {
+            return match release.settle(driver, device_id, debt).await {
                 Ok(()) => CommandReceipt {
                     verdict: CommandVerdict::Confirmed,
                     effect: ActionEffect::Done,

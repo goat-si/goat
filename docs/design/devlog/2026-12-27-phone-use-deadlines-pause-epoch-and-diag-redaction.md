@@ -31,7 +31,8 @@ Baseline `33da927b80` (2026-12-27). Read from the code:
   before: the pause itself lifts the finger, and a late `TouchEnd` could finish a tap that the person stopped.
 - A pause and an emergency stop owe the release of the finger, noted under the same lock as the pause. Input waits for a release that is
   still running and makes up for one that failed. `phone.releaseHid` needs no lease and works while paused and after the resume.
-- The releases of one phone run one at a time, those of an emergency stop too, and each counts only for the stops before it started.
+- The releases of one phone run one at a time. Each one (pause, emergency stop, `releaseHid`, control given back, auth handoff) notes a
+  debt under the lock that ends the lease, and input waits until none is left. A release covers the debts noted before it started.
   An emergency stop waits 80 ms for its report, but the release goes on and holds input back until it ends.
 - A frame can also wait on its way to a companion phone or in the phone's queue. So the phone tells its own pause epoch, each input
   names the one it was admitted under, and the phone refuses an older one. A review found this path.
