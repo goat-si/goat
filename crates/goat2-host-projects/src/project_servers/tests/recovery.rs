@@ -293,3 +293,28 @@ async fn a_server_without_a_visible_marker_outlives_a_pause_of_herdr_core() {
     servers.stop(&id, None).await.unwrap();
     assert!(!port_answers(server.port));
 }
+
+#[tokio::test]
+async fn one_that_cannot_be_ended_keeps_no_other_from_being_ended() {
+    let fixture = Fixture::new().await;
+    let servers = fixture.host();
+    let request = fixture.request("prj_1", "loopback");
+    let server = servers.start(request).await.unwrap().server;
+    drop(servers);
+    let store = ProjectServerStore::new(fixture.dir.path());
+    store.remove(&server.server.server_id).unwrap();
+    // The first one is in the list, but herdr-core refuses to end it.
+    let real = fixture.core.records().remove(0);
+    let mut stuck = real.clone();
+    stuck["address"] = serde_json::json!("not an address");
+    stuck["labels"]["goat2.server_id"] = serde_json::json!("srv_stuck");
+    let list = serde_json::json!({"terminals": [stuck, real]});
+    fixture.core.list_result(Some(list));
+    let servers = fixture.host();
+    servers.sweep().await.unwrap_err();
+    until("the other one ends", || {
+        (!port_answers(server.port)).then_some(())
+    })
+    .await;
+    assert!(locked(&servers.sweep_until).is_some(), "it is tried again");
+}

@@ -133,10 +133,12 @@ impl ProjectServers {
         let Some(until) = *locked(&self.sweep_until) else {
             return Ok(());
         };
+        // One that cannot be ended keeps nobody else's from being ended, and is tried again.
+        let mut failed = Ok(());
         // Without the file there was never a server.
         if self.store.exists() {
             for row in self.store.list(None)? {
-                self.end_if_inactive(&row.server_id).await?;
+                failed = failed.and(self.end_if_inactive(&row.server_id).await);
             }
             let terminals = self.terminals.server_terminals().await?;
             {
@@ -148,12 +150,13 @@ impl ProjectServers {
             }
             // Its programs may run on without it.
             let Some(terminals) = terminals else {
-                return Ok(());
+                return failed;
             };
             for terminal in terminals {
-                self.end_if_inactive(&terminal.server_id).await?;
+                failed = failed.and(self.end_if_inactive(&terminal.server_id).await);
             }
         }
+        failed?;
         let mut pending = locked(&self.sweep_until);
         if *pending == Some(until) && until <= tokio::time::Instant::now() {
             *pending = None;

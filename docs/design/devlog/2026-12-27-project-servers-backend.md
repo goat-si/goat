@@ -59,7 +59,7 @@ Observed on Linux, unless it says otherwise.
 - V1, V2, V3 and the deletion of the project: `crates/goat2-host/tests/project_servers.rs`, with real processes, the MCP
   pipeline and the person's commands.
 - V3 to V7 and V9: `crates/goat2-host-projects/src/project_servers/tests.rs`. V8: both files.
-- Each of 32 protections was taken out in turn, and a test failed each time. Two were not covered at first (the
+- Each of 33 protections was taken out in turn, and a test failed each time. Two were not covered at first (the
   inherited marker after a crash before the first look, and a start that goes on without its caller) and got a test.
 - macOS: clippy and the tests of the terminal, project server and host suites ran on a Mac (see the pull request for the
   commit). The first run found a database that did not open below the `/var` link and two unused items. Both are fixed.
