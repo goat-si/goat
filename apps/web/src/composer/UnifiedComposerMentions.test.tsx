@@ -6,11 +6,7 @@ import { HostClient } from "../host/client.ts";
 import { FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { memoryStorage } from "../host/outbox.ts";
-import {
-  DEFAULT_FAKE_COMPOSER_SKILLS,
-  DEFAULT_FAKE_COMPUTER_USE_TARGETS,
-  type ComposerSkillEntry,
-} from "@goat2/client";
+import { DEFAULT_FAKE_COMPOSER_SKILLS, DEFAULT_FAKE_COMPUTER_USE_TARGETS, type ComposerSkillEntry } from "@goat2/client";
 import {
   ComposerPromptEditor,
   ENTER_PICK_SUBMIT_GUARD_MS,

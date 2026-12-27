@@ -42,8 +42,9 @@ function normalizePullRequestCommentAnchor(anchor: string): string {
 // GitHub pull request tabs and their GitLab merge request equivalents. Forgejo and Gitea spell the
 // path `/pulls/`.
 function pullRequestPathTab(pathname: string): PullRequestAnchor | null {
-  const tab = /\/(?:pulls?|-\/merge_requests)\/\d+\/([a-z]+)(?:\/(.*))?$/i.exec(pathname);
-  const rest = tab?.[2] ?? "";
+  // The lookahead keeps the match linear: what follows the tab is cut from the path, not scanned by the pattern.
+  const tab = /\/(?:pulls?|-\/merge_requests)\/\d+\/([a-z]+)(?=\/|$)/i.exec(pathname);
+  const rest = tab ? pathname.slice(tab.index + tab[0].length + 1) : "";
   switch (tab?.[1]?.toLowerCase()) {
     case "files":
     case "changes":
