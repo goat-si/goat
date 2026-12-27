@@ -10,12 +10,12 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use goat2_pen_discovery::mdns::{
     Browser, BrowserOptions, Cache, Discovery, DiscoveryOptions, MulticastOptions,
-    MulticastTransport, Record,
+    MulticastTransport, PacketSource, Record, Transport,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader, Lines};
@@ -100,7 +100,84 @@ impl GoChild {
     }
 }
 
+/// The live transport, with what this end sent and what it received.
+struct Tap {
+    inner: Arc<MulticastTransport>,
+    sent: Mutex<Vec<Vec<u8>>>,
+    received: Mutex<Vec<Vec<u8>>>,
+}
+
+impl Tap {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: loopback_transport(),
+            sent: Mutex::default(),
+            received: Mutex::default(),
+        })
+    }
+
+    /// The other end's packets so far, each once and in order: those received that name this run, but not sent here.
+    fn theirs(&self, about: &str) -> Vec<String> {
+        let sent = self.sent.lock().unwrap();
+        let mut out = Vec::new();
+        for p in self.received.lock().unwrap().iter() {
+            let named = p.windows(about.len()).any(|w| w == about.as_bytes());
+            let p = hex(p);
+            if named && !sent.iter().any(|s| hex(s) == p) && !out.contains(&p) {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    fn ours(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for p in self.sent.lock().unwrap().iter().map(|p| hex(p)) {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+        out
+    }
+}
+
+impl Transport for Tap {
+    async fn send_to(&self, pkt: &[u8], dst: Option<&PacketSource>) -> std::io::Result<()> {
+        self.sent.lock().unwrap().push(pkt.to_vec());
+        self.inner.send_to(pkt, dst).await
+    }
+
+    async fn recv_from(&self, buf: &mut [u8]) -> std::io::Result<(usize, PacketSource)> {
+        let (n, from) = self.inner.recv_from(buf).await?;
+        self.received.lock().unwrap().push(buf[..n].to_vec());
+        Ok((n, from))
+    }
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Keeps what Go sent and said when the test records (`PEN_RECORD_GO=1`, one test at a time).
+fn record(name: &str, value: Value) {
+    if !recording() {
+        return;
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/go_recorded/discovery_live.json");
+    let mut all: Value =
+        std::fs::read(&path).map_or(json!({}), |b| serde_json::from_slice(&b).unwrap());
+    all[name] = value;
+    std::fs::write(path, serde_json::to_string_pretty(&all).unwrap() + "\n").unwrap();
+}
+
+fn recording() -> bool {
+    std::env::var_os("PEN_RECORD_GO").is_some()
+}
+
 fn run_id() -> String {
+    if recording() {
+        return "recorded".into();
+    }
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -128,18 +205,19 @@ async fn go_advertiser_to_rust_browser_and_goodbye() {
         format!("m-go-{id}"),
         format!("live-go-{id}"),
     );
-    let record = json!({
+    let record_json = json!({
         "instance": instance, "node": node, "mesh": mesh, "host": "", "port": 47001, "ver": "go-live",
         "caps": ["direct", "v2"], "addrs": ["192.168.231.7", "fd00::7"], "txt": {"x": "1"}, "ttl": 120,
     });
     let mut go = GoChild::spawn(&[
         ("GOAT2_PEN_DISCOVERY_HELPER", "advertise".into()),
-        ("GOAT2_PEN_DISCOVERY_RECORD", record.to_string()),
+        ("GOAT2_PEN_DISCOVERY_RECORD", record_json.to_string()),
     ]);
     go.expect("ready", READY_WITHIN).await;
 
+    let tap = Tap::new();
     let browser = Browser::new(
-        loopback_transport(),
+        Arc::clone(&tap),
         Arc::new(Cache::with_mesh_filter(&mesh)),
         BrowserOptions::default(),
     );
@@ -169,6 +247,7 @@ async fn go_advertiser_to_rust_browser_and_goodbye() {
     );
     assert_eq!(found.ttl, 120);
 
+    let advertising = tap.theirs(&instance);
     // Closing stdin makes the Go advertiser stop and multicast its goodbye; the entry leaves after the 1 s hold.
     drop(go.stdin.take());
     go.expect("stopped", Duration::from_secs(20)).await;
@@ -187,6 +266,11 @@ async fn go_advertiser_to_rust_browser_and_goodbye() {
         );
     }
     go.exits_cleanly().await;
+    let goodbye: Vec<String> = tap.theirs(&instance).split_off(advertising.len());
+    record(
+        "goAdvertiser",
+        json!({"record": record_json, "advertising": advertising, "goodbye": goodbye}),
+    );
 }
 
 #[tokio::test]
@@ -210,7 +294,8 @@ async fn rust_runtime_to_go_browser_and_goodbye() {
         ttl: 120,
         ..Default::default()
     };
-    let discovery = Discovery::start(loopback_transport(), rec, DiscoveryOptions::default())
+    let tap = Tap::new();
+    let discovery = Discovery::start(Arc::clone(&tap), rec, DiscoveryOptions::default())
         .await
         .unwrap();
     let mut go = GoChild::spawn(&[
@@ -220,6 +305,7 @@ async fn rust_runtime_to_go_browser_and_goodbye() {
     ]);
     go.expect("ready", READY_WITHIN).await;
     let line = go.expect("found ", Duration::from_secs(40)).await;
+    let given = tap.ours();
     let got: Value = serde_json::from_str(&line["found ".len()..]).unwrap();
     assert_eq!(got["instance"], instance.as_str());
     assert_eq!(got["node"], node.as_str());
@@ -235,4 +321,9 @@ async fn rust_runtime_to_go_browser_and_goodbye() {
     discovery.stop().await.unwrap();
     go.expect("gone", Duration::from_secs(20)).await;
     go.exits_cleanly().await;
+    let goodbye: Vec<String> = tap.ours().split_off(given.len());
+    record(
+        "goBrowser",
+        json!({"given": given, "found": got, "goodbye": goodbye}),
+    );
 }
