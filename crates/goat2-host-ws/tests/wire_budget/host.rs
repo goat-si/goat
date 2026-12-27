@@ -211,12 +211,22 @@ pub async fn connect(url: &str) -> Socket {
     Socket { inner, zstd: false }
 }
 
-/// Connects and negotiates `client_ws.zstd/1` with the pinned 32 KiB dictionary (post-#5830).
+/// Connects and negotiates `client_ws.zstd/1` with the pinned 32 KiB dictionary (post-#5830), as a
+/// browser on another device: this computer's own window gets no compression.
 pub async fn connect_zstd(url: &str) -> Socket {
     use goat2_contracts::{
         CLIENT_WS_ZSTD_CAP, CLIENT_WS_ZSTD_DICT_CAP, CLIENT_WS_ZSTD_DICT_SHA256_16,
     };
-    let mut ws = connect(url).await;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+    let mut request = url.into_client_request().expect("ws url");
+    request
+        .headers_mut()
+        .insert("x-forwarded-for", "100.64.0.2".parse().expect("header"));
+    let inner = tokio_tungstenite::connect_async(request)
+        .await
+        .expect("connect")
+        .0;
+    let mut ws = Socket { inner, zstd: false };
     send(
         &mut ws,
         json!({

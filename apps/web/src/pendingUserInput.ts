@@ -15,7 +15,7 @@ import type {
 import {
   projectComposerContextForProvider,
   replaceComposerContextReferences,
-} from "@goat2/shared/composerContextReferences";
+} from "./lib/composerContext/composerContextReferences.ts";
 import { formatThreadLink } from "~/lib/threadLinks.ts";
 
 export {

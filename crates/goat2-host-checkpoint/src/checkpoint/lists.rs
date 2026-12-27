@@ -50,19 +50,16 @@ impl CheckpointService {
             .iter()
             .flat_map(|f| std::iter::once(f.path.clone()).chain(f.previous_path.clone()))
             .collect();
-        let mut issued = self.issued.lock().unwrap_or_else(|e| e.into_inner());
-        let ranges = issued.entry(thread.clone()).or_default();
-        ranges.retain(|r| !(r.from == *from && r.to == *to));
-        ranges.push_back(IssuedRange {
-            from: from.clone(),
-            to: to.clone(),
-            paths,
-            commit_range,
-            root,
-        });
-        while ranges.len() > ISSUED_RANGES_KEPT {
-            ranges.pop_front();
-        }
+        self.issued.lock().unwrap_or_else(|e| e.into_inner()).add(
+            thread,
+            issued::IssuedRange {
+                from: from.clone(),
+                to: to.clone(),
+                paths,
+                commit_range,
+                root,
+            },
+        );
     }
 
     pub(super) fn issued_mode(
@@ -72,13 +69,8 @@ impl CheckpointService {
         to: &str,
         paths: &[String],
     ) -> Option<(bool, bool)> {
-        let issued = self.issued.lock().unwrap_or_else(|e| e.into_inner());
-        issued.get(thread).and_then(|ranges| {
-            ranges
-                .iter()
-                .find(|r| r.from == from && r.to == to && paths.iter().all(|p| r.paths.contains(p)))
-                .map(|r| (r.commit_range, r.root))
-        })
+        let mut issued = self.issued.lock().unwrap_or_else(|e| e.into_inner());
+        issued.mode(thread, from, to, paths)
     }
 
     /// The Changes tab list for one scope. `active_run` is the thread's running run, if any.

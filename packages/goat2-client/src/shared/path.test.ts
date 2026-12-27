@@ -4,17 +4,15 @@ import {
   fileBasename,
   isAbsolutePath,
   isWindowsAbsolutePath,
-  msysDrivePathToWindows,
   newProjectFolderName,
   normalizeProjectPathForComparison,
   normalizeProjectPathForDispatch,
   resolvePastedPath,
   resolveWorkspaceFilePath,
-  toWindowsHostPath,
   quotedPathAtEnd,
 } from "./path.ts";
 import { trimEndChars } from "./linearText.ts";
-import { seededTextCases } from "./linearTextTestUtils.ts";
+import { seededTextCases } from "./__tests__/seededTextCases.ts";
 
 const ORIGINAL_DISPATCH_SLASHES = /\/+$/g;
 const ORIGINAL_DISPATCH_SEPARATORS = /[\\/]+$/g;
@@ -157,32 +155,6 @@ describe("linear path regex replacements", () => {
       quotedPathAtEnd(hostile, meter);
       expect(meter.steps).toBeLessThanOrEqual(hostile.length * 2 + 2);
     }
-  });
-});
-
-describe("Windows host paths", () => {
-  it.each([
-    ["/c/Users/x", "C:\\Users\\x"],
-    ["/C/Users/x/", "C:\\Users\\x"],
-    ["/c", "C:\\"],
-    ["/c/", "C:\\"],
-    ["/cygdrive/d/a b", "D:\\a b"],
-    ["/cygdrive/d", "D:\\"],
-    ["C:/Users/x", "C:\\Users\\x"],
-    ["c:\\Users\\x\\", "C:\\Users\\x"],
-    ["C:\\", "C:\\"],
-    ["\\\\server\\share", "\\\\server\\share"],
-    ["/tmp/x", "/tmp/x"],
-    ["/cygdrive", "/cygdrive"],
-    ["/cd/x", "/cd/x"],
-  ])("toWindowsHostPath(%j) is %j", (input, expected) => {
-    expect(toWindowsHostPath(input)).toBe(expected);
-  });
-
-  it("recognizes only drive mounts as MSYS drive paths", () => {
-    expect(msysDrivePathToWindows("/home/x")).toBeNull();
-    expect(msysDrivePathToWindows("C:\\x")).toBeNull();
-    expect(msysDrivePathToWindows("relative/c/x")).toBeNull();
   });
 });
 

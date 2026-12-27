@@ -23,13 +23,13 @@ import type {
   ThreadContextRecord,
   ThreadId,
 } from "@goat2/contracts";
-import { upgradeLegacyContextMessage } from "@goat2/shared/composerContextLegacy";
+import { upgradeLegacyContextMessage } from "./composerContext/composerContextLegacy.ts";
 import { encodeComposerContextFragment } from "@goat2/shared/composerContextClipboard";
 import {
   collectComposerContextReferences,
   sanitizeComposerContextLabel,
   toKindScopedComposerContextId,
-} from "@goat2/shared/composerContextReferences";
+} from "./composerContext/composerContextReferences.ts";
 
 import {
   type ComposerContextReference,
@@ -44,7 +44,7 @@ import {
   type TerminalContextDraft,
 } from "./terminalContext";
 import type { ReviewCommentContext } from "~/reviewCommentContext";
-import { capabilityContextRecordsInText } from "@goat2/shared/turnCapabilities";
+import { capabilityContextRecordsInText } from "./composerContext/turnCapabilities.ts";
 
 const PREVIEW_LABEL_MAX_CHARS = 48;
 

@@ -441,6 +441,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
             target,
             max_width,
             frame_interval_ms,
+            frame_cap,
         } => {
             subs.remove(&sub_id);
             let effective_surface =
@@ -471,6 +472,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 target,
                 max_width,
                 frame_interval_ms,
+                frame_cap,
             ) {
                 *preview_sub_counts
                     .lock()

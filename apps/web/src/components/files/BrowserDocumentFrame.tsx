@@ -24,12 +24,12 @@ import {
   readHtmlRenderImageRequest,
   readHtmlRenderKeyDown,
   readHtmlRenderLinkRequest,
-} from "@goat2/shared/htmlRender";
+} from "@goat2/client/html-render";
 import {
   isMacPlatform,
   matchesKeybindingShortcut,
   normalizeEventKey,
-} from "@goat2/shared/keybindings";
+} from "@goat2/client/runtime/shared/keybindings";
 import {
   type ReactNode,
   lazy,

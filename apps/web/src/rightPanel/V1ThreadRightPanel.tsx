@@ -532,7 +532,7 @@ function PresentRightPanel(
       ? <div data-right-panel="board" className="flex min-h-0 min-w-0 flex-1 flex-col">{props.boardSurface(open)}</div>
       : <UnavailableSurface surface={activeSurface} />
   ) : activeSurface.kind === "media" ? <MediaPanelSurface key={activeSurface.id} threadId={activeSurface.threadId} attachmentId={activeSurface.attachmentId} />
-  : activeSurface.kind === "artifact" ? <ArtifactPanelSurface key={activeSurface.id} artifactId={activeSurface.artifactId} machine={activeSurface.machine} version={activeSurface.version} openedAt={activeSurface.openedAt} onClose={props.fullPane && state.surfaces.length === 1 ? () => { closeThreadRightPanelTab(props.threadId); } : undefined} />
+  : activeSurface.kind === "artifact" ? <ArtifactPanelSurface key={activeSurface.id} panelId={scopedThreadKey(ref)} artifactId={activeSurface.artifactId} machine={activeSurface.machine} version={activeSurface.version} openedAt={activeSurface.openedAt} onClose={props.fullPane && state.surfaces.length === 1 ? () => { closeThreadRightPanelTab(props.threadId); } : undefined} />
   : activeSurface.kind === "file" && activeSurface.attachment ? <AttachmentPanelSurface key={activeSurface.id} attachment={activeSurface.attachment} threadId={activeSurface.threadId ?? ref.threadId} />
   : worktreeNotice !== null &&
     (activeSurface.kind === "files" ||

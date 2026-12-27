@@ -2,10 +2,9 @@
 // counted by its host (running, attention), whatever of its cards are loaded here, so attaching or detaching its link
 // never moves the headers and they match the counts Mobile shows for that machine. This machine and hosts without
 // counters keep counting their loaded rows.
-import { hostCountedRemoteMachines, type MachineThreadCounts } from "@goat2/client";
+import { hostCountedRemoteMachines, type MachineThreadCounts, type FleetFeed } from "@goat2/client";
 import type { FleetSnapshot } from "@goat2/contracts-rs";
 import { useSyncExternalStore } from "react";
-import type { FleetFeed } from "../host/client.ts";
 import { findLocalFleetMachine } from "../fleet/localMachine.ts";
 
 const NONE: ReadonlyMap<string, MachineThreadCounts> = new Map();

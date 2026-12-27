@@ -1,5 +1,5 @@
 import type { ProjectEntry } from "@goat2/contracts";
-import { isWindowsAbsolutePath, isHostPath } from "@goat2/shared/path";
+import { isWindowsAbsolutePath, isHostPath } from "@goat2/client/path";
 
 export interface FileBreadcrumb {
   label: string;

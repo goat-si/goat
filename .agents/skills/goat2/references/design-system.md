@@ -91,7 +91,7 @@ Consume semantic tokens only (`--surface-*`, `--fg-*`, `--border-*`, `--signal-*
 7. **Snappy motion, streaming stability, and content rendering.**
    - Pure CSS `:hover` (`0ms` enter / `90ms` leave), no `onMouseMove` React hover state; `55ms` intent delay on the sidebar seam only (`top: 54px; bottom: 14px` in Threads, `top: 14px; bottom: 14px` in frame sidebars); split dividers (`split/SplitDivider.tsx`) and pane rails answer at `0ms`.
    - `RENDER-STABILITY-01/02`: stable markdown block keys across stream end, no `opacity: 0` replay on code or finished blocks, `min-h-[28px]` Thinking slot, 2-frame pin-to-end with `300ms` load-older guard on bot send.
-   - Unified `--surface-code-well` (`#F5F6F8` / `#101114`), WCAG AA Light/Dark syntax palettes on by default, `11–13%` AA diff washes, synced Web/Rust Inline Visualize bootstrap (`packages/shared/src/htmlRender.ts` <-> `crates/goat2-host-assets/src/assets/html_bootstrap.html`, `12px` floor, Korean sans stack, zero side-accent stripes).
+   - Unified `--surface-code-well` (`#F5F6F8` / `#101114`), WCAG AA Light/Dark syntax palettes on by default, `11–13%` AA diff washes, synced Web/Rust Inline Visualize bootstrap (`packages/goat2-client/runtime/shared/htmlRender.ts` <-> `crates/goat2-host-assets/src/assets/html_bootstrap.html`, `12px` floor, Korean sans stack, zero side-accent stripes).
    - Zero unwired `Planned` stubs on shipped surfaces; keep `pnpm check:ratchets` and `pnpm check:i18n` green.
 
 ## Mobile (`DESIGN.md` §10.2, Phase 15 Parity & Wave 3F Navigation)

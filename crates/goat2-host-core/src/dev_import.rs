@@ -227,11 +227,24 @@ mod memory_turn_off_path_tests {
                 .unwrap_or(&path)
                 .to_string_lossy()
                 .replace('\\', "/");
-            if code.contains(".revoke_frozen_memory()") {
+            if code.contains(".revoke_frozen_memory()") || code.contains(".settings_change_fence(")
+            {
                 revoking.push(rel.clone());
             }
             callers.insert(rel, calls);
         }
+        let policy_src =
+            std::fs::read_to_string(crates.join("goat2-host-memory/src/memory/service/policy.rs"))
+                .expect("memory policy service file");
+        let policy_code: String = production(&policy_src)
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        assert!(
+            policy_code.contains("fnsettings_change_fence(")
+                && policy_code.contains(".revoke_frozen_memory()"),
+            "settings_change_fence must revoke frozen session memory before turning memory off"
+        );
         assert_eq!(
             callers,
             BTreeMap::from([

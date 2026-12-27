@@ -115,6 +115,7 @@ export const SEED_THREADS: ReadonlyArray<SeedThread> = [
 
 export const SEED_BOT_NAME = "GOAT Bot";
 export const SEED_BOT_PROMPT = "[seed:bot] What is running right now, and what finished since this morning?";
+export const SEED_BOT_FILES_PROMPT = "[seed:files] Send me the finished documents.";
 export const SEED_BOT_ARTIFACT_PROMPT = "[seed:artifact] 조사 결과를 아티팩트로 정리해 줘.";
 export const SEED_ARTIFACT = {
   title: "게임 설계 블루프린트 (1~13번)",
@@ -143,7 +144,7 @@ function artifactTurn(artifactId: string): ReplayScript["turns"][number] {
 }
 
 /** The Replay (dev) script answering every seed prompt and the live turn. */
-export function replayScript(screenshot: Buffer = mockScreenshotPng(), artifactId?: string): ReplayScript {
+export function replayScript(screenshot: Buffer = mockScreenshotPng(), artifactId?: string, botFiles: ReadonlyArray<string> = []): ReplayScript {
   return {
     turns: [
       ...(artifactId === undefined ? [] : [artifactTurn(artifactId)]),
@@ -229,6 +230,10 @@ export function replayScript(screenshot: Buffer = mockScreenshotPng(), artifactI
       {
         match: "[seed:gallery]",
         steps: [{ text: "The four pairing screens in order:\n\n" + SEED_GALLERY.map((image) => "![" + image.alt + "](" + image.path + ")").join("\n\n") }],
+      },
+      {
+        match: "[seed:files]",
+        steps: [{ deliver: botFiles }, { text: "The documents are ready. Tap a file to open it." }],
       },
       {
         match: "[seed:bot]",

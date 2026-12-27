@@ -5,6 +5,7 @@
 // Live recording instead paints a closed-shadow overlay on each frame.
 
 import type { CaptureChangeNotes } from "./captureRedactionChanges.ts";
+import type { GeneratedTextReader } from "./captureRedactionGenerated.ts";
 import type { AdoptResult, CollectedField, CollectedFrame, CollectedText, FrameDecision, FrameVerification, LiveCandidates, LiveDecision, LiveFieldCandidate, LiveTextCandidate, LiveTextGroupSegment, MaskGeometry, RedactionRect } from "./captureRedactionTypes.ts";
 export type { AdoptResult, CollectedField, CollectedFrame, CollectedText, FrameDecision, FrameVerification, LiveCandidates, LiveDecision, LiveFieldCandidate, LiveTextCandidate, LiveTextGroupSegment, RedactionRect };
 
@@ -15,7 +16,8 @@ export function captureRedactionPage(
   key: string,
   live?: boolean,
   changes?: CaptureChangeNotes,
-  documentSize?: { width: number; height: number },
+  documentSize?: { width: number; height: number; startsBeforeOrigin?: boolean },
+  readGenerated?: GeneratedTextReader,
 ): boolean {
   const scope = globalThis as unknown as Record<string, unknown>;
   if (scope[key] !== undefined) return true;
@@ -46,28 +48,19 @@ export function captureRedactionPage(
   const maskedTextNodes = new Set<Text>();
   const maskedElements = new Set<Element>();
   const changedFields = new WeakSet<Element>();
-  let maskAllTextFlag = false;
-  let fields: Element[] = [];
-  let fieldValues: string[] = [], fieldSnapshots: string[] = [];
-  let fieldHiddenEmpty: boolean[] = [];
-  let texts: Text[] = [];
+  let maskAllTextFlag = false, fields: Element[] = [], fieldValues: string[] = [], fieldSnapshots: string[] = [], fieldHiddenEmpty: boolean[] = [];
+  let texts: Array<Text | Element> = [];
   let liveFields: Element[] = [], liveFieldSnapshots: string[] = [], liveFieldHiddenEmpty: boolean[] = [];
   let liveTexts: Element[] = [], liveTextSnapshots: string[] = [];
   /** Candidates main kept masked, by their snapshot then: offered again only once they change. */
   let declined = new WeakMap<Element, string>();
   let holdFrame = 0;
 
-  let overlayHost: HTMLDivElement | null = null;
-  let overlayShadow: ShadowRoot | null = null;
-  let overlayLayer: HTMLDivElement | null = null;
+  let overlayHost: HTMLDivElement | null = null, overlayShadow: ShadowRoot | null = null, overlayLayer: HTMLDivElement | null = null;
   const overlayBoxes: HTMLDivElement[] = [];
   const knownTopLayer = new Set<Element>();
-  let topLayerPromotionFailed = false;
-  let captureFrozen: MaskGeometry | null = null;
-  let domMutatedSinceFreeze = false;
-  let animDriftedSinceFreeze = false;
-  let maskedAtFreeze = true;
-  let captureWatchFrame = 0;
+  let topLayerPromotionFailed = false, captureFrozen: MaskGeometry | null = null;
+  let domMutatedSinceFreeze = false, animDriftedSinceFreeze = false, maskedAtFreeze = true, captureWatchFrame = 0;
   let phase: "installed" | "collected" | "decided" = "installed";
   // A screenshot tolerates small motion as long as every place a box was painted at is known (redactionDrift.ts paints
   // over them all). A style or class write is reported before the next paint and measured there. Every frame is measured
@@ -142,7 +135,7 @@ export function captureRedactionPage(
   const lookAtFrozen = (beforePaint: boolean): void => {
     if (captureFrozen === null) return;
     revalidateShownFields();
-    if (beforePaint && !notes?.hides()) notes?.readAgain();
+    if (beforePaint) { if (!notes?.hides()) notes?.readAgain(); generated?.look(); }
     if (!nudging && !sampleMotion(collectMaskGeometry(), false)) animDriftedSinceFreeze = true;
   };
   const resumeAnimations = (): void => {
@@ -329,8 +322,7 @@ export function captureRedactionPage(
   };
   const eachTextWithSep = (root: Node, visit: (text: Text, leadingSep: string, block: Node | null) => boolean | void) => {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    let prevBlock: Node | null = null;
-    let pendingSep: string[] = [];
+    let prevBlock: Node | null = null, pendingSep: string[] = [];
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentNode;
       if (parent instanceof Element && isSkippedElement(parent)) continue;
@@ -368,6 +360,7 @@ export function captureRedactionPage(
       if (!isLive && attributeName === "contenteditable") eachText(target, (text) => { maskText(text); });
       if (wasShown || ["open", "popover", "style", "class", "hidden"].includes(attributeName ?? "")) dirty = true;
     }
+    if (isLive) generated?.look(records.flatMap((record) => record.type === "childList" ? [...record.addedNodes] : [record.target]));
     if (isLive && dirty) syncOverlay();
   };
   /** Without notes only a style or class write is let through: it can only move or reveal what is masked. */
@@ -449,14 +442,17 @@ export function captureRedactionPage(
     const docH = document.documentElement?.clientHeight ?? 0;
     return { width: winW > 0 ? winW : docW > 0 ? docW : 1280, height: winH > 0 ? winH : docH > 0 ? docH : 720 };
   };
+  /** From the viewport to where the picture shows it. Chrome keeps the scroll offset for a picture of the whole document. */
+  const pictureOffset = () => documentSize ? { x: window.scrollX, y: window.scrollY } : { x: 0, y: 0 };
   const isClipOverflow = (val: string | undefined): boolean =>
     val === "hidden" || val === "scroll" || val === "auto" || val === "clip";
   type Sides = { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
   const isFiniteRect = (r: Sides): boolean => [r.left, r.top, r.right, r.bottom].every(Number.isFinite);
   const clipRectToAncestors = (raw: Sides, startElement: Element | null, vw: number, vh: number): RedactionRect | null => {
     if (!isFiniteRect(raw)) return null;
+    const at = pictureOffset();
     let { left, top, right, bottom } = raw;
-    left = Math.max(0, left); top = Math.max(0, top); right = Math.min(vw, right); bottom = Math.min(vh, bottom);
+    left = Math.max(-at.x, left); top = Math.max(-at.y, top); right = Math.min(vw - at.x, right); bottom = Math.min(vh - at.y, bottom);
     if (right <= left || bottom <= top) return null;
     for (let cur: Element | null = startElement, hops = 0; cur && hops < 64; hops += 1) {
       cur = cur.parentElement ?? (cur.parentNode instanceof ShadowRoot ? cur.parentNode.host : null);
@@ -472,7 +468,7 @@ export function captureRedactionPage(
         }
       } catch { /* Ignore non-stylable ancestors. */ }
     }
-    return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : null;
+    return right > left && bottom > top ? { x: left + at.x, y: top + at.y, width: right - left, height: bottom - top } : null;
   };
   const elementRect = (el: Element, vw: number, vh: number): { readonly rect: RedactionRect | null; readonly failed: boolean } => {
     try {
@@ -508,21 +504,17 @@ export function captureRedactionPage(
         }
         return { rects: out, failed: false };
       }
-      const res = elementRect(ownerEl, vw, vh);
-      return { rects: res.rect ? [res.rect] : [], failed: res.failed };
+      const { rect, failed } = elementRect(ownerEl, vw, vh);
+      return { rects: rect ? [rect] : [], failed };
     } catch { return { rects: [], failed: true }; }
   };
 
   const collectMaskGeometry = (): MaskGeometry => {
-    const vp = viewportSize();
-    const dpr =
-      typeof window !== "undefined" && typeof window.devicePixelRatio === "number" && window.devicePixelRatio > 0
-        ? window.devicePixelRatio
-        : 1;
+    const vp = viewportSize(), offset = pictureOffset();
+    const dpr = typeof window !== "undefined" && typeof window.devicePixelRatio === "number" && window.devicePixelRatio > 0 ? window.devicePixelRatio : 1;
     const rects: RedactionRect[] = [];
-    // A document clip starts at the origin. Never apply scrolled viewport masks to it.
-    let failures = documentSize && (window.scrollX !== 0 || window.scrollY !== 0) ? 1 : 0;
-    let hiddenOwners = 0;
+    const unplaceable = documentSize?.startsBeforeOrigin === true;
+    let failures = unplaceable && masksAnything() ? 1 : 0, hiddenOwners = 0;
 
     const pushElement = (element: Element) => {
       const res = elementRect(element, vp.width, vp.height);
@@ -555,9 +547,14 @@ export function captureRedactionPage(
       }
     }
 
+    for (const place of generated?.places() ?? []) {
+      const rect = place && isFiniteRect(place.rect) ? clipRectToAncestors(place.rect, place.clippedBy, vp.width, vp.height) : undefined;
+      if (rect === undefined) failures += 1; else if (rect) rects.push(rect);
+    }
+
     const childFrameRects: Record<string, RedactionRect> = {}, childFrameScale: Record<string, { readonly x: number; readonly y: number } | null> = {};
     for (const [frameId, owner] of ownerByFrameId) {
-      if (!owner.isConnected || !shownOwners.has(owner)) continue;
+      if (unplaceable || !owner.isConnected || !shownOwners.has(owner)) continue;
       try {
         if (typeof owner.getBoundingClientRect !== "function") continue;
         const r = owner.getBoundingClientRect();
@@ -574,13 +571,13 @@ export function captureRedactionPage(
         childFrameScale[frameId] = scale;
         const [left = 0, top = 0, right = 0, bottom = 0] = inset.map((edge, i) => edge * (scale?.[i % 2 ? "y" : "x"] ?? 1));
         childFrameRects[frameId] = {
-          x: r.left + left, y: r.top + top,
+          x: r.left + left + offset.x, y: r.top + top + offset.y,
           width: Math.max(0, r.right - r.left - left - right), height: Math.max(0, r.bottom - r.top - top - bottom),
         };
       } catch { /* Leave missing so host fails closed if child has sensitive rects. */ }
     }
 
-    return { rects, childFrameRects, childFrameScale, failures, hiddenOwners, viewportWidth: vp.width, viewportHeight: vp.height, dpr, ...(documentSize ? {} : notes?.pinchZoom()) };
+    return { rects, childFrameRects, childFrameScale, failures, hiddenOwners, viewportWidth: vp.width, viewportHeight: vp.height, dpr, scrollX: offset.x, scrollY: offset.y, ...(documentSize ? {} : notes?.pinchZoom()) };
   };
 
   const edgesOf = (r: RedactionRect): Edges => [r.x, r.y, r.x + r.width, r.y + r.height];
@@ -613,7 +610,7 @@ export function captureRedactionPage(
   const sampleMotion = (geom: MaskGeometry, beforePaint: boolean): boolean => {
     const from = captureFrozen;
     if (
-      from === null || geom.failures > 0 || Math.abs(from.dpr - geom.dpr) > 0.01 || JSON.stringify(from.pinch) !== JSON.stringify(geom.pinch) ||
+      from === null || geom.failures > 0 || Math.abs(from.dpr - geom.dpr) > 0.01 || from.scrollX !== geom.scrollX || from.scrollY !== geom.scrollY || JSON.stringify(from.pinch) !== JSON.stringify(geom.pinch) ||
       Math.abs(from.viewportWidth - geom.viewportWidth) > 0.5 || Math.abs(from.viewportHeight - geom.viewportHeight) > 0.5 ||
       from.rects.length !== geom.rects.length || from.hiddenOwners !== geom.hiddenOwners ||
       Object.keys(from.childFrameRects).length !== Object.keys(geom.childFrameRects).length
@@ -709,7 +706,11 @@ export function captureRedactionPage(
     all, allFields, isField, isContentEditableEl, isSkippedElement, isNodeInsideSkipped, hasTextSecurityMask, blockContainerOf, eachTextWithSep, watchRoot: (root) => { addRoot(root, true); }, valueOf,
     describeField: (element, index) => describeField(element, index, valueOf(element), hiddenEmptyShown.has(element)),
   });
-  const masksAnything = (): boolean => notes?.masksAnything() ?? true;
+  const generated = readGenerated?.({
+    roots, inlineDisplays: INLINE_DISPLAYS, isSkippedElement, blockContainerOf, judges: () => !isLive && notes !== undefined && !notes.hides(),
+    onMask: (drawnWith) => { for (const text of drawnWith) maskText(text); if (!isLive) { notes?.setHides(); if (captureFrozen !== null) domMutatedSinceFreeze = true; } },
+  });
+  const masksAnything = (): boolean => (notes?.masksAnything() ?? true) || generated?.masksAnything() === true;
   const textsUnder = (element: Element): string[] => {
     const found: string[] = [];
     eachTextOf(element, (text) => { found.push(text.nodeValue ?? ""); });
@@ -723,7 +724,7 @@ export function captureRedactionPage(
       const own = typeof element.contains === "function" ? element.contains(text) : text.parentNode === element;
       segs.push({ text: text.nodeValue ?? "", ...(leadingSep ? { leadingSep } : {}), ...(own ? { own: true } : {}) });
     });
-    const groupTexts = segs.length >= 2 ? segs : undefined;
+    const groupTexts = generated?.runIn(block, element) ?? (segs.length >= 2 ? segs : undefined);
     const groupSnap = groupTexts ? groupTexts.map((s) => (s.leadingSep ?? "") + s.text).join("\u0001") : "";
     const snapshot = (hasTextSecurityMask(element) ? "1\u0000" : "0\u0000") + found.join("\u0000") + "\u0002" + groupSnap;
     return { found, ...(groupTexts ? { groupTexts } : {}), snapshot };
@@ -779,8 +780,7 @@ export function captureRedactionPage(
     },
     sheets: (): { readonly mask: string; readonly pending: string } => ({ mask: maskCss, pending: pendingCss }),
     liveCandidates: (budget: number): LiveCandidates => {
-      liveFields = []; liveFieldSnapshots = []; liveFieldHiddenEmpty = [];
-      liveTexts = []; liveTextSnapshots = [];
+      liveFields = []; liveFieldSnapshots = []; liveFieldHiddenEmpty = []; liveTexts = []; liveTextSnapshots = [];
       const encoder = new TextEncoder();
       let used = 0;
       const fieldCandidates: LiveFieldCandidate[] = [];
@@ -793,9 +793,7 @@ export function captureRedactionPage(
         if (used > budget) break;
         const hiddenEmpty = isHiddenEmptyField(element, value);
         fieldCandidates.push(describeField(element, liveFields.length, value, hiddenEmpty));
-        liveFields.push(element);
-        liveFieldSnapshots.push(snapshot);
-        liveFieldHiddenEmpty.push(hiddenEmpty);
+        liveFields.push(element); liveFieldSnapshots.push(snapshot); liveFieldHiddenEmpty.push(hiddenEmpty);
       }
       const textCandidates: LiveTextCandidate[] = [];
       for (const element of maskedElements) {
@@ -809,16 +807,13 @@ export function captureRedactionPage(
         textCandidates.push({
           index: liveTexts.length, texts: found, ...(groupTexts ? { groupTexts } : {}), ...(maskedByCss ? { maskedByCss: true } : {}),
         });
-        liveTexts.push(element);
-        liveTextSnapshots.push(snapshot);
+        liveTexts.push(element); liveTextSnapshots.push(snapshot);
       }
-      return { fields: fieldCandidates, texts: textCandidates };
+      return { fields: fieldCandidates, texts: [...textCandidates, ...(generated?.candidates(liveTexts.length, budget) ?? [])] };
     },
     clear: (decision: LiveDecision): boolean => {
-      const show = new Set(decision.show);
-      const unmask = new Set(decision.unmask);
-      liveFields.forEach((element, index) => {
-        const snapshot = fieldSnapshot(element);
+      const show = new Set(decision.show), unmask = new Set(decision.unmask);
+      liveFields.forEach((element, index) => { const snapshot = fieldSnapshot(element);
         if (snapshot !== liveFieldSnapshots[index] || shownElements.has(element)) return;
         if (!show.has(index)) { declined.set(element, snapshot); return; }
         declined.delete(element);
@@ -837,6 +832,7 @@ export function captureRedactionPage(
         maskedElements.delete(element);
         eachText(element, (text) => { maskedTextNodes.delete(text); });
       });
+      generated?.clear(unmask);
       liveFields = []; liveTexts = [];
       if (isLive) syncOverlay();
       return true;
@@ -849,10 +845,7 @@ export function captureRedactionPage(
       if (!isLive) { onMutations(observer.takeRecords?.() ?? []); phase = "collected"; }
       const collected: CollectedText[] = [];
       const encoder = new TextEncoder();
-      let used = 0;
-      let overflow = false;
-      let groupId = 0;
-      let prevBlock: Node | null = null;
+      let used = 0, overflow = false, groupId = 0, prevBlock: Node | null = null;
       for (const root of roots) {
         prevBlock = null;
         eachTextWithSep(root, (text, leadingSep, block) => {
@@ -870,6 +863,11 @@ export function captureRedactionPage(
           return true;
         });
         if (overflow) break;
+      }
+      for (const { item, node } of generated?.readAll() ?? []) {
+        used += encoder.encode(item.text).length;
+        if (used > budget) { overflow = true; break; }
+        collected.push({ ...item, index: texts.length }); texts.push(node);
       }
       return {
         fields: fields.map((element, index) => describeField(element, index, fieldValues[index] ?? "", fieldHiddenEmpty[index] === true)),
@@ -897,7 +895,9 @@ export function captureRedactionPage(
         shownElements.add(element); if (decision.whileEmpty?.includes(index)) shownWhileEmpty.add(element);
         shownValues.set(element, fieldValues[index] ?? "");
       }
-      for (const index of decision.mask) { const text = texts[index]; if (text) maskText(text); }
+      const hosts = new Set<Element>();
+      for (const index of decision.mask) { const node = texts[index]; if (node instanceof Element) hosts.add(node); else if (node) maskText(node); }
+      generated?.decide(hosts, decision.maskAllText);
       // A masked field that is gone by now may come back as plain text.
       if (decision.mask.length > 0 || fields.some((el, index) => !el.isConnected && !decision.show.includes(index))) notes?.setHides();
       if (decision.maskAllText) {
@@ -923,15 +923,14 @@ export function captureRedactionPage(
       pruneDisconnectedRoots();
       revalidateShownFields();
       if (!isLive && phase === "decided" && !notes?.hides()) notes?.readAgain();
+      generated?.look();
       if (!isLive && captureFrozen === null) freezeAnimations();
       const geom = collectMaskGeometry();
       let failures = geom.failures, drifted = false;
       if (!isLive) {
         if (captureFrozen === null) {
-          domMutatedSinceFreeze = false;
-          animDriftedSinceFreeze = false;
-          captureFrozen = geom;
-          maskedAtFreeze = masksAnything();
+          domMutatedSinceFreeze = false; animDriftedSinceFreeze = false;
+          captureFrozen = geom; maskedAtFreeze = masksAnything();
           watch = { swept: [...geom.rects], owners: {}, last: geom };
           addToSweep(geom);
           if (typeof requestAnimationFrame === "function" && captureWatchFrame === 0) {
@@ -967,7 +966,8 @@ export function captureRedactionPage(
         hiddenOwners: geom.hiddenOwners,
         ...(isLive ? {} : {
           sweptRects: watch.swept, childFrameDrift: ownerReach(geom.childFrameRects), drifted, masked: maskedAtFreeze || masksAnything(), hides: notes?.hides() ?? true, couldTakeSecret: notes?.couldTakeSecret() ?? true,
-          ...(notes?.changed.texts.length || notes?.changed.fields.length ? { changed: notes.changed } : {}),
+          ...(notes && (notes.changed.texts.length || notes.changed.fields.length || generated?.changed().length)
+            ? { changed: { fields: notes.changed.fields, texts: [...notes.changed.texts, ...(generated?.changed() ?? [])].map((text, index) => ({ ...text, index })) } } : {}),
           ...(notes?.takenOut.size ? { takenOut: notes.takenOut.size } : {}), ...(notes?.earlyOut() ? { early: notes.earlyOut()?.size ?? 0 } : {}),
           childFrameScale: geom.childFrameScale, ...(geom.pinch ? { pinch: geom.pinch } : {}),
         }),

@@ -11,10 +11,10 @@ import { useAddMachine } from "../fleet/useAddMachine.tsx";
 import { dispatchToMachine } from "../fleet/dispatchToMachine.ts";
 import { useOptionalFleetFeed } from "../fleet/fleetFeedStore.ts";
 import { onlineFleetMachineForPenNode } from "../fleet/joinedMachine.ts";
-import type { HostClient } from "../host/client";
 import { useOptionalHostClient } from "../host/HostProvider";
 import { useWebT } from "../i18n/index.ts";
 import { useMachineIdentity } from "../identity/machineIdentity.ts";
+import { CODE_JOIN_DISMISSED_KEY, identityIsAlone, readCodeJoinDismissed, useCodeJoinCapability } from "./codeJoinEligibility.ts";
 import { readWelcomeOpen, subscribeEditor } from "./identityEditorStore.ts";
 import { deferredSurface } from "../deferredSurface.ts";
 import { DeferredLoadFailedToast } from "../DeferredLoadFailed.tsx";
@@ -32,52 +32,12 @@ const DeferredOnboardingSasVerify = deferredSurface(
   { failed: ({ retry, onMismatch }) => <DeferredLoadFailedToast retry={retry} onCancel={onMismatch} /> },
 );
 
-export const CODE_JOIN_DISMISSED_KEY = "goat2.codeJoin.dismissed";
-
 /** What the gate offers (docs/design/pen-lan-off.md rule 4): a GOAT machine that answers, and a computer whose GOAT may
  * answer once its person opens Add a machine (macOS, Linux) or that never takes a code join (Windows, said so). Phones
  * and devices of unknown kind are left out, so they never bring the gate up. */
 function offerable(peer: TailnetPeer): boolean {
   if (peer.fleetNodeId) return false;
   return peer.goat || peer.os === "macos" || peer.os === "linux" || peer.os === "windows";
-}
-
-function readDismissed(): boolean {
-  try {
-    return globalThis.localStorage?.getItem(CODE_JOIN_DISMISSED_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-type CapabilityStore = { readonly subscribe: (cb: () => void) => () => void; readonly get: () => boolean };
-const capabilityStores = new WeakMap<HostClient, Record<string, CapabilityStore>>();
-const NONE: CapabilityStore = { subscribe: () => () => {}, get: () => false };
-
-/** host_status.codeJoin / tailnetPeers as an external store per client (as useAddMachine reads sshConnect). */
-function capabilityStore(client: HostClient, field: "codeJoin" | "tailnetPeers"): CapabilityStore {
-  const byField = capabilityStores.get(client) ?? {};
-  capabilityStores.set(client, byField);
-  const existing = byField[field];
-  if (existing) return existing;
-  let enabled = false;
-  const store: CapabilityStore = {
-    subscribe: (cb) => {
-      const watch = field === "codeJoin" ? client.watchCodeJoinCapability.bind(client) : client.watchTailnetPeersCapability.bind(client);
-      return watch((value) => {
-        enabled = value === true;
-        cb();
-      });
-    },
-    get: () => enabled,
-  };
-  byField[field] = store;
-  return store;
-}
-
-function useCapability(client: HostClient | null, field: "codeJoin" | "tailnetPeers"): boolean {
-  const store = client ? capabilityStore(client, field) : NONE;
-  return useSyncExternalStore(store.subscribe, store.get, store.get);
 }
 
 // peerNodeId: the Pen node id code_join_start named for the machine joined through; the first-thread action follows it,
@@ -108,12 +68,12 @@ function CodeJoinGateImpl() {
   const client = useOptionalHostClient();
   const fleetFeed = useOptionalFleetFeed();
   const { state, refresh } = useMachineIdentity();
-  const codeJoin = useCapability(client, "codeJoin");
-  const tailnet = useCapability(client, "tailnetPeers");
+  const codeJoin = useCodeJoinCapability(client, "codeJoin");
+  const tailnet = useCodeJoinCapability(client, "tailnetPeers");
   // A computer that does not answer a code join yet can still be added over SSH at its tailnet address (P0 20261209.1).
   // Once it joins, this Mac is no longer alone: the gate goes away (the dialog stays to say the machine joined).
   const addMachine = useAddMachine({ onJoined: () => setJoined(true) });
-  const [dismissed, setDismissed] = useState(readDismissed);
+  const [dismissed, setDismissed] = useState(readCodeJoinDismissed);
   const [joined, setJoined] = useState(false);
   const [peers, setPeers] = useState<ReadonlyArray<TailnetPeer> | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -123,12 +83,7 @@ function CodeJoinGateImpl() {
   const [notice, setNotice] = useState<string | null>(null);
   const activeJoinIdRef = useRef<string | null>(null);
   const welcomeOpen = useSyncExternalStore(subscribeEditor, readWelcomeOpen, readWelcomeOpen);
-  const alone =
-    state.status === "ready" &&
-    !state.identity.needsConfirmation &&
-    state.identity.account === "anonymous" &&
-    state.identity.machines <= 1 &&
-    state.identity.machineName != null;
+  const alone = identityIsAlone(state);
   const activeFlow = phase.kind !== "list";
   const eligible = client !== null && (activeFlow || (codeJoin && tailnet && alone && !dismissed && !joined && !welcomeOpen));
   // ratchet-allow react-effect-hooks -- Reads the tailnet when this machine becomes eligible to join another and on every rescan (a host command, not render state); the last list stays on screen meanwhile (slice 2b review r1).

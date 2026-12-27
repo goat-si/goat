@@ -176,6 +176,11 @@ pub struct SidecarBridge {
     launch_errors: Mutex<HashMap<String, String>>,
     shutdown_tx: watch::Sender<bool>,
     slot_tuning: Option<fn(&mut SidecarSlotConfig)>,
+    /// A slot was registered: the outbound loop may be resting.
+    slot_registered: tokio::sync::Notify,
+    /// Retry passes of the outbound loop so far.
+    #[cfg(test)]
+    retry_passes: std::sync::atomic::AtomicUsize,
 }
 
 impl SidecarBridge {
@@ -228,6 +233,9 @@ impl SidecarBridge {
             launch_errors: Mutex::new(HashMap::new()),
             shutdown_tx,
             slot_tuning,
+            slot_registered: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            retry_passes: Default::default(),
         }))
     }
 
@@ -327,6 +335,16 @@ impl SidecarBridge {
         } else {
             set.remove(thread_id);
         }
+    }
+
+    /// Whether the outbound loop has anything to retry: held replies of a running slot, or unread ones.
+    pub(super) fn may_retry_outbound(&self) -> bool {
+        !self.registry.is_empty()
+            || !self
+                .dirty_threads
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .is_empty()
     }
 
     pub(super) fn dirty_threads(&self) -> Vec<String> {
@@ -558,6 +576,7 @@ impl SidecarBridge {
                 return;
             }
         };
+        self.slot_registered.notify_one();
         let pump = tokio::spawn(pump::run_inbound_pump(
             Arc::clone(&self),
             slot,

@@ -465,6 +465,8 @@ const __appFillTarget = (aim, target) => {
     throw new ScreenError('invalid_argument', 'An app secret fill needs an observed element (number, name, role/id or obs.ref(n)); nothing was sent.', true);
   return { elementRef: aimed.elementRef };
 };
+// The observed element a fill just clicked: the host needs it when the field is in a frame of another origin.
+const __clicked = (aimed) => (aimed.ref === undefined ? {} : { clickedRef: aimed.ref });
 const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
   fillLogin: async (secretRef, target, passwordTarget) => {
     if (!tab) {
@@ -482,7 +484,7 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
       preflight({ secretRef });
       const named = typeof target === 'string' && seen.observation && seen.observation.elements.some((item) => item.name === target);
       const aimed = named ? aim({ name: target }) : aim(target);
-      return __afterInput(() => act('click', 'click', aimed), () => call('tab_fill_login', { secretRef }));
+      return __afterInput(() => act('click', 'click', aimed), () => call('tab_fill_login', { secretRef, ...__clicked(aimed) }));
     }
     return call('tab_fill_login', { secretRef });
   },
@@ -493,7 +495,7 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
       preflight({ secretRef });
       const named = typeof target === 'string' && seen.observation && seen.observation.elements.some((item) => item.name === target);
       const aimed = named ? aim({ name: target }) : aim(target);
-      return __afterInput(() => act('click', 'click', aimed), () => call('tab_fill_one_time_code', { secretRef }));
+      return __afterInput(() => act('click', 'click', aimed), () => call('tab_fill_one_time_code', { secretRef, ...__clicked(aimed) }));
     }
     return call('tab_fill_one_time_code', { secretRef });
   },
@@ -504,7 +506,7 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
       preflight({ secretRef });
       const named = typeof target === 'string' && seen.observation && seen.observation.elements.some((item) => item.name === target);
       const aimed = named ? aim({ name: target }) : aim(target);
-      return __afterInput(() => act('click', 'click', aimed), () => call('tab_fill_card', { secretRef }));
+      return __afterInput(() => act('click', 'click', aimed), () => call('tab_fill_card', { secretRef, ...__clicked(aimed) }));
     }
     return call('tab_fill_card', { secretRef });
   },
@@ -525,7 +527,7 @@ const __tabExtras = (tab, call, aim, act, seen, preflight) => ({
     const aimed = named ? aim({ name: target }) : aim(target);
     if (!aimed.ref) throw new ScreenError('unsupported', 'Name an observed element or a CSS selector.', true);
     preflight({ secretRef });
-    return __afterInput(() => act('click', 'click', aimed), () => call('tab_fill_secret', { secretRef }));
+    return __afterInput(() => act('click', 'click', aimed), () => call('tab_fill_secret', { secretRef, ...__clicked(aimed) }));
   },
   upload: (target, files) => {
     if (!tab) throw new ScreenError('unsupported', 'Uploads are only available on tabs.', true);
@@ -1909,6 +1911,8 @@ const __target = (binding, note, owner, extraProps = {}) => {
       throw new ScreenError('invalid_argument', 'A query observation is always fresh; drop diff or baseObservationId; nothing was sent.', true);
     if (tab && arg.diff !== undefined && typeof arg.diff !== 'boolean')
       throw new ScreenError('invalid_argument', 'diff must be a boolean; nothing was sent.', true);
+    if (tab && arg.fullPage !== undefined && typeof arg.fullPage !== 'boolean')
+      throw new ScreenError('invalid_argument', 'fullPage must be a boolean; nothing was sent.', true);
     if (tab && arg.scope !== undefined && (typeof arg.scope !== 'string' || arg.scope.length === 0))
       throw new ScreenError('invalid_argument', 'scope must be a nonempty string; nothing was sent.', true);
     if (tab && arg.selector !== undefined && (typeof arg.selector !== 'string' || arg.selector.length === 0))
@@ -1935,7 +1939,7 @@ const __target = (binding, note, owner, extraProps = {}) => {
       : (tab && arg.diff === true ? { diff: true } : {});
     const wantedShot = __observeShot(arg.screenshot, !tab);
     const options = tab
-      ? { ...base, ...(wantedShot ? { screenshot: true, ...(Object.keys(wantedShot).length > 0 ? { shot: wantedShot } : {}) } : {}), ...(arg.annotate ? { annotate: true } : {}), ...(arg.interactiveOnly ? { interactiveOnly: true } : {}), ...(arg.fullPage ? { fullPage: true } : {}), ...(tabScope !== undefined ? { scope: tabScope } : {}), ...(tabQuery !== undefined ? { query: tabQuery } : {}) }
+      ? { ...base, ...(wantedShot ? { screenshot: true, ...(Object.keys(wantedShot).length > 0 ? { shot: wantedShot } : {}) } : {}), ...(arg.annotate ? { annotate: true } : {}), ...(arg.interactiveOnly ? { interactiveOnly: true } : {}), ...(typeof arg.fullPage === 'boolean' ? { fullPage: arg.fullPage } : {}), ...(tabScope !== undefined ? { scope: tabScope } : {}), ...(tabQuery !== undefined ? { query: tabQuery } : {}) }
       : arg.within !== undefined ? { within: arg.within, withinBase: seen.observation.observationId }
       : page ? { after: arg.after, ...(seen.observation ? { baseObservationId: seen.observation.observationId } : {}) }
       : arg.query ? { mode: 'query', query: arg.query }

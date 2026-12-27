@@ -25,7 +25,9 @@ internal fun goatBotShownRows(rows: List<GoatBotChatRow>, isHidden: (GoatBotChat
         if (isHidden(row)) null else row to group
     }
     val groups = shown.mapNotNull { (row, group) -> (row as? GoatBotChatRow.Item)?.let { group to it } }.groupBy({ it.first }, { it.second })
-    val footers = groups.mapValues { (_, items) -> items.lastOrNull { (it.entry as? GoatBotEntry.Bot)?.text?.isNotBlank() == true } }
+    val footers = groups.mapValues { (_, items) ->
+        items.lastOrNull { row -> (row.entry as? GoatBotEntry.Bot)?.let { it.text.isNotBlank() || it.attachments.isNotEmpty() } == true }
+    }
     val lastCards = footers.mapValues { (group, bubble) ->
         val items = groups.getValue(group)
         items.drop(items.indexOfFirst { it === bubble } + 1).takeWhile { bubble != null && it.entry is GoatBotEntry.Artifact }.lastOrNull()

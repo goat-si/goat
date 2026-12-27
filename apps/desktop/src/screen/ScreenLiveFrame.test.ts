@@ -170,6 +170,26 @@ test("live_frame: the person's JPEG without CaptureRedaction, human-owner gating
   ports.destroy();
 });
 
+test("live_frame: a frameCap unlocks HD widths and its DPR reaches the capture; without it 960 px stays the limit", async () => {
+  const { h, ports, port } = harness();
+  const opened = await serveRequest(port, reqId(700), { op: "open", url: "https://example.com/" }, 60_000, () => 0);
+  const ref = opened.kind === "ok" ? opened.tabRef! : assert.fail(JSON.stringify(opened));
+  const live = (n: number, request: Record<string, unknown>) =>
+    serveRequest(port, reqId(n), { op: "live_frame", tabRef: ref, ...request }, 60_000, () => 0);
+  h.liveAnswer = { jpeg: validJpeg, width: 1920, height: 1200, cssWidth: 960, cssHeight: 600 };
+  const hd = await live(701, { quality: 70, frameCap: { maxWidth: 1920, dpr: 2, maxBytes: 200 * 1024 } });
+  assert.equal(hd.kind, "ok", JSON.stringify(hd));
+  assert.deepEqual(h.liveOptions.at(-1), { maxWidth: 1920, quality: 70, maxBytes: 200 * 1024, dpr: 2, deadlineAt: 60_000 });
+  const value = (hd.kind === "ok" ? hd.value : undefined) as Record<string, unknown>;
+  assert.deepEqual([value["width"], value["viewportWidth"], value["viewportHeight"]], [1920, 960, 600]);
+  const refusedParams = { kind: "refused", reason: "params_not_allowed" };
+  assert.deepEqual(await live(702, { maxWidth: 1920 }), refusedParams);
+  for (const [at, frameCap] of [null, [], "hd", { dpr: 0 }, { dpr: 4 }, { maxWidth: 4000 }].entries()) {
+    assert.deepEqual(await live(710 + at, { frameCap }), refusedParams, JSON.stringify(frameCap));
+  }
+  ports.destroy();
+});
+
 test("live_frame: keeps drawing the person's page after an agent fills a secret and across a navigation, while the agent screenshot stays fenced", async () => {
   let loaderId = "L1";
   const { h, ports, port } = harness({

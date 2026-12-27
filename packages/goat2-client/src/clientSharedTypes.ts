@@ -149,6 +149,9 @@ export interface CacheStorage {
   setRefusal?(reason: HostAccessRefusal | null): void;
 }
 export const CACHE_LINES = 60;
+/** How long cache saves wait for the cards of a machine that started over. Its cursor entry stays at 0 when it has none, so
+ * the wait ends by itself, before the lazy write (SNAPSHOT_CACHE_LAZY_MS) that its catch-up asked for. */
+export const CARDS_REPLAY_HOLD_MS = 20_000;
 /** A remote thread's subscribe waits for its card to name the machine (subscribeThreadView). */
 export const REMOTE_MACHINE_UNAVAILABLE = "Remote machine is unavailable.";
 

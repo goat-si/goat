@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { formatThreadLink } from "~/lib/threadLinks.ts";
 import { threadLinkMarkdown } from "./threadLinkMarkdown.ts";
 
-// threadLinkMarkdown writes a local thread's link itself (it must not load packages/shared/src/threadLinks.ts, P14-5);
+// threadLinkMarkdown writes a local thread's link itself (it must not load lib/markdown/threadLinks.ts, P14-5);
 // with no page to link from, it has to stay the link formatThreadLink writes.
 describe("threadLinkMarkdown", () => {
   const titles = ["Fix the build", "Fix [the] build", "back\\slash and\nnew line\r\n", "   ", "", "tabs\tand  spaces", "(parens) stay", "한국어 제목 [1]"];

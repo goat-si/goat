@@ -9,8 +9,12 @@ name: Native Android
 # read-only token and no secrets, and no pull request text reaches a shell. Drafts skip until ready_for_review or a
 # ci:run/ci:full label, like the ci.yml fast checks; no other label event runs or cancels a build.
 # Hosted ubuntu-latest only, never lidge. Caches (the repository shares one 10 GB Actions cache budget): pull requests
-# only restore; a push to goat2 runs only when the Gradle/Robolectric cache-key files (or this workflow) change, saving
-# one warm Gradle and one Robolectric entry without re-running the full build after normal Kotlin/res PR merges.
+# only restore. A push to goat2 runs only when a cache-key file (or this workflow) changes, and saves one Gradle and one
+# Robolectric entry. The Gradle key is the dependency versions, not the *.gradle.kts files: those also list test classes
+# and FFI exports, and gave 13 new keys in four days without one version change. A saving run restores no older entry:
+# each of those 13 restored the last one and added 0.3 GB, from 1.15 GB to 5.33 GB of the 10 GB.
+# A version written in a *.gradle.kts file is not in the key: Gradle downloads what the cache lacks. If GitHub evicted an
+# entry, dispatch this workflow on goat2 to save it again. scripts/check-ci-cache-policy.test.ts checks these rules.
 
 on:
   pull_request:
@@ -24,7 +28,6 @@ on:
   push:
     branches: [goat2]
     paths:
-      - 'apps/mobile-android/**/*.gradle.kts'
       - 'apps/mobile-android/gradle/libs.versions.toml'
       - 'apps/mobile-android/gradle/wrapper/gradle-wrapper.properties'
       - '.github/workflows/native-android.yml'
@@ -76,8 +79,8 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             !~/.gradle/caches/build-cache-*
-          key: native-android-gradle-${{ runner.os }}-${{ hashFiles('apps/mobile-android/**/*.gradle.kts', 'apps/mobile-android/gradle/libs.versions.toml', 'apps/mobile-android/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: native-android-gradle-${{ runner.os }}-
+          key: native-android-gradle-v2-${{ runner.os }}-${{ hashFiles('apps/mobile-android/gradle/libs.versions.toml', 'apps/mobile-android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('native-android-gradle-v2-{0}-', runner.os) || '' }}
 
       - name: Compile previewDebug Kotlin
         run: >-
@@ -88,7 +91,7 @@ jobs:
   android:
     name: Native Android build and tests (opt-in)
     # Opt-in on pull requests (matches ci.yml PR Mobile / PR Web / PR Rust tests compression policy):
-    # runs on workflow_dispatch, cache-key push to goat2, or when a maintainer opts in with `ci:mobile` or `ci:full`.
+    # runs on workflow_dispatch, a cache-key push to goat2, or when a maintainer opts in with `ci:mobile` or `ci:full`.
     # Dependabot PRs always skip while DEPENDABOT_PAUSED is 'true'.
     if: ${{ github.event_name != 'pull_request' || (!(github.event.pull_request.user.login == 'dependabot[bot]' && vars.DEPENDABOT_PAUSED == 'true') && ((github.event.action == 'labeled' && (github.event.label.name == 'ci:mobile' || github.event.label.name == 'ci:full')) || (github.event.action != 'labeled' && (contains(github.event.pull_request.labels.*.name, 'ci:mobile') || contains(github.event.pull_request.labels.*.name, 'ci:full'))))) }}
     runs-on: ubuntu-latest
@@ -124,8 +127,8 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
             !~/.gradle/caches/build-cache-*
-          key: native-android-gradle-${{ runner.os }}-${{ hashFiles('apps/mobile-android/**/*.gradle.kts', 'apps/mobile-android/gradle/libs.versions.toml', 'apps/mobile-android/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: native-android-gradle-${{ runner.os }}-
+          key: native-android-gradle-v2-${{ runner.os }}-${{ hashFiles('apps/mobile-android/gradle/libs.versions.toml', 'apps/mobile-android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: ${{ github.event_name == 'pull_request' && format('native-android-gradle-v2-{0}-', runner.os) || '' }}
 
       # libgoatterminal.so (native/android/libs/goat-terminal-core) is built from source with these exact versions.
       - name: Install the NDK and CMake
@@ -143,7 +146,7 @@ jobs:
         with:
           path: ~/.m2/repository/org/robolectric
           key: native-android-robolectric-${{ hashFiles('apps/mobile-android/gradle/libs.versions.toml') }}
-          restore-keys: native-android-robolectric-
+          restore-keys: ${{ github.event_name == 'pull_request' && 'native-android-robolectric-' || '' }}
 
       # A debug compile of the default (preview) flavor and the unit and Robolectric tests of all three debug variants.
       # The heap is raised here, not in gradle.properties: with its 2 GB the Kotlin compiler ran out of memory on the
@@ -170,7 +173,7 @@ jobs:
           done
 
       - name: Save Gradle cache
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/goat2' && steps.gradle-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/goat2' && steps.gradle-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -180,7 +183,7 @@ jobs:
           key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
 
       - name: Save Robolectric cache
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/goat2' && steps.robolectric-cache.outputs.cache-hit != 'true' }}
+        if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/goat2' && steps.robolectric-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/repository/org/robolectric

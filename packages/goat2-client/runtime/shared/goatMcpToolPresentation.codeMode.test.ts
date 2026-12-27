@@ -8,7 +8,7 @@ import {
   resolveGoatMcpToolPresentation,
 } from "./goatMcpToolPresentation.ts";
 
-describe("@goat2/shared/goatMcpToolPresentation Universal Code Mode", () => {
+describe("goatMcpToolPresentation Universal Code Mode", () => {
   it("registers goat_run, goat_code_run, and code.run in GOAT_MCP_TOOL_NAMES alongside v1 tools", () => {
     expect(GOAT_MCP_TOOL_NAMES.has("goat_run")).toBe(true);
     expect(GOAT_MCP_TOOL_NAMES.has("goat_code_run")).toBe(true);

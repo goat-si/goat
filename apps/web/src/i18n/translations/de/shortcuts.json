@@ -8,6 +8,7 @@
   "shortcuts.help.builtin.focusPane": "Zum benachbarten Bereich wechseln",
   "shortcuts.help.builtin.forceReload": "Neu laden erzwingen",
   "shortcuts.help.builtin.newLine": "Zeilenumbruch einfügen",
+  "shortcuts.help.builtin.panelZoom": "Aktiven Browser- oder Artefakt-Tab zoomen",
   "shortcuts.help.builtin.reload": "Neu laden",
   "shortcuts.help.builtin.resetZoom": "Originalgröße",
   "shortcuts.help.builtin.sendPrompt": "Prompt senden",

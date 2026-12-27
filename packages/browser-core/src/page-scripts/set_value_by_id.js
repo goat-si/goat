@@ -37,8 +37,13 @@
   if (!el) return "not_found";
   var tag = (el.tagName || "").toUpperCase();
   if (el.disabled || el.readOnly || !(tag === "INPUT" || tag === "TEXTAREA" || el.isContentEditable)) return "not_editable";
+  // These hold no text a person could type.
+  var NOT_TEXT = ["button", "submit", "reset", "checkbox", "radio", "file", "image", "hidden"];
+  if (tag === "INPUT" && NOT_TEXT.indexOf(String(el.type || "").toLowerCase()) !== -1) return "not_editable";
   var text = typeof args.text === "string" && typeof args.text.normalize === "function" ? args.text.normalize("NFC") : args.text;
-  if (el.isContentEditable) {
+  // A code or rich text editor keeps its own document: its textarea only catches keys, so its value means nothing.
+  var RICH_EDITOR = ".ProseMirror,.monaco-editor,.cm-editor,.ace_editor,.CodeMirror,[data-lexical-editor],[data-slate-editor],.DraftEditor-root,.ql-editor";
+  if (el.isContentEditable || (typeof el.closest === "function" && el.closest(RICH_EDITOR))) {
     return "rich_editor";
   }
   var win = el.ownerDocument && el.ownerDocument.defaultView;

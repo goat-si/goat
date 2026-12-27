@@ -157,3 +157,41 @@ mod read_decision {
         assert_eq!(stub["contentType"], json!("application/pdf"));
     }
 }
+
+/// An address without an extension names a PDF by the /pdf/ segment before the document's id. The page itself shows
+/// no words, as in Chrome's viewer.
+#[tokio::test]
+async fn a_wordless_page_behind_a_pdf_segment_is_read_as_its_pdf() {
+    let Some(port) = port_or_skip() else { return };
+    let report = fixture_base64("chrome-report.pdf");
+    let shown = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+    let server = Server::start(Arc::new(move |path: &str| {
+        // The first request is the navigation, the next one the read's own.
+        if shown.lock().unwrap().insert(path.to_owned()) {
+            return (
+                "text/html".to_owned(),
+                Vec::new(),
+                "<body></body>".to_owned(),
+            );
+        }
+        let body = vec![(":body-base64".to_owned(), report.clone())];
+        ("application/pdf".to_owned(), body, String::new())
+    }))
+    .await;
+    for (path, is_pdf) in [
+        ("/pdf/2401.01234v2", true),
+        ("/PDF/2401.01234v2/", true),
+        ("/files/q3.PDF", true),
+        ("/pdf/", false),
+        ("/pdf/tools/merge", false),
+        ("/get?file=/pdf/1", false),
+    ] {
+        let tab = open(&port, &server.url(path)).await;
+        let read = send(&port, json!({"op": "read_page", "tabRef": tab})).await;
+        let read = ok_parts(read).1.unwrap();
+        let expected = if is_pdf { CHROME_REPORT_TEXT } else { "" };
+        assert_eq!(read["text"], expected, "{path}");
+        ok_parts(send(&port, json!({"op": "close", "tabRef": tab})).await);
+    }
+    port.shutdown().await;
+}
