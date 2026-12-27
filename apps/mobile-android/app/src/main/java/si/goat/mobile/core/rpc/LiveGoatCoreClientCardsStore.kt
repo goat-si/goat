@@ -1,6 +1,7 @@
 package si.goat.mobile.core.rpc
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -600,15 +601,16 @@ internal class LiveGoatCoreClientCardsStore(
             if (synchronized(cardsLock) { resettingCardEnvs.isEmpty() }) flushCardsNow(forceIfDirtyOnly = true)
             return
         }
+        // Started after the lock is free: a publish takes [cardsPublishLock] first and this lock second.
         synchronized(cardsLock) {
-            if (cardsPublishJob?.isActive == true) return
+            if (cardsPublishJob?.run { !isCompleted && !isCancelled } == true) return
             val paceMs = if (resettingCardEnvs.isNotEmpty()) maxOf(cardsPublishDebounceMs, RESET_BURST_PUBLISH_DEBOUNCE_MS) else cardsPublishDebounceMs
             val delayMs = maxOf(paceMs, hiddenListWaitMs())
-            cardsPublishJob = scope.launch {
+            scope.launch(start = CoroutineStart.LAZY) {
                 if (coalesceYieldOnly) yield() else if (delayMs > 0L) delay(delayMs)
                 flushCardsNow(forceIfDirtyOnly = true)
-            }
-        }
+            }.also { cardsPublishJob = it }
+        }.start()
     }
 
     /** Without a scope, and in tests that only yield, every change is published right away as before. */
