@@ -21,7 +21,7 @@ Agreed on 2026-12-06 with sibling lanes running on this Mac:
 2. **`goat2_mobile_perf_long_threads` (`thr_955074ce79dd4bcd9770caadf516dfea`)**
    - **Perf lane owns**: List/stream virtualization and scroll/frame performance (`LegendList`, stream cache batching).
    - **This lane owns**: Chat image/video components (`ThreadMarkdownImage`, `ThreadMarkdownVideo`, `MessageAttachmentImage`, `MediaVideoPlayer`, lightbox). All media tiles reserve stable heights/aspect ratios (zero layout shift) and decode lazily off-main-thread so list virtualization stays smooth.
-   - **Shared simulator lock**: Coordinate with both `goat2_mobile_perf_long_threads` and `goat2_mobile_live_view` before booting, reinstalling, or capturing on shared simulator `GOAT Dev iPhone`; always shut down simulators at task end (`xcrun simctl shutdown all`).
+   - **Shared simulator lock**: Coordinate with both `goat2_mobile_perf_long_threads` and `goat2_mobile_live_view` before booting, reinstalling, or capturing on shared simulator `GOAT Dev iPhone`; shut down the simulator you booted at task end (`xcrun simctl shutdown <UDID>`, never `shutdown all`).
 
 ---
 
