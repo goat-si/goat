@@ -522,13 +522,11 @@ pub(super) async fn execute_1(
                     .inner
                     .providers
                     .instance(engine.provider_instance_id.as_str())
-                    .is_some_and(|instance| {
-                        matches!(instance.driver.as_str(), "codex" | "claudeAgent")
-                    })
+                    .is_some_and(|instance| takes_additional_workspace_roots(&instance.driver))
                 {
                     return Err(command_error(
                         Reason::InvalidRequest,
-                        "Additional workspace folders require Codex or Claude",
+                        ADDITIONAL_FOLDERS_UNSUPPORTED,
                     )
                     .into());
                 }
@@ -739,6 +737,7 @@ pub(super) async fn execute_1(
                         client_request_id,
                         model_override: None,
                         quoted_message: None,
+                        trigger: None,
                     },
                     None,
                 )

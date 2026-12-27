@@ -658,7 +658,7 @@ impl Host {
                     .unpin_for_request(resolved.request_id.as_str());
             }
         }
-        crate::bot::attention::noted(self, id, &appended.lines);
+        crate::bot::attention::noted(self, &appended.card, &appended.lines);
         crate::bot::alerts::noted(self, id, &appended.lines);
         crate::bot::guards::observed(self, id, &appended.lines);
         if ring {
@@ -674,8 +674,18 @@ impl Host {
                     LogEvent::ItemCompleted(done) => {
                         live.running_items.remove(&done.item.id);
                     }
-                    // A fresh table: a cleared one keeps its allocation while the entry idles.
-                    LogEvent::RunFinished(_) => live.running_items = HashMap::new(),
+                    // Rows of an earlier run belong to native work that outlived it, and so do the
+                    // subagents of this one that [Host::stream_end] left. Collected anew: a cleared
+                    // table keeps its allocation while the entry idles.
+                    LogEvent::RunFinished(done) => {
+                        live.running_items = std::mem::take(&mut live.running_items)
+                            .into_iter()
+                            .filter(|(_, item)| {
+                                matches!(item.body, goat2_contracts::TurnItemBody::Subagent { .. })
+                                    || item.run_id.as_ref().is_some_and(|run| *run != done.run_id)
+                            })
+                            .collect();
+                    }
                     _ => {}
                 }
                 let _ = live.tx.send(ThreadLive::Line(Arc::new(line.clone())));
@@ -952,18 +962,28 @@ impl Host {
     }
 
     pub(crate) fn running_items_clear(&self, id: &ThreadId) {
+        self.running_items_end(id, &[]);
+    }
+
+    /// The running items of the thread ended, except `keep`: rows of native work that outlived its
+    /// turn, which no later run's end concerns.
+    pub(crate) fn running_items_end(&self, id: &ThreadId, keep: &[ItemId]) {
         if let Some(entry) = self.live_threads().get_mut(id) {
-            entry.running_items = HashMap::new();
+            entry.keep_running_items(keep);
         }
     }
 
-    /// Every stream of the thread ended (the run's end: call it BEFORE appending the cut items
-    /// and run.finished, see [StreamingText]).
+    /// Every stream of the thread ended and nothing of it runs any more.
     pub(crate) fn stream_clear(&self, id: &ThreadId) {
+        self.stream_end(id, &[]);
+    }
+
+    /// [Self::stream_clear] that leaves the rows of `keep` running ([Self::running_items_end]).
+    pub(crate) fn stream_end(&self, id: &ThreadId, keep: &[ItemId]) {
         let mut live = self.live_threads();
         if let Some(entry) = live.get_mut(id) {
             // Fresh tables: cleared ones keep their allocation while the entry idles.
-            entry.running_items = HashMap::new();
+            entry.keep_running_items(keep);
             entry.ended = std::collections::HashSet::new();
             for mut s in std::mem::take(&mut entry.streaming) {
                 let tail = s.gate_emit(None).filter(|_| !s.hidden);

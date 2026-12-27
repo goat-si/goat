@@ -458,11 +458,20 @@ fn antigravity_factory_inner(
         &env,
         Some(&managed),
     ) {
-        Ok(runtime) => AntigravityInstallation {
-            version: runtime.version,
-            managed: runtime.managed,
-            ..AntigravityInstallation::external(runtime.executable)
-        },
+        Ok(runtime) => {
+            // A person's own `agy` says its version only when asked. That is done now, beside the
+            // host's start (its first run on a machine can take seconds), and remembered for the
+            // sessions and probes that need it.
+            if runtime.version.is_none() && !runtime.managed {
+                let (runtime, env) = (runtime.clone(), env.clone());
+                std::thread::spawn(move || runtime.with_cli_version(&env));
+            }
+            AntigravityInstallation {
+                version: runtime.version,
+                managed: runtime.managed,
+                ..AntigravityInstallation::external(runtime.executable)
+            }
+        }
         Err(detail) => {
             // The detail is one of the driver's fixed messages: no path.
             tracing::info!(detail, "Antigravity runtime not resolved at host start");

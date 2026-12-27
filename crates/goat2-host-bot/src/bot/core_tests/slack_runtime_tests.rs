@@ -466,6 +466,7 @@ async fn streamed_text_goes_out_once_and_other_bubbles_still_use_the_outbox() {
         .append(
             &thread,
             vec![LogEvent::UserNotified(UserNotified {
+                work: None,
                 stall: None,
                 run_id: None,
                 kind: NotifyKind::Result,

@@ -110,16 +110,30 @@ NodeTest.test("every release leg checks its host, nightly strictly, and older co
   NodeAssert.match(read(".github/workflows/ci.yml"), /node scripts\/release\/host-size\.ts diff --base /);
 });
 
-NodeTest.test("only the host package and the MCP tool dispatch are built for size, and the CLI stays at the default level", () => {
-  const sections = read("Cargo.toml").split(/\n(?=\[)/).map((part) => part.replace(/^#.*\n?/gm, "").trim().split("\n"));
+NodeTest.test("the shipped binaries are built for size except the listed CPU-heavy crates, and the phone library keeps its own settings", () => {
+  const sections = read("Cargo.toml").split(/\n(?=\[)/).map((part) => part.replace(/^#.*\n?/gm, "").trim().split("\n").filter((line) => line !== ""));
   const section = (name: string) => sections.find(([head]) => head === "[" + name + "]")?.slice(1);
+  NodeAssert.deepEqual(section("profile.release"), ['opt-level = "s"', 'lto = "thin"', 'strip = "symbols"'], "panic stays at its default, unwind");
   const prefix = "[profile.release.package.";
   const packages = sections.filter(([head]) => head?.startsWith(prefix)).map(([head, ...keys]) => [head?.slice(prefix.length, -1), keys]);
   NodeAssert.deepEqual(Object.fromEntries(packages), {
     "goat2-host": ['opt-level = "s"', 'strip = "symbols"', "codegen-units = 1"],
     "goat2-host-mcp-dispatch": ['opt-level = "s"', "codegen-units = 1"],
-    "goat2-host-cli": ["codegen-units = 1"],
+    "goat2-host-cli": ["opt-level = 3", "codegen-units = 1"],
   });
-  NodeAssert.deepEqual(section("profile.release"), ['lto = "thin"', 'strip = "symbols"']);
+
+  const fast = (section("profile.release.package") ?? []).map((line) => {
+    const name = /^([a-z0-9_-]+) = \{ opt-level = 3 \}$/.exec(line)?.[1];
+    NodeAssert.ok(name, "not a plain opt-level 3 line: " + line);
+    return name;
+  });
+  for (const name of ["goat2-host-search", "goat2-memory", "goat2-repo-map", "goat2-thread-store", "tree-sitter", "tokenizers", "libsqlite3-sys", "ring", "zstd-sys", "image", "rquickjs-sys"]) {
+    NodeAssert.ok(fast.includes(name), name + " keeps opt-level 3");
+  }
+  const lock = read("Cargo.lock");
+  for (const name of fast) NodeAssert.ok(lock.includes('\nname = "' + name + '"\n'), name + " is not in Cargo.lock");
+
+  NodeAssert.deepEqual(section("profile.release-mobile"), ['inherits = "release"', 'opt-level = "s"', "codegen-units = 1", 'panic = "unwind"', 'strip = "none"']);
+  NodeAssert.deepEqual(section("profile.release-mobile.package"), fast.map((name) => name + ' = { opt-level = "s", strip = "none" }'));
   NodeAssert.doesNotMatch((section("profile.dev") ?? []).join("\n"), /opt-level/);
 });

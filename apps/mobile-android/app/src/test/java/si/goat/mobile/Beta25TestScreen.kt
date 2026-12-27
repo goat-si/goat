@@ -115,6 +115,9 @@ internal class Beta25TestScreen(content: @Composable () -> Unit) {
         Rect(it.left / density, it.top / density, it.right / density, it.bottom / density)
     }
 
+    /** How many controls have [label]. */
+    fun countOf(label: String): Int = nodes().count { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { said -> said == label } }
+
     /** True for a text that did not fit and ends early. */
     fun isCut(label: String): Boolean {
         val layouts = mutableListOf<TextLayoutResult>()

@@ -23,6 +23,17 @@ pub fn cursor_program() -> Option<std::path::PathBuf> {
         .map(Into::into)
 }
 
+/// The native Cursor driver with the host's folders.
+fn cursor_factory(
+    data_dir: &Path,
+    resolver: AttachmentResolver,
+) -> goat2_engine_cursor::factory::CursorFactory {
+    goat2_engine_cursor::factory::CursorFactory::new(cursor_program())
+        .with_data_dir(data_dir.to_path_buf())
+        .with_threads_dir(data_dir.join("threads"))
+        .with_attachment_resolver(resolver)
+}
+
 /// The SDK engines a host registers, keyed by driver kind, with the retired switches read from
 /// this process's environment.
 pub fn host_sdk_factories(data_dir: &Path) -> BTreeMap<String, Arc<dyn EngineFactory>> {
@@ -59,11 +70,7 @@ pub fn sdk_factories_checked(
         "cursor".into(),
         guarded(
             retired_switch::CURSOR,
-            Arc::new(
-                goat2_engine_cursor::factory::CursorFactory::new(cursor_program())
-                    .with_data_dir(data_dir.to_path_buf())
-                    .with_attachment_resolver(resolver.clone()),
-            ),
+            Arc::new(cursor_factory(data_dir, resolver.clone())),
         ),
     );
     factories.insert(
@@ -110,6 +117,26 @@ mod tests {
         .unwrap();
         assert!(factories["cursor"].supports_plan_mode(&probe));
         assert!(factories["cursor"].setup().can_authenticate);
+    }
+
+    /// The SDK crate's Cursor flags are the ones the registered native driver reports.
+    #[test]
+    fn the_cursor_flag_file_equals_the_native_driver() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            goat2_engine_sdk::capabilities::for_driver(&EngineDriver::Cursor),
+            Some(host_sdk_factories(dir.path())["cursor"].capabilities())
+        );
+    }
+
+    #[test]
+    fn the_cursor_driver_gets_the_hosts_thread_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let resolver: AttachmentResolver = Arc::new(|_: &ThreadId, _: &ChatAttachment| None);
+        assert_eq!(
+            cursor_factory(dir.path(), resolver).threads_dir(),
+            Some(dir.path().join("threads").as_path())
+        );
     }
 
     #[tokio::test]

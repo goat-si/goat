@@ -1,5 +1,6 @@
 package si.goat.mobile.features.liveview.overlay
 
+import si.goat.mobile.core.rpc.ThreadItemIds
 import si.goat.mobile.features.threads.detail.ComposerContextDisplay
 import android.graphics.BitmapFactory
 import androidx.annotation.StringRes
@@ -334,7 +335,7 @@ fun resolveWave11FHistoryHitAction(
     canDrawThread: (GoatRoute.Thread) -> Boolean,
 ): Wave11FHistoryHitAction {
     if (isSameWave11FHistoryHitThread(environmentId, currentThreadId, hit)) {
-        val index = hit.messageId?.let { wave11fFindScrollIndex(items, it) } ?: -1
+        val index = hit.messageId?.let { wave11fFindScrollIndex(items, ThreadItemIds.rowOf(HostScopedThreadId.parse(currentThreadId, environmentId).threadId, it)) } ?: -1
         if (index >= 0) return Wave11FHistoryHitAction.JumpInThread(index)
         hit.messageId?.let { onFindLater(HostScopedThreadId.parse(currentThreadId, environmentId).threadId, it) }
         return Wave11FHistoryHitAction.None

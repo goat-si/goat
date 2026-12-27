@@ -181,11 +181,19 @@ final class LiveBlindSpotBuild6QAFixesTests: XCTestCase {
             [
                 "thr-approval",      // rank 0
                 "thr-working",       // rank 1
-                "thr-bump-failed",   // rank 2, newest lastPromptAt (12:30) — MUST beat pinned GOAT & Grok Bot!
-                "thr-grok-pinned",   // rank 2, prompt 09:00
-                "thr-goat-pinned",   // rank 2, prompt 08:00
+                "thr-bump-failed",   // rank 2
             ],
-            "Priority must match RN sortByRankThenPrompt (rank asc, lastPromptAt desc, ignoring isPinned & updatedAt churn)"
+            "Priority must match RN sortByRankThenPrompt (rank asc, lastPromptAt desc, ignoring updatedAt churn)"
+        )
+        // Beta feedback 2026-12-26: unread pinned threads sit in Pinned above Priority, in pinOrderKey order, never also
+        // in Priority.
+        let pinnedRows = layout.rows.filter(\.pinned).map { HostScopedThreadID.rawThreadID(from: $0.id) }
+        XCTAssertEqual(pinnedRows, ["thr-goat-pinned", "thr-grok-pinned"])
+        XCTAssertEqual(layout.items.first?.id, "pinned-header")
+        XCTAssertGreaterThan(
+            layout.rows.first { HostScopedThreadID.rawThreadID(from: $0.id) == "thr-goat-pinned" }?.thread.unreadCount ?? 0,
+            0,
+            "the pinned row keeps its unread badge"
         )
     }
 
@@ -368,7 +376,7 @@ final class LiveBlindSpotBuild6QAFixesTests: XCTestCase {
         bridge.emitInboundFrame(
             environmentID: envID,
             socketID: "sock-b6-sync",
-            rawJSON: LiveGoatCoreClientProjections.encodeJSON(["type": "cards_caught_up", "subId": "sub-cards"])
+            rawJSON: LiveGoatCoreClientProjections.encodeJSON(["type": "cards_caught_up", "subId": bridge.cardsSubID])
         )
         let afterCaughtUp = try await client.loadWorkspaceSnapshot()
         XCTAssertFalse(afterCaughtUp.isBotsSyncing, "cards_caught_up must flip isBotsSyncing to false")

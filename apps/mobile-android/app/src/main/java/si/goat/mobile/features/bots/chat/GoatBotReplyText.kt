@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.core.rpc.MobileWireFfi
 import si.goat.mobile.features.threads.detail.ThreadInternalDeliveryClassifier
 import si.goat.mobile.features.threads.detail.ThreadMessageParseCache
 import si.goat.mobile.features.threads.detail.ThreadRemoteReportsParser
@@ -23,6 +24,6 @@ internal object GoatBotReplyText {
     }
 
     private fun read(text: String, streaming: Boolean): String? =
-        if (ThreadInternalDeliveryClassifier.isSuppressedAssistantMessage(text, streaming)) null
+        if (MobileWireFfi.isNoReplySuppressed(text, bot = true) || ThreadInternalDeliveryClassifier.isSuppressedAssistantMessage(text, streaming)) null
         else ThreadRemoteReportsParser.visibleAssistantReply(text, streaming).takeIf { it.isNotBlank() }
 }

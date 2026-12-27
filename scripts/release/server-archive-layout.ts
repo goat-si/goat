@@ -1,8 +1,7 @@
-// Server archive layout: where the pinned Node, hc, ONNX Runtime and the pinned cua-driver files sit inside a server
+// Server archive layout: where hc, ONNX Runtime and the pinned cua-driver files sit inside a server
 // archive. Pure path data with no runtime imports, so release-types.ts re-exports it without an import cycle.
 import type { CrossArch, ReleasePlatform } from "./release-types.ts";
 
-export function serverNodeRelPath(platform: ReleasePlatform): string { return platform === "windows" ? "node/node.exe" : "node/bin/node"; }
 export function serverHcRelPath(platform: ReleasePlatform): string { return platform === "windows" ? "hc.exe" : "hc"; }
 export function serverOrtRelPath(platform: ReleasePlatform): string | null { return platform === "linux" ? "libonnxruntime.so" : platform === "windows" ? "onnxruntime.dll" : null; }
 
@@ -154,9 +153,24 @@ export const LEGACY_ENGINE_HELPER_ENTRIES = ["engine-helper/package.json", "engi
  * which require these entries. Remove once no supported host predates Step 6B. */
 export const LEGACY_FORGE_HELPER_ENTRIES = ["forge-helper/package.json", "forge-helper/dist/main.js", "forge-helper/node_modules/"] as const;
 
+/** Where server archives carried a full Node runtime up to 0.1.0-nightly.20261226.4; now the path of its stand-in. */
+export function legacyNodeStandInRelPath(platform: ReleasePlatform): string { return platform === "windows" ? "node/node.exe" : "node/bin/node"; }
+/** The server archive binary the stand-in is a byte-for-byte copy of ([legacyNodeEntries]). */
+export function legacyNodeStandInSource(platform: ReleasePlatform): string { return platform === "windows" ? "goat2-screen-cell.exe" : "goat2-screen-cell"; }
+/**
+ * Stand-ins for the retired server Node runtime, on every target. Updaters and installers up to
+ * 0.1.0-nightly.20261226.4 require both entries as regular files and refuse the update unless the first one exits 0 for
+ * "--version" (they never compare the version it prints). So the stand-in is a real program: a copy of
+ * goat2-screen-cell, which every target already builds and signs, is about 2 MB and answers "--version". A script would
+ * carry no code signature on macOS and cannot be an .exe on Windows. Nothing in GOAT runs it. New hosts and installers do
+ * not require these entries; the release verifier does, and it refuses a program that differs from goat2-screen-cell
+ * (such as a full Node runtime). Remove once no supported host predates v0.1.0, the first release without Node.
+ */
+export function legacyNodeEntries(platform: ReleasePlatform): readonly string[] { return [legacyNodeStandInRelPath(platform), "node/LICENSE"]; }
+
 /** The legacy stand-ins a target's server archive carries (the same targets that once required the helper). */
 export function legacyUpdateCompatEntries(platform: ReleasePlatform, arch: CrossArch): readonly string[] {
   return speechEngineForTarget(platform, arch)
-    ? [...LEGACY_BROWSER_HELPER_ENTRIES, ...LEGACY_ENGINE_HELPER_ENTRIES, ...LEGACY_FORGE_HELPER_ENTRIES, ...LEGACY_SPEECH_HELPER_ENTRIES]
-    : [...LEGACY_BROWSER_HELPER_ENTRIES, ...LEGACY_ENGINE_HELPER_ENTRIES, ...LEGACY_FORGE_HELPER_ENTRIES];
+    ? [...legacyNodeEntries(platform), ...LEGACY_BROWSER_HELPER_ENTRIES, ...LEGACY_ENGINE_HELPER_ENTRIES, ...LEGACY_FORGE_HELPER_ENTRIES, ...LEGACY_SPEECH_HELPER_ENTRIES]
+    : [...legacyNodeEntries(platform), ...LEGACY_BROWSER_HELPER_ENTRIES, ...LEGACY_ENGINE_HELPER_ENTRIES, ...LEGACY_FORGE_HELPER_ENTRIES];
 }

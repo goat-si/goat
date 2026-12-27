@@ -6,6 +6,7 @@ import GoatClientCore
 /// One rendered row or section header in `ThreadsTabView` (RN `ThreadListV2ListItem`,
 /// `threadListV2ListItems.ts:20-108`).
 enum ThreadsListDisplayItem: Identifiable, Equatable, Sendable {
+    case pinnedHeader(count: Int)
     case priorityHeader(count: Int)
     case threadsDivider
     case unsentHeader
@@ -19,6 +20,7 @@ enum ThreadsListDisplayItem: Identifiable, Equatable, Sendable {
 
     var id: String {
         switch self {
+        case .pinnedHeader: return "pinned-header"
         case .priorityHeader: return "priority-header"
         case .threadsDivider: return "threads-divider"
         case .unsentHeader: return "unsent-header"
@@ -47,7 +49,7 @@ enum ThreadsListDisplayItems {
         })
     }
 
-    private enum Section { case none, priority, active, shelf }
+    private enum Section { case none, pinned, priority, active, shelf }
 
     /// The jobs among the threads, by urgency and then the newest first. The threads keep their own order.
     private static func placing(_ jobs: [ExternalJobItem], among entries: [ThreadsListDisplayItem]) -> [ThreadsListDisplayItem] {
@@ -71,6 +73,8 @@ enum ThreadsListDisplayItems {
         items: [ThreadListItem], pending: [NewTaskPendingDraft], pendingError: String? = nil, jobs: [ExternalJobItem] = []
     ) -> [ThreadsListDisplayItem] {
         var section: Section = .none
+        var pinnedCount = 0
+        var pinnedEntries: [ThreadsListDisplayItem] = []
         var priorityCount = 0
         var priorityEntries: [ThreadsListDisplayItem] = []
         var activeEntries: [ThreadsListDisplayItem] = []
@@ -78,6 +82,8 @@ enum ThreadsListDisplayItems {
 
         func appendEntry(_ entry: ThreadsListDisplayItem) {
             switch section {
+            case .pinned:
+                pinnedEntries.append(entry)
             case .priority:
                 priorityEntries.append(entry)
             case .none, .active:
@@ -93,6 +99,9 @@ enum ThreadsListDisplayItems {
 
         for item in items {
             switch item {
+            case .pinnedHeader(let count):
+                section = .pinned
+                pinnedCount = count
             case .priorityHeader(let count):
                 section = .priority
                 priorityCount = count
@@ -111,6 +120,14 @@ enum ThreadsListDisplayItems {
         priorityCount += jobs.count
         priorityEntries = placing(jobs, among: priorityEntries)
         var result: [ThreadsListDisplayItem] = []
+        // Pinned sits above Priority (web `ThreadSidebarProjectsView.tsx`).
+        if !pinnedEntries.isEmpty {
+            let rootPinnedCount = pinnedEntries.reduce(into: 0) { count, entry in
+                if case .row = entry { count += 1 }
+            }
+            result.append(.pinnedHeader(count: max(pinnedCount, rootPinnedCount)))
+            result += pinnedEntries
+        }
         if !priorityEntries.isEmpty {
             let rootPriorityCount = priorityEntries.reduce(into: 0) { count, entry in
                 switch entry { case .row, .externalJob: count += 1; default: break }
@@ -119,10 +136,10 @@ enum ThreadsListDisplayItems {
             result += priorityEntries
         }
 
-        // RN threadListV2ListItems.ts:351-364: under Priority, "Threads" heads the Unsent rows and the active rows,
-        // drawn when either follows; the Unsent rows come before the active rows.
+        // RN threadListV2ListItems.ts:351-364: under Priority (or Pinned), "Threads" heads the Unsent rows and the active
+        // rows, drawn when either follows; the Unsent rows come before the active rows.
         let hasUnsent = !pending.isEmpty || pendingError != nil
-        if !priorityEntries.isEmpty && (hasUnsent || !activeEntries.isEmpty) {
+        if (!pinnedEntries.isEmpty || !priorityEntries.isEmpty) && (hasUnsent || !activeEntries.isEmpty) {
             result.append(.threadsDivider)
         }
         if hasUnsent {

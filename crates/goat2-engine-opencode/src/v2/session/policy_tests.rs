@@ -524,3 +524,62 @@ async fn the_entry_write_is_bounded_at_10_seconds_and_answers_an_error() {
     held.release();
     session.shutdown().await;
 }
+
+/// The last matching rule wins, as in the server.
+#[cfg(unix)]
+fn opens(call: &Value, folder: &str) -> String {
+    let asked = format!("{folder}/*");
+    let rules = call["permissions"].as_array().unwrap();
+    let last = rules.iter().rfind(|rule| {
+        let resource = rule["resource"].as_str().unwrap();
+        let starts = resource.strip_suffix("**");
+        ["external_directory", "*"].contains(&rule["action"].as_str().unwrap())
+            && (resource == "*" || starts.is_some_and(|start| asked.starts_with(start)))
+    });
+    last.unwrap()["effect"].as_str().unwrap().to_owned()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_folders_of_a_thread_stay_open_on_create_in_every_mode_and_on_resume() {
+    let fake = Fake::new().await;
+    let start = StartParams {
+        settings: settings_mode(RuntimeMode::ApprovalRequired),
+        additional_workspace_roots: vec!["/work/extra".into()],
+        ..params()
+    };
+    let session = fake
+        .start(start.clone(), RecordingSink::new(), delay())
+        .await
+        .unwrap();
+    for mode in [
+        RuntimeMode::Auto,
+        RuntimeMode::FullAccess,
+        RuntimeMode::ApprovalRequired,
+    ] {
+        session.set_config(settings_mode(mode)).await.unwrap();
+    }
+    session.shutdown().await;
+    let resumed = StartParams {
+        resume: Some(me().into()),
+        additional_workspace_roots: vec!["/work/new".into()],
+        ..start
+    };
+    let session = fake
+        .start(resumed, RecordingSink::new(), delay())
+        .await
+        .unwrap();
+    session.shutdown().await;
+    let created = &fake.calls_of("session.create")[0];
+    let updates = fake.calls_of("session.update");
+    let (last, live) = updates.split_last().unwrap();
+    assert_eq!(live.len(), 3);
+    for call in live.iter().chain([created]) {
+        assert_eq!(opens(call, "/work/extra"), "allow", "{call}");
+        assert_eq!(opens(call, "/work/extra/deep"), "allow", "{call}");
+    }
+    assert_eq!(opens(created, "/work/other"), "ask");
+    assert_eq!(opens(&live[2], "/work/other"), "ask");
+    assert_eq!(opens(last, "/work/new"), "allow");
+    assert_eq!(opens(last, "/work/extra"), "ask");
+}

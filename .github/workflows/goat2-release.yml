@@ -738,7 +738,7 @@ jobs:
     if: needs.prepare.result == 'success'
     runs-on: [self-hosted, macOS, ARM64, goat, mac-studio]
     environment: goat2-release-mac
-    timeout-minutes: 90
+    timeout-minutes: 120
     permissions:
       contents: read
     concurrency:
@@ -1038,7 +1038,7 @@ jobs:
     if: needs.prepare.result == 'success' && vars.LIDGE_RUNNERS == 'on'
     runs-on: [self-hosted, linux, x64, lidge]
     # desktop_other's wait (XBUILD_WAIT_MINUTES) is as long.
-    timeout-minutes: 60
+    timeout-minutes: 120
     permissions:
       contents: read
     strategy:
@@ -1331,7 +1331,8 @@ jobs:
     if: needs.prepare.result == 'success'
     # Exact v1 goat-ci.yml:117 lidge fallback rule (linux/x64 opts into lidge only when LIDGE_RUNNERS == 'on').
     runs-on: ${{ matrix.platform == 'linux' && matrix.arch == 'x64' && vars.LIDGE_RUNNERS == 'on' && fromJSON('["self-hosted","linux","x64","lidge"]') || matrix.runner_default }}
-    timeout-minutes: 120
+    # A leg that waits for a cross-build (up to XBUILD_WAIT_MINUTES) still has to package it afterwards.
+    timeout-minutes: ${{ matrix.xbuild && 150 || 120 }}
     permissions:
       contents: read
       # Reads this run's job list while waiting for host_xbuild (step "Wait for the cross-built host binaries").
@@ -1360,7 +1361,7 @@ jobs:
       # packages those binaries instead. Kept in step with host_xbuild's legs and its LIDGE_RUNNERS condition
       # (scripts/release/signpath-workflows.test.ts checks both).
       HOST_PREBUILT: ${{ matrix.xbuild && vars.LIDGE_RUNNERS == 'on' && 'true' || 'false' }}
-      XBUILD_WAIT_MINUTES: 60
+      XBUILD_WAIT_MINUTES: 120
       # The cross-build parts of this leg (host_xbuild matrix part): one job each, all waited for and unpacked.
       XBUILD_PARTS: ${{ matrix.xbuild_parts }}
       XBUILD_NATIVE_HINT: set LIDGE_RUNNERS=off to build this leg natively

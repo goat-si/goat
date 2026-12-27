@@ -117,6 +117,7 @@ fn batchable(kind: &str) -> bool {
             | "thread_event_batch"
             | "thread_reset"
             | "thread_usage"
+            | "thread_live_work"
             | "thread_caught_up"
             | "card_changed"
             | "cards_changed"

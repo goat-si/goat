@@ -950,6 +950,10 @@ jobs:
           fi
 
       # The checker's own regression cases (floating tags, short SHAs, missing comments, composite actions).
+      # goat2-pen-rust for Windows builds beside the release legs and is checked before it is signed. About 5 s.
+      - name: Test the Windows Rust Pen job and its handover
+        run: node --test scripts/release/windows-pen-parallel.test.ts
+
       - name: Test the workflow pin checker
         shell: bash
         run: node --test scripts/check-workflow-pins.test.mjs

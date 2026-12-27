@@ -2,6 +2,7 @@
 import type { Actor } from "./Actor.ts";
 import type { ChatAttachment } from "./ChatAttachment.ts";
 import type { ComposerContextRecord } from "./ComposerContextRecord.ts";
+import type { ContinuationTrigger } from "./ContinuationTrigger.ts";
 import type { CreationSource } from "./CreationSource.ts";
 import type { InputId } from "./InputId.ts";
 import type { InputKind } from "./InputKind.ts";
@@ -69,4 +70,8 @@ modelOverride?: ReplyModelOverride,
  * The message this input quotes. The host gives the model its whole text at delivery; `text` stays what the
  * person wrote. Absent on inputs without a quote.
  */
-quotedMessage?: QuotedMessage, };
+quotedMessage?: QuotedMessage,
+/**
+ * The background work whose end started this continuation. Absent on every other input.
+ */
+trigger?: ContinuationTrigger, };

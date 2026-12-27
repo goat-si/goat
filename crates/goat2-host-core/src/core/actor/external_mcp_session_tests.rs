@@ -307,6 +307,7 @@ async fn mcp_server_write_does_not_cancel_queued_continuation() {
         EngineEvent::ContinuationRequested {
             key: "continue-key".into(),
             text: "continue".into(),
+            trigger: None,
         },
     ));
     // The removal lands before the actor can process the continuation offer. The continuation is
@@ -410,6 +411,7 @@ async fn fresh_bot_prompt_restarts_even_when_continuation_is_queued() {
         EngineEvent::ContinuationRequested {
             key: "priority-continue-key".into(),
             text: "continue".into(),
+            trigger: None,
         },
     ));
     tokio::time::timeout(Duration::from_secs(10), async {

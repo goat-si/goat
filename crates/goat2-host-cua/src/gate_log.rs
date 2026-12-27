@@ -677,6 +677,7 @@ pub mod fixture {
             starts_run: false,
             model_override: None,
             quoted_message: None,
+            trigger: None,
         })
     }
 

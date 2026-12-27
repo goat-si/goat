@@ -85,6 +85,7 @@ fn start_run(store: &Store, t: &ThreadId) {
                     starts_run: false,
                     model_override: None,
                     quoted_message: None,
+                    trigger: None,
                 }),
                 LogEvent::RunStarted(RunStarted {
                     run_id: RunId::new("r1"),

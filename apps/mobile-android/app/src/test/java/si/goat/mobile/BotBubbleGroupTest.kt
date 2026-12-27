@@ -127,7 +127,7 @@ class BotBubbleGroupTest {
     }
 
     @Test
-    fun aHiddenRowOrACardAfterTheLastBubbleTakesNoMenuAway() {
+    fun aHiddenRowTakesNoMenuAwayAndACardCarriesItBelow() {
         val log = GoatBotEntry.WorkLog("log", 3_000L, "Ran a command")
         val hidden = transcriptOf(bot("one", 1), bot("two", 2), log).settledRows.filterIsInstance<GoatBotChatRow.Item>()
         assertEquals(listOf("one" to false, "two" to true), hidden.map { it.entry.id to it.hasFooter })
@@ -135,7 +135,8 @@ class BotBubbleGroupTest {
 
         val card = GoatBotEntry.Artifact("card", 3_000L, "artifact", "Report", 1)
         val withCard = transcriptOf(bot("one", 1), bot("two", 2), card).settledRows.filterIsInstance<GoatBotChatRow.Item>()
-        assertEquals(listOf("one" to false, "two" to true, "card" to false), withCard.map { it.entry.id to it.hasFooter })
+        assertEquals(listOf(false, false), withCard.dropLast(1).map { it.hasFooter })
+        assertEquals("the menu of the reply stands under its card", listOf(null, null, "two"), withCard.map { it.footerReply?.id })
         assertEquals(GoatBotGroupPosition.LAST, withCard.last().position)
     }
 

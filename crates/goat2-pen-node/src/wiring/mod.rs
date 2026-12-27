@@ -63,7 +63,7 @@ use crate::runtime::{Core, Daemon, Event, Install, Lane};
 use crate::services::{Services, ServicesConfig, ServicesLane};
 use crate::sessions::{DeskPath, Sessions, SessionsLane};
 
-pub use dial::{cli_opener, open_join};
+pub use dial::{cli_opener, join_by_token, open_join};
 
 /// How the assembled node runs.
 #[derive(Clone)]

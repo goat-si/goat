@@ -151,7 +151,7 @@ async fn a_host_that_does_not_know_the_ping_grants_the_rest() {
 }
 
 #[test]
-fn the_offer_without_a_ping_keeps_its_bytes() {
+fn the_offer_without_a_ping_keeps_its_fields() {
     let offer = |ping: Option<bool>| {
         let manager = PenTransportManager::with_binary_processor(
             PenTransportConfig::default(),
@@ -171,16 +171,22 @@ fn the_offer_without_a_ping_keeps_its_bytes() {
             ),
         }
         .expect("offer");
-        manager.drain_test_outbound_text("s").remove(0)
+        let text = manager.drain_test_outbound_text("s").remove(0);
+        // The order of an object's keys depends on the serde_json features of the whole build.
+        serde_json::from_str::<serde_json::Value>(&text).expect("json")
     };
-    let before = concat!(
-        r#"{"offer":["client_ws.zstd/1","dict:09b78446ef28d6cc","terminal_ws.binary/1"],"#,
-        r#""reqId":"r","type":"transport_negotiate"}"#
-    );
-    assert_eq!(offer(None), before);
-    assert_eq!(offer(Some(false)), before);
-    let with_ping = before.replace(r#"binary/1"]"#, r#"binary/1","client-ping/1"]"#);
-    assert_eq!(offer(Some(true)), with_ping);
+    let mut expected = json!({
+        "type": "transport_negotiate",
+        "reqId": "r",
+        "offer": ["client_ws.zstd/1", "dict:09b78446ef28d6cc", "terminal_ws.binary/1"],
+    });
+    assert_eq!(offer(None), expected);
+    assert_eq!(offer(Some(false)), expected);
+    expected["offer"]
+        .as_array_mut()
+        .expect("offer")
+        .push(json!("client-ping/1"));
+    assert_eq!(offer(Some(true)), expected);
 }
 
 #[tokio::test]

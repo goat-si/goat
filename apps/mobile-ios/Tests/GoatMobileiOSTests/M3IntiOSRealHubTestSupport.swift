@@ -22,6 +22,8 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
         var openSocketHandler: (@Sendable (_ environmentID: String, _ request: PenOpenSocketRequest, _ attempt: Int) -> NativeChangeBatch?)?
         var closedSockets: [String] = []
         var rawFramesSent: [(socketID: String, text: String)] = []
+        var beforeSend: (@Sendable (_ type: String, _ isTopic: Bool) throws -> Void)?
+        var rawTextBeingSent = ""
         var subscribedTopics: [(environmentID: String, topic: String, paramsJSON: String?)] = []
         var cardsRequests: [(socketID: String, cursor: String?, paramsJSON: String?)] = []
         var recordedRPCs: [RecordedRPC] = []
@@ -93,6 +95,18 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
         set { lock.withLock { state.rawFramesSent = newValue } }
     }
     var cardsRequests: [(socketID: String, cursor: String?, paramsJSON: String?)] { lock.withLock { state.cardsRequests } }
+    /// The ID a host answers the last first page with. The core gives a topic its ID, so any other one stands for it here.
+    var cardsSubID: String {
+        rawFramesSent.compactMap { LiveGoatCoreClientProjections.parseJSONObject($0.text)?["subId"] as? String }
+            .last { $0.hasPrefix("cards-upgrade-") } ?? "sub-cards"
+    }
+    /// Runs on the sending thread before a frame or topic goes out. When it throws, the send fails and is not recorded.
+    var beforeSend: (@Sendable (_ type: String, _ isTopic: Bool) throws -> Void)? {
+        get { lock.withLock { state.beforeSend } }
+        set { lock.withLock { state.beforeSend = newValue } }
+    }
+    /// The frame that `beforeSend` runs for.
+    var rawTextBeingSent: String { lock.withLock { state.rawTextBeingSent } }
     var subscribedTopics: [(environmentID: String, topic: String, paramsJSON: String?)] {
         get { lock.withLock { state.subscribedTopics } }
         set { lock.withLock { state.subscribedTopics = newValue } }
@@ -311,6 +325,10 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
     }
 
     func sendRawText(socketID: String, text: String) throws {
+        if let beforeSend {
+            lock.withLock { state.rawTextBeingSent = text }
+            try beforeSend(LiveGoatCoreClientProjections.parseJSONObject(text)?["type"] as? String ?? "", false)
+        }
         let handler = lock.withLock { () -> (@Sendable (String, String) -> Void)? in
             state.rawFramesSent.append((socketID, text))
             return state.onRawText
@@ -371,6 +389,7 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
     }
 
     func subscribeTopic(socketID: String, environmentID: String, topic: String, paramsJSON: String?, cursor: String?) throws {
+        try beforeSend?(topic, true)
         lock.withLock {
             state.subscribedTopics.append((environmentID, topic, paramsJSON))
             if topic == "subscribe_cards" { state.cardsRequests.append((socketID, cursor, paramsJSON)) }

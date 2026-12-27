@@ -8,7 +8,6 @@ async fn works_without_copies(
     send: &impl AsyncFn(&'static str),
     message: &'static str,
 ) {
-    let before = state(owner).await.unwrap();
     let mut claims = 0;
     for _ in 0..3 {
         drop(transfer::begin(owner).await.expect("bot write"));
@@ -25,7 +24,7 @@ async fn works_without_copies(
     transfer::tick(owner).await.unwrap();
     let after = state(owner).await.unwrap();
     assert!(after.clean.is_none(), "nothing was certified");
-    assert_eq!(after.dirty.is_some(), before.dirty.is_some());
+    assert!(after.dirty.is_none(), "nothing waits for a copy");
 }
 
 pub(crate) async fn off_on_off(hosts: &BTreeMap<String, Host>, send: impl AsyncFn(&'static str)) {
@@ -155,4 +154,178 @@ pub(crate) async fn chosen_list(hosts: &BTreeMap<String, Host>) {
         transfer::no_copies(&hosts["second"]),
         "copied to a machine nobody chose"
     );
+}
+
+/// #7510: copies are off, a revision from before still waits for one, and no machine takes it. The
+/// owner lets the revision go, so a new bot, a message and the coordinator need no copy.
+pub(crate) async fn off_releases_a_leftover_revision(
+    hosts: &BTreeMap<String, Host>,
+    create: impl AsyncFn(&'static str),
+) {
+    let (_locks, _peers) = full_mesh_voters(hosts).await;
+    let owner = &hosts["first"];
+    for name in ["second", "third"] {
+        refuse_copies(&hosts[name], true);
+    }
+    // Copies go off while a write waits for its copy.
+    let leave_waiting = async || {
+        replicate(owner, true);
+        drop(transfer::begin(owner).await.unwrap());
+        replicate(owner, false);
+        let left = state(owner).await.unwrap();
+        assert!(left.dirty.is_some() && left.clean.is_none());
+        left
+    };
+    let released = async |left: HubState| {
+        let now = state(owner).await.unwrap();
+        assert!(now.dirty.is_none(), "still waiting for a copy: {now:?}");
+        assert!(now.clean.is_none(), "claims a copy: {now:?}");
+        assert_eq!(now.owner, left.owner);
+        assert!(
+            hosts
+                .values()
+                .all(|h| h.this_machine().unwrap().node_id == "first" || transfer::no_copies(h))
+        );
+    };
+
+    let left = leave_waiting().await;
+    create("Leftover").await;
+    released(left).await;
+
+    // A copy saved for sending does not hold a new bot either.
+    let left = leave_waiting().await;
+    transfer::interrupt_seal(owner).await;
+    create("Sealed").await;
+    released(left).await;
+
+    let left = leave_waiting().await;
+    drop(transfer::begin(owner).await.expect("bot write"));
+    released(left).await;
+
+    let left = leave_waiting().await;
+    transfer::tick(owner).await.expect("coordinator pass");
+    released(left).await;
+
+    // On again: the released revision counts as no copy, and the next one is real.
+    replicate(owner, true);
+    for name in ["second", "third"] {
+        refuse_copies(&hosts[name], false);
+    }
+    let receipt = clean(owner).await;
+    assert!(
+        !transfer::replica_bytes(&hosts[&receipt.replica], &receipt)
+            .await
+            .is_empty()
+    );
+    create("OnAgain").await;
+    assert!(!state(owner).await.unwrap().copies().is_empty());
+}
+
+/// With copies on, a new bot still needs the waiting revision certified, and a refused copy keeps it.
+pub(crate) async fn on_keeps_the_clean_barrier(
+    hosts: &BTreeMap<String, Host>,
+    create: impl AsyncFn(&'static str) -> std::result::Result<(), String>,
+) {
+    let (_locks, _peers) = full_mesh_voters(hosts).await;
+    let owner = &hosts["first"];
+    drop(transfer::begin(owner).await.unwrap());
+    for name in ["second", "third"] {
+        refuse_copies(&hosts[name], true);
+    }
+    create("Uncertified")
+        .await
+        .expect_err("no machine holds the revision");
+    let kept = state(owner).await.unwrap();
+    assert!(kept.dirty.is_some() && kept.clean.is_none(), "{kept:?}");
+
+    for name in ["second", "third"] {
+        refuse_copies(&hosts[name], false);
+    }
+    create("Certified")
+        .await
+        .expect("the copy is certified first");
+}
+
+/// The only other machine is away, so the leftover revision names no receiver at all.
+pub(crate) async fn off_releases_beside_an_absent_learner(
+    hosts: &BTreeMap<String, Host>,
+    create: impl AsyncFn(&'static str),
+) {
+    let (_locks, _) = join_learners(hosts).await;
+    let _peers = connect_learner(hosts);
+    let owner = &hosts["first"];
+    reach_all_but(hosts, &["second"]).await;
+    drop(transfer::begin(owner).await.unwrap());
+    let left = state(owner).await.unwrap();
+    assert!(left.dirty.unwrap().replicas.is_empty());
+    replicate(owner, false);
+    create("Alone").await;
+    let now = state(owner).await.unwrap();
+    assert!(now.dirty.is_none() && now.clean.is_none(), "{now:?}");
+}
+
+/// An archive that stopped half-way is bound to the roster revision. Releasing its revision leaves
+/// that number alone, so the next edit can still finish the archive.
+pub(crate) async fn off_release_keeps_an_unfinished_archive(
+    hosts: &BTreeMap<String, Host>,
+    archive: impl AsyncFn(),
+    create: impl AsyncFn(&'static str),
+) {
+    let (_locks, _peers) = full_mesh_voters(hosts).await;
+    let owner = &hosts["first"];
+    for name in ["second", "third"] {
+        refuse_copies(&hosts[name], true);
+    }
+    archive().await;
+    let left = state(owner).await.unwrap();
+    assert!(left.dirty.is_some());
+    assert!(transfer::active_roster(owner, &left).is_err());
+    replicate(owner, false);
+    transfer::tick(owner).await.unwrap();
+    let now = state(owner).await.unwrap();
+    assert!(now.dirty.is_none() && now.copies().is_empty(), "{now:?}");
+    assert_eq!(now.roster_revision, left.roster_revision);
+    create("After").await;
+    let now = state(owner).await.unwrap();
+    assert!(transfer::active_roster(owner, &now).is_ok());
+    assert!(now.dirty.is_none() && now.clean.is_none(), "{now:?}");
+}
+
+/// A release that stopped before it withdrew its receipts: nobody counts them as copies, and with
+/// copies on the owner makes a real one.
+pub(crate) async fn released_receipts_are_no_copies(hosts: &BTreeMap<String, Host>) {
+    use goat2_control::state::{HUB_NO_COPY_DIGEST, HubClean, HubReceipt};
+    let (_locks, _peers) = full_mesh_voters(hosts).await;
+    let owner = &hosts["first"];
+    drop(transfer::begin(owner).await.unwrap());
+    let left = state(owner).await.unwrap();
+    let dirty = left.dirty.unwrap();
+    let receipts = dirty.replicas.iter().map(|replica| HubReceipt {
+        generation: left.generation,
+        revision: left.revision,
+        roster_revision: left.roster_revision,
+        operation: dirty.operation.clone(),
+        fence: dirty.fence,
+        digest: HUB_NO_COPY_DIGEST.into(),
+        replica: replica.clone(),
+    });
+    let receipts = receipts.collect();
+    let n = node(owner).unwrap();
+    let clean_command = HubCommand::Clean {
+        clean: HubClean { receipts },
+    };
+    propose(&n, clean_command).await.unwrap();
+    let now = state(owner).await.unwrap();
+    assert!(now.clean.is_some() && now.copies().is_empty());
+    assert!(crate::control_plane::hub_ops::standby_copies(&n).is_empty());
+
+    transfer::tick(owner).await.unwrap();
+    let receipt = clean(owner).await;
+    assert_ne!(receipt.digest, HUB_NO_COPY_DIGEST);
+    assert!(
+        !transfer::replica_bytes(&hosts[&receipt.replica], &receipt)
+            .await
+            .is_empty()
+    );
+    assert!(!crate::control_plane::hub_ops::standby_copies(&n).is_empty());
 }

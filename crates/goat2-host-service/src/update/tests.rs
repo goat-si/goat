@@ -122,7 +122,7 @@ fn server_archive_with(path: &Path, version: &str, omit: &[&str], edit: impl Fn(
         };
         fs::write(&target, body).unwrap();
         // Programs ship runnable, as in the packager's archive.
-        if matches!(piece.as_str(), "node/bin/node" | "hc" | "goat2-pen") {
+        if matches!(piece.as_str(), "hc" | "goat2-pen") {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
         }
@@ -148,7 +148,7 @@ fn stage_server_archive(dir: &Path, version: &str, omit: &[&str]) -> Result<Stag
     stage_archive(&dir.join("versions"), &file, Some(&sum))
 }
 
-/// The whole archive folder becomes the version: goat2-host finds the helpers, Node and hc
+/// The whole archive folder becomes the version: goat2-host finds the helpers and hc
 /// beside itself (install-goat2-server.sh copies the archive root the same way). Before, the
 /// updater kept only the four binaries, so an updated host lost the helpers again.
 #[test]
@@ -165,11 +165,11 @@ fn update_stages_the_whole_server_archive_folder() {
         assert!(meta.is_file(), "{piece}");
     }
     use std::os::unix::fs::PermissionsExt;
-    let mode = fs::metadata(version.join("node/bin/node"))
+    let mode = fs::metadata(version.join("hc"))
         .unwrap()
         .permissions()
         .mode();
-    assert_eq!(mode & 0o111, 0o111, "the bundled Node stays runnable");
+    assert_eq!(mode & 0o111, 0o111, "a bundled program stays runnable");
     assert_eq!(stage.version().unwrap(), "7");
 }
 
@@ -297,22 +297,48 @@ fn update_accepts_old_and_new_archives_across_engine_helper_retirement() {
     assert!(old_target.join("engine-helper/dist/main.js").is_file());
 }
 
-/// The bundled Node must run here before the version is used (install-goat2-server.sh runs
-/// `node/bin/node --version`): a Node that does not run on this machine is refused, naming it.
-#[cfg(target_os = "linux")]
+/// Server archives ship no Node runtime. This host neither requires the stand-in that older updaters
+/// ask for (scripts/release/server-archive-layout.ts legacyNodeEntries) nor runs it when it is there.
 #[test]
-fn update_refuses_a_bundled_node_that_does_not_run() {
+fn update_needs_no_node_and_never_runs_its_legacy_stand_in() {
+    assert!(
+        !installer_linux_pieces()
+            .iter()
+            .any(|piece| piece.starts_with("node/")),
+        "install-goat2-server.sh still requires the retired Node"
+    );
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("server-bad-node.tar.gz");
-    server_archive_with(&file, "7", &[], |stem| {
-        fs::write(stem.join("node/bin/node"), b"#!/bin/sh\nexit 1\n").unwrap();
+    let without = stage_server_archive(dir.path(), "7", &[]).expect("an archive without Node");
+    assert!(!without.root.join("version/node").exists());
+
+    let ran = dir.path().join("stand-in-ran");
+    let file = dir.path().join("stand-in.tar.gz");
+    server_archive_with(&file, "8", &[], |stem| {
+        use std::os::unix::fs::PermissionsExt;
+        let node = stem.join("node/bin/node");
+        fs::create_dir_all(node.parent().unwrap()).unwrap();
+        fs::write(
+            &node,
+            format!("#!/bin/sh\n: > '{}'\nexit 1\n", ran.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&node, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(stem.join("node/LICENSE"), b"stand-in").unwrap();
     });
     let sum = digest(&file).unwrap();
-    let err = match stage_archive(&dir.path().join("versions"), &file, Some(&sum)) {
-        Ok(_) => panic!("a Node that does not run is refused"),
-        Err(err) => err,
-    };
-    assert!(err.contains("node/bin/node"), "{err}");
+    let stage = stage_archive(&dir.path().join("versions"), &file, Some(&sum))
+        .expect("an archive with the stand-in");
+    assert_eq!(stage.version().unwrap(), "8");
+    assert!(!ran.exists(), "the stand-in was run");
+    // The marker works: running the staged stand-in here does write it.
+    let staged = stage.root.join("version/node/bin/node");
+    let failed = run_fresh_program(
+        staged.to_str().unwrap(),
+        &["--version"],
+        std::time::Duration::from_secs(60),
+    );
+    assert!(failed.is_err());
+    assert!(ran.exists());
 }
 
 /// The same version with a program that lost its execute bit is not the same install.
@@ -336,7 +362,7 @@ fn update_same_version_compares_execute_bits() {
 #[test]
 fn update_refuses_a_server_archive_missing_a_piece() {
     let dir = tempfile::tempdir().unwrap();
-    for missing in ["node/bin/node", "hc", "runtime-manifest.json", "goat2-pen"] {
+    for missing in ["hc", "runtime-manifest.json", "goat2-pen"] {
         let err = match stage_server_archive(dir.path(), "7", &[missing]) {
             Ok(_) => panic!("an archive without {missing} is refused"),
             Err(err) => err,
@@ -357,8 +383,8 @@ fn update_same_version_compares_the_whole_tree() {
     let again = stage_server_archive(dir.path(), "7", &[]).unwrap();
     assert_eq!(publish_version(&again, &versions, "7").unwrap(), target);
 
-    // No Node helper ships after forge Step 6B and EH-2: a bundled folder's file stands in.
-    let piece = target.join("node/LICENSE");
+    // A file inside a bundled folder counts like the ones beside goat2-host.
+    let piece = target.join("herdr-core/THIRD-PARTY-NOTICES");
     let original = fs::read(&piece).unwrap();
     fs::write(&piece, b"changed").unwrap();
     let changed = stage_server_archive(dir.path(), "7", &[]).unwrap();
@@ -366,7 +392,7 @@ fn update_same_version_compares_the_whole_tree() {
     assert!(err.contains("different contents"), "{err}");
     fs::write(&piece, &original).unwrap();
 
-    let extra = target.join("node/bin/extra.js");
+    let extra = target.join("herdr-core/extra.txt");
     fs::write(&extra, b"extra").unwrap();
     let with_extra = stage_server_archive(dir.path(), "7", &[]).unwrap();
     assert!(publish_version(&with_extra, &versions, "7").is_err());

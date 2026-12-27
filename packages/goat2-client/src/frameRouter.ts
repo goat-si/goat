@@ -4,6 +4,7 @@
 import type { AgentCursorSnapshot, HostFrame, PreviewFrameEvent, StorageCleanupRun, ThreadCard } from "@goat2/contracts-rs";
 import type { AgentCursorFrameEvent } from "./clientSharedTypes.ts";
 import { isStaleCardUpdate } from "./cardSync.ts";
+import { visibleBotCard } from "./botNotifyDedup.ts";
 import { presentFenced } from "./deriveThread.ts";
 import type { BrowserOwnerFrame, BrowserOwnersCaughtUpFrame } from "./threadCommands.ts";
 import { threadKey } from "./threadIdentity.ts";
@@ -77,7 +78,7 @@ export function cardFrameStep(
   const key = threadKey(frame.card.id, frame.card.machine);
   if (fullSyncCards) fullSyncCards.add(key);
   else if (isStaleCardUpdate(cards[key], frame.card)) return null;
-  return { key, card: presentFenced(frame.card), forgetUnfenced: Boolean(frame.card.fenced) };
+  return { key, card: presentFenced(visibleBotCard(frame.card, cards[key])), forgetUnfenced: Boolean(frame.card.fenced) };
 }
 
 /** A frame naming another machine's thread carries the machine-scoped thread key from here on. */

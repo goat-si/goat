@@ -10,11 +10,12 @@
 //!
 //! Files: [start] (create and resume), [route] (bus events), [turns] (admission, steering,
 //! continuations), [finish] (turn ends), [requests] (approvals, questions, detached children),
-//! [control] (stream, interrupt, shutdown).
+//! [policy] (access rules of a running session), [control] (stream, settings, interrupt, shutdown).
 
 mod api;
 mod control;
 mod finish;
+mod policy;
 mod requests;
 mod route;
 mod start;
@@ -24,7 +25,7 @@ mod turns;
 
 use std::{
     ops::{Deref, DerefMut},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, atomic::AtomicU64},
 };
 
 use async_trait::async_trait;
@@ -37,7 +38,7 @@ use tokio::sync::watch;
 use crate::{
     runtime::server::SharedServer,
     seam::{Backend, Input, Settings, Sink},
-    v1::project::subagent_detail,
+    v1::{permissions::Rule, project::subagent_detail},
 };
 use api::Api;
 use state::State;
@@ -58,6 +59,11 @@ struct Inner {
     instance_id: String,
     /// GOAT appended the trailing subagent deny (`subagentsDenied`).
     subagents_denied: bool,
+    /// What opens the folders that the person gave the thread beside its work folder.
+    folders: Vec<Rule>,
+    /// Counts the settings that the host asked for, with a change or a turn, so that an older change that still
+    /// waits does not undo a newer one.
+    settings_asked: AtomicU64,
     state: Mutex<State>,
     /// Bumped whenever the state lock is released.
     changed: watch::Sender<u64>,
@@ -186,7 +192,7 @@ impl Backend for Session {
     }
 
     async fn set_config(&self, settings: Settings) -> Result<(), EngineError> {
-        self.inner.set_config(settings)
+        self.inner.set_config(settings).await
     }
 
     async fn start_continuation(

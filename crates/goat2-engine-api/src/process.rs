@@ -78,17 +78,6 @@ pub fn bundled_helper_entry(dir: &std::path::Path, helper: &str) -> Option<std::
     entry.is_file().then_some(entry)
 }
 
-/// The Node shipped beside the host in a server install for its helpers: `<dir>/node/bin/node`
-/// (Windows `<dir>\node\node.exe`). A headless machine may have no Node of its own.
-pub fn bundled_node(dir: &std::path::Path) -> Option<std::path::PathBuf> {
-    let node = if cfg!(windows) {
-        dir.join("node").join("node.exe")
-    } else {
-        dir.join("node").join("bin").join("node")
-    };
-    node.is_file().then_some(node)
-}
-
 /// The V8 old-space ceiling for one of GOAT's own Node helpers (PERF-P1-04), as a command-line flag that goes
 /// before the helper's entry. Without it a helper may grow to V8's default ceiling, which scales with the
 /// machine's memory (2,144 MB for Node 26 on a 15 GB Linux machine, 4,192 MB for Electron as Node). The flag rides
@@ -430,30 +419,21 @@ pub fn check_working_folder(cwd: Option<&std::path::Path>) -> std::io::Result<()
 
 #[cfg(test)]
 mod working_folder_tests {
-    // goat2_server_full_archive: the helpers and Node a server install ships are found beside the host.
+    // goat2_server_full_archive: the helpers a server install ships are found beside the host.
     #[test]
-    fn helpers_and_node_beside_the_host_are_found_only_when_present() {
+    fn helpers_beside_the_host_are_found_only_when_present() {
         let dir = std::env::temp_dir().join(format!("goat2-bundled-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(super::bundled_helper_entry(&dir, "engine-helper"), None);
-        assert_eq!(super::bundled_node(&dir), None);
         let entry = dir.join("engine-helper").join("dist").join("main.js");
         std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
         std::fs::write(&entry, b"// helper").unwrap();
-        let node = if cfg!(windows) {
-            dir.join("node").join("node.exe")
-        } else {
-            dir.join("node").join("bin").join("node")
-        };
-        std::fs::create_dir_all(node.parent().unwrap()).unwrap();
-        std::fs::write(&node, b"node").unwrap();
         assert_eq!(
             super::bundled_helper_entry(&dir, "engine-helper"),
             Some(entry)
         );
         assert_eq!(super::bundled_helper_entry(&dir, "absent-helper"), None);
-        assert_eq!(super::bundled_node(&dir), Some(node));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

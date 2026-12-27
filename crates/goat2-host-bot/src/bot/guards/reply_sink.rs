@@ -361,6 +361,7 @@ fn workers_at_work(host: &Host, thread: &ThreadId) -> BTreeSet<ThreadId> {
 /// Write the host's fixed no-reply line on `thread` (for `run`, when one answers).
 fn write_fixed(host: &Host, thread: &ThreadId, run: Option<&RunId>, lang: ReceiptLang) -> bool {
     let event = LogEvent::UserNotified(UserNotified {
+        work: None,
         stall: None,
         run_id: run.cloned(),
         kind: NotifyKind::Result,
@@ -550,7 +551,7 @@ pub(super) fn result_in_log(
     host.store().read_after(thread, after_seq).map(|lines| {
         lines.iter().any(|l| {
             matches!(&l.event, LogEvent::UserNotified(n)
-                    if n.kind == NotifyKind::Result && n.run_id.as_ref() == Some(run))
+                    if n.kind == NotifyKind::Result && n.run_id.as_ref() == Some(run) && super::visible_bot_reply(&n.text).is_some())
         })
     })
 }
@@ -654,7 +655,7 @@ fn try_wake(host: &Host, thread: &ThreadId) {
             request_hash: None,
             target_boundary: None,
             model_override: None,
-            quoted_message: None,
+            quoted_message: None, trigger: None,
         };
         if let Err(err) = crate::core::commands::ask(&h, &thread, |tx| Msg::Input(wake, tx)).await
         {

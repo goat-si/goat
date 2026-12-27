@@ -491,6 +491,7 @@ fn tell(
     open: &Open,
 ) -> Result<(), String> {
     let event = LogEvent::UserNotified(UserNotified {
+        work: None,
         run_id: None,
         kind: NotifyKind::Result,
         text: open.text.clone(),

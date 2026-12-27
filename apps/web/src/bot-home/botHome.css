@@ -218,7 +218,7 @@
   .bh-row-time { display: none; }
 }
 
-/* Pin / Unpin: always in the accessibility tree and the tab order, shown on hover or keyboard focus. */
+/* Pin / More actions: always in the accessibility tree and the tab order, shown on hover or keyboard focus. */
 .bh-pin-action {
   align-items: center;
   appearance: none;
@@ -241,6 +241,8 @@
 }
 .bh-row .bh-pin-action { right: 10px; top: 6px; }
 .bh-tile .bh-pin-action { height: 20px; left: 0; padding: 0 4px; top: 0; }
+.bh-row .bh-more-action { padding: 0; width: 24px; }
+.bh-tile .bh-more-action { padding: 0; width: 24px; }
 .bh-row:hover .bh-pin-action, .bh-row:focus-within .bh-pin-action,
 .bh-tile:hover .bh-pin-action, .bh-tile:focus-within .bh-pin-action { opacity: 1; }
 .bh-pin-action:focus-visible { opacity: 1; outline: 2px solid var(--goat2-focus-ring, #0169CC); outline-offset: 1px; }

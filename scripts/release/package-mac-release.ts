@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkPreparedCompileCache } from "../../apps/desktop/scripts/prepare-compile-cache.ts";
-import { copyLinkFreeHelperTree, writeLegacyBrowserHelperStandIns, writeLegacyEngineHelperStandIns, writeLegacyForgeHelperStandIns, writeLegacySpeechHelperStandIns } from "./package-platform-release.ts";
+import { copyLinkFreeHelperTree, writeLegacyBrowserHelperStandIns, writeLegacyEngineHelperStandIns, writeLegacyForgeHelperStandIns, writeLegacyNodeStandIns, writeLegacySpeechHelperStandIns } from "./package-platform-release.ts";
 import { findAppleDoubleEntries } from "./verify-mac-signing.ts";
 import {
   GOAT2_APPLE_TEAM_ID,
@@ -26,6 +26,7 @@ import {
   defaultCommandRunner,
   hasHardenedRuntimeFlag,
   isMainModule,
+  legacyNodeStandInRelPath,
   macDmgFileName,
   macZipFileName,
   parseTeamIdentifier,
@@ -76,8 +77,6 @@ export interface BuildCliArchiveOptions {
   readonly version: string;
   readonly channel: ReleaseChannel;
   readonly sha: string;
-  readonly identity?: string;
-  readonly serverRuntimeDir?: string;
   readonly teamId?: string;
   readonly notaryProfile?: string;
   readonly keychain?: string;
@@ -95,7 +94,6 @@ export interface PackageMacReleaseOptions {
   readonly keychain?: string;
   readonly teamId?: string;
   readonly repoRoot?: string;
-  readonly serverRuntimeDir?: string;
   readonly requireNotarization: boolean;
   /** Fail closed before notarization when Contents/Resources/node-compile-cache is absent. */
   readonly requireCompileCache?: boolean;
@@ -410,27 +408,9 @@ export async function buildCliArchive(
     await writeLegacyEngineHelperStandIns(stageDir);
     await writeLegacyForgeHelperStandIns(stageDir);
 
-    if (options.serverRuntimeDir === undefined) {
-      throw new Error("macOS server archive requires --server-runtime-dir (for pinned darwin-arm64 Node).");
-    }
-    const runtimeDir = resolve(options.serverRuntimeDir);
-    await copyLinkFreeHelperTree(join(runtimeDir, "node"), join(stageDir, "node"), runtimeDir, "server runtime node");
-    const stagedNode = join(stageDir, "node", "bin", "node");
-    await assertRegularFile(stagedNode, "node/bin/node");
-    await chmod(stagedNode, 0o755);
-    if (options.identity !== undefined) {
-      const nodeEntitlements = join(repoRoot, "apps", "desktop", "resources", "entitlements.mac.renderer.plist");
-      await assertRegularFile(nodeEntitlements, "entitlements.mac.renderer.plist");
-      const signArgs = [
-        "--force", "--timestamp", "--options", "runtime",
-        "--entitlements", nodeEntitlements,
-        ...(options.keychain ? ["--keychain", options.keychain] : []),
-        "--sign", validateIdentity(options.identity),
-        stagedNode,
-      ];
-      await requireCommand(runner, "codesign", signArgs);
-    }
-    await verifyCodeSignature(stagedNode, teamId, { deep: false, requireRuntime: true }, runner);
+    // The same for hosts that require a bundled Node: a copy of the signed goat2-screen-cell staged above.
+    await writeLegacyNodeStandIns(stageDir, "darwin");
+    await verifyCodeSignature(join(stageDir, legacyNodeStandInRelPath("darwin")), teamId, { deep: false, requireRuntime: true }, runner);
 
     for (const rel of releaseServerArchiveEntries("darwin", "arm64")) {
       const entryPath = join(stageDir, rel);
@@ -578,8 +558,6 @@ export async function packageMacRelease(
         version,
         channel: options.channel,
         sha,
-        identity,
-        ...(options.serverRuntimeDir !== undefined ? { serverRuntimeDir: options.serverRuntimeDir } : {}),
         teamId,
         notaryProfile,
         ...(options.keychain ? { keychain: options.keychain } : {}),
@@ -618,7 +596,6 @@ export function parsePackageArgs(argv: readonly string[]): PackageMacReleaseOpti
   let notaryProfile = DEFAULT_NOTARY_PROFILE;
   let keychain: string | undefined;
   let repoRoot: string | undefined;
-  let serverRuntimeDir: string | undefined;
   let requireNotarization = true;
   let requireCompileCache = false;
 
@@ -647,7 +624,8 @@ export function parsePackageArgs(argv: readonly string[]): PackageMacReleaseOpti
     } else if (arg === "--repo-root") {
       repoRoot = readRequiredArg(argv, ++i, "--repo-root");
     } else if (arg === "--server-runtime-dir") {
-      serverRuntimeDir = readRequiredArg(argv, ++i, "--server-runtime-dir");
+      // goat2-release.yml still passes it. Nothing in the macOS archive comes from there: hc is the signed app's.
+      readRequiredArg(argv, ++i, "--server-runtime-dir");
     } else if (arg === "--require-notarization") {
       requireNotarization = true;
     } else if (arg === "--skip-notarization") {
@@ -676,7 +654,6 @@ export function parsePackageArgs(argv: readonly string[]): PackageMacReleaseOpti
     notaryProfile,
     ...(keychain !== undefined ? { keychain } : {}),
     ...(repoRoot !== undefined ? { repoRoot } : {}),
-    ...(serverRuntimeDir !== undefined ? { serverRuntimeDir } : {}),
     requireNotarization,
     ...(requireCompileCache ? { requireCompileCache: true } : {}),
   };

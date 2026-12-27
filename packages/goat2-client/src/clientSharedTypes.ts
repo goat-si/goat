@@ -168,7 +168,7 @@ export const CARD_PUBLISH_MS = 150;
  * watchers, so a hidden window streaming next to 10,000 cards stays within PRD perf.md's hidden-window budget). */
 export const CARD_PUBLISH_HIDDEN_MS = 250;
 /** Frames of one thread's stream: they change only that thread's view, never the cards. */
-export const THREAD_STREAM_FRAMES: ReadonlySet<string> = new Set(["thread_event", "thread_event_batch", "text_append", "thread_usage", "agent_cursor", "prompt_suggestion"]);
+export const THREAD_STREAM_FRAMES: ReadonlySet<string> = new Set(["thread_event", "thread_event_batch", "text_append", "thread_usage", "agent_cursor", "prompt_suggestion", "thread_live_work"]);
 
 export interface HostSnapshot {
   state: HostState;

@@ -436,9 +436,10 @@ async fn issue4_tier0_blocks_assistant_and_junk_l1_and_prunes_stale_pending_memo
 
     let mem_base = fs::read_to_string(root.join("MEMORY.md")).unwrap();
     let user_base = fs::read_to_string(root.join("USER.md")).unwrap();
+    let fresh_at = (Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
     let stale_mem = PendingL1Approval {
         run_id: "dream-stale-junk".to_owned(),
-        at: "2026-12-12T17:21:00Z".to_owned(),
+        at: fresh_at.clone(),
         path: Some("MEMORY.md".to_owned()),
         base_sha256: goat2_memory::io::sha256_hex(mem_base.as_bytes()),
         proposed_content: format!(
@@ -448,7 +449,7 @@ async fn issue4_tier0_blocks_assistant_and_junk_l1_and_prunes_stale_pending_memo
     };
     let valid_user = PendingL1Approval {
         run_id: "dream-valid-user".to_owned(),
-        at: "2026-12-12T17:21:00Z".to_owned(),
+        at: fresh_at,
         path: Some("USER.md".to_owned()),
         base_sha256: goat2_memory::io::sha256_hex(user_base.as_bytes()),
         proposed_content: format!("{user_base}\n- Prefers dark theme.\n"),
@@ -591,7 +592,7 @@ async fn c_gate_p1_stage4_rejection_on_user_md_preserves_existing_valid_memory_m
     let mem_base = fs::read_to_string(root.join("MEMORY.md")).unwrap();
     let valid_mem = PendingL1Approval {
         run_id: "dream-valid-mem".to_owned(),
-        at: "2026-12-13T09:00:00Z".to_owned(),
+        at: (Utc::now() - chrono::Duration::hours(1)).to_rfc3339(),
         path: Some("MEMORY.md".to_owned()),
         base_sha256: goat2_memory::io::sha256_hex(mem_base.as_bytes()),
         proposed_content: format!("{mem_base}\n- Always run cargo clippy.\n"),
@@ -693,7 +694,7 @@ async fn c_gate_r2_p1_stage3_concurrent_edit_preserves_existing_valid_memory_md_
     let mem_base = fs::read_to_string(root.join("MEMORY.md")).unwrap();
     let valid_mem = PendingL1Approval {
         run_id: "dream-valid-mem-r2".to_owned(),
-        at: "2026-12-13T09:00:00Z".to_owned(),
+        at: (Utc::now() - chrono::Duration::hours(1)).to_rfc3339(),
         path: Some("MEMORY.md".to_owned()),
         base_sha256: goat2_memory::io::sha256_hex(mem_base.as_bytes()),
         proposed_content: format!(
@@ -784,7 +785,7 @@ async fn c_gate_opus_p1_deterministic_dream_preserves_pending_memory_md_that_rem
     let condensed = "# Memory\n\n- Keep CI green.\n";
     let pending_condense = PendingL1Approval {
         run_id: "dream-agentic-condense".to_owned(),
-        at: "2026-12-13T09:00:00Z".to_owned(),
+        at: (Utc::now() - chrono::Duration::hours(1)).to_rfc3339(),
         path: Some("MEMORY.md".to_owned()),
         base_sha256: goat2_memory::io::sha256_hex(base.as_bytes()),
         proposed_content: condensed.to_owned(),

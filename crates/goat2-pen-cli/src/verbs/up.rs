@@ -11,8 +11,9 @@
 //! Without `--foreground` (Phase 4a-1, docs/design/devlog/2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md) it
 //! answers from a running Rust daemon, or starts the node under the OS service ([os_service]: systemd --user, launchd
 //! or the Windows logon task) or, with none (`--no-service`, a scratch home, no service manager), as a detached daemon
-//! (`--spawn-daemon`). Before it writes anything it refuses a Go daemon (never driven) and applies the service opt-in
-//! (`GOAT_PEN_IMPL=rust` to install a service or replace a Go one). `--supervise` is the logon task's action.
+//! (`--spawn-daemon`). That start is [start], which `join` and `login` run too (Go calls RunUp there). Before it writes
+//! anything it refuses a Go daemon (never driven) and a start beside another program's service ([may_start]).
+//! `--supervise` is the logon task's action.
 //!
 //! The daemon runs every node lane (P2-B membership, P2-C relay links, P2-D sessions, P2-E services, P2-F discovery,
 //! P2-G accounts, P2-H phones and browsers, P2-I dashboard and host keys), connected by
@@ -24,6 +25,7 @@
 //! Owner: lane P2-A (runtime + control); the background start is Phase 4a-1's. Ports: `pen/internal/cli/up.go`,
 //! `startconfig.go`, `proc_unix.go`, `proc_windows.go` (the ready descriptor).
 
+use std::io::Write;
 use std::sync::Arc;
 
 use goat2_pen_node::account::{PushRevoker, new_http_push_revoker};
@@ -31,6 +33,7 @@ use goat2_pen_node::dashboard::{DashboardOptions, SshEnv};
 use goat2_pen_node::runtime::direct::DirectRequest;
 use goat2_pen_node::wiring::{NodeLanes, NodeOptions};
 use goat2_pen_node::{Daemon, DaemonError, Options, channel_preflight};
+use goat2_pen_proto::identity::PenIdentity;
 use goat2_pen_proto::mesh::{owner, record};
 use goat2_pen_proto::pq;
 use goat2_pen_proto::tokens::invite::valid_relay_list;
@@ -44,7 +47,7 @@ use serde_json::{Value, json};
 
 use super::Invocation;
 use super::common::{Flags, default_name, env_bool, fail, tag, valid_name};
-use super::os_service::{self as svc, Answer, Guard, Mode, Sys as _};
+use super::os_service::{self as svc, Answer, Mode, Sys as _};
 use super::revoke::{CallError, call, str_of};
 use crate::pq_flag::quote;
 
@@ -119,32 +122,19 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
             Err(e) => fail(e),
         };
     }
-    let sys = svc::System::new();
-    let background = !foreground && !supervise;
-    let no_service = f.get_bool("no-service");
-    // a goat2-pen down or up (Go's or this one's) holding the turn finishes first, and the service start below runs
-    // in this turn
-    let _turn = if background && svc::task_turn_applies(&sys, &home) {
-        match svc::task_turn(&sys, &home, "goat2-pen up", &mut std::io::stderr()) {
-            Ok(t) => Some(t),
-            Err(e) => return fail(e),
-        }
-    } else {
-        None
-    };
-    // In the turn and before anything is written: a Go daemon, or one that does not pass the check, is never driven
-    // or started beside, and a background start follows the service opt-in.
-    if background {
-        match sys.probe(&home) {
-            Answer::Go(e) | Answer::Unverified(e) => return fail(e),
-            Answer::Rust(_) => {}
-            Answer::None => {
-                if let Err(code) = guard(&sys, &home, no_service) {
-                    return code;
-                }
-            }
-        }
+    if !foreground && !supervise {
+        let s = Start {
+            relays: f.get_multi("relay"),
+            name: f.get_str("name"),
+            owner: owner_set.then_some(owner_name),
+            no_service: f.get_bool("no-service"),
+            default_relays,
+            zero_relay,
+            require_pq: inv.require_pq,
+        };
+        return start(&home, &s, &mut std::io::stdout(), &mut std::io::stderr());
     }
+    let sys = svc::System::new();
     // the start this service start serves: the supervisor reads the id goat2-pen up wrote before it checks anything
     let req = if supervise {
         svc::start_request_of(&home)
@@ -152,7 +142,7 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
         std::env::var(env("START_REQUEST")).unwrap_or_default()
     };
     let refused = |e: &dyn std::fmt::Display| {
-        if (foreground || supervise) && as_service {
+        if as_service {
             svc::note_refused(
                 &sys,
                 &home,
@@ -166,64 +156,28 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
             fail(e)
         }
     };
-    if background {
-        // a person starting Pen ends a goat2-pen down, also when Pen then runs without the service
-        if let Err(e) = home.remove(DOWN_MARKER) {
-            return fail(e);
+    // a service manager restarting the daemon after goat2-pen leave must not mint a new node
+    match home.has(LEFT_MARKER) {
+        Ok(true) => {
+            return refused(
+                &"this node left its mesh; run goat2-pen up or goat2-pen join to start again",
+            );
         }
-    } else {
-        // a service manager restarting the daemon after goat2-pen leave must not mint a new node
-        match home.has(LEFT_MARKER) {
-            Ok(true) => {
-                return refused(
-                    &"this node left its mesh; run goat2-pen up or goat2-pen join to start again",
-                );
-            }
-            Ok(false) => {}
-            Err(e) => return fail(e),
-        }
-    }
-    // a person's up starts the node again: the left marker goes in the identity's state-lock hold
-    let id = match home.ensure_identity_clearing(if background { LEFT_MARKER } else { "" }) {
-        Ok((id, _)) => id,
+        Ok(false) => {}
         Err(e) => return fail(e),
-    };
-    let cfg = match start_config(
+    }
+    let (id, _) = match prepare(
         &home,
         &f.get_multi("relay"),
         &f.get_str("name"),
         default_relays,
+        owner_set.then_some(owner_name.as_str()),
+        "",
     ) {
-        Ok(c) => c,
-        Err(e) => return fail(e),
+        Ok(ready) => ready,
+        Err(NotReady::Config(e)) => return refused(&e),
+        Err(NotReady::Failed(e)) => return fail(e),
     };
-    if let Err(e) = goat2_pen_node::runtime::check_config(&cfg) {
-        return refused(&e);
-    }
-    let now = chrono::Utc::now().timestamp_millis();
-    match MeshFile::load(&home) {
-        Ok(Some(_)) if owner_set => {
-            return fail("--owner can only be used when initializing a new mesh");
-        }
-        Ok(Some(_)) => {}
-        Ok(None) => {
-            let founded = if owner_set {
-                MeshFile::found_with_owner(&home, &id, &cfg.name, &owner_name, "", "", now)
-            } else {
-                MeshFile::found(&home, record::EPOCH_SHARED, &id, &cfg.name, now)
-            };
-            if let Err(e) = founded {
-                return fail(e);
-            }
-        }
-        Err(e) => return fail(e),
-    }
-    // a running daemon keeps the policy it started with: refuse before the marker changes the next start
-    if inv.require_pq && background && matches!(sys.probe(&home), Answer::Rust(_)) {
-        return fail(
-            "--require-pq does not change a node that is already running; goat2-pen down, then goat2-pen --require-pq up",
-        );
-    }
     if inv.require_pq
         && let Err(e) = home.save_pq_require()
     {
@@ -234,9 +188,6 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
             eprintln!("{}", pq::REQUIRE_NOTE);
         }
         return svc::run_supervised(&home, &mut std::io::stderr(), &req, inv.require_pq);
-    }
-    if background {
-        return up_background(&sys, &home, &cfg, no_service, zero_relay, inv.require_pq);
     }
     let pq_env = std::env::var_os(pq::env_name(ch)).map(|v| v.to_string_lossy().into_owned());
     let marker = home.read_bytes(pq::MARKER_FILE).ok().flatten();
@@ -277,74 +228,180 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
     run_foreground(opts, node)
 }
 
-/// The service opt-in for a background start (os_service::up_guard): Err is the exit code, the reason printed.
-fn guard(sys: &svc::System, home: &Home, no_service: bool) -> Result<Mode, i32> {
-    let ch = home.channel();
-    let mode = svc::service_mode(sys, ch, no_service);
-    let installed = svc::installed(sys, ch, home.dir());
-    match svc::up_guard(mode, installed.as_ref(), svc::opted_in(sys)) {
-        Guard::Proceed => Ok(mode),
-        Guard::Refuse(code, why) => {
-            eprintln!("pen: {why}");
-            Err(code)
+/// What a background start takes from its verb (Go's RunUp arguments).
+#[derive(Debug, Clone, Default)]
+pub(super) struct Start {
+    pub relays: Vec<String>,
+    pub name: String,
+    /// `--owner`, when it was given.
+    pub owner: Option<String>,
+    pub no_service: bool,
+    pub default_relays: bool,
+    pub zero_relay: bool,
+    pub require_pq: bool,
+}
+
+impl Start {
+    /// The start `join` and `login` run once the node is in a mesh: `up` with at most `--no-service`, so its other settings
+    /// are the channel's variables and the home's own files.
+    pub(super) fn after(inv: &Invocation<'_>, home: &Home, no_service: bool) -> Start {
+        Start {
+            no_service,
+            default_relays: env_bool(false, &[format!("{}DEFAULT_RELAYS", inv.channel.prefix())]),
+            zero_relay: !started_by_service(inv) || service_zero_relay(home, true),
+            require_pq: inv.require_pq,
+            ..Start::default()
         }
     }
 }
 
-/// The end of a background `up`: a running Rust daemon gets the name and relays and its status is printed; otherwise the
-/// node starts under the service (or detached) and its status is printed once it answers.
-fn up_background(
-    sys: &svc::System,
+/// Whether a background start may go on, asked before anything is written: a Go daemon, or one that does not pass the
+/// check, is never driven or started beside, and neither is another program's service (os_service::up_guard).
+pub(super) fn may_start(home: &Home, no_service: bool) -> Result<(), String> {
+    may_start_on(&svc::System::new(), home, no_service)
+}
+
+fn may_start_on(sys: &svc::System, home: &Home, no_service: bool) -> Result<(), String> {
+    match sys.probe(home) {
+        Answer::Go(e) | Answer::Unverified(e) => Err(e),
+        Answer::Rust(_) => Ok(()),
+        Answer::None => guard(sys, home, no_service).map(drop),
+    }
+}
+
+/// The service mode of a start on this machine, or why the start is refused.
+fn guard(sys: &svc::System, home: &Home, no_service: bool) -> Result<Mode, String> {
+    let ch = home.channel();
+    let mode = svc::service_mode(sys, ch, no_service);
+    svc::up_guard(mode, svc::installed(sys, ch, home.dir()).as_ref())?;
+    Ok(mode)
+}
+
+/// `up` without `--foreground`: the exit code, the node's status on `out` and everything else on `err`.
+pub(super) fn start(home: &Home, s: &Start, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    match try_start(home, s, out, err) {
+        Ok(()) => 0,
+        Err(e) => {
+            let _ = writeln!(err, "pen: {e}");
+            1
+        }
+    }
+}
+
+fn try_start(
     home: &Home,
-    cfg: &Config,
-    no_service: bool,
-    zero_relay: bool,
-    pq_require: bool,
-) -> i32 {
+    s: &Start,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<(), String> {
+    let sys = svc::System::new();
+    // a goat2-pen down or up (Go's or this one's) holding the turn finishes first, and the service start below runs
+    // in this turn
+    let _turn = if svc::task_turn_applies(&sys, home) {
+        Some(svc::task_turn(&sys, home, "goat2-pen up", err)?)
+    } else {
+        None
+    };
+    may_start_on(&sys, home, s.no_service)?;
+    // a person starting Pen ends a goat2-pen down, also when Pen then runs without the service
+    home.remove(DOWN_MARKER).map_err(|e| e.to_string())?;
+    // and starts a node that left again: the left marker goes in the identity's state-lock hold
+    let (_, cfg) = prepare(
+        home,
+        &s.relays,
+        &s.name,
+        s.default_relays,
+        s.owner.as_deref(),
+        LEFT_MARKER,
+    )
+    .map_err(|e| match e {
+        NotReady::Config(e) | NotReady::Failed(e) => e,
+    })?;
+    if s.require_pq {
+        // a running daemon keeps the policy it started with: refuse before the marker changes the next start
+        if matches!(sys.probe(home), Answer::Rust(_)) {
+            return Err("--require-pq does not change a node that is already running; goat2-pen down, then goat2-pen --require-pq up".into());
+        }
+        home.save_pq_require().map_err(|e| e.to_string())?;
+    }
     // only a node with nothing on its socket is started; any other failure (a Go daemon, a check that failed) is
     // reported, never started beside
     match call(home, &json!({"op": "status"}), Some(svc::PROBE_TIMEOUT)) {
         Err(CallError::NotRunning) => {}
-        Err(e) => return fail(e.text()),
-        Ok(s) => return answer_running(home, cfg, s),
+        Err(e) => return Err(e.text()),
+        Ok(status) => {
+            answer_running(home, &cfg, status, out);
+            return Ok(());
+        }
     }
-    // the opt-in is decided again for the start itself (in the turn, after the last look at the socket)
-    let mode = match guard(sys, home, no_service) {
-        Ok(m) => m,
-        Err(code) => return code,
-    };
-    let started = if mode == Mode::None {
-        svc::start_detached(home, zero_relay, pq_require)
+    // asked again for the start itself (in the turn, after the last look at the socket)
+    let mode = guard(&sys, home, s.no_service)?;
+    if mode == Mode::None {
+        svc::start_detached(home, s.zero_relay, s.require_pq)?;
     } else {
-        home.write_atomic(
-            "zero-relay-anonymous",
-            zero_relay.to_string().as_bytes(),
-            0o600,
-        )
-        .map_err(|e| e.to_string())
-        .and_then(|()| svc::start_service(sys, home, mode))
-    };
-    if let Err(e) = started {
-        return fail(e);
+        let zero_relay = s.zero_relay.to_string();
+        home.write_atomic("zero-relay-anonymous", zero_relay.as_bytes(), 0o600)
+            .map_err(|e| e.to_string())?;
+        svc::start_service(&sys, home, mode)?;
     }
-    let s = match call(home, &json!({"op": "status"}), Some(svc::PROBE_TIMEOUT)) {
-        Ok(s) => s,
-        Err(e) => return fail(e.text()),
-    };
-    print_status(&s);
-    // stderr: join and login discard up's stdout
-    if let Some(note) = svc::start_note(sys, mode, svc::opted_out(sys, home.channel(), no_service))
-    {
-        eprintln!("{note}");
+    let status =
+        call(home, &json!({"op": "status"}), Some(svc::PROBE_TIMEOUT)).map_err(|e| e.text())?;
+    print_status(&status, out);
+    let opted_out = svc::opted_out(&sys, home.channel(), s.no_service);
+    if let Some(note) = svc::start_note(&sys, mode, opted_out) {
+        let _ = writeln!(err, "{note}");
     }
-    if pq_require {
-        eprintln!("{}", pq::REQUIRE_NOTE);
+    if s.require_pq {
+        let _ = writeln!(err, "{}", pq::REQUIRE_NOTE);
     }
-    0
+    Ok(())
+}
+
+/// Why a node could not be made ready to run.
+enum NotReady {
+    /// config.json does not let it start; a service start records this instead of failing.
+    Config(String),
+    Failed(String),
+}
+
+/// The node as a start needs it: its identity (made on the first start, `marker` removed in the same hold of the state
+/// lock), config.json with this start's relays and name, and a mesh of its own when it has none.
+fn prepare(
+    home: &Home,
+    relays: &[String],
+    name: &str,
+    default_relays: bool,
+    owner: Option<&str>,
+    marker: &str,
+) -> Result<(PenIdentity, Config), NotReady> {
+    let failed = |e: &dyn std::fmt::Display| NotReady::Failed(e.to_string());
+    let (id, _) = home
+        .ensure_identity_clearing(marker)
+        .map_err(|e| failed(&e))?;
+    let cfg = start_config(home, relays, name, default_relays).map_err(|e| failed(&e))?;
+    goat2_pen_node::runtime::check_config(&cfg).map_err(|e| NotReady::Config(e.to_string()))?;
+    let now = chrono::Utc::now().timestamp_millis();
+    match (MeshFile::load(home).map_err(|e| failed(&e))?, owner) {
+        (Some(_), Some(_)) => {
+            return Err(failed(
+                &"--owner can only be used when initializing a new mesh",
+            ));
+        }
+        (Some(_), None) => {}
+        (None, Some(owner)) => {
+            MeshFile::found_with_owner(home, &id, &cfg.name, owner, "", "", now)
+                .map_err(|e| failed(&e))?;
+        }
+        (None, None) => {
+            MeshFile::found(home, record::EPOCH_SHARED, &id, &cfg.name, now)
+                .map_err(|e| failed(&e))?;
+        }
+    }
+    Ok((id, cfg))
 }
 
 /// A running Rust daemon gets this start's name and relays, and its status is printed (Go's `up` on a running node).
-fn answer_running(home: &Home, cfg: &Config, mut s: Value) -> i32 {
+fn answer_running(home: &Home, cfg: &Config, mut s: Value, out: &mut dyn Write) {
     if str_of(&s, "name") != cfg.name {
         let reply = call(
             home,
@@ -357,26 +414,28 @@ fn answer_running(home: &Home, cfg: &Config, mut s: Value) -> i32 {
         let reply = call(home, &json!({"op": "reconnect"}), Some(OP_TIMEOUT));
         merge(&mut s, reply.ok());
     }
-    print_status(&s);
-    0
+    print_status(&s, out);
 }
 
 /// `printStatus`.
-fn print_status(s: &Value) {
-    println!(
+fn print_status(s: &Value, out: &mut dyn Write) {
+    let _ = writeln!(
+        out,
         "node         {} ({})",
         str_of(s, "nodeId"),
         str_of(s, "name")
     );
-    println!("fingerprint  {}", str_of(s, "fingerprint"));
+    let _ = writeln!(out, "fingerprint  {}", str_of(s, "fingerprint"));
     for r in s["relays"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
-        println!(
+        let _ = writeln!(
+            out,
             "relay        {} (uplink {})",
             str_of(r, "url"),
             str_of(r, "uplink")
         );
     }
-    println!(
+    let _ = writeln!(
+        out,
         "mesh         {}, {} member(s)",
         str_of(s, "meshId"),
         s["members"].as_i64().unwrap_or(0)
@@ -391,7 +450,7 @@ fn merge(s: &mut Value, reply: Option<Value>) {
 }
 
 /// `sameRelays`: the daemon's configured relays (no `source`) are `want`, in order.
-fn same_relays(states: &Value, want: &[String]) -> bool {
+pub(super) fn same_relays(states: &Value, want: &[String]) -> bool {
     let urls: Vec<&str> = states
         .as_array()
         .map(Vec::as_slice)
@@ -602,8 +661,10 @@ fn service_zero_relay(home: &Home, fallback: bool) -> bool {
     }
 }
 
-/// `startConfig`: `--relay` (when given) and `--name` applied to config.json in one change under the state lock.
-fn start_config(
+/// Go's `startConfig` (`cli/startconfig.go`): `--relay` (when given) and `--name` applied to config.json in one change under the
+/// state lock; with `default_relays`, a config with no relay gets this build's channel list unless every relay was removed
+/// on purpose (`relays_off`).
+pub(super) fn start_config(
     home: &Home,
     relays: &[String],
     name: &str,

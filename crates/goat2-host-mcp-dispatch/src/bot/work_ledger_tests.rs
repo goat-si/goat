@@ -956,6 +956,7 @@ async fn persisted_live_events_ring_but_replay_does_not() {
     );
     let notify = |kind| {
         LogEvent::UserNotified(goat2_contracts::UserNotified {
+            work: None,
             run_id: None,
             kind,
             text: "test".into(),
@@ -1674,6 +1675,7 @@ async fn child_report(
         client_request_id: key,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     };
     crate::core::commands::ask(host, launcher, |tx| {
         crate::core::actor::Msg::Wake(input, tx)
@@ -1968,6 +1970,7 @@ fn filler(host: &Host, thread: &ThreadId, n: usize) {
     let lines = (0..n)
         .map(|i| {
             LogEvent::UserNotified(goat2_contracts::UserNotified {
+                work: None,
                 stall: None,
                 run_id: None,
                 kind: goat2_contracts::NotifyKind::Ack,
@@ -3031,6 +3034,7 @@ async fn a_lane_is_freed_only_once_the_workers_task_can_no_longer_arrive() {
         client_request_id: format!("mcp:{}:start", slow.id),
         model_override: None,
         quoted_message: None,
+        trigger: None,
     };
     assert!(host.send(&slow.id, crate::core::actor::Msg::Input(task, tx)));
     drop(hold);

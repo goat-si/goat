@@ -105,7 +105,13 @@ data class InlineApprovalPayload(
     val requestKind: String = "permission",
     val reason: String? = null,
     val allowsSessionApproval: Boolean = true,
-)
+    /** The item of the turn that asks. */
+    val itemId: String? = null,
+    /** Only the item is here. [approvalId] is then an id of the engine, which the computer takes no answer for. */
+    val isItemOnly: Boolean = false,
+) {
+    val isOpen: Boolean get() = decisionState == InlineDecisionState.PENDING && !isItemOnly
+}
 
 data class WorkStallNoticePayload(
     val threadId: String,
@@ -315,6 +321,9 @@ data class ThreadNotifiedWork(
     val taskId: String? = null,
 )
 
+/** A finished tool call whose result names an artifact, as the computer logged it. It may have only read the artifact. */
+data class ArtifactToolCall(val toolName: String, val inputJson: String, val outputJson: String)
+
 data class ThreadFeedItem(
     val id: String,
     val kind: ThreadMessageKind,
@@ -332,6 +341,7 @@ data class ThreadFeedItem(
     val createdAtEpochMs: Long? = null,
     val isReasoning: Boolean = false,
     val artifacts: List<TurnArtifactTarget> = emptyList(),
+    val artifactCall: ArtifactToolCall? = null,
     val hasInlineApp: Boolean = false,
     val revision: String? = null,
     val phase: ThreadFeedAnswerPhase? = null,

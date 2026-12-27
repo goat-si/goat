@@ -28,7 +28,19 @@ fn in_own_home(name: &str, test: impl FnOnce(&Person)) {
     let home = std::fs::canonicalize(dir.path()).unwrap();
     let mut again = std::process::Command::new(std::env::current_exe().unwrap());
     goat2_engine_api::process::scrub_host_runtime_env(&mut again);
-    for name in ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "USERPROFILE"] {
+    for name in [
+        "CODEX_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "USERPROFILE",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+        "OPENCODE_CONFIG",
+        "OPENCODE_CONFIG_DIR",
+        "OPENCODE_CONFIG_CONTENT",
+        "OPENCODE_TUI_CONFIG",
+    ] {
         again.env_remove(name);
     }
     let output = again
@@ -537,7 +549,7 @@ fn a_driver_that_does_not_say_what_it_reads_is_refused() {
             );
             let chosen = person.chosen();
             for driver in built_in_drivers().into_iter().chain(["pi-2"]) {
-                let says = matches!(driver, "codex" | "claudeAgent");
+                let says = matches!(driver, "codex" | "claudeAgent" | "opencode");
                 let refused = refusals(&chosen, driver);
                 let is_refused = refused.iter().any(|text| text.contains(FILES_UNKNOWN));
                 assert_eq!(is_refused, !says, "{driver}: {refused:?}");
@@ -693,6 +705,50 @@ fn a_script_of_claudes_settings_is_kept_also_while_it_is_missing() {
                 assert_eq!(sources(&chosen.settings, &script).len(), 1, "{script:?}");
                 assert!(sources(&chosen.homes, &script).is_empty(), "{script:?}");
             }
+        },
+    );
+}
+
+/// OpenCode runs without the fence, so agents may change neither its folders nor what its settings run.
+#[test]
+fn an_opencode_account_brings_its_folders_and_the_scripts_of_its_settings() {
+    in_own_home(
+        "an_opencode_account_brings_its_folders_and_the_scripts_of_its_settings",
+        |person| {
+            let script = person.home.join("bin/server.js");
+            let config = person.home.join(".config/opencode");
+            let settings = |command: serde_json::Value| {
+                let settings = json!({"mcp": {"a": {"type": "local", "command": command}}});
+                write(&config.join("opencode.json"), &settings.to_string());
+            };
+            let external = json!({"serverUrl": "http://127.0.0.1:4096"});
+            person.accounts(
+                json!([account("opencode-2", "opencode", external, &[])]),
+                json!({}),
+            );
+            settings(json!(["node", script, "--api-key", "/canary+key/x"]));
+            let chosen = person.chosen();
+            assert_eq!(refusals(&chosen, "opencode"), [""; 0]);
+            for folder in [
+                config.clone(),
+                person.home.join(".local/share/opencode"),
+                person.home.join(".opencode"),
+            ] {
+                let found = sources(&chosen.homes, &folder);
+                assert!(
+                    matches!(&found[..], [one] if one.contains("OpenCode")),
+                    "{folder:?} {found:?}"
+                );
+            }
+            assert_eq!(sources(&chosen.settings, &script).len(), 1);
+            assert!(!format!("{chosen:?}").contains("canary"));
+            // Nobody knows what a server that somebody else started reads.
+            let text = refusals(&chosen, "opencode-2").join("\n");
+            assert!(text.contains("started by somebody else"), "{text}");
+            // Settings that cannot be read as a whole refuse the account.
+            settings(json!(["{env:NOT_SET"]));
+            write(&config.join("opencode.jsonc"), "{damaged");
+            assert!(!refusals(&person.chosen(), "opencode").is_empty());
         },
     );
 }

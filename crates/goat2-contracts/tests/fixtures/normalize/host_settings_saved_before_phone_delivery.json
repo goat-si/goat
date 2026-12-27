@@ -82,6 +82,7 @@
       "defaultExecutionMachine": "last",
       "enableAgentBrowserAccess": true,
       "blockedBrowserHosts": [],
+      "browserCaptureRedaction": "skip-localhost",
       "showAgentCursor": true,
       "cursorNameLabel": "minimal",
       "cursorWindowBorder": true,
@@ -89,7 +90,7 @@
       "memorySyncEnabled": true,
       "memoryEpisodicRetention": "90d",
       "memoryDreamEnabled": true,
-      "memoryDreamRequireL1Approval": true,
+      "memoryDreamRequireL1Approval": false,
       "memoryDreamModel": {
         "mode": "auto"
       },

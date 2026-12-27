@@ -2537,6 +2537,7 @@ async fn an_end_of_turn_settle_waits_for_an_engine_continuation_and_not_after_it
             EngineEvent::ContinuationRequested {
                 key: format!("{key}-c"),
                 text: "background work finished".into(),
+                trigger: None,
             },
         );
         eventually("continuation queued", || {
@@ -2862,6 +2863,7 @@ async fn settled_then_snoozed_wakes_active_pin_clears_wake_and_expired_mark_read
         .append(
             &id_race,
             vec![LogEvent::UserNotified(goat2_contracts::UserNotified {
+                work: None,
                 stall: None,
                 run_id: None,
                 kind: goat2_contracts::NotifyKind::Result,

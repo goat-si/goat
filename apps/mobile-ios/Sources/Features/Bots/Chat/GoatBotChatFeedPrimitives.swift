@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Feed day-stamp, time caption, and artifact chip primitives extracted from
+/// Feed day-stamp and time caption primitives extracted from
 /// `GoatBotChatFeedViews.swift` so every Chat source stays under the 600-line design-gate cap.
 struct GoatBotDayStampView: View {
     @Environment(\.goatPalette) private var palette
@@ -42,35 +42,6 @@ struct GoatBotTimeCaption: View {
             .font(.caption)
             .foregroundStyle(palette.foregroundMuted.color)
             .accessibilityLabel(BotL10n.sentAt(formatted, copyLocale))
-    }
-}
-
-/// RN TurnArtifactChip: the artifact's title in a hairline card; tap opens the viewer at that version.
-struct GoatBotArtifactRowView: View {
-    @Environment(\.goatPalette) private var palette
-    @Environment(\.locale) private var locale
-    let artifact: GoatBotArtifactRef
-    let onOpen: () -> Void
-
-    private var copyLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
-
-    var body: some View {
-        Button(action: onOpen) {
-            Text(artifact.title)
-                .font(.callout)
-                .foregroundStyle(palette.foreground.color)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                .background(palette.card.color)
-                .clipShape(RoundedRectangle(cornerRadius: GoatBotFullMetrics.artifactRadius, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: GoatBotFullMetrics.artifactRadius, style: .continuous)
-                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                )
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(BotL10n.openItem(artifact.title, copyLocale))
     }
 }
 

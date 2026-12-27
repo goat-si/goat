@@ -209,9 +209,13 @@ pub fn command_options(p: &CommandApprovalParams) -> Option<Vec<ApprovalOption>>
         warning: None,
     };
     if let Some(available) = p.available_decisions.as_deref() {
+        let always = allowing_rule(available);
         let mut out = Vec::new();
         for decision in available {
             let opt = match decision {
+                rule if always == Some(rule) => {
+                    Some(make(ApprovalDecision::AcceptAlways, &rule_label(rule)))
+                }
                 CommandDecision::Accept => Some(make(ApprovalDecision::Accept, "Allow")),
                 CommandDecision::AcceptForSession if allow_session => Some(make(
                     ApprovalDecision::AcceptForSession,
@@ -239,6 +243,50 @@ pub fn command_options(p: &CommandApprovalParams) -> Option<Vec<ApprovalOption>>
         ]);
     }
     None
+}
+
+/// The rule "always allow" stands for: the first one Codex proposes that allows something. A
+/// network rule can also deny, which is never an "always allow".
+fn allowing_rule(available: &[CommandDecision]) -> Option<&CommandDecision> {
+    available.iter().find(|decision| match decision {
+        CommandDecision::AcceptWithExecpolicyAmendment {
+            execpolicy_amendment,
+        } => !execpolicy_amendment.is_empty(),
+        CommandDecision::ApplyNetworkPolicyAmendment {
+            network_policy_amendment,
+        } => network_policy_amendment.action == "allow",
+        _ => false,
+    })
+}
+
+/// What an "always allow" answer covers, in one short line.
+fn rule_label(rule: &CommandDecision) -> String {
+    const MAX_CHARS: usize = 80;
+    let what = match rule {
+        CommandDecision::AcceptWithExecpolicyAmendment {
+            execpolicy_amendment,
+        } => execpolicy_amendment.join(" "),
+        CommandDecision::ApplyNetworkPolicyAmendment {
+            network_policy_amendment,
+        } => network_policy_amendment.host.clone(),
+        _ => String::new(),
+    };
+    let what = goat2_secret_redaction::redact_text(&what);
+    let mut what = what
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(char::is_control, "");
+    if what.chars().count() > MAX_CHARS {
+        what = what.chars().take(MAX_CHARS - 1).collect();
+        what.push('…');
+    }
+    match rule {
+        CommandDecision::ApplyNetworkPolicyAmendment { .. } => {
+            format!("Always allow network access to {what}")
+        }
+        _ => format!("Always allow commands that start with {what}"),
+    }
 }
 
 /// Codex's MCP tool approval question id prefix (codex-rs `core/src/mcp_tool_call.rs`
@@ -361,6 +409,11 @@ pub fn command_decision_for(
     allow_session: bool,
     available_decisions: Option<&[CommandDecision]>,
 ) -> Result<CommandDecision, AnswerError> {
+    if o == RequestOutcome::AcceptAlways
+        && let Some(rule) = available_decisions.and_then(allowing_rule)
+    {
+        return Ok(rule.clone());
+    }
     let decision = command_decision(o)?;
     if decision == CommandDecision::AcceptForSession && !allow_session {
         return Err(AnswerError::Mismatch(
@@ -399,7 +452,9 @@ pub fn records_session_allowance(o: RequestOutcome) -> bool {
 pub fn permissions_response(o: RequestOutcome, p: &Value) -> Result<Value, AnswerError> {
     Ok(match valid(o)? {
         RequestOutcome::Accept => json!({"permissions":p,"scope":"turn"}),
-        RequestOutcome::AcceptForSession => json!({"permissions":p,"scope":"session"}),
+        RequestOutcome::AcceptForSession | RequestOutcome::AcceptAlways => {
+            json!({"permissions":p,"scope":"session"})
+        }
         _ => json!({"permissions":{},"scope":"turn"}),
     })
 }
@@ -439,7 +494,9 @@ pub fn user_input_answers(answers: &Map<String, Value>, ids: &[(String, String)]
     json!({"answers":out})
 }
 
+mod answered_secrets;
 pub mod elicitation;
+pub(crate) use answered_secrets::AnsweredSecrets;
 
 pub struct WaitingCtx<'a> {
     pub thread_id: &'a ThreadId,
@@ -570,7 +627,10 @@ pub fn user_input_item(
                     })
                     .collect(),
                 multi_select: None,
-                allow_custom_answer: None,
+                // Without choices the text field is the only way to answer.
+                allow_custom_answer: Some(
+                    q.is_other || q.options.as_ref().is_none_or(Vec::is_empty),
+                ),
                 initial_answer: None,
                 required: None,
             }
@@ -657,6 +717,7 @@ mod strict_mcp_approval_tests {
             header: header.to_owned(),
             question: question.to_owned(),
             is_other: false,
+            is_secret: false,
             options: Some(vec![
                 UserInputOption {
                     label: MCP_TOOL_APPROVAL_ACCEPT.to_owned(),
@@ -764,6 +825,7 @@ mod bot_api_confinement_decline_tests {
                 question: "May I run it?".into(),
                 options: None,
                 is_other: false,
+                is_secret: false,
             }],
         })
     }

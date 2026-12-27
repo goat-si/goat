@@ -7,7 +7,7 @@
 //! test [tests::the_required_entries_match_both_installers] keeps the Rust copy equal to both
 //! installers, so a piece cannot go missing in one place only.
 //!
-//! goat2-host finds every piece beside itself (the helpers under the bundled Node, the MCP bridge,
+//! goat2-host finds every piece beside itself (the MCP bridge,
 //! screen cells, hc, the Pen 2 node goat2-pen), so the whole archive folder becomes the version
 //! folder, as the installers do.
 
@@ -22,7 +22,9 @@ pub const CLI_BINARIES: [&str; 4] = [
     "goat2-screen-cell",
 ];
 /// `GOAT2_SERVER_HELPERS` (release-types.ts) is empty: the forge helper (Step 6B) and the engine helper
-/// (EH-2) are retired, and new archives carry only their inert stand-ins for older updaters.
+/// (EH-2) are retired, and new archives carry only their inert stand-ins for older updaters. So is the Node
+/// runtime they ran on: a copy of goat2-screen-cell sits at its path (legacyNodeEntries, server-archive-layout.ts)
+/// for updaters that still require and run it. This one does neither.
 /// `GOAT2_PEN_BINARY` (release-types.ts): the release-channel Pen 2 node every server archive
 /// ships beside goat2-host (`.exe` on Windows).
 pub const PEN_BINARY: &str = "goat2-pen";
@@ -76,15 +78,6 @@ pub fn required_entries(os: &str, arch: &str) -> Option<Vec<String>> {
         ]
         .map(str::to_owned),
     );
-    entries.push(
-        if windows {
-            "node/node.exe"
-        } else {
-            "node/bin/node"
-        }
-        .to_owned(),
-    );
-    entries.push("node/LICENSE".to_owned());
     match target {
         "windows" => {
             entries.extend(
@@ -359,8 +352,6 @@ mod tests {
             "NOTICE",
             "runtime-manifest.json",
             "release-public-key.pem",
-            "node/bin/node",
-            "node/LICENSE",
             "hc",
             "herdr-core/LICENSE",
             "herdr-core/THIRD-PARTY-NOTICES",
@@ -385,8 +376,6 @@ mod tests {
             "NOTICE",
             "runtime-manifest.json",
             "release-public-key.pem",
-            "node/node.exe",
-            "node/LICENSE",
             "hc.exe",
             "conpty/conpty.dll",
             "conpty/x64/OpenConsole.exe",
@@ -417,8 +406,6 @@ mod tests {
             "NOTICE",
             "runtime-manifest.json",
             "release-public-key.pem",
-            "node/bin/node",
-            "node/LICENSE",
             "hc",
             "herdr-core/LICENSE",
             "herdr-core/THIRD-PARTY-NOTICES",

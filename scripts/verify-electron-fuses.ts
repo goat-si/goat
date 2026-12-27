@@ -390,7 +390,7 @@ export interface AsarIntegrityEntry {
 /** Reads Info.plist ElectronAsarIntegrity[archiveKey] from an already parsed Info.plist. */
 /**
  * The Node helpers a packaged app may carry in its resources folder, and whether the app starts each one on the Node
- * it ships beside them (<resources>/node/bin/node, Windows node\node.exe; goat2-engine-api process::bundled_node)
+ * it ships beside them (<resources>/node/bin/node, Windows node\node.exe)
  * instead of on its own binary as Node. A helper that moves to the shipped Node flips its flag; a helper that is
  * removed from the app drops out of the bundle and so out of the check. Empty since the forge helper (Step 6B) and the
  * engine helper (Node Exit EH-2) were retired; a future helper adds itself here.

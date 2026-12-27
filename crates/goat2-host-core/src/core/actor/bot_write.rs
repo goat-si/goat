@@ -763,6 +763,7 @@ mod tests {
             starts_run: false,
             model_override: None,
             quoted_message: None,
+            trigger: None,
         };
         host.append(&thread, vec![LogEvent::InputAccepted(input)])
             .unwrap();

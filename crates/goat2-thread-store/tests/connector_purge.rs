@@ -408,6 +408,68 @@ fn only_what_a_person_wrote_survives_from_the_start_on() {
     assert_eq!(store.card(&t).unwrap().unwrap().title, "my own title");
 }
 
+/// A workflow repeats what its agents read, and a continuation names the workflow that woke it.
+#[test]
+fn a_purge_removes_workflows_and_what_triggered_a_continuation() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open_small(dir.path());
+    let t = tid("t");
+    store
+        .create_thread(Some(t.clone()), created("first title", "/w"))
+        .unwrap();
+    let LogEvent::InputAccepted(mut wake) = input("wake", "The agent continued.") else {
+        unreachable!("input() builds input.accepted")
+    };
+    wake.from = InputSource::System;
+    let trigger = json!({"taskId": "wf", "workflowName": CANARY, "status": "completed"});
+    wake.trigger = Some(serde_json::from_value(trigger).unwrap());
+    let workflow = json!({"taskId": "wf", "workflowName": CANARY, "status": "failed",
+        "phases": [{"index": 0, "title": CANARY}],
+        "agents": [{"index": 0, "label": CANARY, "state": "failed", "error": CANARY}],
+        "lastToolSummary": CANARY, "scriptPath": format!("/w/{CANARY}.js")});
+    let subagent = json!({"type": "subagent", "subagentId": "wf", "origin": "provider_native",
+        "driver": "claudeAgent", "providerInstanceId": "claudeAgent", "childThreadId": null,
+        "prompt": CANARY, "result": CANARY, "workflow": workflow});
+    let events = vec![
+        input("person", "my own words"),
+        started("r1", &["person"]),
+        accepted("r1"),
+        item("r1", "wf-item", subagent),
+        finished("r1", RunOutcome::Completed),
+        LogEvent::InputAccepted(wake),
+    ];
+    store.append(&t, events).unwrap();
+    assert_ne!(files_with_canary(dir.path()), Vec::<String>::new());
+    let purge = purge_of(&store, Some(2));
+    store.purge_connector_data(&t, &purge, &[]).unwrap();
+    store.scrub_card_index().unwrap();
+    assert_eq!(files_with_canary(dir.path()), Vec::<String>::new());
+
+    let (mut items, mut wakes) = (0, 0);
+    for line in store.read_after(&t, 0).unwrap() {
+        match line.event {
+            LogEvent::ItemCompleted(done) => {
+                assert!(matches!(
+                    done.item.body,
+                    TurnItemBody::Subagent { workflow: None, .. }
+                ));
+                items += 1;
+            }
+            LogEvent::InputAccepted(input) if input.from == InputSource::System => {
+                assert_eq!(input.trigger, None);
+                wakes += 1;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        (items, wakes),
+        (1, 1),
+        "both lines stay, without their content"
+    );
+    assert!(log_text(dir.path(), "t").contains("my own words"));
+}
+
 /// Lines past the confirmed cutoff keep their content, and no line names a deleted engine session.
 #[test]
 fn the_cutoff_bounds_the_purge_and_deleted_sessions_are_never_resumed() {

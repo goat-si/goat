@@ -518,7 +518,7 @@ describe("background work kinds from older or newer servers", () => {
       pendingBackgroundTasks: [
         { taskId: "bg-1", description: "Background sleep", taskType: "local_bash" },
         { taskId: "bg-2" },
-        { taskId: "bg-3", description: "Nightly", kind: "workflow", schedule: "0 3 * * *" },
+        { taskId: "bg-3", description: "Nightly", kind: "future-kind", schedule: "0 3 * * *" },
         { taskId: "bg-4", description: "npm test", kind: "command" },
         { taskId: "bg-5", kind: "subagent", childThreadId: "thread-child" },
         { taskId: "bg-6", kind: "subagent", providerInstanceId: "claudeAgent" },

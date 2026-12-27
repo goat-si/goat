@@ -49,6 +49,10 @@ pub fn valid_service_name(s: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
 }
 
+/// The service streams a relay carries as control (contract "Relay metering"): GOAT 2's own link and its Raft group. A
+/// host serves these names, and a Pen node dials them as control sessions, so they are never charged as metered bytes.
+pub const CONTROL_SERVICES: &[&str] = &["goat2", "goat2-raft"];
+
 /// Encodes delivery line one, `pen/internal/daemon/services.go:366-367`.
 pub fn service_challenge_line(nonce: &[u8; 32]) -> String {
     format!("PENSVC/1 {}\n", URL_SAFE_NO_PAD.encode(nonce))

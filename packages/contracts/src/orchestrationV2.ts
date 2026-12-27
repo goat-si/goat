@@ -890,6 +890,25 @@ export const OrchestrationV2ProviderSessionDetached = Schema.Struct({
 export type OrchestrationV2ProviderSessionDetached =
   typeof OrchestrationV2ProviderSessionDetached.Type;
 
+/** How far a pending workflow is, small enough for a thread row. The whole run is in `thread_live_work`. */
+export const OrchestrationV2BackgroundTaskProgress = Schema.Struct({
+  name: Schema.optional(TrimmedNonEmptyString),
+  /** The current phase as a person counts it, from 1. */
+  phase: Schema.optional(
+    Schema.Struct({
+      position: PositiveInt,
+      count: PositiveInt,
+      title: TrimmedNonEmptyString,
+    }),
+  ),
+  /** Agents over all phases. `done` leaves out failed ones. */
+  done: NonNegativeInt,
+  failed: NonNegativeInt,
+  total: NonNegativeInt,
+});
+export type OrchestrationV2BackgroundTaskProgress =
+  typeof OrchestrationV2BackgroundTaskProgress.Type;
+
 const PendingBackgroundTaskFields = {
   command: Schema.optional(Schema.String),
   startedAt: Schema.optional(IsoDateTime),
@@ -903,6 +922,7 @@ const PendingBackgroundTaskFields = {
   runId: Schema.optional(RunId),
   /** The agent declared it will resume when this work ends, so the thread waits for it. */
   awaited: Schema.optional(Schema.Literal(true)),
+  progress: Schema.optional(OrchestrationV2BackgroundTaskProgress),
 };
 
 export const OrchestrationV2PendingBackgroundTask = kindUnionWithFallback(
@@ -917,6 +937,8 @@ export const OrchestrationV2PendingBackgroundTask = kindUnionWithFallback(
     Schema.Struct({ ...PendingBackgroundTaskFields, kind: Schema.Literal("command") }),
     Schema.Struct({ ...PendingBackgroundTaskFields, kind: Schema.Literal("monitor") }),
     Schema.Struct({ ...PendingBackgroundTaskFields, kind: Schema.Literal("background_task") }),
+    // A reader from before this kind takes it for a background_task.
+    Schema.Struct({ ...PendingBackgroundTaskFields, kind: Schema.Literal("workflow") }),
   ],
   (kind) => Schema.Struct({ ...PendingBackgroundTaskFields, kind }),
   ({ taskId, description, parentTaskId }) => ({

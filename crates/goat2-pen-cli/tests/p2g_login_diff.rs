@@ -8,7 +8,7 @@ use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixListener;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -175,6 +175,16 @@ fn files(home: &Path) -> BTreeMap<String, (u32, Vec<String>)> {
         m.insert(name, (md.permissions().mode() & 0o777, keys));
     }
     m
+}
+
+/// The daemon a command of this program started on a home, stopped (and awaited) with its `down` when dropped.
+struct Background<'a>(&'static Path, &'a Path, &'a str);
+
+impl Drop for Background<'_> {
+    fn drop(&mut self) {
+        let r = run(self.0, self.1, self.2, &["down"], None);
+        assert!(r.code.is_some(), "down ended: {r:?}");
+    }
 }
 
 fn login_args(url: &str) -> Vec<&str> {
@@ -352,84 +362,14 @@ fn assert_recorded_files(
     let written = files(home);
     assert!(!recorded.is_empty());
     for (name, want) in recorded {
-        // Only "found" may lack a file here: the Rust login stops before Go's binds the mesh.
-        if !written.contains_key(name) {
-            assert!(
-                ["login.json", "account_state.json"].contains(&name.as_str()),
-                "{name} is missing"
-            );
+        assert!(written.contains_key(name), "{name} is missing");
+        let contents = std::fs::read_to_string(home.join("pen").join(name)).unwrap();
+        let contents = if name == "identity.json" {
+            contents
         } else {
-            let contents = std::fs::read_to_string(home.join("pen").join(name)).unwrap();
-            let contents = if name == "identity.json" {
-                contents
-            } else {
-                normalize(mask(&contents, home, url))
-            };
-            assert_eq!(contents, want.as_str().unwrap(), "{name} contents");
-        }
-    }
-}
-
-/// A foreground daemon, with a ready pipe and a kill-and-reap guard.
-struct PenDaemon(Child);
-impl PenDaemon {
-    fn start(home: &Path, url: &str) -> Self {
-        use std::os::unix::process::CommandExt as _;
-        let mut fds = [0; 2];
-        // SAFETY: fds provides the two descriptors returned by pipe.
-        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-        for fd in fds {
-            // SAFETY: both descriptors belong to this function.
-            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
-        }
-        let (read, write) = (fds[0], fds[1]);
-        let mut cmd = command(
-            rust_pen(),
-            home,
-            url,
-            &["up", "--foreground", "--name", "node"],
-        );
-        cmd.env("GOAT2_PEN_READY_FD", "3")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        // SAFETY: the child only performs async-signal-safe descriptor operations before exec.
-        unsafe {
-            cmd.pre_exec(move || {
-                let status = if write == 3 {
-                    libc::fcntl(write, libc::F_SETFD, 0)
-                } else {
-                    libc::dup2(write, 3)
-                };
-                if status < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        let child = cmd.spawn().unwrap();
-        let guard = Self(child);
-        // SAFETY: these are the parent's descriptors; the File owns the read end.
-        unsafe {
-            libc::close(write);
-        }
-        let pipe = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(read) };
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut line = String::new();
-            let _ = BufReader::new(pipe).read_line(&mut line);
-            let _ = tx.send(line);
-        });
-        assert_eq!(rx.recv_timeout(BOUND).unwrap(), "ready\n");
-        guard
-    }
-    fn wait(&mut self) {
-        assert!(self.0.wait().unwrap().success());
-    }
-}
-impl Drop for PenDaemon {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+            normalize(mask(&contents, home, url))
+        };
+        assert_eq!(contents, want.as_str().unwrap(), "{name} contents");
     }
 }
 
@@ -486,93 +426,75 @@ fn login_and_logout_against_recorded_go() {
     let expected = recorded();
     let svc = service();
     let url = svc.url.clone();
-    let r_home = scratch("p2g-r-");
-    seed_home(&expected, "found", r_home.path());
-    let rust = run(rust_pen(), r_home.path(), &url, &login_args(&url), None);
-    let ro = mask(&rust.out, r_home.path(), &url);
-    let re = mask(&rust.err, r_home.path(), &url);
-    let go_lines: Vec<&str> = expected["found"]["stdout"]
-        .as_str()
-        .unwrap()
-        .lines()
-        .collect();
-    let rust_lines: Vec<&str> = ro.lines().collect();
+    // (1) Found and bind with no daemon running: the login founds the mesh, starts its daemon in the background, binds the
+    // mesh through it and registers, with Go's output and files.
+    let home = scratch("p2g-r-");
+    seed_home(&expected, "found", home.path());
+    let rust = run(rust_pen(), home.path(), &url, &login_args(&url), None);
+    let daemon = Background(rust_pen(), home.path(), &url);
     assert_eq!(expected["found"]["code"], 0);
     assert_eq!(
-        rust.code,
-        Some(1),
-        "the Rust login currently starts no daemon: {rust:?}"
+        (
+            rust.code,
+            mask(&rust.out, home.path(), &url),
+            mask(&rust.err, home.path(), &url)
+        ),
+        (
+            Some(0),
+            expected["found"]["stdout"].as_str().unwrap().to_owned(),
+            expected["found"]["stderr"].as_str().unwrap().to_owned()
+        )
     );
-    assert_eq!(rust_lines.len(), 5, "{ro}");
-    assert_eq!(&go_lines[..5], &rust_lines[..]);
+    assert_recorded_files(&expected["found"], home.path(), &url, |s| s);
     assert_eq!(
-        go_lines[5],
-        format!("mesh <MESH> is bound to {EMAIL}; other machines join it with goat2-pen login")
+        serde_json::to_value(files(home.path())).unwrap(),
+        expected["found"]["file_shapes"]
     );
-    assert_eq!(
-        re,
-        "pen: the pen daemon is not running; start it with goat2-pen-rust up --foreground and run this login again (goat2-pen-rust does not start its daemon in the background)\npen: goat2-pen up failed"
-    );
-    assert_recorded_files(&expected["found"], r_home.path(), &url, |s| s);
-    let mesh = normalized_mesh(r_home.path(), &url, &|s| s);
-    assert_eq!(mesh["meshId"], expected["found_mesh"]["meshId"]);
-    assert_eq!(
-        mesh["records"][0], expected["found_mesh"]["records"][0],
-        "the verified founder record"
-    );
-    assert_eq!(mesh["pool"], expected["found_mesh"]["pool"]);
-    let rf = files(r_home.path());
-    let gf = &expected["found"]["file_shapes"];
-    for name in ["identity.json", "config.json", "mesh.json"] {
+    let written = normalized_mesh(home.path(), &url, &|s| s);
+    assert_eq!(written["meshId"], expected["found_mesh"]["meshId"]);
+    assert_eq!(written["pool"], expected["found_mesh"]["pool"]);
+    // The host keys record is this machine's, so a record's place and the ones before it are not compared.
+    let record = |mesh: &serde_json::Value, kind: &str| {
+        let records = mesh["records"].as_array().unwrap();
+        let mut found = records
+            .iter()
+            .find(|r| r["body"]["type"] == kind)
+            .unwrap_or_else(|| panic!("no {kind} record"))
+            .clone();
+        let body = found["body"].as_object_mut().unwrap();
+        body.remove("n");
+        body.remove("prev");
+        found
+    };
+    for kind in ["found", "account"] {
         assert_eq!(
-            serde_json::to_value(rf.get(name)).unwrap(),
-            gf[name],
-            "{name}: mode and keys"
+            record(&written, kind),
+            record(&expected["found_mesh"], kind),
+            "the verified {kind} record"
         );
     }
-    for (name, value) in &rf {
-        assert_eq!(
-            serde_json::to_value(value).unwrap(),
-            gf[name],
-            "Rust wrote {name} as Go"
-        );
-    }
-    assert_eq!(
-        gf["login.json"],
-        serde_json::json!([0o600, ["loginUrl", "sub", "email", "meshId"]])
-    );
-    assert_eq!(expected["found"]["account"]["sub"], SUB);
-    assert_eq!(expected["found"]["account"]["login_url"], "<URL>");
-    let rview = MeshFile::load(&open(r_home.path()))
-        .unwrap()
-        .unwrap()
-        .set
-        .compute_view();
+    // the login left a running Rust daemon behind
+    let ls = run(rust_pen(), home.path(), &url, &["account"], None);
+    assert_eq!(ls.code, Some(0), "{ls:?}");
+    assert_eq!(expected["account_running"]["code"], 0);
+    let go_account = expected["account_running"]["stdout"].as_str().unwrap();
+    let signed_in = format!("account  Google sub {SUB} via <URL>");
+    assert!(go_account.starts_with(&signed_in));
     assert!(
-        rview.account.is_none(),
-        "the Rust home's mesh is founded and unbound"
-    );
-    assert_eq!(
-        rview.members.len() as u64,
-        expected["found"]["account"]["members"].as_u64().unwrap()
+        mask(&ls.out, home.path(), &url).starts_with(&signed_in),
+        "{}",
+        ls.out
     );
 
-    // Register a fresh founder with the fake service so the following Rust join has a live account registry.
-    let founder = scratch("p2g-founder-");
-    let mut daemon = PenDaemon::start(founder.path(), &url);
-    let founded = run(rust_pen(), founder.path(), &url, &login_args(&url), None);
-    assert_eq!(founded.code, Some(0), "founder login: {founded:?}");
-    assert_eq!(
-        run(rust_pen(), founder.path(), &url, &["down"], None).code,
-        Some(0)
-    );
-    daemon.wait();
-    let mesh = MeshFile::load(&open(founder.path()))
+    // (2) The account's mesh is that one now, and its daemon is down.
+    drop(daemon);
+
+    let mesh = MeshFile::load(&open(home.path()))
         .unwrap()
         .unwrap()
         .set
         .mesh_id;
-    let id = open(founder.path()).load_identity().unwrap().unwrap();
+    let id = open(home.path()).load_identity().unwrap().unwrap();
     let normalize = |s: String| {
         s.replace(&mesh, "<GMESH>")
             .replace(&fingerprint(id.noise_pub()), "<GFP>")
@@ -722,35 +644,37 @@ fn login_and_logout_against_recorded_go() {
 
     assert_recorded_files(&expected["logout_saved"], r5.path(), &url, |s| s);
 
-    let peer = RecordedPeer::start(&open(founder.path()), &expected["daemon_status"]);
-    let before = files(founder.path());
-    let rust = run(rust_pen(), founder.path(), &url, &["logout"], None);
-    assert_eq!(rust.code, Some(1));
-    assert!(rust.out.is_empty());
-    assert!(rust.err.starts_with("pen: the daemon did not sign out: the daemon at ") && rust.err.ends_with("is Go goat2-pen (no \"impl\":\"rust\" in its status); goat2-pen-rust drives only a Rust daemon\n"), "{}", rust.err);
-    assert_eq!(files(founder.path()), before);
-    let rust = run(rust_pen(), founder.path(), &url, &login_args(&url), None);
-    let ro = mask(&rust.out, founder.path(), &url);
-    assert_eq!(rust.code, Some(1));
+    // (5) A Go daemon answering on the signed-in home: the Rust logout and login refuse it before any request.
+    let peer = RecordedPeer::start(&open(home.path()), &expected["daemon_status"]);
+    let before = files(home.path());
+    let rust = run(rust_pen(), home.path(), &url, &["logout"], None);
+    assert_eq!((rust.code, rust.out.as_str()), (Some(1), ""));
+    assert!(
+        rust.err.starts_with("pen: the daemon did not sign out: the daemon at ")
+            && rust.err.ends_with("is Go goat2-pen (no \"impl\":\"rust\" in its status); goat2-pen-rust drives only a Rust daemon\n"),
+        "{}",
+        rust.err
+    );
     assert_eq!(
-        ro.lines().nth(4),
-        Some("this machine is already a member of mesh <MESH>")
+        files(home.path()),
+        before,
+        "login.json stays, nothing written"
     );
-    let errors: Vec<&str> = rust.err.lines().collect();
+    let rust = run(rust_pen(), home.path(), &url, &login_args(&url), None);
+    assert_eq!((rust.code, rust.out.as_str()), (Some(1), ""));
     assert!(
-        errors[0].starts_with("pen: the daemon at ")
-            && errors[0].ends_with("goat2-pen-rust drives only a Rust daemon")
+        rust.err.starts_with("pen: the daemon at ")
+            && rust
+                .err
+                .ends_with("goat2-pen-rust drives only a Rust daemon\n"),
+        "{}",
+        rust.err
     );
-    assert_eq!(errors[1..], ["pen: goat2-pen up failed"]);
+    assert_eq!(files(home.path()), before, "refused before the sign-in");
     let ops = peer.ops.lock().unwrap();
-    assert!(!ops.is_empty());
-    assert!(ops.iter().all(|op| op == "status"));
-    assert_eq!(expected["account_running"]["code"], 0);
     assert!(
-        expected["account_running"]["stdout"]
-            .as_str()
-            .unwrap()
-            .starts_with(&format!("account  Google sub {SUB} via <URL>"))
+        !ops.is_empty() && ops.iter().all(|op| op == "status"),
+        "{ops:?}"
     );
 }
 

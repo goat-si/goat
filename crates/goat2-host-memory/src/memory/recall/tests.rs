@@ -934,4 +934,5 @@ async fn same_fact_on_two_pages_is_recalled_once_and_not_reinjected_later() {
     );
 }
 
+mod utf8;
 mod v3;

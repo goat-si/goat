@@ -10,6 +10,13 @@ mod transition;
 
 pub const HUB_ENTRY_VERSION: u16 = 4;
 
+/// The digest of a receipt that stands for no copy at all. No archive hashes to it, so a machine
+/// it names refuses to take over or install on every build. The owner uses it to let go of a
+/// revision nobody will copy (#7510), because only [HubCommand::Clean] ends one and the format-4
+/// apply rules are frozen. Read copies with [HubState::copies].
+pub const HUB_NO_COPY_DIGEST: &str =
+    "0000000000000000000000000000000000000000000000000000000000000000";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
@@ -214,6 +221,15 @@ fn roster_ok(roster: &BTreeMap<String, String>, main: &str) -> bool {
 }
 
 impl HubState {
+    /// The verified copies of the current revision.
+    pub fn copies(&self) -> &[HubReceipt] {
+        let clean = self.clean.as_ref().map_or(&[][..], |c| &c.receipts);
+        if clean.iter().any(|r| r.digest == HUB_NO_COPY_DIGEST) {
+            return &[];
+        }
+        clean
+    }
+
     pub fn ready(&self) -> bool {
         self.v == 1
             && self.transfer.is_none()

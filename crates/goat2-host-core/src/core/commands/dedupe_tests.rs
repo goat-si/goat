@@ -3518,3 +3518,92 @@ async fn rebuild_dedupe_uses_bounded_tail_read_not_full_log_scan() {
         Some(goat2_contracts::ProjectId::new("proj-short"))
     );
 }
+
+/// Additional workspace folders start with the drivers that take them, and are refused for the rest
+/// at the start and when a chat that has them moves to another provider.
+#[tokio::test]
+async fn additional_workspace_roots_need_a_driver_that_takes_them() {
+    use crate::api::WsHost;
+    use crate::core::HostOptions;
+    use crate::engine::EngineFactory;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let [primary, secondary, data] = ["client", "server", "host"].map(|name| {
+        let path = tmp.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        path
+    });
+    let factories = ["codex", "claudeAgent", "antigravity", "grok"]
+        .map(|driver| {
+            let engine: Arc<dyn EngineFactory> = Arc::new(FakeEngine::new(FakeScript::default()));
+            (driver.to_owned(), engine)
+        })
+        .into();
+    let (store, _) = LaneAStore::open(&data).unwrap();
+    let host = Host::open_with_factories(
+        HostOptions::new(
+            data.clone(),
+            1,
+            "token".into(),
+            primary.display().to_string(),
+        ),
+        Arc::new(store),
+        factories,
+        StallRecorder::open(&data).unwrap(),
+    )
+    .unwrap();
+    host.start(&[]).await.unwrap();
+    let start = |driver: &str| {
+        serde_json::from_value(serde_json::json!({
+            "type": "start_thread", "reqId": driver, "clientRequestId": driver, "kind": "user",
+            "cwd": primary, "modelSelection": { "instanceId": driver, "model": "test-model" },
+            "additionalWorkspaceRoots": [secondary]
+        }))
+        .unwrap()
+    };
+    let mut started = None;
+    for driver in ["codex", "claudeAgent", "antigravity"] {
+        let id = host
+            .command(start(driver))
+            .await
+            .unwrap_or_else(|error| panic!("{driver}: {error:?}"))
+            .thread_id
+            .unwrap();
+        let card = host.inner.store.card(&id).unwrap();
+        assert_eq!(
+            card.engine
+                .additional_workspace_roots
+                .map(|roots| roots.len()),
+            Some(1),
+            "{driver}"
+        );
+        started = Some(id);
+    }
+    let refused = host.command(start("grok")).await.unwrap_err();
+    assert_eq!(refused.message, ADDITIONAL_FOLDERS_UNSUPPORTED);
+
+    let id = started.unwrap();
+    let selection = |driver: &str| goat2_contracts::ModelSelection {
+        instance_id: goat2_contracts::ProviderInstanceId::new(driver),
+        model: "test-model".into(),
+        options: None,
+    };
+    let moved = provider_change(&host, &id, &selection("codex")).unwrap();
+    assert_eq!(moved.as_ref().map(|i| i.as_str()), Some("codex"));
+    let refused = provider_change(&host, &id, &selection("grok")).unwrap_err();
+    assert_eq!(refused.message, ADDITIONAL_FOLDERS_UNSUPPORTED);
+    host.shutdown().await;
+}
+
+#[test]
+fn acp_agents_take_additional_folders_only_where_they_can_say_so() {
+    for driver in ["codex", "claudeAgent", "antigravity", "acpRegistry"] {
+        assert!(takes_additional_workspace_roots(driver), "{driver}");
+    }
+    for driver in ["grok", "fx", "cursor", "opencode", "pi", "muse", ""] {
+        assert!(!takes_additional_workspace_roots(driver), "{driver}");
+    }
+}

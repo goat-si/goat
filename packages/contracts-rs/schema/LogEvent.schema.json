@@ -1473,6 +1473,56 @@
       "description": "One move of a started thread to another provider instance (v1 `ContextHandoffId`). Host\nmade, 1..=256 UTF-16 units; the store refuses an empty or longer one on append.",
       "type": "string"
     },
+    "ContinuationTrigger": {
+      "description": "What started a turn the engine began on its own (`input.accepted` of a continuation).",
+      "properties": {
+        "completedAgents": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "durationMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "failedAgents": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/WorkflowRunStatus"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "workflowName": {
+          "description": "Absent when the work was no workflow.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "taskId",
+        "status"
+      ],
+      "type": "object"
+    },
     "CoveredRunOrdinals": {
       "description": "The runs a handoff carried over (v1 `OrchestrationV2ContextHandoff.coveredRunOrdinals`,\norchestrationV2.ts:1012-1015 @ 916b5ccc1b2): the thread's run ordinals `from` to `to`,\ninclusive, counting from 1 in `run.started` order. `1 <= from <= to`, checked on read and on\nwrite. The timeline row reads it as \"handed off `to - from + 1` turns\".",
       "properties": {
@@ -2585,6 +2635,17 @@
         },
         "text": {
           "type": "string"
+        },
+        "trigger": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContinuationTrigger"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The background work whose end started this continuation. Absent on every other input."
         }
       },
       "required": [
@@ -3562,6 +3623,68 @@
             "fixed",
             "watchdog",
             "proactive"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "NotifiedWork": {
+      "description": "[UserNotified::work]. The whole report of a worker is in its `child.reported` line and its thread.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/NotifiedWorkKind"
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/ChildResultStatus"
+        },
+        "taskId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The thread the work ran in: the same thread is the same work."
+        },
+        "title": {
+          "description": "The title as the line's text shows it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "title",
+        "state"
+      ],
+      "type": "object"
+    },
+    "NotifiedWorkKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "child",
+            "schedule"
           ],
           "type": "string"
         },
@@ -7484,6 +7607,17 @@
             "type": {
               "const": "subagent",
               "type": "string"
+            },
+            "workflow": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WorkflowRunSnapshot"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workflow this task ran, with its phases and agents. Absent for a plain subagent."
             }
           },
           "required": [
@@ -7884,6 +8018,17 @@
         },
         "text": {
           "type": "string"
+        },
+        "work": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotifiedWork"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The finished work this line reports, when the host wrote the line itself. Clients group and\nfold by it. A bot's own answer never carries it, so an answer is never folded."
         }
       },
       "required": [
@@ -7943,6 +8088,362 @@
         "runId",
         "lastActivityAt"
       ],
+      "type": "object"
+    },
+    "WorkflowAgentCounts": {
+      "description": "Agents by state. `total` also counts agents that were stopped and ones in a state this build does not\nknow.",
+      "properties": {
+        "completed": {
+          "default": 0,
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "default": 0,
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "queued": {
+          "default": 0,
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running": {
+          "default": 0,
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "default": 0,
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "WorkflowAgentSnapshot": {
+      "description": "One agent of a workflow.",
+      "properties": {
+        "agentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "durationMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "Why it failed, redacted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "index": {
+          "description": "Position in start order. Unique in one run.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "label": {
+          "type": "string"
+        },
+        "lastToolName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastToolSummary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phaseIndex": {
+          "description": "The phase it belongs to. Absent when the workflow names none.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/WorkflowAgentState"
+        },
+        "tokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "toolCalls": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "index",
+        "label",
+        "state"
+      ],
+      "type": "object"
+    },
+    "WorkflowAgentState": {
+      "anyOf": [
+        {
+          "enum": [
+            "queued",
+            "running",
+            "completed",
+            "failed",
+            "stopped"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "WorkflowPhaseSnapshot": {
+      "description": "One phase of a workflow, in the order the workflow runs them.",
+      "properties": {
+        "counts": {
+          "$ref": "#/$defs/WorkflowAgentCounts",
+          "default": {
+            "completed": 0,
+            "failed": 0,
+            "queued": 0,
+            "running": 0,
+            "total": 0
+          },
+          "description": "Every agent of the phase, also the ones left out of `agents`."
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "index": {
+          "description": "The id agents name in `phaseIndex`. Unique in one run.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "title"
+      ],
+      "type": "object"
+    },
+    "WorkflowRunSnapshot": {
+      "description": "One workflow run, whole: a newer snapshot replaces an older one.",
+      "properties": {
+        "agents": {
+          "default": [],
+          "description": "At most [WORKFLOW_AGENTS_MAX], in display order (failed, running, queued, completed).",
+          "items": {
+            "$ref": "#/$defs/WorkflowAgentSnapshot"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "interruptionReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastToolName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastToolSummary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outputFile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phases": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/WorkflowPhaseSnapshot"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "resumableRunId": {
+          "description": "Set when the engine can continue this run, with the id to continue.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runId": {
+          "description": "The engine's id of the run. Absent until the engine names it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scriptPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/WorkflowRunStatus"
+        },
+        "taskId": {
+          "description": "The engine task that runs the workflow.",
+          "type": "string"
+        },
+        "transcriptDir": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unphasedCounts": {
+          "$ref": "#/$defs/WorkflowAgentCounts",
+          "default": {
+            "completed": 0,
+            "failed": 0,
+            "queued": 0,
+            "running": 0,
+            "total": 0
+          },
+          "description": "Agents outside the listed phases."
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkflowUsage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "usageLimitResetsAt": {
+          "description": "When the usage limit that stopped the run ends, RFC 3339.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workflowName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "taskId",
+        "status"
+      ],
+      "type": "object"
+    },
+    "WorkflowRunStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "queued",
+            "running",
+            "completed",
+            "failed",
+            "interrupted",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "WorkflowUsage": {
+      "description": "What a workflow used so far, over all its agents.",
+      "properties": {
+        "durationMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "toolCalls": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "totalTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "WorkspaceNote": {

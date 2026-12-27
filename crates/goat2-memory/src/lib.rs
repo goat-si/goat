@@ -335,6 +335,9 @@ pub struct ApplyBatchOutcome {
     pub dropped_ops: u32,
     pub conflicts_created: u32,
     pub snapshot_needed: bool,
+    /// The shard path of each episodic append that added entries, one per operation, including
+    /// buffered operations this batch made contiguous.
+    pub applied_episodic_paths: Vec<String>,
     /// Sorted, deduplicated relative paths created or updated on disk by this batch.
     pub written_paths: Vec<String>,
     /// Sorted, deduplicated relative paths removed from disk by this batch.
@@ -728,6 +731,7 @@ fn scope_to_str(scope: MemoryScope) -> &'static str {
 struct DiskMutationTracker {
     written: BTreeSet<String>,
     removed: BTreeSet<String>,
+    episodic_merges: Vec<String>,
 }
 
 impl DiskMutationTracker {

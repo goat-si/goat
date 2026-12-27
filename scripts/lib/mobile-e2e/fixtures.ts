@@ -115,16 +115,38 @@ export const SEED_THREADS: ReadonlyArray<SeedThread> = [
 
 export const SEED_BOT_NAME = "GOAT Bot";
 export const SEED_BOT_PROMPT = "[seed:bot] What is running right now, and what finished since this morning?";
+export const SEED_BOT_ARTIFACT_PROMPT = "[seed:artifact] 조사 결과를 아티팩트로 정리해 줘.";
+export const SEED_ARTIFACT = {
+  title: "게임 설계 블루프린트 (1~13번)",
+  kind: "markdown",
+  text: "# 게임 설계 블루프린트\n\n조사 결과와 단계별 로드맵입니다.\n\n1. 엔진 선택\n2. 좌표와 물리\n3. 자동 QA\n",
+} as const;
 export const LIVE_TURN_PROMPT = "[live] Walk through the pairing flow once more and stream your reasoning.";
 
 const tool = (id: string, title: string, kind: string, rawInput: unknown, output: string): ReplayStep => ({
   tool: { id, title, kind, rawInput, output },
 });
 
+/** A bot turn that made an artifact. The link stands below the height a phone folds a long reply to. */
+function artifactTurn(artifactId: string): ReplayScript["turns"][number] {
+  const { title, kind } = SEED_ARTIFACT;
+  const intro = "다섯 분야 조사(배포 사례, 실전 구조, 엔진과 모델링, 시나리오와 자동 QA, 생태계)를 통합해 **마스터 아티팩트**와 **스캐폴딩**을 완성했습니다.";
+  const link = "- [" + title + "](goat-artifact://v1/" + artifactId + ")";
+  const rest = Array.from({ length: 12 }, (_, i) => "- **" + (i + 1) + "단계:** 산출물과 확인 방법을 문서에 적었습니다.").join("\n");
+  return {
+    match: "[seed:artifact]",
+    steps: [
+      tool("a1", "mcp__goat__goat_call", "other", { path: "artifact.create" }, JSON.stringify({ artifact: { artifactId, title, kind, latestVersion: 1 } })),
+      { text: [intro, "### 1. 통합 연구와 설계 아티팩트", "전체 답변, 통합 전략, 출처, 단계별 로드맵은 아래 아티팩트에서 바로 보실 수 있습니다. 문서에는 각 단계의 순서와 근거, 확인 방법, 남은 위험과 다음에 결정할 일까지 차례대로 들어 있습니다.", link, "### 2. 스캐폴딩", rest].join("\n\n") },
+    ],
+  };
+}
+
 /** The Replay (dev) script answering every seed prompt and the live turn. */
-export function replayScript(screenshot: Buffer = mockScreenshotPng()): ReplayScript {
+export function replayScript(screenshot: Buffer = mockScreenshotPng(), artifactId?: string): ReplayScript {
   return {
     turns: [
+      ...(artifactId === undefined ? [] : [artifactTurn(artifactId)]),
       {
         match: "[seed:board]",
         steps: [

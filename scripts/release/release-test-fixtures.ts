@@ -67,12 +67,9 @@ export async function seedCrossPlatformRepo(
     await writeFile(join(binDir, name), bytes, { mode: 0o755 });
   }
   for (const rel of serverSandboxRelPaths(platform)) await writeFile(join(binDir, rel), binBytes, { mode: 0o755 });
-  // What scripts/release/fetch-server-runtime.ts lays out: the pinned Node, and hc where the target ships it.
+  // What scripts/release/fetch-server-runtime.ts lays out: hc and ONNX Runtime.
   const serverRuntimeDir = join(baseDir, "server-runtime");
-  const nodeRel = platform === "windows" ? join("node", "node.exe") : join("node", "bin", "node");
-  await mkdir(join(serverRuntimeDir, nodeRel, ".."), { recursive: true });
-  await writeFile(join(serverRuntimeDir, nodeRel), binBytes, { mode: 0o755 });
-  await writeFile(join(serverRuntimeDir, "node", "LICENSE"), "Node license\n");
+  await mkdir(serverRuntimeDir, { recursive: true });
   if (platform === "linux") {
     await writeFile(join(serverRuntimeDir, "hc"), binBytes, { mode: 0o755 });
     await writeFile(join(serverRuntimeDir, "libonnxruntime.so"), binBytes, { mode: 0o755 });
@@ -104,7 +101,7 @@ export async function seedCrossPlatformRepo(
   return { repoRoot, binDir, electronDist, pubKeyFile, serverRuntimeDir };
 }
 
-// Seeds the server pieces (helpers, Node, hc) an extracted server archive must hold, except `omit`.
+// Seeds the server pieces (hc, Pen 2 nodes, stand-ins) an extracted server archive must hold, except `omit`.
 export async function seedServerPieces(
   rootDir: string,
   platform: ReleasePlatform,

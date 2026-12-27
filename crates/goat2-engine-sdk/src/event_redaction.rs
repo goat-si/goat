@@ -370,9 +370,13 @@ impl EngineEventRedactor {
                     item,
                 });
             }
-            EngineEvent::ContinuationRequested { key, mut text } => {
+            EngineEvent::ContinuationRequested { key, mut text, .. } => {
                 self.redaction.scrub_string_in_place(&mut text);
-                out.push(EngineEvent::ContinuationRequested { key, text });
+                out.push(EngineEvent::ContinuationRequested {
+                    key,
+                    text,
+                    trigger: None,
+                });
             }
             EngineEvent::AuthRequired {
                 key,
@@ -395,6 +399,7 @@ impl EngineEventRedactor {
                 status,
                 mut title,
                 mut progress,
+                ..
             } => {
                 self.redaction.scrub_opt_string(&mut title);
                 self.redaction.scrub_opt_string(&mut progress);
@@ -404,6 +409,8 @@ impl EngineEventRedactor {
                     status,
                     title,
                     progress,
+                    // These drivers report none, so none passes here unredacted.
+                    detail: None,
                 });
             }
             EngineEvent::SteerUpdated {

@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use super::app_port::AppImage;
 use super::image_ingest::{DEFAULT_LONG_EDGE, HIGH_DETAIL_LONG_EDGE, encode};
 
+#[path = "contact_sheet_hangul.rs"]
+mod hangul;
+
 const MAX_TILES: usize = 16;
 const GAP: u32 = 8;
 /// Size of one font dot, and of the band a label sits in.
@@ -20,7 +23,7 @@ const MAX_LABEL_CHARS: usize = 80;
 const PAPER: Rgb<u8> = Rgb([32, 32, 36]);
 const INK: Rgb<u8> = Rgb([255, 255, 255]);
 
-/// A 3x5 glyph, one row per entry. Letters have one case; anything else draws as a box.
+/// A 3x5 glyph, one row per entry. Letters have one case, Hangul is drawn apart, and anything else is a box.
 fn glyph(ch: char) -> [u8; 5] {
     match ch.to_ascii_uppercase() {
         'A' => [0b010, 0b101, 0b111, 0b101, 0b101],
@@ -80,14 +83,37 @@ fn glyph(ch: char) -> [u8; 5] {
 }
 
 fn draw_label(sheet: &mut RgbImage, text: &str, x: u32, y: u32, width: u32) {
-    let fits = (width / (4 * DOT)) as usize;
-    for (at, ch) in text.chars().take(fits).enumerate() {
+    let mut at = 0;
+    for ch in hangul::composed(text).chars() {
+        if let Some(ink) = hangul::coverage(ch) {
+            if at + hangul::ADVANCE > width {
+                break;
+            }
+            // Taller than the other characters, on the same middle line.
+            let top = y.saturating_sub((hangul::SIZE - 5 * DOT) / 2);
+            for (n, part) in (0u32..).zip(ink) {
+                let (px, py) = (x + at + n % hangul::SIZE, top + n / hangul::SIZE);
+                if part > 0.0 && px < sheet.width() && py < sheet.height() {
+                    let mix = |from: u8, to: u8| {
+                        (f32::from(from) + (f32::from(to) - f32::from(from)) * part).round() as u8
+                    };
+                    let under = *sheet.get_pixel(px, py);
+                    let shade = std::array::from_fn(|c| mix(under.0[c], INK.0[c]));
+                    sheet.put_pixel(px, py, Rgb(shade));
+                }
+            }
+            at += hangul::ADVANCE;
+            continue;
+        }
+        if at + 4 * DOT > width {
+            break;
+        }
         for (row, bits) in glyph(ch).into_iter().enumerate() {
             for col in 0..3 {
                 if bits & (0b100 >> col) == 0 {
                     continue;
                 }
-                let (left, top) = (x + (at as u32 * 4 + col) * DOT, y + row as u32 * DOT);
+                let (left, top) = (x + at + col * DOT, y + row as u32 * DOT);
                 for (px, py) in (0..DOT * DOT).map(|n| (left + n % DOT, top + n / DOT)) {
                     if px < sheet.width() && py < sheet.height() {
                         sheet.put_pixel(px, py, INK);
@@ -95,6 +121,7 @@ fn draw_label(sheet: &mut RgbImage, text: &str, x: u32, y: u32, width: u32) {
                 }
             }
         }
+        at += 4 * DOT;
     }
 }
 

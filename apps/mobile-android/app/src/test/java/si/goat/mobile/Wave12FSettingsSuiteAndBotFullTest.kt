@@ -94,7 +94,7 @@ class Wave12FSettingsSuiteAndBotFullTest {
         val chat = file("features/bots/chat/GoatBotChatRows.kt").readText()
         val bubble = chat.substringAfter("internal fun GoatBotUserBubble(").substringBefore("\n}\n")
         assertTrue("user bubble radius 18dp", Regex("""RoundedCornerShape\(\s*18\.dp\s*\)""").containsMatchIn(bubble))
-        assertTrue("artifact row composable present", chat.contains("fun GoatBotArtifactRow("))
+        assertTrue("artifact row composable present", file("features/bots/chat/GoatBotArtifactCard.kt").readText().contains("fun GoatBotArtifactRow("))
         assertTrue("user bubble is borderless", !bubble.contains("BorderStroke("))
     }
 

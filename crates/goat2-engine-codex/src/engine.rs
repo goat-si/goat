@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
-use crate::approvals::{self, SessionAllowance, WaitingCtx};
+use crate::approvals::{self, AnsweredSecrets, SessionAllowance, WaitingCtx};
 use crate::attachments::{self, AttachmentResolver};
 use crate::contract::{
     EngineDriver, EngineItemLocator, EngineRef, EngineTurnRef, InputId, ItemId,
@@ -167,8 +167,11 @@ use events::{
 use factory::launch_for;
 pub use factory::{CodexEngineFactory, config_overrides};
 pub(crate) use factory::{base_launch, instance_layout, instance_options, materialize};
-pub use session::CodexSession;
-use session::{Command, UsageRouteState, launch_openai_base_url, read_goal, read_usage};
+pub use session::{CodexSession, launch_generation, launch_settings_changed};
+use session::{
+    Command, SessionProgram, SpawnedProgram, UsageRouteState, launch_openai_base_url, read_goal,
+    read_usage,
+};
 pub use start::extract_codex_native_code_mode;
 use start::start_session;
 #[cfg(test)]
@@ -275,6 +278,23 @@ enum Internal {
     },
 }
 
+/// The answer to a settings change sent to Codex ([Actor::set_config]).
+enum SettingsAnswer {
+    Turn {
+        turn_id: String,
+        /// The settings the turn runs with if Codex applied them; None when only the reviewer
+        /// changed.
+        settings: Option<ActiveTurnSettings>,
+        reply: oneshot::Sender<Result<(), EngineError>>,
+        result: Result<Value, CallError>,
+    },
+    Thread {
+        /// The settings the thread has if Codex accepted them; None when they are not all known.
+        settings: Option<ActiveTurnSettings>,
+        result: Result<Value, CallError>,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ActiveTurnSettings {
     model: String,
@@ -306,6 +326,9 @@ struct Owned {
     /// Turn settings (`model`, `effort`, `service_tier`) of the active Codex turn, used to detect
     /// steer mismatches since `turn/steer` carries none of those parameters.
     active_settings: Option<ActiveTurnSettings>,
+    /// The turn may run with others: Codex did not answer a change, or started the turn itself
+    /// with settings GOAT does not know. No steer goes in until Codex confirms some.
+    settings_unknown: bool,
     /// The current Codex turn of the run. A run can span several Codex turns: one Codex started
     /// by itself to continue the thread goal joins the run (v1 goalRuns,
     /// CodexAdapterV2.ts:4044-4066).
@@ -367,6 +390,8 @@ struct Owned {
     hook_block_reason: Option<String>,
     /// Hook run IDs for which a notice has already been emitted in this turn.
     reported_hooks: HashSet<String>,
+    /// Automatic reviews of this turn's items and the notices told in it.
+    reviews: actor_turns::TurnReviews,
 }
 
 enum DispatchPhase {
@@ -461,6 +486,8 @@ enum PendingKind {
     },
     UserInput {
         ids: Vec<(String, String)>,
+        /// Ids (as in the item) of the questions whose answer is a secret.
+        secret: Vec<String>,
     },
     Elicitation {
         raw: Value,
@@ -483,6 +510,8 @@ struct Pending {
     subagent_thread: Option<String>,
 }
 
+/// How long a settings change of the running turn may take to be answered; the host waits for it.
+const SETTINGS_UPDATE_LIMIT: Duration = Duration::from_secs(3);
 const SETTLED_RING: usize = 64;
 /// Continuation turns whose run id is kept for late events (their native subagents can report
 /// long after the turn). Far above a run's practical length; v1 keeps every one (goalRuns).
@@ -514,7 +543,7 @@ struct Actor {
     process_generation: u64,
     codex_thread: String,
     runtime_mode: RuntimeMode,
-    child: Option<ChildProcess>,
+    child: SharedChild,
     conn: Connection,
     inbound: mpsc::UnboundedReceiver<Inbound>,
     commands: mpsc::UnboundedReceiver<Command>,
@@ -576,6 +605,7 @@ struct Actor {
     /// Session allowances of native subagents' threads, each its own (v1 sessionApprovals by
     /// native thread id).
     subagent_allowances: HashMap<String, SessionAllowance>,
+    /// The files of running file changes, by [file_change_key]: item ids repeat across threads.
     file_change_kinds: HashMap<String, Vec<(String, Value)>>,
     steers: HashMap<u64, WaitingSteer>,
     next_steer: u64,
@@ -611,7 +641,32 @@ struct Actor {
     /// Turn settings of the last owned turn that ran in this session, guarding adopting steers
     /// against silently dropping a model/effort/service_tier change.
     last_turn_settings: Option<ActiveTurnSettings>,
+    /// What the thread's settings are known to be: a turn Codex starts by itself runs with them.
+    thread_settings: Option<ActiveTurnSettings>,
+    settings_answers: mpsc::UnboundedSender<SettingsAnswer>,
+    settings_answers_rx: mpsc::UnboundedReceiver<SettingsAnswer>,
+    /// turn/settings/update calls not answered yet: the turn's settings are not certain meanwhile.
+    turn_settings_in_flight: u32,
+    /// Codex does not know the method: it is not asked again in this session.
+    turn_settings_unsupported: bool,
+    thread_settings_unsupported: bool,
+    /// Notices that wait for a turn to show them in.
+    session_notices: actor_turns::SessionNotices,
+    /// Secret answers the person gave, shared with the session's own reads.
+    answered_secrets: AnsweredSecrets,
+    /// Shared with [CodexSession::is_exited].
+    ended: Arc<std::sync::atomic::AtomicBool>,
+    /// A reason here ends the process at once ([CodexSession::force_shutdown]).
+    force_stop: tokio::sync::watch::Receiver<Option<String>>,
     exited: bool,
+}
+
+/// The Codex process, taken by whoever ends it: the driver, or a forced stop while the driver is
+/// busy. Its owner keeps the lock until the process is gone, so nobody signals a reused id.
+type SharedChild = Arc<tokio::sync::Mutex<Option<ChildProcess>>>;
+
+fn file_change_key(thread_id: &str, item_id: &str) -> String {
+    format!("{thread_id}\0{item_id}")
 }
 
 fn far_future() -> Instant {
@@ -640,6 +695,14 @@ fn notification_thread(notification: &Notification) -> Option<&str> {
         Notification::TurnStarted(n) | Notification::TurnCompleted(n) => Some(&n.thread_id),
         Notification::ItemStarted(n) | Notification::ItemCompleted(n) => Some(&n.thread_id),
         Notification::HookStarted(n) | Notification::HookCompleted(n) => Some(&n.thread_id),
+        Notification::AutoReviewStarted(n) | Notification::AutoReviewCompleted(n) => {
+            Some(&n.thread_id)
+        }
+        Notification::StrictReviewRequired(n) => Some(&n.thread_id),
+        Notification::GuardianWarning(n) => Some(&n.thread_id),
+        Notification::ModelRerouted(n) => Some(&n.thread_id),
+        Notification::SafetyBuffering(n) => Some(&n.thread_id),
+        Notification::McpStartupStatus(n) => n.thread_id.as_deref(),
         _ => None,
     }
 }

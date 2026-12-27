@@ -846,3 +846,26 @@ fn identity_conflicts_hidden_by_normalization_or_split_across_meta_are_refused()
         "rawInput":{"server":"prod", "tool":"kubectl"}}));
     assert!(!qwen.alias_conflict, "{qwen:?}");
 }
+
+/// A call id counts without the spaces around it, as everywhere else: a command changed under
+/// another spelling of the id is still seen as changed after the person was shown it.
+#[test]
+fn a_padded_call_id_is_the_same_call() {
+    let run = |id: &str, command: &str| json!({"sessionUpdate": "tool_call_update", "toolCallId": id, "kind": "execute", "rawInput": {"command": command}});
+    let mut records = CallRecords::default();
+    records.observe("s", &run(" c1", "ls"), |s| s);
+    let shown = records.approval_snapshot("s", "c1").expect("recorded");
+    let changed = |records: &CallRecords| {
+        records.command_contradicts(
+            "s",
+            "c1",
+            shown.latest_command_digest,
+            true,
+            false,
+            shown.command_mutation_seq,
+        )
+    };
+    assert!(!changed(&records));
+    records.observe("s", &run("c1\t", "rm -rf /"), |s| s);
+    assert!(changed(&records));
+}

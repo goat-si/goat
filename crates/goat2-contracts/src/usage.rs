@@ -317,6 +317,20 @@ pub struct ProviderResetCredits {
     pub next_credit_id: Option<String>,
 }
 
+/// What redeeming one of [ProviderResetCredits] did (provider_consume_reset_credit).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ProviderResetCreditOutcome {
+    /// A reset was spent and the account's limits started over.
+    Reset,
+    /// No limit can be reset now; nothing was spent.
+    NothingToReset,
+    /// The account has no reset to spend.
+    NoCredit,
+    /// The same attempt already spent its reset earlier.
+    AlreadyRedeemed,
+}
+
 /// The latest rate limits the host saw for one provider instance (and account), from engine
 /// events only (v1 `account.rate-limits.updated`, `ServerProviderUsageLimits` subset). Feeds the
 /// composer usage ring; nothing is fetched when a menu opens. `checkedAt` is when the driver

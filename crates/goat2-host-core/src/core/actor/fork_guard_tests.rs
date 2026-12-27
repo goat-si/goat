@@ -64,6 +64,7 @@ fn queued_plan_fixture(starts_run: bool) -> (tempfile::TempDir, Host, FakeEngine
                 starts_run,
                 model_override: None,
                 quoted_message: None,
+                trigger: None,
             })],
         )
         .unwrap();
@@ -289,6 +290,7 @@ async fn persisted_unsupported_plan_refuses_before_engine_and_default_recovers()
                 starts_run: true,
                 model_override: None,
                 quoted_message: None,
+                trigger: None,
             })],
         )
         .unwrap();
@@ -312,6 +314,7 @@ async fn persisted_unsupported_plan_refuses_before_engine_and_default_recovers()
                 starts_run: true,
                 model_override: None,
                 quoted_message: None,
+                trigger: None,
             })],
         )
         .unwrap();
@@ -564,6 +567,7 @@ async fn merge_back_input_persists_metadata_and_keeps_stop_hold() {
                 target_boundary: Some(boundary.clone()),
                 model_override: None,
                 quoted_message: None,
+                trigger: None,
             },
             reply,
         ))
@@ -601,6 +605,7 @@ async fn merge_back_input_persists_metadata_and_keeps_stop_hold() {
                 target_boundary: Some(boundary),
                 model_override: None,
                 quoted_message: None,
+                trigger: None,
             },
             reply,
         ))
@@ -646,6 +651,7 @@ async fn merge_back_input_persists_metadata_and_keeps_stop_hold() {
                 target_boundary: None,
                 model_override: None,
                 quoted_message: None,
+                trigger: None,
             },
             reply,
         ))

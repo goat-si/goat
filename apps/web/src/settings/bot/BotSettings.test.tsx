@@ -347,7 +347,7 @@ describe("Settings > Bots lifecycle", () => {
     const life = cardOf(host, "Lifecycle")!;
     expect(life.textContent).toContain("can't be archived or deleted");
     expect(button(life, "Archive bot")).toBeNull();
-    expect(button(life, "Delete permanently")).toBeNull();
+    expect(button(life, "Delete permanently…")).toBeNull();
   });
 
   it("archives a member bot only after confirming", async () => {
@@ -361,10 +361,36 @@ describe("Settings > Bots lifecycle", () => {
     expect(commands(sent, "archive_bot")).toEqual([expect.objectContaining({ botId: "scout" })]);
   });
 
+  it("Escape answers the archive question with Cancel", async () => {
+    const { host, sent } = await mountFake("scout");
+    const life = cardOf(host, "Lifecycle")!;
+    act(() => button(life, "Archive bot")!.click());
+    expect(life.querySelector("[data-archive-bot-dialog]")).not.toBeNull();
+    act(() => { document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    expect(life.querySelector("[data-archive-bot-dialog]")).toBeNull();
+    expect(commands(sent, "archive_bot")).toHaveLength(0);
+  });
+
+  it("does not offer Archive while the host is away, also when the question was already open", async () => {
+    const fake = new FakeHost(world(), { latency: 0, now: () => "2026-12-01T10:01:00.000Z" });
+    const states = new Set<(state: ConnectionState) => void>();
+    const onState = fake.onState.bind(fake);
+    vi.spyOn(fake, "onState").mockImplementation((cb) => { states.add(cb); return onState(cb); });
+    const { host } = mount(fake, { botId: "scout" });
+    await flush();
+    const life = cardOf(host, "Lifecycle")!;
+    act(() => button(life, "Archive bot")!.click());
+    expect(button(life, "Archive Scout")!.disabled).toBe(false);
+    act(() => { for (const cb of states) cb("reconnecting" as ConnectionState); });
+    await flush();
+    expect(button(life, "Archive Scout")!.disabled).toBe(true);
+    expect(button(life, "Cancel")!.disabled).toBe(false);
+  });
+
   it("deletes only after typing the exact bot name, archiving an active bot first", async () => {
     const { host, sent, onSelectBot, onBotDeleted } = await mountFake("scout");
     const life = cardOf(host, "Lifecycle")!;
-    act(() => button(life, "Delete permanently")!.click());
+    act(() => button(life, "Delete permanently…")!.click());
     // The question is a dialog over the page: in sight wherever the card stands, with the keyboard in it.
     const dialog = document.querySelector<HTMLElement>("[data-delete-bot-dialog]")!;
     expect(host.contains(dialog)).toBe(false);
@@ -393,7 +419,7 @@ describe("Settings > Bots lifecycle", () => {
     expect(cardOf(host, "Memory and isolation")!.querySelector<HTMLButtonElement>('[role="switch"]')!.disabled).toBe(true);
     const life = cardOf(host, "Lifecycle")!;
     expect(button(life, "Archive bot")).toBeNull();
-    act(() => button(life, "Delete permanently")!.click());
+    act(() => button(life, "Delete permanently…")!.click());
     const dialog = document.querySelector<HTMLElement>("[data-delete-bot-dialog]")!;
     act(() => setValue(dialog.querySelector<HTMLInputElement>('input[aria-label="Type Old Helper to confirm"]')!, "Old Helper"));
     await act(async () => { button(dialog, "Delete Old Helper")!.click(); });
@@ -404,7 +430,7 @@ describe("Settings > Bots lifecycle", () => {
 
   it("Escape answers the delete question with Cancel and goes back to the button", async () => {
     const { host, sent } = await mountFake("scout");
-    const opener = button(cardOf(host, "Lifecycle")!, "Delete permanently")!;
+    const opener = button(cardOf(host, "Lifecycle")!, "Delete permanently…")!;
     opener.focus();
     act(() => opener.click());
     expect(document.querySelector("[data-delete-bot-dialog]")).not.toBeNull();

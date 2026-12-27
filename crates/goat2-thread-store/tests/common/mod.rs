@@ -81,6 +81,7 @@ pub fn input_mode(id: &str, text: &str, mode: InputMode) -> LogEvent {
         starts_run: false,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     })
 }
 
@@ -208,6 +209,7 @@ pub fn child_reported(child: &str, epoch: &Epoch) -> LogEvent {
 
 pub fn notified(text: &str) -> LogEvent {
     LogEvent::UserNotified(UserNotified {
+        work: None,
         stall: None,
         run_id: None,
         kind: NotifyKind::Result,

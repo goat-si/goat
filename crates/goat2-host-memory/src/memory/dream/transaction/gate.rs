@@ -379,12 +379,11 @@ impl MemoryDreamEngine {
                     allow_broken_fragments: needs_cleanup_migration,
                     cross_file_preserved_claims: None,
                 };
-                let archived_dry = if target_path == "MEMORY.md" {
-                    &run.pending_l1_archived_keys
-                } else {
-                    static EMPTY: BTreeSet<String> = BTreeSet::new();
-                    &EMPTY
-                };
+                static EMPTY: BTreeSet<String> = BTreeSet::new();
+                let archived_dry = run
+                    .pending_l1_archived_keys
+                    .get(&target_path)
+                    .unwrap_or(&EMPTY);
                 if sha256_str_hex(&base_mem) == pending.base_sha256
                     && MemoryTrustGate::validate_edit(
                         &target_path,

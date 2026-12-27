@@ -59,6 +59,7 @@ const WORK_COUNT_KEYS = {
   command: ["threadView.workCommandOne", "threadView.workCommandOther"],
   monitor: ["threadView.workMonitorOne", "threadView.workMonitorOther"],
   background_task: ["threadView.workTaskOne", "threadView.workTaskOther"],
+  workflow: ["threadView.workTaskOne", "threadView.workTaskOther"],
 } as const satisfies Record<OrchestrationV2PendingBackgroundTask["kind"], readonly [WebTranslationKey, WebTranslationKey]>;
 
 const WORK_NOUNS = {
@@ -66,6 +67,7 @@ const WORK_NOUNS = {
   command: ["command", "threadView.workCommand"],
   monitor: ["monitor", "threadView.workMonitor"],
   background_task: ["background task", "threadView.workTask"],
+  workflow: ["workflow", "threadView.workTask"],
 } as const satisfies Record<OrchestrationV2PendingBackgroundTask["kind"], readonly [string, WebTranslationKey]>;
 
 const WORK_SINGLE_KEYS = {
@@ -73,6 +75,7 @@ const WORK_SINGLE_KEYS = {
   command: ["threadView.workWaitingCommand", "threadView.workRunningCommand"],
   monitor: ["threadView.workWaitingMonitor", "threadView.workRunningMonitor"],
   background_task: ["threadView.workWaitingTask", "threadView.workRunningTask"],
+  workflow: ["threadView.workWaitingTask", "threadView.workRunningTask"],
 } as const satisfies Record<OrchestrationV2PendingBackgroundTask["kind"], readonly [WebTranslationKey, WebTranslationKey]>;
 
 type PendingWork = NonNullable<ReturnType<typeof presentPendingBackgroundWork>>;

@@ -3201,7 +3201,16 @@ fn ordered_equivalence_never_merges_swapped_roles_negation_numbers_or_repeated_w
 #[tokio::test]
 async fn legacy_cycle_respects_require_l1_approval_and_dry_run_never_mutates() {
     let (_dir, svc, root) = open_test_service(true);
-    // Default `dream_require_l1_approval == true`.
+    // Default `dream_require_l1_approval == false` (auto-apply); explicitly opt in to test the gate.
+    assert!(!svc.dream_require_l1_approval());
+    svc.update_settings_v2(
+        true,
+        false,
+        MemoryEpisodicRetention::Days90,
+        true,
+        true,
+        true,
+    );
     assert!(svc.dream_require_l1_approval());
     let mut oversized = String::from("# Global Operating Rules\n");
     for i in 0..24 {

@@ -65,23 +65,31 @@ impl HealthProbe for ControlSocketProbe {
         Box::pin(pen_node::yield_node(&self.node, self.timeout))
     }
 
-    /// SIGTERM to the pid the node's status reported: goat2-pen up --foreground ends cleanly on it and writes no down
-    /// marker. Not on Windows (the supervisor leaves a Windows node alone).
+    /// Ends the process with the pid the node's status reported, without a down marker. Unix sends SIGTERM, on which
+    /// goat2-pen up --foreground ends cleanly. Windows has no such signal for a process without a console, so
+    /// [end_go_daemon] terminates it, as Task Scheduler's /End does to a daemon its task runs; Pen's files are written to
+    /// survive that.
     fn stop_external(&self, pid: Option<u32>) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
+            let pid = pid
+                .filter(|p| *p > 1 && *p != std::process::id())
+                .ok_or("the node reported no pid to stop")?;
             #[cfg(unix)]
             {
-                let pid = pid
-                    .and_then(|p| libc::pid_t::try_from(p).ok())
-                    .filter(|p| *p > 1 && *p as u32 != std::process::id())
-                    .ok_or("the node reported no pid to stop")?;
+                let pid =
+                    libc::pid_t::try_from(pid).map_err(|_| "the node reported no pid to stop")?;
                 // SAFETY: kill only sends SIGTERM to the pid the node itself reported moments ago.
                 if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
                     return Err(std::io::Error::last_os_error().to_string());
                 }
                 Ok(())
             }
-            #[cfg(not(unix))]
+            #[cfg(windows)]
+            {
+                let answer = pen_node::probe_node(&self.node, PenImpl::Go, self.timeout);
+                end_go_daemon(self.node.channel, pid, answer).await
+            }
+            #[cfg(not(any(unix, windows)))]
             {
                 let _ = pid;
                 Err("stopping an external node is not supported here".into())
@@ -89,3 +97,37 @@ impl HealthProbe for ControlSocketProbe {
         })
     }
 }
+
+/// Terminates process `pid` once it is proven to be the Go daemon of this node. Windows reuses pids soon, so the process is
+/// identified (its program and creation time) before the node is asked again over its socket (`answer`): a node that still
+/// names `pid` then is that very process, and only a process with the same identity is ended, on the handle it is checked on.
+#[cfg(windows)]
+async fn end_go_daemon(
+    channel: PenChannel,
+    pid: u32,
+    answer: impl Future<Output = NodeAnswer>,
+) -> Result<(), String> {
+    use goat2_engine_api::windows_process::{identity, terminate_if};
+    let daemon = identity(pid).filter(|p| pen_node::is_go_program(channel, &p.image));
+    match answer.await {
+        // it ended by itself
+        NodeAnswer::Absent(_) => return Ok(()),
+        NodeAnswer::Go(status) if status.pid == Some(pid) => {}
+        _ => return Err(format!("the node no longer names process {pid}")),
+    }
+    let daemon = daemon.ok_or_else(|| {
+        format!(
+            "process {pid} is not {}.exe, or this user may not look at it",
+            pen_node::go_program(channel)
+        )
+    })?;
+    if terminate_if(pid, |p| *p == daemon) {
+        Ok(())
+    } else {
+        Err(format!("process {pid} could not be ended"))
+    }
+}
+
+#[cfg(test)]
+#[path = "probe_tests.rs"]
+mod tests;

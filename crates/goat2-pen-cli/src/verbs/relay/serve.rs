@@ -39,8 +39,7 @@ use goat2_pen_relay::{Config, CoreRelayFactory, NoHooks};
 
 use super::Io;
 
-mod goflag;
-use goflag::{FlagSet, Parse};
+use super::goflag::{FlagSet, Parse};
 
 static CORE_FACTORY: CoreRelayFactory = CoreRelayFactory;
 
