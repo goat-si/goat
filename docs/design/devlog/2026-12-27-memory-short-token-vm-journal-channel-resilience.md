@@ -22,12 +22,12 @@ Baseline `7a4540fd70c87c87047fc1d4c24f135d8d3e509d`, observed from the lane star
 ## Active Branches/SHAs
 | Branch | Owner | Scope | Tip |
 | --- | --- | --- | --- |
-| `fix/memory-short-token-vm-journal-and-channel-resilience` | S2-C3a | memory, store audit, channels, additive contracts | `05fe78c3021b6cb56ec6e79b10603c66e7832fb9` |
+| `fix/memory-short-token-vm-journal-and-channel-resilience` | S2-C3a | memory, store audit, channels, additive contracts | `15c1269a78b4c1f962f004eb3eab2f319132c82f` |
 
 ## Verification Proofs
 - `cargo test --locked -p goat2-host-memory` -> 461 passed, 1 ignored.
 - `cargo test --locked -p goat2-host-store` -> 169 passed, 3 ignored.
-- `cargo test --locked -p goat2-host-channels` -> 528 unit tests passed, plus 1 native Slack integration test and 3 upload-guard tests.
+- `cargo test --locked -p goat2-host-channels` -> 530 unit tests passed, plus 1 native Slack integration test and 3 upload-guard tests.
 - `CARGO_BUILD_JOBS=1 cargo test --locked -p goat2-contracts` -> 299 unit tests passed, generated contract tests passed, integration tests passed, and doctests passed.
 - `CARGO_BUILD_JOBS=1 cargo clippy --locked --all-targets -p goat2-host-memory -p goat2-host-store -p goat2-host-channels -- -D warnings` -> passed.
 - `cargo fmt --all -- --check` -> passed.
@@ -38,5 +38,5 @@ Baseline `7a4540fd70c87c87047fc1d4c24f135d8d3e509d`, observed from the lane star
 - `NOT RUN: post-merge opposite-OS host check.`
 
 ## Open Gaps
-- Independent Terra xhigh review is pending after one provider-rate-limit dispatch failure and one asynchronous retry.
+- Independent Terra xhigh review round 1 found two P1s and round 2 found one P1. All three findings were fixed. No third review round was started because the lane policy caps review at two rounds. The final Slack lookup fix was verified by an end-to-end regression test and clippy.
 - The moving `origin/goat2` ref advanced after lane start. Its diff check contains an unrelated blank line in `crates/goat2-engine-cursor/Cargo.toml`. Pinned-base checks use `7a4540fd70c87c87047fc1d4c24f135d8d3e509d`.
