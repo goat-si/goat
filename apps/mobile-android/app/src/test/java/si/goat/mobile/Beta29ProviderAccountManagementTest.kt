@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -24,6 +25,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.designsystem.theme.GoatNativeTheme
@@ -234,27 +237,36 @@ class Beta29ProviderAccountManagementTest {
         assertEquals("Other", host.record("codex-2").wireDisplayName)
     }
 
-    /** The refusal as it comes over the wire: the bridge gives its code and message only. */
+    /** The refusal as the native bridge hands it over: its code and message, without the reason. */
     @Test
     fun aConflictFromTheComputerMovesACreateOnButStopsAnEdit() = runTest {
         val host = Host(this)
         host.list(entry("codex", "codex"))
         runCurrent()
-        val answer = host.bridge.rpcResponder!!
-        host.bridge.rpcResponder = { sent ->
-            val taken = sent.method == "set_provider_instance" && JSONObject(sent.paramsJson).getString("instanceId") != "codex-3"
-            if (taken) false to """{"code":"conflict","message":"There is already an account with the id codex-2."}""" else answer(sent)
-        }
+        host.bridge.rpcResponder = null
+        fun writes() = host.bridge.sentRpcs.filter { it.method == "set_provider_instance" }
+        fun answer(ok: Boolean) = host.bridge.emitChange(
+            NativeClientChange(
+                kind = NativeChangeKind.RPC_RESPONSE_RECEIVED, environmentId = "env-1", requestId = writes().last().requestId,
+                method = "set_provider_instance", ok = ok, resultJson = if (ok) "{}" else null,
+                errorCodeText = if (ok) null else "conflict", errorMessage = if (ok) null else "There is already an account with this id.",
+            ),
+        )
         host.accounts.openAdd("env-1", "Mac", "codex")
         host.accounts.save()
         runCurrent()
-        val creates = host.bridge.sentRpcs.filter { it.method == "set_provider_instance" }
-        assertEquals(listOf("codex-2", "codex-3"), creates.map { JSONObject(it.paramsJson).getString("instanceId") })
-        assertEquals(2, creates.map { it.clientRequestId }.toSet().size)
+        answer(ok = false)
+        runCurrent()
+        answer(ok = true)
+        runCurrent()
+        assertEquals(listOf("codex-2", "codex-3"), writes().map { JSONObject(it.paramsJson).getString("instanceId") })
+        assertEquals(2, writes().map { it.clientRequestId }.toSet().size)
         assertNull(host.accounts.uiState.value.editor)
 
-        val edit = host.client.setProviderInstance("env-1", ProviderInstanceWrite("codex", "codex", true, "Office"))
-        assertEquals("conflict", (edit as CoreValueResult.Failure).errorCode)
+        val edit = async { host.client.setProviderInstance("env-1", ProviderInstanceWrite("codex", "codex", true, "Office")) }
+        runCurrent()
+        answer(ok = false)
+        assertEquals("conflict", (edit.await() as CoreValueResult.Failure).errorCode)
     }
 
     @Test
