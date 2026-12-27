@@ -61,7 +61,6 @@ pub struct OutputSizeSpec {
     pub height: u32,
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaKindSpec {
     Image,

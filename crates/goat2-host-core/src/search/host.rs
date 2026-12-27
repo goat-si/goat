@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use super::{Progress, SearchError, SearchIndex, SearchRequest, SearchResult, SearchResults};
+use super::{SearchIndex, SearchRequest, SearchResult, SearchResults};
 
 /// The host's search entry points (the MCP `thread.search` entry is to call [Self::search_threads]).
 impl crate::core::Host {

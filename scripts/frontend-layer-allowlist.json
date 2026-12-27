@@ -19,6 +19,7 @@
     "layer apps/web/src/lib/assistantTextSelection.ts -> web:shell": 1,
     "layer apps/web/src/lib/attachmentUploadQueue.ts -> web:shell": 6,
     "layer apps/web/src/lib/chatThreadActions.ts -> web:shell": 1,
+    "layer apps/web/src/lib/composerContextRecords.ts -> web:shell": 1,
     "layer apps/web/src/lib/copyThreadReference.ts -> web:shell": 1,
     "layer apps/web/src/lib/format.ts -> web:shell": 1,
     "layer apps/web/src/lib/revealThreadTerminal.ts -> web:shell": 2,

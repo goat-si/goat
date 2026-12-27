@@ -26,7 +26,7 @@ use crate::capabilities::{
     SECRET_GEMINI_API_KEY, SECRET_OPENAI_API_KEY, SECRET_VERTEX_ACCESS_TOKEN,
     SECRET_VERTEX_LOCATION, SECRET_VERTEX_PROJECT, SECRET_XAI_API_KEY, build_capabilities,
 };
-use crate::circuit_breaker::{ByokCircuitBreaker, ByokCircuitSnapshot};
+use crate::circuit_breaker::ByokCircuitBreaker;
 use crate::context::MediaExecutionContext;
 use crate::error::MediaGenError;
 use crate::idempotency::{Begin, IdempotencyCache};

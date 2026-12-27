@@ -5,7 +5,6 @@
 //! at compile time, installs lazily into `<dataDir>/tools/<pkg>/<ver>/` via atomic temp staging
 //! + `.install-complete` sentinel, and reports local host platform/tool diagnostics.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;

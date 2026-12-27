@@ -55,7 +55,8 @@ Reading the dead code before deleting it showed five places where the swap had d
   shipped calls. Kept until someone confirms where that check happens.
 - Rust functions nothing calls that look like missing wiring: `prune_expired_dedup_keys`, `prune_expired_dedup`,
   `with_bridge_unbinder`, `consume_install_receipt_atomic`, `consume_approved_draft_send_atomic`, `with_redact_rects`, and
-  `write_keychain_item_with_default_backoff` (the retry for a failed keychain write).
+  `write_keychain_item_with_default_backoff` (the retry for a failed keychain write). Native screen
+  recording (`start_native_recording`, `stop_native_recording` in `cua/engine/reliability_rpc.rs`) has checks and tests but no caller.
 - iOS and Android: name-scan candidates only. Open pull requests touch the same screens, and a native change needs a build and
   screenshots.
 - `packages/channels-bridge` first looked unused. It is the Cloudflare worker behind the channel sign-in, so it is an entry point.

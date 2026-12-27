@@ -24,7 +24,6 @@ impl std::fmt::Display for HashCapError {
     }
 }
 
-
 #[derive(Debug)]
 pub enum HashReaderError {
     TooLarge(HashCapError),
@@ -39,7 +38,6 @@ impl std::fmt::Display for HashReaderError {
         }
     }
 }
-
 
 pub fn hash_workers() -> usize {
     let n = std::thread::available_parallelism()

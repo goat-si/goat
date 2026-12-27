@@ -245,7 +245,6 @@ pub struct DualSlotStatus {
     pub legacy_sub: SlotAuthStatus,
 }
 
-
 /// Manages GOAT 2's isolated dual `GROK_HOME` directories under `<data_dir>/auth/`.
 ///
 /// Default instance (`"grok"`):
