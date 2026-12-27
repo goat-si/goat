@@ -313,7 +313,14 @@ Results on `08b356bf29`: web unit tests 269 passed, browser tests 71, desktop te
 tests 19, web and desktop typecheck, ratchets, web and hosted builds pass. Desktop flows: Hangul 13 of 13, damaged files 7 of 7, Office
 11 of 11, other machine 6 of 6 with "Save file" giving back the original bytes. Pages with the hosted headers 8 of 8. Web build 1,482
 files, 83,619,761 bytes. On PR A alone: 247 unit and 62 browser tests before the change in `main.ts`, which was followed by the desktop
-tests, its typecheck and the ratchets. These flows used the host built for PR A before the merge. NOT RUN: a new package and its size.
+tests, its typecheck and the ratchets. NOT RUN: a new package and its size.
+
+CI then found that the desktop startup code was 200,337 bytes, over its budget of 200,000. The pack relay is now loaded with the first
+document (199,092 bytes), and `bootBundle.test.ts` keeps it out of the startup code.
+
+Correction: until then the desktop flows of this entry ran a main process built on 2026-12-27 at 11:05, so they did not cover later
+changes under `apps/desktop`. After a new build of it on `e577630658`: Office 11 of 11, Hangul 13 of 13, damaged files 7 of 7, other
+machine 6 of 6. The host is still the one built for PR A before the merge.
 
 ## Open Gaps
 
