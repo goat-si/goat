@@ -3,9 +3,14 @@
 use super::*;
 use goat2_engine_api::native_work::missing_output;
 use goat2_host_ports::core::turn_item::{
-    apply_subagent_detail, bound_item_detail, is_item_omitted, merge_engine_item_body,
-    read_completed_item_with_blob,
+    apply_subagent_detail, bound_item_detail, find_completed_item, is_item_omitted,
+    merge_engine_item_body, read_native_agent,
 };
+
+fn live_session(host: &Host, thread: &ThreadId) -> Option<Arc<dyn crate::engine::EngineSession>> {
+    let sessions = host.inner.sessions.lock().expect("sessions");
+    sessions.get(thread).map(|(_, session)| Arc::clone(session))
+}
 
 pub(super) async fn get_turn_item(
     host: &Host,
@@ -44,26 +49,29 @@ pub(super) async fn get_turn_item(
     } else {
         let store = Arc::clone(&host.inner.store);
         let (thread_id, item_id, run_id) = (thread.clone(), id.clone(), run.cloned());
-        let (mut item, engine_locator) = tokio::task::spawn_blocking(move || {
-            read_completed_item_with_blob(
-                store.as_ref(),
-                &thread_id,
-                head,
-                &item_id,
-                run_id.as_ref(),
-            )
+        let found = tokio::task::spawn_blocking(move || {
+            find_completed_item(store.as_ref(), &thread_id, head, &item_id, run_id.as_ref())
         })
         .await
         .map_err(|e| command_error(Reason::Internal, format!("item lookup failed: {e}")))?
         .map_err(|e| *e)?;
+        let Some((mut item, engine_locator)) = found else {
+            // An agent of a native workflow has no item: its live session knows it by its id.
+            let session = live_session(host, thread).filter(|_| !running_other_run);
+            let (session, card) = (session.as_deref(), host.inner.store.card(thread));
+            let live = host.live_work(thread);
+            let agent = read_native_agent(session, card, id, run, live.as_deref());
+            let read = tokio::time::timeout(SUBAGENT_DETAIL_TIMEOUT, agent).await;
+            let (item, activity) = (read.ok().flatten())
+                .ok_or_else(|| command_error(Reason::RequestNotFound, "item not found"))?;
+            return Ok(CommandValue {
+                turn_item: Some(Box::new(item)),
+                subagent_activity: Some(activity),
+                ..Default::default()
+            });
+        };
         if is_item_omitted(&item) {
-            let session = host
-                .inner
-                .sessions
-                .lock()
-                .expect("sessions")
-                .get(thread)
-                .map(|(_, session)| Arc::clone(session))
+            let session = live_session(host, thread)
                 .ok_or_else(|| command_error(Reason::NotAvailable, "no session is running"))?;
             let locator = engine_locator.as_ref().ok_or_else(|| {
                 command_error(Reason::NotAvailable, "this item has no engine locator")
@@ -94,31 +102,24 @@ pub(super) async fn get_turn_item(
     };
     bound_item_detail(&mut item);
     let mut subagent_activity = None;
-    if matches!(item.body, TurnItemBody::Subagent { .. }) && !running_other_run {
-        let session = host
-            .inner
-            .sessions
-            .lock()
-            .expect("sessions")
-            .get(thread)
-            .map(|(_, session)| Arc::clone(session));
-        if let Some(session) = session {
-            let detail = tokio::time::timeout(
-                SUBAGENT_DETAIL_TIMEOUT,
-                session.read_subagent_detail(item.id.as_str()),
-            )
-            .await;
-            if let Ok(Ok(Some(detail))) = detail {
-                subagent_activity = Some(apply_subagent_detail(&mut item, detail));
-            }
-            let output = missing_output(session.as_ref(), &item);
-            let output = tokio::time::timeout(SUBAGENT_DETAIL_TIMEOUT, output).await;
-            if let (Ok(Some(output)), TurnItemBody::Subagent { result, .. }) =
-                (output, &mut item.body)
-            {
-                *result = Some(host.inner.secrets.approval_values().redact(&output));
-                bound_item_detail(&mut item);
-            }
+    if matches!(item.body, TurnItemBody::Subagent { .. })
+        && !running_other_run
+        && let Some(session) = live_session(host, thread)
+    {
+        let detail = tokio::time::timeout(
+            SUBAGENT_DETAIL_TIMEOUT,
+            session.read_subagent_detail(item.id.as_str()),
+        )
+        .await;
+        if let Ok(Ok(Some(detail))) = detail {
+            subagent_activity = Some(apply_subagent_detail(&mut item, detail));
+        }
+        let output = missing_output(session.as_ref(), &item);
+        let output = tokio::time::timeout(SUBAGENT_DETAIL_TIMEOUT, output).await;
+        if let (Ok(Some(output)), TurnItemBody::Subagent { result, .. }) = (output, &mut item.body)
+        {
+            *result = Some(host.inner.secrets.approval_values().redact(&output));
+            bound_item_detail(&mut item);
         }
     }
     goat2_host_kit::genui_sanitize::sanitize_turn_item(&mut item);

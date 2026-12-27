@@ -308,6 +308,46 @@ it("closes a keyboard an earlier click left open once a paired person uses the t
   await h.manager.destroy();
 });
 
+it("lets the person scroll after the tab went back to the agent by itself: that takes nothing over, and they may still type", async () => {
+  const h = await openAgentTab();
+  h.mouseDown();
+  h.kit.clock.advance(HUMAN_INPUT_IDLE_MS - 50);
+  h.report({ kind: "wheel", x: 300, y: 200 });
+  h.kit.clock.advance(HUMAN_INPUT_IDLE_MS - 50);
+  await flush();
+  assert.equal(h.seen.controller, "human", "a scroll right after the click is part of it");
+  h.kit.clock.advance(HUMAN_INPUT_IDLE_MS);
+  await flush();
+  assert.equal(h.seen.controller, "none");
+  h.report({ kind: "wheel", x: 300, y: 200 });
+  assert.equal(h.seen.controller, "none");
+  assert.notEqual(h.reasonOf(await h.port.cdp(h.ref)), "user_in_control");
+  h.mouseDown();
+  h.kit.clock.advance(HUMAN_INPUT_IDLE_MS);
+  await flush();
+  h.report({ kind: "wheel", x: 300, y: 200 });
+  assert.equal(h.osKey(), true, "the keyboard stays open where they clicked");
+  assert.equal(h.seen.controller, "human", "typing takes the tab over again");
+  await h.manager.destroy();
+});
+
+it("closes the keyboard when the page loses the focus, except during a Take over", async () => {
+  const h = await openAgentTab();
+  const blur = (): void => h.guest.listeners.get("blur")!({} as never);
+  h.mouseDown();
+  assert.equal(h.osKey({ type: "keyUp" }), true);
+  blur();
+  assert.equal(h.seen.shielded, true, "the renderer hears of it");
+  assert.equal(h.osKey(), false, "a key typed after the focus went back to the app");
+  h.mouseDown();
+  assert.equal(h.osKey({ type: "keyUp" }), true, "the next click opens it again");
+  await h.manager.setExplicitHumanTakeover(h.tabId, true);
+  blur();
+  assert.equal(h.osKey(), true);
+  assert.equal(h.seen.shielded, false);
+  await h.manager.destroy();
+});
+
 it("closes the keyboard with the agent's input, but not when held input is let go right after the person took over", async () => {
   const kit = makeTestPort("darwin");
   const store = createTabStore(kit.port);

@@ -62,7 +62,10 @@ export class StopAgentsController {
   async stop(entries: readonly AgentEntry[]): Promise<StopResult[]> {
     const requests: StopRequest[] = []
     const aliases = new Map<string, string[]>()
+    // Stopping a workflow stops its agents.
+    const workflows = new Set(entries.filter(entry => entry.isWorkflow && stopTarget(entry)).map(entry => entry.key))
     for (const entry of entries) {
+      if (entry.workflowKey !== undefined && workflows.has(entry.workflowKey)) continue
       const target = stopTarget(entry)
       const identity = target && JSON.stringify(target)
       if (identity && aliases.has(identity)) {

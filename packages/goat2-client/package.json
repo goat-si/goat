@@ -16,6 +16,10 @@
       "types": "./src/liveTranscript/phantom.ts",
       "import": "./src/liveTranscript/phantom.ts"
     },
+    "./ending-work": {
+      "types": "./src/endingWork.ts",
+      "import": "./src/endingWork.ts"
+    },
     "./fence-opener": {
       "types": "./src/shared/fenceOpener.ts",
       "import": "./src/shared/fenceOpener.ts"

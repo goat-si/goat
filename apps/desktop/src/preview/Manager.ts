@@ -503,8 +503,8 @@ export const createPreviewManager = (
           await scrollAtPointViaCdp(
             (cdpMethod, cdpParams) => oopifRouter.sendForFrame(tabId, flattened, cdpMethod, cdpParams, scrollInput.frameId),
             {
-              x: scrollInput.x - offset.x,
-              y: scrollInput.y - offset.y,
+              x: (scrollInput.x - offset.x) / offset.scaleX,
+              y: (scrollInput.y - offset.y) / offset.scaleY,
               deltaX: scrollInput.deltaX,
               deltaY: scrollInput.deltaY,
             },
@@ -522,7 +522,7 @@ export const createPreviewManager = (
           const offset = await oopifRouter.frameOffset(tabId, flattened, point.frameId);
           const offsets = await scrollOffsetsAtPointViaCdp(
             (cdpMethod, cdpParams) => oopifRouter.sendForFrame(tabId, flattened, cdpMethod, cdpParams, point.frameId),
-            { x: point.x - offset.x, y: point.y - offset.y },
+            { x: (point.x - offset.x) / offset.scaleX, y: (point.y - offset.y) / offset.scaleY },
           );
           return offsets ?? "unavailable";
         } catch {

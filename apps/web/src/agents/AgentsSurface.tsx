@@ -4,6 +4,7 @@ import { useWebT } from '../i18n/index.ts'
 import { AgentDetail, type LoadAgentDetail } from './AgentDetail'
 import { AgentsVirtualList, orderAgentsForList } from './AgentsVirtualList'
 import type { AgentEntry, AgentProjection } from './model'
+import { findAgentEntry, workflowSiblings } from './workflowAgents.ts'
 import { StopAgentsController, stopTarget, type StopAgentsPort, type StopResult } from './stopAgents'
 
 export interface AgentsSurfaceProps {
@@ -45,10 +46,12 @@ export function AgentsSurface({ projection, providers, bot = null, visible, onOp
   const controller = stopAgents ? new StopAgentsController(stopAgents) : null
   const entries = projection.entries
   const orderedEntries = orderAgentsForList(entries)
-  const activeIndex = activeKey ? orderedEntries.findIndex(entry => entry.key === activeKey) : -1
-  const active = activeIndex >= 0 ? (orderedEntries[activeIndex] ?? null) : null
-  const previousAgent = activeIndex > 0 ? (orderedEntries[activeIndex - 1] ?? null) : null
-  const nextAgent = activeIndex >= 0 && activeIndex < orderedEntries.length - 1 ? (orderedEntries[activeIndex + 1] ?? null) : null
+  const active = (activeKey ? findAgentEntry(orderedEntries, activeKey) : null) ?? null
+  // An agent of a workflow steps through that workflow's agents only.
+  const steps = active?.workflowKey === undefined ? orderedEntries : workflowSiblings(entries, active)
+  const activeIndex = active ? steps.indexOf(active) : -1
+  const previousAgent = activeIndex > 0 ? (steps[activeIndex - 1] ?? null) : null
+  const nextAgent = activeIndex >= 0 && activeIndex < steps.length - 1 ? (steps[activeIndex + 1] ?? null) : null
   const results = new Map(projection.entries.flatMap(entry => {
     const outcome = outcomes.get(entry.key)
     return outcome && outcome.runId === entry.runId ? [[entry.key, outcome.result] as const] : []
@@ -143,7 +146,7 @@ export function AgentsSurface({ projection, providers, bot = null, visible, onOp
           key={JSON.stringify([active.key, active.runId])}
           agent={active}
           provider={activeProvider}
-          agentCount={orderedEntries.length}
+          agentCount={steps.length}
           agentIndex={activeIndex}
           {...(previousAgent ? { onPreviousAgent: () => setActiveKey(previousAgent.key) } : {})}
           {...(nextAgent ? { onNextAgent: () => setActiveKey(nextAgent.key) } : {})}

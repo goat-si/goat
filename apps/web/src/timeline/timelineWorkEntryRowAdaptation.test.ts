@@ -9,6 +9,14 @@ import { withEnglishInCode } from "./testing/interfaceWords.ts";
 // that the remainder is still the v1 lift byte for byte.
 const V1 = "369891e01ddff3e839e1a470a68ceb86ebcb527d13780e2cfa21a2a8d964d35a";
 const ADAPTATIONS: ReadonlyArray<readonly [string, string]> = [
+  // A turn the agent began after background work ended opens with a line that leads back to that work.
+  [
+    `import { backgroundWakeOf } from "../../timeline/workflowItems.ts";
+import { WorkflowWakeDivider } from "../../timeline/workflow/WorkflowWakeDivider.tsx";
+`,
+    "",
+  ],
+  ["  const wake = backgroundWakeOf(item);\n  if (wake) return <WorkflowWakeDivider trigger={wake.trigger} />;\n", ""],
   // Audit of the desktop parity work (2026-12-24): the row's ink is not thinned, so it reads above 4.5:1.
   ['? "text-secondary-label"', '? "text-secondary-label/85"'],
   // The thumbnail's corner follows the corner setting.

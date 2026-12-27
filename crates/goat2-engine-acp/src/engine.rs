@@ -503,6 +503,8 @@ struct State {
     url_completions: url_completion::UrlCompletions,
     modes: Option<ModeState>,
     config_options: Vec<Value>,
+    /// The last provider retry reported: its turn and attempt.
+    provider_retry: Option<(String, u32)>,
     setup: SessionSetup,
     /// Text that goes in front of the next prompt (preamble, instructions without a system channel).
     preamble: Option<String>,
@@ -715,6 +717,7 @@ pub(crate) mod approval_prompt;
 mod shared_prompt;
 mod shared_questions;
 mod shared_requests;
+mod shared_retry;
 mod shared_rpc;
 mod shared_settle;
 mod shared_subagent_idle;

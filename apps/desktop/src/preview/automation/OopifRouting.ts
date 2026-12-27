@@ -48,6 +48,9 @@ export interface OopifFrameRoute {
   readonly depth?: number;
   readonly offsetX: number;
   readonly offsetY: number;
+  /** Tab CSS pixels per CSS pixel inside the frame (CSS transforms on the iframes around it). */
+  readonly scaleX?: number;
+  readonly scaleY?: number;
 }
 
 function originOfUrl(url: string): string | null {
@@ -91,27 +94,66 @@ function getAttr(attributes: ReadonlyArray<string> | undefined, name: string): s
   return undefined;
 }
 
-function translateQuad(quad: unknown, dx: number, dy: number): unknown {
-  if (!Array.isArray(quad) || (dx === 0 && dy === 0)) return quad;
-  return quad.map((val, idx) => (typeof val === "number" && Number.isFinite(val) ? val + (idx % 2 === 0 ? dx : dy) : val));
+/** Where a frame's viewport is in the viewport around it: a point p of the frame is at x + p.x * scaleX, y + p.y * scaleY. */
+interface FramePlace {
+  readonly x: number;
+  readonly y: number;
+  readonly scaleX: number;
+  readonly scaleY: number;
 }
 
-function translateBoxModelResult(raw: unknown, dx: number, dy: number): unknown {
-  if (!raw || typeof raw !== "object" || (dx === 0 && dy === 0)) return raw;
+const UNMOVED: FramePlace = { x: 0, y: 0, scaleX: 1, scaleY: 1 };
+const isUnmoved = (place: FramePlace): boolean => place.x === 0 && place.y === 0 && place.scaleX === 1 && place.scaleY === 1;
+
+/** inner, given in a frame's viewport, in the viewport around that frame. */
+const placeWithin = (outer: FramePlace, inner: FramePlace): FramePlace => ({
+  x: outer.x + inner.x * outer.scaleX,
+  y: outer.y + inner.y * outer.scaleY,
+  scaleX: outer.scaleX * inner.scaleX,
+  scaleY: outer.scaleY * inner.scaleY,
+});
+
+/**
+ * Where an iframe shows its document, and how large, from DOM.getBoxModel of the iframe: the quads are drawn sizes, width
+ * and height are layout sizes in whole pixels, so a difference below one pixel is rounding. A turned or skewed iframe
+ * has no plain scale and keeps 1.
+ */
+function placeOfOwner(raw: unknown): { readonly bounds: Rect; readonly place: FramePlace } | null {
+  const model = (raw as { model?: { content?: unknown; border?: unknown; width?: unknown; height?: unknown } } | null)?.model;
+  const bounds = rectFromQuad(model?.content);
+  if (!bounds) return null;
+  const border = rectFromQuad(model?.border);
+  const quad = model?.border as ReadonlyArray<number>;
+  const upright = border !== undefined && Math.abs((quad[1] ?? 0) - (quad[3] ?? 0)) < 0.01 && Math.abs((quad[0] ?? 0) - (quad[6] ?? 0)) < 0.01;
+  const scaleOf = (drawn: number | undefined, laidOut: unknown): number =>
+    upright && drawn !== undefined && drawn > 0 && typeof laidOut === "number" && laidOut > 0 && Math.abs(drawn - laidOut) >= 1 ? drawn / laidOut : 1;
+  return { bounds, place: { x: bounds.x, y: bounds.y, scaleX: scaleOf(border?.width, model?.width), scaleY: scaleOf(border?.height, model?.height) } };
+}
+
+function translateQuad(quad: unknown, place: FramePlace): unknown {
+  if (!Array.isArray(quad) || isUnmoved(place)) return quad;
+  return quad.map((val, idx) => {
+    if (typeof val !== "number" || !Number.isFinite(val)) return val;
+    return idx % 2 === 0 ? place.x + val * place.scaleX : place.y + val * place.scaleY;
+  });
+}
+
+function translateBoxModelResult(raw: unknown, place: FramePlace): unknown {
+  if (!raw || typeof raw !== "object" || isUnmoved(place)) return raw;
   const obj = raw as { model?: Record<string, unknown> };
   if (!obj.model || typeof obj.model !== "object") return raw;
   const model = { ...obj.model };
   for (const key of ["content", "padding", "border", "margin"] as const) {
-    if (Array.isArray(model[key])) model[key] = translateQuad(model[key], dx, dy);
+    if (Array.isArray(model[key])) model[key] = translateQuad(model[key], place);
   }
   return { ...obj, model };
 }
 
-function translateContentQuadsResult(raw: unknown, dx: number, dy: number): unknown {
-  if (!raw || typeof raw !== "object" || (dx === 0 && dy === 0)) return raw;
+function translateContentQuadsResult(raw: unknown, place: FramePlace): unknown {
+  if (!raw || typeof raw !== "object" || isUnmoved(place)) return raw;
   const obj = raw as { quads?: unknown[] };
   if (!Array.isArray(obj.quads)) return raw;
-  return { ...obj, quads: obj.quads.map((q) => translateQuad(q, dx, dy)) };
+  return { ...obj, quads: obj.quads.map((q) => translateQuad(q, place)) };
 }
 
 interface FlatTreeInfo {
@@ -482,12 +524,12 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
     return chain;
   };
 
-  const readHopBoxOffset = async (
+  const readHopPlace = async (
     tabId: string,
     debuggerOf: FlattenedDebugger,
     hop: OopifFrameRoute,
     parentRoute: OopifFrameRoute | undefined,
-  ): Promise<{ readonly x: number; readonly y: number } | null> => {
+  ): Promise<FramePlace | null> => {
     const parentSession =
       parentRoute !== undefined
         ? await ensureSessionId(tabId, debuggerOf, parentRoute).catch(() => hop.parentSessionId)
@@ -504,38 +546,31 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
       }
     }
     if (ownerBackendNodeId === undefined) return null;
-    const box = (await debuggerOf.sendCommand(
-      "DOM.getBoxModel",
-      { backendNodeId: ownerBackendNodeId },
-      parentSession,
-    )) as { model?: { content?: unknown } };
-    const rect = rectFromQuad(box?.model?.content);
-    return rect ? { x: rect.x, y: rect.y } : null;
+    return placeOfOwner(await debuggerOf.sendCommand("DOM.getBoxModel", { backendNodeId: ownerBackendNodeId }, parentSession))?.place ?? null;
   };
 
-  const readLiveOffset = async (
+  const readLivePlace = async (
     tabId: string,
     debuggerOf: FlattenedDebugger,
     route: OopifFrameRoute,
-  ): Promise<{ readonly x: number; readonly y: number }> => {
+  ): Promise<FramePlace> => {
+    const recorded: FramePlace = { x: route.offsetX, y: route.offsetY, scaleX: route.scaleX ?? 1, scaleY: route.scaleY ?? 1 };
     try {
       const chain = routeChain(tabId, route);
-      let totalX = 0;
-      let totalY = 0;
+      let place = UNMOVED;
       for (let i = 0; i < chain.length; i++) {
         const hop = chain[i];
         if (!hop) continue;
         const parentRoute = i > 0 ? chain[i - 1] : undefined;
-        const hopOffset = await readHopBoxOffset(tabId, debuggerOf, hop, parentRoute);
-        if (!hopOffset) return { x: route.offsetX, y: route.offsetY };
-        totalX += hopOffset.x;
-        totalY += hopOffset.y;
+        const hopPlace = await readHopPlace(tabId, debuggerOf, hop, parentRoute);
+        if (!hopPlace) return recorded;
+        place = placeWithin(place, hopPlace);
       }
-      if (chain.length > 0) return { x: totalX, y: totalY };
+      if (chain.length > 0) return place;
     } catch {
-      // Fall back to cumulative offset recorded at observe() time.
+      // Fall back to the place recorded at observe() time.
     }
-    return { x: route.offsetX, y: route.offsetY };
+    return recorded;
   };
 
   const sendForFrame = async (
@@ -575,12 +610,10 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
     const runOnSession = async (sessionId: string): Promise<unknown> => {
       const raw = await debuggerOf.sendCommand(method, params, sessionId);
       if (method === "DOM.getContentQuads") {
-        const offset = await readLiveOffset(tabId, debuggerOf, route);
-        return translateContentQuadsResult(raw, offset.x, offset.y);
+        return translateContentQuadsResult(raw, await readLivePlace(tabId, debuggerOf, route));
       }
       if (method === "DOM.getBoxModel") {
-        const offset = await readLiveOffset(tabId, debuggerOf, route);
-        return translateBoxModelResult(raw, offset.x, offset.y);
+        return translateBoxModelResult(raw, await readLivePlace(tabId, debuggerOf, route));
       }
       return redactAx(method, raw);
     };
@@ -664,11 +697,11 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
           const seenTargets = new Set<string>();
           const parentMetaBySession = new Map<
             string,
-            { readonly frameId: string; readonly depth: number; readonly origin: string; readonly offsetX: number; readonly offsetY: number }
+            { readonly frameId: string; readonly depth: number; readonly origin: string; readonly place: FramePlace }
           >();
           const parentMetaByFrame = new Map<
             string,
-            { readonly sessionId: string; readonly depth: number; readonly origin: string; readonly offsetX: number; readonly offsetY: number }
+            { readonly sessionId: string; readonly depth: number; readonly origin: string; readonly place: FramePlace }
           >();
           // Turning it on for a frame below adds that frame's own children to the targets.
           const nextTarget = () => lease.targets().find((target) => !seenTargets.has(target.targetId));
@@ -705,10 +738,9 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
                 : parentFromSession !== undefined
                   ? parentFromSession.depth + 1
                   : (treeInfo?.depth ?? 1);
-            const parentOffsetX = parentFromFrame?.offsetX ?? parentFromSession?.offsetX ?? 0;
-            const parentOffsetY = parentFromFrame?.offsetY ?? parentFromSession?.offsetY ?? 0;
+            const parentPlace = parentFromFrame?.place ?? parentFromSession?.place ?? UNMOVED;
 
-            let localBounds: Rect | undefined;
+            let local: ReturnType<typeof placeOfOwner> = null;
             let name: string | undefined;
             let id: string | undefined;
             let notRendered = false;
@@ -728,18 +760,14 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
                 const attrs = (desc as { node?: { attributes?: ReadonlyArray<string> } } | null)?.node?.attributes;
                 name = getAttr(attrs, "name");
                 id = getAttr(attrs, "id");
-                localBounds = rectFromQuad((box as { model?: { content?: unknown } } | null)?.model?.content);
+                local = placeOfOwner(box);
               }
             } catch {
               // Owner metadata unavailable; proceed without bounds/name/id.
             }
-            const bounds: Rect | undefined = localBounds
-              ? {
-                  x: parentOffsetX + localBounds.x,
-                  y: parentOffsetY + localBounds.y,
-                  width: localBounds.width,
-                  height: localBounds.height,
-                }
+            const place = local ? placeWithin(parentPlace, local.place) : parentPlace;
+            const bounds: Rect | undefined = local
+              ? { x: place.x, y: place.y, width: local.bounds.width * parentPlace.scaleX, height: local.bounds.height * parentPlace.scaleY }
               : undefined;
 
             // Prefer fresh frameTree URL over cached attach-time URL; fail closed if either non-blank URL is sensitive.
@@ -766,6 +794,7 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
                 ...(name !== undefined ? { name } : {}),
                 ...(id !== undefined ? { id } : {}),
                 ...(bounds !== undefined ? { bounds } : {}),
+                scale: { x: place.scaleX, y: place.scaleY },
               });
             }
 
@@ -779,21 +808,17 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
             if (overCap || tooSmall || notRendered) continue;
 
             if (depth < OOPIF_MAX_DEPTH) {
-              const childOffsetX = bounds?.x ?? parentOffsetX;
-              const childOffsetY = bounds?.y ?? parentOffsetY;
               parentMetaBySession.set(entry.sessionId, {
                 frameId,
                 depth,
                 origin: effectiveOrigin,
-                offsetX: childOffsetX,
-                offsetY: childOffsetY,
+                place,
               });
               parentMetaByFrame.set(frameId, {
                 sessionId: entry.sessionId,
                 depth,
                 origin: effectiveOrigin,
-                offsetX: childOffsetX,
-                offsetY: childOffsetY,
+                place,
               });
               if (!lease.isEnabled(entry.sessionId)) await bounded(() => lease.enable(entry.sessionId)).catch(() => undefined);
             }
@@ -803,12 +828,15 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
         return redactAx(method, await debuggerOf.sendCommand(method, params));
       };
 
+      const metrics = (await bounded(() => debuggerOf.sendCommand("Page.getLayoutMetrics")).catch(() => null)) as { cssLayoutViewport?: { clientWidth?: number; clientHeight?: number } } | null;
+      const { clientWidth: width = 0, clientHeight: height = 0 } = metrics?.cssLayoutViewport ?? {};
       const stitched = await collectSafeOopifObservations({
         baseDraft,
         send,
         attachedTargets,
         keepAutoAttach: true,
         rootScroll: page.scroll,
+        ...(width > 0 && height > 0 ? { viewport: { width, height } } : {}),
         readFrame: (target) => bounded(async () => {
           const childSend = (method: string, params: Record<string, unknown> = {}) =>
             debuggerOf.sendCommand(method, params, target.sessionId);
@@ -855,6 +883,7 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
             frameId: target.frameId,
           }));
           const nestedAxNodes = await collectChildFrameAxNodes(childSend, typedSnap, childFrameTree);
+          const scale = target.scale ?? { x: 1, y: 1 };
           const { draft: childDraft, sensitiveValues } = buildObservationDraft({
             ref: baseDraft.ref,
             surfaceGeneration: baseDraft.surfaceGeneration,
@@ -863,11 +892,12 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
             ax: [...baseAxNodes, ...nestedAxNodes],
             frameTree: childFrameTree,
             isSensitiveField,
+            // What the iframe shows of its document, in the document's own pixels.
+            ...(target.bounds ? { viewport: { width: target.bounds.width / scale.x, height: target.bounds.height / scale.y } } : {}),
           });
           for (const val of sensitiveValues) collectedSensitiveValues.push(val);
           const ownerBackendNodeId = ownerNodeByFrame.get(target.frameId);
-          const offsetX = target.bounds?.x ?? 0;
-          const offsetY = target.bounds?.y ?? 0;
+          const recorded = { offsetX: target.bounds?.x ?? 0, offsetY: target.bounds?.y ?? 0, scaleX: scale.x, scaleY: scale.y };
           collectedRoutes.push({
             frameId: target.frameId,
             targetId: target.targetId,
@@ -876,8 +906,7 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
             origin: target.origin,
             ...(ownerBackendNodeId !== undefined ? { ownerBackendNodeId } : {}),
             depth: target.depth,
-            offsetX,
-            offsetY,
+            ...recorded,
           });
           sessionByFrame.set(target.frameId, target.sessionId);
           // Safe in-process subframes hosted inside this OOPIF share its flattened session and offset.
@@ -892,8 +921,7 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
               origin: subFrame.origin ?? target.origin,
               ...(ownerBackendNodeId !== undefined ? { ownerBackendNodeId } : {}),
               depth: target.depth,
-              offsetX,
-              offsetY,
+              ...recorded,
             });
             sessionByFrame.set(subFrame.frameId, target.sessionId);
           }
@@ -928,15 +956,16 @@ export function createOopifRouter(timeouts: { readonly frameMs?: number; readonl
     };
   };
 
+  /** Where a frame's viewport starts in the tab's. A caller that maps a point into the frame divides by the scale too. */
   const frameOffset = async (
     tabId: string,
     debuggerOf: FlattenedDebugger,
     frameId: string | undefined,
-  ): Promise<{ readonly x: number; readonly y: number }> => {
-    if (frameId === undefined) return { x: 0, y: 0 };
+  ): Promise<FramePlace> => {
+    if (frameId === undefined) return UNMOVED;
     const route = routesByTab.get(tabId)?.get(frameId);
-    if (!route) return { x: 0, y: 0 };
-    return readLiveOffset(tabId, debuggerOf, route);
+    if (!route) return UNMOVED;
+    return readLivePlace(tabId, debuggerOf, route);
   };
 
   return {

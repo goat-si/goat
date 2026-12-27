@@ -403,22 +403,30 @@ export function createLeapfrogActions(ctx: LeapfrogContext) {
     async routeTab(requestId: string, ref: AgentTabRef, spec: RouteSpec, options?: { readonly deadlineAt?: number }): Promise<{ readonly receipt: AutomationReceipt; readonly routes?: number }> {
       const checked = ctx.live(ref);
       if ("kind" in checked) return { receipt: checked };
-      const session = await sessionOf(ctx.tabs, ref.tabId);
-      if ("kind" in session) return { receipt: session };
-      const receipt = await ctx.effect(
-        requestId,
-        "route|" + ref.tabId + "|" + JSON.stringify(spec),
-        ref,
-        async () => {
-          const added = await ctx.routes.add(ref.tabId, spec, options?.deadlineAt);
-          if (added === "too_many") throw new EffectRefusedError(refusal("params_not_allowed", "This tab already has " + ROUTE_MAX_PER_TAB + " routes; remove one with unroute first."));
-          if (added === "devtools_open") throw new EffectRefusedError(refusal("devtools_open", "DevTools holds this tab's debugger."));
-          if (added !== "ok") throw new Error("route " + added);
-        },
-        options?.deadlineAt,
-        true,
-      );
-      return receipt.kind === "dispatched" ? { receipt, routes: ctx.routes.count(ref.tabId) } : { receipt };
+      const origin = liveOriginOf(checked.state, checked.tab.url);
+      // Under the origin's gate: no fill starts between this check and the route (fenceWithRoutes is the other half).
+      return ctx.fence.withOriginGate(ctx.threadKey, origin, async () => {
+        const gated = ctx.live(ref);
+        if ("kind" in gated) return { receipt: gated };
+        if (liveOriginOf(gated.state, gated.tab.url) !== origin) return { receipt: refusal("unavailable", "The tab navigated to a different origin before the route was added; retry the call.") };
+        if (await fenced(ref, origin)) return { receipt: refusal("redaction_refused", "Routes are unavailable after filling a secret until the filled page navigates to a new document or closes.") };
+        const session = await sessionOf(ctx.tabs, ref.tabId);
+        if ("kind" in session) return { receipt: session };
+        const receipt = await ctx.effect(
+          requestId,
+          "route|" + ref.tabId + "|" + JSON.stringify(spec),
+          ref,
+          async () => {
+            const added = await ctx.routes.add(ref.tabId, spec, options?.deadlineAt);
+            if (added === "too_many") throw new EffectRefusedError(refusal("params_not_allowed", "This tab already has " + ROUTE_MAX_PER_TAB + " routes; remove one with unroute first."));
+            if (added === "devtools_open") throw new EffectRefusedError(refusal("devtools_open", "DevTools holds this tab's debugger."));
+            if (added !== "ok") throw new Error("route " + added);
+          },
+          options?.deadlineAt,
+          true,
+        );
+        return receipt.kind === "dispatched" ? { receipt, routes: ctx.routes.count(ref.tabId) } : { receipt };
+      });
     },
 
     async unrouteTab(requestId: string, ref: AgentTabRef, pattern: string | undefined, options?: { readonly deadlineAt?: number }): Promise<{ readonly receipt: AutomationReceipt; readonly routes?: number; readonly clearPending?: true }> {

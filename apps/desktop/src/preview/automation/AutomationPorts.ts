@@ -27,7 +27,7 @@ import type { AgentTab } from "./AutomationAgentTab.ts";
 import { createAgentTabLookups, refOf, stateEvent } from "./AutomationAgentTabLookups.ts";
 import { createAgentTabSleep } from "./AutomationAgentTabSleep.ts";
 import { createPersonTabs } from "./AutomationPersonTabs.ts";
-import { EffectRefusedError } from "./AutomationRoutes.ts";
+import { EffectRefusedError, fenceWithRoutes, maskAgentUrl } from "./AutomationRoutes.ts";
 import { pageFavicon } from "./AutomationTabFavicon.ts";
 import { createAgentActivityTracker, finalizeAgentTabOpen } from "./AutomationTabReadiness.ts";
 import { importLocalStorageInIsolatedWorld, type LocalStorageImportInput } from "./localStorageImport.ts";
@@ -68,7 +68,7 @@ export function createAutomationPorts(deps: {
   /** The redaction delivery sessions, one per thread (DeliverySession.ts); memory only (owner decision A). */
   const sessions = createDeliverySessions({ redactText, replacement: REDACTION_REPLACEMENT });
   /** Post-fill fence (R1-P1-1): blocks evaluate/screenshots after secret fills until navigation. */
-  const fence = createSecretFence();
+  const fence = fenceWithRoutes(createSecretFence(), () => agentTabs, (id) => deps.tabs.state(id));
   const collabGuards = createAutomationCollabGuards();
   const readDoc = createDocIdentityReader(deps.tabs);
 
@@ -78,7 +78,7 @@ export function createAutomationPorts(deps: {
   });
   /** runtime tab id -> agent tab. */
   const agentTabs = new Map<string, AgentTab>();
-  const emulation = createAgentScopeKeeper({ tabs: deps.tabs, tabOf: (id) => agentTabs.get(id) ?? personTabs.releasingTab(id), tabIds: () => agentTabs.keys(), egress: deps.egress });
+  const emulation = createAgentScopeKeeper({ tabs: deps.tabs, tabOf: (id) => agentTabs.get(id) ?? personTabs.releasingTab(id), tabIds: () => agentTabs.keys(), egress: deps.egress, maskUrl: (id, url) => maskAgentUrl(sessions, agentTabs.get(id)?.threadKey, url) });
   const listeners = new Set<(event: AutomationEvent, threadKey: string) => void>();
   /** Opens waiting for their guest: runtime tab id -> settle. */
   const pendingOpens = new Map<string, (tab: AgentTab) => void>();
