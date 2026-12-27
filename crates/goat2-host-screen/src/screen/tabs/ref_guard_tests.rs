@@ -1,16 +1,10 @@
 use super::super::TabMethod;
 use super::*;
 
-async fn invoke(
-    relay: &TabRelay,
-    target: &Value,
-    bindings: &std::sync::Mutex<crate::screen::child::Bindings>,
-    method: TabMethod,
-    mut args: Value,
-) -> Value {
-    args["targetRef"] = target.clone();
-    let ctx = super::super::TabCallCtx {
-        binding_hints: &crate::screen::ScreenBindingHints::EMPTY,
+fn context() -> super::super::TabCallCtx<'static> {
+    static HINTS: crate::screen::ScreenBindingHints = crate::screen::ScreenBindingHints::EMPTY;
+    super::super::TabCallCtx {
+        binding_hints: &HINTS,
         upload_roots: &[],
         thread: "t",
         run_id: "run",
@@ -24,7 +18,18 @@ async fn invoke(
         secret_requests: None,
         site_notes: None,
         browser_policy: &crate::screen::browser_policy::AllowAllBrowserPolicy,
-    };
+    }
+}
+
+async fn invoke(
+    relay: &TabRelay,
+    target: &Value,
+    bindings: &std::sync::Mutex<crate::screen::child::Bindings>,
+    method: TabMethod,
+    mut args: Value,
+) -> Value {
+    args["targetRef"] = target.clone();
+    let ctx = context();
     super::super::call(
         Some(relay),
         &ctx,
@@ -237,4 +242,63 @@ async fn cancelling_a_dispatched_click_requires_observation_before_another_effec
     );
     assert!(call(TabMethod::Observe, json!({})).await["result"].is_object());
     assert!(submit().await["result"].is_object());
+}
+
+// A failed pipe write and a cancelled write both drop the prepared reply.
+async fn drop_reply(
+    relay: &TabRelay,
+    target: &Value,
+    bindings: &std::sync::Mutex<crate::screen::child::Bindings>,
+    method: TabMethod,
+    mut args: Value,
+) {
+    args["targetRef"] = target.clone();
+    let reply = super::super::call_with_delivery(
+        Some(relay),
+        &context(),
+        method,
+        &json!({"targetRef":target,"args":[args]}),
+        bindings,
+        &std::sync::Mutex::new(Vec::new()),
+        super::super::TabClipboardPaste::NotPaste,
+    )
+    .await;
+    assert!(reply.body["result"].is_object(), "{}", reply.body);
+    drop(reply);
+}
+
+#[tokio::test]
+async fn undelivered_action_and_observation_replies_cannot_authorize_retries() {
+    for (method, args) in [
+        (TabMethod::Click, json!({"selector":"button"})),
+        (
+            TabMethod::Batch,
+            json!({"steps":[
+                {"method":"click","args":{"selector":"button"}},
+                {"method":"observe","args":{}}
+            ]}),
+        ),
+    ] {
+        let relay = relay();
+        let agent = FakeDesktop::attach(&relay, desktop);
+        let (target, bindings) = open_tab_directly(&relay, 65_536).await;
+        let call = |method, args| invoke(&relay, &target, &bindings, method, args);
+        let submit = || call(TabMethod::PressKey, json!({"key":"Enter"}));
+        drop_reply(&relay, &target, &bindings, method, args).await;
+        assert!(
+            agent
+                .requests()
+                .iter()
+                .any(|r| matches!(r.2, ScreenTabRequest::Click { .. }))
+        );
+        assert_eq!(
+            submit().await["error"]["code"],
+            "observation_required",
+            "{method:?}"
+        );
+        drop_reply(&relay, &target, &bindings, TabMethod::Observe, json!({})).await;
+        assert_eq!(submit().await["error"]["code"], "observation_required");
+        assert!(call(TabMethod::Observe, json!({})).await["result"].is_object());
+        assert!(submit().await["result"].is_object());
+    }
 }

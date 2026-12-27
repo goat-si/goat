@@ -44,3 +44,10 @@ fixes and identified cancellation before a reply. The new test proved that Enter
 went through after dropping an admitted click. A pending mutation guard now covers
 both cancellation and uncertain replies. Seven focused checks passed, including
 the emergency-stop and cancellation tests.
+
+Review of `f8284d5e8b50413bfb4eacc9aa4e504086595361` identified the interval
+between the desktop reply and the cell write. Dropping a prepared reply reproduced
+a second dispatch. The guard now travels with the reply through the write, and all
+batch steps share it. The regression drops both action and observation replies.
+The focused host run passed 32 tests. The coordinator owns inspection of this final
+change. No further review round was requested.

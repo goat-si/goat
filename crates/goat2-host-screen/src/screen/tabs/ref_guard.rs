@@ -4,44 +4,70 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 type TabBindings = Mutex<super::super::child::Bindings>;
 
-/// Armed only when the call reaches dispatch. A stop or cancellation drops
-/// the pending future without a reply, so it must leave the same interlock
-/// as a reply saying that the action may have committed.
-pub(super) struct PendingMutation<'a> {
-    pub(super) tabs: &'a TabBindings,
-    tab_id: Option<String>,
+/// A cell can stop during dispatch or while its reply is being written.
+/// All steps of a batch address one real tab and share a single reply.
+pub(in crate::screen) struct PendingMutation<'a> {
+    tabs: &'a TabBindings,
+    dispatching: Option<String>,
+    awaiting_delivery: Option<String>,
+    verified: Option<String>,
 }
 
 impl<'a> PendingMutation<'a> {
     pub(super) fn new(tabs: &'a TabBindings) -> Self {
-        Self { tabs, tab_id: None }
+        Self {
+            tabs,
+            dispatching: None,
+            awaiting_delivery: None,
+            verified: None,
+        }
     }
 
     pub(super) fn arm(&mut self, tab: &ScreenTabRef) {
-        self.tab_id = Some(tab.tab_id.as_str().to_owned());
+        self.dispatching = Some(tab.tab_id.as_str().to_owned());
     }
 
-    pub(super) fn answered(mut self, method: TabMethod, frame: &Value, body: &Value) {
+    pub(super) fn answered(&mut self, method: TabMethod, frame: &Value, body: &Value) {
+        // No receipt can resolve a possibly committed effect. Only a fresh
+        // observation in a later reply or closing the tab can do that.
         if body["error"]["safety"]["possibleCommit"] == true {
             return;
         }
-        self.tab_id = None;
+        let dispatched = self.dispatching.take();
+        if body.get("result").is_none() {
+            return;
+        }
+        if dispatched.is_some() {
+            self.awaiting_delivery = dispatched;
+        }
         if matches!(method, TabMethod::Observe | TabMethod::Close)
-            && body.get("result").is_some()
             && let Some(id) = frame["targetRef"]["id"].as_str()
         {
-            let mut table = self.tabs.lock().unwrap();
-            if let Some(tab) = table.tabs.get(id) {
-                let tab_id = tab.tab.tab_id.as_str().to_owned();
-                table.unverified_actions.remove(&tab_id);
-            }
+            self.verified = self
+                .tabs
+                .lock()
+                .unwrap()
+                .tabs
+                .get(id)
+                .map(|tab| tab.tab.tab_id.as_str().to_owned());
+        }
+    }
+
+    pub(in crate::screen) fn delivered(mut self) {
+        self.awaiting_delivery = None;
+        if let Some(id) = self.verified.take() {
+            self.tabs.lock().unwrap().unverified_actions.remove(&id);
         }
     }
 }
 
 impl Drop for PendingMutation<'_> {
     fn drop(&mut self) {
-        if let Some(id) = self.tab_id.take() {
+        if let Some(id) = self
+            .dispatching
+            .take()
+            .or_else(|| self.awaiting_delivery.take())
+        {
             self.tabs
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
