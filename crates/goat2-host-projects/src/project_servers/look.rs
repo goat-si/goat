@@ -223,7 +223,7 @@ impl ProjectServers {
                     self.look_at_live(&current, terminal, programs, is_regular, sample_memory)
                         .await
                 }
-                None if is_core_away && self.may_run(&row).await => Ok(()),
+                None if is_core_away && self.may_run(&current).await => Ok(()),
                 terminal => self.record_end(&current, terminal).await.map(|_| ()),
             };
             // The others are looked at all the same.
