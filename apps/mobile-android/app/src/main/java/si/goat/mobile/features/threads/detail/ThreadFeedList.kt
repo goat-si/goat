@@ -237,7 +237,9 @@ internal fun ThreadFeedList(
                         onCopy = copy,
                         onRead = onReadCallback,
                         messageMenu = messageMenu,
-                    ) } }
+                    ) }
+                        if (isNewest) ThreadLiveWorkSection(visibleRows, extras.controller)
+                    }
                 }
                 if (extras.inherited?.isIncomplete == true) {
                     item(key = "inherited-incomplete", contentType = "inherited-incomplete") { ThreadInheritedIncompleteRow() }
@@ -340,6 +342,7 @@ private fun ThreadFeedRowView(
                 SessionClearedDividerRow(entryId = item.id)
                 return
             }
+            FeedRowFactsStore.of(item.id)?.wake?.let { return ThreadWakeDividerRow(it) }
             val uriHandler = rememberMessageLinkHandler()
             val remoteReports = if (item.kind == ThreadMessageKind.SYSTEM || item.kind == ThreadMessageKind.USER) {
                 remember(item.id, item.body) { ThreadRemoteReportsParser.parse(item.body) }
@@ -709,10 +712,9 @@ private fun ThreadFeedRowView(
             }
         }
         is ThreadFeedRow.Subagents -> {
-            ThreadSubagentGroup(
-                subagents = row.subagents,
-                statusSummary = subagentStatusSummary(row.statusCounts),
-                expanded = row.expanded,
+            ThreadSubagentsRow(
+                row = row,
+                controller = extras.controller,
                 onToggle = {
                     onToggle()
                     actions.onToggleWorkGroup(row.key)

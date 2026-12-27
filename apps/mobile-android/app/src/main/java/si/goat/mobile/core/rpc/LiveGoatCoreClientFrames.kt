@@ -75,6 +75,8 @@ internal class LiveGoatCoreClientFrames(
     private val coalesceYieldOnly: Boolean = false,
 ) {
     @Volatile var onTerminalFrame: ((String, JSONObject) -> Unit)? = null
+    /** Replaced only by tests. */
+    @Volatile internal var threadWork: LiveThreadWorkStore = LiveThreadWorkStore.shared
     @Volatile var onArtifactFrame: ((String, JSONObject) -> Unit)? = null
     @Volatile var onRecordAttachmentThread: ((String, String, String) -> Unit)? = null
     @Volatile var onCardsCaughtUp: ((String) -> Unit)? = null
@@ -227,6 +229,7 @@ internal class LiveGoatCoreClientFrames(
         cardsStore.markThreadsVisitedLocally(scopedIds, visitedAtEpochMs)
     }
     fun onEnvironmentDisconnected(environmentId: String) {
+        threadWork.disconnected(environmentId)
         cardDigests.clearEnvironment(environmentId)
         cardsStore.onEnvironmentDisconnected(environmentId); groupsAndJobs.disconnect(environmentId)
         inbox.onDisconnected(environmentId); firstCards?.endConnection(environmentId)
@@ -478,7 +481,10 @@ internal class LiveGoatCoreClientFrames(
                 val closed = coverage.caughtUp(scopedId)
                 threadFrames.noteReplayGap(scopedId, closed, ThreadReplayGap.of(root))
                 threadFrames.handleThreadCaughtUp(environmentId, rawJson, root, targetEnv, coverage.newest(scopedId))
+                threadWork.caughtUp(environmentId, scopedId, root)
             }
+            "thread_live_work" ->
+                threadWork.apply(HostScopedThreadId.format(targetEnv, (routed?.threadId ?: root.optNullableString("threadId")).orEmpty().trim()), rawJson)
             "thread_event", "thread_event_batch" -> {
                 val rawThreadId = (routed?.threadId ?: root.optNullableString("threadId"))?.trim().orEmpty()
                 if (rawThreadId.isEmpty()) return type

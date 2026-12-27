@@ -1,0 +1,235 @@
+package si.goat.mobile.features.threads.detail
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import si.goat.mobile.R
+import si.goat.mobile.core.ffi.RustLiveWork
+import si.goat.mobile.core.ffi.RustNativeStopTarget
+import si.goat.mobile.core.ffi.RustWorkflowAgent
+import si.goat.mobile.core.ffi.RustWorkflowRun
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.rpc.FeedRowFactsStore
+import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
+import si.goat.mobile.core.rpc.LiveThreadWorkStore
+import si.goat.mobile.core.rpc.ThreadLiveWork
+import si.goat.mobile.core.rpc.ThreadWakeTrigger
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.threads.ThreadFeedSubagent
+import si.goat.mobile.features.threads.agents.NativeStopProblem
+import si.goat.mobile.features.threads.agents.nativeStopProblem
+
+/** What a Stop button shows and does. */
+internal data class ThreadStopState(val isStopping: Boolean, val problem: String?, val onStop: () -> Unit)
+
+/** The running work of one thread, and what a person can ask of it. */
+internal class ThreadLiveWorkActions(private val coreClient: GoatCoreClient, private val threadKey: String, val store: LiveThreadWorkStore = LiveThreadWorkStore.shared) {
+    fun of(all: Map<String, ThreadLiveWork>): ThreadLiveWork = all[threadKey] ?: ThreadLiveWork()
+
+    /** Stops one task by the target the core made for its live row. Returns why it keeps running, or null. */
+    suspend fun stop(target: RustNativeStopTarget): NativeStopProblem? {
+        val params = JSONObject().put("targets", JSONArray().put(JSONObject(target.targetJson)))
+        return when (val answer = callThreadHost(coreClient, threadKey, "stop_agents", params)) {
+            is CoreValueResult.Failure -> NativeStopProblem(message = answer.message)
+            is CoreValueResult.Success -> nativeStopProblem(answer.value)
+        }
+    }
+
+    /** Reads older pages until one holds the item that recorded [agentId]'s work. Reading a page keeps what its items say. */
+    suspend fun findAgent(agentId: String): Boolean {
+        var before = NEWEST
+        repeat(MAX_PAGES) {
+            if (FeedRowFactsStore.subagent(agentId) != null) return true
+            val answer = callThreadHost(coreClient, threadKey, "read_page", JSONObject().put("before", before).put("limit", PAGE_LINES))
+            val page = LiveGoatCoreClientFeedParser.parseThreadPage((answer as? CoreValueResult.Success ?: return false).value.toString())
+            val oldest = page.oldestSeq ?: page.minSeq.takeIf { it > 0L }
+            if (!page.hasMore || oldest == null || oldest !in 2 until before) return FeedRowFactsStore.subagent(agentId) != null
+            before = oldest
+        }
+        return FeedRowFactsStore.subagent(agentId) != null
+    }
+
+    private companion object {
+        const val PAGE_LINES = 100
+        const val MAX_PAGES = 20
+
+        /** Number.MAX_SAFE_INTEGER, the largest line number the wire takes. */
+        const val NEWEST = 9_007_199_254_740_991L
+    }
+}
+
+@Composable
+internal fun rememberStopState(target: RustNativeStopTarget?, live: ThreadLiveWorkActions?): ThreadStopState? {
+    val key = target?.subagentId
+    var isStopping by remember(key) { mutableStateOf(false) }
+    var problem by remember(key) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val resources = LocalContext.current.resources
+    // The work ended, and its problem with it.
+    LaunchedEffect(target == null) { if (target == null) { isStopping = false; problem = null } }
+    if (target == null || live == null) return null
+    return ThreadStopState(isStopping, problem) {
+        isStopping = true
+        problem = null
+        scope.launch {
+            val refused = try {
+                live.stop(target)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                NativeStopProblem()
+            }
+            if (refused != null) {
+                isStopping = false
+                problem = refused.text(resources)
+            }
+        }
+    }
+}
+
+private fun agentIds(run: RustWorkflowRun): List<String> = run.listedAgents.mapNotNull { it.agentId }
+
+/** One row of agents: its workflows, which draw as cards, and the agents that are no part of them. */
+internal data class WorkflowRowParts(val runs: List<RustWorkflowRun>, val agents: List<ThreadFeedSubagent>) {
+    companion object {
+        /** The live state of a run replaces the one its item has ([recorded]). */
+        fun of(subagents: List<ThreadFeedSubagent>, work: ThreadLiveWork, recorded: (String) -> RustWorkflowRun?): WorkflowRowParts {
+            val live = work.items.mapNotNull { item -> item.workflow?.let { item.taskId to it } }.toMap()
+            val (workflows, others) = subagents.map { it to (live[it.id] ?: recorded(it.id)) }.partition { it.second != null }
+            val runs = workflows.mapNotNull { it.second }
+            val members = runs.flatMapTo(HashSet(), ::agentIds)
+            return WorkflowRowParts(runs, others.map { it.first }.filterNot { it.id in members })
+        }
+    }
+}
+
+/** A task the feed shows, or one agent of a workflow that has a card, needs no row of its own. */
+internal fun ThreadLiveWork.unshown(shownIds: Set<String>): List<RustLiveWork> {
+    val members = items.mapNotNull { it.workflow }.flatMapTo(HashSet(), ::agentIds)
+    return items.filterNot { it.taskId in shownIds || it.taskId in members }
+}
+
+@Composable
+private fun rememberLiveWork(live: ThreadLiveWorkActions?): ThreadLiveWork {
+    val all by (live?.store ?: LiveThreadWorkStore.shared).work.collectAsStateWithLifecycle()
+    return live?.of(all) ?: ThreadLiveWork()
+}
+
+@Composable
+internal fun ThreadWorkflowCardHost(run: RustWorkflowRun, live: ThreadLiveWorkActions?, controller: ThreadFeedExtrasController?) {
+    var openedIndex by remember(run.taskId) { mutableStateOf<Int?>(null) }
+    ThreadWorkflowCardView(run, rememberStopState(run.stopTarget, live), onOpenAgent = { agent: RustWorkflowAgent -> openedIndex = agent.index })
+    openedIndex?.let { index ->
+        WorkflowAgentTranscriptSheet(run, index, live, controller?.let { it::fetchTurnItem }, onSelect = { openedIndex = it }, onClose = { openedIndex = null })
+    }
+}
+
+/** The agents of one feed row: a card for each workflow, then the others as before. */
+@Composable
+internal fun ThreadSubagentsRow(
+    row: ThreadFeedRow.Subagents,
+    controller: ThreadFeedExtrasController?,
+    onToggle: () -> Unit,
+    onOpenChild: ((String) -> Unit)?,
+    onOpenWork: ((ThreadFeedSubagent) -> Unit)?,
+) {
+    val live = controller?.liveWork
+    val parts = WorkflowRowParts.of(row.subagents, rememberLiveWork(live)) { FeedRowFactsStore.subagent(it)?.workflow }
+    Column {
+        parts.runs.forEach { ThreadWorkflowCardHost(it, live, controller) }
+        if (parts.agents.isNotEmpty()) {
+            ThreadSubagentGroup(
+                parts.agents, subagentStatusSummary(row.copy(subagents = parts.agents).statusCounts), row.expanded, onToggle, onOpenChild, onOpenWork,
+            )
+        }
+    }
+}
+
+/** Running work that no row of the feed shows, such as a workflow that outlived its folded turn. */
+@Composable
+internal fun ThreadLiveWorkSection(rows: List<ThreadFeedRow>, controller: ThreadFeedExtrasController?) {
+    val live = controller?.liveWork ?: return
+    val shownIds = remember(rows) { rows.filterIsInstance<ThreadFeedRow.Subagents>().flatMapTo(HashSet()) { row -> row.subagents.map { it.id } } }
+    val items = rememberLiveWork(live).unshown(shownIds)
+    if (items.isEmpty()) return
+    Column(Modifier.padding(top = 8.dp)) {
+        items.forEach { task ->
+            val run = task.workflow
+            if (run != null) ThreadWorkflowCardHost(run, live, controller) else ThreadLiveTaskRow(task, rememberStopState(task.stopTarget, live))
+        }
+    }
+}
+
+/** A subagent that runs now: what it does and a way to stop it. */
+@Composable
+internal fun ThreadLiveTaskRow(task: RustLiveWork, stop: ThreadStopState?) {
+    val colors = GoatTheme.colors
+    val mark = if (task.isPending) WorkflowMark.QUEUED else WorkflowMark.RUNNING
+    val title = task.title ?: stringResource(R.string.wf_subagent)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(mark.icon, contentDescription = null, tint = mark.ink, modifier = Modifier.size(20.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = ThreadWorkLogMetrics.NoteStyle, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                listOfNotNull(stringResource(mark.label), task.progress ?: task.lastToolSummary ?: task.lastToolName).joinToString(" · "),
+                style = ThreadWorkLogMetrics.NoteStyle, color = colors.foregroundMuted, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+            stop?.problem?.let { Text(it, style = ThreadWorkLogMetrics.NoteStyle, color = colors.danger) }
+        }
+        if (stop != null) WorkflowStopButton(title, stop)
+    }
+}
+
+/** Says why a turn began that nobody asked for. */
+@Composable
+internal fun ThreadWakeDividerRow(trigger: ThreadWakeTrigger) {
+    val colors = GoatTheme.colors
+    val mark = WorkflowMark.of(trigger.status)
+    val label = listOfNotNull(
+        stringResource(R.string.wf_continued_after, trigger.workflowName ?: stringResource(R.string.wf_background_work)),
+        stringResource(mark.label),
+        if (trigger.failedAgents > 0) stringResource(R.string.wf_failed_count, trigger.failedAgents) else null,
+    ).joinToString(" · ")
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 10.dp).clearAndSetSemantics { contentDescription = label },
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        HorizontalDivider(Modifier.weight(1f), thickness = GoatTokens.BorderWidth, color = colors.divider)
+        Icon(mark.icon, contentDescription = null, tint = colors.foregroundMuted, modifier = Modifier.size(16.dp))
+        Text(label, style = ThreadWorkLogMetrics.NoteStyle, color = colors.foregroundMuted, textAlign = TextAlign.Center, modifier = Modifier.weight(6f, fill = false))
+        HorizontalDivider(Modifier.weight(1f), thickness = GoatTokens.BorderWidth, color = colors.divider)
+    }
+}

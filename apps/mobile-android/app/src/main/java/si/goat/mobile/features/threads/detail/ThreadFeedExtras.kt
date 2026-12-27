@@ -223,6 +223,8 @@ internal class ThreadFeedExtrasController(
 
     fun threadKeyOf(rawThreadId: String): String = HostScopedThreadId.format(scoped.environmentId, rawThreadId)
 
+    internal val liveWork = ThreadLiveWorkActions(coreClient, historyKey)
+
     /** The host looks a run up in the log of the thread it ran in. */
     fun threadKeyOfRun(runId: String): String = inherited?.sourceByRunId?.get(runId)?.let(::threadKeyOf) ?: threadId
 
