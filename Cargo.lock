@@ -3722,7 +3722,6 @@ dependencies = [
 name = "goat2-pen-discovery"
 version = "0.0.0"
 dependencies = [
- "goat2-engine-api",
  "goat2-pen-proto",
  "libc",
  "rand 0.9.5",
