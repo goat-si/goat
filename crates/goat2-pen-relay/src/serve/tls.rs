@@ -49,8 +49,50 @@ const UNIX_O_NONBLOCK: i32 = 0o4000;
 ))]
 const UNIX_O_NONBLOCK: i32 = 0x0004;
 
-/// Opens `path` without blocking on FIFOs/special files and verifies via `fstat` on the opened
-/// file descriptor that it is strictly a regular file (eliminating stat-then-open TOCTOU races).
+#[cfg(windows)]
+fn is_windows_device_or_pipe_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    let lower = raw.to_ascii_lowercase();
+    if lower.starts_with(r"\\.\")
+        || lower.starts_with(r"\\?\pipe\")
+        || lower.starts_with("//./")
+        || lower.starts_with("//?/pipe/")
+    {
+        return true;
+    }
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|stem| {
+            matches!(
+                stem.to_ascii_uppercase().as_str(),
+                "CON"
+                    | "PRN"
+                    | "AUX"
+                    | "NUL"
+                    | "COM1"
+                    | "COM2"
+                    | "COM3"
+                    | "COM4"
+                    | "COM5"
+                    | "COM6"
+                    | "COM7"
+                    | "COM8"
+                    | "COM9"
+                    | "LPT1"
+                    | "LPT2"
+                    | "LPT3"
+                    | "LPT4"
+                    | "LPT5"
+                    | "LPT6"
+                    | "LPT7"
+                    | "LPT8"
+                    | "LPT9"
+            )
+        })
+}
+
+/// Opens `path` without blocking on FIFOs/named pipes/special files and verifies via the opened
+/// file descriptor/handle that it is strictly a regular file (eliminating stat-then-open TOCTOU).
 fn open_regular_pem_file(path: &Path) -> Result<std::fs::File, Error> {
     let file = {
         #[cfg(any(
@@ -70,6 +112,30 @@ fn open_regular_pem_file(path: &Path) -> Result<std::fs::File, Error> {
                 .open(path)
                 .map_err(|e| Error::Config(go_path_error("open", path, &e)))?
         }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const SECURITY_SQOS_PRESENT: u32 = 0x0010_0000;
+            if is_windows_device_or_pipe_path(path) {
+                return Err(Error::Config(format!(
+                    "open {}: not a regular file",
+                    path.display()
+                )));
+            }
+            let canonical = std::fs::canonicalize(path)
+                .map_err(|e| Error::Config(go_path_error("open", path, &e)))?;
+            if is_windows_device_or_pipe_path(&canonical) {
+                return Err(Error::Config(format!(
+                    "open {}: not a regular file",
+                    path.display()
+                )));
+            }
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(SECURITY_SQOS_PRESENT)
+                .open(&canonical)
+                .map_err(|e| Error::Config(go_path_error("open", path, &e)))?
+        }
         #[cfg(not(any(
             target_os = "linux",
             target_os = "macos",
@@ -77,18 +143,14 @@ fn open_regular_pem_file(path: &Path) -> Result<std::fs::File, Error> {
             target_os = "freebsd",
             target_os = "openbsd",
             target_os = "netbsd",
-            target_os = "dragonfly"
+            target_os = "dragonfly",
+            windows
         )))]
         {
-            let pre_meta = std::fs::metadata(path)
-                .map_err(|e| Error::Config(go_path_error("open", path, &e)))?;
-            if !pre_meta.file_type().is_file() {
-                return Err(Error::Config(format!(
-                    "open {}: not a regular file",
-                    path.display()
-                )));
-            }
-            std::fs::File::open(path).map_err(|e| Error::Config(go_path_error("open", path, &e)))?
+            return Err(Error::Config(format!(
+                "open {}: non-blocking regular-file open unsupported on this platform",
+                path.display()
+            )));
         }
     };
     let meta = file
@@ -149,18 +211,53 @@ pub fn certified_key(cert_pem: &[u8], key_pem: &[u8]) -> Result<Arc<CertifiedKey
     let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert_pem)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| Error::Config("tls: failed to parse certificate PEM".to_owned()))?;
-    // Reject truncated/unclosed PEM blocks that `pem_slice_iter` stops before returning.
-    let pem_text = std::str::from_utf8(cert_pem).unwrap_or("");
+    let pem_text = std::str::from_utf8(cert_pem)
+        .map_err(|_| Error::Config("tls: failed to parse certificate PEM".to_owned()))?;
     let begin_cert_count = pem_text.matches("-----BEGIN CERTIFICATE-----").count();
     let end_cert_count = pem_text.matches("-----END CERTIFICATE-----").count();
+    if certs.is_empty() {
+        if begin_cert_count > 0 || end_cert_count > 0 {
+            return Err(Error::Config(
+                "tls: failed to parse certificate PEM".to_owned(),
+            ));
+        }
+        return Err(Error::Config(
+            "tls: failed to find any PEM data in certificate input".to_owned(),
+        ));
+    }
+    // Strictly reject truncated/unclosed PEM blocks, mixed non-certificate PEM sections, and any
+    // non-whitespace trailing/interleaved junk so a corrupt renewal can never be partially loaded.
     if begin_cert_count != end_cert_count || begin_cert_count != certs.len() {
         return Err(Error::Config(
             "tls: failed to parse certificate PEM".to_owned(),
         ));
     }
-    if certs.is_empty() {
+    let mut in_cert_block = false;
+    for raw_line in pem_text.lines() {
+        let line = raw_line.trim();
+        if line == "-----BEGIN CERTIFICATE-----" {
+            if in_cert_block {
+                return Err(Error::Config(
+                    "tls: failed to parse certificate PEM".to_owned(),
+                ));
+            }
+            in_cert_block = true;
+        } else if line == "-----END CERTIFICATE-----" {
+            if !in_cert_block {
+                return Err(Error::Config(
+                    "tls: failed to parse certificate PEM".to_owned(),
+                ));
+            }
+            in_cert_block = false;
+        } else if !in_cert_block && !line.is_empty() {
+            return Err(Error::Config(
+                "tls: failed to parse certificate PEM".to_owned(),
+            ));
+        }
+    }
+    if in_cert_block {
         return Err(Error::Config(
-            "tls: failed to find any PEM data in certificate input".to_owned(),
+            "tls: failed to parse certificate PEM".to_owned(),
         ));
     }
     let key = PrivateKeyDer::from_pem_slice(key_pem).map_err(|e| {
@@ -349,9 +446,9 @@ impl ReloadingCertResolver {
             stop.clone(),
             move || {
                 let me2 = Arc::clone(&me);
-                let _ = tokio::task::spawn_blocking(move || {
+                drop(tokio::task::spawn_blocking(move || {
                     let _ = me2.reload();
-                });
+                }));
             },
         ));
         let me = Arc::clone(self);
@@ -624,6 +721,17 @@ mod tests {
 
         let truncated_chain = format!("{cert_b}\n-----BEGIN CERTIFICATE-----\nMIIBIjANBg");
         std::fs::write(&c, &truncated_chain).unwrap();
+        assert!(resolver.check_and_reload().is_err());
+        assert_eq!(presented_leaf_der(&cfg, &cert_a).await, leaf_der(&cert_a));
+
+        // Mixed non-certificate PEM blocks or trailing junk must also fail reload strictly.
+        let trailing_junk = format!("{cert_b}\nGARBAGE_TRAILING_LINE\n");
+        std::fs::write(&c, &trailing_junk).unwrap();
+        assert!(resolver.check_and_reload().is_err());
+        assert_eq!(presented_leaf_der(&cfg, &cert_a).await, leaf_der(&cert_a));
+
+        let mixed_key_in_cert = format!("{cert_b}\n{key_b}");
+        std::fs::write(&c, &mixed_key_in_cert).unwrap();
         assert!(resolver.check_and_reload().is_err());
         assert_eq!(presented_leaf_der(&cfg, &cert_a).await, leaf_der(&cert_a));
 

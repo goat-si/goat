@@ -87,7 +87,7 @@ impl std::fmt::Display for DraftEmailBuildError {
 }
 
 #[derive(Debug, Clone, Default)]
-struct CachedAccountToolSurface {
+pub(crate) struct CachedAccountToolSurface {
     surface_hash: String,
     tools: BTreeMap<String, ConsentedToolMetadata>,
     billable_tools: BTreeSet<String>,
@@ -101,12 +101,78 @@ struct PersistedBillableTools {
 }
 
 const BILLABLE_TOOLS_FILENAME: &str = "connector_billable_tools.json";
+const MAX_BILLABLE_TOOLS_FILE_BYTES: u64 = 1 << 20;
+
+fn read_regular_file_capped(path: &Path, cap: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let file = {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(0o4000)
+                .open(path)
+                .ok()?
+        }
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly"
+        ))]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(0x0004)
+                .open(path)
+                .ok()?
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let canonical = std::fs::canonicalize(path).ok()?;
+            let lower = canonical.to_string_lossy().to_ascii_lowercase();
+            if lower.starts_with(r"\\.\") || lower.starts_with(r"\\?\pipe\") {
+                return None;
+            }
+            std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(0x0010_0000)
+                .open(&canonical)
+                .ok()?
+        }
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "openbsd",
+            target_os = "netbsd",
+            target_os = "dragonfly",
+            windows
+        )))]
+        {
+            return None;
+        }
+    };
+    let meta = file.metadata().ok()?;
+    if !meta.file_type().is_file() || meta.len() > cap {
+        return None;
+    }
+    let mut buf = Vec::new();
+    file.take(cap + 1).read_to_end(&mut buf).ok()?;
+    (buf.len() as u64 <= cap).then_some(buf)
+}
 
 fn load_persisted_billable_tools(
     data_dir: &Path,
 ) -> BTreeMap<(String, String), CachedAccountToolSurface> {
     let path = data_dir.join(BILLABLE_TOOLS_FILENAME);
-    let Ok(raw) = std::fs::read(&path) else {
+    let Some(raw) = read_regular_file_capped(&path, MAX_BILLABLE_TOOLS_FILE_BYTES) else {
         return BTreeMap::new();
     };
     let Ok(parsed) = serde_json::from_slice::<PersistedBillableTools>(&raw) else {
@@ -128,7 +194,7 @@ fn load_persisted_billable_tools(
     out
 }
 
-fn persist_billable_tools(
+pub(crate) fn persist_billable_tools(
     data_dir: &Path,
     cache: &BTreeMap<(String, String), CachedAccountToolSurface>,
 ) {

@@ -348,10 +348,14 @@ impl ConnectorService {
     /// Drops what is saved for `id` outside of its record: tool tiers, read-only allows, grants, receipts, open
     /// approvals, held sends and cached tools.
     pub fn forget_connector_state(&self, id: &str) -> Result<(), String> {
-        self.tool_meta_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .retain(|(connector, _), _| connector != id);
+        {
+            let mut cache = self
+                .tool_meta_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            cache.retain(|(connector, _), _| connector != id);
+            crate::persist_billable_tools(&self.data_dir, &cache);
+        }
         self.pending_draft_dispatches
             .lock()
             .unwrap_or_else(|e| e.into_inner())

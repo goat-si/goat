@@ -475,16 +475,73 @@ fn open_regular_nonblocking(path: &Path) -> Option<std::fs::File> {
     Some(file)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn is_windows_device_or_pipe_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    let lower = raw.to_ascii_lowercase();
+    if lower.starts_with(r"\\.\")
+        || lower.starts_with(r"\\?\pipe\")
+        || lower.starts_with("//./")
+        || lower.starts_with("//?/pipe/")
+    {
+        return true;
+    }
+    path.file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|stem| {
+            matches!(
+                stem.to_ascii_uppercase().as_str(),
+                "CON"
+                    | "PRN"
+                    | "AUX"
+                    | "NUL"
+                    | "COM1"
+                    | "COM2"
+                    | "COM3"
+                    | "COM4"
+                    | "COM5"
+                    | "COM6"
+                    | "COM7"
+                    | "COM8"
+                    | "COM9"
+                    | "LPT1"
+                    | "LPT2"
+                    | "LPT3"
+                    | "LPT4"
+                    | "LPT5"
+                    | "LPT6"
+                    | "LPT7"
+                    | "LPT8"
+                    | "LPT9"
+            )
+        })
+}
+
+#[cfg(windows)]
 fn open_regular_nonblocking(path: &Path) -> Option<std::fs::File> {
-    if !std::fs::metadata(path).ok()?.file_type().is_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SECURITY_SQOS_PRESENT: u32 = 0x0010_0000;
+    if is_windows_device_or_pipe_path(path) {
         return None;
     }
-    let file = std::fs::File::open(path).ok()?;
+    let canonical = std::fs::canonicalize(path).ok()?;
+    if is_windows_device_or_pipe_path(&canonical) {
+        return None;
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(SECURITY_SQOS_PRESENT)
+        .open(&canonical)
+        .ok()?;
     if !file.metadata().ok()?.file_type().is_file() {
         return None;
     }
     Some(file)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_regular_nonblocking(_path: &Path) -> Option<std::fs::File> {
+    None
 }
 
 /// Reads up to `cap` UTF-8 bytes from a regular file without blocking on FIFOs/special files.
