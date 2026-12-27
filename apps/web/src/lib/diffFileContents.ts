@@ -9,8 +9,6 @@ import {
 import type {
   EnvironmentId,
   PullRequestDiffFileContentsInput,
-  PullRequestDiffFileContentsResult,
-  PullRequestRef,
   ReviewDiffFileContentsInput,
   ReviewDiffFileContentsResult,
   ReviewDiffPreviewSourceKind,
@@ -39,22 +37,10 @@ interface GitDiffFileContentsSource {
   readonly goat2?: Goat2DiffFileContentsRange;
 }
 
-interface PullRequestDiffFileContentsSource {
-  readonly environmentId: EnvironmentId;
-  readonly reference: PullRequestRef;
-  readonly commit: string | null;
-  readonly cacheKey: string;
-}
-
 type GetDiffFileContents<E> = (request: {
   readonly environmentId: EnvironmentId;
   readonly input: Goat2GitDiffFileContentsInput;
 }) => Promise<AtomCommandResult<ReviewDiffFileContentsResult, E>>;
-
-type GetPullRequestDiffFileContents<E> = (request: {
-  readonly environmentId: EnvironmentId;
-  readonly input: PullRequestDiffFileContentsInput;
-}) => Promise<AtomCommandResult<PullRequestDiffFileContentsResult, E>>;
 
 // Mirrors Pierre's splitFileContents so line counts match its hydration.
 function splitLines(contents: string): ReadonlyArray<string> {
@@ -173,28 +159,6 @@ export function createGitDiffFileContentsLoader<E>(
         oldPath,
         newPath,
         ...(source.goat2 ? { goat2: source.goat2 } : {}),
-      },
-    });
-    if (result._tag !== "Success") {
-      throw squashAtomCommandFailure(result);
-    }
-    return result.value;
-  }, source.cacheKey);
-}
-
-export function createPullRequestDiffFileContentsLoader<E>(
-  getDiffFileContents: GetPullRequestDiffFileContents<E>,
-  source: PullRequestDiffFileContentsSource,
-): FileDiffContentsLoader {
-  return createDiffFileContentsLoader(async ({ changeType, oldPath, newPath }) => {
-    const result = await getDiffFileContents({
-      environmentId: source.environmentId,
-      input: {
-        ...source.reference,
-        ...(source.commit === null ? {} : { commit: source.commit }),
-        changeType,
-        oldPath,
-        newPath,
       },
     });
     if (result._tag !== "Success") {

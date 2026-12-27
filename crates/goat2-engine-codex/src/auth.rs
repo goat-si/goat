@@ -130,11 +130,6 @@ impl TokenRefreshSchedule {
         self
     }
 
-    pub fn with_renewal_margin(mut self, margin: Duration) -> Self {
-        self.renewal_margin_ms = margin.as_millis().min(i64::MAX as u128) as i64;
-        self
-    }
-
     pub fn is_expired(&self, now_ms: i64) -> bool {
         now_ms >= self.expires_at_ms
     }

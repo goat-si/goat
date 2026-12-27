@@ -5,8 +5,6 @@ import type { BotProfile, HostNotificationSettings, ThreadCard } from "@goat2/co
 
 export type AgentAlertScope = "all" | "owned_only";
 
-export const AGENT_ALERT_SCOPES: readonly AgentAlertScope[] = ["all", "owned_only"];
-
 export function isAgentAlertScope(value: unknown): value is AgentAlertScope {
   return value === "all" || value === "owned_only";
 }

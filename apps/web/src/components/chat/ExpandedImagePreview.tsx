@@ -14,7 +14,7 @@ import {
   type ResolveMediaSourceInput,
 } from "@goat2/client/runtime/mediaSource";
 import { squashAtomCommandFailure, type AtomCommandResult } from "~/lib/atomCommands.ts";
-import { videoMimeType } from "../../composer/videoMime";
+import { videoMimeType } from "@goat2/client/video-mime";
 import { sanitizeMediaUrl } from "../../timeline/assetUrl.ts";
 import type { MediaActionSource } from "../media/MediaActions.ts";
 import type { ChatFileAttachment, ChatImageAttachment } from "../../types.ts";

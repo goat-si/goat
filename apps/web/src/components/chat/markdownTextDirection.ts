@@ -1,4 +1,4 @@
-import { textDirection } from "~/textDirection";
+import { textDirection } from "@goat2/client/text-direction";
 
 type HastNode = {
   type?: string;

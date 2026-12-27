@@ -457,6 +457,21 @@ pub struct ServerProviderSlashCommand {
     pub input: Option<ServerProviderSlashCommandInput>,
 }
 
+/// Connected upstream provider/account source advertised by a multi-provider runtime (e.g. Aside).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderModelSource {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub remaining_percent: Option<u8>,
+    pub available: bool,
+}
+
 /// What `EngineFactory::probe()` returns: the v1 `ServerProvider` fields a probe can know
 /// (install, version, auth, models). The host adds instance identity and settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -483,6 +498,10 @@ pub struct ProviderProbeResult {
     pub status: ServerProviderState,
     pub auth: ServerProviderAuth,
     pub models: Vec<ServerProviderModel>,
+    /// Connected upstream model sources grouping `models` within a single instance (e.g. Aside).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub provider_sources: Option<Vec<ProviderModelSource>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub slash_commands: Option<Vec<ServerProviderSlashCommand>>,

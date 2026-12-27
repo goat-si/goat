@@ -5,7 +5,7 @@ import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { ChevronRightIcon } from "~/components/solar";
 import { type ReactNode, type RefObject, useState } from "react";
 import { cn } from "~/lib/utils";
-import { textDirection } from "~/textDirection";
+import { textDirection } from "@goat2/client/text-direction";
 import { shortcutLabelForCommand } from "../keybindings";
 import {
   type CommandPaletteActionItem,
@@ -13,16 +13,7 @@ import {
   type CommandPaletteRow,
   type CommandPaletteSubmenuItem,
 } from "./CommandPalette.logic";
-import {
-  CommandCollection,
-  CommandGroup,
-  CommandGroupLabel,
-  CommandItem,
-  CommandList,
-  CommandListHeading,
-  CommandListVirtualized,
-  CommandShortcut,
-} from "./ui/command";
+import { CommandItem, CommandListHeading, CommandListVirtualized, CommandShortcut } from "./ui/command";
 import { getVirtualizedScrollFadeClassName } from "./ui/scroll-area";
 import { ProjectPinButton } from "./ProjectPinButton";
 import { SearchMatchHintLine, ThreadSearchMatchExcerpt } from "./ThreadSearchMatch";
@@ -53,49 +44,6 @@ function CommandPaletteEmptyState(props: { emptyStateMessage?: string; isActions
           ? t("palette.noActions")
           : t("palette.noResults"))}
     </div>
-  );
-}
-
-export function CommandPaletteResults(props: CommandPaletteResultsProps) {
-  const tr = useWebT();
-  if (props.groups.length === 0) {
-    return <CommandPaletteEmptyState {...props} />;
-  }
-
-  return (
-    <CommandList>
-      {props.searchFailed ? (
-        <div role="status" className="px-4 py-3 text-sm text-muted-foreground">
-          {tr("search.messagesFailed")}
-        </div>
-      ) : null}
-      {props.groups.map((group) => (
-        <CommandGroup items={group.items} key={group.value}>
-          {group.label ? <CommandGroupLabel>{group.label}</CommandGroupLabel> : null}
-          {group.note ? (
-            <div aria-hidden="true" className="px-2 text-xs text-muted-foreground">
-              {group.note}
-            </div>
-          ) : null}
-          <CommandCollection>
-            {(item) =>
-              item.disabled ? (
-                <DisabledCommandPaletteResultRow item={item} key={item.value} />
-              ) : (
-                <CommandPaletteResultRow
-                  item={item}
-                  key={item.value}
-                  keybindings={props.keybindings}
-                  isActive={props.highlightedItemValue === item.value}
-                  onExecuteItem={props.onExecuteItem}
-                  onDragStart={props.onDragStart}
-                />
-              )
-            }
-          </CommandCollection>
-        </CommandGroup>
-      ))}
-    </CommandList>
   );
 }
 

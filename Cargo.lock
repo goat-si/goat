@@ -1763,6 +1763,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "goat2-aside-acp"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "futures-util",
+ "goat2-engine-api",
+ "goat2-secret-redaction",
+ "libc",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite 0.28.0",
+ "toml 1.2.3+spec-1.1.0",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "goat2-board"
 version = "0.0.0"
 dependencies = [
@@ -3149,6 +3170,7 @@ dependencies = [
  "goat2-host-secrets",
  "goat2-host-service",
  "goat2-host-store",
+ "goat2-host-terminal",
  "goat2-host-testkit",
  "goat2-host-worktree",
  "goat2-sandbox",

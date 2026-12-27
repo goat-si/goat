@@ -7,21 +7,21 @@
 import {
   foldLaunchedThreads,
   launchFoldParentKey,
+  subagentOwnerKeyOf,
   LAUNCH_GROUP_CHILD_LIMIT,
   type LaunchFold,
   type LaunchFoldThread,
 } from "@goat2/client/runtime/state/launchFold";
 import { scopeThreadRef, scopedThreadKey } from "@goat2/client/scoped-refs";
-import { launchStateOfLift, ownLaunchLift, type LaunchChildState } from "./launchLift.ts";
+import {
+  launchStateOfLift,
+  ownLaunchLift,
+  type LaunchChildState,
+} from "@goat2/client/runtime/shared/threadLaunchState";
 
 type FoldInput<T extends LaunchFoldThread> = Parameters<typeof foldLaunchedThreads<T>>[0];
 
 const defaultKeyOf = (thread: Pick<LaunchFoldThread, "environmentId" | "id">) => scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
-// v1 launchFold.ts subagentOwnerKeyOf.
-const subagentOwnerKeyOf = (thread: Pick<LaunchFoldThread, "environmentId" | "lineage">): string | null =>
-  thread.lineage.relationshipToParent === "subagent" && thread.lineage.parentThreadId !== null
-    ? scopedThreadKey(scopeThreadRef(thread.environmentId, thread.lineage.parentThreadId))
-    : null;
 
 /** v1 decide() for a thread with nothing folded under it and no launcher row: its own lift (unseen only counts for a
  * thread that may fold, which this one does not). Also the incremental sidebar pass's state for a changed plain row. */

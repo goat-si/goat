@@ -6,7 +6,6 @@ import {
 } from "@goat2/client/file-links";
 import { safeDecodeURIComponent } from "@goat2/client/markdown-links";
 import { stripSlashPrefixedWindowsDrive } from "@goat2/client/path";
-import { isMacPlatform } from "./lib/utils";
 
 export type TerminalLinkKind = "url" | "path";
 
@@ -250,14 +249,4 @@ export function collectWrappedTerminalLinkLine(
     text: segments.map((segment) => segment.text).join(""),
     segments,
   };
-}
-
-export function isTerminalLinkActivation(
-  event: Pick<MouseEvent, "metaKey" | "ctrlKey">,
-  platform = typeof navigator === "undefined" ? "" : navigator.platform,
-): boolean {
-  if (platform.length === 0) return false;
-  return isMacPlatform(platform)
-    ? event.metaKey && !event.ctrlKey
-    : event.ctrlKey && !event.metaKey;
 }

@@ -275,9 +275,9 @@ test("deep-relative-package: relative imports that reach into another package's 
 });
 
 test("lifted v1 packages: only the frozen file list leaves the code budget; a new or split file is budgeted", () => {
-  assert.equal(isBudgetedFile("packages/shared/src/searchRanking.ts"), false);
+  assert.equal(isBudgetedFile("packages/shared/src/usageLimits.ts"), false);
   assert.equal(isBudgetedFile("packages/shared/src/usageMerge.ts"), false);
-  assert.equal(isBudgetedFile("packages/shared/src/searchRankingPart2.ts"), true);
+  assert.equal(isBudgetedFile("packages/shared/src/usageMergePart2.ts"), true);
   assert.equal(isBudgetedFile("packages/contracts/src/brandNew.ts"), true);
   assert.equal(isBudgetedFile("packages/pen-protocol/src/brandNew.ts"), true);
   const stale = liftedPackageStaleFindings(new Set(["packages/shared/src/usageMerge.ts", "packages/shared/src/gone.ts"]), (file) => file !== "packages/shared/src/gone.ts");

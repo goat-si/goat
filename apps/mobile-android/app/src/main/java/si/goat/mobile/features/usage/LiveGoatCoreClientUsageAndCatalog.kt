@@ -522,7 +522,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
 
         internal fun mapEffortToWire(rawEffort: String): String? = when (rawEffort.trim().lowercase(Locale.US)) {
             "minimal", "min" -> "minimal"; "low" -> "low"; "medium", "med" -> "medium"; "high" -> "high"
-            "xhigh", "extra high", "extra_high", "extra-high" -> "xhigh"; "max" -> "max"; "persistent" -> "persistent"; else -> null
+            "xhigh", "extra high", "extra_high", "extra-high" -> "xhigh"; "max" -> "max"; "ultrabrowse" -> "ultrabrowse"; "persistent" -> "persistent"; else -> null
         }
 
         internal fun mapSelectionToRuntimeMode(rawMode: String): String? = ComposerRuntimeMode.fromRaw(rawMode)?.wireValue

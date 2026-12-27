@@ -288,7 +288,7 @@ P("RailSearch", B, RAIL + ".12", "m21 21-4.34", "button: object", attrs={"": "{.
 P("RailSettings", B, RAIL + ".13", "M9.671 4.136", "button: object", attrs={"": "{...button}"})
 
 # Bot sidebar
-P("Sidebar", B, SIDE, "width: '256px'", "children: ReactNode", slots={"0": "{children}"}, drop=["1", "2", "3", "4", "5", "6", "7"], attrs={"": 'data-sidebar=""'})
+P("Sidebar", B, SIDE, "width: '256px'", "children: ReactNode", slots={"0": "{children}"}, drop=["1", "2", "3", "4", "5", "6", "7"], attrs={"": 'data-sidebar="" data-slot="sidebar"'})
 P("SidebarSearch", B, SIDE + ".0", "Search", "search: object; compose: object", attrs={"0": "{...search}", "1": "{...compose}"})
 P("PinnedGrid", B, SIDE + ".1", "flexShrink: '0', gap: '4px'", "children: ReactNode; root: object", slots={"0": "{children}"}, drop=["1", "2"], attrs={"": "{...root}"})
 P("PinnedTile", B, SIDE + ".1.0", "GOAT", "face: ReactNode; dot: ReactNode; name: ReactNode; root: object",
@@ -402,7 +402,7 @@ P("TlRowRunning", T1, TL + ".9", "Running bun test", "text: ReactNode", texts={"
 P("ThreadModelChip", T1, TC + ".0.0.0.1.1.3", "GPT-5.5", "icon: ReactNode; label: ReactNode; button: object", texts={"GPT-5.5": "{label}"}, slots={"0": "{icon}"}, attrs={"": "{...button}"})
 P("ComposerStop", T1, TC + ".0.0.0.1.2", "svg", "button: object", attrs={"0": "{...button}"})
 P("ThreadHeader", T1, "0.0.2.0", "api-server", "icon: ReactNode; project: ReactNode; title: ReactNode", slots={"0.0.0.0.0": "{icon}"}, texts={"api-server": "{project}", "Refactor billing webhooks": "{title}"})
-P("ThreadSidebarCol", T1, TSB, "Priority (2)", "top: ReactNode; search: ReactNode; list: ReactNode", slots={"0": "{top}", "1": "{search}", "2": "{list}"})
+P("ThreadSidebarCol", T1, TSB, "Priority (2)", "top: ReactNode; search: ReactNode; list: ReactNode", slots={"0": "{top}", "1": "{search}", "2": "{list}"}, attrs={"": 'data-slot="sidebar-inner"'})
 # ThreadSidebarTop: retired; the thread sidebar top bar renders from v1 (seam goat2/ThreadSidebarTopBar.tsx).
 P("ThreadList", T1, TLIST, "Priority (2)", "children: ReactNode", slots={"0": "{children}"}, drop=[str(i) for i in range(1, 11)])
 P("TlsSection", T1, TLIST + ".0", "Priority (2)", "label: ReactNode", texts={"Priority (2)": "{label}"})

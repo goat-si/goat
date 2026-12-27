@@ -83,10 +83,6 @@ export function isOutdated(view: { readonly reason?: string | undefined }): bool
   return view.reason === "remote_outdated" || view.reason === "remote_unsupported";
 }
 
-export function hasPinnedVersions(artifact: ArtifactRecord): boolean {
-  return (artifact.pinnedCount ?? 0) > 0;
-}
-
 /** One change of a machine's artifacts, or "started": the feed began anew, and changes before it went unheard. */
 export type ArtifactFeedEvent = "started" | { readonly artifact: ArtifactRecord; readonly deleted: boolean };
 

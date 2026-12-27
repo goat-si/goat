@@ -5,7 +5,7 @@
 import type { MouseEvent } from "react";
 import { webT } from "../i18n/index.ts";
 import { localizeHostError } from "../i18n/hostErrors.ts";
-import { isMacPlatform } from "../ui-state/shortcuts.ts";
+import { isMacPlatform } from "@goat2/client/runtime/shared/keybindings";
 import { toastManager } from "../components/ui/toast";
 import { openExternalUrl } from "../surfaces.shell.ts";
 

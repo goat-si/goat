@@ -691,3 +691,39 @@ fn desktop_device_routes_stay_closed_to_the_phone() {
         );
     }
 }
+
+#[test]
+fn project_servers_ask_for_the_scopes_the_host_checks() {
+    let server = json!({"serverId": "srv_1"});
+    for (method, body, scopes) in [
+        (
+            "project_server_list",
+            json!({}),
+            &["orchestration:read"][..],
+        ),
+        (
+            "project_server_logs",
+            server.clone(),
+            &["orchestration:read"],
+        ),
+        (
+            "project_server_action",
+            json!({"serverId": "srv_1", "action": "restart"}),
+            &["orchestration:operate"],
+        ),
+        (
+            "project_server_stop_all",
+            json!({}),
+            &["orchestration:operate"],
+        ),
+        (
+            "project_server_set_keep_running",
+            json!({"serverId": "srv_1", "keepRunning": true}),
+            &["orchestration:operate", "settings:write"],
+        ),
+    ] {
+        let checked = validate_phone_client_frame(method, &body.to_string());
+        assert!(checked.valid, "{method}: {checked:?}");
+        assert_eq!(checked.required_scopes, scopes, "{method}");
+    }
+}

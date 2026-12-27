@@ -105,6 +105,7 @@ import type { ProjectScript } from "./ProjectScript.ts";
 import type { ProjectSearchContentsInput } from "./ProjectSearchContentsInput.ts";
 import type { ProjectSearchEntriesInput } from "./ProjectSearchEntriesInput.ts";
 import type { ProjectSecrets } from "./ProjectSecrets.ts";
+import type { ProjectServerAction } from "./ProjectServerAction.ts";
 import type { ProviderAccountEdit } from "./ProviderAccountEdit.ts";
 import type { ProviderAuthResponse } from "./ProviderAuthResponse.ts";
 import type { ProviderConfigPatch } from "./ProviderConfigPatch.ts";
@@ -383,6 +384,26 @@ keepAwakeDisplay?: boolean,
  * A person's setting: this frame is the only way to change it.
  */
 artifactStorageLimitGiB?: number,
+/**
+ * Sets [crate::HostSettings::project_server_idle_minutes] (1 to 1440). Absent leaves it.
+ * A person's setting: this frame is the only way to change it.
+ */
+projectServerIdleMinutes?: number,
+/**
+ * Sets [crate::HostSettings::project_server_max_per_project] (1 to 6). Absent leaves it.
+ * A person's setting: this frame is the only way to change it.
+ */
+projectServerMaxPerProject?: number,
+/**
+ * Sets [crate::HostSettings::project_server_max_global] (1 to 16). Absent leaves it.
+ * A person's setting: this frame is the only way to change it.
+ */
+projectServerMaxGlobal?: number,
+/**
+ * Sets [crate::HostSettings::project_server_memory_cap_mib] (256 to 6144). Absent leaves it.
+ * A person's setting: this frame is the only way to change it.
+ */
+projectServerMemoryCapMiB?: number,
 /**
  * Sets [crate::HostSettings::hub_standby_replication]. Absent leaves it; null is invalid.
  * A person's setting: this frame is the only way to change it.
@@ -1943,7 +1964,7 @@ maxBytes?: number, } | { "type": "cloud_agent", reqId: string, clientRequestId: 
  * The machine that holds the account, when it is another one. It answers with its own accounts and
  * credentials, which never leave it.
  */
-machine?: MachineRef, } | { "type": "subscribe_board", reqId: string, boardId: BoardId, afterSeq?: number,
+machine?: MachineRef, } | { "type": "project_server_list", reqId: string, clientRequestId: string, projectId?: ProjectId, } | { "type": "project_server_logs", reqId: string, clientRequestId: string, serverId: string, } | { "type": "project_server_action", reqId: string, clientRequestId: string, serverId: string, action: ProjectServerAction, } | { "type": "project_server_set_keep_running", reqId: string, clientRequestId: string, serverId: string, keepRunning: boolean, } | { "type": "project_server_stop_all", reqId: string, clientRequestId: string, projectId?: ProjectId, } | { "type": "subscribe_board", reqId: string, boardId: BoardId, afterSeq?: number,
 /**
  * The epoch `afterSeq` belongs to; required with `afterSeq`.
  */

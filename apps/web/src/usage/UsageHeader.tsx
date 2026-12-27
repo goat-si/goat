@@ -1,6 +1,7 @@
 import { useWebT } from "../i18n/index.ts";
 import type { UsageProviderKind } from "@goat2/contracts";
-import { formatCount, formatTokens } from "./usageNumberFormat";
+import { formatCount } from "./usageNumberFormat";
+import { formatTokens } from "@goat2/client/runtime/shared/formatTokens";
 import { ChevronDownIcon } from "~/components/solar";
 import { Button } from "../components/ui/button";
 import {

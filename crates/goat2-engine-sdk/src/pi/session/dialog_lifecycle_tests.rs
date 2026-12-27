@@ -197,7 +197,7 @@ async fn admission_barrier_rejects_pending_messages() {
         .barriers
         .insert("barrier".into(), barrier_tx);
     in_tx.send(Inbound::Record(json!({"type":"response","id":"barrier","success":true,"data":{"isStreaming":false,"isCompacting":false,"pendingMessageCount":1}}))).unwrap();
-    assert!(!barrier_rx.await.unwrap());
+    assert!(!barrier_rx.await.unwrap().idle);
     drop(in_tx);
     task.await.unwrap();
     session.shutdown().await;
@@ -560,7 +560,8 @@ fn test_session_with_launch(
         goat_gate: false,
         approved_calls: HashSet::new(),
         denied: HashSet::new(),
-        background_items: false,
+        background_items: 0,
+        owed: OwedWork::default(),
         flags: flags.clone(),
         translator,
     };
@@ -578,6 +579,8 @@ fn test_session_with_launch(
             interaction_mode: goat2_contracts::ProviderInteractionMode::Default,
             flags,
             forced: Default::default(),
+            unanswered_reads: AtomicU64::new(0),
+            told_dropped_work: Default::default(),
             program: SpawnedProgram::new(Launch::new("node"), "node".into(), None),
             redaction: Default::default(),
             preamble: Mutex::new(None),
@@ -672,6 +675,7 @@ async fn compact_start_taken_by_pi_survives_long_compaction() {
         .insert("compact".into(), PendingPrompt::CompactStart);
     watch_start_ack(
         session.shared.clone(),
+        session.client.clone(),
         session.events.clone(),
         "compact".into(),
     );
@@ -715,6 +719,7 @@ async fn compact_start_watchdog_fires_when_pi_never_starts_compacting() {
         .insert("compact".into(), PendingPrompt::CompactStart);
     watch_start_ack(
         session.shared.clone(),
+        session.client.clone(),
         session.events.clone(),
         "compact".into(),
     );
@@ -724,8 +729,7 @@ async fn compact_start_watchdog_fires_when_pi_never_starts_compacting() {
         ))
         .unwrap();
     pumped(&session, &in_tx).await;
-    tokio::time::advance(TIMEOUT).await;
-    tokio::task::yield_now().await;
+    advance_start_watchdog().await;
     let mut exited = false;
     while let Ok(event) = events.try_recv() {
         exited |= matches!(&event, EngineEvent::Exited { reason } if reason.contains("delivery is unknown"));
@@ -1053,7 +1057,8 @@ async fn uncertain_steer_releases_settlement_after_idle_probe() {
         goat_gate: false,
         approved_calls: HashSet::new(),
         denied: HashSet::new(),
-        background_items: false,
+        background_items: 0,
+        owed: OwedWork::default(),
         flags: SessionFlags::default(),
         translator: Translator::new(ThreadId::from("test"), "engine".into(), "pi", "test".into()),
     }));
@@ -1103,9 +1108,13 @@ async fn missing_start_ack_exits_after_bounded_wait() {
         .await
         .pending_prompts
         .insert("start".into(), PendingPrompt::Start(None));
-    watch_start_ack(session.shared.clone(), tx, "start".into());
-    tokio::time::advance(TIMEOUT).await;
-    tokio::task::yield_now().await;
+    watch_start_ack(
+        session.shared.clone(),
+        session.client.clone(),
+        tx,
+        "start".into(),
+    );
+    advance_start_watchdog().await;
     assert!(
         matches!(rx.try_recv(), Ok(EngineEvent::Exited { reason }) if reason.contains("delivery is unknown"))
     );
@@ -1135,7 +1144,12 @@ async fn start_ack_watch_preserves_open_dialog_and_ignores_late_timer_after_ack(
             },
         );
     }
-    watch_start_ack(session.shared.clone(), tx, "start".into());
+    watch_start_ack(
+        session.shared.clone(),
+        session.client.clone(),
+        tx,
+        "start".into(),
+    );
     tokio::time::advance(TIMEOUT).await;
     tokio::task::yield_now().await;
     assert!(rx.try_recv().is_err());
@@ -1201,6 +1215,7 @@ async fn start_watchdog_settles_an_accepted_compact_steer_before_exit() {
     tokio::time::pause();
     watch_start_ack(
         session.shared.clone(),
+        session.client.clone(),
         session.events.clone(),
         "start".into(),
     );
@@ -1416,6 +1431,7 @@ async fn steer_after_exited_declines_and_nothing_follows_exited() {
     tokio::time::pause();
     watch_start_ack(
         session.shared.clone(),
+        session.client.clone(),
         session.events.clone(),
         "start".into(),
     );
@@ -1455,6 +1471,7 @@ async fn buffered_records_after_a_kill_emit_nothing_after_exited() {
     tokio::time::pause();
     watch_start_ack(
         session.shared.clone(),
+        session.client.clone(),
         session.events.clone(),
         "start".into(),
     );
@@ -1511,7 +1528,87 @@ async fn advance_start_watchdog() {
     // Advance past the rounded deadline explicitly since Windows pipe reads can block
     // the paused clock's auto-advance.
     tokio::time::advance(TIMEOUT + Duration::from_millis(1)).await;
-    tokio::task::yield_now().await;
+    // The engine is asked for its state first. The watchdog's own wait starts once it was polled.
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    tokio::time::advance(ACK_READ + Duration::from_millis(1)).await;
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// A prompt sent behind a turn the engine started by itself (goat2-releases#4) can stay unanswered for
+/// as long as that turn runs. The engine ends only once it says that it is not at work.
+#[tokio::test]
+async fn an_unanswered_start_waits_while_the_engine_is_at_work() {
+    let (session, mut outbound, mut events) = test_session_with_events();
+    wait_for_echo_pi(&session, &mut outbound).await;
+    let (in_tx, in_rx) = mpsc::unbounded_channel();
+    let task = tokio::spawn(pump(
+        in_rx,
+        VecDeque::new(),
+        session.shared.clone(),
+        session.events.clone(),
+        session.client.clone(),
+    ));
+    let start = PendingPrompt::Start(None);
+    let mut state = session.shared.lock().await;
+    state.pending_prompts.insert("start".into(), start);
+    drop(state);
+    tokio::time::pause();
+    watch_start_ack(
+        session.shared.clone(),
+        session.client.clone(),
+        session.events.clone(),
+        "start".into(),
+    );
+    for (state, ends) in [
+        (json!({"isStreaming":true}), false),
+        (
+            json!({"isStreaming":false,"lifecycle":{"state":"running"}}),
+            false,
+        ),
+        (
+            json!({"isStreaming":false,"lifecycle":{"state":"done","restoring":true}}),
+            false,
+        ),
+        (json!({"isStreaming":false,"pendingMessageCount":1}), false),
+        (
+            json!({"isStreaming":false,"lifecycle":{"state":"waiting_background"}}),
+            true,
+        ),
+    ] {
+        tokio::task::yield_now().await;
+        tokio::time::advance(TIMEOUT + Duration::from_millis(1)).await;
+        tokio::time::resume();
+        let asked = tokio::time::timeout(Duration::from_secs(5), outbound.recv()).await;
+        let Ok(Some(Inbound::Record(asked))) = asked else {
+            panic!("the engine was not asked before {state}: {asked:?}")
+        };
+        assert_eq!(asked["type"], "get_state");
+        assert!(events.try_recv().is_err(), "ended before it was asked");
+        let reply = json!({"type":"response","id":asked["id"],"success":true,"data":state});
+        in_tx.send(Inbound::Record(reply)).unwrap();
+        pumped(&session, &in_tx).await;
+        if ends {
+            let ended = tokio::time::timeout(Duration::from_secs(5), events.recv()).await;
+            assert!(
+                matches!(&ended, Ok(Some(EngineEvent::Exited { reason })) if reason.contains("delivery is unknown")),
+                "{ended:?}"
+            );
+        } else {
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
+            assert!(events.try_recv().is_err(), "ended while at work: {state}");
+        }
+        tokio::time::pause();
+    }
+    tokio::time::resume();
+    drop(in_tx);
+    task.await.unwrap();
+    session.shutdown().await;
 }
 
 async fn killed(outbound: &mut mpsc::UnboundedReceiver<Inbound>) -> bool {
@@ -2173,7 +2270,12 @@ async fn a_question_the_agent_does_not_wait_for_keeps_no_dead_prompt_alive() {
         question.form = Some(Form::Questions(Vec::new()));
         state.requests.insert("later".into(), question);
     }
-    watch_start_ack(session.shared.clone(), tx, "start".into());
+    watch_start_ack(
+        session.shared.clone(),
+        session.client.clone(),
+        tx,
+        "start".into(),
+    );
     let event = tokio::time::timeout(TIMEOUT * 2, rx.recv()).await;
     assert!(
         matches!(event, Ok(Some(EngineEvent::Exited { .. }))),

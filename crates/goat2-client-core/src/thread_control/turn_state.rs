@@ -328,6 +328,7 @@ pub fn provider_starting_label(driver: Option<&str>, display_name: Option<&str>)
         "cursor" => Some("Cursor"),
         "grok" => Some("Grok"),
         "fx" => Some("fx"),
+        "aside" => Some("Aside"),
         "muse" => Some("Muse Code"),
         "pi" => Some("Pi"),
         "omo" => Some("OmO"),

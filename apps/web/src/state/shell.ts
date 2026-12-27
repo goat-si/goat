@@ -13,15 +13,6 @@ export interface DesktopAvailableEditorsSnapshot {
   readonly revealKind: FileManagerRevealKind | null;
 }
 
-export interface DesktopOpenInEditorPayload {
-  readonly path: string;
-  readonly editor: EditorId;
-  readonly line?: number;
-  readonly col?: number;
-  readonly projectRoot?: string;
-  readonly reveal?: boolean;
-}
-
 type Goat2DesktopShellBridge = import("../env.d.ts").Goat2DesktopBridge;
 
 const VALID_EDITOR_IDS = new Set<string>(EDITORS.map((editor) => editor.id));

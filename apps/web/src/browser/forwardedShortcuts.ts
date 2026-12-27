@@ -11,7 +11,7 @@ import type {
 } from "@goat2/contracts";
 import { RAIL_JUMP_KEYBINDING_COMMANDS } from "@goat2/contracts";
 
-import { isMacPlatform } from "../ui-state/shortcuts";
+import { isMacPlatform } from "@goat2/client/runtime/shared/keybindings";
 import { effectiveShortcutsForCommand, resolveShortcutCommand } from "../keybindings";
 
 /** v1 PREVIEW_FORWARDED_LAYOUT_COMMANDS that GOAT 2 handles (rightPanel.new: useRightPanelNewShortcut; the rest:

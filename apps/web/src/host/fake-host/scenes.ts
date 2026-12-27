@@ -6,8 +6,12 @@ import type { KeybindingEntry } from "@goat2/contracts-rs";
 import type { AccountJoinApprovalRequest,ClientAppearanceSettings,ComputerUsePermissions,DirectMode,FleetMachineUsage,FleetSnapshot,LanConnectionsStatus,MachineIdentity,MachineInvite,MachineRef,ManagedSecretEntry,PoolOwner,SshHostEntry,TailnetPeerList,CodeJoinRequest,CodeJoinOutcome } from "@goat2/contracts-rs";
 import { FakeMemory,type MemorySceneKind } from "../fakeMemory.ts";
 import { FakeArtifacts } from "../fakeArtifacts.ts";
-import { composerSkillToWire,DEFAULT_FAKE_COMPOSER_SKILLS,DEFAULT_FAKE_DESKTOP_APPS } from "../composerCatalogRpc.ts";
-import type { ComposerSkillEntry } from "../../composer/composerCatalogTypes.ts";
+import {
+  composerSkillToWire,
+  DEFAULT_FAKE_COMPOSER_SKILLS,
+  DEFAULT_FAKE_DESKTOP_APPS,
+  type ComposerSkillEntry,
+} from "@goat2/client";
 import type { ServerProviderEntry } from "../../providers/wire.ts";
 import type { ClientFrame,CommandResult,DesktopAppsListing,DevImportReport,DevImportStatus,HostFrame,HostSettings } from "../wire.ts";
 import { type FakeWorld } from "./types.ts";
@@ -15,6 +19,7 @@ import { item } from "./helpers.ts";
 import { FakeHostState } from "./state.ts";
 import type { FakeMachineLedger } from "./usageScope.ts";
 import type { FakeOnePassword } from "./onePasswordScene.ts";
+import { FakeProjectServers } from "./projectServersScene.ts";
 import type { CommandValue, OrchestrationRequest, ThreadGroup } from "@goat2/contracts-rs";
 import { applyGroupChange, orderedGroups } from "./threadGroups.ts";
 import { FakeCloudAgents, withLocalWork } from "../fakeCloudAgents.ts";
@@ -339,6 +344,13 @@ export abstract class FakeHostScenes extends FakeHostState {
     for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
     return scene;
   }
+  /** Tests and the demo preset "project-servers": the local servers of projects (host_status.projectServers). */
+  projectServers: FakeProjectServers | null = null;
+  serveProjectServers(scene: FakeProjectServers = new FakeProjectServers()): FakeProjectServers {
+    this.projectServers = scene;
+    for (const subId of this.hostStatusSubs) this.emitHostStatus(subId);
+    return scene;
+  }
   /** Tests and the demo preset "external-jobs": jobs that an outside agent started (host_status.externalJobs). */
   serveExternalJobs(jobs?: ReadonlyArray<FakeJob>): FakeExternalJobs {
     this.externalJobs = new FakeExternalJobs({
@@ -581,6 +593,7 @@ export abstract class FakeHostScenes extends FakeHostState {
       ...(this.artifacts !== null ? { artifacts: true, remoteArtifacts: true, artifactLibrary: true, remoteArtifactLibrary: true, artifactShares: true } : {}),
       ...(this.fleetUsageMachines !== null ? { fleetUsage: true } : {}),
       ...(this.cloudAgents !== null ? { cloudAgents: true } : {}),
+      ...(this.projectServers !== null ? { projectServers: true } : {}),
       ...(this.externalJobs !== null ? { externalJobs: true, launchPages: true, crossMachineLaunchPages: true, descendantPages: true } : {}),
       ...(this.threadGroups !== null ? { threadGroups: true } : {}),
       ...(this.remoteUsageLedgers !== null ? { remoteUsageLedger: true } : {}),

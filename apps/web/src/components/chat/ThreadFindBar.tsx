@@ -17,7 +17,6 @@ import {
   nextThreadFindAnnouncement,
   type ThreadFindAnnouncement,
 } from "./threadFind";
-import { THREAD_DETAILS_CARD_GAP } from "./threadDetailsCardLayout";
 import "../../i18n/groups/threadView.ts";
 import { useWebT } from "../../i18n/index.ts";
 
@@ -43,8 +42,6 @@ interface ThreadFindBarProps {
   /** GOAT 2: extra controls before Close (the Search history button). */
   readonly actions?: ReactNode;
 }
-
-export const THREAD_FIND_BAR_RESERVED_HEIGHT = 36 + THREAD_DETAILS_CARD_GAP;
 
 export function ThreadFindBar({ attach, ...props }: ThreadFindBarProps) {
   const t = useWebT();

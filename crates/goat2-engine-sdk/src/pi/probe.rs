@@ -441,6 +441,7 @@ pub(super) async fn probe(
             binary_path: trim_non_empty(&binary.display().to_string()),
             status: ServerProviderState::Error,
             auth: ServerProviderAuth::with_status(ServerProviderAuthStatus::Unknown),
+            provider_sources: None,
             models: vec![default_model(profile)],
             catalog_freshness: None,
             catalog_fetched_at: None,
@@ -502,6 +503,7 @@ fn inventory_probe(
             ServerProviderState::Warning
         },
         auth,
+        provider_sources: None,
         models,
         catalog_freshness: Some(if authenticated {
             goat2_contracts::CatalogFreshness::Live

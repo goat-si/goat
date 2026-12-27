@@ -5,7 +5,7 @@ import { getDesktopPathForFile } from "../desktop/useDesktopBridges.ts";
 import { createMentionChipAttrs, type ComposerChipInsertion } from "./composerChipNodes.tsx";
 import { toastManager } from "../components/ui/toast";
 import type { ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
-import { videoMimeType } from "./videoMime.ts";
+import { videoMimeType } from "@goat2/client/video-mime";
 
 function isCompressibleImageDropFile(file: Pick<File, "name" | "type">): boolean {
   const mime = file.type.split(";", 1)[0]?.trim().toLowerCase() ?? "";

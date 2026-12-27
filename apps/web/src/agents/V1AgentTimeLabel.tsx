@@ -1,7 +1,7 @@
 import { tickTextContent } from "~/lib/tickTextContent";
 import { localizeDurationText } from "../durationText.ts";
 import { useWebLocale } from "../i18n/index.ts";
-import { formatDuration } from "./agentDuration";
+import { formatDuration } from "@goat2/client/orchestration-timing";
 
 export function V1AgentTimeLabel({ startedAt, endedAt = null, live }: {
   readonly startedAt: number | null;

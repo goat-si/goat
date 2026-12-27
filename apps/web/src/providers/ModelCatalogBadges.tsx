@@ -22,6 +22,7 @@ export function translateTrait(label: string, t: ReturnType<typeof useWebT>): st
     xhigh: "modelChip.effort.xhigh",
     "x-high": "modelChip.effort.xhigh",
     "extra high": "modelChip.effort.xhigh",
+    ultrabrowse: "modelChip.effort.ultrabrowse",
     standard: "modelChip.effort.standard",
     fast: "modelChip.effort.fast",
     ultrafast: "modelChip.effort.ultrafast",

@@ -98,7 +98,11 @@ async fn a_busy_or_queued_thread_refuses_a_move_and_writes_nothing() {
     let a = env.project("a");
     let id = start_thread(&env.t, "busy", Some("go")).await;
     let side = side_chat(env.t.host.store().as_ref(), &id, "busy-side");
-    eventually("running", || card(&env.t, &id).active_run_id.is_some()).await;
+    // The engine's answer to the start still writes to the card. After it, nothing does until the turn ends.
+    eventually("running", || {
+        running(&env.t, &id) && card(&env.t, &id).has_delivered_conversation == Some(true)
+    })
+    .await;
     let refused = async |key: &str| {
         let before = (kept(&env.t, &id), kept(&env.t, &side));
         let answer = env.go(&id, key, Some(&a)).await;

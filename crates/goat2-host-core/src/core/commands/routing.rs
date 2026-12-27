@@ -497,6 +497,7 @@ pub(super) fn is_reserved_read_command(frame: &Command) -> bool {
         // repeat replays the first answer and never undoes a later change).
         || matches!(frame, Command::DeviceSettings { request, .. } if !request.changes_setup())
         || matches!(frame, Command::CloudAgent { request, .. } if !request.is_write())
+        || frame.is_project_server_read()
         // Settings > Bots & Channels for another machine: this machine's bots.
         || matches!(frame, Command::ListBots { .. })
 }
@@ -703,6 +704,10 @@ pub(super) async fn handle_read_command(host: &Host, key: String, frame: Command
         let (archived, before) = (*archived, before.clone());
         let listed = super::execute_11_13::codex_import(host, Step::List { archived, before });
         return Box::pin(listed).await.map_err(|refused| refused.error);
+    }
+    if frame.is_project_server() {
+        crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;
+        return Box::pin(host.project_servers().command(frame)).await;
     }
     if matches!(frame, Command::ListBots { .. }) {
         crate::api::WsHost::reserve_read(host, &key, dedupe_args(&frame)).await?;

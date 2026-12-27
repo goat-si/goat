@@ -36,6 +36,7 @@ use crate::speech::{AudioCaptureKind, AudioCaptureLock, AudioLockOwner, SpeechSe
 
 mod media;
 mod startup;
+pub(super) mod turns;
 mod wire;
 use media::Media;
 use startup::transport;
@@ -240,6 +241,7 @@ pub(super) async fn start(
         policy: *lock(&manager.detach),
         resumable: false,
         degraded: false,
+        turns: turns::TurnCards::new(startup::text(&req.locale)),
     };
     {
         let mut entries = lock(&manager.v2.entries);
@@ -324,6 +326,7 @@ struct Call {
     resumable: bool,
     /// The provider's event side is gone while the media goes on.
     degraded: bool,
+    turns: turns::TurnCards,
 }
 
 async fn observation(binding: &mut Option<Binding>) -> Option<LiveUpdate> {
@@ -494,6 +497,7 @@ impl Call {
                 lock(&self.recorder).error(Code::ProviderError);
                 return Ok(());
             }
+            Some(N::Turn { turn_id, state, .. }) => return self.turn(&turn_id, state),
             // The end of a sideband that never connected says nothing about the media. The stream itself
             // still ends with the provider process, and that ends the call.
             Some(N::Closed {

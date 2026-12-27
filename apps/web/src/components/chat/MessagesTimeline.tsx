@@ -48,7 +48,7 @@ import { preserveReadingPosition } from "~/lib/preserveReadingPosition";
 import { useStableCallback } from "~/hooks/useStableCallback";
 const NOOP_USE_ARTIFACT_TEMPLATE = () => {};
 const NOOP_OPEN_ATTACHMENT = (_attachment: ChatFileAttachment) => {};
-import { resolveChatListAnchoredEndSpace } from "@goat2/shared/chatList";
+import { resolveChatListAnchoredEndSpace } from "@goat2/client/chat-list";
 import {
   memo,
   use,

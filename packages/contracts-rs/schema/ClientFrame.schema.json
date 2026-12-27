@@ -4161,7 +4161,8 @@
             "muse",
             "pi",
             "omo",
-            "mhc"
+            "mhc",
+            "aside"
           ],
           "type": "string"
         },
@@ -8147,6 +8148,27 @@
         }
       },
       "type": "object"
+    },
+    "ProjectServerAction": {
+      "oneOf": [
+        {
+          "enum": [
+            "restart",
+            "stop"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "open",
+          "description": "The person opens its address: counts as use.",
+          "type": "string"
+        },
+        {
+          "const": "remove",
+          "description": "Stops it and takes it off the list.",
+          "type": "string"
+        }
+      ]
     },
     "ProviderAccountEdit": {
       "description": "One change to the accounts of one driver (patch_provider_accounts). It changes only the entry it names, so\nedits of different accounts sent at the same time all stay.",
@@ -14717,6 +14739,34 @@
         "proactiveBot": {
           "$ref": "#/$defs/ProactiveBotSettings",
           "description": "Sets [crate::HostSettings::proactive_bot]. Absent leaves it unchanged; null is invalid."
+        },
+        "projectServerIdleMinutes": {
+          "description": "Sets [crate::HostSettings::project_server_idle_minutes] (1 to 1440). Absent leaves it.\nA person's setting: this frame is the only way to change it.",
+          "format": "uint32",
+          "maximum": 1440,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMaxGlobal": {
+          "description": "Sets [crate::HostSettings::project_server_max_global] (1 to 16). Absent leaves it.\nA person's setting: this frame is the only way to change it.",
+          "format": "uint32",
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMaxPerProject": {
+          "description": "Sets [crate::HostSettings::project_server_max_per_project] (1 to 6). Absent leaves it.\nA person's setting: this frame is the only way to change it.",
+          "format": "uint32",
+          "maximum": 6,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMemoryCapMiB": {
+          "description": "Sets [crate::HostSettings::project_server_memory_cap_mib] (256 to 6144). Absent leaves it.\nA person's setting: this frame is the only way to change it.",
+          "format": "uint32",
+          "maximum": 6144,
+          "minimum": 256,
+          "type": "integer"
         },
         "promptSuggestions": {
           "description": "Sets [crate::HostSettings::prompt_suggestions]. Absent leaves it; null is invalid.\nA person's setting: whether the composer offers a predicted next prompt.",
@@ -28161,6 +28211,162 @@
         "reqId",
         "clientRequestId",
         "request"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "The servers of one project, or of all. Answer: `command_result` with `projectServers`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "project_server_list",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "The end of a server's output, redacted. Counts as use. Answer: `projectServers` with `logs`.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "serverId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "project_server_logs",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "serverId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Opens, restarts, stops or removes one server.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ProjectServerAction"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "serverId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "project_server_action",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "serverId",
+        "action"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Keeps a server past the idle limit, or lets it go. A person's choice: no agent tool has it.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "keepRunning": {
+          "type": "boolean"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "serverId": {
+          "type": "string"
+        },
+        "type": {
+          "const": "project_server_set_keep_running",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "serverId",
+        "keepRunning"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Stops every server of one project, or of all, also those that are kept running.",
+      "properties": {
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "project_server_stop_all",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId"
       ],
       "type": "object"
     },

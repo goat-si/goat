@@ -269,7 +269,7 @@ describe("windows-signing CLI", () => {
       const out = join(work, "unsigned");
       await mkdir(binDir, { recursive: true });
       const names = firstPartyWindowsBinaries();
-      assert.deepEqual(names, ["goat2-host.exe", "goat2.exe", "goat2-acp-mcp-bridge.exe", "goat2-screen-cell.exe", "goat2-pen.exe", "goat2-pen-rust.exe"]);
+      assert.deepEqual(names, ["goat2-host.exe", "goat2.exe", "goat2-acp-mcp-bridge.exe", "goat2-screen-cell.exe", "aside-acp.exe", "goat2-pen.exe", "goat2-pen-rust.exe"]);
       for (const name of [...names, "hc.exe", "goat2-host.pdb"]) await writeFile(join(binDir, name), name);
       await mkdir(out, { recursive: true });
       await writeFile(join(out, "stale.exe"), "left from an earlier attempt");

@@ -6,7 +6,7 @@
 // An expired QR leaves a line that says so, with a button that makes a new code.
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type RefObject } from "react";
 import type { PhoneInvite, PhoneRow } from "@goat2/contracts-rs";
-import { directModeOf } from "@goat2/client";
+import { directModeOf, EMPTY_PHONES_FEED } from "@goat2/client";
 import { visibleInterval } from "../lib/visibleInterval.ts";
 import { confirmDialog } from "../surfaces.ts";
 import { V1QRCodeSvg } from "../surfaces.settings.ts";
@@ -37,7 +37,6 @@ const t = (size: number, line: number, color: string, weight?: number): CSSPrope
 const BUTTON: CSSProperties = { all: "unset", alignItems: "center", borderRadius: "max(1px, calc(var(--radius-control) - 2px))", boxSizing: "border-box", cursor: "pointer", display: "flex", flexShrink: 0, gap: 6, height: 30, paddingInline: 12 };
 const FRAMED: CSSProperties = { ...BUTTON, boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset" };
 
-const EMPTY_PHONES: PhonesFeed = { known: false, capacity: null, phones: null, pairings: [], ended: [], endedInvites: [], connection: 0, machineCheck: null, unavailable: null };
 
 /** Why the last QR left the screen without a phone scanning it. */
 interface InviteNotice {
@@ -91,7 +90,7 @@ export function usePhonesFeed(): PhonesFeed {
   const client = useClient();
   const store = phonesStore(client);
   const feed = useSyncExternalStore(store.subscribe, store.getSnapshot, () => null);
-  return feed ?? EMPTY_PHONES;
+  return feed ?? EMPTY_PHONES_FEED;
 }
 
 /** "in 9:41" until the invite's expiry; null once it passed. */

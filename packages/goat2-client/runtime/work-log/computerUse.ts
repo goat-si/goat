@@ -1,4 +1,4 @@
-import type { OrchestrationV2TurnItem, ToolActivityIcon } from "@goat2/contracts";
+import type { OrchestrationV2TurnItem } from "@goat2/contracts";
 import { COMPUTER_USE_TOOL_SOURCE, cuaDriverToolName } from "../shared/toolSurface.ts";
 import {
   computerUseTypedTextLength,
@@ -8,19 +8,13 @@ import { toolOutputSettle } from "../shared/toolOutput.ts";
 import { resolveGoatMcpShippedToolId } from "../shared/goatMcpToolPresentation.ts";
 import { goatCallTarget } from "@goat2/contracts/agentSurface/callArguments";
 import { resolveAgentSurfaceName } from "@goat2/contracts/agentSurface/names";
-import type {
-  ComputerUseAppRef,
-  ComputerUseRun,
-  ComputerUseRunStatus,
-  ToolActivityIcon as ClientToolActivityIcon,
-} from "@goat2/client/work-log";
+import type { ComputerUseAppRef, ComputerUseRun, ComputerUseRunStatus } from "@goat2/client/work-log";
 
 // Moved to @goat2/client (Cut 3A): the run types, app refs, observed target and run status; v1 callers keep this path.
 export {
   COMPUTER_USE_RUN_STATUS_LABELS,
   computerUseAppName,
   computerUseAppToolIcon,
-  computerUseCatalogApp,
   computerUseObservedApp,
   computerUseObservedTarget,
   computerUseRunStatus,
@@ -29,11 +23,6 @@ export {
   type ComputerUseRunStatus,
 } from "@goat2/client/work-log";
 
-// Fail typecheck when the client's icon copy stops fitting v1's contract icon.
-type Assert<T extends true> = T;
-export type ComputerUseIconFitsV1 = Assert<
-  ClientToolActivityIcon extends ToolActivityIcon ? true : false
->;
 
 function inputApp(input: Record<string, unknown>): ComputerUseAppRef | null {
   const bundleId = label(input.bundle_id, 255);

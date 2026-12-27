@@ -99,7 +99,7 @@ export function launchFoldParentKey(thread: LaunchFoldThread): string | null {
 }
 
 // Subagents never have rows; the row that owns one stands in for it, as for the open subagent.
-function subagentOwnerKeyOf(thread: LaunchOwnerThread): string | null {
+export function subagentOwnerKeyOf(thread: Pick<LaunchFoldThread, "environmentId" | "lineage">): string | null {
   const parentId = thread.lineage.parentThreadId;
   return thread.lineage.relationshipToParent === "subagent" && parentId !== null
     ? scopedThreadKey(scopeThreadRef(thread.environmentId, parentId))

@@ -1,12 +1,5 @@
-import { msg } from "gt-react";
 import { workspaceRelativeFilePath } from "@goat2/client/path";
-import type {
-  EnvironmentId,
-  EnvironmentMachineKind,
-  VcsRef,
-  ProjectId,
-  WorktreeSubmodules,
-} from "@goat2/contracts";
+import type { EnvironmentId, EnvironmentMachineKind, VcsRef, ProjectId } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 import { sanitizeNewRefName } from "@goat2/client/runtime/shared/git";
 import type { ThreadStructureRuntime } from "@goat2/client/runtime/state/models";
@@ -39,9 +32,6 @@ const GENERIC_LOCAL_ENVIRONMENT_LABELS = new Set(["local", "local environment"])
 /** The primary environment's name when it has no specific one. Translated sentences swap it in. */
 const PRIMARY_ENVIRONMENT_FALLBACK_LABEL = "This device";
 
-export const localizeEnvironmentLabel = (label: string, thisDevice: string): string =>
-  label === PRIMARY_ENVIRONMENT_FALLBACK_LABEL ? thisDevice : label;
-
 function normalizeDisplayLabel(value: string | null | undefined): string | null {
   const trimmed = value?.trim();
   return trimmed && trimmed.length > 0 ? trimmed : null;
@@ -73,31 +63,6 @@ export function shouldShowEnvironmentIndicator(input: {
 }): boolean {
   if (input.canPickEnvironment) return true;
   return input.activeEnvironment !== null && !input.activeEnvironment.isPrimary;
-}
-
-/** Whether a new thread here may choose between Current checkout and New worktree. */
-export function offersWorkspaceModes(input: {
-  isScratchProject: boolean;
-  isGitRepo: boolean;
-  tracksGitRepositories: boolean;
-}): boolean {
-  // No project never has git, even while its status loads and isGitRepo still assumes it does.
-  return !input.isScratchProject && (input.isGitRepo || input.tracksGitRepositories);
-}
-
-export function shouldShowComposerContextStrip(input: {
-  isDraftHeroState: boolean;
-  persistInActiveThreads: boolean;
-  hasActiveProject: boolean;
-  isGitRepo: boolean;
-  showEnvironmentIndicator: boolean;
-  hostsRestingComposerControls: boolean;
-}): boolean {
-  return (
-    input.hasActiveProject &&
-    (input.isDraftHeroState || input.persistInActiveThreads) &&
-    (input.isGitRepo || input.showEnvironmentIndicator || input.hostsRestingComposerControls)
-  );
 }
 
 // Hysteresis prevents labels and icons from flapping at the width boundary.
@@ -134,12 +99,6 @@ export function changeRequestNoun(singular: string, t: WebT): string {
 export function resolveEnvModeLabel(mode: EnvMode, t: WebT): string {
   return mode === "worktree" ? t("details.newWorktree") : t("details.local");
 }
-
-export const WORKTREE_SUBMODULES_LABELS: Record<WorktreeSubmodules, string> = {
-  recursive: msg("Recursive"),
-  "top-level": msg("Top level only"),
-  none: msg("Skip"),
-};
 
 export function resolveCurrentWorkspaceLabel(activeWorktreePath: string | null, t: WebT): string {
   return activeWorktreePath ? t("details.worktree") : resolveEnvModeLabel("local", t);
