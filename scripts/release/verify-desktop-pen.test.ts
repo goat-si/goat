@@ -1,4 +1,4 @@
-// Desktop bundles carry the Pen 2 nodes goat2-pen (Go, the default) and goat2-pen-rust (Rust, Phase 4a-2) beside the
+// Desktop bundles carry the Pen 2 node goat2-pen-rust and its copy goat2-pen beside the
 // goat2-host the app launches (apps/desktop/src/main.ts starts <resources>/bin/goat2-host; goat2-host looks for the
 // selected node in its own folder first). The verifier refuses a Linux or Windows desktop bundle without either, with
 // one for another arch, or (Linux) with one that is not executable or not stamped with the release version. The macOS
@@ -87,6 +87,9 @@ describe("desktop bundles carry goat2-pen and goat2-pen-rust beside goat2-host",
       assert.equal(ok.penOk, true);
       assert.equal(ok.other, true);
       assert.ok(ok.checks.includes(`desk: resources/bin/${name} ELF arch (x64)`));
+
+      await writeFile(pen, Buffer.concat([buildMinimalElfBuffer("x64"), Buffer.from("another build")]), { mode: 0o755 });
+      assert.equal((await inspect()).problems, "desk: resources/bin/goat2-pen is not a copy of goat2-pen-rust");
 
       await rm(pen);
       const missing = await inspect();
@@ -186,6 +189,9 @@ describe("desktop bundles carry goat2-pen and goat2-pen-rust beside goat2-host",
       const ok = await inspect();
       assert.equal(ok.problems, "");
       assert.ok(ok.checks.includes(`staged-app-dir: resources/bin/${name}.exe PE arch (arm64)`));
+
+      await writeFile(penExe, Buffer.concat([buildMinimalPeBuffer("arm64"), Buffer.from("another build")]));
+      assert.ok((await inspect()).problems.includes("resources/bin/goat2-pen.exe is not a copy of goat2-pen-rust.exe"));
 
       await rm(penExe);
       assert.ok((await inspect()).problems.includes(`staged-app-dir: resources/bin/${name}.exe: `));

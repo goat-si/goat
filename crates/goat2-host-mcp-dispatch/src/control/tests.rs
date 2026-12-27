@@ -2182,7 +2182,6 @@ fn agent_settings_boundary_rejects_person_only_keys_without_echoing_secrets() {
         "memoryDreamRequireL1Approval",
         "memorySemanticEnabled",
         "directMode",
-        "penImpl",
         "proactiveBot",
         "publicWebhookBaseUrl",
     ];
@@ -2237,7 +2236,6 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // + allowedModelProviders (PRD Part 2, person only).
     // + enableComputerScreenCapture (Part 90 G-01, person only).
     // + modelFavorites (#6330, person only).
-    // + penImpl (Pen Rust Phase 4a-1 Labs, person only).
     // + keepAwakeDisplay (display sleep inhibition toggle, person only).
     // + hubStandbyReplication and hubStandbyMachines (standby copies of bots, person only).
     // + the eight account settings (multi-account PR 1, person only).
@@ -2246,7 +2244,7 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     // + automaticUpdateWindow (#7237, person only).
     // + vaultFenceEnabled (SV-6B, person only).
     // + browserCaptureRedaction (person only).
-    assert_eq!(descriptors.len(), 74);
+    assert_eq!(descriptors.len(), 73);
 
     let descriptor_keys: BTreeSet<&str> = descriptors.iter().map(|d| d.key).collect();
     assert_eq!(
@@ -2279,8 +2277,6 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
         automatic_update_window: goat2_contracts::AutomaticUpdateWindow::new(240, 300),
         public_webhook_base_url: Some("https://hooks.example.com".to_owned()),
         direct_mode: Some(goat2_contracts::DirectMode::Tailnet),
-        // Left out of the JSON while rust (its default).
-        pen_impl: goat2_contracts::PenImplChoice::Go,
         memory_dream_authorized_providers: vec!["codex".to_owned()],
         allowed_model_providers: vec!["codex".to_owned()],
         model_favorites: vec![goat2_contracts::ModelFavorite {
@@ -2348,13 +2344,13 @@ fn setting_descriptors_match_all_host_settings_fields_with_zero_drift() {
     assert_eq!(agent_count, 21);
     // memoryDreamAuthorizedProviders, memoryDreamModel, and allowedModelProviders made 33 person-only;
     // enableComputerScreenCapture (Part 90 G-01) made 34 and defaultExecutionMachine (#6216) made 35.
-    // modelFavorites (#6330) made 36, penImpl (Phase 4a-1) 37, and keepAwakeDisplay 38.
-    // hubStandbyReplication and hubStandbyMachines made 40.
-    // The eight account settings made 48.
-    // publicWebhookBaseUrl (#6402) made 49, automaticUpdateWindow (#7237) 50 and artifactStorageLimitGiB 51.
-    // vaultFenceEnabled (SV-6B) made 52.
-    // browserCaptureRedaction made 53.
-    assert_eq!(person_count, 53);
+    // modelFavorites (#6330) made 36 and keepAwakeDisplay 37.
+    // hubStandbyReplication and hubStandbyMachines made 39.
+    // The eight account settings made 47.
+    // publicWebhookBaseUrl (#6402) made 48, automaticUpdateWindow (#7237) 49 and artifactStorageLimitGiB 50.
+    // vaultFenceEnabled (SV-6B) made 51.
+    // browserCaptureRedaction made 52.
+    assert_eq!(person_count, 52);
 }
 
 #[test]
@@ -2461,7 +2457,6 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
         json!("https://hooks.example.com"),
     );
     patch.insert("directMode".to_owned(), json!("tailnet"));
-    patch.insert("penImpl".to_owned(), json!("rust"));
     patch.insert("providerOrder".to_owned(), json!(["omo", "pi", "codex"]));
 
     settings::validate_human_patch(&patch).unwrap();
@@ -2492,7 +2487,6 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
             lan_connections,
             public_webhook_base_url,
             direct_mode,
-            pen_impl,
             automatic_runtime_updates,
             automatic_server_updates,
             automatic_update_window,
@@ -2601,7 +2595,6 @@ fn human_settings_patch_and_frame_cover_all_twenty_update_settings_fields() {
                 Some("https://hooks.example.com")
             );
             assert_eq!(direct_mode, Some(goat2_contracts::DirectMode::Tailnet));
-            assert_eq!(pen_impl, Some(goat2_contracts::PenImplChoice::Rust));
             assert_eq!(default_execution_machine.as_deref(), Some("hub"));
             assert_eq!(automatic_runtime_updates, None);
             assert_eq!(automatic_server_updates, None);

@@ -850,7 +850,7 @@ export function MachinesSettingsMain({
     >
       {/* With nothing to list, the detail holds the status (reading, not connected, unavailable): it opens first, and Back
           still shows the list with its Add a machine control. */}
-      <SettingsListDetail open={!listShown && ((machines.length === 0 && alerts.length === 0) || machineId !== null || activeSubpage !== null || hash === "#machines-labs")}>
+      <SettingsListDetail open={!listShown && ((machines.length === 0 && alerts.length === 0) || machineId !== null || activeSubpage !== null)}>
       <MachineList
         snapshot={feed.snapshot}
         live={live}

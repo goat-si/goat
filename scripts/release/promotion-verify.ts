@@ -32,7 +32,6 @@ export const DEFAULT_RELEASES_REPO = "goat-si/goat2-releases";
 export const REQUIRED_CI_JOBS = [
   "Rust",
   "Cross-platform",
-  "Pen (Go)",
   "Web & Desktop",
   "Web browser",
   "Repo Hygiene",

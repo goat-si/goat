@@ -22,59 +22,16 @@ use crate::util::now_rfc3339;
 
 const STALL_SUMMARY_WINDOW: Duration = Duration::from_secs(5 * 60);
 
-/// This machine's Pen node runs behind the goat2-pen the host ships (an app or runtime update replaced the binary
-/// without restarting the node). Such a node has no `service.dial`, so every service stream costs a
-/// `goat2-pen pipe` process. Shown in every snapshot while it lasts.
+/// The Pen program this host runs and what is wrong with this machine's Pen node, as the host's Pen supervisor reports it.
+/// Shown in every snapshot while a problem lasts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PenNodeProblem {
-    /// "older" (its version is older) or "no_service_dial" (no version to compare and no service.dial).
-    pub kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub running_version: Option<String>,
-    pub bundled_version: String,
-    /// What the host did about it, or why it left the node alone.
-    pub action: String,
-}
-
-/// The Pen implementation this host was asked to run (`GOAT_PEN_IMPL`, Phase 0 blueprint D10) and what it found. The
-/// host passes the selection and the executable it resolved; this crate does not read the variable. Absent from
-/// snapshots on the plain default (Go, nothing ignored, no problem), so the default snapshot is unchanged.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PenImplReport {
-    /// "go" or "rust".
-    pub selected: String,
-    /// A `GOAT_PEN_IMPL` value that was neither go nor rust (Go runs).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ignored: Option<String>,
-    /// The executable the host resolved for the selection.
+pub struct PenProblem {
+    /// The goat2-pen-rust the host found.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binary: Option<String>,
-    /// Why Pen is off or in standby (a missing Rust executable, a Go daemon or service under `rust`, a Rust daemon on
-    /// the default path that did not yield), or a note about the adopted daemon.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub problem: Option<String>,
-}
-
-impl PenImplReport {
-    /// The report to keep, or None on the plain default (selected go, nothing ignored, no problem).
-    pub fn of(
-        selected: &str,
-        ignored: Option<&str>,
-        binary: Option<&std::path::Path>,
-        problem: Option<String>,
-    ) -> Option<Self> {
-        if selected == "go" && ignored.is_none() && problem.is_none() {
-            return None;
-        }
-        Some(Self {
-            selected: selected.to_owned(),
-            ignored: ignored.map(str::to_owned),
-            binary: binary.map(|b| b.display().to_string()),
-            problem,
-        })
-    }
+    /// Why Pen is off, waiting or on another program than the host's, or a note about the daemon it uses.
+    pub problem: String,
 }
 
 /// The data folder is on a volume the thread store cannot trust (Windows: not a local NTFS or
@@ -169,9 +126,7 @@ pub struct HostDiagnosticsSnapshot {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub storage_reclaim: crate::reclaim::ReclaimReport,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pen_node: Option<PenNodeProblem>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pen_impl: Option<PenImplReport>,
+    pub pen: Option<PenProblem>,
     /// Workspace folders whose disk checks do not answer (the host's bounded folder probes), with
     /// the host's hint (on macOS: the privacy prompt or Full Disk Access); empty when none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -380,8 +335,7 @@ struct Inner {
     strays: StrayProcessMonitor,
     storage: StorageConsentGuard,
     data_dir_volume: OnceLock<DataDirVolumeProblem>,
-    pen_node: Mutex<Option<PenNodeProblem>>,
-    pen_impl: Mutex<Option<PenImplReport>>,
+    pen: Mutex<Option<PenProblem>>,
     agent_loads: crate::agent_load::AgentLoads,
 }
 
@@ -417,8 +371,7 @@ impl HostDiagnostics {
                 strays,
                 storage,
                 data_dir_volume: OnceLock::new(),
-                pen_node: Mutex::new(None),
-                pen_impl: Mutex::new(None),
+                pen: Mutex::new(None),
                 agent_loads: Default::default(),
             }),
         }
@@ -478,82 +431,24 @@ impl HostDiagnostics {
         });
     }
 
-    /// Record the Pen node's state against the bundled goat2-pen (None: in step). The host log gets one warning per
-    /// new problem, never one per check; every snapshot shows the latest.
-    pub fn report_pen_node(&self, problem: Option<PenNodeProblem>) {
-        let mut slot = self
-            .inner
-            .pen_node
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+    /// Record the Pen node's problem (None: none). The host log gets one warning per new problem, never one per check;
+    /// every snapshot shows the latest.
+    pub fn report_pen(&self, problem: Option<PenProblem>) {
+        let mut slot = self.inner.pen.lock().unwrap_or_else(|e| e.into_inner());
         if *slot == problem {
             return;
         }
         if let Some(p) = &problem {
-            self.inner.host_log.record(
-                HostLogLevel::Warn,
-                "pen_node",
-                format!(
-                    "the Pen node runs {} while this host ships goat2-pen {}; without service.dial every peer stream runs a goat2-pen pipe process ({})",
-                    p.running_version.as_deref().unwrap_or("an unversioned build"),
-                    p.bundled_version,
-                    p.action
-                ),
-                Some(serde_json::json!({ "kind": p.kind })),
-            );
+            self.inner
+                .host_log
+                .record(HostLogLevel::Warn, "pen", p.problem.clone(), None);
         }
         *slot = problem;
     }
 
-    /// Record the Pen implementation report ([PenImplReport::of]). The host log gets one warning per new ignored value
-    /// or problem, never one per check; every snapshot shows the latest.
-    pub fn report_pen_impl(&self, report: Option<PenImplReport>) {
-        let mut slot = self
-            .inner
-            .pen_impl
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if *slot == report {
-            return;
-        }
-        let said = |r: &Option<PenImplReport>| {
-            r.as_ref()
-                .map(|r| (r.ignored.clone(), r.problem.clone()))
-                .unwrap_or_default()
-        };
-        if let Some(r) = &report
-            && said(&report) != said(&slot)
-            && (r.ignored.is_some() || r.problem.is_some())
-        {
-            let ignored = r.ignored.as_ref().map(|v| {
-                format!("GOAT_PEN_IMPL={v:?} is neither go nor rust; the host runs Go goat2-pen")
-            });
-            let text = [ignored, r.problem.clone()]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join("; ");
-            self.inner.host_log.record(
-                HostLogLevel::Warn,
-                "pen_impl",
-                text,
-                Some(serde_json::json!({ "selected": r.selected })),
-            );
-        }
-        *slot = report;
-    }
-
-    fn pen_impl(&self) -> Option<PenImplReport> {
+    fn pen(&self) -> Option<PenProblem> {
         self.inner
-            .pen_impl
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-
-    fn pen_node(&self) -> Option<PenNodeProblem> {
-        self.inner
-            .pen_node
+            .pen
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
@@ -694,8 +589,7 @@ impl HostDiagnostics {
             storage,
             data_dir_volume: self.inner.data_dir_volume.get().cloned(),
             storage_reclaim: self.inner.storage.reclaimer().report(),
-            pen_node: self.pen_node(),
-            pen_impl: self.pen_impl(),
+            pen: self.pen(),
             folders_not_responding: Vec::new(),
             memory_withdrawals: None,
             host_log: host_log_stats,

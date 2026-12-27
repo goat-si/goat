@@ -20,8 +20,8 @@ export const GOAT2_CLI_BINARIES = [
   "goat2-screen-cell",
 ] as const;
 
-// Server core archive (goat2-host-<platform>-<arch>.{tar.gz,zip}): binaries, the Pen 2 node (goat2-pen, release channel,
-// built from pen/ by scripts/release/build-pen.sh), hc, ORT (Linux/Win), and release public key.
+// Server core archive (goat2-host-<platform>-<arch>.{tar.gz,zip}): binaries, the Pen 2 node (goat2-pen-rust,
+// scripts/release/build-pen-rust.sh, and its copy goat2-pen), hc, ORT (Linux/Win), and release public key.
 export const GOAT2_SERVER_HELPERS = [] as const;
 export type ServerHelper = (typeof GOAT2_SERVER_HELPERS)[number];
 

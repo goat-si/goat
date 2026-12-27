@@ -172,6 +172,14 @@ pub(super) fn resolve<'a>(members: &'a [Mem], arg: &str, alias: &str) -> Result<
     }
 }
 
+/// The node id of the member `arg` names, among the current and the revoked ones (`ls --until-revoked`).
+pub(super) fn node_id_of(home: &Home, arg: &str) -> Result<String, String> {
+    let ls = call(home, &json!({"op": "ls"}), None).map_err(|e| e.text())?;
+    let mut all = mems(&ls["members"]);
+    all.extend(mems(&ls["revoked"]));
+    resolve(&all, arg, &alias(home)).map(|m| m.node_id.clone())
+}
+
 /// `normalFingerprint`.
 fn normal_fingerprint(s: &str) -> String {
     s.split_whitespace().collect::<String>().to_uppercase()

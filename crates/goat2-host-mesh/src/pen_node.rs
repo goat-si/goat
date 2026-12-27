@@ -1,4 +1,4 @@
-//! Keeping this machine's Pen node on the goat2-pen the host ships.
+//! Keeping this machine's Pen node on the goat2-pen-rust the host ships.
 //!
 //! A Pen node that a service manager runs (launchd's `si.goat.goat2.pen`, systemd's `goat2-pen.service`, or the Dev
 //! channel's own names) keeps running the executable it started from: an app or runtime update replaces the bundled
@@ -23,7 +23,7 @@ use goat2_mesh::pen::PenChannel;
 /// The status feature of a node that opens service streams itself (CONTRACT "Service dial").
 pub const SERVICE_DIAL_FEATURE: &str = "service.dial/1";
 
-/// The arguments every Pen service definition runs the executable with (pen/install/si.goat.pen.plist, pen.service).
+/// The arguments every Pen service definition runs the executable with (crates/goat2-pen-cli/install/).
 pub const SERVICE_ARGS: [&str; 3] = ["up", "--foreground", "--service"];
 
 /// How the running node is behind the bundled goat2-pen.
@@ -105,7 +105,7 @@ pub fn service_file(channel: PenChannel, home: &Path) -> Option<ServiceFile> {
 
 /// The program a unit's `ExecStart=` runs and its arguments, unquoted the way pen/internal/cli/service.go
 /// systemdWord quotes them (a double-quoted first word with `\\`, `\"` and `%%`), or a bare word with `%h` for
-/// the home folder (pen/install/pen.service).
+/// the home folder (crates/goat2-pen-cli/install/pen.service).
 pub fn parse_exec_start(unit: &str, home: &Path) -> Option<(PathBuf, Vec<String>)> {
     let line = unit.lines().find_map(|l| l.strip_prefix("ExecStart="))?;
     let (program, rest) = if let Some(quoted) = line.strip_prefix('"') {
@@ -738,9 +738,6 @@ pub use switch::*;
 #[path = "pen_node_owner.rs"]
 mod owner;
 pub use owner::*;
-#[path = "pen_node_start.rs"]
-mod start;
-pub use start::*;
 
 #[cfg(test)]
 #[path = "pen_node_owner_tests.rs"]

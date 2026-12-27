@@ -23,7 +23,7 @@ const T: &str = "2026-11-30T00:00:00Z";
 #[test]
 fn pen_binary_prefers_the_copy_beside_the_host_executable() {
     let root = tempfile::tempdir().expect("tempdir");
-    let name = pen_binary_name(PenChannel::Release);
+    let name = goat2_mesh::pen::binary_name(PenChannel::Release);
     let bundle = root.path().join("bundle");
     let on_path = root.path().join("path");
     let home = root.path().join("home");
@@ -62,8 +62,8 @@ fn pen_binary_prefers_the_copy_beside_the_host_executable() {
         None
     );
     assert_eq!(
-        pen_binary_name(PenChannel::Dev),
-        format!("goat2-dev-pen{}", std::env::consts::EXE_SUFFIX)
+        goat2_mesh::pen::binary_name(PenChannel::Dev),
+        format!("goat2-dev-pen-rust{}", std::env::consts::EXE_SUFFIX)
     );
 }
 

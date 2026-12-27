@@ -135,17 +135,6 @@ macro_rules! client_frame_host_settings {
                 #[ts(optional)]
                 #[schemars(with = "crate::DirectMode")]
                 direct_mode: Option<crate::DirectMode>,
-                /// Sets [crate::HostSettings::pen_impl] (Labs: the Pen implementation; Phase 4a-1). Absent leaves it;
-                /// null is invalid. A person's setting: this frame from the local UI is the only way to change it, and
-                /// it takes effect at the host's next start.
-                #[serde(
-                    default,
-                    skip_serializing_if = "Option::is_none",
-                    deserialize_with = "crate::serde_util::present_nonnull"
-                )]
-                #[ts(optional)]
-                #[schemars(with = "crate::PenImplChoice")]
-                pen_impl: Option<crate::PenImplChoice>,
                 /// Sets [crate::HostSettings::public_webhook_base_url]. Absent leaves it, an empty string clears it, null
                 /// and an address that is not canonical are invalid. A person's setting: this frame is the only way to
                 /// change it.

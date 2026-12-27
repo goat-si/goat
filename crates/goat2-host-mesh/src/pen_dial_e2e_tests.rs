@@ -1,7 +1,7 @@
 //! End to end against real Pen nodes (run by hand: it needs a built goat2-pen-rust):
 //!
 //!     cargo build -p goat2-pen-cli --bin goat2-pen-rust
-//!     GOAT_PEN_IMPL=rust GOAT2_PEN_E2E_BIN=$PWD/target/debug/goat2-pen-rust \
+//!     GOAT2_PEN_E2E_BIN=$PWD/target/debug/goat2-pen-rust \
 //!         cargo test -p goat2-host-mesh pen_dial::e2e -- --ignored
 //!
 //! On Windows the same with a goat2-pen-rust.exe (the nodes listen on AF_UNIX control sockets there too).

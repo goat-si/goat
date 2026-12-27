@@ -260,12 +260,6 @@ jobs:
         with:
           node-version: "26.12.1"
 
-      - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: pen/go.mod
-          cache: false
-
       - name: Generate the notices
         id: generate
         env:
@@ -840,14 +834,6 @@ jobs:
           # Hosted goat2 runs only: a tag's cache cannot be reused by later releases, a persistent runner has its own store.
           cache: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/goat2' && 'pnpm' || '' }}
 
-      # The Pen 2 node (goat2-pen) ships beside goat2-host in the desktop bundle and the server archive.
-      - name: Setup Go (Pen 2)
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: pen/go.mod
-          cache: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/goat2' }}
-          cache-dependency-path: pen/go.sum
-
       - name: Ensure NSIS makensis on Windows
         if: matrix.platform == 'windows'
         run: |
@@ -926,18 +912,8 @@ jobs:
               -p goat2-screen-cell
           fi
 
-      # Release channel, static; beside the Rust binaries so the packager puts it next to goat2-host
-      # (scripts/release/build-pen.sh, release-types.ts GOAT2_PEN_BINARY).
-      - name: Build Pen 2 node (goat2-pen)
-        run: |
-          set -euo pipefail
-          case "$ARCH" in x64) goarch=amd64 ;; arm64) goarch=arm64 ;; *) echo "::error::unknown ARCH $ARCH" >&2; exit 1 ;; esac
-          pen_out="target/${RUST_TARGET}/release/goat2-pen"
-          [ "$PLATFORM" != "windows" ] || pen_out="${pen_out}.exe"
-          bash scripts/release/build-pen.sh --goos "$PLATFORM" --goarch "$goarch" --version "$VERSION" --out "$pen_out"
-
-      # The Rust Pen 2 node (Phase 4a-2, scripts/release/build-pen-rust.sh), stamped with the release version, beside
-      # goat2-pen; host_xbuild builds it for a prebuilt leg, and pen_windows beside a native one. This serial step is the way
+      # The Pen 2 node (scripts/release/build-pen-rust.sh), stamped with the release version; the packager also writes it as
+      # goat2-pen. host_xbuild builds it for a prebuilt leg, and pen_windows beside a native one. This serial step is the way
       # back (vars.GOAT2_WINDOWS_PARALLEL_PEN 'off').
       - name: Build Rust Pen 2 node (goat2-pen-rust)
         if: env.HOST_PREBUILT != 'true' && env.PEN_PREBUILT != 'true'
@@ -1472,7 +1448,7 @@ jobs:
               echo "::error::setup did not add exactly its goat2 folder to the end of the user PATH"
               exit 1
             fi
-            # Both Pen 2 nodes of the installed app run and carry this release's version (Phase 4a-2).
+            # The Pen 2 node of the installed app runs under both its names and carries this release's version.
             for pen in goat2-pen goat2-pen-rust; do
               pen_ver="$("$install_dir/resources/bin/$pen.exe" version | tr -d '\r')"
               if [ "$pen_ver" != "pen $VERSION" ]; then

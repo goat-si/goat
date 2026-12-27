@@ -870,38 +870,22 @@ SCREEN_CELL_BIN="$REPO/target/release/goat2-screen-cell"
 # The sandbox launcher that starts agents behind the Vault fence; the host looks for it in its own folder.
 SANDBOX_BIN="$REPO/target/release/goat2-sandbox-exec"
 [[ -f "$SANDBOX_BIN" && ! -L "$SANDBOX_BIN" ]] || { echo "goat2-sandbox-exec is missing at $SANDBOX_BIN: not building $APP_NAME" >&2; exit 1; }
-# Pen 2: Nightly and Stable ship the Release Pen node goat2-pen beside goat2-host (Contents/Resources/bin), where
-# goat2-host looks for it first (crates/goat2-host-mesh/src/pen_links.rs). The release workflow builds it with
-# scripts/release/build-pen.sh and passes its path in GOAT2_PEN_BIN; otherwise this build makes it the same way,
-# stamped with the app version. Dev runs the Dev Pen channel (goat2-dev-pen, a separate Dev build of pen/) and
-# bundles no Pen node.
+# Pen 2: Nightly and Stable ship the Release Pen node goat2-pen-rust, and its copy goat2-pen (the command people run), beside
+# goat2-host (Contents/Resources/bin), where goat2-host looks for it first (crates/goat2-host-mesh/src/pen_links/transport.rs).
+# The release workflow builds it with scripts/release/build-pen-rust.sh and passes its path in GOAT2_PEN_RUST_BIN; otherwise
+# this build makes it the same way, stamped with the app version (an unstamped build says `pen dev` and is refused below).
+# Dev runs the Dev Pen channel and bundles no Pen node.
 PEN_BIN=""
 if [[ "$CHANNEL" != "dev" ]]; then
-  if [[ -n "${GOAT2_PEN_BIN:-}" ]]; then
-    PEN_BIN="$GOAT2_PEN_BIN"
-  else
-    echo "==> goat2-pen $APP_VERSION (scripts/release/build-pen.sh, darwin arm64)"
-    PEN_BIN="$REPO/target/release/goat2-pen"
-    rm -f "$PEN_BIN"
-    bash scripts/release/build-pen.sh --goos darwin --goarch arm64 --version "$APP_VERSION" --out "$PEN_BIN"
-  fi
-  [[ -f "$PEN_BIN" && ! -L "$PEN_BIN" ]] || { echo "goat2-pen is missing at $PEN_BIN: not building $APP_NAME" >&2; exit 1; }
-fi
-# Pen 2, Rust (Phase 4a-2): Nightly and Stable also ship goat2-pen-rust beside goat2-pen. goat2-host runs it by
-# default (Phase 4b); Go is the opt-out and the automatic fallback. The release workflow builds it with
-# scripts/release/build-pen-rust.sh and passes its path in GOAT2_PEN_RUST_BIN; otherwise this build makes it the same way,
-# stamped with the app version (an unstamped build says `pen dev` and is refused below). Dev bundles neither.
-PEN_RUST_BIN=""
-if [[ "$CHANNEL" != "dev" ]]; then
   if [[ -n "${GOAT2_PEN_RUST_BIN:-}" ]]; then
-    PEN_RUST_BIN="$GOAT2_PEN_RUST_BIN"
+    PEN_BIN="$GOAT2_PEN_RUST_BIN"
   else
     echo "==> goat2-pen-rust $APP_VERSION (scripts/release/build-pen-rust.sh, darwin arm64)"
-    PEN_RUST_BIN="$REPO/target/release/goat2-pen-rust"
-    rm -f "$PEN_RUST_BIN"
-    bash scripts/release/build-pen-rust.sh --target host --version "$APP_VERSION" --out "$PEN_RUST_BIN"
+    PEN_BIN="$REPO/target/release/goat2-pen-rust"
+    rm -f "$PEN_BIN"
+    bash scripts/release/build-pen-rust.sh --target host --version "$APP_VERSION" --out "$PEN_BIN"
   fi
-  [[ -f "$PEN_RUST_BIN" && ! -L "$PEN_RUST_BIN" ]] || { echo "goat2-pen-rust is missing at $PEN_RUST_BIN: not building $APP_NAME" >&2; exit 1; }
+  [[ -f "$PEN_BIN" && ! -L "$PEN_BIN" ]] || { echo "goat2-pen-rust is missing at $PEN_BIN: not building $APP_NAME" >&2; exit 1; }
 fi
 # remove_release_dsyms <release dir>: no .dSYM bundles (AGENTS.md disk hygiene). The workspace profiles set debug = false,
 # so none should exist. This removes any a tool left beside the release executables, both the folders and cargo's links
@@ -1125,11 +1109,8 @@ install -m 755 "$SANDBOX_BIN" "$RES/bin/goat2-sandbox-exec"
 if [[ -n "$PEN_BIN" ]]; then
   # Before signing: sign-macos-ad-hoc.ts signs every Contents/Resources/bin file with the app's identity, hardened
   # runtime and a timestamp, and the app's seal (then notarization) covers it.
+  install -m 755 "$PEN_BIN" "$RES/bin/goat2-pen-rust"
   install -m 755 "$PEN_BIN" "$RES/bin/goat2-pen"
-fi
-if [[ -n "$PEN_RUST_BIN" ]]; then
-  # Signed, sealed and notarized with the app like goat2-pen (sign-macos-ad-hoc.ts signs every Contents/Resources/bin file).
-  install -m 755 "$PEN_RUST_BIN" "$RES/bin/goat2-pen-rust"
 fi
 xcrun swiftc -O -gnone -target "$(uname -m)-apple-macos13.0" \
   -framework Foundation -framework AppKit -framework AuthenticationServices -framework Security \
@@ -1178,7 +1159,7 @@ install -m 755 "$HC_STAGE/herdr-core" "$RES/bin/hc"
 mkdir -p "$RES/herdr-core"
 cp "$HC_STAGE/LICENSE" "$HC_STAGE/THIRD-PARTY-NOTICES" "$RES/herdr-core/"
 # Every third-party license in one file. The release makes it once for all its packages and names it in
-# GOAT2_THIRD_PARTY_NOTICES_FILE; another Nightly or Stable build makes its own (it has Go for goat2-pen already). A Dev app
+# GOAT2_THIRD_PARTY_NOTICES_FILE; another Nightly or Stable build makes its own. A Dev app
 # is not given to anyone, so it goes without rather than need Go.
 NOTICES_FILE="${GOAT2_THIRD_PARTY_NOTICES_FILE:-}"
 if [[ -z "$NOTICES_FILE" && "$CHANNEL" != dev ]]; then
@@ -1312,7 +1293,7 @@ if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$CLI_TEAM" != "$APP_TEAM" ]
   exit 1
 fi
 # Both Pen 2 nodes and the sandbox launcher: signed by the app's team, with hardened runtime on Nightly and Stable.
-for PEN_NAME in ${PEN_BIN:+goat2-pen} ${PEN_RUST_BIN:+goat2-pen-rust} goat2-sandbox-exec; do
+for PEN_NAME in ${PEN_BIN:+goat2-pen goat2-pen-rust} goat2-sandbox-exec; do
   codesign --verify --strict "$RES/bin/$PEN_NAME"
   PEN_SIG="$(codesign -dvvv "$RES/bin/$PEN_NAME" 2>&1)"
   PEN_TEAM="$(printf '%s\n' "$PEN_SIG" | sed -n 's/^TeamIdentifier=//p')"
@@ -1400,8 +1381,8 @@ SANDBOX_CHECK="$(env -i "$RES/bin/goat2-sandbox-exec" 2>&1 || true)"
 HC_CHECK="$(env -i "$RES/bin/hc" --version 2>&1 || true)"
 [[ "$HC_CHECK" == "hc $HC_VERSION" ]] \
   || { echo "the bundled hc reports '$HC_CHECK', expected 'hc $HC_VERSION': not installing $APP_NAME" >&2; exit 1; }
-# The signed bundle's Pen 2 nodes must run and carry this app's version (build-pen.sh and build-pen-rust.sh stamp it).
-for PEN_NAME in ${PEN_BIN:+goat2-pen} ${PEN_RUST_BIN:+goat2-pen-rust}; do
+# The signed bundle's Pen 2 node must run under both its names and carry this app's version (build-pen-rust.sh stamps it).
+for PEN_NAME in ${PEN_BIN:+goat2-pen goat2-pen-rust}; do
   PEN_CHECK="$(env -i "$RES/bin/$PEN_NAME" version 2>&1 || true)"
   [[ "$PEN_CHECK" == "pen $APP_VERSION" ]] \
     || { echo "the bundled $PEN_NAME reports '$PEN_CHECK', expected 'pen $APP_VERSION': not installing $APP_NAME" >&2; exit 1; }

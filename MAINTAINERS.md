@@ -30,14 +30,13 @@ This document defines GOAT 2's repository maintenance, review, contributor-attri
   | `ci:rust-full` | Run `--workspace` `Fast Rust check` + `PR Rust clippy (opt-in)` | Widens `Fast Rust check` to `--workspace` + adds Clippy |
   | `ci:web` | Run **only** `PR Web & Desktop (opt-in)` (four parallel jobs: `build-desktop`, web unit Vitest shards `unit-1-of-3`..`unit-3-of-3`) | Adds `PR Web & Desktop (opt-in)` |
   | `ci:mobile` | Runs the full `native-ios.yml` and `native-android.yml` jobs when the PR touches their paths; starts nothing in `ci.yml` | Same |
-  | `ci:pen` | Run **only** `PR Pen (Go) (opt-in)` | Adds `PR Pen (Go) (opt-in)` |
-  | `ci:full` | Run all fast checks (`--workspace`) + all PR opt-in slices | Adds all PR opt-in slices (`rust-full`, `rust-test`, `web`, `pen`) and the full native app jobs |
+  | `ci:full` | Run all fast checks (`--workspace`) + all PR opt-in slices | Adds all PR opt-in slices (`rust-full`, `rust-test`, `web`) and the full native app jobs |
 
   All PR opt-in jobs use distinct names (`PR ... (opt-in)`) so they never satisfy release `REQUIRED_CI_JOBS` and are skipped on `lane=full`.
 
   Apply only the labels of the areas the diff touches: extra jobs hold shared lidge slots. Before a squash-merge the maintainer checks that PR Fast Gate and every affected opt-in job are green on the exact 40-character head SHA, then merges with `--match-head-commit <head>`. Details: `docs/operations/landing-speed.md` section 0.
 - **Manual targeted & full-suite dispatches (`workflow_dispatch`):**
-  - Full release/batch verification: `scripts/ci-full.sh <sha> [--lane full|rust|web|pen]` (required for releases; ignores `crates`).
+  - Full release/batch verification: `scripts/ci-full.sh <sha> [--lane full|rust|web]` (required for releases; ignores `crates`).
   - Tiny targeted Rust crate slice on any branch/PR ref:
     ```bash
     gh workflow run ci.yml -R goat-si/goat --ref <branch> -f lane=rust-crates -f crates=goat2-host-ws,goat2-contracts

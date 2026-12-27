@@ -149,6 +149,18 @@ fn three_nodes_revoke_reaches_watch() {
     r.read_line(&mut line).unwrap();
     let v: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(member_ids(&v).len(), 3, "{v}");
+    let unknown = b.cli(&["ls", "--watch", "--until-revoked", "nobody"]);
+    assert_eq!(unknown.status.code(), Some(1), "{}", text(&unknown));
+    let mut until = KillOnDrop(
+        b.cmd()
+            .args(["ls", "--json", "--watch", "--until-revoked", "c"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut watched = BufReader::new(until.0.stdout.take().unwrap()).lines();
+    let first: Value = serde_json::from_str(&watched.next().unwrap().unwrap()).unwrap();
+    assert!(!revoked_ids(&first).contains(&id), "{first}");
     let out = a.cli(&["revoke", "c"]);
     assert!(out.status.success(), "{}", text(&out));
     let deadline = std::time::Instant::now() + WAIT;
@@ -165,6 +177,21 @@ fn three_nodes_revoke_reaches_watch() {
             assert!(!member_ids(&v).contains(&id));
             break;
         }
+    }
+    // `ls --until-revoked` ends with that change, and at once for a member that is revoked already
+    let last = watched.map(Result::unwrap).last().unwrap();
+    assert!(revoked_ids(&serde_json::from_str(&last).unwrap()).contains(&id));
+    assert_eq!(until.0.wait().unwrap().code(), Some(0));
+    let again = b.cli(&["ls", "--watch", "--until-revoked", &id]);
+    assert_eq!(again.status.code(), Some(0), "{}", text(&again));
+}
+
+struct KillOnDrop(std::process::Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 

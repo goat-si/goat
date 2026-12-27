@@ -10,6 +10,7 @@ import {
   GOAT2_CLI_BINARIES,
   GOAT2_PEN_BINARY,
   GOAT2_PEN_BINARIES,
+  GOAT2_PEN_RUST_BINARY,
   GOAT2_SANDBOX_BINARY,
   GOAT2_SERVER_HELPERS,
   cliArchiveFileName,
@@ -603,13 +604,15 @@ describe("packagePlatformRelease", () => {
       await assert.rejects(() => packagePlatformRelease(options, runner), /herdr-core hc/u);
       await writeFile(join(serverRuntimeDir, "hc"), buildMinimalElfBuffer("x64"), { mode: 0o755 });
 
-      // The Pen 2 node ships beside goat2-host: no goat2-pen in --bin-dir (scripts/release/build-pen.sh) builds no archive,
-      // and neither does one built for the wrong architecture.
-      await rm(join(binDir, GOAT2_PEN_BINARY));
-      await assert.rejects(() => packagePlatformRelease(options, runner), /Pen 2 node goat2-pen/u);
-      await writeFile(join(binDir, GOAT2_PEN_BINARY), buildMinimalElfBuffer("arm64"), { mode: 0o755 });
-      await assert.rejects(() => packagePlatformRelease(options, runner), /ELF architecture mismatch for Pen 2 node goat2-pen/u);
-      await writeFile(join(binDir, GOAT2_PEN_BINARY), buildMinimalElfBuffer("x64"), { mode: 0o755 });
+      // The Pen 2 node ships beside goat2-host: no goat2-pen-rust in --bin-dir builds no archive, and neither does one built
+      // for the wrong architecture. A goat2-pen there is never packaged: that name is a copy of goat2-pen-rust.
+      await writeFile(join(binDir, GOAT2_PEN_BINARY), "another program", { mode: 0o755 });
+      await packagePlatformRelease(options, runner);
+      await rm(join(binDir, GOAT2_PEN_RUST_BINARY));
+      await assert.rejects(() => packagePlatformRelease(options, runner), /Pen 2 node goat2-pen-rust/u);
+      await writeFile(join(binDir, GOAT2_PEN_RUST_BINARY), buildMinimalElfBuffer("arm64"), { mode: 0o755 });
+      await assert.rejects(() => packagePlatformRelease(options, runner), /ELF architecture mismatch for Pen 2 node goat2-pen-rust/u);
+      await writeFile(join(binDir, GOAT2_PEN_RUST_BINARY), buildMinimalElfBuffer("x64"), { mode: 0o755 });
 
       // An isolated pnpm layout (package symlinks) cannot be installed by install-goat2-server.sh, which refuses links.
       const nm = join(serverRuntimeDir, "herdr-core", "node_modules");
@@ -961,12 +964,12 @@ describe("packagePlatformRelease", () => {
     }
   });
 
-  it("refuses a Linux or Windows desktop bundle without goat2-pen beside goat2-host, or with a goat2-pen for another arch", async () => {
+  it("refuses a Linux or Windows desktop bundle without goat2-pen-rust beside goat2-host, or with one for another arch", async () => {
     for (const platform of ["linux", "windows"] as const) {
       const work = await mkdtemp(join(tmpdir(), `goat2-pkg-pen-${platform}-`));
       try {
         const { repoRoot, binDir, electronDist, pubKeyFile, serverRuntimeDir } = await seedCrossPlatformRepo(work, platform, "x64");
-        const penName = platform === "windows" ? `${GOAT2_PEN_BINARY}.exe` : GOAT2_PEN_BINARY;
+        const penName = platform === "windows" ? `${GOAT2_PEN_RUST_BINARY}.exe` : GOAT2_PEN_RUST_BINARY;
         const ok: CommandResult = { exitCode: 0, stdout: "", stderr: "" };
         const runner: CommandRunner = async (program, args, options) => {
           if (program === process.execPath && args[0]?.endsWith("pack-app-asar.ts")) packDirectoryToAsar(args[1] ?? "", args[2] ?? "");
@@ -985,11 +988,11 @@ describe("packagePlatformRelease", () => {
         assert.ok((await packagePlatformRelease(options, runner)).desktopPackagePath !== null);
 
         await rm(join(binDir, penName));
-        await assert.rejects(() => packagePlatformRelease(options, runner), /goat2-pen/u, `${platform}: missing goat2-pen is refused`);
+        await assert.rejects(() => packagePlatformRelease(options, runner), /goat2-pen-rust/u, `${platform}: missing goat2-pen-rust is refused`);
 
         const wrongArch = platform === "windows" ? buildMinimalPeBuffer("arm64") : buildMinimalElfBuffer("arm64");
         await writeFile(join(binDir, penName), wrongArch, { mode: 0o755 });
-        await assert.rejects(() => packagePlatformRelease(options, runner), /architecture mismatch for [^\n]*goat2-pen/u, `${platform}: an arm64 goat2-pen in an x64 bundle is refused`);
+        await assert.rejects(() => packagePlatformRelease(options, runner), /architecture mismatch for [^\n]*goat2-pen-rust/u, `${platform}: an arm64 goat2-pen in an x64 bundle is refused`);
       } finally { rm(work, { recursive: true, force: true }); }
     }
   });

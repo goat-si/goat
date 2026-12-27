@@ -776,7 +776,7 @@ async fn a_login_whose_daemon_may_not_start_changes_nothing() {
 /// asks a member for anything.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_refused_after_the_sign_in_dials_no_member() {
-    let svc = LoginTest::start();
+    let svc = login_service();
     register_other(&svc, 5, "mesh-on").await;
     let dialer = Arc::new(Offline::default());
     let mut s = setup(Arc::clone(&dialer) as Arc<dyn AccountDialer>);

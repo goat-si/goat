@@ -183,10 +183,6 @@ where
     match tokio::time::timeout_at(deadline, read_answer(&mut r)).await {
         Ok(Ok(Some(v))) if v.get("t").and_then(|t| t.as_str()) == Some("counted") => Ok(()),
         Ok(Err(ControlError::Refused(e))) => Err(ReportError::NotCounted(ControlError::Refused(e))),
-        // a Rust daemon's refusal of an unverified client comes before it counts anything
-        Ok(Err(ControlError::ImplRefused)) => {
-            Err(ReportError::NotCounted(ControlError::ImplRefused))
-        }
         Ok(Ok(Some(_))) => Err(ReportError::MaybeCounted(ControlError::Unexpected(
             "an answer other than counted",
         ))),

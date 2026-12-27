@@ -17642,10 +17642,6 @@
           "description": "Per driver, the accounts a person paused: never chosen for a session that names no account.",
           "type": "object"
         },
-        "penImpl": {
-          "$ref": "#/$defs/PenImplChoice",
-          "description": "Labs: which Pen implementation this host runs (Phase 4a-1, docs/design/devlog/\n2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Rust goat2-pen-rust (the default since Phase 4b, not\nwritten) or, opted out, Go goat2-pen. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a\nchange takes effect at the next start (`host_status.penImpl` says what runs). A person's setting, changed only\nby the local UI's `update_settings`; no agent surface and no phone sets it."
-        },
         "proactiveBot": {
           "$ref": "#/$defs/ProactiveBotSettings",
           "default": {
@@ -24326,114 +24322,6 @@
           "type": "string"
         }
       ]
-    },
-    "PenImplBlocked": {
-      "description": "Why the selected Rust implementation is not running (`host_status.penImpl.blocked`, Phase 4a-2). The host's\ndiagnostics name the precise reason.",
-      "oneOf": [
-        {
-          "const": "binaryMissing",
-          "description": "This machine has no `goat2-pen-rust` (beside the host, on PATH or in `~/.local/bin`): Pen stays off.",
-          "type": "string"
-        },
-        {
-          "const": "notRunning",
-          "description": "No Rust daemon has passed the health check yet: it is starting, it failed, or the host waits because another\nPen node holds this machine (a Go daemon or service, or a stopped node).",
-          "type": "string"
-        }
-      ]
-    },
-    "PenImplChoice": {
-      "description": "Which Pen 2 implementation a host runs: Rust `goat2-pen-rust` (the default) or, opted out, Go `goat2-pen` (kept only\nuntil Phase 4c removes it).",
-      "enum": [
-        "go",
-        "rust"
-      ],
-      "type": "string"
-    },
-    "PenImplFallbackReason": {
-      "description": "Why a host that selected Rust by default runs Go instead (`host_status.penImpl.fallbackReason`, Phase 4b). The host's\ndiagnostics and log carry the full text.",
-      "oneOf": [
-        {
-          "const": "binaryMissing",
-          "description": "This machine has no `goat2-pen-rust` the host can run.",
-          "type": "string"
-        },
-        {
-          "const": "startFailed",
-          "description": "`goat2-pen-rust` did not start, kept exiting or did not pass its health check within the bounded attempts.",
-          "type": "string"
-        },
-        {
-          "const": "swapFailed",
-          "description": "The Go daemon or Pen service already on this machine could not be moved to Rust: the move failed and was undone,\nor the service is not the host's to change.",
-          "type": "string"
-        }
-      ]
-    },
-    "PenImplSource": {
-      "description": "What decided the implementation a host runs.",
-      "oneOf": [
-        {
-          "const": "env",
-          "description": "`GOAT_PEN_IMPL` in the host's environment (it wins over the setting).",
-          "type": "string"
-        },
-        {
-          "const": "setting",
-          "description": "The Labs setting chose Go.",
-          "type": "string"
-        },
-        {
-          "const": "default",
-          "description": "Neither: Rust, the default.",
-          "type": "string"
-        }
-      ]
-    },
-    "PenImplStatus": {
-      "description": "The implementation this host process runs and why (`host_status.penImpl`). It changes at most once in the life of the\nprocess: from Rust to Go, when the default Rust cannot run (`fallback_reason`).",
-      "properties": {
-        "active": {
-          "$ref": "#/$defs/PenImplChoice"
-        },
-        "blocked": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PenImplBlocked"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Set only while Rust is selected and not running, so the UI never reports Rust as running when it is not;\nomitted otherwise (Go selected, or a healthy Rust daemon)."
-        },
-        "fallbackDetail": {
-          "description": "The host's own words for `fallback_reason` (as in its diagnostics), for the person who looks into it.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "fallbackReason": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PenImplFallbackReason"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Set only when the host fell back to Go because the Rust it selected could not run; `active` is then Go and\n`source` still says what selected Rust. The next start tries Rust again."
-        },
-        "source": {
-          "$ref": "#/$defs/PenImplSource"
-        }
-      },
-      "required": [
-        "active",
-        "source"
-      ],
-      "type": "object"
     },
     "PendingBranchCarryover": {
       "description": "Durable Track B carryover intent stored inside [BranchFoldState].\n\nCleared only when an ordinary turn delivery confirms the carryover reached the engine, or when\nsuperseded by `session.cleared`, `provider.switched`, or a newer `branch.switched`.",
@@ -47659,17 +47547,6 @@
         "multiFolderThreads": {
           "description": "Local chats can include additional workspace folders for Codex and Claude.",
           "type": "boolean"
-        },
-        "penImpl": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PenImplStatus"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "The Pen implementation this host process runs and what decided it (Labs, Phase 4a-1): sent to a\nlocal UI only. Omitted by a host before this field and to phones."
         },
         "phones": {
           "$ref": "#/$defs/PhoneCapacity",

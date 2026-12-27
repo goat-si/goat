@@ -45,8 +45,6 @@ export const HOST_SETTINGS_ABSENT_BY_DEFAULT = [
   "modelFavorites",
   // Left out while automatic updates always wait for running threads (#7237).
   "automaticUpdateWindow",
-  // Labs: left out while rust, the host's default since Pen Rust Phase 4b; absent reads as rust.
-  "penImpl",
 ] as const;
 
 type HostSettingsAbsentByDefault = (typeof HOST_SETTINGS_ABSENT_BY_DEFAULT)[number];

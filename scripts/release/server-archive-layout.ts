@@ -8,19 +8,18 @@ export function serverOrtRelPath(platform: ReleasePlatform): string | null { ret
 /** Every third-party license in one file (scripts/release/third-party-notices.ts). New archives must hold it; the installers and the updater do not ask for it. */
 export const THIRD_PARTY_NOTICES_FILE = "THIRD-PARTY-NOTICES.txt";
 
-/** The Pen 2 node (Go, the default) beside goat2-host in a server archive and a desktop bundle (goat2-host finds it there before PATH). */
-export const GOAT2_PEN_BINARY = "goat2-pen";
 /**
- * The Rust Pen 2 node (Phase 4a-2, docs/design/devlog/2026-12-19-pen-rust-phase4a-2-packaging.md): built by
- * scripts/release/build-pen-rust.sh with the release version stamped and shipped beside goat2-pen in every bundle.
- * goat2-host runs it by default (Phase 4b); Go goat2-pen is the opt-out and the automatic fallback.
+ * A copy of [GOAT2_PEN_RUST_BINARY]: the command people and scripts run, and the file every updater and installer up to
+ * 0.1.0 requires as a regular file in a server archive. The packagers write it from goat2-pen-rust.
  */
+export const GOAT2_PEN_BINARY = "goat2-pen";
+/** The Pen 2 node goat2-host runs, beside it in every bundle; built by scripts/release/build-pen-rust.sh with the version stamped. */
 export const GOAT2_PEN_RUST_BINARY = "goat2-pen-rust";
-/** Both Pen 2 nodes a release bundle ships beside goat2-host, Go first. */
+/** The Pen 2 node's two names in a release bundle. */
 export const GOAT2_PEN_BINARIES = [GOAT2_PEN_BINARY, GOAT2_PEN_RUST_BINARY] as const;
 export function serverPenRelPath(platform: ReleasePlatform): string { return platform === "windows" ? `${GOAT2_PEN_BINARY}.exe` : GOAT2_PEN_BINARY; }
 export function serverPenRustRelPath(platform: ReleasePlatform): string { return platform === "windows" ? `${GOAT2_PEN_RUST_BINARY}.exe` : GOAT2_PEN_RUST_BINARY; }
-/** Both Pen 2 nodes as file names for `platform` ([GOAT2_PEN_BINARIES]). */
+/** The Pen 2 node's two file names for `platform` ([GOAT2_PEN_BINARIES]). */
 export function serverPenRelPaths(platform: ReleasePlatform): readonly string[] { return [serverPenRelPath(platform), serverPenRustRelPath(platform)]; }
 
 /**

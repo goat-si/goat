@@ -1,89 +1,35 @@
-//! Phase 4a-1 & bidirectional Pen service reconciliation (macOS launchd, Linux systemd, Windows Task Scheduler):
+//! This machine's Pen service (macOS launchd, Linux systemd, Windows Task Scheduler) and moving it to the host's goat2-pen-rust:
 //!
-//! - The Labs setting: [init_from_settings] fixes this host process's Pen implementation from `GOAT_PEN_IMPL` (it always
-//!   wins) and `HostSettings.penImpl`, once at start, before anything reads the selection; [impl_status] is what
-//!   `host_status.penImpl` reports.
-//! - Whose Pen service is installed ([installed_service]): preserves the concrete definition handle (launchd plist,
-//!   systemd user unit, or Windows logon task XML) for BOTH Go and Rust services so [reconcile_service] can swap
-//!   `goat2-pen <-> goat2-pen-rust` cleanly in either direction without state loss.
-//! - Fail-closed safety: never tears down or rewrites an existing service if the requested target binary is missing or
-//!   not executable.
-//! - Anti-loop guard: bounds reconciliation attempts per `(service target, wanted PenImpl)` per process so a crashing
-//!   binary cannot tight-loop `launchctl`, `systemctl`, or `schtasks`.
+//! - Whose service is installed ([installed_service]), with the concrete definition to change.
+//! - [reconcile_service] points it at goat2-pen-rust and restarts it, without touching the node's state, and puts the earlier
+//!   program back when the new one does not come up.
+//! - It touches nothing while goat2-pen-rust is missing or not executable, and tries each service at most
+//!   [MAX_RECONCILE_ATTEMPTS] times per host process, so a crashing binary cannot loop launchctl, systemctl or schtasks.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use goat2_contracts::{PenImplChoice, PenImplStatus};
-use goat2_mesh::pen::PenImpl;
-
 use super::*;
 
-/// The arguments every Pen Windows logon task runs its executable with (`pen/install/pen-task.xml`).
+/// The arguments every Pen Windows logon task runs its executable with (crates/goat2-pen-cli/install/pen-task.xml).
 pub const WINDOWS_TASK_ARGS: &str = "up --supervise";
 
-/// Maximum reconciliation attempts per `(service target, wanted implementation)` per host process.
+/// How often one service, or the unmanaged daemon of one node, may be moved per host process.
 pub const MAX_RECONCILE_ATTEMPTS: u32 = 1;
 
-/// Fixes this host process's Pen implementation from `GOAT_PEN_IMPL` and the Labs setting in `<data_dir>/settings.json`
-/// (a file this build cannot read counts as Rust, its defaults). Called once by the host's start before anything reads
-/// the selection; one read before it keeps the selection it made, and the setting applies at the next start.
-pub fn init_from_settings(data_dir: &Path) {
-    let setting = setting_in(data_dir);
-    note_init(setting, goat2_mesh::pen::init_impl_selection(Some(setting)));
-}
-
-/// The Labs choice stored in `<data_dir>/settings.json`: Rust when it is absent, and when the file is missing or cannot be
-/// read (its defaults).
-pub fn setting_in(data_dir: &Path) -> PenImplChoice {
-    goat2_host_kit::settings::SettingsStore::open(data_dir)
-        .get()
-        .pen_impl
-}
-
-fn note_init(
-    setting: PenImplChoice,
-    init: Result<&'static goat2_mesh::pen::ResolvedImpl, &'static goat2_mesh::pen::ResolvedImpl>,
-) {
-    match init {
-        Ok(r) => tracing::info!(
-            target: "goat2_host::pen_impl",
-            implementation = r.selection.requested.as_str(),
-            source = ?r.source,
-            setting = setting.as_str(),
-            "pen implementation"
-        ),
-        Err(r) => tracing::warn!(
-            target: "goat2_host::pen_impl",
-            implementation = r.selection.requested.as_str(),
-            setting = setting.as_str(),
-            "the pen implementation was read before the Labs setting; the setting applies at the next start"
-        ),
-    }
-}
-
-/// `host_status.penImpl`: what this process runs, why, and for Rust whether it is not running (Phase 4a-2).
-pub fn impl_status() -> PenImplStatus {
-    goat2_mesh::pen::impl_status()
-}
-
-/// This channel's Rust executable name, without .exe.
-fn rust_binary(channel: PenChannel) -> &'static str {
-    match channel {
-        PenChannel::Release => "goat2-pen-rust",
-        PenChannel::Dev => "goat2-dev-pen-rust",
-    }
-}
-
-/// Whether `program` (a path as a service names it, Windows separators too) is this channel's goat2-pen-rust.
+/// Whether `program` (a path as a service names it, Windows separators too) is this channel's goat2-pen-rust. A bundle also
+/// carries it as goat2-pen, the name of the Go program before it, so a file of that name counts when it is a copy of the
+/// goat2-pen-rust beside it.
 pub fn starts_rust(channel: PenChannel, program: &str) -> bool {
     let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    let stem = name
-        .len()
-        .checked_sub(4)
-        .filter(|&i| name.is_char_boundary(i) && name[i..].eq_ignore_ascii_case(".exe"))
-        .map_or(name, |i| &name[..i]);
-    stem.eq_ignore_ascii_case(rust_binary(channel))
+    let rust = goat2_mesh::pen::binary_name(channel);
+    let stem = |n: &str| {
+        let n = n.to_ascii_lowercase();
+        n.strip_suffix(".exe").map_or(n.clone(), str::to_owned)
+    };
+    stem(name) == stem(&rust)
+        || std::fs::canonicalize(program)
+            .is_ok_and(|file| same_bytes(&file, &file.with_file_name(&rust)))
 }
 
 /// XML character data read back (the entities goat2-pen writes: Go's xml.EscapeText).
@@ -221,7 +167,7 @@ pub struct WindowsTask {
     pub xml: String,
 }
 
-/// Concrete handle to an installed Pen background service so the host can reconcile it across implementations.
+/// Concrete handle to an installed Pen background service, so the host can change it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServiceKind {
     /// macOS LaunchAgent plist or Linux systemd `--user` unit, with the user home folder it lives under.
@@ -243,14 +189,6 @@ pub enum InstalledService {
 }
 
 impl InstalledService {
-    pub fn owner(&self) -> Option<PenImpl> {
-        match self {
-            InstalledService::None => None,
-            InstalledService::Go(_) => Some(PenImpl::Go),
-            InstalledService::Rust(_) => Some(PenImpl::Rust),
-        }
-    }
-
     pub fn kind(&self) -> Option<&ServiceKind> {
         match self {
             InstalledService::None => None,
@@ -262,8 +200,12 @@ impl InstalledService {
         matches!(self, InstalledService::Go(_))
     }
 
-    pub fn is_rust(&self) -> bool {
-        matches!(self, InstalledService::Rust(_))
+    /// Whether this host can change the definition.
+    pub fn can_move(&self) -> bool {
+        matches!(
+            self.kind(),
+            Some(ServiceKind::File(..) | ServiceKind::WindowsTask(..))
+        )
     }
 
     /// Whether the definition names a program by its full path and no executable is there.
@@ -507,28 +449,21 @@ async fn run_windows_task(commands: &dyn ServiceCommands, task_name: &str) -> Re
     last.map(|_| ())
 }
 
-/// Waits for the restarted node to answer with the **exact** requested [PenImpl] within a bounded deadline, capturing
-/// its [NodeStatus] so the supervisor can attach immediately without spawning a competing child.
-pub struct ImplProbeReady<'a> {
+/// Waits for the restarted node to answer as goat2-pen-rust within a bounded deadline, and keeps its [NodeStatus] so the
+/// supervisor can attach at once.
+pub struct RustReady<'a> {
     pub probe: &'a dyn SwitchProbe,
     pub timeout: Duration,
-    pub expected: PenImpl,
     pub old_pid: Option<u32>,
     pub wait_budget: Duration,
     matched: Mutex<Option<NodeStatus>>,
 }
 
-impl<'a> ImplProbeReady<'a> {
-    pub fn new(
-        probe: &'a dyn SwitchProbe,
-        timeout: Duration,
-        expected: PenImpl,
-        old_pid: Option<u32>,
-    ) -> Self {
+impl<'a> RustReady<'a> {
+    pub fn new(probe: &'a dyn SwitchProbe, timeout: Duration, old_pid: Option<u32>) -> Self {
         Self {
             probe,
             timeout,
-            expected,
             old_pid,
             wait_budget: Duration::from_secs(20),
             matched: Mutex::new(None),
@@ -541,92 +476,70 @@ impl<'a> ImplProbeReady<'a> {
             .unwrap_or_else(|p| p.into_inner())
             .take()
     }
+
+    /// Asks until `done` accepts an answer (None: no answer in time) or `budget` ends; whether it did.
+    async fn poll(
+        &self,
+        budget: Duration,
+        every: Duration,
+        done: impl Fn(Option<NodeAnswer>) -> bool,
+    ) -> bool {
+        let deadline = tokio::time::Instant::now() + budget;
+        loop {
+            let timeout = self.timeout.max(Duration::from_millis(5));
+            let answer = tokio::time::timeout(timeout, self.probe.identify()).await;
+            if done(answer.ok()) {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(every).await;
+        }
+    }
 }
 
-impl NodeReady for ImplProbeReady<'_> {
+impl NodeReady for RustReady<'_> {
     fn wait_ready<'b>(&'b self) -> ProbeFuture<'b, bool> {
-        Box::pin(async move {
-            let deadline = tokio::time::Instant::now() + self.wait_budget;
-            loop {
-                let answer = tokio::time::timeout(
-                    self.timeout.max(Duration::from_millis(5)),
-                    self.probe.identify(),
-                )
-                .await;
-                let matched = match (self.expected, answer) {
-                    (PenImpl::Rust, Ok(NodeAnswer::Rust(s))) => Some(s),
-                    (PenImpl::Go, Ok(NodeAnswer::Go(s))) => Some(s),
-                    _ => None,
-                };
-                if let Some(status) = matched
-                    && (status.pid.is_none() || status.pid != self.old_pid)
-                {
-                    *self.matched.lock().unwrap_or_else(|p| p.into_inner()) = Some(status);
-                    return true;
+        Box::pin(self.poll(
+            self.wait_budget,
+            Duration::from_millis(250),
+            |answer| match answer {
+                Some(NodeAnswer::Rust(s)) if s.pid.is_none() || s.pid != self.old_pid => {
+                    *self.matched.lock().unwrap_or_else(|p| p.into_inner()) = Some(s);
+                    true
                 }
-                if tokio::time::Instant::now() >= deadline {
-                    return false;
-                }
-                tokio::time::sleep(Duration::from_millis(250)).await;
-            }
-        })
+                _ => false,
+            },
+        ))
     }
 
     fn wait_gone<'b>(&'b self) -> ProbeFuture<'b, ()> {
         Box::pin(async move {
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-            loop {
-                let answer = tokio::time::timeout(
-                    self.timeout.max(Duration::from_millis(5)),
-                    self.probe.identify(),
-                )
-                .await;
-                // a socket that hangs is still held by it
-                let gone = matches!(
-                    (self.expected, answer),
-                    (_, Ok(NodeAnswer::Absent(_)))
-                        | (PenImpl::Rust, Ok(NodeAnswer::Go(_)))
-                        | (PenImpl::Go, Ok(NodeAnswer::Rust(_)))
-                );
-                if gone || tokio::time::Instant::now() >= deadline {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
+            // a socket that hangs is still held by it
+            self.poll(
+                Duration::from_secs(10),
+                Duration::from_millis(100),
+                |answer| matches!(answer, Some(NodeAnswer::Absent(_) | NodeAnswer::Go(_))),
+            )
+            .await;
         })
     }
 
     fn wait_stopped<'b>(&'b self) -> ProbeFuture<'b, ()> {
         Box::pin(async move {
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-            loop {
-                let answer = tokio::time::timeout(
-                    self.timeout.max(Duration::from_millis(5)),
-                    self.probe.identify(),
-                )
-                .await;
-                let old_still_running = match (self.expected, answer) {
-                    (PenImpl::Rust, Ok(NodeAnswer::Go(_))) => true,
-                    (PenImpl::Go, Ok(NodeAnswer::Rust(_))) => true,
-                    (PenImpl::Rust, Ok(NodeAnswer::Rust(s)))
-                    | (PenImpl::Go, Ok(NodeAnswer::Go(s))) => {
-                        self.old_pid.is_some() && s.pid == self.old_pid
-                    }
-                    _ => false,
-                };
-                if !old_still_running || tokio::time::Instant::now() >= deadline {
-                    return;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
+            self.poll(
+                Duration::from_secs(5),
+                Duration::from_millis(100),
+                |answer| match answer {
+                    Some(NodeAnswer::Go(_)) => false,
+                    Some(NodeAnswer::Rust(s)) => self.old_pid.is_none() || s.pid != self.old_pid,
+                    _ => true,
+                },
+            )
+            .await;
         })
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct ReconcileKey {
-    target: PathBuf,
-    wanted: &'static str,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -635,177 +548,103 @@ struct ReconcileEntry {
     last_error: Option<String>,
 }
 
-/// Anti-loop reconciliation tracker per process, keyed by `(service target / node home, wanted PenImpl)`.
+/// What this process already moved, keyed by the service's definition or, for a daemon no service runs, the node's folder.
 fn reconcile_attempts()
--> std::sync::MutexGuard<'static, std::collections::BTreeMap<ReconcileKey, ReconcileEntry>> {
-    static TRIED: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::BTreeMap<ReconcileKey, ReconcileEntry>>,
-    > = std::sync::OnceLock::new();
-    TRIED
-        .get_or_init(Default::default)
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+-> std::sync::MutexGuard<'static, std::collections::BTreeMap<PathBuf, ReconcileEntry>> {
+    static TRIED: Mutex<std::collections::BTreeMap<PathBuf, ReconcileEntry>> =
+        Mutex::new(std::collections::BTreeMap::new());
+    TRIED.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Claims one reconciliation attempt for `(target, wanted)` up to [MAX_RECONCILE_ATTEMPTS]. Returns `Ok(())` when
-/// allowed, or `Err(last_error)` when this process has already exhausted attempts for this target and direction.
-pub(super) fn claim_reconcile_attempt(
-    target: &Path,
-    wanted: PenImpl,
-) -> Result<(), Option<String>> {
+/// Claims one of [MAX_RECONCILE_ATTEMPTS] for `target`; Err carries the last failure once they are used up.
+pub(super) fn claim_reconcile_attempt(target: &Path) -> Result<(), Option<String>> {
     let mut map = reconcile_attempts();
-    let key = ReconcileKey {
-        target: target.to_path_buf(),
-        wanted: wanted.as_str(),
-    };
-    let entry = map.entry(key).or_default();
+    let entry = map.entry(target.to_path_buf()).or_default();
     if entry.attempts >= MAX_RECONCILE_ATTEMPTS {
         return Err(entry.last_error.clone());
     }
-    entry.attempts = entry.attempts.saturating_add(1);
+    entry.attempts += 1;
     Ok(())
 }
 
-/// Records the failure diagnostic for a previously claimed reconciliation attempt so later probes re-report it without
-/// repeating service manager commands.
-pub(super) fn record_reconcile_error(target: &Path, wanted: PenImpl, error: String) {
-    let mut map = reconcile_attempts();
-    let key = ReconcileKey {
-        target: target.to_path_buf(),
-        wanted: wanted.as_str(),
-    };
-    map.entry(key).or_default().last_error = Some(error);
+/// Keeps the failure of a claimed attempt, so later probes report it again without repeating service manager commands.
+pub(super) fn record_reconcile_error(target: &Path, error: String) {
+    reconcile_attempts()
+        .entry(target.to_path_buf())
+        .or_default()
+        .last_error = Some(error);
 }
 
-/// Row 6 with a Rust service: nothing answers, and the goat2-pen-rust service installed for this node starts it.
-pub const RUST_SERVICE_WAIT: &str = "pen impl rust: nothing answers yet; the goat2-pen-rust service installed for this node starts it (the host waits for it)";
-
-/// Result of attempting to reconcile an installed OS background service to `cx.implementation`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReconcileOutcome {
-    /// No installed OS service to reconcile.
-    NotNeeded,
-    /// The OS service was updated/restarted and the requested implementation answered on the control socket.
-    Switched(NodeStatus),
-    /// Reconciliation was refused (fail-closed, opaque external service, anti-loop bound) or failed; diagnostics have
-    /// already been reported via `cx.report`.
-    Failed(String),
+/// The key of `service` in [reconcile_attempts] and its name; None when the host cannot change it.
+fn service_key(service: &InstalledService) -> Option<(PathBuf, String)> {
+    match service.kind()? {
+        ServiceKind::File(file, _) => Some((file.path.clone(), file.name.to_owned())),
+        ServiceKind::WindowsTask(task) => Some((
+            PathBuf::from(format!("windows-task:{}", task.name)),
+            task.name.clone(),
+        )),
+        ServiceKind::External => None,
+    }
 }
 
-/// Reconciles an installed OS Pen background service (macOS LaunchAgent, Linux systemd `--user`, or Windows Task
-/// Scheduler logon task) to `cx.binary` for `cx.implementation` (`go -> rust` OR `rust -> go`), restarting the
-/// service cleanly and waiting until the requested implementation answers.
-///
-/// Safety invariants:
-/// - Fail-closed: if `cx.binary` is missing or not executable, touches NOTHING and reports the exact reason.
-/// - Zero state loss: preserves `~/.goat2/pen/` (identity keys, paired machines) and writes no `down` marker.
-/// - Anti-loop: bounded by [MAX_RECONCILE_ATTEMPTS] per `(service target, wanted PenImpl)` per process.
+/// Whether [reconcile_service] would act on `service` now.
+pub(super) fn may_reconcile(cx: &SwitchContext<'_>, service: &InstalledService) -> bool {
+    crate::pen_links::is_executable_file(cx.binary)
+        && service_key(service).is_some_and(|(key, _)| {
+            reconcile_attempts()
+                .get(&key)
+                .is_none_or(|entry| entry.attempts < MAX_RECONCILE_ATTEMPTS)
+        })
+}
+
+/// Points an installed Pen service at `cx.binary`, restarts it and waits until goat2-pen-rust answers. The node's folder
+/// (identity, mesh, paired machines) is not touched and no `down` marker is written. Err, reported to diagnostics already:
+/// it was refused before anything changed, or it failed and the earlier program was put back.
 pub async fn reconcile_service(
     cx: &SwitchContext<'_>,
     probe: &dyn SwitchProbe,
     installed: InstalledService,
     old_pid: Option<u32>,
-) -> ReconcileOutcome {
-    let (from_impl, kind) = match installed {
-        InstalledService::None => return ReconcileOutcome::NotNeeded,
-        InstalledService::Go(kind) => (PenImpl::Go, kind),
-        InstalledService::Rust(kind) => (PenImpl::Rust, kind),
-    };
-    let (key, label) = match &kind {
-        ServiceKind::File(file, _) => (file.path.clone(), file.name.to_owned()),
-        ServiceKind::WindowsTask(task) => (
-            PathBuf::from(format!("windows-task:{}", task.name)),
-            task.name.clone(),
-        ),
-        ServiceKind::External => {
-            let why = match cx.implementation {
-                PenImpl::Rust => "pen impl mismatch: rust requested, a Go goat2-pen service is installed for this node; run the opt-in on a scratch data home or remove the Go service first".to_owned(),
-                PenImpl::Go => "an externally managed service of this node starts goat2-pen-rust; point it back at goat2-pen".to_owned(),
-            };
-            (cx.report)(Some(why.clone()));
-            return ReconcileOutcome::Failed(why);
-        }
-    };
-
-    // Fail-closed BEFORE claiming an attempt or running any OS command: never tear down or corrupt an existing service
-    // when the requested target binary is absent or not executable.
-    if !crate::pen_links::is_executable_file(cx.binary) {
-        let why = format!(
-            "pen impl mismatch: {} requested, {} is missing or not executable; left {} service {} untouched",
-            cx.implementation.as_str(),
-            cx.binary.display(),
-            from_impl.as_str(),
-            label,
-        );
-        tracing::warn!(
-            target: "goat2_host::pen_supervisor",
-            wanted = cx.implementation.as_str(),
-            service = %label,
-            binary = %cx.binary.display(),
-            "refusing Pen service swap: requested binary is missing or not executable"
-        );
+) -> Result<NodeStatus, String> {
+    let refuse = |why: String| {
         (cx.report)(Some(why.clone()));
-        return ReconcileOutcome::Failed(why);
-    }
-
-    // Anti-loop guard: a crashing binary or failing service manager never loops launchctl/systemctl/schtasks.
-    if let Err(cached) = claim_reconcile_attempt(&key, cx.implementation) {
-        if let Some(ref why) = cached {
-            (cx.report)(Some(why.clone()));
-            return ReconcileOutcome::Failed(why.clone());
-        }
-        return ReconcileOutcome::Failed(format!(
-            "this host already moved the {label} service to {} once and something pointed it back; it moves it again only after a restart",
-            cx.implementation.as_str()
+        Err(why)
+    };
+    let Some((key, label)) = service_key(&installed) else {
+        return refuse("a service manager this host does not change runs this Pen node".into());
+    };
+    // Before claiming an attempt or running any command: an existing service is never touched for a missing program.
+    if !crate::pen_links::is_executable_file(cx.binary) {
+        return refuse(format!(
+            "{} is missing or not executable; left the {label} service as it is",
+            cx.binary.display()
         ));
     }
-
-    let ready = ImplProbeReady::new(probe, cx.probe_timeout, cx.implementation, old_pid);
-    let result = match &kind {
-        ServiceKind::File(file, home) => {
+    if let Err(earlier) = claim_reconcile_attempt(&key) {
+        return refuse(earlier.unwrap_or_else(|| {
+            format!("this host already restarted the {label} service on goat2-pen-rust once; it does so again only after a restart")
+        }));
+    }
+    let ready = RustReady::new(probe, cx.probe_timeout, old_pid);
+    let result = match installed.kind() {
+        Some(ServiceKind::File(file, home)) => {
             refresh_service(file, cx.binary, home, cx.commands, &ready).await
         }
-        ServiceKind::WindowsTask(task) => {
+        Some(ServiceKind::WindowsTask(task)) => {
             refresh_windows_task(task, cx.binary, cx.pen_home, cx.commands, &ready).await
         }
-        ServiceKind::External => unreachable!("handled above"),
+        Some(ServiceKind::External) | None => unreachable!("service_key has none"),
     };
-
     match result {
         Ok(done) => {
-            tracing::info!(
-                target: "goat2_host::pen_supervisor",
-                from = from_impl.as_str(),
-                to = cx.implementation.as_str(),
-                service = %label,
-                ?done,
-                "reconciled Pen service implementation"
-            );
-            ReconcileOutcome::Switched(ready.take_status().unwrap_or_default())
+            tracing::info!(target: "goat2_host::pen_supervisor", service = %label, ?done, "the Pen service runs this host's goat2-pen-rust");
+            Ok(ready.take_status().unwrap_or_default())
         }
         Err(e) => {
-            let target_name = match cx.implementation {
-                PenImpl::Rust => "goat2-pen-rust",
-                PenImpl::Go => "goat2-pen",
-            };
-            let current_name = match from_impl {
-                PenImpl::Rust => "goat2-pen-rust",
-                PenImpl::Go => "goat2-pen",
-            };
-            let why = format!(
-                "the {label} service of this node starts {current_name}; pointing it at {target_name} failed: {e}"
-            );
-            tracing::warn!(
-                target: "goat2_host::pen_supervisor",
-                from = from_impl.as_str(),
-                to = cx.implementation.as_str(),
-                service = %label,
-                error = %e,
-                "Pen service implementation reconciliation failed"
-            );
-            record_reconcile_error(&key, cx.implementation, why.clone());
-            (cx.report)(Some(why.clone()));
-            ReconcileOutcome::Failed(why)
+            let why = format!("moving the {label} service to goat2-pen-rust failed: {e}");
+            tracing::warn!(target: "goat2_host::pen_supervisor", service = %label, error = %e, "moving the Pen service failed");
+            record_reconcile_error(&key, why.clone());
+            refuse(why)
         }
     }
 }
@@ -830,17 +669,4 @@ pub(super) async fn stop_service(
         Some(ServiceKind::External) | None => return Ok(()),
     };
     commands.run(program, args).await.map(|_| ())
-}
-
-/// Points a `goat2-pen-rust` service (launchd, systemd, or Windows logon task) back at the bundled `goat2-pen` and
-/// restarts it. Tried at most once per service definition and process; errors go to diagnostics.
-pub async fn back_to_go(
-    cx: &SwitchContext<'_>,
-    probe: &dyn SwitchProbe,
-    installed: InstalledService,
-) -> ReconcileOutcome {
-    if !installed.is_rust() {
-        return ReconcileOutcome::NotNeeded;
-    }
-    reconcile_service(cx, probe, installed, None).await
 }

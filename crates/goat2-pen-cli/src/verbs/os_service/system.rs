@@ -110,11 +110,7 @@ pub(super) fn user_bus_dir(xdg: Option<&str>, root: &Path, uid: &str) -> Option<
     dir.join("bus").exists().then_some(dir)
 }
 
-/// `exePath`: this binary, links resolved.
-pub(super) fn exe_path() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    Ok(std::fs::canonicalize(&exe).unwrap_or(exe))
-}
+pub(super) use goat2_pen_node::dashboard::sshconfig::exe_path;
 
 /// Whether `name` is an executable file in PATH (Go's exec.LookPath for launchctl).
 fn in_path(name: &str) -> bool {
