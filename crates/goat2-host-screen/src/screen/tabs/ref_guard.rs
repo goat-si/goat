@@ -26,12 +26,28 @@ fn signature(page: &Value) -> u64 {
     for key in [
         "surfaceGeneration",
         "domGeneration",
+        "frameGenerations",
         "url",
         "frames",
-        "elements",
         "dialog",
     ] {
         page.get(key).hash(&mut state);
+    }
+    // A credential fill first clicks the observed field. Focus alone does
+    // not change its identity, and can add an otherwise absent states array.
+    for element in page["elements"].as_array().into_iter().flatten() {
+        if let Some(fields) = element.as_object() {
+            for (name, value) in fields {
+                if name != "states" {
+                    (name, value).hash(&mut state);
+                }
+            }
+        }
+        for flag in element["states"].as_array().into_iter().flatten() {
+            if flag != "focused" {
+                flag.hash(&mut state);
+            }
+        }
     }
     state.finish()
 }
@@ -103,10 +119,7 @@ pub(super) async fn verify(
         let table = tabs.lock().unwrap();
         let stored = table.tabs.get(id).ok_or_else(stale)?;
         if method.effecting()
-            && !matches!(
-                method,
-                TabMethod::Close | TabMethod::Unroute | TabMethod::Dialog
-            )
+            && !matches!(method, TabMethod::Close | TabMethod::Unroute)
             && table
                 .unverified_actions
                 .contains(stored.tab.tab_id.as_str())

@@ -194,6 +194,7 @@ fn remember_document(browser: &Browser) -> (u64, u64) {
             t.world = Some((String::new(), 5));
             t.pierced_closed_nodes.insert(3);
             t.pending_file_chooser = Some(PendingFileChooser {
+                accepting: false,
                 session_id: t.session_id.clone(),
                 frame_id: "REAL-MAIN".into(),
                 selection: Some((4, "selectSingle".into())),

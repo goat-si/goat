@@ -293,7 +293,8 @@ pub(super) fn handle_with_target(
                     let Some(pending) = &mut t.pending_file_chooser else {
                         return;
                     };
-                    if pending.selection.is_some()
+                    if !pending.accepting
+                        || pending.selection.is_some()
                         || Some(pending.session_id.as_str()) != session
                         || Some(pending.frame_id.as_str()) != str_at(params, "/frameId")
                     {

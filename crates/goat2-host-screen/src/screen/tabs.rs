@@ -289,6 +289,37 @@ async fn call_single_step(
     images: &Mutex<Vec<AppImage>>,
     delivery: &mut CallDelivery<'_>,
 ) -> (Value, bool) {
+    let result = dispatch_step(port, ctx, method, frame, tabs, images, delivery).await;
+    // Include post-dispatch failures such as redaction and an oversized reply,
+    // as well as a transport timeout. A refusal alone never retires a tab.
+    let uncertain = method.effecting() && result.0["error"]["safety"]["possibleCommit"] == true;
+    let verified =
+        matches!(method, TabMethod::Observe | TabMethod::Close) && result.0.get("result").is_some();
+    if (uncertain || verified)
+        && let Some(id) = frame["targetRef"]["id"].as_str()
+    {
+        let mut table = tabs.lock().unwrap();
+        if let Some(tab) = table.tabs.get(id) {
+            let tab_id = tab.tab.tab_id.as_str().to_owned();
+            if uncertain {
+                table.unverified_actions.insert(tab_id);
+            } else {
+                table.unverified_actions.remove(&tab_id);
+            }
+        }
+    }
+    result
+}
+
+async fn dispatch_step(
+    port: Option<&dyn TabPort>,
+    ctx: &TabCallCtx<'_>,
+    method: TabMethod,
+    frame: &Value,
+    tabs: &Mutex<super::child::Bindings>,
+    images: &Mutex<Vec<AppImage>>,
+    delivery: &mut CallDelivery<'_>,
+) -> (Value, bool) {
     // A person turned agent browser use off (Settings switch or the browser skill): refuse before
     // touching the tab table, site notes or any browser. Read live, so a mid-cell change applies
     // to the next call.
@@ -422,15 +453,7 @@ async fn call_single_step(
             id.and_then(|id| table.tabs.get(id)?.last_observation.as_ref())
                 .and_then(|observed| observed.frame_list.clone())
         };
-        let result =
-            handle_secret_fill(port, ctx, &thread, method, args, tab_ref.clone(), frames).await;
-        if result.0["error"]["code"] == "unknown_outcome" {
-            tabs.lock()
-                .unwrap()
-                .unverified_actions
-                .insert(tab_ref.tab_id.as_str().to_owned());
-        }
-        return result;
+        return handle_secret_fill(port, ctx, &thread, method, args, tab_ref, frames).await;
     }
 
     let mut observe_meta: Option<ObserveMeta> = None;
@@ -949,14 +972,6 @@ async fn call_single_step(
     {
         Ok(reply) => reply,
         Err(err) => {
-            if err.0["error"]["code"] == "unknown_outcome"
-                && let Some((_, tab)) = target.as_ref()
-            {
-                tabs.lock()
-                    .unwrap()
-                    .unverified_actions
-                    .insert(tab.tab_id.as_str().to_owned());
-            }
             if added_override
                 && !err.1
                 && let Some((_, tab)) = target.as_ref()
@@ -1481,18 +1496,6 @@ async fn call_single_step(
             )
         };
         return (body, effecting);
-    }
-    if method == TabMethod::Observe
-        && let Some(id) = minted_id.as_deref()
-    {
-        let mut table = tabs.lock().unwrap();
-        if let Some(tab_id) = table
-            .tabs
-            .get(id)
-            .map(|stored| stored.tab.tab_id.as_str().to_owned())
-        {
-            table.unverified_actions.remove(&tab_id);
-        }
     }
     if let Some(mut pending) = pending_site_note.take()
         && result_payload["v"]

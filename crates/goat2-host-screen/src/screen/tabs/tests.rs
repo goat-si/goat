@@ -342,6 +342,7 @@ async fn golden_single_cell_e2e_open_observe_type_press_wait_screenshot() {
         [
             "open",
             "observe",
+            "observe", // verify the handle before typing
             "type_text",
             // Typing may have submitted something: the press asks where the tab is first.
             "status",
@@ -511,18 +512,24 @@ async fn all_remaining_wired_tab_ops_reach_desktop_with_expected_shapes() {
             "list_tabs",
             "select_tab",
             "observe",
+            "observe", // each ref action verifies the observed page
             "click",
             // Part 4-2: after a call that may have moved the page without naming it, the next call that acts on
             // the page reads the tab's status first.
             "status",
             "click",
+            "observe",
             "hover",
+            "observe",
             "scroll",
             "status",
+            "observe",
             "set_value",
             // The field may submit itself, so the next call that acts asks where the tab is.
             "status",
+            "observe",
             "drag",
+            "observe",
             "select_text",
             "verify_state",
             "claim",
@@ -2724,7 +2731,7 @@ async fn tab_observe_forwards_filters_computes_diffs_and_resets_when_unsafe() {
                     ],
                     "truncated": false, "omitted": {"total": 0, "byReason": {}}
                 }),
-                1 => json!({
+                1 | 2 => json!({ // the diff and the pre-click verification see the same page
                     "version": 1, "surfaceGeneration": 10, "url": "https://app.example/", "title": "App", "frames": [],
                     "elements": [
                         {"frameId": "f", "backendNodeId": 10, "role": "button", "name": "Keep"},

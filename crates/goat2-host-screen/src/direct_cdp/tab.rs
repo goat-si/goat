@@ -66,6 +66,7 @@ pub(crate) enum TabLifecycleState {
 /// Only the trigger frame on its armed session can supply the file input.
 #[derive(Clone, Debug)]
 pub(crate) struct PendingFileChooser {
+    pub(crate) accepting: bool,
     pub(crate) session_id: String,
     pub(crate) frame_id: String,
     pub(crate) selection: Option<(u64, String)>,

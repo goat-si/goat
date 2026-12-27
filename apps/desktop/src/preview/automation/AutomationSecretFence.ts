@@ -119,7 +119,7 @@ interface TabFenceRecord {
 }
 
 export interface SecretFence {
-  withOriginGate<T>(threadKey: string, origin: string | null, work: () => Promise<T>): Promise<T>;
+  withOriginGate<T>(threadKey: string, origin: string | null, work: () => Promise<T>, filling?: boolean): Promise<T>;
   recordFill(input: {
     readonly runtimeTabId: string;
     readonly threadKey: string;
@@ -255,6 +255,7 @@ export function createSecretFence(): SecretFence {
   const taintedByOrigin = new Map<string, Map<string, DocRecord>>();
   const taintedByTab = new Map<string, DocRecord>();
   const gates = new Map<string, Promise<void>>();
+  const fillingOrigins = new Set<string>();
 
   const addTaintToMap = (map: Map<string, DocRecord>, tabId: string, doc: DocIdentity, historyWired: boolean) => {
     let rec = map.get(tabId);
@@ -286,7 +287,7 @@ export function createSecretFence(): SecretFence {
   };
 
   return {
-    async withOriginGate<T>(threadKey: string, origin: string | null, work: () => Promise<T>): Promise<T> {
+    async withOriginGate<T>(threadKey: string, origin: string | null, work: () => Promise<T>, filling?: boolean): Promise<T> {
       const key = `${threadKey}\u0000${origin ?? "*"}`;
       const prev = gates.get(key) ?? Promise.resolve();
       let release: () => void = () => undefined;
@@ -296,9 +297,11 @@ export function createSecretFence(): SecretFence {
       const tail = prev.then(() => next);
       gates.set(key, tail);
       await prev;
+      if (filling) fillingOrigins.add(key);
       try {
         return await work();
       } finally {
+        if (filling) fillingOrigins.delete(key);
         release();
         if (gates.get(key) === tail) gates.delete(key);
       }
@@ -446,6 +449,7 @@ export function createSecretFence(): SecretFence {
       liveOrigin: string | null,
       readDoc: DocIdentityReader,
     ): Promise<boolean> {
+      if (liveOrigin !== null && fillingOrigins.has(originKey(threadKey, liveOrigin))) return true;
       const own = tabFences.get(runtimeTabId);
       if (own !== undefined && (await isRecordCurrentlyActive(runtimeTabId, own.doc, readDoc))) return true;
       if (liveOrigin !== null) {
@@ -561,9 +565,10 @@ function fillPageOrigin(
  * Runs a fill while no script runs on the page (evaluate waits on the page's origin) or on the origin of the field's
  * frame. Every fill takes its gates in the same order, so two of them never wait for each other.
  */
-export function withFillGates<T>(fence: SecretFence, threadKey: string, pageOrigin: string, fieldOrigin: string, work: () => Promise<T>): Promise<T> {
+function withFillGates<T>(fence: SecretFence, threadKey: string, pageOrigin: string, fieldOrigin: string, work: () => Promise<T>): Promise<T> {
   const [first = pageOrigin, second] = [...new Set([pageOrigin, fieldOrigin])].sort();
-  return fence.withOriginGate(threadKey, first, () => (second === undefined ? work() : fence.withOriginGate(threadKey, second, work)));
+  return fence.withOriginGate(threadKey, first, () =>
+    second === undefined ? work() : fence.withOriginGate(threadKey, second, work, true), true);
 }
 
 /**

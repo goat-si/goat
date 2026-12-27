@@ -127,3 +127,78 @@ async fn a_timed_out_mutation_requires_an_observation_before_retry() {
     assert!(call(TabMethod::Observe, json!({})).await["result"].is_object());
     assert_eq!(click().await["error"]["code"], "unknown_outcome");
 }
+
+#[tokio::test]
+async fn every_unconfirmed_mutation_requires_observation_including_an_oversized_reply() {
+    for reason in [
+        "evaluation_failed",
+        "redaction_refused",
+        "redaction_history_lost",
+        "reply_too_large",
+    ] {
+        let relay = relay();
+        let agent = FakeDesktop::attach(&relay, move |r| match r {
+            ScreenTabRequest::Evaluate { .. } if reason == "reply_too_large" => {
+                Some(ok(Some(json!({"result":"a".repeat(70_000)}))))
+            }
+            ScreenTabRequest::Evaluate { .. } => Some(ScreenTabOutcome::Unknown {
+                reason: serde_json::from_value(json!(reason)).unwrap(),
+            }),
+            _ => desktop(r),
+        });
+        let (target, bindings) = open_tab_directly(&relay, 65_536).await;
+        let evaluate = || {
+            invoke(
+                &relay,
+                &target,
+                &bindings,
+                TabMethod::Evaluate,
+                json!({"expression":"window.save()"}),
+            )
+        };
+        let failed = evaluate().await;
+        assert_eq!(failed["error"]["code"], reason, "{failed}");
+        assert_eq!(
+            evaluate().await["error"]["code"],
+            "observation_required",
+            "{reason}"
+        );
+        assert_eq!(
+            agent
+                .requests()
+                .iter()
+                .filter(|r| matches!(r.2, ScreenTabRequest::Evaluate { .. }))
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn reselecting_a_tab_in_a_later_turn_does_not_authorize_a_retry() {
+    let relay = relay();
+    let agent = FakeDesktop::attach(&relay, |r| match r {
+        ScreenTabRequest::Click { .. } => Some(ScreenTabOutcome::Unknown {
+            reason: ScreenTabUnknownReason::LostChannel,
+        }),
+        _ => desktop(r),
+    });
+    let s = supervisor(&relay, None);
+    let click = "const tab = await screen.tab('tab-2'); try { await tab.click('button'); } catch(e) { return e.code; }";
+    let first = cell(&s, "turn-one", "a", click).await;
+    assert_eq!(first.frame["value"], "unknown_outcome", "{}", first.frame);
+    let next = cell(&s, "turn-two", "b", click).await;
+    assert_eq!(
+        next.frame["value"], "observation_required",
+        "{}",
+        next.frame
+    );
+    assert_eq!(
+        agent
+            .requests()
+            .iter()
+            .filter(|r| matches!(r.2, ScreenTabRequest::Click { .. }))
+            .count(),
+        1
+    );
+}

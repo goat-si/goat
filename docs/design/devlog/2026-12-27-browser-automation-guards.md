@@ -27,3 +27,14 @@ and sibling chooser tests also reproduced their respective failures before chang
 Final verification and the reviewed head are recorded with the delivery bundle.
 
 NOT RUN: signed macOS packaging and installation on this Linux lane.
+
+## Review follow-up
+
+Review of `8147e9f9634b1e528000ef04cdc3b7a3ab627ebd` found that the retry check
+covered only one error code. A possible commit now requires observation across
+turns, including when evaluation failed or the reply did not fit. The child frame
+counters participate in the comparison. Chooser acceptance starts at mouse press.
+Observed the regression failures first, then 15 passing targeted Rust tests including
+the two real-browser login flows. The desktop evaluation test reproduced a wait
+cycle and passed once the route checked active fills without queuing behind an
+evaluation. The focused desktop run passed 55 tests.

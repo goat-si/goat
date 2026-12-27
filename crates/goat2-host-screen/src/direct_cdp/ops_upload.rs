@@ -224,6 +224,7 @@ async fn upload_via_file_chooser(
         handle
             .with_tab(|t| {
                 t.pending_file_chooser = Some(super::tab::PendingFileChooser {
+                    accepting: false,
                     session_id: session.clone(),
                     frame_id: expected_frame.clone(),
                     selection: None,

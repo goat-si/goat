@@ -323,6 +323,9 @@ async fn observe_value_filtered(
     if let Value::Object(map) = &mut observation {
         map.insert("ref".into(), tab_ref);
         map.insert("surfaceGeneration".into(), json!(surface));
+        if raw["frameGenerations"].is_object() {
+            map.insert("frameGenerations".into(), raw["frameGenerations"].take());
+        }
         if let Some(generation) = raw["domGeneration"].as_u64() {
             map.insert("domGeneration".into(), json!(generation));
         }

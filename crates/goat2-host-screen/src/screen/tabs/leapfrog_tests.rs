@@ -410,12 +410,12 @@ async fn annotated_screenshot_numbers_boxes_as_the_observation_and_uses_the_reda
     let ops: Vec<&str> = seen.iter().map(|r| r["op"].as_str().unwrap()).collect();
     assert_eq!(
         ops,
-        vec!["observe", "screenshot", "click"],
+        vec!["observe", "screenshot", "observe", "click"],
         "annotate is never sent to the desktop"
     );
     assert!(seen[0].get("annotate").is_none());
     assert_eq!(
-        seen[2]["target"]["elementRef"]["backendNodeId"], 7,
+        seen[3]["target"]["elementRef"]["backendNodeId"], 7,
         "mark 3 clicks element [3]"
     );
 }

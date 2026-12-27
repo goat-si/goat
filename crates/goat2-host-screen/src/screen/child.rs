@@ -553,7 +553,6 @@ impl ScreenChild {
                     table.refs.clear();
                     table.phones.clear();
                     table.tabs.clear();
-                    table.unverified_actions.clear();
                     table.tab_ids.clear();
                     table.shot_hashes.clear();
                     table.shown_shots.clear();

@@ -27,7 +27,7 @@ function makeState(tabId: string, url: string, extra: Partial<DesktopPreviewTabS
   };
 }
 
-function harness(options: { readonly partition?: () => string | null; readonly known?: ReadonlyArray<string> } = {}) {
+function harness(options: { readonly onEvaluate?: () => Promise<void>; readonly partition?: () => string | null; readonly known?: ReadonlyArray<string> } = {}) {
   const states = new Map<string, DesktopPreviewTabState>();
   const subs = new Set<(id: string, state: DesktopPreviewTabState) => void>();
   const listeners = new Set<(method: string, params: unknown) => void>();
@@ -86,6 +86,7 @@ function harness(options: { readonly partition?: () => string | null; readonly k
       hasOpenDialog: () => false,
       fillSecretField: async () => "ok",
       evaluateExpression: async (_id, expression) => {
+        await options.onEvaluate?.();
         if (expression.includes("triggerDownload")) {
           const startedAt = clock;
           downloads.push({
@@ -720,4 +721,17 @@ test("paused routes leave a different tab's fenced origin alone even after regis
     await waitUntil(() => h.sent.length > 0, "unmodified release");
     assert.deepEqual(h.sent, [{ method: "Fetch.continueRequest", params: { requestId: "protected" } }]);
   }
+});
+
+test("a route can answer a request awaited by an evaluation on its own origin", async () => {
+  const h = harness({
+    onEvaluate: async () => {
+      h.emit("Fetch.requestPaused", { requestId: "fetch", request: { url: "https://app.example.test/api/data" } });
+      await waitUntil(() => methods(h).includes("Fetch.fulfillRequest"), "the evaluation's request");
+    },
+  });
+  const tabRef = await open(h);
+  assert.equal((await secretSteps(h).route(tabRef, { kind: "fulfill", status: 200, body: "ok" })).kind, "ok");
+  const result = await serveRequest(h.port, reqId(4), { op: "evaluate", tabRef, expression: "window.loadData()" }, 60_000, () => 0);
+  assert.equal(result.kind, "ok", JSON.stringify(result));
 });

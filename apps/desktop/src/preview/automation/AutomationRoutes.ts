@@ -12,7 +12,7 @@
 // rebinding and the SOCKS5 lookup rules stay in front of it); a denied one fails with BlockedByClient.
 import type { AutomationCdpSession, AutomationTabSource } from "./AutomationPortsContract.ts";
 import type { AutomationController, AutomationRefusal } from "./AutomationPort.ts";
-import { liveOriginOf, withFillGates, type DocIdentityReader, type SecretFence } from "./AutomationSecretFence.ts";
+import { liveOriginOf, type DocIdentityReader, type SecretFence } from "./AutomationSecretFence.ts";
 import type { createDeliverySessions } from "./DeliverySession.ts";
 import { checkAgentEgressUrlWithDns, type AgentEgressOptions } from "./egressGuard.ts";
 
@@ -279,12 +279,12 @@ export function createAgentRouteKeeper(deps: RoutePrivacy & {
     const page = live();
     if (!page || await isUntouchableHost(url)) return null;
     const destination = new URL(url).origin;
-    return withFillGates(deps.fence, tab.threadKey, page, destination, async () => {
-      for (const origin of new Set([page, destination])) {
-        if (await deps.fence.isFenced(id, tab.threadKey, origin, deps.readDoc)) return null;
-      }
-      return live() === page ? deps.maskUrl(id, url) : null;
-    });
+    // An evaluation may itself be waiting on this request. Never queue behind
+    // its gate. The fence also covers fills while they hold their origin gates.
+    for (const origin of new Set([page, destination])) {
+      if (await deps.fence.isFenced(id, tab.threadKey, origin, deps.readDoc)) return null;
+    }
+    return live() === page ? deps.maskUrl(id, url) : null;
   };
 
   const onPaused = async (tab: RoutedTab, state: TabRoutes, paused: PausedRequest): Promise<void> => {

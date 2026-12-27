@@ -399,6 +399,13 @@ async fn click_at(
         mouse(handle, "mouseMoved", x, y, json!({"modifiers": mask})).await?;
         for n in 1..=count {
             let e = json!({"button": button, "clickCount": n, "modifiers": mask});
+            // Resolve and scroll the trigger before accepting its chooser.
+            // A page may have opened another one during either step or on hover.
+            handle.with_tab(|tab| {
+                if let Some(chooser) = &mut tab.pending_file_chooser {
+                    chooser.accepting = true;
+                }
+            });
             mouse(handle, "mousePressed", x, y, e.clone()).await?;
             mouse(handle, "mouseReleased", x, y, e).await?;
         }
