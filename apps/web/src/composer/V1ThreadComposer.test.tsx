@@ -6,7 +6,8 @@ import type { RuntimeMode } from "@goat2/contracts";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import type { UsageSelection } from "../agents/usageSelection.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
-import type { HostClient, HostSnapshot } from "../host/client.ts";
+import type { HostClient } from "../host/client.ts";
+import type { HostSnapshot } from "@goat2/client";
 import { ComposerPromptEditor, type ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
 import { ComposerStashBadge } from "./ComposerStashControls.tsx";
 import { V1ThreadComposer } from "./V1ThreadComposer.tsx";
@@ -16,10 +17,7 @@ import type { ComposerUploadItem, ComposerUploads } from "../useComposerAttachme
 import { __resetComposerDraftStoreForTests } from "./composerDraftStore.ts";
 import { __resetPromptHistoryForTests } from "./composerPromptHistory.ts";
 import { __resetPromptStashForTests } from "./promptStashStore.ts";
-import {
-  __resetComposerStatusSheetForTests,
-  openComposerStatusSheet,
-} from "./composerStatusSheet.ts";
+import { __resetComposerStatusSheetForTests, openComposerStatusSheet } from "./composerStatusSheet.ts";
 import { resolveProviderSupportedRuntimeModes } from "./providerExecutionModes.ts";
 import { toastManager } from "../components/ui/toast";
 

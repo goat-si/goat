@@ -9,7 +9,7 @@ import {
   type ControlMediaSurface,
   type ParsedControlMediaFrame,
 } from "@goat2/client/control-media-envelope";
-import type { LiveViewInputEvent, PreviewFrameNoPicture } from "@goat2/contracts-rs";
+import type { LiveViewInputEvent, PreviewFrameCap, PreviewFrameNoPicture } from "@goat2/contracts-rs";
 
 const VALID_UNAVAILABLE_REASONS: ReadonlySet<string> = new Set<PreviewFrameNoPicture>([
   "screenRecordingNotGranted",
@@ -42,6 +42,7 @@ export interface ControlMediaStreamTarget {
   readonly bundleId?: string | undefined;
   readonly maxWidth?: number | undefined;
   readonly frameIntervalMs?: number | undefined;
+  readonly frameCap?: PreviewFrameCap | undefined;
 }
 
 export interface ControlMediaStreamCallbacks {
@@ -124,6 +125,7 @@ export function createControlMediaStreamClient(
           ...(target.bundleId ? { bundleId: target.bundleId } : {}),
           ...(target.maxWidth ? { maxWidth: target.maxWidth } : {}),
           ...(target.frameIntervalMs ? { frameIntervalMs: target.frameIntervalMs } : {}),
+          ...(target.frameCap ? { frameCap: target.frameCap } : {}),
         }),
       });
     } catch {

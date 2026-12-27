@@ -97,6 +97,11 @@ pub enum FakeCall {
         thread_id: ThreadId,
         native_turn_id: String,
     },
+    /// Settings handed to a session between turns ([FakeEngine::set_takes_settings]).
+    SetConfig {
+        thread_id: ThreadId,
+        runtime_mode: goat2_contracts::RuntimeMode,
+    },
     GoalControl {
         thread_id: ThreadId,
         action: goat2_contracts::GoalControlAction,
@@ -340,6 +345,8 @@ struct Shared {
     /// [crate::engine::EngineFactory::enforces_skill_scope] (B-14); off like most drivers.
     enforces_skill_scope: bool,
     live_capabilities: Option<goat2_contracts::ProviderCapabilities>,
+    /// What set_config answers: taken, refused, or (None) unsupported as the trait's default.
+    takes_settings: Option<bool>,
     /// Override for `EngineFactory::screen_approval_identity()`. `None` defaults to `true`.
     screen_approval_identity: Option<bool>,
     /// B-08: what `supports_bot_api_confinement` answers (default false, as the trait).

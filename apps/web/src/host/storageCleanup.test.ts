@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { HostClient, type StorageCleanupFeed } from "./client.ts";
+import { HostClient } from "./client.ts";
+import type { StorageCleanupFeed } from "@goat2/client";
 import { demoWorld } from "./demoWorld.ts";
 import { FakeHost } from "./fakeHost.ts";
 import { memoryStorage } from "./outbox.ts";

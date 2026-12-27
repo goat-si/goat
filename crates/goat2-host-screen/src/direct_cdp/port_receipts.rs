@@ -103,14 +103,11 @@ pub(super) async fn open_tab_request(
     if agent_policy(policy).refusal(url).is_some() {
         return refused("blocked_host");
     }
-    {
-        let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-        let (per_thread, total) = state.tab_counts(thread);
-        if total >= config.max_tabs_total || per_thread >= config.max_tabs_per_thread {
-            return refused("tab_limit");
-        }
-    }
-    let tab_id = match browser.open_tab(thread, incognito, deadline).await {
+    let limits = (config.max_tabs_per_thread, config.max_tabs_total);
+    let Some(opening) = browser.reserve_tab(thread, limits) else {
+        return refused("tab_limit");
+    };
+    let tab_id = match browser.open_tab(opening, incognito, deadline).await {
         Ok(tab_id) => tab_id,
         Err(OpenError::Expired) => return refused("expired"),
         Err(OpenError::Unavailable) => return refused("unavailable"),

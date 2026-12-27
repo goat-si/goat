@@ -7,8 +7,8 @@ import type { LogLine } from "../host/wire.ts";
 import {
   formatComposerContextReference,
   projectComposerContextForProvider,
-} from "../../../../packages/shared/src/composerContextReferences.ts";
-import { turnCapabilityContextRecord } from "../../../../packages/shared/src/turnCapabilities.ts";
+} from "../lib/composerContext/composerContextReferences.ts";
+import { turnCapabilityContextRecord } from "../lib/composerContext/turnCapabilities.ts";
 import { UserMessageContextReferenceChip } from "../components/chat/UserMessageContextChips.tsx";
 import { projectGoat2Thread } from "../timeline/testing/projectGoat2Thread.ts";
 import {

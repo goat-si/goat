@@ -14,15 +14,18 @@ async function readNativeTurnItem(
   agent: AgentEntry,
   unavailableReason: string,
 ): Promise<{ readonly data: AgentDetailData; readonly stillActive: boolean }> {
-  if (!agent.itemId) return { data: { kind: "unavailable", reason: unavailableReason }, stillActive: false };
+  // A workflow's agent has no item. A host that can read its transcript takes the engine's id for it.
+  const member = agent.workflowKey !== undefined;
+  const itemId = agent.itemId ?? (member ? agent.subagentId : null);
+  if (!itemId) return { data: { kind: "unavailable", reason: unavailableReason }, stillActive: false };
   const result = await client.command({
     type: "get_turn_item",
     threadId,
-    itemId: agent.itemId,
+    itemId,
     ...(agent.runId ? { runId: agent.runId } : {}),
   });
   if (!result.ok) {
-    if (result.error?.reason === "not_available") {
+    if (member || result.error?.reason === "not_available") {
       return { data: { kind: "unavailable", reason: unavailableReason }, stillActive: false };
     }
     throw new Error(result.error?.message ?? webT("appError.agentActivityFailed"));

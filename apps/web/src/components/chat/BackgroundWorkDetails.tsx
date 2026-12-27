@@ -41,6 +41,7 @@ export function BackgroundWorkDetails({
                       : task.kind.replaceAll("_", " ")}
                 </h3>
                 <p className="text-xs text-muted-foreground">
+                  {task.kind === "workflow" ? `${t("backgroundWork.workflow")} · ` : null}
                   {backgroundWorkHoldsCompletion([task]) ? t("backgroundWork.waiting") : t("backgroundWork.running")}
                 </p>
                 {task.startedAt ? (

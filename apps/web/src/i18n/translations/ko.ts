@@ -194,6 +194,7 @@ import ns_voiceModels from "./ko/voiceModels.json";
 import ns_welcome from "./ko/welcome.json";
 import ns_workLabels from "./ko/workLabels.json";
 import ns_workerSteps from "./ko/workerSteps.json";
+import ns_workflow from "./ko/workflow.json";
 import ns_workspace from "./ko/workspace.json";
 import ns_worktree from "./ko/worktree.json";
 
@@ -392,6 +393,7 @@ const catalog = {
   ...ns_welcome,
   ...ns_workLabels,
   ...ns_workerSteps,
+  ...ns_workflow,
   ...ns_workspace,
   ...ns_worktree,
 };

@@ -110,7 +110,7 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]preview-sessions[\\/](StageModeHost\.tsx|PreviewSessionStack\.tsx|cuaYield\.ts)$/,
   // P14-5 (devlog 2026-12-13-p14-5-web-entry-bundle-diet). The surfaces barrel: entry modules import the shell seam
   // (surfaces.shell.ts), so what only route and lazy chunks draw stays out of the entry: the timeline, Markdown (with
-  // rehype-raw and parse5, and packages/shared's thread link parsers), the composer with TipTap and ProseMirror, and the
+  // rehype-raw and parse5, and lib/markdown's thread link parsers), the composer with TipTap and ProseMirror, and the
   // virtual list. The thread menu stays out too (sidebar/threadLinkMarkdown.ts is what the copy shortcut needs).
   /[\\/]src[\\/]surfaces\.ts$/,
   /[\\/]src[\\/]timeline[\\/]V1ThreadTimeline\.tsx$/,
@@ -118,7 +118,7 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]components[\\/]ChatMarkdown\.tsx$/,
   /[\\/]src[\\/]composer[\\/](V1ThreadComposer|ComposerPromptEditor|composerChipNodes)\.tsx$/,
   /[\\/]src[\\/]sidebar[\\/]threadMenu\.ts$/,
-  /[\\/]packages[\\/]shared[\\/]src[\\/](markdownPipeline|threadLinks)\.ts$/,
+  /[\\/]src[\\/]lib[\\/]markdown[\\/](markdownPipeline|threadLinks)\.ts$/,
   /[\\/]node_modules[\\/](@tiptap|prosemirror-[a-z-]+|@legendapp[\\/]list|parse5|rehype-raw|remark-gfm|micromark)[\\/]/,
   // #7115 (devlog 2026-12-25-web-diet-first-frame-effects). The tool registry's descriptions and guides (agentSurface/
   // names.ts is what a client needs), and the hosted origin's session, sign-in by QR code and key crypto, which only that

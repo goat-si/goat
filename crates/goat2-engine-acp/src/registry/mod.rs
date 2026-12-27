@@ -253,6 +253,9 @@ impl AcpFlavor for RegistryAgentFlavor {
             &["model"],
         )
     }
+    fn writes_session_modes(&self) -> bool {
+        true
+    }
     /// Full access runs the agent's widest reported mode ([modes::registry_mode_write]).
     fn mode_write(&self, mode: RuntimeMode, context: &ModeContext<'_>) -> ModeWrite {
         modes::registry_mode_write(mode, context)
@@ -305,6 +308,12 @@ impl AcpFlavor for RegistryAgentFlavor {
     fn extract_subagent_session_event(&self, params: &Value) -> Option<SubagentSessionEvent> {
         agents::claude::extract_claude_subagent_session_event(params)
     }
+    fn child_sessions_are_subagents(&self) -> bool {
+        !matches!(
+            self.kind(),
+            AgentKind::Devin | AgentKind::Copilot | AgentKind::Claude
+        )
+    }
     fn extract_elicitation_form(&self, params: &Value) -> Option<NativeElicitationForm> {
         // v1 adapter.ts:299-305.
         match self.kind() {
@@ -334,7 +343,9 @@ impl AcpFlavor for RegistryAgentFlavor {
                 self.copilot.on_session_event(params)
             }
             (AgentKind::Vibe, agents::vibe::MISTRAL_VIBE_RETRYING) => {
-                agents::vibe::mistral_vibe_retry_notice(params)
+                agents::vibe::mistral_vibe_retry(params)
+                    .into_iter()
+                    .collect()
             }
             _ => Vec::new(),
         }

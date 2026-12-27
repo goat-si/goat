@@ -4,5 +4,6 @@
   "backgroundWork.running": "В работе",
   "backgroundWork.started": "Запущено {time}",
   "backgroundWork.title": "Фоновая работа",
-  "backgroundWork.waiting": "Ожидание"
+  "backgroundWork.waiting": "Ожидание",
+  "backgroundWork.workflow": "Рабочий процесс"
 }

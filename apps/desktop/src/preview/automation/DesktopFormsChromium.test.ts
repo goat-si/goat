@@ -339,6 +339,50 @@ describe("form helpers on real Chrome", { skip: TEST_CHROME === undefined ? "no 
     }
   });
 
+  it("uploads through a button that lies under a sticky header, and through none a banner keeps covered", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "goat2-forms-"));
+    try {
+      const file = join(dir, "photo.png");
+      await writeFile(file, "x");
+      const bar = '<div id="bar" style="position:fixed;top:0;left:0;right:0;height:90px;z-index:9;background:#ccc"></div>';
+      await open("/covered");
+      await evaluate(`document.body.insertAdjacentHTML("beforeend", '${bar}<div style="height:3000px"></div>'); pick.parentElement.style.cssText = "position:absolute;top:1000px;left:0"; scrollTo(0, 1010)`);
+      assert.equal(await helpers.probeClickTarget(TAB, await nodeId("pick")), "occluded_by_sticky");
+      assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "ok");
+      assert.equal(await evaluate("picked"), "photo.png");
+      // At the top of the page there is nowhere to scroll to.
+      await open("/covered");
+      await evaluate(`document.body.insertAdjacentHTML("beforeend", '${bar}')`);
+      assert.equal(await helpers.uploadFiles(TAB, await nodeId("pick"), [file]), "scrolled_occluded");
+      assert.equal(await evaluate("window.picked"), undefined);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("counts a sticky header of the parent page over an iframe as covering it", async () => {
+    const frameId = await openFrame();
+    const target = await nodeId("pick", frameId);
+    await evaluate(`document.body.insertAdjacentHTML("beforeend", '<div style="position:fixed;top:0;left:0;right:0;height:200px;z-index:9"></div>')`);
+    assert.equal(await helpers.probeClickTarget(TAB, target, { frameId, point: { x: 135, y: 105 } }), "occluded");
+  });
+
+  it("finds the elements of an iframe a transform scales where the page draws them", async () => {
+    await openFrame();
+    for (const transform of ["scale(0.5)", "scale(1.5, 0.75)", "none"]) {
+      // Chrome sends a click to the frame that was drawn there last, so the new place is drawn first.
+      await evaluate(`f.style.transformOrigin = "0 0"; f.style.transform = "${transform}"; new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(1))))`);
+      const frameId = ((await page.sendCommand("DOM.describeNode", { backendNodeId: await nodeId("f") })) as { node: { frameId: string } }).node.frameId;
+      await evaluate("window.hits = 0; pick.onclick = () => { hits += 1; }; 1", frameId);
+      const { quads } = (await router.sendForFrame(TAB, page, "DOM.getContentQuads", { backendNodeId: await nodeId("pick", frameId) }, frameId)) as { quads: number[][] };
+      const [left = 0, top = 0, right = 0, , , bottom = 0] = quads[0] ?? [];
+      // The upper left and lower right corners of the button: a wrong scale misses one of them.
+      for (const [x, y] of [[left + 3, top + 3], [right - 3, bottom - 3]] as const)
+        for (const type of ["mousePressed", "mouseReleased"]) await page.sendCommand("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+      assert.equal(await evaluate("hits", frameId), 2, transform);
+    }
+  });
+
   it("sees a parent dialog over an iframe, and answers from the frame when nothing covers it", async () => {
     const frameId = await openFrame();
     const target = await nodeId("pick", frameId);

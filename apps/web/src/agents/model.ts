@@ -26,6 +26,17 @@ export interface AgentEntry {
   canStop: boolean
   canOpenDetail: boolean
   remotePeerLabel?: string | null
+  /** The task is a workflow; its agents are entries of their own. */
+  isWorkflow?: true
+  /** Set on an agent of a workflow: the key of that workflow's entry. The facts below come from its snapshot. */
+  workflowKey?: string
+  durationMs?: number | null
+  tokens?: number | null
+  toolCalls?: number | null
+  lastToolName?: string | null
+  lastToolSummary?: string | null
+  /** Why it failed, in one line. */
+  error?: string | null
 }
 
 export interface NativeAgentRecord {

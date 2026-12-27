@@ -89,19 +89,41 @@ export function runHostVersion(hostBinary: string): string {
   return parseHostVersionOutput(stdout);
 }
 
+/** Node's platform and CPU names of an ELF, PE or Mach-O (64-bit, one architecture) header, or null. */
+export function executableTarget(header: Buffer): { readonly platform: string; readonly arch: string } | null {
+  const target = (platform: string, arch: string | undefined) => (arch === undefined ? null : { platform, arch });
+  if (header.length >= 20 && header.readUInt32BE(0) === 0x7f454c46) {
+    return target("linux", new Map([[62, "x64"], [183, "arm64"]]).get(header.readUInt16LE(18)));
+  }
+  if (header.length >= 8 && header.readUInt32LE(0) === 0xfeedfacf) {
+    return target("darwin", new Map([[0x01000007, "x64"], [0x0100000c, "arm64"]]).get(header.readUInt32LE(4)));
+  }
+  if (header.length >= 64 && header.toString("latin1", 0, 2) === "MZ") {
+    const pe = header.readUInt32LE(60);
+    if (pe + 6 > header.length || header.readUInt32BE(pe) !== 0x50450000) return null;
+    return target("win32", new Map([[0x8664, "x64"], [0xaa64, "arm64"]]).get(header.readUInt16LE(pe + 4)));
+  }
+  return null;
+}
+
 /**
  * The bundled host's version, verified against the binary. `exec` runs it and requires its answer to equal the
- * expected version; `scan` (a binary built for another platform) requires the stamp the version is made of
- * (GOAT2_BUILD_VERSION, else the full GOAT2_BUILD_COMMIT) inside the binary. Throws on any mismatch.
+ * expected version. `scan` is for a binary that may be built for another platform: one built for this machine is run
+ * all the same, and only a foreign one must hold the stamp the version is made of (GOAT2_BUILD_VERSION, else the full
+ * GOAT2_BUILD_COMMIT). The bytes alone cannot refuse an x64 binary: the compiler may write a stamp as short as
+ * `goat2-v0.1.0` into two instructions, and then it is nowhere in one piece. Throws on any mismatch.
  */
 export function resolveHostVersion(
   hostBinary: string,
   input: HostVersionInput,
   mode: HostVerifyMode,
   run: (binary: string) => string = runHostVersion,
+  machine: { readonly platform: string; readonly arch: string } = process,
 ): string {
   const expected = expectedHostVersion(input);
-  if (mode === "exec") {
+  const binary = mode === "scan" ? readFileSync(hostBinary) : undefined;
+  const built = binary === undefined ? null : executableTarget(binary);
+  if (binary === undefined || (built?.platform === machine.platform && built.arch === machine.arch)) {
     const reported = run(hostBinary);
     if (reported !== expected) {
       throw new Error(`${hostBinary} reports version ${reported}, but this build stamps ${expected}`);
@@ -110,7 +132,7 @@ export function resolveHostVersion(
   }
   const stamp = input.buildVersion !== undefined && input.buildVersion !== "" ? input.buildVersion : input.buildCommit;
   if (stamp === "") throw new Error("scan needs GOAT2_BUILD_VERSION or GOAT2_BUILD_COMMIT: nothing to look for");
-  if (!readFileSync(hostBinary).includes(Buffer.from(stamp, "utf8"))) {
+  if (!binary.includes(Buffer.from(stamp, "utf8"))) {
     throw new Error(`${hostBinary} does not contain the build stamp ${stamp}: it was built with other inputs`);
   }
   return expected;

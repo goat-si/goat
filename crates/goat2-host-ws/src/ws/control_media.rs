@@ -81,6 +81,7 @@ struct BoundTicketMeta {
     bundle_id: Option<String>,
     max_width: Option<u32>,
     frame_interval_ms: Option<u32>,
+    frame_cap: Option<goat2_contracts::PreviewFrameCap>,
     is_remote: bool,
     expires_at: Instant,
 }
@@ -195,6 +196,8 @@ struct MintTicketRequest {
     max_width: Option<u32>,
     #[serde(default)]
     frame_interval_ms: Option<u32>,
+    #[serde(default)]
+    frame_cap: Option<goat2_contracts::PreviewFrameCap>,
     #[serde(default)]
     is_remote: bool,
 }
@@ -336,6 +339,7 @@ async fn handle_mint_ticket(
             bundle_id: req.bundle_id,
             max_width: req.max_width,
             frame_interval_ms: req.frame_interval_ms,
+            frame_cap: req.frame_cap,
             is_remote: req.is_remote,
             expires_at: Instant::now() + TICKET_META_TTL,
         },

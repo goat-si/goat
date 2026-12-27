@@ -1,15 +1,14 @@
 import { msg } from "gt-react";
+import { foldSearchQuery, type SearchRange } from "@goat2/client/runtime/shared/paletteSearch";
 import {
-  foldSearchQuery,
   PALETTE_SECONDARY_LIMIT,
   PALETTE_THREAD_LIMIT,
   rankSearchGroups,
   scoreSearchTerms,
   scoreThreadSearch,
   type SearchMatchHint,
-  type SearchRange,
   type ThreadSearchSubject,
-} from "@goat2/shared/paletteSearch";
+} from "@goat2/client/runtime/shared/paletteRanking";
 import { threadSearchSubject } from "~/threads/threadSearch.ts";
 import type { CommandPaletteLinkedThreads } from "../commandPaletteBus";
 import {
