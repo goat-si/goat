@@ -58,7 +58,25 @@ Observed with the real Grok CLI (`@xai-official/grok` 1.0.116 and the alpha 1.0.
 | `feat/providers-runtime-mode-respawn-and-acp-parity` | WAVE2-GROK-FX-ACP-RESPAWN | host core, host ports, host engines, ACP engine | see the pull request |
 
 ## Verification Proofs
-The pull request lists commands and results for its head commit.
+Linux x64. On `c790f00af1` (this work with `goat2` at `2d0452f744` merged in):
+- `cargo test -p goat2-host-core -- --skip timeout_kills_grandchild_process_group` -> 833 unit and 10 integration tests
+  passed.
+- `node scripts/check-ratchets.ts` -> exit 0, no baseline changed, host core at 87,986 of 88,000 lines.
+- `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings.
+
+On `f255fccbe1` (the same sources of the four crates before that merge):
+- `cargo test -p goat2-engine-acp -p goat2-host-engines -p goat2-host-ports -p goat2-host-core` with the same skip ->
+  passed, except `every_memory_turn_off_path_revokes_first`, which failed on the baseline sources too and which #7549
+  fixed.
+- `cargo clippy` for those crates with `--all-targets -- -D warnings` -> clean. `cargo fmt --check` -> clean.
+- `cargo check -p goat2-host --all-targets` -> clean.
+
+Independent review: two read-only rounds (Codex `gpt-6.1-terra`, xhigh). Round 1 had three P1: two were fixed, and the
+Grok folder one fell away with the CLI findings above. Round 2, on `f398f81cdb`, had two P1 (the goal resume and the
+stored subagent row above). Both are fixed in `f255fccbe1`, each with a test that failed before.
+
+NOT RUN: a third review round of those two fixes. The `goat2-host` tests (the machine has no `libstdc++` to link them).
+macOS and Windows. A mode change in a signed-in Grok chat.
 
 ## Open Gaps
 - A registry agent that offers no mode that asks still acts in its own mode in approval-required, as in the baseline
