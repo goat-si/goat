@@ -41,6 +41,7 @@ function run(fakes: Fakes) {
       (fakes.fat ?? "echo fat > target/release/goat2-host") + '\n  rc=$?\n  kill "$(cat "$W/compiler")"\n  exit $rc\nfi\necho thin > target/release/goat2-host');
     NodeFS.mkdirSync(NodePath.join(work, "target/release"), { recursive: true });
     NodeFS.writeFileSync(NodePath.join(work, "target/release/goat2-host"), "stale\n");
+    NodeFS.writeFileSync(NodePath.join(work, "target/release/goat2-host.form"), "fat 6\n");
     const result = NodeChild.spawnSync("bash", [SCRIPT, "--channel", fakes.channel ?? "nightly", "--", "--config", "profile.release.codegen-units=1"], {
       cwd: work, encoding: "utf8", timeout: 60_000,
       env: {
@@ -51,7 +52,7 @@ function run(fakes: Fakes) {
     });
     const file = (name: string) => (NodeFS.existsSync(NodePath.join(work, name)) ? NodeFS.readFileSync(NodePath.join(work, name), "utf8").trim() : null);
     const compiler = file("compiler");
-    return { status: result.status, out: result.stdout + result.stderr, calls: file("calls")?.split("\n") ?? [], flags: file("flags")?.split("\n") ?? [], summary: file("summary"), host: file("target/release/goat2-host"), compilerRuns: compiler !== null && alive(Number(compiler)) };
+    return { status: result.status, out: result.stdout + result.stderr, calls: file("calls")?.split("\n") ?? [], flags: file("flags")?.split("\n") ?? [], summary: file("summary"), host: file("target/release/goat2-host"), form: file("target/release/goat2-host.form"), compilerRuns: compiler !== null && alive(Number(compiler)) };
   } finally {
     NodeFS.rmSync(work, { recursive: true, force: true });
   }
@@ -78,6 +79,7 @@ NodeTest.test("normal pressure builds the host with fat LTO and logs what memory
     NodeAssert.deepEqual(built.calls, [FAT]);
     NodeAssert.equal(built.host, "fat");
     NodeAssert.equal(built.summary, "- goat2-host: fat LTO, 4 bytes before signing");
+    NodeAssert.equal(built.form, "fat 4");
     NodeAssert.match(built.out, /memory pressure level 1 at the start and 1 at most, swap grew by 0 MB, lowest free share 42%/);
   }
 });
@@ -101,6 +103,8 @@ NodeTest.test("pressure that stays raised or cannot be read falls back to thin o
     NodeAssert.deepEqual(nightly.flags, ["-Cunwind-example"], "the fallback keeps RUSTFLAGS, which carry the unwind flags");
     const stable = run({ level, channel: "stable" });
     NodeAssert.equal(stable.summary, null);
+    NodeAssert.equal(nightly.form, "thin-fallback 5");
+    NodeAssert.equal(stable.form, null, "the record of an earlier build is gone");
     NodeAssert.equal(stable.status, 1, stable.out);
     NodeAssert.deepEqual(stable.calls, []);
     NodeAssert.equal(stable.host, null, "the host of an earlier build is gone");
@@ -192,17 +196,22 @@ NodeTest.test("a compile error fails every channel and never falls back", { skip
 
 NodeTest.test("build-dev-app.sh builds the release host in the fat step and Dev in one thin step", () => {
   const script = read("scripts/build-dev-app.sh");
-  const start = script.indexOf("RELEASE_PROFILE_ARGS=()\n");
+  const start = script.indexOf('FAT_LTO_HOST="${GOAT2_FAT_LTO_HOST:-on}"\n');
   const section = script.slice(start, script.indexOf('HOST_BIN="$REPO/target/release/goat2-host"\n'));
   NodeAssert.ok(start > 0 && section.length > 0);
   const work = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "goat2-mac-host-"));
   try {
     NodeFS.mkdirSync(NodePath.join(work, "scripts/release"), { recursive: true });
     NodeFS.writeFileSync(NodePath.join(work, "scripts/release/build-mac-host.sh"), 'echo "host $GOAT2_BUILD_VERSION $GOAT2_BUILD_COMMIT $*"\n');
-    const calls = (channel: string) => {
-      const ran = NodeChild.spawnSync("bash", ["-euo", "pipefail", "-c", 'cargo() { echo "cargo $*"; }\nsource() { :; }\nadd_unwind_flags() { :; }\nunwind_host_target() { :; }\n' + section], {
-        encoding: "utf8", env: { PATH: process.env["PATH"] ?? "", REPO: work, CHANNEL: channel, BUILD_VERSION_ENV: "v1", SHA: "abc" },
+    const calls = (channel: string, machine = "arm64", fat?: string) => {
+      NodeFS.mkdirSync(NodePath.join(work, "target/release"), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(work, "target/release/goat2-host.form"), "fat 6\n");
+      const ran = NodeChild.spawnSync("bash", ["-euo", "pipefail", "-c", 'cargo() { echo "cargo $*"; }\nsource() { :; }\nuname() { echo "$MACHINE"; }\nadd_unwind_flags() { :; }\nunwind_host_target() { :; }\n' + section], {
+        cwd: work, encoding: "utf8",
+        env: { PATH: process.env["PATH"] ?? "", REPO: work, CHANNEL: channel, BUILD_VERSION_ENV: "v1", SHA: "abc", MACHINE: machine, ...(fat === undefined ? {} : { GOAT2_FAT_LTO_HOST: fat }) },
       });
+      if (fat === "maybe") return ran.status;
+      NodeAssert.ok(!NodeFS.existsSync(NodePath.join(work, "target/release/goat2-host.form")), "no record of an earlier build stays");
       NodeAssert.equal(ran.status, 0, ran.stderr);
       return ran.stdout.trim().split("\n").filter((line) => !line.startsWith("==>"));
     };
@@ -210,6 +219,12 @@ NodeTest.test("build-dev-app.sh builds the release host in the fat step and Dev 
     const first = "cargo build --release --locked -p goat2-host -p goat2-acp-mcp-bridge -p goat2-screen-cell -p goat2-sandbox " + profile;
     const one = " --config profile.release.codegen-units=1";
     NodeAssert.deepEqual(calls("dev"), [first]);
+    for (const channel of ["nightly", "stable"]) {
+      NodeAssert.deepEqual(calls(channel, "arm64", "off"), [first], "the switch brings back the one thin command");
+      NodeAssert.deepEqual(calls(channel, "x86_64"), [first], "Apple silicon only");
+    }
+    NodeAssert.deepEqual(calls("dev", "arm64", "on"), [first], "Dev never builds fat");
+    NodeAssert.equal(calls("nightly", "arm64", "maybe"), 2);
     for (const channel of ["nightly", "stable"]) {
       NodeAssert.deepEqual(calls(channel), [
         first + one + " --bin goat2 --bin goat2-acp-mcp-bridge --bin goat2-screen-cell --bin goat2-sandbox-exec",

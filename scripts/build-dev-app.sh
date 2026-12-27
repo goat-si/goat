@@ -850,12 +850,18 @@ BUILD_VERSION_ENV="${GOAT2_BUILD_VERSION:-}"
 if [[ -z "$BUILD_VERSION_ENV" && -n "$VERSION_ARG" && "$CHANNEL" != "dev" ]]; then
   BUILD_VERSION_ENV="goat2-v$VERSION_ARG"
 fi
-# Nightly and Stable build goat2-host in a step of its own with fat LTO (scripts/release/build-mac-host.sh), so the first
-# step makes only the other binaries, with thin LTO. One codegen unit per crate in both steps: the host step reuses these
-# dependencies, and goat2-host is about 21 MB larger with the default. Dev builds everything at once with thin LTO.
+# Nightly and Stable on Apple silicon build goat2-host in a step of its own with fat LTO (scripts/release/build-mac-host.sh),
+# so the first step makes only the other binaries, with thin LTO. One codegen unit per crate in both steps: the host step
+# reuses these dependencies, and goat2-host is about 21 MB larger with the default. Every other build makes all binaries at
+# once with thin LTO. To turn fat LTO off, set the default below to off. That is the whole rollback.
+FAT_LTO_HOST="${GOAT2_FAT_LTO_HOST:-on}"
+[[ "$FAT_LTO_HOST" == "on" || "$FAT_LTO_HOST" == "off" ]] || { echo "GOAT2_FAT_LTO_HOST must be on or off" >&2; exit 2; }
+if [[ "$CHANNEL" == "dev" || "$(uname -m)" != "arm64" ]]; then FAT_LTO_HOST=off; fi
 RELEASE_PROFILE_ARGS=()
 FIRST_STEP_ARGS=()
-if [[ "$CHANNEL" != "dev" ]]; then
+# How an earlier build made its goat2-host (host-size.ts reads it).
+rm -f target/release/goat2-host.form
+if [[ "$FAT_LTO_HOST" == "on" ]]; then
   RELEASE_PROFILE_ARGS=(--config 'profile.release.codegen-units=1')
   FIRST_STEP_ARGS=(--bin goat2 --bin goat2-acp-mcp-bridge --bin goat2-screen-cell --bin goat2-sandbox-exec)
 fi
@@ -874,7 +880,7 @@ GOAT2_BUILD_VERSION="$BUILD_VERSION_ENV" GOAT2_BUILD_COMMIT="$SHA" cargo build -
   --config 'profile.release.package.goat2-host.opt-level="s"' \
   --config 'profile.release.package.goat2-host.strip="symbols"' \
   ${RELEASE_PROFILE_ARGS[@]+"${RELEASE_PROFILE_ARGS[@]}"} ${FIRST_STEP_ARGS[@]+"${FIRST_STEP_ARGS[@]}"}
-if [[ "$CHANNEL" != "dev" ]]; then
+if [[ "$FAT_LTO_HOST" == "on" ]]; then
   echo "==> goat2-host with fat LTO (scripts/release/build-mac-host.sh)"
   GOAT2_BUILD_VERSION="$BUILD_VERSION_ENV" GOAT2_BUILD_COMMIT="$SHA" bash "$REPO/scripts/release/build-mac-host.sh" --channel "$CHANNEL" -- \
     --config 'profile.release.package.goat2-host.opt-level="s"' \

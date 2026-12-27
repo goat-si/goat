@@ -14,6 +14,7 @@
 # ship another kind of build than the Nightly that was tested. The limits and their reasons are below.
 # A compile error is never a reason to fall back: it fails the build on every channel.
 # The last line, also in the job summary, names the form and the size, so a fallback never looks like a size regression.
+# target/release/goat2-host.form holds both for host-size.ts, which has a ceiling for each form.
 set -euo pipefail
 
 # Before the step: how long level 2 or 4 may take to become 1. Long enough for another build on this Mac to end, and small
@@ -57,12 +58,15 @@ free_percent() { memory_pressure -Q 2>/dev/null | awk '/free percentage/ { gsub(
 common=(--release --locked -p goat2-host --bin goat2-host ${extra[@]+"${extra[@]}"})
 
 # A goat2-host of an earlier build must never be taken for this one.
-rm -f target/release/goat2-host
+rm -f target/release/goat2-host target/release/goat2-host.form
 
-# report_form <form>: which goat2-host this build ships, in the log and in the GitHub job summary.
+# report_form <fat|thin-fallback> <words>: which goat2-host this build ships, in the log, in the GitHub job summary and in
+# goat2-host.form.
 report_form() {
-  local line
-  line="goat2-host: $1, $(wc -c < target/release/goat2-host | tr -d ' ') bytes before signing"
+  local line size
+  size="$(wc -c < target/release/goat2-host | tr -d ' ')"
+  echo "$1 $size" > target/release/goat2-host.form
+  line="goat2-host: $2, $size bytes before signing"
   echo "$line"
   [ -z "${GITHUB_STEP_SUMMARY:-}" ] || echo "- $line" >> "$GITHUB_STEP_SUMMARY"
 }
@@ -77,6 +81,7 @@ job_minutes() {
   if [[ "$born" =~ ^[1-9][0-9]*$ ]] && [ "$born" -le "$now" ]; then echo $(((now - born) / 60)); else echo unknown; fi
 }
 
+# thin_or_fail <why>: what happens without fat LTO. The one place where the channels differ.
 thin_or_fail() {
   local ran
   if [ "$channel" != nightly ]; then
@@ -92,7 +97,7 @@ thin_or_fail() {
   fi
   echo "::warning::goat2-host is built with thin LTO: $1. This Nightly works, but its goat2-host is larger."
   cargo build -j "$FALLBACK_JOBS" "${common[@]}"
-  report_form "thin LTO, the fallback because $1"
+  report_form thin-fallback "thin LTO, the fallback because $1"
   exit 0
 }
 
@@ -147,4 +152,4 @@ trap - EXIT INT TERM
 echo "goat2-host with fat LTO: $SECONDS s, memory pressure level $start_level at the start and $max_level at most, swap grew by $((max_swap - start_swap)) MB, lowest free share $low_free%"
 [ -z "$stop" ] || thin_or_fail "$stop"
 [ "$status" = 0 ] || { echo "goat2-host did not build with fat LTO (cargo exit $status)" >&2; exit "$status"; }
-report_form "fat LTO"
+report_form fat "fat LTO"

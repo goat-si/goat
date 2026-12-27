@@ -50,7 +50,7 @@ NodeTest.test("the committed budget covers every release target", () => {
   const committed = parseBudget(read(BUDGET));
   NodeAssert.deepEqual(Object.keys(committed).sort(), ["linux-arm64", "linux-x64", "macos-arm64", "win-arm64", "win-x64"]);
   for (const [target, sizes] of Object.entries(committed)) {
-    NodeAssert.deepEqual(Object.keys(sizes).sort(), target === "macos-arm64" ? ["goat2", "goat2-host", "goat2-host-eh-frame"] : ["goat2", "goat2-host"]);
+    NodeAssert.deepEqual(Object.keys(sizes).sort(), target === "macos-arm64" ? ["goat2", "goat2-host", "goat2-host-eh-frame", "goat2-host-fat"] : ["goat2", "goat2-host"]);
   }
   for (const bad of ["[]", '{"linux-x64":{"goat2-host":"1"}}', '{"linux-x64":{"goat2-host":0}}']) NodeAssert.throws(() => parseBudget(bad), /host-size-budget/);
 });
@@ -215,6 +215,45 @@ function machO(ehFrame: number): Buffer {
   }
   return file;
 }
+
+NodeTest.test("a fat host and an announced thin fallback have a ceiling each, and only the size of the right one counts", () => {
+  inTempDir((dir) => {
+    // A copy of the script beside a small budget, because it reads the budget from its own folder.
+    const script = NodePath.join(dir, "host-size.ts");
+    NodeFS.copyFileSync(NodePath.join(import.meta.dirname, "host-size.ts"), script);
+    const budgetFile = NodePath.join(dir, "host-size-budget.json");
+    const ceilings = { "macos-arm64": { "goat2-host": 10_000, goat2: 10_000, "goat2-host-fat": 2_000 } };
+    const check = (form: string | null, size: number, ...args: string[]) => {
+      NodeFS.writeFileSync(budgetFile, JSON.stringify(ceilings));
+      NodeFS.writeFileSync(NodePath.join(dir, "goat2"), Buffer.alloc(100));
+      NodeFS.writeFileSync(NodePath.join(dir, "goat2-host"), Buffer.alloc(size));
+      NodeFS.rmSync(NodePath.join(dir, "goat2-host.form"), { force: true });
+      if (form !== null) NodeFS.writeFileSync(NodePath.join(dir, "goat2-host.form"), form);
+      const ran = NodeChild.spawnSync(process.execPath, [script, "check", "--target", "macos-arm64", "--bin-dir", dir, ...args], { encoding: "utf8" });
+      return { status: ran.status, out: ran.stdout + ran.stderr, after: (JSON.parse(NodeFS.readFileSync(budgetFile, "utf8")) as typeof ceilings)["macos-arm64"] };
+    };
+    const fat = check("fat 2000\n", 2000);
+    NodeAssert.equal(fat.status, 0, fat.out);
+    NodeAssert.match(fat.out, /^macos-arm64\/goat2-host was built with fat LTO$/m);
+    const tooBig = check("fat 2001\n", 2001);
+    NodeAssert.equal(tooBig.status, 1);
+    NodeAssert.match(tooBig.out, /^::error::macos-arm64\/goat2-host-fat is 2,001 bytes, 1 over its ceiling of 2,000/m);
+    const fallback = check("thin-fallback 9000\n", 9000);
+    NodeAssert.equal(fallback.status, 0, fallback.out);
+    NodeAssert.match(fallback.out, /^macos-arm64\/goat2-host was built with thin LTO, the announced fallback/m);
+    NodeAssert.doesNotMatch(fallback.out, /goat2-host-fat/);
+    NodeAssert.match(check("thin-fallback 10001\n", 10_001).out, /^::error::macos-arm64\/goat2-host is 10,001 bytes/m);
+    NodeAssert.equal(check(null, 9000).status, 0, "fat LTO switched off, or a commit before it");
+    for (const wrong of ["fat 1999\n", "fat\n", "slim 2000\n"]) NodeAssert.equal(check(wrong, 2000).status, 2, "a form file that does not describe this binary: " + wrong);
+    NodeAssert.deepEqual(check("fat 1000\n", 1000, "--tighten").after, { "goat2-host": 10_000, goat2: 103, "goat2-host-fat": 1_030 }, "the thin ceiling stays");
+    NodeAssert.deepEqual(check(null, 1000, "--tighten", "--form", "fat").after["goat2-host"], 10_000);
+    NodeAssert.deepEqual(check("thin-fallback 9000\n", 9000, "--tighten").after, { "goat2-host": 9_270, goat2: 103, "goat2-host-fat": 2_000 });
+    const unnamed = check(null, 1000, "--tighten");
+    NodeAssert.equal(unnamed.status, 2);
+    NodeAssert.deepEqual(unnamed.after, ceilings["macos-arm64"]);
+    NodeAssert.equal(check(null, 1000, "--form", "slim").status, 2);
+  });
+});
 
 NodeTest.test("a macOS host whose __eh_frame grew back fails the size check", () => {
   inTempDir((dir) => {
