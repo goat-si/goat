@@ -18,6 +18,7 @@ pub mod home_layout;
 pub mod hooks;
 pub mod items;
 mod launch_control;
+mod log_files;
 pub mod output;
 pub mod probe;
 pub mod process;

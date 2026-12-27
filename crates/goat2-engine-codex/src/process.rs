@@ -23,6 +23,8 @@ use goat2_engine_api::vault_fence::{self, FenceRequest, ProgramFence};
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
+use crate::log_files::NewLogFiles;
+
 /// How to start a child.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Launch {
@@ -43,6 +45,9 @@ pub struct Launch {
     pub memory_limit: goat2_engine_api::agent_memory_limit::MemoryLimit,
     /// What the start is for, while a Vault fence is installed.
     pub fence: ProgramFence,
+    /// The folders Codex keeps its databases and logs in: log files this process makes there are
+    /// closed to other accounts.
+    pub state_dirs: Vec<PathBuf>,
 }
 
 impl std::fmt::Debug for Launch {
@@ -85,6 +90,7 @@ impl Launch {
             kill_grace: Duration::from_secs(2),
             memory_limit: Default::default(),
             fence: ProgramFence::default(),
+            state_dirs: Vec::new(),
         }
     }
 
@@ -340,6 +346,7 @@ pub struct ChildProcess {
     group_gone: bool,
     /// What it was started with, when it runs behind the Vault fence.
     fence: Option<FenceRequest>,
+    new_logs: NewLogFiles,
 }
 
 impl ChildProcess {
@@ -347,13 +354,14 @@ impl ChildProcess {
     /// installed, it starts as [Launch::fence] and the host say.
     pub async fn start(launch: &Launch) -> io::Result<Self> {
         let command = Self::command(launch)?;
+        let new_logs = NewLogFiles::from_now(&launch.state_dirs);
         let started = vault_fence::start_program(&launch.fence, command, |command| {
             #[cfg(unix)]
             command.process_group(0);
             ProcessTree::spawn(command, spawn_retrying_text_busy)
         });
         let started = started.await?;
-        Self::adopt(started.child, started.tree, launch, started.fence)
+        Self::adopt(started.child, started.tree, launch, started.fence, new_logs)
     }
 
     /// [Self::start] for a caller that cannot wait. Refused while a Vault fence is installed, and for a session behind one.
@@ -363,8 +371,9 @@ impl ChildProcess {
             return Err(io::Error::other("a fenced session needs its launcher"));
         }
         let mut command = Self::command(launch)?;
+        let new_logs = NewLogFiles::from_now(&launch.state_dirs);
         let (child, tree) = ProcessTree::spawn(&mut command, spawn_retrying_text_busy)?;
-        Self::adopt(child, tree, launch, None)
+        Self::adopt(child, tree, launch, None, new_logs)
     }
 
     fn command(launch: &Launch) -> io::Result<Command> {
@@ -435,6 +444,7 @@ impl ChildProcess {
         tree: ProcessTree,
         launch: &Launch,
         fence: Option<FenceRequest>,
+        new_logs: NewLogFiles,
     ) -> io::Result<Self> {
         let pid = child
             .id()
@@ -484,7 +494,13 @@ impl ChildProcess {
             reaped: None,
             group_gone: false,
             fence,
+            new_logs,
         })
+    }
+
+    /// Closes the log files the child made until now to other accounts. Its end does so again.
+    pub(crate) async fn close_new_logs(&self) {
+        self.new_logs.close_to_others().await;
     }
 
     /// What the child was started with, when it runs behind the Vault fence.
@@ -647,6 +663,7 @@ impl ChildProcess {
         if let Some(reader) = self.stderr_reader.take() {
             let _ = tokio::time::timeout(Duration::from_millis(500), reader).await;
         }
+        self.close_new_logs().await;
         ExitSummary {
             status: self.reaped,
             signalled,

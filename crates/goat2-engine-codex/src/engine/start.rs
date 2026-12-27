@@ -218,6 +218,8 @@ pub(super) async fn start_launched_codex(
             options.transport.clone(),
         );
         let init = initialize(&conn, &options).await;
+        // Codex opens its logs before it answers.
+        child.close_new_logs().await;
         let version = init
             .as_ref()
             .ok()

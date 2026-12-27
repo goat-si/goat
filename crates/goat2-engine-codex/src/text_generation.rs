@@ -613,6 +613,7 @@ async fn run(
     if let Some(layout) = layout {
         layout.push_env(&mut base.env_set);
     }
+    base.state_dirs = crate::log_files::state_dirs(&instance, layout, &base.env_set);
     fence::set(&mut base, options, Some(target), Purpose::Text)
         .map_err(EngineError::StartFailed)?;
     let own_folder = match active() {
