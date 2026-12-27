@@ -307,11 +307,19 @@ async fn unreadable_grant_keeps_revocation_unacknowledged_for_retry() {
     assert!(mgr.slack_oauth().load(B).unwrap().is_some());
 }
 
+/// Moves the paused clock in steps shorter than any interval of the worker.
+async fn pass_time(time: Duration) {
+    let end = tokio::time::Instant::now() + time;
+    while tokio::time::Instant::now() < end {
+        tokio::time::advance(Duration::from_millis(100)).await;
+    }
+}
+
 /// Outbox passes the managed worker of `mgr` makes in `time`.
 async fn outbox_passes(mgr: &UnifiedBotChannelsManager, time: Duration) -> u64 {
     let ticks = mgr.supervisor().subscribe_managed_flush_ticks();
     let before = *ticks.borrow();
-    tokio::time::sleep(time).await;
+    pass_time(time).await;
     let after = *ticks.borrow();
     after - before
 }
@@ -321,7 +329,7 @@ async fn a_host_without_managed_connections_rests_and_a_wake_up_is_answered_at_o
     let dir = tempfile::tempdir().unwrap();
     let mgr = unused_manager(dir.path());
     mgr.start(Arc::new(UnexpectedInbound));
-    tokio::time::sleep(Duration::from_secs(120)).await;
+    pass_time(Duration::from_secs(120)).await;
     let passes = outbox_passes(&mgr, Duration::from_secs(3_600)).await;
     assert!(passes <= 121, "{passes} outbox passes in an idle hour");
 
@@ -339,7 +347,7 @@ async fn managed_connections_keep_the_short_outbox_interval() {
     let dir = tempfile::tempdir().unwrap();
     let mgr = manager(dir.path());
     mgr.start(Arc::new(UnexpectedInbound));
-    tokio::time::sleep(Duration::from_secs(120)).await;
+    pass_time(Duration::from_secs(120)).await;
     let passes = outbox_passes(&mgr, Duration::from_secs(60)).await;
     assert!(passes >= 25, "{passes} outbox passes in a minute");
     mgr.shutdown().await;
