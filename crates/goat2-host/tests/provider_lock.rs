@@ -720,11 +720,11 @@ async fn threads_of_retired_providers_stay_readable_and_refuse_new_runs() {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let failed = host.store().read_after(id, 0).unwrap().into_iter();
-            let failed = failed.filter_map(|line| match line.event {
+            let mut failed = failed.filter_map(|line| match line.event {
                 LogEvent::RunFinished(run) => run.reason,
                 _ => None,
             });
-            if let Some(reason) = failed.last() {
+            if let Some(reason) = failed.next_back() {
                 return reason;
             }
             assert!(Instant::now() < deadline, "{id}: the run never ended");

@@ -812,12 +812,8 @@ async fn resolve_respects_v1_driver_support_matrix() {
     let host_settings = settings.get();
     let approval_values = Arc::new(ApprovalValues::default());
 
-    // codex, claudeAgent, cursor -> stdio + http
-    for driver in [
-        EngineDriver::Codex,
-        EngineDriver::ClaudeAgent,
-        EngineDriver::Cursor,
-    ] {
+    // codex, claudeAgent -> stdio + http
+    for driver in [EngineDriver::Codex, EngineDriver::ClaudeAgent] {
         let bundle = store
             .resolve_for_session(&driver, &host_settings, None, &approval_values)
             .await;
@@ -1570,10 +1566,12 @@ fn supported_transports_matrix_matches_every_driver_and_rejects_unknown() {
     const STDIO_ONLY: &[McpTransportKind] = &[McpTransportKind::Stdio];
     const NONE: &[McpTransportKind] = &[];
 
+    // Retired: saved chats keep the driver, and no session of it starts.
+    assert_eq!(supported_transports_for_driver(&EngineDriver::Cursor), NONE);
+
     for driver in [
         EngineDriver::Codex,
         EngineDriver::ClaudeAgent,
-        EngineDriver::Cursor,
         EngineDriver::Opencode,
         EngineDriver::Muse,
         EngineDriver::Pi,
