@@ -6,9 +6,8 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { GOAT2_RELEASES_REPOSITORY } from "../app/desktopChannel.ts";
 
-export const OFFICE_PACK_PATH_PREFIX = "/office-packs/";
 const RELEASE_BASE_URL = `https://github.com/${GOAT2_RELEASES_REPOSITORY}/releases/download`;
-const ASSET_NAME = /^[0-9a-f]{64}\.(?:gz|bin)$/u;
+const ASSET_PATH = /^\/office-packs\/([0-9a-f]{64}\.(?:gz|bin))$/u;
 const PACK_TAG = /^office-pack-[a-z]+-[0-9a-f]{16}$/u;
 const RANGE = /^bytes=\d+-$/u;
 
@@ -42,8 +41,8 @@ async function releaseTag(assetDirectory: string, name: string): Promise<string 
 
 export async function serveOfficePackAsset(request: Request, options: OfficePackRelayOptions): Promise<Response> {
   if (request.method !== "GET") return new Response(null, { status: 405 });
-  const name = new URL(request.url).pathname.slice(OFFICE_PACK_PATH_PREFIX.length);
-  if (!ASSET_NAME.test(name)) return new Response(null, { status: 404 });
+  const name = ASSET_PATH.exec(new URL(request.url).pathname)?.[1];
+  if (name === undefined) return new Response(null, { status: 404 });
   const tag = await releaseTag(options.assetDirectory, name).catch(() => null);
   if (tag === null) return new Response(null, { status: 404 });
   const range = request.headers.get("range");
