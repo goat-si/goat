@@ -1,0 +1,207 @@
+{
+  "--max-per-ip": {
+    "given": [
+      "--max-per-ip",
+      "2"
+    ],
+    "go": [
+      "third 0"
+    ]
+  },
+  "--max-sockets": {
+    "given": [
+      "--max-sockets",
+      "2"
+    ],
+    "go": [
+      "third 0"
+    ]
+  },
+  "bad answers": {
+    "given": [],
+    "go": [
+      "bad answer Ended { code: 4403, reason: \"\" }",
+      "bad answer Ended { code: 4403, reason: \"\" }",
+      "bad answer Ended { code: 4403, reason: \"\" }",
+      "long answer Ended { code: 4403, reason: \"\" }",
+      "offline Ended { code: 4404, reason: \"\" }"
+    ]
+  },
+  "bad frames": {
+    "given": [],
+    "go": [
+      "type 1: uplink Ended { code: 4402, reason: \"\" } session Ended { code: 4404, reason: \"\" }",
+      "type 4: uplink Ended { code: 4402, reason: \"\" } session Ended { code: 4404, reason: \"\" }",
+      "type 5: uplink Ended { code: 4402, reason: \"\" } session Ended { code: 4404, reason: \"\" }",
+      "type 6: uplink Ended { code: 4402, reason: \"\" } session Ended { code: 4404, reason: \"\" }",
+      "type 7: uplink Ended { code: 4402, reason: \"\" } session Ended { code: 4404, reason: \"\" }",
+      "type 9: uplink Ended { code: 4402, reason: \"\" } session Ended { code: 4404, reason: \"\" }",
+      "short Ended { code: 4402, reason: \"\" }",
+      "non-decimal: Ended { code: 4402, reason: \"\" }",
+      "leading zero: Ended { code: 4402, reason: \"\" }",
+      "over: Ended { code: 4402, reason: \"\" }",
+      "decreasing: Ended { code: 4402, reason: \"\" }",
+      "client ack Ended { code: 4402, reason: \"\" } CLOSE 4402",
+      "binary text Ended { code: 1003, reason: \"\" } CLOSE 1003",
+      "binary ack Ended { code: 4402, reason: \"\" } CLOSE 4402"
+    ]
+  },
+  "caps": {
+    "given": [
+      "--max-active-per-node",
+      "4",
+      "--max-pending-per-node",
+      "8"
+    ],
+    "go": [
+      "CLOSE 4429",
+      "open 9",
+      "oldest Ended { code: 4429, reason: \"\" }",
+      "answered hi",
+      "answered hi",
+      "answered hi",
+      "answered hi",
+      "extra CLOSE 4429",
+      "extra Ended { code: 4429, reason: \"\" }"
+    ]
+  },
+  "empty frame flood": {
+    "given": [],
+    "go": [
+      "flood Ended { code: 4408, reason: \"\" }",
+      "CLOSE 4408",
+      "then OPEN true",
+      "several empty frames passed: true"
+    ]
+  },
+  "heavy session": {
+    "given": [],
+    "go": [
+      "heavy CLOSE 4408",
+      "heavy Ended { code: 4408, reason: \"\" }",
+      "uplink got at most 4 MiB - 16 KiB + 7: true",
+      "light \"still here\""
+    ]
+  },
+  "http answers": {
+    "given": [],
+    "go": [
+      "healthz: Answer { status: 200, headers: [(\"cache-control\", \"no-store\"), (\"content-type\", \"application/json\")], body: \"{\\\"ok\\\":true,\\\"version\\\":\\\"pen-relay/1.0\\\"}\" }",
+      "upper id: Answer { status: 400, headers: [(\"content-type\", \"text/plain; charset=utf-8\"), (\"x-content-type-options\", \"nosniff\")], body: \"bad node id\\n\" }",
+      "long client id: Answer { status: 400, headers: [(\"content-type\", \"text/plain; charset=utf-8\"), (\"x-content-type-options\", \"nosniff\")], body: \"bad node id\\n\" }",
+      "node no upgrade: Answer { status: 426, headers: [(\"content-type\", \"text/plain; charset=utf-8\"), (\"x-content-type-options\", \"nosniff\")], body: \"websocket upgrade required\\n\" }",
+      "client no upgrade: Answer { status: 426, headers: [(\"content-type\", \"text/plain; charset=utf-8\"), (\"x-content-type-options\", \"nosniff\")], body: \"websocket upgrade required\\n\" }",
+      "v2 node: Answer { status: 404, headers: [(\"content-type\", \"text/plain; charset=utf-8\"), (\"x-content-type-options\", \"nosniff\")], body: \"not found\\n\" }",
+      "tunnel off: Answer { status: 404, headers: [(\"content-type\", \"text/plain; charset=utf-8\"), (\"x-content-type-options\", \"nosniff\")], body: \"not found\\n\" }",
+      "ws ticket: Answer { status: 404, headers: [(\"cache-control\", \"no-store\"), (\"content-type\", \"text/plain; charset=utf-8\"), (\"vary\", \"Origin\"), (\"x-content-type-options\", \"nosniff\")], body: \"not found\\n\" }",
+      "push: Answer { status: 404, headers: [(\"cache-control\", \"no-store\"), (\"content-type\", \"text/plain; charset=utf-8\"), (\"x-content-type-options\", \"nosniff\")], body: \"not found\\n\" }",
+      "account room: Answer { status: 403, headers: [(\"content-type\", \"text/plain; charset=utf-8\"), (\"x-content-type-options\", \"nosniff\")], body: \"relay entitlement verifier not configured\\n\" }",
+      "bad account room: Answer { status: 400, headers: [(\"content-type\", \"text/plain; charset=utf-8\"), (\"x-content-type-options\", \"nosniff\")], body: \"bad account id\\n\" }",
+      "/revocations/push: Answer { status: 404, headers: [(\"content-type\", \"text/plain; charset=utf-8\"), (\"x-content-type-options\", \"nosniff\")], body: \"not found\\n\" }",
+      "/revocations/stream: Answer { status: 404, headers: [(\"content-type\", \"text/plain; charset=utf-8\"), (\"x-content-type-options\", \"nosniff\")], body: \"not found\\n\" }",
+      "/owner-slot: Answer { status: 404, headers: [(\"content-type\", \"text/plain; charset=utf-8\"), (\"x-content-type-options\", \"nosniff\")], body: \"not found\\n\" }",
+      "/owner-slot/claim: Answer { status: 404, headers: [(\"content-type\", \"text/plain; charset=utf-8\"), (\"x-content-type-options\", \"nosniff\")], body: \"not found\\n\" }",
+      "/owner-slot/transfer: Answer { status: 404, headers: [(\"content-type\", \"text/plain; charset=utf-8\"), (\"x-content-type-options\", \"nosniff\")], body: \"not found\\n\" }",
+      "/entitlement/observe: Answer { status: 404, headers: [(\"content-type\", \"text/plain; charset=utf-8\"), (\"x-content-type-options\", \"nosniff\")], body: \"not found\\n\" }",
+      "escaped slash: Answer { status: 404, headers: [(\"content-type\", \"text/plain; charset=utf-8\"), (\"x-content-type-options\", \"nosniff\")], body: \"not found\\n\" }",
+      "bad escape: Answer { status: 400, headers: [(\"content-type\", \"text/plain; charset=utf-8\")], body: \"400 Bad Request\" }",
+      "upgrade: Answer { status: 101, headers: [(\"sec-websocket-accept\", \"s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\"), (\"upgrade\", \"websocket\")], body: \"\" }",
+      "no connection upgrade: Answer { status: 426, headers: [(\"content-type\", \"text/plain; charset=utf-8\"), (\"upgrade\", \"websocket\"), (\"x-content-type-options\", \"nosniff\")], body: \"WebSocket protocol violation: Connection header \\\"close\\\" does not contain Upgrade\\n\" }",
+      "version 12: Answer { status: 400, headers: [(\"content-type\", \"text/plain; charset=utf-8\"), (\"sec-websocket-version\", \"13\"), (\"x-content-type-options\", \"nosniff\")], body: \"unsupported WebSocket protocol version (only 13 is supported): \\\"12\\\"\\n\" }",
+      "no key: Answer { status: 400, headers: [(\"content-type\", \"text/plain; charset=utf-8\"), (\"x-content-type-options\", \"nosniff\")], body: \"WebSocket protocol violation: missing Sec-WebSocket-Key\\n\" }",
+      "short key: Answer { status: 400, headers: [(\"content-type\", \"text/plain; charset=utf-8\"), (\"x-content-type-options\", \"nosniff\")], body: \"WebSocket protocol violation: invalid Sec-WebSocket-Key \\\"c2hvcnQ=\\\", must be a 16 byte base64 encoded string\\n\" }",
+      "key with trailing bits: Answer { status: 101, headers: [(\"sec-websocket-accept\", \"Zgw8jYXtqX5qJr7MJ1Q/MqzeSRI=\"), (\"upgrade\", \"websocket\")], body: \"\" }",
+      "post: Answer { status: 405, headers: [(\"content-type\", \"text/plain; charset=utf-8\"), (\"x-content-type-options\", \"nosniff\")], body: \"WebSocket protocol violation: handshake request method is not GET but \\\"POST\\\"\\n\" }",
+      "http/1.0: Answer { status: 426, headers: [(\"content-type\", \"text/plain; charset=utf-8\"), (\"x-content-type-options\", \"nosniff\")], body: \"WebSocket protocol violation: handshake request must be at least HTTP/1.1: \\\"HTTP/1.0\\\"\\n\" }",
+      "uplink with a token: Answer { status: 403, headers: [(\"content-type\", \"text/plain; charset=utf-8\"), (\"x-content-type-options\", \"nosniff\")], body: \"relay entitlement verifier not configured\\n\" }"
+    ]
+  },
+  "malformed frames": {
+    "given": [],
+    "go": [
+      "rsv1: challenge Some((2, 32))",
+      "rsv1: then [(8, \"\\u{3}�received header with unexpected rsv bits set: true:false:false\", [3, 234, 114, 101, 99, 101, 105, 118, 101, 100, 32, 104, 101, 97, 100, 101, 114, 32, 119, 105, 116, 104, 32, 117, 110, 101, 120, 112, 101, 99, 116, 101, 100, 32, 114, 115, 118, 32, 98, 105, 116, 115, 32, 115, 101, 116, 58, 32, 116, 114, 117, 101, 58, 102, 97, 108, 115, 101, 58, 102, 97, 108, 115, 101])]",
+      "rsv3 on a ping: challenge Some((2, 32))",
+      "rsv3 on a ping: then [(8, \"\\u{3}�received header with unexpected rsv bits set: false:false:true\", [3, 234, 114, 101, 99, 101, 105, 118, 101, 100, 32, 104, 101, 97, 100, 101, 114, 32, 119, 105, 116, 104, 32, 117, 110, 101, 120, 112, 101, 99, 116, 101, 100, 32, 114, 115, 118, 32, 98, 105, 116, 115, 32, 115, 101, 116, 58, 32, 102, 97, 108, 115, 101, 58, 102, 97, 108, 115, 101, 58, 116, 114, 117, 101])]",
+      "unmasked: challenge Some((2, 32))",
+      "unmasked: then [(8, \"\\u{11}4\", [17, 52])]",
+      "unknown opcode: challenge Some((2, 32))",
+      "unknown opcode: then [(8, \"\\u{3}�received unknown opcode opcode(3)\", [3, 234, 114, 101, 99, 101, 105, 118, 101, 100, 32, 117, 110, 107, 110, 111, 119, 110, 32, 111, 112, 99, 111, 100, 101, 32, 111, 112, 99, 111, 100, 101, 40, 51, 41])]",
+      "unknown control opcode: challenge Some((2, 32))",
+      "unknown control opcode: then [(8, \"\\u{3}�received unknown opcode opcode(11)\", [3, 234, 114, 101, 99, 101, 105, 118, 101, 100, 32, 117, 110, 107, 110, 111, 119, 110, 32, 111, 112, 99, 111, 100, 101, 32, 111, 112, 99, 111, 100, 101, 40, 49, 49, 41])]",
+      "long ping: challenge Some((2, 32))",
+      "long ping: then [(8, \"\\u{3}�received control frame payload with invalid length: 126\", [3, 234, 114, 101, 99, 101, 105, 118, 101, 100, 32, 99, 111, 110, 116, 114, 111, 108, 32, 102, 114, 97, 109, 101, 32, 112, 97, 121, 108, 111, 97, 100, 32, 119, 105, 116, 104, 32, 105, 110, 118, 97, 108, 105, 100, 32, 108, 101, 110, 103, 116, 104, 58, 32, 49, 50, 54])]",
+      "fragmented ping: challenge Some((2, 32))",
+      "fragmented ping: then [(8, \"\\u{3}�received fragmented control frame\", [3, 234, 114, 101, 99, 101, 105, 118, 101, 100, 32, 102, 114, 97, 103, 109, 101, 110, 116, 101, 100, 32, 99, 111, 110, 116, 114, 111, 108, 32, 102, 114, 97, 109, 101])]",
+      "one byte close: challenge Some((2, 32))",
+      "one byte close: then [(8, \"\\u{3}�received invalid close payload: close payload \\\"\\\\x03\\\" too small, cannot even contain the 2 byte status code\", [3, 234, 114, 101, 99, 101, 105, 118, 101, 100, 32, 105, 110, 118, 97, 108, 105, 100, 32, 99, 108, 111, 115, 101, 32, 112, 97, 121, 108, 111, 97, 100, 58, 32, 99, 108, 111, 115, 101, 32, 112, 97, 121, 108, 111, 97, 100, 32, 34, 92, 120, 48, 51, 34, 32, 116, 111, 111, 32, 115, 109, 97, 108, 108, 44, 32, 99, 97, 110, 110, 111, 116, 32, 101, 118, 101, 110, 32, 99, 111, 110, 116, 97, 105, 110, 32, 116, 104, 101, 32, 50, 32, 98, 121, 116, 101, 32, 115, 116, 97, 116, 117, 115, 32, 99, 111, 100, 101])]",
+      "close 999: challenge Some((2, 32))",
+      "close 999: then [(8, \"\\u{3}�received invalid close payload: invalid close status code StatusCode(999)\", [3, 234, 114, 101, 99, 101, 105, 118, 101, 100, 32, 105, 110, 118, 97, 108, 105, 100, 32, 99, 108, 111, 115, 101, 32, 112, 97, 121, 108, 111, 97, 100, 58, 32, 105, 110, 118, 97, 108, 105, 100, 32, 99, 108, 111, 115, 101, 32, 115, 116, 97, 116, 117, 115, 32, 99, 111, 100, 101, 32, 83, 116, 97, 116, 117, 115, 67, 111, 100, 101, 40, 57, 57, 57, 41])]",
+      "close 1005: challenge Some((2, 32))",
+      "close 1005: then [(8, \"\\u{3}�received invalid close payload: invalid close status code StatusNoStatusRcvd\", [3, 234, 114, 101, 99, 101, 105, 118, 101, 100, 32, 105, 110, 118, 97, 108, 105, 100, 32, 99, 108, 111, 115, 101, 32, 112, 97, 121, 108, 111, 97, 100, 58, 32, 105, 110, 118, 97, 108, 105, 100, 32, 99, 108, 111, 115, 101, 32, 115, 116, 97, 116, 117, 115, 32, 99, 111, 100, 101, 32, 83, 116, 97, 116, 117, 115, 78, 111, 83, 116, 97, 116, 117, 115, 82, 99, 118, 100])]",
+      "close 1014: challenge Some((2, 32))",
+      "close 1014: then [(8, \"\\u{3}�bye\", [3, 246, 98, 121, 101])]",
+      "close without status: challenge Some((2, 32))",
+      "close without status: then [(8, \"\", [])]",
+      "close with a reason that is not UTF-8: challenge Some((2, 32))",
+      "close with a reason that is not UTF-8: then [(8, \"\\u{f}��\", [15, 160, 239, 191, 189])]",
+      "stray continuation: challenge Some((2, 32))",
+      "stray continuation: then [(8, \"\\u{3}�received continuation frame without text or binary frame\", [3, 234, 114, 101, 99, 101, 105, 118, 101, 100, 32, 99, 111, 110, 116, 105, 110, 117, 97, 116, 105, 111, 110, 32, 102, 114, 97, 109, 101, 32, 119, 105, 116, 104, 111, 117, 116, 32, 116, 101, 120, 116, 32, 111, 114, 32, 98, 105, 110, 97, 114, 121, 32, 102, 114, 97, 109, 101])]",
+      "new message mid-message: challenge Some((2, 32))",
+      "new message mid-message: then [(8, \"\\u{3}�received new data message without finishing the previous message\", [3, 234, 114, 101, 99, 101, 105, 118, 101, 100, 32, 110, 101, 119, 32, 100, 97, 116, 97, 32, 109, 101, 115, 115, 97, 103, 101, 32, 119, 105, 116, 104, 111, 117, 116, 32, 102, 105, 110, 105, 115, 104, 105, 110, 103, 32, 116, 104, 101, 32, 112, 114, 101, 118, 105, 111, 117, 115, 32, 109, 101, 115, 115, 97, 103, 101])]",
+      "ping then close: challenge Some((2, 32))",
+      "ping then close: then [(10, \"p\", [112]), (8, \"\\u{3}�\", [3, 232])]"
+    ]
+  },
+  "newer uplink": {
+    "given": [],
+    "go": [
+      "old Ended { code: 4409, reason: \"\" }",
+      "session Ended { code: 4404, reason: \"\" }",
+      "sids 1 then 2"
+    ]
+  },
+  "no verifier": {
+    "given": [],
+    "go": [
+      "query token Ended { code: 4403, reason: \"query auth forbidden\" }",
+      "bearer Ended { code: 4401, reason: \"relay entitlement verifier not configured\" }",
+      "control channel pong"
+    ]
+  },
+  "sessions": {
+    "given": [],
+    "go": [
+      "sids 1 2",
+      "node got \"hello\"",
+      "client got \"world\"",
+      "CLOSE 4000",
+      "first ended Ended { code: 4000, reason: \"\" }",
+      "second ended Ended { code: 4097, reason: \"\" }"
+    ]
+  },
+  "squatter": {
+    "given": [],
+    "go": [
+      "oldest squatter Ended { code: 4429, reason: \"\" }"
+    ]
+  },
+  "windows": {
+    "given": [],
+    "go": [
+      "silent CLOSE 4408",
+      "silent Ended { code: 4408, reason: \"\" }",
+      "silent got 4194304",
+      "forwarded 1048576",
+      "too big Ended { code: 1009, reason: \"\" } CLOSE 1009",
+      "pongs pong pong",
+      "text Ended { code: 1003, reason: \"\" } CLOSE 1003",
+      "first [111, 110, 101]",
+      "second before answer Ended { code: 4408, reason: \"\" } CLOSE 4408",
+      "long first Ended { code: 4408, reason: \"\" } CLOSE 4408",
+      "low order Ended { code: 1008, reason: \"\" } CLOSE 1008",
+      "no status CLOSE 1005 Ended { code: 1005, reason: \"\" }",
+      "uplink text Ended { code: 1003, reason: \"\" }"
+    ]
+  }
+}

@@ -11,6 +11,7 @@
 
 mod g3_support;
 mod p3a_support;
+mod recorded;
 
 use ed25519_dalek::{Signer as _, SigningKey};
 use futures_util::{SinkExt as _, StreamExt as _};
@@ -255,19 +256,16 @@ async fn g3_v2_tunnel_ws_ticket_multiplex_parity_with_go() {
     let seed = [31u8; 32];
     let (key_flag, keys) = setup_keys(&seed);
 
-    let go = spawn_go_relay(
-        go_binary(),
-        &[
-            "--enable-v2-tunnel".into(),
-            "--entitlement-key".into(),
-            key_flag.clone(),
-            "--require-entitlement".into(),
-            "--ws-ticket-allowed-origins".into(),
-            "https://app.example.test".into(),
-            "--require-browser-workspace-claim=true".into(),
-        ],
-        None,
-    );
+    let go_flags: &[String] = &[
+        "--enable-v2-tunnel".into(),
+        "--entitlement-key".into(),
+        key_flag.clone(),
+        "--require-entitlement".into(),
+        "--ws-ticket-allowed-origins".into(),
+        "https://app.example.test".into(),
+        "--require-browser-workspace-claim=true".into(),
+    ];
+    let go = spawn_go_relay(go_binary(), go_flags, None);
 
     let mut cfg = Config::default();
     cfg.tunnel.enable_v2 = true;
@@ -284,6 +282,12 @@ async fn g3_v2_tunnel_ws_ticket_multiplex_parity_with_go() {
     let rust = spawn_rust_relay(opts).await;
 
     let go_t = run_v2_tunnel_scenario(&go, &seed).await;
+    recorded::record(
+        "g3_go_parity_full",
+        "v2_tunnel",
+        serde_json::json!(go_flags),
+        serde_json::json!(go_t),
+    );
     let rust_t = run_v2_tunnel_scenario(&rust, &seed).await;
     assert_eq!(
         rust_t, go_t,
@@ -632,22 +636,19 @@ async fn g3_entitlement_renewal_revocation_and_account_room_parity_with_go() {
     let (key_flag, keys) = setup_keys(&seed);
 
     let go_admin = free_loopback_addr();
-    let go = spawn_go_relay(
-        go_binary(),
-        &[
-            "--enable-v2-tunnel".into(),
-            "--entitlement-key".into(),
-            key_flag.clone(),
-            "--require-entitlement".into(),
-            "--admin-listen".into(),
-            go_admin.clone(),
-            "--admin-token".into(),
-            "adm-tok".into(),
-            "--admin-stream-token".into(),
-            "str-tok".into(),
-        ],
-        Some(go_admin),
-    );
+    let go_flags: &[String] = &[
+        "--enable-v2-tunnel".into(),
+        "--entitlement-key".into(),
+        key_flag.clone(),
+        "--require-entitlement".into(),
+        "--admin-listen".into(),
+        go_admin.clone(),
+        "--admin-token".into(),
+        "adm-tok".into(),
+        "--admin-stream-token".into(),
+        "str-tok".into(),
+    ];
+    let go = spawn_go_relay(go_binary(), go_flags, Some(go_admin.clone()));
 
     let mut cfg = Config::default();
     cfg.tunnel.enable_v2 = true;
@@ -665,6 +666,17 @@ async fn g3_entitlement_renewal_revocation_and_account_room_parity_with_go() {
     let rust = spawn_rust_relay(opts).await;
 
     let go_t = run_entitlement_revocation_account_room_scenario(&go, &seed).await;
+    recorded::record(
+        "g3_go_parity_full",
+        "entitlement_revocation_account_room",
+        serde_json::json!(
+            go_flags
+                .iter()
+                .map(|f| f.replace(&go_admin, "ADMIN"))
+                .collect::<Vec<_>>()
+        ),
+        serde_json::json!(go_t),
+    );
     let rust_t = run_entitlement_revocation_account_room_scenario(&rust, &seed).await;
     assert_eq!(
         rust_t, go_t,
@@ -775,18 +787,15 @@ async fn run_owner_slots_and_revocation_resync_scenario(relay: &FullRelay) -> Ve
 #[tokio::test]
 async fn g3_owner_slots_and_revocation_resync_parity_with_go() {
     let go_admin = free_loopback_addr();
-    let go = spawn_go_relay(
-        go_binary(),
-        &[
-            "--admin-listen".into(),
-            go_admin.clone(),
-            "--admin-token".into(),
-            "adm-tok".into(),
-            "--admin-stream-token".into(),
-            "str-tok".into(),
-        ],
-        Some(go_admin),
-    );
+    let go_flags: &[String] = &[
+        "--admin-listen".into(),
+        go_admin.clone(),
+        "--admin-token".into(),
+        "adm-tok".into(),
+        "--admin-stream-token".into(),
+        "str-tok".into(),
+    ];
+    let go = spawn_go_relay(go_binary(), go_flags, Some(go_admin.clone()));
 
     let mut cfg = Config::default();
     cfg.policy.revocation_admin_token = Token::new("adm-tok".into());
@@ -797,6 +806,17 @@ async fn g3_owner_slots_and_revocation_resync_parity_with_go() {
     let rust = spawn_rust_relay(opts).await;
 
     let go_t = run_owner_slots_and_revocation_resync_scenario(&go).await;
+    recorded::record(
+        "g3_go_parity_full",
+        "owner_slots_and_revocation_resync",
+        serde_json::json!(
+            go_flags
+                .iter()
+                .map(|f| f.replace(&go_admin, "ADMIN"))
+                .collect::<Vec<_>>()
+        ),
+        serde_json::json!(go_t),
+    );
     let rust_t = run_owner_slots_and_revocation_resync_scenario(&rust).await;
     assert_eq!(
         rust_t, go_t,

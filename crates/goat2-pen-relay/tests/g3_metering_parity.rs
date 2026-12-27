@@ -4,6 +4,7 @@
 
 mod g3_support;
 mod p3a_support;
+mod recorded;
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use goat2_pen_proto::identity::PenIdentity;
@@ -266,17 +267,14 @@ async fn g3_metering_over_cap_and_control_channel_parity_with_go() {
     let seed = [67u8; 32];
     let (key_flag, keys) = setup_keys(&seed);
 
-    let go = spawn_go_relay(
-        go_binary(),
-        &[
-            "--metered-cap-mib".into(),
-            "1".into(),
-            "--entitlement-key".into(),
-            key_flag.clone(),
-            "--require-entitlement".into(),
-        ],
-        None,
-    );
+    let go_flags: &[String] = &[
+        "--metered-cap-mib".into(),
+        "1".into(),
+        "--entitlement-key".into(),
+        key_flag.clone(),
+        "--require-entitlement".into(),
+    ];
+    let go = spawn_go_relay(go_binary(), go_flags, None);
 
     let mut cfg = Config::default();
     cfg.policy.require_entitlement = true;
@@ -294,6 +292,12 @@ async fn g3_metering_over_cap_and_control_channel_parity_with_go() {
     let rust = spawn_rust_relay(opts).await;
 
     let go_t = run_metering_over_cap_scenario(&go, &seed).await;
+    recorded::record(
+        "g3_metering_parity",
+        "metering_over_cap",
+        serde_json::json!(go_flags),
+        serde_json::json!(go_t),
+    );
     let rust_t = run_metering_over_cap_scenario(&rust, &seed).await;
     assert_eq!(
         rust_t, go_t,

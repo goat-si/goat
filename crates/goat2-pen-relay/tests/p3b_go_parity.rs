@@ -9,6 +9,7 @@
 #![cfg(unix)]
 
 mod p3b_support;
+mod recorded;
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -304,6 +305,19 @@ fn close_runs_sorted(mut v: Vec<Ev>) -> Vec<Ev> {
     v
 }
 
+/// An event as the recording writes it: a long payload as its length and digest.
+fn told(ev: &Ev) -> String {
+    match ev {
+        Ev::Open(sid) => format!("open {sid}"),
+        Ev::Data(sid, b) if b.len() > 64 => {
+            format!("data {sid} {} bytes {}", b.len(), recorded::sha256(b))
+        }
+        Ev::Data(sid, b) => format!("data {sid} {:?}", String::from_utf8_lossy(b)),
+        Ev::Close(sid, code) => format!("close {sid} {code}"),
+        Ev::Closed(code) => format!("closed {code}"),
+    }
+}
+
 /// Run `steps` on the model and on the Go relay, comparing every socket after every step.
 async fn differential(name: &str, steps: Vec<Step>) {
     let relay = GoRelay::spawn();
@@ -318,6 +332,7 @@ async fn differential(name: &str, steps: Vec<Step>) {
         RoomConfig::default(),
     );
     let mut compared = 0usize;
+    let mut said: Vec<Vec<String>> = Vec::new();
     for (i, step) in steps.iter().enumerate() {
         // Go's buckets refill on its real clock, so the model's follows real time too.
         rm.now = std::time::Instant::now();
@@ -354,8 +369,11 @@ async fn differential(name: &str, steps: Vec<Step>) {
             }
         }
         let want_up = rm.take_uplink();
+        let mut step_said = Vec::new();
         if !up_gone {
             let got = up.take(want_up.len()).await;
+            let sorted = close_runs_sorted(got.clone());
+            step_said.extend(sorted.iter().map(|e| format!("uplink: {}", told(e))));
             assert_eq!(
                 close_runs_sorted(got),
                 close_runs_sorted(want_up.clone()),
@@ -369,6 +387,7 @@ async fn differential(name: &str, steps: Vec<Step>) {
                 continue;
             }
             let got = sock.take(want.len()).await;
+            step_said.extend(got.iter().map(|e| format!("tunnel {t}: {}", told(e))));
             assert_eq!(
                 got, want,
                 "{name}: step {i} {step:?}: tunnel {t} (Go left, Rust right)"
@@ -378,6 +397,7 @@ async fn differential(name: &str, steps: Vec<Step>) {
                 sock.gone = true;
             }
         }
+        said.push(step_said);
     }
     if !up_gone {
         assert_eq!(up.quiet().await, [], "{name}: uplink got more from Go");
@@ -392,6 +412,12 @@ async fn differential(name: &str, steps: Vec<Step>) {
         }
     }
     assert!(compared > 0, "{name}: compared nothing");
+    recorded::record(
+        "p3b_go_parity",
+        name,
+        serde_json::json!(recorded::sha256(format!("{steps:?}").as_bytes())),
+        serde_json::json!(said),
+    );
 }
 
 /// SID mapping both ways, client and node closes with their code rules, frames for unknown or closed SIDs, the

@@ -15,6 +15,7 @@
 
 mod p3c_cases;
 mod p3c_support;
+mod recorded;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -125,6 +126,12 @@ async fn p3c_policy_and_accounting_match_go() {
     for c in &cases {
         let id = c["id"].as_str().unwrap();
         let want = &go[id];
+        recorded::record(
+            "p3c_go_parity",
+            id,
+            json!(recorded::sha256(c.to_string().as_bytes())),
+            want.clone(),
+        );
         let got = run(c).await;
         let ok = if c["kind"] == "steps" {
             let (w, g) = (want.as_array().unwrap(), got.as_array().unwrap());

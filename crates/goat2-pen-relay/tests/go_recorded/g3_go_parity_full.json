@@ -1,0 +1,79 @@
+{
+  "entitlement_revocation_account_room": {
+    "given": [
+      "--enable-v2-tunnel",
+      "--entitlement-key",
+      "k1=F8t5-ytBIPKx7GXkGY1uCLKOgT_rAeSkAIObheGAgM4",
+      "--require-entitlement",
+      "--admin-listen",
+      "ADMIN",
+      "--admin-token",
+      "adm-tok",
+      "--admin-stream-token",
+      "str-tok"
+    ],
+    "go": [
+      "anon-cli-close:Some(4401)",
+      "observe-refused-clients:1",
+      "cap:Text(Utf8Bytes(b\"cap:1:auth-refresh\"))",
+      "foreign-close:Some(4404)",
+      "renew1-ok:true",
+      "renew2:auth-no:2:too soon",
+      "ar-wrong-acct:403:entitlement scope denied",
+      "ar-replay:presence-from-1",
+      "push-off:404:no-store=true:not found",
+      "stream-synced:true",
+      "rev-cli-kicked:1",
+      "live-cli-close:Some(4403)",
+      "rev-tun-kicked:1",
+      "live-tun-close:Some(4403)",
+      "rev-ar-kicked:2",
+      "ar1-close:Some(4403)",
+      "ar2-close:Some(4403)",
+      "stream-got-jti:true",
+      "rev-up-kicked:1",
+      "up-close:Some(4403)"
+    ]
+  },
+  "owner_slots_and_revocation_resync": {
+    "given": [
+      "--admin-listen",
+      "ADMIN",
+      "--admin-token",
+      "adm-tok",
+      "--admin-stream-token",
+      "str-tok"
+    ],
+    "go": [
+      "claim:200:true:\"lin-1\"",
+      "get:200:true:1",
+      "conflict:409:false",
+      "transfer:200:true:\"lin-2\"",
+      "resync-has-both:true:true",
+      "resume-no-dups:true:true"
+    ]
+  },
+  "v2_tunnel": {
+    "given": [
+      "--enable-v2-tunnel",
+      "--entitlement-key",
+      "k1=QwRr_kCSs-lJlOraFdzCDYqqB7ZY_TlU644O-4vcpd4",
+      "--require-entitlement",
+      "--ws-ticket-allowed-origins",
+      "https://app.example.test",
+      "--require-browser-workspace-claim=true"
+    ],
+    "go": [
+      "uplink-cap:Text(Utf8Bytes(b\"cap:1:auth-refresh\"))",
+      "nobw:403:browser workspace entitlement required",
+      "badorigin:403:origin not allowed",
+      "mint:200:has_ticket=true",
+      "tunnel-subproto:Some(\"pen-v2\")",
+      "reuse-close:Some(4403)",
+      "opened:2",
+      "stream10-reply:2:10:pong-10",
+      "stream20-close:3:20:Some(4001)",
+      "stream10-up-close:3:same_sid=true:Some(4002)"
+    ]
+  }
+}

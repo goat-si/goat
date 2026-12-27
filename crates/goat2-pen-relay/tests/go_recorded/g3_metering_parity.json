@@ -1,0 +1,19 @@
+{
+  "metering_over_cap": {
+    "given": [
+      "--metered-cap-mib",
+      "1",
+      "--entitlement-key",
+      "k1=Ivwpd5Lwtv_Av8_bftsMCqFOAlo2XsDjQuhuOCnLdLY",
+      "--require-entitlement"
+    ],
+    "go": [
+      "chunk1-len:614400",
+      "metered-over-cap-close:Some(4430)",
+      "sibling-over-cap-close:Some(4430)",
+      "metered2-close:Some(4430)",
+      "ctrl-alive:ctrl-still-alive",
+      "other-alive:other-unaffected"
+    ]
+  }
+}
