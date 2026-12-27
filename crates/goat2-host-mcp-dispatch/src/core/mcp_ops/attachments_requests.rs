@@ -478,11 +478,11 @@ impl McpSurface {
         // A scan holds a whole file in memory.
         static SCANS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
         let thread = caller.thread_id.clone();
-        let reaches_home = reply_reaches_home(&self.0, caller);
-        let mut admitted = match admit_for_reply(self, caller, &args.paths, reaches_home).await {
+        let mut admitted = match admit_for_reply(self, caller, &args.paths).await {
             Ok(admitted) => admitted,
             Err(refusal) => return refusal,
         };
+        let from_home = admitted.iter().any(|file| file.from_home);
         // A file a worker or another machine sent here is stored under its upload's id. Its card
         // shows the name it was sent under.
         let blobs = self
@@ -536,15 +536,6 @@ impl McpSurface {
             Ok(guard) => guard,
             Err(e) => return *e,
         };
-        // The person may have lowered the thread while the files were read.
-        if reaches_home && !reply_reaches_home(&self.0, caller) {
-            return SurfaceResult::err(
-                ErrorCode::PermissionDenied,
-                "runtime_mode_changed",
-                "the access of this thread changed while the files were read; nothing was attached",
-                true,
-            );
-        }
         let waiting = self
             .runtime_of(&thread)
             .map_or(0, |rt| rt.reply_files.count(&caller.run_id));
@@ -563,11 +554,29 @@ impl McpSurface {
             })
             .await
         };
-        let files = match marked {
-            Ok(Ok(resolved)) => resolved.attachments,
+        let resolved = match marked {
+            Ok(Ok(resolved)) => resolved,
             Ok(Err(error)) => return upload_resolve_refusal(error),
             Err(error) => return internal(error),
         };
+        // The person may have lowered the thread while the files were read. Nothing waits between this
+        // question and the files joining the reply, so a change is either before both or after both.
+        if from_home && !reply_reaches_home(&self.0, caller) {
+            let uploads = self.files_state().uploads().clone();
+            let undone = tokio::task::spawn_blocking(move || {
+                uploads.undo_sent(&thread, &resolved.marked, &key, resolved.marked_at);
+            });
+            return match undone.await {
+                Ok(()) => SurfaceResult::err(
+                    ErrorCode::PermissionDenied,
+                    "runtime_mode_changed",
+                    "the access of this thread changed while the files were read; nothing was attached",
+                    true,
+                ),
+                Err(error) => internal(error),
+            };
+        }
+        let files = resolved.attachments;
         let delivered: Vec<Value> = files
             .iter()
             .map(|file| json!({"attachmentId": file.id, "name": file.name, "sizeBytes": file.size_bytes}))

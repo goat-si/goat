@@ -215,6 +215,8 @@ pub struct AdmittedFile {
     /// SHA-256 of the bytes, lower-case hex.
     pub sha256: String,
     pub file: File,
+    /// Whether only the home folder admitted it ([RootKind::Home]).
+    pub from_home: bool,
 }
 
 impl AdmittedFile {
@@ -691,6 +693,7 @@ pub fn admit(raw: &str, roots: &Roots, max_bytes: Option<u64>) -> Result<Admitte
         size_bytes: size,
         sha256,
         file,
+        from_home: root.home_except.is_some(),
     })
 }
 
@@ -814,6 +817,7 @@ pub fn admit_or_passthrough_local(
         size_bytes: size,
         sha256,
         file,
+        from_home: root.home_except.is_some(),
     }))
 }
 

@@ -57,9 +57,8 @@ pub async fn admit_for_reply(
     host: &Host,
     caller: &Caller,
     paths: &[String],
-    reaches_home: bool,
 ) -> Result<Vec<AdmittedFile>, SurfaceResult> {
-    staging::admit_for_reply(host, caller, paths, reaches_home).await
+    staging::admit_for_reply(host, caller, paths).await
 }
 
 #[allow(clippy::result_large_err)] // reason: the existing unboxed MCP refusal type

@@ -199,15 +199,14 @@ pub fn reply_reaches_home(host: &impl AttachmentHost, caller: &Caller) -> bool {
             .is_some_and(|card| card.engine.runtime_mode == full)
 }
 
-/// Files for the caller's own reply. reaches_home is [reply_reaches_home], which the caller of this
-/// asks again before the files join the reply: reading them takes a while.
+/// Files for the caller's own reply. Reading them takes a while, so whoever joins one that is
+/// from_home to the reply asks [reply_reaches_home] again right before.
 pub async fn admit_for_reply(
     host: &impl AttachmentHost,
     caller: &Caller,
     paths: &[String],
-    reaches_home: bool,
 ) -> Result<Vec<AdmittedFile>, SurfaceResult> {
-    admit_paths(host, caller, Some(paths), reaches_home).await
+    admit_paths(host, caller, Some(paths), reply_reaches_home(host, caller)).await
 }
 
 async fn admit_paths(
