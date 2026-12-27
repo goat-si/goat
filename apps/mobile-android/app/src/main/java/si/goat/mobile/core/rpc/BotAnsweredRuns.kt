@@ -142,6 +142,7 @@ internal object BotAnsweredRuns {
                         val text = line.text("text")
                         val kind = line.text("kind").lowercase()
                         if (text.isEmpty() || runId.isEmpty() || kind == "notice") continue
+                        if (MobileWireFfi.isNoReplySuppressed(text, bot = true) || Beta18NoReplySuppression.isSuppressedSettledAssistant(text)) continue
                         told += key(runId, text)
                         val run = runs[runId] ?: continue
                         if (kind != "result" || !line.text("source").equals("session", ignoreCase = true)) continue

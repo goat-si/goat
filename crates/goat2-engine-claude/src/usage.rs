@@ -318,18 +318,7 @@ pub fn claude_rate_limit_event_to_window(
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite())?;
     let used_percent = utilization * 100.0;
-    let resets_at = info
-        .get("resetsAt")
-        .or_else(|| info.get("resets_at"))
-        .and_then(|value| match value {
-            Value::Number(num) => {
-                let secs = num.as_f64()?;
-                (secs.is_finite() && secs > 0.0)
-                    .then(|| crate::util::rfc3339_ms((secs * 1000.0).round() as i64))
-            }
-            Value::String(text) => crate::util::normalize_rfc3339(text),
-            _ => None,
-        });
+    let resets_at = stated_reset(info);
     if let Some(window) = make_standard_window(rate_limit_type, used_percent, resets_at.clone()) {
         return Some(window);
     }
@@ -339,6 +328,20 @@ pub fn claude_rate_limit_event_to_window(
         return Some(scoped_window(display_name, used_percent, resets_at));
     }
     None
+}
+
+/// The reset time a limit object states, as epoch seconds or RFC 3339.
+pub(crate) fn stated_reset(limit: &Value) -> Option<String> {
+    let value = limit.get("resetsAt").or_else(|| limit.get("resets_at"))?;
+    match value {
+        Value::Number(num) => {
+            let secs = num.as_f64()?;
+            (secs.is_finite() && secs > 0.0)
+                .then(|| crate::util::rfc3339_ms((secs * 1000.0).round() as i64))
+        }
+        Value::String(text) => crate::util::normalize_rfc3339(text),
+        _ => None,
+    }
 }
 
 /// Merge an updated window into a retained window list by `id`, preserving `resets_at` and

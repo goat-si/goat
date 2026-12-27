@@ -386,22 +386,12 @@ const INVITE_ENDS_KEPT: usize = 64;
 /// An invite lives 2 minutes (tight short-lived pairing window, well below Pen's 10-minute cap).
 const INVITE_LIFETIME_MS: u64 = 2 * 60_000;
 
-/// The relays a phone of this channel may dial (pen/internal/relays, R-A): one URL per line, "#" starts a comment
-/// anywhere on the line, blank lines skipped, whitespace (CR included) trimmed.
+/// The relays a phone of this channel may dial (R-A): the one list the Pen node and the phone's own transport use too.
 pub fn allowed_relays(channel: PenChannel) -> Vec<String> {
-    let text = match channel {
-        PenChannel::Release => include_str!("../../../pen/internal/relays/release.txt"),
-        PenChannel::Dev => include_str!("../../../pen/internal/relays/dev.txt"),
-    };
-    parse_relays(text)
-}
-
-fn parse_relays(text: &str) -> Vec<String> {
-    text.lines()
-        .map(|l| l.split('#').next().unwrap_or("").trim())
-        .filter(|l| !l.is_empty())
-        .map(str::to_owned)
-        .collect()
+    goat2_pen_proto::wire::compiled_relays(match channel {
+        PenChannel::Release => goat2_pen_proto::wire::ChannelTag::Release,
+        PenChannel::Dev => goat2_pen_proto::wire::ChannelTag::Dev,
+    })
 }
 
 /// A relay's host as both lists compare it: lowercase, without the scheme and :443.

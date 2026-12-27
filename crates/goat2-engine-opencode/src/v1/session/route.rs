@@ -30,7 +30,7 @@ use crate::{
         step_end::error_names_schema_failure,
     },
     v1::{
-        permissions::{child_permission_rules, parse_rules, permission_rules, rules_json},
+        permissions::{child_permission_rules, parse_rules, rules_json},
         turn_usage::context_usage,
     },
 };
@@ -85,27 +85,24 @@ impl Inner {
                     st.s.child_sessions.insert(id.to_owned());
                     st.s.child_policies
                         .insert(id.to_owned())
-                        .then(|| st.s.config.runtime_mode.clone())
+                        .then(|| self.policy_base(&st.s.config.runtime_mode))
                 } else {
                     None
                 }
             };
-            if let Some(mode) = policy {
+            if let Some(base) = policy {
                 let metadata = info.get("metadata").and_then(Value::as_object);
                 let applied = match parse_rules(info.get("permission")) {
                     Ok(native) => {
                         let permission = child_permission_rules(
-                            &mode,
+                            &base,
                             &native,
                             &[],
                             self.subagents_denied,
                             metadata,
                         );
                         let mut recorded = metadata.cloned().unwrap_or_default();
-                        recorded.insert(
-                            "goatPermissionBase".into(),
-                            rules_json(&permission_rules(&mode)),
-                        );
+                        recorded.insert("goatPermissionBase".into(), rules_json(&base));
                         recorded.insert("goatSubagentDeny".into(), json!(self.subagents_denied));
                         self.api
                             .update(id, rules_json(&permission), Value::Object(recorded))

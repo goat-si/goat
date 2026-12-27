@@ -22,9 +22,10 @@ it("keeps sandboxed preload channels and main handlers in sync", () => {
   const settingsIpc = readFileSync(new URL("./mainSettingsBridge.ts", import.meta.url), "utf8");
   // Every app window's hooks (the main window's and each thread popout's) send the trackpad scroll end.
   const appWindowLifecycle = readFileSync(new URL("./window/appWindowLifecycle.ts", import.meta.url), "utf8");
+  const savedDownloads = readFileSync(new URL("./window/savedDownloads.ts", import.meta.url), "utf8");
   const literals = new Set([...preload.matchAll(/["'](goat2:[a-z-]+)["']/gu)].map((match) => match[1]));
   for (const match of helperPreload.matchAll(/["'](goat2:[a-z-]+)["']/gu)) literals.add(match[1]);
-  for (const bundled of ["./security/docViewerPreload.ts", "./cua/autoStagePreload.ts", "./updates/readySnoozePreload.ts"]) {
+  for (const bundled of ["./security/docViewerPreload.ts", "./cua/autoStagePreload.ts", "./updates/readySnoozePreload.ts", "./window/panelZoomPreload.ts", "./window/savedDownloadsPreload.ts"]) {
     const source = readFileSync(new URL(bundled, import.meta.url), "utf8");
     for (const match of source.matchAll(/["'](goat2:[a-z-]+)["']/gu)) literals.add(match[1]);
   }
@@ -40,6 +41,9 @@ it("keeps sandboxed preload channels and main handlers in sync", () => {
     if (match[1]) used.add(match[1]);
   }
   for (const match of appWindowLifecycle.matchAll(/contents\.send\(IPC_CHANNELS\.([A-Z_]+)/gu)) {
+    if (match[1]) used.add(match[1]);
+  }
+  for (const match of savedDownloads.matchAll(/contents\.send\(IPC_CHANNELS\.([A-Z_]+)/gu)) {
     if (match[1]) used.add(match[1]);
   }
   for (const match of mainBench.matchAll(/win\.webContents\.send\(IPC_CHANNELS\.([A-Z_]+)/gu)) {

@@ -4,7 +4,7 @@
 // frame with a fresh RTCPeerConnection and points it at a loopback UDP listener of its own (src/test/stunListenerCommands.ts).
 // It runs on every path that delivers author HTML: the hosted artifact shell, the live visual shell and the host's artifact
 // and html.render pages. Before the frame guard every vector in LEAKS sent packets; now every listener must stay at 0.
-import { GOAT_VIZ_PATCH_TYPE } from "@goat2/shared/htmlRender";
+import { GOAT_VIZ_PATCH_TYPE } from "@goat2/client/html-render";
 import { neutralizeDeclarativeShadow } from "@goat2/client/sandbox-lockdown";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { commands } from "vitest/browser";

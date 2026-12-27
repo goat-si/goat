@@ -350,6 +350,13 @@ pub enum FlavorEvent {
         message: String,
         reset_at: Option<String>,
     },
+    /// The agent retries its provider after `failure` and the turn goes on. An agent that does not number its
+    /// attempts leaves `retry.attempt` 0: they are then counted in the turn. Ignored for another session.
+    ProviderRetry {
+        session_id: String,
+        failure: goat2_contracts::ProviderFailure,
+        retry: goat2_contracts::ProviderRetry,
+    },
     /// v1 `AcpAdapterV2ExtensionContext.finishSubagent` (`adapterFlavor.ts:78-83`): an extension
     /// reported that the child session of a native subagent ended (Copilot `subagent.completed`, xAI
     /// `subagent_finished`).
@@ -852,6 +859,11 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn plan_session_mode(&self, choices: &[(String, String)]) -> Option<String> {
         crate::registry::modes::plan_mode(choices).map(str::to_owned)
     }
+    /// Whether [Self::mode_write] follows a changed runtime mode through the session's modes. A session that
+    /// offers a choice of them then changes its access mode without a new process.
+    fn writes_session_modes(&self) -> bool {
+        false
+    }
     /// How the session mode for `mode` is written. The default writes [Self::session_mode_for]
     /// with `session/set_mode` when the agent offers it and it is not current.
     fn mode_write(&self, mode: RuntimeMode, context: &ModeContext<'_>) -> ModeWrite {
@@ -1032,6 +1044,11 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn reports_subagent_sessions(&self) -> bool {
         false
     }
+    /// No tool call of this agent is known to start a subagent ([Self::extract_subagent]): the first
+    /// child-session frame that says what a child is for makes it one.
+    fn child_sessions_are_subagents(&self) -> bool {
+        false
+    }
     /// v1 `subagentsIdleOnTurnCompletion` (`AntigravityAdapterV2.ts:257`, `adapter.ts:6394-6407`):
     /// when a turn completes, any remaining non-terminal subagent belonging to that turn
     /// transitions to `TurnItemStatus::Completed` and writes its completed item instead of
@@ -1128,6 +1145,11 @@ pub trait AcpFlavor: Send + Sync + 'static {
         _error: &PromptError,
         _extra_secrets: &[String],
     ) -> Option<(String, Option<String>)> {
+        None
+    }
+    /// The limit, as [Self::prompt_usage_limit] returns it, when the last message of a prompt that
+    /// ended normally is only the provider's notice of a used-up limit.
+    fn answer_usage_limit(&self, _answer: &str) -> Option<(String, Option<String>)> {
         None
     }
     /// Record `session_id` as retired so subsequent handshakes open a fresh session instead of

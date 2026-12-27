@@ -395,7 +395,7 @@ final class Build20NewTaskBotMenusW5BTests: XCTestCase {
     func testThreadMessagesAndBotVisualRepliesHaveTheirMenu() throws {
         let msgSource = try Self.readSource("Features/Threads/Detail/ThreadMessageComponents.swift")
         XCTAssertFalse(msgSource.contains(".contextMenu"), "A menu on a bubble takes the long press that selects words (Build 32)")
-        XCTAssertTrue(msgSource.contains("MessageMoreMenu(") && msgSource.contains("Select text"), "The actions are in the ellipsis menu")
+        XCTAssertTrue(msgSource.contains("MessageMoreMenu") && msgSource.contains("Select text"), "The actions are in the ellipsis menu")
         let userActions = ThreadMessageContextMenuSpec.actions(
             role: .user,
             text: "Deploy build 20",

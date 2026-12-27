@@ -1036,6 +1036,7 @@ async fn pull_request_unwatch_cancels_queued_and_rejects_inflight_wake() {
         target_boundary: None,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     };
     hold_queue(&host, &tid).await;
     let ack = crate::core::commands::ask(&host, &tid, |tx| Msg::Wake(input(), tx))
@@ -1119,6 +1120,7 @@ async fn pull_request_stop_cancels_a_final_wake_after_watch_ended() {
         target_boundary: None,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     };
     hold_queue(&host, &tid).await;
     let ack = crate::core::commands::ask(&host, &tid, |tx| Msg::Wake(input, tx))
@@ -1244,6 +1246,7 @@ async fn pull_request_watch_skips_archived_and_refuses_done_admission() {
         target_boundary: None,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     };
     assert!(
         crate::core::commands::ask(&host, &tid, |tx| Msg::Wake(input, tx))
@@ -2132,6 +2135,7 @@ async fn computer_use_request_auto_admits_person_runs_on_full_access_bot_thread_
         target_boundary: None,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     };
     let (_, agent_caller) = bot_thread_caller(&host, &codex, "bot-agent", Some(agent_sent)).await;
     assert!(!caller_person_started(&host, &agent_caller).await);

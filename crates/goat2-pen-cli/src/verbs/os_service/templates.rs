@@ -56,8 +56,8 @@ pub(super) fn rust_binary(ch: ChannelTag) -> &'static str {
 pub(in crate::verbs) enum Owner {
     /// It starts this channel's goat2-pen-rust: this implementation installed it.
     Rust,
-    /// It starts anything else (Go's goat2-pen, a hand edit, or a program this build cannot read): never rewritten,
-    /// stopped or removed without the opt-in.
+    /// It starts anything else (Go's goat2-pen, a hand edit, or a program this build cannot read): never stopped or
+    /// removed, and replaced only by an `up` that installs a service.
     Go,
 }
 

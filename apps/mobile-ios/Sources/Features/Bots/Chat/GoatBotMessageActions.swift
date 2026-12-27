@@ -395,8 +395,8 @@ private struct GoatBotMessageActionsModifier<Caption: View>: ViewModifier {
 }
 
 #if canImport(UIKit)
-/// The system share sheet for VoiceOver's Share action (the menu uses ShareLink).
-private struct GoatBotShareSheet: UIViewControllerRepresentable {
+/// The system share sheet for VoiceOver's Share action (the menu uses ShareLink). A thread message without an ellipsis uses it too.
+struct GoatBotShareSheet: UIViewControllerRepresentable {
     let text: String
 
     func makeUIViewController(context: Context) -> UIActivityViewController {

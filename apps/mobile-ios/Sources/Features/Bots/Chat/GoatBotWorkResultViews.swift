@@ -15,25 +15,43 @@ struct GoatBotWorkResultsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if rows.count > 1 {
+            let works = Self.works(rows)
+            if works.count > 1 {
+                let newest = works.compactMap(\.last)
                 let isOpen = viewModel.isWorkGroupOpen(rows)
                 line(
-                    symbol: Self.groupSymbol(rows), tint: hasFailure ? palette.danger.color : palette.foregroundMuted.color,
-                    title: Self.groupTitle(rows, copyLocale), detail: Self.groupDetail(rows, clock: viewModel.clock, copyLocale),
+                    symbol: Self.groupSymbol(newest), tint: hasFailure(newest) ? palette.danger.color : palette.foregroundMuted.color,
+                    title: Self.groupTitle(newest, copyLocale), detail: Self.groupDetail(newest, clock: viewModel.clock, copyLocale),
                     isOpen: isOpen, toggle: { viewModel.toggleWorkGroup(rows) }
                 )
                 if isOpen {
-                    VStack(alignment: .leading, spacing: 0) { ForEach(rows) { result($0) } }
+                    VStack(alignment: .leading, spacing: 0) { ForEach(newest) { row in result(works.first { $0.last?.id == row.id } ?? [row]) } }
                         .padding(.leading, 20)
                 }
-            } else if let row = rows.first {
-                result(row)
+            } else {
+                result(rows)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var hasFailure: Bool { rows.contains { $0.workResult?.outcome == .failed } }
+    private func hasFailure(_ rows: [GoatBotChatRow]) -> Bool { rows.contains { $0.workResult?.outcome == .failed } }
+
+    /// The results of each piece of work, oldest first, in the order the work first shows. One worker can report more than once.
+    static func works(_ rows: [GoatBotChatRow]) -> [[GoatBotChatRow]] {
+        var out: [[GoatBotChatRow]] = [], places: [String: Int] = [:]
+        for row in rows {
+            guard let work = row.workResult else { continue }
+            let key = work.source == .worker ? work.threadID.map { "thread:" + $0 } ?? "title:" + work.title : "routine:" + work.title
+            if let place = places[key] {
+                out[place].append(row)
+            } else {
+                places[key] = out.count
+                out.append([row])
+            }
+        }
+        return out
+    }
 
     static func groupSymbol(_ rows: [GoatBotChatRow]) -> String {
         rows.contains { $0.workResult?.outcome == .failed } ? "exclamationmark.circle" : "checkmark"
@@ -59,9 +77,9 @@ struct GoatBotWorkResultsView: View {
     }
 
     @ViewBuilder
-    private func result(_ row: GoatBotChatRow) -> some View {
-        if let work = row.workResult {
-            let key = Self.disclosureKey(row.id), isOpen = viewModel.isActivityLineOpen(key)
+    private func result(_ rows: [GoatBotChatRow]) -> some View {
+        if let row = rows.last, let work = row.workResult {
+            let isOpen = viewModel.isWorkOpen(rows)
             let actions = GoatBotMessageActionsResolver.actionsForBotMessage(
                 text: work.plainText, isStreaming: false, canQuote: viewModel.canQuoteReply
             )
@@ -69,12 +87,25 @@ struct GoatBotWorkResultsView: View {
                 line(
                     symbol: Self.symbol(work.outcome), tint: work.outcome == .failed ? palette.danger.color : palette.foregroundMuted.color,
                     title: work.title, detail: BotL10n.chatWorkOutcome(work.outcome, copyLocale) + " · " + viewModel.clock.time(row.createdAt),
-                    isOpen: isOpen, toggle: { viewModel.toggleActivityLine(key) }
+                    isOpen: isOpen, toggle: { viewModel.toggleWork(rows) }
                 )
                 .goatBotMessageActions(work.plainText, actions: actions) { action in
                     if action == .quoteReply { viewModel.quoteReply(to: row) }
                 }
-                if isOpen { report(work, row: row) }
+                if isOpen {
+                    report(work, row: row)
+                    ForEach(rows.dropLast().reversed()) { earlier in
+                        if let before = earlier.workResult {
+                            Text(BotL10n.chatWorkEarlier(copyLocale) + " · " + BotL10n.chatWorkOutcome(before.outcome, copyLocale)
+                                + " · " + viewModel.clock.time(earlier.createdAt))
+                                .font(.footnote)
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .padding(.leading, 28)
+                                .padding(.vertical, 4)
+                            report(before, row: earlier, opensWork: false)
+                        }
+                    }
+                }
             }
         }
     }
@@ -118,7 +149,7 @@ struct GoatBotWorkResultsView: View {
     }
 
     @ViewBuilder
-    private func report(_ work: GoatBotWorkResult, row: GoatBotChatRow) -> some View {
+    private func report(_ work: GoatBotWorkResult, row: GoatBotChatRow, opensWork: Bool = true) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if work.report.isEmpty {
                 Text(BotL10n.chatWorkNoReport(copyLocale))
@@ -134,7 +165,9 @@ struct GoatBotWorkResultsView: View {
                     chat: ObjectIdentifier(viewModel)
                 ) { [weak viewModel] _, selected in viewModel?.quoteReply(toRow: row.id, selected: selected) })
             }
-            if work.source == .routine {
+            if !opensWork {
+                EmptyView()
+            } else if work.source == .routine {
                 link(BotL10n.chatWorkOpenRoutines(copyLocale)) { viewModel.navigation.openScheduledTasks() }
             } else if let threadID = work.threadID {
                 link(GoatL10n.string(.threadsOpen, locale: copyLocale)) {
@@ -185,6 +218,14 @@ extension GoatBotFullViewModel {
     /// A group is open under any of its rows, because an older page can put a new row first. It is also open while a report in it
     /// is, so the next result does not close what the person reads.
     func isWorkGroupOpen(_ rows: [GoatBotChatRow]) -> Bool { !openWorkKeys(rows).isEmpty }
+
+    /// A piece of work is open under any of its results, so its next one keeps the report open.
+    func isWorkOpen(_ rows: [GoatBotChatRow]) -> Bool { rows.contains { isActivityLineOpen(GoatBotWorkResultsView.disclosureKey($0.id)) } }
+
+    func toggleWork(_ rows: [GoatBotChatRow]) {
+        let keys = rows.map { GoatBotWorkResultsView.disclosureKey($0.id) }, open = keys.filter(isActivityLineOpen)
+        for key in open.isEmpty ? Array(keys.suffix(1)) : open { toggleActivityLine(key) }
+    }
 
     func toggleWorkGroup(_ rows: [GoatBotChatRow]) {
         let open = openWorkKeys(rows)

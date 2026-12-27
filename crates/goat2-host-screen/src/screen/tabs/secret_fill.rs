@@ -2,6 +2,10 @@
 
 use super::*;
 
+#[path = "secret_fill_frame.rs"]
+mod frame;
+use frame::{FieldFrame, address_refusal, field_frame, frame_origin_mismatch};
+
 pub(super) fn map_secret_error(err: &crate::secrets::SecretRequestError) -> Value {
     use goat2_contracts::SecretRequestFailureReason as R;
     let (code, next_step) = match err.reason {
@@ -102,9 +106,20 @@ pub(super) fn parse_delivery(value: &Value) -> crate::secrets::LoginDelivery {
 }
 
 pub(super) fn delivery_receipt(delivery: crate::secrets::LoginDelivery) -> Value {
+    if delivery == crate::secrets::LoginDelivery::UsernameOnly {
+        return json!({
+            "filled": true,
+            "delivery": "partial",
+            "filledFields": ["username"],
+            "passwordRemaining": true,
+            "nextStep": "Only the username was typed. Go on to the password step, wait until its password field shows, then call tab.fillLogin once more with the same secretRef within 10 minutes.",
+        });
+    }
     let delivery_str = match delivery {
         crate::secrets::LoginDelivery::None => "none",
-        crate::secrets::LoginDelivery::Partial => "partial",
+        crate::secrets::LoginDelivery::Partial | crate::secrets::LoginDelivery::UsernameOnly => {
+            "partial"
+        }
         crate::secrets::LoginDelivery::Complete => "complete",
         crate::secrets::LoginDelivery::Uncertain => "uncertain",
     };
@@ -113,6 +128,23 @@ pub(super) fn delivery_receipt(delivery: crate::secrets::LoginDelivery) -> Value
         "delivery": delivery_str,
     })
 }
+
+/// What a login fill of a username and a password achieved. Only an answer that lists the username
+/// and nothing else proves the password was not typed; any other partial answer spends the ref.
+fn parse_login_delivery(value: &Value) -> crate::secrets::LoginDelivery {
+    let fields = value.get("filledFields").and_then(Value::as_array);
+    let username_only =
+        fields.is_some_and(|fields| matches!(fields.as_slice(), [only] if only == "username"));
+    match parse_delivery(value) {
+        crate::secrets::LoginDelivery::Partial if username_only => {
+            crate::secrets::LoginDelivery::UsernameOnly
+        }
+        other => other,
+    }
+}
+
+/// The page's password field, for the second step of a login when the cell names no field.
+const PASSWORD_FIELD: &str = "input[type=\"password\"]";
 
 pub(super) fn classify_browser_action_outcome(
     method: TabMethod,
@@ -166,6 +198,7 @@ pub(super) async fn handle_secret_fill(
     method: TabMethod,
     args: &Value,
     tab_ref: ScreenTabRef,
+    frames: Option<Value>,
 ) -> (Value, bool) {
     let Some(secret_ref_raw) = args
         .get("secretRef")
@@ -180,7 +213,7 @@ pub(super) async fn handle_secret_fill(
             false,
         );
     };
-    let Ok(target) = parse_target(args) else {
+    let Ok(mut target) = parse_target(args) else {
         return (
             invalid_arg(
                 "Invalid target for secret fill; nothing was sent.",
@@ -189,6 +222,9 @@ pub(super) async fn handle_secret_fill(
             false,
         );
     };
+    // The observed element the cell clicked right before this fill. A fill without a target goes to
+    // the focused field, which the page around a frame of another origin cannot see.
+    let clicked = args.get("clickedRef").and_then(parse_element_ref);
     let Some(secrets) = ctx.secret_requests else {
         return (
             refused(
@@ -219,7 +255,7 @@ pub(super) async fn handle_secret_fill(
         .get("url")
         .and_then(Value::as_str)
         .unwrap_or("");
-    let Some(origin) = crate::secrets::normalize_secret_origin(live_url) else {
+    let Some(page_origin) = crate::secrets::normalize_secret_origin(live_url) else {
         return (
             refused(
                 "origin_required",
@@ -229,21 +265,40 @@ pub(super) async fn handle_secret_fill(
             false,
         );
     };
-    if let crate::secrets::HostAccessDecision::Blocked(signal) =
-        crate::secrets::evaluate_url(live_url, crate::secrets::BlockedActionKind::SecretFill)
-    {
+    let hosts = ctx.browser_policy.browser_policy().blocked_hosts;
+    if let Some(refusal) = address_refusal(live_url, &hosts) {
+        return (refusal, false);
+    }
+    let named = match &target {
+        Some(ScreenTabTarget::Ref { element_ref }) => Some(element_ref),
+        Some(_) => None,
+        None => clicked.as_ref(),
+    };
+    let frame_id = named.and_then(|r| r.frame_id.as_ref()).map(|f| f.as_str());
+    let origin = match field_frame(frames.as_ref(), frame_id) {
+        FieldFrame::Page => page_origin.clone(),
+        FieldFrame::Child { url } => {
+            if let Some(refusal) = address_refusal(&url, &hosts) {
+                return (refusal, false);
+            }
+            if target.is_none() {
+                target = clicked
+                    .clone()
+                    .map(|element_ref| ScreenTabTarget::Ref { element_ref });
+            }
+            crate::secrets::normalize_secret_origin(&url).unwrap_or_default()
+        }
+        FieldFrame::Closed => String::new(),
+    };
+    if origin.is_empty() {
         return (
             refused(
-                crate::secrets::BLOCKED_HOST_CODE,
-                &signal.reason,
-                "Ask the person to sign in or complete this step directly with goat_handoff_create.",
+                "origin_required",
+                "This field is in a frame whose site GOAT cannot confirm or keeps closed to agents, so nothing was filled.",
+                "Ask the person to complete this step directly with goat_handoff_create.",
             ),
             false,
         );
-    }
-    let hosts = ctx.browser_policy.browser_policy().blocked_hosts;
-    if goat2_contracts::blocked_browser_hosts::url_is_blocked(live_url, &hosts) {
-        return (super::blocked_host::blocked(live_url, &hosts), false);
     }
     let Some(origin_url) = ScreenRelayUrl::new(&origin) else {
         return (
@@ -256,6 +311,14 @@ pub(super) async fn handle_secret_fill(
         );
     };
     let secret_ref = crate::secrets::SecretRef::new(secret_ref_raw);
+    let map_secret_error = |err: &crate::secrets::SecretRequestError| {
+        if origin != page_origin
+            && err.reason == goat2_contracts::SecretRequestFailureReason::OriginMismatch
+        {
+            return frame_origin_mismatch(&origin, &page_origin);
+        }
+        map_secret_error(err)
+    };
     let fill_target = crate::secrets::FillTarget {
         secret_ref: &secret_ref,
         thread_id: thread,
@@ -317,16 +380,20 @@ pub(super) async fn handle_secret_fill(
             let refused_before_send: Mutex<Option<(Value, bool)>> = Mutex::new(None);
             let reported: Mutex<Option<crate::secrets::LoginDelivery>> = Mutex::new(None);
             let thread_id = thread.as_str().to_owned();
-            let fill_origin = origin.clone();
+            let fill_origins = [origin.clone(), page_origin.clone()];
             let outcome = secrets
                 .use_login(fill_target, |mut login| {
                     let refused_slot = &refused_before_send;
                     let reported_slot = &reported;
                     async move {
-                        let (Some(username), Some(password)) = (
-                            ScreenRelaySecretValue::new(std::mem::take(&mut login.username)),
-                            ScreenRelaySecretValue::new(std::mem::take(&mut login.password)),
-                        ) else {
+                        // The first step cleared the username: only the password is left to type.
+                        let password_step = login.username.is_empty();
+                        let username =
+                            ScreenRelaySecretValue::new(std::mem::take(&mut login.username));
+                        let password =
+                            ScreenRelaySecretValue::new(std::mem::take(&mut login.password));
+                        let Some(password) = password.filter(|_| password_step || username.is_some())
+                        else {
                             *refused_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((
                                 refused(
                                     "credential_unavailable",
@@ -340,26 +407,59 @@ pub(super) async fn handle_secret_fill(
                         // Record the fill_login attempt only after `use_login` verified a real,
                         // origin-bound saved login ref (so bogus secretRefs cannot bypass the
                         // saved-login handoff guard).
-                        crate::screen::login_handoff_guard::record_fill_login_attempt(
-                            &thread_id,
-                            &fill_origin,
-                        );
-                        let req = ScreenTabRequest::FillLogin {
-                            tab_ref,
-                            target,
-                            origin: origin_url,
-                            username,
-                            password,
+                        for fill_origin in &fill_origins {
+                            crate::screen::login_handoff_guard::record_fill_login_attempt(
+                                &thread_id,
+                                fill_origin,
+                            );
+                        }
+                        let req = match username {
+                            Some(username) => ScreenTabRequest::FillLogin {
+                                tab_ref,
+                                target,
+                                origin: origin_url,
+                                username,
+                                password,
+                            },
+                            None => ScreenTabRequest::FillSecret {
+                                tab_ref,
+                                target: target
+                                    .or_else(|| {
+                                        clicked.map(|element_ref| ScreenTabTarget::Ref {
+                                            element_ref,
+                                        })
+                                    })
+                                    .or_else(|| {
+                                        ScreenRelaySelector::new(PASSWORD_FIELD).map(|selector| {
+                                            ScreenTabTarget::Selector { selector }
+                                        })
+                                    }),
+                                origin: origin_url,
+                                kind: ScreenTabSecretFillKind::Secret,
+                                value: password,
+                            },
                         };
                         match send_and_unwrap(port, thread, req, ctx.deadline, true).await {
                             Ok(ok) => {
-                                let delivery = parse_delivery(&ok.value);
+                                let delivery = if password_step {
+                                    parse_delivery(&ok.value)
+                                } else {
+                                    parse_login_delivery(&ok.value)
+                                };
                                 *reported_slot.lock().unwrap_or_else(|e| e.into_inner()) =
                                     Some(delivery);
                                 Ok(spent_unless_sent_nothing(delivery))
                             }
                             Err((err_body, false)) => {
-                                let delivery = delivery_after_refusal(&err_body);
+                                // A page without its password field yet: a fill of one value looks for
+                                // its field before it types, so the login keeps its second step.
+                                let delivery = if password_step
+                                    && err_body["error"]["code"] == "field_mismatch"
+                                {
+                                    crate::secrets::LoginDelivery::None
+                                } else {
+                                    delivery_after_refusal(&err_body)
+                                };
                                 *refused_slot.lock().unwrap_or_else(|e| e.into_inner()) =
                                     Some((err_body, false));
                                 Ok(delivery)

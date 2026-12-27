@@ -32,7 +32,7 @@ const input = (attrs: Record<string, string>): FakeField => ({ tagName: "INPUT",
 
 describe("the sensitive-field check that runs in pages", () => {
   it("knows the Korean credential labels on every hint attribute and on labels", () => {
-    for (const hint of ["비밀번호", "인증번호", "보안문자", "주민등록번호", "카드번호", "유효기간", "보안카드", "간편비밀번호", "결제비밀번호", "계좌번호"]) {
+    for (const hint of ["비밀번호", "인증번호", "보안문자", "주민등록번호", "카드번호", "유효기간", "보안카드", "간편비밀번호", "결제비밀번호", "계좌번호", "패스코드"]) {
       for (const attribute of ["name", "id", "aria-label", "placeholder", "title"]) {
         expect(sensitive(input({ type: "text", [attribute]: hint })), `${attribute}=${hint}`).toBe(true);
       }
@@ -44,7 +44,7 @@ describe("the sensitive-field check that runs in pages", () => {
   it("agrees with isSensitiveField wherever that finds a secret", () => {
     const fields = [
       { type: "password" }, { type: "text", autocomplete: "one-time-code" }, { type: "text", autocomplete: "section-a cc-exp" },
-      { type: "text", name: "sessionKey" }, { type: "text", id: "csrf" }, { type: "text", placeholder: "暗証番号" }, { type: "text", name: "apiKey" },
+      { type: "text", name: "sessionKey" }, { type: "text", id: "csrf" }, { type: "text", placeholder: "暗証番号" }, { type: "text", name: "apiKey" }, { type: "text", name: "oneTimeCode" }, { type: "text", id: "one_time_code" },
     ];
     for (const field of fields) {
       expect(isSensitiveField(field), JSON.stringify(field)).toBe(true);

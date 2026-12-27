@@ -1,4 +1,7 @@
-//! The Cursor CLI probe, from its human-readable `--version`, `status` and `--list-models` output.
+//! The Cursor CLI probe: `--version`, `status --format json`, and once that confirms a sign-in the
+//! parameterized model catalog of `cursor-agent acp` ([catalog]) next to the account's usage. A CLI
+//! without the JSON status or the catalog is read from its text output (`status`,
+//! `--list-models`). [skills] lists a workspace's skills.
 
 use std::io;
 use std::time::Duration;
@@ -7,11 +10,14 @@ use goat2_contracts::{
     ProviderAuthSource, ProviderProbeResult, ServerProviderAuth, ServerProviderAuthStatus,
     ServerProviderModel, ServerProviderState,
 };
-use goat2_engine_api::ProviderTarget;
+use goat2_engine_api::{ProbeUsageUpdate, ProviderTarget};
 use goat2_engine_sdk::process::{ChildProcess, Launch};
 use tokio::io::AsyncReadExt;
 
 use crate::args::instance_command;
+
+mod catalog;
+pub(crate) mod skills;
 
 /// Extract a version token from output such as `cursor-agent 1.2.3`.
 pub fn parse_version(output: &str) -> Option<String> {
@@ -50,6 +56,48 @@ pub fn parse_status(output: &str) -> (ServerProviderAuthStatus, Option<String>) 
         }
     }
     (ServerProviderAuthStatus::Unknown, None)
+}
+
+/// The answer of `status --format json`, or None when the output is no such answer (a CLI from
+/// before the option). A half sign-in or a failed check is Unknown: neither proves an account.
+fn parse_status_json(output: &str) -> Option<(ServerProviderAuthStatus, Option<String>)> {
+    let json = output.get(output.find('{')?..=output.rfind('}')?)?;
+    let answer: serde_json::Value = serde_json::from_str(json).ok()?;
+    Some(match answer.get("status")?.as_str()? {
+        "authenticated" => {
+            let email = answer
+                .pointer("/userInfo/email")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|email| !email.is_empty())
+                .map(str::to_owned);
+            (ServerProviderAuthStatus::Authenticated, email)
+        }
+        "unauthenticated" => (ServerProviderAuthStatus::Unauthenticated, None),
+        _ => (ServerProviderAuthStatus::Unknown, None),
+    })
+}
+
+/// The first release GOAT supports without a warning.
+const MINIMUM_VERSION: &str = "2026.10.21";
+
+/// What to say about a CLI older than [MINIMUM_VERSION]. Cursor's versions are calendar dates with
+/// an optional build hash (`2026.12.23-045d656`). Any other version says nothing about its age.
+fn upgrade_guidance(version: &str) -> Option<String> {
+    let date = version.split('-').next()?;
+    let digits = |range: std::ops::Range<usize>| {
+        date.get(range)
+            .is_some_and(|part| part.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let calendar =
+        date.len() == 10 && date.starts_with("20") && digits(0..4) && digits(5..7) && digits(8..10);
+    // Dates of one width with leading zeros order as text.
+    (calendar && date < MINIMUM_VERSION).then(|| {
+        format!(
+            "Cursor CLI {date} is older than {MINIMUM_VERSION}. Update it with cursor-agent update or Cursor's installer: {}",
+            crate::INSTALL_DOCS_URL
+        )
+    })
 }
 
 /// Parse `<id> - <label>` rows, ignoring headings and preserving default markers.
@@ -105,7 +153,9 @@ const NOT_INSTALLED: &str = "Cursor CLI (cursor-agent) is not installed. Install
 #[cfg(not(unix))]
 const NOT_INSTALLED: &str = "Cursor CLI (cursor-agent) is not installed. Install it with Cursor's installer: https://cursor.com/cli";
 const STATUS_TIMEOUT: Duration = Duration::from_secs(15);
+/// Both ways to list models together. [CATALOG_TIMEOUT] leaves the text listing a fair share.
 const MODELS_TIMEOUT: Duration = Duration::from_secs(20);
+const CATALOG_TIMEOUT: Duration = Duration::from_secs(10);
 const SIGN_IN_MESSAGE: &str = "Sign in with Cursor or add CURSOR_API_KEY in provider settings.";
 /// What the probe says when the configured program is the unified Grok Build binary.
 pub const GROK_MESSAGE: &str =
@@ -179,6 +229,7 @@ struct Outcome {
     auth: ServerProviderAuth,
     models: Vec<ServerProviderModel>,
     message: Option<String>,
+    usage: ProbeUsageUpdate,
 }
 
 impl Outcome {
@@ -191,6 +242,7 @@ impl Outcome {
             auth: auth(ServerProviderAuthStatus::Unknown),
             models: Vec::new(),
             message: Some(message.into()),
+            usage: ProbeUsageUpdate::Unchanged,
         }
     }
 
@@ -236,9 +288,9 @@ fn scoped(mut launch: Launch, scope: &crate::stored_sign_in::Scope) -> Launch {
     launch
 }
 
-/// Install, version, sign-in state and models of one instance, from the CLI's own commands
-/// (`--version`, `status`, `--list-models`). The shared ACP probe is not used for Cursor: it serves
-/// Grok, fx, Antigravity and registry agents and has no `cursor` driver.
+/// Install, version, sign-in state and models of one instance, from the CLI's own commands. The
+/// shared ACP probe is not used for Cursor: it serves Grok, fx, Antigravity and registry agents and
+/// has no `cursor` driver.
 pub async fn probe(target: &ProviderTarget) -> ProviderProbeResult {
     probe_with(target, None).await
 }
@@ -249,9 +301,23 @@ pub async fn probe_with(
     data_dir: Option<&std::path::Path>,
 ) -> ProviderProbeResult {
     let checked_at = goat2_engine_api::now_rfc3339();
-    probe_outcome(target, data_dir)
+    let usage = std::future::ready(ProbeUsageUpdate::Unchanged.into());
+    probe_outcome(target, data_dir, usage)
         .await
         .into_result(checked_at)
+}
+
+/// [probe_with] and the account's usage, which gets at most `usage_timeout`.
+pub(crate) async fn probe_and_usage(
+    target: &ProviderTarget,
+    data_dir: Option<&std::path::Path>,
+    usage_timeout: Duration,
+) -> (ProviderProbeResult, ProbeUsageUpdate) {
+    let checked_at = goat2_engine_api::now_rfc3339();
+    let usage = crate::usage::read(target, data_dir, &checked_at, usage_timeout);
+    let mut outcome = probe_outcome(target, data_dir, usage).await;
+    let usage = std::mem::replace(&mut outcome.usage, ProbeUsageUpdate::Unchanged);
+    (outcome.into_result(checked_at), usage)
 }
 
 fn version_failure(kind: io::ErrorKind) -> Outcome {
@@ -290,7 +356,50 @@ fn scoped_status(
     }
 }
 
-async fn probe_outcome(target: &ProviderTarget, data_dir: Option<&std::path::Path>) -> Outcome {
+/// The sign-in state, structured where the CLI can. Both commands share one deadline.
+async fn read_status(json: &Launch, text: &Launch) -> (ServerProviderAuthStatus, Option<String>) {
+    let read = async {
+        if let Ok((_, output, _)) = run(json, STATUS_TIMEOUT).await {
+            if let Some(answer) = parse_status_json(&output) {
+                return answer;
+            }
+            // A CLI that ignores the option answers in text already.
+            let answer = parse_status(&output);
+            if answer.0 != ServerProviderAuthStatus::Unknown {
+                return answer;
+            }
+        }
+        match run(text, STATUS_TIMEOUT).await {
+            Ok((_, output, _)) => parse_status(&output),
+            Err(_) => (ServerProviderAuthStatus::Unknown, None),
+        }
+    };
+    tokio::time::timeout(STATUS_TIMEOUT, read)
+        .await
+        .unwrap_or((ServerProviderAuthStatus::Unknown, None))
+}
+
+/// The models of a signed-in instance: the parameterized catalog, else the text listing.
+async fn read_models(acp: &Launch, listing: &Launch) -> Vec<ServerProviderModel> {
+    let deadline = tokio::time::Instant::now() + MODELS_TIMEOUT;
+    let models = catalog::discover(acp, CATALOG_TIMEOUT).await;
+    if !models.is_empty() {
+        return models;
+    }
+    let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+    match run(listing, left).await {
+        Ok((true, text, _)) => parse_models(&text),
+        _ => Vec::new(),
+    }
+}
+
+/// `usage` is read only for an account that is not signed out. A rejected sign-in goes to no command
+/// after `status`, and models are asked for only once the sign-in is confirmed.
+async fn probe_outcome(
+    target: &ProviderTarget,
+    data_dir: Option<&std::path::Path>,
+    usage: impl Future<Output = crate::usage::Reading>,
+) -> Outcome {
     let (target, version) = match crate::selection::select(target).await {
         Ok(selected) => selected,
         Err(crate::selection::Failure::Launch(kind)) => return version_failure(kind),
@@ -320,7 +429,8 @@ async fn probe_outcome(target: &ProviderTarget, data_dir: Option<&std::path::Pat
         .map(str::to_owned);
     let scope = crate::stored_sign_in::Scope::from_env(&target, data_dir);
     let command = |name: &str| instance_command(&target, name).map(|launch| scoped(launch, &scope));
-    let (Ok(status_launch), Ok(models_launch)) = (command("status"), command("--list-models"))
+    let (Ok(status_launch), Ok(models_launch), Ok(mut acp_launch)) =
+        (command("status"), command("--list-models"), command("acp"))
     else {
         return Outcome::failed(
             true,
@@ -328,14 +438,21 @@ async fn probe_outcome(target: &ProviderTarget, data_dir: Option<&std::path::Pat
             "Cursor's private config folder for this instance could not be prepared.",
         );
     };
-    let (status, email) = match run(&status_launch, STATUS_TIMEOUT).await {
-        Ok((_, text, _)) => parse_status(&text),
-        Err(_) => (ServerProviderAuthStatus::Unknown, None),
-    };
+    let json_launch = status_launch.clone().arg("--format").arg("json");
+    // The arguments of a session. No session opens here, so no folder needs trust.
+    let instance_args = target.launch.as_ref().map(|launch| launch.args.as_slice());
+    acp_launch.args = crate::args::acp_args(instance_args.unwrap_or_default(), false)
+        .into_iter()
+        .map(Into::into)
+        .collect();
+    let (status, email) = read_status(&json_launch, &status_launch).await;
     let api_key = scope.api_key.is_some();
     // GOAT's stored sign-in is checked like an API key: cursor-agent gets it as CURSOR_API_KEY.
     let stored = scope.stored.as_ref();
-    let status = scoped_status(status, api_key || stored.is_some());
+    let status = scoped_status(
+        status,
+        api_key || stored.is_some() || scope.auth_token.is_some(),
+    );
     let mut account = auth(status);
     if status == ServerProviderAuthStatus::Unauthenticated {
         account.can_logout = Some(false);
@@ -349,10 +466,11 @@ async fn probe_outcome(target: &ProviderTarget, data_dir: Option<&std::path::Pat
         return Outcome {
             binary_path,
             auth: account,
+            usage: ProbeUsageUpdate::Clear,
             ..Outcome::failed(true, version, message)
         };
     }
-    if status == ServerProviderAuthStatus::Authenticated {
+    let (models, reading) = if status == ServerProviderAuthStatus::Authenticated {
         account.auth_type = Some(if api_key { "api-key" } else { "browser" }.into());
         account.source = Some(if api_key {
             ProviderAuthSource::ByokApiKey
@@ -369,20 +487,23 @@ async fn probe_outcome(target: &ProviderTarget, data_dir: Option<&std::path::Pat
         );
         account.email = stored.and_then(|s| s.email.clone()).or(email);
         account.can_logout = Some(!api_key);
-    }
-    let models = match run(&models_launch, MODELS_TIMEOUT).await {
-        Ok((true, text, _)) => parse_models(&text),
-        _ => Vec::new(),
+        tokio::join!(read_models(&acp_launch, &models_launch), usage)
+    } else {
+        (Vec::new(), usage.await)
     };
-    let (status, message) = if models.is_empty() {
-        (
-            ServerProviderState::Warning,
-            Some("Cursor model discovery returned no models."),
-        )
+    account.plan_tier = reading.plan_tier;
+    let outdated = version.as_deref().and_then(upgrade_guidance);
+    let (status, message) = if outdated.is_some() {
+        (ServerProviderState::Warning, outdated)
     } else if status != ServerProviderAuthStatus::Authenticated {
         (
             ServerProviderState::Warning,
-            Some("Cursor sign-in state is unknown."),
+            Some("Cursor sign-in state is unknown.".to_owned()),
+        )
+    } else if models.is_empty() {
+        (
+            ServerProviderState::Warning,
+            Some("Cursor model discovery returned no models.".to_owned()),
         )
     } else {
         (ServerProviderState::Ready, None)
@@ -394,7 +515,8 @@ async fn probe_outcome(target: &ProviderTarget, data_dir: Option<&std::path::Pat
         status,
         auth: account,
         models,
-        message: message.map(str::to_owned),
+        message,
+        usage: reading.usage,
     }
 }
 
@@ -469,3 +591,7 @@ mod tests {
         assert_eq!(models[1].slug, "gpt-5");
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "probe/live_tests.rs"]
+mod live_tests;

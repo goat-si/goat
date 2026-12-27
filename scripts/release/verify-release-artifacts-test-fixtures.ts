@@ -225,7 +225,7 @@ export function createMockVerifyRunner(
       return { exitCode: 0, stdout: `${lines.join("\n")}\n`, stderr: "" };
     }
     if (program.endsWith("/node/bin/node") && args[0] === "--version") {
-      return { exitCode: 0, stdout: "v26.12.1\n", stderr: "" };
+      return { exitCode: 0, stdout: "goat2-screen-cell 1.0.0\n", stderr: "" };
     }
     if (program.endsWith("/hc") && args[0] === "--version") {
       return { exitCode: 0, stdout: "herdr-core 0.1.23\n", stderr: "" };

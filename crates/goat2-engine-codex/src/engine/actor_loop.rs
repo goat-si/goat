@@ -28,6 +28,12 @@ impl Actor {
             }
             let deadline = self.next_deadline();
             tokio::select! {
+                Ok(()) = self.force_stop.changed() => {
+                    self.exit("stopped by GOAT", false).await;
+                }
+                Some(answer) = self.settings_answers_rx.recv() => {
+                    self.on_settings_answer(answer);
+                }
                 command = self.commands.recv() => match command {
                     Some(command) => self.on_command(command).await,
                     None => self.exit("the GOAT session was dropped", true).await,
@@ -43,6 +49,7 @@ impl Actor {
             // SB-04: first ask for background terminals on the quiet edge, so the busy flag the
             // host reads never shows a quiet gap while one may run.
             self.poll_terminals();
+            self.tell_waiting_notices();
             if self.idle_deadline.is_none() {
                 self.arm_idle();
             }
@@ -54,13 +61,21 @@ impl Actor {
     /// diagnostic the reason names has Codex's last lines (owner decision: the reason itself is
     /// fixed text).
     pub(super) async fn exit_after_close(&mut self) {
+        // It takes no further turn, though its last output is still being read.
+        self.ended.store(true, std::sync::atomic::Ordering::Release);
         let mut reason = "Codex exited unexpectedly (status unknown)".to_string();
-        if let Some(mut child) = self.child.take() {
+        if self.force_stop.borrow().is_none()
+            && let Some(mut child) = self.take_child().await
+        {
             self.conn.close_input();
-            let summary = child.terminate_group().await;
+            let summary = self.end_child(&mut child, false).await;
+            let redact = self
+                .redact
+                .clone()
+                .with_extra_secrets(self.answered_secrets.all());
             let details = diagnostic_ref(
                 &self.options,
-                &self.redact,
+                &redact,
                 self.spec_thread.as_str(),
                 "exit",
                 &child.stderr_tail(),
@@ -156,7 +171,10 @@ impl Actor {
         if !self.turn_aliases.is_empty() {
             retarget_turn(&mut event, &|turn| self.host_turn_of(turn));
         }
-        let _ = self.events.send(redact_event(&self.redact, event));
+        let event = redact_event(&self.redact, event);
+        for event in self.answered_secrets.hide(event) {
+            let _ = self.events.send(event);
+        }
     }
 
     /// TurnStarted for the turn GOAT started, once: when Codex reports it running (its
@@ -264,11 +282,9 @@ impl Actor {
                 inputs,
                 reply,
             } => self.steer(turn_id, inputs, reply),
-            Command::SetConfig { settings, reply } => {
-                self.configured_settings = Some(ActiveTurnSettings::from_selection(
-                    &settings.model_selection,
-                ));
-                let _ = reply.send(Ok(()));
+            Command::SetConfig { settings, reply } => self.set_config(settings, reply).await,
+            Command::StopSubagent { subagent_id, reply } => {
+                let _ = reply.send(self.stop_subagent(&subagent_id));
             }
             Command::Interrupt { turn_id, reply } => {
                 let _ = reply.send(self.interrupt(&turn_id));
@@ -299,7 +315,8 @@ impl Actor {
             }
             Command::ReadSubagentDetail { item_id, reply } => {
                 let detail = self.subagents.detail_for_item(&item_id, &|text| {
-                    self.output_redaction.scrub_output_text(text)
+                    let text = self.output_redaction.scrub_output_text(text);
+                    self.answered_secrets.hide_in_text(text)
                 });
                 let _ = reply.send(detail);
             }
@@ -337,6 +354,9 @@ impl Actor {
             }
             Command::ReadSubagentDetail { reply, .. } => {
                 let _ = reply.send(None);
+            }
+            Command::StopSubagent { reply, .. } => {
+                let _ = reply.send(false);
             }
             Command::Shutdown { reply } => {
                 let _ = reply.send(());

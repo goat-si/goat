@@ -27,6 +27,7 @@ export function createAgentScopeKeeper(deps: {
   readonly tabOf: (runtimeTabId: string) => ScopedTab | undefined;
   readonly tabIds: () => Iterable<string>;
   readonly egress?: AgentEgressOptions | undefined;
+  readonly maskUrl?: (runtimeTabId: string, url: string) => string | null;
 }) {
   const emulation = createAgentEmulationKeeper(deps);
   const routes = createAgentRouteKeeper(deps);
@@ -41,9 +42,11 @@ export function createAgentScopeKeeper(deps: {
       routes.afterState(runtimeTabId, tab);
       emulation.afterState(runtimeTabId, tab);
     },
-    /** The port of a thread went away: let every held request of its tabs go. */
+    /** The port of a thread went away: let every held request of its tabs go, and give their pages back as they were. */
     disposeThread(threadKey: string): void {
-      routes.clearAll([...deps.tabIds()].filter((id) => deps.tabOf(id)?.threadKey === threadKey));
+      const ids = [...deps.tabIds()].filter((id) => deps.tabOf(id)?.threadKey === threadKey);
+      routes.clearAll(ids);
+      for (const id of ids) void emulation.requestClear(id);
     },
   };
 }

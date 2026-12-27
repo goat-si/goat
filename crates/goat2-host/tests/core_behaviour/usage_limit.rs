@@ -823,6 +823,7 @@ async fn multi_input_usage_limit_replays_in_one_run_and_recovers_from_partial_cr
                     starts_run: false,
                     model_override: None,
                     quoted_message: None,
+                    trigger: None,
                 }),
                 LogEvent::InputAccepted(InputAccepted {
                     created_by: None,
@@ -841,6 +842,7 @@ async fn multi_input_usage_limit_replays_in_one_run_and_recovers_from_partial_cr
                     starts_run: false,
                     model_override: None,
                     quoted_message: None,
+                    trigger: None,
                 }),
             ],
         )

@@ -346,3 +346,25 @@ impl Drop for RecordGuard {
         }
     }
 }
+
+/// Withdraws a control request that has no answer yet when its caller no longer waits.
+pub(super) struct WithdrawnControl<'a> {
+    pub(super) inner: &'a Inner,
+    pub(super) id: &'a str,
+    /// Claude was sent the request.
+    pub(super) sent: bool,
+}
+
+impl Drop for WithdrawnControl<'_> {
+    fn drop(&mut self) {
+        let waiting = self
+            .inner
+            .controls
+            .lock()
+            .is_ok_and(|mut controls| controls.remove(self.id).is_some());
+        if waiting && self.sent {
+            self.inner
+                .write(&json!({"type": "control_cancel_request", "request_id": self.id}));
+        }
+    }
+}

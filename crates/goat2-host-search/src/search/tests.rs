@@ -393,6 +393,7 @@ pub(super) fn input(id: &str, text: &str) -> LogEvent {
         starts_run: false,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     })
 }
 

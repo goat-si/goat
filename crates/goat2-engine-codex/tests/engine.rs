@@ -4811,6 +4811,82 @@ async fn a_subagent_outliving_its_turn_ends_in_that_turn_and_never_blocks_the_ne
 }
 
 #[tokio::test]
+async fn one_subagent_is_stopped_and_its_parent_turn_goes_on() {
+    let t = load("codex-0.167.0/basic.json");
+    let (thread, turn) = (recorded_thread(&t), recorded_turn(&t));
+    let mut entries = entries_until(&t, |e| method_of(e) == Some("turn/started"));
+    let receivers = ["child-1", "child-2"];
+    entries.push(item_event(
+        "item/started",
+        &thread,
+        &turn,
+        spawn_call("spawn-1", "inProgress", &thread, &[], json!({})),
+    ));
+    entries.push(child_turn_started("child-1", "ct-1"));
+    entries.push(child_turn_started("child-2", "ct-2"));
+    entries.push(item_event(
+        "item/completed",
+        &thread,
+        &turn,
+        spawn_call("spawn-1", "completed", &thread, &receivers, json!({})),
+    ));
+    entries.push(Entry::ExpectOutbound {
+        label: None,
+        frame: json!({"id": 900, "method": "turn/interrupt", "params": {"threadId": "child-1", "turnId": "ct-1"}}),
+        wildcards: vec!["/id".into()],
+    });
+    entries.push(emit(json!({"id": 900, "result": {}})));
+    entries.push(turn_completed("child-1", "ct-1", "interrupted"));
+    entries.push(turn_completed("child-2", "ct-2", "completed"));
+    entries.push(turn_completed(&thread, &turn, "completed"));
+    let t = synthetic("subagent-stop-one", entries);
+    let mut h = start(&t, RuntimeMode::ApprovalRequired, None, |_| {}).await;
+    accepted(
+        h.session
+            .start_turn(
+                input("goat-input-1", "Reply with exactly: GOAT2-OK"),
+                &settings(RuntimeMode::ApprovalRequired),
+            )
+            .await,
+    );
+    until(&mut h, |e| matches!(e, EngineEvent::ItemStarted { item, .. } if item.id.as_str() == "spawn-1:child-2")).await;
+    let not_working = |answer| matches!(answer, Err(goat2_engine_api::EngineError::Unavailable(_)));
+    assert!(not_working(h.session.stop_subagent("child-9").await));
+    h.session.stop_subagent("child-1").await.unwrap();
+    let events = until(&mut h, is_finished).await;
+    let reported = |id: &str| {
+        let mut ends = events.iter().filter_map(|event| match event {
+            EngineEvent::SubagentUpdate {
+                subagent_id,
+                status,
+                ..
+            } if subagent_id == id && *status != TurnItemStatus::Running => Some(status.clone()),
+            _ => None,
+        });
+        ends.next_back()
+    };
+    assert_eq!(
+        reported("child-1"),
+        Some(TurnItemStatus::Interrupted),
+        "{events:#?}"
+    );
+    assert_eq!(
+        reported("child-2"),
+        Some(TurnItemStatus::Completed),
+        "{events:#?}"
+    );
+    assert!(matches!(
+        events.last(),
+        Some(EngineEvent::TurnFinished {
+            outcome: TurnOutcome::Done,
+            ..
+        })
+    ));
+    assert!(not_working(h.session.stop_subagent("child-1").await));
+    finish(h).await;
+}
+
+#[tokio::test]
 async fn stopping_a_turn_stops_its_subagents_and_their_late_turns() {
     // v1 Stop (codexSubagents.ts, #1636 #1643): the turn's running child turns are interrupted
     // with it, a child that ran no turn yet ends interrupted with the turn, and a child turn
@@ -9548,3 +9624,6 @@ exit 1
     assert_eq!(handle.engine_ref.id, recorded_thread(&transcript));
     finish(handle).await;
 }
+
+#[path = "engine/session_fidelity.rs"]
+mod session_fidelity;

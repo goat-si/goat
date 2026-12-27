@@ -130,3 +130,78 @@ fn tiles_share_one_pixel_allowance() {
     assert!(sheet(2, 64_000_000).is_some());
     assert!(sheet(3, 64_000_000).is_none());
 }
+
+/// The band above one picture, with its label.
+fn label_band(label: &str, width: u32) -> RgbImage {
+    let picture = DynamicImage::ImageRgb8(RgbImage::from_pixel(width, 40, Rgb([90, 90, 90])));
+    let layout = Layout {
+        columns: 1,
+        tile_width: width,
+        max_width: width + 2 * GAP,
+    };
+    let (sheet, spots) = render(&[(label.to_owned(), picture)], layout);
+    imageops::crop_imm(
+        &sheet,
+        0,
+        spots[0].y - LABEL_BAND,
+        sheet.width(),
+        LABEL_BAND,
+    )
+    .to_image()
+}
+
+#[test]
+fn korean_labels_are_drawn_as_syllables() {
+    let words = [
+        "로그인",
+        "로그아웃",
+        "결제",
+        "설정",
+        "홈",
+        "값",
+        "뷁",
+        "ㅋㅋ",
+        "한글 화면 2",
+    ];
+    let drawn: Vec<RgbImage> = words.iter().map(|word| label_band(word, 300)).collect();
+    for (at, (word, band)) in words.iter().zip(&drawn).enumerate() {
+        assert!(
+            !drawn[..at].contains(band),
+            "{word} looks like another word"
+        );
+        // A character that cannot be drawn is a filled box of 6 by 10.
+        let boxed = (0..band.width() - 6).any(|x| {
+            (0..band.height() - 10)
+                .any(|y| (0..60).all(|n| *band.get_pixel(x + n % 6, y + n / 6) == INK))
+        });
+        assert!(!boxed, "{word} has a box");
+    }
+    let spelled = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}";
+    assert_eq!(label_band(spelled, 300), label_band("한글", 300));
+}
+
+#[test]
+fn every_syllable_has_its_own_picture_and_fits_the_band() {
+    let mut seen = std::collections::HashMap::new();
+    for ch in ('가'..='힣').chain('ㄱ'..='ㅣ') {
+        let ink = hangul::coverage(ch).expect("a glyph");
+        assert_eq!(ink.len(), (hangul::SIZE * hangul::SIZE) as usize);
+        let bits: Vec<u8> = ink.iter().map(|part| (part * 255.0) as u8).collect();
+        assert!(ink.iter().sum::<f32>() > 8.0, "{ch}");
+        if let Some(other) = seen.insert(bits, ch) {
+            panic!("{ch} looks like {other}");
+        }
+    }
+    const { assert!(hangul::SIZE < LABEL_BAND) };
+}
+
+#[test]
+fn a_long_korean_label_stays_above_its_own_picture() {
+    let band = label_band(&"화면".repeat(40), 100);
+    for (x, _, pixel) in band.enumerate_pixels() {
+        assert!(
+            *pixel == PAPER || (GAP..GAP + 100).contains(&x),
+            "ink at {x}"
+        );
+    }
+}

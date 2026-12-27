@@ -23,6 +23,7 @@ pub mod settings_suite;
 pub mod terminal;
 pub mod thread_groups;
 pub mod usage_queue;
+pub mod workflows;
 
 use crate::contracts::CoreContractError;
 use serde::{Deserialize, Serialize};

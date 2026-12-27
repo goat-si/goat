@@ -100,7 +100,8 @@ pub(super) async fn connection(
     // binary frames close with 1003 until a matching grant exists.
     let mut transport = super::transport_negotiation::ConnTransport::new_with(
         app.options.schema_binary,
-        app.options.client_ws_zstd,
+        // On loopback there is no wire to save: compressing only costs this host and the window's UI thread.
+        app.options.client_ws_zstd && !local_window,
     )
     .with_adaptive_window(app.options.terminal_adaptive_window);
     // What a phone has not confirmed reading; at its limit the writer arms below wait (flow_marks.rs).

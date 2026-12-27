@@ -33,6 +33,11 @@ pub(super) trait OverlayOps {
     fn link_state(&self, path: &Path) -> Result<LinkState, HomeLayoutError>;
     fn remove_link(&self, link: &Path, state: &LinkState) -> io::Result<()>;
     fn paths_match(&self, a: &Path, b: &Path) -> bool;
+    /// Whether a symbolic link opens as what its target now is. Windows makes a link for a folder or
+    /// for a file, and one of the wrong kind does not open.
+    fn opens_as(&self, _state: &LinkState, _folder: bool) -> bool {
+        true
+    }
 }
 
 /// Strategy used when running [super::materialize_overlay_simulated] to simulate Windows privilege
@@ -122,6 +127,17 @@ pub(super) fn is_hard_link_fallback_error(err: &io::Error) -> bool {
     kind_match || os_match
 }
 
+/// Windows allows neither a symbolic link (ERROR_PRIVILEGE_NOT_HELD) nor a junction, or the drive's
+/// format has no links (ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED).
+pub(super) fn is_link_refused_error(err: &io::Error) -> bool {
+    cfg!(windows) && matches!(err.raw_os_error(), Some(1 | 50 | 1314))
+}
+
+/// Another program has the file open (ERROR_SHARING_VIOLATION).
+pub(super) fn is_in_use_error(err: &io::Error) -> bool {
+    cfg!(windows) && err.raw_os_error() == Some(32)
+}
+
 pub(super) fn is_directory_symlink_meta(meta: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -204,9 +220,12 @@ impl OverlayOps for WindowsOps {
     }
 
     fn create_dir_link(&self, target: &Path, link: &Path) -> io::Result<()> {
-        let plain = goat2_engine_api::verbatim::plain_path(target);
-        goat2_engine_api::windows_junction::point(link, plain.as_ref())
-            .or_else(|_| std::os::windows::fs::symlink_dir(target, link))
+        match std::os::windows::fs::symlink_dir(target, link) {
+            Err(refused) if is_symlink_fallback_error(&refused) => {
+                create_junction(target, link, refused)
+            }
+            made => made,
+        }
     }
 
     fn create_file_symlink(&self, target: &Path, link: &Path) -> io::Result<()> {
@@ -234,6 +253,31 @@ impl OverlayOps for WindowsOps {
     fn paths_match(&self, a: &Path, b: &Path) -> bool {
         windows_paths_match(a, b)
     }
+
+    fn opens_as(&self, state: &LinkState, folder: bool) -> bool {
+        !matches!(state, LinkState::Symlink { is_dir, .. } if *is_dir != folder)
+    }
+}
+
+/// A junction needs no privilege, but it opens only when its target is on a local drive. One to a
+/// network folder is not made, and one that leads nowhere is taken back. Where a junction cannot
+/// help, the answer is why the symbolic link was `refused`.
+#[cfg(windows)]
+pub(super) fn create_junction(target: &Path, link: &Path, refused: io::Error) -> io::Result<()> {
+    let plain = goat2_engine_api::verbatim::plain_path(target);
+    match goat2_engine_api::windows_junction::point(link, plain.as_ref()) {
+        Ok(()) => {}
+        // The system's own reason (no access, disk full) says more than the missing privilege.
+        Err(err) if err.raw_os_error().is_some() && !is_link_refused_error(&err) => {
+            return Err(err);
+        }
+        Err(_) => return Err(refused),
+    }
+    if target.is_dir() && !link.is_dir() {
+        goat2_engine_api::windows_junction::remove(link)?;
+        return Err(refused);
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -281,7 +325,7 @@ impl OverlayOps for SimulatedFallbackOps {
         }
         #[cfg(windows)]
         {
-            WindowsOps.create_dir_link(target, link)
+            create_junction(target, link, io::Error::from_raw_os_error(1314))
         }
         #[cfg(not(any(unix, windows)))]
         {
@@ -348,5 +392,10 @@ impl OverlayOps for SimulatedFallbackOps {
 
     fn paths_match(&self, a: &Path, b: &Path) -> bool {
         paths_equal_platform(a, b)
+    }
+
+    #[cfg(windows)]
+    fn opens_as(&self, state: &LinkState, folder: bool) -> bool {
+        WindowsOps.opens_as(state, folder)
     }
 }

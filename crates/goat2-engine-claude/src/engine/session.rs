@@ -1,5 +1,6 @@
 //! `ClaudeSession` turn start and its `EngineSession` implementation.
 
+use super::flag_settings::FlagSettingsError;
 use super::*;
 
 impl ClaudeSession {
@@ -160,6 +161,9 @@ impl EngineSession for ClaudeSession {
         &self,
         item_id: &str,
     ) -> Result<Option<goat2_engine_api::SubagentDetail>, EngineError> {
+        if let Some(detail) = self.inner.read_workflow_detail(item_id).await {
+            return Ok(Some(detail));
+        }
         let trace = {
             let Ok(state) = self.inner.state.lock() else {
                 return Ok(None);
@@ -436,6 +440,7 @@ impl EngineSession for ClaudeSession {
 
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
         let inner = Arc::clone(&self.inner);
+        inner.stop_asked.notify_waiters();
         let _gate = inner.stop_gate.lock().await;
         // The stop intent and its pending request are set together, so a result read meanwhile
         // is either before both (a normal result) or after both (held for the answer).
@@ -520,12 +525,14 @@ impl EngineSession for ClaudeSession {
 
     async fn answer_request(&self, key: &str, answer: RequestAnswer) -> Result<(), EngineError> {
         let inner = &self.inner;
+        // Taken in one step: a replacement closes the requests under the same lock, so this is the
+        // input of the process that asked.
         let pending = inner
             .state
             .lock()
             .ok()
-            .and_then(|mut state| state.pending.remove(key));
-        let Some(pending) = pending else {
+            .and_then(|mut state| Some((state.take_pending(key)?, inner.input())));
+        let Some((pending, input)) = pending else {
             return Err(EngineError::Unavailable(format!(
                 "Claude request {key} is no longer open"
             )));
@@ -583,10 +590,7 @@ impl EngineSession for ClaudeSession {
                 encode_ui_request_answer(&kind, &answer)
             }
         };
-        match inner
-            .deliver(&protocol::control_success(key, response))
-            .await
-        {
+        match Inner::deliver_to(input, &protocol::control_success(key, response), None).await {
             Delivery::Written => Ok(()),
             Delivery::NotRunning => Err(EngineError::Transport("Claude is not running".into())),
             // Not reached (an answer has no gate); a refusal wrote nothing.
@@ -602,6 +606,10 @@ impl EngineSession for ClaudeSession {
         // One configuration change at a time, never beside a turn start's settings or reopen, so
         // each change acts on the mode the previous one left.
         let _gate = inner.stop_gate.lock().await;
+        inner
+            .restate_controls()
+            .await
+            .map_err(EngineError::Transport)?;
         let mut model = CompiledModel::compile(&settings.model_selection);
         apply_instance_model_route(&inner.model_routes, &inner.provider_instance_id, &mut model);
         let (current_model, current_mode, pinned) = {
@@ -615,15 +623,19 @@ impl EngineSession for ClaudeSession {
                 state.pinned_mode,
             )
         };
-        // Effort, thinking and fast mode are launch settings; a live process cannot take them.
-        if model.effort != current_model.effort
-            || model.settings != current_model.settings
-            || inner.thinking_limits_differ(&current_model, &model)
-        {
-            return Err(EngineError::Unsupported(
+        // Thinking is a launch setting, and so are effort, fast mode and ultracode on a CLI without
+        // `apply_flag_settings`.
+        let new_process = || {
+            EngineError::Unsupported(
                 "changing effort, thinking or fast mode needs a new Claude process".into(),
-            ));
+            )
+        };
+        if inner.thinking_limits_differ(&current_model, &model) {
+            return Err(new_process());
         }
+        let flags = inner
+            .live_flag_change(&current_model, &model)
+            .ok_or_else(new_process)?;
         let mode = if inner.bot_api_confined {
             PermissionMode::Default
         } else if settings.interaction_mode == goat2_contracts::ProviderInteractionMode::Plan {
@@ -647,67 +659,44 @@ impl EngineSession for ClaudeSession {
                 "switching to or from full access needs a new Claude process".into(),
             ));
         }
-        let model_changed =
-            model.api_model_id != current_model.api_model_id && !model.api_model_id.is_empty();
-        if model_changed
-            && let Err(error) = inner
-                .control(
-                    json!({"subtype": "set_model", "model": model.api_model_id}),
-                    inner.options.control_timeout,
-                )
-                .await
-        {
-            inner.abandon_if_unconfirmed(&error).await;
-            return Err(EngineError::Transport(error));
-        }
-        if model_changed && let Ok(mut state) = inner.state.lock() {
-            state.model.api_model_id = model.api_model_id.clone();
-            state.model.mandatory_thinking = model.mandatory_thinking;
-        }
-        if mode != current_mode {
-            let changed = inner
-                .control(
-                    json!({"subtype": "set_permission_mode", "mode": mode.as_str()}),
-                    inner.options.control_timeout,
-                )
-                .await;
-            if let Err(error) = changed {
-                if error.starts_with("Control request timeout") {
+        // First, because a refusal of it leaves everything as it was.
+        if !flags.is_empty() {
+            match inner.apply_flag_settings(flags).await {
+                Ok(()) => inner.note_applied_flags(&model),
+                Err(FlagSettingsError::Unsupported(_)) => return Err(new_process()),
+                Err(FlagSettingsError::NotApplied(error)) => {
                     inner.abandon_if_unconfirmed(&error).await;
                     return Err(EngineError::Transport(error));
                 }
-                if !model_changed {
-                    return Err(EngineError::Transport(error));
-                }
-                // The change failed halfway: set the model back so the session is as it was.
-                // The stored model always names the one Claude runs.
-                let restored = inner
-                    .control(
-                        json!({"subtype": "set_model", "model": current_model.api_model_id}),
-                        inner.options.control_timeout,
-                    )
-                    .await;
-                if let Err(rollback_error) = &restored {
-                    inner.abandon_if_unconfirmed(rollback_error).await;
-                }
-                return Err(EngineError::Transport(match restored {
-                    Ok(_) => {
-                        if let Ok(mut state) = inner.state.lock() {
-                            state.model.api_model_id = current_model.api_model_id.clone();
-                        }
-                        format!("{error}; the model was set back")
-                    }
-                    Err(_) => format!(
-                        "{error}; the model stays {} (setting it back failed)",
-                        model.api_model_id
-                    ),
-                }));
-            }
-            if let Ok(mut state) = inner.state.lock() {
-                state.permission_mode = mode;
             }
         }
-        Ok(())
+        let changed = inner
+            .set_live_model_and_mode(&current_model, &model, current_mode, mode)
+            .await;
+        if changed.is_err()
+            && let Some(back) = inner.live_flag_change(&model, &current_model)
+            && !back.is_empty()
+            && inner.apply_flag_settings(back).await.is_ok()
+        {
+            inner.note_applied_flags(&current_model);
+        }
+        changed
+    }
+
+    async fn stop_subagent(&self, target_id: &str) -> Result<(), EngineError> {
+        self.stop_task(target_id).await.map(drop)
+    }
+
+    async fn read_task_output(&self, task_id: &str) -> Result<Option<String>, EngineError> {
+        /// More than Claude keeps, so only a broken CLI reaches it.
+        const MAX_OUTPUT_CHARS: usize = 32 * 1024;
+        match self.get_task_output(task_id).await {
+            Ok(answer) if answer.output.trim().is_empty() => Ok(None),
+            Ok(answer) => Ok(Some(items::truncate(&answer.output, MAX_OUTPUT_CHARS))),
+            // Claude keeps no output for this kind of task.
+            Err(EngineError::Unsupported(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// Every GOAT-started turn with a run is announced once with `TurnStarted` before its events.

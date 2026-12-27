@@ -218,6 +218,7 @@ impl SubagentTracker {
             status: subagent.status.clone(),
             title: subagent.title.clone(),
             progress,
+            detail: None,
         });
         if is_terminal(subagent.status.clone()) {
             if subagent.written != Some(subagent.status.clone()) && !subagent.quiet {
@@ -250,6 +251,7 @@ impl SubagentTracker {
             status: subagent.status.clone(),
             title: subagent.title.clone(),
             progress: Some(progress),
+            detail: None,
         });
         self.emit_live(index, turn, out);
     }
@@ -306,6 +308,7 @@ impl SubagentTracker {
                 prompt: subagent.prompt.clone(),
                 progress,
                 result: subagent.result.clone(),
+                workflow: None,
             },
         }
     }
@@ -579,6 +582,39 @@ impl SubagentTracker {
         self.apply(flavor, update, turn, out);
     }
 
+    /// A child session of an agent whose child sessions are its subagents
+    /// ([AcpFlavor::child_sessions_are_subagents]): the first frame that names its task or its title opens
+    /// its row. A later message to it is no new subagent.
+    #[allow(clippy::too_many_arguments)] // reason: what the frame says, beside the tracker's usual three
+    fn open_child(
+        &mut self,
+        flavor: &dyn AcpFlavor,
+        child: String,
+        id: String,
+        prompt: &str,
+        title: Option<String>,
+        turn: &mut Option<TurnRef<'_>>,
+        out: &mut Vec<EngineEvent>,
+    ) {
+        if !flavor.child_sessions_are_subagents() {
+            return;
+        }
+        let known = self.by_child(&child).map(|index| &self.subagents[index]);
+        if known.is_some_and(|known| !known.prompt.is_empty()) {
+            return;
+        }
+        let update = SubagentUpdate {
+            native_task_id: known.map_or(id, |known| known.native_task_id.clone()),
+            child_session_id: Some(child),
+            prompt: prompt.to_owned(),
+            title,
+            model: None,
+            status: TurnItemStatus::Running,
+            result: None,
+        };
+        self.apply(flavor, update, turn, out);
+    }
+
     /// v1 `extractSubagentSessionEvent` results (`followNativeChild` :2342-2369).
     pub fn session_event(
         &mut self,
@@ -601,6 +637,20 @@ impl SubagentTracker {
                 result,
                 ..
             } => {
+                if let Some(title) = title.clone()
+                    && self.by_child(&child_session_id).is_none()
+                {
+                    let id = child_session_id.clone();
+                    self.open_child(
+                        flavor,
+                        child_session_id.clone(),
+                        id,
+                        "",
+                        Some(title),
+                        turn,
+                        out,
+                    );
+                }
                 if let Some(new_title) = title
                     && let Some(index) = self.by_child(&child_session_id)
                     && self.subagents[index].title.as_deref() != Some(new_title.as_str())
@@ -617,6 +667,7 @@ impl SubagentTracker {
             SubagentSessionEvent::Delegation {
                 child_session_id,
                 delegation_id,
+                prompt,
                 ..
             } => {
                 let owner = self
@@ -634,6 +685,17 @@ impl SubagentTracker {
                         }
                     }
                     Some(_) => {}
+                    None if flavor.child_sessions_are_subagents() => {
+                        self.open_child(
+                            flavor,
+                            child_session_id,
+                            delegation_id,
+                            &prompt,
+                            None,
+                            turn,
+                            out,
+                        );
+                    }
                     None => {
                         if self.delegations.len() < MAX_PENDING_CHILDREN {
                             self.delegations.insert(delegation_id, child_session_id);

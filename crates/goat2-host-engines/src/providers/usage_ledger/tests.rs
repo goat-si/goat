@@ -3294,3 +3294,38 @@ fn a_shared_folder_gets_a_rollback_journal() {
         },
     );
 }
+
+/// A second Codex account's sessions live in its private home, which can link its sessions folder
+/// to the shared one: that folder is scanned once.
+#[test]
+fn codex_dirs_include_private_homes_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let data = dir.path().join("data");
+    let homes = data.join("provider-homes");
+    let shared = home.join(".codex/sessions");
+    for folder in [
+        shared.clone(),
+        homes.join("codex_2/sessions"),
+        homes.join("codex_2/archived_sessions"),
+        homes.join("codex_3"),
+        homes.join("empty"),
+    ] {
+        fs::create_dir_all(folder).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&shared, homes.join("codex_3/sessions")).unwrap();
+        std::os::unix::fs::symlink(homes.join("codex_2"), homes.join("linked")).unwrap();
+    }
+    let dirs = UsageLedgerConfig::new(&home, Some(data)).effective_codex_dirs();
+    assert_eq!(
+        dirs,
+        [
+            shared,
+            home.join(".codex/archived_sessions"),
+            homes.join("codex_2/sessions"),
+            homes.join("codex_2/archived_sessions"),
+        ]
+    );
+}

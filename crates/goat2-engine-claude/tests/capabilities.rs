@@ -6,8 +6,15 @@ use goat2_engine_api::EngineFactory;
 use goat2_engine_claude::{ClaudeEngineFactory, claude_capabilities};
 use serde_json::Value;
 
+/// v1's flags with GOAT 2's one difference: v1 denied what a background agent asked for between
+/// turns, and GOAT 2 opens it as a session request.
 fn v1() -> Value {
-    serde_json::from_str(include_str!("fixtures/v1-claude-capabilities.json")).unwrap()
+    let mut flags: Value =
+        serde_json::from_str(include_str!("fixtures/v1-claude-capabilities.json")).unwrap();
+    let background = &mut flags["approvals"]["approvalsCanOriginateFromSubagents"];
+    assert_eq!(*background, false, "the fixture records v1 itself");
+    *background = true.into();
+    flags
 }
 
 #[test]

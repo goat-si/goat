@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import type { PullRequestLabelCandidateList, PullRequestReviewerCandidate } from "@goat2/contracts-rs";
 import { webT } from "../i18n/index.ts";
 import "../i18n/groups/prDetail.ts";
-import { newId } from "../host/client.ts";
+import { newId } from "@goat2/client";
 import { raise } from "../lib/raise.ts";
 import type { ForgePort } from "./forgePort.ts";
 import type { PrActionScope } from "./forgePrActionsPort.ts";

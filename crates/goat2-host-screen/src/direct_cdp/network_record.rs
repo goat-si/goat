@@ -12,12 +12,18 @@ use serde_json::{Map, Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::sync::LazyLock;
 use std::time::Duration;
+use tokio::sync::oneshot;
 use tokio::time::Instant;
 
 /// Entries kept per tab and kind; older ones are dropped and counted.
 pub(crate) const RING_LIMIT: usize = 200;
 const MAX_TRACKED: usize = 512;
 const MAX_SOCKETS: usize = 64;
+/// Paused requests that may wait for their document at once.
+pub(crate) const MAX_UNNAMED: usize = 128;
+/// Frames whose navigations under way are followed, and navigations per frame.
+const MAX_LEAVING_FRAMES: usize = 1024;
+const MAX_LEAVING: usize = 8;
 /// Characters of a WebSocket preview a reply shows.
 pub(crate) const PREVIEW_CHARS: usize = 256;
 /// Characters kept past the shown ones, so masking sees more than a reply shows.
@@ -139,6 +145,10 @@ struct Tracked {
     start_mono: Option<f64>,
     loader_id: String,
     frame_id: String,
+    /// Whether a page of this computer made the request, None when its report does not tell.
+    local: Option<bool>,
+    /// The request a preflight is for, whose report tells who made both.
+    cause: Option<String>,
     /// Counts for networkIdle.
     counted: bool,
 }
@@ -159,6 +169,12 @@ pub(crate) struct NetworkRecorder {
     recorded_since: Option<i64>,
     /// Turn recording on at the next document (an attached Chrome tab the agent navigates).
     wanted: bool,
+    /// Paused requests whose document is not named yet, by request id.
+    unnamed: Vec<(String, oneshot::Sender<()>)>,
+    /// By frame, the navigations under way, oldest first: the loader id, and whether it goes through the history.
+    leaving: HashMap<String, Vec<(String, bool)>>,
+    /// A navigation over the cap was not recorded: any frame may be on its way, for as long as the tab lives.
+    leaving_overflow: bool,
 }
 
 fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
@@ -346,6 +362,18 @@ fn counts_for_idle(params: &Value, page: &PageFacts<'_>) -> bool {
     main_frame || same_origin(url, page.url)
 }
 
+/// Whether a request's report shows that a page of this computer made it. What is reported under its own address does
+/// not: what the browser sends for a page (a prefetch, fetchLater), whose loader is the request itself, or a preflight.
+/// Only a worker's script does, because only its own origin can load it.
+fn reported_local(id: &str, params: &Value) -> Option<bool> {
+    let tells = match text(params, "/loaderId").unwrap_or_default() {
+        "" => text(params, "/type") == Some("Script"),
+        loader => loader != id,
+    };
+    let document = text(params, "/documentURL").filter(|_| tells)?;
+    Some(super::fetch_fence::is_explicit_loopback_http_url(document))
+}
+
 impl NetworkRecorder {
     pub(crate) fn http(&self) -> impl Iterator<Item = &HttpEntry> {
         self.http.iter()
@@ -452,6 +480,95 @@ impl NetworkRecorder {
         Some(entry)
     }
 
+    /// The request whose report tells who made request `id`.
+    fn told_by<'a>(&'a self, id: &'a str) -> &'a str {
+        let cause = self.tracked.get(id).and_then(|t| t.cause.as_deref());
+        cause.unwrap_or(id)
+    }
+
+    /// The frame and document (CDP loader id) of a request under way.
+    pub(crate) fn document_of(&self, id: &str) -> Option<(&str, &str)> {
+        let tracked = self.tracked.get(self.told_by(id))?;
+        Some((&tracked.frame_id, &tracked.loader_id))
+    }
+
+    /// Resolves when the document of request `id` is named. None when too many wait already.
+    pub(crate) fn named(&mut self, id: &str) -> Option<oneshot::Receiver<()>> {
+        self.unnamed.retain(|(_, waiter)| !waiter.is_closed());
+        if self.unnamed.len() >= MAX_UNNAMED {
+            return None;
+        }
+        let (waiter, named) = oneshot::channel();
+        self.unnamed.push((self.told_by(id).to_owned(), waiter));
+        Some(named)
+    }
+
+    /// Whether a page of this computer made request `id`: None until the request is reported, Some(None) when its
+    /// report does not tell.
+    pub(crate) fn asked_by_local(&self, id: &str) -> Option<Option<bool>> {
+        self.tracked.get(self.told_by(id)).map(|t| t.local)
+    }
+
+    /// The frame may show another document soon, whose requests can come before its commit is reported.
+    pub(crate) fn frame_leaves(&mut self, frame_id: &str, loader_id: &str, history: bool) {
+        let known = self.leaving.get(frame_id);
+        if known.is_some_and(|w| w.iter().any(|(loader, _)| loader == loader_id)) {
+            return;
+        }
+        let full = known.map_or(self.leaving.len() >= MAX_LEAVING_FRAMES, |w| {
+            w.len() >= MAX_LEAVING
+        });
+        if full {
+            self.leaving_overflow = true;
+            return;
+        }
+        let under_way = self.leaving.entry(frame_id.to_owned()).or_default();
+        under_way.push((loader_id.to_owned(), history));
+    }
+
+    /// The frame shows a new document: its navigation and those before it are over. A page restored from the history
+    /// has a loader of its own, which its navigation did not name. A new page of the tab ends the frames of the old one.
+    pub(crate) fn frame_shows(
+        &mut self,
+        frame_id: &str,
+        loader_id: &str,
+        restored: bool,
+        page: bool,
+    ) {
+        self.leaving.retain(|frame, under_way| {
+            if frame != frame_id {
+                return restored || !page;
+            }
+            let over = under_way
+                .iter()
+                .position(|(loader, history)| loader == loader_id || (restored && *history));
+            under_way.drain(..over.map_or(0, |at| at + 1));
+            !under_way.is_empty()
+        });
+    }
+
+    /// A navigation ended without a document (a download, no content, stopped).
+    pub(crate) fn navigation_failed(&mut self, loader_id: &str) {
+        self.leaving.retain(|_, under_way| {
+            under_way.retain(|(loader, _)| loader != loader_id);
+            !under_way.is_empty()
+        });
+    }
+
+    /// The frame is gone.
+    pub(crate) fn frame_gone(&mut self, frame_id: &str) {
+        self.leaving.remove(frame_id);
+    }
+
+    /// Whether a navigation of the frame other than `own` is under way.
+    pub(crate) fn is_leaving(&self, frame_id: &str, own: Option<&str>) -> bool {
+        self.leaving_overflow
+            || self
+                .leaving
+                .get(frame_id)
+                .is_some_and(|w| w.iter().any(|(loader, _)| Some(loader.as_str()) != own))
+    }
+
     fn track(&mut self, id: &str, tracked: Tracked) {
         if self.tracked.len() >= MAX_TRACKED
             && let Some(oldest) = self
@@ -462,7 +579,17 @@ impl NetworkRecorder {
         {
             self.tracked.remove(&oldest);
         }
+        let cause = tracked.cause.clone();
         self.tracked.insert(id.to_owned(), tracked);
+        // A preflight and the request it is for are reported in no fixed order.
+        if let Some(cause) = cause.filter(|cause| !self.tracked.contains_key(cause)) {
+            for (waiting, _) in self.unnamed.iter_mut().filter(|(w, _)| w == id) {
+                waiting.clone_from(&cause);
+            }
+        }
+        for (_, waiter) in self.unnamed.extract_if(.., |(waiting, _)| waiting == id) {
+            let _ = waiter.send(());
+        }
     }
 
     /// Records one Network event of the tab's own session. `at` is the wall clock in epoch
@@ -616,6 +743,10 @@ impl NetworkRecorder {
                 start_mono: params.get("timestamp").and_then(Value::as_f64),
                 loader_id: text(params, "/loaderId").unwrap_or_default().to_owned(),
                 frame_id: text(params, "/frameId").unwrap_or_default().to_owned(),
+                local: reported_local(id, params),
+                cause: text(params, "/initiator/requestId")
+                    .filter(|_| text(params, "/initiator/type") == Some("preflight"))
+                    .map(str::to_owned),
                 counted,
             },
         );

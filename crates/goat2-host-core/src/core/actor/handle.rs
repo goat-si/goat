@@ -295,7 +295,7 @@ impl Actor {
                         || self.pending_starts > 0
                         || !self.pending().is_empty()
                         || !self.session_requests.is_empty()
-                        || !self.live_subagents.is_empty();
+                        || self.native.holds_engine();
                     if busy {
                         let _ = reply.send(Err(Refusal::new(Reason::NotAllowed, "thread is busy")));
                     } else {

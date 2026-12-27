@@ -24,7 +24,7 @@ import {
   type ProviderAuthStartInput,
   ProviderAuthState,
   type ProviderConsumeResetCreditInput,
-  type ProviderConsumeResetCreditOutcome,
+  ProviderConsumeResetCreditResult,
   type ProviderInstallCancelInput,
   ProviderInstallState,
   type ProviderInstanceId,
@@ -43,7 +43,7 @@ import {
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
-import { applyServerSettingsPatch } from "@goat2/shared/serverSettings";
+import { applyServerSettingsPatch } from "@goat2/client/runtime/shared/serverSettings";
 import { officialAcpRegistryIconUrlForAgentId } from "@goat2/contracts";
 
 import { cleanupConfirmingAtom, cleanupReadyAtom, cleanupReportAtom, cleanupRunAtom, respondToCleanupPreview, writeStorageCleanupSettings } from "../worktreeCleanupStore.ts";
@@ -620,15 +620,6 @@ const answerDecisionCommand: AtomCommand<{ readonly environmentId: EnvironmentId
   label: "environment-data:server:answer-decision",
   run: async () => AsyncResult.failure(Cause.fail(noDecisionFeed)),
 };
-const noResetCredit = new Error("Reset credits are not available in GOAT 2 yet.");
-const consumeResetCreditCommand: AtomCommand<
-  { readonly environmentId: EnvironmentId; readonly input: ProviderConsumeResetCreditInput },
-  { readonly outcome: ProviderConsumeResetCreditOutcome; readonly warning?: string },
-  Error
-> = {
-  label: "environment-data:server:consume-reset-credit",
-  run: async () => AsyncResult.failure(Cause.fail(noResetCredit)),
-};
 
 const cleanupPermission = Atom.family((environmentId: string | null) => Atom.make((get) => environmentId === GOAT2_ENVIRONMENT_ID && get(cleanupReadyAtom)));
 const respondCleanup: EnvironmentAtomCommand<Target<{ previewId: string; response: "seen" | "confirm" }>, StorageCleanupReport | null, Error> = {
@@ -671,7 +662,11 @@ export const serverEnvironment = {
   worktreeCleanupRun: (_target: Target<object>) => cleanupRunAtom,
   targetedHandoff: (_read: unknown) => NO_TARGETED_HANDOFF,
   answerDecision: answerDecisionCommand,
-  consumeResetCredit: consumeResetCreditCommand,
+  consumeResetCredit: command<ProviderConsumeResetCreditInput, ProviderConsumeResetCreditResult>(
+    "environment-data:server:consume-reset-credit",
+    "provider.consumeResetCredit",
+    decoder(ProviderConsumeResetCreditResult),
+  ),
   scheduledTasksLive: (_input: { readonly environmentId: EnvironmentId; readonly input: object }) => NO_SCHEDULED_TASKS,
   configValueAtom,
   providersValueAtom,

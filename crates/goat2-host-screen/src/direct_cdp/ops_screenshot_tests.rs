@@ -340,6 +340,11 @@ async fn the_setting_decides_what_real_captures_hide() {
                 Vec::new(),
                 "<html><body style=\"margin:0;background:#0000ff\">framed-90ce31</body></html>".to_owned(),
             ),
+            "/same" => (
+                "text/html".to_owned(),
+                Vec::new(),
+                SCREENED_PAGE.replace("<iframe sandbox", "<iframe"),
+            ),
             "/generated" => (
                 "text/html".to_owned(),
                 Vec::new(),
@@ -444,13 +449,38 @@ async fn the_setting_decides_what_real_captures_hide() {
             drop(held);
         }
     }
-    // A page full of generated icons is still captured, and a secret in a frame of another origin is found.
+    // A page full of generated icons is still captured. A secret in a frame that can be read screens the whole page. A
+    // sandboxed frame cannot be read once Chrome gives it a process of its own (157 does, older ones do not): then the
+    // frame is covered and the page around it follows the setting.
     let icons = open(&port, &server.url("/icons")).await;
+    let same = open(&port, &server.url("/same")).await;
+    set_capture_redaction(&port, Off).await;
+    assert_eq!(shown(same.clone()).await, (true, true, true));
+    // Dark pixels of the frame's words on its blue ground.
+    let text_in_frame = |tab: Value| {
+        let port = &port;
+        async move {
+            let request = json!({"op": "screenshot", "tabRef": tab, "region": {"x": 100, "y": 300, "width": 200, "height": 60}});
+            let value = ok_parts(send(port, request).await).1.unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(value["base64"].as_str().unwrap())
+                .unwrap();
+            let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+            image.pixels().filter(|p| p.0[2] < 100).count()
+        }
+    };
+    assert!(text_in_frame(same.clone()).await > 20);
     let held = crate::secrets::redact::register_live_secret_variants("framed-90ce31").unwrap();
     for mode in [Off, SkipLocalhost, All] {
         set_capture_redaction(&port, mode).await;
         ok_parts(shoot(&icons).await);
-        assert_eq!(shown(local.clone()).await, hidden, "{mode:?}");
+        // Its background shows, its text does not.
+        assert_eq!(shown(same.clone()).await, (false, false, true), "{mode:?}");
+        assert_eq!(text_in_frame(same.clone()).await, 0, "{mode:?}");
+        let (field, root, frame) = shown(local.clone()).await;
+        assert!(!frame, "the secret stays covered: {mode:?}");
+        assert_eq!(field, root, "{mode:?}");
+        assert!(mode != All || !field, "{mode:?}");
     }
     drop(held);
     set_capture_redaction(&port, All).await;
@@ -465,4 +495,135 @@ async fn the_setting_decides_what_real_captures_hide() {
     let blocked = send(&port, json!({"op": "open", "url": server.url("/")})).await;
     assert_eq!(refusal(blocked), "blocked_host");
     port.shutdown().await;
+}
+
+/// Labels and names the headless rules did not know, on fields in plain type, in a real page.
+#[tokio::test]
+async fn one_time_code_and_passcode_fields_are_masked() {
+    const FIELD: &str = "value=482913 style='display:block;width:300px;height:60px;border:0;background:#ff0000;color:#ff0000'>";
+    for (name, field, masked) in [
+        ("a name", "<input name=oneTimeCode ", true),
+        ("an id", "<input id=one_time_code ", true),
+        ("autocomplete", "<input autocomplete=one-time-code ", true),
+        ("a placeholder", "<input placeholder=패스코드 ", true),
+        ("a label", "<label for=x>패스코드</label><input id=x ", true),
+        ("a plain field", "<input name=postcode ", false),
+    ] {
+        let Some((_, red, _)) = colours(format!("<meta charset=utf-8>{field}{FIELD}"), "").await
+        else {
+            return;
+        };
+        // The field is 18,000 pixels. The edges of a label's letters have a few reddish ones.
+        assert_eq!(red < 500, masked, "{name}: {red}");
+    }
+}
+
+/// Text the page draws as dots is hidden where it is drawn, also outside the box of the element that asks for it.
+#[tokio::test]
+async fn text_drawn_as_dots_is_masked_outside_fields_too() {
+    let line = |style: &str| {
+        format!(
+            "<div style='font:40px/50px sans-serif;color:#ff0000'><div style='{style}'>plain words</div></div>"
+        )
+    };
+    let dots = "-webkit-text-security:disc";
+    for (name, body, shows) in [
+        ("plain", line(""), true),
+        ("dots", line(dots), false),
+        ("no box", line(&format!("{dots};display:contents")), false),
+        ("beyond its box", line(&format!("{dots};height:0")), false),
+        (
+            "a card number right in a shadow root",
+            "<div id=h style='font:40px/50px sans-serif;color:#ff0000'></div><script>h.attachShadow({mode:'open'}).textContent='4111 1111 1111 1111'</script>".to_owned(),
+            false,
+        ),
+    ] {
+        let Some((_, red, grey)) = colours(body, "").await else {
+            return;
+        };
+        assert_eq!(
+            (red > 100, grey > 1000),
+            (shows, !shows),
+            "{name}: {red} red, {grey} grey"
+        );
+    }
+}
+
+use super::super::observe_tests::{Fixture, runs, scripted};
+
+/// A page whose paragraph has three generated texts: one with a box and two without, and a menu that is not displayed
+/// and holds icons without boxes.
+async fn generated_page(contents: &'static str, fails: bool) -> Fixture {
+    let pseudo = |id: i64| json!({"nodeType": 1, "nodeId": id, "backendNodeId": id + 100, "pseudoType": "before", "nodeName": "::before"});
+    let element = |id: i64, name: &str, children: Vec<Value>, pseudos: Vec<Value>| json!({"nodeType": 1, "nodeId": id, "backendNodeId": id + 100, "nodeName": name, "children": children, "pseudoElements": pseudos});
+    let icons = (30..60).map(|id| element(id + 100, "I", vec![], vec![pseudo(id)]));
+    let menu = element(
+        10,
+        "DIV",
+        vec![element(11, "UL", icons.collect(), vec![])],
+        vec![],
+    );
+    let text = element(4, "P", vec![], vec![pseudo(5), pseudo(6), pseudo(7)]);
+    let body = element(3, "BODY", vec![text, menu], vec![]);
+    let root = json!({"nodeType": 9, "nodeId": 1, "backendNodeId": 101, "children": [element(2, "HTML", vec![body], vec![])]});
+    let snapshot = json!({
+        "strings": ["normal", "\"boxed\""],
+        "documents": [{
+            "nodes": {"backendNodeId": [101, 102, 103, 104, 105, 110]},
+            "layout": {"nodeIndex": [0, 1, 2, 3, 4], "styles": [[0], [0], [0], [0], [1]]},
+        }],
+    });
+    scripted("https://app.example/", move |method, params| match method {
+        "DOM.getDocument" => Some(Ok(json!({"root": root.clone()}))),
+        "DOMSnapshot.captureSnapshot" => Some(Ok(snapshot.clone())),
+        "CSS.getComputedStyleForNode" if fails => {
+            Some(Err(crate::direct_cdp::transport::CdpError::Protocol {
+                code: -32000,
+                message: "gone".to_owned(),
+            }))
+        }
+        "CSS.getComputedStyleForNode" => {
+            let display = if params["nodeId"] == 10 {
+                "none"
+            } else {
+                "contents"
+            };
+            Some(Ok(json!({"computedStyle": [
+                {"name": "display", "value": display}, {"name": "content", "value": contents},
+            ]})))
+        }
+        _ => None,
+    })
+    .await
+}
+
+#[tokio::test]
+async fn generated_text_without_boxes_is_read_in_one_go() {
+    let held = crate::secrets::redact::register_live_secret_variants("dotted-line-6be1").unwrap();
+    for (contents, fails, expected) in [
+        ("\"plain\"", false, Screening::Full),
+        ("\"dotted-line-6be1\"", false, Screening::Refused),
+        ("\"plain\"", true, Screening::Full),
+    ] {
+        let fixture = generated_page(contents, fails).await;
+        assert!(
+            Screening::of(&fixture.handle).await == expected,
+            "{contents} {fails}"
+        );
+        let transport = &fixture.transport;
+        assert_eq!(transport.sent("CSS.enable"), 1, "{contents} {fails}");
+        assert_eq!(transport.sent("CSS.disable"), 1, "{contents} {fails}");
+        // Nothing of the menu is drawn, so none of its icons is read.
+        let icons = transport.count(|method, params| {
+            method == "CSS.getComputedStyleForNode"
+                && params["nodeId"]
+                    .as_i64()
+                    .is_some_and(|id| (30..60).contains(&id))
+        });
+        assert_eq!(icons, 0, "{contents} {fails}");
+        // A fully screened capture collects its boxes itself.
+        let collected = transport.count(|_, params| runs(params, scripts::COLLECT_REDACTION_FN));
+        assert_eq!(collected, 0, "{contents} {fails}");
+    }
+    drop(held);
 }

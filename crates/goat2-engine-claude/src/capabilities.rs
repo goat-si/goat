@@ -73,7 +73,8 @@ pub fn claude_capabilities() -> ProviderCapabilities {
             supports_apply_patch_approval: false,
             approvals_have_native_request_ids: true,
             approval_callbacks_are_live_only: true,
-            approvals_can_originate_from_subagents: false,
+            // GOAT 2: v1 denied what a background agent asked for between turns.
+            approvals_can_originate_from_subagents: true,
         },
         planning: PlanningCapabilities {
             emits_plan_updated: true,

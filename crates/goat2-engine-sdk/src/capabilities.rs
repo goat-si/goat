@@ -1,8 +1,10 @@
-//! v1 capability flags per driver kind, kept as the v1 objects themselves.
+//! Capability flags per driver kind, kept as JSON objects.
 //!
-//! Each JSON file is the literal object from goat origin/dev `916b5ccc1b2`, extracted with `eval`
-//! of the TypeScript literal (no edits):
-//! - `cursor.json`: `packages/provider-cursor/src/server/capabilities.ts:3-101`
+//! `cursor.json` holds the flags of the native ACP driver (goat2-engine-cursor `capabilities::native`),
+//! which replaced the v1 SDK driver. goat2-host-engines `engine::sdk` tests that the two are equal.
+//!
+//! Every other file is the literal v1 object from goat origin/dev `916b5ccc1b2`, extracted with
+//! `eval` of the TypeScript literal (no edits):
 //! - `opencode.json`: `packages/provider-opencode/src/server/adapterProtocol.ts:27-122`
 //! - `muse.json`: `packages/provider-muse/src/server/capabilities.ts:3-97`
 //! - `pi.json`: `packages/provider-pi/src/server/piToolOutput.ts:7-103` (v1 Pi adapter returns it for
@@ -24,13 +26,23 @@ fn parse(json: &str) -> ProviderCapabilities {
     serde_json::from_str(json).expect("v1 capability literal matches ProviderCapabilities")
 }
 
+/// mhc is Pi's literal, and a child of its delegation tools asks through the session's own prompts.
+fn mhc() -> ProviderCapabilities {
+    let mut capabilities = parse(PI);
+    capabilities
+        .approvals
+        .approvals_can_originate_from_subagents = true;
+    capabilities
+}
+
 /// The v1 flags for a driver this crate serves; `None` for any other driver.
 pub fn for_driver(driver: &EngineDriver) -> Option<ProviderCapabilities> {
     let json = match driver {
         EngineDriver::Cursor => CURSOR,
         EngineDriver::Opencode => OPENCODE,
         EngineDriver::Muse => MUSE,
-        EngineDriver::Pi | EngineDriver::Mhc => PI,
+        EngineDriver::Pi => PI,
+        EngineDriver::Mhc => return Some(mhc()),
         EngineDriver::Omo => OMO,
         _ => return None,
     };
@@ -84,13 +96,34 @@ mod tests {
 
     #[test]
     fn steering_flags_match_v1() {
-        let cursor = for_driver(&EngineDriver::Cursor).unwrap();
-        assert!(cursor.turns.supports_active_steering);
-        assert!(cursor.turns.supports_steering_by_interrupt_restart);
         let muse = for_driver(&EngineDriver::Muse).unwrap();
         assert!(muse.turns.supports_active_steering);
         assert!(!muse.turns.supports_steering_by_interrupt_restart);
         assert!(for_driver(&EngineDriver::Codex).is_none());
+    }
+
+    /// `cursor.json` says what the native ACP driver can do (goat2-engine-cursor
+    /// `capabilities::native`), so nothing that reads these flags offers what a turn then refuses.
+    #[test]
+    fn cursor_flags_match_the_native_acp_driver() {
+        let cursor = for_driver(&EngineDriver::Cursor).unwrap();
+        assert!(!cursor.turns.supports_active_steering);
+        assert_eq!(cursor.turns.active_steering_interrupts_tools, None);
+        assert!(cursor.turns.supports_steering_by_interrupt_restart);
+        assert!(!cursor.turns.exposes_native_turn_id);
+        assert!(cursor.sessions.supports_runtime_mode_switch_in_session);
+        assert!(!cursor.streaming.streams_plan_text);
+        assert!(cursor.approvals.supports_command_approval);
+        assert!(cursor.approvals.supports_file_read_approval);
+        assert!(cursor.approvals.supports_file_change_approval);
+        assert!(cursor.approvals.approval_callbacks_are_live_only);
+        assert!(cursor.planning.supports_structured_questions);
+        assert!(!cursor.planning.plan_deltas_have_item_ids);
+        assert!(!cursor.subagents.can_wait_for_subagents);
+        assert_eq!(
+            cursor.runtime_policy.enforcement,
+            goat2_contracts::RuntimePolicyEnforcement::ClientBoundary
+        );
     }
 
     #[test]
@@ -101,6 +134,15 @@ mod tests {
         assert!(!pi.approvals.supports_file_read_approval);
         omo.approvals.supports_file_read_approval = false;
         assert_eq!(omo, pi);
-        assert_eq!(for_driver(&EngineDriver::Mhc), Some(pi));
+    }
+
+    #[test]
+    fn mhc_differs_from_pi_only_in_approvals_from_subagents() {
+        let pi = for_driver(&EngineDriver::Pi).unwrap();
+        let mut mhc = for_driver(&EngineDriver::Mhc).unwrap();
+        assert!(mhc.approvals.approvals_can_originate_from_subagents);
+        assert!(!pi.approvals.approvals_can_originate_from_subagents);
+        mhc.approvals.approvals_can_originate_from_subagents = false;
+        assert_eq!(mhc, pi);
     }
 }

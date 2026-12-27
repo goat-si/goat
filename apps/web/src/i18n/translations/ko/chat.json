@@ -201,6 +201,7 @@
   "chat.threadNotFound": "응답한 기기 중 이 스레드가 있는 기기가 없어요",
   "chat.tokenTransitionOne": "토큰 {before} → {after}개",
   "chat.tokenTransitionOther": "토큰 {before} → {after}개",
+  "chat.valueDisplayTruncated": "끝부분을 표시하고 있어요 (전체 {size}바이트). 앞부분은 숨겨져 있어요. 복사 버튼으로 전체를 복사할 수 있어요.",
   "chat.videoLoadFailed": "동영상을 불러오지 못했어요.",
   "chat.videoUnavailable": "동영상을 사용할 수 없어요",
   "chat.viewCitation": "인용한 어시스턴트 텍스트 보기: {label}",

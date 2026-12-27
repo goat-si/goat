@@ -2,14 +2,14 @@ import type { ScopedThreadRef } from "@goat2/contracts";
 import { ARTIFACT_IFRAME_PERMISSIONS_POLICY, scheduleDoubleRafReveal } from "@goat2/client";
 import {
   GOAT_VIZ_HANDSHAKE_TYPE,
-  HTML_RENDER_COLUMN_WIDTH,
   goatVizPatchMessage,
   goatVizThemeMessage,
-  htmlRenderFrameHeight,
   readGoatVizResize,
   type HtmlRenderReference,
   type WidgetDisplayMode,
-} from "@goat2/shared/htmlRender";
+} from "@goat2/client/html-render";
+import { HTML_RENDER_COLUMN_WIDTH } from "@goat2/contracts/agentSurface/html";
+import { htmlRenderFrameHeight } from "@goat2/client/runtime/shared/htmlRender";
 import {
   buildLiveVisualShellUrl,
   canLoadLiveVisualShellRoute,

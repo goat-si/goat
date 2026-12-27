@@ -413,7 +413,7 @@ test('the repo measures every client-core ratchet', () => {
   assert.deepEqual(Object.keys(measured).sort(), [...CLIENT_CORE_RATCHET_IDS].sort());
   const files = measured['host-client-lines'].map((f) => f.file);
   assert.ok(files.includes('apps/web/src/host/client.ts'));
-  assert.ok(files.includes('apps/web/src/host/client/hostClient.ts'));
+  assert.ok(files.includes('apps/web/src/host/client/platform.ts'));
   assert.ok(files.every((file) => !file.includes('.test')));
   assert.deepEqual(measured['goat2-client-impure-imports'], []);
   assert.deepEqual(measured['goat2-client-runtime-zone-impure-imports'], []);

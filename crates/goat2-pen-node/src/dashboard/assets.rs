@@ -1,5 +1,4 @@
-//! The page's three files, served from Go's own copies in `pen/internal/daemon/dashboard/` (`include_str!`, no second
-//! copy of the frontend), with every v1 command the page tells a person to run renamed to this build's binary
+//! The page's three files (`assets/`, embedded with `include_str!`), with every v1 command the page tells a person to run renamed to this build's binary
 //! (`goat2-pen` or `goat2-dev-pen`), so a machine running v1 Pen beside Pen 2 never acts on the wrong one.
 //!
 //! Owner: lane P2-I (dashboard). Ports `pen/internal/daemon/dashboard.go` (`dashboardFiles`, `dashCommand`,
@@ -9,11 +8,11 @@ use goat2_pen_proto::wire::ChannelTag;
 use goat2_pen_store::dirs::binary;
 
 /// `dashboard/index.html`.
-pub const INDEX_HTML: &str = include_str!("../../../../pen/internal/daemon/dashboard/index.html");
+pub const INDEX_HTML: &str = include_str!("assets/index.html");
 /// `dashboard/app.js`.
-pub const APP_JS: &str = include_str!("../../../../pen/internal/daemon/dashboard/app.js");
+pub const APP_JS: &str = include_str!("assets/app.js");
 /// `dashboard/style.css`.
-pub const STYLE_CSS: &str = include_str!("../../../../pen/internal/daemon/dashboard/style.css");
+pub const STYLE_CSS: &str = include_str!("assets/style.css");
 
 /// The verbs of `dashCommand`, in its alternation order.
 const VERBS: [&str; 18] = [

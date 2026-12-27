@@ -87,7 +87,7 @@ fn up_no_service_starts_a_detached_daemon_that_answers_and_down_stops_it() {
 
 #[test]
 fn a_scratch_home_never_gets_a_service_even_without_no_service() {
-    // GOAT2_PEN_HOME opts out of every service (Go's serviceOptedOut): the same detached start, no opt-in needed
+    // GOAT2_PEN_HOME opts out of every service (Go's serviceOptedOut): the same detached start
     let home = Home::new();
     let _down = Down(&home);
     let out = home.cli(&["up"]);
@@ -145,8 +145,8 @@ fn up_refuses_a_go_daemon_before_it_writes_anything() {
     }
 }
 
-/// A Go service installed for the default folder (its plist or unit under HOME): goat2-pen-rust up without the
-/// opt-in and down both refuse and write nothing, also when GOAT2_PEN_HOME names that folder (review r1 findings 1, 9).
+/// A Go service installed for the default folder (its plist or unit under HOME): goat2-pen-rust up without a
+/// service and down both refuse and write nothing, also when GOAT2_PEN_HOME names that folder (review r1 findings 1, 9).
 /// Only files under a scratch HOME are read; no service manager runs.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]

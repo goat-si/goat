@@ -1,5 +1,8 @@
 import XCTest
 @testable import GoatMobileiOSCore
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// An artifact a bot made or linked stands as a card under the reply, also when the reply is long and folded.
 @MainActor
@@ -50,6 +53,19 @@ final class BotReplyArtifactTests: XCTestCase {
         XCTAssertEqual(ref.kind, "markdown")
         XCTAssertEqual(ref.machineID, "env")
         XCTAssertNil(ref.host)
+    }
+
+    /// Files whose words are hidden are a reply too, so the card of the run stands under them.
+    func testAReplyOfOnlyFilesKeepsTheArtifactOfItsRunBelowIt() throws {
+        var files = said(3, "NO_REPLY")
+        var item = try XCTUnwrap(files["item"] as? [String: Any])
+        item["attachments"] = [["type": "file", "id": "att_1", "name": "a.docx", "mimeType": "application/octet-stream", "sizeBytes": 3] as [String: Any]]
+        files["item"] = item
+        let rows = rows([line(1, "run.started", ["runId": "r"]), called(2, "artifact.create"), files, line(4, "run.finished", ["runId": "r"])])
+        XCTAssertEqual(rows.first?.kind, .bot)
+        XCTAssertEqual(rows.first?.showsText, false)
+        XCTAssertEqual(rows.first?.attachments.map(\.name), ["a.docx"])
+        XCTAssertEqual(refs(Array(rows.dropFirst())).map(\.artifactID), [artifact])
     }
 
     func testReadingOrDeletingAnArtifactGivesNoCard() {

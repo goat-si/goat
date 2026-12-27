@@ -639,6 +639,9 @@ fn agent_awareness_projects_roster_badge_and_background_work_rollup() {
             waiting: false,
             child_kind: None,
         },
+        serde_json::from_value(serde_json::json!({"taskId": "wf-1", "kind": "workflow",
+            "label": "review", "waiting": false}))
+        .expect("a workflow is a kind of its own"),
     ];
     let pr_watches = vec![BackgroundWorkPrWatchInput {
         host: "GitHub.com".into(),
@@ -683,14 +686,18 @@ fn agent_awareness_projects_roster_badge_and_background_work_rollup() {
 
     let bg = rollup.background_work.expect("background work rollup");
     assert!(bg.waiting);
-    assert_eq!(bg.total_count, 3);
-    // Ordered: subagent -> command -> monitor (PR watch)
+    assert_eq!(bg.total_count, 4);
+    // Ordered: subagent -> command -> monitor (PR watch) -> workflow
     assert_eq!(bg.rows[0].kind, BackgroundWorkKind::Subagent);
     assert_eq!(bg.rows[0].child_thread_id.as_deref(), Some("thr-child-1"));
     assert_eq!(bg.rows[1].kind, BackgroundWorkKind::Command);
     assert!(bg.rows[1].child_thread_id.is_none());
     assert_eq!(bg.rows[2].kind, BackgroundWorkKind::Monitor);
     assert_eq!(bg.rows[2].symbol, "eye");
-    assert_eq!(bg.title, "Waiting on 1 subagent, 1 command and 1 monitor");
-    assert_eq!(bg.capsule_label, "Waiting · Rust Reviewer +2");
+    assert_eq!(bg.rows[3].kind, BackgroundWorkKind::Workflow);
+    assert_eq!(
+        bg.title,
+        "Waiting on 1 subagent, 1 command, 1 monitor and 1 workflow"
+    );
+    assert_eq!(bg.capsule_label, "Waiting · Rust Reviewer +3");
 }

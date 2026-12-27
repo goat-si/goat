@@ -24,6 +24,7 @@ pub mod process;
 mod program_fallback;
 pub mod protocol;
 pub mod realtime;
+mod reset_credits;
 mod reset_text;
 mod retry;
 pub mod runtime;

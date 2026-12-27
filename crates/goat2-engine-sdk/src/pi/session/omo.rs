@@ -48,6 +48,13 @@ fn unless_refused(result: Result<Value, CallError>) -> Result<Option<Value>, Cal
     }
 }
 
+/// A refusal of the `scope` parameter itself, as an unknown one.
+fn scope_unknown(message: &str) -> bool {
+    let message = message.to_lowercase();
+    let unknown = ["unknown", "unrecognized", "unexpected"];
+    message.contains("scope") && unknown.iter().any(|word| message.contains(word))
+}
+
 /// What an engine lists when set_model can leave the person's default model alone.
 pub(in crate::pi) const MODEL_SCOPE: &str = "session_model_scope";
 
@@ -112,14 +119,37 @@ pub(super) struct AppliedTier {
 }
 
 impl PiSession {
+    /// Unscoped, OmO also remembers the level for the model. A host too old to know the scope is
+    /// asked once more without it. A model switch has no such second try: unscoped it changes the
+    /// person's default model ([MODEL_SCOPE]).
+    pub(super) async fn set_thinking_level(&self, level: &str) -> Result<(), EngineError> {
+        let mut request = json!({"type":"set_thinking_level","level":level});
+        let plain = request.clone();
+        if self.profile == PiProfile::Omo {
+            request["scope"] = json!("turn");
+        }
+        let answer = match self.client.call(request).await {
+            Err(CallError::Remote(error))
+                if self.profile == PiProfile::Omo && scope_unknown(&error.message) =>
+            {
+                self.client.call(plain).await
+            }
+            answer => answer,
+        };
+        answer.map(|_| ()).map_err(|error| self.err(error))
+    }
     /// Fast mode carries the priority tier on models that have it; GOAT's extension command
     /// carries every other tier and the models fast mode refuses. The engine remembers fast mode
-    /// per model, so an explicit tier is applied again after a model change.
+    /// per model, so an explicit tier is applied again after a model change. mhc loads no GOAT
+    /// extension, so the command would reach its model as a prompt: a tier is left out there.
     pub(super) async fn apply_service_tier(
         &self,
         tier: Option<String>,
         model_changed: bool,
     ) -> Result<(), EngineError> {
+        if self.profile == PiProfile::Mhc {
+            return Ok(());
+        }
         let omo = self.profile == PiProfile::Omo;
         let mut applied = self.service_tier.lock().await;
         if tier == applied.tier && !(omo && model_changed && tier.is_some()) {

@@ -93,6 +93,10 @@ async function mountLiveVisual() {
 
 beforeEach(() => {
   openLinkSpy.mockClear();
+  Object.defineProperty(window.navigator, "userActivation", {
+    configurable: true,
+    value: { isActive: true, hasBeenActive: true },
+  });
   const localApi = readLocalApi();
   if (localApi) {
     confirmSpy = vi.spyOn(localApi.dialogs, "confirm").mockResolvedValue(false);
@@ -104,6 +108,7 @@ afterEach(() => {
   cleanup = null;
   confirmSpy?.mockRestore();
   confirmSpy = null;
+  Object.defineProperty(window.navigator, "userActivation", { configurable: true, value: undefined });
   document.body.innerHTML = "";
   __resetWidgetViewportLruForTests();
 });

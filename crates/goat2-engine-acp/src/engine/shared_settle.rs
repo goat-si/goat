@@ -1,6 +1,7 @@
 //! Turn settlement: deferred, idle, background-hold and transcript finalization.
 
 use super::*;
+use goat2_engine_api::AccountErrorCode;
 
 struct FinalizeOptions {
     generation: Option<u64>,
@@ -65,6 +66,7 @@ impl Shared {
                     stop != "cancelled"
                         && stop != "rate_limit"
                         && unfinished_stop_message(stop).is_none()
+                        && !answer_limit::ended_prompt(self.flavor.as_ref(), turn, prompt_seq)
                 }
                 Err(_) => false,
             };
@@ -455,6 +457,7 @@ impl Shared {
         expected_outcome: IdleOutcome,
     ) -> bool {
         let mut out = Vec::new();
+        let mut limit = None;
         let terminate_reason;
         let settled_tx = {
             let mut guard = self.state();
@@ -480,7 +483,9 @@ impl Shared {
                 IdleOutcome::Done => {
                     terminate_reason =
                         "recycled ACP session after idle schedule turn completion".to_owned();
-                    let (outcome, item_status) = turn.resolve_done_outcome();
+                    let (outcome, item_status, found) =
+                        answer_limit::done_outcome(self.flavor.as_ref(), turn);
+                    limit = found;
                     let turn_succeeded = matches!(outcome, TurnOutcome::Done);
                     (outcome, item_status, turn_succeeded)
                 }
@@ -516,6 +521,7 @@ impl Shared {
             let settled_tx = state.turn.take().expect("turn").settled_tx.clone();
             state.ordinal = ordinal;
             self.cancel_pending(state, &mut out);
+            answer_limit::report(turn_id, limit, Some(AccountErrorCode::UsageLimit), &mut out);
             out.push(EngineEvent::TurnFinished {
                 turn_id: turn_id.to_owned(),
                 outcome,
@@ -684,7 +690,8 @@ impl Shared {
             // cleanly on the next turn without racing EngineEvent::Exited.
             self.closing.store(true, Ordering::SeqCst);
             let turn = state.turn.as_mut().expect("turn");
-            let (outcome, item_status) = turn.resolve_done_outcome();
+            let (outcome, item_status, limit) =
+                answer_limit::done_outcome(self.flavor.as_ref(), turn);
             let turn_succeeded = matches!(outcome, TurnOutcome::Done);
             state.subagents.release_held_tools(&mut turn.projector);
             turn.projector.finish(item_status, &mut out);
@@ -707,6 +714,7 @@ impl Shared {
             let settled_tx = state.turn.take().expect("turn").settled_tx.clone();
             state.ordinal = ordinal;
             self.cancel_pending(state, &mut out);
+            answer_limit::report(turn_id, limit, Some(AccountErrorCode::UsageLimit), &mut out);
             out.push(EngineEvent::TurnFinished {
                 turn_id: turn_id.to_owned(),
                 outcome,
@@ -908,7 +916,10 @@ impl Shared {
                             TurnItemStatus::Failed,
                         )
                     } else {
-                        turn.resolve_done_outcome()
+                        let (outcome, status, limit) =
+                            answer_limit::done_outcome(self.flavor.as_ref(), turn);
+                        usage_limit = limit;
+                        (outcome, status)
                     }
                 }
                 Err(_) if interrupted => (TurnOutcome::Interrupted, TurnItemStatus::Interrupted),
@@ -957,19 +968,9 @@ impl Shared {
                 restart = true;
                 self.closing.store(true, Ordering::SeqCst);
             }
-            if !interrupted
-                && matches!(outcome, TurnOutcome::Failed { .. })
-                && let Some((message, reset_at)) = usage_limit
-            {
-                // A failed prompt reported its account where its error was read (shared_prompt.rs).
-                if result.is_ok() {
-                    out.push(crate::usage_limit::rate_limited_event(reset_at.as_deref()));
-                }
-                out.push(EngineEvent::UsageLimited {
-                    turn_id: Some(turn_id.to_owned()),
-                    message,
-                    reset_at,
-                });
+            if !interrupted && matches!(outcome, TurnOutcome::Failed { .. }) {
+                let code = answer_limit::account_code(&result);
+                answer_limit::report(turn_id, usage_limit, code, &mut out);
             }
             out.push(EngineEvent::TurnFinished {
                 turn_id: turn_id.to_owned(),

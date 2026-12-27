@@ -6,8 +6,9 @@ mod support;
 use std::path::PathBuf;
 
 use goat2_engine_codex::protocol::client::{
-    InitializeParams, ThreadMetadataListParams, ThreadOptions, ThreadTurnsListParams,
-    TurnInterruptParams, UserInput, turn_start_params, turn_steer_params,
+    InitializeParams, ThreadMetadataListParams, ThreadOptions, ThreadSettingsUpdateParams,
+    ThreadTurnsListParams, TurnInterruptParams, TurnSettingsUpdateParams, UserInput,
+    turn_start_params, turn_steer_params,
 };
 use goat2_engine_codex::protocol::server::{
     CommandApprovalResponse, CommandDecision, ElicitationAction, ElicitationResponse,
@@ -69,6 +70,29 @@ fn every_outbound_request_type_is_schema_valid() {
         as_request(
             methods::THREAD_METADATA_LIST,
             ThreadMetadataListParams::new("t", Some("u"), Some("cur_1"), Some(64)),
+        ),
+        as_request(
+            methods::TURN_SETTINGS_UPDATE,
+            TurnSettingsUpdateParams {
+                thread_id: "t".into(),
+                turn_id: "u".into(),
+                model: Some("gpt-6-luna".into()),
+                effort: Some("high".into()),
+                service_tier: Some(None),
+                approvals_reviewer: "auto_review".into(),
+            },
+        ),
+        as_request(
+            methods::THREAD_SETTINGS_UPDATE,
+            ThreadSettingsUpdateParams {
+                thread_id: "t".into(),
+                model: "gpt-6-luna".into(),
+                effort: None,
+                service_tier: None,
+                approval_policy: json!("on-request"),
+                approvals_reviewer: "user".into(),
+                sandbox_policy: json!({"type": "workspaceWrite"}),
+            },
         ),
         as_request(
             "thread/items/read",
@@ -261,6 +285,13 @@ fn consumed_inbound_shapes_decode_from_schema_valid_samples() {
         json!({"method": "item/agentMessage/delta", "params": {"threadId": "t", "turnId": "u", "itemId": "msg_1", "delta": "hi"}}),
         json!({"method": "turn/plan/updated", "params": {"threadId": "t", "turnId": "u", "explanation": null, "plan": [{"step": "one", "status": "pending"}]}}),
         json!({"method": "serverRequest/resolved", "params": {"threadId": "t", "requestId": 0}}),
+        json!({"method": "item/autoApprovalReview/started", "params": {"threadId": "t", "turnId": "u", "reviewId": "r", "targetItemId": "i", "startedAtMs": 1, "review": {"status": "inProgress"}, "action": {"type": "command", "command": "ls", "cwd": "/w", "source": "shell"}}}),
+        json!({"method": "item/autoApprovalReview/completed", "params": {"threadId": "t", "turnId": "u", "reviewId": "r", "targetItemId": null, "startedAtMs": 1, "completedAtMs": 2, "decisionSource": "agent", "review": {"status": "denied", "riskLevel": "high", "rationale": "no"}, "action": {"type": "networkAccess", "host": "example.test", "port": 443, "protocol": "https", "target": "example.test:443"}}}),
+        json!({"method": "autoApprovalReview/strictReviewRequired", "params": {"threadId": "t", "turnId": "u", "startedAtMs": 1}}),
+        json!({"method": "guardianWarning", "params": {"threadId": "t", "message": "careful"}}),
+        json!({"method": "model/rerouted", "params": {"threadId": "t", "turnId": "u", "fromModel": "a", "toModel": "b", "reason": "highRiskCyberActivity"}}),
+        json!({"method": "model/safetyBuffering/updated", "params": {"threadId": "t", "turnId": "u", "model": "a", "reasons": [], "useCases": [], "showBufferingUi": true}}),
+        json!({"method": "mcpServer/startupStatus/updated", "params": {"threadId": null, "name": "docs", "status": "failed", "error": "exit 1"}}),
     ];
     for sample in samples {
         book.validate("ServerNotification", &sample)

@@ -30,7 +30,7 @@
     "nameOrIdMatchesSecretName": true
   },
   "secretName": {
-    "pattern": "token|secret|passw|session|cookie|credential|authoriz|^auth$|api[-_]?key|csrf|xsrf|otp|cvc|cvv",
+    "pattern": "token|secret|passw|session|cookie|credential|authoriz|^auth$|api[-_]?key|csrf|xsrf|otp|one[-_ ]?time[-_ ]?(?:pass)?code|cvc|cvv",
     "flags": "i"
   },
   "text": [

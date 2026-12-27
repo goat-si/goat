@@ -543,7 +543,7 @@ impl Inner {
                     .state
                     .lock()
                     .ok()
-                    .and_then(|mut s| s.pending.remove(&req_id))
+                    .and_then(|mut s| s.take_pending(&req_id))
                     .is_some();
                 if removed {
                     inner.emit(EngineEvent::RequestClosed {

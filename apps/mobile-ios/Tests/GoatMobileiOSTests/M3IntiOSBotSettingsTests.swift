@@ -49,6 +49,7 @@ final class M3IntiOSBotSettingsTests: XCTestCase {
         helloObj["hello"] = ["capabilities": caps]
         if let scopes { helloObj["scopes"] = scopes }
         bridge.emitInboundFrame(environmentID: envID, socketID: socketID, rawJSON: encode(helloObj))
+        await client.waitForDrainIdle() // Another thread takes the socket over and may send the first requests.
 
         var statusObj: [String: Any] = [
             "type": "host_status",

@@ -7,6 +7,7 @@ mod admission;
 mod background;
 mod lifecycle;
 mod mock;
+mod policy;
 mod resume;
 mod schema_failures;
 mod steering;
@@ -90,7 +91,7 @@ enum Ev {
     },
     Usage {
         turn: Option<String>,
-        usage: ThreadTokenUsageSnapshot,
+        usage: Box<ThreadTokenUsageSnapshot>,
     },
     Subagent {
         turn: Option<String>,
@@ -316,7 +317,7 @@ impl Sink for RecordingSink {
     fn token_usage(&self, turn_id: Option<&str>, usage: ThreadTokenUsageSnapshot) {
         self.record(Ev::Usage {
             turn: turn_id.map(str::to_owned),
-            usage,
+            usage: Box::new(usage),
         });
     }
     fn subagent_update(
@@ -435,6 +436,7 @@ fn params() -> StartParams {
         skills: SessionSkills::default(),
         instance_id: "opencode".into(),
         external: None,
+        additional_workspace_roots: Vec::new(),
     }
 }
 

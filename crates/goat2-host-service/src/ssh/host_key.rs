@@ -16,7 +16,7 @@ use tokio::process::Command;
 
 use super::config_hosts::{ResolvedSsh, parse_ssh_g};
 use super::destination::SshDestination;
-use super::host_prepare::{SshExecOutput, SshTransportError, redact_sensitive};
+use super::host_prepare::{NOOP_COMMAND, SshExecOutput, SshTransportError, redact_sensitive};
 
 /// Bounded wait for one probe (connect timeout is 10 s inside ssh).
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -503,7 +503,7 @@ fn with_floor_for(
     }
     args.extend(extra.iter().cloned());
     args.extend(dest_args);
-    args.push("true".into());
+    args.push(NOOP_COMMAND.into());
     args
 }
 

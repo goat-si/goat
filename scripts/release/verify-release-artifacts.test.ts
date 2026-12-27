@@ -459,7 +459,7 @@ describe("verifyPlatformArtifacts (Linux & Windows, R2 binary/NSIS/desktop/key c
 });
 
 describe("verifyPlatformArtifacts server archive pieces", () => {
-  it("rejects a server archive without a helper, Node or hc, and a Node other than the pinned one", async () => {
+  it("rejects a server archive without a stand-in or hc, and one with a full Node runtime", async () => {
     const work = await mkdtemp(join(tmpdir(), "goat2-verify-server-"));
     try {
       const dir = join(work, "artifacts");
@@ -477,7 +477,7 @@ describe("verifyPlatformArtifacts server archive pieces", () => {
       // updaters from before Forge Step 6B accept the archive, while nothing ships a working forge helper.
       assert.ok(ok.checks.some((c) => c.includes("forge-helper/dist/main.js")), ok.checks.join("\n"));
       assert.ok(ok.checks.some((c) => c.includes("speech-engine/libtranscribe.so")), ok.checks.join("\n"));
-      assert.ok(ok.checks.some((c) => c.includes("node/bin/node --version (v26.12.1)")), ok.checks.join("\n"));
+      assert.ok(ok.checks.some((c) => c.includes("node/bin/node is a copy of goat2-screen-cell")), ok.checks.join("\n"));
 
       await assert.rejects(() =>
         verifyPlatformArtifacts(
@@ -501,14 +501,17 @@ describe("verifyPlatformArtifacts server archive pieces", () => {
         assert.match((JSON.parse(await readFile(reportPath, "utf8")) as PlatformVerifyReport).problems.join("\n"), problem);
       }
 
-      await assert.rejects(() =>
-        verifyPlatformArtifacts(
-          { platform: "linux", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath: join(work, "node.json") },
-          createMockPlatformRunner({ ...base, nodeVersionStdout: "v22.1.0\n" }),
-        ),
-      );
-      const node = (JSON.parse(await readFile(join(work, "node.json"), "utf8")) as PlatformVerifyReport).problems.join("\n");
-      assert.match(node, /node\/bin\/node --version printed v22\.1\.0, expected v26\.12\.1/u);
+      // The retired Node's stand-in: a full Node runtime (any program that is not this archive's goat2-screen-cell) is
+      // refused, and so is a stand-in older updaters would refuse because it does not answer --version.
+      const fullNode = Buffer.concat([buildMinimalElfBuffer("x64"), Buffer.alloc(1024, 1)]);
+      for (const [name, opts, problem] of [
+        ["full-node", { nodeStandInBytes: fullNode }, /node\/bin\/node is not a copy of goat2-screen-cell: server archives ship no Node runtime/u],
+        ["stand-in-fails", { nodeStandInExitCode: 1 }, /node\/bin\/node --version failed \(exit 1\); older hosts would refuse this update/u],
+      ] as const) {
+        const reportPath = join(work, name + ".json");
+        await assert.rejects(() => verifyPlatformArtifacts({ platform: "linux", arch: "x64", dir, version: STABLE_VERSION, channel: "stable", sha: TEST_SHA, reportPath }, createMockPlatformRunner({ ...base, ...opts })));
+        assert.match((JSON.parse(await readFile(reportPath, "utf8")) as PlatformVerifyReport).problems.join("\n"), problem);
+      }
 
       // The server archive's release key must be the desktop bundle's: the host updater checks SHA256SUMS.sig with it.
       const keyed = { ...base, pubKeyPem: generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString() };

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import { apply, deriveThread, emptyState, emptyThread, type HostState } from "./store.ts";
-import { HostClient, localStorageCache, type CacheStorage } from "./client.ts";
-import { CLOSED_THREADS_KEPT } from "@goat2/client";
+import { HostClient } from "./client.ts";
+import { localStorageCache } from "./client/cache.ts";
+import { type CacheStorage, CLOSED_THREADS_KEPT } from "@goat2/client";
 import { blankCard, item, line } from "./fakeHost.ts";
 import type { ClientFrame, HostFrame, ThreadCard } from "./wire.ts";
 import type { ConnectionState, Transport } from "./transport.ts";

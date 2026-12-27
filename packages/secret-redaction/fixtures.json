@@ -67,6 +67,34 @@
     {
       "field": {
         "type": "text",
+        "name": "oneTimeCode"
+      },
+      "sensitive": true
+    },
+    {
+      "field": {
+        "type": "text",
+        "id": "one_time_code"
+      },
+      "sensitive": true
+    },
+    {
+      "field": {
+        "type": "text",
+        "name": "one-time-passcode"
+      },
+      "sensitive": true
+    },
+    {
+      "field": {
+        "type": "text",
+        "name": "oneTimeOffer"
+      },
+      "sensitive": false
+    },
+    {
+      "field": {
+        "type": "text",
         "name": "author"
       },
       "sensitive": false
@@ -183,6 +211,10 @@
     }
   ],
   "texts": [
+    {
+      "input": "{\"oneTimeCode\": \"482913\", \"zone\": \"a\"}",
+      "output": "{\"oneTimeCode\": \"[REDACTED]\", \"zone\": \"a\"}"
+    },
     {"input": "--password=4111 1111 1111 1111", "output": "--password=[REDACTED]"},
     {"input": "sk-4111111111111111TAILsecret", "output": "[REDACTED]"},
     {"input": "--password=4111111111111111TAILsecret", "output": "--password=[REDACTED]"},

@@ -177,6 +177,10 @@ pub mod methods {
     pub const TURN_START: &str = "turn/start";
     pub const TURN_STEER: &str = "turn/steer";
     pub const TURN_INTERRUPT: &str = "turn/interrupt";
+    /// Experimental: changes the running turn's model, effort, service tier or reviewer.
+    pub const TURN_SETTINGS_UPDATE: &str = "turn/settings/update";
+    /// Experimental: settings of the turns Codex starts later in this thread.
+    pub const THREAD_SETTINGS_UPDATE: &str = "thread/settings/update";
     /// Sets a thread goal's status (GOAT sends only `{"status": "paused"}`, v1
     /// CodexAdapterV2.ts:4081,5606,6403).
     pub const THREAD_GOAL_SET: &str = "thread/goal/set";
@@ -201,6 +205,12 @@ pub mod methods {
     pub const TURN_PLAN_UPDATED: &str = "turn/plan/updated";
     pub const ITEM_STARTED: &str = "item/started";
     pub const ITEM_COMPLETED: &str = "item/completed";
+    pub const AUTO_REVIEW_STARTED: &str = "item/autoApprovalReview/started";
+    pub const AUTO_REVIEW_COMPLETED: &str = "item/autoApprovalReview/completed";
+    pub const STRICT_REVIEW_REQUIRED: &str = "autoApprovalReview/strictReviewRequired";
+    pub const GUARDIAN_WARNING: &str = "guardianWarning";
+    pub const MODEL_REROUTED: &str = "model/rerouted";
+    pub const SAFETY_BUFFERING_UPDATED: &str = "model/safetyBuffering/updated";
     pub const HOOK_STARTED: &str = "hook/started";
     pub const HOOK_COMPLETED: &str = "hook/completed";
     pub const AGENT_MESSAGE_DELTA: &str = "item/agentMessage/delta";

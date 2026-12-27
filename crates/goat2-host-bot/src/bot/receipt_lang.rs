@@ -6,6 +6,7 @@
 //! which a script cannot tell apart) stays English, the lines GOAT 1 had.
 
 use super::guards::{Progress, Step};
+use goat2_contracts::ChildResultStatus;
 
 /// A language the host writes wait lines in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -89,6 +90,23 @@ impl ReceiptLang {
             Self::Zh => "正在处理，完成后会在这里回复。",
             Self::Ru => "Работаю над этим — отвечу здесь.",
         }
+    }
+
+    /// How a worker's round ended, after its title in the line the host writes for it.
+    pub fn work_state(self, status: &ChildResultStatus) -> &'static str {
+        let words = match self {
+            Self::En => ["finished", "failed", "stopped", "ended"],
+            Self::Ko => ["완료", "실패", "중지됨", "종료"],
+            Self::Ja => ["完了", "失敗", "停止", "終了"],
+            Self::Zh => ["已完成", "失败", "已停止", "已结束"],
+            Self::Ru => ["завершено", "ошибка", "остановлено", "закончено"],
+        };
+        words[match status {
+            ChildResultStatus::Completed => 0,
+            ChildResultStatus::Failed => 1,
+            ChildResultStatus::Interrupted | ChildResultStatus::InterruptedByRestart => 2,
+            _ => 3,
+        }]
     }
 
     /// [super::guards::SESSION_NO_REPLY]: a completed run that wrote no reply and handed no work on.

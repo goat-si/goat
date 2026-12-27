@@ -199,12 +199,14 @@ async fn a_rerun_a_sign_in_took_over_before_it_ran_starts_no_session() {
     let dir = tempfile::tempdir().unwrap();
     let agent = dir.path().join("agy");
     let marker = dir.path().join("starts");
-    let script = format!("#!/bin/sh\necho start >> '{}'\nexit 1\n", marker.display());
+    // Counted: the sessions it was started for (`agy acp ..`), not the one read of its version.
+    let script = format!("#!/bin/sh\necho \"$1\" >> '{}'\nexit 1\n", marker.display());
     executable(&agent, script.as_bytes());
     let started = || {
         std::fs::read_to_string(&marker)
             .unwrap_or_default()
             .lines()
+            .filter(|subcommand| *subcommand == "acp")
             .count()
     };
     let flavor = Antigravity {
@@ -295,12 +297,14 @@ async fn a_sign_in_taking_over_a_started_rerun_waits_for_it_and_keeps_the_refres
     let dir = tempfile::tempdir().unwrap();
     let agent = dir.path().join("agy");
     let marker = dir.path().join("starts");
-    let script = format!("#!/bin/sh\necho start >> '{}'\nexit 1\n", marker.display());
+    // Counted: the sessions it was started for (`agy acp ..`), not the one read of its version.
+    let script = format!("#!/bin/sh\necho \"$1\" >> '{}'\nexit 1\n", marker.display());
     executable(&agent, script.as_bytes());
     let started = || {
         std::fs::read_to_string(&marker)
             .unwrap_or_default()
             .lines()
+            .filter(|subcommand| *subcommand == "acp")
             .count()
     };
     let flavor = Antigravity {
@@ -480,4 +484,84 @@ fn resolve_antigravity_runtime_falls_back_to_home_local_bin_agy() {
         .expect("should find ~/.local/bin/agy fallback");
     assert_eq!(found.executable, agy);
     assert!(!found.managed);
+}
+
+/// The version of a person's own `agy` is asked once for each version of its file, remembered for
+/// later lookups, and never asked of the standalone server.
+#[cfg(unix)]
+#[test]
+fn the_version_of_an_agy_is_asked_once_and_remembered() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = std::collections::BTreeMap::from([(
+        "PATH".to_owned(),
+        dir.path().to_string_lossy().into_owned(),
+    )]);
+    let runs = dir.path().join("runs");
+    let install = |name: &str, answer: &str| {
+        let body = format!("#!/bin/sh\necho x >> '{}'\n{answer}\n", runs.display());
+        executable(&dir.path().join(name), body.as_bytes());
+    };
+    let count = || {
+        std::fs::read_to_string(&runs)
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let resolve =
+        || resolve_antigravity_runtime(None, Path::new("agy_acp_server"), &env, None).unwrap();
+    install("agy", "echo 1.6.4");
+    assert_eq!(resolve().version, None, "looking it up starts nothing");
+    assert_eq!(count(), 0);
+    assert_eq!(
+        resolve().with_cli_version(&env).version.as_deref(),
+        Some("1.6.4")
+    );
+    assert_eq!(resolve().version.as_deref(), Some("1.6.4"));
+    resolve().with_cli_version(&env);
+    assert_eq!(count(), 1);
+    install("agy", "echo 'agy version v1.7.0'");
+    assert_eq!(resolve().version, None, "another file, not known yet");
+    assert_eq!(
+        resolve().with_cli_version(&env).version.as_deref(),
+        Some("1.7.0")
+    );
+    // One that fails is not asked again either, until its file changes.
+    install("agy", "exit 3");
+    for _ in 0..2 {
+        assert_eq!(resolve().with_cli_version(&env).version, None);
+    }
+    assert_eq!(count(), 3);
+    install("agy_acp_server", "echo 1.6.4");
+    assert_eq!(resolve().with_cli_version(&env).version, None);
+    assert_eq!(count(), 3, "the standalone server is never started for it");
+}
+
+/// Asked from a session start, on either kind of tokio runtime.
+#[cfg(unix)]
+#[test]
+fn the_version_of_an_agy_can_be_asked_on_a_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let agy = dir.path().join("agy");
+    let env = std::collections::BTreeMap::new();
+    let multi = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let single = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for (runtime, version) in [(multi, "1.6.5"), (single, "1.6.6")] {
+        executable(&agy, format!("#!/bin/sh\necho {version}\n").as_bytes());
+        let asked = runtime.block_on(async {
+            ResolvedRuntime {
+                executable: agy.clone(),
+                version: None,
+                managed: false,
+            }
+            .with_cli_version(&env)
+        });
+        assert_eq!(asked.version.as_deref(), Some(version));
+    }
 }

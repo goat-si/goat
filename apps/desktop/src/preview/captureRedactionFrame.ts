@@ -1,5 +1,5 @@
 // What CaptureRedaction.ts keeps about each frame of a tab while it captures it.
-import type { RedactionRect } from "./captureRedactionTypes.ts";
+import type { PinchZoom, RedactionRect } from "./captureRedactionTypes.ts";
 import type { CaptureRefusalDiagnostic } from "./ManagerErrors.ts";
 
 export interface FrameTreeNode {
@@ -36,6 +36,8 @@ export interface FrameRecord {
   dpr: number | undefined;
   viewportWidth: number | undefined;
   viewportHeight: number | undefined;
+  /** Where the visual viewport is while the page is pinch zoomed. */
+  pinch: PinchZoom | undefined;
   hasRectGeometry: boolean;
   hiddenOwners: number;
   /** Anything in the frame is masked, rendered or not, as of its last check. */
@@ -49,6 +51,8 @@ export interface FrameRecord {
   changed: boolean;
   /** The frame changed before main decided about it, and that counts as harmless while no frame hides anything. */
   early: boolean;
+  /** The frame has more text than was read (CAPTURE_TEXT_BUDGET_BYTES). */
+  unread: boolean;
   /** Set while the frame is shown as it is (exemption): the origin its document named. */
   exemptOrigin?: string | undefined;
 }

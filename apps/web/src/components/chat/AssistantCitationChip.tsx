@@ -9,7 +9,7 @@ import type { AssistantCitation, ResponseContextRecord } from "@goat2/contracts"
 import {
   assistantCitationLabel,
   serializeAssistantCitation,
-} from "@goat2/shared/assistantCitations";
+} from "@goat2/client/runtime/shared/assistantCitations";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { CheckIcon, CopyIcon, QuoteIcon } from "../solar";
 import { ContextChip, ContextChipAction, ContextChipLabel } from "../ContextChip";

@@ -13,6 +13,7 @@ import { AgentHistoryRecovery } from "../../agents/agentHistory.ts";
 import { AgentDetail, type LoadAgentDetail } from "../../agents/AgentDetail.tsx";
 import { loadChildThreadDetail } from "../../agents/loadChildThreadDetail.ts";
 import { loadNativeAgentDetail } from "../../agents/loadNativeDetail.ts";
+import { findAgentEntry } from "../../agents/workflowAgents.ts";
 import type { AgentEntry } from "../../agents/model.ts";
 import { type HostClient } from "../../host/client.ts";
 import "../../i18n/groups/threadView.ts";
@@ -56,7 +57,7 @@ export function AgentsPanel({ threadId, client, selectedAgentKey, selectionRevis
 // Native subagents have no GOAT child thread. The v1 provider bar and timeline are shown in the main column.
 export function NativeAgentView({ initial, client, onParent, providers }: { initial: AgentEntry; client: HostClient; onParent: () => void; providers: readonly import("@goat2/contracts-rs").ServerProviderEntry[] }) {
   const projection = useAgents(client, initial.parentThreadId);
-  const agent = projection.entries.find(entry => entry.key === initial.key) ?? initial;
+  const agent = findAgentEntry(projection.entries, initial.key) ?? initial;
   // AgentDetail's load effect depends on it, as loadDetail above: React Compiler caches it on client.
   const load: LoadAgentDetail = async (entry, signal, onUpdate) => {
     return loadNativeAgentDetail(client, entry.parentThreadId, entry, signal, onUpdate, webT("threadView.transcriptUnavailable"));

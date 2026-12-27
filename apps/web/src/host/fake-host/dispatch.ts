@@ -156,7 +156,7 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         const compact = frame.compactWindow === true;
         const replay = fresh ? fakeFreshTail(t.lines, Math.max(1, frame.maxTurns ?? (compact ? 3 : 10)), Math.min(REPLAY_MAX_BYTES, Math.max(4096, frame.maxBytes ?? (compact ? 128 * 1024 : REPLAY_MAX_BYTES))), compact) : t.lines.filter((line) => line.seq > after);
         // As the real host (replay_fold.rs): a fresh replay asked to fold leaves out settled turns' work (fakeFold.ts).
-        const folded = fresh && frame.foldSettledTurns === true ? fakeFoldSettledTurns(replay) : null;
+        const folded = fresh && frame.foldSettledTurns === true ? fakeFoldSettledTurns(replay, t.card.kind === "bot") : null;
         for (const l of folded?.lines ?? replay) this.emit({ type: "thread_event", subId: frame.subId, threadId: frame.threadId, line: l, ...relayed } as HostFrame);
         const inherited = frame.includeInherited && fresh
           ? replay[0]?.seq === 1 ? this.inheritedHistory(frame.threadId) : t.card.forkedFrom ? { status: "pending" as const, segments: [] } : undefined
@@ -164,6 +164,7 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
         this.emit({ type: "thread_caught_up", subId: frame.subId, threadId: frame.threadId, cursor: { epoch: t.card.epoch, seq: last }, ...(inherited ? { inheritedHistory: inherited } : {}), ...(folded && folded.foldedTurns.length > 0 ? { foldedTurns: folded.foldedTurns } : {}), ...relayed } as HostFrame);
         for (const [tabId, owner] of this.browserOwners.get(frame.threadId) ?? []) this.emit({ type: "browser_tab_owner", subId: frame.subId, threadId: frame.threadId, tabId, ...owner });
         this.emit({ type: "browser_tab_owners_caught_up", subId: frame.subId, threadId: frame.threadId, ownerEpoch: this.browserOwnerEpoch });
+        if (t.liveWork) this.emit({ type: "thread_live_work", subId: frame.subId, threadId: frame.threadId, work: t.liveWork });
         for (const r of t.running ?? []) {
           const subId = frame.subId;
           this.emit({ type: "item_started", subId, threadId: frame.threadId, item: r.item });

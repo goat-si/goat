@@ -111,6 +111,31 @@ describe("still capture viewport", () => {
     assert.deepEqual([gray(field.x), gray(field.x + field.width - 1), gray(field.x + field.width + 8)], [true, true, false]);
   });
 
+  it("places masks in what a pinch zoomed page shows, for an agent and for a person", async () => {
+    const kit = makeManager();
+    const [width, height] = [1280, 800];
+    const field = { x: 300, y: 150, width: 100, height: 40 };
+    const guest = guestWithViewport([width, height], [width, height, 1], {
+      frame: { ...TOP_FRAME, verify: [{ ok: true, forced: 0, failures: 0, rects: [field], childFrameRects: {}, dpr: 1, viewportWidth: width, viewportHeight: height, pinch: { x: 200, y: 100, scale: 2 } }] },
+      layoutMetrics: {
+        cssLayoutViewport: { clientWidth: width, clientHeight: height },
+        cssVisualViewport: { offsetX: 200, offsetY: 100, clientWidth: 640, clientHeight: 400, scale: 2 },
+      },
+      png: encodePngRgba(width, height, new Uint8Array(width * height * 4).fill(255)),
+    });
+    kit.setFromId(() => guest.wc);
+    await register(kit, "tab_pinch", guest);
+    const { png } = await kit.manager.screencast.captureRedactedPng("tab_pinch");
+    await kit.manager.captureScreenshot("tab_pinch");
+    const [saved] = calls(kit.artifacts.writeFile);
+    for (const picture of [png, saved?.[1] as Uint8Array]) {
+      const { rgba } = decodePngRgba(picture);
+      const gray = (x: number, y: number) => rgba[(y * width + x) * 4] === 128;
+      // (300 - 200) * 2 and (150 - 100) * 2, twice as large.
+      assert.deepEqual([gray(200, 100), gray(399, 179), gray(190, 140), gray(410, 140), gray(300, 190)], [true, true, false, false, false]);
+    }
+  });
+
   it("reports the pixel ratio of the delivered picture after every resize", async () => {
     const kit = makeManager();
     const sized = (width: number, height: number): any => ({

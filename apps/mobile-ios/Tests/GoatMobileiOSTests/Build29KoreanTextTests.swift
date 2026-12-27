@@ -58,6 +58,72 @@ final class Build29KoreanTextTests: XCTestCase {
         XCTAssertGreaterThan(checked, 700)
     }
 
+    /// JSONSerialization and the string catalog compiler keep only one copy of a key that appears twice in one object, so
+    /// a merge that adds the same key on both sides would ship one copy's text without any error (#7492 and #7497 both
+    /// added the QR HTTPS refusal). This reads the raw file to catch that.
+    func testTheRawCatalogHasNoDuplicateKeys() throws {
+        XCTAssertEqual(
+            try Self.duplicateKeys(in: Data(#"{"strings":{"a":{},"b":{"x":[{"y":"{,}","y":2}],"\u0078":0},"a":{"z":0}}}"#.utf8)),
+            ["strings > b > x > y", "strings > b > x", "strings > a"],
+            "The scanner finds duplicates at every depth"
+        )
+        let data = try Data(contentsOf: Self.root.appendingPathComponent("Resources/Localizable.xcstrings"))
+        XCTAssertEqual(try Self.duplicateKeys(in: data), [])
+    }
+
+    /// The path of every key that appears again in the same JSON object, in the order the repeats appear.
+    private static func duplicateKeys(in data: Data) throws -> [String] {
+        struct Container {
+            let isObject: Bool
+            var keys: Set<String> = []
+            var expectsKey: Bool
+            var lastKey = ""
+        }
+        let quoteByte = UInt8(ascii: "\""), backslash = UInt8(ascii: "\\")
+        return try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) throws -> [String] in
+            guard let base = bytes.baseAddress else { return [] }
+            var stack: [Container] = []
+            var duplicates: [String] = []
+            var index = 0
+            while index < bytes.count {
+                switch bytes[index] {
+                case quoteByte:
+                    // The string ends at the next quote that follows an even number of backslashes.
+                    var end = index
+                    repeat {
+                        guard let quote = memchr(base + end + 1, Int32(quoteByte), bytes.count - end - 1) else {
+                            throw CocoaError(.propertyListReadCorrupt)
+                        }
+                        end = base.distance(to: UnsafeRawPointer(quote))
+                        var slashes = 0
+                        while bytes[end - 1 - slashes] == backslash { slashes += 1 }
+                        if slashes.isMultiple(of: 2) { break }
+                    } while true
+                    if let top = stack.indices.last, stack[top].isObject, stack[top].expectsKey {
+                        let raw = bytes[(index + 1)..<end]
+                        let key = raw.contains(backslash)
+                            ? try XCTUnwrap(JSONSerialization.jsonObject(with: Data(bytes[index...end]), options: .fragmentsAllowed) as? String)
+                            : String(decoding: raw, as: UTF8.self)
+                        if !stack[top].keys.insert(key).inserted {
+                            duplicates.append((stack.dropLast().map(\.lastKey) + [key]).filter { !$0.isEmpty }.joined(separator: " > "))
+                        }
+                        stack[top].lastKey = key
+                        stack[top].expectsKey = false
+                    }
+                    index = end
+                case UInt8(ascii: "{"): stack.append(Container(isObject: true, expectsKey: true))
+                case UInt8(ascii: "["): stack.append(Container(isObject: false, expectsKey: false))
+                case UInt8(ascii: "}"), UInt8(ascii: "]"): _ = stack.popLast()
+                case UInt8(ascii: ","):
+                    if let top = stack.indices.last, stack[top].isObject { stack[top].expectsKey = true }
+                default: break
+                }
+                index += 1
+            }
+            return duplicates
+        }
+    }
+
     /// The string literals passed first to a call, with each interpolation as its numbered placeholder.
     private static func literals(after call: String, in code: String) -> [String] {
         code.components(separatedBy: call).dropFirst().compactMap { rest in

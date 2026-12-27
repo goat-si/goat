@@ -151,6 +151,7 @@ const BACKGROUND_WORK_KINDS: Record<
   command: { order: 1, singular: "command", plural: "commands" },
   monitor: { order: 2, singular: "monitor", plural: "monitors" },
   background_task: { order: 3, singular: "background task", plural: "background tasks" },
+  workflow: { order: 4, singular: "workflow", plural: "workflows" },
 };
 
 export interface RunStopPresentation {

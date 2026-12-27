@@ -444,7 +444,7 @@ internal class LiveGoatCoreClientOutboxSync(
         updateThread(scoped.compositeId) { current ->
             current.copy(
                 items = ThreadPageMerge.withKnownAnswers(
-                    LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(current.withoutRows(written).items, page.items.asReversed()), scoped.threadId,
+                    LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(current.withoutRows(written).items, page.items.asReversed()).withoutAskedAnew(scoped.threadId), scoped.threadId,
                 ),
                 runBoundaries = ThreadPageMerge.olderRuns(current.runBoundaries, page.runBoundaries, current.isStreaming, clockMs()),
                 gaps = current.gaps.without(first, before - 1),

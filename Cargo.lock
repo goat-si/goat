@@ -2514,6 +2514,7 @@ dependencies = [
  "goat2-host-assets",
  "goat2-host-channels",
  "goat2-host-checkpoint",
+ "goat2-host-core",
  "goat2-host-cua",
  "goat2-host-device",
  "goat2-host-diagnostics",
@@ -3068,6 +3069,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-tungstenite 0.28.0",
+ "zstd",
 ]
 
 [[package]]
@@ -3701,6 +3703,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "rcgen",
  "rustls",
  "serde",
  "serde_json",

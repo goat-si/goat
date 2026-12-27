@@ -4,5 +4,6 @@
   "backgroundWork.running": "実行中",
   "backgroundWork.started": "{time} に開始",
   "backgroundWork.title": "バックグラウンド作業",
-  "backgroundWork.waiting": "待機中"
+  "backgroundWork.waiting": "待機中",
+  "backgroundWork.workflow": "ワークフロー"
 }

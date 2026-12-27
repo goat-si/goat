@@ -49,7 +49,8 @@ add_server_pieces() {
  printf 'MIT\n' > "$1/LICENSE"; printf 'Notice\n' > "$1/NOTICE"; printf '{}\n' > "$1/runtime-manifest.json"
  printf '%s\n' '-----BEGIN PUBLIC KEY-----' 'MCowBQYDK2VwAyEAFLzv+wXrvx+EKAmcbKvFchCHrDM3iIkFmxHE0Nhud38=' '-----END PUBLIC KEY-----' > "$1/release-public-key.pem"
  mkdir -p "$1/node/bin" "$1/herdr-core"
- printf '#!/bin/sh\n: > "$HOME/ran-node"\necho v26.12.1\n' > "$1/node/bin/node"; chmod +x "$1/node/bin/node"; printf 'node\n' > "$1/node/LICENSE"
+ # The stand-in for the retired Node that archives carry for older updaters. This installer must never run it.
+ printf '#!/bin/sh\n: > "$HOME/ran-node"\nexit 1\n' > "$1/node/bin/node"; chmod +x "$1/node/bin/node"; printf 'stand-in\n' > "$1/node/LICENSE"
  mkdir -p "$1/speech-engine"; printf '{}\n' > "$1/speech-engine/contract.json"
  printf 'lib\n' > "$1/speech-engine/libtranscribe.so"; printf 'lib\n' > "$1/speech-engine/libtranscribe.dylib"
  printf '#!/bin/sh\n' > "$1/hc"; chmod +x "$1/hc"
@@ -98,24 +99,13 @@ sign_sums "$scratch/SHA256SUMS"
 grep -Fxq "$pin" "$root/scripts/install-goat2-server.sh"
 grep -Fxq "$test_pin" "$installer"
 install --archive "$scratch/host.tar.gz" --version v1 --no-service
-[ -f "$HOME/ran-host" ] && [ -f "$HOME/ran-node" ] || exit 1
+[ -f "$HOME/ran-host" ] && [ ! -f "$HOME/ran-node" ] || exit 1
 [ -x "$HOME/.local/bin/goat2-host" ] && [ ! -f "$HOME/service.log" ]
-mkdir -p "$scratch/missing-libatomic"
-cp -R "$scratch/fixture/." "$scratch/missing-libatomic"
-cat > "$scratch/missing-libatomic/node/bin/node" <<'NODE'
-#!/bin/sh
-echo 'node: error while loading shared libraries: libatomic.so.1: cannot open shared object file' >&2
-exit 127
-NODE
-tar -czf "$scratch/missing-libatomic.tar.gz" -C "$scratch/missing-libatomic" .
-# Only the Linux installer explains libatomic.
-mkdir "$scratch/linux-bin"
-printf '#!/bin/sh\nif [ "$1" = -s ]; then echo Linux; else exec /usr/bin/uname "$@"; fi\n' > "$scratch/linux-bin/uname"; chmod +x "$scratch/linux-bin/uname"
-if (PATH="$scratch/linux-bin:$PATH"; install --archive "$scratch/missing-libatomic.tar.gz" --sha256 "$(sha_of "$scratch/missing-libatomic.tar.gz")" --version needs-libatomic --no-service); then
- echo 'a broken bundled Node reached installation' >&2; exit 1
-fi
-grep -Fq 'sudo apt install libatomic1' "$scratch/out"
-[ ! -e "$HOME/.local/share/goat2-host/versions/needs-libatomic" ]
+# An archive without any Node entry is complete: only older installers and updaters ask for one.
+cp -R "$scratch/fixture" "$scratch/no-node"; rm -r "$scratch/no-node/node"
+tar -czf "$scratch/no-node.tar.gz" -C "$scratch/no-node" .
+install --archive "$scratch/no-node.tar.gz" --sha256 "$(sum_of "$scratch/no-node.tar.gz")" --version no-node --no-service
+[ ! -e "$HOME/.local/share/goat2-host/versions/no-node/node" ]
 # A current archive may also carry the pre-NE-3 updater stand-in; preserve it during installation.
 mkdir -p "$scratch/fixture/browser-helper/dist" "$scratch/fixture/browser-helper/node_modules"
 printf '{"name":"@goat2/browser-helper-retired","private":true}\n' > "$scratch/fixture/browser-helper/package.json"
@@ -510,7 +500,7 @@ printf '\n' >> "$sums"
 assert_refused --channel nightly
 sign_sums "$sums"
 install --channel nightly --no-service
-[ -f "$HOME/ran-host" ] && [ -f "$HOME/ran-node" ] || exit 1
+[ -f "$HOME/ran-host" ] && [ ! -f "$HOME/ran-node" ] || exit 1
 case $(readlink "$HOME/.local/bin/goat2-host") in */versions/"$nightly_tag"/goat2-host) ;; *) echo 'host-nightly.json feed did not install expected tag' >&2; exit 1;; esac
 
 # The default Stable channel reports a missing feed without attempting a Nightly download.
@@ -906,7 +896,7 @@ if install --archive "$scratch/host.tar.gz" --sha256 "$(sum_of "$scratch/host.ta
  echo 'same version with a changed bundled file accepted' >&2; exit 1
 fi
 grep -q 'already exists with different contents' "$scratch/out"
-for missing in speech-engine/contract.json speech-engine/libtranscribe.so node/bin/node hc libonnxruntime.so goat2-screen-cell goat2-pen release-public-key.pem; do
+for missing in speech-engine/contract.json speech-engine/libtranscribe.so hc libonnxruntime.so goat2-screen-cell goat2-pen release-public-key.pem; do
  rm -rf "$scratch/partial"; cp -R "$scratch/fixture" "$scratch/partial"; rm -rf "${scratch:?}/partial/$missing"
  tar -czf "$scratch/partial.tar.gz" -C "$scratch/partial" .
  if install --archive "$scratch/partial.tar.gz" --sha256 "$(sum_of "$scratch/partial.tar.gz")" --version partial --no-service; then

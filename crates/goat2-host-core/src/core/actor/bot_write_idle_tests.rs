@@ -58,6 +58,7 @@ async fn noop_idle_check_does_not_reserve_bot_write() {
         starts_run: false,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     };
     host.append(&thread, vec![LogEvent::InputAccepted(input)])
         .unwrap();

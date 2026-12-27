@@ -149,6 +149,9 @@ export interface CacheStorage {
   setRefusal?(reason: HostAccessRefusal | null): void;
 }
 export const CACHE_LINES = 60;
+/** How long cache saves wait for the cards of a machine that started over. Its cursor entry stays at 0 when it has none, so
+ * the wait ends by itself, before the lazy write (SNAPSHOT_CACHE_LAZY_MS) that its catch-up asked for. */
+export const CARDS_REPLAY_HOLD_MS = 20_000;
 /** A remote thread's subscribe waits for its card to name the machine (subscribeThreadView). */
 export const REMOTE_MACHINE_UNAVAILABLE = "Remote machine is unavailable.";
 
@@ -168,7 +171,7 @@ export const CARD_PUBLISH_MS = 150;
  * watchers, so a hidden window streaming next to 10,000 cards stays within PRD perf.md's hidden-window budget). */
 export const CARD_PUBLISH_HIDDEN_MS = 250;
 /** Frames of one thread's stream: they change only that thread's view, never the cards. */
-export const THREAD_STREAM_FRAMES: ReadonlySet<string> = new Set(["thread_event", "thread_event_batch", "text_append", "thread_usage", "agent_cursor", "prompt_suggestion"]);
+export const THREAD_STREAM_FRAMES: ReadonlySet<string> = new Set(["thread_event", "thread_event_batch", "text_append", "thread_usage", "agent_cursor", "prompt_suggestion", "thread_live_work"]);
 
 export interface HostSnapshot {
   state: HostState;

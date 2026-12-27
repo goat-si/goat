@@ -20,11 +20,14 @@ const LIFTED = fileURLToPath(new URL("../components/chat/MessagesTimeline.tsx", 
 
 // Stage 3 PR-4 renamed the lifted packages' specifiers @goat/<pkg> -> @goat2/<pkg> (packages/v1 moved to packages/),
 // Stage 3 PR-6 named the web's alias answers by path when it flattened the lift, and Part 13 P13-2 points the scoped-key
-// parser at its own client-runtime module, as P13-M1-A does the subagent runtime in @goat2/client; map them back before comparing with the GOAT 1 bytes.
+// parser at its own client-runtime module, as P13-M1-A does the subagent runtime in @goat2/client. The modules the web alone used left
+// @goat2/shared (devlog 2026-12-27-web-v1-debt-shared-modules); map them back before
+// comparing with the GOAT 1 bytes.
 const undoPackageRename = (source: string) =>
   source
     .replaceAll('"@goat2/client-runtime/environment/scoped"', '"@goat2/client-runtime/environment"')
     .replaceAll('"@goat2/client/runtime/state/subagentRuntime"', '"@goat2/client-runtime/state/subagentRuntime"')
+    .replaceAll('"@goat2/client/codex-artifact-templates"', '"@goat2/shared/codexArtifactTemplates"')
     .replaceAll('"~/npm-shims/tanstack-react-router.tsx"', '"@tanstack/react-router"')
     .replace(/(["'])@goat2\/(contracts|shared|client-runtime|pen-protocol)(?=["'/])/g, "$1@goat/$2");
 
@@ -48,6 +51,11 @@ function withoutAdaptation(source: string): string {
   s = cut(s, '      {row.kind === "event" || row.kind === "work" ? <RunEndChangedFilesRow row={row} /> : null}\n', "");
   // ART-UX (owner 2026-12-08): the artifact chip row after a turn's answer (TurnArtifactCards.tsx).
   s = cut(s, 'import { TurnThreadCardsRow } from "./TurnThreadCards";\nimport { TurnArtifactCardsRow } from "./TurnArtifactCards";\n', 'import { TurnThreadCardsRow } from "./TurnThreadCards";\n');
+  // GOAT 2 adaptation: the bot chat's folded work results (timeline/BotWorkRow.tsx).
+  s = cut(s, 'import { BotWorkRow } from "../../timeline/BotWorkRow.tsx";\n', "");
+  s = cut(s, '                row.kind === "bot-work" ||\n', "");
+  s = cut(s, '      data-bot-work-ids={row.kind === "bot-work" ? row.results.map((result) => result.messageId).join(" ") : undefined}\n', "");
+  s = cut(s, '      {row.kind === "bot-work" ? <BotWorkRow row={row} /> : null}\n', "");
   s = cut(s, '                row.kind === "thread-cards" ||\n                row.kind === "artifact-cards" ||\n', '                row.kind === "thread-cards" ||\n');
   s = cut(s, '      {row.kind === "artifact-cards" ? <TurnArtifactCardsRow row={row} /> : null}\n', "");
   // Consecutive unresolved failed tool calls coalesce into one row with a ×N count badge.

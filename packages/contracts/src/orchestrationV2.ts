@@ -791,8 +791,8 @@ export type OrchestrationV2SubagentWorkflow = typeof OrchestrationV2SubagentWork
 /**
  * Wire-only, for clients that opted in with `acceptDedupedBodies` or `dedupeBodies=1`: the field
  * was blanked because an earlier record on the same response or stream holds the same value.
- * Restore with `@goat2/shared/orchestrationV2DedupedBodies`; never store or forward a marked
- * value. Clients restore only these fields, so blanking another field needs a new opt-in.
+ * Restore the value from that record; never store or forward a marked value. Clients restore
+ * only these fields, so blanking another field needs a new opt-in.
  */
 const DedupedBodyMarker = Schema.optionalKey(Schema.Literal(true));
 
@@ -890,6 +890,25 @@ export const OrchestrationV2ProviderSessionDetached = Schema.Struct({
 export type OrchestrationV2ProviderSessionDetached =
   typeof OrchestrationV2ProviderSessionDetached.Type;
 
+/** How far a pending workflow is, small enough for a thread row. The whole run is in `thread_live_work`. */
+export const OrchestrationV2BackgroundTaskProgress = Schema.Struct({
+  name: Schema.optional(TrimmedNonEmptyString),
+  /** The current phase as a person counts it, from 1. */
+  phase: Schema.optional(
+    Schema.Struct({
+      position: PositiveInt,
+      count: PositiveInt,
+      title: TrimmedNonEmptyString,
+    }),
+  ),
+  /** Agents over all phases. `done` leaves out failed ones. */
+  done: NonNegativeInt,
+  failed: NonNegativeInt,
+  total: NonNegativeInt,
+});
+export type OrchestrationV2BackgroundTaskProgress =
+  typeof OrchestrationV2BackgroundTaskProgress.Type;
+
 const PendingBackgroundTaskFields = {
   command: Schema.optional(Schema.String),
   startedAt: Schema.optional(IsoDateTime),
@@ -903,6 +922,7 @@ const PendingBackgroundTaskFields = {
   runId: Schema.optional(RunId),
   /** The agent declared it will resume when this work ends, so the thread waits for it. */
   awaited: Schema.optional(Schema.Literal(true)),
+  progress: Schema.optional(OrchestrationV2BackgroundTaskProgress),
 };
 
 export const OrchestrationV2PendingBackgroundTask = kindUnionWithFallback(
@@ -917,6 +937,8 @@ export const OrchestrationV2PendingBackgroundTask = kindUnionWithFallback(
     Schema.Struct({ ...PendingBackgroundTaskFields, kind: Schema.Literal("command") }),
     Schema.Struct({ ...PendingBackgroundTaskFields, kind: Schema.Literal("monitor") }),
     Schema.Struct({ ...PendingBackgroundTaskFields, kind: Schema.Literal("background_task") }),
+    // A reader from before this kind takes it for a background_task.
+    Schema.Struct({ ...PendingBackgroundTaskFields, kind: Schema.Literal("workflow") }),
   ],
   (kind) => Schema.Struct({ ...PendingBackgroundTaskFields, kind }),
   ({ taskId, description, parentTaskId }) => ({
@@ -3695,7 +3717,7 @@ export type OrchestrationV2SubscribeCommandOutputInput =
   typeof OrchestrationV2SubscribeCommandOutputInput.Type;
 
 /** Unpersisted stream for expanded rows: replace resets the bounded tail, append extends it, and running:false ends it.
- * Feed both through @goat2/shared/terminalOutput appendTerminalOutput to preserve cursor and style escapes. */
+ * Feed both through apps/web/src/lib/terminalOutput.ts appendTerminalOutput to preserve cursor and style escapes. */
 export const OrchestrationV2CommandOutputFrame = Schema.Struct({
   kind: Schema.Literals(["replace", "append"]),
   text: Schema.String,

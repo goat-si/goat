@@ -105,6 +105,7 @@ import { PREVIEW_CREATE_LOCAL_FILE_URL_CHANNEL, PREVIEW_PERMISSION_DOCK_READY_CH
 import { LOCAL_PREVIEW_CUSTOM_SCHEME } from "./preview/localPreviewScheme.ts";
 import { DOC_VIEWER_CUSTOM_SCHEME } from "./security/docViewerScheme.ts";
 import { denyCameraInAppWindows } from "./security/appWindowPermissions.ts";
+import { announceSavedDownloads } from "./window/savedDownloads.ts";
 import { inspectorAllowed, installInspectorGuard, publishInspectorDecision, scrubNodeOptions } from "./inspectorGuard.ts";
 import { backgroundRelaunch } from "./updates/updatePresence.ts";
 import { openLaunchArguments, revealReturnedWindow } from "./app/oauthReturn.ts";
@@ -115,7 +116,7 @@ import { hostReady, windowTitle } from "./app/hostWindowTitle.ts";
 import { createScreenRelayTargetLookup } from "./app/screenRelayTarget.ts";
 import { attachMacSwipe, attachMainWindowBounds, attachMainWindowLifecycleLogs, attachPreviewWebviews, createHiddenWindowTracker, displayBounds, reveal as revealWindow, createInitialWindowReveal } from "./window/attachMainWindow.ts";
 import { createFullscreenExitController } from "./window/fullscreenExit.ts";
-import { attachAppWindowLifecycle, zoomAppWindow } from "./window/appWindowLifecycle.ts";
+import { attachAppWindowLifecycle, requestAppZoom, zoomAppWindow } from "./window/appWindowLifecycle.ts";
 import { createDevelopmentLoadController, createRendererRecovery } from "./window/rendererLoadPolicy.ts";
 import { createTrustedInvoke } from "./window/appWindowTrust.ts";
 import type { DesktopSubsystemInstallDeps } from "./mainSubsystemInstall.ts";
@@ -569,7 +570,7 @@ function createHiddenWindow(): BrowserWindow {
 }
 
 function zoomMain(direction: MainWindowZoomDirection): void {
-  zoomAppWindow(direction, mainIpc.frontAppWindow(), allAppWindows, PLATFORM);
+  requestAppZoom(direction, mainIpc.frontAppWindow(), allAppWindows, PLATFORM, isAppUrl);
 }
 const isQuittingForUpdate = (): boolean => subsystemsInstalled && desktopUpdaterBackend.isQuittingForUpdate();
 const fullscreenExit = createFullscreenExitController();
@@ -882,6 +883,7 @@ const boot = () => {
     // BD-202: pin defaultSession to native UA and set global Clean Chromium app.userAgentFallback before browser partitions start.
     lazy.applyGlobalBrowserUserAgent({ app, defaultSession: session.defaultSession, chromeVersion: process.versions.chrome });
     denyCameraInAppWindows(session.defaultSession);
+    announceSavedDownloads(session.defaultSession);
     cuaSafetyBridge.start();
     logDesktopStartup({
       log, DISPLAY_NAME, versionLabel, hostBinary, HOST_PORT, DATA_DIR, hostStart,

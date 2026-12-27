@@ -26,7 +26,7 @@ fn issue_4443_mentioned_app_admitted_in_respects_person_authoring_revokes_and_ex
             request_hash: None,
             model_override: None,
             quoted_message: None,
-            starts_run: true,
+            starts_run: true, trigger: None,
         })
     };
     let forged_mention = |id: &str,
@@ -53,7 +53,7 @@ fn issue_4443_mentioned_app_admitted_in_respects_person_authoring_revokes_and_ex
             request_hash: None,
             model_override: None,
             quoted_message: None,
-            starts_run: true,
+            starts_run: true, trigger: None,
         })
     };
 
@@ -264,7 +264,7 @@ async fn issue_4443_host_desk_persists_turn1_app_mention_to_scheduled_wake_and_h
                 request_hash: None,
                 target_boundary: None,
                 model_override: None,
-                quoted_message: None,
+                quoted_message: None, trigger: None,
             },
             tx,
         )
@@ -305,7 +305,7 @@ async fn issue_4443_host_desk_persists_turn1_app_mention_to_scheduled_wake_and_h
                 request_hash: None,
                 target_boundary: None,
                 model_override: None,
-                quoted_message: None,
+                quoted_message: None, trigger: None,
             },
             tx,
         )
@@ -364,7 +364,7 @@ async fn issue_4443_host_desk_persists_turn1_app_mention_to_scheduled_wake_and_h
                 request_hash: None,
                 target_boundary: None,
                 model_override: None,
-                quoted_message: None,
+                quoted_message: None, trigger: None,
             },
             tx,
         )
@@ -470,7 +470,7 @@ fn issue_4443_compaction_never_resurrects_revoked_mention_in_multi_app_or_non_re
         request_hash: None,
         model_override: None,
         quoted_message: None,
-        starts_run: true,
+        starts_run: true, trigger: None,
     });
     let (rev_open_a, rev_res_a) = mk_revoke("com.example.AppA");
     let raw = [multi_input, rev_open_a, rev_res_a];
@@ -513,7 +513,7 @@ fn issue_4443_compaction_never_resurrects_revoked_mention_in_multi_app_or_non_re
         request_hash: None,
         model_override: None,
         quoted_message: None,
-        starts_run: true,
+        starts_run: true, trigger: None,
     });
     let (rev_open_2, rev_res_2) = mk_revoke("com.example.AppA");
     let raw2 = [single_input, rev_open_2, rev_res_2];

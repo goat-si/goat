@@ -1,4 +1,5 @@
-(function(args) {
+(function(args, node) {
+  // node is the element itself when the host resolved it (a closed shadow root's element has no walker id).
 
   var REG_KEY = "__goat2_isolated_reg__";
   var reg = globalThis[REG_KEY];
@@ -33,13 +34,27 @@
     return el;
   }
 
-  var el = lookupId(args.backendNodeId);
+  var el = node || lookupId(args.backendNodeId);
   if (!el) return "not_found";
   if (!el.tagName || el.tagName.toUpperCase() !== "SELECT") return "field_mismatch";
   if (el.disabled) return "field_mismatch";
   function isOptDisabled(opt) {
     return Boolean(opt.disabled || (typeof opt.closest === "function" && opt.closest("optgroup") && opt.closest("optgroup").disabled));
   }
+  // The value goes through the setter of the element's own realm: a page may have shadowed it on the element. An
+  // option that shares its value with an earlier one is then selected itself.
+  function choose(option) {
+    var win = el.ownerDocument.defaultView;
+    var ctor = (win && win.HTMLSelectElement) || HTMLSelectElement;
+    Object.getOwnPropertyDescriptor(ctor.prototype, "value").set.call(el, option.value);
+    option.selected = true;
+  }
+  function announce(previous) {
+    if (el._valueTracker && typeof el._valueTracker.setValue === "function") el._valueTracker.setValue(previous);
+    el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+  }
+  var prev = el.value;
   var options = Array.from(el.options || []);
   if (Array.isArray(args.values)) {
     if (args.values.length === 0) return "not_found";
@@ -60,11 +75,9 @@
       var set = new Set(matched);
       options.forEach(function(opt) { opt.selected = set.has(opt); });
     } else {
-      matched[0].selected = true;
-      el.value = matched[0].value;
+      choose(matched[0]);
     }
-    el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-    el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+    announce(prev);
     return "ok";
   }
   var match = options.find(function(opt) {
@@ -77,9 +90,7 @@
   });
   if (!match) return "not_found";
   if (isOptDisabled(match)) return "field_mismatch";
-  match.selected = true;
-  el.value = match.value;
-  el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
-  el.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+  choose(match);
+  announce(prev);
   return "ok";
 })

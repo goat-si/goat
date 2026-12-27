@@ -464,9 +464,8 @@ macro_rules! client_frame_workspace_turns {
             ///   command, for all targets in parallel; a target not terminal by then answers `stopping`,
             ///   and the client follows the card / item stream (it never infers the outcome from coalesced
             ///   cards). `runId` names the run stopped or stopping.
-            /// - `unsupported`: the driver has no single-subagent stop. The planned engine capability is
-            ///   `EngineSession::stop_subagent(subagent_id) -> Stopped | NotRunning | Unsupported`
-            ///   (default `Unsupported`) in lane E's engine-api crate; it does not exist yet.
+            /// - `unsupported`: the driver cannot stop this subagent by itself
+            ///   (`EngineSession::stop_subagent`, default `Unsupported`).
             /// - `failed`: the stop could not be delivered (engine error) or the target is not this
             ///   thread's agent.
             /// - Idempotency: `clientRequestId` reserves its arguments (other arguments with the same key

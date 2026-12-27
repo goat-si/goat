@@ -28,6 +28,7 @@ fn insert_test_report(host: &Host, input: &InputId, run: &RunId) {
             ChildReport {
                 thread: ThreadId::new("thread"),
                 run: Some(run.clone()),
+                worker: (ThreadId::new("child"), None),
                 title: "worker".into(),
                 status: ChildResultStatus::Completed,
                 summary: "done".into(),
@@ -114,6 +115,7 @@ async fn worker_wake_without_human_anchor_nudges_then_notices_once() {
                 starts_run: true,
                 model_override: None,
                 quoted_message: None,
+                trigger: None,
             }),
             LogEvent::RunStarted(goat2_contracts::RunStarted {
                 run_id: run.clone(),
@@ -230,12 +232,32 @@ async fn child_fallback_retries_after_a_transient_append_failure() {
         &InputId::new("wake"),
         None,
     );
-    tokio::time::timeout(Duration::from_secs(5), async {
+    let work = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if host.store().read_after(&thread, 0).unwrap().iter().any(|line| matches!(&line.event, LogEvent::UserNotified(n) if n.source == Some(NotificationSource::Fallback))) { break; }
+            let work = host
+                .store()
+                .read_after(&thread, 0)
+                .unwrap()
+                .into_iter()
+                .find_map(|line| match line.event {
+                    LogEvent::UserNotified(n) if n.source == Some(NotificationSource::Fallback) => {
+                        Some(n.work)
+                    }
+                    _ => None,
+                });
+            if let Some(work) = work {
+                break work;
+            }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-    }).await.expect("fallback retried after store recovers");
+    })
+    .await
+    .expect("fallback retried after store recovers");
+    let work = work.expect("the line names its work");
+    assert_eq!(work.kind, goat2_contracts::NotifiedWorkKind::Child);
+    assert_eq!(work.title, "worker");
+    assert_eq!(work.state, ChildResultStatus::Completed);
+    assert_eq!(work.thread_id, Some(ThreadId::new("child")));
     host.shutdown().await;
 }
 
@@ -245,7 +267,8 @@ fn child_fallback_redacts_and_clamps_title() {
     let title = format!("{secret} {}", "가".repeat(150));
     let text = format_child_fallback(&title, &ChildResultStatus::Completed, "done");
     assert!(!text.contains(secret), "{text}");
-    assert!(text.chars().count() <= 80 + " finished: done".chars().count());
+    assert!(text.ends_with("… 완료: done"), "{text}");
+    assert!(text.chars().count() <= 80 + " 완료: done".chars().count());
 }
 
 #[test]
@@ -276,6 +299,7 @@ fn nudge_is_stale_after_a_new_human_was_already_consumed() {
         starts_run: true,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     });
     let lines = vec![
         goat2_contracts::LogLine::new(1, "2026-01-01T00:00:00Z", finished),
@@ -295,7 +319,7 @@ fn promise_chain_nudges_once_then_notices_once() {
 #[test]
 fn child_fallback_redacts_and_clamps_summary() {
     let secret = "ghp_abcdefghijklmnopqrstuvwxyz1234567890ABCD";
-    let summary = format!("{secret} {}", "가".repeat(300));
+    let summary = format!("{secret} {}", "a".repeat(300));
     let text = format_child_fallback(
         "Worker",
         &goat2_contracts::ChildResultStatus::Completed,
@@ -490,6 +514,7 @@ async fn immediate_intent_nudges_once_ignoring_user_send_and_skips_fast_tier() {
                 starts_run: true,
                 model_override: None,
                 quoted_message: None,
+                trigger: None,
             }),
             LogEvent::RunStarted(goat2_contracts::RunStarted {
                 run_id: fast_run.clone(),
@@ -546,6 +571,7 @@ async fn immediate_intent_nudges_once_ignoring_user_send_and_skips_fast_tier() {
                 starts_run: true,
                 model_override: None,
                 quoted_message: None,
+                trigger: None,
             }),
             LogEvent::RunStarted(goat2_contracts::RunStarted {
                 run_id: work_run.clone(),
@@ -744,6 +770,7 @@ async fn retry_respects_a_scheduled_fallback_but_not_an_earlier_bubble() {
     let run = RunId::new("routine");
     let line = |source| {
         LogEvent::UserNotified(UserNotified {
+            work: None,
             stall: None,
             run_id: Some(run.clone()),
             kind: NotifyKind::Result,
@@ -810,6 +837,7 @@ fn queued(input: &InputId) -> LogEvent {
         starts_run: false,
         model_override: None,
         quoted_message: None,
+        trigger: None,
     })
 }
 
@@ -1041,4 +1069,31 @@ fn answer_text_never_carries_a_leaked_prompt_echo() {
     ] {
         assert_eq!(answer_text(None, answer), answer);
     }
+}
+
+#[tokio::test]
+async fn silent_bot_item_cannot_become_the_first_ack() {
+    let (_dir, host) = test_host();
+    let run = RunId::new("run");
+    host.bot_services()
+        .guards
+        .lock()
+        .unwrap()
+        .runs
+        .insert(run.clone(), RunState::default());
+    for text in ["`NO_REPLY`", "HEARTBEAT_OK", "Checking the build"] {
+        observe(
+            &host,
+            Seen::Message {
+                run: run.clone(),
+                text: text.into(),
+            },
+        )
+        .await;
+    }
+    let guards = host.bot_services().guards.lock().unwrap();
+    assert_eq!(
+        guards.runs[&run].first_message.as_deref(),
+        Some("Checking the build")
+    );
 }

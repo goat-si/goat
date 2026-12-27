@@ -10268,6 +10268,10 @@
             }
           ]
         },
+        "resetCreditOutcome": {
+          "$ref": "#/$defs/ProviderResetCreditOutcome",
+          "description": "Result of provider_consume_reset_credit."
+        },
         "revokedSecretId": {
           "description": "Result of `revoke_secret`: id of the revoked host-managed secret.",
           "type": "string"
@@ -11538,6 +11542,56 @@
     "ContextHandoffId": {
       "description": "One move of a started thread to another provider instance (v1 `ContextHandoffId`). Host\nmade, 1..=256 UTF-16 units; the store refuses an empty or longer one on append.",
       "type": "string"
+    },
+    "ContinuationTrigger": {
+      "description": "What started a turn the engine began on its own (`input.accepted` of a continuation).",
+      "properties": {
+        "completedAgents": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "durationMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "failedAgents": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/WorkflowRunStatus"
+        },
+        "taskId": {
+          "type": "string"
+        },
+        "workflowName": {
+          "description": "Absent when the work was no workflow.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "taskId",
+        "status"
+      ],
+      "type": "object"
     },
     "CornerRadius": {
       "description": "`layout.cornerRadius`: the shared corner radius scale.",
@@ -17529,8 +17583,8 @@
           "description": "Model selection policy for Agentic Memory Dreaming (default `Auto`)."
         },
         "memoryDreamRequireL1Approval": {
-          "default": true,
-          "description": "Whether memory dreaming proposals affecting L1 require user approval (default true).",
+          "default": false,
+          "description": "Whether memory dreaming proposals affecting L1 require user approval (default false;\ndreaming auto-applies L1 changes unless the person explicitly opts in to manual review).",
           "type": "boolean"
         },
         "memoryEnabled": {
@@ -18370,6 +18424,17 @@
         },
         "text": {
           "type": "string"
+        },
+        "trigger": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContinuationTrigger"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The background work whose end started this continuation. Absent on every other input."
         }
       },
       "required": [
@@ -19876,6 +19941,151 @@
         {
           "const": "machine",
           "description": "Another machine in the mesh.",
+          "type": "string"
+        }
+      ]
+    },
+    "LiveWorkItem": {
+      "description": "One native subagent or workflow that runs now.",
+      "properties": {
+        "driver": {
+          "$ref": "#/$defs/EngineDriver",
+          "description": "`driver` of a native `stop_agents` target."
+        },
+        "durationMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "itemId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ItemId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The turn item of this work, once the engine named one."
+        },
+        "kind": {
+          "$ref": "#/$defs/LiveWorkKind"
+        },
+        "lastToolName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastToolSummary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parentTaskId": {
+          "description": "The task that started this one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "progress": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The run that started it, which may have ended. `expectedRunId` of a native stop."
+        },
+        "startedAt": {
+          "description": "When the host first heard of it, RFC 3339.",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/TurnItemStatus"
+        },
+        "taskId": {
+          "description": "The engine's id: `subagentId` of the finished item and of a native `stop_agents` target.",
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "toolCalls": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "transcriptPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updatedAt": {
+          "type": "string"
+        },
+        "workflow": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkflowRunSnapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "taskId",
+        "kind",
+        "driver",
+        "status",
+        "startedAt",
+        "updatedAt"
+      ],
+      "type": "object"
+    },
+    "LiveWorkKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "subagent",
+            "workflow"
+          ],
+          "type": "string"
+        },
+        {
           "type": "string"
         }
       ]
@@ -23727,6 +23937,68 @@
         }
       ]
     },
+    "NotifiedWork": {
+      "description": "[UserNotified::work]. The whole report of a worker is in its `child.reported` line and its thread.",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/NotifiedWorkKind"
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/ChildResultStatus"
+        },
+        "taskId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The thread the work ran in: the same thread is the same work."
+        },
+        "title": {
+          "description": "The title as the line's text shows it.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "title",
+        "state"
+      ],
+      "type": "object"
+    },
+    "NotifiedWorkKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "child",
+            "schedule"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "NotifyKind": {
       "anyOf": [
         {
@@ -24860,6 +25132,44 @@
         }
       ]
     },
+    "PreviewFrameCap": {
+      "description": "What a viewer of a browser live view can show and take. Sending it lets frames be wider than 960 px, up to\n[PREVIEW_FRAME_CAP_MAX_WIDTH], within its byte and frame-rate limits (the host clamps every number). An older\nhost ignores it and stays at 960 px.",
+      "properties": {
+        "cssWidth": {
+          "description": "Width (CSS px) the viewer draws the page at; multiplied by the dpr.",
+          "format": "uint32",
+          "maximum": 1920,
+          "minimum": 16,
+          "type": "integer"
+        },
+        "dpr": {
+          "$ref": "#/$defs/PreviewFrameDpr",
+          "description": "Absent means 1."
+        },
+        "maxBytes": {
+          "description": "Largest JPEG (bytes) per frame.",
+          "format": "uint32",
+          "maximum": 262144,
+          "minimum": 1024,
+          "type": "integer"
+        },
+        "maxFps": {
+          "description": "Most frames per second.",
+          "format": "uint32",
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maxWidth": {
+          "description": "Widest frame (px) wanted.",
+          "format": "uint32",
+          "maximum": 1920,
+          "minimum": 16,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "PreviewFrameCursor": {
       "description": "Legacy cursor position paired with a live preview frame at `captured_at`\n(v1 `PreviewSessionLegacyCursor`, `packages/contracts/src/previewSession.ts:20-24`).",
       "properties": {
@@ -24890,6 +25200,13 @@
         "resting"
       ],
       "type": "string"
+    },
+    "PreviewFrameDpr": {
+      "description": "Device pixels per CSS pixel a viewer's display shows: finite and in 1..=3 (so equality is total).",
+      "format": "double",
+      "maximum": 3.0,
+      "minimum": 1.0,
+      "type": "number"
     },
     "PreviewFrameEvent": {
       "description": "One live preview update on a `subscribe_preview_frames` subscription.\nMatches v1 `PreviewSessionFrameEvent` (`packages/contracts/src/previewSession.ts:159-186`).",
@@ -24958,8 +25275,9 @@
               "type": "integer"
             },
             "width": {
+              "description": "More than 960 only for a viewer that sent a [PreviewFrameCap].",
               "format": "uint32",
-              "maximum": 960,
+              "maximum": 1920,
               "minimum": 1,
               "type": "integer"
             },
@@ -28377,6 +28695,31 @@
           "type": "string"
         },
         {
+          "type": "string"
+        }
+      ]
+    },
+    "ProviderResetCreditOutcome": {
+      "description": "What redeeming one of [ProviderResetCredits] did (provider_consume_reset_credit).",
+      "oneOf": [
+        {
+          "const": "reset",
+          "description": "A reset was spent and the account's limits started over.",
+          "type": "string"
+        },
+        {
+          "const": "nothingToReset",
+          "description": "No limit can be reset now; nothing was spent.",
+          "type": "string"
+        },
+        {
+          "const": "noCredit",
+          "description": "The account has no reset to spend.",
+          "type": "string"
+        },
+        {
+          "const": "alreadyRedeemed",
+          "description": "The same attempt already spent its reset earlier.",
           "type": "string"
         }
       ]
@@ -35153,6 +35496,10 @@
               "description": "When true, permits capturing a redacted frame while `controller == \"human\"` because a\npaired operator holds an active live-view takeover lease on this tab.",
               "type": "boolean"
             },
+            "frameCap": {
+              "$ref": "#/$defs/PreviewFrameCap",
+              "description": "Lets the frame be wider than 960 px, up to its own `maxWidth`. The host then leaves out a `maxWidth`\nabove 960, which a desktop before this field refuses."
+            },
             "maxWidth": {
               "format": "uint32",
               "maximum": 960,
@@ -41732,6 +42079,39 @@
         }
       ]
     },
+    "ThreadLiveWork": {
+      "description": "All running native work of one thread. Each one replaces the one before it.",
+      "properties": {
+        "items": {
+          "description": "In start order. Empty: nothing runs.",
+          "items": {
+            "$ref": "#/$defs/LiveWorkItem"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "revision": {
+          "description": "Grows with every change while the host runs.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "description": "Running tasks, also the ones left out of `items`.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "revision",
+        "items",
+        "total"
+      ],
+      "type": "object"
+    },
     "ThreadLocation": {
       "description": "Location of a thread, including peers that could not answer.",
       "properties": {
@@ -43585,6 +43965,17 @@
             "type": {
               "const": "subagent",
               "type": "string"
+            },
+            "workflow": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/WorkflowRunSnapshot"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workflow this task ran, with its phases and agents. Absent for a plain subagent."
             }
           },
           "required": [
@@ -44636,6 +45027,17 @@
         },
         "text": {
           "type": "string"
+        },
+        "work": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotifiedWork"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The finished work this line reports, when the host wrote the line itself. Clients group and\nfold by it. A bot's own answer never carries it, so an answer is never folded."
         }
       },
       "required": [
@@ -44932,6 +45334,156 @@
       ],
       "type": "object"
     },
+    "WorkflowAgentCounts": {
+      "description": "Agents by state. `total` also counts agents that were stopped and ones in a state this build does not\nknow.",
+      "properties": {
+        "completed": {
+          "default": 0,
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "default": 0,
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "queued": {
+          "default": 0,
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running": {
+          "default": 0,
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "default": 0,
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "WorkflowAgentSnapshot": {
+      "description": "One agent of a workflow.",
+      "properties": {
+        "agentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "durationMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "Why it failed, redacted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "index": {
+          "description": "Position in start order. Unique in one run.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "label": {
+          "type": "string"
+        },
+        "lastToolName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastToolSummary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phaseIndex": {
+          "description": "The phase it belongs to. Absent when the workflow names none.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "$ref": "#/$defs/WorkflowAgentState"
+        },
+        "tokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "toolCalls": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "index",
+        "label",
+        "state"
+      ],
+      "type": "object"
+    },
+    "WorkflowAgentState": {
+      "anyOf": [
+        {
+          "enum": [
+            "queued",
+            "running",
+            "completed",
+            "failed",
+            "stopped"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "WorkflowDispatchInput": {
       "additionalProperties": false,
       "properties": {
@@ -45016,6 +45568,43 @@
       ],
       "type": "object"
     },
+    "WorkflowPhaseSnapshot": {
+      "description": "One phase of a workflow, in the order the workflow runs them.",
+      "properties": {
+        "counts": {
+          "$ref": "#/$defs/WorkflowAgentCounts",
+          "default": {
+            "completed": 0,
+            "failed": 0,
+            "queued": 0,
+            "running": 0,
+            "total": 0
+          },
+          "description": "Every agent of the phase, also the ones left out of `agents`."
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "index": {
+          "description": "The id agents name in `phaseIndex`. Unique in one run.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "title"
+      ],
+      "type": "object"
+    },
     "WorkflowRun": {
       "additionalProperties": false,
       "properties": {
@@ -45079,6 +45668,175 @@
         "status",
         "event"
       ],
+      "type": "object"
+    },
+    "WorkflowRunSnapshot": {
+      "description": "One workflow run, whole: a newer snapshot replaces an older one.",
+      "properties": {
+        "agents": {
+          "default": [],
+          "description": "At most [WORKFLOW_AGENTS_MAX], in display order (failed, running, queued, completed).",
+          "items": {
+            "$ref": "#/$defs/WorkflowAgentSnapshot"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "interruptionReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastToolName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastToolSummary": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outputFile": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "phases": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/WorkflowPhaseSnapshot"
+          },
+          "maxItems": 64,
+          "type": "array"
+        },
+        "resumableRunId": {
+          "description": "Set when the engine can continue this run, with the id to continue.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runId": {
+          "description": "The engine's id of the run. Absent until the engine names it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scriptPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/WorkflowRunStatus"
+        },
+        "taskId": {
+          "description": "The engine task that runs the workflow.",
+          "type": "string"
+        },
+        "transcriptDir": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unphasedCounts": {
+          "$ref": "#/$defs/WorkflowAgentCounts",
+          "default": {
+            "completed": 0,
+            "failed": 0,
+            "queued": 0,
+            "running": 0,
+            "total": 0
+          },
+          "description": "Agents outside the listed phases."
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkflowUsage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "usageLimitResetsAt": {
+          "description": "When the usage limit that stopped the run ends, RFC 3339.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workflowName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "taskId",
+        "status"
+      ],
+      "type": "object"
+    },
+    "WorkflowRunStatus": {
+      "anyOf": [
+        {
+          "enum": [
+            "queued",
+            "running",
+            "completed",
+            "failed",
+            "interrupted",
+            "cancelled"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "WorkflowUsage": {
+      "description": "What a workflow used so far, over all its agents.",
+      "properties": {
+        "durationMs": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "toolCalls": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "totalTokens": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "WorkspaceDirectoryCreated": {
@@ -48404,6 +49162,35 @@
         "type",
         "subId",
         "threadId"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The native subagents and workflows of the thread that run now, also after the turn\nthat started them ended. Live and non-stored: each frame replaces the one before\nit, and changes in quick succession arrive as one frame. The host sends it to the\nperson's own UI sockets (never to a peer) when something changes, and after\n`thread_caught_up` when work runs. A new subscription starts with none. A client\nthat does not know this frame type ignores it.",
+      "properties": {
+        "machine": {
+          "$ref": "#/$defs/MachineRef",
+          "description": "Forwarded origin; absent for this host."
+        },
+        "subId": {
+          "type": "string"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "type": {
+          "const": "thread_live_work",
+          "type": "string"
+        },
+        "work": {
+          "$ref": "#/$defs/ThreadLiveWork"
+        }
+      },
+      "required": [
+        "type",
+        "subId",
+        "threadId",
+        "work"
       ],
       "type": "object"
     },

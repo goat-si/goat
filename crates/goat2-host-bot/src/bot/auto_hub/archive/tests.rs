@@ -82,6 +82,7 @@ async fn complete_history_stages_inert_and_activates_once() {
                 (0..32)
                     .map(|i| {
                         LogEvent::UserNotified(UserNotified {
+                            work: None,
                             run_id: None,
                             kind: NotifyKind::Result,
                             text: if chunk + i == 0 {
@@ -532,6 +533,7 @@ async fn incidental_notifications_cannot_win_a_fleet_election() {
             .append(
                 &chat,
                 vec![LogEvent::UserNotified(UserNotified {
+                    work: None,
                     run_id: None,
                     kind,
                     text: "Service notice".into(),
@@ -549,6 +551,7 @@ async fn incidental_notifications_cannot_win_a_fleet_election() {
         .append(
             &chat,
             vec![LogEvent::UserNotified(UserNotified {
+                work: None,
                 run_id: None,
                 kind: NotifyKind::Result,
                 text: "Session answer".into(),
@@ -568,6 +571,7 @@ async fn cleared_session_keeps_its_boundary_on_the_destination() {
     let id = a.bot(&BotId::new("goat")).unwrap().session_thread_id;
     let reply = |text: &str| {
         LogEvent::UserNotified(UserNotified {
+            work: None,
             run_id: None,
             kind: NotifyKind::Result,
             text: text.into(),

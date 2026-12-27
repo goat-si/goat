@@ -190,6 +190,19 @@ final class ThreadDetailComposerTests: XCTestCase {
         XCTAssertEqual(authorizedVM.messages.first?.inlineApproval?.resolutionLabel, "Approved")
     }
 
+    /// A file picked on this phone replaced the reader of the computer's files, and with it what a card says while the computer is offline.
+    @MainActor
+    func testAFileOnThisPhoneDoesNotHideThatTheComputerIsOffline() async throws {
+        let vm = ThreadDetailViewModel(threadID: "t", client: PreviewGoatCoreClient())
+        XCTAssertNil(vm.sentAttachmentLoader(host: nil, isHostOffline: true), "a picture is not opened as an empty page")
+        let picked = ComposerAttachmentItem(id: "mine", fileName: "a.txt", mimeType: "text/plain", sizeLabel: "1 KB", localURI: "file:///a.txt")
+        vm.sentMessages.add("r", rowID: "row", files: ThreadSentFiles(items: [picked]) {})
+        let loader = try XCTUnwrap(vm.sentAttachmentLoader(host: nil, isHostOffline: true) as? PhoneFirstAttachmentLoader)
+        XCTAssertEqual(loader.picked["mine"], "file:///a.txt")
+        XCTAssertTrue(loader.host is OfflineAttachmentLoader)
+        XCTAssertNil((vm.sentAttachmentLoader(host: nil) as? PhoneFirstAttachmentLoader)?.host, "not allowed is not offline")
+    }
+
     @MainActor
     func testConcurrentOfflineQueueAndCompetingOutboxRetryAreSerializedAndPreserveNewerDraft() async {
         let client = TestGoatCoreClient()

@@ -470,3 +470,41 @@ fn a_saved_roster_keeps_its_order_while_the_machine_is_away() {
         "d-irene c-shuffle a-new-bot b-new-bot-2"
     );
 }
+
+#[test]
+fn silent_bot_card_does_not_displace_an_earlier_answer_or_create_unread() {
+    let mut store = mac();
+    card(
+        &mut store,
+        "mac",
+        "ada-main",
+        json!({
+            "createdAtMs":1, "lastActivityAtMs":10, "latestAnswerExcerpt":"Earlier"
+        }),
+    );
+    card(
+        &mut store,
+        "mac",
+        "ada-main",
+        json!({
+            "createdAtMs":1, "lastActivityAtMs":20, "lastMessagePreview":"**HEARTBEAT_OK**", "unread":true
+        }),
+    );
+    let roster = store.project_roster("mac", NOW);
+    let row = entry(&roster, "ada");
+    assert_eq!(row.latest_answer.as_deref(), Some("Earlier"));
+    assert_eq!(row.last_activity_at_ms, Some(10));
+    assert_eq!(row.unread_count, 0);
+    card(
+        &mut store,
+        "mac",
+        "ada-main",
+        json!({
+            "createdAtMs":2, "latestAnswerExcerpt":"NO_REPLY", "openAsks":2
+        }),
+    );
+    let roster = store.project_roster("mac", NOW);
+    let row = entry(&roster, "ada");
+    assert!(row.latest_answer.is_none());
+    assert_eq!(row.unread_count, 2);
+}

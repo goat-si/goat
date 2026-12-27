@@ -3,7 +3,7 @@
 // (ThreadTerminalDrawer.tsx:1590-1610, terminalDrawerLayout.ts:36-44). Real drawer, demo host, Chromium.
 import { useState } from "react";
 import { ThreadId } from "@goat2/contracts";
-import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/shared/keybindings";
+import { DEFAULT_RESOLVED_KEYBINDINGS } from "@goat2/client/runtime/shared/keybindings";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it } from "vitest";
 import { HostClient } from "../host/client.ts";

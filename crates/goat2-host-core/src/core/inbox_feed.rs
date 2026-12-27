@@ -21,10 +21,7 @@
 use std::{
     future::Future,
     pin::Pin,
-    sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -45,131 +42,12 @@ pub const RETRY: [Duration; 3] = [
 /// Wait between later reads while the inbox stays unreadable and someone subscribes.
 pub const RETRY_EVERY: Duration = Duration::from_secs(5);
 
-// The published list types live in goat2-host-ports (PART_HOT Wave 2 W2-ports): the WebSocket router and
+// The published list types and the feed's state ([InboxFeed]) live in goat2-host-ports: the WebSocket router and
 // WsHost name them. This path keeps resolving them.
 pub use goat2_host_ports::core::inbox_feed::*;
 // Which lines and card updates can change the inbox: host free, in goat2-host-ports (host-core lines ratchet).
 pub(crate) use goat2_host_ports::core::inbox_changes::touches_inbox;
 use goat2_host_ports::core::inbox_changes::{Seen, card_seq};
-
-/// Host state of the feed: the published list once the feed started, how many times it
-/// recomputed the list (a test hook), the wake from appended lines and the recompute in flight.
-#[derive(Debug, Default)]
-pub struct InboxFeed {
-    items: OnceLock<watch::Sender<InboxState>>,
-    recomputes: AtomicU64,
-    /// Reads that failed so far (a test probe).
-    failed_reads: AtomicU64,
-    /// Woken by [Host::publish] for lines that change open requests or a queue ([touches_inbox]).
-    poke: watch::Sender<u64>,
-    /// The recompute in flight: a blocking job holding a Host clone that reads the store, so
-    /// shutdown waits for it ([InboxFeed::take_job]).
-    job: Mutex<Option<tokio::task::AbortHandle>>,
-    /// Tests: each recompute sleeps this long first.
-    #[cfg(test)]
-    pub(crate) compute_delay_ms: AtomicU64,
-    /// Test probes (no behaviour depends on them): recomputes started, a hold every recompute
-    /// takes before it reads (a test holds it to park recomputes), the newest cardSeq the feed
-    /// has taken in, the pokes and route generation it has seen, and whether it has nothing
-    /// owed, waiting or running ([Host::inbox_feed_settled]).
-    pub(crate) computes_started: AtomicU64,
-    hold: tokio::sync::RwLock<()>,
-    probe: Mutex<Probe>,
-}
-
-impl InboxFeed {
-    /// The current list (or why there is none) and every change; None until the host started
-    /// the feed.
-    pub fn watch(&self) -> Option<watch::Receiver<InboxState>> {
-        self.items.get().map(watch::Sender::subscribe)
-    }
-
-    /// How many times the feed computed the inbox so far (the first one at host start included).
-    pub fn recomputes(&self) -> u64 {
-        self.recomputes.load(Ordering::SeqCst)
-    }
-
-    /// Tests: reads of the inbox that failed so far.
-    pub fn failed_reads(&self) -> u64 {
-        self.failed_reads.load(Ordering::SeqCst)
-    }
-
-    /// Lines were appended that can change the inbox without any card field showing it.
-    pub(crate) fn poke(&self) {
-        // Counting a poke and waking the feed are one step (a watch), so the feed never counts
-        // a poke whose wake is still on its way.
-        self.poke.send_modify(|n| *n += 1);
-    }
-
-    /// Tests: parks every recompute (before it reads anything) until the guard drops.
-    pub async fn hold_recomputes(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
-        self.hold.write().await
-    }
-
-    /// Tests: a recompute is owed (a change came after the last one started), and whether its
-    /// coalescing window is open (it opens only while no recompute runs).
-    pub fn owed(&self) -> (bool, bool) {
-        let probe = self.probe.lock().unwrap_or_else(|p| p.into_inner());
-        (probe.owed, probe.window_open)
-    }
-
-    /// Tests: the newest cardSeq the feed has taken in.
-    pub fn card_seq_seen(&self) -> u64 {
-        self.probe
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .card_seq
-    }
-
-    /// Tests: how many recomputes started (a held one counts as started).
-    pub fn recomputes_started(&self) -> u64 {
-        self.computes_started.load(Ordering::SeqCst)
-    }
-
-    /// Tests: the feed has taken in every card up to `newest_card_seq`, every poke and the
-    /// route generation `route_gen`, and has no recompute owed, waiting or running.
-    /// The targets are read first, then the feed's state in one locked snapshot (the feed
-    /// writes it once per loop turn), so idle and progress always belong together.
-    pub fn settled(&self, newest_card_seq: u64, route_gen: u64) -> bool {
-        let pokes = *self.poke.borrow();
-        let probe = self.probe.lock().unwrap_or_else(|p| p.into_inner());
-        probe.idle
-            && probe.card_seq >= newest_card_seq
-            && probe.pokes >= pokes
-            && probe.routes >= route_gen
-    }
-}
-
-/// The feed's state for the test probes, written once per loop turn under one lock.
-#[derive(Debug, Default)]
-struct Probe {
-    idle: bool,
-    owed: bool,
-    window_open: bool,
-    /// Newest cardSeq taken in from the ordered relay (or a full reread's store cursor).
-    card_seq: u64,
-    /// Pokes and route generation taken in.
-    pokes: u64,
-    routes: u64,
-}
-
-impl Probe {
-    fn note(&mut self, idle: bool, owed: bool, window_open: bool, progress: (u64, u64, u64)) {
-        self.idle = idle;
-        self.owed = owed;
-        self.window_open = window_open;
-        self.card_seq = self.card_seq.max(progress.0);
-        self.pokes = self.pokes.max(progress.1);
-        self.routes = self.routes.max(progress.2);
-    }
-}
-
-impl InboxFeed {
-    /// The recompute in flight, if any (shutdown, once the feed task has ended).
-    pub(crate) fn take_job(&self) -> Option<tokio::task::AbortHandle> {
-        self.job.lock().expect("inbox job").take()
-    }
-}
 
 /// One recompute: every card first when `read_cards`, then the inbox (in that order: a change
 /// between the two is in the list or arrives as an update the map has not seen yet).

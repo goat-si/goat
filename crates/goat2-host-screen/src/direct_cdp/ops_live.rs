@@ -50,7 +50,7 @@ pub(crate) struct LiveState {
 pub(crate) fn allowed_during_takeover(op: &str, request: &Map<String, Value>) -> bool {
     matches!(
         op,
-        "human_take_control" | "human_release_control" | "human_input"
+        "human_take_control" | "human_release_control" | "human_input" | "human_navigate"
     ) || (op == "live_frame" && request.get("allowHumanOwner") == Some(&Value::Bool(true)))
 }
 
@@ -59,8 +59,8 @@ pub(crate) fn allowed_during_takeover(op: &str, request: &Map<String, Value>) ->
 const LIVE_VIEW_HOLDER: &str = "live-view";
 
 /// Takes or renews the person's presence lease before one of their ops runs. Taking control ends an
-/// agent's lease; input renews the person's own, or takes it again when it ran out while they still
-/// hold the tab (`held`).
+/// agent's lease; input and navigation renew the person's own, or take it again when it ran out while
+/// they still hold the tab (`held`).
 pub(crate) fn hold_presence(
     leases: &BrowserPresenceLeaseRegistry,
     thread: &str,
@@ -68,7 +68,8 @@ pub(crate) fn hold_presence(
     op: &str,
     held: bool,
 ) -> Result<(), PresenceLeaseError> {
-    if op != "human_take_control" && !(op == "human_input" && held) {
+    let renews = held && matches!(op, "human_input" | "human_navigate");
+    if op != "human_take_control" && !renews {
         return Ok(());
     }
     let now = std::time::Instant::now();
@@ -118,6 +119,7 @@ pub(crate) async fn run(handle: &TabHandle, op: &str, request: &Map<String, Valu
         "human_take_control" => take_control(handle).await,
         "human_release_control" => release_control(handle).await,
         "human_input" => human_input(handle, request).await,
+        "human_navigate" => human_navigate(handle, request).await,
         _ => refused("unsupported_op"),
     }
 }
@@ -413,6 +415,23 @@ async fn release_control(handle: &TabHandle) -> Value {
         t.needs_fresh_observe = true;
         t.surface_generation = t.surface_generation.saturating_add(1);
     });
+    let (width, height) = viewport(handle).await;
+    ok_value(
+        json!({"viewportWidth": width, "viewportHeight": height}),
+        false,
+    )
+}
+
+/// Opens an address in the tab the person holds, under the same address checks and host policy as an
+/// agent's navigate. The tab, its browser context and the person's control stay as they are.
+async fn human_navigate(handle: &TabHandle, request: &Map<String, Value>) -> Value {
+    if handle.with_tab(|t| t.live.active) != Some(true) {
+        return refused("not_in_control");
+    }
+    let navigated = super::ops_nav::navigate(handle, request).await;
+    if navigated["kind"] != "ok" {
+        return navigated;
+    }
     let (width, height) = viewport(handle).await;
     ok_value(
         json!({"viewportWidth": width, "viewportHeight": height}),

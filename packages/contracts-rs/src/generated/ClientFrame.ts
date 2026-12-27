@@ -95,6 +95,7 @@ import type { OrchestrationRequest } from "./OrchestrationRequest.ts";
 import type { PenImplChoice } from "./PenImplChoice.ts";
 import type { PermissionGuideOutcome } from "./PermissionGuideOutcome.ts";
 import type { PersistenceControlAction } from "./PersistenceControlAction.ts";
+import type { PreviewFrameCap } from "./PreviewFrameCap.ts";
 import type { PreviewFrameSurface } from "./PreviewFrameSurface.ts";
 import type { ProactiveAction } from "./ProactiveAction.ts";
 import type { ProactiveBotSettings } from "./ProactiveBotSettings.ts";
@@ -280,7 +281,16 @@ surface?: PreviewFrameSurface,
 /**
  * Optional browser tab id when `surface == browser`; absent watches the thread's active tab.
  */
-tabId?: ScreenRelayTabId, bundleId?: string, target?: string, maxWidth?: number, frameIntervalMs?: number, } | { "type": "live_view_take_control", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, } | { "type": "live_view_release_control", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, } | { "type": "live_view_input", reqId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, event: LiveViewInputEvent, } | { "type": "live_view_navigate", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, tabId?: ScreenRelayTabId, url: ScreenRelayUrl, openNewTab?: boolean, } | { "type": "live_view_close_tab", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, tabId: ScreenRelayTabId, } | { "type": "live_view_remote_guard", reqId: string, clientRequestId: string, action: LiveViewRemoteGuardAction, } | { "type": "query_usage", reqId: string, refresh?: boolean,
+tabId?: ScreenRelayTabId, bundleId?: string, target?: string,
+/**
+ * Above 960 only together with `frameCap`; without it the host clamps to 960.
+ */
+maxWidth?: number, frameIntervalMs?: number,
+/**
+ * Lets browser frames be wider than 960 px (see [crate::PreviewFrameCap]); desktop
+ * computer-use frames ignore it, and so does a host before it.
+ */
+frameCap?: PreviewFrameCap, } | { "type": "live_view_take_control", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, } | { "type": "live_view_release_control", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, } | { "type": "live_view_input", reqId: string, threadId: ThreadId, machine?: MachineRef, surface: PreviewFrameSurface, tabId?: ScreenRelayTabId, event: LiveViewInputEvent, } | { "type": "live_view_navigate", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, tabId?: ScreenRelayTabId, url: ScreenRelayUrl, openNewTab?: boolean, } | { "type": "live_view_close_tab", reqId: string, clientRequestId: string, threadId: ThreadId, machine?: MachineRef, tabId: ScreenRelayTabId, } | { "type": "live_view_remote_guard", reqId: string, clientRequestId: string, action: LiveViewRemoteGuardAction, } | { "type": "query_usage", reqId: string, refresh?: boolean,
 /**
  * Read this Pen-linked machine's ledger instead of the connected host's (over Pen 2). Sent only
  * when `host_status.remoteUsageLedger` is true. Not combined with `fleet`.
@@ -657,7 +667,21 @@ driver: string, edit: ProviderAccountEdit,
 /**
  * Target another Pen-linked machine. One that is too old answers remote_outdated.
  */
-machine?: MachineRef, } | { "type": "set_client_presence",
+machine?: MachineRef, } | { "type": "provider_consume_reset_credit", reqId: string,
+/**
+ * Also names the attempt for the provider. While the host has no answer to an attempt, the next one on
+ * the same account repeats it, whatever its id, so a lost answer never spends a second reset.
+ */
+clientRequestId: string, instanceId: ProviderInstanceId,
+/**
+ * usage.accountKey of the reading the person confirmed on. The host redeems nothing when the instance
+ * is on another account by now.
+ */
+accountKey: string,
+/**
+ * The reset to redeem (usage.resetCredits.nextCreditId). Absent: the provider picks the next one.
+ */
+creditId?: string, } | { "type": "set_client_presence",
 /**
  * Monotonic sequence number per connection (`seq < last` dropped, `seq == last` refreshes TTL).
  */

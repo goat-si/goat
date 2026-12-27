@@ -198,6 +198,7 @@ async fn board_delivery(t: &T, id: &ThreadId, key: &str, text: &str) {
                 target_boundary: None,
                 model_override: None,
                 quoted_message: None,
+                trigger: None,
             },
             tx,
         )

@@ -22,6 +22,7 @@ use goat2_engine_api::private_fs::is_private;
 const THREAD: &str = "thread-orchestrator";
 const REQUEST: &str = "turn-item:secret-request:1";
 mod discard;
+mod multi_step;
 
 const SCOPE: &str = "project-1";
 const ORIGIN: &str = "https://example.com";

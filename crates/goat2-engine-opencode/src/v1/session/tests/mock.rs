@@ -108,6 +108,8 @@ struct FakeState {
     abort_gate: Option<(String, Gate)>,
     status_gate: Option<Gate>,
     capture_status: bool,
+    /// `/session/status` answers something that is no list of sessions.
+    broken_status: bool,
     prompt_gate: Option<Gate>,
     provider_gate: Option<Gate>,
     history_gate: Option<Gate>,
@@ -140,6 +142,7 @@ impl Fake {
             sequence: AtomicU64::new(0),
         });
         let app = Router::new()
+            .route("/global/health", get(health))
             .route("/event", get(events))
             .route("/session", post(create))
             .route("/session/status", get(status))
@@ -214,6 +217,10 @@ impl Fake {
 
     pub(super) fn set_status(&self, id: &str, status: &str) {
         self.with(|state| state.statuses.insert(id.to_owned(), status.to_owned()));
+    }
+
+    pub(super) fn break_status(&self) {
+        self.with(|state| state.broken_status = true);
     }
 
     pub(super) fn set_mcp_status(&self, status: &str) {
@@ -499,6 +506,10 @@ fn snapshot(state: &FakeState) -> Value {
     Value::Object(statuses)
 }
 
+async fn health() -> Json<Value> {
+    Json(json!({"healthy": true, "version": "1.19.6"}))
+}
+
 async fn status(State(shared): App) -> Json<Value> {
     record(&shared, "status", json!({}));
     let (gate, before) = {
@@ -510,6 +521,9 @@ async fn status(State(shared): App) -> Json<Value> {
     };
     if let Some(gate) = gate {
         gate.pass().await;
+    }
+    if shared.state.lock().unwrap().broken_status {
+        return Json(json!([]));
     }
     Json(before.unwrap_or_else(|| snapshot(&shared.state.lock().unwrap())))
 }

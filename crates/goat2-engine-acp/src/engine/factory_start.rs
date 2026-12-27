@@ -10,6 +10,34 @@ fn locked<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The additional workspace folders in which auto-accept edits applies, resolved once at the start:
+/// a link the folder was named through can later lead elsewhere without taking the grant along. A
+/// folder that cannot be resolved now is left out, so edits in it ask. The agent is told all of them.
+async fn writable_extra_roots(
+    configured: Option<&Vec<String>>,
+    deadline: tokio::time::Instant,
+) -> Vec<String> {
+    let configured = configured.cloned().unwrap_or_default();
+    if configured.is_empty() {
+        return Vec::new();
+    }
+    // Off the runtime: a stalled drive answers late or never.
+    let resolved = tokio::task::spawn_blocking(move || {
+        configured
+            .iter()
+            .map(std::path::Path::new)
+            .filter(|path| path.is_absolute())
+            .filter_map(|path| std::fs::canonicalize(path).ok())
+            .filter(|path| path.is_dir())
+            .filter_map(|path| path.into_os_string().into_string().ok())
+            .collect()
+    });
+    match tokio::time::timeout_at(deadline, resolved).await {
+        Ok(Ok(roots)) => roots,
+        _ => Vec::new(),
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct PromptRpcResponseProbe {
     id: Option<Value>,
@@ -259,6 +287,8 @@ impl AcpEngineFactory {
             let thread = threads.join(spec.thread_id.as_str());
             skill_read_roots.push(goat2_engine_api::output_cap::spill_dir(&thread));
         }
+        let extra_roots =
+            writable_extra_roots(spec.engine.additional_workspace_roots.as_ref(), deadline).await;
         let shared = Arc::new(Shared {
             flavor: Arc::clone(&flavor),
             provider_instance_key: spec.engine.provider_instance_id.to_string(),
@@ -271,10 +301,11 @@ impl AcpEngineFactory {
             policy: Mutex::new(RuntimePolicy {
                 runtime_mode: spec.engine.runtime_mode.clone(),
                 cwd: Some(spec.engine.cwd.clone()),
-                // Intentionally empty: `RuntimePolicy.extra_roots` governs write confinement in
-                // `AutoAcceptEdits` (`mutation_stays_in_workspace`). Host skill roots are strictly
-                // read-only and live in `Shared.skill_read_roots` for `fs/read_text_file` instead.
-                extra_roots: Vec::new(),
+                // Only the folders the person added: `RuntimePolicy.extra_roots` governs write
+                // confinement in `AutoAcceptEdits` (`mutation_stays_in_workspace`). Host skill
+                // roots are strictly read-only and live in `Shared.skill_read_roots` for
+                // `fs/read_text_file` instead.
+                extra_roots,
             }),
             session_id: OnceLock::new(),
             init: OnceLock::new(),

@@ -18,7 +18,7 @@ The signing steps follow the opencodex release workflow (lidge-jun/opencodex `sc
 ## What gets signed
 
 Only executables built from this repository are signed. SignPath Foundation's policy forbids signing third-party files
-with the project certificate, so `hc.exe` (herdr-core), the bundled Node, `cua-driver*.exe`, ONNX Runtime,
+with the project certificate, so `hc.exe` (herdr-core), `cua-driver*.exe`, ONNX Runtime,
 conpty and Electron's own DLLs keep their upstream form.
 
 | File | Where it ships | SignPath artifact configuration |
@@ -26,6 +26,9 @@ conpty and Electron's own DLLs keep their upstream form.
 | `goat2-host.exe`, `goat2.exe`, `goat2-acp-mcp-bridge.exe`, `goat2-screen-cell.exe`, `goat2-pen.exe`, `goat2-pen-rust.exe` | server zip `goat2-host-windows-<arch>.zip` and the desktop install (`resources/bin/`) | `windows-binaries` |
 | `GOAT 2.exe` / `GOAT 2 (Nightly).exe` (the fused Electron host) | inside the NSIS installer | `windows-desktop-exe` |
 | `GOAT-2-<channel>-<version>-<sha12>-win-<arch>-setup.exe` | release asset | `windows-installer` |
+
+The server zip also holds `node/node.exe`, a copy of the signed `goat2-screen-cell.exe` made while packaging. It needs no
+entry of its own (`legacyNodeEntries` in `scripts/release/server-archive-layout.ts` says why it is there).
 
 The binary list comes from `firstPartyWindowsBinaries()` in `scripts/release/windows-signing.ts`, which reads
 `GOAT2_CLI_BINARIES` and the Pen 2 binary from `scripts/release/release-types.ts`. When a binary is added there,

@@ -76,7 +76,7 @@ private data class FeedLocalState(
  * (tokens flow through `observeStreamingDelta` into the streaming reply's leaf).
  */
 class ThreadFeedController(
-    private val threadId: String,
+    internal val threadId: String,
     private val coreClient: GoatCoreClient,
     private val scope: CoroutineScope,
     private val resolveComposerText: (ComposerAttachText) -> String = { "Attachment limit exceeded." },
@@ -666,6 +666,9 @@ class ThreadFeedController(
             ThreadHeldInputsParser.resolveResendRequestRpc(coreClient, threadId, requestId, resend)
         }
     }
+
+    /** False when the whole text could not be read. */
+    suspend fun loadWholeApproval(requestId: String): Boolean = coreClient.loadWholeApproval(threadId, requestId) == CoreActionResult.Accepted
 
     /** Sends one decision for a request still pending; a "no longer open" refusal closes the card. */
     fun respondToApproval(requestId: String, decision: ProviderApprovalDecision) {

@@ -6,14 +6,13 @@
 //! [`JoinCtx`] built from this home's identity and a [`NetAccountDialer`]. Every control connection passes the
 //! implementation check first (`revoke::call`), so a Go daemon is refused before it gets a request.
 //!
-//! One difference, from D6: where Go starts the daemon (`startDaemon`, which runs `goat2-pen up`), the Rust verb
-//! starts nothing in the background. With a Rust daemon answering it does what Go's `up` does for a running one
-//! (the `down` marker removed, `name` and `reconnect` when they differ); with none it says how to start one
-//! and the login stops there (`goat2-pen up failed`, as Go's failed start). What it wrote before that stays,
-//! as in Go.
+//! Where Go starts the daemon (`startDaemon`, which runs `goat2-pen up`), the verb runs the same start (`up::start`): a
+//! running Rust daemon gets the name and relays, else the node starts in the background, under the OS service unless
+//! `--no-service` says otherwise. A start that fails ends the login (`goat2-pen up failed`); what it wrote before that
+//! stays, as in Go. Whether that start is allowed is asked first of all (Go finds out after the sign-in and the join).
 //!
 //! Owner: lane P2-G (account). Ports: `pen/internal/cli/login.go:1-545,628-631` (`RunLogin`, `loginRun`, every
-//! helper) and, for the start, the running-daemon branch of `up.go:74-205` (`RunUp`, `sameRelays`).
+//! helper).
 
 #[path = "login_join.rs"]
 mod join;
@@ -38,16 +37,15 @@ use goat2_pen_proto::mesh::{owner, record};
 use goat2_pen_proto::noise::PqMode;
 use goat2_pen_proto::strictjson::Value as Json;
 use goat2_pen_store::Home;
-use goat2_pen_store::dirs::DOWN_MARKER;
 use goat2_pen_store::mesh_file::MeshFile;
 use serde_json::{Value, json};
 
 use super::Invocation;
-use super::common::{Flags, env_bool, open_state, sanitize as safe, shown_email};
+use super::common::{Flags, open_state, sanitize as safe, shown_email};
 use super::revoke::{CallError, call, str_of};
+use super::up::{self, start_config};
 use crate::channel::Channel;
 use crate::pq_flag::quote;
-use join::start_config;
 
 /// `loginRetry`: how often a joiner retries while no member is online or its request is queued.
 pub(super) const LOGIN_RETRY: Duration = Duration::from_secs(5);
@@ -55,8 +53,6 @@ pub(super) const LOGIN_RETRY: Duration = Duration::from_secs(5);
 pub(super) const LOGIN_PATIENCE: Duration = Duration::from_secs(30 * 60);
 /// `memberSyncWait`: bounds one fetch of the member list from one member.
 pub(super) const MEMBER_SYNC_WAIT: Duration = Duration::from_secs(2 * 60);
-/// `probeTimeout` (common.go:55): the status probe of `up`.
-const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// `opTimeout` (common.go:61).
 pub(super) const OP_TIMEOUT: Duration = Duration::from_secs(60);
 /// `loginFile`.
@@ -132,7 +128,7 @@ fn flags(ch: Channel) -> Flags {
 }
 
 /// The PQ policy of this process (Go's `session` mode: `<PREFIX>PQ`, forced to require by `--require-pq`).
-fn process_pq(inv: &Invocation<'_>) -> PqMode {
+pub(super) fn process_pq(inv: &Invocation<'_>) -> PqMode {
     if inv.require_pq {
         return PqMode::Require;
     }
@@ -174,12 +170,13 @@ pub(super) fn run(inv: &Invocation<'_>) -> i32 {
         let setup = Setup {
             channel: inv.channel,
             pq: process_pq(inv),
-            require_pq: inv.require_pq,
             ctx,
             cancel,
             dialer: Arc::new(NetAccountDialer::default()),
             timing: Timing::default(),
-            default_relays: env_bool(false, &[format!("{}DEFAULT_RELAYS", inv.channel.prefix())]),
+            settings: Box::new(|home, no_service| up::Start::after(inv, home, no_service)),
+            may_start: Box::new(up::may_start),
+            start: Box::new(|home, s, err| up::start(home, s, &mut io::sink(), err)),
         };
         run_with(&setup, &f, &mut stdin.lock(), &mut out, &mut err, || {
             open_state(inv.channel)
@@ -233,22 +230,30 @@ impl Default for Timing {
     }
 }
 
-/// What one login runs with besides its flags (Go's package-level seams: the context, the dialer, the waits).
-pub(super) struct Setup {
+/// The background start's settings for a home and `--no-service` ([up::Start::after]).
+type StartSettings<'a> = dyn Fn(&Home, bool) -> up::Start + 'a;
+/// Whether the background start may go on ([up::may_start]).
+type MayStart<'a> = dyn Fn(&Home, bool) -> Result<(), String> + 'a;
+/// The background start ([up::start]); its exit code.
+type StartNode<'a> = dyn Fn(&Home, &up::Start, &mut dyn Write) -> i32 + 'a;
+
+/// What one login runs with besides its flags (Go's package-level seams: the context, the dialer, the waits, the start).
+pub(super) struct Setup<'a> {
     pub channel: Channel,
     pub pq: PqMode,
-    pub require_pq: bool,
     pub ctx: Ctx,
     pub cancel: Cancel,
     pub dialer: Arc<dyn AccountDialer>,
     pub timing: Timing,
-    /// What Go's `goat2-pen up` pass reads with no `--default-relays` flag: the channel's `DEFAULT_RELAYS` (cli/up.go:42-45).
-    pub default_relays: bool,
+    pub settings: Box<StartSettings<'a>>,
+    pub may_start: Box<MayStart<'a>>,
+    /// `startDaemon`.
+    pub start: Box<StartNode<'a>>,
 }
 
 /// `RunLogin` after the flags parsed: the exit code.
 pub(super) async fn run_with(
-    setup: &Setup,
+    setup: &Setup<'_>,
     f: &Flags,
     input: &mut dyn BufRead,
     out: &mut dyn Write,
@@ -291,6 +296,12 @@ pub(super) async fn run_with(
             Err(e) => return fail(err, &e),
         }
     }
+    // Before anything is written or a member admits this machine: a daemon that may not start would leave a node that is
+    // joined and not running.
+    let no_service = f.get_bool("no-service");
+    if let Err(e) = (setup.may_start)(&home, no_service) {
+        return fail(err, &e);
+    }
     // As goat2-pen join: the left marker goes in the same state-lock hold that makes the identity.
     let id = match home.ensure_identity_clearing(LEFT_MARKER) {
         Ok((id, _)) => Arc::new(id),
@@ -302,6 +313,7 @@ pub(super) async fn run_with(
     };
     let mut l = LoginRun {
         setup,
+        start: (setup.settings)(&home, no_service),
         home,
         id,
         name: cfg.name.clone(),
@@ -327,7 +339,8 @@ pub(super) async fn run_with(
 
 /// `loginRun`.
 pub(super) struct LoginRun<'a> {
-    setup: &'a Setup,
+    setup: &'a Setup<'a>,
+    start: up::Start,
     home: Home,
     id: Arc<PenIdentity>,
     name: String,
@@ -740,45 +753,10 @@ impl LoginRun<'_> {
         fallback
     }
 
-    /// `startDaemon`: Go runs `goat2-pen up` and reports its failure as `goat2-pen up failed` after up's own line.
+    /// `startDaemon`: a failed start is `goat2-pen up failed` after the start's own line.
     fn start_daemon(&mut self) -> Result<(), Failure> {
-        if let Err(reason) = self.up_running() {
-            let _ = writeln!(self.err, "pen: {reason}");
+        if (self.setup.start)(&self.home, &self.start, self.err) != 0 {
             return Err("goat2-pen up failed".into());
-        }
-        Ok(())
-    }
-
-    /// The part of Go's `up` (without `--foreground`) that applies to a daemon already running; with none, the D6
-    /// refusal (see the module docs).
-    fn up_running(&self) -> Result<(), String> {
-        let ch = self.setup.channel;
-        let cfg = start_config(&self.home, &[], "", self.setup.default_relays)?;
-        goat2_pen_node::runtime::check_config(&cfg).map_err(|e| e.to_string())?;
-        let s = match call(&self.home, &json!({"op": "status"}), Some(PROBE_TIMEOUT)) {
-            Ok(s) => s,
-            Err(CallError::NotRunning) => {
-                return Err(format!(
-                    "the pen daemon is not running; start it with {}-rust up --foreground and run this login again (goat2-pen-rust does not start its daemon in the background)",
-                    ch.text_name()
-                ));
-            }
-            Err(e) => return Err(e.text()),
-        };
-        // A person starting Pen ends a goat2-pen down.
-        self.home.remove(DOWN_MARKER).map_err(|e| e.to_string())?;
-        if self.setup.require_pq {
-            return Err("--require-pq does not change a node that is already running; goat2-pen down, then goat2-pen --require-pq up".into());
-        }
-        if str_of(&s, "name") != cfg.name {
-            let _ = call(
-                &self.home,
-                &json!({"op": "name", "name": cfg.name}),
-                Some(OP_TIMEOUT),
-            );
-        }
-        if str_of(&s, "uplink") == "replaced" || !same_relays(&s["relays"], &cfg.relay_list()) {
-            let _ = call(&self.home, &json!({"op": "reconnect"}), Some(OP_TIMEOUT));
         }
         Ok(())
     }
@@ -787,17 +765,4 @@ impl LoginRun<'_> {
     fn expired_answer(e: &Failure) -> bool {
         matches!(e, Failure::Client(ClientError::Http(HTTPError { body, .. })) if body.contains("expired"))
     }
-}
-
-/// `sameRelays`: the daemon's configured relays (no `source`) are `want`, in order.
-fn same_relays(states: &Value, want: &[String]) -> bool {
-    let urls: Vec<&str> = states
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or(&[])
-        .iter()
-        .filter(|r| str_of(r, "source").is_empty())
-        .map(|r| str_of(r, "url"))
-        .collect();
-    urls.len() == want.len() && urls.iter().zip(want).all(|(a, b)| *a == b)
 }
