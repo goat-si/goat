@@ -44,9 +44,21 @@ Baseline `b647ab1ddfa` (2026-12-27). Observed there with the new tests, each red
 | `feat/browser-w3-direct-cdp-observe-perf` | WAVE3-BROWSER-B2 | this entry | see the pull request |
 
 ## Verification Proofs
-PROOFS
+On `1759699f4cb` (Linux, Chrome 157, headless), 2026-12-27:
+
+- `cargo test -p goat2-host-screen`: 1293 passed, 0 failed, 1 ignored. The baseline had 1265 passed.
+- `cargo clippy -p goat2-host-screen --all-targets -- -D warnings` and `cargo fmt --all -- --check`: clean.
+- `node scripts/check-ratchets.ts`: exit 0, no baseline changed. `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- `node packages/browser-core/scripts/sync-direct-cdp-js.mjs --check`: 20 of 20 scripts byte-identical.
+- One walk of a page past the element cap took about 57 ms before and 115 ms after (median of three, `1711585e6b4`).
+- Independent review (`gpt-6.1-terra`, xhigh): two rounds and two closing checks. All findings are fixed except the first gap below.
+
 
 ## Open Gaps
+- A secret split over more than 256 elements that starts on one of the last elements before the 4,096 cap is not recognised.
+  The reviewer rates this P1, with a 385-character password echoed as 257 one-character elements after 4,094 others. The
+  lane does not hold the change back for it: no margin can be complete, a page that splits a value like this can also show it
+  reversed, and there was no margin before.
 - NOT RUN: a headful Chrome that shows its PDF viewer. Headless Chrome downloads a PDF, so the frame tree and the recorded
   type are covered by scripted answers.
 - NOT RUN: a real display at 2x. The scale is covered by a scripted snapshot, the scroll offset by a real page.
