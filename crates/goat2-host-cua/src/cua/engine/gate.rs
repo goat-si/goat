@@ -274,7 +274,8 @@ impl CuaAppEngine {
             match driver.hung_unless_stopped(window_id, ctx.deadline).await {
                 Some(true) => return Ok(window_liveness::refusal()),
                 None if self.is_emergency_stopped() => return Err(Self::emergency_stopped_error()),
-                Some(false) | None => {}
+                None => return Err(Self::driver_unavailable_error()),
+                Some(false) => {}
             }
         }
         // Host window-stack safety baseline gate (fail-closed, zero peer metadata leak).

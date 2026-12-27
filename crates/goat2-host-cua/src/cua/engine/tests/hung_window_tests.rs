@@ -116,15 +116,15 @@ mod hung_window {
         assert!(asked.lock().unwrap().is_empty(), "the driver was asked");
     }
 
-    /// Through the engine: the agent gets a refusal it can go on from, and the input was never sent.
-    #[tokio::test]
-    async fn an_input_to_a_hung_window_is_refused_through_the_engine() {
-        let window = TestWindow::open(Answers::Never);
-        let (driver, asked) = driver_stuck_on(window.id).await;
-        let dir = tempfile::tempdir().unwrap();
+    /// An engine with this driver whose thread is bound to the window, and a call on it.
+    async fn engine_bound_to(
+        window_id: u64,
+        driver: CuaDriver,
+        dir: &std::path::Path,
+    ) -> (Arc<CuaAppEngine>, AppCallCtx) {
         let launch = DriverLaunch {
-            executable: dir.path().join("in-memory-test-driver"),
-            state_dir: dir.path().to_path_buf(),
+            executable: dir.join("in-memory-test-driver"),
+            state_dir: dir.to_path_buf(),
             helper: None,
         };
         let desk = Arc::new(Desk::default());
@@ -139,7 +139,7 @@ mod hung_window {
             let app = "com.example.notepad".to_owned();
             inner.admitted.insert(app.clone());
             // As binding leaves it. A window of this process itself cannot be bound.
-            let window = (thread.clone(), 27016, window.id);
+            let window = (thread.clone(), 27016, window_id);
             inner.bindings.insert(window, (app.clone(), Some(app)));
         }
         let ctx = AppCallCtx {
@@ -151,13 +151,23 @@ mod hung_window {
             call_id: 1,
             binding: Some(AppBinding {
                 pid: 27016,
-                window_id: window.id,
+                window_id,
             }),
             target_ref: Some(json!({"id": "target-1", "surfaceGeneration": 1})),
             limits: AppLimits::default(),
             secret_requests: None,
             deadline: in_seconds(30),
         };
+        (engine, ctx)
+    }
+
+    /// Through the engine: the agent gets a refusal it can go on from, and the input was never sent.
+    #[tokio::test]
+    async fn an_input_to_a_hung_window_is_refused_through_the_engine() {
+        let window = TestWindow::open(Answers::Never);
+        let (driver, asked) = driver_stuck_on(window.id).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, ctx) = engine_bound_to(window.id, driver, dir.path()).await;
         let reply = engine
             .call(ctx, AppMethod::PressKey, json!({"key": "a"}))
             .await
@@ -165,6 +175,30 @@ mod hung_window {
         assert_eq!(reply.value["category"], "refused", "{}", reply.value);
         assert!(reply.value.to_string().contains("window_not_responding"));
         assert_eq!(reply.effect, Effect::NotSent);
+        let asked = asked.lock().unwrap();
+        assert!(!asked.iter().any(|tool| tool == "press_key"), "{asked:?}");
+    }
+
+    /// The driver can end while the input waits for the window, without a person's stop. The input ends there too.
+    #[tokio::test]
+    async fn an_input_ends_when_its_driver_does_while_it_waits_for_the_window() {
+        let window = TestWindow::open(Answers::Never);
+        let (driver, asked) = driver_stuck_on(window.id).await;
+        let mut stop = driver.kill_handle();
+        let dir = tempfile::tempdir().unwrap();
+        let (engine, ctx) = engine_bound_to(window.id, driver, dir.path()).await;
+        let (reply, ()) = tokio::join!(
+            engine.call(ctx, AppMethod::PressKey, json!({"key": "a"})),
+            async {
+                let mut tick = tokio::time::interval(window_liveness::PROBE);
+                tick.tick().await;
+                tick.tick().await;
+                stop.kill_now();
+            }
+        );
+        let error = reply.expect_err("no driver is left to send it");
+        assert_eq!(error.code(), "driver_unavailable", "{error:?}");
+        assert_eq!(error.effect(), Effect::NotSent);
         let asked = asked.lock().unwrap();
         assert!(!asked.iter().any(|tool| tool == "press_key"), "{asked:?}");
     }
