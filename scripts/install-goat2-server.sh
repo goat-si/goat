@@ -8,8 +8,8 @@ archive='' binary='' sha='' join=''; base=${GOAT2_RELEASE_BASE_URL:-}; version='
 # Every piece a Linux or macOS server archive must hold, relative to its folder (scripts/release/release-types.ts
 # requiredServerArchiveEntries; scripts/release/fetch-server-runtime.test.ts and server_archive.rs keep these equal).
 # Linux ships no cua-driver files until a glibc 2.28 build exists (CUA_DRIVER_BUNDLE_PLATFORMS, server-archive-layout.ts).
-linux_server_pieces='goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen libonnxruntime.so LICENSE NOTICE runtime-manifest.json release-public-key.pem node/bin/node node/LICENSE hc herdr-core/LICENSE herdr-core/THIRD-PARTY-NOTICES speech-engine/contract.json speech-engine/libtranscribe.so'
-darwin_server_pieces='goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen LICENSE NOTICE runtime-manifest.json release-public-key.pem node/bin/node node/LICENSE hc herdr-core/LICENSE herdr-core/THIRD-PARTY-NOTICES speech-engine/contract.json speech-engine/libtranscribe.dylib'
+linux_server_pieces='goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen libonnxruntime.so LICENSE NOTICE runtime-manifest.json release-public-key.pem hc herdr-core/LICENSE herdr-core/THIRD-PARTY-NOTICES speech-engine/contract.json speech-engine/libtranscribe.so'
+darwin_server_pieces='goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen LICENSE NOTICE runtime-manifest.json release-public-key.pem hc herdr-core/LICENSE herdr-core/THIRD-PARTY-NOTICES speech-engine/contract.json speech-engine/libtranscribe.dylib'
 repo=${GOAT2_RELEASE_REPO:-goat-si/goat2-releases}; channel=${GOAT2_RELEASE_CHANNEL:-stable}
 prefix=$HOME/.local/share/goat2-host; data=$HOME/.goat2; service=1; unverified=0; preview=0
 # Seconds a started host gets to answer goat2-host status; a reused keepalive adds its check interval.
@@ -978,7 +978,7 @@ if [ -n "$archive" ]; then
   other=$(find "$work/files" -type f -name "$bin_name")
   [ -z "$other" ] || [ "$(printf '%s\n' "$other" | wc -l | tr -d ' ')" -eq 1 ] || fail "multiple $bin_name binaries"
  done
- # The archive folder is the version: helpers, Node, hc and the Pen 2 nodes sit beside goat2-host, where it looks for them
+ # The archive folder is the version: hc and the Pen 2 nodes sit beside goat2-host, where it looks for them
  # (goat2-pen-rust, from releases that ship it, is optional here so an older archive still installs; so is
  # goat2-sandbox-exec, which starts agents behind the Vault fence).
  cp -R "$root/." "$work/version/" || fail 'cannot stage the archive contents'
@@ -986,17 +986,6 @@ if [ -n "$archive" ]; then
   [ ! -f "$work/version/$bin_name" ] || chmod 755 "$work/version/$bin_name"
  done
  [ -f "$work/version/goat2-sandbox-exec" ] || say 'This archive has no goat2-sandbox-exec: features that need the GOAT sandbox are not available.'
- if [ "$os" = linux ] || [ "$os" = darwin ]; then
-  if ! node_err=$("$work/version/node/bin/node" --version 2>&1 >/dev/null); then
-   if [ "$os" = linux ]; then
-    case $node_err in
-     *libatomic.so.1*"cannot open shared object file"*)
-      say 'Bundled Node needs libatomic.so.1. Install it (Ubuntu/Debian: sudo apt install libatomic1; Fedora/RHEL: sudo dnf install libatomic), then rerun the installer.';;
-    esac
-   fi
-   fail "the bundled Node (node/bin/node) does not run on this machine${node_err:+: $node_err}"
-  fi
- fi
 else cp "$work/host" "$work/version/goat2-host"; chmod 755 "$work/version/goat2-host"; fi
 [ -f "$work/version/goat2" ] || ln -s goat2-host "$work/version/goat2"
 target=$prefix/versions/$version

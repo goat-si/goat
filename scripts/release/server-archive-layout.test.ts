@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { packagePlatformRelease, writeLegacyBrowserHelperStandIns, writeLegacyEngineHelperStandIns, writeLegacyForgeHelperStandIns } from "./package-platform-release.ts";
+import { packagePlatformRelease, writeLegacyBrowserHelperStandIns, writeLegacyEngineHelperStandIns, writeLegacyForgeHelperStandIns, writeLegacyNodeStandIns } from "./package-platform-release.ts";
 import { releaseServerArchiveEntries, requiredServerArchiveEntries } from "./release-types.ts";
 import { seedCrossPlatformRepo } from "./release-test-fixtures.ts";
 import { buildMinimalElfBuffer } from "./verify-binary-format.ts";
@@ -15,6 +15,9 @@ import {
   LEGACY_BROWSER_HELPER_ENTRIES,
   LEGACY_ENGINE_HELPER_ENTRIES,
   LEGACY_FORGE_HELPER_ENTRIES,
+  legacyNodeEntries,
+  legacyNodeStandInRelPath,
+  legacyNodeStandInSource,
   legacyUpdateCompatEntries,
   CUA_DRIVER_BUNDLE_PLATFORMS,
   GOAT2_LINUX_CUA_BINARIES,
@@ -275,5 +278,33 @@ describe("Step 6B legacy forge archive compatibility", () => {
       assert.equal(child.status, 1);
       assert.equal(child.stderr, "the forge helper is retired\n");
     } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("retired server Node compatibility", () => {
+  const targets = [["linux", "x64"], ["linux", "arm64"], ["darwin", "arm64"], ["windows", "x64"], ["windows", "arm64"]] as const;
+  it("keeps both entries older updaters require on every target, and new hosts and installers require neither", () => {
+    for (const [platform, arch] of targets) {
+      assert.deepEqual(legacyNodeEntries(platform), [platform === "windows" ? "node/node.exe" : "node/bin/node", "node/LICENSE"]);
+      for (const entry of legacyNodeEntries(platform)) {
+        assert.ok(legacyUpdateCompatEntries(platform, arch).includes(entry));
+        assert.ok(!requiredServerArchiveEntries(platform, arch).includes(entry));
+      }
+    }
+  });
+
+  it("writes a runnable copy of the staged goat2-screen-cell, and nothing without it", async () => {
+    for (const platform of ["linux", "darwin", "windows"] as const) {
+      const dir = await mkdtemp(join(tmpdir(), "retired-node-"));
+      try {
+        await assert.rejects(() => writeLegacyNodeStandIns(dir, platform), /goat2-screen-cell/u);
+        await writeFile(join(dir, legacyNodeStandInSource(platform)), "signed screen cell");
+        await writeLegacyNodeStandIns(dir, platform);
+        const standIn = join(dir, legacyNodeStandInRelPath(platform));
+        assert.equal(await readFile(standIn, "utf8"), "signed screen cell");
+        if (platform !== "windows") assert.equal((await lstat(standIn)).mode & 0o777, 0o755);
+        assert.match(await readFile(join(dir, "node/LICENSE"), "utf8"), /no longer ships Node\.js/u);
+      } finally { await rm(dir, { recursive: true, force: true }); }
+    }
   });
 });

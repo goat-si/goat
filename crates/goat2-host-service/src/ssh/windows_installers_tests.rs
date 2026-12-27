@@ -106,7 +106,7 @@ switch ($Case) {
     foreach ($piece in ($Pieces -split '\|')) {
       $piecePath = Join-Path $archiveRoot $piece.TrimEnd('/').Replace('/', '\')
       if ($piece.EndsWith('/')) { $piecePath = Join-Path $piecePath 'NOTICE' }
-      if ($piece -in @('goat2-host.exe', 'goat2.exe', 'goat2-pen.exe', 'node/node.exe')) { New-Tool $piecePath }
+      if ($piece -in @('goat2-host.exe', 'goat2.exe', 'goat2-pen.exe')) { New-Tool $piecePath }
       else { [IO.Directory]::CreateDirectory((Split-Path $piecePath)) | Out-Null; [IO.File]::WriteAllText($piecePath, "$piece`n") }
     }
     Add-Type -AssemblyName System.IO.Compression.FileSystem

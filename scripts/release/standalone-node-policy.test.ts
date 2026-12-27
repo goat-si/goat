@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { MACOS_MAX_MINOS_VERSION } from "./verify-abi-floor.ts";
 
-test("desktop requires macOS 13.5 and its ABI floor admits the shipped Node", () => {
+test("desktop requires macOS 13.5 and its ABI floor matches", () => {
   const build = readFileSync(new URL("../build-dev-app.sh", import.meta.url), "utf8");
   assert.match(build, /plist_set LSMinimumSystemVersion "13\.5" "\$INFO"/u);
   assert.deepEqual(MACOS_MAX_MINOS_VERSION, [13, 5]);
