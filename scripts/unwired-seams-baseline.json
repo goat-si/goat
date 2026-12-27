@@ -22,7 +22,7 @@
       "items": []
     },
     "ts-unreached-modules": {
-      "count": 598,
+      "count": 599,
       "description": "TypeScript modules and exported values no shipped entry point or build script reaches (tests do not count): wire the replacement into the real screen, or delete it",
       "items": [
         "export:apps/chrome-extension/src/auth.ts#validateExtensionId",
