@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { useLatestRef } from "../lib/useLatest.ts";
 import type { ContextMenuItem } from "@goat2/contracts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { contextMenuForEvent, openContextMenuFromKeyboard } from "../contextMenuSource.ts";
@@ -143,10 +144,7 @@ export function useBotManagementController({
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const archiveToasts = useRef(new Map<string, string>());
-  const resolveCurrentBotRef = useRef(resolveCurrentBot);
-  useEffect(() => {
-    resolveCurrentBotRef.current = resolveCurrentBot;
-  }, [resolveCurrentBot]);
+  const resolveCurrentBotRef = useLatestRef(resolveCurrentBot);
 
   const currentBot = (bot: BotRowData): BotRowData | null => resolveCurrentBotRef.current ? resolveCurrentBotRef.current(bot.botId, botMachine(bot)) : bot;
 

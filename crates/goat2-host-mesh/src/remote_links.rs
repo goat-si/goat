@@ -9,10 +9,12 @@
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{CardCursor, ClientFrame, Epoch, HostFrame, MachineRef};
+use goat2_host_peer::cards_zstd;
 use goat2_mesh::connect::{DialGate, DialRank};
 use goat2_mesh::link::{
     CardConn, CardSource, LinkError, LinkStats, RetryWake, SourceFrame, run_link_with_retry,
@@ -350,8 +352,7 @@ pub struct WsConn<S = tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>> 
     /// The stream ends when nothing at all arrives before this (PEER_SILENCE_TIMEOUT after the last message). Kept
     /// across calls, so a [CardConn::next] that a batch window cancels does not restart the wait.
     silent_at: tokio::time::Instant,
-    /// The subscription asked for the peer's group rows.
-    group_rollups: bool,
+    ask: CardsAsk,
 }
 
 /// A peer stream (cards or mux) that receives nothing at all for this long is dead and ends (PERF-P1-08): the serving
@@ -382,23 +383,40 @@ pub async fn start_cards<S>(
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
-    start_cards_with(socket, after, false).await
+    start_cards_with(socket, after, CardsAsk::default()).await
 }
 
-/// Whether a peer that sent this hello reports its group rows ([goat2_contracts::CardsOptions::group_rollups]).
-pub fn reports_rollups(hello: &goat2_contracts::MeshHello) -> bool {
-    hello
-        .capabilities
-        .iter()
-        .any(|c| c == goat2_host_peer::peer::MESH_CAP_GROUP_ROLLUPS)
+/// What a card subscription asks for besides the cards. Only of a peer whose hello offers it: an older one
+/// refuses the whole subscription for a field or a frame it does not know.
+#[derive(Debug, Clone, Default)]
+pub struct CardsAsk {
+    /// The peer's group rows ([goat2_contracts::CardsOptions::group_rollups]).
+    pub group_rollups: bool,
+    /// Compressed cards ([goat2_host_peer::cards_zstd]).
+    pub compressed: bool,
+    /// Set when a compressed card did not decode: the next connection of this link asks for text, or the
+    /// same card would end it again.
+    pub text_only: Arc<AtomicBool>,
 }
 
-/// [start_cards], also asking for the peer's group rows: only of a peer that [reports_rollups], since an older one
-/// refuses the whole subscription for a field it does not know.
+impl CardsAsk {
+    pub fn of(hello: &goat2_contracts::MeshHello, text_only: &Arc<AtomicBool>) -> Self {
+        Self {
+            group_rollups: hello
+                .capabilities
+                .iter()
+                .any(|c| c == goat2_host_peer::peer::MESH_CAP_GROUP_ROLLUPS),
+            compressed: cards_zstd::offered(hello) && !text_only.load(Ordering::SeqCst),
+            text_only: Arc::clone(text_only),
+        }
+    }
+}
+
+/// [start_cards] with everything the peer offers ([CardsAsk::of]).
 pub async fn start_cards_with<S>(
     socket: tokio_tungstenite::WebSocketStream<S>,
     after: Option<(Epoch, u64)>,
-    group_rollups: bool,
+    ask: CardsAsk,
 ) -> Result<WsConn<S>, LinkError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -408,13 +426,18 @@ where
         include_remote: None,
         sub_id: SUB_ID.to_owned(),
         after: after.map(|(epoch, seq)| CardCursor::local(epoch, seq)),
-        options: group_rollups.then(|| goat2_contracts::CardsOptions {
+        options: ask.group_rollups.then(|| goat2_contracts::CardsOptions {
             group_rollups: true,
             ..Default::default()
         }),
         project_page: None,
     };
     let text = serde_json::to_string(&subscribe).map_err(|_| LinkError::Refused)?;
+    if ask.compressed {
+        sink.send(Message::Text(cards_zstd::opt_in().into()))
+            .await
+            .map_err(|_| LinkError::Unreachable)?;
+    }
     sink.send(Message::Text(text.into()))
         .await
         .map_err(|_| LinkError::Unreachable)?;
@@ -433,7 +456,7 @@ where
         writer,
         unknown: std::collections::HashSet::new(),
         silent_at: tokio::time::Instant::now() + PEER_SILENCE_TIMEOUT,
-        group_rollups,
+        ask,
     })
 }
 
@@ -474,7 +497,7 @@ where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     fn reports_rollups(&self) -> bool {
-        self.group_rollups
+        self.ask.group_rollups
     }
 
     /// Cancel safe: it only awaits the stream's next message, and the pong is queued without waiting. Each frame is
@@ -493,12 +516,23 @@ where
                 Ok(msg) => msg?,
             };
             self.silent_at = tokio::time::Instant::now() + PEER_SILENCE_TIMEOUT;
-            let text = match msg {
-                Ok(Message::Text(text)) => text,
+            let value: Result<serde_json::Value, _> = match msg {
+                Ok(Message::Text(text)) => serde_json::from_str(&text),
+                // Decoded here and not on the blocking pool, so a cancelled call loses no frame.
+                Ok(Message::Binary(bytes)) if self.ask.compressed => {
+                    match cards_zstd::decode(&bytes) {
+                        Ok(text) => serde_json::from_str(&text),
+                        Err(err) => {
+                            tracing::warn!(%err, "a compressed peer card did not decode: the link opens again with text");
+                            self.ask.text_only.store(true, Ordering::SeqCst);
+                            return None;
+                        }
+                    }
+                }
                 Ok(Message::Close(_)) | Err(_) => return None,
                 Ok(_) => continue,
             };
-            let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            let Ok(value) = value else {
                 continue;
             };
             let kind = value

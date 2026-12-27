@@ -54,21 +54,10 @@ pub(super) async fn pump(
                         return;
                     }
                     if let Some(barrier) = state.barriers.remove(id) {
-                        let idle = record.get("success").and_then(Value::as_bool) == Some(true)
-                            && (state.wake.is_some()
-                                || (record.pointer("/data/isStreaming").and_then(Value::as_bool)
-                                    == Some(false)
-                                    && record
-                                        .pointer("/data/isCompacting")
-                                        .and_then(Value::as_bool)
-                                        != Some(true)
-                                    && record
-                                        .pointer("/data/pendingMessageCount")
-                                        .and_then(Value::as_u64)
-                                        .unwrap_or(0)
-                                        == 0
-                                    && !state.unowned));
-                        let _ = barrier.send(idle);
+                        let reply = state.read_state(&record);
+                        // Whoever asked reads the flags this guard writes.
+                        drop(state);
+                        let _ = barrier.send(reply);
                         continue;
                     }
                     let mut size_failure = None;
@@ -82,7 +71,12 @@ pub(super) async fn pump(
                             {
                                 Ok(next) => {
                                     if let Some(next) = next {
-                                        watch_start_ack(shared.clone(), tx.clone(), next);
+                                        watch_start_ack(
+                                            shared.clone(),
+                                            client.clone(),
+                                            tx.clone(),
+                                            next,
+                                        );
                                     }
                                     continue;
                                 }
@@ -233,18 +227,8 @@ pub(super) async fn pump(
                             continue;
                         }
                         state.idle_probe = None;
-                        if record.get("success").and_then(Value::as_bool) == Some(true)
-                            && record.pointer("/data/isStreaming").and_then(Value::as_bool)
-                                == Some(false)
-                            && record
-                                .pointer("/data/isCompacting")
-                                .and_then(Value::as_bool)
-                                != Some(true)
-                            && record
-                                .pointer("/data/pendingMessageCount")
-                                .and_then(Value::as_u64)
-                                .unwrap_or(0)
-                                == 0
+                        state.read_state(&record);
+                        if EngineState(&record["data"]).between_runs()
                             && state.pending_prompts.is_empty()
                             && !state.abort_pending
                             && !state.compacting
@@ -308,9 +292,14 @@ pub(super) async fn pump(
                     "extension_event" | "question_updated" => continue,
                     // The whole set each time, empty once nothing runs past its turn any more.
                     "background_set" => {
+                        let listed = record["items"].as_array().map_or(0, |i| i.len() as u64);
                         state.background_items =
-                            record["omittedItems"].as_u64().is_some_and(|n| n > 0)
-                                || record["items"].as_array().is_some_and(|i| !i.is_empty());
+                            listed.saturating_add(record["omittedItems"].as_u64().unwrap_or(0));
+                        continue;
+                    }
+                    // A turn never waits for this: agent_settled comes before the state follows.
+                    "session_lifecycle" => {
+                        state.record_owed(OwedWork::from_lifecycle(&record["lifecycle"]));
                         continue;
                     }
                     // Activity GOAT never took over ended by itself.

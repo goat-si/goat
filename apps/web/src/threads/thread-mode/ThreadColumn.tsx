@@ -21,6 +21,7 @@ import { useBotChatRowsFilter } from "../../bot-home/useBotChatRowsFilter.ts";
 import { threadSendTarget } from "../../bot-home/poolMainBot.ts";
 import { useHubThreadSend } from "./useHubThreadSend.ts";
 import { collapseV1CapabilityContextForDraft, cardActiveRun, expandV1CapabilityChipsForSend, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, ThreadComputerUseStrip, useComposerAttachmentUploads, useFollowUpBehavior, useThreadRightPanel, useV1ComposerTriggers, useV1ThreadComposerState, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, writePersistedLastUsedModel } from "../../surfaces.ts";
+import { useStashMenuYieldsTo } from "../../composer/useThreadComposerState.ts";
 import { ComposerPrimaryActionButton } from "../../composer/ComposerPrimaryActionButton.tsx";
 import { useComposerLiveAction } from "../../voice/useComposerLiveAction.ts";
 import { pastedTextInlineSendRefusal } from "../../composer/largePaste.ts";
@@ -729,11 +730,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     },
   });
   // Close Prompt Stash menu automatically whenever a composer trigger popover opens so both never compete.
-  const [prevTriggersOpen, setPrevTriggersOpen] = useState(triggers.open);
-  if (prevTriggersOpen !== triggers.open) {
-    setPrevTriggersOpen(triggers.open);
-    if (triggers.open) composer.setStashMenuOpen(false);
-  }
+  useStashMenuYieldsTo(triggers.open, composer.setStashMenuOpen);
   const runningPrimary = running && !sideChat.composerTextIsLocal(draft, sideChatAvailable);
   const { toMain } = useMainComposerBridge({ card, pending: openingThread !== null, sideChatOf, dock, modelPending, snap, followUp, draft, inputRef, locale, editing, composer, remoteThreadContextSupported, setError, mounted });
   const macPlatform = typeof navigator !== "undefined" && /mac|iphone|ipad|ipod/i.test(navigator.platform);

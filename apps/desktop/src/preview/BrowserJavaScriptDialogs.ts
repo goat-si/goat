@@ -126,8 +126,6 @@ export interface InstallJavaScriptDialogsOptions {
   readonly onBeforeUnload?: BeforeUnloadPrompt;
 }
 
-export type BrowserJavaScriptDialogs = ReturnType<typeof createBrowserJavaScriptDialogs>;
-
 export function createBrowserJavaScriptDialogs(deps?: {
   readonly now?: () => number;
   readonly onDialogEvent?: (webContentsId: number, record: JavaScriptDialogRecord) => void;

@@ -1,52 +1,5 @@
 // Mobile terminal lens, special key bar, sticky modifiers, foldable split, narrow desktop strip and the "+" sheet (Part 7 MUX-4).
 export {
-  consumeStickyModifiers,
-  csiModifierParam,
-  ctrlByte,
-  encodeStickyInput,
-  modifiedArrow,
-  resetStickyModifiers,
-  STICKY_DOUBLE_TAP_MS,
-  STICKY_MODIFIERS_OFF,
-  stickyActive,
-  tapStickyModifier,
-  type StickyInputEffect,
-  type StickyInputResult,
-  type StickyKey,
-  type StickyLevel,
-  type StickyModifiers,
-} from "../terminalStickyModifier.ts";
-export {
-  isTerminalGestureStart,
-  pressKeyBarKey,
-  TERMINAL_EDGE_GUARD_PT,
-  TERMINAL_KEY_BAR_EXTRA_KEYS,
-  TERMINAL_KEY_BAR_FIXED_KEYS,
-  TERMINAL_KEY_MIN_TARGET_PT,
-  TERMINAL_RESIZE_DEBOUNCE_MS,
-  terminalKeyBarHeight,
-  type KeyBarEffect,
-  type KeyBarResult,
-  type TerminalKeyBarExtraKey,
-  type TerminalKeyBarFixedKey,
-  type TerminalKeyBarKey,
-} from "../terminalKeyBar.ts";
-export {
-  LENS_MOUNTED_TERMINAL_CAP,
-  lensPicker,
-  MOBILE_LENS_MAX_PT,
-  nextMountedTerminals,
-  reconcileLens,
-  resolveLensToggle,
-  usesMobileLens,
-  type LensAction,
-  type LensState,
-  type LensTerminal,
-  type LensTerminalStatus,
-  type LensToggleContext,
-  type MobileLens,
-} from "../mobileTerminalLens.ts";
-export {
   isNarrowDesktop,
   NARROW_DESKTOP_MAX_PX,
   NARROW_DESKTOP_QUERY,
@@ -58,17 +11,6 @@ export {
   type NarrowDesktopView,
   type PaneExtent,
 } from "../narrowDesktopMux.ts";
-export {
-  FOLDABLE_MIN_PT,
-  FOLDABLE_PANE_KEYS,
-  lensTransitionMs,
-  resolveFoldableLayout,
-  terminalRenderTier,
-  type FoldableLayout,
-  type FoldHinge,
-  type PaneSpan,
-  type TerminalRenderTier,
-} from "../foldableLayout.ts";
 export {
   defaultMachineId,
   defaultLauncherMachineId,

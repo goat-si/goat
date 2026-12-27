@@ -8,8 +8,9 @@ person can see.
 1. Modules of `packages/shared` that only pass on a module of `@goat2/client`.
 2. Files in `apps/web/src` that repeat code whose original lives in `@goat2/client`, `@goat2/contracts` or `@goat2/provider-icons`.
 
-Out of scope are Rust, new npm packages, and the files of the parallel lane that removes unused model picker, provider settings and
-usage components.
+Out of scope are Rust, new npm packages, and the files of the lane that removed unused model picker, provider settings and usage
+components ([swap and delete](./2026-12-27-anti-bloat-swap-and-delete.md), #7582). That lane landed while this one was in review, and `goat2`
+`929b8d5042` is merged in.
 
 ## Baseline & Audit Evidence
 
@@ -64,7 +65,7 @@ Copies inside files that keep other code went too, in `host/fakeProjects.ts`, `f
 | `packages/shared` package exports | 46 | 18 |
 | Modules of `packages/shared` that forward `@goat2/client` | 27 | 1 |
 | Production files deleted from `apps/web/src` | | 26 |
-| `web-components-dir-files` ceiling | 709 | 707 |
+| `web-components-dir-files` ceiling | 709 (656 measured on `929b8d5042`) | 655 |
 
 `packages/shared/src/forwarders.test.ts` now fails when a module of `packages/shared` forwards `@goat2/client` again.
 
@@ -111,14 +112,13 @@ Run at `60183947e7` on Linux with Node 26.12.1. Every row is a fresh run on that
 | `files/fileReadError.ts` | Its messages are translated and it knows two more failure tags. |
 | `lib/liveVisual/liveVisualShellDocument.ts` | It is the document the app ships. The one in `runtime/shared/htmlRender.ts` differs and only tests call it. |
 
-### Duplicates that wait for the parallel lane
+### Follow-ups in the files kept out of scope
 
-- `packages/shared/src/quotaVerdict.ts` is the last forwarder. `usageLimitsBoard.ts` imports it, and that file belongs to the other lane. It has no
-  package export any more.
-- `components/chat/modelPickerSearch.ts` repeats `model-search`. Its one caller is `ModelPickerContent.tsx`.
+- `packages/shared/src/quotaVerdict.ts` is the last forwarder. Only `usageLimitsBoard.ts` imports it, and since #7582 only its own test calls that
+  file. Both can be deleted together, with the `usageLimitsBoard` package export.
 - `usage/usageNumberFormat.ts` and `details/remainingPercent.ts` repeat `usageFormat.ts` and `usageLimits.ts` of `packages/shared`, which seam files may not
-  import. When the unused usage components are gone, the web files may be the only ones left.
-- `packages/shared/src/usageFormat.ts` still passes on `formatTokens` for the usage components.
+  import. The originals have few callers left, so the next step is to move them to `@goat2/client`.
+- `packages/goat2-client/runtime/modelTraits.ts` has no caller outside tests since #7582. `providers/modelTraits.ts` in the web is the one in use.
 
 ### Forwarders left elsewhere
 

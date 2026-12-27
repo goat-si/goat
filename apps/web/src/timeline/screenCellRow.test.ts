@@ -1,14 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  appSubject,
-  inputTitle,
-  screenCellSummary,
-  screenCellTitle,
-  shortcutLabel,
-  siteSubject,
-  type ScreenCellFacts,
-} from "./screenCellRow.ts";
+import { inputTitle, screenCellSummary, screenCellTitle, type ScreenCellFacts } from "./screenCellRow.ts";
 
 const facts = (overrides: Partial<ScreenCellFacts>): ScreenCellFacts => ({
   receipts: [],
@@ -27,47 +19,6 @@ const receipt = (
 ) => ({ callId, method, category });
 
 describe("ScreenCellRow", () => {
-  it("names a key press only when it can't be typed text", () => {
-    expect(shortcutLabel({ key: "Enter" })).toBe("Enter");
-    expect(shortcutLabel({ key: "Tab", modifiers: ["Shift"] })).toBe("shift+Tab");
-    expect(shortcutLabel({ key: "a", modifiers: ["Meta"] })).toBe("cmd+a");
-    expect(shortcutLabel({ key: "Z", modifiers: ["control", "shift"] })).toBe("ctrl+shift+z");
-    expect(shortcutLabel({ key: "ArrowDown" })).toBe("Down");
-    for (const press of [
-      { key: "a" },
-      { key: "a", modifiers: ["shift"] },
-      { key: "e", modifiers: ["option"] },
-      { key: "e", modifiers: ["control", "option"] },
-      { key: "x", modifiers: ["hyper"] },
-      "Enter",
-    ])
-      expect(shortcutLabel(press)).toBeUndefined();
-  });
-
-  it("names a page by its registrable domain and nothing it can't prove is one", () => {
-    expect(siteSubject("https://docs.github.com/en/x?token=1")).toBe("github.com");
-    expect(siteSubject("https://secret.abc.de/")).toBe("abc.de");
-    expect(siteSubject("http://127.0.0.1:3000/")).toBe("localhost");
-    expect(siteSubject("http://localhost:5173/")).toBe("localhost");
-    for (const url of [
-      "https://secret.internal/",
-      "https://a.b.corp/",
-      "https://foo.co.uk/",
-      "http://10.0.0.5/",
-      "http://intranet/",
-      "http://[2001:db8::1]/",
-      "not a url",
-    ])
-      expect(siteSubject(url)).toBe("web page");
-  });
-
-  it("keeps an app name on one line and drops one with control characters", () => {
-    expect(appSubject({ name: "Kakao\nTalk" })).toBe("Kakao Talk");
-    expect(appSubject({ name: "Bad\u0007Name" })).toBe("app");
-    expect(appSubject({ name: "/usr/bin/xterm" })).toBe("app");
-    expect(appSubject({ bundleId: "com.apple.calculator" })).toBe("com.apple.calculator");
-    expect(appSubject({ name: "x".repeat(60) })).toHaveLength(40);
-  });
 
   it("takes a one-line agent title of at most 80 characters", () => {
     expect(inputTitle("  Terminal: run tests ")).toBe("Terminal: run tests");

@@ -757,23 +757,6 @@ pub fn probe_ttl_ms(provider: &ProviderProbeResult) -> u64 {
     }
 }
 
-/// v1 `isAcpRegistryCacheValid` (enrichmentCache.ts:25-37).
-pub fn is_cache_valid(
-    cached: &ProviderProbeResult,
-    expires_at: u64,
-    cached_launch_identity: Option<&str>,
-    inspected_version: Option<&str>,
-    local: bool,
-    now: u64,
-    inspected_launch_identity: Option<&str>,
-) -> bool {
-    expires_at > now
-        && ((local && inspected_version.is_none())
-            || cached.version.as_deref() == inspected_version)
-        && (inspected_launch_identity.is_none()
-            || cached_launch_identity == inspected_launch_identity)
-}
-
 #[cfg(test)]
 #[path = "probe_models_tests.rs"]
 mod tests;

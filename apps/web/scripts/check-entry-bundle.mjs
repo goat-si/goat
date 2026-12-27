@@ -40,21 +40,18 @@ export const LAZY_FACADE_BUDGETS = Object.freeze([
 export const ENTRY_BASELINE = Object.freeze({ commit: "9091d282f2", raw: 10_286_065, gzip: 3_134_112 });
 
 /**
- * Ceilings from P14-5's AFTER measurement on its PR head (devlog 2026-12-13-p14-5-web-entry-bundle-diet: entry 4,832,843 /
- * 1,414,589 B) plus about 1% (P14-4b's were 8,118,000 / 2,460,000 B). Each start state has its own first-frame ceiling,
- * its head plus about 1% and never above P14-4b's single one (9,636,000 / 2,960,000 B, which "threads with a terminal
- * drawer" keeps). Lower them as later slices cut more; raise them only with a reason in the devlog.
+ * Ceilings from the head of devlog 2026-12-27-mem-sweep-w3-web-desktop plus about 2% (entry 3,875,489 / 1,190,002 B): room for
+ * small changes, and a lazy screen that becomes static again fails. Each start state has its own first-frame ceiling, so a
+ * smaller state cannot grow under a larger one's. Lower them as later slices cut more; raise them only with a reason in the
+ * devlog.
  */
-export const ENTRY_BUDGET = Object.freeze({ raw: 4_877_000, gzip: 1_428_000 });
+export const ENTRY_BUDGET = Object.freeze({ raw: 3_955_000, gzip: 1_215_000 });
 export const FIRST_FRAME_BUDGETS = Object.freeze({
-  // Raised by 3,000 B on 2026-12-24 (devlog 2026-12-24-pane-chrome-and-split-dividers, "Bundle ceiling").
-  bots: Object.freeze({ raw: 8_450_000, gzip: 2_593_000 }),
-  "bots with a split thread": Object.freeze({ raw: 9_455_000, gzip: 2_919_000 }),
-  // Raised by 2,000 B on 2026-12-23 (devlog 2026-12-23-desktop-renderer-leak-idle-cpu-watchdog, "Bundle ceiling")
-  // and by 2,000 B on 2026-12-24 (devlog 2026-12-24-pane-chrome-and-split-dividers, "Bundle ceiling").
-  "bots with a worker panel": Object.freeze({ raw: 8_476_000, gzip: 2_603_000 }),
-  threads: Object.freeze({ raw: 9_500_000, gzip: 2_934_000 }),
-  "threads with a terminal drawer": Object.freeze({ raw: 9_636_000, gzip: 2_960_000 }),
+  bots: Object.freeze({ raw: 7_292_000, gzip: 2_342_000 }),
+  "bots with a split thread": Object.freeze({ raw: 7_674_000, gzip: 2_479_000 }),
+  "bots with a worker panel": Object.freeze({ raw: 7_332_000, gzip: 2_356_000 }),
+  threads: Object.freeze({ raw: 8_273_000, gzip: 2_687_000 }),
+  "threads with a terminal drawer": Object.freeze({ raw: 8_392_000, gzip: 2_727_000 }),
 });
 
 /** Where the entry diet series (P14-4, P14-5) is heading; printed, not enforced. P14-5's goal, reached on its head. */

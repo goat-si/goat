@@ -34,7 +34,7 @@ import { useDiffViewControls } from "./diffs/useDiffViewControls";
 import { useOpenInPreferredEditor } from "../editorPreferences";
 import { useFileContextMenuHandler } from "../fileContextMenu";
 import { type DraftId } from "../composerDraftStore";
-import { diffRepositoryRoot, openDiffFilePrimaryAction } from "../diffFileActions";
+import { openDiffFilePrimaryAction } from "../diffFileActions";
 import { usePanelThreadRef } from "../rightPanel/panelThreadContext";
 import { revisionedQuery } from "~/state/revisionedQuery";
 import { cn } from "~/lib/utils";

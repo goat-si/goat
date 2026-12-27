@@ -3,8 +3,9 @@
 //!
 //! The default instance uses the person's shared Codex home (`~/.codex` or the one their settings
 //! name). Every other instance gets an "auth overlay": a private folder the host owns, in which
-//! every entry of the shared home is linked (Unix symlinks; Windows directory junctions for
-//! folders and symlink -> NTFS hard link -> atomic owner-only copy fallback for files) except the
+//! every entry of the shared home is linked (Unix symlinks; on Windows symlink -> NTFS junction for
+//! folders and symlink -> NTFS hard link -> atomic owner-only copy for files, and SQLite databases
+//! are opened in the shared home instead) except the
 //! account's own files (`auth.json`, `auth.lock`, `auth.json.lock`, `models_cache.json`) and a few
 //! local ones (`log`, `memories`, `tmp`). The second account so keeps the person's config, MCP
 //! servers, skills, plugins and sessions, and a native thread resumes under either instance (the
@@ -14,6 +15,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+mod databases;
 mod overlay;
 mod overlay_manifest;
 mod overlay_ops;
@@ -61,7 +63,7 @@ const BUNDLED_MARKETPLACE: &str = "openai-bundled";
 /// shows them (home paths are never logged or shown; v1's messages name them).
 #[derive(thiserror::Error)]
 pub enum HomeLayoutError {
-    #[error("filesystem operation '{operation}' failed ({})", source.kind())]
+    #[error("filesystem operation '{operation}' failed ({})", reason(source))]
     FileSystem {
         operation: &'static str,
         path: PathBuf,
@@ -77,8 +79,32 @@ pub enum HomeLayoutError {
     PrivateEntrySymlink { entry: String, path: PathBuf },
     #[error("the private entry '{entry}' must not be hard-linked to the shared home")]
     PrivateEntryShared { entry: String, path: PathBuf },
+    /// Windows allows neither kind of folder link here (see overlay_ops `create_junction`).
+    #[error(
+        "Windows did not allow a link to the shared folder '{entry}' ({}). Keep the shared Codex home and this account's home on a local NTFS drive, or turn on Developer Mode in Windows Settings, then check this account again",
+        reason(source)
+    )]
+    DirectoryLinkRefused {
+        entry: String,
+        link: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    /// See databases `release_links`.
+    #[error(
+        "a Codex that an earlier version of GOAT started for this account is still running and uses '{entry}'. Close it, also in GOAT's terminals, then check this account again"
+    )]
+    DatabaseInUse { entry: String, path: PathBuf },
     #[error("symlinks are not supported on this platform yet")]
     Unsupported,
+}
+
+/// The kind of a system error and its number, which names no path. Windows errors often have no kind.
+fn reason(source: &io::Error) -> String {
+    match source.raw_os_error() {
+        Some(code) => format!("{}, os error {code}", source.kind()),
+        None => source.kind().to_string(),
+    }
 }
 
 impl std::fmt::Debug for HomeLayoutError {
@@ -136,6 +162,50 @@ impl HomeLayout {
     /// v1 `continuationKey`: native threads continue across instances of one shared home.
     pub fn continuation_key(&self) -> String {
         format!("codex:home:{}", self.shared().display())
+    }
+
+    /// The folder an overlay's Codex keeps its databases in by default. SQLite follows a symlink to the
+    /// real database on Unix, but on Windows it keeps the log beside the name it was given, so there
+    /// both accounts open the databases in the shared home. An account that already has databases of
+    /// its own goes on with them. `None` leaves Codex's own default, its CODEX_HOME.
+    pub(crate) fn database_home(&self) -> Option<&Path> {
+        #[cfg(windows)]
+        if let HomeLayout::AuthOverlay { shared, effective } = self {
+            return Some(match databases::keeps_own(shared, effective) {
+                true => effective,
+                false => shared,
+            });
+        }
+        None
+    }
+
+    /// Adds the homes Codex runs with to `env`, after everything else and once the home is laid out:
+    /// CODEX_HOME, and CODEX_SQLITE_HOME for the [Self::database_home]. A folder the person chose stays:
+    /// their CODEX_SQLITE_HOME is kept, and Codex itself prefers `sqlite_home` in config.toml. Naming
+    /// CODEX_HOME itself is no choice but Codex's default.
+    pub fn push_env(&self, env: &mut Vec<(OsString, OsString)>) {
+        const SQLITE_HOME: &str = "CODEX_SQLITE_HOME";
+        if let Some(home) = self.codex_home() {
+            env.push(("CODEX_HOME".into(), home.as_os_str().to_owned()));
+        }
+        let Some(databases) = self.database_home() else {
+            return;
+        };
+        let chosen = env
+            .iter()
+            .rev()
+            .find(|(key, _)| key.eq_ignore_ascii_case(SQLITE_HOME))
+            .map(|(_, value)| value.clone())
+            .or_else(|| std::env::var_os(SQLITE_HOME));
+        let is_default = |folder: &OsString| {
+            folder.is_empty()
+                || self
+                    .codex_home()
+                    .is_some_and(|home| overlay_ops::paths_equal_platform(Path::new(folder), home))
+        };
+        if chosen.as_ref().is_none_or(is_default) {
+            env.push((SQLITE_HOME.into(), databases.as_os_str().to_owned()));
+        }
     }
 
     /// v1 `codexHomeLaunchArgs`: an overlay points the bundled marketplace at its own `.tmp` link,

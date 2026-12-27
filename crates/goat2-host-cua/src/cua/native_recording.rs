@@ -14,8 +14,6 @@ use serde_json::{Value, json};
 use crate::cua::manifest::is_excluded_application;
 use crate::cua::pid_ownership::is_host_owned_pid;
 
-/// Default and hard maximum native recording duration (seconds).
-pub const DEFAULT_MAX_DURATION_SEC: u32 = 60;
 pub const HARD_MAX_DURATION_SEC: u32 = 300;
 /// Default and hard maximum native recording bytes.
 pub const DEFAULT_MAX_BYTES: u64 = 50 * 1024 * 1024;

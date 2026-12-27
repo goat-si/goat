@@ -9,29 +9,19 @@ import type {
   OrchestrationV2PlanArtifact,
   OrchestrationV2UserMessageInputIntent,
   PlanId,
-  ProjectScript as ContractProjectScript,
-  ProviderInteractionMode,
   RunId,
-  RuntimeMode,
   ScheduledTaskId,
   ThreadId,
 } from "@goat2/contracts";
-import type {
-  EnvironmentProject,
-  EnvironmentThreadShell,
-  ThreadRuntimeSummary,
-} from "@goat2/client/runtime/state/models";
+import type { EnvironmentProject, EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
 import type { ThreadCheckpointSummary } from "@goat2/client/runtime/state/threadCheckpoints";
 import { videoMimeType } from "@goat2/client/video-mime";
 
 export type SessionPhase = "disconnected" | "connecting" | "ready" | "running";
-export const DEFAULT_RUNTIME_MODE: RuntimeMode = "full-access";
 
-export const DEFAULT_INTERACTION_MODE: ProviderInteractionMode = "default";
 export const DEFAULT_THREAD_TERMINAL_HEIGHT = 280;
 export const DEFAULT_THREAD_TERMINAL_ID = "term-1";
 export const MAX_TERMINALS_PER_GROUP = 4;
-export type ProjectScript = ContractProjectScript;
 
 export interface ThreadTerminalGroup {
   id: string;
@@ -116,4 +106,3 @@ export type Thread = EnvironmentThreadShell;
 export type ThreadShell = EnvironmentThreadShell;
 
 export type SidebarThreadSummary = EnvironmentThreadShell;
-export type ThreadSession = ThreadRuntimeSummary;

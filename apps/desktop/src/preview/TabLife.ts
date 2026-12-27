@@ -98,7 +98,6 @@ export const createTabStore = (port: PreviewPort) => {
     clearListeners: () => listeners.clear(),
   };
 };
-export type TabLife = ReturnType<typeof createTabLife>;
 
 export const createTabLife = (deps: {
   readonly port: PreviewPort;

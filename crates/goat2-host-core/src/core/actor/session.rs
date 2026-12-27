@@ -3,7 +3,8 @@
 use super::*;
 use crate::api::CardUpdate;
 use goat2_host_kit::idle_reclaim::{
-    IdleEngine, IdleTtl, IdleVerdict, idle_verdict_for_driver, memory_pressure_active,
+    IdleEngine, IdleTtl, IdleVerdict, dropped_work_line, idle_verdict_for_driver,
+    memory_pressure_active,
 };
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -396,7 +397,7 @@ impl Actor {
     /// Part 4 P4-D: the idle timer fired with no run, no runless request and no live engine
     /// subagent. The engine stops only when its next turn resumes it (the card holds this
     /// session's engine reference and the driver can resume it) and nothing still needs this
-    /// process ([goat2_host_kit::idle_reclaim]): the driver's own background work, or work only
+    /// process ([goat2_host_kit::idle_reclaim]): the driver's own background work, asked now, or work only
     /// this session can finish ([Self::session_holds_work]: an open sign-in the person may still
     /// complete, a queued continuation). The thread holding the warm slot keeps it longer. After
     /// the stop the timer is armed for [Self::evict]. An engine that stays is handed the settings changed
@@ -413,7 +414,7 @@ impl Actor {
         let engine = IdleEngine {
             resumable: session.session.is_resumable()
                 && card_ref.is_some_and(|r| !r.id.is_empty() && r == session.engine_ref),
-            background_work: holds_work || session.session.has_pending_background_work(),
+            background_work: holds_work || session.session.background_work_now().await,
             focused: self.host.holds_warm_slot(&self.id),
         };
         let verdict = idle_verdict_for_driver(
@@ -596,6 +597,9 @@ impl Actor {
         let signins = std::mem::take(&mut self.session_signins);
         let mut closed = self.close_signins(&signins, "the engine stopped");
         closed.extend(cut_rows);
+        // Only a person's thread shows such a line (projectThread.ts).
+        let live = self.session.as_ref().filter(|_| !self.bot_conversation);
+        closed.extend(live.and_then(|s| dropped_work_line(&*s.session)));
         let preserved = std::mem::take(&mut self.preserved_signins);
         closed.extend(self.close_signins(&preserved, "the engine stopped"));
         // Runless requests live only as long as the session that raised them.

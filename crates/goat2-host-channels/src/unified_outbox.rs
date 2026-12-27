@@ -95,8 +95,10 @@ pub(super) async fn run_managed_outbox_loop(
                     || d.slack.outbox().has_active_outbox();
                 if has_pending {
                     FlushCadence::ActiveOrPending
-                } else {
+                } else if d.has_managed_connections() {
                     FlushCadence::Idle
+                } else {
+                    FlushCadence::Unused
                 }
             }
         },

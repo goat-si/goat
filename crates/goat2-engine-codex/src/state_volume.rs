@@ -403,14 +403,13 @@ pub fn resolve_codex_state_paths(
         None
     };
 
-    let mut paths = Vec::new();
-    if let Some(sqlite_home) = env_sqlite_home.or(config_sqlite_home) {
-        paths.push(sqlite_home);
-    }
-    if let Some(codex_home) = codex_home
-        && !paths.contains(&codex_home)
-    {
-        paths.push(codex_home);
+    let mut paths: Vec<PathBuf> = env_sqlite_home.or(config_sqlite_home).into_iter().collect();
+    // An account on Windows can have databases of its own beside the shared ones.
+    let own = layout.and_then(HomeLayout::database_home);
+    for folder in codex_home.into_iter().chain(own.map(Path::to_path_buf)) {
+        if !paths.contains(&folder) {
+            paths.push(folder);
+        }
     }
     paths
 }

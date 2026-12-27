@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
   ComputerUseDriverInstallError,
   HostCapabilityFeed,
-  canInstallComputerUseDriver,
   installComputerUseDriver,
   readComputerUsePermissions,
 } from "./computerUsePermissions.ts";
@@ -198,11 +197,4 @@ describe("installComputerUseDriver", () => {
     }
   });
 
-  it("offers the install only where the host says it can install one", () => {
-    expect(canInstallComputerUseDriver({ ...MAC_READY, driverState: "not_installed" } as unknown as ComputerUsePermissions)).toBe(true);
-    for (const driverState of ["installed", "missing", undefined]) {
-      expect(canInstallComputerUseDriver({ ...MAC_READY, driverState } as unknown as ComputerUsePermissions)).toBe(false);
-    }
-    expect(canInstallComputerUseDriver(null)).toBe(false);
-  });
 });

@@ -66,6 +66,9 @@ describe("web entry chunk isolation", () => {
 
   it.each([
     ["app/Workspace.tsx", "bot-home/SplitThreadDialog.tsx"],
+    ["app/BotChat.tsx", "bot-home/ProactiveBriefingCard.tsx"],
+    ["app/BotChat.tsx", "composer/ComposerSecretTray.tsx"],
+    ["app/BotChat.tsx", "lib/imageCompression.ts"],
     ["components/files/BrowserDocumentFrame.tsx", "components/chat/LiveVisualFrame.tsx"],
     ["components/chat/HtmlRenderFrame.tsx", "components/chat/HtmlRenderDialog.tsx"],
     ["components/chat/LiveVisualFrame.tsx", "components/chat/LiveVisualFullscreenDialog.tsx"],

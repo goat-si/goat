@@ -106,7 +106,6 @@ import { openEnvironmentUrlExternally } from "../browser/openEnvironmentUrl";
 import { isElectron } from "../electronEnv";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { useRoutePreviewShown } from "../lib/previewShown";
-import { isModelPickerOpen } from "../modelPickerVisibility";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import {
   consumePendingTerminalFocus,
@@ -516,7 +515,7 @@ function TerminalSessionViewport({
     ).terminalOpen,
     previewFocus: isPreviewFocused(),
     previewOpen,
-    modelPickerOpen: isModelPickerOpen(),
+    modelPickerOpen: document.querySelector("[data-model-panel]") !== null,
     isWeb: !isElectron,
     isDesktop: isElectron,
   }));

@@ -1937,6 +1937,54 @@ async fn large_thread_frames_are_compressed_only_for_a_viewer_that_opted_in() {
     assert_eq!(frame["lines"].as_array().unwrap().len(), 100);
 }
 
+/// The card stream's hello offers compressed cards; only a viewer that opted in gets them, and both read the
+/// same cards.
+#[tokio::test]
+async fn cards_are_compressed_only_for_a_viewer_that_opted_in() {
+    use goat2_host_peer::cards_zstd;
+
+    let (_dir, host, _url) = setup().await;
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["p"]));
+    let (streams, rx) = mpsc::channel(8);
+    tokio::spawn(serve_peers(rx, peer_router(host, access, WsOptions::default())));
+    let mut cards = Vec::new();
+    for opt_in in [false, true] {
+        let mut ws = dial(&streams, "p", PEER_CARDS_PATH).await.unwrap();
+        if opt_in {
+            ws.send(ClientMessage::Text(cards_zstd::opt_in().into())).await.unwrap();
+        }
+        ws.send(ClientMessage::Text(json!({"type":"subscribe_cards","subId":"c"}).to_string().into()))
+            .await
+            .unwrap();
+        let mut seen = Vec::new();
+        loop {
+            let message = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await
+                .expect("a frame within 5 s")
+                .expect("stream open")
+                .expect("frame");
+            let (binary, text) = match message {
+                ClientMessage::Text(text) => (false, text.to_string()),
+                ClientMessage::Binary(bytes) => (true, cards_zstd::decode(&bytes).unwrap()),
+                other => panic!("unexpected {other:?}"),
+            };
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            match frame["type"].as_str().unwrap() {
+                "card_changed" => {
+                    assert_eq!(binary, opt_in);
+                    seen.push(frame);
+                }
+                "cards_caught_up" => break,
+                _ => assert!(!binary, "{frame}"),
+            }
+        }
+        assert!(!seen.is_empty());
+        cards.push(seen);
+    }
+    assert_eq!(cards[0], cards[1]);
+}
+
 /// Morning QA #7: right after a restart every remote machine read as "remote host closed before
 /// returning usage snapshot" because a cold peer's first disk scan took longer than the 4 s the
 /// server waited. A cold peer must wait for a slow first scan (up to PEER_USAGE_REFRESH_TIMEOUT)

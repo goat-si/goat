@@ -446,15 +446,6 @@ pub async fn probe_instance_full(
     }
 }
 
-/// [probe_instance] for a registry agent, with everything the check found (the advertised
-/// sign-in methods, the inspection) beside the row.
-pub async fn probe_registry_instance(
-    factory: &crate::engine::AcpEngineFactory,
-    target: &goat2_engine_api::ProviderTarget,
-) -> Result<registry::RegistryStatus, goat2_engine_api::EngineError> {
-    probe_registry_instance_with_quota(factory, target, None).await
-}
-
 /// [probe_registry_instance] with an optional MiniMax Code quota reader so `RegistryStatus::usage`
 /// is populated when MiniMax quota enrichment is enabled.
 pub async fn probe_registry_instance_with_quota(

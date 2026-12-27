@@ -1,6 +1,5 @@
 import type { DraftSshDestination } from "./draftSshDestination";
 import type { EnvironmentOption } from "../components/BranchToolbar.logic";
-import type { SavedSshWorktreeOption } from "./sshWorktree";
 import { uiText } from "./uiText.ts";
 
 /** How a project gets onto a machine that does not have it yet, picked from Run on. */
@@ -11,38 +10,6 @@ export type MachineArrival =
 
 export interface MachineWithoutProject extends EnvironmentOption {
   readonly arrival: MachineArrival;
-}
-
-/** A machine without the project, before saved SSH hosts are matched to it. */
-export interface MachineCandidate extends EnvironmentOption {
-  readonly connected: boolean;
-  readonly canClone: boolean;
-  readonly remoteUrl: string | null;
-  readonly destinationPath: string;
-}
-
-/** `sshBlockedReason` is why this draft cannot pick any SSH host right now. */
-export function resolveMachineArrivals(
-  machines: readonly MachineCandidate[],
-  sshOptions: ReadonlyArray<SavedSshWorktreeOption>,
-  sshBlockedReason: string | null,
-): readonly MachineWithoutProject[] {
-  return machines.map(({ connected, canClone, remoteUrl, destinationPath, ...machine }) => {
-    const sshOption =
-      sshOptions.find((option) => option.destination.environmentId === machine.environmentId) ??
-      null;
-    return {
-      ...machine,
-      arrival: resolveMachineArrival({
-        connected,
-        canClone,
-        remoteUrl,
-        destinationPath,
-        sshDestination: sshOption?.destination ?? null,
-        sshBlockedReason: sshBlockedReason ?? sshOption?.disabledReason ?? null,
-      }),
-    };
-  });
 }
 
 /**

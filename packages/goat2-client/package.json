@@ -260,10 +260,6 @@
       "types": "./src/shared/markdownFrontmatter.ts",
       "import": "./src/shared/markdownFrontmatter.ts"
     },
-    "./motion-tokens": {
-      "types": "./src/shared/motionTokens.ts",
-      "import": "./src/shared/motionTokens.ts"
-    },
     "./proposed-plan-text": {
       "types": "./src/shared/proposedPlanText.ts",
       "import": "./src/shared/proposedPlanText.ts"
@@ -463,10 +459,6 @@
     "./scheduled-task-webhook": {
       "types": "./src/shared/scheduledTaskWebhook.ts",
       "import": "./src/shared/scheduledTaskWebhook.ts"
-    },
-    "./model-search": {
-      "types": "./src/shared/modelSearch.ts",
-      "import": "./src/shared/modelSearch.ts"
     },
     "./provider-instance-ids": {
       "types": "./src/shared/providerInstanceIds.ts",

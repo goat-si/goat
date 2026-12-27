@@ -38,6 +38,9 @@ export const ENTRY_FORBIDDEN_MODULES: ReadonlyArray<RegExp> = [
   /[\\/]src[\\/]components[\\/]search[\\/]ProjectContentSearchDialog\.tsx$/,
   // First run welcome and the identity editor (onboarding/FirstRunIdentityGate.tsx).
   /[\\/]src[\\/]onboarding[\\/](WelcomePopup|OnboardingIdentity)\.tsx$/,
+  // The account dock, the code join dock and gate (onboarding/deferredAccountJoinDock.tsx, deferredCodeJoinDock.tsx,
+  // deferredCodeJoinGate.tsx): only the host's answers bring them up.
+  /[\\/]src[\\/]onboarding[\\/](AccountJoinDock|CodeJoinDock|CodeJoinGate|ApprovalCorner|HomeAdmissionCard)\.tsx$/,
   // The account mesh join panel (auth/CloudAuthGate.tsx loads it when sign-in starts or a join is running).
   /[\\/]src[\\/]auth[\\/]AccountMeshJoinPanel\.tsx$/,
   // Feature slots (P15-10): every feature (src/slot-features/<name>/, the bot inspector, Media Studio and the MCP app frame

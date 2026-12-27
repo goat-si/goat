@@ -36,7 +36,6 @@ const SURFACES = [
   "components/chat/ThreadAutomationsPanel.tsx",
   "components/chat/TurnArtifactCards.tsx",
   "components/chat/ComposerTasksBadge.tsx",
-  "components/settings/ProviderModelsSection.tsx",
   "composer/ComposerTriggerMenu.tsx",
 ] as const;
 

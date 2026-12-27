@@ -39,11 +39,6 @@ export const incompleteListings = (
         (platform === "android" && status.androidDiscoveryIncomplete === true)),
   );
 
-export const isAndroidDiscoveryUncertain = (state: DeviceServiceState) =>
-  Object.values(state.hostStatuses).some((status) =>
-    incompleteListings(status).includes("android"),
-  );
-
 /**
  * `hostStatus` tracks this machine; checking `hostStatuses` as well keeps readiness consistent
  * with v1's state shape.

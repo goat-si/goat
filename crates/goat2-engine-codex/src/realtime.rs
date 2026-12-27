@@ -797,16 +797,6 @@ impl CodexRealtimeBridge {
         }
     }
 
-    /// Queries the live voice catalog from `codex app-server` (always sending `params: {}`).
-    pub async fn list_voices(&self) -> Result<ThreadRealtimeListVoicesResponse, CallError> {
-        self.conn
-            .request(
-                methods::THREAD_REALTIME_LIST_VOICES,
-                &ThreadRealtimeListVoicesParams {},
-            )
-            .await
-    }
-
     /// Gracefully stops the realtime session and terminates any spawned child process group.
     pub async fn stop(self) {
         let params = ThreadRealtimeStopParams {

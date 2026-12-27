@@ -5,7 +5,7 @@ export type {
   AcpRegistryPrepareResult, AcpRegistrySearchAgent, AcpRegistrySearchResult, ProviderAuthState, ProviderCodeMode, ProviderInstallState,
   ProviderProbeResult, ServerProviderEntry, ServerProviderModel,
 } from "@goat2/contracts-rs";
-import type { ClientFrame, CommandValue, HostFrame } from "@goat2/contracts-rs";
+import type { ClientFrame, CommandValue } from "@goat2/contracts-rs";
 
 type ProviderCommandType =
   | "refresh_providers" | "provider_install_start" | "provider_install_cancel" | "provider_auth_start" | "provider_auth_cancel"
@@ -18,4 +18,3 @@ export type ProviderCommandBody = ClientFrame extends infer F
   : never;
 /** command_result.value fields the provider commands fill. */
 export type ProviderCommandValue = Pick<CommandValue, "installState" | "authState" | "authFlowCreated" | "accepted" | "registrySearch" | "registryPrepare" | "registryUninstall" | "acpSessions">;
-export type ProvidersFrame = Extract<HostFrame, { type: "providers" }>;
