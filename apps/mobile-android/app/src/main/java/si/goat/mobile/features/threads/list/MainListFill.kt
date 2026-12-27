@@ -37,7 +37,7 @@ data class MainListFill(
     val topLevelMachineIds: Set<String> = emptySet(),
     /** Machines that did not name every group, or none yet. A thread that is missing there may still exist. */
     val unknownMachineIds: Set<String> = emptySet(),
-    /** Threads that a computer removed since the app started. */
+    /** Threads that a computer removed since the app started and has not sent again. */
     val goneThreadIds: Set<String> = emptySet(),
 ) {
     /** The part of the list that a filter leaves: one machine, the groups that can hold threads of one project, or both. */

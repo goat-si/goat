@@ -99,6 +99,12 @@ internal class HotShellOverlayGoatCoreClient(
         }
     }
 
+    /** [workspace] with everything that is known now, also what the collector above has not reached yet. */
+    fun workspaceNow(): StateFlow<WorkspaceSnapshot> {
+        publish()
+        return workspace
+    }
+
     private fun publish() = synchronized(mergeLock) {
         _workspace.value = computeMergedLocked(gated.workspace.value, hotShellWorkspace.value, cutoverState.value)
     }

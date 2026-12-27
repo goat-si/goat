@@ -544,7 +544,7 @@ internal class HotShellColdStartCoordinator(
         client: GoatCoreClient,
         scope: CoroutineScope,
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
-        /** What the person sees. While the computers are read it also has the saved threads that have not come yet. */
+        /** What the person sees, with the saved threads in it. Asked for once those were read. While the computers are read it also has the saved threads that have not come yet. */
         shown: () -> StateFlow<WorkspaceSnapshot> = { client.workspace },
     ) {
         attachedScope = scope

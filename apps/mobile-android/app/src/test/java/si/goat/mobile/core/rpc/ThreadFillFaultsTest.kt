@@ -234,7 +234,9 @@ class ThreadFillFaultsTest {
     }
 
     /** The app as a person sees it, with [saved] from the last start. */
-    private fun TestScope.shown(host: ZeroIdleHost, saved: StateFlow<WorkspaceSnapshot?>): HotShellOverlayGoatCoreClient {
+    private fun TestScope.shown(
+        host: ZeroIdleHost, saved: StateFlow<WorkspaceSnapshot?>, merges: CoroutineDispatcher = UnconfinedTestDispatcher(testScheduler),
+    ): HotShellOverlayGoatCoreClient {
         val io = UnconfinedTestDispatcher(testScheduler)
         val cutover = MutableStateFlow<CutoverMigrationState>(CutoverMigrationState.NoLegacyData)
         val client = host.computer.client
@@ -243,7 +245,7 @@ class ThreadFillFaultsTest {
         host.reconnect()
         val app = HotShellOverlayGoatCoreClient(
             gated = CutoverGatedGoatCoreClient(PenChannel.DEV, cutoverState = cutover, underlyingProvider = { client }, scope = backgroundScope, ioDispatcher = io),
-            cutoverState = cutover, hotShellWorkspace = saved, scope = backgroundScope, dispatcher = io,
+            cutoverState = cutover, hotShellWorkspace = saved, scope = backgroundScope, dispatcher = merges,
         )
         backgroundScope.launch(io) { app.loadPaletteProjects() }
         return app
@@ -280,6 +282,38 @@ class ThreadFillFaultsTest {
             assertEquals(21, store.loadSync()!!.cards.size)
             host.disconnect()
         }
+    }
+
+    /** The app goes to the background after the saved list was read and before it is on the screen. */
+    @Test
+    fun theSavedListIsWholeInTheMomentItWasRead() = runTest(UnconfinedTestDispatcher()) {
+        class Waiting : CoroutineDispatcher() {
+            val steps = ArrayDeque<Runnable>()
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) { steps += block }
+            fun run() { while (steps.isNotEmpty()) steps.removeFirst().run() }
+        }
+        fun ZeroIdleHost.seed() { repeat(20) { thread("t$it") }; thread("busy") { put("status", "running") } }
+        val before = host { seed() }
+        before.answer()
+        val file = java.io.File.createTempFile("shell", ".json").apply { deleteOnExit() }
+        val store = HotShellDiskSnapshotStore(fileProvider = { file })
+        store.saveFromWorkspaceSync(before.computer.client.workspace.value)
+        before.disconnect()
+
+        val disk = Waiting()
+        val merges = Waiting()
+        val host = host { seed() }
+        host.isSilent = true
+        val coordinator = HotShellColdStartCoordinator(store, saveDebounceMs = 60_000L)
+        coordinator.preloadAsync(backgroundScope, disk)
+        val app = shown(host, coordinator.hotShellWorkspace, merges)
+        coordinator.attachLiveClient(host.computer.client, backgroundScope, UnconfinedTestDispatcher(testScheduler)) { app.workspaceNow() }
+        host.answer()
+        merges.run()
+        assertEquals(setOf("busy"), app.workspace.value.threads.map { it.title }.toSet())
+        disk.run()
+        coordinator.flushPendingToDiskAsync()
+        assertEquals(21, store.loadSync()!!.cards.size)
     }
 
     @Test
@@ -360,6 +394,7 @@ class ThreadFillFaultsTest {
         host.beforePage = {}
         host.change("t1") { put("title", "t1") }
         assertEquals("one that is sent again is there", all(3), host.titles)
+        assertEquals("and a saved copy of it may stay", emptySet<String>(), host.fill.goneThreadIds)
     }
 
     @Test

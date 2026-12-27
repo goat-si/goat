@@ -55,7 +55,7 @@ internal class LiveThreadFill(private val rt: LiveGoatCoreClientRuntime, rules: 
      */
     private val removed = HashSet<Pair<String, String>>()
 
-    /** Every thread removed since the start. The saved list must not bring one back that never came. */
+    /** Every thread removed since the start and not sent again. The saved list must not bring one back that never came. */
     private var gone = emptySet<String>()
 
     /** What the groups that were read to their end hold. */
@@ -241,9 +241,7 @@ internal class LiveThreadFill(private val rt: LiveGoatCoreClientRuntime, rules: 
             if (asked.isNotEmpty()) removed += (if (owner == environmentId) EVERYWHERE else environmentId) to threadId
             // A linked computer can be behind the machine itself.
             if (owner != environmentId && rt.attachedSockets.containsKey(owner)) return
-            gone = gone + threadId
-            reports = reports.copy(goneThreadIds = gone)
-            _state.value = _state.value.copy(goneThreadIds = gone)
+            publishGone(gone + threadId)
         }
     }
 
@@ -295,7 +293,7 @@ internal class LiveThreadFill(private val rt: LiveGoatCoreClientRuntime, rules: 
     }
 
     /** Some rows wait for word whether their threads still exist. */
-    val checksRows: Boolean get() = synchronized(lock) { removed.isNotEmpty() || kept.values.any { it.isNotEmpty() } }
+    val checksRows: Boolean get() = synchronized(lock) { removed.isNotEmpty() || gone.isNotEmpty() || kept.values.any { it.isNotEmpty() } }
 
     /** A computer sent these threads, so they exist, also for another computer that shows a copy. */
     fun noteSent(environmentId: String, threads: Collection<String>) {
@@ -303,7 +301,14 @@ internal class LiveThreadFill(private val rt: LiveGoatCoreClientRuntime, rules: 
             val sent = threads.toSet()
             removed.removeAll { (source, id) -> id in sent && (source == environmentId || HostScopedThreadId.parse(id, environmentId).environmentId == environmentId) }
             kept.values.forEach { it.keys.removeAll(sent) }
+            if (gone.any { it in sent }) publishGone(gone - sent)
         }
+    }
+
+    private fun publishGone(threads: Set<String>) {
+        gone = threads
+        reports = reports.copy(goneThreadIds = threads)
+        _state.value = _state.value.copy(goneThreadIds = threads)
     }
 
     private companion object {
