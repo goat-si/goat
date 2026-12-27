@@ -6,6 +6,9 @@
     <string name="threads_shelf_open">Muestra estos hilos</string>
     <string name="threads_shelf_close">Oculta estos hilos</string>
     <string name="threads_view_menu">Vista y orden</string>
+    <string name="threads_group_by">Agrupar por</string>
+    <string name="threads_group_default">GOAT predeterminado</string>
+    <string name="threads_group_project">Proyecto</string>
     <string name="threads_sort_by">Ordenar por</string>
     <string name="threads_sort_activity">Última actividad</string>
     <string name="threads_sort_created">Creación</string>

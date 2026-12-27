@@ -9,6 +9,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -32,7 +33,13 @@ import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
 /** What the person chose for the look of the thread list, and how to change it. */
-internal class ThreadsViewChoices(val order: RustThreadOrder, val onOrder: (RustThreadOrder) -> Unit)
+internal class ThreadsViewChoices(
+    val order: RustThreadOrder,
+    val onOrder: (RustThreadOrder) -> Unit,
+    val byProject: Boolean = false,
+    /** Null while this app cannot list threads by project. */
+    val onByProject: ((Boolean) -> Unit)? = null,
+)
 
 /** The button at the end of the filters that opens the choices. */
 @Composable
@@ -57,6 +64,16 @@ internal fun ThreadsViewMenuButton(choices: ThreadsViewChoices, modifier: Modifi
 /** The same choices inside any menu. */
 @Composable
 internal fun ThreadsViewMenuItems(choices: ThreadsViewChoices, onPicked: () -> Unit) {
+    choices.onByProject?.let { onByProject ->
+        MenuTitle(stringResource(R.string.threads_group_by))
+        for ((byProject, title) in listOf(false to R.string.threads_group_default, true to R.string.threads_group_project)) {
+            MenuChoice(stringResource(title), isChosen = choices.byProject == byProject) {
+                onPicked()
+                onByProject(byProject)
+            }
+        }
+        HorizontalDivider(color = GoatTheme.colors.border)
+    }
     MenuTitle(stringResource(R.string.threads_sort_by))
     for ((order, title) in listOf(RustThreadOrder.LAST_ACTIVITY to R.string.threads_sort_activity, RustThreadOrder.CREATED to R.string.threads_sort_created)) {
         MenuChoice(stringResource(title), isChosen = choices.order == order) {

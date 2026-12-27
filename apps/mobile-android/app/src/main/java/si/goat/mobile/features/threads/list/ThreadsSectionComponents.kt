@@ -328,4 +328,4 @@ internal fun ThreadListV2ShowMoreFooter(
 }
 
 /** A number that can still grow says so with a plus. */
-private fun countLabel(count: Int, isAtLeast: Boolean): String = if (isAtLeast) "$count+" else count.toString()
+internal fun countLabel(count: Int, isAtLeast: Boolean): String = if (isAtLeast) "$count+" else count.toString()

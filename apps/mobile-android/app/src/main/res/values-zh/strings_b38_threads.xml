@@ -6,6 +6,9 @@
     <string name="threads_shelf_open">展开线程</string>
     <string name="threads_shelf_close">收起线程</string>
     <string name="threads_view_menu">视图与排序</string>
+    <string name="threads_group_by">分组方式</string>
+    <string name="threads_group_default">GOAT 默认</string>
+    <string name="threads_group_project">项目</string>
     <string name="threads_sort_by">排序方式</string>
     <string name="threads_sort_activity">最后活动</string>
     <string name="threads_sort_created">创建时间</string>

@@ -94,6 +94,8 @@ class ThreadsViewModel(
     private val computeDispatcher: CoroutineDispatcher = resolveDefaultThreadsComputeDispatcher(scope),
     private val searchDebounceMs: Long = resolveDefaultThreadsSearchDebounceMs(scope),
     projectionIntervalMs: Long = resolveDefaultThreadsProjectionIntervalMs(scope),
+    /** Puts threads under their projects. Without it there is no project view to choose. */
+    private val projectSections: ProjectSectionsSource? = null,
 ) {
     private val pacer = ThreadsProjectionPacer(minIntervalMs = projectionIntervalMs)
 
@@ -204,8 +206,10 @@ class ThreadsViewModel(
             wireLaunchPageSources = listClient?.currentLaunchPageSources().orEmpty(),
             liveWorkingGuard = liveWorkingGuard,
             botsFoldHold = botsFoldHold,
+            projectSections = projectSections,
         ).also { projected ->
             lastPartition = projected.partition
+            keepClosedProjects(projected.partition)
             settleBotsFold(projected.partition.entries)
             sheets.onList(projected.listedThreads())
         }
@@ -383,6 +387,34 @@ class ThreadsViewModel(
     fun toggleSnoozedShelf() = filterStore.toggleSnoozedShelf()
 
     fun setThreadOrder(order: RustThreadOrder) = filterStore.setThreadOrder(order)
+
+    val canListByProject: Boolean get() = projectSections != null
+
+    fun setByProject(byProject: Boolean) = filterStore.setByProject(byProject)
+
+    /** A closed project starts short again when it is opened (web ThreadSidebarProjectsView.tsx). */
+    internal fun toggleProject(header: ThreadListV2Entry.ProjectHeader) {
+        val closed = lastPartition.closedProjects ?: return
+        partitionLocal.update { it.copy(projectLimits = it.projectLimits - header.sectionKey) }
+        filterStore.setClosedProjects(if (header.sectionKey in closed) closed - header.sectionKey else closed + header.sectionKey)
+        if (!header.expanded && header.isAtLeast && header.groupIds.isNotEmpty()) listClient?.fillMore(header.groupIds)
+    }
+
+    internal fun showMoreOfProject(row: ThreadListV2Entry.ProjectMoreRow) {
+        val more = ProjectMore.of(row)
+        if (more.retries) listClient?.retryFill()
+        if (more.addsRows) partitionLocal.update {
+            it.copy(projectLimits = it.projectLimits + (row.sectionKey to (it.projectLimits[row.sectionKey] ?: THREAD_LIST_V2_SETTLED_INITIAL_COUNT) + PROJECT_THREAD_PAGE_COUNT))
+        }
+        more.reads?.let { listClient?.fillMore(it) }
+    }
+
+    internal fun showLessOfProject(sectionKey: String) = partitionLocal.update { it.copy(projectLimits = it.projectLimits - sectionKey) }
+
+    /** The projects a long list closed at first stay closed while threads come in and the projects change places. */
+    private fun keepClosedProjects(list: ThreadListV2PartitionResult) {
+        if (filterStore.shelfPreferences.closedProjects == null) list.closedProjects?.takeIf { it.isNotEmpty() }?.let(filterStore::setClosedProjects)
+    }
 
     /** RN `HomeScreen.tsx:644-646` (R5-05): collapsing Settled resets settled paging to initial count. */
     fun toggleSettledShelf() {

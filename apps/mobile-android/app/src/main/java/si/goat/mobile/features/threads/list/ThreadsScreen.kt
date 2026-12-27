@@ -412,7 +412,9 @@ fun ThreadsScreen(
                 immediate = immediateHubBanner,
             )
 
-            val viewChoices = ThreadsViewChoices(state.threadOrder, activeViewModel::setThreadOrder)
+            val viewChoices = ThreadsViewChoices(
+                state.threadOrder, activeViewModel::setThreadOrder, state.byProject, (activeViewModel::setByProject).takeIf { activeViewModel.canListByProject },
+            )
             ThreadsFilterRow(
                 state = state,
                 onSelectMachine = activeViewModel::selectMachine,
@@ -491,11 +493,11 @@ fun ThreadsScreen(
                 }
                 val listScopeKey = remember(
                     state.selectedMachineId, state.selectedProjectKey, state.searchQuery,
-                    state.workingShelfExpanded, state.snoozedShelfExpanded, state.settledShelfExpanded, botsFoldExpanded, state.threadOrder,
+                    state.workingShelfExpanded, state.snoozedShelfExpanded, state.settledShelfExpanded, botsFoldExpanded, state.threadOrder, state.byProject,
                 ) {
                     listOf(
                         state.selectedMachineId, state.selectedProjectKey, state.searchQuery,
-                        state.workingShelfExpanded, state.snoozedShelfExpanded, state.settledShelfExpanded, botsFoldExpanded, state.threadOrder,
+                        state.workingShelfExpanded, state.snoozedShelfExpanded, state.settledShelfExpanded, botsFoldExpanded, state.threadOrder, state.byProject,
                     )
                 }
 
@@ -641,6 +643,14 @@ fun ThreadsScreen(
                                 is ThreadListV2Entry.JobRow -> JobListRow(entry.item.job, entry.parts, { activeViewModel.sheets.openJob(entry.item) })
 
                                 is ThreadListV2Entry.PastJobsRow -> PastJobsLine(entry.count, { activeViewModel.sheets.openPast(entry.computers) })
+
+                                is ThreadListV2Entry.ProjectHeader -> ProjectSectionHeader(entry, { activeViewModel.toggleProject(entry) })
+
+                                is ThreadListV2Entry.ProjectMoreRow -> ThreadListV2ShowMoreFooter(
+                                    paging = entry.paging,
+                                    onLoadMore = { activeViewModel.showMoreOfProject(entry) },
+                                    onShowLess = { activeViewModel.showLessOfProject(entry.sectionKey) },
+                                )
 
                                 is ThreadListV2Entry.ShelfHeader -> {
                                     val onToggleThisShelf = remember(entry.kind, onToggleShelfByKind) {

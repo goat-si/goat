@@ -57,6 +57,8 @@ data class ThreadsUiState(
     val snoozedShelfExpanded: Boolean = false,
     val settledShelfExpanded: Boolean = false,
     val threadOrder: RustThreadOrder = RustThreadOrder.LAST_ACTIVITY,
+    /** The list shows the threads by project. */
+    val byProject: Boolean = false,
     val workingShelfEnabled: Boolean = true,
     val showGoatBotThreads: Boolean = false,
     val hasPrioritySeam: Boolean = false,

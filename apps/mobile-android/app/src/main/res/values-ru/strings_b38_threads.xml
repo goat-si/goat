@@ -6,6 +6,9 @@
     <string name="threads_shelf_open">Показывает эти треды</string>
     <string name="threads_shelf_close">Скрывает эти треды</string>
     <string name="threads_view_menu">Вид и сортировка</string>
+    <string name="threads_group_by">Группировать</string>
+    <string name="threads_group_default">GOAT по умолчанию</string>
+    <string name="threads_group_project">Проект</string>
     <string name="threads_sort_by">Сортировка</string>
     <string name="threads_sort_activity">Последняя активность</string>
     <string name="threads_sort_created">Дата создания</string>

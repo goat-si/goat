@@ -35,6 +35,10 @@ data class ThreadsShelfPreferences(
     val settledShelfExpanded: Boolean = false,
     /** The order of the Threads shelf that the person chose. */
     val threadOrder: RustThreadOrder = RustThreadOrder.LAST_ACTIVITY,
+    /** The threads are listed by project. */
+    val byProject: Boolean = false,
+    /** The projects that are closed there. Null until one was. */
+    val closedProjects: Set<String>? = null,
 )
 
 /**
@@ -170,6 +174,10 @@ class ThreadsFilterStore(
         mutateShelves { current -> current.copy(threadOrder = order) }
     }
 
+    fun setByProject(byProject: Boolean) = mutateShelves { it.copy(byProject = byProject) }
+
+    fun setClosedProjects(keys: Set<String>) = mutateShelves { it.copy(closedProjects = keys) }
+
     private inline fun mutateShelves(transform: (ThreadsShelfPreferences) -> ThreadsShelfPreferences) {
         synchronized(stateLock) {
             val current = _shelfPreferences.value
@@ -209,6 +217,8 @@ class ThreadsFilterStore(
             snoozedShelfExpanded = snoozedExpanded,
             settledShelfExpanded = settledExpanded,
             threadOrder = if (map["threadOrder"] == ORDER_CREATED) RustThreadOrder.CREATED else RustThreadOrder.LAST_ACTIVITY,
+            byProject = map["byProject"] == true,
+            closedProjects = (map["closedProjects"] as? List<*>)?.filterIsInstance<String>()?.toSet(),
         )
     }
 
@@ -283,6 +293,8 @@ class ThreadsFilterStore(
                 append("\"snoozedShelfExpanded\":${prefs.snoozedShelfExpanded},")
                 append("\"settledShelfExpanded\":${prefs.settledShelfExpanded}")
                 if (prefs.threadOrder == RustThreadOrder.CREATED) append(",\"threadOrder\":\"$ORDER_CREATED\"")
+                if (prefs.byProject) append(",\"byProject\":true")
+                prefs.closedProjects?.let { keys -> append(keys.joinToString(",", ",\"closedProjects\":[", "]", transform = ::encodeJsonString)) }
                 append("}")
             }
         }

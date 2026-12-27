@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads.list
 
 import si.goat.mobile.R
+import si.goat.mobile.core.ffi.RustFillGroupId
 import si.goat.mobile.core.ffi.RustGroupSummaryPart
 import si.goat.mobile.features.threads.PendingThreadDraft
 import si.goat.mobile.core.models.PullRequestBadgeState
@@ -262,6 +263,29 @@ sealed interface ThreadListV2Entry {
         val isAtLeast: Boolean = false,
         override val key: String = "v2-${kind.name.lowercase()}-shelf",
     ) : ThreadListV2Entry
+
+    /** The name of a project in the project view. */
+    data class ProjectHeader(
+        val sectionKey: String,
+        /** Null for the threads without a project. */
+        val label: String?,
+        val count: Int,
+        val isAtLeast: Boolean,
+        /** What waits, runs and has news in it. */
+        val parts: List<RustGroupSummaryPart>,
+        val expanded: Boolean,
+        val disabled: Boolean,
+        val groupIds: List<RustFillGroupId> = emptyList(),
+        override val key: String = "v2-project:$sectionKey",
+    ) : ThreadListV2Entry
+
+    /** The last row of an open project that has more threads. */
+    data class ProjectMoreRow(
+        val sectionKey: String,
+        val paging: ThreadListV2PagingState,
+        val groupIds: List<RustFillGroupId>,
+        override val key: String = "v2-project-more:$sectionKey",
+    ) : ThreadListV2Entry
 }
 
 /**
@@ -315,4 +339,6 @@ data class ThreadListV2PartitionResult(
     val fill: MainListScope = MainListScope(),
     /** Every coordinator of the list with the threads it started, also those inside another group. */
     val groups: Map<String, LaunchedGroup> = emptyMap(),
+    /** The projects that are closed in the project view. Null in the other view. */
+    val closedProjects: Set<String>? = null,
 )

@@ -6,6 +6,9 @@
     <string name="threads_shelf_open">Shows these threads</string>
     <string name="threads_shelf_close">Hides these threads</string>
     <string name="threads_view_menu">View and sort</string>
+    <string name="threads_group_by">Group By</string>
+    <string name="threads_group_default">GOAT default</string>
+    <string name="threads_group_project">Project</string>
     <string name="threads_sort_by">Sort By</string>
     <string name="threads_sort_activity">Last activity</string>
     <string name="threads_sort_created">Created</string>
