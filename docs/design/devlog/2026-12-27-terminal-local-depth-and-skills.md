@@ -57,3 +57,18 @@ tool outputs.
 
 NOT RUN: Live Windows WSL and packaged desktop checks on this Linux host.
 Full local verification and review are recorded in the delivery report.
+
+## Independent review and follow-up
+
+Review of 70a25dcb8fc89fc58b6dc5af74f7ba3138c67633 found that repeated unlinked
+launches reset the depth and that nested local links could point through a WSL
+share. Both regressions reproduced before repair. The initial suite also caught
+an overbroad UNC parser that accepted a forward-slash prefix. 1121e2c91ddc
+preserves strict parsing and follows link targets from their roots. The extracted
+link test passed with both a direct target and a relative chain on Linux.
+
+5e15d067f462 reserves numeric depth before creation and keeps it separate
+from reporting links. The dispatch ledger defaults old records to an empty map,
+prunes deleted cards while keeping in-flight reservations, and refuses new entries
+at 16,384 live records rather than dropping depth for a live thread. The in-flight
+set is process-local. The new round covers replay compatibility and pruning.
