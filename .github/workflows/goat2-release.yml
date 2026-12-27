@@ -2606,13 +2606,14 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GOAT2_STABLE_HOLD_READ_TOKEN: ${{ secrets.GOAT2_STABLE_HOLD_READ_TOKEN }}
           GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
           GOAT_STABLE_HOLD: ${{ vars.GOAT_STABLE_HOLD }}
           SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
           PROMOTED_NIGHTLY_TAG: ${{ needs.prepare.outputs.promoted_nightly_tag }}
         run: |
           set -euo pipefail
-          node trusted-policy/scripts/release/stable-hold.ts
+          node trusted-policy/scripts/release/stable-hold.ts --live
           nightly_tag_re='^goat2-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-nightly\.([0-9]{8}\.)?(0|[1-9][0-9]*)$'
           if [[ ! "${PROMOTED_NIGHTLY_TAG:-}" =~ $nightly_tag_re ]]; then
             echo "::error::Stable release blocked at publish: invalid promoted nightly tag '${PROMOTED_NIGHTLY_TAG:-}'"
@@ -2694,6 +2695,16 @@ jobs:
             preflight_args+=(--stage rc)
           fi
           node "${preflight_args[@]}"
+
+      - name: Recheck live Stable holds immediately before publication
+        if: needs.prepare.outputs.channel == 'stable'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GOAT2_STABLE_HOLD_READ_TOKEN: ${{ secrets.GOAT2_STABLE_HOLD_READ_TOKEN }}
+          GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          GOAT_STABLE_HOLD: ${{ vars.GOAT_STABLE_HOLD }}
+        run: node trusted-policy/scripts/release/stable-hold.ts --live
 
       - name: Publish release and sync feeds
         id: publish

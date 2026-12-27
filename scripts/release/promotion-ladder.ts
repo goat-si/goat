@@ -19,7 +19,7 @@ import {
   type SignableDesktopFeedManifest,
   type SignedDesktopFeedChannel,
 } from "./desktop-feed.ts";
-import { HOLD_NAMES, holdVariable, repositoryHold } from "./stable-hold.ts";
+import { assertLiveHoldsClear, HOLD_NAMES, holdVariable, repositoryHold } from "./stable-hold.ts";
 import { checkMldsa65PublishContinuity, SHA256SUMS_MLDSA65_SIG_FILE } from "./mldsa65.ts";
 import {
   computeMonotonicFeedSerial,
@@ -682,6 +682,7 @@ export function createLivePromotionPorts(input: {
     },
     patchRelease: async ({ tag, prerelease, makeLatest, body }) => {
       if (makeLatest === "false" && !prerelease) throw new PromotionGateError("Non-prerelease promotion must set make_latest=true.");
+      if (!prerelease && NodeProcess.env.GITHUB_ACTIONS === "true") await assertLiveHoldsClear(input.repo);
       if (!releasesClient) throw new PromotionGateError("GOAT_RELEASES_TOKEN is required to mutate GitHub releases.");
       const rel = mapRelease(ghJson(`repos/${input.releasesRepo}/releases/tags/${encodeURIComponent(tag)}`));
       await releasesClient.publishDraft({ id: rel.id, tag: rel.tagName, prerelease, makeLatest, name: rel.name, body: body ?? rel.body ?? "" });

@@ -18,3 +18,9 @@ Base `ec552f629f58270a248a636c8b0fc0f9b07bf389` on `origin/goat2`. Branch
 - At the implementation tip, `node --test scripts/release/*.test.ts scripts/goat2-release.test.ts` passed 447 with 9 reported skips and zero failures. Used Node 26.12.1 and Bash with startup files disabled so local shell settings could not displace the cross-build test's command fixtures. The signed Linux patch was 46,831 bytes for a 1,592,628-byte archive. Both manifest signatures verified and the reconstructed bytes matched.
 - `cargo test --locked -p goat2-host-service -p goat2-host-kit` passed with one ignored test, including the cross-language vectors, signed archive application and base rotation. `node scripts/check-discipline.ts origin/goat2 HEAD` found zero issues. A supplemental strict TypeScript comparison reported identical diagnostics on base and candidate.
 - NOT RUN: actionlint (unavailable), platform-specific skipped checks, live release, hosted CI and native signing. See the delivery report for the final commit's checks and review.
+
+## Live recheck after review
+
+- Review of `097a3bcfd9fd4a8e05b4601a0f8708eaf61e644c` identified that Actions variable bindings can be older than a hold. Two new regressions failed on `c68b3c7cd77caad22dd356145e16fd86ec5f0b6f` for the workflow call sites and the real promotion write port.
+- Both workflows now read the live source variable list before creating a write token and again at publication. A failed request or incomplete list blocks the write. The runbook covers legacy holds and read access. The preflight, promotion and publish suites passed 43 tests, including a second-page hold, a canonical hold, denied access and incomplete pagination.
+- NOT RUN: live repository variable reads or credential configuration. Tests use controlled responses.
