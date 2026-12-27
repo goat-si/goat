@@ -132,8 +132,8 @@ class ThreadsListV2PartitionTest {
                 "v2-pending:draft-1",
                 "v2-thread:host-1:act-1",
                 "v2-working-shelf",
-                "v2-snoozed-shelf",
                 "v2-settled-shelf",
+                "v2-snoozed-shelf",
             ),
             keys,
         )
