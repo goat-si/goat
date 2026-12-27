@@ -102,12 +102,11 @@ function ServerRow({ client, server, isFirst, onLogs }: {
 
 function ServersCard({ client, projectId }: { readonly client: ProjectServersClient; readonly projectId: string }) {
   const t = useWebT();
-  const { servers, error } = useProjectServers(client, projectId);
+  const { servers, error, isDenied } = useProjectServers(client, projectId);
   const [stopping, setStopping] = useState(false);
   const [logsOf, setLogsOf] = useState<string | null>(null);
   const active = servers?.filter(isActiveProjectServer) ?? [];
-  // A temporary web session gets no answer from the host, and needs no word about it on every project.
-  if (servers === null && isHostedWeb()) return null;
+  if (isDenied) return null;
 
   const stopAll = async () => {
     if (active.some((server) => server.keepRunning) && !(await confirmDialog(t("projectServers.stopAllConfirm")))) return;

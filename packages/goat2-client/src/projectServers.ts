@@ -30,16 +30,20 @@ function overlapLength(text: string, next: string): number {
   return matched;
 }
 
+/** null: the two do not connect. */
+function continued(shown: string, tail: string): string | null {
+  const overlap = overlapLength(shown, tail);
+  const isSure = overlap > 0 && overlap >= Math.min(SURE_OVERLAP_CHARS, shown.length / 2, tail.length / 2);
+  return isSure ? shown.slice(0, shown.length - overlap) + tail : null;
+}
+
 /**
  * The output shown so far, continued by the end of it that the host sent last. What that end no longer holds stays, up to
- * PROJECT_SERVER_LOG_CHARS. The last line may have changed since then. An end that does not connect replaces everything:
+ * PROJECT_SERVER_LOG_CHARS. The last line may have grown or changed since then. An end that does not connect replaces everything:
  * the server started again, or wrote more than one read holds.
  */
 export function mergeProjectServerLog(shown: string, tail: string): string {
-  const settled = shown.slice(0, shown.lastIndexOf("\n") + 1);
-  const overlap = overlapLength(settled, tail);
-  const isSure = overlap > 0 && overlap >= Math.min(SURE_OVERLAP_CHARS, settled.length / 2, tail.length / 2);
-  const text = isSure ? settled.slice(0, settled.length - overlap) + tail : tail;
+  const text = continued(shown, tail) ?? continued(shown.slice(0, shown.lastIndexOf("\n") + 1), tail) ?? tail;
   if (text.length <= PROJECT_SERVER_LOG_CHARS) return text;
   const cut = text.length - PROJECT_SERVER_LOG_CHARS;
   return text.slice(text.indexOf("\n", cut - 1) + 1 || cut);

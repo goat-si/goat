@@ -33,6 +33,13 @@ describe("mergeProjectServerLog", () => {
     expect(mergeProjectServerLog("cleared\n", "")).toBe("");
   });
 
+  it("keeps the lines before one that has outgrown the host's tail", () => {
+    const history = "ready\n".repeat(100);
+    const line = Array.from({ length: 200 }, (_, index) => "[" + index + "]").join("");
+    // The tail starts in the middle of the line that is still being written.
+    expect(mergeProjectServerLog(history + line, line.slice(300) + "[200]")).toBe(history + line + "[200]");
+  });
+
   it("does not repeat equal lines", () => {
     const tail = "GET / 200\n".repeat(50);
     expect(mergeProjectServerLog(tail, tail)).toBe(tail);

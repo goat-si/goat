@@ -11,6 +11,7 @@ import { FakeHost } from "../host/fakeHost.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { setHostedHttpSource } from "../hosted/hostedHttp.ts";
 import { memoryStorage } from "../host/outbox.ts";
+import { readProjectServers } from "./projectServersStore.ts";
 import { ProjectServersCard } from "./ProjectServersCard.tsx";
 
 const cleanups: Array<() => void> = [];
@@ -26,7 +27,7 @@ async function show(scene: FakeProjectServers | null = new FakeProjectServers())
   const root = createRoot(element);
   root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ProjectServersCard projectId="api-server" /><ConfirmDialogHost /></HostProvider>);
   cleanups.push(() => { root.unmount(); client.close(); element.remove(); });
-  return { fake, element, scene: scene ?? new FakeProjectServers([]) };
+  return { fake, client, element, scene: scene ?? new FakeProjectServers([]) };
 }
 const row = (name: string) => page.getByRole("listitem").filter({ hasText: name });
 const button = (name: string) => page.getByRole("button", { name, exact: true });
@@ -34,9 +35,12 @@ const sent = (scene: FakeProjectServers) => scene.seen.filter((frame) => frame.t
   .map((frame) => [frame.type.replace("project_server_", ""), "serverId" in frame ? frame.serverId : null, "action" in frame ? frame.action : "keepRunning" in frame ? frame.keepRunning : null]);
 
 it("shows nothing on a host without project servers, and appears when the host says it has them", async () => {
-  const { fake, element } = await show(null);
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  const { fake, client, element } = await show(null);
+  const heard = vi.fn();
+  cleanups.push(client.watchHostStatus(heard));
+  await vi.waitFor(() => expect(heard).toHaveBeenCalled());
   expect(element.querySelector("[data-project-servers]")).toBeNull();
+  expect(fake.received.filter((frame) => frame.type.startsWith("project_server_"))).toEqual([]);
   fake.serveProjectServers(new FakeProjectServers([]));
   await expect.element(page.getByText("No servers yet.", { exact: false })).toBeVisible();
 });
@@ -140,10 +144,9 @@ it("lets the hosted web do all but open a loopback address, and shows nothing wh
   expect(opened).not.toHaveBeenCalled();
   for (const cleanup of cleanups.splice(1).reverse()) cleanup();
   const refused = new FakeProjectServers();
-  refused.refusals.project_server_list = { reason: "forbidden", message: "Not allowed." };
-  const { element } = await show(refused);
-  await vi.waitFor(() => expect(refused.seen).toHaveLength(1));
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  refused.refusals.project_server_list = { reason: "scope", message: "Not allowed.", code: "permission_denied" };
+  const { client, element } = await show(refused);
+  await vi.waitFor(() => expect(readProjectServers(client, "api-server").isDenied).toBe(true));
   expect(element.querySelector("[data-project-servers]")).toBeNull();
 });
 

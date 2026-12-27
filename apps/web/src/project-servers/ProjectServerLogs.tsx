@@ -30,8 +30,7 @@ function Output({ text }: { readonly text: string }) {
         onScroll={(event) => { const { scrollHeight, scrollTop, clientHeight } = event.currentTarget; setFollowing(scrollHeight - scrollTop - clientHeight <= FOLLOW_SLACK_PX); }}
         className="m-0 min-h-0 flex-1 overflow-auto bg-(--surface-code-well) px-5 py-3 font-mono text-xs leading-[1.6] whitespace-pre-wrap wrap-anywhere text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
         {terminalOutputSpans(text, TERMINAL_PALETTES[resolvedTheme]).map((span, index) => (span.style === null ? span.text
-          // Spans never reorder and are rebuilt on each update.
-          // oxlint-disable-next-line react/no-array-index-key
+          // oxlint-disable-next-line react/no-array-index-key -- spans never reorder and are rebuilt on each update
           : <span key={index} style={span.style}>{span.text}</span>))}
       </pre>
       {isFollowing ? null : (

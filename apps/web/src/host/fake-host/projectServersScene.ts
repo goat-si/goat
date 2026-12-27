@@ -7,6 +7,8 @@ type Answer = Omit<CommandResult, "reqId">;
 
 const refuse = (reason: string, message: string, code: CommandError["code"] = "failed_precondition"): Answer =>
   ({ type: "command_result", ok: false, error: { code, reason, message, retryable: false } });
+/** The host sends the last 64 KiB. */
+const LOG_TAIL_CHARS = 64 * 1024;
 const isActive = (server: ProjectServer) => server.status === "running" || server.status === "starting";
 
 export const fakeProjectServer = (serverId: string, more: Partial<ProjectServer> = {}): ProjectServer => ({
@@ -30,7 +32,7 @@ export class FakeProjectServers {
   servers: ProjectServer[];
   logs: Record<string, string> = {};
   /** The next command of a type, or project_server_action of an action, is refused with this. */
-  refusals: Record<string, { readonly reason: string; readonly message: string }> = {};
+  refusals: Record<string, { readonly reason: string; readonly message: string; readonly code?: CommandError["code"] }> = {};
   constructor(servers: ProjectServer[] = demoProjectServers()) {
     this.servers = servers;
     for (const { serverId, name, url } of servers) {
@@ -61,7 +63,7 @@ export class FakeProjectServers {
     const refusal = this.refusals[refusedAs];
     if (refusal) {
       delete this.refusals[refusedAs];
-      return refuse(refusal.reason, refusal.message);
+      return refuse(refusal.reason, refusal.message, refusal.code);
     }
     if (frame.type === "project_server_list") return this.reply(this.servers.filter((server) => frame.projectId === undefined || server.projectId === frame.projectId));
     if (frame.type === "project_server_stop_all") {
@@ -72,7 +74,7 @@ export class FakeProjectServers {
     if (frame.type !== "project_server_logs" && frame.type !== "project_server_action" && frame.type !== "project_server_set_keep_running") return null;
     const server = this.servers.find((known) => known.serverId === frame.serverId);
     if (!server) return refuse("not_found", "This project has no such server.", "not_found");
-    if (frame.type === "project_server_logs") return { ...this.change(server.serverId, { lastUsedAtMs: Date.now() }), ...this.reply([{ ...server, lastUsedAtMs: Date.now() }], this.logs[server.serverId] ?? "") };
+    if (frame.type === "project_server_logs") return { ...this.change(server.serverId, { lastUsedAtMs: Date.now() }), ...this.reply([{ ...server, lastUsedAtMs: Date.now() }], (this.logs[server.serverId] ?? "").slice(-LOG_TAIL_CHARS)) };
     if (frame.type === "project_server_set_keep_running") return this.change(server.serverId, { keepRunning: frame.keepRunning, lastUsedAtMs: Date.now() });
     switch (frame.action) {
       case "open":

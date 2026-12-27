@@ -39,4 +39,35 @@ Baseline `df8e14e075c` on 2026-12-27. Read in the code:
 - Keep running says what the host does: the server stays up while nobody uses it and after GOAT quits.
 - Reading logs counts as use, so the sheet reads only while it is open and the window is visible.
 - The hosted web shows the servers too. Only Open is off there and says why: the address is a loopback address of the
-  host. A temporary web session, which the host refuses, shows no card.
+  host. A temporary web session, which the host refuses with `permission_denied`, shows no card.
+- An action's answer is shown at once. When two actions overlap, their answers may arrive in another order than the host
+  acted in, so the list is read again instead.
+
+## Active Branches/SHAs
+
+| Branch | Scope | Base |
+|---|---|---|
+| `feat/project-servers-web-ui` | client helpers, web and desktop UI, demo scene, tests | `feat/project-servers-backend` at `b40a153ccf8` |
+
+## Verification Proofs
+
+On Linux, on the tip of this branch:
+
+- `vitest run` in `packages/goat2-client`: all pass. New: the list after an answer, output across reads, the status flag.
+- `vitest run --project unit --project unit-compiled` in `apps/web` on project servers, i18n, details, settings, host, perf and test.
+- `vitest run --project browser` on project servers, details and settings: the card and the output against the demo host.
+- `playwright test e2e/project-servers.spec.ts`: 1440 and 390 px, light and dark, Korean and German at 390 px, and WCAG AA
+  contrast of every text of the feature.
+- `pnpm typecheck` in both packages, `lint:oxlint`, `check:i18n`, `check:parity`, `check:ratchets` (no ceiling raised),
+  `check:entry-bundle`, `check-discipline.ts`.
+- Independent review (`gpt-6.1-terra`, xhigh), one round: no P0 or P1, five P2. Four are fixed with a test that failed
+  before. The fifth, a sheet that stays open while the window changes to another host, cannot happen: `HostProvider`
+  mounts everything again for another client.
+- NOT RUN: a real host with a real server, the packaged desktop app, macOS and Windows.
+
+## Open Gaps
+
+- Uptime needs a start time in `ProjectServer`. The row shows the last use until then.
+- The host sends no changes, so what an agent does shows after at most 10 s.
+- The four limits (idle time, servers per project and in total, memory) have no Settings row yet.
+- A server on another machine cannot be reached: the commands have no `machine` field.

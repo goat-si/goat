@@ -70,6 +70,30 @@ describe("the list", () => {
     expect(names(client)).toEqual(["b:stopped"]);
   });
 
+  it("shows what the host has in the end when the answers of two actions cross", async () => {
+    const { client, state } = host([fakeProjectServer("a")]);
+    await refreshProjectServers(client, "p");
+    let answerOpen: (result: CommandResult) => void = () => {};
+    const opening = changeProjectServers(client, "p", () => new Promise((resolve) => { answerOpen = resolve; }));
+    state.servers = [fakeProjectServer("a", { status: "stopped" })];
+    await changeProjectServers(client, "p", async () => reply(state.servers));
+    // The host opened it before it stopped it. That answer only arrives last.
+    answerOpen(reply([fakeProjectServer("a")]));
+    expect(await opening).toMatchObject({ ok: true });
+    await settle();
+    expect(names(client)).toEqual(["a:stopped"]);
+  });
+
+  it("tells a refusal of the whole feature from a read that failed", async () => {
+    const { client } = host([]);
+    client.listProjectServers.mockResolvedValueOnce(refused("The connection was busy."));
+    await refreshProjectServers(client, "p");
+    expect(readProjectServers(client, "p")).toMatchObject({ servers: null, error: "The connection was busy.", isDenied: false });
+    client.listProjectServers.mockResolvedValueOnce({ type: "command_result", reqId: "r", ok: false, error: { code: "permission_denied", reason: "scope", message: "No.", retryable: false } });
+    await refreshProjectServers(client, "p");
+    expect(readProjectServers(client, "p").isDenied).toBe(true);
+  });
+
   it("keeps the known servers when a read fails", async () => {
     const { client } = host([fakeProjectServer("a")]);
     await refreshProjectServers(client, "p");
@@ -99,6 +123,18 @@ describe("the output", () => {
     stop();
     await vi.advanceTimersByTimeAsync(LOG_POLL_MS * 5);
     expect(state.reads).toBe(3);
+  });
+
+  it("is not read for a sheet that appears in a hidden window until the window is shown", async () => {
+    const { client, state } = host([fakeProjectServer("a")]);
+    visible.mockReturnValue("hidden");
+    const stop = createProjectServerLog(client, "p", "a").subscribe(() => {});
+    await vi.advanceTimersByTimeAsync(LOG_POLL_MS * 5);
+    expect(state.reads).toBe(0);
+    showWindow("visible");
+    await settle();
+    expect(state.reads).toBe(1);
+    stop();
   });
 
   it("reads an ended server once, and goes on when it runs again", async () => {
