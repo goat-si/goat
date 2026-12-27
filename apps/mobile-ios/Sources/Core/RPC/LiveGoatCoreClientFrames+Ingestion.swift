@@ -19,6 +19,7 @@ extension LiveGoatCoreClientFrames {
         guard let frameType = root["type"] as? String else { return }
         onInboundActivity?(environmentID)
         if groupsAndJobs.takeSheetFrame(frameType, root: root, environmentID: environmentID) { return }
+        if mainListFills.reads.take(frameType, root: root, rawJSON: rawJSON) { return }
         if let subID = root["subId"] as? String, subID.hasPrefix(Self.upgradeSubIDPrefix) { beginUpgradeAnswer(subID: subID, environmentID: environmentID) }
         if let stale = fleetPages.checkStaleCardsSubID(frameType: frameType, root: root, environmentID: environmentID), stale.shouldIgnore {
             if let subToUnsub = stale.subIDToUnsubscribe { onFleetPageOneShotCompleted?(environmentID, socketID, subToUnsub) }
@@ -100,6 +101,7 @@ extension LiveGoatCoreClientFrames {
         case "card_changed":
             if let card = root["card"] as? [String: Any] {
                 groupsAndJobs.noteAnswered(scopedCardIDs([card], environmentID: environmentID), environmentID: environmentID)
+                mainListFills.reads.note(scopedCardIDs([card], environmentID: environmentID), environmentID: environmentID)
                 let outcome = upsertCardsWithChangeStatus([card], environmentID: environmentID, machineNameLookup: machineNameLookup)
                 changedThreadsToNotify = outcome.changedThreads
                 if outcome.didMutateWorkspace { workspaceChanged = true }
@@ -107,6 +109,7 @@ extension LiveGoatCoreClientFrames {
         case "cards_changed":
             if let cards = root["cards"] as? [[String: Any]], !cards.isEmpty {
                 groupsAndJobs.noteAnswered(scopedCardIDs(cards, environmentID: environmentID), environmentID: environmentID)
+                mainListFills.reads.note(scopedCardIDs(cards, environmentID: environmentID), environmentID: environmentID)
                 let outcome = upsertCardsWithChangeStatus(cards, environmentID: environmentID, machineNameLookup: machineNameLookup)
                 changedThreadsToNotify = outcome.changedThreads
                 if outcome.didMutateWorkspace { workspaceChanged = true }
@@ -180,6 +183,7 @@ extension LiveGoatCoreClientFrames {
             else { onWorkspaceChanged?() }
         }
         if let cardsCaughtUpEnv { onCardsCaughtUp?(cardsCaughtUpEnv) }
+        if frameType == "cards_caught_up" || frameType == "group_rollups" { onMainListDue?(environmentID, frameType == "cards_caught_up") }
         for changed in changedThreadsToNotify where shouldNotifyCardThreadChanged?(changed.environmentID, changed.rawThreadID) ?? true {
             onThreadChanged?(changed.environmentID, changed.rawThreadID)
         }
@@ -228,6 +232,7 @@ extension LiveGoatCoreClientFrames {
     }
 
     private func handleCardsResetFrame(_ root: [String: Any], environmentID: String) {
+        mainListFills.stop(environmentID: environmentID)
         let rawRemoteNode = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let canonicalRemote = rawRemoteNode.isEmpty ? "" : (catalog.transportEnvironmentID(forLocalNodeID: rawRemoteNode) ?? rawRemoteNode)
         let (removedKeys, surviving, remainingRawCards): ([String], [(scopedID: String, record: LiveThreadCardLifecycleRecord)], [String]?) = lock.withLock {

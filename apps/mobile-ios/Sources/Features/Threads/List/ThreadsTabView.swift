@@ -340,7 +340,7 @@ public struct ThreadsTabView: View {
                             .listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     }
                     if let paging = viewModel.paging(layout: layout) {
-                        ThreadListPagingRow(paging: paging, onMore: { viewModel.showMore() },
+                        ThreadListPagingRow(paging: paging, onMore: { viewModel.showMore(client: workspace.client) },
                                             onLess: { viewModel.showLess() })
                             .listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     }
@@ -468,7 +468,9 @@ public struct ThreadsTabView: View {
                 } : nil
             )
         case .shelfHeader(let shelf, let count, let expanded):
-            ThreadListShelfHeader(shelf: shelf, count: count, expanded: expanded) { viewModel.toggleShelf(shelf) }
+            ThreadListShelfHeader(shelf: shelf, count: count, isAtLeast: shelf == .settled && !viewModel.mainListFill.isComplete, expanded: expanded) {
+                viewModel.toggleShelf(shelf)
+            }
         case .row(let row):
             rowView(row, showsMachineLabel: resolvedMachines.count > 1, divided: dividedRows.contains(row.id))
         case .launchGroup(let group):
@@ -687,7 +689,10 @@ private struct ThreadsLiveObservers: ViewModifier {
                 guard !Task.isCancelled else { return }
                 await viewModel.loadLinkedPullRequests(threads: threads, client: workspace.client)
             }
-            .onChange(of: viewModel.pageWindowScope) { _, _ in viewModel.syncPageWindow() }
+            .onChange(of: viewModel.pageWindowScope) { _, _ in
+                viewModel.syncPageWindow()
+                viewModel.syncMainListFill(client: workspace.client)
+            }
             .onChange(of: [workspace.navigator.presentations.count, workspace.navigator.path.count], initial: true) { _, depth in
                 viewModel.noteNavigation(presentations: depth[0], pathDepth: depth[1])
             }

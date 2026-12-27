@@ -92,6 +92,8 @@ public final class ThreadsViewModel {
         guard pageWindow.scope != pageWindowScope else { return }
         pageWindow = PageWindow(scope: pageWindowScope, limit: ThreadListPartition.previewCount)
     }
+    /// How much of the main list the phone holds. A number that is not final gets a plus sign.
+    var mainListFill = MainListFill()
     /// The host page the list is built from (R7-07).
     public let pager = ThreadListPager()
     /// Bumped to ask the host again for the same page (Load failed · Retry, pull to refresh).

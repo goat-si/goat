@@ -245,7 +245,7 @@ public enum ThreadListPartition {
                     || life.needsInput || life.hasChildAttention
                     || lift == .approval || lift == .input || lift == .working
                 return !thread.isPinned && !activeWork && !life.hasQueuedSend
-            })
+            }, canSettle: { lifecycle.capabilities(forMachine: $0.machineID).contains(.settlement) })
         let visibleWorking = prefs.workingShelfExpanded ? working : working.filter(isSelectedRoot)
         let visibleSnoozed = prefs.snoozedShelfExpanded ? orderedSnoozed : orderedSnoozed.filter(isSelectedRoot)
         let pagedSettled = settled.filter { !window.hidden.contains($0.id) }

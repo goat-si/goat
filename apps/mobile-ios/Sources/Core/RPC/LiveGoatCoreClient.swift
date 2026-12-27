@@ -228,6 +228,9 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             }
             if notify { self.notifyTerminalsChanged() }
         }
+        frames.onMainListDue = { [weak self] envID, isAnswer in
+            if isAnswer { self?.startMainListFill(environmentID: envID) } else { self?.continueMainListFill(environmentID: envID) }
+        }
         frames.onHostStatusPoolOwnerUpdated = { [weak self] envID, owner in self?.handleHostStatusPoolOwnerUpdated(environmentID: envID, owner: owner) }
         frames.onProvidersUpdated = { [weak self] envID in self?.handleRemoteProvidersUpdated(environmentID: envID) }
         frames.groupsAndJobs.onJobsSupported = { [weak self] envID, socketID in self?.subscribeExternalJobs(environmentID: envID, socketID: socketID) }

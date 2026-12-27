@@ -106,6 +106,8 @@ struct ThreadListShelfHeader: View {
     @Environment(\.locale) private var locale
     let shelf: ThreadListShelf
     let count: Int
+    /// More threads may belong here than the phone holds yet.
+    var isAtLeast = false
     let expanded: Bool
     let onToggle: () -> Void
 
@@ -113,7 +115,7 @@ struct ThreadListShelfHeader: View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let title = shelf.localizedTitle(locale: effectiveLocale)
         Button(action: onToggle) {
-            ThreadListSectionLabel(label: expanded ? title : "\(title) (\(count))",
+            ThreadListSectionLabel(label: expanded ? title : "\(title) (\(count)\(isAtLeast ? "+" : ""))",
                                    snoozedTone: shelf == .snoozed, expanded: expanded)
                 .contentShape(Rectangle())
         }

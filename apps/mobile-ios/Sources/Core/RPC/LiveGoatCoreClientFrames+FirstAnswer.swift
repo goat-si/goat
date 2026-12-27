@@ -18,6 +18,7 @@ extension LiveGoatCoreClientFrames {
     /// The connection is gone. The last counts stay, and those of a linked copy go before them.
     func groupsWentAway(environmentID: String) {
         groupsAndJobs.disconnect(environmentID: environmentID, catalog: catalog)
+        mainListFills.stop(environmentID: environmentID)
         groupCountsChanged()
     }
 
@@ -32,13 +33,21 @@ extension LiveGoatCoreClientFrames {
         ) else { return false }
         defer { groupsAndJobs.onAnswerComplete?(environmentID, answered, complete) }
         let held = lock.withLock { Array((cardsByEnv[environmentID] ?? [:]).keys) }
+        let keepsMainRows = mainListFills.isFilling(environmentID)
         let gone = held.filter { id in
             guard !answered.contains(id) else { return false }
+            // Page reads follow, and say whether a quiet row of the main list is still there.
+            if keepsMainRows, lock.withLock({ (cardsByEnv[environmentID]?[id]?.summary).map(Self.isQuietMainRow) }) == true { return false }
             let machineID = HostScopedThreadID.environmentID(from: id) ?? environmentID
             guard complete.contains(machineID) else { return false }
             return shouldNotifyCardThreadChanged?(machineID, HostScopedThreadID.rawThreadID(from: id)) != true
         }
         guard !gone.isEmpty else { return false }
+        removeHeldCards(gone, environmentID: environmentID)
+        return true
+    }
+
+    func removeHeldCards(_ gone: [String], environmentID: String) {
         let survivors: [String: LiveThreadCardLifecycleRecord] = lock.withLock {
             var cards = cardsByEnv.removeValue(forKey: environmentID) ?? [:]
             for id in gone {
@@ -54,6 +63,5 @@ extension LiveGoatCoreClientFrames {
         for id in gone {
             if let record = survivors[id] { threadList.recordLifecycle(record, forScopedID: id) } else { threadList.removeLifecycle(forScopedID: id) }
         }
-        return true
     }
 }
