@@ -7,7 +7,6 @@ use std::net::TcpListener;
 use std::os::unix::net::UnixListener;
 use std::pin::Pin;
 use std::sync::Arc;
-#[cfg(unix)]
 use std::sync::Mutex;
 #[cfg(unix)]
 use std::sync::atomic::AtomicBool;
