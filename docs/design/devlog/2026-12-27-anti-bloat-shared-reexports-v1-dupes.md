@@ -73,17 +73,17 @@ Copies inside files that keep other code went too, in `host/fakeProjects.ts`, `f
 
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `refactor/anti-bloat-shared-reexports-v1-dupes` | anti-bloat shared re-exports lane | this slice | verified at `60183947e7` (2026-12-27); the commit after it changes only this file |
+| `refactor/anti-bloat-shared-reexports-v1-dupes` | anti-bloat shared re-exports lane | this slice | verified at `4a36c72fdb` (2026-12-27); the commit after it changes only this file |
 
 ## Verification Proofs
 
-Run at `60183947e7` on Linux with Node 26.12.1. Every row is a fresh run on that commit unless it names another one.
+Run at `4a36c72fdb` on Linux with Node 26.12.1. Every row is a fresh run on that commit unless it names another one.
 
 | Check | Result |
 |---|---|
 | Typecheck of web, client (both zones), shared, contracts, usage-model, pen-protocol, bot-face and desktop | exit 0 each |
-| `@goat2/web` unit tests (`unit` and `unit-compiled`) | 13304 passed, 3 skipped, 0 failed |
-| `@goat2/client`, `@goat2/shared`, `@goat2/contracts` tests | 5038, 325 and 1142 passed |
+| `@goat2/web` unit tests (`unit` and `unit-compiled`) | 13295 passed, 3 skipped, 0 failed |
+| `@goat2/client`, `@goat2/shared`, `@goat2/contracts` tests | 4976, 320 and 1142 passed |
 | `@goat2/usage-model`, `@goat2/pen-protocol`, `@goat2/bot-face` tests | 59, 466 and 222 passed |
 | `node scripts/check-ratchets.ts` | exit 0, no ceiling raised |
 | `check-web-flat.mjs`, `check-frontend.ts --changed origin/goat2`, `check-surface-parity.ts`, `check-client-parity-pairs.ts`, `check-web-i18n.ts`, `check-regex-linear.ts`, `lint:oxlint` | exit 0 each |
@@ -91,14 +91,14 @@ Run at `60183947e7` on Linux with Node 26.12.1. Every row is a fresh run on that
 | `node scripts/check-discipline.ts origin/goat2 HEAD` | 0 findings |
 | Web production build and `check-entry-bundle.mjs` | passed |
 | Built app opened with demo data in a browser | bot home with the member faces, and a thread with running agents, render |
-| Removed copies against the modules callers use now | 960 WAV inputs and 21280 eye drawings, 0 differences. The two sets of palettes were equal. |
+| Removed copies against the modules callers use now | 960 WAV inputs and 21280 eye drawings, 0 differences. The two sets of palettes were equal. Run before the merge. |
 | Independent review of `56200e04ae` (gpt-6.1-terra, xhigh) | 0 P0, 0 P1. Two P2 on test cases lost in the move and one P3 on stale comments, all fixed in `60183947e7` |
 
 - An earlier web run on the overloaded machine failed in `AccountMeshJoinPanel.recovery.test.tsx`. Its first test passed the 5 second limit and the rest
   followed. The file passed alone with a longer limit, and it passed in the run above.
 - NOT RUN: Playwright browser suites (`browser`, `browser-perf`) and e2e.
 - NOT RUN: Rust, iOS and Android builds and tests. No file they read changed.
-- NOT RUN: a second review of `60183947e7`. It changes tests and two comments.
+- NOT RUN: a review of `60183947e7`, which changes tests and two comments, or of the merge `4a36c72fdb`.
 
 ## Open Gaps
 
@@ -118,7 +118,8 @@ Run at `60183947e7` on Linux with Node 26.12.1. Every row is a fresh run on that
   file. Both can be deleted together, with the `usageLimitsBoard` package export.
 - `usage/usageNumberFormat.ts` and `details/remainingPercent.ts` repeat `usageFormat.ts` and `usageLimits.ts` of `packages/shared`, which seam files may not
   import. The originals have few callers left, so the next step is to move them to `@goat2/client`.
-- `packages/goat2-client/runtime/modelTraits.ts` has no caller outside tests since #7582. `providers/modelTraits.ts` in the web is the one in use.
+- Outside tests, only `runtime/handoff.ts` still imports `packages/goat2-client/runtime/modelTraits.ts`, for two of its exports. The web uses its own
+  `providers/modelTraits.ts`.
 
 ### Forwarders left elsewhere
 
