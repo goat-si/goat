@@ -157,14 +157,15 @@ pub struct AcpProbeSession {
 
 impl AcpProbeSession {
     /// v1 probe.ts:493-498: delete the probe's session (agents that persist sessions would keep one
-    /// per probe), then stop the agent.
+    /// per probe), then stop the agent within a bounded shutdown timeout.
     pub async fn close(self) {
         use goat2_engine_api::EngineSession;
         let _ = self
             .session
             .delete_session(PROBE_SESSION_DELETE_TIMEOUT)
             .await;
-        self.session.shutdown().await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), self.session.shutdown())
+            .await;
     }
 }
 

@@ -244,7 +244,7 @@ impl AcpEngineFactory {
             .as_ref()
             .and_then(|i| i.server_password.as_deref())
             .map(str::trim)
-            .filter(|v| v.len() >= 6)
+            .filter(|v| !v.is_empty())
         {
             extra_secrets.push(password.to_owned());
         }
@@ -252,7 +252,7 @@ impl AcpEngineFactory {
             if key == "ASIDE_API_TOKEN" {
                 let val = value.to_string_lossy();
                 let trimmed = val.trim();
-                if trimmed.len() >= 6 {
+                if !trimmed.is_empty() {
                     extra_secrets.push(trimmed.to_owned());
                 }
             }
@@ -260,7 +260,7 @@ impl AcpEngineFactory {
         for (key, value) in launch.child_environment() {
             if key == "ASIDE_API_TOKEN" {
                 let trimmed = value.trim();
-                if trimmed.len() >= 6 {
+                if !trimmed.is_empty() {
                     extra_secrets.push(trimmed.to_owned());
                 }
             }

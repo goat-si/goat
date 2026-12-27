@@ -866,6 +866,7 @@ CLI_BIN="$REPO/target/release/goat2"
 BRIDGE_BIN="$REPO/target/release/goat2-acp-mcp-bridge"
 # Aside ACP bridge: shipped beside goat2-host so Aside works without manual binary setup.
 ASIDE_ACP_BIN="$REPO/target/release/aside-acp"
+[[ -f "$ASIDE_ACP_BIN" && ! -L "$ASIDE_ACP_BIN" ]] || { echo "aside-acp is missing at $ASIDE_ACP_BIN: not building $APP_NAME" >&2; exit 1; }
 # Lane P3-S: the per-thread screen-cell child (goat_screen_run); the host resolves it beside goat2-host
 # and answers "screen runtime unavailable" without it. Same cargo profile as the host.
 SCREEN_CELL_BIN="$REPO/target/release/goat2-screen-cell"
@@ -1315,7 +1316,7 @@ if [[ -n "$APP_TEAM" && "$APP_TEAM" != "not set" && "$CLI_TEAM" != "$APP_TEAM" ]
   exit 1
 fi
 # Both Pen 2 nodes and the sandbox launcher: signed by the app's team, with hardened runtime on Nightly and Stable.
-for PEN_NAME in ${PEN_BIN:+goat2-pen} ${PEN_RUST_BIN:+goat2-pen-rust} goat2-sandbox-exec; do
+for PEN_NAME in ${PEN_BIN:+goat2-pen} ${PEN_RUST_BIN:+goat2-pen-rust} goat2-sandbox-exec aside-acp; do
   codesign --verify --strict "$RES/bin/$PEN_NAME"
   PEN_SIG="$(codesign -dvvv "$RES/bin/$PEN_NAME" 2>&1)"
   PEN_TEAM="$(printf '%s\n' "$PEN_SIG" | sed -n 's/^TeamIdentifier=//p')"

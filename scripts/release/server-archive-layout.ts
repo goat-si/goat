@@ -30,6 +30,10 @@ export function serverPenRelPaths(platform: ReleasePlatform): readonly string[] 
 export const GOAT2_SANDBOX_BINARY = "goat2-sandbox-exec";
 export function serverSandboxRelPaths(platform: ReleasePlatform): readonly string[] { return platform === "windows" ? [] : [GOAT2_SANDBOX_BINARY]; }
 
+/** The Aside ACP bridge sidecar (crates/goat2-aside-acp) shipped beside goat2-host in every new release bundle. */
+export const GOAT2_ASIDE_ACP_BINARY = "aside-acp";
+export function serverAsideAcpRelPath(platform: ReleasePlatform): string { return platform === "windows" ? `${GOAT2_ASIDE_ACP_BINARY}.exe` : GOAT2_ASIDE_ACP_BINARY; }
+
 /**
  * Platforms whose desktop and server archives bundle the pinned cua-driver files beside goat2-host.
  * Linux is out until goat-cu rebuilds cua-driver-rs for the glibc 2.28 floor (verify-abi-floor.ts

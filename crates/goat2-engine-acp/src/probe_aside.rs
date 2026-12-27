@@ -12,7 +12,6 @@
 //!    `Warning`, `Unauthenticated`, with exact-value token + pattern redaction.
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use goat2_contracts::{
     CatalogFreshness, ProviderProbeResult, ServerProviderAuth, ServerProviderAuthStatus,
@@ -32,7 +31,6 @@ use crate::engine::AcpEngineFactory;
 use crate::wire::find_model_config_option;
 
 const ASIDE_PROBE_TIMEOUT_MS: u64 = 15_000;
-const ASIDE_PROBE_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn empty_probe(
     installed: bool,
@@ -79,7 +77,7 @@ fn configured_aside_api_token(
 
 /// Scrub exact configured token value first (handles opaque tokens) before pattern redaction.
 fn redact_aside_text(raw: &str, token: Option<&str>) -> String {
-    let scrubbed = match token.filter(|t| t.len() >= 4) {
+    let scrubbed = match token.filter(|t| !t.is_empty()) {
         Some(secret) => raw.replace(secret, "[REDACTED]"),
         None => raw.to_owned(),
     };
@@ -175,7 +173,7 @@ pub async fn check_aside_provider_status(
     let init = probe.session.initialize_info();
     let setup = probe.session.session_setup();
     let available_commands = probe.session.available_commands().unwrap_or_default();
-    let _ = tokio::time::timeout(ASIDE_PROBE_CLOSE_TIMEOUT, probe.close()).await;
+    probe.close().await;
 
     let modes = parse_probe_modes(&setup.raw);
     let live = normalize_live_configuration(
@@ -214,9 +212,9 @@ pub async fn check_aside_provider_status(
         .find(|source| source.available)
         .or_else(|| live.provider_sources.first());
 
-    // Fail closed on unverified static fallbacks or configured tokens that failed Remote Control.
+    // Fail closed on unverified/missing catalog verification or configured tokens that failed Remote Control.
     let token_rejected = has_token && reported_transport != Some("remote_control");
-    let unverified_fallback = catalog_verified == Some(false);
+    let unverified_fallback = catalog_verified != Some(true);
     let ready = has_available_source && !models.is_empty() && !token_rejected && !unverified_fallback;
 
     let mut auth = if ready {
@@ -383,7 +381,7 @@ done
             binary_path: Some(unverified_bridge),
             ..Aside::default()
         }))
-        .with_advertisement_graces(Duration::ZERO, Duration::ZERO);
+        .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
         let config = ProbeConfig {
             launch: Some(LaunchSpec {
                 binary: None,
@@ -413,7 +411,7 @@ done
             binary_path: Some(rejected_bridge),
             ..Aside::default()
         }))
-        .with_advertisement_graces(Duration::ZERO, Duration::ZERO);
+        .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
         let config_rejected = ProbeConfig {
             launch: Some(LaunchSpec {
                 binary: None,
@@ -432,7 +430,21 @@ done
         assert!(!msg.contains(opaque_token), "opaque token leaked: {msg}");
         assert!(msg.contains("[REDACTED]"), "expected redaction marker: {msg}");
 
-        // 3. Verified remote_control catalog reports Ready / Authenticated / Live + provider_sources.
+        // 3. Missing catalogVerified must also fail closed (never treated as verified).
+        let missing_verified_bridge = write_fake_bridge(
+            "aside-acp-missing-verified",
+            r#"{"providerSources":[{"id":"aside","label":"Aside","available":true}],"transport":"cli_fallback"}"#,
+        );
+        let factory_missing = AcpEngineFactory::new(Arc::new(Aside {
+            binary_path: Some(missing_verified_bridge),
+            ..Aside::default()
+        }))
+        .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let res_missing = check_aside_provider_status(&factory_missing, &config).await;
+        assert_eq!(res_missing.status, ServerProviderState::Warning);
+        assert_eq!(res_missing.auth.status, ServerProviderAuthStatus::Unauthenticated);
+
+        // 4. Verified remote_control catalog reports Ready / Authenticated / Live + provider_sources.
         let verified_bridge = write_fake_bridge(
             "aside-acp-verified",
             r#"{"providerSources":[{"id":"opencodex","label":"Opencodex","available":true}],"transport":"remote_control","catalogVerified":true}"#,
@@ -441,7 +453,7 @@ done
             binary_path: Some(verified_bridge),
             ..Aside::default()
         }))
-        .with_advertisement_graces(Duration::ZERO, Duration::ZERO);
+        .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
         let res_ok = check_aside_provider_status(&factory_ok, &config_rejected).await;
         assert_eq!(res_ok.status, ServerProviderState::Ready);
         assert_eq!(res_ok.auth.status, ServerProviderAuthStatus::Authenticated);

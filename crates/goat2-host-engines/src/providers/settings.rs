@@ -360,7 +360,18 @@ fn validate_value(driver: &str, key: &str, value: &str) -> Result<String, String
                 .map_err(|why| format!("config key {key}: {why}"))?;
             Ok(value.to_owned())
         }
-        ("aside", ASIDE_API_TOKEN | ASIDE_ACCOUNT | ASIDE_PROFILE | ASIDE_HOST) => {
+        ("aside", ASIDE_API_TOKEN) => {
+            if value.contains(['\r', '\n']) {
+                return Err(format!("config key {key}: must be a single line"));
+            }
+            if value.len() < 6 {
+                return Err(format!(
+                    "config key {key}: must be at least 6 characters"
+                ));
+            }
+            Ok(value.to_owned())
+        }
+        ("aside", ASIDE_ACCOUNT | ASIDE_PROFILE | ASIDE_HOST) => {
             if value.contains(['\r', '\n']) {
                 return Err(format!("config key {key}: must be a single line"));
             }

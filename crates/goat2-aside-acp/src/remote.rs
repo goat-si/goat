@@ -260,8 +260,25 @@ impl RemoteControlClient {
             self.fetch_usage()
         );
         let models_val = models_res?;
-        let models_slice = models_val.as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let Some(models_slice) = models_val.as_array().map(Vec::as_slice) else {
+            return Err(AsideError::remote_unavailable(
+                "INVALID_MODELS",
+                "Aside Remote Control returned an unexpected models payload.",
+            ));
+        };
+        if models_slice.is_empty() {
+            return Err(AsideError::remote_unavailable(
+                "EMPTY_MODELS",
+                "Aside Remote Control returned no available models.",
+            ));
+        }
         let catalog = AsideCatalog::from_remote_models(models_slice, usage);
+        if !catalog.catalog_verified {
+            return Err(AsideError::remote_unavailable(
+                "EMPTY_MODELS",
+                "Aside Remote Control returned no usable models.",
+            ));
+        }
         Ok((host_id, catalog))
     }
 

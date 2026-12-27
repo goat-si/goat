@@ -89,11 +89,19 @@ export async function checkServerPieces(params: {
   hcArchOk = await checkBin(hcRel, platform === "windows" ? "x64" : arch, true);
   for (const penRel of penRels) penArchOk.set(penRel, await checkBin(penRel, arch, true));
   for (const rel of rt.serverSandboxRelPaths(platform)) await checkBin(rel, arch, true);
-  // goat2-pen-rust.exe is a Rust binary like goat2-host.exe: static CRT, the same forbidden hard imports.
+  const asideAcpRel = rt.serverAsideAcpRelPath(platform);
+  const asideAcpOk = await checkBin(asideAcpRel, arch, true);
+  // goat2-pen-rust.exe and aside-acp.exe are Rust binaries like goat2-host.exe: static CRT, the same forbidden hard imports.
   const penRustRel = rt.serverPenRustRelPath(platform);
   if (platform === "windows" && penArchOk.get(penRustRel) === true) {
     await auditWindowsPeForbiddenImports({
       filePath: join(rootDir, penRustRel), relLabel: `${cliName}: ${penRustRel}`, expectedMachine: arch,
+      forbiddenDlls: WINDOWS_RUST_FORBIDDEN_HARD_IMPORTS, problems, checks,
+    });
+  }
+  if (platform === "windows" && asideAcpOk) {
+    await auditWindowsPeForbiddenImports({
+      filePath: join(rootDir, asideAcpRel), relLabel: `${cliName}: ${asideAcpRel}`, expectedMachine: arch,
       forbiddenDlls: WINDOWS_RUST_FORBIDDEN_HARD_IMPORTS, problems, checks,
     });
   }
