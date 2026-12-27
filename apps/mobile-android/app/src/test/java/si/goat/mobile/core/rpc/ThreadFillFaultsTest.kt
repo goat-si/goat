@@ -365,6 +365,35 @@ class ThreadFillFaultsTest {
         assertTrue("${host.titles}", host.titles.none { it.startsWith("t") })
     }
 
+    /** Nothing is handled before all frames of a step wait in the queues of the real bridge. */
+    @Test
+    fun aPageAndItsCardsKeepTheirOrderInTheQueues() = runTest(UnconfinedTestDispatcher()) {
+        val host = host { repeat(150) { thread("t$it", minute = it) }; thread("there", node = MACMINI) }
+        host.sendsSingleCards = true
+        host.computer.holdFrames()
+        host.answer()
+        assertEquals(all(150) + "there", host.titles)
+        assertTrue(host.fill.status.isComplete)
+        val states = watch(host)
+        host.startOver(null)
+        assertEquals(all(150) + "there", host.titles)
+        assertTrue("no thread was missing in between", states.all { it.size == 151 })
+        assertTrue(host.fill.status.isComplete)
+    }
+
+    @Test
+    fun theCountsOfAMachineThatStartsOverComeAfterItsReset() = runTest(UnconfinedTestDispatcher()) {
+        val host = host { thread("here"); repeat(5) { thread("t$it", node = MACMINI) } }
+        host.computer.holdFrames()
+        host.answer()
+        val states = watch(host)
+        host.cards.getValue(MACMINI).remove("t4")
+        host.startOver(MACMINI)
+        assertTrue("$states", states.all { it.containsAll(all(4) + "here") })
+        assertEquals(all(4) + "here", host.titles)
+        assertTrue(host.fill.status.isComplete)
+    }
+
     @Test
     fun savedThreadsStayWhereAMachineCouldNotNameItsGroups() {
         fun thread(id: String, machine: String, parent: String? = null) = si.goat.mobile.core.models.ThreadSummary(

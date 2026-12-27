@@ -125,6 +125,9 @@ internal class ZeroIdleHost(private val scope: TestScope, private val isMacminiP
 
     private fun own(card: JSONObject, env: String) = if (env == ENV) card else JSONObject(card.toString()).apply { remove("machine") }
 
+    /** Sends every card in a frame of its own, as the computer does with a page. */
+    var sendsSingleCards = false
+
     fun send(cards: List<JSONObject>, env: String = ENV) = computer.emit(
         JSONObject().put("type", "cards_changed").put("subId", subId(env)).put("cards", JSONArray(cards.map { own(it, env) })), env,
     )
@@ -139,12 +142,14 @@ internal class ZeroIdleHost(private val scope: TestScope, private val isMacminiP
 
     /** Answers the group pages the app asked for, and those it asks for then. */
     fun serve() {
+        computer.deliver()
         while (!isSilent) {
             scope.runCurrent()
             val frame = pageFrames().getOrNull(answered) ?: break
             val socket = computer.bridge.sentRawTextFrames.first { it.second.contains("\"" + frame.getString("subId") + "\"") }.first
             answered++
             answerPage(frame.getString("subId"), frame.getJSONObject("projectPage"), if (runtime.attachedSockets[MINI]?.socketId == socket) MINI else ENV)
+            computer.deliver()
         }
         scope.advanceTimeBy(2_000)
         scope.runCurrent()
@@ -166,7 +171,9 @@ internal class ZeroIdleHost(private val scope: TestScope, private val isMacminiP
             .sortedWith(compareByDescending<JSONObject> { it.getString("updatedAt") }.thenBy { it.getString("id") })
         val from = if (page.isNull("before")) 0 else page.getInt("before")
         val end = minOf(members.size, from + page.getInt("limit"))
-        computer.emit(JSONObject().put("type", "cards_changed").put("subId", subId).put("cards", JSONArray(members.subList(from, end).map { own(it, env) })), env)
+        val cards = members.subList(from, end).map { own(it, env) }
+        if (sendsSingleCards) cards.forEach { computer.emit(JSONObject().put("type", "card_changed").put("subId", subId).put("card", it), env) }
+        else computer.emit(JSONObject().put("type", "cards_changed").put("subId", subId).put("cards", JSONArray(cards)), env)
         val entry = JSONObject().put("projectId", JSONObject.NULL).put("before", if (end < members.size) "$end" else JSONObject.NULL)
             .put("totalCount", members.size).put("remaining", members.size - end)
         computer.emit(JSONObject().put("type", "card_page").put("subId", subId).put("pages", JSONArray().put(entry)), env)

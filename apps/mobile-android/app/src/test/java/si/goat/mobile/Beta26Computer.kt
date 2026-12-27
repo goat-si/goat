@@ -34,6 +34,7 @@ import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import si.goat.mobile.core.ffi.NativeChangeKind
 import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.ffi.UniFFIPenSocketProxy
 import si.goat.mobile.core.rpc.LiveGoatCoreClient
 import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
@@ -75,7 +76,26 @@ internal class Beta26Computer private constructor(val bridge: FakeNativeClientBr
         return kotlin.concurrent.thread { bridge.emitInboundFrame(env, socket, frame.toString()) }
     }
 
+    /** The queues between the socket and the app, as in the real bridge. Null: every frame arrives at once. */
+    private var queues: UniFFIPenSocketProxy.Dispatcher? = null
+    private val queued = ArrayDeque<Runnable>()
+
+    /** From now on frames of [ENV] wait in the queues of the real bridge until [deliver]. */
+    fun holdFrames() {
+        queues = UniFFIPenSocketProxy.Dispatcher(
+            environmentId = ENV, callbackExecutor = UniFFIPenSocketProxy.PerKeySerializingExecutor({ queued += it }), onAttach = { _, _ -> 1L },
+            onIngest = { _, _, _, _ -> }, onSendRaw = { _, _ -> }, onClosed = { _, _, _, _, _, _ -> },
+            onInboundFrame = { socketId, text -> bridge.emitInboundFrame(ENV, socketId, text) },
+        )
+    }
+
+    fun deliver() {
+        while (queued.isNotEmpty()) queued.removeFirst().run()
+        scope.runCurrent()
+    }
+
     fun emit(frame: JSONObject, env: String = ENV) {
+        queues?.takeIf { env == ENV }?.let { return it.onTextFrame(sockets.getValue(env), frame.toString()) }
         bridge.emitInboundFrame(env, sockets.getValue(env), frame.toString())
         scope.runCurrent()
     }
