@@ -1314,5 +1314,27 @@ async fn the_home_folder_needs_full_access_of_the_run_and_of_its_thread() {
         "attachment_outside_boundary",
         "the run still has the engine it started with"
     );
+
+    // The person lowers the thread while the files of a call are read. The lock of the run stops the call just before
+    // they join the reply.
+    let (reading, caller) = t.running("reading").await;
+    let lock = t.host.fence(&caller).await.map_err(|_| ()).unwrap();
+    let copies = t.folder(&reading).join("blobs");
+    let lower = async {
+        // The copy is in the thread, so the files were admitted.
+        while std::fs::read_dir(&copies).map_or(0, Iterator::count) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        set_mode(&reading, RuntimeMode::ApprovalRequired, "lower-late").await;
+        drop(lock);
+    };
+    let paths = [report.as_path()];
+    let both = async { tokio::join!(t.deliver(&caller, &paths, "d5"), lower) };
+    let (late, ()) = tokio::time::timeout(Duration::from_secs(20), both)
+        .await
+        .unwrap();
+    assert_eq!(reason(late), "runtime_mode_changed");
+    t.finish_run(&reading).await;
+    assert_eq!(t.replies(&reading), vec![("done".to_owned(), vec![])]);
     t.host.shutdown().await;
 }

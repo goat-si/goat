@@ -150,7 +150,7 @@ pub fn check_mcp_call_outbound_upload(path: &str, args: &Value) -> Option<Surfac
 #[allow(clippy::result_large_err)] // reason: the existing unboxed MCP refusal type
 pub fn check_admitted_files(files: &mut [AdmittedFile]) -> Result<(), SurfaceResult> {
     for admitted in files {
-        let mut bytes = Vec::new();
+        let mut bytes = Vec::with_capacity(admitted.size_bytes as usize);
         let read = (&mut admitted.file)
             .take(admitted.size_bytes.saturating_add(1))
             .read_to_end(&mut bytes)

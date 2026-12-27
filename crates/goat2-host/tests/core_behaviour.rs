@@ -11013,6 +11013,10 @@ async fn goal_control_pauses_clears_and_resumes_without_chat_injection() {
         Some(goat2_contracts::ProviderGoalStatus::Active)
     );
     eventually("resumed goal run active", || running(&t, &id)).await;
+    // The run knows the mode it started in, as every other run does.
+    let live = t.host.runtime_of(&id).unwrap();
+    let mode = t.host.store().card(&id).unwrap().engine.runtime_mode;
+    assert_eq!(live.run_mode, live.active_run.map(|run| (run, mode)));
 
     // Pause while the resumed goal turn is actively running must succeed without chat injection.
     let paused_live = t

@@ -481,9 +481,11 @@ impl Actor {
             let run_id = is_resume.then(|| RunId::new(new_id("run")));
             if let (Some(run_id), Some(permit)) = (run_id.as_ref(), permit.as_ref()) {
                 let slot = permit.slot();
-                // A resumed goal carries no message.
-                self.host
-                    .runtime_update(&self.id, |rt| rt.run_has_person = false);
+                self.host.runtime_update(&self.id, |rt| {
+                    // A resumed goal carries no message.
+                    rt.run_has_person = false;
+                    rt.run_mode = Some((run_id.clone(), card.engine.runtime_mode.clone()));
+                });
                 if session.reports_turn_started() {
                     self.host.open_start_gate(
                         &self.id,
@@ -501,7 +503,6 @@ impl Actor {
                         }
                         rt.busy = true;
                         rt.active_run = Some(run_id.clone());
-                        rt.run_mode = Some((run_id.clone(), card.engine.runtime_mode.clone()));
                         rt.stopping = false;
                         rt.start_hold = None;
                         rt.start_hold_pending_run = None;

@@ -40,7 +40,11 @@ An independent review of the merge with goat2 at 9965b10b3dd found three ways ar
 - A hard link gave a private file a second name in an open folder. A file with more than one name is refused in the home folder
   (agent_files.rs, "open_checked").
 - Only the mode of the thread was read, which the person can change while a run is active. The run must have started with full
-  access and its thread must still have it (agent_attachments.rs, "admit_for_reply").
+  access and its thread must still have it (agent_attachments.rs, "reply_reaches_home"). The question is asked again under the
+  lock of the run, just before the files join the reply.
+
+Hard links in a workspace are still sent, as before this work. The rule for a workspace belongs to every attachment, build tools
+and package managers make such links there, and whoever can make one can read the file and copy it.
 
 "thread.send_attachments" and "origin.report" still scan by path only. They do not reach the home folder.
 

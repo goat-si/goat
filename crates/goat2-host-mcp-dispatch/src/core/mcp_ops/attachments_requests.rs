@@ -473,13 +473,16 @@ impl McpSurface {
         caller: &Caller,
         args: crate::api::AttachmentDeliverArgs,
     ) -> SurfaceResult {
+        use crate::mcp::agent_attachments::{admit_for_reply, reply_reaches_home};
         use goat2_host_kit::reply_files::REPLY_FILES_MAX;
+        // A scan holds a whole file in memory.
+        static SCANS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
         let thread = caller.thread_id.clone();
-        let mut admitted =
-            match crate::mcp::agent_attachments::admit_for_reply(self, caller, &args.paths).await {
-                Ok(admitted) => admitted,
-                Err(refusal) => return refusal,
-            };
+        let reaches_home = reply_reaches_home(&self.0, caller);
+        let mut admitted = match admit_for_reply(self, caller, &args.paths, reaches_home).await {
+            Ok(admitted) => admitted,
+            Err(refusal) => return refusal,
+        };
         // A file a worker or another machine sent here is stored under its upload's id. Its card
         // shows the name it was sent under.
         let blobs = self
@@ -497,12 +500,15 @@ impl McpSurface {
                 file.name = name;
             }
         }
+        let turn = SCANS.acquire().await;
         let scanned = tokio::task::spawn_blocking(move || {
             let checked =
                 goat2_host_mcp::outbound_upload_guard::check_admitted_files(&mut admitted);
             (admitted, checked.err())
-        });
-        let admitted = match scanned.await {
+        })
+        .await;
+        drop(turn);
+        let admitted = match scanned {
             Ok((admitted, None)) => admitted,
             Ok((_, Some(refusal))) => return refusal,
             Err(error) => return internal(error),
@@ -530,6 +536,15 @@ impl McpSurface {
             Ok(guard) => guard,
             Err(e) => return *e,
         };
+        // The person may have lowered the thread while the files were read.
+        if reaches_home && !reply_reaches_home(&self.0, caller) {
+            return SurfaceResult::err(
+                ErrorCode::PermissionDenied,
+                "runtime_mode_changed",
+                "the access of this thread changed while the files were read; nothing was attached",
+                true,
+            );
+        }
         let waiting = self
             .runtime_of(&thread)
             .map_or(0, |rt| rt.reply_files.count(&caller.run_id));
