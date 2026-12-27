@@ -35,7 +35,11 @@ daily and billing limits these are "individual quota reached", "third-party quot
 - An answer counts only in the exact shape of an error step, line breaks included. last_reply no longer trims, and
   answer_usage_limit is its only reader.
 - Inside that shape: one of the four limits with only the sentences known to follow it, or the API's 429 with
-  RESOURCE_EXHAUSTED. Other error steps are unchanged.
+  RESOURCE_EXHAUSTED. GOAT 1 also reads "RESOURCE_EXHAUSTED (code 429): ..." from agy 1.5
+  (AntigravityTurnOutcome.ts), so that form counts too. Other error steps are unchanged.
+- The projector keeps the last message as it came on the wire. Before, an echoed prompt in an earlier message or a line break in a
+  chunk of its own could remove the first line break.
+- As a prompt error, only the four limits by name are new quota markers. "usage limit reached" alone would also match a context window error.
 - The host needed no change. Its failover does not depend on the provider, and account_moves.rs covers switching
   off, keep and ask, every account used up, one continuation, and API key accounts. The continuation tells the agent to check
   whether a step already ran before it repeats it.
@@ -47,7 +51,21 @@ daily and billing limits these are "individual quota reached", "third-party quot
 - An agy version that frames its error steps in another way is not recognized. Only 1.6.4 was checked.
 - The text for an account signed in with Google comes from the issue. The sentences after the three other limits
   were not observed. Unknown sentences leave the turn completed, as before.
+- GOAT 1 reads the error step from agy's session database, which also tells a repeated notice apart in every case and
+  reports errors that are no quota stop. This change does not do that.
 
 ## Verification proofs
 
-PROOFS
+Code at 68a4ddb82a, Linux x86-64.
+
+- Red first. On 929b8d5042 the third-party notice ended as Done and the repeated notice ended as a failed turn. The 5-hour limit, the
+  agy 1.5 form, the two lost line breaks and the unrelated usage limit each failed before their fix.
+- cargo test -p goat2-engine-acp: 1306 passed, none failed.
+- cargo test -p goat2-host --test account_moves --test account_health: 34 passed. The machine has no libstdc++ on the
+  linker's path, so LIBRARY_PATH named the installed one for this command.
+- cargo clippy -p goat2-engine-acp --all-targets with warnings as errors, cargo fmt --all --check, check-layers --manifests,
+  check-ratchets (no ceiling raised), check-discipline and git diff --check: passed.
+- Independent review of 745993a227 (gpt-6.1-terra, xhigh): no P0 or P1. Its two P2 findings, the lost line break and the broad marker,
+  are fixed in 68a4ddb82a. That commit had no second review.
+
+NOT RUN: a real account at its quota, a real switch between two Antigravity accounts, Windows and macOS, the full workspace suite.
