@@ -25,7 +25,7 @@ import si.goat.mobile.features.threads.list.ThreadsViewModel
  * the counts of every group, an empty card_page, and group pages newest first.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-internal class ZeroIdleHost(private val scope: TestScope, private val isMacminiPaired: Boolean = false) {
+internal class ZeroIdleHost(private val scope: TestScope, private val isMacminiPaired: Boolean = false, private val sendsWholeList: Boolean = false) {
     /** The cards by machine; null is the paired computer. It also relays the macmini, which reports its groups when it has none, too. */
     val cards = linkedMapOf<String?, LinkedHashMap<String, JSONObject>>(null to LinkedHashMap(), REMOTE to LinkedHashMap())
 
@@ -42,9 +42,10 @@ internal class ZeroIdleHost(private val scope: TestScope, private val isMacminiP
     private var answered = 0
     private var seq = 1
 
-    val computer: Beta26Computer by lazy {
-        Beta26Computer.start(scope, pairsMacmini = isMacminiPaired) { put("capabilities", JSONArray().put("zero_idle_bootstrap/1").put("fleet_thread_pages/1")) }
-    }
+    /** A computer without zero_idle_bootstrap/1 sends every card at once and counts nothing. */
+    private val capabilities = JSONArray().apply { if (!sendsWholeList) put("zero_idle_bootstrap/1").put("fleet_thread_pages/1") }
+
+    val computer: Beta26Computer by lazy { Beta26Computer.start(scope, pairsMacmini = isMacminiPaired) { put("capabilities", capabilities) } }
     val runtime get() = computer.client.runtime
     val fill get() = runtime.threadFill.state.value
     fun subId(env: String = ENV) = runtime.rpcCoordinator.subscriptionIdForScope(env, "ws:cards:$env")
@@ -96,8 +97,9 @@ internal class ZeroIdleHost(private val scope: TestScope, private val isMacminiP
     /** The answer to the request of a connection. The macmini names its cards as its own. */
     fun answer(env: String = ENV) {
         val machines = if (env == ENV) cards.keys.toList() else listOf(REMOTE)
-        send(machines.flatMap(::live).filter(::isActive), env)
-        machines.forEach { sendRows(it, env = env) }
+        val isWhole = sendsWholeList && env == ENV
+        send(machines.flatMap(::live).filter { isWhole || isActive(it) }, env)
+        if (!isWhole) machines.forEach { sendRows(it, env = env) }
         catchUp(env)
     }
 
@@ -198,7 +200,7 @@ internal class ZeroIdleHost(private val scope: TestScope, private val isMacminiP
         while (opened() == before && waited++ < 60) { scope.advanceTimeBy(1_000); scope.runCurrent() }
         if (env == MINI) connectMacmini(epoch = 2L) else {
             computer.connect(ENV, epoch = 2L)
-            computer.hello { put("capabilities", JSONArray().put("zero_idle_bootstrap/1").put("fleet_thread_pages/1")) }
+            computer.hello { put("capabilities", capabilities) }
         }
         answered = pageFrames().size
     }

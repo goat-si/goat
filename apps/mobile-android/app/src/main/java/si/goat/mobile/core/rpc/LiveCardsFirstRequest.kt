@@ -39,6 +39,9 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
     /** The computers whose list has not come yet on this connection. Without it nobody knows whether there are threads. */
     private val unanswered = HashSet<String>()
 
+    /** Computers whose list came once, or did not come in time over a connection that held. Guarded by [unanswered]. */
+    private val heard = HashSet<String>()
+
     /** A held request goes out, and a hub change asks again, one after the other. So the last request knows the current hub. */
     private val sending = Any()
 
@@ -133,14 +136,14 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
     fun limitRosterWait(environmentId: String, socketId: String, isSent: Boolean) {
         fun giveUp() {
             rt.frames.botRoster.fail(environmentId, socketId)
-            if (socketOf(environmentId) == socketId) noteAnswer(environmentId)
+            if (socketOf(environmentId) == socketId) noteAnswer(environmentId, isHeard = true)
         }
         if (!isSent) giveUp() else rt.scope.launch { delay(ROSTER_WAIT_MS); giveUp() }
     }
 
     /** The answer of this computer is on the screen. The rest of its list follows in the background. */
     fun noteShown(environmentId: String) {
-        noteAnswer(environmentId)
+        noteAnswer(environmentId, isHeard = true)
         if (sendsOnlyActive(environmentId)) rt.threadFill.start(environmentId)
     }
 
@@ -172,13 +175,20 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
         return true
     }
 
-    /** The whole list of this computer is on the screen, or nobody waits for it any more. */
-    fun noteAnswer(environmentId: String) = publishUnanswered { remove(environmentId) }
+    /** Nobody waits for the list of this computer any more. [isHeard]: because it is on the screen. */
+    private fun noteAnswer(environmentId: String, isHeard: Boolean = false) = publishUnanswered {
+        val isNew = isHeard && heard.add(environmentId)
+        remove(environmentId) || isNew
+    }
 
-    private fun publishUnanswered(change: HashSet<String>.() -> Boolean): Unit = synchronized(unanswered) {
-        if (!unanswered.change()) return
-        val waits = unanswered.isNotEmpty()
-        rt.workspaceFlow.update { if (it.awaitsThreads == waits) it else it.copy(awaitsThreads = waits) }
+    private fun publishUnanswered(change: HashSet<String>.() -> Boolean) {
+        val hosts = rt.allHostsProvider().map { it.environmentId }
+        synchronized(unanswered) {
+            if (!unanswered.change()) return
+            val waits = unanswered.isNotEmpty()
+            val answers = hosts.associateWith { it in heard }
+            rt.workspaceFlow.update { if (it.awaitsThreads == waits && it.hostAnswers == answers) it else it.copy(awaitsThreads = waits, hostAnswers = answers) }
+        }
     }
 
     fun endOpenRequest(environmentId: String) {
@@ -287,6 +297,7 @@ internal class LiveCardsFirstRequest(private val rt: LiveGoatCoreClientRuntime, 
         hellos.remove(environmentId)
         asked.remove(environmentId)
         endConnection(environmentId)
+        synchronized(unanswered) { heard.remove(environmentId) }
         rt.threadFill.forget(environmentId)
         synchronized(answers) { answers.remove(environmentId) }
     }

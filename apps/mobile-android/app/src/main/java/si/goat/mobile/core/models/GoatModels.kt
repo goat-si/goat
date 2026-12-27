@@ -228,4 +228,6 @@ data class WorkspaceSnapshot(
     val isLoading: Boolean = false,
     /** A connected computer has not sent its thread list yet, so an empty [threads] says nothing. */
     val awaitsThreads: Boolean = false,
+    /** The paired computers, and whether each one has sent its thread list since the app started. */
+    val hostAnswers: Map<String, Boolean> = emptyMap(),
 )

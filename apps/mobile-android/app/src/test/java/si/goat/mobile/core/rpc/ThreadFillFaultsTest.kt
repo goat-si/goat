@@ -284,6 +284,85 @@ class ThreadFillFaultsTest {
         }
     }
 
+    /** What the shared core's own store shows at a start, before a computer has answered. It holds only a part, and rows a reset can clear. */
+    private fun ZeroIdleHost.paintFromCore(count: Int) {
+        repeat(count) {
+            computer.bridge.shellCards += si.goat.mobile.core.ffi.NativeShellCardRecord(ENV, "t$it", "t$it", "", "", "idle", owned = true, unreadCount = 0, sortTsMs = 1_000L + it)
+        }
+        runtime.paintHotShellFromCache()
+    }
+
+    @Test
+    fun rowsOfTheCoreStoreDoNotTakeThePlaceOfTheSavedList() = runTest(UnconfinedTestDispatcher()) {
+        for (isOffline in listOf(false, true)) {
+            fun ZeroIdleHost.seed() { repeat(30) { thread("t$it") }; thread("busy") { put("status", "running") } }
+            val before = host { seed() }
+            before.answer()
+            val saved = MutableStateFlow<WorkspaceSnapshot?>(before.computer.client.workspace.value)
+            before.disconnect()
+            val host = host { seed() }
+            host.isSilent = true
+            val app = shown(host, saved)
+            if (isOffline) host.disconnect()
+            val states = watch(app)
+            host.paintFromCore(10)
+            assertEquals("offline=$isOffline", 31, app.workspace.value.threads.size)
+            if (isOffline) host.reconnect()
+            host.answer()
+            assertEquals("offline=$isOffline, only the active thread has come", 31, app.workspace.value.threads.size)
+            host.disconnect()
+            assertEquals("offline=$isOffline, and the connection is lost", 31, app.workspace.value.threads.size)
+            assertTrue("offline=$isOffline $states", states.all { it == 31 })
+        }
+    }
+
+    private fun TestScope.watch(app: HotShellOverlayGoatCoreClient) = ArrayList<Int>().also { sizes ->
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { app.workspace.collect { sizes += it.threads.size } }
+    }
+
+    /** The computer it is linked to answers first, and names the machine only later, with a reset. */
+    @Test
+    fun savedThreadsOfALinkedMachineStayUntilItJoins() = runTest(UnconfinedTestDispatcher()) {
+        fun ZeroIdleHost.seed() { thread("here"); repeat(5) { thread("t$it", node = MACMINI) } }
+        val before = host { seed() }
+        before.answer()
+        val saved = MutableStateFlow<WorkspaceSnapshot?>(before.computer.client.workspace.value)
+        before.disconnect()
+        val host = host { seed() }
+        val late = host.cards.remove(MACMINI)!!
+        val app = shown(host, saved)
+        val sizes = watch(app)
+        host.answer()
+        advanceTimeBy(10_000)
+        assertEquals("the machine has not joined", 6, app.workspace.value.threads.size)
+        late.remove("t4")
+        host.cards[MACMINI] = late
+        host.computer.holdFrames()
+        host.startOver(MACMINI)
+        assertEquals(all(4) + "here", app.workspace.value.threads.map { it.title }.toSet())
+        assertTrue("$sizes", sizes.all { it >= 5 })
+    }
+
+    /** Two paired computers, one of them switched off. The other one answers for itself only. */
+    @Test
+    fun savedThreadsOfAComputerThatIsAwayStayWhenAnotherOneAnswers() = runTest(UnconfinedTestDispatcher()) {
+        for (sendsWholeList in listOf(true, false)) {
+            fun ZeroIdleHost.seed() { thread("here"); thread("deleted") }
+            val before = ZeroIdleHost(this, isMacminiPaired = true, sendsWholeList).apply { seed(); thread("away", node = MACMINI); thread("linked", node = "third") }
+            before.answer()
+            val whole = before.computer.client.workspace.value
+            assertEquals(setOf("here", "deleted", "away", "linked"), whole.threads.map { it.title }.toSet())
+            before.disconnect()
+            val host = ZeroIdleHost(this, isMacminiPaired = true, sendsWholeList).apply { seed(); cards.getValue(null) -= "deleted"; cards -= MACMINI }
+            val app = shown(host, MutableStateFlow<WorkspaceSnapshot?>(whole))
+            host.answer()
+            advanceTimeBy(10_000)
+            assertEquals("whole=$sendsWholeList", setOf("here", "away", "linked"), app.workspace.value.threads.map { it.title }.toSet())
+            host.disconnect()
+            assertEquals("whole=$sendsWholeList, offline", setOf("here", "away", "linked"), app.workspace.value.threads.map { it.title }.toSet())
+        }
+    }
+
     /** The app goes to the background after the saved list was read and before it is on the screen. */
     @Test
     fun theSavedListIsWholeInTheMomentItWasRead() = runTest(UnconfinedTestDispatcher()) {
