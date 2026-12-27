@@ -48,7 +48,15 @@ level in its own toolbar. A click on the level goes back to 100%.
   inside a web page all moved only the tab. Composer, sidebar and chat text moved only the window. Before and after a window zoom a page at
   125% stayed at 125%.
 - `apps/web/e2e/artifact-tab-zoom.spec.ts`: every kind grows in real layout, and the frame keeps its place.
-- Final counts are in the PR.
+- Web unit suite: 13,168 of 13,183 passed, 3 skipped, 12 failed. One was this branch's own (the export list in
+  `apps/web/src/narrowEntries.test.ts`, updated since). Eleven are `AccountMeshJoinPanel.recovery.test.tsx`, where the first test ran into
+  its 5 s limit on a loaded machine. The file passes alone.
+- Web browser tests for artifacts, the browser tab and the right panel: 120 passed. Desktop suite: 2,866 passed, 11 skipped, 3 failed. The three
+  (`apps/desktop/src/runtime/compileCache.test.ts`) fail the same way on the baseline.
+- Typecheck (web and desktop), frontend layers, i18n (9 languages, 0 missing), React Compiler bailouts (0), surface parity, web flat check,
+  discipline (0) and the entry bundle budget pass. The only ratchet over its ceiling is `host-core-src-lines`, unchanged from the baseline.
+- Independent review (`gpt-6.1-terra`, xhigh): round 1 found one P1 (a zoom reached every visible Browser tab), fixed. Round 2 found 0 P0 and
+  0 P1. Its two P2 findings are fixed too.
 
 NOT RUN: macOS and Windows desktop runs. NOT RUN: Rust checks (no Rust file changed).
 
