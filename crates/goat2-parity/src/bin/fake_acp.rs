@@ -114,8 +114,12 @@ fn serves_acp(args: &[String]) -> bool {
             ["agent", "--always-approve", "stdio"]
                 | ["--permission-mode", "auto" | "default", "agent", "stdio"]
         ),
-        // Cursor: `cursor-agent --disable-auto-update acp` (goat2-engine-cursor flavor.rs:53).
-        Ok("cursor") => words == ["--disable-auto-update", "acp"],
+        // Cursor: `cursor-agent --disable-auto-update [--trust] acp`, with `--trust` only under Full
+        // Access (goat2-engine-cursor args.rs `acp_args`).
+        Ok("cursor") => matches!(
+            words.as_slice(),
+            ["--disable-auto-update", "acp"] | ["--disable-auto-update", "--trust", "acp"]
+        ),
         _ => words == ["acp"],
     }
 }
