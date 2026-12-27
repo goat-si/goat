@@ -314,6 +314,39 @@ impl MemoryService {
         .ok()
     }
 
+    /// The fence a settings change holds until it is stored, or why the change is refused.
+    ///
+    /// P0-01.8 (v1 #3973): turning memory off waits (bounded) for provider writes that carry
+    /// memory to finish and holds new ones until the change is stored and the memory policy
+    /// generation moved, so none gathered before it is written after it. A write admitted before
+    /// that does not finish in time refuses the change: going on unfenced could let it deliver
+    /// memory after memory was reported off.
+    pub async fn settings_change_fence(
+        &self,
+        memory_enabled: Option<bool>,
+        require_l1_approval: Option<bool>,
+    ) -> Result<Option<tokio::sync::OwnedRwLockWriteGuard<()>>, String> {
+        if memory_enabled == Some(false) {
+            let fence = self.send_fence_pause().await.ok_or(
+                "Memory was not turned off: a provider write that carries memory is still in progress. Try again.",
+            )?;
+            // Every frozen session block built so far is revoked durably before the setting is
+            // stored (never reused for a resumed session, also after a restart); when that cannot
+            // be recorded the change is refused.
+            self.revoke_frozen_memory()
+                .map_err(|why| format!("Memory was not turned off: {why}. Try again."))?;
+            return Ok(Some(fence));
+        }
+        if require_l1_approval == Some(true) && !self.dream_require_l1_approval() {
+            // An automatic L1 write holds the fence shared: it ends before approval is on.
+            let fence = self.send_fence_pause().await.ok_or(
+                "Approval was not turned on: a memory write is still in progress. Try again.",
+            )?;
+            return Ok(Some(fence));
+        }
+        Ok(None)
+    }
+
     /// Returns the launch ceiling for `thread_id` (explicit if captured, else `KindDefault`).
     pub fn thread_ceiling(&self, thread_id: &ThreadId) -> LaunchMemoryCeiling {
         match self

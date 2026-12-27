@@ -383,10 +383,7 @@ async fn finish_watched_run(
     let notification_suppressed = Some(!notify);
 
     if notify && !already_notified && host.store().card(thread_id).is_some() {
-        let reply = visible
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
+        let reply = visible.as_deref().map(str::trim).filter(|s| !s.is_empty());
         // The run's own answer is a message. Only the lines written here name the task.
         let work = (!succeeded || reply.is_none()).then(|| NotifiedWork {
             kind: NotifiedWorkKind::Schedule,

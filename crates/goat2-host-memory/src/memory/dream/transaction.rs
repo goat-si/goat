@@ -7,6 +7,7 @@ pub(super) mod agentic;
 use agentic::AgenticBatch;
 mod commit;
 mod gate;
+mod prior_pending;
 
 struct DreamRun {
     policy_generation: u64,
