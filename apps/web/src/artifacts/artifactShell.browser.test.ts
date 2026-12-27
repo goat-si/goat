@@ -44,34 +44,31 @@ describe("hosted artifact frame (ART-UX)", () => {
     ours.dataset.shown = "true";
     const seen: string[] = [];
     const html = "<!doctype html><html><body><button id=b>b</button><script>document.addEventListener('keydown',function(e){if(e.key==='-')e.preventDefault();});" +
-      "addEventListener('message',function(e){if(e.data==='forge')parent.postMessage({type:'goat.artifact.zoom',direction:'in'},'*');if(e.data==='junk')parent.postMessage({type:'goat.artifact.zoom',direction:'max'},'*');});" +
+      "addEventListener('message',function(e){if(e.data==='forge')parent.postMessage({type:'goat.artifact.zoom',direction:'in'},'*');if(e.data==='junk')parent.postMessage({type:'goat.artifact.zoom',direction:'max'},'*');parent.postMessage({marker:'ack',data:1},'*');});" +
       "parent.postMessage({marker:'up',data:1},'*');</script></body></html>";
     const up = marker("up");
     const detachDocument = attachHostedDocument(ours, Promise.resolve(html), () => undefined, (direction) => seen.push(direction));
     document.body.append(ours);
     await up;
-    const settle = () => new Promise((r) => setTimeout(r, 150));
-    await settle();
+    // Messages of one frame arrive in order: once it has answered, all it sent before was heard.
+    const send = async (message: string) => { const ack = marker("ack"); ours.contentWindow?.postMessage(message, "*"); await ack; };
     ours.focus();
     expect(document.activeElement).toBe(ours);
     const mod = /mac/i.test(navigator.platform) ? "Meta" : "Control";
     for (const key of ["=", "0", "-", "b"]) await userEvent.keyboard("{" + mod + ">}" + key + "{/" + mod + "}");
     await userEvent.keyboard("=");
-    await settle();
+    await send("ping");
     expect(seen).toEqual(["in", "reset"]);
     // A page can send the message itself: junk is dropped, and it counts only while the shown frame holds the focus.
-    ours.contentWindow?.postMessage("junk", "*");
-    await settle();
+    await send("junk");
     const elsewhere = document.createElement("input");
     document.body.append(elsewhere);
     elsewhere.focus();
-    ours.contentWindow?.postMessage("forge", "*");
-    await settle();
+    await send("forge");
     elsewhere.remove();
     ours.focus();
     ours.dataset.shown = "false";
-    ours.contentWindow?.postMessage("forge", "*");
-    await settle();
+    await send("forge");
     expect(seen).toEqual(["in", "reset"]);
     detachDocument();
   });
