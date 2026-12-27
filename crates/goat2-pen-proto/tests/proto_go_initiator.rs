@@ -1,26 +1,23 @@
-//! T4 for lane P1-A: Go's own initiator (\`pen/conformance-vectors/host/cmd/initiator\`, which runs
-//! \`session.InitiateHandshake\` and \`Confirm\` from \`pen/internal/session\`) against the Rust responder
-//! (\`goat2_pen_proto::responder\`) for every kind (0x01 session, 0x03 join and service-pair, 0x04 account and
-//! account-phone), the PQ policies on both sides (prefer, require, off), rekey on, off and across the 65536 boundary, and
-//! the refusals (explained \`unlisted\` and \`unregistered\`, plain 4401, 4429, a wrong join PSK, a bad PSK, PQ mismatch both
-//! ways), plus the known payload difference of blueprint X-1.
+//! T4 for lane P1-A: Go's own initiator against the Rust responder (`goat2_pen_proto::responder`) for every kind (0x01
+//! session, 0x03 join and service-pair, 0x04 account and account-phone), the PQ policies on both sides (prefer, require,
+//! off), rekey on, off and across the 65536 boundary, and the refusals (explained `unlisted` and `unregistered`, plain
+//! 4401, 4429, a wrong join PSK, a bad PSK, PQ mismatch both ways), plus the known payload difference of blueprint X-1.
 //!
-//! The first commit's `PEN_GO_RECORD=1` mode ran the original Go child with fixed responder randomness and wrote
-//! `go_recorded/proto_go_initiator.json`. Normal tests replay that data; no Go process is started.
+//! `go_recorded/proto_go_initiator.json` holds real sessions with Go's initiator (`pen/conformance-vectors/host/cmd/initiator`
+//! on `session.InitiateHandshake` and `Confirm`, built at goat2 2b747c0bf5): each case, Go's fresh Noise key, every frame both
+//! ways and what Go reported at the end. The responder ran with the fixed ephemeral key and ML-KEM seed below, so the replay
+//! hands it Go's frames and requires, byte for byte, the frames Go accepted then.
+//!
+//! The two sessions of 66,000 records keep their handshake and one SHA-256 per direction. Go's `ping <i>` records are
+//! made again with the session's receive key, and the digest proves that they are the bytes Go sent.
 
-use std::cell::Cell;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::collections::VecDeque;
 
-use goat2_pen_proto::identity::{PenIdentity, decode_key_32};
+use goat2_pen_proto::identity::PenIdentity;
 use goat2_pen_proto::noise::{
-    KIND_ACCOUNT, KIND_JOIN, KIND_SESSION, LEGACY_REKEY_INTERVAL, NEGOTIATED_REKEY_INTERVAL,
-    PqMode, SessionPayload, encode_payload_with_offer, invite_id, join_psk, service_invite_id,
-    service_psk,
+    CipherState, KIND_ACCOUNT, KIND_JOIN, KIND_SESSION, LEGACY_REKEY_INTERVAL,
+    NEGOTIATED_REKEY_INTERVAL, PqMode, SessionPayload, encode_payload_with_offer, invite_id,
+    join_psk, service_invite_id, service_psk,
 };
 use goat2_pen_proto::responder::route::{Facts, MemberStream, Route, route};
 use goat2_pen_proto::responder::{Admit, Confirm, Message1, ResponderPolicy, read_message1};
@@ -28,60 +25,39 @@ use goat2_pen_proto::wire::{ChannelTag, close_code};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-/// How long a child may take to print its ready line (it is already built).
-const READY_WAIT: Duration = Duration::from_secs(60);
-/// One case's bound once the child is ready; the 66,000-record cases take a few seconds.
-const CASE_DEADLINE: Duration = Duration::from_secs(120);
-const CLOSE_MARK: u32 = 0xFFFF_FFFF;
+/// The responder's ephemeral private key and ML-KEM-768 seed while Go was recorded.
+const EPHEMERAL: [u8; 32] = [0x33; 32];
+const MLKEM_SEED: [u8; 64] = [0x44; 64];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Frame {
     Data(Vec<u8>),
     Close(u16),
-    Eof,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind", content = "value")]
-enum RecordedFrame {
-    Data(String),
-    Close(u16),
-}
-
-impl RecordedFrame {
-    fn from_frame(frame: &Frame) -> Option<Self> {
-        match frame {
-            Frame::Data(b) => Some(Self::Data(hex(b))),
-            Frame::Close(code) => Some(Self::Close(*code)),
-            Frame::Eof => None,
+impl Frame {
+    /// A recorded frame: the hex of its bytes, or `close <code>`.
+    fn recorded(v: &Value) -> Self {
+        let s = v.as_str().expect("a frame");
+        match s.strip_prefix("close ") {
+            Some(code) => Self::Close(code.parse().expect("a close code")),
+            None => Self::Data(unhex(s)),
         }
     }
 
-    fn frame(&self) -> Frame {
+    /// Adds the frame as it stood on the initiator's pipe.
+    fn hash_into(&self, h: &mut Sha256) {
         match self {
-            Self::Data(hex) => Frame::Data(unhex(hex)),
-            Self::Close(code) => Frame::Close(*code),
+            Self::Data(b) => {
+                h.update(u32::try_from(b.len()).unwrap().to_be_bytes());
+                h.update(b);
+            }
+            Self::Close(code) => {
+                h.update([0xff; 4]);
+                h.update(code.to_be_bytes());
+            }
         }
     }
-}
-
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-struct CaseRecording {
-    case: Value,
-    responder_pq: String,
-    go_noise_pub: String,
-    responder_ephemeral: String,
-    mlkem_seed: Option<String>,
-    compact_records: Option<usize>,
-    go_to_rust: Vec<RecordedFrame>,
-    go_suffix: Option<RecordedFrame>,
-    rust_to_go: Vec<RecordedFrame>,
-    go_samples: Vec<RecordedFrame>,
-    rust_samples: Vec<RecordedFrame>,
-    go_sha256: String,
-    rust_sha256: String,
-    go_receive_key: Option<String>,
-    result: Value,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -96,439 +72,98 @@ fn unhex(s: &str) -> Vec<u8> {
         .collect()
 }
 
-fn recording_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/go_recorded/proto_go_initiator.json")
+/// The `ping <i>` records of a long session.
+struct Pings {
+    cipher: Option<CipherState>,
+    next: usize,
+    count: usize,
+    close: Option<Frame>,
 }
 
-fn recording_mode() -> bool {
-    std::env::var_os("PEN_GO_RECORD").is_some()
-}
-
-fn compact_record(records: usize) -> bool {
-    records >= 66_000
-}
-
-fn frame_bytes(frame: &Frame) -> Vec<u8> {
-    match frame {
-        Frame::Data(b) => {
-            let mut out = (b.len() as u32).to_be_bytes().to_vec();
-            out.extend_from_slice(b);
-            out
-        }
-        Frame::Close(code) => {
-            let mut out = 0xFFFF_FFFFu32.to_be_bytes().to_vec();
-            out.extend_from_slice(&code.to_be_bytes());
-            out
-        }
-        Frame::Eof => Vec::new(),
-    }
-}
-
-fn digest(frames: &[Frame]) -> String {
-    let mut h = Sha256::new();
-    for frame in frames {
-        h.update(frame_bytes(frame));
-    }
-    hex(&h.finalize())
-}
-
-fn frame_samples(frames: &[Frame], compact: bool) -> Vec<RecordedFrame> {
-    if compact {
-        frames
-            .iter()
-            .take(3)
-            .chain(frames.iter().skip(frames.len().saturating_sub(3)))
-            .filter_map(RecordedFrame::from_frame)
-            .collect()
-    } else {
-        frames
-            .iter()
-            .filter_map(RecordedFrame::from_frame)
-            .collect()
-    }
-}
-
-/// Recording-only: build the frozen Go initiator fixture from this checkout.
-fn initiator_bin() -> PathBuf {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("p1a-go-initiator");
-        let mut build = Command::new("go");
-        build
-            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pen"))
-            .args([
-                "build",
-                "-o",
-                out.to_str().expect("utf8 path"),
-                "./conformance-vectors/host/cmd/initiator",
-            ]);
-        let status = build
-            .status()
-            .expect("invoke Go build for the initiator fixture");
-        assert!(status.success(), "Go initiator fixture build failed");
-        out
-    })
-    .clone()
-}
-
-/// Kills and reaps the child on every exit path, a panic included, unless it already exited and was reaped.
-struct ChildGuard(Arc<Mutex<Child>>);
-
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        let mut child = match self.0.lock() {
-            Ok(c) => c,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if !matches!(child.try_wait(), Ok(Some(_))) {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
+/// Go's end of one recorded session.
 struct Peer {
-    child: ChildGuard,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-    stderr: Receiver<String>,
     noise_pub: [u8; 32],
-    done: mpsc::Sender<()>,
-    go_to_rust: Vec<Frame>,
-    rust_to_go: Vec<Frame>,
+    from_go: VecDeque<Frame>,
+    to_go: VecDeque<Frame>,
+    pings: Option<Pings>,
+    from_go_sha256: Sha256,
+    to_go_sha256: Sha256,
 }
 
 impl Peer {
-    fn spawn(case: &Value) -> Self {
-        let mut cmd = Command::new(initiator_bin());
-        cmd.arg("-case")
-            .arg(case.to_string())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
-        let mut child = cmd.spawn().expect("spawn the Go initiator");
-        let stdin = child.stdin.take().expect("stdin");
-        let stdout = BufReader::new(child.stdout.take().expect("stdout"));
-        let stderr = child.stderr.take().expect("stderr");
-        // From here on the guard kills and reaps the child, also when the ready wait below fails.
-        let child = ChildGuard(Arc::new(Mutex::new(child)));
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                if tx.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        // The child proves it started before any deadline is armed.
-        let ready = rx
-            .recv_timeout(READY_WAIT)
-            .expect("the initiator's ready line");
-        let key = ready
-            .strip_prefix("initiator-ready ")
-            .unwrap_or_else(|| panic!("ready line: {ready}"));
-        let noise_pub = decode_key_32(key).expect("initiator key");
-        let (done, done_rx) = mpsc::channel::<()>();
-        let watched = Arc::clone(&child.0);
-        std::thread::spawn(move || {
-            if done_rx.recv_timeout(CASE_DEADLINE) == Err(mpsc::RecvTimeoutError::Timeout) {
-                let _ = watched.lock().map(|mut c| c.kill());
-            }
-        });
+    fn new(session: &Value) -> Self {
+        let frames = |name: &str| {
+            let all = session[name].as_array().expect("frames");
+            all.iter().map(Frame::recorded).collect()
+        };
+        let records = &session["records"];
         Self {
-            child,
-            stdin,
-            stdout,
-            stderr: rx,
-            noise_pub,
-            done,
-            go_to_rust: Vec::new(),
-            rust_to_go: Vec::new(),
+            noise_pub: unhex(session["goNoisePub"].as_str().unwrap())
+                .try_into()
+                .expect("a key"),
+            from_go: frames("fromGo"),
+            to_go: frames("toGo"),
+            pings: records["count"].as_u64().map(|n| Pings {
+                cipher: None,
+                next: 0,
+                count: usize::try_from(n).unwrap(),
+                close: Some(Frame::recorded(&records["close"])),
+            }),
+            from_go_sha256: Sha256::new(),
+            to_go_sha256: Sha256::new(),
         }
     }
 
-    fn read(&mut self) -> Frame {
-        let mut head = [0u8; 4];
-        if self.stdout.read_exact(&mut head).is_err() {
-            let frame = Frame::Eof;
-            self.go_to_rust.push(frame.clone());
-            return frame;
-        }
-        let n = u32::from_be_bytes(head);
-        if n == CLOSE_MARK {
-            let mut code = [0u8; 2];
-            let frame = match self.stdout.read_exact(&mut code) {
-                Ok(()) => Frame::Close(u16::from_be_bytes(code)),
-                Err(_) => Frame::Eof,
-            };
-            self.go_to_rust.push(frame.clone());
-            return frame;
-        }
-        let mut body = vec![0u8; n as usize];
-        let frame = match self.stdout.read_exact(&mut body) {
-            Ok(()) => Frame::Data(body),
-            Err(_) => Frame::Eof,
-        };
-        self.go_to_rust.push(frame.clone());
-        frame
-    }
-
-    fn send(&mut self, bytes: &[u8]) {
-        self.rust_to_go.push(Frame::Data(bytes.to_vec()));
-        let mut out = Vec::with_capacity(4 + bytes.len());
-        out.extend_from_slice(&u32::try_from(bytes.len()).unwrap().to_be_bytes());
-        out.extend_from_slice(bytes);
-        let _ = self.stdin.write_all(&out).and_then(|()| self.stdin.flush());
-    }
-
-    fn close(&mut self, code: u16) {
-        self.rust_to_go.push(Frame::Close(code));
-        let mut out = CLOSE_MARK.to_be_bytes().to_vec();
-        out.extend_from_slice(&code.to_be_bytes());
-        let _ = self.stdin.write_all(&out).and_then(|()| self.stdin.flush());
-    }
-
-    /// The child's result line, then its exit.
-    fn finish(self) -> (Value, Vec<Frame>, Vec<Frame>) {
-        let Self {
-            child,
-            stdin,
-            stderr,
-            done,
-            go_to_rust,
-            rust_to_go,
-            ..
-        } = self;
-        drop(stdin);
-        let line = loop {
-            let line = stderr
-                .recv_timeout(CASE_DEADLINE)
-                .expect("the initiator's result line");
-            if let Some(json) = line.strip_prefix("initiator-result ") {
-                break json.to_owned();
+    /// Go's next frame; None at its end.
+    fn read(&mut self) -> Option<Frame> {
+        let frame = match (self.from_go.pop_front(), &mut self.pings) {
+            (Some(f), _) => f,
+            (None, None) => return None,
+            (None, Some(p)) if p.next < p.count => {
+                let cipher = p.cipher.as_mut().expect("the session is open");
+                let ping = format!("ping {}", p.next);
+                p.next += 1;
+                Frame::Data(cipher.encrypt_record(ping.as_bytes()).unwrap())
             }
+            (None, Some(p)) => p.close.take()?,
         };
-        // The child closes stderr when it exits: wait for that without holding the child, so the watchdog can still
-        // kill a child that hangs, then reap it.
-        while stderr.recv_timeout(CASE_DEADLINE).is_ok() {}
-        let status = child
-            .0
-            .lock()
-            .expect("child")
-            .wait()
-            .expect("wait for the initiator");
-        let _ = done.send(());
-        assert!(status.success(), "initiator exit: {status}");
-        (
-            serde_json::from_str(&line).expect("result JSON"),
-            go_to_rust,
-            rust_to_go,
-        )
+        frame.hash_into(&mut self.from_go_sha256);
+        Some(frame)
     }
-}
 
-trait PeerIo {
-    fn read(&mut self) -> Frame;
-    fn send(&mut self, bytes: &[u8]);
-    fn close(&mut self, code: u16);
-    fn noise_pub(&self) -> [u8; 32];
-    fn configure_application(&mut self, key: [u8; 32], nonce: u64, interval: u64, records: usize);
-    fn finish_replay(&mut self);
-}
-
-impl PeerIo for Peer {
-    fn read(&mut self) -> Frame {
-        Self::read(self)
+    fn sent(&mut self, frame: Frame) {
+        frame.hash_into(&mut self.to_go_sha256);
+        match self.to_go.pop_front() {
+            Some(accepted) => assert_eq!(frame, accepted, "the frame Go accepted"),
+            None => assert!(self.pings.is_some(), "more than Go was sent: {frame:?}"),
+        }
     }
 
     fn send(&mut self, bytes: &[u8]) {
-        Self::send(self, bytes)
+        self.sent(Frame::Data(bytes.to_vec()));
     }
 
     fn close(&mut self, code: u16) {
-        Self::close(self, code)
+        self.sent(Frame::Close(code));
     }
 
-    fn noise_pub(&self) -> [u8; 32] {
-        self.noise_pub
-    }
-
-    fn configure_application(
-        &mut self,
-        _key: [u8; 32],
-        _nonce: u64,
-        _interval: u64,
-        _records: usize,
-    ) {
-    }
-
-    fn finish_replay(&mut self) {}
-}
-
-struct ReplayPeer {
-    recording: CaseRecording,
-    noise_pub: [u8; 32],
-    read_at: usize,
-    rust_at: usize,
-    app: Option<goat2_pen_proto::noise::CipherState>,
-    app_at: usize,
-    app_records: usize,
-    go_frames: Vec<Frame>,
-    rust_frames: Vec<Frame>,
-}
-
-impl ReplayPeer {
-    fn new(recording: CaseRecording) -> Self {
-        let mut noise_pub = [0u8; 32];
-        noise_pub.copy_from_slice(&unhex(&recording.go_noise_pub));
-        Self {
-            recording,
-            noise_pub,
-            read_at: 0,
-            rust_at: 0,
-            app: None,
-            app_at: 0,
-            app_records: 0,
-            go_frames: Vec::new(),
-            rust_frames: Vec::new(),
+    /// The session is open: a long one makes Go's records with `key`, whose next nonce is `nonce`.
+    fn opened(&mut self, key: &[u8; 32], nonce: u64, rekey_interval: u64) {
+        if let Some(p) = &mut self.pings {
+            p.cipher = Some(CipherState::new(*key, nonce, rekey_interval));
         }
     }
 
-    fn expected_rust_prefix(&self) -> Vec<Frame> {
-        self.recording
-            .rust_to_go
-            .iter()
-            .map(RecordedFrame::frame)
-            .collect()
-    }
-}
-
-impl PeerIo for ReplayPeer {
-    fn read(&mut self) -> Frame {
-        let frame = if self.recording.compact_records.is_some()
-            && self.read_at >= self.recording.go_to_rust.len()
-            && self.app_at < self.app_records
-        {
-            let app = self.app.as_mut().expect("replay receive key");
-            let frame = app
-                .encrypt_record(format!("ping {}", self.app_at).as_bytes())
-                .expect("regenerate Go application record");
-            self.app_at += 1;
-            Frame::Data(frame)
-        } else if self.read_at < self.recording.go_to_rust.len() {
-            let frame = self.recording.go_to_rust[self.read_at].frame();
-            self.read_at += 1;
-            frame
-        } else if self.recording.compact_records.is_some() && self.app_at < self.app_records {
-            let app = self.app.as_mut().expect("replay receive key");
-            let frame = app
-                .encrypt_record(format!("ping {}", self.app_at).as_bytes())
-                .expect("regenerate Go application record");
-            self.app_at += 1;
-            Frame::Data(frame)
-        } else if let Some(suffix) = self.recording.go_suffix.as_ref() {
-            assert_eq!(
-                self.read_at,
-                self.recording.go_to_rust.len(),
-                "replay close order"
-            );
-            self.read_at += 1;
-            suffix.frame()
-        } else {
-            Frame::Eof
-        };
-        if !matches!(frame, Frame::Eof) {
-            self.go_frames.push(frame.clone());
+    /// Both ends sent everything that was recorded, and a long session's records are the recorded bytes.
+    fn finish(self, session: &Value) {
+        assert_eq!(self.from_go, [], "Go sent more");
+        assert_eq!(self.to_go, [], "Go was sent more");
+        if self.pings.is_some() {
+            let r = &session["records"];
+            let (from, to) = (self.from_go_sha256.finalize(), self.to_go_sha256.finalize());
+            assert_eq!(json!(hex(&from)), r["fromGoSha256"], "Go's records");
+            assert_eq!(json!(hex(&to)), r["toGoSha256"], "the records Go accepted");
         }
-        frame
-    }
-
-    fn send(&mut self, bytes: &[u8]) {
-        let frame = Frame::Data(bytes.to_vec());
-        if self.recording.compact_records.is_none() {
-            let expected = self
-                .recording
-                .rust_to_go
-                .get(self.rust_at)
-                .expect("Rust sent an extra replay frame")
-                .frame();
-            assert_eq!(
-                frame, expected,
-                "Rust frame differs from recorded Go session"
-            );
-        } else if self.rust_at < self.expected_rust_prefix().len() {
-            assert_eq!(
-                frame,
-                self.expected_rust_prefix()[self.rust_at],
-                "Rust handshake frame differs"
-            );
-        }
-        self.rust_at += 1;
-        self.rust_frames.push(frame);
-    }
-
-    fn close(&mut self, code: u16) {
-        let frame = Frame::Close(code);
-        if self.recording.compact_records.is_none() {
-            let expected = self
-                .recording
-                .rust_to_go
-                .get(self.rust_at)
-                .expect("Rust closed with an extra replay frame")
-                .frame();
-            assert_eq!(
-                frame, expected,
-                "Rust close differs from recorded Go session"
-            );
-        }
-        self.rust_at += 1;
-        self.rust_frames.push(frame);
-    }
-
-    fn noise_pub(&self) -> [u8; 32] {
-        self.noise_pub
-    }
-
-    fn configure_application(&mut self, key: [u8; 32], nonce: u64, interval: u64, records: usize) {
-        if self.recording.compact_records.is_some() {
-            let key = self
-                .recording
-                .go_receive_key
-                .as_deref()
-                .map(unhex)
-                .map(|key| {
-                    let mut out = [0u8; 32];
-                    out.copy_from_slice(&key);
-                    out
-                })
-                .unwrap_or(key);
-            self.app = Some(goat2_pen_proto::noise::CipherState::new(
-                key, nonce, interval,
-            ));
-            self.app_records = records;
-        }
-    }
-
-    fn finish_replay(&mut self) {
-        let want_go = self.recording.go_sha256.clone();
-        let want_rust = self.recording.rust_sha256.clone();
-        assert_eq!(digest(&self.go_frames), want_go, "Go transcript digest");
-        assert_eq!(
-            digest(&self.rust_frames),
-            want_rust,
-            "Rust transcript digest"
-        );
-        assert_eq!(
-            frame_samples(&self.go_frames, self.recording.compact_records.is_some()),
-            self.recording.go_samples,
-            "Go transcript samples"
-        );
-        assert_eq!(
-            frame_samples(&self.rust_frames, self.recording.compact_records.is_some()),
-            self.recording.rust_samples,
-            "Rust transcript samples"
-        );
     }
 }
 
@@ -547,19 +182,17 @@ struct Seen {
     handshake_hash: String,
     echoed: usize,
     remote_matches: bool,
-    go_receive_key: Option<String>,
 }
 
 /// Run the Rust responder for one case. \`decide\` sees message 1 as read.
-fn respond<P: PeerIo>(
-    peer: &mut P,
+fn respond(
+    peer: &mut Peer,
     node: &PenIdentity,
     pq: PqMode,
-    records: usize,
     decide: impl FnOnce(&Message1) -> Admit,
 ) -> Seen {
     let mut seen = Seen::default();
-    let Frame::Data(msg1) = peer.read() else {
+    let Some(Frame::Data(msg1)) = peer.read() else {
         panic!("no message 1")
     };
     let policy = ResponderPolicy {
@@ -575,10 +208,10 @@ fn respond<P: PeerIo>(
             return seen;
         }
     };
-    seen.remote_matches = *m1.remote_static() == peer.noise_pub();
+    seen.remote_matches = *m1.remote_static() == peer.noise_pub;
     let decision = decide(&m1);
-    let seed = m1.offered_pq().then_some([0x44; 64]);
-    let answer = match m1.answer_with(node, decision, [0x33; 32], seed) {
+    let seed = m1.offered_pq().then_some(MLKEM_SEED);
+    let answer = match m1.answer_with(node, decision, EPHEMERAL, seed) {
         Ok(a) => a,
         Err(close) => {
             if let Some(m2) = &close.message2 {
@@ -594,7 +227,7 @@ fn respond<P: PeerIo>(
     let mut confirming = answer.confirming;
     let mut est = loop {
         match peer.read() {
-            Frame::Data(rec) => match confirming.on_record(&rec) {
+            Some(Frame::Data(rec)) => match confirming.on_record(&rec) {
                 Confirm::More(c) => confirming = *c,
                 Confirm::Established(e) => break e,
                 Confirm::Close(c) => {
@@ -603,11 +236,11 @@ fn respond<P: PeerIo>(
                     return seen;
                 }
             },
-            Frame::Close(code) => {
+            Some(Frame::Close(code)) => {
                 seen.peer_closed = Some(code);
                 return seen;
             }
-            Frame::Eof => return seen,
+            None => return seen,
         }
     };
     seen.hybrid = est.session.hybrid;
@@ -620,16 +253,14 @@ fn respond<P: PeerIo>(
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    seen.go_receive_key = Some(hex(est.session.recv.key_bytes()));
-    peer.configure_application(
-        *est.session.recv.key_bytes(),
+    peer.opened(
+        est.session.recv.key_bytes(),
         est.session.recv.nonce(),
         est.session.rekey_interval,
-        records,
     );
     loop {
         match peer.read() {
-            Frame::Data(ct) => {
+            Some(Frame::Data(ct)) => {
                 let pt = est.session.recv.decrypt_record(&ct).unwrap_or_else(|e| {
                     panic!("decrypt the initiator's record {}: {e:?}", seen.echoed)
                 });
@@ -643,11 +274,11 @@ fn respond<P: PeerIo>(
                 peer.send(&reply);
                 seen.echoed += 1;
             }
-            Frame::Close(code) => {
+            Some(Frame::Close(code)) => {
                 seen.peer_closed = Some(code);
                 break;
             }
-            Frame::Eof => break,
+            None => break,
         }
     }
     seen
@@ -655,14 +286,15 @@ fn respond<P: PeerIo>(
 
 struct Node {
     id: PenIdentity,
-    ordinal: Cell<usize>,
+    /// The cases of a test are numbered, so that equal ones stay apart in the recording.
+    cases: std::cell::Cell<usize>,
 }
 
 impl Node {
     fn new() -> Self {
         Self {
             id: PenIdentity::from_seeds([0x11; 32], [0x22; 32]).expect("node"),
-            ordinal: Cell::new(0),
+            cases: std::cell::Cell::new(0),
         }
     }
 
@@ -674,8 +306,7 @@ impl Node {
         psk: Option<&[u8]>,
         records: usize,
     ) -> Value {
-        let ordinal = self.ordinal.get();
-        self.ordinal.set(ordinal + 1);
+        let number = self.cases.replace(self.cases.get() + 1);
         let mut c = json!({
             "nodeId": self.id.node_id(),
             "noisePub": self.id.noise_pub_b64(),
@@ -683,7 +314,7 @@ impl Node {
             "pq": pq,
             "payload": payload,
             "records": records,
-            "recordId": ordinal,
+            "recordId": number,
         });
         if let Some(psk) = psk {
             c["psk"] = json!(psk.iter().map(|b| format!("{b:02x}")).collect::<String>());
@@ -702,121 +333,17 @@ impl Node {
             PqMode::Require => "require",
             PqMode::Off => "off",
         };
-        if recording_mode() {
-            let mut peer = Peer::spawn(&case);
-            let go_noise_pub = peer.noise_pub;
-            let records = case["records"].as_u64().unwrap_or_default() as usize;
-            let seen = respond(&mut peer, &self.id, pq, records, decide);
-            let (result, go_to_rust, rust_to_go) = peer.finish();
-            save_recording(CaseRecording::new(
-                case,
-                pq_name,
-                go_noise_pub,
-                seen.clone(),
-                result.clone(),
-                go_to_rust,
-                rust_to_go,
-                records,
-            ));
-            return (seen, result);
-        }
-
-        let recording = load_recordings()
-            .into_iter()
-            .find(|r| r.case == case && r.responder_pq == pq_name)
-            .unwrap_or_else(|| panic!("no Go recording for {pq_name} case {case}"));
-        let records = case["records"].as_u64().unwrap_or_default() as usize;
-        let mut peer = ReplayPeer::new(recording.clone());
-        let seen = respond(&mut peer, &self.id, pq, records, decide);
-        peer.finish_replay();
-        (seen, recording.result)
+        let all: Vec<Value> =
+            serde_json::from_str(include_str!("go_recorded/proto_go_initiator.json")).unwrap();
+        let session = all
+            .iter()
+            .find(|s| s["case"] == case && s["responderPq"] == pq_name)
+            .unwrap_or_else(|| panic!("no recording of {pq_name} {case}"));
+        let mut peer = Peer::new(session);
+        let seen = respond(&mut peer, &self.id, pq, decide);
+        peer.finish(session);
+        (seen, session["result"].clone())
     }
-}
-
-impl CaseRecording {
-    #[allow(clippy::too_many_arguments)]
-    fn new(
-        case: Value,
-        responder_pq: &str,
-        go_noise_pub: [u8; 32],
-        seen: Seen,
-        result: Value,
-        go_frames: Vec<Frame>,
-        rust_frames: Vec<Frame>,
-        records: usize,
-    ) -> Self {
-        let compact = compact_record(records);
-        let (go_to_rust, go_suffix, rust_to_go) = if compact {
-            let go_prefix = 1 + usize::from(result["hybrid"].as_bool().unwrap_or(false)) + 1;
-            let rust_prefix = 1;
-            (
-                go_frames[..go_prefix]
-                    .iter()
-                    .filter_map(RecordedFrame::from_frame)
-                    .collect(),
-                go_frames.last().and_then(RecordedFrame::from_frame),
-                rust_frames[..rust_prefix]
-                    .iter()
-                    .filter_map(RecordedFrame::from_frame)
-                    .collect(),
-            )
-        } else {
-            (
-                go_frames
-                    .iter()
-                    .filter_map(RecordedFrame::from_frame)
-                    .collect(),
-                None,
-                rust_frames
-                    .iter()
-                    .filter_map(RecordedFrame::from_frame)
-                    .collect(),
-            )
-        };
-        Self {
-            case,
-            responder_pq: responder_pq.to_owned(),
-            go_noise_pub: hex(&go_noise_pub),
-            responder_ephemeral: hex(&[0x33; 32]),
-            mlkem_seed: Some(hex(&[0x44; 64])),
-            compact_records: compact.then_some(records),
-            go_to_rust,
-            go_suffix,
-            rust_to_go,
-            go_samples: frame_samples(&go_frames, compact),
-            rust_samples: frame_samples(&rust_frames, compact),
-            go_sha256: digest(&go_frames),
-            rust_sha256: digest(&rust_frames),
-            go_receive_key: compact.then_some(seen.go_receive_key.unwrap_or_default()),
-            result,
-        }
-    }
-}
-
-fn load_recordings() -> Vec<CaseRecording> {
-    serde_json::from_str(include_str!("go_recorded/proto_go_initiator.json"))
-        .expect("recorded Go initiator transcript")
-}
-
-fn save_recording(recording: CaseRecording) {
-    static RECORDINGS: OnceLock<Mutex<Vec<CaseRecording>>> = OnceLock::new();
-    let all = RECORDINGS.get_or_init(|| Mutex::new(Vec::new()));
-    let mut all = all.lock().expect("recording mutex");
-    if let Some(old) = all
-        .iter_mut()
-        .find(|r| r.case == recording.case && r.responder_pq == recording.responder_pq)
-    {
-        *old = recording;
-    } else {
-        all.push(recording);
-    }
-    all.sort_by_key(|r| r.case.to_string());
-    std::fs::create_dir_all(recording_path().parent().unwrap()).expect("recording directory");
-    std::fs::write(
-        recording_path(),
-        serde_json::to_vec_pretty(&*all).expect("recording JSON"),
-    )
-    .expect("write Go recording");
 }
 
 fn member() -> Facts {

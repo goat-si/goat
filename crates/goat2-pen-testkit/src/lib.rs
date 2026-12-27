@@ -4,13 +4,16 @@
 //! - [`login_service`]: the fake login service (Go `pen/internal/logintest`).
 //! - [`responder`]: the reference phone responder (Go `pen/internal/phoneoracle` `Responder`, `pen/internal/interoptest`).
 //! - [`pen_binary`]: the `goat2-pen-rust` of this checkout, for the crates cargo gives no `CARGO_BIN_EXE_` to.
+//! - [`raw_initiator`]: a phone that sends a non-canonical payload line.
 //!
 //! What Go answered is not computed here: it is recorded in each crate's `tests/go_recorded/`.
 
 pub mod login_service;
 pub mod pen_binary;
+pub mod raw_initiator;
 pub mod responder;
 
 pub use login_service::{LoginOptions, LoginService};
 pub use pen_binary::pen_binary;
+pub use raw_initiator::{RawInitiator, RawSession};
 pub use responder::Responder;

@@ -3746,6 +3746,7 @@ dependencies = [
  "futures-util",
  "goat2-engine-api",
  "goat2-pen-proto",
+ "goat2-pen-testkit",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -3812,8 +3813,6 @@ dependencies = [
  "data-encoding",
  "ed25519-dalek",
  "getrandom 0.4.4",
- "goat2-engine-api",
- "goat2-pen-testkit",
  "hmac 0.12.1",
  "ml-kem",
  "serde",
@@ -3888,6 +3887,8 @@ dependencies = [
 name = "goat2-pen-testkit"
 version = "0.0.0"
 dependencies = [
+ "blake2 0.10.6",
+ "chacha20poly1305",
  "futures-util",
  "goat2-engine-api",
  "goat2-pen-proto",
