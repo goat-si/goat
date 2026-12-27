@@ -19,6 +19,7 @@
   "workflow.facts.toolCalls": "ツール呼び出し",
   "workflow.failedNoReason": "理由は示されていません",
   "workflow.failures": "失敗したエージェント",
+  "workflow.finishing": "終了処理中",
   "workflow.hideScript": "スクリプトを隠す",
   "workflow.moreFailed": "ほか{count}件失敗",
   "workflow.noAgents": "実行されたエージェントはありません",

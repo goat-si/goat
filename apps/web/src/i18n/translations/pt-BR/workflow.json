@@ -19,6 +19,7 @@
   "workflow.facts.toolCalls": "Chamadas de ferramentas",
   "workflow.failedNoReason": "Nenhum motivo informado",
   "workflow.failures": "Agentes com falha",
+  "workflow.finishing": "Finalizando",
   "workflow.hideScript": "Ocultar script",
   "workflow.moreFailed": "Mais {count} com falha",
   "workflow.noAgents": "Nenhum agente foi executado",

@@ -182,12 +182,14 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
   }
   // The host lists what runs now, also after its run ended, where the log and the running items know nothing of it.
   const workflowAgents = valid && view ? workflowAgentsOf({ threadId: parentThreadId, providerInstanceId: state.cards[parentThreadId]?.engine.providerInstanceId ?? null,
-    liveWork: view.liveWork, running: running?.epoch === epoch ? running.items : {}, lines: view.lines }) : null
-  for (const work of epoch && workflowAgents ? workflowAgents.live : []) {
+    liveWork: view.liveWork, endingWork: view.endingWork, running: running?.epoch === epoch ? running.items : {}, lines: view.lines }) : null
+  const ending = new Set<string>()
+  for (const { work, ending: ended } of epoch && workflowAgents ? workflowAgents.current : []) {
     if (workflowAgents?.memberIds.has(work.taskId)) continue
     const driver = liveWorkDriver(work), nativeKey = keyOf(driver, work.taskId), at = time(work.updatedAt) ?? 0
     const old = candidates.get(nativeKey)
     if (old && terminal(old.status) && old.lastAt >= at) continue
+    if (ended) ending.add(work.taskId)
     candidates.set(nativeKey, { epoch: epoch ?? '', nativeKey, itemId: work.itemId ?? old?.itemId ?? '', firstItemId: old?.firstItemId || old?.itemId, ordinal: old?.ordinal ?? null,
       runId: work.runId ?? old?.runId ?? null, driver, subagentId: work.taskId, childThreadId: old?.childThreadId ?? null, status: work.status,
       title: work.workflow?.workflowName ?? work.title ?? old?.title ?? null, task: old?.task ?? null,
@@ -207,7 +209,7 @@ export function projectAgents({ state, parentThreadId, recoveredNative, snapshot
       childThreadId: record.childThreadId, itemId: record.itemId || null, runId: record.runId || null, driver: record.driver, subagentId: record.subagentId, title: workflow?.run.workflowName ?? record.title,
       // A workflow's prompt is its script.
       task: workflow ? null : record.task, providerInstanceId: record.provider, model: record.model, effort: null, lifecycle: lifecycle(record.status), needsYou: (!!record.itemId && requestItems.has(record.itemId)) || (!!record.firstItemId && requestItems.has(record.firstItemId)) || requestKeys.has(keyOf(record.driver, record.subagentId)),
-      createdAt: record.firstAt > 0 && (lifecycle(record.status) === 'running' || record.firstAt < record.lastAt) ? record.firstAt : null, updatedAt: record.lastAt, summary: record.summary ?? null, canOpen: false, canStop: !!record.runId && ['pending', 'running', 'waiting'].includes(record.status), canOpenDetail: true })
+      createdAt: record.firstAt > 0 && (lifecycle(record.status) === 'running' || record.firstAt < record.lastAt) ? record.firstAt : null, updatedAt: record.lastAt, summary: record.summary ?? null, canOpen: false, canStop: !!record.runId && !ending.has(record.subagentId) && ['pending', 'running', 'waiting'].includes(record.status), canOpenDetail: true })
   }
   if (workflowAgents) entries.push(...workflowAgents.entries)
   const nativeAgentsDropped = valid && recoveredNative.epoch === epoch ? recoveredNative.truncatedCount : 0

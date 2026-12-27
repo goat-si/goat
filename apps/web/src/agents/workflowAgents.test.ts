@@ -8,7 +8,8 @@ import { createLiveWorkCards } from '../threads/liveWorkCards.ts'
 import { loadNativeAgentDetail } from './loadNativeDetail.ts'
 import { projectAgents } from './project.ts'
 import { StopAgentsController } from './stopAgents.ts'
-import { workflowSiblings } from './workflowAgents.ts'
+import { cardRevision, changedCardKeys, publishCardRevision } from '../host/cardRevisions.ts'
+import { findAgentEntry, workflowSiblings } from './workflowAgents.ts'
 
 const at = (second: number) => `2026-12-27T10:00:${String(second).padStart(2, '0')}Z`
 const counts = { total: 4, queued: 1, running: 1, completed: 1, failed: 1 }
@@ -67,6 +68,20 @@ describe('live work in the agents list', () => {
     expect(workflowSiblings(entries, entries.find(entry => entry.title === 'Explore')!)).toEqual([])
   })
 
+  it('shows an ended workflow until its item is stored, with nothing left to stop', () => {
+    const projection = project({ endingWork: [liveWork.items[0]] })
+    expect(brief(projection)[0]).toEqual(['wf', 'Review', 'running'])
+    expect(projection.entries.some(entry => entry.canStop)).toBe(false)
+  })
+
+  it('keeps an agent selected when the snapshot starts to list it', () => {
+    const before = project({ liveWork }).entries.find(entry => entry.title === 'not in the cut list')!
+    const listed = { ...workflow, agents: [...workflow.agents, { index: 9, label: 'e', state: 'running', agentId: 'a-9', phaseIndex: 0 }] }
+    const after = project({ liveWork: { ...liveWork, items: liveWork.items.map(entry => entry.taskId === 'wf' ? { ...entry, workflow: listed } : entry) } })
+    expect(after.entries.some(entry => entry.key === before.key)).toBe(false)
+    expect(findAgentEntry(after.entries, before.key)).toMatchObject({ title: 'e', subagentId: 'a-9' })
+  })
+
   it('stops a workflow once, without a request for each of its agents', async () => {
     const port = vi.fn().mockResolvedValue([])
     await new StopAgentsController(port).stop(project({ liveWork }).entries)
@@ -109,5 +124,17 @@ describe('live work on the sidebar cards', () => {
     const progress = { ...liveWork, revision: 2, items: liveWork.items.map(entry => ({ ...entry, tokens: 99 })) }
     expect(read(state({ liveWork: progress }))).toBe(first)
     expect(read(state({ liveWork: null }))).toBe(cards)
+  })
+  it('names the changed cards, so the list does not compare every card again', () => {
+    const cards = { p: { id: 'p' } as ThreadCard, q: { id: 'q' } as ThreadCard }
+    const next = { ...cards, q: { id: 'q', title: 'new' } as ThreadCard }
+    cardRevision(cards)
+    publishCardRevision(cards, next, new Set(['q']))
+    const read = createLiveWorkCards()
+    const threads = { p: { ...emptyThread('p', 'sub'), liveWork } }
+    const plain = read({ cards, threads: {} })
+    const first = read({ cards, threads })
+    expect(changedCardKeys(plain, first)).toEqual(['p'])
+    expect(changedCardKeys(first, read({ cards: next, threads }))).toEqual(['q'])
   })
 })

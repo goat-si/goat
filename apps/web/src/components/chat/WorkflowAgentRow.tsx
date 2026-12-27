@@ -2,11 +2,17 @@ import type { WorkflowAgentView } from "@goat2/client/runtime/state/workflowRun"
 import { formatTokens } from "@goat2/client/runtime/shared/formatTokens";
 import { ChevronRightIcon } from "~/components/solar";
 import { useWebLocale, useWebT } from "../../i18n/index.ts";
+import { ElapsedDuration } from "./ElapsedDuration.tsx";
 import { workflowDurationText, workflowMarkText } from "./workflowPresentation.ts";
 import { WorkflowStatusGlyph } from "./WorkflowStatusGlyph.tsx";
 
 /** One agent of a workflow: what it is, what it does now, and what it used. Opens its detail. */
-export function WorkflowAgentRow({ agent, onOpen }: { readonly agent: WorkflowAgentView; readonly onOpen: (agent: WorkflowAgentView) => void }) {
+export function WorkflowAgentRow({ agent, startedAt, onOpen }: {
+  readonly agent: WorkflowAgentView;
+  /** When it began, while it runs. */
+  readonly startedAt: string | null;
+  readonly onOpen: (agent: WorkflowAgentView) => void;
+}) {
   const t = useWebT();
   const locale = useWebLocale();
   const status = workflowMarkText(agent.state, locale);
@@ -33,7 +39,7 @@ export function WorkflowAgentRow({ agent, onOpen }: { readonly agent: WorkflowAg
       </span>
       <span className="workflow-agent-tokens">{tokens === null ? null : t("workflow.tokens", { count: tokens })}</span>
       <span className="workflow-agent-end">
-        {duration}
+        {startedAt !== null && agent.state === "running" ? <ElapsedDuration className="workflow-agent-elapsed" startedAt={startedAt} endedAt={null} live /> : duration}
         <ChevronRightIcon aria-hidden="true" />
       </span>
     </button>

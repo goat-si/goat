@@ -61,6 +61,15 @@ it("lists five agents of a phase first, the failed one on top, and the rest on r
   expect(opened).toHaveBeenCalledWith(expect.objectContaining({ agentId: "agent-5", label: "tax/region.ts" }));
 });
 
+it("counts a running agent's time from its start, and keeps the reported time of one that ended", () => {
+  const start = new Date(Date.now() - 125_000).toISOString();
+  const { host } = mount(view("running"), { agentStarts: new Map([["agent-6", start], ["agent-5", start]]) });
+  const end = (name: string) => host.querySelector(`[aria-label="Open ${name}"] .workflow-agent-end`)?.textContent;
+  expect(end("export/csv.ts")).toMatch(/^2m [5-9]s$/u);
+  expect(end("tax/region.ts")).toBe("41s");
+  expect(end("webhooks/stripe.ts")).toBe("57s");
+});
+
 it("names the failures of a closed phase without their stack traces", () => {
   const { host } = mount(view("running"));
   flushSync(() => phases(host)[1]!.click());

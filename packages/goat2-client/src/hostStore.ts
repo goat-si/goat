@@ -5,8 +5,9 @@
 import type {
   BotProfile, CardCursor, ClientFrame, Fold, FoldedTurnDigest, HostFrame, LogLine, ProactiveStatusSnapshot, ReplayGap, ThreadCard,
   ThreadCursor, TurnItem, ContentStreamKind, ThreadTokenUsageSnapshot, NativeAgentSummary,
-  PromptSuggestion, ThreadLiveWork,
+  LiveWorkItem, PromptSuggestion, ThreadLiveWork,
 } from "@goat2/contracts-rs";
+import { endingWorkAfter } from "./endingWork.ts";
 import { MAX_LIVE_THREAD_LINES, trimLiveLines } from "./liveLineWindow.ts";
 import { botResultWatermarkSeed, visibleBotCard, type BotResultWatermarkSeed } from "./botNotifyDedup.ts";
 import {
@@ -116,6 +117,8 @@ export interface ThreadView {
    * running; null when none do. The host sends the current list after each thread_caught_up, and none when nothing runs.
    */
   liveWork?: ThreadLiveWork | null;
+  /** Work that left `liveWork` and whose stored item is still to come (endingWork.ts). */
+  endingWork?: ReadonlyArray<LiveWorkItem> | null;
   /** Fold restored from the latest checkpoint line, if the replay started there. */
   checkpointFold: Fold | null;
   /**
@@ -758,6 +761,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
           replayRule: frame.replayRule ?? 0,
           // What runs now follows this frame. Work that ended while the client was away does not.
           liveWork: null,
+          endingWork: null,
           // Only a fresh or reset replay folds; a cursor resume sends no digests and the held ones still stand.
           ...(frame.foldedTurns !== undefined && frame.foldedTurns.length > 0 ? { foldedTurns: frame.foldedTurns } : {}),
         };
@@ -878,7 +882,7 @@ export function apply(state: HostState, frame: HostFrame): ApplyResult {
     case "thread_live_work": {
       const t = state.threads[frame.threadId];
       if (!t || t.subId !== frame.subId) return none(state);
-      return none(withThread(state, frame.threadId, (v) => ({ ...v, liveWork: frame.work.items.length > 0 ? frame.work : null })));
+      return none(withThread(state, frame.threadId, (v) => ({ ...v, liveWork: frame.work.items.length > 0 ? frame.work : null, endingWork: endingWorkAfter(v, frame.work) })));
     }
     case "terminal_output":
     case "terminal_exited":

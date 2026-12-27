@@ -169,6 +169,11 @@ describe("hostStore apply", () => {
     expect(shown(s)).toEqual(["b"]);
     expect(shown(run(s, { ...work(3, "c"), subId: "stale" } as HostFrame))).toEqual(["b"]);
     expect(shown(run(s, work(3)))).toBeNull();
+    // Work with an item of its own stays until that item is stored. "b" has none.
+    const own: HostFrame = { ...work(3, "c"), work: { revision: 3, total: 1, items: [{ taskId: "c", itemId: "i-c", runId: "r", kind: "workflow", driver: "claudeAgent", status: "running", startedAt: at, updatedAt: at }] } } as HostFrame;
+    const left = run(s, own, work(4));
+    expect(left.threads.t?.endingWork?.map((item) => item.taskId)).toEqual(["c"]);
+    expect(run(left, { type: "thread_caught_up", subId: "s1", threadId: "t", cursor: { epoch: "e", seq: 1 } }).threads.t?.endingWork).toBeNull();
     // After a reconnect the host names no work when none runs any more.
     const caughtUp: HostFrame = { type: "thread_caught_up", subId: "s1", threadId: "t", cursor: { epoch: "e", seq: 1 } };
     expect(shown(run(s, caughtUp))).toBeNull();

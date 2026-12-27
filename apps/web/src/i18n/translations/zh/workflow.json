@@ -19,6 +19,7 @@
   "workflow.facts.toolCalls": "工具调用",
   "workflow.failedNoReason": "未给出原因",
   "workflow.failures": "失败的代理",
+  "workflow.finishing": "正在收尾",
   "workflow.hideScript": "隐藏脚本",
   "workflow.moreFailed": "另有 {count} 个失败",
   "workflow.noAgents": "没有运行任何代理",

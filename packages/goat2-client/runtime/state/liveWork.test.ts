@@ -1,7 +1,8 @@
 import type { LiveWorkItem, LogLine, ThreadLiveWork, TurnItem } from "@goat2/contracts-rs";
 import { describe, expect, it } from "vitest";
 
-import { liveWorkStopTarget, liveWorkTasks, runningWithLiveWork, threadWorkflows } from "./liveWork.ts";
+import { endingWorkAfter } from "@goat2/client/ending-work";
+import { currentWork, liveWorkTasks, runningWithLiveWork, threadWorkflows } from "./liveWork.ts";
 
 const at = (second: number) => `2026-12-27T10:00:${String(second).padStart(2, "0")}Z`;
 const workflow = { taskId: "task", workflowName: "Review", status: "running", phases: [], agents: [], unphasedCounts: { total: 0, queued: 0, running: 0, completed: 0, failed: 0 } };
@@ -53,14 +54,48 @@ describe("runningWithLiveWork", () => {
   });
 });
 
-describe("live work targets and lists", () => {
-  it("addresses a stop by task, driver and run, and none without a run", () => {
-    expect(liveWorkStopTarget(work("s", { runId: "r1" }))).toEqual({ kind: "native", driver: "claudeAgent", subagentId: "s", expectedRunId: "r1" });
-    expect(liveWorkStopTarget(work("s"))).toBeNull();
+it("shows the subagents a plain subagent started, which has no card to list them", () => {
+  const merged = runningWithLiveWork({ threadId: "t", running: {}, lines: [], liveWork: live(work("outer", { itemId: "call-1" }), work("inner", { itemId: "call-2", parentTaskId: "outer" })) });
+  expect(Object.keys(merged)).toEqual(["call-1", "call-2"]);
+});
+
+it("gives work of a later call a row of its own when the engine uses an agent's id again", () => {
+  const first = ended(row("call-1", "agent", { status: "completed", updatedAt: at(2) }));
+  const merged = runningWithLiveWork({ threadId: "t", running: {}, lines: [first], liveWork: live(work("agent", { itemId: "call-2", runId: "r2", title: "Again" })) });
+  expect(Object.values(merged)).toMatchObject([{ id: "call-2", runId: "r2", title: "Again", ordinal: 0 }]);
+});
+
+describe("work whose stored item is still to come", () => {
+  const wf = work("wf", { itemId: "call-1", runId: "r1", workflow });
+  const gone = (lines: LogLine[], item: LiveWorkItem = wf) => endingWorkAfter({ liveWork: live(item), lines }, live());
+  const finished = (outcome: string) => ({ type: "run.finished", seq: 8, at: at(7), runId: "r1", outcome }) as unknown as LogLine;
+
+  it("stays on show after the live list dropped it, until its item is stored", () => {
+    const endingWork = gone([finished("completed")]);
+    expect(endingWork).toEqual([wf]);
+    const view = { liveWork: null, endingWork, lines: [finished("completed")] };
+    expect(currentWork(view)).toEqual([{ work: wf, ending: true }]);
+    expect(Object.keys(runningWithLiveWork({ threadId: "t", running: {}, ...view }))).toEqual(["call-1"]);
+    // The engine may date its item before the last live update.
+    const stored = ended(row("call-1", "wf", { status: "completed", updatedAt: at(4), workflow }));
+    expect(currentWork({ ...view, lines: [...view.lines, stored] })).toEqual([]);
+    expect(endingWorkAfter({ ...view, lines: [...view.lines, stored] }, live())).toBeNull();
   });
 
+  it("does not wait for an end nobody stores: no item of its own, or a turn that was cut short", () => {
+    expect(gone([], work("wf", { runId: "r1" }))).toBeNull();
+    expect(gone([finished("interrupted")])).toBeNull();
+    expect(currentWork({ endingWork: [wf], lines: [finished("failed")] })).toEqual([]);
+  });
+
+  it("is live again when the host lists it again", () => {
+    expect(endingWorkAfter({ endingWork: [wf], lines: [] }, live(wf))).toBeNull();
+  });
+});
+
+describe("live work lists", () => {
   it("counts a workflow once for the sidebar", () => {
-    expect(liveWorkTasks(live(work("wf", { workflow }), work("a", { parentTaskId: "wf" }), work("b", { title: "Explore" })))).toEqual([
+    expect(liveWorkTasks({ lines: [], liveWork: live(work("wf", { workflow }), work("a", { parentTaskId: "wf" }), work("b", { title: "Explore" })) })).toEqual([
       { taskId: "wf", kind: "workflow", title: "Review" }, { taskId: "b", kind: "subagent", title: "Explore" },
     ]);
   });
@@ -68,8 +103,8 @@ describe("live work targets and lists", () => {
   it("knows stored workflows and prefers the live one while it runs", () => {
     const stored = ended(row("call-1", "wf", { status: "completed", updatedAt: at(2), workflow: { ...workflow, status: "completed" } }));
     const only = [...threadWorkflows({ liveWork: null, running: {}, lines: [stored] }).values()];
-    expect(only).toMatchObject([{ subagentId: "wf", live: false, prompt: "export const meta", run: { status: "completed" } }]);
+    expect(only).toMatchObject([{ subagentId: "wf", live: false, run: { status: "completed" } }]);
     const both = [...threadWorkflows({ liveWork: live(work("wf", { workflow })), running: {}, lines: [stored] }).values()];
-    expect(both).toMatchObject([{ live: true, status: "running", prompt: "export const meta" }]);
+    expect(both).toMatchObject([{ live: true, status: "running" }]);
   });
 });

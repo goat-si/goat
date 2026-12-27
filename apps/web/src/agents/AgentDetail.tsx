@@ -667,7 +667,7 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
   return <section aria-label={tr('agents.detail.sectionAria')} style={{ containerType: 'inline-size' }} className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
     {!nativeMain && <header className="flex min-h-10 shrink-0 items-start justify-between gap-2 border-b border-border px-3 py-2 text-sm">
       <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-x-2 @max-[420px]:flex-wrap">
           <h2 className="min-w-0 truncate text-sm font-medium leading-5 text-foreground">{name}</h2>
           <span data-agent-detail-status="" className="shrink-0"><AgentRowStatus agent={agent} /></span>
         </div>

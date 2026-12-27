@@ -19,5 +19,5 @@ it("reads the running work of the host's own fixture frame", () => {
   expect(view.phases[1]?.agents.map((row) => row.label)).toEqual(["verify b", "verify a", "verify c"]);
   // The host counted two agents of the first phase and listed none.
   expect(view.phases[0]).toMatchObject({ state: "completed", unlisted: 2 });
-  expect(liveWorkTasks(work)).toEqual([{ taskId: "task-1", kind: "workflow", title: "review" }]);
+  expect(liveWorkTasks({ liveWork: work, lines: [] })).toEqual([{ taskId: "task-1", kind: "workflow", title: "review" }]);
 });

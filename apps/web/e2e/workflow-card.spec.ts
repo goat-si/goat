@@ -25,7 +25,10 @@ test("a workflow that outlives its turn can be watched and stopped", async ({ pa
   const stop = card.getByRole("button", { name: "Stop Billing audit" });
   await stop.click();
   await expect(card.getByRole("button", { name: "Stopping Billing audit" })).toHaveAttribute("aria-busy", "true");
-  await page.clock.runFor(1500);
+  // The live list drops it before its item is written. The card stays, without a Stop.
+  await expect(card.locator(".workflow-status")).toHaveText("Finishing");
+  await expect(card.locator(".workflow-stop")).toHaveCount(0);
+  await page.clock.runFor(1600);
   await expect(card.locator(".workflow-status")).toHaveText("Stopped");
   await expect(card.locator(".workflow-stop")).toHaveCount(0);
   await expect(page.locator("[data-workflow-card]")).toHaveCount(1);
@@ -58,6 +61,14 @@ test("an interrupted workflow resumes with one click", async ({ page }) => {
   await card.getByRole("button", { name: "Resume" }).click();
   await expect(card.getByRole("button", { name: "Sent" })).toBeVisible();
   await expect(page.getByText('Resume the workflow "Billing audit" from run wf_7f3a91.')).toBeVisible();
+});
+
+test("a phone's drawer shows the agent's whole name", async ({ page }) => {
+  const card = await open(page, "v1-workflow", 390, 844);
+  await card.getByRole("button", { name: "Open export/csv.ts" }).click();
+  const name = page.getByRole("heading", { name: "export/csv.ts" });
+  await expect(name).toBeVisible();
+  expect(await name.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
 });
 
 for (const width of [390, 1440]) {

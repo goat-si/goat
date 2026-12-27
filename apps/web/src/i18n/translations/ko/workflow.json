@@ -19,6 +19,7 @@
   "workflow.facts.toolCalls": "도구 호출",
   "workflow.failedNoReason": "이유가 없습니다",
   "workflow.failures": "실패한 에이전트",
+  "workflow.finishing": "마무리하는 중",
   "workflow.hideScript": "스크립트 숨기기",
   "workflow.moreFailed": "{count}개 더 실패",
   "workflow.noAgents": "실행된 에이전트가 없습니다",

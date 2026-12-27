@@ -29,6 +29,19 @@ function useLiveWorkItem(client: HostClient | null, threadId: string | null, tas
   return useSyncExternalStore(client ? (changed) => client.subscribe(changed) : NEVER, read, read);
 }
 
+/** When the agents a workflow runs now began. Its snapshot has only how long they had run by then. */
+function useAgentStarts(client: HostClient | null, threadId: string | null, taskId: string): ReadonlyMap<string, string> {
+  const read = () => (client && threadId ? (client.getSnapshot().state.threads[threadId]?.liveWork ?? null) : null);
+  const liveWork = useSyncExternalStore(client ? (changed) => client.subscribe(changed) : NEVER, read, read);
+  return new Map((liveWork?.items ?? []).flatMap((work) => (work.parentTaskId === taskId ? [[work.taskId, work.startedAt] as const] : [])));
+}
+
+/** Whether a task ended and its stored item is still to come. */
+function useEndingWork(client: HostClient | null, threadId: string | null, taskId: string): boolean {
+  const read = () => (client && threadId ? client.getSnapshot().state.threads[threadId]?.endingWork?.some((work) => work.taskId === taskId) === true : false);
+  return useSyncExternalStore(client ? (changed) => client.subscribe(changed) : NEVER, read, read);
+}
+
 const STOP_FAILURES: Readonly<Partial<Record<StopStatus, WebTranslationKey>>> = {
   not_running: "workflow.stopNotRunning",
   unsupported: "workflow.stopUnsupported",
@@ -97,6 +110,8 @@ export function WorkflowTimelineCard({ item, workflow }: { readonly item: Subage
   const sendNext = useLiveVisualFollowUp(undefined);
   const disclosure = useWorkflowDisclosure(ctx.workGroupViewState.expandedEntries, (collapsed) => ctx.onToggleWorkEntry(item.id, collapsed));
   const live = useLiveWorkItem(client, threadId, item.subagentId);
+  const agentStarts = useAgentStarts(client, threadId, item.subagentId);
+  const finishing = useEndingWork(client, threadId, item.subagentId);
   const stop = useWorkflowStop(client, threadId, item.subagentId, live);
   const script = useWorkflowPrompt(client, threadId, item, live);
   // The run a request was sent for, so the next one can be continued too.
@@ -109,9 +124,10 @@ export function WorkflowTimelineCard({ item, workflow }: { readonly item: Subage
       ? {
           kind: run.resumableRunId === null ? "again" : "resume",
           sent: asked === asking,
+          // False: the thread cannot take a message now, and the words wait in the composer.
           onContinue: () => {
-            setAsked(asking);
-            sendNext({ prompt: run.resumableRunId === null ? t("workflow.runAgainMessage", { name }) : t("workflow.resumeMessage", { name, run: run.resumableRunId }) });
+            const sent = sendNext({ prompt: run.resumableRunId === null ? t("workflow.runAgainMessage", { name }) : t("workflow.resumeMessage", { name, run: run.resumableRunId }) });
+            if (sent !== false) setAsked(asking);
           },
         }
       : null;
@@ -129,6 +145,8 @@ export function WorkflowTimelineCard({ item, workflow }: { readonly item: Subage
       resumesAt={run.usageLimitResetsAt === null ? null : formatUpcomingTimestamp(run.usageLimitResetsAt, ctx.timestampFormat, undefined, undefined, locale) || null}
       disclosure={disclosure}
       onOpenAgent={openAgent}
+      agentStarts={agentStarts}
+      finishing={run.isActive && finishing}
       stop={run.isActive ? stop : null}
       next={next}
     />

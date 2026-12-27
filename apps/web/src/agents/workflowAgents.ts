@@ -1,9 +1,9 @@
 // The agents of a thread's workflows as entries of its agents list. A workflow agent has no turn item: the workflow's
 // snapshot names it, and the live list has it while it runs.
-import { endedInLog, liveWorkDriver, loggedNativeSubagents, threadWorkflows, type NativeWorkflow } from "@goat2/client/runtime/state/liveWork";
+import { currentWork, liveWorkDriver, threadWorkflows, type CurrentWork, type NativeWorkflow, type ThreadWorkInput } from "@goat2/client/runtime/state/liveWork";
 import { projectWorkflowRun, type WorkflowAgentDisplayState, type WorkflowAgentView } from "@goat2/client/runtime/state/workflowRun";
-import type { LiveWorkItem, ThreadLiveWork } from "@goat2/contracts-rs";
-import type { LogLine, TurnItem } from "../host/wire.ts";
+import type { LiveWorkItem } from "@goat2/contracts-rs";
+import type { TurnItem } from "../host/wire.ts";
 import type { AgentEntry, AgentLifecycle } from "./model.ts";
 
 export const nativeAgentKey = (threadId: string, driver: string, subagentId: string): string => `native:${threadId}:${driver}:${subagentId}`;
@@ -23,23 +23,21 @@ const time = (value: string | null | undefined): number | null => {
 };
 
 export interface WorkflowAgents {
-  /** Tasks that run now and whose end is not stored yet. */
-  readonly live: ReadonlyArray<LiveWorkItem>;
-  /** The live tasks an entry in `entries` stands for. */
+  /** Tasks whose end is not stored yet. */
+  readonly current: ReadonlyArray<CurrentWork>;
+  /** The tasks an entry in `entries` stands for. */
   readonly memberIds: ReadonlySet<string>;
   readonly workflows: ReadonlyMap<string, NativeWorkflow>;
   readonly entries: ReadonlyArray<AgentEntry>;
 }
 
-export function workflowAgentsOf(input: {
+export function workflowAgentsOf(input: ThreadWorkInput & {
   readonly threadId: string;
   readonly providerInstanceId: string | null;
-  readonly liveWork: ThreadLiveWork | null | undefined;
   readonly running: Readonly<Record<string, TurnItem>>;
-  readonly lines: ReadonlyArray<LogLine>;
 }): WorkflowAgents {
-  const logged = loggedNativeSubagents(input.lines);
-  const live = (input.liveWork?.items ?? []).filter((work) => !endedInLog(work, logged));
+  const current = currentWork(input);
+  const live = current.flatMap(({ work, ending }) => (ending ? [] : [work]));
   const workflows = threadWorkflows(input);
   const over = new Set<NativeWorkflow>();
   const byTask = new Map(live.map((work) => [work.taskId, work]));
@@ -82,7 +80,13 @@ export function workflowAgentsOf(input: {
     if (over.has(workflow)) continue;
     entries.push(entry(workflow, nativeAgentKey(input.threadId, liveWorkDriver(work), work.taskId), null, null, work));
   }
-  return { live, memberIds, workflows, entries };
+  return { current, memberIds, workflows, entries };
+}
+
+/** The entry under `key`. A running agent the snapshot had left out goes by the engine's id until the snapshot lists it. */
+export function findAgentEntry(entries: ReadonlyArray<AgentEntry>, key: string): AgentEntry | undefined {
+  return entries.find((entry) => entry.key === key) ??
+    entries.find((entry) => entry.workflowKey !== undefined && entry.driver !== null && entry.subagentId !== null && nativeAgentKey(entry.parentThreadId, entry.driver, entry.subagentId) === key);
 }
 
 /** The agents of the same workflow, in start order: what the drawer steps through. */

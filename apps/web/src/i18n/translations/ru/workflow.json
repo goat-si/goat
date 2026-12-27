@@ -19,6 +19,7 @@
   "workflow.facts.toolCalls": "Вызовы инструментов",
   "workflow.failedNoReason": "Причина не указана",
   "workflow.failures": "Агенты с ошибкой",
+  "workflow.finishing": "Завершается",
   "workflow.hideScript": "Скрыть скрипт",
   "workflow.moreFailed": "Ещё с ошибкой: {count}",
   "workflow.noAgents": "Агенты не запускались",

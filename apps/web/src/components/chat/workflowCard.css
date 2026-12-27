@@ -148,7 +148,8 @@
 .workflow-wake > :is(button, span) { display: inline-flex; min-width: 0; min-height: 28px; align-items: center; gap: 6px; padding-inline: 8px; border-radius: var(--radius-control); font-variant-numeric: tabular-nums; }
 .workflow-wake > button:focus-visible { outline: 2px solid var(--goat2-focus-ring); outline-offset: -2px; }
 .workflow-wake .workflow-wake-label { overflow: hidden; color: var(--fg-primary); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-.workflow-wake .workflow-wake-detail { flex: none; }
+/* The counts give way before the name: the card has them too. */
+.workflow-wake .workflow-wake-detail { min-width: 0; flex: 0 9999 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workflow-wake svg { width: 12px; height: 12px; flex: none; }
 @media (hover: hover) { .workflow-wake > button:hover { background: var(--surface-row-hover); } }
 @media (pointer: coarse), (max-width: 640px) { .workflow-wake > button { min-height: 44px; } }

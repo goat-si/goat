@@ -39,6 +39,10 @@ export interface WorkflowCardProps {
   readonly resumesAt: string | null;
   readonly disclosure: WorkflowDisclosure;
   readonly onOpenAgent: (agent: WorkflowAgentView) => void;
+  /** When each running agent began, by its id. */
+  readonly agentStarts?: ReadonlyMap<string, string>;
+  /** It ended and its result is still to come. */
+  readonly finishing?: boolean;
   readonly stop: WorkflowStop | null;
   readonly next: WorkflowContinue | null;
 }
@@ -54,7 +58,7 @@ function WorkflowScript({ id, prompt, path, disclosure, onLoad }: {
   const text = prompt === null ? null : workflowScriptText(prompt);
   const open = disclosure.isOpen(id, false);
   // Nothing to show: the workflow ran by its name, or the host is not there to ask.
-  if (text === null && (prompt !== null ? !open : !onLoad || path === null)) return null;
+  if (text === null && (prompt !== null ? !open : !onLoad)) return null;
   return (
     <div className="workflow-script">
       <button type="button" className="workflow-more" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => {
@@ -76,8 +80,10 @@ function WorkflowScript({ id, prompt, path, disclosure, onLoad }: {
   );
 }
 
+const NO_STARTS: ReadonlyMap<string, string> = new Map();
+
 /** One workflow run in the timeline, on a single surface: who runs, how far it is, and what can be done about it. */
-export function WorkflowCard({ run, id, fallbackName, startedAt, endedAt, prompt, onLoadPrompt, resumesAt, disclosure, onOpenAgent, stop, next }: WorkflowCardProps) {
+export function WorkflowCard({ run, id, fallbackName, startedAt, endedAt, prompt, onLoadPrompt, resumesAt, disclosure, onOpenAgent, agentStarts = NO_STARTS, finishing = false, stop, next }: WorkflowCardProps) {
   const t = useWebT();
   const locale = useWebLocale();
   const bodyId = useId();
@@ -92,7 +98,7 @@ export function WorkflowCard({ run, id, fallbackName, startedAt, endedAt, prompt
         <button type="button" className="workflow-toggle" aria-expanded={open} aria-controls={open ? bodyId : undefined} onClick={() => disclosure.toggle(bodyKey, open)}>
           <WorkflowStatusGlyph mark={run.status} moving={run.status === "running"} />
           <span className="workflow-title">{name}</span>
-          <span className="workflow-status" {...(run.status === "failed" ? { "data-danger": "" } : {})}>{workflowMarkText(run.status, locale)}</span>
+          <span className="workflow-status" {...(run.status === "failed" ? { "data-danger": "" } : {})}>{finishing ? t("workflow.finishing") : workflowMarkText(run.status, locale)}</span>
           {run.isActive || run.durationMs === null ? (
             <ElapsedDuration className="workflow-elapsed" startedAt={startedAt} endedAt={run.isActive ? null : endedAt} live={run.isActive} />
           ) : <span className="workflow-elapsed">{workflowDurationText(run.durationMs, locale)}</span>}
@@ -134,6 +140,7 @@ export function WorkflowCard({ run, id, fallbackName, startedAt, endedAt, prompt
               runActive={run.isActive}
               solo={solo}
               disclosure={disclosure}
+              agentStarts={agentStarts}
               onOpenAgent={onOpenAgent}
             />
           ))}

@@ -667,11 +667,14 @@ export abstract class FakeHostState {
       const items = (t.liveWork?.items ?? []).filter((work) => work.taskId !== known.taskId && work.parentTaskId !== known.taskId);
       t.liveWork = { revision: (t.liveWork?.revision ?? 0) + 1, items, total: items.length };
       for (const [subId, threadId] of this.threadSubs) if (threadId === t.card.id) this.emit({ type: "thread_live_work", subId, threadId, work: t.liveWork });
-      const at = this.opts.now();
-      const title = known.title ?? null;
-      this.append(t, { type: "item.completed", runId: target.expectedRunId, engineLocator: null, item: { ...item(t.card.id, target.expectedRunId, known.itemId ?? known.taskId, at, {
-        type: "subagent", subagentId: known.taskId, origin: "provider_native", driver: "claudeAgent", providerInstanceId: "claudeAgent", childThreadId: null, prompt: "", result: null,
-        ...(known.workflow ? { workflow: { ...known.workflow, status: "cancelled" } } : {}) }), status: "cancelled", title, startedAt: known.startedAt, completedAt: at } } as Ev);
+      // As an engine does: the end is reported first and the item is written later.
+      setTimeout(() => {
+        const at = this.opts.now();
+        const title = known.title ?? null;
+        this.append(t, { type: "item.completed", runId: target.expectedRunId, engineLocator: null, item: { ...item(t.card.id, target.expectedRunId, known.itemId ?? known.taskId, at, {
+          type: "subagent", subagentId: known.taskId, origin: "provider_native", driver: "claudeAgent", providerInstanceId: "claudeAgent", childThreadId: null, prompt: "", result: null,
+          ...(known.workflow ? { workflow: { ...known.workflow, status: "cancelled" } } : {}) }), status: "cancelled", title, startedAt: known.startedAt, completedAt: at } } as Ev);
+      }, 1500);
     }, 900);
     return { target, status: "stopping", runId: target.expectedRunId };
   }

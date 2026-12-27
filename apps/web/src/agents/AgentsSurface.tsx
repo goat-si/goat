@@ -4,7 +4,7 @@ import { useWebT } from '../i18n/index.ts'
 import { AgentDetail, type LoadAgentDetail } from './AgentDetail'
 import { AgentsVirtualList, orderAgentsForList } from './AgentsVirtualList'
 import type { AgentEntry, AgentProjection } from './model'
-import { workflowSiblings } from './workflowAgents.ts'
+import { findAgentEntry, workflowSiblings } from './workflowAgents.ts'
 import { StopAgentsController, stopTarget, type StopAgentsPort, type StopResult } from './stopAgents'
 
 export interface AgentsSurfaceProps {
@@ -46,7 +46,7 @@ export function AgentsSurface({ projection, providers, bot = null, visible, onOp
   const controller = stopAgents ? new StopAgentsController(stopAgents) : null
   const entries = projection.entries
   const orderedEntries = orderAgentsForList(entries)
-  const active = (activeKey ? orderedEntries.find(entry => entry.key === activeKey) : null) ?? null
+  const active = (activeKey ? findAgentEntry(orderedEntries, activeKey) : null) ?? null
   // An agent of a workflow steps through that workflow's agents only.
   const steps = active?.workflowKey === undefined ? orderedEntries : workflowSiblings(entries, active)
   const activeIndex = active ? steps.indexOf(active) : -1
