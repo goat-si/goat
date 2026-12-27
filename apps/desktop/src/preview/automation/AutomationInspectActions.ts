@@ -124,6 +124,18 @@ export function maskInspectReply<T>(sessions: ActionContext["sessions"], threadK
 
 const dialogProbe = (ctx: InspectContext, runtimeTabId: string) => () => ctx.tabs.hasOpenDialog?.(runtimeTabId) === true;
 
+/** Clears the emulation. False when it is still pending: it is retried until it lands. */
+async function clearedInTime(ctx: InspectContext, runtimeTabId: string): Promise<boolean> {
+  const clearing = ctx.requestEmulationClear(runtimeTabId);
+  // A dialog holds the renderer: the clear waits for it, and the host waits only briefly.
+  if (dialogProbe(ctx, runtimeTabId)()) return false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    clearing,
+    new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 2 * EMULATION_STEP_TIMEOUT_MS); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
 async function sessionOf(ctx: InspectContext, runtimeTabId: string): Promise<AutomationCdpSession | AutomationRefusal> {
   const session = await ctx.tabs.cdp(runtimeTabId);
   if (session === "devtools_open") return refusal("devtools_open", "DevTools holds this tab's debugger.");
@@ -185,18 +197,7 @@ export function createInspectActions(ctx: InspectContext) {
           requestId,
           "emulate|" + ref.tabId + "|reset",
           ref,
-          async () => {
-            // A dialog holds the renderer: start the deferred clear and answer now (the host waits only briefly).
-            if (dialogProbe(ctx, ref.tabId)()) {
-              void ctx.requestEmulationClear(ref.tabId);
-              return;
-            }
-            let timer: ReturnType<typeof setTimeout> | undefined;
-            cleared = await Promise.race([
-              ctx.requestEmulationClear(ref.tabId),
-              new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 2 * EMULATION_STEP_TIMEOUT_MS); }),
-            ]).finally(() => clearTimeout(timer));
-          },
+          async () => { cleared = await clearedInTime(ctx, ref.tabId); },
           options?.deadlineAt,
           true,
         );
@@ -227,7 +228,11 @@ export function createInspectActions(ctx: InspectContext) {
           setAgentMedia(state.webContentsId, next);
           const zoom = ctx.tabs.zoomControl?.(ref.tabId) ?? undefined;
           const ran = await runEmulationPlan(session, steps, dialogOpen, undefined, zoom, (restoreZoom) => { Object.assign(tab, { restoreZoom }); });
-          if (ran !== "ok") throw new Error("emulation " + ran);
+          if (ran !== "ok") {
+            // Part of the plan may have landed, and the page zoom was changed for it.
+            await clearedInTime(ctx, ref.tabId);
+            throw new Error("emulation " + ran);
+          }
           if (tab.emulation === pending) tab.emulation = next;
         },
         options?.deadlineAt,

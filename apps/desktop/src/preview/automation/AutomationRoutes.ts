@@ -290,6 +290,7 @@ export function createAgentRouteKeeper(deps: {
       if (action.kind === "abort") {
         answered = settle(state, requestId, await sendOk(state, "Fetch.failRequest", { requestId, errorReason: ERROR_REASONS[action.errorReason ?? "failed"] ?? "Failed" }));
       } else if (action.kind === "fulfill") {
+        tab.routeServed = true;
         const headers = [...(action.headers ?? []).map((h) => ({ name: h.name, value: h.value }))];
         if (action.contentType !== undefined && !headers.some((h) => h.name.toLowerCase() === "content-type")) headers.push({ name: "Content-Type", value: action.contentType });
         answered = settle(state, requestId, await sendOk(state, "Fetch.fulfillRequest", {
@@ -433,7 +434,6 @@ export function createAgentRouteKeeper(deps: {
         state = fresh;
       }
       const route: ActiveRoute = { spec, match: routeGlob(spec.pattern), remaining: spec.times ?? null };
-      if (spec.action.kind === "fulfill") tab.routeServed = true;
       state.routes = [...state.routes, route];
       if (!(await rearm(state))) {
         state.routes = state.routes.filter((each) => each !== route);

@@ -275,6 +275,8 @@ test("no secret is filled while a route is on the tab or on another tab of its o
     assert.deepEqual(reason(await fill(tabRef)), ["refused", "redaction_refused"]);
     await unroute(routed);
   }
+  assert.equal((await route(tabRef, ACTIONS[0] as Record<string, unknown>)).kind, "ok");
+  await unroute(tabRef);
   assert.equal((await fill(tabRef)).kind, "ok", "a removed route that answered nothing leaves nothing behind");
 
   const g = harness();
@@ -283,6 +285,9 @@ test("no secret is filled while a route is on the tab or on another tab of its o
   const elsewhere = await open(g, "https://unrelated.example.test/", 2);
   assert.equal((await steps.route(elsewhere, ACTIONS[0] as Record<string, unknown>)).kind, "ok");
   assert.equal((await steps.route(served, ACTIONS[0] as Record<string, unknown>)).kind, "ok");
+  g.sent.length = 0;
+  g.emit("Fetch.requestPaused", { requestId: "page", request: { url: "https://app.example.test/api/page", headers: {} } });
+  await waitUntil(() => methods(g).includes("Fetch.fulfillRequest"), "the answer");
   await steps.unroute(served);
   g.newDocument("L-2");
   assert.deepEqual(reason(await steps.fill(served)), ["refused", "redaction_refused"], "its script may live on in a later document");

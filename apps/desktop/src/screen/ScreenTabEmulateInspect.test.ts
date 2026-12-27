@@ -166,6 +166,7 @@ function harness(failFirstEnable = false) {
   let incidental = false;
   let cdpAvailable = true;
   let zoom = 1;
+  let failing: string | undefined;
   const setState = (id: string, state: DesktopPreviewTabState) => {
     states.set(id, state);
     for (const l of [...subs]) l(id, state);
@@ -177,6 +178,7 @@ function harness(failFirstEnable = false) {
     send: async (method: string, params: Record<string, unknown>) => {
       if (method === "DOM.getDocument") return { root: { nodeId: 1 } };
       sent.push({ method, params });
+      if (method === failing) { failing = undefined; throw new Error("interrupted"); }
       if (failFirstEnable && method === "Emulation.setScriptExecutionDisabled" && params["value"] === false) {
         failFirstEnable = false;
         throw new Error("re-enable interrupted");
@@ -225,6 +227,8 @@ function harness(failFirstEnable = false) {
     setDialog: (open: boolean) => { dialogOpen = open; },
     setIncidental: (value: boolean) => { incidental = value; },
     setCdp: (available: boolean) => { cdpAvailable = available; },
+    /** The next command of this name fails. */
+    failNext: (method: string) => { failing = method; },
   };
 }
 
@@ -400,6 +404,19 @@ test("a reset puts back the page zoom a viewport emulation set to 1", async () =
   h.setZoom(1);
   await emulate(6, { reset: true });
   assert.equal(h.zoom(), 1, "a zoom is put back once");
+});
+
+test("an emulation that stops halfway is taken back, with the page zoom", async () => {
+  const h = harness();
+  const opened = await serveRequest(h.port, reqId(1), { op: "open", url: "https://app.example.test/" }, 60_000, () => 0);
+  const tabRef = (opened as { tabRef?: unknown }).tabRef;
+  h.setZoom(1.25);
+  h.failNext("Network.emulateNetworkConditions");
+  const applied = await serveRequest(h.port, reqId(2), { op: "emulate", tabRef, emulation: { viewport: { width: 390, height: 844 }, offline: true } }, 60_000, () => 0);
+  assert.notEqual(applied.kind, "ok");
+  assert.equal(h.zoom(), 1.25);
+  assert.deepEqual(h.sent.slice(-2).map((each) => each.method), ["Emulation.clearDeviceMetricsOverride", "Network.emulateNetworkConditions"]);
+  assert.deepEqual(h.sent.at(-1)?.params["offline"], false);
 });
 
 test("a thread that ends clears the emulation of its tabs", async () => {
