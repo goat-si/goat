@@ -14,6 +14,10 @@ use tokio::sync::mpsc;
 
 use super::frame;
 
+// The path also holds for a test that takes this file in by path.
+#[path = "fake_core/programs.rs"]
+mod programs;
+
 #[derive(Default)]
 struct FakeState {
     terminals: Vec<Value>,
@@ -49,6 +53,8 @@ struct FakeState {
     run_envs: Vec<Value>,
     /// Answer every `terminal.run` with an error (a core that cannot start a program).
     fail_runs: bool,
+    /// Every `terminal.run` starts its program and answers with an error all the same.
+    lose_runs: bool,
     /// Answer every `terminal.run` with hc 0.1.22's holder build mismatch while this file is
     /// missing (a core whose `hc` file an update replaced; the fake `hc server restart` makes it).
     holder_mismatch_until: Option<PathBuf>,
@@ -73,6 +79,8 @@ struct FakeState {
     )>,
     /// What `terminal.read` answers.
     read_result: Option<Value>,
+    /// Set when `terminal.run` starts real programs: the folder for their output.
+    programs: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -152,6 +160,11 @@ impl FakeCore {
         self.state.lock().unwrap().fail_runs = true;
     }
 
+    /// Whether every `terminal.run` from now on starts its program but answers with an error, as when the answer is lost.
+    pub fn lose_runs(&self, lose: bool) {
+        self.locked().lose_runs = lose;
+    }
+
     /// Every `terminal.run` fails as hc 0.1.22 does when its `hc` file was replaced under it
     /// (`runtime/holders.rs` `take_over`), until `path` exists.
     pub fn refuse_holders_until(&self, path: PathBuf) {
@@ -179,9 +192,9 @@ impl FakeCore {
         self.state.lock().unwrap().status_result = Some(result);
     }
 
-    /// From now on `terminal.list` answers with `result`.
-    pub fn list_result(&self, result: Value) {
-        self.state.lock().unwrap().list_result = Some(result);
+    /// From now on `terminal.list` answers with `result`, or with the terminals again.
+    pub fn list_result(&self, result: Option<Value>) {
+        self.state.lock().unwrap().list_result = result;
     }
 
     /// Ends every open connection, as a core that stops or restarts does.
@@ -547,8 +560,18 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                     r["cwd"] = params["cwd"].clone();
                     r["cols"] = params["size"]["cols"].clone();
                     r["rows"] = params["size"]["rows"].clone();
+                    if let Some(dir) = st.programs.clone() {
+                        match programs::start(&state, &dir, &address, params) {
+                            Ok(pid) => r["pid"] = json!(pid),
+                            Err(error) => r["reason"] = json!(error.to_string()),
+                        }
+                    }
                     st.terminals.push(r.clone());
-                    json!({"jsonrpc": "2.0", "id": id, "result": r})
+                    if st.lose_runs {
+                        error(&id, "internal", "the answer was lost".into())
+                    } else {
+                        json!({"jsonrpc": "2.0", "id": id, "result": r})
+                    }
                 }
                 "terminal.list" if st.list_result.is_some() => {
                     json!({"jsonrpc": "2.0", "id": id, "result": st.list_result.clone()})
@@ -584,7 +607,10 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                         params["terminal"].as_str().unwrap_or_default(),
                         params["lines"]
                     ));
-                    let result = st.read_result.clone().unwrap_or_else(
+                    let real = (st.programs.as_ref()).map(|dir| {
+                        programs::output(dir, params["terminal"].as_str().unwrap_or_default())
+                    });
+                    let result = st.read_result.clone().or(real).unwrap_or_else(
                         || json!({"text": "screen", "complete": true, "how": "screen"}),
                     );
                     json!({"jsonrpc": "2.0", "id": id, "result": result})
@@ -646,6 +672,9 @@ async fn serve(stream: tokio::net::UnixStream, state: Arc<Mutex<FakeState>>) {
                                 }
                                 _ => {
                                     st.log.push(format!("kill {a}"));
+                                    if st.programs.is_some() {
+                                        programs::kill(&st.terminals[i]);
+                                    }
                                     st.terminals[i]["state"] = json!("finished");
                                     let close = serde_json::to_vec(&json!({"reason": "killed", "exit_code": null, "signal": null})).unwrap();
                                     for (sa, so, ch) in &st.streams {

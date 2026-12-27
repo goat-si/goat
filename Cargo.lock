@@ -3171,6 +3171,7 @@ dependencies = [
  "goat2-host-secrets",
  "goat2-host-service",
  "goat2-host-store",
+ "goat2-host-terminal",
  "goat2-host-testkit",
  "goat2-host-worktree",
  "goat2-sandbox",

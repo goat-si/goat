@@ -326,6 +326,10 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 secret_providers: bool,
+                /// This host keeps local servers for projects and takes the `project_server_*` commands.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                project_servers: bool,
                 /// This host also routes machine-targeted `subscribe_storage_cleanup` and
                 /// `run_storage_cleanup` to the named Pen peer (Settings > Storage for another machine).
                 /// Clients send those frames with `machine` only when this is true: an older host drops

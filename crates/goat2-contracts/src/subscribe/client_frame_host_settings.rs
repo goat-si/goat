@@ -94,6 +94,47 @@ macro_rules! client_frame_host_settings {
                 #[ts(optional)]
                 #[schemars(with = "u32", range(min = 1, max = 1024))]
                 artifact_storage_limit_gib: Option<u32>,
+                /// Sets [crate::HostSettings::project_server_idle_minutes] (1 to 1440). Absent leaves it.
+                /// A person's setting: this frame is the only way to change it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::settings::project_server_limits::present_idle_minutes"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "u32", range(min = 1, max = 1440))]
+                project_server_idle_minutes: Option<u32>,
+                /// Sets [crate::HostSettings::project_server_max_per_project] (1 to 6). Absent leaves it.
+                /// A person's setting: this frame is the only way to change it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::settings::project_server_limits::present_max_per_project"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "u32", range(min = 1, max = 6))]
+                project_server_max_per_project: Option<u32>,
+                /// Sets [crate::HostSettings::project_server_max_global] (1 to 16). Absent leaves it.
+                /// A person's setting: this frame is the only way to change it.
+                #[serde(
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::settings::project_server_limits::present_max_global"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "u32", range(min = 1, max = 16))]
+                project_server_max_global: Option<u32>,
+                /// Sets [crate::HostSettings::project_server_memory_cap_mib] (256 to 6144). Absent leaves it.
+                /// A person's setting: this frame is the only way to change it.
+                #[serde(
+                    rename = "projectServerMemoryCapMiB",
+                    default,
+                    skip_serializing_if = "Option::is_none",
+                    deserialize_with = "crate::settings::project_server_limits::present_memory_cap_mib"
+                )]
+                #[ts(optional)]
+                #[schemars(with = "u32", range(min = 256, max = 6144))]
+                project_server_memory_cap_mib: Option<u32>,
                 /// Sets [crate::HostSettings::hub_standby_replication]. Absent leaves it; null is invalid.
                 /// A person's setting: this frame is the only way to change it.
                 #[serde(

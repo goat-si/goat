@@ -27,6 +27,10 @@ export const HOST_SETTINGS_ABSENT_BY_DEFAULT = [
   "enableComputerScreenCapture",
   "keepAwakeDisplay",
   "artifactStorageLimitGiB",
+  "projectServerIdleMinutes",
+  "projectServerMaxPerProject",
+  "projectServerMaxGlobal",
+  "projectServerMemoryCapMiB",
   "hubStandbyReplication",
   "hubStandbyMachines",
   // Account settings: left out while at their defaults (automaticAccountSwitching and

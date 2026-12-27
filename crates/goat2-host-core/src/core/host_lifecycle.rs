@@ -70,6 +70,7 @@ impl Host {
         goat2_fleet::availability::start(&self.inner.opts.data_dir);
         crate::thread_actions::timers::start(self);
         commands::start_archive_teardown(self);
+        self.project_servers().start_looks();
         crate::artifacts::start_maintenance(self);
         self.spawn_pressure_monitor();
         self.spawn_route_monitor();
@@ -583,6 +584,7 @@ impl Host {
 
         // Phase 2: abort tracked host tasks and wait briefly for them to drop their Host clones.
         self.inner.files.archive_teardown().shutdown();
+        self.project_servers().shutdown();
         let tasks = self.inner.tasks.lock().expect("tasks").drain();
         for task in &tasks {
             task.abort();

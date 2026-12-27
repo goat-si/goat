@@ -1300,6 +1300,7 @@ async fn the_host_status_value_names_held_threads_and_serializes_as_lane_cs_fram
         secret_intake: false,
         machine_check: false,
         secret_providers: false,
+        project_servers: false,
         remote_storage: false,
         remote_skills_mcp: false,
         remote_mcp_edit: false,

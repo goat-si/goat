@@ -245,6 +245,31 @@
         "web": "na: the macOS permission guide is shown by the packaged desktop app only",
         "hosted": "na: the macOS permission guide is shown by the packaged desktop app only"
       },
+      "client:project_server_action": {
+        "desktop": "tracked:#7556",
+        "web": "tracked:#7556",
+        "hosted": "tracked:#7556"
+      },
+      "client:project_server_list": {
+        "desktop": "tracked:#7556",
+        "web": "tracked:#7556",
+        "hosted": "tracked:#7556"
+      },
+      "client:project_server_logs": {
+        "desktop": "tracked:#7556",
+        "web": "tracked:#7556",
+        "hosted": "tracked:#7556"
+      },
+      "client:project_server_set_keep_running": {
+        "desktop": "tracked:#7556",
+        "web": "tracked:#7556",
+        "hosted": "tracked:#7556"
+      },
+      "client:project_server_stop_all": {
+        "desktop": "tracked:#7556",
+        "web": "tracked:#7556",
+        "hosted": "tracked:#7556"
+      },
       "client:push_seal_key": {
         "desktop": "na: a push key belongs to a phone the push relay delivers sealed alerts to; browsers and the desktop app have no push registration, and the host refuses them (crates/goat2-host-ws/src/ws/push_seal.rs)",
         "web": "na: a push key belongs to a phone the push relay delivers sealed alerts to; browsers and the desktop app have no push registration, and the host refuses them (crates/goat2-host-ws/src/ws/push_seal.rs)",

@@ -265,6 +265,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<SecretProviderUse>(&cfg)?;
         export::<SecretProvidersRequest>(&cfg)?;
         export::<SecretProvidersReply>(&cfg)?;
+        export::<ProjectServerRef>(&cfg)?;
         export::<SecretRequestAnswerInput>(&cfg)?;
         export::<SecretRequestFailureReason>(&cfg)?;
         export::<SecretScope>(&cfg)?;
