@@ -59,6 +59,11 @@ Run on 2026-12-27 with base 2d0452f744f merged in.
 - Review round 2 (b816a95371) passed with no P0 or P1 and four P2 on the agent sheet, all handled after it: a repeated search
   now covers every line since the last one (both apps), Android says why a search failed and offers to try again, a late
   answer cannot replace a newer one on Android, and a sheet without recorded work says so. These last changes had no review.
+- Design audit of the open pull request, applied after 2eafcf67d2: Stop on a whole run asks first, because it sits beside the
+  disclosure and ends every agent. A single background task still stops at once. Running has the same shape on both apps,
+  Android says durations in the words of the language, the switcher says that it counts listed agents, and the Android wake
+  divider breaks lines between words only. 616 focused Android tests pass. 92 focused Swift tests: 1 skipped, 0 failures.
+- NOT RUN after the design changes: the compile checks against the generated core bindings, and a tap on the iOS question.
 - NOT RUN: an iOS app linked with the Rust core on a simulator or device. The Rust simulator target is not installed on the
   build machine.
 - NOT RUN: Android tests with the native library loaded, and either app paired to a live host.

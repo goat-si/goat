@@ -29,11 +29,13 @@ enum ThreadWorkflowCopy {
     static func mark(_ status: FfiWorkflowRunStatus, _ locale: Locale) -> ThreadWorkflowMark {
         switch status {
         case .queued: ThreadWorkflowMark(symbol: "clock", label: text("Queued", "대기 중", locale), tone: .neutral)
-        case .running: ThreadWorkflowMark(symbol: "circle.dotted", label: text("Running", "실행 중", locale), tone: .active)
+        case .running: ThreadWorkflowMark(symbol: "ellipsis.circle", label: text("Running", "실행 중", locale), tone: .active)
         case .completed: ThreadWorkflowMark(symbol: "checkmark.circle", label: text("Completed", "완료", locale), tone: .neutral)
         case .failed: ThreadWorkflowMark(symbol: "exclamationmark.circle", label: text("Failed", "실패", locale), tone: .failed)
         case .interrupted: ThreadWorkflowMark(symbol: "pause.circle", label: text("Interrupted", "중단됨", locale), tone: .neutral)
-        case .cancelled: ThreadWorkflowMark(symbol: "stop.circle", label: text("Stopped", "중지됨", locale), tone: .neutral)
+        case .cancelled: ThreadWorkflowMark(
+            symbol: "stop.circle", label: GoatL10n.sourceTextInContext("child-agent", "Stopped", locale: locale), tone: .neutral
+        )
         case .unknown: ThreadWorkflowMark(symbol: "questionmark.circle", label: text("Unknown", "알 수 없음", locale), tone: .neutral)
         }
     }
@@ -71,6 +73,11 @@ enum ThreadWorkflowCopy {
         text("Other running tasks: \(Int(count))", "그 밖에 실행 중인 작업 \(count)개", locale)
     }
     static func stopNamed(_ name: String, _ locale: Locale) -> String { text("Stop \(name)", "\(name) 중지", locale) }
+    /// The question before a whole run stops.
+    static func stopAll(_ agents: UInt32, _ name: String, _ locale: Locale) -> String {
+        if agents == 0 { return stopNamed(name, locale) }
+        return text("Stop the work of all agents (\(Int(agents)))?", "에이전트 \(agents)개 작업을 중지할까요?", locale)
+    }
     static func noReason(_ locale: Locale) -> String { text("No reason given", "이유를 알 수 없음", locale) }
     static func limitResets(_ time: String, _ locale: Locale) -> String {
         text("Usage limit resets \(time)", "사용 한도 초기화 \(time)", locale)
@@ -78,8 +85,9 @@ enum ThreadWorkflowCopy {
     static func notStarted(_ locale: Locale) -> String {
         text("This agent has not started yet.", "이 에이전트는 아직 시작하지 않았어요.", locale)
     }
+    /// Counts the listed agents only. The card counts all of them.
     static func agent(_ position: Int, _ count: Int, _ locale: Locale) -> String {
-        text("Agent \(position) of \(count)", "에이전트 \(count)개 중 \(position)번째", locale)
+        text("Agent \(position) of \(count) listed", "목록 \(count)개 중 \(position)번째", locale)
     }
     static func previous(_ locale: Locale) -> String { text("Previous agent", "이전 에이전트", locale) }
     static func next(_ locale: Locale) -> String { text("Next agent", "다음 에이전트", locale) }

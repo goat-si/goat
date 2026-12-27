@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,6 +53,7 @@ import si.goat.mobile.core.ffi.RustWorkflowAgent
 import si.goat.mobile.core.ffi.RustWorkflowAgentState
 import si.goat.mobile.core.ffi.RustWorkflowRun
 import si.goat.mobile.core.ffi.RustWorkflowRunStatus
+import si.goat.mobile.designsystem.components.GoatConfirmDialog
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
@@ -152,11 +154,23 @@ private fun WorkflowHeader(run: RustWorkflowRun, isOpen: Boolean, stop: ThreadSt
             }
             ThreadDisclosureChevron(isOpen, pointsRight = false, size = 12.dp, color = colors.foregroundMuted)
         }
-        if (stop != null) WorkflowStopButton(title, stop)
+        if (stop != null) {
+            // It sits beside the disclosure and ends every agent, so it asks first.
+            var isAsking by remember { mutableStateOf(false) }
+            WorkflowStopButton(title, stop.copy(onStop = { isAsking = true }))
+            if (isAsking) {
+                val agents = run.counts.total
+                GoatConfirmDialog(
+                    title = if (agents > 0) stringResource(R.string.wf_stop_all_title, agents) else stringResource(R.string.wf_stop_named, title),
+                    message = title, confirmLabel = stringResource(R.string.wf_stop), dismissLabel = stringResource(R.string.action_cancel),
+                    onConfirm = { isAsking = false; stop.onStop() }, onDismiss = { isAsking = false },
+                )
+            }
+        }
     }
 }
 
-/** Asks once. A stop the host took keeps the button off until the work is gone from the list. */
+/** A stop the host took keeps the button off until the work is gone from the list. */
 @Composable
 internal fun WorkflowStopButton(title: String, stop: ThreadStopState) {
     val colors = GoatTheme.colors

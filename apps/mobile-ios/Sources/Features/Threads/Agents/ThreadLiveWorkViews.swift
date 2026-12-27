@@ -117,26 +117,21 @@ struct ThreadLiveTaskRow: View {
     }
 }
 
-/// Asks once. A stop the host took keeps the button off until the work is gone from the list.
+/// A stop the host took keeps the button off until the work is gone from the list.
 struct ThreadWorkflowStopButton: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
     let title: String
     @Binding var isStopping: Bool
     @Binding var failure: String?
+    /// Asked before the stop. Nil stops at once.
+    var question: String?
     let stop: () async throws -> Void
+    @State private var isAsking = false
 
     var body: some View {
-        Button {
-            isStopping = true
-            failure = nil
-            Task {
-                do { try await stop() } catch {
-                    isStopping = false
-                    failure = GoatCoreError.userFacingMessage(for: error)
-                }
-            }
-        } label: {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        Button { if question == nil { perform() } else { isAsking = true } } label: {
             Image(systemName: "stop.fill")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(isStopping ? palette.foregroundMuted.color : palette.foreground.color)
@@ -144,7 +139,24 @@ struct ThreadWorkflowStopButton: View {
         }
         .buttonStyle(.plain)
         .disabled(isStopping)
-        .accessibilityLabel(ThreadWorkflowCopy.stopNamed(title, GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+        .accessibilityLabel(ThreadWorkflowCopy.stopNamed(title, effectiveLocale))
+        .alert(question ?? "", isPresented: $isAsking) {
+            Button(GoatL10n.sourceText("Stop", locale: effectiveLocale), role: .destructive) { perform() }
+            Button(GoatL10n.sourceText("Cancel", locale: effectiveLocale), role: .cancel) {}
+        } message: {
+            Text(title)
+        }
+    }
+
+    private func perform() {
+        isStopping = true
+        failure = nil
+        Task {
+            do { try await stop() } catch {
+                isStopping = false
+                failure = GoatCoreError.userFacingMessage(for: error)
+            }
+        }
     }
 }
 

@@ -515591,62 +515591,122 @@
         }
       }
     },
-    "source:Agent %1$@ of %2$@" : {
+    "source:Agent %1$@ of %2$@ listed" : {
       "extractionState" : "manual",
       "generatesSymbol" : false,
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Agent %1$@ von %2$@"
+            "value" : "Agent %1$@ von %2$@ in der Liste"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Agent %1$@ of %2$@"
+            "value" : "Agent %1$@ of %2$@ listed"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Agente %1$@ de %2$@"
+            "value" : "Agente %1$@ de %2$@ de la lista"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Agent %1$@ sur %2$@"
+            "value" : "Agent %1$@ sur %2$@ de la liste"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "エージェント %1$@/%2$@"
+            "value" : "一覧 %2$@ 件中 %1$@ 件目"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "에이전트 %2$@개 중 %1$@번째"
+            "value" : "목록 %2$@개 중 %1$@번째"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Agente %1$@ de %2$@"
+            "value" : "Agente %1$@ de %2$@ da lista"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Агент %1$@ из %2$@"
+            "value" : "Агент %1$@ из %2$@ в списке"
           }
         },
         "zh" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "第 %1$@ 个代理，共 %2$@ 个"
+            "value" : "列表 %2$@ 个中的第 %1$@ 个"
+          }
+        }
+      }
+    },
+    "source:Stop the work of all agents (%1$@)?" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arbeit aller Agenten (%1$@) stoppen?"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop the work of all agents (%1$@)?"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Detener el trabajo de todos los agentes (%1$@)?"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arrêter le travail de tous les agents (%1$@) ?"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エージェント %1$@ 件の作業を停止しますか？"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "에이전트 %1$@개 작업을 중지할까요?"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Parar o trabalho de todos os agentes (%1$@)?"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Остановить работу всех агентов (%1$@)?"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要停止 %1$@ 个代理的工作吗？"
           }
         }
       }

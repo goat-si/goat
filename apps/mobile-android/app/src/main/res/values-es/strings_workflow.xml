@@ -19,10 +19,12 @@
     <string name="wf_no_steps_yet">Aún no hay pasos registrados.</string>
     <string name="wf_other_tasks">Otras tareas en curso: %1$d</string>
     <string name="wf_stop_named">Detener %1$s</string>
+    <string name="wf_stop_all_title">¿Detener el trabajo de todos los agentes (%1$d)?</string>
+    <string name="wf_stop">Detener</string>
     <string name="wf_no_reason">Sin motivo indicado</string>
     <string name="wf_limit_resets">El límite de uso se restablece: %1$s</string>
     <string name="wf_not_started">Este agente aún no ha empezado.</string>
-    <string name="wf_agent_place">Agente %1$d de %2$d</string>
+    <string name="wf_agent_place">Agente %1$d de %2$d de la lista</string>
     <string name="wf_previous">Agente anterior</string>
     <string name="wf_next">Agente siguiente</string>
     <string name="wf_continued_after">Continuó después de %1$s</string>
@@ -31,6 +33,10 @@
     <string name="wf_fact_tokens">Tokens</string>
     <string name="wf_fact_tool_calls">Llamadas a herramientas</string>
     <string name="wf_fact_time">Tiempo</string>
+    <string name="wf_hours">%1$s h</string>
+    <string name="wf_minutes">%1$s min</string>
+    <string name="wf_seconds">%1$s s</string>
+    <string name="wf_milliseconds">%1$s ms</string>
     <string name="wf_expanded">Desplegado</string>
     <string name="wf_collapsed">Contraído</string>
 </resources>

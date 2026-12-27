@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import android.content.res.Resources
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -41,7 +43,6 @@ import si.goat.mobile.R
 import si.goat.mobile.core.ffi.RustWorkflowAgent
 import si.goat.mobile.core.ffi.RustWorkflowAgentState
 import si.goat.mobile.core.ffi.RustWorkflowRun
-import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.designsystem.components.GoatModalSheet
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -130,6 +131,20 @@ internal fun WorkflowAgentTranscriptSheet(
     }
 }
 
+/** "1m 34s" in the words of the language. */
+internal fun workflowDuration(resources: Resources, durationMs: Long): String {
+    if (durationMs < 1_000) return resources.getString(R.string.wf_milliseconds, durationMs.coerceAtLeast(1).toString())
+    // Two digits and more come without a fraction, and 9.96 seconds are 10.
+    val tenths = (durationMs + 50) / 100
+    if (tenths < 100) return resources.getString(R.string.wf_seconds, "${tenths / 10}.${tenths % 10}")
+    val seconds = (durationMs + 500) / 1_000
+    return listOfNotNull(
+        (seconds / 3_600).takeIf { it > 0 }?.let { resources.getString(R.string.wf_hours, it.toString()) },
+        (seconds % 3_600 / 60).takeIf { it > 0 }?.let { resources.getString(R.string.wf_minutes, it.toString()) },
+        (seconds % 60).takeIf { it > 0 || seconds % 3_600 >= 60 }?.let { resources.getString(R.string.wf_seconds, it.toString()) },
+    ).joinToString(" ")
+}
+
 /** The numbers of one agent. The card leaves them out. */
 @Composable
 internal fun WorkflowAgentFacts(agent: RustWorkflowAgent, run: RustWorkflowRun, modifier: Modifier = Modifier) {
@@ -140,7 +155,7 @@ internal fun WorkflowAgentFacts(agent: RustWorkflowAgent, run: RustWorkflowRun, 
         agent.model?.let { R.string.wf_fact_model to it },
         agent.tokens?.let { R.string.wf_fact_tokens to UsageFormatting.formatTokens(it) },
         agent.toolCalls?.let { R.string.wf_fact_tool_calls to it.toString() },
-        agent.durationMs?.let { R.string.wf_fact_time to LiveGoatCoreClientFeedParser.formatWorkLogDurationMs(it) },
+        agent.durationMs?.let { R.string.wf_fact_time to workflowDuration(LocalContext.current.resources, it) },
     )
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

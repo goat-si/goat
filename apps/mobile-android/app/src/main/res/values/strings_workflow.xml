@@ -19,10 +19,12 @@
     <string name="wf_no_steps_yet">No recorded steps yet.</string>
     <string name="wf_other_tasks">Other running tasks: %1$d</string>
     <string name="wf_stop_named">Stop %1$s</string>
+    <string name="wf_stop_all_title">Stop the work of all agents (%1$d)?</string>
+    <string name="wf_stop">Stop</string>
     <string name="wf_no_reason">No reason given</string>
     <string name="wf_limit_resets">Usage limit resets %1$s</string>
     <string name="wf_not_started">This agent has not started yet.</string>
-    <string name="wf_agent_place">Agent %1$d of %2$d</string>
+    <string name="wf_agent_place">Agent %1$d of %2$d listed</string>
     <string name="wf_previous">Previous agent</string>
     <string name="wf_next">Next agent</string>
     <string name="wf_continued_after">Continued after %1$s</string>
@@ -31,6 +33,10 @@
     <string name="wf_fact_tokens">Tokens</string>
     <string name="wf_fact_tool_calls">Tool calls</string>
     <string name="wf_fact_time">Time</string>
+    <string name="wf_hours">%1$sh</string>
+    <string name="wf_minutes">%1$sm</string>
+    <string name="wf_seconds">%1$ss</string>
+    <string name="wf_milliseconds">%1$sms</string>
     <string name="wf_expanded">Expanded</string>
     <string name="wf_collapsed">Collapsed</string>
 </resources>

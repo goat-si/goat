@@ -151,6 +151,15 @@ final class ThreadWorkflowCardTests: XCTestCase, ThreadFeedEvidenceRendering {
         XCTAssertEqual(transcript.result, "Done")
     }
 
+    func testTheWordsOfTheCardInKorean() {
+        XCTAssertEqual(ThreadWorkflowCopy.stopAll(12, "Review", korean), "에이전트 12개 작업을 중지할까요?")
+        XCTAssertEqual(ThreadWorkflowCopy.stopAll(12, "Review", english), "Stop the work of all agents (12)?")
+        XCTAssertEqual(ThreadWorkflowCopy.stopAll(0, "Review", english), "Stop Review")
+        XCTAssertEqual(ThreadWorkflowCopy.mark(.cancelled, korean).label, "중지됨")
+        XCTAssertEqual(ThreadWorkflowCopy.agent(4, 7, korean), "목록 7개 중 4번째")
+        XCTAssertEqual(ThreadWorkLogText.formatDuration(milliseconds: 94_000, locale: korean), "1분 34초")
+    }
+
     func testTheTasksTheHostLeftOutAreCounted() {
         XCTAssertEqual(ThreadWorkflowCopy.otherTasks(3, english), "Other running tasks: 3")
         XCTAssertEqual(ThreadWorkflowCopy.otherTasks(3, korean), "그 밖에 실행 중인 작업 3개")
@@ -223,6 +232,13 @@ final class ThreadWorkflowCardTests: XCTestCase, ThreadFeedEvidenceRendering {
                     ThreadWakeDividerView(trigger: trigger)
                 }
                 .padding(16).environment(\.locale, locale)
+            }
+            try write("workflow-sheet-\(suffix)") {
+                VStack(alignment: .leading, spacing: 16) {
+                    WorkflowAgentFacts(agent: run.visibleAgents[0], run: run).padding([.horizontal, .top], 20)
+                    WorkflowAgentSwitcher(agents: WorkflowAgentTranscriptSheet.siblings(run), runIsActive: true, place: 3) { _ in }
+                }
+                .environment(\.locale, locale)
             }
             try write("workflow-agent-\(suffix)") {
                 VStack(alignment: .leading, spacing: 16) {

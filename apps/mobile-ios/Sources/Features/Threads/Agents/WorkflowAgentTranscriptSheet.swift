@@ -152,6 +152,7 @@ struct WorkflowAgentFacts: View {
 struct WorkflowAgentSwitcher: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.locale) private var locale
+    @Environment(\.threadFeedStaticRendering) private var staticRendering
     let agents: [FfiWorkflowAgent]
     let runIsActive: Bool
     let place: Int
@@ -161,24 +162,33 @@ struct WorkflowAgentSwitcher: View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         HStack(spacing: 8) {
             step(-1, "chevron.left", ThreadWorkflowCopy.previous(effectiveLocale))
-            Menu {
-                ForEach(agents, id: \.index) { agent in
-                    let mark = ThreadWorkflowCopy.mark(agent.state, runIsActive: runIsActive, effectiveLocale)
-                    Button { select(agent.index) } label: { Label("\(agent.label), \(mark.label)", systemImage: mark.symbol) }
+            // ImageRenderer cannot draw a menu.
+            if staticRendering {
+                placeLabel(effectiveLocale)
+            } else {
+                Menu {
+                    ForEach(agents, id: \.index) { agent in
+                        let mark = ThreadWorkflowCopy.mark(agent.state, runIsActive: runIsActive, effectiveLocale)
+                        Button { select(agent.index) } label: { Label("\(agent.label), \(mark.label)", systemImage: mark.symbol) }
+                    }
+                } label: {
+                    placeLabel(effectiveLocale)
                 }
-            } label: {
-                Text(ThreadWorkflowCopy.agent(place + 1, agents.count, effectiveLocale))
-                    .font(.subheadline)
-                    .monospacedDigit()
-                    .foregroundStyle(palette.foreground.color)
-                    .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
-                    .contentShape(Rectangle())
             }
             step(1, "chevron.right", ThreadWorkflowCopy.next(effectiveLocale))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
         .background(palette.sheet.color)
+    }
+
+    private func placeLabel(_ locale: Locale) -> some View {
+        Text(ThreadWorkflowCopy.agent(place + 1, agents.count, locale))
+            .font(.subheadline)
+            .monospacedDigit()
+            .foregroundStyle(palette.foreground.color)
+            .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget)
+            .contentShape(Rectangle())
     }
 
     private func step(_ by: Int, _ symbol: String, _ label: String) -> some View {

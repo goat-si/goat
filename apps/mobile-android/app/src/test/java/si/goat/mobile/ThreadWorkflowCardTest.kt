@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Text
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Recomposer
@@ -18,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
@@ -25,6 +28,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -45,6 +49,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 import si.goat.mobile.core.ffi.RustLiveWork
 import si.goat.mobile.core.ffi.RustNativeStopTarget
 import si.goat.mobile.core.ffi.RustWorkflowAgent
@@ -74,6 +79,8 @@ import si.goat.mobile.features.threads.detail.WorkflowMark
 import si.goat.mobile.features.threads.detail.WorkflowRowParts
 import si.goat.mobile.features.threads.detail.phaseWeight
 import si.goat.mobile.features.threads.detail.unshown
+import si.goat.mobile.features.threads.detail.wakeText
+import si.goat.mobile.features.threads.detail.workflowDuration
 import si.goat.mobile.features.threads.detail.workflowSiblings
 
 /** The workflow card, its agents and what woke a turn. WORKFLOW_RENDER_DIR=<folder> writes the renders as PNGs. */
@@ -122,6 +129,16 @@ class ThreadWorkflowCardTest {
     private fun shows(text: String) = nodes().any { text in words(it) }
     private fun control(text: String) = nodes().last { text in words(it) && SemanticsActions.OnClick in it.config }
     private fun isEnabled(text: String) = SemanticsProperties.Disabled !in control(text).config
+    private val dialogs: List<View> get() = ShadowDialog.getShownDialogs().filter { it.isShowing }.mapNotNull { it.window?.decorView }
+    private fun dialogNodes(): List<SemanticsNode> {
+        fun all(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::all)
+        return dialogs.flatMap(::roots).flatMap { all(it.semanticsOwner.rootSemanticsNode) }
+    }
+    private fun dialogShows(text: String) = dialogNodes().any { text in words(it) }
+    private fun dialogClick(text: String) {
+        dialogNodes().last { text in words(it) && SemanticsActions.OnClick in it.config }.config[SemanticsActions.OnClick].action?.invoke()
+        idle()
+    }
     private fun click(text: String) { control(text).config[SemanticsActions.OnClick].action?.invoke(); idle() }
 
     private fun agent(index: Int, label: String, state: RustWorkflowAgentState, error: String? = null, tool: String? = null) = RustWorkflowAgent(
@@ -227,7 +244,7 @@ class ThreadWorkflowCardTest {
     }
 
     @Test
-    fun stopIsLargeEnoughAndAsksOnce() {
+    fun stopIsLargeEnoughAndAsksBeforeItEndsEveryAgent() {
         var asked = 0
         var stop by mutableStateOf(ThreadStopState(isStopping = false, problem = null) { asked += 1 })
         show { ThreadWorkflowCardView(run(), stop, onOpenAgent = {}) }
@@ -235,20 +252,43 @@ class ThreadWorkflowCardTest {
         val least = (48 * activity.resources.displayMetrics.density).toInt()
         assertTrue("$size is smaller than 48dp", size.width >= least && size.height >= least)
         click("Stop Release review")
+        assertEquals("A tap alone stops nothing", 0, asked)
+        assertTrue(dialogShows("Stop the work of all agents (12)?"))
+        dialogClick("Cancel")
+        assertFalse(dialogShows("Cancel"))
+        assertEquals(0, asked)
+        click("Stop Release review")
+        dialogClick("Stop")
         assertEquals(1, asked)
+        assertFalse(dialogShows("Cancel"))
         stop = stop.copy(isStopping = true)
         idle()
         assertFalse(isEnabled("Stop Release review"))
     }
 
     @Test
+    fun oneBackgroundTaskStopsAtOnce() {
+        var asked = 0
+        show { ThreadLiveTaskRow(live("task-2"), ThreadStopState(isStopping = false, problem = null) { asked += 1 }) }
+        click("Stop Look up the schema")
+        assertEquals(1, asked)
+    }
+
+    @Test
     fun theSwitcherGoesToTheAgentsBesideThisOne() {
         var selected = -1
         show { WorkflowAgentSwitcher(workflowSiblings(run()), runIsActive = true, place = 6) { selected = it } }
-        assertTrue(shows("Agent 7 of 7"))
+        assertTrue(shows("Agent 7 of 7 listed"))
         assertFalse(isEnabled("Next agent"))
         click("Previous agent")
         assertEquals(7, selected)
+    }
+
+    @Config(sdk = [34], qualifiers = "ko-rKR")
+    @Test
+    fun aDurationIsInTheWordsOfTheLanguage() {
+        val said = listOf(400L, 1_500L, 9_960L, 59_700L, 94_000L, 3_600_000L, 3_725_000L).map { workflowDuration(activity.resources, it) }
+        assertEquals(listOf("400밀리초", "1.5초", "10초", "1분 0초", "1분 34초", "1시간", "1시간 2분 5초"), said)
     }
 
     // ---- turns started by background work, and requests without a run ----
@@ -265,6 +305,29 @@ class ThreadWorkflowCardTest {
         show { ThreadWakeDividerRow(trigger!!) }
         assertTrue(shows("Continued after Release review\u00A0· Completed\u00A0· 1 failed"))
         assertNull(ThreadWakeTrigger.of(JSONObject(wake).apply { remove("trigger") }))
+    }
+
+    /** Lays the divider's text out at every width a phone can give it. */
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun aLineEndsBetweenKoreanWords() {
+        val name = "릴리스 전 전체 코드 검토 후 이어서 진행"
+        var layout: TextLayoutResult? = null
+        var width by mutableStateOf(90)
+        show { Text(wakeText(name, listOf("완료", "1개 실패")), Modifier.width(width.dp), onTextLayout = { layout = it }) }
+        val pieces = mutableSetOf<String>()
+        for (dp in 95..340 step 5) {
+            width = dp
+            layout = null
+            idle()
+            roots(activity.window.decorView).forEach { it.measureAndLayoutForTest() }
+            val shown = checkNotNull(layout) { "No layout at $dp dp" }
+            val text = shown.layoutInput.text.text
+            for (line in 0 until shown.lineCount) pieces += text.substring(shown.getLineStart(line), shown.getLineEnd(line)).replace("\u2060", "").trim()
+        }
+        val whole = name.split(' ') + listOf("완료\u00A0·", "1개\u00A0실패", "진행\u00A0·", "·")
+        assertTrue("It wrapped", pieces.size > 5)
+        assertEquals("Lines cut inside a word", emptyList<String>(), pieces.filterNot { line -> line.split(' ').all { it in whole } })
     }
 
     /** Background work asks without a run, and the request carries its own item. */
@@ -285,19 +348,23 @@ class ThreadWorkflowCardTest {
     private fun render(name: String, dark: Boolean, ko: Boolean) {
         val stop = ThreadStopState(isStopping = false, problem = null) {}
         show(dark) {
-            if (name == "card") {
+            if (name == "stop") {
+                ThreadWorkflowCardView(run(ko = ko), stop, onOpenAgent = {})
+            } else if (name == "card") {
                 ThreadWorkflowCardView(run(ko = ko), stop, onOpenAgent = {})
                 ThreadWorkflowCardView(run(RustWorkflowRunStatus.COMPLETED, ko), null, onOpenAgent = {})
                 ThreadLiveTaskRow(live("task-2"), stop)
                 ThreadWakeDividerRow(ThreadWakeTrigger("Release review", RustWorkflowRunStatus.COMPLETED, 1))
+                if (ko) ThreadWakeDividerRow(ThreadWakeTrigger("릴리스 전 모바일 화면 전체 코드 검토", RustWorkflowRunStatus.COMPLETED, 1))
             } else {
                 ThreadWorkflowCardView(run(ko = ko), stop, onOpenAgent = {}, showsAllAtFirst = true)
                 WorkflowAgentFacts(run(ko = ko).visibleAgents[0], run(ko = ko))
                 WorkflowAgentSwitcher(workflowSiblings(run(ko = ko)), runIsActive = true, place = 3) {}
             }
         }
+        if (name == "stop") click(if (ko) "릴리스 전 전체 코드 검토 중지" else "Stop Release review")
         val dir = System.getenv("WORKFLOW_RENDER_DIR") ?: return
-        val decor = activity.window.decorView
+        val decor = if (name == "stop") dialogs.last() else activity.window.decorView
         val bitmap = Bitmap.createBitmap(decor.width, decor.height, Bitmap.Config.ARGB_8888)
         decor.draw(Canvas(bitmap))
         File(dir).mkdirs()
@@ -305,10 +372,15 @@ class ThreadWorkflowCardTest {
         File(dir, file).outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    @Test fun rendersTheStopQuestionInLight() = render("stop", dark = false, ko = false)
+    @Test fun rendersTheStopQuestionInDark() = render("stop", dark = true, ko = false)
     @Test fun rendersTheCardInLight() = render("card", dark = false, ko = false)
     @Test fun rendersTheCardInDark() = render("card", dark = true, ko = false)
     @Test fun rendersTheAgentsInLight() = render("agents", dark = false, ko = false)
     @Test fun rendersTheAgentsInDark() = render("agents", dark = true, ko = false)
+
+    @Config(sdk = [34], qualifiers = "ko-rKR-w390dp-h1400dp-xhdpi")
+    @Test fun rendersTheKoreanStopQuestion() = render("stop", dark = false, ko = true)
 
     @Config(sdk = [34], qualifiers = "ko-rKR-w390dp-h1400dp-xhdpi")
     @Test fun rendersKoreanInDark() = render("card", dark = true, ko = true)

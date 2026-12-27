@@ -19,10 +19,12 @@
     <string name="wf_no_steps_yet">尚无已记录的步骤。</string>
     <string name="wf_other_tasks">还有 %1$d 个任务正在运行</string>
     <string name="wf_stop_named">停止 %1$s</string>
+    <string name="wf_stop_all_title">要停止 %1$d 个代理的工作吗？</string>
+    <string name="wf_stop">停止</string>
     <string name="wf_no_reason">未说明原因</string>
     <string name="wf_limit_resets">用量限制重置时间 %1$s</string>
     <string name="wf_not_started">此代理尚未开始。</string>
-    <string name="wf_agent_place">第 %1$d 个代理，共 %2$d 个</string>
+    <string name="wf_agent_place">列表 %2$d 个中的第 %1$d 个</string>
     <string name="wf_previous">上一个代理</string>
     <string name="wf_next">下一个代理</string>
     <string name="wf_continued_after">在 %1$s 之后继续</string>
@@ -31,6 +33,10 @@
     <string name="wf_fact_tokens">令牌</string>
     <string name="wf_fact_tool_calls">工具调用</string>
     <string name="wf_fact_time">时间</string>
+    <string name="wf_hours">%1$s 小时</string>
+    <string name="wf_minutes">%1$s 分钟</string>
+    <string name="wf_seconds">%1$s 秒</string>
+    <string name="wf_milliseconds">%1$s 毫秒</string>
     <string name="wf_expanded">已展开</string>
     <string name="wf_collapsed">已收起</string>
 </resources>

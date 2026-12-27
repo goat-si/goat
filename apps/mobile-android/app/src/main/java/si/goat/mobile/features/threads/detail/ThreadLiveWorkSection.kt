@@ -247,23 +247,36 @@ internal fun ThreadLiveTaskRow(task: RustLiveWork, stop: ThreadStopState?) {
     }
 }
 
+private val INSIDE_KOREAN_WORD = Regex("(?<=[0-9가-힣])(?=[가-힣])")
+private const val WORD_JOINER = "\u2060"
+
+/** Android may end a line between any two Korean or Chinese letters. Here it keeps the words of [name] whole, and each state on one line. */
+internal fun wakeText(name: String, states: List<String>): String {
+    val whole = states.map { state -> state.replace(' ', '\u00A0').toList().joinToString(WORD_JOINER) }
+    return (listOf(name.replace(INSIDE_KOREAN_WORD, WORD_JOINER)) + whole).joinToString("\u00A0· ")
+}
+
 /** Says why a turn began that nobody asked for. */
 @Composable
 internal fun ThreadWakeDividerRow(trigger: ThreadWakeTrigger) {
     val colors = GoatTheme.colors
     val mark = WorkflowMark.of(trigger.status)
-    val label = listOfNotNull(
-        stringResource(R.string.wf_continued_after, trigger.workflowName ?: stringResource(R.string.wf_background_work)),
+    val name = stringResource(R.string.wf_continued_after, trigger.workflowName ?: stringResource(R.string.wf_background_work))
+    val states = listOfNotNull(
         stringResource(mark.label),
         if (trigger.failedAgents > 0) stringResource(R.string.wf_failed_count, trigger.failedAgents) else null,
-    ).joinToString("\u00A0· ")
+    )
+    val label = (listOf(name) + states).joinToString("\u00A0· ")
     Row(
         Modifier.fillMaxWidth().padding(vertical = 10.dp).clearAndSetSemantics { contentDescription = label },
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         HorizontalDivider(Modifier.weight(1f), thickness = GoatTokens.BorderWidth, color = colors.divider)
         Icon(mark.icon, contentDescription = null, tint = colors.foregroundMuted, modifier = Modifier.size(16.dp))
-        Text(label, style = ThreadWorkLogMetrics.NoteStyle, color = colors.foregroundMuted, textAlign = TextAlign.Center, modifier = Modifier.weight(6f, fill = false))
+        Text(
+            wakeText(name, states), style = ThreadWorkLogMetrics.NoteStyle, color = colors.foregroundMuted, textAlign = TextAlign.Center,
+            modifier = Modifier.weight(6f, fill = false),
+        )
         HorizontalDivider(Modifier.weight(1f), thickness = GoatTokens.BorderWidth, color = colors.divider)
     }
 }

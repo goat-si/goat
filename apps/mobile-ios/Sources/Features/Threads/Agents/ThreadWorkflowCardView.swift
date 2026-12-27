@@ -83,7 +83,12 @@ struct ThreadWorkflowCardView: View {
             .accessibilityLabel("\(title), \(summary)")
             .accessibilityValue(ThreadWorkLogCopy.disclosure(isExpanded: isOpen, effectiveLocale))
             if let onStop {
-                ThreadWorkflowStopButton(title: title, isStopping: $isStopping, failure: $stopError, stop: onStop).padding(.trailing, 4)
+                // It sits beside the disclosure and ends every agent, so it asks first.
+                ThreadWorkflowStopButton(
+                    title: title, isStopping: $isStopping, failure: $stopError,
+                    question: ThreadWorkflowCopy.stopAll(run.counts.total, title, effectiveLocale), stop: onStop
+                )
+                .padding(.trailing, 4)
             }
         }
     }
