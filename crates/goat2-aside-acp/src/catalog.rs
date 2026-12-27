@@ -269,18 +269,31 @@ impl AsideCatalog {
         let mut seen_ids = HashSet::new();
 
         for raw in remote_models {
-            let Some(model_id) = raw.get("id").and_then(Value::as_str) else {
+            let Some(model_id) = raw
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
                 continue;
             };
-            let Some(provider) = raw.get("provider").and_then(Value::as_str) else {
+            let Some(provider) = raw
+                .get("provider")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
                 continue;
             };
             let full_id = if model_id.contains('/') {
-                model_id.to_owned()
+                let Some((p, m)) = split_provider_model(model_id) else {
+                    continue;
+                };
+                format!("{p}/{m}")
             } else {
                 format!("{provider}/{model_id}")
             };
-            if !seen_ids.insert(full_id.clone()) {
+            if split_provider_model(&full_id).is_none() || !seen_ids.insert(full_id.clone()) {
                 continue;
             }
             let source_label = human_provider_label(provider, usage.as_ref());
@@ -871,5 +884,16 @@ mod tests {
         let opts2 = verified.build_config_options(&sel2);
         let model_opt2 = opts2.iter().find(|o| o["id"] == "model").unwrap();
         assert_eq!(model_opt2["_meta"]["catalogVerified"], json!(true));
+
+        let malformed = AsideCatalog::from_remote_models(
+            &[
+                json!({"id": "", "provider": ""}),
+                json!({"id": "/", "provider": "aside"}),
+                json!({"id": "  ", "provider": "opencodex"}),
+            ],
+            None,
+        );
+        assert!(!malformed.catalog_verified);
+        assert!(malformed.remote_error.is_some());
     }
 }

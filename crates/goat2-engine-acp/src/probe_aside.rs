@@ -204,18 +204,19 @@ pub async fn check_aside_provider_status(
         .map(str::trim)
         .filter(|v| !v.is_empty())
         .map(str::to_owned);
-    let has_available_source = live.provider_sources.is_empty()
-        || live.provider_sources.iter().any(|source| source.available);
+    let has_available_source = live.provider_sources.iter().any(|source| source.available);
+    let has_live_models = !live.models.is_empty();
     let primary_source = live
         .provider_sources
         .iter()
         .find(|source| source.available)
         .or_else(|| live.provider_sources.first());
 
-    // Fail closed on unverified/missing catalog verification or configured tokens that failed Remote Control.
+    // Fail closed on unverified/missing catalog verification, empty sources/models, or rejected tokens.
     let token_rejected = has_token && reported_transport != Some("remote_control");
     let unverified_fallback = catalog_verified != Some(true);
-    let ready = has_available_source && !models.is_empty() && !token_rejected && !unverified_fallback;
+    let ready =
+        has_available_source && has_live_models && !token_rejected && !unverified_fallback;
 
     let mut auth = if ready {
         auth_status(ServerProviderAuthStatus::Authenticated)
@@ -444,7 +445,21 @@ done
         assert_eq!(res_missing.status, ServerProviderState::Warning);
         assert_eq!(res_missing.auth.status, ServerProviderAuthStatus::Unauthenticated);
 
-        // 4. Verified remote_control catalog reports Ready / Authenticated / Live + provider_sources.
+        // 4. Empty providerSources must fail closed even when catalogVerified is true.
+        let empty_sources_bridge = write_fake_bridge(
+            "aside-acp-empty-sources",
+            r#"{"providerSources":[],"transport":"remote_control","catalogVerified":true}"#,
+        );
+        let factory_empty = AcpEngineFactory::new(Arc::new(Aside {
+            binary_path: Some(empty_sources_bridge),
+            ..Aside::default()
+        }))
+        .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
+        let res_empty = check_aside_provider_status(&factory_empty, &config_rejected).await;
+        assert_eq!(res_empty.status, ServerProviderState::Warning);
+        assert_eq!(res_empty.auth.status, ServerProviderAuthStatus::Unauthenticated);
+
+        // 5. Verified remote_control catalog reports Ready / Authenticated / Live + provider_sources.
         let verified_bridge = write_fake_bridge(
             "aside-acp-verified",
             r#"{"providerSources":[{"id":"opencodex","label":"Opencodex","available":true}],"transport":"remote_control","catalogVerified":true}"#,
