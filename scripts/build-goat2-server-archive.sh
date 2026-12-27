@@ -47,9 +47,6 @@ DOWNLOADS="${HOME}/.cache/goat2/server-runtime-downloads"
 [[ -n "${CI:-}" || ! -x scripts/disk-preflight.sh ]] || scripts/disk-preflight.sh
 
 echo "==> goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell, goat2-sandbox-exec (release, ${SHA:0:12})"
-# The release's unwind flags for this architecture (scripts/release/unwind-flags.sh).
-source scripts/release/unwind-flags.sh
-add_unwind_flags "$(unwind_host_target)"
 GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked -p goat2-host --features goat2-host/semantic-onnx-dynamic -p goat2-acp-mcp-bridge -p goat2-screen-cell -p goat2-sandbox
 [[ -f target/release/goat2-sandbox-exec ]] || { echo "build-goat2-server-archive: goat2-sandbox-exec was not built: no archive" >&2; exit 1; }
 

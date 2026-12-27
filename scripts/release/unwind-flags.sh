@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
-# Rust flags that shrink the unwind tables of the shipped binaries, and one switch per platform. Sourced by the
-# release build scripts (build-dev-app.sh for Nightly and Stable, build-pen-rust.sh, rust-path-remap.sh,
-# build-goat2-server-archive.sh). Dev, test and phone builds never read it. Measurements and evidence for every platform:
-# docs/design/devlog/2026-12-27-release-unwind-tables.md.
+# Rust flags that shrink the unwind tables of the shipped macOS arm64 binaries, and their off switch. Sourced by
+# build-dev-app.sh (Nightly and Stable) and build-pen-rust.sh. Dev, test and phone builds never read it. Measurements and
+# evidence for every platform: docs/design/devlog/2026-12-27-release-unwind-tables.md.
 #
-# To turn a platform off, set its default below to off. That is the whole rollback.
+# To turn them off, set the default below to off. That is the whole rollback.
 #
 #   -Cforce-unwind-tables=no
 #       rustc asks LLVM for a table row at every instruction of every function. A panic needs rows only at calls, and only
 #       in functions that can unwind. With "no", LLVM writes just those. Panics still unwind, run destructors and are
 #       caught. The cost is that a backtrace read from the tables can stop at a function that cannot unwind.
-#   -Cllvm-args=--emit-compact-unwind-non-canonical   (macOS)
+#   -Cllvm-args=--emit-compact-unwind-non-canonical
 #       LLVM otherwise keeps every Rust function with a destructor out of Apple's compact form, because its personality
 #       routine is neither C++'s nor Objective-C's, and writes a long DWARF entry in __eh_frame instead. The linker takes
 #       up to three personality routines per binary. It needs the first flag: rows at every instruction do not fit the
@@ -21,11 +20,10 @@
 # build goat2-host for macOS and check that it links without unwind warnings, that __eh_frame stays under its ceiling
 # (host-size-budget.json) and that a panicking task leaves the host serving.
 #
-# Left out on purpose: Windows (rustc refuses the first flag there) and Linux x64 (it saves about 2% of .eh_frame).
+# Left out on purpose: Linux arm64 (the first flag cut one crash trace of the real host from 74 frames to 24), Linux x64
+# (it saves about 2% of .eh_frame) and Windows (rustc refuses it).
 
 GOAT2_UNWIND_MACOS_ARM64="${GOAT2_UNWIND_MACOS_ARM64:-on}"
-# Off until the crash output of a real Linux arm64 host has been compared with the default build.
-GOAT2_UNWIND_LINUX_ARM64="${GOAT2_UNWIND_LINUX_ARM64:-off}"
 
 # unwind_flags_for <rust target triple>: the flags of that target, or nothing.
 unwind_flags_for() {
@@ -33,16 +31,13 @@ unwind_flags_for() {
     aarch64-apple-darwin)
       [ "$GOAT2_UNWIND_MACOS_ARM64" != on ] \
         || printf '%s' "-Cforce-unwind-tables=no -Cllvm-args=--emit-compact-unwind-non-canonical" ;;
-    aarch64-unknown-linux-gnu)
-      [ "$GOAT2_UNWIND_LINUX_ARM64" != on ] || printf '%s' "-Cforce-unwind-tables=no" ;;
   esac
 }
 
-# unwind_host_target: the triple of this machine when it is one of the targets above, or nothing.
+# unwind_host_target: the triple of this machine when it is the target above, or nothing.
 unwind_host_target() {
   case "$(uname -s)-$(uname -m)" in
     Darwin-arm64) printf '%s' aarch64-apple-darwin ;;
-    Linux-aarch64 | Linux-arm64) printf '%s' aarch64-unknown-linux-gnu ;;
   esac
 }
 

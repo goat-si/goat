@@ -190,7 +190,6 @@ describe("sandbox launcher goat2-sandbox-exec", () => {
       await mkdir(join(repo, "scripts", "release"), { recursive: true });
       await mkdir(stubs);
       await copyFile(new URL("../build-goat2-server-archive.sh", import.meta.url), join(repo, "scripts", "build-goat2-server-archive.sh"));
-      await copyFile(new URL("./unwind-flags.sh", import.meta.url), join(repo, "scripts", "release", "unwind-flags.sh"));
       await writeFile(join(repo, "key.pem"), "key\n");
       for (const name of ["release/build-pen.sh", "release/build-pen-rust.sh", "stage-speech-engine.sh"]) await writeFile(join(repo, "scripts", name), "exit 0\n");
       const stub = (name: string, body: string) => writeFile(join(stubs, name), `#!/bin/sh\necho "${name} $*" >> "$CALLS"\n${body}\n`, { mode: 0o755 });

@@ -1,9 +1,8 @@
 # Smaller unwind tables in the release binaries
 
-Nightly and Stable builds for macOS arm64 pass stable compiler flags that shrink their unwind tables. Linux arm64 has a flag
-too, switched off until the crash output of a real host is compared. Windows and Linux x64 are unchanged, because nothing
-tested there is worth shipping. The flags, their reasons and one off switch per
-platform are in `scripts/release/unwind-flags.sh`.
+Nightly and Stable builds for macOS arm64 pass stable compiler flags that shrink their unwind tables. Linux arm64 is
+unchanged, because its flag cut a crash trace of the real host short. Windows and Linux x64 are unchanged, because nothing
+tested there is worth shipping. The flags, their reasons and their off switch are in `scripts/release/unwind-flags.sh`.
 
 ## Published sizes
 
@@ -35,7 +34,7 @@ The test program uses serde, tokio, regex and a small C++ library, built with ru
 - **macOS arm64.** The pair is `-Cforce-unwind-tables=no` and `-Cllvm-args=--emit-compact-unwind-non-canonical`. By
   default rustc asks for a table row at every instruction, which Apple's compact form cannot express, and LLVM keeps Rust
   functions with destructors out of that form. Each flag lifts one of the two limits. The LLVM flag alone saved under 1%.
-- **Linux arm64.** The first flag alone. Linux has no compact form.
+- **Linux arm64.** The first flag alone, because Linux has no compact form. Rejected on the real host, see below.
 - **Linux x64.** LLVM writes the same rows either way: a file compiled with and without `-Zuse-sync-unwind=yes` has
   identical code, `.eh_frame` and `.gcc_except_table`. `-Cforce-unwind-tables=no` saves 2.3%. Forced frame pointers save
   11% of `.eh_frame`, but the code grows and the compressed size stays about the same.
@@ -103,8 +102,33 @@ sides also used `profile.release.build-override.strip="none"`, a local workaroun
 Seen on the default build, unrelated to the flags: the embedding worker can crash on exit when its stdin closes while a model
 is still loading.
 
-NOT RUN: Linux arm64 host build and its crash output, Developer ID signing, notarization, a release workflow run, and any
+NOT RUN: Developer ID signing, notarization, a release workflow run, and any
 linked or running Windows program.
+
+## The real Linux arm64 host
+
+Observed 2026-12-27. Both sides are `51514948284d` built as the Nightly release does (cargo-zigbuild for glibc 2.28, no
+cross-crate LTO, `semantic-onnx-dynamic`), `goat2-host` only, with the same temporary panic hook as on macOS. They ran in an
+arm64 virtual machine with glibc 2.39, unstripped, because a stripped Linux host prints no names. Sizes are after stripping.
+
+| `goat2-host`, bytes | Default | With `-Cforce-unwind-tables=no` |
+| --- | ---: | ---: |
+| File | 295,310,344 | 282,954,216 |
+| tar.gz (gzip -6) | 109,881,595 | 107,723,221 |
+| `.eh_frame` | 33,312,392 | 21,106,700 |
+
+| Panic in | Frames, default | Frames, with the flag |
+| --- | ---: | ---: |
+| tokio task | 46 | 46 |
+| blocking task | 36 | 36 |
+| thread | 29 | 29 |
+| request handler | 72 | 72 |
+| nested calls under a `catch_unwind`, below a function that cannot unwind | 74 | 24 |
+
+Every panic was caught, all destructors ran and `/health` answered 200 after each, on both sides. In the last case the trace
+stops at the function that cannot unwind. That function is ours, and everything above it is missing too. 16,639 functions of
+this host lost their table entry, and a trace can stop at any of them. That is not worth 2.2 MB of download, so Linux arm64
+stays on the default. The hook case is built to show this. How often a real crash would meet it is not known.
 
 ## When the toolchain changes
 
