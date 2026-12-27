@@ -117,6 +117,42 @@ final class ThreadWorkflowCardTests: XCTestCase, ThreadFeedEvidenceRendering {
         XCTAssertEqual(WorkflowAgentTranscriptSheet.siblings(WorkflowFixtures.run()).map(\.index), [0, 1, 4, 5, 6, 7, 8])
     }
 
+    /// The app hands its screens a client inside wrappers, so Stop has to find the live one.
+    func testStopReachesTheHostThroughTheClientTheAppMakes() async throws {
+        let (bootstrap, client, _, _, bridge, folder) = try await LiveTF2UnwiredSweepTests.makeBootstrappedLiveStack()
+        defer { _ = bootstrap; try? FileManager.default.removeItem(at: folder) }
+        bridge.rpcResponder = { _, _ in (true, #"{"stopAgents":[]}"#, nil) }
+        let model = ThreadDetailViewModel(
+            threadID: LiveTF2UnwiredSweepTests.threadID, machineID: LiveTF2UnwiredSweepTests.envID, client: client
+        )
+        let target = FfiNativeStopTarget(targetJson: #"{"kind":"native","subagentId":"task-1"}"#, subagentId: "task-1", expectedRunId: "run-1")
+        XCTAssertNil(model.stopAction(nil))
+        let stop = try XCTUnwrap(model.stopAction(target), "The row shows no Stop")
+        try await stop()
+        let call = try XCTUnwrap(bridge.recordedRPCs.last { $0.method == "stop_agents" })
+        let targets = LiveGoatCoreClientProjections.parseJSONObject(call.paramsJSON)?["targets"] as? [[String: Any]]
+        XCTAssertEqual(targets?.compactMap { $0["subagentId"] as? String }, ["task-1"])
+    }
+
+    func testAWorkingAgentIsLookedForUntilItsItemArrives() async {
+        var asked = 0
+        let model = ThreadSubagentTranscriptModel(title: "Review", modelLabel: nil, pollInterval: .milliseconds(1)) {
+            asked += 1
+            if asked < 4 { throw ThreadSubagentNotRecordedYet() }
+            return #"{"turnItem":{"type":"subagent","status":"completed","prompt":"Look","result":"Done"}}"#
+        }
+        await model.follow()
+        XCTAssertEqual(asked, 4)
+        guard case .loaded(let transcript) = model.state else { return XCTFail("\(model.state)") }
+        XCTAssertEqual(transcript.result, "Done")
+    }
+
+    func testTheTasksTheHostLeftOutAreCounted() {
+        XCTAssertEqual(ThreadWorkflowCopy.otherTasks(3, english), "Other running tasks: 3")
+        XCTAssertEqual(ThreadWorkflowCopy.otherTasks(3, korean), "그 밖에 실행 중인 작업 3개")
+        XCTAssertFalse(ThreadLiveWork(items: [], hiddenCount: 1).isEmpty)
+    }
+
     // MARK: - Turns started by background work, and requests without a run
 
     private let wake: [String: Any] = [
@@ -173,11 +209,13 @@ final class ThreadWorkflowCardTests: XCTestCase, ThreadFeedEvidenceRendering {
             let isKorean = suffix == "ko"
             let trigger = try XCTUnwrap(ThreadWakeTrigger(line: wake))
             let run = WorkflowFixtures.run(.running, korean: isKorean)
+            let thread = ThreadDetailViewModel(threadID: "t", client: PreviewGoatCoreClient())
             try write("workflow-card-\(suffix)") {
                 VStack(alignment: .leading, spacing: 12) {
                     self.card(run)
                     self.card(WorkflowFixtures.run(.completed, korean: isKorean))
                     ThreadLiveTaskRow(task: WorkflowFixtures.live("task-2"), onStop: {})
+                    ThreadLiveWorkSection(work: ThreadLiveWork(hiddenCount: 3), shownIDs: [], viewModel: thread)
                     ThreadWakeDividerView(trigger: trigger)
                 }
                 .padding(16).environment(\.locale, locale)

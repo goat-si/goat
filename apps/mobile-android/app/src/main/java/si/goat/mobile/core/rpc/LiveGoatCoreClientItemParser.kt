@@ -375,7 +375,6 @@ internal object LiveGoatCoreClientItemParser {
         val remoteObj = item.optJSONObject("remote")
         FeedRowFactsStore.recordSubagent(subagentId, FeedSubagentFacts(
             id, runId, item.optNonNullString("prompt").trim(), item.optNonNullString("result").trim(),
-            workflow = item.optJSONObject("workflow")?.let { DirectWorkflowRunUniFfi.itemView(item.toString()) },
         ))
         return ThreadFeedItem(
             id = id, kind = ThreadMessageKind.SUBAGENT, authorLabel = title, body = "", timestampLabel = timestampLabel,
@@ -389,6 +388,7 @@ internal object LiveGoatCoreClientItemParser {
                 isProviderNative = item.optNonNullString("origin").trim().equals("provider_native", ignoreCase = true),
                 remoteHost = remoteObj?.optNonNullString("host")?.trim()?.ifEmpty { null },
                 workflow = item.optJSONObject("workflow")?.optNonNullString("name")?.trim()?.ifEmpty { null },
+                workflowRun = item.optJSONObject("workflow")?.let { DirectWorkflowRunUniFfi.itemView(item.toString()) },
             ),
             runId = runId, createdAtEpochMs = tsMs,
         )

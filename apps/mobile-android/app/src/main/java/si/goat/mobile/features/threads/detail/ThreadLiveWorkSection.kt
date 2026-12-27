@@ -27,6 +27,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -37,7 +38,6 @@ import si.goat.mobile.core.ffi.RustNativeStopTarget
 import si.goat.mobile.core.ffi.RustWorkflowAgent
 import si.goat.mobile.core.ffi.RustWorkflowRun
 import si.goat.mobile.core.models.GoatCoreClient
-import si.goat.mobile.core.rpc.FeedRowFactsStore
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.rpc.LiveThreadWorkStore
 import si.goat.mobile.core.rpc.ThreadLiveWork
@@ -52,6 +52,9 @@ import si.goat.mobile.features.threads.agents.nativeStopProblem
 /** What a Stop button shows and does. */
 internal data class ThreadStopState(val isStopping: Boolean, val problem: String?, val onStop: () -> Unit)
 
+/** Where a thread recorded the work of one agent. */
+internal data class WorkflowAgentItem(val itemId: String, val runId: String?)
+
 /** The running work of one thread, and what a person can ask of it. */
 internal class ThreadLiveWorkActions(private val coreClient: GoatCoreClient, private val threadKey: String, val store: LiveThreadWorkStore = LiveThreadWorkStore.shared) {
     fun of(all: Map<String, ThreadLiveWork>): ThreadLiveWork = all[threadKey] ?: ThreadLiveWork()
@@ -65,18 +68,23 @@ internal class ThreadLiveWorkActions(private val coreClient: GoatCoreClient, pri
         }
     }
 
-    /** Reads older pages until one holds the item that recorded [agentId]'s work. Reading a page keeps what its items say. */
-    suspend fun findAgent(agentId: String): Boolean {
+    private val found = ConcurrentHashMap<String, WorkflowAgentItem>()
+
+    /** Reads pages of this thread, newest first, until one holds the item that recorded [agentId]'s work. */
+    suspend fun findAgent(agentId: String, pages: Int = MAX_PAGES): WorkflowAgentItem? {
+        found[agentId]?.let { return it }
         var before = NEWEST
-        repeat(MAX_PAGES) {
-            if (FeedRowFactsStore.subagent(agentId) != null) return true
+        repeat(pages) {
             val answer = callThreadHost(coreClient, threadKey, "read_page", JSONObject().put("before", before).put("limit", PAGE_LINES))
-            val page = LiveGoatCoreClientFeedParser.parseThreadPage((answer as? CoreValueResult.Success ?: return false).value.toString())
+            val page = LiveGoatCoreClientFeedParser.parseThreadPage((answer as? CoreValueResult.Success ?: return null).value.toString())
+            page.items.lastOrNull { it.subagent?.subagentId == agentId }?.let { item ->
+                return WorkflowAgentItem(item.id, item.runId).also { found[agentId] = it }
+            }
             val oldest = page.oldestSeq ?: page.minSeq.takeIf { it > 0L }
-            if (!page.hasMore || oldest == null || oldest !in 2 until before) return FeedRowFactsStore.subagent(agentId) != null
+            if (!page.hasMore || oldest == null || oldest !in 2 until before) return null
             before = oldest
         }
-        return FeedRowFactsStore.subagent(agentId) != null
+        return null
     }
 
     private companion object {
@@ -122,10 +130,10 @@ private fun agentIds(run: RustWorkflowRun): List<String> = run.listedAgents.mapN
 /** One row of agents: its workflows, which draw as cards, and the agents that are no part of them. */
 internal data class WorkflowRowParts(val runs: List<RustWorkflowRun>, val agents: List<ThreadFeedSubagent>) {
     companion object {
-        /** The live state of a run replaces the one its item has ([recorded]). */
-        fun of(subagents: List<ThreadFeedSubagent>, work: ThreadLiveWork, recorded: (String) -> RustWorkflowRun?): WorkflowRowParts {
+        /** The live state of a run replaces the one its item has. */
+        fun of(subagents: List<ThreadFeedSubagent>, work: ThreadLiveWork): WorkflowRowParts {
             val live = work.items.mapNotNull { item -> item.workflow?.let { item.taskId to it } }.toMap()
-            val (workflows, others) = subagents.map { it to (live[it.id] ?: recorded(it.id)) }.partition { it.second != null }
+            val (workflows, others) = subagents.map { it to (live[it.id] ?: it.workflowRun) }.partition { it.second != null }
             val runs = workflows.mapNotNull { it.second }
             val members = runs.flatMapTo(HashSet(), ::agentIds)
             return WorkflowRowParts(runs, others.map { it.first }.filterNot { it.id in members })
@@ -140,7 +148,7 @@ internal fun ThreadLiveWork.unshown(shownIds: Set<String>): List<RustLiveWork> {
 }
 
 @Composable
-private fun rememberLiveWork(live: ThreadLiveWorkActions?): ThreadLiveWork {
+internal fun rememberLiveWork(live: ThreadLiveWorkActions?): ThreadLiveWork {
     val all by (live?.store ?: LiveThreadWorkStore.shared).work.collectAsStateWithLifecycle()
     return live?.of(all) ?: ThreadLiveWork()
 }
@@ -164,7 +172,7 @@ internal fun ThreadSubagentsRow(
     onOpenWork: ((ThreadFeedSubagent) -> Unit)?,
 ) {
     val live = controller?.liveWork
-    val parts = WorkflowRowParts.of(row.subagents, rememberLiveWork(live)) { FeedRowFactsStore.subagent(it)?.workflow }
+    val parts = WorkflowRowParts.of(row.subagents, rememberLiveWork(live))
     Column {
         parts.runs.forEach { ThreadWorkflowCardHost(it, live, controller) }
         if (parts.agents.isNotEmpty()) {
@@ -180,12 +188,19 @@ internal fun ThreadSubagentsRow(
 internal fun ThreadLiveWorkSection(rows: List<ThreadFeedRow>, controller: ThreadFeedExtrasController?) {
     val live = controller?.liveWork ?: return
     val shownIds = remember(rows) { rows.filterIsInstance<ThreadFeedRow.Subagents>().flatMapTo(HashSet()) { row -> row.subagents.map { it.id } } }
-    val items = rememberLiveWork(live).unshown(shownIds)
-    if (items.isEmpty()) return
+    val work = rememberLiveWork(live)
+    val items = work.unshown(shownIds)
+    if (items.isEmpty() && work.hiddenCount == 0) return
     Column(Modifier.padding(top = 8.dp)) {
         items.forEach { task ->
             val run = task.workflow
             if (run != null) ThreadWorkflowCardHost(run, live, controller) else ThreadLiveTaskRow(task, rememberStopState(task.stopTarget, live))
+        }
+        if (work.hiddenCount > 0) {
+            Text(
+                stringResource(R.string.wf_other_tasks, work.hiddenCount), style = ThreadWorkLogMetrics.NoteStyle, color = GoatTheme.colors.foregroundMuted,
+                modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp),
+            )
         }
     }
 }

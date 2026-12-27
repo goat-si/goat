@@ -1,15 +1,15 @@
 package si.goat.mobile.core.ffi
 
 /** The records of `workflows_ffi.rs`. Every rule about phases, order and limits is in the core. */
-internal enum class RustWorkflowRunStatus { QUEUED, RUNNING, COMPLETED, FAILED, INTERRUPTED, CANCELLED, UNKNOWN }
+enum class RustWorkflowRunStatus { QUEUED, RUNNING, COMPLETED, FAILED, INTERRUPTED, CANCELLED, UNKNOWN }
 
-internal enum class RustWorkflowAgentState { QUEUED, RUNNING, COMPLETED, FAILED, STOPPED, UNKNOWN }
+enum class RustWorkflowAgentState { QUEUED, RUNNING, COMPLETED, FAILED, STOPPED, UNKNOWN }
 
-internal enum class RustWorkflowPhaseState { WAITING, RUNNING, COMPLETED, FAILED }
+enum class RustWorkflowPhaseState { WAITING, RUNNING, COMPLETED, FAILED }
 
-internal data class RustWorkflowAgentCounts(val total: Int, val queued: Int, val running: Int, val completed: Int, val failed: Int)
+data class RustWorkflowAgentCounts(val total: Int, val queued: Int, val running: Int, val completed: Int, val failed: Int)
 
-internal data class RustWorkflowPhase(
+data class RustWorkflowPhase(
     val index: Int,
     val position: Int,
     val count: Int,
@@ -23,7 +23,7 @@ internal data class RustWorkflowPhase(
     val total: Int,
 )
 
-internal data class RustWorkflowAgent(
+data class RustWorkflowAgent(
     val index: Int,
     val label: String,
     val state: RustWorkflowAgentState,
@@ -38,11 +38,11 @@ internal data class RustWorkflowAgent(
     val durationMs: Long? = null,
 )
 
-internal data class RustWorkflowFailure(val index: Int, val label: String, val message: String?)
+data class RustWorkflowFailure(val index: Int, val label: String, val message: String?)
 
-internal data class RustNativeStopTarget(val targetJson: String, val subagentId: String, val expectedRunId: String)
+data class RustNativeStopTarget(val targetJson: String, val subagentId: String, val expectedRunId: String)
 
-internal data class RustWorkflowRun(
+data class RustWorkflowRun(
     val taskId: String,
     val name: String?,
     val status: RustWorkflowRunStatus,

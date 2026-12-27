@@ -91,6 +91,9 @@ struct ThreadSubagentTranscript: Sendable, Equatable {
     private static func label(_ tool: String) -> String { GoatToolLabels.label(toolName: tool, input: nil) ?? tool }
 }
 
+/// The agent works, and its thread has no item of it yet.
+struct ThreadSubagentNotRecordedYet: Error {}
+
 /// Reads the transcript, and again every few seconds while the agent works.
 @Observable
 @MainActor
@@ -113,26 +116,33 @@ final class ThreadSubagentTranscriptModel: Identifiable {
 
     func follow() async {
         while !Task.isCancelled {
-            await reload()
-            guard case .loaded(let transcript) = state, transcript.status.isActive else { return }
+            let isAwaited = await reload()
+            if !isAwaited {
+                guard case .loaded(let transcript) = state, transcript.status.isActive else { return }
+            }
             try? await Task.sleep(for: pollInterval)
         }
     }
 
-    func reload() async {
+    /// True when the agent works and its item has still to come.
+    @discardableResult
+    func reload() async -> Bool {
         do {
             let raw = try await load()
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return false }
             guard let transcript = ThreadSubagentTranscript(answer: raw) else {
                 throw GoatCoreError.rpcFailure(message: ThreadConversationL10n.agentLoadFailed(GoatL10n.activeLocale))
             }
             state = .loaded(transcript)
+        } catch is ThreadSubagentNotRecordedYet {
+            return true
         } catch {
             // What is on the screen stays when only a later read fails.
-            if Task.isCancelled || ThreadDetailViewModel.isCancellation(error) { return }
-            if case .loaded = state { return }
+            if Task.isCancelled || ThreadDetailViewModel.isCancellation(error) { return false }
+            if case .loaded = state { return false }
             state = .failed(GoatCoreError.userFacingMessage(for: error))
         }
+        return false
     }
 
     func retry() async {

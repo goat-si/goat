@@ -6,7 +6,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
-import si.goat.mobile.core.ffi.RustWorkflowRun
 
 internal enum class FeedPlanStepStatus { PENDING, RUNNING, COMPLETED }
 
@@ -37,8 +36,6 @@ internal data class FeedSubagentFacts(
     val runId: String?,
     val prompt: String,
     val result: String,
-    /** Set when this agent is a workflow run. */
-    val workflow: RustWorkflowRun? = null,
 )
 
 /** What a turn item says beyond the fields every feed row has. */

@@ -45,11 +45,17 @@ Run on 2026-12-27 with base 2d0452f744f merged in.
   take a missing entry.
 - 19 focused Swift tests pass on macOS with the Rust core linked. One reads the host's contract fixtures through the core.
   Without the core that test is skipped.
-- Swift without the core: 41 focused tests, 1 skipped, 1 failure. The failure,
-  Build23ThreadDetailSteerSyncTransportTests.testReplyAfterASilentMarkerAndLeakedEchoShowsOnlyTheAnswer, is also on the
-  untouched base b647ab1ddf.
-- Android: 75 focused tests pass without the core. The app compiles against the generated bindings.
+- Swift without the core: 136 focused tests, 1 skipped, 0 failures. In an earlier selection
+  Build23ThreadDetailSteerSyncTransportTests.testReplyAfterASilentMarkerAndLeakedEchoShowsOnlyTheAnswer failed. It also
+  fails on the untouched base b647ab1ddf.
+- Android: 606 focused tests pass without the core. The app compiles against the generated bindings.
 - check-ratchets passes and check-discipline has 0 findings.
+- Review round 1 (ce598351f2) found one P1: iOS cast its client to the live one, but the app hands screens a wrapped client,
+  so no Stop button showed. Stop now resolves the client when it is pressed. Its test uses the client the app's own startup
+  makes, and failed before the fix.
+- The same round found four P2, all fixed: Android read a run and an agent's item from a store shared by all threads, a sheet
+  opened early stayed empty (also on iOS), Android showed no running work before the feed had a row, and both apps did not
+  say how many running tasks the host left out.
 - NOT RUN: an iOS app linked with the Rust core on a simulator or device. The Rust simulator target is not installed on the
   build machine.
 - NOT RUN: Android tests with the native library loaded, and either app paired to a live host.

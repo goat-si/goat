@@ -185,7 +185,9 @@ extension LiveGoatCoreClient {
 
     /// Where a provider's own agent recorded its work: among the running items, the lines this device holds, or older lines
     /// read for this alone. The roster names every agent of the thread, and a first open holds only the newest lines.
-    func subagentItem(environmentID: String, threadID: String, subagentID: String) async throws -> ThreadSubagentItemRef? {
+    func subagentItem(
+        environmentID: String, threadID: String, subagentID: String, newestPageOnly: Bool = false
+    ) async throws -> ThreadSubagentItemRef? {
         let target = try resolveReadPageTarget(threadID: threadID, machineID: environmentID.isEmpty ? nil : environmentID)
         func matches(_ item: [String: Any]) -> Bool {
             (item["type"] as? String)?.lowercased() == "subagent" && (item["subagentId"] as? String ?? item["id"] as? String) == subagentID
@@ -202,7 +204,7 @@ extension LiveGoatCoreClient {
         if let tool = running.last(where: { matches($0.item) }) { return ThreadSubagentItemRef(itemID: tool.itemID, runID: tool.runID) }
         let held = historyPages.cachedParsedPage(scopedThreadID: target.cacheScopedID)
         if let item = found(in: held?.lines ?? []) { return item }
-        var before = held?.oldestSeq ?? UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger)
+        var before = (newestPageOnly ? nil : held?.oldestSeq) ?? UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger)
         while before > 1 {
             try Task.checkCancellation()
             let page = ThreadHistoryPageMerger.extractPageMeta(from: try await performCanonicalRPC(
@@ -212,7 +214,7 @@ extension LiveGoatCoreClient {
                 )
             ))
             if let item = found(in: page.lines) { return item }
-            guard page.hasMore, let oldest = page.oldestSeq, oldest < before else { return nil }
+            guard !newestPageOnly, page.hasMore, let oldest = page.oldestSeq, oldest < before else { return nil }
             before = oldest
         }
         return nil

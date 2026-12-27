@@ -65,7 +65,10 @@ enum ThreadWorkflowCopy {
     static func showMore(_ count: Int, _ locale: Locale) -> String { text("Show \(count) more", "\(count)개 더 보기", locale) }
     static func showLess(_ locale: Locale) -> String { text("Show less", "접기", locale) }
     static func notListed(_ count: Int, _ locale: Locale) -> String {
-        text("\(count) more agents are not listed", "목록에 없는 에이전트 \(count)개", locale)
+        text("Agents not listed: \(count)", "목록에 없는 에이전트 \(count)개", locale)
+    }
+    static func otherTasks(_ count: UInt32, _ locale: Locale) -> String {
+        text("Other running tasks: \(Int(count))", "그 밖에 실행 중인 작업 \(count)개", locale)
     }
     static func stopNamed(_ name: String, _ locale: Locale) -> String { text("Stop \(name)", "\(name) 중지", locale) }
     static func noReason(_ locale: Locale) -> String { text("No reason given", "이유를 알 수 없음", locale) }

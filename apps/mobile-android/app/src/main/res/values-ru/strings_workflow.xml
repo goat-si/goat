@@ -16,6 +16,7 @@
     <string name="wf_show_more">Показать ещё %1$d</string>
     <string name="wf_show_less">Свернуть</string>
     <string name="wf_not_listed">Агентов вне списка: %1$d</string>
+    <string name="wf_other_tasks">Другие выполняющиеся задачи: %1$d</string>
     <string name="wf_stop_named">Остановить %1$s</string>
     <string name="wf_no_reason">Причина не указана</string>
     <string name="wf_limit_resets">Сброс лимита: %1$s</string>

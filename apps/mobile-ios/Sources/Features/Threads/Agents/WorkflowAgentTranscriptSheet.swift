@@ -61,7 +61,7 @@ struct WorkflowAgentTranscriptSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         // A waiting agent gets its id when it starts, and then there is work to read.
-        .task(id: [String(selected), agent?.agentId ?? "", agent.map { "\($0.state)" } ?? ""]) {
+        .task(id: [String(selected), agent?.agentId ?? "", agent.map { "\($0.state)" } ?? "", String(run.isActive)]) {
             let next = agent.flatMap(transcript)
             model = next
             await next?.follow()

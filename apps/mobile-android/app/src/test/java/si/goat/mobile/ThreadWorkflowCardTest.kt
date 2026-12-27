@@ -189,12 +189,13 @@ class ThreadWorkflowCardTest {
 
     @Test
     fun theLiveRunReplacesTheRecordedOneAndItsAgentsDrawOnce() {
-        val agents = listOf("task-1", "agent-4", "other").map { ThreadFeedSubagent(it, it, ThreadFeedSubagentStatus.RUNNING, "Working") }
-        val recorded = { id: String -> if (id == "task-1") run(RustWorkflowRunStatus.INTERRUPTED) else null }
-        val parts = WorkflowRowParts.of(agents, ThreadLiveWork(listOf(live("task-1", run()))), recorded)
+        val agents = listOf("task-1", "agent-4", "other").map {
+            ThreadFeedSubagent(it, it, ThreadFeedSubagentStatus.RUNNING, "Working", workflowRun = if (it == "task-1") run(RustWorkflowRunStatus.INTERRUPTED) else null)
+        }
+        val parts = WorkflowRowParts.of(agents, ThreadLiveWork(listOf(live("task-1", run()))))
         assertEquals(listOf(RustWorkflowRunStatus.RUNNING), parts.runs.map { it.status })
         assertEquals(listOf("other"), parts.agents.map { it.id })
-        assertEquals(listOf(RustWorkflowRunStatus.INTERRUPTED), WorkflowRowParts.of(agents, ThreadLiveWork(), recorded).runs.map { it.status })
+        assertEquals(listOf(RustWorkflowRunStatus.INTERRUPTED), WorkflowRowParts.of(agents, ThreadLiveWork()).runs.map { it.status })
     }
 
     @Test
@@ -222,7 +223,7 @@ class ThreadWorkflowCardTest {
         assertTrue(shows("Show 2 more"))
         click("Show 2 more")
         assertTrue(shows("Map the web app"))
-        assertTrue(shows("5 more agents are not listed"))
+        assertTrue(shows("Agents not listed: 5"))
     }
 
     @Test
@@ -307,6 +308,7 @@ class ThreadWorkflowCardTest {
     @Test fun rendersTheCardInLight() = render("card", dark = false, ko = false)
     @Test fun rendersTheCardInDark() = render("card", dark = true, ko = false)
     @Test fun rendersTheAgentsInLight() = render("agents", dark = false, ko = false)
+    @Test fun rendersTheAgentsInDark() = render("agents", dark = true, ko = false)
 
     @Config(sdk = [34], qualifiers = "ko-rKR-w390dp-h1400dp-xhdpi")
     @Test fun rendersKoreanInDark() = render("card", dark = true, ko = true)

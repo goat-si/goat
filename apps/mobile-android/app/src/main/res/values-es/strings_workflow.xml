@@ -15,7 +15,8 @@
     <string name="wf_phase">Fase %1$d de %2$d</string>
     <string name="wf_show_more">Mostrar %1$d más</string>
     <string name="wf_show_less">Mostrar menos</string>
-    <string name="wf_not_listed">Hay %1$d agentes más que no aparecen</string>
+    <string name="wf_not_listed">Agentes que no aparecen: %1$d</string>
+    <string name="wf_other_tasks">Otras tareas en curso: %1$d</string>
     <string name="wf_stop_named">Detener %1$s</string>
     <string name="wf_no_reason">Sin motivo indicado</string>
     <string name="wf_limit_resets">El límite de uso se restablece: %1$s</string>

@@ -16,6 +16,7 @@
     <string name="wf_show_more">再显示 %1$d 个</string>
     <string name="wf_show_less">收起</string>
     <string name="wf_not_listed">还有 %1$d 个代理未列出</string>
+    <string name="wf_other_tasks">还有 %1$d 个任务正在运行</string>
     <string name="wf_stop_named">停止 %1$s</string>
     <string name="wf_no_reason">未说明原因</string>
     <string name="wf_limit_resets">用量限制重置时间 %1$s</string>

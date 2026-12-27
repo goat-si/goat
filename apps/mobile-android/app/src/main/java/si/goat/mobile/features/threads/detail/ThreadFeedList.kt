@@ -198,7 +198,9 @@ internal fun ThreadFeedList(
             onRefresh = refresh?.onRefresh,
             modifier = Modifier.weight(1f).fillMaxWidth(),
         ) {
-            if (keyedReversed.isEmpty() && olderHistory == ThreadOlderHistory.IDLE) ThreadFeedEmptyState(hidesRows)
+            if (keyedReversed.isEmpty() && olderHistory == ThreadOlderHistory.IDLE && rememberLiveWork(extras.controller?.liveWork).isEmpty) {
+                ThreadFeedEmptyState(hidesRows)
+            }
             LazyColumn(
                 state = listState,
                 reverseLayout = true,
@@ -208,6 +210,8 @@ internal fun ThreadFeedList(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
+                // Otherwise the newest row carries it.
+                if (keyedReversed.isEmpty()) item(key = "live-work", contentType = "live-work") { ThreadLiveWorkSection(visibleRows, extras.controller) }
                 items(items = keyedReversed, key = { it.first }, contentType = { stableFeedRowContentType(it.second) }) { (key, row) ->
                     val sourceThreadId = extras.sourceThreadOf(row)
                     val isNewest = key == keyedReversed.first().first

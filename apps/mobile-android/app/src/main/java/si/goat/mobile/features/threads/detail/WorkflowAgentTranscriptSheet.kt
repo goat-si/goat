@@ -41,11 +41,11 @@ import si.goat.mobile.R
 import si.goat.mobile.core.ffi.RustWorkflowAgent
 import si.goat.mobile.core.ffi.RustWorkflowAgentState
 import si.goat.mobile.core.ffi.RustWorkflowRun
-import si.goat.mobile.core.rpc.FeedRowFactsStore
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.designsystem.components.GoatModalSheet
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.usage.UsageFormatting
 
 private sealed interface AgentWork {
     data object Loading : AgentWork
@@ -67,6 +67,7 @@ internal fun WorkflowAgentTranscriptSheet(
     fetch: ((itemId: String, runId: String?, onFailed: (String) -> Unit, onLoaded: (JSONObject) -> Unit) -> Unit)?,
     onSelect: (Int) -> Unit,
     onClose: () -> Unit,
+    refreshMs: Long = TRANSCRIPT_REFRESH_MS,
 ) {
     val agents = workflowSiblings(run)
     val place = agents.indexOfFirst { it.index == index }
@@ -77,8 +78,12 @@ internal fun WorkflowAgentTranscriptSheet(
     // A waiting agent gets its id when it starts, and then there is work to read. While it works, more comes all the time.
     LaunchedEffect(index, agent.agentId, isWorking, attempt) {
         val agentId = agent.agentId ?: return@LaunchedEffect
-        val isKnown = FeedRowFactsStore.subagent(agentId) != null || live?.findAgent(agentId) == true
-        val item = if (isKnown) FeedRowFactsStore.subagent(agentId) else null
+        var item = live?.findAgent(agentId)
+        // An agent that works records its item a moment later, among the newest lines.
+        while (item == null && isWorking && live != null) {
+            delay(refreshMs)
+            item = live.findAgent(agentId, pages = 1)
+        }
         if (item == null || fetch == null) {
             work = AgentWork.None
             return@LaunchedEffect
@@ -91,7 +96,7 @@ internal fun WorkflowAgentTranscriptSheet(
                 { answer -> work = AgentWork.Ready(SubagentTranscript.of(answer)); answered.complete(Unit) },
             )
             answered.await()
-            delay(TRANSCRIPT_REFRESH_MS)
+            delay(refreshMs)
         } while (isWorking)
     }
     GoatModalSheet(onDismissRequest = onClose, title = agent.label, onClose = onClose) {
@@ -120,7 +125,7 @@ internal fun WorkflowAgentFacts(agent: RustWorkflowAgent, run: RustWorkflowRun, 
     val facts = listOfNotNull(
         run.phases.firstOrNull { it.index == agent.phaseIndex }?.let { R.string.wf_fact_phase to it.title },
         agent.model?.let { R.string.wf_fact_model to it },
-        agent.tokens?.let { R.string.wf_fact_tokens to compactTokens(it) },
+        agent.tokens?.let { R.string.wf_fact_tokens to UsageFormatting.formatTokens(it) },
         agent.toolCalls?.let { R.string.wf_fact_tool_calls to it.toString() },
         agent.durationMs?.let { R.string.wf_fact_time to LiveGoatCoreClientFeedParser.formatWorkLogDurationMs(it) },
     )

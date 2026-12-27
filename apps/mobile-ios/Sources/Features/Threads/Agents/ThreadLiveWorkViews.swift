@@ -41,7 +41,9 @@ struct ThreadWorkflowCardHost: View {
             onOpenAgent: { opened = OpenedAgent(id: $0.index) }
         )
         .sheet(item: $opened) { agent in
-            WorkflowAgentTranscriptSheet(run: run, first: agent.id) { viewModel.workflowTranscript($0) }
+            WorkflowAgentTranscriptSheet(run: run, first: agent.id) {
+                viewModel.workflowTranscript($0, isWorking: run.isActive && $0.state == .running)
+            }
                 .environment(\.goatPalette, palette)
         }
     }
@@ -53,10 +55,12 @@ struct ThreadLiveWorkSection: View {
     /// Ids of the agents the feed draws.
     let shownIDs: Set<String>
     let viewModel: ThreadDetailViewModel
+    @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
 
     var body: some View {
         let items = work.unshown(shownIDs)
-        if !items.isEmpty {
+        if !items.isEmpty || work.hiddenCount > 0 {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(items, id: \.taskId) { item in
                     if let run = item.workflow {
@@ -64,6 +68,13 @@ struct ThreadLiveWorkSection: View {
                     } else {
                         ThreadLiveTaskRow(task: item, onStop: viewModel.stopAction(item.stopTarget))
                     }
+                }
+                if work.hiddenCount > 0 {
+                    Text(ThreadWorkflowCopy.otherTasks(work.hiddenCount, GoatL10n.effectiveTypographyLocale(environmentLocale: locale)))
+                        .goatFont(.workLog)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .padding(.leading, 12)
+                        .padding(.vertical, 8)
                 }
             }
             .padding(.top, 8)
@@ -140,9 +151,10 @@ struct ThreadWorkflowStopButton: View {
 extension ThreadDetailViewModel {
     /// Nil when the core names no target. The host's answer says why a stop was refused.
     func stopAction(_ target: FfiNativeStopTarget?) -> (() async throws -> Void)? {
-        guard let target, let live = client as? LiveGoatCoreClient else { return nil }
+        guard let target else { return nil }
         let environmentID = resolvedComposerEnvironmentID, threadID = inlineDiffScopedThreadID
-        return {
+        return { [client] in
+            let live = try await mobileLiveClient(client)
             guard try await live.canStopThreadAgents(environmentID: environmentID) else {
                 throw GoatCoreError.rpcFailure(message: ThreadConversationL10n.agentStopUnsupported)
             }
@@ -151,14 +163,20 @@ extension ThreadDetailViewModel {
     }
 
     /// The recorded work of one agent of a workflow. Nil until the engine names the agent.
-    func workflowTranscript(_ agent: FfiWorkflowAgent) -> ThreadSubagentTranscriptModel? {
+    func workflowTranscript(_ agent: FfiWorkflowAgent, isWorking: Bool) -> ThreadSubagentTranscriptModel? {
         guard let agentID = agent.agentId else { return nil }
         let environmentID = resolvedComposerEnvironmentID, threadID = inlineDiffScopedThreadID
-        var known: ThreadSubagentItemRef?
+        var known: ThreadSubagentItemRef?, hasSearched = false
         return ThreadSubagentTranscriptModel(title: agent.label, modelLabel: nil) { [client] in
             let live = try await mobileLiveClient(client)
-            if known == nil { known = try await live.subagentItem(environmentID: environmentID, threadID: threadID, subagentID: agentID) }
+            if known == nil {
+                known = try await live.subagentItem(
+                    environmentID: environmentID, threadID: threadID, subagentID: agentID, newestPageOnly: hasSearched
+                )
+                hasSearched = true
+            }
             guard let item = known else {
+                if isWorking { throw ThreadSubagentNotRecordedYet() }
                 throw GoatCoreError.rpcFailure(message: ThreadConversationL10n.agentNoActivity(GoatL10n.activeLocale))
             }
             return try await live.loadTurnItemRawJSON(threadID: threadID, itemID: item.itemID, runID: item.runID)

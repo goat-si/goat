@@ -515291,32 +515291,32 @@
         }
       }
     },
-    "source:%1$@ more agents are not listed" : {
+    "source:Agents not listed: %1$@" : {
       "extractionState" : "manual",
       "generatesSymbol" : false,
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ weitere Agenten sind nicht aufgeführt"
+            "value" : "Nicht aufgeführte Agenten: %1$@"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ more agents are not listed"
+            "value" : "Agents not listed: %1$@"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hay %1$@ agentes más que no aparecen"
+            "value" : "Agentes que no aparecen: %1$@"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%1$@ autres agents ne sont pas affichés"
+            "value" : "Agents non affichés : %1$@"
           }
         },
         "ja" : {
@@ -515334,7 +515334,7 @@
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Mais %1$@ agentes não estão na lista"
+            "value" : "Agentes fora da lista: %1$@"
           }
         },
         "ru" : {
@@ -515347,6 +515347,66 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "还有 %1$@ 个代理未列出"
+          }
+        }
+      }
+    },
+    "source:Other running tasks: %1$@" : {
+      "extractionState" : "manual",
+      "generatesSymbol" : false,
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Weitere laufende Aufgaben: %1$@"
+          }
+        },
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Other running tasks: %1$@"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otras tareas en curso: %1$@"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Autres tâches en cours : %1$@"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "他に実行中のタスクが %1$@ 件あります"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "그 밖에 실행 중인 작업 %1$@개"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Outras tarefas em execução: %1$@"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Другие выполняющиеся задачи: %1$@"
+          }
+        },
+        "zh" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还有 %1$@ 个任务正在运行"
           }
         }
       }
