@@ -425,6 +425,10 @@ export const ClientSettingsSchema = Schema.Struct({
   sidebarThreadPreviewCount: SidebarThreadPreviewCount.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_THREAD_PREVIEW_COUNT)),
   ),
+  /** Threads an open top-level sidebar section lists before "Show more"; null shows them all. */
+  sidebarSectionThreadPreviewCount: Schema.NullOr(SidebarThreadPreviewCount).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   timestampFormat: TimestampFormat.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TIMESTAMP_FORMAT)),
   ),
@@ -1976,6 +1980,7 @@ export const ClientSettingsPatch = Schema.Struct({
   sidebarProjectSortOrder: Schema.optionalKey(SidebarProjectSortOrder),
   sidebarThreadSortOrder: Schema.optionalKey(SidebarThreadSortOrder),
   sidebarThreadPreviewCount: Schema.optionalKey(SidebarThreadPreviewCount),
+  sidebarSectionThreadPreviewCount: Schema.optionalKey(Schema.NullOr(SidebarThreadPreviewCount)),
   timestampFormat: Schema.optionalKey(TimestampFormat),
   language: Schema.optionalKey(Schema.String),
   snapShotEnabled: Schema.optionalKey(Schema.Boolean),

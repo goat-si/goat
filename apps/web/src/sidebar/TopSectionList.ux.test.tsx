@@ -1,15 +1,17 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, createElement, useSyncExternalStore, type ComponentProps } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import type { EnvironmentThreadShell } from "@goat2/client/runtime/state/models";
+import { DEFAULT_CLIENT_SETTINGS } from "@goat2/contracts/settings";
+import { __setClientSettingsForTests } from "../hooks/useSettings.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { cardShell, type Goat2SidebarCard } from "./cardShell.ts";
 import { makeCard } from "./testing/projectViewFixtures.ts";
 import { TopSectionList, type ShortcutActions } from "./TopSectionList.tsx";
 import { ThreadRenameInput, type SidebarProviderEntry } from "../components/sidebar/SidebarThreadRow.tsx";
-import { changeTopSections, readTopSections } from "./topSections.ts";
+import { changeTopSections, readTopSections, subscribeTopSections } from "./topSections.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 const storageKey = "goat2:sidebar:top-sections:v1";
@@ -188,4 +190,86 @@ it("collapses every section while any is open and expands them once all are fold
   act(() => button()!.click());
   refresh();
   expect(document.activeElement).toBe(host.querySelector('[data-top-section="s0"] [data-top-toggle]'));
+});
+// #7555: Threads per section lists the first N rows of each open section, in the order the sidebar sorts them.
+function mountLimited(limit: number | null, active: string | null = null) {
+  setWebLocaleForTest("en");
+  const at = (minute: number) => "2026-12-01T10:" + String(minute).padStart(2, "0") + ":00.000Z";
+  // a1 ran last and was created first, so the two sorts are each other's reverse.
+  const cards = [...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => makeCard("a" + n, { updatedAt: at(50 - n), createdAt: at(n) })),
+    ...[1, 2, 3, 4, 5, 6, 7].map(n => makeCard("b" + n, { updatedAt: at(50 - n), createdAt: at(n) }))];
+  const byId = Object.fromEntries(cards.map(card => [card.id, card]));
+  const threads = cards.map(card => cardShell(card, byId)!);
+  const cardByKey = new Map(threads.map((thread, index) => [keyOf(thread), cards[index]!]));
+  const members = (prefix: string) => cards.map(card => card.id).filter(id => id.startsWith(prefix)).toReversed();
+  localStorage.setItem(storageKey, JSON.stringify({ hideInProjects: false, sections: [
+    { id: "a", title: "Alpha", collapsed: false, members: members("a") },
+    { id: "b", title: "Beta", collapsed: false, members: members("b") },
+  ] }));
+  const settings = (sidebarSectionThreadPreviewCount: number | null) =>
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarSectionThreadPreviewCount });
+  const restore = settings(limit);
+  cleanups.push(() => restore[Symbol.dispose]());
+  const actions: ShortcutActions = { providers: new Map(), projectName: () => "Alpha", open: vi.fn(), menu: vi.fn() };
+  const Live = (props: Pick<ComponentProps<typeof TopSectionList>, "sortOrder" | "active">) => createElement(TopSectionList, {
+    state: useSyncExternalStore(subscribeTopSections, readTopSections), threads, keyOf, cardByKey, actions, ...props });
+  const view = mount(createElement(Live, { sortOrder: "updated_at", active }));
+  const section = (id: string) => view.host.querySelector('[data-top-section="' + id + '"]')!;
+  return {
+    rows: (id: string) => [...section(id).querySelectorAll("[data-top-member]")].map(row => row.getAttribute("data-top-member")!.slice(1)).join(""),
+    more: (id: string) => section(id).querySelector<HTMLButtonElement>("[data-top-show-more]"),
+    fold: (id: string) => act(() => section(id).querySelector<HTMLButtonElement>("[data-top-toggle]")!.click()),
+    setLimit: (next: number | null) => act(() => { settings(next); }),
+    rerender: (sortOrder: "updated_at" | "created_at", open = active) => view.rerender(createElement(Live, { sortOrder, active: open })),
+  };
+}
+
+it("lists the first threads of a section, reveals the rest of that section only and goes back", () => {
+  const { rows, more, fold } = mountLimited(5);
+  expect([rows("a"), rows("b")]).toEqual(["12345", "12345"]);
+  expect([more("a")!.textContent, more("b")!.textContent]).toEqual(["Show 4 more", "Show 2 more"]);
+  expect(more("a")!.getAttribute("aria-expanded")).toBe("false");
+  more("a")!.focus();
+  act(() => more("a")!.click());
+  expect([rows("a"), rows("b")]).toEqual(["123456789", "12345"]);
+  expect([more("a")!.textContent, more("b")!.textContent]).toEqual(["Show less", "Show 2 more"]);
+  expect(more("a")!.getAttribute("aria-expanded")).toBe("true");
+  expect(document.activeElement, "a second press undoes the first").toBe(more("a"));
+  act(() => more("a")!.click());
+  expect(rows("a")).toBe("12345");
+  expect(more("a")!.textContent).toBe("Show 4 more");
+
+  act(() => more("a")!.click());
+  fold("a");
+  expect(more("a")).toBeNull();
+  fold("a");
+  expect(rows("a"), "folding a section puts it back on its short list").toBe("12345");
+});
+
+it("takes the first threads of the current sort", () => {
+  const { rows, more, rerender } = mountLimited(3);
+  expect(rows("a")).toBe("123");
+  rerender("created_at");
+  expect(rows("a")).toBe("987");
+  expect(more("a")!.textContent).toBe("Show 6 more");
+  act(() => more("a")!.click());
+  expect(rows("a")).toBe("987654321");
+});
+
+it("lists every thread without a button for Show all and for a section within the limit", () => {
+  const { rows, more, setLimit } = mountLimited(null);
+  expect([rows("a"), rows("b")]).toEqual(["123456789", "1234567"]);
+  expect([more("a"), more("b")]).toEqual([null, null]);
+  setLimit(7);
+  expect([rows("a"), rows("b")]).toEqual(["1234567", "1234567"]);
+  expect([more("a")!.textContent, more("b")]).toEqual(["Show 2 more", null]);
+});
+
+it("keeps the open thread listed at its place in the sort, as a project does", () => {
+  const { rows, more, rerender } = mountLimited(5, "a8");
+  expect(rows("a")).toBe("123458");
+  expect(more("a")!.textContent).toBe("Show 3 more");
+  rerender("updated_at", "b6");
+  expect([rows("a"), rows("b")]).toEqual(["12345", "123456"]);
+  expect(more("b")!.textContent).toBe("Show 1 more");
 });
