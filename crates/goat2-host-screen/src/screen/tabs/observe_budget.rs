@@ -3,6 +3,7 @@
 
 use super::observation::under_scroll_line;
 use super::*;
+use std::collections::HashSet;
 
 /// Deterministic character cap for compressed accessibility/DOM snapshots returned by `tab.observe()`.
 pub(super) const COMPRESSED_SNAPSHOT_MAX_CHARS: usize = 14_000;
@@ -307,18 +308,19 @@ pub(super) fn fit_built_observation(
     let text = built.text.clone();
     let lines: Vec<&str> = built.rows.iter().map(|row| &text[row.clone()]).collect();
     let _ = truncate_observation_to_fit(obs, scroll_line.as_deref(), &lines, max_bytes);
+    let shown = shown_numbers(obs);
+    if let Some(marks) = obs.get_mut("marks").and_then(Value::as_array_mut) {
+        marks.retain(|mark| {
+            mark["n"]
+                .as_u64()
+                .is_some_and(|n| shown.contains(&(n as usize)))
+        });
+    }
     let shown_text = obs["indexedText"].as_str().unwrap_or_default();
     let snapshot = &mut built.snapshot;
     if !snapshot.truncated {
-        let shown: std::collections::HashSet<u64> = obs["elements"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|_| !shown_text.is_empty())
-            .filter_map(|entry| entry["index"].as_u64())
-            .collect();
         for row in &mut snapshot.rows {
-            row.shown = shown.contains(&(row.index as u64));
+            row.shown = shown.contains(&row.index);
         }
         // Nothing to build a diff on.
         snapshot.truncated = !lines.is_empty() && shown.is_empty();
@@ -329,6 +331,79 @@ pub(super) fn fit_built_observation(
     }
     let line_bytes = scroll_line.map_or(0, |line| line.len() + 1);
     !lines.is_empty() && shown_text.len().saturating_sub(line_bytes) < text.len()
+}
+
+/// Chooses the rows of a full observation that comes with an annotated picture, and returns which of the numbers in
+/// `marked` have one. When the observation is too large, the rows on the picture are kept before all others: an ordinary
+/// cut keeps the ends of the page and would leave numbers on the picture that no call can use.
+pub(super) fn rows_for_marks(
+    obs: &mut Value,
+    built: &mut BuiltObservation,
+    marked: &HashSet<usize>,
+    max_bytes: usize,
+) -> HashSet<usize> {
+    // Room for what joins the reply later: the picture's metadata, the site note and the list of marks.
+    const LATER_BYTES: usize = 2048;
+    const MARK_BYTES: usize = 96;
+    if marked.is_empty() {
+        return HashSet::new();
+    }
+    let room = max_bytes.saturating_sub(LATER_BYTES + marked.len() * MARK_BYTES);
+    let scroll_line = built.snapshot.scroll_line.clone();
+    if json_byte_len(obs) > room || exceeds_snapshot_char_cap(obs) {
+        let elements = obs["elements"].as_array_mut().map(std::mem::take);
+        let all = elements.unwrap_or_default();
+        let before = all.len();
+        let (kept, rows): (Vec<Value>, Vec<_>) = all
+            .into_iter()
+            .zip(std::mem::take(&mut built.rows))
+            .filter(|(entry, _)| shown_number(entry).is_some_and(|n| marked.contains(&n)))
+            .unzip();
+        built.rows = rows;
+        let dropped = before - kept.len();
+        let lines: Vec<&str> = built
+            .rows
+            .iter()
+            .map(|row| &built.text[row.clone()])
+            .collect();
+        obs["indexedText"] = json!(under_scroll_line(scroll_line.as_deref(), &lines.join("\n")));
+        obs["elements"] = Value::Array(kept);
+        if dropped > 0 {
+            obs["truncated"] = json!(true);
+            obs["complete"] = json!(false);
+            try_record_dropped_elements(obs, dropped, usize::MAX);
+        }
+    }
+    let lines: Vec<&str> = built
+        .rows
+        .iter()
+        .map(|row| &built.text[row.clone()])
+        .collect();
+    let mut trial = obs.clone();
+    let _ = truncate_observation_to_fit(&mut trial, scroll_line.as_deref(), &lines, room);
+    let mut numbers = shown_numbers(&trial);
+    numbers.retain(|n| marked.contains(n));
+    numbers
+}
+
+fn shown_number(entry: &Value) -> Option<usize> {
+    entry["index"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+}
+
+/// The numbers of the elements an observation shows with their rows.
+fn shown_numbers(obs: &Value) -> HashSet<usize> {
+    let has_rows = obs["indexedText"]
+        .as_str()
+        .is_some_and(|text| !text.is_empty());
+    obs["elements"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|_| has_rows)
+        .filter_map(shown_number)
+        .collect()
 }
 
 /// Shrinks an observation JSON payload in place so BOTH:

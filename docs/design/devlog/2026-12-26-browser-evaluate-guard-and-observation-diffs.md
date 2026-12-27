@@ -26,6 +26,17 @@ Baseline `4bd4fa0f99`, 2026-12-26.
   are left out.
 - A read the backend itself cut still resets the next one with `base_truncated`.
 - A removed row longer than 256 characters is shortened in a diff.
+- An annotated read that is too large keeps the rows on the picture before all others, and only draws a number that has
+  a row. An ordinary cut keeps the ends of the page, which on a scrolled page are not what the picture shows.
+
+## Review
+Round 1, independent and read-only, on `3f3ad52354`: 1 P0, 2 P1, 1 P2, all inferred from reading.
+
+- P0, annotating a diff could give a number to the wrong element: not reachable. The host refuses annotate with a diff or
+  a base before anything is sent, and a test now holds that.
+- P1, a zoomed desktop capture was scaled by the layout width: reproduced and fixed.
+- P1, numbers were drawn for rows cut from the reply: reproduced and fixed.
+- P2, boxes partly off the picture were not cut, and `cssHeight` was ignored: reproduced and fixed.
 
 ## Open
 - Neither backend sends `scroll` at the baseline. Boxes on a scrolled desktop page stay misplaced until the desktop does.

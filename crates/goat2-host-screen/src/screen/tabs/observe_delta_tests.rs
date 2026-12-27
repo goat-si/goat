@@ -278,3 +278,98 @@ async fn a_diff_over_the_cap_becomes_a_full_read_that_the_next_diff_builds_on() 
         "{v}"
     );
 }
+
+fn white_png(width: u32, height: u32) -> String {
+    use base64::Engine as _;
+    let mut out = Vec::new();
+    image::DynamicImage::new_rgb8(width, height)
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .unwrap();
+    base64::engine::general_purpose::STANDARD.encode(out)
+}
+
+/// On a long page scrolled to its middle, the rows on the picture are the ones an ordinary read leaves out. Every
+/// number drawn must have a row and click its own element.
+#[tokio::test]
+async fn every_mark_on_a_long_scrolled_page_has_a_row_and_clicks_its_element() {
+    let relay = relay();
+    let clicked = Arc::new(std::sync::Mutex::new(Vec::<u64>::new()));
+    let clicked_c = clicked.clone();
+    let inserted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let inserted_c = inserted.clone();
+    let _desktop = FakeDesktop::attach(&relay, move |req| match req {
+        ScreenTabRequest::Observe { .. } => {
+            let mut page = long_page(&|id| Some(row_name(id)), &[]);
+            for element in page["elements"].as_array_mut().unwrap() {
+                let id = element["backendNodeId"].as_u64().unwrap();
+                element["bounds"] = json!({"x": 20, "y": id * 40, "width": 200, "height": 30});
+            }
+            // From the second read on, a banner is first, so every element's place in the page moves by one.
+            if inserted_c.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                page["elements"].as_array_mut().unwrap().insert(
+                    0,
+                    json!({"frameId": "F0", "backendNodeId": 900, "role": "button", "name": "Banner"}),
+                );
+            }
+            page["scroll"] = json!({"x": 0, "y": 6000, "maxY": 11700});
+            Some(ok(Some(page)))
+        }
+        ScreenTabRequest::Screenshot { .. } => Some(ok(Some(json!({
+            "base64": white_png(400, 300), "mimeType": "image/png", "width": 400, "height": 300,
+            "cssWidth": 400, "cssHeight": 300
+        })))),
+        ScreenTabRequest::Click { target, .. } => {
+            let wire = serde_json::to_value(target).unwrap();
+            if let Some(id) = wire["elementRef"]["backendNodeId"].as_u64() {
+                clicked_c.lock().unwrap().push(id);
+            }
+            Some(ok(Some(json!({"pressed": true}))))
+        }
+        other => desktop(other),
+    });
+    let s = supervisor(&relay, None);
+    let res = cell(
+        &s,
+        "turn-marks",
+        "c-marks",
+        r#"
+            const t = await screen.openTab({url: 'https://app.example/list'});
+            await t.observe();
+            // Marks are numbered as a fresh read numbers them, so they never go on a diff.
+            let onDiff;
+            try { await t.observe({ screenshot: true, annotate: true }); onDiff = 'taken'; }
+            catch (e) { onDiff = [e.code, e.nothingSent]; }
+            const shot = await t.annotatedScreenshot();
+            for (const mark of shot.marks) await t.click(mark.n);
+            const after = await t.observe();
+            return { onDiff, marks: shot.marks, text: shot.text, after: [after.mode, after.resetReason ?? null, after.text] };
+        "#,
+    )
+    .await;
+    assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    let v = &res.frame["value"];
+    assert_eq!(v["onDiff"], json!(["invalid_argument", true]));
+    // Rows 150 to 157 are on the picture; their numbers are one higher because of the banner.
+    let marks = v["marks"].as_array().unwrap();
+    let numbers: Vec<u64> = marks.iter().map(|m| m["n"].as_u64().unwrap()).collect();
+    assert_eq!(numbers, (151..=158).collect::<Vec<u64>>());
+    assert_eq!(
+        marks[0]["box"],
+        json!({"x": 20, "y": 0, "width": 200, "height": 30})
+    );
+    assert_eq!(*clicked.lock().unwrap(), (150..=157).collect::<Vec<u64>>());
+    let text = v["text"].as_str().unwrap();
+    assert!(text.starts_with("scroll: y=6000/11700\n[151] "), "{text}");
+    for n in &numbers {
+        assert!(text.contains(&format!("[{n}] ")), "{n}: {text}");
+    }
+    assert_eq!(v["after"][0], "diff", "{}", v["after"]);
+    assert!(
+        v["after"][2]
+            .as_str()
+            .unwrap()
+            .starts_with("no change since "),
+        "{}",
+        v["after"]
+    );
+}

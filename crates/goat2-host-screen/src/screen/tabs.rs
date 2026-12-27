@@ -1202,9 +1202,13 @@ async fn call_single_step(
                 }
                 let obs_id = obs["observationId"].as_str().unwrap_or_default().to_owned();
                 let shot_value = if annotate_marks {
-                    let Some((annotated, marks)) =
-                        annotate::annotate_shot(&shot_reply.value, &ok.value)
-                    else {
+                    let annotation = annotate::Annotation::new(&shot_reply.value, &ok.value);
+                    let Some((annotated, marks)) = annotation.and_then(|mut annotation| {
+                        let room = ctx.return_bytes.saturating_sub(RESULT_WRAPPER_BYTES);
+                        let marked = annotation.numbers();
+                        annotation.keep(&rows_for_marks(&mut obs, &mut built, &marked, room));
+                        annotation.draw(&shot_reply.value)
+                    }) else {
                         return (
                             refused(
                                 "invalid_image",

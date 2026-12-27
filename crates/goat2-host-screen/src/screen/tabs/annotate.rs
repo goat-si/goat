@@ -8,6 +8,7 @@ use super::observation::repeated_children;
 use base64::Engine as _;
 use image::{Rgba, RgbaImage};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 /// Most boxes drawn on one image.
 const MAX_MARKS: usize = 300;
@@ -82,14 +83,12 @@ fn marks_of(raw: &Value, area: CssBox) -> Vec<(usize, CssBox)> {
         else {
             continue;
         };
-        let (x, y) = (x - area.x, y - area.y);
-        if width < 2.0
-            || height < 2.0
-            || x + width <= 0.0
-            || y + height <= 0.0
-            || x >= area.width
-            || y >= area.height
-        {
+        // The part of the box on the picture.
+        let (left, top) = (x - area.x, y - area.y);
+        let (x, y) = (left.max(0.0), top.max(0.0));
+        let width = (left + width).min(area.width) - x;
+        let height = (top + height).min(area.height) - y;
+        if width < 2.0 || height < 2.0 {
             continue;
         }
         marks.push((
@@ -169,44 +168,79 @@ pub(super) fn draw_marks(img: &mut RgbaImage, marks: &[(usize, CssBox)], scale: 
     }
 }
 
-/// The screenshot reply with the marks drawn (always PNG) and the marks list for the cell, or None
-/// when the image cannot be read (the caller refuses; nothing un-annotated is passed off as marked).
-pub(super) fn annotate_shot(shot: &Value, raw_observation: &Value) -> Option<(Value, Value)> {
-    let encoded = shot.get("base64").and_then(Value::as_str)?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(encoded)
-        .ok()?;
-    let mut img = crate::screen::bounded_image::decode(&bytes)
-        .ok()?
-        .into_rgba8();
-    let pixel_width = f64::from(img.width());
-    let css_width = shot
-        .get("cssWidth")
-        .and_then(Value::as_f64)
-        .filter(|w| *w > 0.0)
-        .unwrap_or(pixel_width);
-    let scale = pixel_width / css_width;
-    let css_height = f64::from(img.height()) / scale;
-    let area = shown_area(shot, raw_observation, css_width, css_height);
-    let marks = marks_of(raw_observation, area);
-    draw_marks(&mut img, &marks, scale);
-    let mut png = Vec::new();
-    image::DynamicImage::ImageRgba8(img)
-        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-        .ok()?;
-    let mut out = shot.clone();
-    out["base64"] = json!(base64::engine::general_purpose::STANDARD.encode(&png));
-    out["mimeType"] = json!("image/png");
-    let list: Vec<Value> = marks
-        .iter()
-        .map(|(n, b)| json!({"n": n, "box": {"x": b.x.round(), "y": b.y.round(), "width": b.width.round(), "height": b.height.round()}}))
-        .collect();
-    Some((out, Value::Array(list)))
+/// The CSS-to-pixel factor of a capture. A zoomed page's picture shows only the visual viewport, and the desktop's
+/// `cssWidth` stays the layout viewport's width then.
+fn pixels_per_css(shot: &Value, pixel_width: f64) -> f64 {
+    let positive = |object: Option<&Value>, key: &str| finite(object, key).filter(|n| *n > 0.0);
+    let visual = shot.get("visualViewport");
+    let zoomed_width = positive(visual, "scale")
+        .filter(|scale| *scale != 1.0)
+        .and_then(|_| positive(visual, "width"));
+    let css_width = zoomed_width.or_else(|| positive(Some(shot), "cssWidth"));
+    css_width.map_or(1.0, |css_width| pixel_width / css_width)
+}
+
+/// A capture and the numbered boxes to draw on it.
+pub(super) struct Annotation {
+    img: RgbaImage,
+    scale: f64,
+    marks: Vec<(usize, CssBox)>,
+}
+
+impl Annotation {
+    /// None when the image cannot be read (the caller refuses; nothing un-annotated is passed off as marked).
+    pub(super) fn new(shot: &Value, raw_observation: &Value) -> Option<Self> {
+        let encoded = shot.get("base64").and_then(Value::as_str)?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .ok()?;
+        let img = crate::screen::bounded_image::decode(&bytes)
+            .ok()?
+            .into_rgba8();
+        let scale = pixels_per_css(shot, f64::from(img.width()));
+        let css_width = f64::from(img.width()) / scale;
+        let css_height = finite(Some(shot), "cssHeight")
+            .filter(|height| *height > 0.0)
+            .unwrap_or(f64::from(img.height()) / scale);
+        let area = shown_area(shot, raw_observation, css_width, css_height);
+        let marks = marks_of(raw_observation, area);
+        Some(Self { img, scale, marks })
+    }
+
+    pub(super) fn numbers(&self) -> HashSet<usize> {
+        self.marks.iter().map(|(n, _)| *n).collect()
+    }
+
+    pub(super) fn keep(&mut self, numbers: &HashSet<usize>) {
+        self.marks.retain(|(n, _)| numbers.contains(n));
+    }
+
+    /// The screenshot reply with the marks drawn (always PNG) and the marks list for the cell.
+    pub(super) fn draw(mut self, shot: &Value) -> Option<(Value, Value)> {
+        draw_marks(&mut self.img, &self.marks, self.scale);
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(self.img)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .ok()?;
+        let mut out = shot.clone();
+        out["base64"] = json!(base64::engine::general_purpose::STANDARD.encode(&png));
+        out["mimeType"] = json!("image/png");
+        let list: Vec<Value> = self
+            .marks
+            .iter()
+            .map(|(n, b)| json!({"n": n, "box": {"x": b.x.round(), "y": b.y.round(), "width": b.width.round(), "height": b.height.round()}}))
+            .collect();
+        Some((out, Value::Array(list)))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn annotate_shot(shot: &Value, raw_observation: &Value) -> Option<(Value, Value)> {
+        Annotation::new(shot, raw_observation)?.draw(shot)
+    }
 
     fn png(width: u32, height: u32) -> String {
         let img = RgbaImage::from_pixel(width, height, Rgba([255, 255, 255, 255]));
@@ -319,6 +353,69 @@ mod tests {
         let [r, g, b] = PALETTE[2];
         assert_eq!(img.get_pixel(40, 100), &Rgba([r, g, b, 255]));
         assert_eq!(img.get_pixel(120, 80), &Rgba([255, 255, 255, 255]));
+    }
+
+    /// The desktop gives the layout viewport's width in cssWidth when the page is zoomed in, the direct browser the
+    /// visual viewport's. The picture shows the visual viewport either way.
+    #[test]
+    fn a_zoomed_capture_is_scaled_by_the_visual_viewport_whatever_css_width_says() {
+        let raw = json!({"elements": [{"role": "button", "bounds": {"x": 150, "y": 60, "width": 40, "height": 20}}]});
+        for css_width in [400, 200] {
+            let shot = json!({
+                "base64": png(800, 600), "mimeType": "image/png", "cssWidth": css_width, "cssHeight": css_width * 3 / 4,
+                "visualViewport": {"offsetX": 100, "offsetY": 50, "width": 200, "height": 150, "scale": 2},
+            });
+            let (out, marks) = annotate_shot(&shot, &raw).expect("annotated");
+            assert_eq!(
+                marks,
+                json!([{"n": 1, "box": {"x": 50.0, "y": 10.0, "width": 40.0, "height": 20.0}}])
+            );
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(out["base64"].as_str().unwrap())
+                .unwrap();
+            let img = image::load_from_memory(&bytes).unwrap().to_rgba8();
+            let [r, g, b] = PALETTE[1];
+            assert_eq!(
+                img.get_pixel(200, 100),
+                &Rgba([r, g, b, 255]),
+                "{css_width}"
+            );
+            assert_eq!(
+                img.get_pixel(100, 100),
+                &Rgba([255, 255, 255, 255]),
+                "{css_width}"
+            );
+        }
+        // Not zoomed: the picture includes the scrollbar the visual viewport leaves out.
+        let shot = json!({
+            "base64": png(400, 300), "mimeType": "image/png", "cssWidth": 400, "cssHeight": 300,
+            "visualViewport": {"offsetX": 0, "offsetY": 0, "width": 385, "height": 300, "scale": 1},
+        });
+        let (out, _) = annotate_shot(&shot, &raw).expect("annotated");
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(out["base64"].as_str().unwrap())
+            .unwrap();
+        let img = image::load_from_memory(&bytes).unwrap().to_rgba8();
+        assert_eq!(img.get_pixel(149, 75), &Rgba([255, 255, 255, 255]));
+        assert_ne!(img.get_pixel(150, 75), &Rgba([255, 255, 255, 255]));
+    }
+
+    #[test]
+    fn a_box_partly_off_the_picture_is_cut_to_what_shows() {
+        let shot = json!({"base64": png(400, 300), "mimeType": "image/png", "cssWidth": 400, "cssHeight": 200});
+        let raw = json!({"elements": [
+            {"role": "button", "bounds": {"x": -10, "y": 20, "width": 30, "height": 20}},
+            {"role": "button", "bounds": {"x": 380, "y": 190, "width": 50, "height": 50}},
+            {"role": "button", "bounds": {"x": -29, "y": 20, "width": 30, "height": 20}},
+            {"role": "button", "bounds": {"x": 10, "y": 210, "width": 30, "height": 20}},
+        ]});
+        assert_eq!(
+            boxes(&shot, &raw),
+            json!([
+                {"n": 1, "box": {"x": 0.0, "y": 20.0, "width": 20.0, "height": 20.0}},
+                {"n": 2, "box": {"x": 380.0, "y": 190.0, "width": 20.0, "height": 10.0}}
+            ])
+        );
     }
 
     /// A child the observation leaves out has no number to click, so it gets no box either.
