@@ -220,6 +220,7 @@ internal fun computeThreadsHeavyProjection(
     liveWorkingGuard: ThreadsLiveWorkingGuard? = null,
     botsFoldHold: ThreadsBotsFoldHold = ThreadsBotsFoldHold(),
     projectSections: ProjectSectionsSource? = null,
+    homeId: String? = null,
 ): ThreadsHeavyProjection {
     val (reconciledThreads, reconciledMetadata) = ThreadsLiveStatusReconciler.reconcileForProjection(
         threads = workspace.threads,
@@ -296,7 +297,9 @@ internal fun computeThreadsHeavyProjection(
             heldBotThreadIds = botsFoldHold.observe(effectiveWorkspace.threads, reconciledMetadata, nowEpochMs),
             launchPages = launchPages,
             fill = seamInputs.fill,
-            projectView = projectSections?.takeIf { filters.shelves.byProject }?.let { ProjectViewInput(it, filters.shelves.closedProjects, localState.projectLimits) },
+            projectView = projectSections?.takeIf { filters.shelves.byProject }?.let { 
+                ProjectViewInput(it, filters.shelves.closedProjects, localState.projectLimits, homeId ?: effectiveWorkspace.hosts.firstOrNull()?.id)
+            },
         ),
     )
     holdTracker.observeAfterPartition(
@@ -405,7 +408,7 @@ internal fun combineHeavyProjectionWithChrome(
         snoozedShelfExpanded = heavy.shelves.snoozedShelfExpanded,
         settledShelfExpanded = heavy.shelves.settledShelfExpanded,
         threadOrder = heavy.shelves.threadOrder,
-        byProject = heavy.partition.closedProjects != null,
+        byProject = heavy.shelves.byProject,
         workingShelfEnabled = heavy.settings.workingSection,
         showGoatBotThreads = heavy.settings.showGoatBotThreads,
         hasPrioritySeam = heavy.hasPrioritySeam,

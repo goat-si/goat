@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.ffi.DirectThreadListUniFfi
 import si.goat.mobile.core.ffi.RustThreadOrder
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.features.devtools.CoreValueResult
@@ -95,7 +96,7 @@ class ThreadsViewModel(
     private val searchDebounceMs: Long = resolveDefaultThreadsSearchDebounceMs(scope),
     projectionIntervalMs: Long = resolveDefaultThreadsProjectionIntervalMs(scope),
     /** Puts threads under their projects. Without it there is no project view to choose. */
-    private val projectSections: ProjectSectionsSource? = null,
+    private val projectSections: ProjectSectionsSource? = if (DirectThreadListUniFfi.hasProjectSections) SharedProjectSections() else null,
 ) {
     private val pacer = ThreadsProjectionPacer(minIntervalMs = projectionIntervalMs)
 
@@ -207,6 +208,7 @@ class ThreadsViewModel(
             liveWorkingGuard = liveWorkingGuard,
             botsFoldHold = botsFoldHold,
             projectSections = projectSections,
+            homeId = hubIdFlow.value,
         ).also { projected ->
             lastPartition = projected.partition
             keepClosedProjects(projected.partition)

@@ -276,6 +276,8 @@ sealed interface ThreadListV2Entry {
         val expanded: Boolean,
         val disabled: Boolean,
         val groupIds: List<RustFillGroupId> = emptyList(),
+        /** The machine or the path, when another section has the same label. */
+        val note: String? = null,
         override val key: String = "v2-project:$sectionKey",
     ) : ThreadListV2Entry
 

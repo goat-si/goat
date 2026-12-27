@@ -6,6 +6,7 @@ import org.json.JSONObject
 import si.goat.mobile.features.threads.ThreadHistoryArchive
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.features.threads.ThreadPlace
 import si.goat.mobile.features.threads.ThreadPrLinkKind
 import si.goat.mobile.features.threads.list.ThreadHostAccessStore
 import si.goat.mobile.features.threads.list.ThreadHostRoute
@@ -250,6 +251,20 @@ internal object LiveGoatCoreClientCardMetadata {
             forkedFromThreadId = obj.optJSONObject("forkedFrom")?.optNonNullString("threadId")?.trim()?.ifEmpty { null },
             lineageRelationship = lineageRelationship,
             isWorkerKind = kindRaw == "worker",
+            place = placeOf(obj),
+        )
+    }
+
+    private fun placeOf(card: JSONObject): ThreadPlace {
+        val checkout = card.optJSONObject("checkout")
+        return ThreadPlace(
+            workspaceRoot = card.optJSONObject("workspace")?.optNullableString("root"),
+            cwd = card.optJSONObject("engine")?.optNullableString("cwd").orEmpty(),
+            hasCheckout = checkout != null,
+            mainRoot = checkout?.optNullableString("mainRoot"),
+            repositoryKey = card.optNullableString("repositoryKey"),
+            rootCommitSha = card.optNullableString("rootCommitSha"),
+            latestUserMessageMs = LiveGoatCoreClientProjections.parseRfc3339Ms(card.optNonNullString("latestUserMessageAt")),
         )
     }
 

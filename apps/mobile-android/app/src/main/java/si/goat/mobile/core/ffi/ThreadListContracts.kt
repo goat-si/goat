@@ -9,6 +9,14 @@ interface ThreadListFfi {
 
     /** The places of [threads] in the order of the Threads shelf and of a project section. Other sections keep their own. */
     fun orderThreads(threads: List<RustOrderedThread>, order: RustThreadOrder): List<Int>
+
+    /** False on a JVM without the Rust library, which has no rule for the projects. */
+    val hasProjectSections: Boolean
+
+    /** The sections of the list by project: projects from the newest, then folders by name, then threads without a project. */
+    fun projectSections(
+        projects: List<RustSectionProject>, threads: List<RustSectionThread>, machines: List<RustSectionMachine>, order: RustThreadOrder,
+    ): List<RustProjectSection>
 }
 
 enum class RustMainGroupKind {
@@ -102,6 +110,36 @@ interface RustFillPlanner {
 }
 
 enum class RustThreadOrder { LAST_ACTIVITY, CREATED }
+
+/** The repository of a project, field by field as in its `repositoryIdentity`. */
+data class RustSectionRepository(
+    val canonicalKey: String, val displayName: String?, val name: String?, val rootPath: String?, val originKey: String?, val originName: String?,
+)
+
+/** A project of a machine. Null is the paired host. */
+data class RustSectionProject(
+    val nodeId: String?, val id: String, val title: String, val hasCustomTitle: Boolean, val workspaceRoot: String, val repository: RustSectionRepository?,
+    val createdMs: Long?, val updatedMs: Long?,
+)
+
+/** A thread that has a row, by the words of its card. */
+data class RustSectionThread(
+    val id: String, val nodeId: String?, val projectId: String?, val workspaceRoot: String?, val cwd: String, val worktreePath: String?,
+    /** The card says whether the thread works in a git checkout. [mainRoot] is null when it does not. */
+    val hasCheckout: Boolean, val mainRoot: String?,
+    val repositoryKey: String?, val rootCommitSha: String?, val isSnoozed: Boolean, val createdMs: Long?, val updatedMs: Long?, val latestUserMessageMs: Long?,
+)
+
+data class RustSectionMachine(val nodeId: String, val name: String)
+
+enum class RustProjectSectionKind { PROJECT, FOLDER, NO_PROJECT }
+
+data class RustSectionProjectRef(val nodeId: String?, val projectId: String)
+
+data class RustProjectSection(
+    val key: String, val kind: RustProjectSectionKind, val label: String, val machineName: String?, val pathHint: String?,
+    val projects: List<RustSectionProjectRef>, val threadIds: List<String>,
+)
 
 /** What places a thread. A time is null when the card has none. */
 data class RustOrderedThread(val id: String, val createdMs: Long?, val updatedMs: Long?)

@@ -130,6 +130,19 @@ data class ThreadListItemMetadata(
     val cardSequence: Long = 0L,
     val isWorkerKind: Boolean = false,
     val forkedFromThreadId: String? = null,
+    val place: ThreadPlace? = null,
+)
+
+/** Where a thread works, by its card. It decides the project or folder it is listed under. */
+data class ThreadPlace(
+    val workspaceRoot: String?,
+    val cwd: String,
+    /** The card says whether this is a git checkout. [mainRoot] is null when it is none. */
+    val hasCheckout: Boolean,
+    val mainRoot: String?,
+    val repositoryKey: String?,
+    val rootCommitSha: String?,
+    val latestUserMessageMs: Long?,
 )
 
 /**

@@ -45,6 +45,7 @@ internal fun ProjectSectionHeader(entry: ThreadListV2Entry.ProjectHeader, onTogg
                 entry.label ?: stringResource(R.string.threads_no_project), color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
             )
+            entry.note?.let { Text(it, color = colors.foregroundTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall) }
             if (entry.parts.isNotEmpty()) GroupSummaryText(entry.parts)
         }
         if (entry.count > 0) Text(countLabel(entry.count, entry.isAtLeast), color = colors.foregroundMuted, style = MaterialTheme.typography.bodySmall)

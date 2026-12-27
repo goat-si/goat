@@ -25,15 +25,6 @@ import si.goat.mobile.features.threads.ThreadListItemMetadata
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
-internal data class LiveProjectRecord(
-    val id: String,
-    val title: String,
-    val workspaceRoot: String,
-    val pinned: Boolean = false,
-    val archived: Boolean = false,
-    val repositoryKey: String? = null,
-)
-
 /**
  * Owns thread cards, project metadata, card pagination, R-19B remote catalog metadata lookup /
  * `read_page` hydration, and Build 7 P0 coalesced workspace publishing.

@@ -200,12 +200,12 @@ class ThreadsProjectViewTest {
         private val NAMES = mapOf("p1" to "goat", "r1" to "goat", "p2" to "website", "p3" to "notes", "p4" to "garden", "p5" to "music")
 
         /** By the project id, newest project first. */
-        val SCRIPTED = ProjectSectionsSource { projects, threads, metadata ->
-            val listed = threads.groupBy { NAMES[metadata[it.id]?.projectId?.let { id -> HostScopedThreadId.parse(id).threadId }] }
-            val known = projects.mapNotNull { NAMES[it.id] }.distinct()
+        val SCRIPTED = ProjectSectionsSource { input ->
+            val listed = orderedForShelf(input.threads, input.metadata, input.order).groupBy { NAMES[input.metadata[it.id]?.projectId?.let { id -> HostScopedThreadId.parse(id).threadId }] }
+            val known = input.projects.mapNotNull { NAMES[it.id] }.distinct()
             (known + (listed.keys - known.toSet())).distinct().map { name ->
                 val own = listed[name].orEmpty()
-                val here = projects.filter { NAMES[it.id] == name && name != null }.map { ProjectOnMachine(it.environmentId, it.id) }
+                val here = input.projects.filter { NAMES[it.id] == name && name != null }.map { ProjectOnMachine(it.environmentId, it.id) }
                 val there = if (name == "goat") listOf(ProjectOnMachine(ZeroIdleHost.MACMINI, "r1")) else emptyList()
                 ProjectSection(name ?: "none", name, (here + there).toSet(), own.map { it.id }) to own.maxOfOrNull { it.updatedEpochMs }
             }.sortedWith(compareBy<Pair<ProjectSection, Long?>> { it.first.label == null }.thenByDescending { it.second ?: 0L }).map { it.first }

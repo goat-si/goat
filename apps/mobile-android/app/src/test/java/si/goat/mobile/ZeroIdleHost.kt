@@ -209,7 +209,10 @@ internal class ZeroIdleHost(private val scope: TestScope, private val isMacminiP
 
     fun list(
         filters: ThreadsFilterStore = ThreadsFilterStore(InMemoryFleetKeyValueStore()), sections: ProjectSectionsSource? = null,
-    ) = ThreadsViewModel(computer.client, scope.backgroundScope, filterStore = filters, projectSections = sections).also { model ->
+    ) = ThreadsViewModel(computer.client, scope.backgroundScope, filterStore = filters, projectSections = sections).also(::follow)
+
+    /** The screen shows the list. */
+    fun follow(model: ThreadsViewModel) {
         model.screenShown()
         scope.backgroundScope.launch(UnconfinedTestDispatcher(scope.testScheduler)) { model.uiState.collect {} }
         scope.testScheduler.runCurrent()

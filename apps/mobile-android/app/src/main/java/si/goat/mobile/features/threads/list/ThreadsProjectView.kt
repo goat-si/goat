@@ -5,9 +5,7 @@ import si.goat.mobile.core.ffi.RustFillGroupId
 import si.goat.mobile.core.ffi.RustGroupCounts
 import si.goat.mobile.core.ffi.RustGroupSummaryPart
 import si.goat.mobile.core.ffi.RustMainGroupKind
-import si.goat.mobile.core.models.PaletteProject
 import si.goat.mobile.core.models.ThreadSummary
-import si.goat.mobile.features.threads.ThreadListItemMetadata
 
 /** A project on one machine. */
 data class ProjectOnMachine(val environmentId: String, val projectId: String)
@@ -20,11 +18,9 @@ data class ProjectSection(
     /** The same repository can be a project on several machines. */
     val members: Set<ProjectOnMachine> = emptySet(),
     val threadIds: List<String> = emptyList(),
+    /** Tells sections with the same label apart: the machine or the path. */
+    val note: String? = null,
 )
-
-fun interface ProjectSectionsSource {
-    fun sections(projects: List<PaletteProject>, threads: List<ThreadSummary>, metadata: Map<String, ThreadListItemMetadata>): List<ProjectSection>
-}
 
 /** The project view as the person left it. */
 data class ProjectViewInput(
@@ -33,6 +29,7 @@ data class ProjectViewInput(
     val closedKeys: Set<String>? = null,
     /** How many quiet threads each open project lists. */
     val limits: Map<String, Int> = emptyMap(),
+    val homeId: String? = null,
 )
 
 /** A thread of the project view. A busy one is listed first, and also while its project is closed. */
@@ -44,7 +41,11 @@ internal class ProjectBlock(
     val more: ThreadListV2Entry.ProjectMoreRow?,
 )
 
-internal class ProjectBlocks(val blocks: List<ProjectBlock>, val closedKeys: Set<String>) {
+internal class ProjectBlocks(
+    val blocks: List<ProjectBlock>, val closedKeys: Set<String>,
+    /** The computers hold back threads of which nobody knows the project yet. */
+    val hasMoreOutside: Boolean,
+) {
     val showsFailure: Boolean get() = blocks.any { it.more?.paging?.isFailed == true }
 }
 
@@ -52,29 +53,37 @@ internal class ProjectBlocks(val blocks: List<ProjectBlock>, val closedKeys: Set
 private const val OPEN_AT_FIRST = 3
 private const val LONG_LIST = 30
 
-/** [threads] in the chosen order, and [elsewhere] the pinned and snoozed ones, which stand outside the projects. */
-internal fun ThreadListV2Input.projectBlocks(view: ProjectViewInput, threads: List<ProjectThread>, elsewhere: List<ThreadSummary>): ProjectBlocks {
+/** [pinned] and [snoozed] threads stand outside the projects. Null while nothing is known of the projects. */
+internal fun ThreadListV2Input.projectBlocks(
+    view: ProjectViewInput, threads: List<ProjectThread>, pinned: List<ThreadSummary>, snoozed: List<ThreadSummary>,
+): ProjectBlocks? {
     val byId = threads.associateBy { it.thread.id }
     val projects = projectGrouping.projects.filter { project ->
         (selectedMachineId == null || project.environmentId == selectedMachineId) &&
             (selectedProjectKey == null || projectGrouping.projectKey(project) == selectedProjectKey)
     }
-    val sections = if (isDisjointScope) emptyList() else view.source.sections(projects, threads.map { it.thread }, metadataByThreadId)
+    val input = ProjectSectionsInput(projects, threads.map { it.thread }, snoozed, metadataByThreadId, threadOrder, view.homeId, hostLabelsById)
+    val sections = if (isDisjointScope) emptyList() else view.source.sections(input) ?: return null
     val startsShort = sections.size > OPEN_AT_FIRST && threads.size > LONG_LIST && selectedProjectKey == null
     val closed = view.closedKeys ?: if (startsShort) sections.drop(OPEN_AT_FIRST).mapTo(LinkedHashSet()) { it.key } else emptySet()
     val blocks = sections.map { section ->
         block(
-            section, section.threadIds.mapNotNull(byId::get), elsewhere,
+            section, section.threadIds.mapNotNull(byId::get), pinned + snoozed,
             isOpen = section.key !in closed, limit = view.limits[section.key] ?: THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
         )
     }
-    return ProjectBlocks(blocks, closed)
+    val inBlocks = blocks.flatMapTo(HashSet()) { it.header.groupIds }
+    return ProjectBlocks(blocks, closed, hasMoreOutside = fillScopeOf(this).canLoadMore && fill.groups.any { !it.isRead && it.id !in inBlocks })
 }
 
 private fun ThreadListV2Input.block(
     section: ProjectSection, threads: List<ProjectThread>, elsewhere: List<ThreadSummary>, isOpen: Boolean, limit: Int,
 ): ProjectBlock {
-    val scope = fill.scope(selectedMachineId) { section.holds(it) }
+    // A thread of a deleted coordinator is counted under that one, and stands in its project all the same.
+    val keys = threads.mapTo(HashSet()) { it.thread.environmentId to metadataByThreadId[it.thread.id]?.groupKey.orEmpty() }
+    val scope = fill.scope(selectedMachineId) { section.holds(it) || it.kind != RustMainGroupKind.OTHER && (it.machineId to it.id.groupKey) in keys }
+    // A thread without a project can still belong to one by its folder.
+    val isWhole = scope.isComplete && fill.groups.none { it.kind == RustMainGroupKind.OTHER && !it.isRead && (selectedMachineId == null || it.machineId == selectedMachineId) }
     val (busy, quiet) = threads.partition { it.isBusy }
     val listed = quiet.filterIndexed { index, row -> isOpen && index < limit || row.thread.id in launched.onScreen }
     val hidden = (quiet.size - limit).coerceAtLeast(0)
@@ -85,7 +94,7 @@ private fun ThreadListV2Input.block(
         isFailed = waitsForFill && scope.hasFailed,
         canLoadMore = hidden > 0 || scope.isLoading || scope.hasFailed || scope.canLoadMore,
         canShowLess = limit > THREAD_LIST_V2_SETTLED_INITIAL_COUNT && quiet.size > THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
-        isAtLeast = !scope.isComplete,
+        isAtLeast = !isWhole,
         canFillMore = scope.canLoadMore,
     )
     val counts = threads.fold(RustGroupCounts(total = threads.size.toLong())) { sum, row ->
@@ -95,8 +104,9 @@ private fun ThreadListV2Input.block(
         header = ThreadListV2Entry.ProjectHeader(
             sectionKey = section.key,
             label = section.label,
-            count = if (scope.isComplete) threads.size else maxOf(threads.size, countOnMachines(section, elsewhere)),
-            isAtLeast = !scope.isComplete,
+            note = section.note,
+            count = if (isWhole) threads.size else maxOf(threads.size, countOnMachines(section, threads, elsewhere)),
+            isAtLeast = !isWhole,
             parts = DirectThreadGroupsUniFfi.groupSummary(false, counts).filterNot { it is RustGroupSummaryPart.Threads },
             expanded = isOpen,
             disabled = !shelfPreferencesLoaded,
@@ -114,11 +124,14 @@ private fun ProjectSection.holds(group: MainGroup): Boolean = when (group.kind) 
 }
 
 /** What the machines count in the groups of [section], without the threads that stand above or below the projects. */
-private fun ThreadListV2Input.countOnMachines(section: ProjectSection, elsewhere: List<ThreadSummary>): Int {
+private fun ThreadListV2Input.countOnMachines(section: ProjectSection, threads: List<ProjectThread>, elsewhere: List<ThreadSummary>): Int {
+    // The group without a project also counts threads that stand in one by their folder.
+    if (section.label == null) return 0
     val own = fill.groups.filter { (selectedMachineId == null || it.machineId == selectedMachineId) && section.holds(it) }
     val keys = own.mapTo(HashSet()) { it.machineId to it.id.groupKey }
-    val outside = elsewhere.count { it.environmentId to metadataByThreadId[it.id]?.groupKey.orEmpty() in keys }
-    return (own.sumOf { it.counts.total } - outside).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+    fun isCounted(thread: ThreadSummary) = thread.environmentId to metadataByThreadId[thread.id]?.groupKey.orEmpty() in keys
+    val beside = threads.count { !isCounted(it.thread) } - elsewhere.count(::isCounted)
+    return (own.sumOf { it.counts.total } + beside).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
 }
 
 /** One thread as the header of its project counts it. */

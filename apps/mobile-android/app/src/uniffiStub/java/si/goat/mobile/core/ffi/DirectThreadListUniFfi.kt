@@ -9,6 +9,11 @@ import org.json.JSONObject
 internal object DirectThreadListUniFfi : ThreadListFfi {
     override fun fillPlanner(): RustFillPlanner = FillPlannerStandIn()
 
+    override val hasProjectSections = false
+    override fun projectSections(
+        projects: List<RustSectionProject>, threads: List<RustSectionThread>, machines: List<RustSectionMachine>, order: RustThreadOrder,
+    ): List<RustProjectSection> = error("The rule for the projects is only in the Rust library.")
+
     /** domains/thread_groups/thread_order.rs. */
     override fun orderThreads(threads: List<RustOrderedThread>, order: RustThreadOrder): List<Int> {
         fun time(thread: RustOrderedThread) = if (order == RustThreadOrder.CREATED) thread.createdMs ?: thread.updatedMs else thread.updatedMs

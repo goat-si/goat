@@ -376,7 +376,6 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             }
             .thenBy { (_, thread) -> threadScopeKey(thread) },
     )
-    val priorityRows = withJobs(if (input.projectView == null) orderedRanked else emptyList(), input, metaMap)
     val orderedPriority = orderedRanked.map { it.second }
     val orderedPinned = pinned.sortedWith(pinnedThreadOrder(metaMap))
     val orderedActive = active.sortedWith(
@@ -410,8 +409,9 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
                 counts = projectCounts(isUnread || lift == ThreadListV2LaunchLift.UNSEEN, needsYou, isRunning),
             )
         }
-        input.projectBlocks(view, byProject, elsewhere = orderedPinned + orderedSnoozed)
+        input.projectBlocks(view, byProject, orderedPinned, orderedSnoozed)
     }
+    val priorityRows = withJobs(if (projects == null) orderedRanked else emptyList(), input, metaMap)
     val scopedDrafts = input.pendingDrafts.filter { draft -> pendingDraftInScope(draft, input) }
     val fill = fillScopeOf(input)
 
@@ -602,7 +602,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
     val waitsForFill = hiddenBrowse == 0 && when (projects) {
         null -> input.settledShelfExpanded || settledTotal == 0
         // Each project has its own last row. This one is for a failure that none of them shows.
-        else -> fill.hasFailed && !fill.isLoading && !projects.showsFailure
+        else -> !fill.isLoading && (fill.hasFailed && !projects.showsFailure || projects.hasMoreOutside)
     }
     val canLoadMore = canPageBrowse && (hiddenBrowse > 0 || input.isLoadingMore || input.isLoadMoreFailed) ||
         waitsForFill && (fill.isLoading || fill.hasFailed || fill.canLoadMore)
