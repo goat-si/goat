@@ -312,11 +312,27 @@ export abstract class HostClientSnapshot extends HostClientState {
 
   protected override send(frame: ClientFrame) { this.transport.send(frame); }
 
+  /** Ends the wait for the machines the held cursor covers: one that sent cards, or that left and has no entry. The entry of
+   * a machine that sent nothing since its reset is 0, also in the catch-up of another machine or of this host. */
+  protected releaseCaughtUpMachines() {
+    const remotes = this.snapshot.state.cardCursor?.remotes;
+    for (const nodeId of this.machinesDropped.keys()) {
+      if (remotes?.find((remote) => remote.nodeId === nodeId)?.cardSeq !== 0) this.machinesDropped.delete(nodeId);
+    }
+  }
+
+  /** Whether cards a reset dropped are still on their way, so the held ones are only a part. */
+  private cardsIncomplete(): boolean {
+    const now = Date.now();
+    for (const [nodeId, until] of this.machinesDropped) if (until <= now) this.machinesDropped.delete(nodeId);
+    return this.cardsDropped || this.machinesDropped.size > 0;
+  }
+
   /** The local cache write. Nothing is kept while the host refuses this device (P1-01.5, GOAT 1 #3472: v1's
    * refuseConnection, keptPerComputerStore.ts:170-178, purges what was kept and starts the reads over). Waiting, pinned
    * and bot cards first, then running ones, then the newest (@goat2/client cardCache.ts). */
   protected saveCache() {
-    if (!this.cache || this.snapshot.accessRefused || this.cardsDropped) return;
+    if (!this.cache || this.snapshot.accessRefused || this.cardsIncomplete()) return;
     this.cache.save(this.cachePayload());
   }
 
@@ -330,7 +346,7 @@ export abstract class HostClientSnapshot extends HostClientState {
     this.cache.saveLazily(() => {
       const { state, accessRefused } = this.snapshot;
       const replaying = Object.values(state.threads).some((view) => view.subId !== null && !view.subscriptionError && !view.caughtUp && view.lines.length === 0);
-      return accessRefused || this.cardsDropped || replaying ? null : this.cachePayload();
+      return accessRefused || this.cardsIncomplete() || replaying ? null : this.cachePayload();
     });
   }
 
