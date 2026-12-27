@@ -346,7 +346,9 @@ pub struct ChildProcess {
     group_gone: bool,
     /// What it was started with, when it runs behind the Vault fence.
     fence: Option<FenceRequest>,
-    new_logs: Arc<NewLogFiles>,
+    new_logs: NewLogFiles,
+    /// Closes log files made while the child runs; ends with it.
+    logs_watch: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl ChildProcess {
@@ -494,18 +496,15 @@ impl ChildProcess {
             reaped: None,
             group_gone: false,
             fence,
-            new_logs: Arc::new(new_logs),
+            logs_watch: new_logs.watch(),
+            new_logs,
         })
     }
 
-    /// Closes the log files the child made until now to other accounts. Its end does so again.
+    /// Closes the log files the child made until now to other accounts. A slow check while it runs
+    /// ([NewLogFiles::watch]) and its end do so again.
     pub(crate) async fn close_new_logs(&self) {
         self.new_logs.close_to_others().await;
-    }
-
-    /// The log files the child makes, for closing them while it runs.
-    pub(crate) fn new_logs(&self) -> Arc<NewLogFiles> {
-        Arc::clone(&self.new_logs)
     }
 
     /// What the child was started with, when it runs behind the Vault fence.
@@ -698,6 +697,9 @@ impl Drop for ChildProcess {
     fn drop(&mut self) {
         self.signal_group(Signal::Kill);
         self.group_gone = true;
+        if let Some(watch) = &self.logs_watch {
+            watch.abort();
+        }
     }
 }
 

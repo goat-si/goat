@@ -15,7 +15,7 @@ use super::{Translator, number, s};
 
 /// The engine lists at most this many tasks and graphs at once.
 const MAX_LISTED: usize = 256;
-/// More ended work than this is forgotten, oldest report first.
+/// More work than this is forgotten: ended work first, then what was not listed for longest.
 const MAX_KNOWN: usize = 4 * MAX_LISTED;
 const MAX_LINE: usize = 200;
 const MAX_RESULT: usize = 10_000;
@@ -42,9 +42,10 @@ struct Shown {
 pub(super) struct OmoWork {
     tasks: HashMap<String, Shown>,
     graphs: HashMap<String, Shown>,
-    /// The first set of each also lists what ended before this session saw it.
-    told_tasks: bool,
-    told_graphs: bool,
+    /// Whether the last set of each was whole. Without one before it, a set also lists what ended before
+    /// this session saw it.
+    whole_tasks: bool,
+    whole_graphs: bool,
     /// The graph that runs a task, by task id.
     owners: HashMap<String, String>,
     reports: u64,
@@ -279,19 +280,19 @@ impl Translator {
     ) -> Vec<EngineEvent> {
         self.omo.reports += 1;
         let listed = self.omo.reports;
-        let (known, told) = match is_graph {
-            true => (&mut self.omo.graphs, &mut self.omo.told_graphs),
-            false => (&mut self.omo.tasks, &mut self.omo.told_tasks),
+        let (known, had_whole) = match is_graph {
+            true => (&mut self.omo.graphs, &mut self.omo.whole_graphs),
+            false => (&mut self.omo.tasks, &mut self.omo.whole_tasks),
         };
-        let is_first = !std::mem::replace(told, true);
+        let can_tell_new = std::mem::replace(had_whole, whole.is_some());
         let mut known = std::mem::take(known);
         let mut out = Vec::new();
         for report in reports {
             let over = is_over(&report.status);
             let earlier = known.get(&report.id);
             let was_over = earlier.is_some_and(|shown| shown.ended);
-            // It ended before this session saw it, or its end was told.
-            let is_old = over && (was_over || (earlier.is_none() && is_first));
+            // Its end was told, or it can have ended before this session saw it.
+            let is_old = over && (was_over || (earlier.is_none() && !can_tell_new));
             let starts = !over && (was_over || earlier.is_none());
             let same = earlier.is_some_and(|shown| {
                 shown.status == report.status
@@ -334,13 +335,17 @@ impl Translator {
             }
         }
         if known.len() > MAX_KNOWN {
-            let mut ended: Vec<(u64, String)> = (known.iter())
-                .filter(|(_, shown)| shown.ended && shown.listed < listed)
-                .map(|(id, shown)| (shown.listed, id.clone()))
+            let mut unlisted: Vec<(bool, u64, String)> = (known.iter())
+                .filter(|(_, shown)| shown.listed < listed)
+                .map(|(id, shown)| (!shown.ended, shown.listed, id.clone()))
                 .collect();
-            ended.sort();
-            for (_, id) in ended.into_iter().take(known.len() - MAX_KNOWN) {
-                known.remove(&id);
+            unlisted.sort();
+            for (runs, _, id) in unlisted.into_iter().take(known.len() - MAX_KNOWN) {
+                if let Some(mut shown) = known.remove(&id)
+                    && runs
+                {
+                    self.interrupt_shown(&id, &mut shown, &mut out);
+                }
             }
         }
         match is_graph {

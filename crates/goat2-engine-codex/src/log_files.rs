@@ -16,6 +16,10 @@ const CLOCK_STEP: Duration = Duration::from_millis(100);
 /// A folder on a stalled volume never holds a start or a stop back for longer.
 const WAIT: Duration = Duration::from_secs(2);
 
+/// Codex opens its log database before its first answer, and SQLite gives the files beside a database its
+/// mode. This is for any other log it starts later.
+const WATCH_EVERY: Duration = Duration::from_secs(5);
+
 /// The folders a Codex started with these settings keeps databases and logs in: the shared ones, and
 /// the home of its own that an account's instance has.
 pub(crate) fn state_dirs(
@@ -35,7 +39,7 @@ pub(crate) fn state_dirs(
 }
 
 /// The log files one Codex process makes in its state folders.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct NewLogFiles {
     state_dirs: Vec<PathBuf>,
     since: SystemTime,
@@ -49,6 +53,20 @@ impl NewLogFiles {
             state_dirs: state_dirs.to_vec(),
             since: now.checked_sub(CLOCK_STEP).unwrap_or(now),
         }
+    }
+
+    /// Closes later files too, until the task is aborted.
+    pub(crate) fn watch(&self) -> Option<tokio::task::JoinHandle<()>> {
+        if cfg!(not(unix)) || self.state_dirs.is_empty() {
+            return None;
+        }
+        let logs = self.clone();
+        Some(tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(WATCH_EVERY).await;
+                logs.close_to_others().await;
+            }
+        }))
     }
 
     /// Makes the files made until now readable and writable by their owner only. Best effort: a

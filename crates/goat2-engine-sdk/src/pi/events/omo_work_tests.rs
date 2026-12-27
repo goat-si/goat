@@ -322,14 +322,41 @@ fn unreadable_entries_are_left_out_and_ended_ones_are_forgotten() {
     ] {
         assert!(omo.omo_event(&record, Some("one")).is_empty(), "{record}");
     }
+    omo.omo_event(&tasks(&[]), Some("one"));
     for round in 0..8 {
-        let batch: Vec<Value> = (0..MAX_LISTED + 9)
+        let batch: Vec<Value> = (0..MAX_LISTED)
             .map(|n| task(&format!("{round}-{n}"), "completed", json!({})))
             .collect();
         let told = omo.omo_event(&tasks(&batch), Some("one"));
         assert_eq!(rows(&told).len(), MAX_LISTED);
         assert!(omo.omo.tasks.len() <= MAX_KNOWN);
     }
+}
+
+#[test]
+fn a_cut_set_tells_no_old_end_and_never_fills_the_memory() {
+    let cut = |entries: &[Value]| {
+        let mut set = tasks(entries);
+        set["data"]["truncated_tasks"] = json!(3);
+        set
+    };
+    let old = task("old", "completed", json!({}));
+    let mut omo = translator();
+    // Left out of the first set, listed by the next: it can have ended long ago.
+    assert!(omo.omo_event(&cut(&[]), Some("one")).is_empty());
+    assert!(omo.omo_event(&tasks(&[old]), Some("one")).is_empty());
+
+    for round in 0..8 {
+        let batch: Vec<Value> = (0..MAX_LISTED)
+            .map(|n| task(&format!("{round}-{n}"), "running", json!({})))
+            .collect();
+        let told = omo.omo_event(&cut(&batch), Some("one"));
+        assert!(omo.omo.tasks.len() <= MAX_KNOWN, "{round}");
+        // What is no longer followed is shown as ended.
+        assert_eq!(rows(&told).is_empty(), round < 4, "{round}");
+    }
+    assert_eq!(omo.running_omo_work("0-0"), None);
+    assert_eq!(omo.running_omo_work("7-0"), Some(true));
 }
 
 #[test]

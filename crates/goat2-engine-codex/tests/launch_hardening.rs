@@ -420,19 +420,13 @@ async fn new_codex_log_files_are_for_the_owner_only() {
     handle.session.shutdown().await;
 }
 
-/// A log file that Codex makes while a session runs is closed with the turn, long before the stop.
+/// A log file that Codex makes during a turn is closed while that turn still runs.
 #[tokio::test]
 async fn a_log_file_made_during_a_turn_is_for_the_owner_only() {
     use std::os::unix::fs::PermissionsExt;
     let fake = Fake::new("0.180.0");
     let log = fake.home().join("logs_3.sqlite");
     std::fs::write(fake.path("turn-log"), log.display().to_string()).unwrap();
-    let turn = |status: &str| json!({"turn": {"id": "turn-1", "status": status}});
-    let notes = [
-        note("turn/started", turn("inProgress")),
-        note("turn/completed", turn("completed")),
-    ];
-    std::fs::write(fake.path("notes"), notes.join("\n") + "\n").unwrap();
     let handle = fake.start(&[]).await.expect("starts");
     start_a_turn(&handle).await;
     let mode = || {
