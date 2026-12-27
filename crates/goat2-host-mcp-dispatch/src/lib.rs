@@ -20,7 +20,7 @@ pub(crate) use goat2_host_core::{
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use goat2_host_core::stall;
 #[cfg(test)]
-pub(crate) use goat2_host_core::{control_plane, gate_log, http_guard, pressure, push};
+pub(crate) use goat2_host_core::{control_plane, gate_log, http_guard, pressure, push, service};
 
 pub mod appearance {
     pub use goat2_host_core::appearance::*;
