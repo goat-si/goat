@@ -9,7 +9,7 @@ import type {
   CdpLease,
   CdpProjected,
 } from "../preview/automation/AutomationPort.ts";
-import type { Observation, ObservedElement } from "../preview/automation/Observation.ts";
+import type { Observation, ObservedElement, ScrollOffset } from "../preview/automation/Observation.ts";
 import { witnessMutationEvidence, type PageActionWitness } from "@goat2/secret-redaction";
 
 export type ScreenTabOutcome =
@@ -426,7 +426,10 @@ export function findElementForTarget(
   }
   const point = toLayoutCssPoint(port, tabRef, target.point);
   if (!point) return null;
-  const { x, y } = point;
+  // The point is in the viewport and the boxes are in the document: they differ by the scroll offset the observation tells.
+  const { scroll } = obs as Observation & { readonly scroll?: ScrollOffset };
+  const x = point.x + (scroll?.x ?? 0);
+  const y = point.y + (scroll?.y ?? 0);
   return (
     obs.elements.find(
       (el) =>

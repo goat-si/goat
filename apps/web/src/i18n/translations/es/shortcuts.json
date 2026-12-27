@@ -8,6 +8,7 @@
   "shortcuts.help.builtin.focusPane": "Ir al panel contiguo",
   "shortcuts.help.builtin.forceReload": "Forzar recarga",
   "shortcuts.help.builtin.newLine": "Insertar salto de línea",
+  "shortcuts.help.builtin.panelZoom": "Zoom en la pestaña activa de navegador o artefacto",
   "shortcuts.help.builtin.reload": "Recargar",
   "shortcuts.help.builtin.resetZoom": "Tamaño real",
   "shortcuts.help.builtin.sendPrompt": "Enviar mensaje",

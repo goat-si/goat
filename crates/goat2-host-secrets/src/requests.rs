@@ -58,6 +58,8 @@ pub const SIGN_IN_SECRET_MIN_LENGTH: usize = 4;
 const CODE_AFTER_LOGIN_MS: i64 = 10 * 60 * 1000;
 /// Complete code fills before the code item is spent: three (:506).
 const CODE_EXTRA_FILLS: u32 = 2;
+/// How long a login's password stays usable after a fill that typed only the username.
+pub const PASSWORD_AFTER_USERNAME_MS: i64 = 10 * 60 * 1000;
 /// v1 `secretResolver.ts:11-12`: provider reads at once, and waiting behind them.
 const MAX_ACTIVE_READS: usize = 8;
 const MAX_WAITING_READS: usize = 128;
@@ -233,6 +235,9 @@ impl zeroize::ZeroizeOnDrop for CardItem {}
 pub enum LoginDelivery {
     None,
     Partial,
+    /// A login fill typed the username and is known not to have typed the password (a sign-in page
+    /// that asks for the password on its next step).
+    UsernameOnly,
     Complete,
     Uncertain,
 }
@@ -585,6 +590,10 @@ struct StoredSecret {
     code_fills: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     code_expires_at: Option<i64>,
+    /// Set once a fill typed only the username: `value` holds the password alone, for one more
+    /// fill before this time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    password_expires_at: Option<i64>,
     /// Written by an answer before it is recorded; cleared only by that answer once the request
     /// reads back saved with its asker active. Until then the value is not usable: no ref, no
     /// use, no fill, no file (final review 7).

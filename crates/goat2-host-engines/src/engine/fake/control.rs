@@ -18,6 +18,12 @@ impl FakeEngine {
     pub fn set_live_capabilities(&self, caps: Option<goat2_contracts::ProviderCapabilities>) {
         self.lock_shared().live_capabilities = caps;
     }
+
+    /// Sessions take settings between turns, or refuse them. Unset, they do not support it.
+    pub fn set_takes_settings(&self, takes: bool) {
+        self.lock_shared().takes_settings = Some(takes);
+    }
+
     /// Builder configuring what `EngineFactory::screen_approval_identity()` reports (defaults to
     /// `true` so fake sessions exercise screen capabilities unless a test opts out).
     pub fn with_screen_approval_identity(self, enabled: bool) -> Self {

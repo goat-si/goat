@@ -106,8 +106,12 @@ use goat2_host_ports::core::disk_reader::disk_rank;
 use goat2_host_ports::core::live_threads::{LiveThread, bound_command_tails, new_live};
 use goat2_host_ports::core::queue_revision::QueueHoldStore;
 use goat2_host_ports::core::start_stop::refuse;
-pub use goat2_host_ports::core::start_stop::{GateState, StartGate, StartInterruptFence};
-pub(crate) use goat2_host_ports::core::start_stop::{StartInterruptGuard, StartStopCause};
+pub use goat2_host_ports::core::start_stop::{
+    GateState, PendingStart, StartGate, StartInterruptFence,
+};
+pub(crate) use goat2_host_ports::core::start_stop::{
+    StartDispatchPhase, StartInterruptGuard, StartInterrupts, StartStopCause, StopWithdrawal,
+};
 use goat2_host_ports::core::streaming_text::{STREAM_IDS, StreamingText};
 use goat2_host_service::host_process::group_rss_snapshot as read_os_group_rss_snapshot;
 use host_adapters::{HostMemoryLabels, RegistryUsage, SignInValues};
@@ -163,35 +167,6 @@ struct RetiringEngine {
     host_stopped: Option<Arc<std::sync::atomic::AtomicBool>>,
 }
 
-/// P0-01.8: the memory withdrawal a stop waits for before it sends an engine's shutdown
-/// (`Actor::withdrawal_before_stop`), shared by the actor's stop and the retirement of an
-/// unresponsive session.
-pub(crate) struct StopWithdrawal {
-    /// Turns true once the withdrawal call has answered (or failed, or reached its bound) and
-    /// its result is counted.
-    pub(crate) ended: tokio::sync::watch::Receiver<bool>,
-    /// Set when the stop gave up waiting: a failure of the call after that is the stop's doing
-    /// and is not counted.
-    pub(crate) host_stopped: Arc<std::sync::atomic::AtomicBool>,
-    /// How long the stop waits: the call's own bound and a margin for a call task that never got
-    /// to run.
-    pub(crate) wait: Duration,
-}
-
-impl StopWithdrawal {
-    /// Waits for the withdrawal's verdict within [Self::wait]; a wait that ends there marks the
-    /// stop as the cause of any later failure.
-    pub(crate) async fn wait(mut self) {
-        if tokio::time::timeout(self.wait, self.ended.wait_for(|ended| *ended))
-            .await
-            .is_err()
-        {
-            self.host_stopped
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-}
-
 use goat2_contracts::limits::{
     CHILD_WAKE_COALESCE_MS, COLLECT_WINDOW_MS, ENGINE_GROUP_MEMORY_LIMIT_BYTES,
     ENGINE_MEMORY_SAMPLE_SECS, ENGINE_MEMORY_WARN_PERCENT, MAX_CONCURRENT_STARTS,
@@ -221,6 +196,8 @@ pub struct Runtime {
     /// How the live session was started, while the Vault fence is turned on.
     pub vault_fence: Option<Box<session_fence::StartedFence>>,
     pub active_run: Option<RunId>,
+    /// The latest run that started, and the runtime mode its engine was given.
+    pub run_mode: Option<(RunId, goat2_contracts::RuntimeMode)>,
     /// The provider sign-in the live session's latest turn went to (Google Workspace AI transfer).
     pub transfer_receiver: Option<google_ai_transfer::TransferReceiver>,
     /// A Workspace call was refused because the live session's sign-in is no longer the current one.
@@ -248,6 +225,9 @@ pub struct Runtime {
     pub notified: HashSet<NotifyKind>,
     /// Final answer text of the active run so far.
     pub last_answer: String,
+    /// Files the active run attached to its reply ([goat2_host_kit::reply_files]), already in the
+    /// thread's blobs. Written under the run's fence, taken when the run ends.
+    pub reply_files: goat2_host_kit::reply_files::ReplyFiles,
     /// The active run's scheduler slot, parked while the run waits on a child.
     pub run_slot: Option<Arc<sched::RunSlot>>,
     /// A write to the thread's log failed: no further write or run until the host restarts.
@@ -296,48 +276,6 @@ pub struct Runtime {
     pub screen_binding_hints: crate::screen::ScreenBindingHints,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum StartDispatchPhase {
-    /// Registered before pre-start awaits (e.g. memory recall); `session.start_turn` has not
-    /// been called yet.
-    Preparing,
-    /// Actor has armed dispatch and is calling / awaiting `session.start_turn` or
-    /// `session.start_continuation`.
-    Dispatching,
-    /// Stop arrived while still `Preparing`; actor must skip `session.start_turn` completely.
-    CancelledBeforeStart,
-    /// Stop arrived while `Dispatching`.
-    StopRequested,
-}
-
-#[derive(Clone)]
-pub struct PendingStart {
-    pub(crate) run_id: RunId,
-    pub(crate) session: Arc<dyn goat2_engine_api::EngineSession>,
-    /// Set by any stop of this start (a person's Stop or task.cancel); [PendingStart::stop_cause]
-    /// says which.
-    pub(crate) stopped_by_person: Arc<std::sync::atomic::AtomicBool>,
-    /// The first stop's cause, written before [PendingStart::stopped_by_person] is set.
-    pub(crate) stop_cause: Arc<Mutex<Option<StartStopCause>>>,
-    pub(crate) stop_notify: Arc<tokio::sync::Notify>,
-    pub(crate) phase: StartDispatchPhase,
-}
-
-impl std::fmt::Debug for PendingStart {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PendingStart")
-            .field("run_id", &self.run_id)
-            .field("phase", &self.phase)
-            .field(
-                "stopped_by_person",
-                &self
-                    .stopped_by_person
-                    .load(std::sync::atomic::Ordering::SeqCst),
-            )
-            .finish()
-    }
-}
-
 /// A stop or cancel that found no start of its thread registered and asked the actor instead
 /// ([Runtime::stop_requests]). While armed, a start that registers takes it and registers already
 /// stopped with its cause, but only while the request's own actor message is still unanswered
@@ -375,21 +313,6 @@ impl std::fmt::Debug for StopRequest {
 pub(crate) trait StopAnswer: Send + Sync {
     /// The actor answered the message, or dropped it unanswered.
     fn answered(&self) -> bool;
-}
-
-/// [Host::start_interrupts_state].
-pub(crate) enum StartInterrupts {
-    Clear,
-    /// Within the stop grace: wait (recheck at its end).
-    Waiting {
-        fence: StartInterruptFence,
-        recheck_at: tokio::time::Instant,
-    },
-    /// Past the stop grace.
-    Overdue {
-        fence: StartInterruptFence,
-        recheck_at: tokio::time::Instant,
-    },
 }
 
 pub use goat2_host_engines::SigninLink;

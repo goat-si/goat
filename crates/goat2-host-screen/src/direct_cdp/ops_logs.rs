@@ -244,10 +244,10 @@ impl LogBuffer {
         match method {
             "Runtime.consoleAPICalled" => {
                 let kind = match text_at("/type") {
-                    Some("warning") => "console.warn",
-                    Some("error") => "console.error",
+                    Some("warning" | "warn") => "console.warn",
+                    Some("error" | "assert") => "console.error",
                     Some("info") => "console.info",
-                    Some("debug") => "console.debug",
+                    Some("debug" | "trace") => "console.debug",
                     _ => "console.log",
                 };
                 let args = params["args"].as_array().map(Vec::as_slice).unwrap_or(&[]);
@@ -303,6 +303,8 @@ impl LogBuffer {
             "Network.loadingFailed" => {
                 if let Some(id) = text_at("/requestId")
                     && let Some((method, url, owner)) = self.requests.remove(&request_key(id))
+                    // The page gave the request up itself (a navigation, an aborted fetch).
+                    && params["canceled"] != Value::Bool(true)
                 {
                     let reason = text_at("/errorText").unwrap_or("request_failed").to_owned();
                     self.push(
@@ -414,9 +416,17 @@ pub(crate) fn sweep_after_log(browser: &std::sync::Arc<super::browser::Browser>,
 
 /// Serves logs.
 pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Value {
+    let safe = |value: &Value| value.as_u64().filter(|n| *n <= MAX_SAFE_INTEGER);
     let since = match request.get("since") {
         None => 0,
-        Some(value) => match value.as_u64().filter(|n| *n <= MAX_SAFE_INTEGER) {
+        Some(value) => match safe(value) {
+            Some(n) => n,
+            None => return refused("params_not_allowed"),
+        },
+    };
+    let since_time = match request.get("sinceTimestampMs") {
+        None | Some(Value::Null) => 0,
+        Some(value) => match safe(value) {
             Some(n) => n,
             None => return refused("params_not_allowed"),
         },
@@ -446,7 +456,7 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
     };
     secrets.sensitive_values.extend(held);
     let redactor = DynamicSecretRedactor::new(&secrets);
-    let Some((entries, dropped, tab_ref)) = handle.with_tab(|t| {
+    let Some((mut entries, dropped, tab_ref)) = handle.with_tab(|t| {
         let kept: Vec<LogEntry> = t
             .logs
             .entries
@@ -465,7 +475,11 @@ pub(crate) async fn run(handle: &TabHandle, request: &Map<String, Value>) -> Val
     }) else {
         return refused("tab_closed");
     };
-    let logs = finalize(&entries, dropped, since, tab_ref, redactor.as_ref());
+    entries.retain(|e| e.timestamp >= since_time);
+    let mut logs = finalize(&entries, dropped, since, tab_ref, redactor.as_ref());
+    if !console::is_available(handle) {
+        logs["consoleUnavailable"] = Value::Bool(true);
+    }
     if !fits_value_budget(&logs) {
         return refused("unavailable");
     }

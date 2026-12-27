@@ -104,7 +104,8 @@ listed (the host still restores the login shell `PATH` and real `HOME`, so only 
 | `live` | Live turn (with `--live-turn`) | a slow streaming turn while you watch |
 
 The GOAT bot (`--open-bot`) has a conversation listing running and finished work. With `--bot-artifact` it also makes a real artifact
-and names it in a long reply, below the height at which a phone folds the reply. Fixture text and the replay
+and names it in a long reply, below the height at which a phone folds the reply. With `--bot-files <folder>` it also attaches copies of
+up to 8 files to another reply through the real `attachment.deliver`; use files without personal data. Fixture text and the replay
 script live in `scripts/lib/mobile-e2e/fixtures.ts`; add a turn there when a PR needs a state the seed lacks (a
 prompt carries the `match` of its turn).
 

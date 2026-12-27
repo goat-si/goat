@@ -792,6 +792,13 @@ impl McpHost for CodeModeMockHost {
     ) -> SurfaceResult {
         SurfaceResult::ok(json!({}))
     }
+    async fn attachment_deliver(
+        &self,
+        _: &api::Caller,
+        _: api::AttachmentDeliverArgs,
+    ) -> SurfaceResult {
+        SurfaceResult::ok(json!({}))
+    }
     async fn attachment_pending_list(
         &self,
         _: &api::Caller,

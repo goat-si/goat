@@ -70,6 +70,8 @@ function builtInShortcutRows(sendShortcut: ClientSettings["sendShortcut"]): Read
     { id: "builtin.zoomIn", labelKey: "shortcuts.help.builtin.zoomIn", chords: ["mod+="] },
     { id: "builtin.zoomOut", labelKey: "shortcuts.help.builtin.zoomOut", chords: ["mod+-"] },
     { id: "builtin.resetZoom", labelKey: "shortcuts.help.builtin.resetZoom", chords: ["mod+0"] },
+    // While the right panel's Browser or Artifact tab has focus the same chords zoom that tab (ui-state/panelZoom.ts).
+    { id: "builtin.panelZoom", labelKey: "shortcuts.help.builtin.panelZoom", chords: ["mod+=", "mod+-", "mod+0"] },
     { id: "builtin.reload", labelKey: "shortcuts.help.builtin.reload", chords: ["mod+r"] },
     { id: "builtin.forceReload", labelKey: "shortcuts.help.builtin.forceReload", chords: ["mod+shift+r"] },
     // Split panes (split/paneChords.ts): the bot home, a thread Space and the Terminals workspace.

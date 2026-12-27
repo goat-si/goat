@@ -66,10 +66,9 @@ import {
 import { formatShortTimestamp } from "../../timestampFormat";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server.ts";
 import { environmentThreadDetails } from "../../state/threads.ts";
-import { openPanelTab } from "../../rightPanel/openPanelTab.ts";
-import { rightPanelThreadRef } from "../../rightPanel/rightPanelControls.ts";
-import { usePanelThreadId } from "../../rightPanel/panelThreadContext.ts";
-import { useTimelineConversationLink, useTimelineThreadId } from "../../timeline/threadContext.ts";
+import { useOpenNativeAgent } from "../../timeline/useOpenNativeAgent.ts";
+import { workflowOfItem } from "../../timeline/workflowItems.ts";
+import { WorkflowTimelineCard } from "../../timeline/workflow/WorkflowTimelineCard.tsx";
 import { HintTooltip } from "../../HintTooltip.tsx";
 
 export type { HandoffTimelineRun } from "@goat2/client/runtime/handoff";
@@ -268,6 +267,8 @@ export function V2LifecycleRow(props: {
     );
   }
   if (item.type === "subagent") {
+    const workflow = workflowOfItem(item);
+    if (workflow) return <WorkflowTimelineCard item={item} workflow={workflow} />;
     return (
       <SubagentTimelineLink
         parentRef={scopeThreadRef(props.environmentId, item.threadId)}
@@ -557,9 +558,7 @@ function SubagentTimelineLink(props: {
 }) {
   const t = useWebT();
   const threadId = props.threadId;
-  const conversationLinks = useTimelineConversationLink();
-  const ownThreadId = useTimelineThreadId() ?? props.parentRef.threadId;
-  const panelThreadId = usePanelThreadId(ownThreadId) ?? ownThreadId;
+  const openNativeAgent = useOpenNativeAgent(props.parentRef.threadId);
   const liveStatus = props.status;
   const status = props.event ? props.event.status : liveStatus;
   const statusLabel = props.event?.label ?? t(subagentStatusVisual(liveStatus).label);
@@ -579,21 +578,7 @@ function SubagentTimelineLink(props: {
       props.onOpenThread(threadId);
       return;
     }
-    const matched = conversationLinks?.subagents.find(
-      (entry) =>
-        entry.subagentId === props.subagentId &&
-        (!entry.driver || entry.driver === props.driver),
-    );
-    const agentKey =
-      matched?.key ?? `native:${props.parentRef.threadId}:${props.driver}:${props.subagentId}`;
-    if (conversationLinks?.onOpenAgentsPanel) {
-      conversationLinks.onOpenAgentsPanel(agentKey);
-    } else {
-      const panelRef = rightPanelThreadRef(panelThreadId);
-      // A native agent's transcript has a made-up thread id; its own agents are listed with the panel's thread.
-      const sourceThreadId = panelThreadId === ownThreadId || ownThreadId.startsWith("native:") ? undefined : ownThreadId;
-      openPanelTab(panelRef, (store) => store.openAgents(panelRef, agentKey, sourceThreadId));
-    }
+    openNativeAgent(props.subagentId, props.driver);
   };
   const content = (
     <>

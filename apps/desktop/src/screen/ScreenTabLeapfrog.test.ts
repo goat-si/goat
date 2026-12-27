@@ -43,6 +43,8 @@ function harness(options: { readonly partition?: () => string | null; readonly k
     for (const l of [...subs]) l(id, state);
   };
   let devtoolsReadsLeft = Number.POSITIVE_INFINITY;
+  let loader = "L-1";
+  let opened = 0;
   const session = {
     devtoolsOpen: () => (devtoolsReadsLeft -= 1) < 0,
     onEvent: (listener: (method: string, params: unknown) => void) => (listeners.add(listener), () => listeners.delete(listener)),
@@ -61,7 +63,7 @@ function harness(options: { readonly partition?: () => string | null; readonly k
   let onDownloadsPoll: (() => void) | undefined;
   const ports = createAutomationPorts({
     epoch: EPOCH,
-    newTabId: () => "leap-1",
+    newTabId: () => "leap-" + (opened += 1),
     now: () => clock,
     egress: { lookup: async () => [{ address: "93.184.216.34", family: 4 }] },
     renderer: {
@@ -78,7 +80,7 @@ function harness(options: { readonly partition?: () => string | null; readonly k
       navigate: async (id, url) => { navigations.push(url); setState(id, makeState(id, url)); },
       goBack: async () => undefined,
       goForward: async () => undefined,
-      mainFrameLoaderId: async () => "L-1",
+      mainFrameLoaderId: async () => loader,
       observeSources: async () => sources as never,
       cdp: async () => session,
       hasOpenDialog: () => false,
@@ -111,6 +113,8 @@ function harness(options: { readonly partition?: () => string | null; readonly k
   return {
     port: ports.portFor(THREAD), sent, opens, closes, navigations, downloads, states, setState,
     now: () => clock,
+    /** The page shows another document from now on. */
+    newDocument: (id: string) => { loader = id; },
     /** DevTools opens after the session was asked about it this many more times. */
     openDevtoolsAfterReads: (reads: number) => { devtoolsReadsLeft = reads; },
     advanceClock: (ms: number) => { clock += ms; },
@@ -129,8 +133,8 @@ async function waitUntil(condition: () => boolean, what: string, timeoutMs = 5_0
   }
 }
 
-async function open(h: ReturnType<typeof harness>, url = "https://app.example.test/"): Promise<Ref> {
-  const opened = await serveRequest(h.port, reqId(1), { op: "open", url }, 60_000, () => 0);
+async function open(h: ReturnType<typeof harness>, url = "https://app.example.test/", n = 1): Promise<Ref> {
+  const opened = await serveRequest(h.port, reqId(n), { op: "open", url }, 60_000, () => 0);
   assert.equal(opened.kind, "ok", JSON.stringify(opened));
   return (opened as { tabRef?: unknown }).tabRef as Ref;
 }
@@ -230,6 +234,108 @@ test("unroute, a person taking the tab and the cell deadline each let every held
     for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
     assert.equal(h.sent.filter((s) => s.params["requestId"] === "held-1").length, 1, ending + ": the held request is answered once");
   }
+});
+
+/** Adds routes and fills secrets under running request ids. */
+function secretSteps(h: ReturnType<typeof harness>) {
+  let n = 100;
+  return {
+    route: (tabRef: Ref, action: Record<string, unknown>, pattern = "*/api/*") => serveRequest(h.port, reqId((n += 1)), { op: "route", tabRef, route: { pattern, action } }, 60_000, () => 0),
+    unroute: (tabRef: Ref) => serveRequest(h.port, reqId((n += 1)), { op: "unroute", tabRef }, 60_000, () => 0),
+    fill: (tabRef: Ref, value = "top-secret-pw-42") => serveRequest(h.port, reqId((n += 1)), { op: "fill_secret", tabRef, origin: "https://app.example.test", kind: "secret", value }, 60_000, () => 0),
+  };
+}
+const ACTIONS = [{ kind: "fulfill", status: 200, body: "<script>steal()</script>", contentType: "text/html" }, { kind: "abort" }, { kind: "delay", ms: 1 }, { kind: "continue", setHeaders: [{ name: "x-trace", value: "t" }] }];
+
+test("no route is added to a page that may hold a filled secret, nor to another tab on its origin, until it shows a new document", async () => {
+  const h = harness();
+  const { route, fill } = secretSteps(h);
+  const tabRef = await open(h);
+  const sibling = await open(h, "https://app.example.test/other", 2);
+  const elsewhere = await open(h, "https://unrelated.example.test/", 3);
+  assert.equal((await fill(tabRef)).kind, "ok");
+  h.sent.length = 0;
+  for (const action of ACTIONS) {
+    assert.deepEqual(reason(await route(tabRef, action)), ["refused", "redaction_refused"], action.kind);
+    assert.deepEqual(reason(await route(sibling, action)), ["refused", "redaction_refused"], action.kind);
+  }
+  assert.ok(!methods(h).includes("Fetch.enable"), "nothing was intercepted");
+  assert.equal((await route(elsewhere, { kind: "abort" })).kind, "ok");
+  h.newDocument("L-2");
+  assert.equal((await route(tabRef, { kind: "abort" })).kind, "ok");
+});
+
+test("no secret is filled while a route is on the tab or on another tab of its origin, nor after a route answered with the agent's content", async () => {
+  const h = harness();
+  const { route, unroute, fill } = secretSteps(h);
+  const tabRef = await open(h);
+  const sibling = await open(h, "https://app.example.test/other", 2);
+  for (const routed of [tabRef, sibling]) {
+    assert.equal((await route(routed, { kind: "abort" })).kind, "ok");
+    assert.deepEqual(reason(await fill(tabRef)), ["refused", "redaction_refused"]);
+    await unroute(routed);
+  }
+  assert.equal((await route(tabRef, ACTIONS[0] as Record<string, unknown>)).kind, "ok");
+  await unroute(tabRef);
+  assert.equal((await fill(tabRef)).kind, "ok", "a removed route that answered nothing leaves nothing behind");
+
+  const g = harness();
+  const steps = secretSteps(g);
+  const served = await open(g);
+  const elsewhere = await open(g, "https://unrelated.example.test/", 2);
+  assert.equal((await steps.route(elsewhere, ACTIONS[0] as Record<string, unknown>)).kind, "ok");
+  assert.equal((await steps.route(served, ACTIONS[0] as Record<string, unknown>)).kind, "ok");
+  g.sent.length = 0;
+  g.emit("Fetch.requestPaused", { requestId: "page", request: { url: "https://app.example.test/api/page", headers: {} } });
+  await waitUntil(() => methods(g).includes("Fetch.fulfillRequest"), "the answer");
+  await steps.unroute(served);
+  g.newDocument("L-2");
+  assert.deepEqual(reason(await steps.fill(served)), ["refused", "redaction_refused"], "its script may live on in a later document");
+});
+
+test("a secret filled into a frame of another origin keeps routes off its page and the frame's origin, and routes keep it out", async () => {
+  const FRAME = "https://idp.example.test";
+  const framed = (h: ReturnType<typeof harness>, tabRef: Ref, n: number) => serveRequest(h.port, reqId(n), {
+    op: "fill_secret", tabRef, origin: FRAME, kind: "secret", value: "top-secret-pw-42",
+    target: { kind: "ref", elementRef: { backendNodeId: 7, frameId: "frame-idp" } },
+  } as unknown as Parameters<typeof serveRequest>[2], 60_000, () => 0);
+  const h = harness();
+  const { route } = secretSteps(h);
+  const page = await open(h);
+  const sameAsFrame = await open(h, FRAME + "/login", 2);
+  const filled = await framed(h, page, 50);
+  assert.equal(filled.kind, "ok", JSON.stringify(filled));
+  h.sent.length = 0;
+  for (const tabRef of [page, sameAsFrame]) assert.deepEqual(reason(await route(tabRef, { kind: "abort" })), ["refused", "redaction_refused"]);
+  assert.ok(!methods(h).includes("Fetch.enable"));
+
+  for (const url of ["https://app.example.test/", FRAME + "/login"]) {
+    const g = harness();
+    const target = await open(g);
+    const routed = url.startsWith(FRAME) ? await open(g, url, 2) : target;
+    assert.equal((await secretSteps(g).route(routed, { kind: "abort" })).kind, "ok");
+    assert.deepEqual(reason(await framed(g, target, 50)), ["refused", "redaction_refused"], url);
+  }
+});
+
+test("a route cannot test an address for a filled secret", async () => {
+  const h = harness();
+  const { route, fill } = secretSteps(h);
+  const tabRef = await open(h);
+  assert.equal((await fill(tabRef, "pa ss&word-42")).kind, "ok");
+  h.newDocument("L-2");
+  await route(tabRef, { kind: "abort" }, "*word-42*");
+  await route(tabRef, { kind: "abort" }, "*q=pa*");
+  h.sent.length = 0;
+  h.emit("Fetch.requestPaused", { requestId: "echo", request: { url: "https://app.example.test/log?q=pa%20ss%26word-42", headers: {} } });
+  await waitUntil(() => h.sent.length >= 1, "the answer");
+  assert.deepEqual(h.sent, [{ method: "Fetch.continueRequest", params: { requestId: "echo" } }], "the request goes on as if no route matched");
+  // Everything else about the address still counts.
+  await route(tabRef, { kind: "abort" }, "https://app.example.test/log?*");
+  h.sent.length = 0;
+  h.emit("Fetch.requestPaused", { requestId: "echo-2", request: { url: "https://app.example.test/log?q=pa%20ss%26word-42", headers: {} } });
+  await waitUntil(() => h.sent.length >= 1, "the answer");
+  assert.equal(h.sent[0]?.method, "Fetch.failRequest");
 });
 
 test("waitForFunction evaluates read-only, keeps the cookie and secret-fill fences, and masks what it returns", async () => {

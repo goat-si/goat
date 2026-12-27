@@ -20,6 +20,7 @@ import { useComposerLiveAction } from '../voice/useComposerLiveAction.ts'
 import { interactionModeAvailable } from '../threads/planMode.ts'
 import { AgentTranscript } from './AgentTranscript'
 import { AgentRowStatus } from './AgentListRow'
+import { WorkflowAgentFacts } from './WorkflowAgentFacts.tsx'
 import {
   hasActiveComputerUseStrip,
   ThreadComputerUseStrip,
@@ -546,8 +547,10 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
   const childThreadTarget = agent.viewThreadId ?? agent.childThreadId
   useEffect(() => {
     if (!visible) return
+    // A workflow's agent has no item. Its snapshot facts stay up while a transcript is asked for.
+    const member = agent.workflowKey !== undefined
     const target = JSON.stringify([agent.key, agent.runId, agent.origin, agent.itemId, childThreadTarget, attempt])
-    if (!agent.canOpenDetail || (agent.origin === 'provider_native' && !agent.itemId) || (agent.origin === 'app_owned' && !childThreadTarget)) {
+    if (!agent.canOpenDetail || (agent.origin === 'provider_native' && !agent.itemId && !(member && agent.subagentId)) || (agent.origin === 'app_owned' && !childThreadTarget)) {
       loadedTargetRef.current = { target, available: false }
       setState({ kind: 'unavailable', reason: agent.origin === 'provider_native' ? tr('agents.detail.unavailableNative') : tr('agents.detail.unavailableDefault') })
       return
@@ -560,7 +563,7 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
       setState({ kind: 'loading' })
     }
     const apply = (data: AgentDetailData) => {
-      loadedTargetRef.current = { target, available: data.kind === 'available' }
+      loadedTargetRef.current = { target, available: member || data.kind === 'available' }
       setState(data)
     }
     Promise.resolve().then(() => loadDetail(agent, controller.signal, data => { if (!controller.signal.aborted) { updated = true; apply(data) } })).then(
@@ -664,7 +667,7 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
   return <section aria-label={tr('agents.detail.sectionAria')} style={{ containerType: 'inline-size' }} className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
     {!nativeMain && <header className="flex min-h-10 shrink-0 items-start justify-between gap-2 border-b border-border px-3 py-2 text-sm">
       <div className="min-w-0 flex-1">
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 items-center gap-x-2 @max-[420px]:flex-wrap">
           <h2 className="min-w-0 truncate text-sm font-medium leading-5 text-foreground">{name}</h2>
           <span data-agent-detail-status="" className="shrink-0"><AgentRowStatus agent={agent} /></span>
         </div>
@@ -721,7 +724,8 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
         </button>
       </div>
     </header>}
-    {state.kind === 'loading' && (
+    {agent.workflowKey !== undefined && state.kind !== 'available' && <WorkflowAgentFacts agent={agent} />}
+    {agent.workflowKey === undefined && state.kind === 'loading' && (
       <div
         role="status"
         aria-label={tr('agents.detail.loadingAria')}
@@ -741,8 +745,8 @@ export function AgentDetail({ agent, visible, loadDetail, onBack, onOpenThread, 
         </div>
       </div>
     )}
-    {state.kind === 'unavailable' && <div className="flex-1 overflow-y-auto p-4 text-sm text-muted-foreground"><p>{state.reason}</p><dl className="mt-3 space-y-3"><div><dt className="font-medium text-foreground">{tr('agents.detail.delegatedTask')}</dt><dd className="whitespace-pre-wrap">{agent.task || tr('agents.detail.noTaskRecorded')}</dd></div>{agent.summary && <div><dt className="font-medium text-foreground">{tr('agents.detail.lastUpdate')}</dt><dd className="whitespace-pre-wrap"><SummaryPreview text={agent.summary} /></dd></div>}</dl></div>}
-    {state.kind === 'error' && <p className="flex-1 p-4 text-sm" role="alert">{tr('agents.detail.loadError', { message: state.message })} <button type="button" className="rounded-sm underline outline-none focus-visible:ring-1 focus-visible:ring-ring" onClick={() => setAttempt(n => n + 1)}>{tr('agents.detail.retry')}</button></p>}
+    {agent.workflowKey === undefined && state.kind === 'unavailable' && <div className="flex-1 overflow-y-auto p-4 text-sm text-muted-foreground"><p>{state.reason}</p><dl className="mt-3 space-y-3"><div><dt className="font-medium text-foreground">{tr('agents.detail.delegatedTask')}</dt><dd className="whitespace-pre-wrap">{agent.task || tr('agents.detail.noTaskRecorded')}</dd></div>{agent.summary && <div><dt className="font-medium text-foreground">{tr('agents.detail.lastUpdate')}</dt><dd className="whitespace-pre-wrap"><SummaryPreview text={agent.summary} /></dd></div>}</dl></div>}
+    {agent.workflowKey === undefined && state.kind === 'error' && <p className="flex-1 p-4 text-sm" role="alert">{tr('agents.detail.loadError', { message: state.message })} <button type="button" className="rounded-sm underline outline-none focus-visible:ring-1 focus-visible:ring-ring" onClick={() => setAttempt(n => n + 1)}>{tr('agents.detail.retry')}</button></p>}
     {state.kind === 'available' && <AgentTranscript agent={agent} data={state} onOpenThread={onOpenThread} scrollToEndDock={nativeMain ? null : scrollToEndDock} />}
     {/* A fixed band between the timeline and the composer, where the Scroll to end pill shows, never on the timeline's
       * text. GOAT 1 keeps the same air above its composer (MessagesTimeline TimelineListFooter h-4 + composer overlay pt-2,

@@ -20,6 +20,7 @@ import { openArtifactRender, type ArtifactRef } from "./api.ts";
 import "./artifacts.css";
 import type { ArtifactAiSession } from "./ai/aiSession.ts";
 import { ArtifactMachineOffline, isMachineOfflineReason } from "./ArtifactMachineOffline.tsx";
+import type { ZoomDirection } from "./artifactZoom.ts";
 import { hostedHttp, isHostedWeb, type HostedHttp } from "../hosted/hostedHttp.ts";
 import { webT } from "../i18n/index.ts";
 
@@ -102,11 +103,13 @@ export async function readHostedRender(http: HostedHttp, render: ArtifactRender)
 /**
  * ART-UX: hands one render's document to the hosted frame page in this iframe. The page says it is ready once (from the
  * iframe's own window, sandboxed origin "null"); only then, and only once, the document goes to it. A message from any
- * other window, or a second ready, gets nothing. Returns the cleanup.
+ * other window, or a second ready, gets nothing. With onZoom, the zoom chords the document leaves unhandled come back
+ * through it (attachFrameZoom). Returns the cleanup.
  */
-export function attachHostedDocument(iframe: HTMLIFrameElement, document: Promise<string>, onError: (message: string) => void): () => void {
+export function attachHostedDocument(iframe: HTMLIFrameElement, document: Promise<string>, onError: (message: string) => void, onZoom?: (direction: ZoomDirection) => void): () => void {
   let delivered = false;
   let live = true;
+  const detachZoom = onZoom ? attachFrameZoom(iframe, HOSTED_DOCUMENT_LOADS, onZoom) : null;
   const onMessage = (event: MessageEvent) => {
     if (delivered || event.source !== iframe.contentWindow || event.origin !== "null") return;
     const data = event.data as { readonly type?: unknown } | null;
@@ -115,8 +118,9 @@ export function attachHostedDocument(iframe: HTMLIFrameElement, document: Promis
     document.then(
       (html) => {
         if (live) {
+          const hardened = injectSandboxEgressLockdown(html);
           iframe.contentWindow?.postMessage(
-            { type: "goat.artifact.document", html: injectSandboxEgressLockdown(html) },
+            { type: "goat.artifact.document", html: onZoom ? withFrameZoomKeys(hardened) : hardened },
             "*",
           );
         }
@@ -127,6 +131,7 @@ export function attachHostedDocument(iframe: HTMLIFrameElement, document: Promis
   window.addEventListener("message", onMessage);
   return () => {
     live = false;
+    detachZoom?.();
     window.removeEventListener("message", onMessage);
   };
 }
@@ -189,6 +194,38 @@ export function attachArtifactBridge(iframe: HTMLIFrameElement, render: Artifact
   };
 }
 
+const FRAME_ZOOM_TYPE = "goat.artifact.zoom";
+/** Put into a document the hosted web hands to its frame page: a zoom chord the artifact left unhandled is reported to
+ * the viewer, as a web page's is on the desktop. The chords are ui-state/panelZoom.ts zoomChord's. */
+const FRAME_ZOOM_SCRIPT = '<script>(function(){var up=window.parent,mac=/mac|iphone|ipad|ipod/i.test(navigator.platform);window.addEventListener("keydown",function(e){if(e.defaultPrevented||!e.isTrusted||e.altKey||e.isComposing||(mac?!e.metaKey||e.ctrlKey:!e.ctrlKey||e.metaKey))return;var d=e.key==="="||e.key==="+"?"in":e.key==="-"?"out":e.key==="0"||(e.code==="Digit0"&&!e.shiftKey)?"reset":null;if(!d)return;e.preventDefault();up.postMessage({type:"goat.artifact.zoom",direction:d},"*");});})();</script>';
+
+/** The script goes right behind the egress lockdown, which stays the document's first script. */
+function withFrameZoomKeys(hardened: string): string {
+  const end = hardened.indexOf("</script>");
+  return end === -1 ? hardened : hardened.slice(0, end + 9) + FRAME_ZOOM_SCRIPT + hardened.slice(end + 9);
+}
+
+/**
+ * Hears the zoom chords of the document this iframe was opened with. An artifact can send the message by itself, so it is
+ * only a request about its own tab: it counts while the frame is shown and holds the focus, never after a navigation.
+ */
+function attachFrameZoom(iframe: HTMLIFrameElement, documentLoads: number, onZoom: (direction: ZoomDirection) => void): () => void {
+  let loads = 0;
+  const onLoad = () => { loads += 1; };
+  const onMessage = (event: MessageEvent) => {
+    if (event.source !== iframe.contentWindow || event.origin !== "null" || loads > documentLoads) return;
+    const data = event.data as { readonly type?: unknown; readonly direction?: unknown } | null;
+    if (!data || data.type !== FRAME_ZOOM_TYPE || iframe.dataset.shown !== "true" || document.activeElement !== iframe) return;
+    if (data.direction === "in" || data.direction === "out" || data.direction === "reset") onZoom(data.direction);
+  };
+  iframe.addEventListener("load", onLoad);
+  window.addEventListener("message", onMessage);
+  return () => {
+    iframe.removeEventListener("load", onLoad);
+    window.removeEventListener("message", onMessage);
+  };
+}
+
 interface FrameSlot {
   readonly key: number;
   readonly render: ArtifactRender;
@@ -202,11 +239,12 @@ interface FrameSlot {
 /** Loads a hosted frame page counts: the page itself, then the document it wrote (artifactShell.browser.test.ts). */
 export const HOSTED_DOCUMENT_LOADS = 2;
 
-function BridgedFrame(props: { readonly slot: FrameSlot; readonly title: string; readonly shown: boolean; readonly onLoaded: (key: number) => void; readonly onAi: (key: number, ai: ArtifactAiSession | null) => void; readonly onError: (message: string) => void }) {
+function BridgedFrame(props: { readonly slot: FrameSlot; readonly title: string; readonly shown: boolean; readonly onLoaded: (key: number) => void; readonly onAi: (key: number, ai: ArtifactAiSession | null) => void; readonly onZoom: (direction: ZoomDirection) => void; readonly onError: (message: string) => void }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const onLoadedRef = useLatestRef(props.onLoaded);
   const onErrorRef = useLatestRef(props.onError);
   const onAiRef = useLatestRef(props.onAi);
+  const onZoomRef = useLatestRef(props.onZoom);
   const { slot } = props;
   // oxlint-disable-next-line goat/react-effect-budget -- Attaches this iframe's MessageChannel bridge before its document can say hello (layout phase), for the iframe's lifetime.
   useLayoutEffect(() => {
@@ -219,7 +257,7 @@ function BridgedFrame(props: { readonly slot: FrameSlot; readonly title: string;
     const detach = attachArtifactBridge(iframe, slot.render, base, fetcher, hosted ? HOSTED_DOCUMENT_LOADS : 1, ai);
     if (ai) { onAiRef.current(slot.key, ai); void ai.refresh(); }
     const detachDocument = hosted
-      ? attachHostedDocument(iframe, readHostedRender(hosted, slot.render), (message) => onErrorRef.current(message))
+      ? attachHostedDocument(iframe, readHostedRender(hosted, slot.render), (message) => onErrorRef.current(message), (direction) => onZoomRef.current(direction))
       : null;
     // The frame is shown once its document has loaded and settled across two animation frames:
     // the route's first load, or on the hosted web the document the frame page wrote (its second load),
@@ -272,6 +310,8 @@ export interface ArtifactFrameProps {
   readonly ai?: boolean;
   /** Shown when the owning machine is another one and out of reach (default: that it is offline). */
   readonly machineOffline?: ReactNode;
+  /** A zoom chord pressed inside the frame (hosted web; the desktop's View menu asks panelZoom.ts instead). */
+  readonly onZoom?: ((direction: ZoomDirection) => void) | undefined;
 }
 
 const loadAiBridge = () => import("./ai/index.ts").catch(() => null);
@@ -350,7 +390,7 @@ export function ArtifactFrame(props: ArtifactFrameProps) {
     {shownAi && AiBar ? <AiBar key={visibleKey} session={shownAi} /> : null}
     <div className="artifact-frame-stack" data-artifact-frame-stack="">
       {frames.map((slot) => (
-        <BridgedFrame key={slot.key} slot={slot} title={props.title} shown={slot.key === visibleKey} onLoaded={onLoaded} onAi={onAi}
+        <BridgedFrame key={slot.key} slot={slot} title={props.title} shown={slot.key === visibleKey} onLoaded={onLoaded} onAi={onAi} onZoom={(direction) => props.onZoom?.(direction)}
           onError={(message) => { setFrames((current) => current.filter((f) => f.key !== slot.key)); setError({ message, offline: false }); }} />
       ))}
       {error ? <div className="artifact-frame-notice" role="status">{error.message}</div> : null}

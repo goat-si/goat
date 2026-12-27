@@ -33,6 +33,7 @@ import {
   type RedactionRect,
 } from "./captureRedactionPage.ts";
 import { captureRedactionChanges } from "./captureRedactionChanges.ts";
+import { captureRedactionGenerated } from "./captureRedactionGenerated.ts";
 import type { DomNode, FrameRecord, FrameTreeNode } from "./captureRedactionFrame.ts";
 import { shownArea, topViewportRects } from "./captureRedactionRects.ts";
 import { PreviewCaptureRedactionError, type CaptureRefusalDiagnostic, type PreviewCaptureRedactionSubreason } from "./ManagerErrors.ts";
@@ -174,7 +175,7 @@ export const prepareCaptureRedaction = async (input: {
   /** The person's setting and every value GOAT filled. It leaves no frame unscreened while filledSecrets holds one. */
   readonly exemption?: CaptureExemption | undefined;
   /** Non-sensitive subframes that navigated during an earlier capture attempt and must stay opaquely masked. */
-  readonly documentSize?: { width: number; height: number };
+  readonly documentSize?: { width: number; height: number; startsBeforeOrigin?: boolean };
   readonly keepHiddenFrameIds?: ReadonlyArray<string>;
   /** Test seam: command deadlines (defaults CAPTURE_REDACTION_COMMAND_TIMEOUT_MS / _DOCUMENT_TIMEOUT_MS). */
   readonly timeouts?: { readonly commandMs?: number; readonly documentMs?: number };
@@ -781,7 +782,7 @@ export const prepareCaptureRedaction = async (input: {
     }
 
     // Step 2: the mask in every frame's isolated world.
-    const install = (frame: FrameRecord) => `(${captureRedactionPage.toString()})(${JSON.stringify(showAttribute)}, ${JSON.stringify(maskAttribute)}, ${JSON.stringify(key)}, false, ${captureRedactionChanges.toString()}, ${JSON.stringify(frame.isTop ? input.documentSize : undefined)})`;
+    const install = (frame: FrameRecord) => `(${captureRedactionPage.toString()})(${JSON.stringify(showAttribute)}, ${JSON.stringify(maskAttribute)}, ${JSON.stringify(key)}, false, ${captureRedactionChanges.toString()}, ${JSON.stringify(frame.isTop ? input.documentSize : undefined)}, ${captureRedactionGenerated.toString()})`;
     for (const frame of frames.values()) {
       try {
         const world = await send<{ executionContextId?: unknown }>(

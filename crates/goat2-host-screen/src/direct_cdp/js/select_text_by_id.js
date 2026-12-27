@@ -1,4 +1,5 @@
-(function(args) {
+(function(args, node) {
+  // node is the element itself when the host resolved it (a closed shadow root's element has no walker id).
 
   var REG_KEY = "__goat2_isolated_reg__";
   var reg = globalThis[REG_KEY];
@@ -33,7 +34,7 @@
     return el;
   }
 
-  var el = lookupId(args.backendNodeId);
+  var el = node || lookupId(args.backendNodeId);
   if (!el || !args.text) return "not_found";
   var needle = args.text;
   var occurrence = args.occurrence;
@@ -60,12 +61,18 @@
   }
 
   if (typeof el.setSelectionRange === "function" && typeof el.value === "string") {
+    // An email, number or date input has no text selection: the browser answers null and throws on a write.
+    if (el.selectionStart === null) return "field_mismatch";
     var found = findMatch(el.value);
     if (!found) return "not_found";
     if (typeof el.focus === "function") el.focus();
     var start = mode === "cursor_after" ? found.end : found.start;
     var end = mode === "cursor_before" ? found.start : found.end;
-    el.setSelectionRange(start, end);
+    try {
+      el.setSelectionRange(start, end);
+    } catch (_) {
+      return "field_mismatch";
+    }
     return "ok";
   }
 

@@ -350,6 +350,8 @@ describe("G2-LVW-4 RemoteBrowserLiveView rAF coalescing, drag recovery, and DPR 
       tabId: "tab-1",
       maxWidth: 1920,
       frameIntervalMs: 167,
+      // Without it the host keeps the 960 px limit of viewers that never asked for HD.
+      frameCap: { dpr: 2, maxWidth: 1920, maxBytes: 256 * 1024 },
     });
     await retina.unmount();
     cleanup = undefined;
@@ -361,6 +363,7 @@ describe("G2-LVW-4 RemoteBrowserLiveView rAF coalescing, drag recovery, and DPR 
       tabId: "tab-1",
       maxWidth: 960,
       frameIntervalMs: 125,
+      frameCap: { dpr: 1, maxWidth: 960, maxBytes: 256 * 1024 },
     });
   });
 
