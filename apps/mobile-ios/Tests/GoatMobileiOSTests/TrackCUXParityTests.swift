@@ -123,13 +123,90 @@ final class TrackCUXParityTests: XCTestCase, ThreadFeedEvidenceRendering {
     }
 
     func testAutoReviewCardDetectorIsSilentAtDefaultFullAccess() {
-        XCTAssertFalse(ThreadAutoReviewCardDetector.isActive(card: ["id": "t1", "runtimeMode": "full-access"]))
-        XCTAssertFalse(ThreadAutoReviewCardDetector.isActive(card: ["id": "t2", "autoReview": false]))
-        XCTAssertFalse(ThreadAutoReviewCardDetector.isActive(card: ["id": "t2b", "runtimeMode": "auto", "engine": ["providerInstanceId": "muse"]]))
-        XCTAssertFalse(ThreadAutoReviewCardDetector.isActive(card: ["id": "t2c", "runtimeMode": "auto", "engine": ["providerInstanceId": "pi"]]))
-        XCTAssertTrue(ThreadAutoReviewCardDetector.isActive(card: ["id": "t3", "runtimeMode": "auto", "engine": ["providerInstanceId": "codex"]]))
+        XCTAssertFalse(ThreadAutoReviewCardDetector.isActive(card: ["id": "t1", "runtimeMode": "full-access", "engineRef": ["driver": "codex", "id": "s1"]]))
+        XCTAssertFalse(ThreadAutoReviewCardDetector.isActive(card: ["id": "t2", "autoReview": false, "runtimeMode": "auto", "engineRef": ["driver": "codex", "id": "s2"]]))
+        // work / codex -> true
+        XCTAssertTrue(ThreadAutoReviewCardDetector.isActive(card: [
+            "id": "t3",
+            "engine": ["providerInstanceId": "work", "runtimeMode": "auto"],
+            "engineRef": ["driver": "codex", "id": "s3"],
+        ]))
+        // work / antigravity -> false
+        XCTAssertFalse(ThreadAutoReviewCardDetector.isActive(card: [
+            "id": "t3a",
+            "engine": ["providerInstanceId": "work", "runtimeMode": "auto"],
+            "engineRef": ["driver": "antigravity", "id": "s3a"],
+        ]))
+        // codex-lab / pi -> false (must NOT substring match providerInstanceId!)
+        XCTAssertFalse(ThreadAutoReviewCardDetector.isActive(card: [
+            "id": "t3b",
+            "engine": ["providerInstanceId": "codex-lab", "runtimeMode": "auto"],
+            "engineRef": ["driver": "pi", "id": "s3b"],
+        ]))
+        // unknown driver -> false even when providerInstanceId contains "codex"
+        XCTAssertFalse(ThreadAutoReviewCardDetector.isActive(card: [
+            "id": "t3c",
+            "engine": ["providerInstanceId": "codex-lab", "runtimeMode": "auto"],
+        ]))
+        // Provider-list resolved driver takes priority over engineRef.driver
+        XCTAssertTrue(ThreadAutoReviewCardDetector.isActive(card: [
+            "id": "t3d",
+            "engine": ["providerInstanceId": "work", "runtimeMode": "auto"],
+            "engineRef": ["driver": "pi", "id": "s3d"],
+        ], resolvedDriver: "codex"))
+        XCTAssertFalse(ThreadAutoReviewCardDetector.isActive(card: [
+            "id": "t3e",
+            "engine": ["providerInstanceId": "work", "runtimeMode": "auto"],
+            "engineRef": ["driver": "codex", "id": "s3e"],
+        ], resolvedDriver: "antigravity"))
+        // Explicit host signals always win
         XCTAssertTrue(ThreadAutoReviewCardDetector.isActive(card: ["id": "t4", "autoReview": true]))
         XCTAssertTrue(ThreadAutoReviewCardDetector.isActive(card: ["id": "t5", "approvalsReviewer": "auto_review"]))
+
+        // Thread list lifecycle + header (`isAutoReviewActive`) resolve via machine provider list > engineRef.driver
+        let catalog = LiveThreadListCatalogStore()
+        _ = catalog.updateProviders(from: [
+            "providers": [
+                ["instanceId": "work", "driver": "codex"],
+                ["instanceId": "work-ag", "driver": "antigravity"],
+                ["instanceId": "codex-lab", "driver": "pi"],
+            ],
+        ], environmentID: "env-1")
+        let cases: [(id: String, inst: String, refDriver: String?, expected: Bool)] = [
+            ("c-codex", "work", nil, true),
+            ("c-ag", "work-ag", nil, false),
+            ("c-pi", "codex-lab", "pi", false),
+            ("c-unknown", "codex-unknown", nil, false),
+            ("c-ref-codex", "custom-inst", "codex", true),
+        ]
+        for tc in cases {
+            var card: [String: Any] = ["id": tc.id, "engine": ["providerInstanceId": tc.inst, "runtimeMode": "auto"]]
+            if let refDriver = tc.refDriver { card["engineRef"] = ["driver": refDriver, "id": "s"] }
+            let scoped = HostScopedThreadID.format(environmentID: "env-1", threadID: tc.id)
+            let mapped = catalog.mappedDriver(forInstanceID: tc.inst, environmentID: "env-1", transportEnvironmentID: "env-1")
+            let rec = LiveThreadListCatalogStore.parseLifecycleRecord(
+                from: card, transportEnvironmentID: "env-1", rawThreadID: tc.id,
+                status: .ready, branch: nil, providerInstanceID: tc.inst, updatedAtMs: 100, resolvedDriver: mapped
+            )
+            catalog.recordLifecycle(rec, forScopedID: scoped)
+            XCTAssertEqual(catalog.isAutoReviewActive(scopedID: scoped), tc.expected, "header \(tc.id)")
+            let listLifecycle = catalog.buildThreadListLifecycle(forScopedID: scoped, hasLocalOutboxSend: false, isConnected: true, now: Date())
+            XCTAssertEqual(listLifecycle.autoReviewActive, tc.expected, "list \(tc.id)")
+        }
+
+        // Late providers frame: card arrives before providers -> false; after providers maps "late-work" -> "codex" -> true
+        let lateScoped = HostScopedThreadID.format(environmentID: "env-2", threadID: "c-late")
+        let lateCard: [String: Any] = ["id": "c-late", "engine": ["providerInstanceId": "late-work", "runtimeMode": "auto"]]
+        let lateRec = LiveThreadListCatalogStore.parseLifecycleRecord(
+            from: lateCard, transportEnvironmentID: "env-2", rawThreadID: "c-late",
+            status: .ready, branch: nil, providerInstanceID: "late-work", updatedAtMs: 100, resolvedDriver: nil
+        )
+        catalog.recordLifecycle(lateRec, forScopedID: lateScoped)
+        XCTAssertFalse(catalog.isAutoReviewActive(scopedID: lateScoped))
+        XCTAssertFalse(catalog.buildThreadListLifecycle(forScopedID: lateScoped, hasLocalOutboxSend: false, isConnected: true, now: Date()).autoReviewActive)
+        _ = catalog.updateProviders(from: ["providers": [["instanceId": "late-work", "driver": "codex"]]], environmentID: "env-2")
+        XCTAssertTrue(catalog.isAutoReviewActive(scopedID: lateScoped))
+        XCTAssertTrue(catalog.buildThreadListLifecycle(forScopedID: lateScoped, hasLocalOutboxSend: false, isConnected: true, now: Date()).autoReviewActive)
     }
 
     // MARK: - 3. todo_list persistence across updates & normalized step statuses

@@ -9,7 +9,9 @@ import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.bots.face.ThreadFaceFacts
 import si.goat.mobile.features.bots.string
 import si.goat.mobile.features.bots.chat.GoatBotReplyText
+import si.goat.mobile.features.threads.detail.CardAutoReviewFacts
 import si.goat.mobile.features.threads.detail.isCardAutoReviewActive
+import si.goat.mobile.features.threads.detail.parseEngineRefDriver
 import si.goat.mobile.features.threads.launched.ExternalJobRef
 
 /**
@@ -27,6 +29,7 @@ internal object LiveThreadCardParser {
         obj: JSONObject,
         nowMs: Long,
         localNodeIdToEnvId: Map<String, String> = emptyMap(),
+        providerDriversByEnv: (String) -> Map<String, String> = { emptyMap() },
     ): Pair<ThreadSummary, String?>? {
         val rawId = obj.optNonNullString("id").trim()
         if (rawId.isEmpty()) return null
@@ -192,8 +195,10 @@ internal object LiveThreadCardParser {
             else -> settledAtMs != null && (unsettledAtMs == null || settledAtMs >= unsettledAtMs)
         }
         val snoozedUntilMs = LiveGoatCoreClientProjections.parseRfc3339Ms(obj.optNonNullString("snoozedUntil"))
-        val providerId = obj.optJSONObject("engineRef")?.optNonNullString("driver")?.trim()?.ifEmpty { null }
-            ?: obj.optJSONObject("engine")?.optNonNullString("providerInstanceId")?.trim()?.ifEmpty { null }
+        val rawInstanceId = obj.optJSONObject("engine")?.optNonNullString("providerInstanceId")?.trim()?.ifEmpty { null }
+            ?: obj.optJSONObject("engine")?.optJSONObject("modelSelection")?.optNonNullString("instanceId")?.trim()?.ifEmpty { null }
+        val mappedDriver = rawInstanceId?.let { providerDriversByEnv(envId)[it] }
+        val providerId = mappedDriver ?: parseEngineRefDriver(obj) ?: rawInstanceId
 
         return ThreadSummary(
             id = HostScopedThreadId.format(envId, rawId),
@@ -234,8 +239,36 @@ internal object LiveThreadCardParser {
             codexSessionId = CodexThreadLink.sessionOfEngine(obj.optJSONObject("engineRef")),
             externalJob = obj.optNonNullString("externalJobId").trim().ifEmpty { null }?.let { ExternalJobRef(environmentId, it) },
             face = faceFacts(obj, envId, rawStatus, isFenced || isFailedStartHold, localNodeIdToEnvId),
-            autoReviewActive = !isFenced && isCardAutoReviewActive(obj),
+            autoReviewActive = !isFenced && isCardAutoReviewActive(obj, resolvedDriver = mappedDriver),
         ) to rawProjectId
+    }
+
+    /** Re-evaluates `autoReviewActive` (and `providerId`) on cached cards after a machine's `providers` frame arrives. */
+    fun refreshAutoReview(
+        cardsByEnv: Map<String, LinkedHashMap<String, ThreadSummary>>,
+        factsByScopedId: Map<String, CardAutoReviewFacts>,
+        targetEnvId: String,
+        providerDrivers: Map<String, String>,
+        onBucketMutated: (String) -> Unit,
+    ): Boolean {
+        if (providerDrivers.isEmpty()) return false
+        var anyChanged = false
+        for ((bucketEnv, envCards) in cardsByEnv) {
+            var bucketChanged = false
+            for ((scopedId, summary) in envCards.entries.toList()) {
+                if (summary.environmentId != targetEnvId) continue
+                val facts = factsByScopedId[scopedId] ?: continue
+                val mapped = facts.providerInstanceId?.let(providerDrivers::get)
+                val nextAuto = facts.resolve(mapped)
+                val nextProviderId = mapped ?: summary.providerId
+                if (nextAuto != summary.autoReviewActive || nextProviderId != summary.providerId) {
+                    envCards[scopedId] = summary.copy(autoReviewActive = nextAuto, providerId = nextProviderId)
+                    bucketChanged = true
+                }
+            }
+            if (bucketChanged) { onBucketMutated(bucketEnv); anyChanged = true }
+        }
+        return anyChanged
     }
 
     /** The status and times of `wireShellWith` (apps/web/src/sidebar/cardShell.ts:349-458) for the bot's face. */

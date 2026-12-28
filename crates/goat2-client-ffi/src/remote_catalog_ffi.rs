@@ -165,14 +165,9 @@ impl From<ResolvedCardMetadata> for FfiResolvedCardMetadata {
 
 impl From<FfiResolvedCardMetadata> for ResolvedCardMetadata {
     fn from(v: FfiResolvedCardMetadata) -> Self {
-        let auto_review_active = v
-            .runtime_mode
-            .as_deref()
-            .is_some_and(|m| m.eq_ignore_ascii_case("auto"))
-            && v.provider_instance_id.as_deref().is_none_or(|p| {
-                let lower = p.to_ascii_lowercase();
-                lower.contains("codex") || lower.contains("antigravity")
-            });
+        // `FfiResolvedCardMetadata` carries `provider_instance_id` only, not the resolved engine
+        // driver; never infer auto-review by substring matching `provider_instance_id`.
+        let auto_review_active = false;
         Self {
             node_id: v.node_id,
             raw_thread_id: v.raw_thread_id,

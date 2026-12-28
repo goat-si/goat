@@ -41,11 +41,58 @@ internal fun parseAutoReviewDecision(item: JSONObject): ThreadAutoReviewDecision
 }
 
 /**
- * Detects whether a wire `ThreadCard` reports auto-review active (1:1 with `goat2-client-core::ingest::parser_cards`
- * and iOS `ThreadAutoReviewCardDetector`). Default `full-access` cards return `false` (`PHIL-02` silent default).
+ * Captures the wire fields needed to re-evaluate `autoReviewActive` when the machine's `providers`
+ * list arrives after `cards`, without retaining raw card JSON.
  */
-internal fun isCardAutoReviewActive(card: JSONObject): Boolean {
-    val engine = card.optJSONObject("engine")
+internal data class CardAutoReviewFacts(
+    val explicit: Boolean?,
+    val runtimeMode: String?,
+    val providerInstanceId: String?,
+    val engineRefDriver: String?,
+    val isFenced: Boolean,
+) {
+    fun resolve(resolvedDriver: String? = null): Boolean {
+        if (isFenced) return false
+        if (explicit != null) return explicit
+        if (!runtimeMode.equals("auto", ignoreCase = true)) return false
+        val effective = resolvedDriver?.trim()?.ifEmpty { null } ?: engineRefDriver
+        return effective?.equals("codex", ignoreCase = true) == true
+    }
+
+    companion object {
+        fun from(card: JSONObject): CardAutoReviewFacts {
+            val engine = card.optJSONObject("engine")
+            val instanceId = engine?.nonNullString("providerInstanceId")
+                ?: engine?.optJSONObject("modelSelection")?.nonNullString("instanceId")
+            return CardAutoReviewFacts(
+                explicit = parseExplicitAutoReviewSignal(card, engine),
+                runtimeMode = engine?.nonNullString("runtimeMode")
+                    ?: card.nonNullString("runtimeMode")
+                    ?: card.nonNullString("runtime_mode"),
+                providerInstanceId = instanceId,
+                engineRefDriver = parseEngineRefDriver(card),
+                isFenced = card.optJSONObject("fenced") != null,
+            )
+        }
+    }
+}
+
+/**
+ * Extracts canonical `card.engineRef.driver` (`card.rs:157-159`), supporting both plain string
+ * drivers (`"codex"`, `"pi"`, `"antigravity"`) and tagged ACP objects (`{"acpRegistry": {"agentId": "..."}}`).
+ * Never inspects `providerInstanceId`.
+ */
+internal fun parseEngineRefDriver(card: JSONObject): String? {
+    val ref = card.optJSONObject("engineRef") ?: return null
+    val raw = ref.nonNullOpt("driver") ?: return null
+    return when (raw) {
+        is String -> raw.trim().ifEmpty { null }
+        is JSONObject -> raw.optJSONObject("acpRegistry")?.nonNullString("agentId")
+        else -> null
+    }
+}
+
+private fun parseExplicitAutoReviewSignal(card: JSONObject, engine: JSONObject?): Boolean? {
     val explicit = card.nonNullOpt("autoReview")
         ?: card.nonNullOpt("auto_review")
         ?: engine?.nonNullOpt("autoReview")
@@ -70,25 +117,21 @@ internal fun isCardAutoReviewActive(card: JSONObject): Boolean {
         val norm = reviewer.trim().lowercase(Locale.ROOT)
         return norm == "auto_review" || norm == "autoreview"
     }
-    val mode = engine?.nonNullString("runtimeMode")
-        ?: card.nonNullString("runtimeMode")
-        ?: card.nonNullString("runtime_mode")
-    return mode?.trim()?.equals("auto", ignoreCase = true) == true &&
-        providerSupportsAutoModeReviewer(card, engine)
+    return null
 }
 
-private fun providerSupportsAutoModeReviewer(card: JSONObject, engine: JSONObject?): Boolean {
-    val raw = engine?.nonNullString("providerInstanceId")
-        ?: engine?.nonNullString("driver")
-        ?: engine?.nonNullString("provider")
-        ?: card.nonNullString("providerInstanceId")
-        ?: card.nonNullString("providerDriver")
-        ?: card.nonNullString("provider")
-        ?: card.nonNullString("driver")
-        ?: return true
-    val lower = raw.trim().lowercase(Locale.ROOT)
-    return "codex" in lower || "antigravity" in lower
-}
+/**
+ * Detects whether a wire `ThreadCard` reports auto-review active (1:1 with `goat2-client-core::ingest::parser_cards`
+ * and iOS `ThreadAutoReviewCardDetector`).
+ *
+ * Strict resolution priority:
+ * 1. Explicit host signal (`autoReview` / `auto_review` / `approvalsReviewer == "auto_review"`).
+ * 2. At `runtimeMode == "auto"`, resolved engine driver in order: [resolvedDriver] (from machine provider list)
+ *    > `engineRef.driver`. Only `"codex"` enables an auto-review subagent at `runtimeMode == "auto"`.
+ *    Unknown drivers always return `false` (never substring-matched against `providerInstanceId`, never default `true`).
+ */
+internal fun isCardAutoReviewActive(card: JSONObject, resolvedDriver: String? = null): Boolean =
+    CardAutoReviewFacts.from(card).copy(isFenced = false).resolve(resolvedDriver)
 
 private val ACTIVE_TOKENS = setOf("true", "active", "enabled", "on", "auto_review", "autoreview")
 

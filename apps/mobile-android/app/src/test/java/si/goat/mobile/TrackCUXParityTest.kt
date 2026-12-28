@@ -16,11 +16,13 @@ import si.goat.mobile.core.rpc.FeedRowFacts
 import si.goat.mobile.core.rpc.FeedRowFactsStore
 import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
 import si.goat.mobile.core.rpc.LiveGoatCoreClientItemParser
+import si.goat.mobile.features.threads.LiveThreadCardParser
 import si.goat.mobile.features.threads.PendingApproval
 import si.goat.mobile.features.threads.ProviderApprovalDecision
 import si.goat.mobile.features.threads.ProviderApprovalOption
 import si.goat.mobile.features.threads.ProviderRequestKind
 import si.goat.mobile.features.threads.approvalDetails
+import si.goat.mobile.features.threads.detail.CardAutoReviewFacts
 import si.goat.mobile.features.threads.detail.ThreadAutoReviewDecision
 import si.goat.mobile.features.threads.detail.ThreadTaskStatus
 import si.goat.mobile.features.threads.detail.hydrateTasksFromFacts
@@ -28,6 +30,7 @@ import si.goat.mobile.features.threads.detail.isCardAutoReviewActive
 import si.goat.mobile.features.threads.detail.parseAutoReviewDecision
 import si.goat.mobile.features.threads.detail.selectLatestTodoItem
 import si.goat.mobile.features.threads.resolveApprovalPresentation
+import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -110,11 +113,64 @@ class TrackCUXParityTest {
 
         assertFalse(isCardAutoReviewActive(JSONObject().put("runtimeMode", "full-access")))
         assertFalse(isCardAutoReviewActive(JSONObject().put("autoReview", false)))
-        assertFalse(isCardAutoReviewActive(JSONObject().put("runtimeMode", "auto").put("engine", JSONObject().put("providerInstanceId", "muse"))))
-        assertFalse(isCardAutoReviewActive(JSONObject().put("runtimeMode", "auto").put("engine", JSONObject().put("providerInstanceId", "pi"))))
-        assertTrue(isCardAutoReviewActive(JSONObject().put("runtimeMode", "auto").put("engine", JSONObject().put("providerInstanceId", "codex"))))
+        // Native UI audit P1 regression: resolve by driver (provider list > engineRef.driver), NEVER providerInstanceId substring
+        val workCodex = JSONObject()
+            .put("id", "t-work-codex")
+            .put("engine", JSONObject().put("providerInstanceId", "work").put("runtimeMode", "auto"))
+            .put("engineRef", JSONObject().put("driver", "codex").put("id", "s1"))
+        val workAntigravity = JSONObject()
+            .put("id", "t-work-ag")
+            .put("engine", JSONObject().put("providerInstanceId", "work").put("runtimeMode", "auto"))
+            .put("engineRef", JSONObject().put("driver", "antigravity").put("id", "s2"))
+        val codexLabPi = JSONObject()
+            .put("id", "t-codex-lab-pi")
+            .put("engine", JSONObject().put("providerInstanceId", "codex-lab").put("runtimeMode", "auto"))
+            .put("engineRef", JSONObject().put("driver", "pi").put("id", "s3"))
+        val unknownDriver = JSONObject()
+            .put("id", "t-unknown")
+            .put("engine", JSONObject().put("providerInstanceId", "codex-custom").put("runtimeMode", "auto"))
+
+        assertTrue(isCardAutoReviewActive(workCodex))
+        assertFalse(isCardAutoReviewActive(workAntigravity))
+        assertFalse(isCardAutoReviewActive(codexLabPi))
+        assertFalse(isCardAutoReviewActive(unknownDriver))
+        // Provider-list resolvedDriver takes priority over engineRef.driver
+        assertTrue(isCardAutoReviewActive(codexLabPi, resolvedDriver = "codex"))
+        assertFalse(isCardAutoReviewActive(workCodex, resolvedDriver = "antigravity"))
+        // Explicit host signals always win
         assertTrue(isCardAutoReviewActive(JSONObject().put("autoReview", true)))
         assertTrue(isCardAutoReviewActive(JSONObject().put("approvalsReviewer", "auto_review")))
+
+        // End-to-end thread list + header (`ThreadSummary.autoReviewActive`) via provider catalog & card parser
+        val catalog = LiveGoatCoreClientUsageAndCatalog { 1_000L }
+        catalog.handleProvidersFrame(
+            "env-1",
+            JSONObject().put(
+                "providers",
+                JSONArray()
+                    .put(JSONObject().put("instanceId", "work").put("driver", "codex"))
+                    .put(JSONObject().put("instanceId", "work-ag").put("driver", "antigravity"))
+                    .put(JSONObject().put("instanceId", "codex-lab").put("driver", "pi")),
+            ),
+        )
+        fun parseSummary(card: JSONObject, env: String = "env-1") =
+            LiveThreadCardParser.parseThreadCard(env, "Hub", emptyMap(), card, 1_000L, emptyMap(), catalog::providerDriversFor)!!.first
+
+        assertTrue(parseSummary(JSONObject().put("id", "c1").put("engine", JSONObject().put("providerInstanceId", "work").put("runtimeMode", "auto"))).autoReviewActive)
+        assertFalse(parseSummary(JSONObject().put("id", "c2").put("engine", JSONObject().put("providerInstanceId", "work-ag").put("runtimeMode", "auto"))).autoReviewActive)
+        assertFalse(parseSummary(JSONObject().put("id", "c3").put("engine", JSONObject().put("providerInstanceId", "codex-lab").put("runtimeMode", "auto")).put("engineRef", JSONObject().put("driver", "pi"))).autoReviewActive)
+        assertFalse(parseSummary(JSONObject().put("id", "c4").put("engine", JSONObject().put("providerInstanceId", "codex-unknown").put("runtimeMode", "auto"))).autoReviewActive)
+        assertTrue(parseSummary(JSONObject().put("id", "c5").put("engine", JSONObject().put("providerInstanceId", "unlisted").put("runtimeMode", "auto")).put("engineRef", JSONObject().put("driver", "codex"))).autoReviewActive)
+
+        // Late providers arrival updates cached ThreadSummary (used by both list row and ThreadRouteHeader)
+        val lateCard = JSONObject().put("id", "c-late").put("engine", JSONObject().put("providerInstanceId", "late-work").put("runtimeMode", "auto"))
+        val beforeProviders = parseSummary(lateCard, env = "env-2")
+        assertFalse(beforeProviders.autoReviewActive)
+        val cardsByEnv = mapOf("env-2" to linkedMapOf(beforeProviders.id to beforeProviders))
+        val factsById = mapOf(beforeProviders.id to CardAutoReviewFacts.from(lateCard))
+        catalog.handleProvidersFrame("env-2", JSONObject().put("providers", JSONArray().put(JSONObject().put("instanceId", "late-work").put("driver", "codex"))))
+        assertTrue(LiveThreadCardParser.refreshAutoReview(cardsByEnv, factsById, "env-2", catalog.providerDriversFor("env-2")) {})
+        assertTrue(cardsByEnv["env-2"]!![beforeProviders.id]!!.autoReviewActive)
     }
 
     @Test

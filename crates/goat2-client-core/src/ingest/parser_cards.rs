@@ -63,6 +63,7 @@ pub struct ParsedCardMetadata {
     pub worktree_path: Option<String>,
     pub branch: Option<String>,
     pub provider_instance_id: Option<String>,
+    pub engine_driver: Option<String>,
     pub model_id: Option<String>,
     pub model_options: Vec<CardModelOption>,
     pub interaction_mode: Option<String>,
@@ -271,60 +272,55 @@ pub fn parse_card_metadata_value(value: &Value) -> Option<ParsedCardMetadata> {
                 .and_then(Value::as_str),
         );
     }
-    out.auto_review_active = parse_card_auto_review_active(
-        obj,
-        out.runtime_mode.as_deref(),
-        out.provider_instance_id.as_deref(),
-    );
+    out.engine_driver = parse_engine_ref_driver(obj);
+    out.auto_review_active = parse_card_auto_review_active(obj, out.runtime_mode.as_deref(), None);
 
     out.workspace_cwd = resolve_effective_cwd(effective_cwd, ws_obj, engine_cwd);
     Some(out)
 }
 
-/// Returns `true` when `provider_hint` names a provider whose `runtimeMode == "auto"` enables an
-/// auto-review subagent (Codex / Antigravity), or when no provider is declared on the card.
-/// Providers whose `"auto"` mode maps to manual `onRequest` / `approval-required` (e.g. Muse, Pi)
-/// return `false` unless the host sets an explicit `autoReview` / `approvalsReviewer` field.
-fn provider_supports_auto_mode_reviewer(
-    obj: &Map<String, Value>,
-    provider_id: Option<&str>,
-) -> bool {
-    let raw = provider_id
-        .or_else(|| {
-            obj.get("engine").and_then(Value::as_object).and_then(|e| {
-                e.get("driver")
-                    .or_else(|| e.get("provider"))
-                    .and_then(Value::as_str)
-            })
-        })
-        .or_else(|| {
-            obj.get("provider")
-                .or_else(|| obj.get("providerDriver"))
-                .or_else(|| obj.get("driver"))
-                .and_then(Value::as_str)
-        })
-        .map(js_trim)
-        .filter(|s| !s.is_empty());
-    let Some(id) = raw else {
-        return true;
-    };
-    let lower = id.to_ascii_lowercase();
-    lower.contains("codex") || lower.contains("antigravity")
+/// Extracts the canonical driver from `card.engineRef.driver` (`card.rs:157-159`).
+/// Supports both plain string drivers (`"codex"`, `"pi"`, `"antigravity"`) and tagged ACP objects
+/// (`{"acpRegistry": {"agentId": "..."}}`). Never inspects `providerInstanceId`.
+pub fn parse_engine_ref_driver(obj: &Map<String, Value>) -> Option<String> {
+    let driver = obj
+        .get("engineRef")
+        .and_then(Value::as_object)
+        .and_then(|r| r.get("driver"))?;
+    match driver {
+        Value::String(s) => clean_text(Some(s.as_str())),
+        Value::Object(map) => map
+            .get("acpRegistry")
+            .and_then(Value::as_object)
+            .and_then(|acp| clean_text(acp.get("agentId").and_then(Value::as_str))),
+        _ => None,
+    }
 }
 
 /// Detects whether a wire `ThreadCard` reports auto-review active (silent `false` at default `full-access`).
+///
+/// Strict resolution priority:
+/// 1. Explicit host signal (`autoReview` / `auto_review` / `approvalsReviewer == "auto_review"`).
+/// 2. At `runtimeMode == "auto"`, resolved engine driver in order:
+///    `resolved_driver` (from machine provider list) > `engineRef.driver`.
+///    Only `"codex"` enables an auto-review subagent at `runtimeMode == "auto"`
+///    (`crates/goat2-engine-codex/src/runtime.rs:32`). Unknown drivers always return `false`
+///    (never substring-matched against `providerInstanceId`, never defaulted to `true`).
 pub fn parse_card_auto_review_active(
     obj: &Map<String, Value>,
     runtime_mode: Option<&str>,
-    provider_instance_id: Option<&str>,
+    resolved_driver: Option<&str>,
 ) -> bool {
     let explicit = obj
         .get("autoReview")
-        .or_else(|| obj.get("auto_review"))
+        .filter(|v| !v.is_null())
+        .or_else(|| obj.get("auto_review").filter(|v| !v.is_null()))
         .or_else(|| {
-            obj.get("engine")
-                .and_then(Value::as_object)
-                .and_then(|e| e.get("autoReview").or_else(|| e.get("auto_review")))
+            obj.get("engine").and_then(Value::as_object).and_then(|e| {
+                e.get("autoReview")
+                    .filter(|v| !v.is_null())
+                    .or_else(|| e.get("auto_review").filter(|v| !v.is_null()))
+            })
         });
     if let Some(val) = explicit {
         return match val {
@@ -355,10 +351,14 @@ pub fn parse_card_auto_review_active(
     if let Some(r) = reviewer {
         return r.eq_ignore_ascii_case("auto_review") || r.eq_ignore_ascii_case("autoReview");
     }
-    runtime_mode
+    let is_auto_mode = runtime_mode
         .map(js_trim)
-        .is_some_and(|mode| mode.eq_ignore_ascii_case("auto"))
-        && provider_supports_auto_mode_reviewer(obj, provider_instance_id)
+        .is_some_and(|mode| mode.eq_ignore_ascii_case("auto"));
+    if !is_auto_mode {
+        return false;
+    }
+    let effective_driver = clean_text(resolved_driver).or_else(|| parse_engine_ref_driver(obj));
+    effective_driver.is_some_and(|driver| driver.eq_ignore_ascii_case("codex"))
 }
 
 /// Resolves effective working directory matching `goat2_contracts::ThreadCard::resolved_cwd`:

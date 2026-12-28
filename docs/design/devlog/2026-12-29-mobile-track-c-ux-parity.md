@@ -14,7 +14,7 @@ Deliver 1:1 Native iOS (SwiftUI) + Native Android (Jetpack Compose) + shared `go
 - **Host/Client Frames**: Zero new `ClientFrame` or `HostFrame` variants; exact 92-frame router tests (`Beta20FfiWire3HostFramesTest`, `Beta24IntegrationWiringTest`, `Build21FfiWire3HostFramesDeliveryTests`) stay green.
 - **Disjoint Boundaries**: Zero changes to `ProviderAccounts/`, Model Picker `providerSources`, or `AgentApprovals` Settings.
 - **Inbox Parity**: `crates/goat2-client-core/src/inbox_requests/actions.rs` left untouched; `Build29InboxRulesTests.testAcceptAlwaysIsNeitherOfferedNorSentForAnApproval` and `Beta28InboxCoreTest.anApprovalNeverOffersToAllowForGood` remain green.
-- **File Budgets**: All modified production `.rs` files <= 875 lines (limit 1,000), `.swift` <= 786 lines (limit 800), `.kt` <= 762 lines (limit 800); zero new production `.unwrap()`/`.expect(`.
+- **File Budgets**: All modified production `.rs` files <= 875 lines (limit 1,000), `.swift` <= 786 lines (limit 800), `.kt` <= 792 lines (limit 800); zero new production `.unwrap()`/`.expect(`.
 
 ## Key Files Changed
 
@@ -52,6 +52,10 @@ Deliver 1:1 Native iOS (SwiftUI) + Native Android (Jetpack Compose) + shared `go
 - **Round 2 (`31f5655c14`) — `APPROVE` (0 P0, 0 P1)**:
   - All 4 P1s verified resolved; also removed duplicate TalkBack announcement in `ThreadRowSlotLines.kt` (`P3.1`) and ran `pnpm check:parity` (`0 finding(s)`).
   - Recorded P2 follow-ups (deferred fix-forward): migrating both apps to read the Rust `todoList` selection exclusively (removing duplicate local selection) and aligning mobile carry-over rules with upstream `#7693` (which now carries unfinished lists across turns for all providers and displays auto-review decisions from all drivers).
+- **Native UI Audit P1 Fix (post-PR #7719 `c52d1e2d503c`)**:
+  - Replaced `providerInstanceId` substring matching (`contains("codex") || contains("antigravity")`) and default-`true` fallback across Rust (`parser_cards.rs`, `remote_catalog_ffi.rs`), iOS (`ThreadAutoReviewBadgeView.swift`, `LiveGoatCoreClientFrames+ThreadList.swift`, `LiveGoatCoreClientFrames+CardParsing.swift`), and Android (`ThreadAutoReviewBadge.kt`, `LiveGoatCoreClientUsageAndCatalog.kt`, `LiveThreadCardParser.kt`, `LiveGoatCoreClientCardsStore.kt`, `LiveGoatCoreClientFrames.kt`).
+  - Strict resolution priority now matches `card.rs:121-128, 157-159, 562-572`: (1) explicit host signal (`autoReview` / `approvalsReviewer`), (2) exact driver resolved from the machine's `providers` list (`instanceId -> driver`), (3) `engineRef.driver` (plain string or `acpRegistry.agentId`). At `runtimeMode == "auto"`, only exact driver `"codex"` activates the badge; unknown drivers always return `false`.
+  - Added dynamic re-evaluation when `providers` arrives after `cards` on both iOS and Android, and added regression tests across Rust, iOS, and Android covering `work`/`codex` -> `true`, `work`/`antigravity` -> `false`, `codex-lab`/`pi` -> `false`, and unknown -> `false` for both thread list and header.
 
 ## Verification
 

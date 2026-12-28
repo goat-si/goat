@@ -6,7 +6,7 @@ use crate::feed_projection::{
     ProjectedApprovalOption, ProjectedAutoReviewDecision, ProjectedLogEvent,
     ProjectedPlanStepStatus, ProjectedTurnItem, classify_log_line,
 };
-use crate::ingest::parser_cards::parse_card_metadata_json;
+use crate::ingest::parser_cards::{parse_card_auto_review_active, parse_card_metadata_json};
 use serde_json::json;
 
 #[test]
@@ -157,38 +157,75 @@ fn card_metadata_auto_review_active_is_silent_by_default() {
     let parsed_default = parse_card_metadata_json(&default_card.to_string()).expect("valid card");
     assert!(!parsed_default.auto_review_active);
 
-    let auto_mode_card = json!({
+    // work / codex -> true (via engineRef.driver and via resolved provider-list driver)
+    let work_codex = json!({
         "id": "thr-2",
-        "runtimeMode": "auto",
-        "engine": { "providerInstanceId": "codex" }
+        "engine": { "providerInstanceId": "work", "runtimeMode": "auto" },
+        "engineRef": { "driver": "codex", "id": "ses-1" }
     });
     assert!(
-        parse_card_metadata_json(&auto_mode_card.to_string())
+        parse_card_metadata_json(&work_codex.to_string())
             .expect("valid card")
             .auto_review_active
     );
 
-    let muse_auto_card = json!({
+    // work / antigravity -> false
+    let work_antigravity = json!({
+        "id": "thr-2a",
+        "engine": { "providerInstanceId": "work", "runtimeMode": "auto" },
+        "engineRef": { "driver": "antigravity", "id": "ses-2" }
+    });
+    assert!(
+        !parse_card_metadata_json(&work_antigravity.to_string())
+            .expect("valid card")
+            .auto_review_active
+    );
+
+    // codex-lab / pi -> false (must NOT substring match providerInstanceId!)
+    let codex_lab_pi = json!({
         "id": "thr-2b",
-        "runtimeMode": "auto",
-        "engine": { "providerInstanceId": "muse" }
+        "engine": { "providerInstanceId": "codex-lab", "runtimeMode": "auto" },
+        "engineRef": { "driver": "pi", "id": "ses-3" }
     });
     assert!(
-        !parse_card_metadata_json(&muse_auto_card.to_string())
+        !parse_card_metadata_json(&codex_lab_pi.to_string())
             .expect("valid card")
             .auto_review_active
     );
 
-    let pi_auto_card = json!({
+    // unknown driver (no engineRef, no resolved provider driver) -> false even if instanceId contains "codex"
+    let unknown_driver = json!({
         "id": "thr-2c",
-        "runtimeMode": "auto",
-        "engine": { "providerInstanceId": "pi" }
+        "engine": { "providerInstanceId": "codex-lab", "runtimeMode": "auto" }
     });
     assert!(
-        !parse_card_metadata_json(&pi_auto_card.to_string())
+        !parse_card_metadata_json(&unknown_driver.to_string())
             .expect("valid card")
             .auto_review_active
     );
+
+    // Priority: resolved provider-list driver beats engineRef.driver
+    let unknown_obj = unknown_driver.as_object().expect("obj");
+    assert!(parse_card_auto_review_active(
+        unknown_obj,
+        Some("auto"),
+        Some("codex")
+    ));
+    assert!(!parse_card_auto_review_active(
+        unknown_obj,
+        Some("auto"),
+        Some("antigravity")
+    ));
+    assert!(!parse_card_auto_review_active(
+        unknown_obj,
+        Some("auto"),
+        Some("pi")
+    ));
+    assert!(!parse_card_auto_review_active(
+        unknown_obj,
+        Some("auto"),
+        None
+    ));
 
     let explicit_bool_card = json!({
         "id": "thr-3",

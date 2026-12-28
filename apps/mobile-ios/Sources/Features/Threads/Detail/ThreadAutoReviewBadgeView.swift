@@ -29,11 +29,22 @@ public enum ThreadAutoReviewDecision: String, Sendable, Equatable, Hashable, Cod
 }
 
 /// Detects whether a wire `ThreadCard` reports auto-review active (1:1 with `goat2-client-core::ingest::parser_cards`).
-/// Default `full-access` cards return `false` so the default surface remains silent (`PHIL-02`).
+///
+/// Strict priority:
+/// 1. Explicit host signal (`autoReview` / `auto_review` / `approvalsReviewer == "auto_review"`).
+/// 2. At `runtimeMode == "auto"`, resolved engine driver in order: `resolvedDriver` (from machine provider list)
+///    > `engineRef.driver`. Only `"codex"` enables an auto-review subagent at `runtimeMode == "auto"`.
+///    Unknown drivers always return `false` (never substring-matched against `providerInstanceId`, never default `true`).
 public enum ThreadAutoReviewCardDetector {
-    public static func isActive(card: [String: Any]) -> Bool {
+    private static func nonNull(_ value: Any?) -> Any? {
+        guard let value, !(value is NSNull) else { return nil }
+        return value
+    }
+
+    public static func explicitSignal(card: [String: Any]) -> Bool? {
         let engine = card["engine"] as? [String: Any]
-        if let explicit = card["autoReview"] ?? card["auto_review"] ?? engine?["autoReview"] ?? engine?["auto_review"] {
+        if let explicit = nonNull(card["autoReview"]) ?? nonNull(card["auto_review"])
+            ?? nonNull(engine?["autoReview"]) ?? nonNull(engine?["auto_review"]) {
             if let flag = explicit as? Bool { return flag }
             if let text = explicit as? String {
                 let norm = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -50,26 +61,40 @@ public enum ThreadAutoReviewCardDetector {
             let norm = reviewer.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             return norm == "auto_review" || norm == "autoreview"
         }
-        if let mode = (engine?["runtimeMode"] ?? card["runtimeMode"] ?? card["runtime_mode"]) as? String {
-            return mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "auto"
-                && providerSupportsAutoModeReviewer(card: card, engine: engine)
-        }
-        return false
+        return nil
     }
 
-    private static func providerSupportsAutoModeReviewer(card: [String: Any], engine: [String: Any]?) -> Bool {
-        let raw = (engine?["providerInstanceId"] as? String)
-            ?? (engine?["driver"] as? String)
-            ?? (engine?["provider"] as? String)
-            ?? (card["providerInstanceId"] as? String)
-            ?? (card["providerDriver"] as? String)
-            ?? (card["provider"] as? String)
-            ?? (card["driver"] as? String)
-        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-            return true
+    public static func runtimeMode(card: [String: Any]) -> String? {
+        let engine = card["engine"] as? [String: Any]
+        guard let raw = (engine?["runtimeMode"] ?? card["runtimeMode"] ?? card["runtime_mode"]) as? String else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Reads canonical `card.engineRef.driver` (`card.rs:157-159`). Never inspects `providerInstanceId`.
+    public static func engineRefDriver(card: [String: Any]) -> String? {
+        guard let ref = card["engineRef"] as? [String: Any] else { return nil }
+        if let direct = (ref["driver"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !direct.isEmpty {
+            return direct
         }
-        let lower = trimmed.lowercased()
-        return lower.contains("codex") || lower.contains("antigravity")
+        if let acp = (ref["driver"] as? [String: Any])?["acpRegistry"] as? [String: Any],
+           let agentID = (acp["agentId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !agentID.isEmpty {
+            return agentID
+        }
+        return nil
+    }
+
+    public static func isActive(card: [String: Any], resolvedDriver: String? = nil) -> Bool {
+        if let explicit = explicitSignal(card: card) {
+            return explicit
+        }
+        guard runtimeMode(card: card)?.lowercased() == "auto" else {
+            return false
+        }
+        let cleanResolved = resolvedDriver?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effective = (cleanResolved?.isEmpty == false ? cleanResolved : nil) ?? engineRefDriver(card: card)
+        return effective?.lowercased() == "codex"
     }
 }
 
