@@ -225,13 +225,15 @@ impl SlackConfigStore {
         Ok(removed > 0)
     }
 
-    /// Saves the name of a room of a saved connection. A removed connection keeps none.
+    /// Saves the name of a room of a saved connection, and keeps the newest `limit` of all. A removed
+    /// connection keeps none.
     pub(super) fn keep_room_name(
         &self,
         connection_id: &str,
         channel_id: &str,
         name: &str,
         learned_at_ms: u64,
+        limit: usize,
     ) -> Result<(), SlackConfigStoreError> {
         let conn = self
             .conn
@@ -244,6 +246,12 @@ impl SlackConfigStore {
              ON CONFLICT(connection_id, channel_id) DO UPDATE SET
                 name = excluded.name, learned_at_ms = excluded.learned_at_ms",
             params![connection_id, channel_id, name, learned_at_ms as i64],
+        )?;
+        // A host that never restarts keeps no more than one that does.
+        conn.execute(
+            "DELETE FROM slack_room_names WHERE rowid IN
+                (SELECT rowid FROM slack_room_names ORDER BY learned_at_ms DESC LIMIT -1 OFFSET ?1)",
+            params![limit as i64],
         )?;
         self.maybe_maintain_locked(&conn);
         Ok(())

@@ -338,12 +338,10 @@ impl SlackChannelManager {
             store.upsert_settings(&entry.to_persisted(), tool_opt_ins.as_ref())?;
         }
         if let Some(opt_ins) = tool_opt_ins {
-            if !opt_ins.members {
-                self.names
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .forget_senders(connection_id);
-            }
+            self.names
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .set_member_lookup(connection_id, opt_ins.members);
             entry.tool_opt_ins = opt_ins;
         }
         map.insert(connection_id.to_owned(), entry.clone());

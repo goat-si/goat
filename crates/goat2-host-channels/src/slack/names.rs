@@ -5,11 +5,12 @@
 //! another lock. After a message was accepted, [learn_names] asks Slack once per room (and per
 //! sender where the member lookup is on), so a later message can show the name.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
 
 use super::config_store::SlackConfigStore;
 use super::tools::SlackToolIo;
@@ -45,10 +46,18 @@ struct Known {
     at_ms: u64,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 enum Lookup {
-    Running { ticket: u64, failures: u32 },
-    Waiting { until_ms: u64, failures: u32 },
+    Running {
+        ticket: u64,
+        failures: u32,
+        /// Dropped with this entry, which stops the lookup's request.
+        _wanted: oneshot::Sender<()>,
+    },
+    Waiting {
+        until_ms: u64,
+        failures: u32,
+    },
 }
 
 #[derive(Default)]
@@ -59,6 +68,9 @@ pub(super) struct SlackNames {
     /// Slack limits a method for the whole connection.
     limited: BTreeMap<(NameKind, String), u64>,
     last_ticket: u64,
+    /// Connections whose member lookup is on, so a lookup never needs the connections' lock (it is
+    /// held across store writes).
+    member_lookup: BTreeSet<String>,
 }
 
 impl SlackNames {
@@ -110,7 +122,15 @@ impl SlackNames {
     }
 
     /// Reserves a lookup, unless the name is fresh, one is running, or Slack asked to wait.
-    fn begin(&mut self, kind: NameKind, key: &Key, now_ms: u64) -> Option<u64> {
+    fn begin(
+        &mut self,
+        kind: NameKind,
+        key: &Key,
+        now_ms: u64,
+    ) -> Option<(u64, oneshot::Receiver<()>)> {
+        if kind == NameKind::Sender && !self.member_lookup.contains(&key.0) {
+            return None;
+        }
         let entry = (kind, key.clone());
         // A name from the future (the clock went back) counts as old.
         let fresh = self.known.get(&entry).is_some_and(|known| {
@@ -142,9 +162,16 @@ impl SlackNames {
         }
         self.last_ticket += 1;
         let ticket = self.last_ticket;
-        self.lookups
-            .insert(entry, Lookup::Running { ticket, failures });
-        Some(ticket)
+        let (_wanted, wanted) = oneshot::channel();
+        self.lookups.insert(
+            entry,
+            Lookup::Running {
+                ticket,
+                failures,
+                _wanted,
+            },
+        );
+        Some((ticket, wanted))
     }
 
     /// Records what a lookup found. False when it no longer counts: the connection was removed, or
@@ -162,6 +189,7 @@ impl SlackNames {
             Some(Lookup::Running {
                 ticket: running,
                 failures,
+                ..
             }) if *running == ticket => *failures,
             _ => return false,
         };
@@ -212,14 +240,21 @@ impl SlackNames {
     }
 
     pub(super) fn forget_connection(&mut self, connection_id: &str) {
+        self.member_lookup.remove(connection_id);
         self.teams.retain(|key, _| key.0 != connection_id);
         self.known.retain(|(_, key), _| key.0 != connection_id);
         self.lookups.retain(|(_, key), _| key.0 != connection_id);
         self.limited.retain(|(_, id), _| id != connection_id);
     }
 
-    /// The member lookup was turned off: what it learned goes, and a running lookup counts no more.
-    pub(super) fn forget_senders(&mut self, connection_id: &str) {
+    /// Follows the "Member lookup" setting, which covers reading member profiles for people who
+    /// write in Slack. Off: the names it learned go, and a running lookup is stopped.
+    pub(super) fn set_member_lookup(&mut self, connection_id: &str, on: bool) {
+        if on {
+            self.member_lookup.insert(connection_id.to_owned());
+            return;
+        }
+        self.member_lookup.remove(connection_id);
         let keep = |kind: &NameKind, key: &Key| *kind != NameKind::Sender || key.0 != connection_id;
         self.known.retain(|(kind, key), _| keep(kind, key));
         self.lookups.retain(|(kind, key), _| keep(kind, key));
@@ -294,9 +329,21 @@ struct Ticket<'a> {
     kind: NameKind,
     key: Key,
     ticket: u64,
+    /// Ends when the lookup is not wanted any more.
+    wanted: Option<oneshot::Receiver<()>>,
 }
 
 impl Ticket<'_> {
+    /// Runs `request`, unless the lookup is or becomes unwanted: then the request is dropped.
+    async fn run<T>(&mut self, request: impl Future<Output = T>) -> Option<T> {
+        let wanted = self.wanted.take()?;
+        tokio::select! {
+            biased;
+            _ = wanted => None,
+            answer = request => Some(answer),
+        }
+    }
+
     fn finish(&self, found: Found) -> bool {
         self.names.lock().unwrap_or_else(|p| p.into_inner()).finish(
             self.kind,
@@ -331,10 +378,7 @@ pub async fn learn_names(
     let room = (!direct)
         .then(|| manager.begin_lookup(NameKind::Room, id, &event.channel_id))
         .flatten();
-    let sender = manager
-        .looks_up_members(id)
-        .then(|| manager.begin_lookup(NameKind::Sender, id, &event.user_id))
-        .flatten();
+    let sender = manager.begin_lookup(NameKind::Sender, id, &event.user_id);
     if room.is_none() && sender.is_none() {
         return;
     }
@@ -352,10 +396,12 @@ pub async fn learn_names(
             })
     };
     let room = async {
-        let Some(ticket) = room else { return };
-        let found = match ask("slack/channel_info", "channelId", &event.channel_id).await {
-            Ok(answer) => Found::room(&answer, &event.channel_id),
-            Err(error) => Found::from_error(&error),
+        let Some(mut ticket) = room else { return };
+        let request = ask("slack/channel_info", "channelId", &event.channel_id);
+        let found = match ticket.run(request).await {
+            Some(Ok(answer)) => Found::room(&answer, &event.channel_id),
+            Some(Err(error)) => Found::from_error(&error),
+            None => return,
         };
         let name = match &found {
             Found::Name(name) => Some(name.clone()),
@@ -368,15 +414,13 @@ pub async fn learn_names(
         }
     };
     let sender = async {
-        let Some(ticket) = sender else { return };
-        let found = match ask("slack/user_lookup", "userId", &event.user_id).await {
-            Ok(answer) => Found::sender(&answer, &event.user_id),
-            Err(error) => Found::from_error(&error),
+        let Some(mut ticket) = sender else { return };
+        let request = ask("slack/user_lookup", "userId", &event.user_id);
+        match ticket.run(request).await {
+            Some(Ok(answer)) => ticket.finish(Found::sender(&answer, &event.user_id)),
+            Some(Err(error)) => ticket.finish(Found::from_error(&error)),
+            None => false,
         };
-        // Turned off while Slack answered: the name is not kept.
-        if manager.looks_up_members(id) {
-            ticket.finish(found);
-        }
     };
     tokio::join!(room, sender);
 }
@@ -388,22 +432,14 @@ impl SlackChannelManager {
 
     fn begin_lookup(&self, kind: NameKind, connection_id: &str, id: &str) -> Option<Ticket<'_>> {
         let key = key(connection_id, id);
-        let ticket = self.names().begin(kind, &key, now_ms())?;
+        let (ticket, wanted) = self.names().begin(kind, &key, now_ms())?;
         Some(Ticket {
             names: &self.names,
             kind,
             key,
             ticket,
+            wanted: Some(wanted),
         })
-    }
-
-    /// "Member lookup" in Settings covers reading member profiles for people who write in Slack.
-    fn looks_up_members(&self, connection_id: &str) -> bool {
-        self.connections
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(connection_id)
-            .is_some_and(|connection| connection.tool_opt_ins.members)
     }
 
     /// Keeps a learned room name for the next start of this host.
@@ -413,7 +449,7 @@ impl SlackChannelManager {
         };
         let (connection_id, channel_id) = key(connection_id, channel_id);
         let kept = tokio::task::spawn_blocking(move || {
-            store.keep_room_name(&connection_id, &channel_id, &name, now_ms())
+            store.keep_room_name(&connection_id, &channel_id, &name, now_ms(), NAME_LIMIT)
         })
         .await;
         if let Ok(Err(error)) = kept {

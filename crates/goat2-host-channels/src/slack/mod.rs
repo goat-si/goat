@@ -601,6 +601,7 @@ impl SlackChannelManager {
             if let (Some(team), Some(name)) = (&stored.team_id, &stored.team_name) {
                 names.record_team(&stored.connection_id, team, name);
             }
+            names.set_member_lookup(&stored.connection_id, stored.tool_opt_ins.members);
             restored.insert(stored.connection_id.clone(), stored);
         }
 

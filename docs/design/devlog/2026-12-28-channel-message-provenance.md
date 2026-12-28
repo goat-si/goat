@@ -58,7 +58,14 @@ Round 2 (Codex `gpt-6.1-terra`, xhigh, commit `e5b65687d6`): changes requested. 
 | P1 a webhook in post mode reads as the bot's own words | Fixed: `UserNotified.webhook` records the delivery. The brief, the proactive summary, Pool replicas and remote reads show it as external. |
 | P2 given-up checks can pile up | Fixed: a check keeps its place until it ends, and with all 32 places taken the next one is skipped. |
 
-There is no third round (repository rule: at most two). The round 2 fixes are covered by tests and were not reviewed again.
+Round 3 (Codex `gpt-6.1-terra`, xhigh, commit `477c5f3f95`), asked for by the owner's coordinator for the name lookup (decision 10) and the unreviewed round 2 fixes: changes requested.
+
+| Finding | Result |
+|---|---|
+| P1 a name lookup waits for the connections lock, which is held across store writes | Fixed: the name state mirrors the member lookup setting, so a lookup takes only its own short lock. |
+| P1 `users.info` can start after the member lookup was turned off | Fixed: check and reservation are one step, and turning it off drops the running request. A personal bot's room and user reads now end with their caller; before, a given-up read was retried in the background. |
+| P2 saved room names grow without bound | Fixed: the newest 1,024 are kept on every save. |
+| P2 a Pool replica labels a webhook post `Person` | Not changed. The replica text starts with the full external trigger note, so its origin is stated. A separate label needs a new field or role, which older peers refuse (`deny_unknown_fields`), and the replica would then not arrive at all. |
 
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Reviewed SHA (date) |
@@ -66,7 +73,13 @@ There is no third round (repository rule: at most two). The round 2 fixes are co
 | `fix/channel-message-provenance` | channel-provenance lane | Shared provenance of external messages and triggers, guards, replays, ruleset | round 1 `1dc9ca420f` (2026-12-28) |
 
 ## Verification Proofs
-Run on macOS arm64 at `d2d55f1cab` (or on the same tree just before that commit), with `TMPDIR` inside `~/.cache/goat2/scratch`:
+For the name lookup (decisions 10 to 12), on macOS arm64 on the branch merged with `goat2` at `6fb06edf28`:
+- The same nine crates as below: 6,048 passed, 2 failed, 4 ignored. `auto_hub_7510_standby_on...` and `force_stop_answers_when_the_engine_never_stops` failed under load and passed alone. After the round 3 fixes `goat2-host-channels` and `goat2-host-slack` ran again in full: 603 passed. Clippy with `-D warnings` and fmt pass.
+- `pnpm --filter @goat2/channels-bridge test`: 160 passed, typecheck clean.
+- Regression proof: without the call in the managed inbound path all 8 tests of `managed_slack_names_tests.rs` fail. They start from frames without names against a local Slack API. Without the abort, `a_room_lookup_ends_with_its_caller` fails.
+- `NOT RUN:` a live Slack, Discord or Telegram message, the scopes of the installed managed Slack app, and the deploy of the bridge worker.
+
+For the first PR head, run on macOS arm64 at `d2d55f1cab` (or on the same tree just before that commit), with `TMPDIR` inside `~/.cache/goat2/scratch`:
 - `cargo test --no-fail-fast` for `goat2-contracts`, `goat2-host-channels`, `goat2-host-ports`, `goat2-host-scheduler`, `goat2-host-bot`, `goat2-host-slack`, `goat2-host-mcp-dispatch`, `goat2-host-core`, `goat2-client-core`: 6,033 passed, 3 failed, 4 ignored.
   - `claude_tui_hands_off_a_private_instance_and_releases_it_on_exit` fails the same way on `goat2` at `1f3037478a`.
   - `force_stop_answers_when_the_engine_never_stops` and `ticker_loop_backs_off_on_claim_error...` failed in the full run and passed alone (timing under load).

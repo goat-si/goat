@@ -13,7 +13,7 @@ fn failures_back_off_longer_each_time_up_to_an_hour() {
     let mut now = 0;
     let mut waits = Vec::new();
     for _ in 0..8 {
-        let ticket = names.begin(NameKind::Room, &room(), now).unwrap();
+        let (ticket, _wanted) = names.begin(NameKind::Room, &room(), now).unwrap();
         assert!(
             names.begin(NameKind::Room, &room(), now).is_none(),
             "one at a time"
@@ -44,11 +44,12 @@ fn a_stopped_lookup_is_retried_and_a_late_answer_changes_nothing() {
             .lock()
             .unwrap()
             .begin(NameKind::Room, &room(), at)
-            .map(|ticket| Ticket {
+            .map(|(ticket, wanted)| Ticket {
                 names: &names,
                 kind: NameKind::Room,
                 key: room(),
                 ticket,
+                wanted: Some(wanted),
             })
     };
     let now = now_ms();
@@ -92,4 +93,75 @@ fn only_a_named_room_or_person_of_the_question_gives_a_name() {
     let users = json!({"users": [{"id": "U2", "name": "bob"}, {"id": "U1", "name": "alice"}]});
     assert_eq!(Found::sender(&users, "U1"), Found::Name("alice".into()));
     assert_eq!(Found::sender(&users, "U3"), Found::Unnamed);
+}
+
+#[tokio::test]
+async fn turning_the_member_lookup_off_stops_a_running_request() {
+    let names = Mutex::new(SlackNames::default());
+    let sender = key(CONN, "U1");
+    let begin = || {
+        let begun = names
+            .lock()
+            .unwrap()
+            .begin(NameKind::Sender, &sender, now_ms());
+        begun.map(|(ticket, wanted)| Ticket {
+            names: &names,
+            kind: NameKind::Sender,
+            key: sender.clone(),
+            ticket,
+            wanted: Some(wanted),
+        })
+    };
+    let set = |on| names.lock().unwrap().set_member_lookup(CONN, on);
+    assert!(begin().is_none(), "off until turned on");
+
+    // Turned off before the request was made: it is never made.
+    set(true);
+    let mut ticket = begin().unwrap();
+    set(false);
+    let asked = std::cell::Cell::new(false);
+    assert_eq!(ticket.run(async { asked.set(true) }).await, None);
+    assert!(!asked.get());
+    assert!(!ticket.finish(Found::Name("Alice".into())));
+
+    // Turned off while Slack is slow: the request ends.
+    set(true);
+    let mut ticket = begin().unwrap();
+    let request = ticket.run(std::future::pending::<()>());
+    let off = async {
+        tokio::task::yield_now().await;
+        set(false);
+    };
+    let (answer, ()) =
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(request, off) })
+            .await
+            .expect("the request went on");
+    assert_eq!(answer, None);
+}
+
+#[test]
+fn saved_room_names_stay_bounded_and_need_a_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.sqlite");
+    let store = SlackConfigStore::open(&path).unwrap();
+    store.keep_room_name(CONN, "C0", "gone", 1, 2).unwrap();
+    assert!(store.room_names(0, 10).unwrap().is_empty());
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT INTO slack_connections (connection_id, enabled, auth_mode,
+                unlinked_runtime_mode_ceiling, channel_scope, allowed_channel_ids_json,
+                bot_bindings_json) VALUES (?1, 1, '', '', '', '', '')",
+            [CONN],
+        )
+        .unwrap();
+    for (at, room) in [(1, "C1"), (2, "C2"), (3, "C3"), (4, "C1")] {
+        store.keep_room_name(CONN, room, "ops", at, 2).unwrap();
+    }
+    let kept: Vec<_> = store.room_names(0, 10).unwrap();
+    let rooms: Vec<_> = kept
+        .iter()
+        .map(|(_, room, _, at)| (room.as_str(), *at))
+        .collect();
+    assert_eq!(rooms, [("C1", 4), ("C3", 3)]);
 }
