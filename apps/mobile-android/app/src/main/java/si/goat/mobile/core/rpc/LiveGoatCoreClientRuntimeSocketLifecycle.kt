@@ -106,7 +106,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         val previousPending = rt.pendingSockets.put(host.environmentId, socketId)
         rt.pendingSocketOpenedAtMs[host.environmentId] = nowMs
         rt.closeCauseByEnv.remove(host.environmentId)
-        if (previousPending != null && previousPending != socketId) rt.bridge.closePenSocket(previousPending, 1000, "superseded_pending")
+        if (previousPending != null && previousPending != socketId) runCatching { rt.bridge.closePenSocket(previousPending, 1000, "superseded_pending") }
         val fallbackRelays = try {
             rt.bridge.compiledRelays()
         } catch (cancelled: CancellationException) {
@@ -133,7 +133,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
                 ),
                 nowMs = nowMs,
             )
-            if (!rt.isCurrentOrPendingSocket(host.environmentId, socketId)) rt.bridge.closePenSocket(socketId, 1000, "superseded_pending")
+            if (!rt.isCurrentOrPendingSocket(host.environmentId, socketId)) runCatching { rt.bridge.closePenSocket(socketId, 1000, "superseded_pending") }
             else rt.reconnect.ensureRecoveryArmed(host.environmentId, nowMs)
             if (!isSecond) rt.linkHealth.onDialling(host.environmentId)
             else {

@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -16,6 +15,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.features.threads.CodeCellApproval
 
@@ -27,10 +27,10 @@ internal fun ThreadCodeCellApprovalDetails(cell: CodeCellApproval) {
     Column(Modifier.fillMaxWidth().testTag("thread-code-cell-approval"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val label = cell.blockedLine?.let { stringResource(R.string.b25_cell_blocked_at, it) } ?: stringResource(R.string.b25_cell_blocked)
         Text(label, style = PendingNoteStyle, color = colors.foregroundMuted)
-        SelectionContainer { Text(cell.blockedPath, style = code.copy(fontWeight = FontWeight.Medium), color = colors.foreground) }
+        GoatSelectionContainer { Text(cell.blockedPath, style = code.copy(fontWeight = FontWeight.Medium), color = colors.foreground) }
         cell.argsSummary?.let { arguments ->
             Text(stringResource(R.string.b25_cell_arguments), style = PendingNoteStyle, color = colors.foregroundMuted)
-            SelectionContainer {
+            GoatSelectionContainer {
                 Text(
                     arguments, style = PendingNoteStyle.copy(fontFamily = FontFamily.Monospace), color = colors.foreground,
                     modifier = Modifier.fillMaxWidth().background(colors.groupedCard, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 6.dp),

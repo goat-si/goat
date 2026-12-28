@@ -15,7 +15,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -49,6 +48,7 @@ import java.util.Locale
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatFeedbackBanner
 import si.goat.mobile.designsystem.components.GoatSearchField
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.git.GitInitPatchStrings
@@ -320,7 +320,7 @@ private fun LazyListScope.checkLogRows(state: PullRequestForgeUiState, locale: L
     val lines = state.checkLog?.log?.lines().orEmpty()
     // Chunks keep a long log scrolling without laying out all of it at once.
     items(lines.chunked(LOG_CHUNK_LINES)) { chunk ->
-        SelectionContainer {
+        GoatSelectionContainer {
             Text(
                 text = remember(chunk) { chunk.joinToString("\n") },
                 style = GoatTokens.MonoStyle,

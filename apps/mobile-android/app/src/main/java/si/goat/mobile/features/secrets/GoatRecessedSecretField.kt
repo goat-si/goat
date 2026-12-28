@@ -50,7 +50,6 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalAutofill
 import androidx.compose.ui.platform.LocalAutofillTree
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.editableText
@@ -65,6 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import si.goat.mobile.designsystem.components.rememberBoundedClipboard
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -104,7 +104,7 @@ fun GoatRecessedSecretField(
     val focused by interactionSource.collectIsFocusedAsState()
     var revealed by remember(state) { mutableStateOf(false) }
     var clipboardWasEmpty by remember(state) { mutableStateOf(false) }
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberBoundedClipboard()
     val note = errorMessage ?: if (clipboardWasEmpty) text.clipboardEmpty else null
 
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { revealed = false }

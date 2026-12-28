@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -70,6 +69,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -278,7 +278,7 @@ internal fun SettingsEnvironmentDetailContent(
                     }
                     state.error?.let { err ->
                         item {
-                            SelectionContainer {
+                            GoatSelectionContainer {
                                 Text(localizedSettingsText(err), modifier = Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodyMedium, color = colors.danger)
                             }
                         }

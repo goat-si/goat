@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.requestFocusWhenShown
 import si.goat.mobile.features.liveview.overlay.Wave11FText
 import si.goat.mobile.features.liveview.overlay.resolve
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -197,7 +198,7 @@ internal fun HistorySearchSheetContent(
     // RN HistorySearchSheet.tsx:153: focus only when opened without an initial query.
     LaunchedEffect(autoFocusQuery) {
         if (autoFocusQuery) {
-            focusRequester.requestFocus()
+            focusRequester.requestFocusWhenShown()
         }
     }
 

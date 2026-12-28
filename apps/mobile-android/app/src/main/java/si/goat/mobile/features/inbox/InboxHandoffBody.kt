@@ -1,11 +1,8 @@
 package si.goat.mobile.features.inbox
 
-import android.content.ClipData
-import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.os.Build
-import android.os.PersistableBundle
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -29,6 +25,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,8 +34,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import si.goat.mobile.R
+import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.designsystem.components.GoatInboxActionPill
 import si.goat.mobile.designsystem.components.GoatInboxError
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
+import si.goat.mobile.designsystem.components.copyText
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
 import java.net.URI
@@ -97,15 +97,7 @@ class HandoffExpiringClipboard(
         value: String,
         onExpired: (() -> Unit)? = null,
     ): Boolean {
-        val clipboard = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
-        val clip = ClipData.newPlainText(label, value)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val extras = PersistableBundle().apply {
-                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
-            }
-            clip.description.extras = extras
-        }
-        clipboard.setPrimaryClip(clip)
+        if (!appContext.copyText(label, value, sensitive = true)) return false
         synchronized(lock) {
             lastCopiedValue = value
             clearJob?.cancel()
@@ -137,12 +129,8 @@ class HandoffExpiringClipboard(
             clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
         }.getOrNull()
         if (currentText == expectedValue) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                runCatching { clipboard.clearPrimaryClip() }
-                    .onFailure { clipboard.setPrimaryClip(ClipData.newPlainText("", "")) }
-            } else {
-                clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
-            }
+            val isCleared = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && runCatching { clipboard.clearPrimaryClip() }.isSuccess
+            if (!isCleared) appContext.copyText("", "", notify = false)
         }
         synchronized(lock) {
             if (lastCopiedValue == expectedValue) {
@@ -153,7 +141,12 @@ class HandoffExpiringClipboard(
 
     companion object {
         const val DEFAULT_TTL_MS: Long = 60_000L
-        private val sharedExpiryScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+        /** Outlives every screen, so nobody else would catch what a late clear throws. */
+        private val sharedExpiryScope: CoroutineScope = CoroutineScope(
+            SupervisorJob() + Dispatchers.Main.immediate +
+                CoroutineExceptionHandler { _, error -> GoatCoreLog.w("Clearing a copied handoff value failed: ${error.javaClass.simpleName}") },
+        )
     }
 }
 
@@ -250,7 +243,7 @@ internal fun InboxHandoffBody(
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
-                    SelectionContainer {
+                    GoatSelectionContainer {
                         Text(
                             fingerprint,
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
@@ -326,7 +319,7 @@ internal fun InboxHandoffBody(
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.foregroundMuted,
                     )
-                    SelectionContainer {
+                    GoatSelectionContainer {
                         Text(
                             command,
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),

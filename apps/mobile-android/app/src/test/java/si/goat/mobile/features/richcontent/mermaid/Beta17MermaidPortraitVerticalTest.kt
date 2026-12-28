@@ -478,18 +478,18 @@ class Beta17MermaidPortraitVerticalTest {
         val lightTheme = MermaidThemePalette.from(GoatTokens.LightColors)
         val darkTheme = MermaidThemePalette.from(GoatTokens.DarkColors)
 
-        val lightBitmap = renderMermaidBitmapAsync(
+        val lightBitmap = checkNotNull(renderMermaidBitmapAsync(
             layout = portraitLayout,
             theme = lightTheme,
             longestSidePx = 512,
             dispatcher = trackingDispatcher,
-        )
-        val darkBitmap = renderMermaidBitmapAsync(
+        ))
+        val darkBitmap = checkNotNull(renderMermaidBitmapAsync(
             layout = portraitLayout,
             theme = darkTheme,
             longestSidePx = 512,
             dispatcher = trackingDispatcher,
-        )
+        ))
 
         assertTrue("Expected bitmap export to dispatch onto worker dispatcher", dispatchedBlocks >= 2)
         assertEquals(lightTheme.background.toArgb(), lightBitmap.getPixel(0, 0))

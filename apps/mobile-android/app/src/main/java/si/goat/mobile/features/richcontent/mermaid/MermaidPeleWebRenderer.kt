@@ -84,12 +84,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatHairline
+import si.goat.mobile.designsystem.components.leaveAfterRendererLoss
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -235,11 +235,12 @@ internal fun MermaidPeleWebView(
 
     var peleScript by remember { mutableStateOf<String?>(null) }
     var generation by remember { mutableIntStateOf(0) }
-    var crashCount by remember { mutableIntStateOf(0) }
+    var crashCount by remember(source) { mutableIntStateOf(0) }
     var ready by remember(source, generation) { mutableStateOf(false) }
+    // The renderer ended too often for this diagram. The page stays away, and the caller shows why.
+    var isStopped by remember(source) { mutableStateOf(false) }
 
     val webViewHolder = remember { arrayOfNulls<MermaidPelePlatformWebView>(1) }
-    val rendererGone = remember { booleanArrayOf(false) }
     val webViewPaused = remember { booleanArrayOf(false) }
 
     LaunchedEffect(Unit) {
@@ -254,7 +255,6 @@ internal fun MermaidPeleWebView(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             val view = webViewHolder[0] ?: return@LifecycleEventObserver
-            if (rendererGone[0]) return@LifecycleEventObserver
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     if (!webViewPaused[0]) {
@@ -278,7 +278,6 @@ internal fun MermaidPeleWebView(
     // Apply Light/Dark theme changes in-place without reloading the 700 KB Pele bundle.
     LaunchedEffect(theme, isDark, ready, generation) {
         val view = webViewHolder[0] ?: return@LaunchedEffect
-        if (rendererGone[0]) return@LaunchedEffect
         if (view.appliedBackgroundColorArgb != backgroundArgb) {
             view.appliedBackgroundColorArgb = backgroundArgb
             view.setBackgroundColor(backgroundArgb)
@@ -311,7 +310,7 @@ internal fun MermaidPeleWebView(
         modifier = containerModifier,
         contentAlignment = Alignment.Center,
     ) {
-        if (loadedScript != null) {
+        if (loadedScript != null && !isStopped) {
             key(source, generation) {
                 val bridgeSecret = remember(source, generation) { generateMermaidBridgeSecret() }
                 val documentHtml = remember(source, generation, loadedScript, fullscreen) {
@@ -326,11 +325,11 @@ internal fun MermaidPeleWebView(
                 }
                 val pendingRevealCancelled = remember(source, generation) { booleanArrayOf(false) }
                 val localWebViewHolder = remember(source, generation) { arrayOfNulls<MermaidPelePlatformWebView>(1) }
-                val localRendererGone = remember(source, generation) { booleanArrayOf(false) }
 
                 DisposableEffect(source, generation) {
                     onDispose {
                         pendingRevealCancelled[0] = true
+                        // A page that lost its renderer is already destroyed and no longer held.
                         val existing = localWebViewHolder[0]
                         localWebViewHolder[0] = null
                         if (existing != null && webViewHolder[0] === existing) {
@@ -340,9 +339,7 @@ internal fun MermaidPeleWebView(
                         }
                         if (existing != null) {
                             runCatching {
-                                if (!localRendererGone[0]) {
-                                    existing.onPause()
-                                }
+                                existing.onPause()
                                 existing.removeJavascriptInterface(MERMAID_PELE_ANDROID_BRIDGE_NAME)
                                 existing.stopLoading()
                                 existing.loadUrl(MERMAID_PELE_BASE_URL)
@@ -477,25 +474,28 @@ internal fun MermaidPeleWebView(
                                 view: WebView,
                                 detail: RenderProcessGoneDetail,
                             ): Boolean {
-                                localRendererGone[0] = true
-                                if (webViewHolder[0] === view) {
-                                    rendererGone[0] = true
-                                    latestOnWebViewReady?.invoke(null)
-                                }
+                                if (localWebViewHolder[0] !== view) return true
                                 pendingRevealCancelled[0] = true
+                                localWebViewHolder[0] = null
+                                if (webViewHolder[0] === view) {
+                                    // The full screen view draws this page when it shares a picture.
+                                    latestOnWebViewReady?.invoke(null)
+                                    webViewHolder[0] = null
+                                    webViewPaused[0] = false
+                                }
+                                view.leaveAfterRendererLoss()
                                 ready = false
                                 if (crashCount < MAX_RENDER_PROCESS_RECOVERIES) {
                                     crashCount += 1
                                     generation += 1
                                 } else {
+                                    isStopped = true
                                     latestOnError("Diagram renderer process terminated.")
                                 }
                                 return true
                             }
                         }
 
-                        localRendererGone[0] = false
-                        rendererGone[0] = false
                         localWebViewHolder[0] = webView
                         webViewHolder[0] = webView
 
@@ -513,7 +513,9 @@ internal fun MermaidPeleWebView(
                         )
                         webView
                     },
-                    update = { view ->
+                    update = update@{ view ->
+                        // Can run once more for a page that has just lost its renderer.
+                        if (localWebViewHolder[0] !== view) return@update
                         if (view.appliedBackgroundColorArgb != backgroundArgb) {
                             view.appliedBackgroundColorArgb = backgroundArgb
                             view.setBackgroundColor(backgroundArgb)
@@ -540,7 +542,7 @@ internal fun MermaidPeleWebView(
             )
         }
 
-        if (!ready) {
+        if (!ready && !isStopped) {
             CircularProgressIndicator(
                 modifier = Modifier.size(20.dp),
                 strokeWidth = 2.dp,
@@ -640,12 +642,7 @@ internal fun MermaidPeleFullscreenDialog(
                                             }
                                         }.getOrNull() ?: return@clickable
                                         scope.launch {
-                                            val pngBytes = withContext(Dispatchers.Default) {
-                                                val stream = ByteArrayOutputStream()
-                                                val ok = bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
-                                                bitmap.recycle()
-                                                if (ok) stream.toByteArray() else null
-                                            }
+                                            val pngBytes = withContext(Dispatchers.Default) { mermaidPng(bitmap).also { bitmap.recycle() } }
                                             if (pngBytes != null) {
                                                 RichContentSharing.shareBytes(
                                                     context = context,

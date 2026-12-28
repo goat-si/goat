@@ -1,11 +1,7 @@
 package si.goat.mobile.features.settings.account
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +18,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Computer
@@ -51,7 +46,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,6 +54,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
+import si.goat.mobile.designsystem.components.copyText
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -130,7 +126,7 @@ internal fun SettingsAccountScreen(
         if (!account.statusLoaded && !account.statusLoading && SettingsAccountDeletion.needsWebsite(snapshot.environments)) {
             item { AccountDeletionWebsiteCard(actions) }
         }
-        items(webLoginAlerts, key = { "web-login-alert:" + it.sessionId }) { alert ->
+        items(webLoginAlerts.distinctBy { it.environmentId to it.sessionId }, key = { "web-login-alert:${it.environmentId}:${it.sessionId}" }) { alert ->
             TemporaryWebLoginAlertCard(
                 alert = alert,
                 machineLabel = snapshot.environments.takeIf { it.size > 1 }?.firstOrNull { it.id == alert.environmentId }?.label,
@@ -376,7 +372,7 @@ private fun AccountErrorCard(message: String, loading: Boolean, onRetry: () -> U
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = colors.danger, modifier = Modifier.size(16.dp))
-                SelectionContainer {
+                GoatSelectionContainer {
                     Text(
                         localizedSettingsText(message),
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
@@ -501,9 +497,7 @@ private fun AccountSignedInIdentityCard(
                     }
                     IconButton(
                         onClick = {
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            clipboard?.setPrimaryClip(ClipData.newPlainText("Account ID", account.accountId))
-                            copied = true
+                            copied = context.copyText("Account ID", account.accountId)
                         },
                         modifier = Modifier.size(36.dp),
                     ) {

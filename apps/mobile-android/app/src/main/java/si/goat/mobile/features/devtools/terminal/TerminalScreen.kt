@@ -45,12 +45,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -58,6 +56,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.designsystem.components.rememberBoundedClipboard
+import si.goat.mobile.designsystem.components.requestFocusSafely
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.devicepreview.isGoatEntryOnTop
 import si.goat.mobile.navigation.GoatRoute
@@ -108,7 +108,7 @@ private fun ThreadTerminalScreen(
     terminalTarget: GoatTerminalTarget?,
 ) {
     val colors = GoatTheme.colors
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberBoundedClipboard()
     val keyboard = LocalSoftwareKeyboardController.current
     val uiScope = rememberCoroutineScope()
     val inputFocusRequester = remember { FocusRequester() }
@@ -239,7 +239,7 @@ private fun ThreadTerminalScreen(
     }
     var linkToConfirm by remember { mutableStateOf<String?>(null) }
     linkToConfirm?.let { url ->
-        TerminalLinkDialog(url, onOpen = { linkToConfirm = null; openLink(url) }, onCopy = { linkToConfirm = null; clipboard.setText(AnnotatedString(url)) }, onDismiss = { linkToConfirm = null })
+        TerminalLinkDialog(url, onOpen = { linkToConfirm = null; openLink(url) }, onCopy = { linkToConfirm = null; clipboard.copy(url) }, onDismiss = { linkToConfirm = null })
     }
     val openAttachSheet: () -> Unit = {
         val lines = fullScreenLines() ?: terminalAttachableLines(activeSession?.outputLines.orEmpty())
@@ -381,7 +381,7 @@ private fun ThreadTerminalScreen(
                             enabled = hasActiveSession && state.access.canRead,
                             onClick = {
                                 val text = fullScreenLines()?.joinToString("\n") ?: viewModel.copyActiveSessionOutput()
-                                if (text != null) clipboard.setText(AnnotatedString(text))
+                                if (text != null) clipboard.copy(text)
                             },
                         ),
                         GoatMenuAction(
@@ -525,8 +525,7 @@ private fun ThreadTerminalScreen(
 
                         val interactive = state.acceptsInput && !state.browseMode
                         val showKeyboard: (() -> Unit)? = if (!interactive) null else ({
-                            inputFocusRequester.requestFocus()
-                            keyboard?.show()
+                            if (inputFocusRequester.requestFocusSafely()) keyboard?.show()
                         })
                         if (active != null) {
                             val activeIds = remember(state.sessions) { state.sessions.mapTo(mutableSetOf()) { it.sessionId } }
@@ -543,8 +542,7 @@ private fun ThreadTerminalScreen(
                                     onGridMeasured = viewModel::resizeActiveSession,
                                     onOpenLink = { if (it.hidden) linkToConfirm = it.url else openLink(it.url) },
                                     onCopy = { text ->
-                                        clipboard.setText(AnnotatedString(text))
-                                        pasteNotice = context.getString(R.string.b25_a4_program_copied) to false
+                                        if (clipboard.copy(text)) pasteNotice = context.getString(R.string.b25_a4_program_copied) to false
                                     },
                                     onRequestKeyboard = showKeyboard,
                                     controller = surface,

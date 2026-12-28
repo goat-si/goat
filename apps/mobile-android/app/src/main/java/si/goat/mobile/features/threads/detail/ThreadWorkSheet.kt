@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.People
@@ -45,6 +44,7 @@ import si.goat.mobile.R
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
 import si.goat.mobile.designsystem.components.GoatPillButton
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -195,7 +195,7 @@ private fun GoalSection(goal: ThreadGoal, isWorking: Boolean, isEnabled: Boolean
             }
         }
         if (goal.objective.isNotBlank()) {
-            SelectionContainer { Text(goal.objective.trim(), style = PendingBodyStyle, color = colors.foreground, modifier = Modifier.testTag("thread_work_goal_text")) }
+            GoatSelectionContainer { Text(goal.objective.trim(), style = PendingBodyStyle, color = colors.foreground, modifier = Modifier.testTag("thread_work_goal_text")) }
         }
     }
 }

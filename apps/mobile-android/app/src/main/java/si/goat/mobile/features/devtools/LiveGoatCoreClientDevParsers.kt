@@ -433,7 +433,8 @@ internal object LiveGoatCoreClientDevParsers {
                 }
             }
         }
-        return out
+        // The one of the review thread, which comes later, knows its line and whether it is resolved.
+        return out.associateBy { it.commentId }.values.toList()
     }
 
     fun parseFilesSnapshot(rawJson: String): FilesSnapshot {

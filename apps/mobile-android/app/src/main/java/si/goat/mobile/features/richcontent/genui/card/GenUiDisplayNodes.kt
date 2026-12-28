@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -43,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.features.richcontent.genui.GenUiAlign
 import si.goat.mobile.features.richcontent.genui.GenUiListStyle
 import si.goat.mobile.features.richcontent.genui.GenUiNode
@@ -379,7 +379,7 @@ internal fun CodeNodeView(
                 .horizontalScroll(rememberScrollState())
                 .padding(12.dp),
         ) {
-            SelectionContainer {
+            GoatSelectionContainer {
                 Text(
                     text = codeText,
                     style = GoatTokens.MonoStyle.copy(fontSize = 12.sp, lineHeight = 16.sp),

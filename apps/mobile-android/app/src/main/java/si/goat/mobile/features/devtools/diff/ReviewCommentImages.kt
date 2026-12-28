@@ -179,9 +179,10 @@ object ReviewCommentPasteLogic {
 
     fun readClipboardImagePayloads(context: Context): List<ByteArray> {
         val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return emptyList()
-        val clip = manager.primaryClip ?: return emptyList()
+        val clip = runCatching { manager.primaryClip }.getOrNull() ?: return emptyList()
         val uris = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it)?.uri }.filter { uri ->
-            val mime = context.contentResolver.getType(uri).orEmpty()
+            // An address this app may not ask about is left out when it cannot be read either.
+            val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
             mime.isEmpty() || mime.startsWith("image/", ignoreCase = true)
         }
         return readImagePayloads(context, uris)

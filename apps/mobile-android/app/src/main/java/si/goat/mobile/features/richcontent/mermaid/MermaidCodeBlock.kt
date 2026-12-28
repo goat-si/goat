@@ -1,6 +1,7 @@
 package si.goat.mobile.features.richcontent.mermaid
 
 import android.graphics.Bitmap
+import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -20,7 +21,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.Code
@@ -37,9 +37,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +64,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
+import si.goat.mobile.designsystem.components.copyText
 import si.goat.mobile.features.media.viewer.ImageLightboxView
 import si.goat.mobile.features.media.viewer.LightboxImageItem
 import si.goat.mobile.features.media.viewer.LightboxImageSource
@@ -71,7 +75,6 @@ import si.goat.mobile.features.richcontent.code.CodeBlockHeaderButton
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.designsystem.theme.rememberActiveThemeLocale
-import java.io.ByteArrayOutputStream
 import kotlin.math.min
 
 private val ContentPadding = 12.dp
@@ -163,13 +166,7 @@ internal suspend fun renderMermaidBitmapAsync(
     theme: MermaidThemePalette,
     longestSidePx: Int = MERMAID_EXPORT_LONGEST_SIDE_PX,
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
-): Bitmap = withContext(dispatcher) {
-    renderMermaidToBitmap(
-        layout = layout,
-        theme = theme,
-        longestSidePx = longestSidePx,
-    )
-}
+): Bitmap? = withContext(dispatcher) { renderMermaidThatFits(layout, theme, longestSidePx) }
 
 /**
  * Offline Mermaid diagram renderer porting RN `apps/mobile/src/native/MermaidCodeBlock.tsx`
@@ -200,6 +197,7 @@ fun MermaidCodeBlock(
     val context = LocalContext.current
     val activeLocale = rememberActiveThemeLocale()
     val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val theme = remember(colors) { MermaidThemePalette.from(colors) }
     val isKorean = remember(activeLocale) {
         activeLocale.language.equals("ko", ignoreCase = true)
@@ -252,13 +250,11 @@ fun MermaidCodeBlock(
         }
         // Release the prior 3072px bitmap before allocating the next one on Dispatchers.Default.
         expandedBitmap = null
-        val rendered = renderMermaidBitmapAsync(
-            layout = expandedLayout,
-            theme = theme,
-            longestSidePx = MERMAID_EXPORT_LONGEST_SIDE_PX,
-            dispatcher = Dispatchers.Default,
-        )
-        if (isExpanded) {
+        val rendered = renderMermaidBitmapAsync(expandedLayout, theme)
+        if (rendered == null) {
+            isExpanded = false
+            Toast.makeText(context, R.string.rich_live_visual_render_error, Toast.LENGTH_LONG).show()
+        } else if (isExpanded) {
             expandedBitmap = rendered
         }
     }
@@ -277,7 +273,7 @@ fun MermaidCodeBlock(
                 viewportWidthDp = viewportWidthDp,
                 override = orientationOverride,
             )
-        }
+        }?.takeIf { it.hasSize }
 
         CodeBlockFrame(
             label = mermaidLabel,
@@ -310,8 +306,7 @@ fun MermaidCodeBlock(
                     icon = Icons.Outlined.ContentCopy,
                     label = stringResource(R.string.rich_code_copy),
                     onClick = {
-                        RichContentSharing.copyText(context, code, label = mermaidLabel)
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        if (context.copyText(mermaidLabel, code)) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     },
                 )
             },
@@ -397,7 +392,7 @@ fun MermaidCodeBlock(
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
                     ) {
-                        SelectionContainer {
+                        GoatSelectionContainer {
                             Text(
                                 text = code,
                                 style = GoatTokens.MonoStyle.copy(color = colors.foreground),
@@ -427,14 +422,9 @@ fun MermaidCodeBlock(
         )
     } else if (isExpanded) {
         val shareBitmap: (Bitmap) -> Unit = { bitmap ->
-            val stream = ByteArrayOutputStream()
-            if (bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
-                RichContentSharing.shareBytes(
-                    context = context,
-                    fileName = "Mermaid diagram.png",
-                    mimeType = "image/png",
-                    bytes = stream.toByteArray(),
-                )
+            scope.launch {
+                val png = withContext(Dispatchers.Default) { mermaidPng(bitmap) } ?: return@launch
+                RichContentSharing.shareBytesInBackground(context = context, fileName = "Mermaid diagram.png", mimeType = "image/png", bytes = png)
             }
         }
         val activeBitmap = expandedBitmap

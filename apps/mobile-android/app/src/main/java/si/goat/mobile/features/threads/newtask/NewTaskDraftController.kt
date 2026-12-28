@@ -152,7 +152,7 @@ class NewTaskDraftController(
                 if (state.branchesFor != ref) return@updateExisting state
                 when (result) {
                     is CoreValueResult.Failure -> state.copy(branches = NewTaskLoad.Failed(result.message))
-                    is CoreValueResult.Success -> state.copy(branches = NewTaskLoad.Loaded(result.value.branches))
+                    is CoreValueResult.Success -> state.copy(branches = NewTaskLoad.Loaded(result.value.branches.distinctBy { it.isRemote to it.name }))
                 }
             }
         })
@@ -184,7 +184,7 @@ class NewTaskDraftController(
                     is CoreValueResult.Failure -> current.copy(load = NewTaskLoad.Failed(result.message), loadingMore = false)
                     is CoreValueResult.Success -> current.copy(
                         // The host counts pages over a list sorted by the newest commit, so a commit in between repeats a branch.
-                        branches = if (cursor == null) result.value.branches else (current.branches + result.value.branches).distinctBy { it.isRemote to it.name },
+                        branches = (if (cursor == null) result.value.branches else current.branches + result.value.branches).distinctBy { it.isRemote to it.name },
                         nextCursor = result.value.nextCursor,
                         load = NewTaskLoad.Loaded(Unit),
                         loadingMore = false,

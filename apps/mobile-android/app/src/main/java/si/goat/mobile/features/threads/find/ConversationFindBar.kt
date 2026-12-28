@@ -63,6 +63,7 @@ import kotlinx.coroutines.delay
 import si.goat.mobile.R
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.rpc.ThreadItemIds
+import si.goat.mobile.designsystem.components.requestFocusWhenShown
 import si.goat.mobile.features.liveview.overlay.resolve
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
@@ -135,7 +136,7 @@ fun ConversationFindBar(
 
     // RN ConversationFindBar.tsx:121-123,161: focus the query field when opened or re-opened.
     LaunchedEffect(openId) {
-        focusRequester.requestFocus()
+        focusRequester.requestFocusWhenShown()
     }
 
     LaunchedEffect(state.query) {

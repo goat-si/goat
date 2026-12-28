@@ -23,7 +23,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
@@ -31,13 +30,13 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.designsystem.components.GoatPillButton
 import si.goat.mobile.designsystem.components.GoatPrimaryButton
+import si.goat.mobile.designsystem.components.rememberBoundedClipboard
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 
@@ -70,7 +69,7 @@ fun ThreadUsageLimitRecoveryCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberBoundedClipboard()
     val uriHandler = LocalUriHandler.current
     var adminStatus by remember(recovery.requestId, recovery.runId) { mutableStateOf<String?>(null) }
     val enabled = canOperateThread && !responding
@@ -158,8 +157,7 @@ fun ThreadUsageLimitRecoveryCard(
                     enabled = !responding,
                     onClick = {
                         if (recovery.isWorkspaceLimit) {
-                            clipboard.setText(AnnotatedString(adminRequest))
-                            adminStatus = "copied"
+                            if (clipboard.copy(adminRequest)) adminStatus = "copied"
                         } else {
                             runCatching { uriHandler.openUri(CHATGPT_USAGE_URL) }
                                 .onFailure { adminStatus = "open-failed" }

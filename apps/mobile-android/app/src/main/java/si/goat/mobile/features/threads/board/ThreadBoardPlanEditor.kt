@@ -170,8 +170,9 @@ class ThreadBoardPlanEditor(
         _state.update { mergeBoardPlan(it, latest) }
     }
 
+    /** The form keys its rows by the id of the outcome, so a plan that names one twice keeps the last. */
     private suspend fun readPlan(): BoardPlanView? = try {
-        client.readPlan(boardId)
+        client.readPlan(boardId)?.let { it.copy(outcomes = deduplicateBoardOutcomes(it.outcomes)) }
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {
