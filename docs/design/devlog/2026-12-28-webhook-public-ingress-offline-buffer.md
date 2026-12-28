@@ -10,11 +10,13 @@ Follows [Stage 2](./2026-12-22-public-webhook-ingress-stage2.md) (#6402, #7046).
 - The owner can be told why a public address works, waits or does not.
 - Portable public webhooks move with the Hub.
 
-Not in scope: a live deployment, the compiled relay lists, screens, the contracts, gateway and scheduler crates.
+Not in scope: a live deployment, the compiled relay lists, screens, the contracts and scheduler crates. The gateway crate
+got one more way in for late deliveries (W10, W18), agreed with the coordinator after its own lane had merged.
 
 ## Baseline & Audit Evidence
 
-Baseline `072c9ac5de` (`origin/goat2`, 2026-12-28). Observed in source at that commit:
+Audited at `072c9ac5de` and rebased onto `1df5b88fb5` (`origin/goat2`, 2026-12-28), which brought #7646 and #7647.
+Observed in source:
 
 - `goat2-pen-relay/src/webhook_ingress/registry.rs:413-434` renamed the state file and never synced its folder.
 - `edge.rs` answered `503` for an offline Hub, so a sender without retries lost the webhook.
@@ -30,15 +32,15 @@ Baseline `072c9ac5de` (`origin/goat2`, 2026-12-28). Observed in source at that c
 | Id | Decision | Reason |
 |---|---|---|
 | W1 | Off unless the operator sets `--webhook-offline-ttl-secs`. The effective time is the shorter of the relay's and the route's | An upgrade changes nothing by itself |
-| W2 | With it on, a Hub asks for 24 hours for each route. The owner can set 0 to 72 hours per webhook, kept in `auto_hub/offline-ttl.json` | The gateway's route record has no field for it, and that crate belongs to another lane |
+| W2 | With it on, a Hub asks for 24 hours for each route. The owner can set 0 to 72 hours per webhook, kept in `auto_hub/offline-ttl.json` | The gateway's route record has no field for it |
 | W3 | AES-256-GCM from `ring`, which the relay already uses. Each record has its own key, derived with HKDF from the key file and a random salt. The readable header (id, token hash, account, times) is authenticated with the payload | No new dependency. A record can not be moved to another route or given more time |
 | W4 | One file per delivery, written, synced and renamed, then its folder synced, before the sender gets a success | A success is a promise |
 | W5 | Quotas hang on the hash of a registered token, checked after the `404` for unknown ones: 200 items and 16 MiB per route, a quarter of the relay's total per account, 10,000 items and 512 MiB in all | Unknown tokens reach no quota, and one account with many routes can not fill the relay |
 | W6 | A full route is `429`, a full relay `503`, both with `Retry-After`. A kept delivery is `200`, or `202` with `--webhook-offline-status 202` | Some senders take only `200` for a success |
-| W7 | While earlier deliveries wait, a new one for the same route waits behind them, also when the Hub is back | Otherwise it overtakes them |
+| W7 | While earlier deliveries wait, a new one for the same route waits behind them, also when the Hub is back. This is decided once the request's body is there. When keeping was turned off meanwhile, the new one gets `503` (`offline_backlog`) until they are through. A Hub too old to take kept deliveries still gets new ones | Otherwise it overtakes them. An old Hub would block the address for up to 72 hours |
 | W8 | Only `Stored`, `Duplicate` and a `400`, `401`, `404`, `409` or `413` end a kept delivery. A `429`, a `503` and a stale epoch are retried after 1 to 60 seconds | Those are not about the delivery. Dropping it on a rate limit would lose it |
 | W9 | At most four routes drain at a time, 32 deliveries per turn, one unanswered per route, 50 ms apart | A long backlog neither floods a Hub nor holds up the others |
-| W10 | The Hub checks timestamped signatures against the time the relay received the request, refuses times older than 72 hours, applies the endpoint's rate limit and remembers the relay's id for 73 hours | See the audit above |
+| W10 | The gateway checks the signed time of a kept delivery against the time the relay received it, 72 hours ago at most. Secrets, hold and rate limit go by the time now. It is stored under its time of arrival, so a routine's `maxDeliveryAgeMinutes` counts the wait | See the audit above. A secret whose grace is over proves nothing, also for a request that was signed before |
 | W11 | A revocation or rotation deletes what was kept for the old token before it is confirmed. A start deletes records whose token has no route | A crash in between leaves nothing behind |
 | W12 | A rotation may name a grace of up to 24 hours. What the old token accepted in that time still arrives | A planned change should not lose anything. The default is an immediate stop |
 | W13 | The version travels in the id of `Ready`, which older relays only echo, and the host names it with a message to link 0, which older daemons drop | No older peer sees a shape it refuses |
@@ -47,14 +49,21 @@ Baseline `072c9ac5de` (`origin/goat2`, 2026-12-28). Observed in source at that c
 | W16 | After a Hub move is installed, the old Hub hands over each portable webhook. It asks which chats arrived before it holds anything, and the relay's binding decides who has it | A computer from before this answers with an error, and nothing changed |
 | W17 | A webhook that did not get through in two minutes, or that the new Hub refuses, goes back to the old one and rests for 30 minutes | Its senders get `503` while it is on its way |
 
+| W18 | The relay's id, the signed content and the sender's id of every delivery a relay brings are remembered for 74 hours, in the transaction that stores the delivery (`webhook_relay_seen`). They travel with a webhook that moves | A crash between two commits ran a delivery twice. Replay keys of timestamped schemes end minutes after the signature, too early to stop a late repeat |
+| W19 | These rows are apart from the 8,192 replay keys an endpoint may hold, 50,000 per webhook at most. When old ones go for space, late deliveries with a timestamped signature from before that point are refused | With the replay keys they would turn busy webhooks into `429`. The delivery that is refused may have run |
+| W20 | A record that does not open any more is renamed to `.damaged` and not sent. It is deleted with its address or at its time | Its sender has a success, and a backup may have a good copy |
+| W21 | A revocation or rotation tells its caller whether the relay confirmed it. If not, the Hub asks again after 2 to 60 seconds and after a restart | Until then the relay still takes requests for the old address, although this Hub runs none of them |
+| W22 | A Hub holds 64 deliveries in memory at most and answers `503` for the ones past that | A store that hangs must not fill the memory |
+
 ### What encryption covers
 
 It covers copies of the buffer without the key file: a disk image, a snapshot, a backup of the folder. It does not cover
 someone who controls the running relay, which sees requests in the clear anyway. Put the key file on another volume with
 `--webhook-offline-key` to make the first case real.
 
-W10 lets a relay that turned hostile present a timestamped request up to 72 hours after it was signed. It still can not
-forge one, and the Hub refuses a request it already ran while it remembers that request's signature. An owner who does not
+W10 lets a relay that turned hostile hold back a timestamped request and present it up to 72 hours after it was signed. It
+can not forge one, and it can not have one run twice, whether the first time was live or late (W18). A webhook with only a
+URL token or bearer secret has no such protection: that secret passes through the relay. An owner who does not
 want this sets the webhook's offline time to 0, but the Hub does not yet refuse late deliveries for such a route by itself.
 
 ## Deployment on the existing relay server
@@ -109,10 +118,14 @@ file is made on the first start when its folder is writable, and otherwise has t
 3. Give a test webhook a public address, stop its host, send one request. The answer is a `200` with `"buffered":true` and
    one `.hook` file appears. Start the host: the file goes and the routine runs once.
 
-**Watch.** The number and size of files in `routes.json.offline`, and the log lines "expired before their Hub came back" and
-"could not be kept".
+**Watch.** The number and size of files in `routes.json.offline`, and the log lines "expired before their Hub came back",
+"could not be kept" and "is damaged and was set aside".
 
-**Turn off.** Set `--webhook-offline-ttl-secs 0` and restart. What is kept already is still delivered or expires.
+**Damaged records.** A `.damaged` file did not open and was not delivered. With a good copy from a backup, stop the relay, put
+the copy back under the name without `.damaged`, delete the damaged one and start again. Its time limit still counts.
+
+**Turn off.** Set `--webhook-offline-ttl-secs 0` and restart. What is kept already is still delivered or expires. New requests
+to an address whose Hub is back get `503` until its kept ones are through.
 
 **Back out to an older relay.** It refuses a state file with the new fields, so remove them while the relay is stopped:
 
@@ -143,6 +156,14 @@ The commands and results on the final commit are in the pull request body. What 
 | A cut in the middle loses, repeats and reorders nothing | `a_drain_cut_off_in_the_middle_goes_on_in_order_without_a_loss_or_a_repeat`, and over real sockets `deliveries_kept_for_an_offline_hub_arrive_in_order_after_it_reconnects` |
 | Revoked and rotated addresses | `a_revoked_address_is_404_at_once_and_nothing_sent_to_it_arrives`, `rotation_replaces_the_token_in_one_step` |
 | Stored once after days, under every signature scheme | `a_delivery_kept_for_days_is_stored_once_under_every_scheme` |
+| Stored and remembered together, or neither | `a_delivery_and_its_relay_id_are_stored_together_or_not_at_all` |
+| Live, then late, and late, then again under another id | `a_signed_request_that_ran_live_does_not_run_again_as_a_kept_one`, `a_signed_request_that_ran_late_does_not_run_again` |
+| No `429` from what is remembered, and a limit for it | `what_relays_delivered_never_blocks_an_endpoint_and_stays_bounded` |
+| Remembered across a move | `a_webhook_that_moves_takes_along_what_relays_delivered` |
+| Order when keeping is turned off, and for slow requests | `a_backlog_keeps_its_place_when_keeping_is_turned_off`, `a_slow_request_does_not_overtake_what_was_kept_meanwhile` |
+| Damaged records | `damaged_records_are_deleted_with_their_address_and_at_their_time` |
+| A revocation the relay could not save | `a_revocation_the_relay_could_not_save_is_asked_for_again` |
+| Memory while the store hangs | `deliveries_past_the_queue_are_refused_at_once` |
 | Older hosts, daemons and relays | `messages_without_the_new_fields_look_as_before`, `deliveries_kept_without_a_host_reach_one_that_says_it_knows_them` |
 | Offers and reasons | `the_owner_can_tell_why_an_address_works_or_not` |
 | Webhooks follow the Hub, others stay | `portable_webhooks_follow_the_hub_and_the_others_stay_home` |
@@ -164,3 +185,7 @@ this change against a new host (the shapes are compared, the old binaries were n
    on the old computer, and the log says why.
 4. When a plan ends while the Hub is offline, the relay can not know, and keeps deliveries for that route until they expire.
 5. `pen/protocol/CONTRACT.md` does not describe the new messages yet. It was outside this lane.
+6. Webhooks from Stripe, Linear, Vercel and GitLab's secret token stay on the old computer when the Hub moves. The gateway
+   does not export endpoints with sender rules yet (#7647).
+7. The grace of a planned rotation is kept in memory. A Hub that restarts before the relay confirmed stops the old address
+   at once instead.
