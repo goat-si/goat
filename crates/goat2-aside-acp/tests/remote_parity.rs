@@ -107,6 +107,8 @@ async fn a_tool_input_that_grows_is_reported_once_it_is_whole() {
         let (mut client, _, first) = turn(&mut remote, dir.path()).await;
         for input in drafts {
             remote.frame(tool_draft("t1", input));
+            // Nothing in it, so the call is not over.
+            remote.draft("");
         }
         remote.frame(tool_result("t1"));
         remote.turn_end("completed");
@@ -308,6 +310,8 @@ async fn a_mode_change_shows_at_once_and_reaches_the_aside_session() {
         remote.hold_updates(true);
         let mut params = json!({ "sessionId": session, "configId": "mode" });
         params[key] = json!(value);
+        // A second request for the same options finds them sent.
+        client.call(method, params.clone()).await;
         let (answer, seen) = client.call(method, params).await;
         assert!(answer.get("error").is_none(), "{answer}");
         let shown = seen

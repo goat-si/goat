@@ -36,8 +36,10 @@ struct Call {
     due: Option<Instant>,
     /// An approval was open during the call. Its request replaced the name and input the client had.
     asked: bool,
-    /// Its input was still held when the approval opened. The client would show it as the whole command,
-    /// which it may not be, so the client gets it once the call goes on.
+    /// The input came with a finished message.
+    whole: bool,
+    /// The approval opened before the input was known to be whole. The client would show it as the whole
+    /// command, so it has none until the call goes on.
     withheld: bool,
     finished: bool,
 }
@@ -79,6 +81,7 @@ impl ToolCalls {
                 && let Some(call) = open_call(&mut self.calls, id)
             {
                 call.take(block);
+                call.whole = true;
                 call.report(&self.updates);
             }
         }
@@ -121,13 +124,11 @@ impl ToolCalls {
         let open = |call: &&mut Call| !call.finished && !call.asked;
         for call in self.calls.iter_mut().filter(open) {
             call.asked = true;
-            if call.reported.is_none() {
-                let input = call.input.take();
-                call.send(&self.updates);
-                call.withheld = input.is_some();
-                call.input = input;
-            } else {
+            if call.whole {
                 call.report(&self.updates);
+            } else {
+                call.withheld = true;
+                call.send(&self.updates);
             }
         }
     }
@@ -137,6 +138,7 @@ impl ToolCalls {
         let Some(call) = self.calls.iter_mut().find(|call| call.id == id) else {
             return;
         };
+        call.withheld = false;
         if call.asked && !call.finished {
             call.send(&self.updates);
         } else {
@@ -197,11 +199,15 @@ impl Call {
             update["sessionUpdate"] = json!("tool_call");
             update["status"] = json!("in_progress");
         }
-        if let Some(input) = &self.input {
-            update["rawInput"] = input.clone();
+        let input = self.input.clone().filter(|_| !self.withheld);
+        match (&input, &self.reported) {
+            (Some(input), _) => update["rawInput"] = input.clone(),
+            // Takes back what the client has.
+            (None, Some((_, Some(_)))) => update["rawInput"] = Value::Null,
+            _ => {}
         }
         let _ = updates.send(update);
-        self.reported = Some((self.name.clone(), self.input.clone()));
+        self.reported = Some((self.name.clone(), input));
     }
 }
 
@@ -304,20 +310,41 @@ mod tests {
     }
 
     /// The client shows the input it has as the whole command when it asks.
+    #[tokio::test(start_paused = true)]
+    async fn an_approval_does_not_show_an_input_that_may_not_be_whole() {
+        for shown_before in [false, true] {
+            let (updates, mut seen) = mpsc::unbounded_channel();
+            let mut calls = ToolCalls::new(updates);
+            calls.draft(&call("rm -rf /tmp/a"));
+            if shown_before {
+                calls.overdue().await;
+                calls.report_overdue();
+                assert_eq!(sent(&mut seen), [new(Some("rm -rf /tmp/a"))]);
+                calls.suspended();
+                let update = seen.try_recv().expect("an update");
+                assert_eq!(update.get("rawInput"), Some(&Value::Null));
+            } else {
+                calls.suspended();
+                assert_eq!(sent(&mut seen), [new(None)]);
+            }
+            // The same question can be announced twice.
+            calls.suspended();
+            calls.committed(&message("rm -rf /tmp/a /tmp/b"));
+            calls.report_held();
+            assert_eq!(sent(&mut seen), []);
+            calls.finished("t1");
+            assert_eq!(sent(&mut seen), [update("rm -rf /tmp/a /tmp/b")]);
+        }
+    }
+
     #[test]
-    fn an_approval_does_not_show_an_input_that_may_not_be_whole() {
+    fn a_whole_input_that_changes_during_an_approval_goes_out_at_once() {
         let (updates, mut seen) = mpsc::unbounded_channel();
         let mut calls = ToolCalls::new(updates);
-        calls.draft(&call("rm -rf /tmp/a"));
+        calls.committed(&message("ls"));
         calls.suspended();
-        assert_eq!(sent(&mut seen), [new(None)]);
-        // The same question can be announced twice.
-        calls.suspended();
-        calls.committed(&message("rm -rf /tmp/a /tmp/b"));
-        calls.report_held();
-        assert_eq!(sent(&mut seen), []);
-        calls.finished("t1");
-        assert_eq!(sent(&mut seen), [update("rm -rf /tmp/a /tmp/b")]);
+        calls.draft(&call("ls -la"));
+        assert_eq!(sent(&mut seen), [new(Some("ls")), update("ls -la")]);
     }
 
     #[test]

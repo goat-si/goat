@@ -282,6 +282,13 @@ impl ServerContext {
             )
         {
             let (selection, dirs) = (&session.selection, &session.working_dirs);
+            // The change before this one took all of it along.
+            if !session.options_unconfirmed
+                && session.committed_selection.as_ref() == Some(selection)
+                && session.committed_dirs.as_ref() == Some(dirs)
+            {
+                return;
+            }
             let _ = self
                 .update_options(
                     (remote, host_id, aside_sid),

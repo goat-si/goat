@@ -648,7 +648,9 @@ fn handle_draft_frame(
     let op = frame.get("op").and_then(Value::as_str).unwrap_or_default();
     if channel.ends_with(":text") && op == "append" {
         if let Some(chunk) = frame.get("chunk").and_then(Value::as_str) {
-            tool_calls.report_held();
+            if !chunk.is_empty() {
+                tool_calls.report_held();
+            }
             assistant_text.push_str(chunk);
             let _ = updates_tx.send(json!({
                 "sessionUpdate": "agent_message_chunk",
@@ -658,7 +660,9 @@ fn handle_draft_frame(
         }
     } else if channel.ends_with(":thinking") && op == "append" {
         if let Some(chunk) = frame.get("chunk").and_then(Value::as_str) {
-            tool_calls.report_held();
+            if !chunk.is_empty() {
+                tool_calls.report_held();
+            }
             let _ = updates_tx.send(json!({
                 "sessionUpdate": "agent_thought_chunk",
                 "content": { "type": "text", "text": chunk }
