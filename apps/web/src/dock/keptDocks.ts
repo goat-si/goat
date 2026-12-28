@@ -30,8 +30,8 @@ export interface KeptDock {
   /** The composer draft store key of that message, whose quote stays with it. This page only. */
   readonly messageDraftKey?: string | null | undefined;
   /**
-   * Puts the set-aside message back where a composer without a draft store key keeps its text, also after the chat is gone.
-   * It holds the whole chat that made it, unmounted or not, so it is here only while such a message waits.
+   * Puts the set-aside message back where a composer without a draft store key keeps its text. It holds the chat that made it,
+   * unmounted or not, so it is here only while a question has that composer (its message may be empty).
    */
   readonly restore?: ((message: string) => void) | undefined;
 }
@@ -74,6 +74,12 @@ export function keptDock(key: string, draftKey?: string | null): KeptDock | unde
   } catch {
     return undefined;
   }
+}
+
+/** The kept dock's values for a chat that mounts. Holding the dock itself would keep the chat before it alive, and that one the chat before. */
+export function keptDockValues(key: string, draftKey?: string | null): Pick<KeptDock, "drafts" | "indexes" | "message" | "shownMode"> | undefined {
+  const dock = keptDock(key, draftKey);
+  return dock && { drafts: dock.drafts, indexes: dock.indexes, message: dock.message, shownMode: dock.shownMode };
 }
 
 /**

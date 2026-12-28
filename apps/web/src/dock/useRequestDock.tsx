@@ -42,7 +42,7 @@ import { checkPermissionsAgain, sendSecretAnswer } from "./requestDockRequests.t
 import { useNavigate } from "../npm-shims/tanstack-react-router";
 import { derivePendingUserInputProgress } from "../pendingUserInput.ts";
 import { composerPlaceholder } from "../composerPlaceholder.ts";
-import { keepDock, keptDock, keptDocks, useDockLoading, type DockDrafts } from "./keptDocks.ts";
+import { keepDock, keptDock, keptDocks, keptDockValues, useDockLoading, type DockDrafts } from "./keptDocks.ts";
 import { DockArrivalRegion, DockNewMark, DockPendingList } from "./DockPendingList.tsx";
 import { NO_ARRIVALS, nextArrivals } from "./pendingArrivals.ts";
 import { ComposerBanner } from "../components/chat/ComposerBanner.tsx";
@@ -179,11 +179,7 @@ export function useV1RequestDock(input: V1RequestDockInput): V1RequestDock {
   const { threadId, resolve, draft, setDraft } = input;
   const keepKey = input.draftScope ?? threadId;
   const loading = useDockLoading(input.keptDraftKey);
-  // Its values only: a kept dock this chat held on to would keep the chat before it alive, and that one the chat before.
-  const [kept] = useState(() => {
-    const dock = keepKey === null || loading ? undefined : keptDock(keepKey, input.keptDraftKey);
-    return dock && { drafts: dock.drafts, indexes: dock.indexes, message: dock.message, shownMode: dock.shownMode };
-  });
+  const [kept] = useState(() => (keepKey === null || loading ? undefined : keptDockValues(keepKey, input.keptDraftKey)));
   const loadedKey = useRef(loading ? undefined : keepKey);
   const hostClient = useOptionalHostClient();
   const navigate = useNavigate();
