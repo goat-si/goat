@@ -932,7 +932,7 @@ pub(crate) async fn execute_peer_settings_frame(
                 refuse_hidden_routine_overwrite(host, &filter, &own).map_err(|e| *e)?;
                 let mut value = boxed_command(host, own).await?;
                 goat2_host_ports::scheduled_tasks::edit::strip_webhook_addresses(&mut value);
-                filtered_value(host, &filter, &value)
+                filtered_value(host, &filter, &value).map_err(|e| *e)
             }
             // On/off, dropped keys and removal of an MCP server: no command, argument, URL or secret
             // text in either direction (the answer is empty; the settings feed shows the result,
@@ -1750,7 +1750,7 @@ async fn run_filtered(
     frame: ClientFrame,
 ) -> Result<Value, CommandError> {
     let value = boxed_command(host, frame).await?;
-    filtered_value(host, filter, &value)
+    filtered_value(host, filter, &value).map_err(|e| *e)
 }
 
 /// A command's answer as another machine may see it.
@@ -1758,9 +1758,9 @@ fn filtered_value(
     host: &Host,
     filter: &PeerSecretFilter<'_>,
     value: &goat2_contracts::CommandValue,
-) -> Result<Value, CommandError> {
-    let mut value_json =
-        serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))?;
+) -> Result<Value, Box<CommandError>> {
+    let mut value_json = serde_json::to_value(value)
+        .map_err(|e| Box::new(command_error(Reason::Internal, e.to_string())))?;
     crate::control::redact_host_value(host, &mut value_json);
     filter.redact_value_strings(&mut value_json);
     Ok(value_json)

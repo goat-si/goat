@@ -475,7 +475,7 @@ fn remote_command_capability_block_matches_ts_test_suite_1_to_1() {
 
     // 4. Gates each Settings page on its own flag.
     type GateSetter = fn(&mut RemoteCommandGateFlags);
-    let cases: [(&str, GateSetter, RemoteGateCategory); 16] = [
+    let cases: [(&str, GateSetter, RemoteGateCategory); 18] = [
         (
             "patch_provider_accounts",
             |f| f.multi_account_settings_supported = Some(true),
