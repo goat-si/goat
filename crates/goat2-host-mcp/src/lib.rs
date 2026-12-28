@@ -12,6 +12,7 @@
 //! `crate::core::*` paths.
 
 pub mod external_mailbox;
+pub mod human_approval_lease;
 mod mcp;
 pub mod oauth;
 pub mod remote_mcp_tunnel;

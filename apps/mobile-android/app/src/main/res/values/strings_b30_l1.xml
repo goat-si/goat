@@ -89,6 +89,9 @@
         <item>Clear model search</item>
         <item>Filter models</item>
         <item>Run {0} may not have reached the engine. Resend or drop it.</item>
+        <item>{0} model sources</item>
+        <item>{0} source: {1}</item>
+        <item>{0}% left</item>
     </string-array>
     <string-array name="b30_picker_text">
         <item>Model &amp; reasoning</item>
@@ -104,5 +107,8 @@
         <item>Clear model search</item>
         <item>Filter models</item>
         <item>Run {0} may not have reached the engine. Resend or drop it.</item>
+        <item>{0} model sources</item>
+        <item>{0} source: {1}</item>
+        <item>{0}% left</item>
     </string-array>
 </resources>

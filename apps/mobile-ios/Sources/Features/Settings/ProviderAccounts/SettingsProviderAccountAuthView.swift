@@ -51,10 +51,25 @@ struct SettingsProviderAccountAuthView: View {
     private var discovering: Bool {
         provider.driver == "acpRegistry" && !model.active && !signedIn && model.authError == nil && model.state?.methods == nil
     }
+    private var isAsideSetupCopyState: Bool {
+        provider.driver == "aside" && !model.active && !signedIn &&
+            (provider.canAuthenticate == false || ["unauthenticated", "unknown"].contains(provider.authStatus.lowercased()))
+    }
+    private var asideProbeDetail: String? {
+        guard isAsideSetupCopyState, let raw = provider.message?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        return raw
+    }
     private var message: String {
         if model.active || model.state?.phase == "failed" || model.state?.phase == "cancelled" { return model.state?.message ?? "" }
         if signedIn { return localized("Signed in.") }
         if discovering { return localized("Discovering sign-in methods…") }
+        if isAsideSetupCopyState {
+            return ProviderAccountL10n.text(
+                "Uses your Aside CLI sign-in (aside login) or a Remote Control API token in desktop Settings.",
+                "Aside CLI 로그인(aside login) 또는 데스크톱 설정의 Remote Control API 토큰을 사용합니다.",
+                locale: effectiveLocale
+            )
+        }
         if needsExternalSetup { return localized("No in-app sign-in advertised. Follow the provider's docs to finish setup.") }
         return localized("Connect this provider.")
     }
@@ -67,6 +82,9 @@ struct SettingsProviderAccountAuthView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(message).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
+            if let asideProbeDetail {
+                Text(asideProbeDetail).font(.footnote).foregroundStyle(palette.foregroundMuted.color)
+            }
             if signedIn, !model.active, let email = provider.email, !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Button(revealed ? email : SettingsL10n.pair(en: "Reveal account email", ko: "계정 이메일 표시", locale: effectiveLocale)) { revealed.toggle() }
                     .accessibilityLabel(localized(revealed ? "Hide account email" : "Reveal account email"))
@@ -221,7 +239,18 @@ struct SettingsProviderReadOnlyStatusRow: View {
         GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
+    private var isAsideUnauthenticated: Bool {
+        provider.driver == "aside" && provider.authStatus.lowercased() != "authenticated"
+    }
+
     private var statusText: String {
+        if isAsideUnauthenticated {
+            return ProviderAccountL10n.text(
+                "Uses your Aside CLI sign-in (aside login) or a Remote Control API token in desktop Settings.",
+                "Aside CLI 로그인(aside login) 또는 데스크톱 설정의 Remote Control API 토큰을 사용합니다.",
+                locale: effectiveLocale
+            )
+        }
         switch provider.authStatus.lowercased() {
         case "authenticated":
             return SettingsL10n.pair(en: "Signed in", ko: "로그인됨", locale: effectiveLocale)
@@ -239,6 +268,13 @@ struct SettingsProviderReadOnlyStatusRow: View {
             Text(statusText)
                 .font(.subheadline)
                 .foregroundStyle(palette.foregroundMuted.color)
+            if isAsideUnauthenticated,
+               let detail = provider.message?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !detail.isEmpty {
+                Text(detail)
+                    .font(.footnote)
+                    .foregroundStyle(palette.foregroundMuted.color)
+            }
 
             if provider.authStatus.lowercased() == "authenticated",
                let email = provider.email,

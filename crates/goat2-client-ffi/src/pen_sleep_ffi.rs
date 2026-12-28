@@ -277,9 +277,13 @@ fn timeout(timeout_ms: u32) -> SleepResult<Duration> {
     Ok(Duration::from_millis(u64::from(timeout_ms)))
 }
 
-/// Runs one relay future to completion on a runtime made for this call (never inside a Tokio worker: native calls
-/// come from its own threads).
+/// Runs one relay future to completion on a runtime made for this call. Native calls come from its own threads. A call
+/// from a thread of a Tokio runtime is refused, one of its blocking pool too. On a worker the new runtime would panic,
+/// and the panic would count as an internal fault.
 fn block_on<T>(fut: impl Future<Output = T>) -> SleepResult<T> {
+    if tokio::runtime::Handle::try_current().is_ok() {
+        return Err(refused("called from inside an async runtime"));
+    }
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

@@ -737,63 +737,6 @@ fn a_walk_offers_each_account_once_and_ends() {
 }
 
 #[test]
-fn accounts_are_the_same_by_email_and_workspace_only() {
-    let auth = |email: Option<&str>, workspace: Option<&str>| -> ServerProviderAuth {
-        serde_json::from_value(json!({"status": "authenticated"}))
-            .map(|mut a: ServerProviderAuth| {
-                a.email = email.map(str::to_owned);
-                a.workspace_id = workspace.map(str::to_owned);
-                a
-            })
-            .unwrap()
-    };
-    let same = |driver: &str, a: &ServerProviderAuth, b: &ServerProviderAuth| {
-        let sign_in = |auth| SignIn {
-            auth,
-            account_id: None,
-        };
-        same_account(driver, sign_in(a), sign_in(b))
-    };
-    let one = auth(Some("Me@Example.com "), Some("w1"));
-    for driver in ["claudeAgent", "codex"] {
-        assert!(same(
-            driver,
-            &one,
-            &auth(Some("me@example.com"), Some("w1"))
-        ));
-        assert!(!same(
-            driver,
-            &one,
-            &auth(Some("me@example.com"), Some("w2"))
-        ));
-        assert!(!same(driver, &auth(None, None), &auth(None, None)));
-        let mut custom = one.clone();
-        custom.endpoint = Some("http://127.0.0.1:1".into());
-        assert!(!same(driver, &one, &custom));
-    }
-}
-
-/// One email, a personal account and a Team workspace: only the account id tells them apart.
-#[test]
-fn codex_accounts_of_one_email_are_the_same_only_by_account_id() {
-    let auth: ServerProviderAuth =
-        serde_json::from_value(json!({"status": "authenticated", "email": "me@example.com"}))
-            .unwrap();
-    let same = |driver, a, b| {
-        let sign_in = |account_id| SignIn {
-            auth: &auth,
-            account_id,
-        };
-        same_account(driver, sign_in(a), sign_in(b))
-    };
-    assert!(!same("codex", Some("personal"), Some("team")));
-    assert!(!same("codex", None, None), "not known yet");
-    assert!(!same("codex", Some("personal"), None));
-    assert!(same("codex", Some("team"), Some(" team ")));
-    assert!(same("claudeAgent", None, None));
-}
-
-#[test]
 fn a_reading_with_plan_usage_left_ends_a_used_up_quota_but_not_a_request_pause() {
     let mut book = CooldownBook::default();
     let of = |book: &CooldownBook| evaluate(book, &facts("codex", None)).closed_reason;

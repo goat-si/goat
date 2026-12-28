@@ -43,6 +43,7 @@ import si.goat.mobile.features.threads.detail.ModelPickerState
 import si.goat.mobile.features.threads.detail.PickerEffortStage
 import si.goat.mobile.features.threads.detail.PickerModelStage
 import si.goat.mobile.features.threads.detail.matchesSelection
+import si.goat.mobile.features.threads.detail.selectProviderSource
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.l10n.appCopy
 
@@ -151,6 +152,7 @@ fun NewTaskModelPickerScreen(flow: NewTaskFlow) {
             picker = picker.forDisplay(activeModel),
             onSelectTab = { picker = picker.selectTab(it) },
             onSelectAccount = { picker = picker.selectAccount(it) },
+            onSelectProviderSource = { key, source -> picker = picker.selectProviderSource(key, source) },
             onQueryChange = { picker = picker.updateQuery(it) },
             onBack = { navigator.goBack() },
             onChoose = { option ->

@@ -3,7 +3,7 @@
 
 use serde_json::json;
 
-use crate::catalog::{AsideCatalog, EFFORT_ULTRABROWSE, clamp_effort};
+use crate::catalog::{EFFORT_ULTRABROWSE, clamp_effort};
 use crate::errors::AsideError;
 use crate::prompt::ExtractedPrompt;
 use crate::server::ServerContext;
@@ -31,6 +31,11 @@ fn read(prompt: &ExtractedPrompt) -> Option<Request> {
         "off" if alone => Request::Set(false),
         task => Request::Task(task.to_owned()),
     })
+}
+
+/// Whether the prompt switches proactive mode on for a task it names.
+pub(crate) fn starts_task(prompt: &ExtractedPrompt) -> bool {
+    matches!(read(prompt), Some(Request::Task(_)))
 }
 
 /// Runs the command when the prompt is one. What is left to send to Aside, or None when the command was
@@ -88,7 +93,7 @@ pub(crate) async fn run_command(
         session_id,
         json!({
             "sessionUpdate": "config_option_update",
-            "configOptions": AsideCatalog::build_config_options(&catalog, &session.selection)
+            "configOptions": catalog.build_config_options(&session.selection, session.transport)
         }),
     );
     if let Request::Task(task) = request {

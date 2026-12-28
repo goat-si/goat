@@ -49,6 +49,7 @@ fn capped(mut text: String, max: usize) -> String {
             cut -= 1;
         }
         text.truncate(cut);
+        text.shrink_to_fit();
     }
     text
 }

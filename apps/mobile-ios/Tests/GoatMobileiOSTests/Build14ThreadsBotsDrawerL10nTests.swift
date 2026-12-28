@@ -525,7 +525,6 @@ final class Build14ThreadsBotsDrawerL10nTests: XCTestCase {
             (.settingsSetupChecklist, "설정 체크리스트"),
             (.machinesChangeMachine, "기기 변경"),
             (.threadsPriority, "우선순위"),
-            (.threadsShelfSettled, "정리됨"),
             (.inboxDecisionHistory, "결정 기록"),
             (.settingsChecklistHide, "체크리스트 숨기기"),
             (.settingsChecklistPairComputer, "컴퓨터 페어링"),
@@ -548,7 +547,7 @@ final class Build14ThreadsBotsDrawerL10nTests: XCTestCase {
         XCTAssertEqual(InboxViewMode.focus.localizedTitle(locale: ko), "집중")
         XCTAssertEqual(InboxKindFilter.userInput.localizedLabel(locale: ko), "질문")
         XCTAssertEqual(ThreadListPriorityHeader.localizedHeaderTitle(count: 4, locale: ko), "우선순위 (4)")
-        XCTAssertEqual(ThreadListShelf.settled.localizedTitle(locale: ko), "정리됨")
+        XCTAssertEqual(ThreadListShelf.settled.localizedTitle(locale: ko), "스레드")
         XCTAssertEqual(GoatBotChatCopy.localizedRosterSyncing(locale: ko), "봇과 최근 활동을 동기화하는 중입니다.")
         XCTAssertEqual(GoatBotChatCopy.localizedTryAgain(locale: ko), "다시 시도")
 

@@ -17,7 +17,7 @@ final class ThreadsListPriorityRulesTests: XCTestCase {
     func testInputAndChildAttentionRankWithApprovalsAheadOfRunningWork() {
         let result = ids(
             [F.thread("running", runState: .running), F.thread("input"), F.thread("child"), F.thread("idle")],
-            ["input": ThreadListLifecycle(needsInput: true), "child": ThreadListLifecycle(hasChildAttention: true)]
+            ["input": ThreadListLifecycle(needsInput: true), "child": ThreadListLifecycle(hasChildAttention: true), "idle": F.kept]
         )
         XCTAssertEqual(result, ["priority-header", "row:input", "row:child", "row:running", "threads-divider", "row:idle"])
     }
@@ -36,7 +36,8 @@ final class ThreadsListPriorityRulesTests: XCTestCase {
     }
 
     func testRaisedHandEndsASnoozeBeforeItsTime() {
-        let raised = ThreadListLifecycle(snoozedUntil: F.now.addingTimeInterval(3600), raisedHandWhileSnoozed: true)
+        var raised = F.kept
+        (raised.snoozedUntil, raised.raisedHandWhileSnoozed) = (F.now.addingTimeInterval(3600), true)
         XCTAssertEqual(ids([F.thread("z")], ["z": raised]), ["row:z"])
     }
 

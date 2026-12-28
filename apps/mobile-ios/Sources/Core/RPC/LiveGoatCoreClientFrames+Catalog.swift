@@ -253,7 +253,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             let repoID = Self.nonEmpty((repoObj?["origin"] as? [String: Any])?["canonicalKey"])
                 ?? Self.nonEmpty(repoObj?["canonicalKey"]) ?? Self.nonEmpty(obj["repositoryIdentity"])
             let isScratch = (obj["isScratch"] as? Bool) ?? (id == newTaskNoProjectStartLocationID)
-            return LiveProjectDetail(
+            var detail = LiveProjectDetail(
                 id: id, environmentID: environmentID, title: title, workspaceRoot: wsRoot, repositoryIdentity: repoID,
                 isPinned: Self.nonEmpty(obj["pinnedAt"]) != nil, isArchived: Self.nonEmpty(obj["archivedAt"]) != nil,
                 isScratch: isScratch, isGitRepository: (obj["isGitRepository"] as? Bool) ?? !isScratch,
@@ -262,6 +262,8 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                 submoduleMode: .inherit, hasCustomTitle: (obj["hasCustomTitle"] as? Bool) ?? false,
                 repositoryActionsEnabled: obj["repositoryActionsEnabled"] as? Bool
             )
+            detail.sectionCard = ProjectSectionCard(project: obj)
+            return detail
         }
         return lock.withLock {
             let changed = projectsByEnv[environmentID] != details
@@ -293,6 +295,11 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                 hasCustomTitle: title != nil ? true : ex.hasCustomTitle,
                 repositoryActionsEnabled: repositoryActionsEnabled ?? ex.repositoryActionsEnabled
             )
+            list[idx].sectionCard = ex.sectionCard
+            if let title {
+                list[idx].sectionCard?.title = title
+                list[idx].sectionCard?.hasCustomTitle = true
+            }
             projectsByEnv[environmentID] = list
         }
     }
@@ -323,6 +330,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             let accountLabel = ProviderAccountIdentity.accountLabel(entry: provider)
             let showsToggle = (provider["showInteractionModeToggle"] as? Bool) ?? false
             let rawModels = ((provider["probe"] as? [String: Any])?["models"] as? [[String: Any]]) ?? (provider["models"] as? [[String: Any]]) ?? []
+            let providerSources = ComposerProviderSourceResolver.parse((provider["probe"] as? [String: Any])?["providerSources"])
             let supportedModes = Self.parseRuntimeModes(provider["capabilityManifest"] as? [String: Any])
 
             for rawModel in rawModels {
@@ -343,6 +351,8 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                     supportsReasoningEffort: supportsReasoning, optionDescriptors: descriptors,
                     supportedRuntimeModes: supportedModes, showsInteractionModeToggle: showsToggle, isDefault: isDefault,
                     subtitle: availability.note(provider: label, locale: GoatL10n.activeLocale) ?? Self.nonEmpty(rawModel["subProvider"]) ?? Self.nonEmpty(rawModel["subtitle"]) ?? Self.nonEmpty(rawModel["subProviderLabel"]),
+                    subProvider: Self.nonEmpty(rawModel["subProvider"]),
+                    providerSources: providerSources,
                     isLegacy: (rawModel["isLegacy"] as? Bool) ?? false, isHidden: (rawModel["isHidden"] as? Bool) ?? false,
                     canHide: (rawModel["canHide"] as? Bool) ?? true, isUnavailable: availability != .ready || (rawModel["isUnavailable"] as? Bool) ?? false,
                     providerDriver: driver.isEmpty ? nil : driver, providerAccountLabel: accountLabel
@@ -572,6 +582,24 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                 let cmp = lhs.label.localizedCaseInsensitiveCompare(rhs.label)
                 return cmp != .orderedSame ? (cmp == .orderedAscending) : (lhs.nodeID < rhs.nodeID)
             }
+        }
+    }
+
+    /// The linked machines that a host reaches now.
+    /// Whether a linked machine can still have threads: a host lists it, or one that is connected has not sent its list yet.
+    func mayList(_ nodeID: String, waitingFor hosts: Set<String>, isOffline: Bool) -> Bool {
+        lock.withLock {
+            isOffline || hosts.contains { fleetPeersByTransport[$0] == nil }
+                || fleetPeersByTransport.values.contains { $0[nodeID].map { !$0.isHidden } == true }
+        }
+    }
+
+    func reachableNodeIDs(behind transportEnvironmentID: String) -> [String] {
+        lock.withLock {
+            let locals = localNodeIDsByTransport[transportEnvironmentID] ?? []
+            return (fleetPeersByTransport[transportEnvironmentID] ?? [:]).values.filter {
+                $0.isOnline && $0.isEnabled && !$0.isHidden && $0.nodeID != transportEnvironmentID && !locals.contains($0.nodeID)
+            }.map(\.nodeID)
         }
     }
 

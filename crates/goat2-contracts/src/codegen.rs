@@ -635,7 +635,6 @@ pub fn render_limits() -> String {
         BLOB_THRESHOLD_BYTES,
         MAX_CONCURRENT_RUNS,
         MAX_CONCURRENT_STARTS,
-        MAX_CHILDREN_PER_BOT,
         MAX_CHILD_DEPTH,
         ENGINE_IDLE_STOP_SECS,
         COLLECT_WINDOW_MS,

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wf_queued">Queued</string>
+    <string name="wf_running">Running</string>
+    <string name="wf_completed">Completed</string>
+    <string name="wf_failed">Failed</string>
+    <string name="wf_interrupted">Interrupted</string>
+    <string name="wf_stopped">Stopped</string>
+    <string name="wf_unknown">Unknown</string>
+    <string name="wf_workflow">Workflow</string>
+    <string name="wf_subagent">Subagent</string>
+    <string name="wf_background_work">background work</string>
+    <string name="wf_agents_done">%1$d of %2$d agents done</string>
+    <string name="wf_failed_count">%1$d failed</string>
+    <string name="wf_phase">Phase %1$d of %2$d</string>
+    <string name="wf_show_more">Show %1$d more</string>
+    <string name="wf_show_less">Show less</string>
+    <string name="wf_not_listed">Agents not listed: %1$d</string>
+    <string name="wf_no_steps_yet">No recorded steps yet.</string>
+    <string name="wf_other_tasks">Other running tasks: %1$d</string>
+    <string name="wf_stop_named">Stop %1$s</string>
+    <string name="wf_stop_all_title">Stop the work of all agents (%1$d)?</string>
+    <string name="wf_stop">Stop</string>
+    <string name="wf_no_reason">No reason given</string>
+    <string name="wf_limit_resets">Usage limit resets %1$s</string>
+    <string name="wf_not_started">This agent has not started yet.</string>
+    <string name="wf_agent_place">Agent %1$d of %2$d listed</string>
+    <string name="wf_previous">Previous agent</string>
+    <string name="wf_next">Next agent</string>
+    <string name="wf_continued_after">Continued after %1$s</string>
+    <string name="wf_fact_phase">Phase</string>
+    <string name="wf_fact_model">Model</string>
+    <string name="wf_fact_tokens">Tokens</string>
+    <string name="wf_fact_tool_calls">Tool calls</string>
+    <string name="wf_fact_time">Time</string>
+    <string name="wf_hours">%1$sh</string>
+    <string name="wf_minutes">%1$sm</string>
+    <string name="wf_seconds">%1$ss</string>
+    <string name="wf_milliseconds">%1$sms</string>
+    <string name="wf_expanded">Expanded</string>
+    <string name="wf_collapsed">Collapsed</string>
+</resources>

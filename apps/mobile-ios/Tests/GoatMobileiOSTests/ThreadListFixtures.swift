@@ -3,6 +3,13 @@ import Foundation
 
 /// Shared thread list fixtures for the Threads tab suites.
 enum ThreadListFixtures {
+    /// An idle thread that the person brought back from the shelf. Without it an idle thread stands in the shelf.
+    static var kept: ThreadListLifecycle {
+        var lifecycle = ThreadListLifecycle()
+        lifecycle.isKeptActive = true
+        return lifecycle
+    }
+
     static let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     /// Loads the host page through `client.searchThreads`, as the tab does.

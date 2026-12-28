@@ -41,12 +41,14 @@ mod reply;
 mod session;
 mod start;
 mod stdio_start;
+mod tool_names;
 mod tree_diff;
 #[cfg(unix)]
 pub(crate) mod unix_socket_guard;
 pub(crate) mod win_token_guard;
 mod window_reads;
 
+pub(crate) use self::capabilities::TreeReadOcr;
 #[cfg(unix)]
 use self::child_process::*;
 #[cfg(unix)]
@@ -684,6 +686,9 @@ impl CuaDriver {
     /// True when this running driver observes atomic on-disk updates to
     /// `CUA_DRIVER_CAPABILITY_MANIFEST_FILE` without needing a cold process restart.
     ///
+    /// The reload is GOAT's addition to the driver: an upstream build reads its manifest once and would leave a newly
+    /// approved app out without a word, so only a GOAT build counts.
+    ///
     /// Direct drivers require `cua-driver >= 0.73.1-goat.15` (where SHA-256 manifest reload
     /// landed); helper-launched drivers also require the helper to advertise `"manifestHotReload"`.
     pub fn supports_manifest_hot_reload(&self) -> bool {
@@ -693,7 +698,8 @@ impl CuaDriver {
         if !crate::cua::desktop::input_plan::driver_version_at_least(
             &self.version,
             MANIFEST_HOT_RELOAD_MIN_DRIVER_VERSION,
-        ) {
+        ) || !self.version.contains("-goat.")
+        {
             return false;
         }
         match &self.helper {

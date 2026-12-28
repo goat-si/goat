@@ -366,7 +366,7 @@ async fn remote_control_dynamic_catalog_cwd_binding_suspension_and_mid_session_u
         )
         .await;
     assert!(upd_resp.get("error").is_none());
-    let updated = state.updated_payloads.lock().await;
+    let updated = updates_sent(&state, 1).await;
     assert_eq!(updated.len(), 1);
     assert_eq!(updated[0]["sessionId"], "ses_rc_101");
     assert_eq!(updated[0]["model"]["provider"], "aside");
@@ -584,7 +584,7 @@ async fn remote_control_cancel_during_suspension_and_premature_close_error() {
         .to_owned();
 
     // 1. Start a prompt that enters `park` suspension, do NOT reply to permission request,
-    //    verify duplicate prompt is rejected, then send `session/cancel` and verify immediate cancel!
+    //    send another prompt, then send `session/cancel` and verify immediate cancel!
     let p1 = client
         .send_request(
             "session/prompt",
@@ -600,7 +600,7 @@ async fn remote_control_cancel_during_suspension_and_premature_close_error() {
         }
     }
 
-    // Duplicate concurrent prompt must be rejected without clobbering active turn.
+    // A concurrent prompt goes into the running turn, so the cancel answers both.
     let dup_id = client
         .send_request(
             "session/prompt",
@@ -618,13 +618,13 @@ async fn remote_control_cancel_during_suspension_and_premature_close_error() {
         .send_request("session/cancel", json!({ "sessionId": sid }))
         .await;
 
-    let (mut got_dup_err, mut got_mode_ok, mut got_cancel_ok, mut got_p1_cancelled) =
+    let (mut got_dup_cancelled, mut got_mode_ok, mut got_cancel_ok, mut got_p1_cancelled) =
         (false, false, false, false);
-    while !(got_dup_err && got_mode_ok && got_cancel_ok && got_p1_cancelled) {
+    while !(got_dup_cancelled && got_mode_ok && got_cancel_ok && got_p1_cancelled) {
         let msg = client.read_msg().await;
         if msg.get("id") == Some(&json!(dup_id)) {
-            assert!(msg.get("error").is_some(), "duplicate prompt must error");
-            got_dup_err = true;
+            assert_eq!(msg["result"]["stopReason"], "cancelled");
+            got_dup_cancelled = true;
         } else if msg.get("id") == Some(&json!(mode_id)) {
             assert!(msg.get("error").is_none());
             got_mode_ok = true;
@@ -734,7 +734,7 @@ async fn an_option_changed_during_a_turn_stays_applied_after_it() {
     let effort = json!({ "sessionId": sid, "configId": "thought_level", "value": "low" });
     let (set, _) = client.call("session/set_config_option", effort).await;
     assert!(set.get("error").is_none(), "{set}");
-    assert_eq!(state.updated_payloads.lock().await.len(), 1);
+    assert_eq!(updates_sent(&state, 1).await.len(), 1);
     client
         .send_raw(json!({ "jsonrpc": "2.0", "id": asked, "result": allow("", &Value::Null) }))
         .await;
@@ -747,6 +747,19 @@ async fn an_option_changed_during_a_turn_stays_applied_after_it() {
     assert_eq!(updated.len(), 1, "{updated:?}");
     client.shutdown().await;
     srv.abort();
+}
+
+/// The options and folders the mock was sent, once there are so many.
+async fn updates_sent(state: &MockRemoteState, count: usize) -> Vec<Value> {
+    for _ in 0..1500 {
+        let sent = state.updated_payloads.lock().await.clone();
+        if sent.len() >= count {
+            return sent;
+        }
+        // discipline-allow: test-fixed-sleep bounded poll for a call the bridge makes
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("no {count} updates");
 }
 
 /// A bridge on the mock's Remote Control.

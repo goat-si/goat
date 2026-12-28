@@ -511,6 +511,42 @@ fn a_pull_without_a_pinned_sender_sends_nothing() {
     assert!(relay.requests().is_empty());
 }
 
+/// A runtime inside a runtime panics, and the phone turns sleep ingress off for good after an internal fault.
+#[test]
+fn a_relay_call_from_inside_an_async_runtime_is_refused_and_the_next_one_works() {
+    let _s = serial();
+    let f = Fixture::pinned();
+    let envelope = f.seal("one");
+    let relay = Relay::start(vec![Reply::Respond(200, pull_body(&[("e1", &envelope)]))]);
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    // More calls than an owner may have waiting: a refused one gives its place back.
+    for _ in 0..=MAX_SLEEP_RELAY_CALLS_PER_OWNER {
+        let errors = runtime.block_on(async {
+            [
+                pull(&f, &relay, "", 8, false).map(drop),
+                ack(&f, &relay.base, &phone_noise(), ACCOUNT, DEVICE, "", 5_000).map(drop),
+                pen_sleep_post_json(
+                    f.owner,
+                    phone_noise(),
+                    relay.base.clone(),
+                    ACCOUNT.into(),
+                    DEVICE.into(),
+                    envelope.clone(),
+                    5_000,
+                )
+                .map(drop),
+            ]
+        });
+        for error in errors {
+            let error = error.expect_err("inside a runtime");
+            assert!(is_refused(&error, "async runtime"), "{error:?}");
+        }
+    }
+    assert!(relay.requests().is_empty());
+    let got = pull(&f, &relay, "", 8, false).expect("pull");
+    assert_eq!(payloads(&got.json), ["one"]);
+}
+
 #[test]
 fn pull_and_ack_are_signed_like_go_and_consume_the_leases() {
     let _s = serial();

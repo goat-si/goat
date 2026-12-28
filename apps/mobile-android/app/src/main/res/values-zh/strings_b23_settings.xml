@@ -1171,4 +1171,5 @@
     <string name="b23_pair_server_unreachable">无法连接设备进行配对。请确认手机已联网且 GOAT Desktop 处于唤醒状态，然后重试。</string>
     <string name="b23_pair_connection_dropped">设备回应前连接已中断。如果网络发生了切换，请重新扫描或粘贴。</string>
     <string name="b23_state_open">待处理</string>
+    <string name="b23_prov_aside_uses_cli_or_token">使用你的 Aside CLI 登录（aside login）或桌面端设置中的 Remote Control API 令牌。</string>
 </resources>

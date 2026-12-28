@@ -75,7 +75,7 @@ extension LiveGoatCoreClientFrames {
                 latestUserMessageAtMs: parsedLife.latestUserMessageAtMs, latestRunCompletedAtMs: parsedLife.latestRunCompletedAtMs,
                 updatedAtMs: parsedLife.updatedAtMs, branch: parsedLife.branch, remoteMachineNodeID: nil, remoteMachineName: nil,
                 autoSettleDisabled: parsedLife.autoSettleDisabled, providerInstanceID: parsedLife.providerInstanceID,
-                hasActiveRun: parsedLife.hasActiveRun, activeRunID: parsedLife.activeRunID
+                hasActiveRun: parsedLife.hasActiveRun, activeRunID: parsedLife.activeRunID, isKeptActive: parsedLife.isKeptActive
             )
             : parsedLife
 
@@ -100,7 +100,9 @@ extension LiveGoatCoreClientFrames {
             cardSequence: LiveGoatCoreClientProjections.uint64Value(obj["appliedSeq"]) ?? 0
         )
         summary.lastActivityAt = silent || Self.cleanStr(obj["lastActivityAt"]) == nil ? nil : updatedAt
+        summary.cardUpdatedAt = Self.parseRFC3339Ms(obj["updatedAt"] as? String).map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
         summary.createdAt = createdAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
+        summary.place = ThreadPlace(card: obj)
         summary.codexSessionID = CodexThreadLink.sessionID(ofEngine: obj["engineRef"] as? [String: Any])
         summary.worksInWorktree = Self.cleanStr(wsObj?["worktreePath"]) != nil || (Self.cleanStr(wsObj?["mode"]).map { $0 != "local" } ?? false)
         summary.isBusyOnHost = openAsks > 0 || Self.cleanStr(obj["activeRunId"]) != nil

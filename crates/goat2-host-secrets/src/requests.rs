@@ -13,7 +13,7 @@
 //! [SecretValue], [LoginItem], [CardDetails] and [AuthenticatorSetup], whose `Debug` is redacted, and
 //! no log line or error text carries one.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -31,6 +31,7 @@ use tracing::Instrument;
 
 use super::authenticator::{AuthenticatorSetup, parse_setup_key};
 use super::store::{SecretStore, StoreError};
+pub(crate) use files::TURN_FILES_FOLDER;
 use files::{TurnFiles, write_value_file};
 use held::HeldStore;
 
@@ -46,8 +47,11 @@ mod held;
 mod held_tests;
 #[cfg(test)]
 mod origin_tests;
+mod refs;
 
 const SECRET_REF_PREFIX: &str = "secret-ref:";
+/// Before the id of a ref: the name its value is stored under.
+const STORE_NAME_PREFIX: &str = "secret-request-";
 /// v1 `SECRET_REF_TTL_MS` (:40).
 pub const SECRET_REF_TTL_MS: i64 = 24 * 60 * 60 * 1000;
 /// How long a value delivered as a file may stay on disk (v1 kept it as long as a ref).
@@ -65,8 +69,8 @@ const MAX_ACTIVE_READS: usize = 8;
 const MAX_WAITING_READS: usize = 128;
 const SALT_NAME: &str = "secret-request-salt";
 
-/// A one-use pointer to a stored answer, `secret-ref:<32 hex>` (v1 `REF_PATTERN`, :39). The asking
-/// tool hands it on; it is not the value.
+/// A one-use pointer to a stored answer, `secret-ref:<32 hex>` (v1 `REF_PATTERN`, :39): a random id, a new one for
+/// every answer ([refs]). The asking tool hands it on; it is not the value.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct SecretRef(String);
@@ -88,7 +92,7 @@ impl SecretRef {
     }
 
     fn store_name(&self) -> Option<String> {
-        self.hex().map(|hex| format!("secret-request-{hex}"))
+        self.hex().map(|hex| format!("{STORE_NAME_PREFIX}{hex}"))
     }
 
     /// Whether this is a ref this service could have minted (`secret-ref:` and 32 lowercase hex).
@@ -517,7 +521,7 @@ impl Drop for UnconfirmedValue<'_> {
 }
 
 /// The per-request answer lock (see [SecretRequests::answer]). Process-wide and keyed by the
-/// value's store name, which includes the store's salt, so services sharing a store share it.
+/// request's key, which includes the store's salt, so services sharing a store share it.
 /// An entry lives only while an answer holds or waits for it.
 struct AnswerSlot {
     name: String,
@@ -599,6 +603,9 @@ struct StoredSecret {
     /// use, no fill, no file (final review 7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     unconfirmed: Option<bool>,
+    /// The request this value answers ([SecretRequests::request_key]). None in a value from before refs were random.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request_key: Option<String>,
 }
 
 impl std::fmt::Debug for StoredSecret {
@@ -682,6 +689,18 @@ pub fn normalize_secret_origin(value: &str) -> Option<String> {
         || (url.scheme() == "http"
             && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")));
     allowed.then(|| url.origin().ascii_serialization())
+}
+
+/// Whether this is an https address in exactly the spelling that a URL parser gives back, without a user name or
+/// fragment. Then the address a person reads is the one that is called.
+pub fn is_exact_https_url(value: &str) -> bool {
+    url::Url::parse(value).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.fragment().is_none()
+            && url.as_str() == value
+    })
 }
 
 impl SecretRequests {
@@ -794,25 +813,6 @@ impl SecretRequests {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// v1 `refFor` (:44-50): HMAC-SHA256 of thread and request id under the salt, 32 hex.
-    pub fn ref_for(&self, thread_id: &ThreadId, request_id: &RequestId) -> SecretRef {
-        let mut mac =
-            <Hmac<sha2::Sha256> as hmac::digest::KeyInit>::new_from_slice(self.salt.as_bytes())
-                .expect("HMAC takes any key");
-        mac.update(thread_id.as_str().as_bytes());
-        mac.update(b"\0");
-        mac.update(request_id.as_str().as_bytes());
-        let digest = mac.finalize().into_bytes();
-        let hex: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
-        SecretRef(format!("{SECRET_REF_PREFIX}{hex}"))
-    }
-
-    fn name_of(&self, thread_id: &ThreadId, request_id: &RequestId) -> String {
-        self.ref_for(thread_id, request_id)
-            .store_name()
-            .expect("a minted ref matches the pattern")
-    }
-
     /// v1 `removeLogged` (:335-343).
     fn remove_logged(&self, name: &str) -> bool {
         match self.store.remove(name) {
@@ -860,7 +860,7 @@ impl SecretRequests {
         );
         // A handle, not the lock itself (answer_inner locks it later): from the start,
         // [Self::discard_answer] sees an answer that has not stored yet.
-        let _in_progress = AnswerSlot::take(self.name_of(&input.thread_id, &input.request_id));
+        let _in_progress = AnswerSlot::take(self.request_key(&input.thread_id, &input.request_id));
         self.answer_inner(input, from_other_vault)
             .instrument(span)
             .await
@@ -913,11 +913,11 @@ impl Drop for Reservation<'_> {
     }
 }
 
-/// The names of reservations a fill in this process holds right now (one GOAT server per data
-/// dir, docs/DECISIONS.md). An in-flight envelope not in it was left by a process that ended
+/// The names of reservations a fill in this process holds right now, each with its request's key (one
+/// GOAT server per data dir, docs/DECISIONS.md). An in-flight envelope not in it was left by a process that ended
 /// mid-fill; the sweep removes it (stage 1 P2s, final review 6).
-fn live_reservations() -> &'static Mutex<HashSet<String>> {
-    static LIVE: std::sync::OnceLock<Mutex<HashSet<String>>> = std::sync::OnceLock::new();
+fn live_reservations() -> &'static Mutex<HashMap<String, String>> {
+    static LIVE: std::sync::OnceLock<Mutex<HashMap<String, String>>> = std::sync::OnceLock::new();
     LIVE.get_or_init(Default::default)
 }
 

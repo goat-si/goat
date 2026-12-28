@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contracts::ClientSurface;
+use crate::domains::thread_groups::ZERO_IDLE_CAPABILITY;
 
 use super::queue::PipelineChangeQueue;
 use super::types::{
@@ -115,6 +116,9 @@ pub struct NativeClientRuntime {
     rust_internal_events_total: u64,
     offscreen_suppressed_events_total: u64,
     visible_deltas_queued_total: u64,
+    keeps_saved_cards_on_reset: bool,
+    /// Hosts whose last hello said that they count and page the threads they do not send.
+    paging_hosts: BTreeSet<String>,
 }
 
 impl Default for NativeClientRuntime {
@@ -135,6 +139,23 @@ impl NativeClientRuntime {
             rust_internal_events_total: 0,
             offscreen_suppressed_events_total: 0,
             visible_deltas_queued_total: 0,
+            keeps_saved_cards_on_reset: false,
+            paging_hosts: BTreeSet::new(),
+        }
+    }
+
+    /// For an app that removes saved threads itself, once a host's answer and pages did not have them. Only hosts that
+    /// page their threads say that, so a reset of any other host still clears them.
+    pub fn set_keeps_saved_cards_on_reset(&mut self, keeps: bool) {
+        self.keeps_saved_cards_on_reset = keeps;
+    }
+
+    /// Notes what a host can do from its `phone_hello`.
+    pub fn note_host_hello(&mut self, environment_id: &str, capabilities: &[String]) {
+        if capabilities.iter().any(|c| c == ZERO_IDLE_CAPABILITY) {
+            self.paging_hosts.insert(environment_id.to_owned());
+        } else {
+            self.paging_hosts.remove(environment_id);
         }
     }
 

@@ -92,6 +92,14 @@ public final class ThreadsViewModel {
         guard pageWindow.scope != pageWindowScope else { return }
         pageWindow = PageWindow(scope: pageWindowScope, limit: ThreadListPartition.previewCount)
     }
+    /// How much of the main list the phone holds. A number that is not final gets a plus sign.
+    var mainListFill = MainListFill()
+    /// The list by project: what the computers said, and how many quiet threads each project lists.
+    var projectFacts = ProjectSectionFacts()
+    var projectFills = MainListGroupFills()
+    var projectLimits: [String: Int] = [:]
+    /// Tests on a Mac script it.
+    @ObservationIgnored var projectSectionsRule = ProjectSectionsCore.rule
     /// The host page the list is built from (R7-07).
     public let pager = ThreadListPager()
     /// Bumped to ask the host again for the same page (Load failed · Retry, pull to refresh).
@@ -210,6 +218,7 @@ public final class ThreadsViewModel {
         let jobRows: JobThreadRows
         let launcherRollups: [String: ThreadLauncherCountRollup]
         let projectRepositoryCatalog: ThreadProjectRepositoryCatalog
+        let projectView: ThreadProjectView?
         let clockTick: UInt64
         let searchMinuteBucket: Int64?
     }
@@ -383,6 +392,7 @@ public final class ThreadsViewModel {
             jobRows: jobRows,
             launcherRollups: resolvedRollups,
             projectRepositoryCatalog: projectRepositoryCatalog,
+            projectView: projectView,
             clockTick: clockTick,
             searchMinuteBucket: searchBucket
         )
@@ -410,6 +420,7 @@ public final class ThreadsViewModel {
         input.jobRows = jobRows
         input.launcherRollups = resolvedRollups
         input.projectRepositoryCatalog = projectRepositoryCatalog
+        (input.projectView, input.projectSectionsRule) = (cacheKey.projectView, projectSectionsRule)
         input.now = currentNow
         let built = ThreadListPartition.build(input)
 

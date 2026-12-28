@@ -636,7 +636,9 @@ export async function packagePlatformRelease(
     // Stage app.asar contents matching apps/desktop layout.
     const asarStage = join(workDir, "app-stage");
     await mkdir(asarStage, { recursive: true });
-    const iconSrc = join(repoRoot, "assets", "goat2", "goat2-512.png");
+    // Nightly has its own icon colour (assets/goat2/README.md).
+    const iconDir = join(repoRoot, "assets", "goat2", ...(options.channel === "nightly" ? ["nightly"] : []));
+    const iconSrc = join(iconDir, "goat2-512.png");
     if (await pathExists(iconSrc)) {
       await copyFile(iconSrc, join(asarStage, "icon.png"));
     }
@@ -823,7 +825,7 @@ export async function packagePlatformRelease(
       await assertPlatformBinaryArch(electronExe, "windows", arch, "Electron Windows executable");
       await rename(electronExe, join(appDir, winExe));
       // Before the fuses (and any signing): Electron names its notification shortcut after ProductName (#7235).
-      const exeIdentity = { displayName: appName, version, iconPath: join(repoRoot, "assets", "goat2", "goat2-windows.ico") };
+      const exeIdentity = { displayName: appName, version, iconPath: join(iconDir, "goat2-windows.ico") };
       await stampWindowsExeIdentity(join(appDir, winExe), exeIdentity);
       // Integrity resource + the macOS fuse policy, read back before NSIS packs the folder (its payload is compressed,
       // so verify-release-artifacts checks the installed folder again).

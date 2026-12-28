@@ -14,9 +14,11 @@
 use std::path::PathBuf;
 
 use goat2_contracts::{
-    CatalogFreshness, ProviderProbeResult, ServerProviderAuth, ServerProviderAuthStatus,
-    ServerProviderState,
+    CatalogFreshness, ProviderCreditsSnapshot, ProviderInstanceId, ProviderProbeResult,
+    ProviderUsageSnapshot, ProviderUsageWindow, ServerProviderAuth, ServerProviderAuthStatus,
+    ServerProviderState, UsageWindowKind,
 };
+use goat2_engine_api::{ProbeOutcome, ProbeUsageUpdate};
 use goat2_secret_redaction::redact_diagnostic;
 use serde_json::Value;
 
@@ -36,6 +38,9 @@ use crate::wire::find_model_config_option;
 /// Longer than the bridge waits for Remote Control and then for `aside usage` (goat2-aside-acp remote.rs
 /// 17 s, cli.rs 19 s), and 6 s under the host's bound on one check.
 const ASIDE_PROBE_TIMEOUT_MS: u64 = 38_000;
+const ASIDE_WEEKLY_WINDOW_MINS: u64 = 7 * 24 * 60;
+const MAX_PLAN_LABEL_CHARS: usize = 64;
+const MAX_CREDIT_BALANCE_CHARS: usize = 32;
 
 fn empty_probe(
     installed: bool,
@@ -103,10 +108,163 @@ fn account_label(source: &str, model_meta: Option<&Value>) -> String {
     }
 }
 
+fn usage_field<'a>(usage: &'a Value, names: &[&str]) -> Option<&'a Value> {
+    names
+        .iter()
+        .find_map(|name| usage.get(*name).filter(|v| !v.is_null()))
+}
+
+fn is_hidden_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
+fn aside_usage_plan_label(usage: &Value) -> Option<String> {
+    let raw = usage_field(usage, &["planName", "plan_name"])?.as_str()?;
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && !is_hidden_format_char(*c))
+        .take(MAX_PLAN_LABEL_CHARS)
+        .collect();
+    let name = cleaned.trim();
+    if name.is_empty() {
+        return None;
+    }
+    let is_trial =
+        usage_field(usage, &["isTrial", "is_trial"]).and_then(Value::as_bool) == Some(true);
+    let named_trial = name.to_ascii_lowercase().contains("trial");
+    Some(if is_trial && !named_trial {
+        format!("{name} Trial")
+    } else {
+        name.to_owned()
+    })
+}
+
+fn aside_usage_credits(usage: &Value) -> Option<ProviderCreditsSnapshot> {
+    let value = usage_field(usage, &["addOnCredits", "add_on_credits"])?;
+    let shown = match value {
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.trim().to_owned(),
+        _ => return None,
+    };
+    if shown.is_empty() || shown.len() > MAX_CREDIT_BALANCE_CHARS {
+        return None;
+    }
+    let numeric = shown.strip_prefix('$').unwrap_or(&shown);
+    if numeric.starts_with('-') || numeric.starts_with('+') {
+        return None;
+    }
+    let amount = numeric
+        .replace(',', "")
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && !v.is_sign_negative())?;
+    Some(ProviderCreditsSnapshot {
+        has_credits: amount > 0.0,
+        unlimited: false,
+        balance: Some(shown),
+    })
+}
+
+/// Convert `aside-acp`'s `model._meta.usage` (`AsideUsageSummary`) into a GOAT 2 Usage Dashboard
+/// [`ProviderUsageSnapshot`]. Returns `None` when `usage` is absent or reports neither a weekly
+/// quota percentage nor spendable add-on credits.
+pub fn aside_usage_meta_to_snapshot(
+    instance_id: ProviderInstanceId,
+    model_meta: Option<&Value>,
+    checked_at: String,
+) -> Option<ProviderUsageSnapshot> {
+    let usage = model_meta?.get("usage").filter(|v| v.is_object())?;
+    let percent = |names: &[&str]| {
+        usage_field(usage, names)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.0, 100.0))
+    };
+    let used_percent = percent(&["usedPercent", "used_percent"])
+        .or_else(|| percent(&["remainingPercent", "remaining_percent"]).map(|left| 100.0 - left));
+    let resets_at = usage_field(usage, &["resetsAt", "resets_at"])
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|s| goat2_usage::time::parse_rfc3339_ms(s).filter(|&ms| ms > 0))
+        .map(goat2_usage::time::rfc3339_ms);
+
+    let mut windows = Vec::new();
+    if let Some(used_percent) = used_percent {
+        let label = match aside_usage_plan_label(usage) {
+            Some(plan) => format!("{plan} · Weekly"),
+            None => "Weekly".to_owned(),
+        };
+        windows.push(ProviderUsageWindow {
+            id: "weekly".to_owned(),
+            kind: UsageWindowKind::Weekly,
+            label,
+            model_ids: None,
+            used_percent,
+            resets_at,
+            window_duration_mins: Some(ASIDE_WEEKLY_WINDOW_MINS),
+            exhausted: None,
+            observed_at: None,
+        });
+    }
+
+    let credits = aside_usage_credits(usage);
+    if windows.is_empty()
+        && !credits
+            .as_ref()
+            .is_some_and(ProviderCreditsSnapshot::spendable)
+    {
+        return None;
+    }
+
+    Some(ProviderUsageSnapshot {
+        provider_instance_id: instance_id,
+        account_id: None,
+        checked_at,
+        windows,
+        status: None,
+        status_detail: None,
+        credits: credits.map(Box::new),
+        reset_credits: None,
+    })
+}
+
 pub async fn check_aside_provider_status(
     factory: &AcpEngineFactory,
     config: &ProbeConfig,
 ) -> ProviderProbeResult {
+    let instance_id = ProviderInstanceId::new(config.instance_id.as_deref().unwrap_or("aside"));
+    check_aside_provider_status_with_usage(factory, config, &instance_id)
+        .await
+        .probe
+}
+
+/// Probe Aside readiness, live models/sources, and Usage Dashboard quota snapshot in a single
+/// bounded ACP probe session.
+pub async fn check_aside_provider_status_with_usage(
+    factory: &AcpEngineFactory,
+    config: &ProbeConfig,
+    instance_id: &ProviderInstanceId,
+) -> ProbeOutcome {
+    if !config.enabled {
+        return ProbeOutcome {
+            probe: empty_probe(
+                false,
+                ServerProviderState::Disabled,
+                auth_status(ServerProviderAuthStatus::Unknown),
+                Some("Disabled in settings.".to_owned()),
+                None,
+            ),
+            usage: ProbeUsageUpdate::Clear,
+        };
+    }
     let cwd = config
         .cwd
         .clone()
@@ -115,13 +273,16 @@ pub async fn check_aside_provider_status(
     let command = match effective_command(factory, config, &cwd) {
         Ok(cmd) => cmd,
         Err(err) => {
-            return empty_probe(
-                false,
-                ServerProviderState::Error,
-                auth_status(ServerProviderAuthStatus::Unknown),
-                Some(redact_diagnostic(&err.to_string())),
-                None,
-            );
+            return ProbeOutcome {
+                probe: empty_probe(
+                    false,
+                    ServerProviderState::Error,
+                    auth_status(ServerProviderAuthStatus::Unknown),
+                    Some(redact_diagnostic(&err.to_string())),
+                    None,
+                ),
+                usage: ProbeUsageUpdate::Clear,
+            };
         }
     };
     let environment = command_environments(&command).1;
@@ -130,31 +291,37 @@ pub async fn check_aside_provider_status(
 
     let bridge_path = resolve_executable(&command.program, Some(&cwd), &environment);
     let Some(resolved_bridge) = bridge_path else {
-        return empty_probe(
-            false,
-            ServerProviderState::Error,
-            auth_status(ServerProviderAuthStatus::Unknown),
-            Some(
-                "aside-acp bridge executable was not found beside goat2-host or on PATH. Reinstall GOAT or configure binaryPath in Settings > Providers > Aside."
-                    .to_owned(),
+        return ProbeOutcome {
+            probe: empty_probe(
+                false,
+                ServerProviderState::Error,
+                auth_status(ServerProviderAuthStatus::Unknown),
+                Some(
+                    "aside-acp bridge executable was not found beside goat2-host or on PATH. Reinstall GOAT or configure binaryPath in Settings > Providers > Aside."
+                        .to_owned(),
+                ),
+                None,
             ),
-            None,
-        );
+            usage: ProbeUsageUpdate::Clear,
+        };
     };
     let bridge_display = resolved_bridge.to_string_lossy().into_owned();
 
     let aside_cli = resolve_executable(std::path::Path::new("aside"), Some(&cwd), &environment);
     if aside_cli.is_none() && !has_token {
-        return empty_probe(
-            false,
-            ServerProviderState::Warning,
-            auth_status(ServerProviderAuthStatus::Unauthenticated),
-            Some(
-                "Install the Aside desktop app and CLI from https://aside.com, or paste an Aside Remote Control API token in Settings > Providers > Aside."
-                    .to_owned(),
+        return ProbeOutcome {
+            probe: empty_probe(
+                false,
+                ServerProviderState::Warning,
+                auth_status(ServerProviderAuthStatus::Unauthenticated),
+                Some(
+                    "Install the Aside desktop app and CLI from https://aside.com, or paste an Aside Remote Control API token in Settings > Providers > Aside."
+                        .to_owned(),
+                ),
+                Some(bridge_display),
             ),
-            Some(bridge_display),
-        );
+            usage: ProbeUsageUpdate::Clear,
+        };
     }
 
     let timeout = resolve_provider_probe_timeout("aside", ASIDE_PROBE_TIMEOUT_MS, &environment);
@@ -173,13 +340,21 @@ pub async fn check_aside_provider_status(
             } else {
                 redact_aside_text(&failure.message, configured_token.as_deref())
             };
-            return empty_probe(
-                true,
-                ServerProviderState::Warning,
-                auth_status(ServerProviderAuthStatus::Unauthenticated),
-                Some(detail),
-                Some(bridge_display),
-            );
+            let usage = if failure.timed_out {
+                ProbeUsageUpdate::Unchanged
+            } else {
+                ProbeUsageUpdate::Clear
+            };
+            return ProbeOutcome {
+                probe: empty_probe(
+                    true,
+                    ServerProviderState::Warning,
+                    auth_status(ServerProviderAuthStatus::Unauthenticated),
+                    Some(detail),
+                    Some(bridge_display),
+                ),
+                usage,
+            };
         }
     };
 
@@ -294,7 +469,23 @@ pub async fn check_aside_provider_status(
     };
 
     let now = checked_at_now();
-    ProviderProbeResult {
+    let usage = if ready {
+        match aside_usage_meta_to_snapshot(instance_id.clone(), model_meta, now.clone()) {
+            Some(snapshot) => ProbeUsageUpdate::Snapshot(snapshot),
+            None if model_meta
+                .and_then(|m| m.get("usage"))
+                .is_some_and(Value::is_object) =>
+            {
+                ProbeUsageUpdate::Clear
+            }
+            None => ProbeUsageUpdate::Unchanged,
+        }
+    } else if browser_closed {
+        ProbeUsageUpdate::Unchanged
+    } else {
+        ProbeUsageUpdate::Clear
+    };
+    let probe = ProviderProbeResult {
         installed: true,
         version,
         installed_version: None,
@@ -314,399 +505,10 @@ pub async fn check_aside_provider_status(
             CatalogFreshness::CuratedFallback
         }),
         catalog_fetched_at: ready.then_some(now),
-    }
+    };
+    ProbeOutcome { probe, usage }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::agents::aside::Aside;
-    #[cfg(unix)]
-    use crate::wire::ModeState;
-    #[cfg(unix)]
-    use goat2_contracts::RuntimeMode;
-    #[cfg(unix)]
-    use goat2_engine_api::LaunchSpec;
-    #[cfg(unix)]
-    use std::collections::BTreeMap;
-    use std::sync::Arc;
-
-    #[test]
-    fn redact_aside_text_scrubs_opaque_token_exact_value() {
-        let opaque = "opaque_custom_value_99887766";
-        let scrubbed = redact_aside_text(
-            &format!("remote error echoing {opaque} on stderr"),
-            Some(opaque),
-        );
-        assert!(!scrubbed.contains(opaque));
-        assert!(scrubbed.contains("[REDACTED]"));
-    }
-
-    #[tokio::test]
-    async fn probe_reports_missing_bridge_and_missing_cli_cleanly() {
-        let dir = tempfile::tempdir().unwrap();
-        let missing_bin = dir.path().join("no-such-aside-acp");
-        let factory = AcpEngineFactory::new(Arc::new(Aside {
-            binary_path: Some(missing_bin),
-            ..Aside::default()
-        }));
-        let res = check_aside_provider_status(&factory, &ProbeConfig::default()).await;
-        assert!(!res.installed);
-        assert_eq!(res.status, ServerProviderState::Error);
-        assert!(res.message.unwrap_or_default().contains("aside-acp"));
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let fake_bridge = dir.path().join("aside-acp");
-            std::fs::write(&fake_bridge, "#!/bin/sh\nexit 0\n").unwrap();
-            std::fs::set_permissions(&fake_bridge, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let empty_bin_dir = dir.path().join("empty-path");
-            std::fs::create_dir_all(&empty_bin_dir).unwrap();
-            let factory = AcpEngineFactory::new(Arc::new(Aside {
-                binary_path: Some(fake_bridge),
-                ..Aside::default()
-            }));
-            let config = ProbeConfig {
-                launch: Some(LaunchSpec {
-                    binary: None,
-                    args: Vec::new(),
-                    env: BTreeMap::from([
-                        ("PATH".into(), empty_bin_dir.display().to_string()),
-                        ("ASIDE_API_TOKEN".into(), String::new()),
-                    ]),
-                }),
-                ..ProbeConfig::default()
-            };
-            let res = check_aside_provider_status(&factory, &config).await;
-            assert!(!res.installed);
-            assert_eq!(res.status, ServerProviderState::Warning);
-            assert!(
-                res.message
-                    .unwrap_or_default()
-                    .contains("https://aside.com")
-            );
-        }
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn probe_fails_closed_on_unverified_fallback_and_rejected_token_with_redaction() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let dir = tempfile::tempdir().unwrap();
-        let fake_aside_cli = dir.path().join("aside");
-        std::fs::write(&fake_aside_cli, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&fake_aside_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        let write_fake_bridge = |name: &str, meta_json: &str| {
-            let path = dir.path().join(name);
-            let script = format!(
-                r#"#!/bin/sh
-while IFS= read -r line; do
-  id=$(printf '%s\n' "$line" | /usr/bin/awk -F'"id":' '{{split($2,a,/[,}}]/); gsub(/^[[:space:]]+|[[:space:]]+$/,"",a[1]); print a[1]}}')
-  [ -n "$id" ] || continue
-  case "$line" in
-    *'"initialize"'*)
-      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"protocolVersion":1,"agentInfo":{{"name":"aside-acp","version":"0.1.0"}},"agentCapabilities":{{"loadSession":false,"sessionCapabilities":{{"delete":{{}}}}}},"authMethods":[]}}}}\n' "$id"
-      ;;
-    *'"session/new"'*)
-      printf '{{"jsonrpc":"2.0","id":%s,"result":{{"sessionId":"acp_probe_1","modes":{{"currentModeId":"full-access","availableModes":[{{"id":"guard","name":"Guard"}},{{"id":"full-access","name":"Full Access"}}]}},"configOptions":[{{"id":"model","name":"Model","category":"model","type":"select","currentValue":"aside/normal","options":[{{"group":"Aside","name":"Aside","options":[{{"value":"aside/normal","name":"Normal","_meta":{{"subProvider":"Aside","sourceId":"aside"}}}}]}}],"_meta":{meta_json}}}]}}}}\n' "$id"
-      ;;
-    *)
-      printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id"
-      ;;
-  esac
-done
-"#
-            );
-            std::fs::write(&path, script).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            path
-        };
-
-        // 1. Unverified fallback without token must report Warning / Unauthenticated, never Ready.
-        let unverified_bridge = write_fake_bridge(
-            "aside-acp-unverified",
-            r#"{"providerSources":[{"id":"aside","label":"Aside","available":true}],"transport":"cli_fallback","catalogVerified":false}"#,
-        );
-        let factory = AcpEngineFactory::new(Arc::new(Aside {
-            binary_path: Some(unverified_bridge),
-            ..Aside::default()
-        }))
-        .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
-        let config = ProbeConfig {
-            launch: Some(LaunchSpec {
-                binary: None,
-                args: Vec::new(),
-                env: BTreeMap::from([
-                    (
-                        "PATH".into(),
-                        format!("{}:/usr/bin:/bin", dir.path().display()),
-                    ),
-                    ("ASIDE_API_TOKEN".into(), String::new()),
-                ]),
-            }),
-            ..ProbeConfig::default()
-        };
-        let res = check_aside_provider_status(&factory, &config).await;
-        assert!(res.installed, "msg={:?}", res.message);
-        assert_eq!(
-            res.status,
-            ServerProviderState::Warning,
-            "msg={:?}",
-            res.message
-        );
-        assert_eq!(res.auth.status, ServerProviderAuthStatus::Unauthenticated);
-        assert_eq!(
-            res.catalog_freshness,
-            Some(CatalogFreshness::CuratedFallback)
-        );
-
-        // 2. Configured opaque token that fell back to CLI must fail closed and redact the token.
-        let opaque_token = "opaque_test_token_77665544";
-        let rejected_bridge = write_fake_bridge(
-            "aside-acp-rejected",
-            &format!(
-                r#"{{"providerSources":[{{"id":"aside","label":"Aside","available":true}}],"transport":"cli_fallback","catalogVerified":true,"remoteError":"401 Unauthorized for {opaque_token}"}}"#
-            ),
-        );
-        let factory_rejected = AcpEngineFactory::new(Arc::new(Aside {
-            binary_path: Some(rejected_bridge),
-            ..Aside::default()
-        }))
-        .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
-        let config_rejected = ProbeConfig {
-            launch: Some(LaunchSpec {
-                binary: None,
-                args: Vec::new(),
-                env: BTreeMap::from([
-                    (
-                        "PATH".into(),
-                        format!("{}:/usr/bin:/bin", dir.path().display()),
-                    ),
-                    ("ASIDE_API_TOKEN".into(), opaque_token.into()),
-                ]),
-            }),
-            ..ProbeConfig::default()
-        };
-        let res_rejected = check_aside_provider_status(&factory_rejected, &config_rejected).await;
-        assert_eq!(res_rejected.status, ServerProviderState::Warning);
-        assert_eq!(
-            res_rejected.auth.status,
-            ServerProviderAuthStatus::Unauthenticated
-        );
-        let msg = res_rejected.message.unwrap_or_default();
-        assert!(!msg.contains(opaque_token), "opaque token leaked: {msg}");
-        assert!(
-            msg.contains("[REDACTED]"),
-            "expected redaction marker: {msg}"
-        );
-
-        // 3. Missing catalogVerified must also fail closed (never treated as verified).
-        let missing_verified_bridge = write_fake_bridge(
-            "aside-acp-missing-verified",
-            r#"{"providerSources":[{"id":"aside","label":"Aside","available":true}],"transport":"cli_fallback"}"#,
-        );
-        let factory_missing = AcpEngineFactory::new(Arc::new(Aside {
-            binary_path: Some(missing_verified_bridge),
-            ..Aside::default()
-        }))
-        .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
-        let res_missing = check_aside_provider_status(&factory_missing, &config).await;
-        assert_eq!(res_missing.status, ServerProviderState::Warning);
-        assert_eq!(
-            res_missing.auth.status,
-            ServerProviderAuthStatus::Unauthenticated
-        );
-
-        // 4. Empty providerSources must fail closed even when catalogVerified is true.
-        let empty_sources_bridge = write_fake_bridge(
-            "aside-acp-empty-sources",
-            r#"{"providerSources":[],"transport":"remote_control","catalogVerified":true}"#,
-        );
-        let factory_empty = AcpEngineFactory::new(Arc::new(Aside {
-            binary_path: Some(empty_sources_bridge),
-            ..Aside::default()
-        }))
-        .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
-        let res_empty = check_aside_provider_status(&factory_empty, &config_rejected).await;
-        assert_eq!(res_empty.status, ServerProviderState::Warning);
-        assert_eq!(
-            res_empty.auth.status,
-            ServerProviderAuthStatus::Unauthenticated
-        );
-
-        // 5. Verified remote_control catalog reports Ready / Authenticated / Live + provider_sources.
-        let verified_bridge = write_fake_bridge(
-            "aside-acp-verified",
-            r#"{"providerSources":[{"id":"opencodex","label":"Opencodex","available":true}],"transport":"remote_control","catalogVerified":true}"#,
-        );
-        let factory_ok = AcpEngineFactory::new(Arc::new(Aside {
-            binary_path: Some(verified_bridge),
-            ..Aside::default()
-        }))
-        .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
-        let res_ok = check_aside_provider_status(&factory_ok, &config_rejected).await;
-        assert_eq!(res_ok.status, ServerProviderState::Ready);
-        assert_eq!(res_ok.auth.status, ServerProviderAuthStatus::Authenticated);
-        assert_eq!(res_ok.catalog_freshness, Some(CatalogFreshness::Live));
-        assert_eq!(res_ok.provider_sources.as_ref().map(Vec::len), Some(1));
-    }
-
-    /// The permission control of the composer sets Aside's mode, so the model picker must not offer it again.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn the_model_picker_offers_no_session_mode_and_runtime_modes_still_map() {
-        use crate::flavor::{AcpFlavor, ModeContext, ModeWrite};
-        use std::os::unix::fs::PermissionsExt;
-
-        let mode_option = serde_json::json!({
-            "id": "mode", "name": "Permissions", "category": "mode", "type": "select",
-            "currentValue": "full-access",
-            "options": [{"value": "guard", "name": "Guard"}, {"value": "full-access", "name": "Full Access"}]
-        });
-        let real_options = serde_json::json!([
-            {
-                "id": "model", "name": "Model", "category": "model", "type": "select",
-                "currentValue": "aside/normal",
-                "options": [
-                    {"value": "aside/normal", "name": "Normal"},
-                    {"value": "aside/instant", "name": "Instant"}
-                ],
-                "_meta": {
-                    "providerSources": [
-                        {"id": "opencodex", "label": "Opencodex", "available": true},
-                        {"id": "aside", "label": "Aside Pro", "available": true}
-                    ],
-                    "transport": "cli_fallback", "catalogVerified": true,
-                    "usage": {"addOnCredits": 5}
-                }
-            },
-            {
-                "id": "thought_level", "name": "Thinking", "category": "thought_level", "type": "select",
-                "currentValue": "high",
-                "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]
-            },
-            {
-                "id": "serviceTier", "name": "Speed", "category": "speed", "type": "select",
-                "currentValue": "standard",
-                "options": [{"value": "standard", "name": "Standard"}, {"value": "fast", "name": "Fast"}]
-            }
-        ]);
-        // With the option (id "mode") and without it (the probe then builds one from "modes").
-        for with_mode_option in [true, false] {
-            let mut options = real_options.as_array().unwrap().clone();
-            if with_mode_option {
-                options.push(mode_option.clone());
-            }
-            let session = serde_json::json!({
-                "sessionId": "acp_probe_1",
-                "modes": {
-                    "currentModeId": "full-access",
-                    "availableModes": [
-                        {"id": "guard", "name": "Guard"}, {"id": "full-access", "name": "Full Access"}
-                    ]
-                },
-                "configOptions": options
-            });
-            let dir = tempfile::tempdir().unwrap();
-            std::fs::write(dir.path().join("session.json"), session.to_string()).unwrap();
-            for (name, body) in [
-                ("aside", "exit 0".to_owned()),
-                (
-                    "aside-acp",
-                    format!(
-                        r#"while IFS= read -r line; do
-  id=$(printf '%s\n' "$line" | awk -F'"id":' '{{split($2,a,/[,}}]/); print a[1]}}')
-  [ -n "$id" ] || continue
-  case "$line" in
-    *'"initialize"'*) result='{{"protocolVersion":1,"agentCapabilities":{{}},"authMethods":[]}}' ;;
-    *'"session/new"'*) result=$(cat "{}/session.json") ;;
-    *) result='{{}}' ;;
-  esac
-  printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" "$result"
-done"#,
-                        dir.path().display()
-                    ),
-                ),
-            ] {
-                let path = dir.path().join(name);
-                std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
-            let factory = AcpEngineFactory::new(Arc::new(Aside {
-                binary_path: Some(dir.path().join("aside-acp")),
-                ..Aside::default()
-            }))
-            .with_advertisement_graces(std::time::Duration::ZERO, std::time::Duration::ZERO);
-            let config = ProbeConfig {
-                launch: Some(LaunchSpec {
-                    binary: None,
-                    args: Vec::new(),
-                    env: BTreeMap::from([
-                        (
-                            "PATH".into(),
-                            format!("{}:/usr/bin:/bin", dir.path().display()),
-                        ),
-                        ("ASIDE_API_TOKEN".into(), String::new()),
-                    ]),
-                }),
-                ..ProbeConfig::default()
-            };
-            let result = check_aside_provider_status(&factory, &config).await;
-            assert_eq!(
-                result.status,
-                ServerProviderState::Ready,
-                "{:?}",
-                result.message
-            );
-            assert_eq!(result.models.len(), 2);
-            for model in &result.models {
-                let descriptors = model
-                    .capabilities
-                    .as_ref()
-                    .and_then(|c| c.option_descriptors.as_ref())
-                    .unwrap();
-                let mut ids: Vec<&str> = descriptors.iter().map(descriptor_id).collect();
-                ids.retain(|id| *id != "thought_level");
-                assert_eq!(
-                    ids,
-                    ["serviceTier"],
-                    "{}: with option {with_mode_option}",
-                    model.slug
-                );
-            }
-            // Credits belong to the Aside account, whichever source is listed first.
-            assert_eq!(
-                result.auth.label.as_deref(),
-                Some("Aside Pro · 5 add-on credits")
-            );
-        }
-
-        let flavor = Aside::default();
-        let options = [mode_option];
-        for (runtime, wire, current) in [
-            (RuntimeMode::FullAccess, "full-access", "guard"),
-            (RuntimeMode::ApprovalRequired, "guard", "full-access"),
-        ] {
-            let modes = ModeState {
-                current_mode_id: current.into(),
-                ..ModeState::default()
-            };
-            let context = ModeContext {
-                modes: Some(&modes),
-                config_options: &options,
-                first_write: true,
-                before_full_access: None,
-            };
-            let ModeWrite::Config(write) = flavor.mode_write(runtime, &context) else {
-                panic!("expected a mode write");
-            };
-            assert_eq!(
-                (write.config_id.as_str(), &write.value),
-                ("mode", &serde_json::json!(wire))
-            );
-        }
-    }
-}
+#[path = "probe_aside_tests.rs"]
+mod tests;

@@ -1129,6 +1129,36 @@ mod unix_socket_bridge_tests {
         }
     }
 
+    #[tokio::test]
+    async fn the_bridge_checks_its_peer_only_in_a_free_place() {
+        use crate::peer_check::PeerChecks;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("bridge.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&path).expect("bind");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        let (stream, _peer) = tokio::net::UnixStream::pair().expect("pair");
+
+        type Bridge = UnixSocketMacPasskeyBridge;
+        let free = PeerChecks::new(1, Duration::from_secs(10));
+        assert!(Bridge::verify_peer(&free, &stream).await.is_ok());
+        let socket = Bridge::verify_socket_security_async(&free, path.clone()).await;
+        assert!(socket.is_ok());
+
+        // Every place is taken by a stalled check: the peer stays unverified, and the call ends.
+        let taken = PeerChecks::new(0, Duration::from_millis(20));
+        let refused = [
+            Bridge::verify_peer(&taken, &stream).await,
+            Bridge::verify_socket_security_async(&taken, path).await,
+        ];
+        for result in refused {
+            assert!(matches!(
+                result,
+                Err(PasskeyError::BridgeUnavailable { .. })
+            ));
+        }
+    }
+
     #[test]
     fn verify_peer_uid_fails_closed_on_mismatched_owner() {
         assert!(verify_peer_uid(501, 501).is_ok());

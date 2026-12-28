@@ -315,6 +315,31 @@ describe("AsideDetailsFields", () => {
     );
   });
 
+  it("shares the active thread only when the host says so, and turns it on and off", async () => {
+    const call = vi.fn().mockResolvedValue(undefined);
+    const details = (entry: ServerProviderEntry, open: boolean) => (
+      <ProvidersProvider port={makePort(call)}>
+        <ProviderDetailsSection e={entry} open={open} onToggle={() => {}} />
+      </ProvidersProvider>
+    );
+    const { container, render } = mount(details(asideEntry(), true));
+    const toggle = () => rowByLabel(container, "Share active GOAT thread").querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    await act(async () => toggle().click());
+    expect(call).toHaveBeenLastCalledWith("goat2.setProviderInstance", expect.objectContaining({ instanceId: "aside", config: { shareActiveThreadMcp: "true" } }));
+
+    render(details(asideEntry({ config: ["shareActiveThreadMcp"], shareActiveThreadMcp: true }), true));
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    await act(async () => toggle().click());
+    expect(call).toHaveBeenLastCalledWith("goat2.setProviderInstance", expect.objectContaining({ instanceId: "aside", config: { shareActiveThreadMcp: null } }));
+
+    // The closed row names it only while it is on.
+    render(details(asideEntry({ shareActiveThreadMcp: true }), false));
+    expect(container.textContent).toContain("Share active GOAT thread");
+    render(details(asideEntry(), false));
+    expect(container.textContent).not.toContain("Share active GOAT thread");
+  });
+
   it("resets drafts and validation errors when switching instanceId directly", () => {
     const patch = vi.fn().mockResolvedValue(true);
     const field = (label: string, value: string, set: (v: string) => void, placeholder: string, secret = false) => (
@@ -324,6 +349,7 @@ describe("AsideDetailsFields", () => {
       <AsideDetailsFields
         instanceId="aside"
         config={[]}
+        sharesActiveThread={false}
         busy={false}
         patch={patch}
         field={field}
@@ -343,6 +369,7 @@ describe("AsideDetailsFields", () => {
       <AsideDetailsFields
         instanceId="aside-2"
         config={[]}
+        sharesActiveThread={false}
         busy={false}
         patch={patch}
         field={field}

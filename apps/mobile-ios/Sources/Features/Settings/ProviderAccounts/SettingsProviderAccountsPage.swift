@@ -193,7 +193,7 @@ struct SettingsProviderAccountsPage: View {
                     if provider.modelRoute != "opencodex" {
                         SettingsProviderReadOnlyStatusRow(environment: environment, provider: provider, client: client, onChange: { await model.load() })
                     }
-                } else if provider.modelRoute != "opencodex" && SettingsProviderAccountInclusion.signsInHere(driver: provider.driver, installed: provider.installed, canAuthenticate: provider.canAuthenticate) {
+                } else if provider.modelRoute != "opencodex" && SettingsProviderAccountInclusion.showsAuthDetails(driver: provider.driver, installed: provider.installed, canAuthenticate: provider.canAuthenticate) {
                     SettingsProviderAccountAuthView(
                         environment: environment, provider: provider, client: client,
                         startsSignIn: created == account,

@@ -29,13 +29,6 @@ gnome-terminal,gnome-terminal-server,org.gnome.terminal,konsole,org.kde.konsole,
 alacritty,kitty,wezterm,org.wezfurlong.wezterm,xfce4-terminal,terminator,tilix,foot,\
 urxvt,rxvt,lxterminal,mate-terminal,qterminal,gnome-control-center,systemsettings5,systemsettings6";
 
-/// Comma-separated lowercase admin/config/recording/clipboard/script/kill tools blocked for remote
-/// callers in addition to [crate::cua::manifest::EXCLUDED_TOOLS].
-const REMOTE_BLOCKED_TOOLS_CSV: &str = "\
-run_command,shell,terminal,sudo,install_driver,uninstall_driver,update_driver,set_config,\
-kill_app,clipboard_read,clipboard_write,run_script,start_recording,stop_recording,\
-set_permissions,grant_permissions,execute_shell,bash,sh,zsh,powershell,pwsh,cmd";
-
 fn is_blocked_name(name: &str) -> bool {
     let check = |tok: &str| REMOTE_BLOCKED_APPS_CSV.split(',').any(|e| e == tok);
     check(name)
@@ -62,16 +55,19 @@ pub fn is_remote_blocked_app(app: &str) -> bool {
         || matches_remote_blocked_token(&app_key(app))
 }
 
-/// True if `tool_name` is excluded or an admin/config/recording/clipboard/script/kill tool.
+/// True unless a remote caller may name `tool_name`: a driver tool the host sends, or a method of the app API. So
+/// admin, recording, clipboard and shell tools are blocked, and so is any name the host does not know.
 pub fn is_remote_blocked_tool(tool_name: &str) -> bool {
     let normalized = tool_name.trim().to_ascii_lowercase();
+    let listed = |tools: &[&str]| tools.contains(&normalized.as_str());
     !normalized.is_empty()
         && (crate::cua::manifest::EXCLUDED_TOOLS
             .iter()
-            .any(|(excluded, _)| excluded.eq_ignore_ascii_case(&normalized))
-            || REMOTE_BLOCKED_TOOLS_CSV
-                .split(',')
-                .any(|entry| entry == normalized))
+            .any(|(excluded, _)| *excluded == normalized)
+            || !(listed(crate::cua::manifest::ALLOWED_TOOLS)
+                || AppMethod::ALL
+                    .iter()
+                    .any(|method| method.wire_name() == normalized)))
 }
 
 /// Explicit per-`(thread, app)` approval gate for remote callers (`require_explicit` defaults

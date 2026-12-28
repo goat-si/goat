@@ -16,16 +16,27 @@ export interface ResolveFollowUpModeOptions {
   readonly running?: boolean | undefined;
   /** True when the user triggered the one-shot opposite-action modifier (Mod+Enter / Mod+Shift+Enter / Mod+Click). */
   readonly alternateModifier?: boolean | undefined;
+  /**
+   * Whether steering into the active turn is supported/allowed (e.g. from provider capabilities
+   * or runtime turn state). When `false`, or when `card.canPromoteToSteer === false`, a running
+   * turn queues as `"followup"` instead of sending `"steer"`.
+   */
+  readonly canPromoteToSteer?: boolean | undefined;
 }
 
 export function followUpModeOf(
-  card: Pick<ThreadCard, "followUpMode"> | null | undefined,
+  card: (Pick<ThreadCard, "followUpMode"> & Partial<Pick<ThreadCard, "canPromoteToSteer">>) | null | undefined,
   options?: ResolveFollowUpModeOptions,
 ): InputModeKnown {
   const mode = card?.followUpMode;
   if (mode === "collect") return "collect";
 
   if (options?.running) {
+    // Host's live card.canPromoteToSteer wins over static provider capability fallback
+    // (e.g. Antigravity 1.5+ enables steering in live sessions while factory capabilities report false).
+    if ((card?.canPromoteToSteer ?? options.canPromoteToSteer) === false) {
+      return "followup";
+    }
     const baseAction: FollowUpBehaviorSetting =
       options.followUpBehavior ?? (mode === "steer" ? "steer" : "queue");
     const effectiveAction: FollowUpBehaviorSetting = options.alternateModifier

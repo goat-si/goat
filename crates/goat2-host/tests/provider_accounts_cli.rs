@@ -785,18 +785,25 @@ async fn a_secret_is_typed_at_a_terminal_and_never_shown() {
         [format!("apiKey={TYPED_KEY}")]
     );
 
-    // Nobody can type: the sign-in is not left open, and a thread's shell is never asked for a secret.
+    // Nobody can type outside a thread: the sign-in is cancelled. Inside an agent thread shell,
+    // the flow is preserved and handed off non-destructively with exit code 2 (`needs_person`).
     let (code, why) = here.refused(&["provider", "login", "codex-2"]).await;
     assert_eq!(code, "interactive_terminal_required", "{why}");
     assert_eq!(*here.accounts.cancelled.lock().unwrap(), ["codex-2"]);
     let mut in_a_thread = here.command(&["provider", "login", "codex-2"]);
     in_a_thread.env("GOAT_THREAD_ID", "thr_test");
     let run = Terminal::open(in_a_thread).ends().await;
-    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert_eq!(run.code, 2, "stdout={} stderr={}", run.stdout, run.stderr);
     assert!(
-        run.stderr.contains("interactive_terminal_required"),
-        "{}",
+        run.stdout.contains("Sign-in needs a person for") && run.stdout.contains("--resume"),
+        "stdout={} stderr={}",
+        run.stdout,
         run.stderr
+    );
+    assert_eq!(
+        *here.accounts.cancelled.lock().unwrap(),
+        ["codex-2"],
+        "thread handoff must not cancel the active sign-in flow"
     );
     here.running.shutdown().await;
 }
