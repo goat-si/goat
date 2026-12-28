@@ -154,7 +154,13 @@ fn hidden(entry: &Value) -> bool {
         Some(Value::String(text)) => is_true(text),
         _ => false,
     };
+    let explicit_false = |value: Option<&Value>| match value {
+        Some(Value::Bool(set)) => !*set,
+        Some(Value::String(text)) => is_false(text),
+        _ => false,
+    };
     set(entry.get("disabled"))
+        || explicit_false(entry.get("enabled"))
         || set(entry.get("siteSpecific"))
         || set(entry.get("hidden"))
         || set(entry.get("internal"))
@@ -162,11 +168,20 @@ fn hidden(entry: &Value) -> bool {
         || set(entry.pointer("/metadata/hidden"))
         || set(entry.pointer("/metadata/disabled"))
         || set(entry.pointer("/metadata/siteSpecific"))
-        || entry.get("name").and_then(Value::as_str).map(str::trim) == Some(WRAPPER_SKILL)
+        || entry
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| name.trim().eq_ignore_ascii_case(WRAPPER_SKILL))
 }
 
 fn is_true(text: &str) -> bool {
     ["true", "yes", "on"]
+        .iter()
+        .any(|word| text.trim().eq_ignore_ascii_case(word))
+}
+
+fn is_false(text: &str) -> bool {
+    ["false", "no", "off"]
         .iter()
         .any(|word| text.trim().eq_ignore_ascii_case(word))
 }
@@ -209,13 +224,14 @@ fn confined_dir(home: &std::path::Path, below: &[&str]) -> Option<std::path::Pat
 }
 
 /// The headers of the account's built-in skills. Only these files are opened, through no symbolic link,
-/// and never a pipe or a device.
+/// and never a pipe or a device. Skipped when targeting a remote host or using an API token (which
+/// binds its own remote/account scope).
 fn builtin_headers(config: &AsideAcpConfig) -> Vec<Value> {
     let Some((home, account)) = config
         .aside_home
         .as_deref()
-        .filter(|_| config.on_this_machine())
-        .and_then(|home| Some((home, account_folder(home, config.account.as_deref())?)))
+        .filter(|_| config.on_this_machine() && config.active_token().is_none())
+        .and_then(|home| Some((home, account_folder(home, config.account_selector())?)))
     else {
         return Vec::new();
     };
@@ -287,19 +303,23 @@ fn header(text: &str) -> Option<Map<String, Value>> {
             continue;
         }
         close(&mut fields, open.take());
-        let Some((key, value)) = line.split_once(':') else {
+        let Some((raw_key, value)) = line.split_once(':') else {
             continue;
         };
+        let key = raw_key.trim().trim_matches(['"', '\'']);
         let value = value.trim();
-        if key.trim() == "metadata" {
-            let inline = value.trim_start_matches('{').trim_end_matches('}');
+        if key == "metadata" {
+            let without_comment = value.split_once(" #").map_or(value, |(v, _)| v).trim();
+            let inline = without_comment
+                .trim_start_matches('{')
+                .trim_end_matches('}');
             for pair in inline.split(',') {
                 meta_flags.record(pair);
             }
         }
         let block = value.starts_with(['>', '|']);
         let first = (!block && !value.is_empty()).then(|| value.to_owned());
-        open = Some((key.trim().to_owned(), first.into_iter().collect()));
+        open = Some((key.to_owned(), first.into_iter().collect()));
     }
     close(&mut fields, open);
     fields.insert(
@@ -327,7 +347,9 @@ impl MetadataFlags {
         let Some((key, value)) = field.split_once(':') else {
             return;
         };
-        if !is_true(&scalar(value)) {
+        let cleaned = scalar(value);
+        let cleaned = cleaned.trim().trim_end_matches('}').trim();
+        if !is_true(cleaned) {
             return;
         }
         match key.trim().trim_matches(['"', '\'']) {

@@ -686,6 +686,64 @@ fn aside_defaults_account_to_zero_when_omitted_and_honors_configured_aside_accou
         .to_string(),
     );
     assert_eq!(m.names("aside"), ["zero-skill"]);
+
+    // Secondary Aside instance does not hijack the default "aside" instance's account.
+    m.write(
+        "data/provider-instances.json",
+        &serde_json::json!([
+            { "instanceId": "aside", "driver": "aside", "enabled": true, "config": {} },
+            { "instanceId": "aside-work", "driver": "aside", "enabled": true, "config": { "asideAccount": "u2" } }
+        ])
+        .to_string(),
+    );
+    assert_eq!(m.names("aside"), ["zero-skill"]);
+
+    // When apiToken is configured on the Aside instance, asideAccount is ignored (matching aside-acp).
+    m.write(
+        "data/provider-instances.json",
+        &serde_json::json!([{
+            "instanceId": "aside",
+            "driver": "aside",
+            "enabled": true,
+            "config": { "asideAccount": "u2" },
+            "secretConfig": ["apiToken"]
+        }])
+        .to_string(),
+    );
+    assert_eq!(m.names("aside"), ["zero-skill"]);
+
+    // Non-string asideAccount and malformed provider-instances.json fail closed.
+    m.write(
+        "data/provider-instances.json",
+        &serde_json::json!([{
+            "instanceId": "aside",
+            "driver": "aside",
+            "enabled": true,
+            "config": { "asideAccount": 2 }
+        }])
+        .to_string(),
+    );
+    assert!(m.names("aside").is_empty());
+
+    m.write("data/provider-instances.json", "{ not valid json");
+    assert!(m.names("aside").is_empty());
+
+    // Intra-aside_home symlink crossing account boundaries (u/3 -> u/2) is rejected.
+    #[cfg(unix)]
+    {
+        m.write(
+            "data/provider-instances.json",
+            &serde_json::json!([{
+                "instanceId": "aside",
+                "driver": "aside",
+                "enabled": true,
+                "config": { "asideAccount": "u3" }
+            }])
+            .to_string(),
+        );
+        std::os::unix::fs::symlink(m.path("home/.aside/u/2"), m.path("home/.aside/u/3")).unwrap();
+        assert!(m.names("aside").is_empty());
+    }
 }
 
 #[test]

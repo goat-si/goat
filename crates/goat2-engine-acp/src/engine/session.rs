@@ -48,7 +48,7 @@ impl AcpSession {
     pub(super) async fn native_skill_snapshot(
         &self,
     ) -> Result<Option<Arc<goat2_engine_api::NativeSkillSnapshot>>, EngineError> {
-        const ASIDE_NATIVE_SKILL_WAIT: Duration = Duration::from_secs(2);
+        const ASIDE_NATIVE_SKILL_WAIT: Duration = Duration::from_secs(4);
         if self.shared.flavor.engine_driver() != goat2_contracts::EngineDriver::Aside
             || self.shared.strict_mcp_only_tools.is_some()
         {
@@ -91,21 +91,30 @@ impl AcpSession {
         };
         let advertised = crate::probe::registry::normalize_registry_commands(&commands);
         let mut seen = HashSet::new();
-        let skills = advertised
-            .skills
-            .into_iter()
-            .filter(|skill| {
-                !skill
-                    .name
-                    .starts_with(goat2_contracts::GOAT_SKILL_NAME_PREFIX)
-                    && seen.insert(skill.name.clone())
-            })
-            .map(|skill| goat2_engine_api::NativeSkill {
-                name: skill.name,
-                path: PathBuf::from(skill.path),
-                user_invocation_only: false,
-            })
-            .collect();
+        let mut skills = Vec::new();
+        for skill in advertised.skills {
+            let lower = skill.name.to_ascii_lowercase();
+            if lower.starts_with(goat2_contracts::GOAT_SKILL_NAME_PREFIX) {
+                continue;
+            }
+            let path = PathBuf::from(skill.path);
+            if seen.insert(skill.name.clone()) {
+                skills.push(goat2_engine_api::NativeSkill {
+                    name: skill.name,
+                    path: path.clone(),
+                    user_invocation_only: false,
+                });
+            }
+            // Emit the ASCII-lowercased spelling too so mixed-case Aside skill names match
+            // lowercase `$name` mentions in the host's exact-string exclusion check.
+            if seen.insert(lower.clone()) {
+                skills.push(goat2_engine_api::NativeSkill {
+                    name: lower,
+                    path,
+                    user_invocation_only: false,
+                });
+            }
+        }
         Ok(Some(Arc::new(goat2_engine_api::NativeSkillSnapshot(
             skills,
         ))))

@@ -122,7 +122,7 @@ pub(crate) struct Places {
     pub(crate) home: PathBuf,
     moved: BTreeMap<&'static str, PathBuf>,
     /// Configured Aside account selector (e.g. `ASIDE_ACCOUNT` or `asideAccount` setting).
-    aside_account: Option<String>,
+    aside_account: aside::ConfiguredAccount,
     /// The operating system whose machine-wide folders count, None to leave them out.
     system: Option<&'static str>,
 }
@@ -136,10 +136,13 @@ impl Places {
         }
         let read = |name: &str| std::env::var_os(name).map(PathBuf::from);
         let mut places = Self::with(home, read, Some(std::env::consts::OS));
-        places.aside_account = std::env::var("ASIDE_ACCOUNT")
+        if let Some(account) = std::env::var("ASIDE_ACCOUNT")
             .ok()
             .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty());
+            .filter(|value| !value.is_empty())
+        {
+            places.aside_account = aside::ConfiguredAccount::Selected(account);
+        }
         places
     }
 
@@ -160,19 +163,17 @@ impl Places {
         Self {
             home: home.to_path_buf(),
             moved: moved.collect(),
-            aside_account: None,
+            aside_account: aside::ConfiguredAccount::Unset,
             system,
         }
     }
 
-    pub(super) fn set_aside_account(&mut self, account: Option<String>) {
-        self.aside_account = account
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty());
+    pub(super) fn set_aside_account(&mut self, account: aside::ConfiguredAccount) {
+        self.aside_account = account;
     }
 
-    pub(super) fn aside_account(&self) -> Option<&str> {
-        self.aside_account.as_deref()
+    pub(super) fn aside_account(&self) -> &aside::ConfiguredAccount {
+        &self.aside_account
     }
 
     fn moved(&self, name: &str) -> Option<PathBuf> {

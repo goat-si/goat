@@ -248,6 +248,14 @@ async fn cli_skills_merge_with_visible_disk_builtins_and_never_resurrect_disable
         "disabled-disk",
         "---\nname: disabled-disk\ndisabled: true\n---\n",
     );
+    fixture.builtin_skill(
+        "inline-comment-hidden",
+        "---\nname: inline-comment-hidden\nmetadata: { hidden: true } # trailing comment\n---\n",
+    );
+    fixture.builtin_skill(
+        "quoted-disabled",
+        "---\nname: quoted-disabled\n\"disabled\": true\n---\n",
+    );
     // Symlink escapes inside builtin/ must be ignored.
     let outside = fixture.dir.path().join("outside-merge");
     write(&outside.join("SKILL.md"), "---\nname: escaped\n---\n");
@@ -284,6 +292,18 @@ async fn cli_skills_merge_with_visible_disk_builtins_and_never_resurrect_disable
     let remote = commands(&mut client).await;
     assert_eq!(
         names(&remote),
+        ["proactive", "$deep-research", "$custom-user"]
+    );
+    client.shutdown().await;
+
+    // Remote Control API token mode must not merge local machine builtins either.
+    fixture.config.host = None;
+    fixture.config.api_token = Some("aside_test_token_12345".to_owned());
+    let mut client = TestClient::start(fixture.config.clone());
+    new_session(&mut client).await;
+    let token_mode = commands(&mut client).await;
+    assert_eq!(
+        names(&token_mode),
         ["proactive", "$deep-research", "$custom-user"]
     );
     client.shutdown().await;
