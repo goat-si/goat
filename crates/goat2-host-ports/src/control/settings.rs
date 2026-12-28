@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
 
 use goat2_contracts::{
-    AgentToolListing, ClientFrame, CursorNameLabel, GoatBotAlertsKnown, HostSettings,
-    MAX_AUTOMATIC_GIT_FETCH_INTERVAL_MS, McpSecretInput, McpSecretSource, McpServerConfig,
-    McpServerInput, MemoryEpisodicRetention, ModelSelection, SnoozePresetInput,
+    AgentToolListing, ClientFrame, ControlAccess, CursorNameLabel, GoatBotAlertsKnown,
+    HostSettings, MAX_AUTOMATIC_GIT_FETCH_INTERVAL_MS, McpSecretInput, McpSecretSource,
+    McpServerConfig, McpServerInput, MemoryEpisodicRetention, ModelSelection, SnoozePresetInput,
     StorageCleanupSettingsPatch, THREAD_TITLE_INSTRUCTIONS_MAX_UTF16, WorktreeCleanupPatch,
     is_ecmascript_whitespace, is_reserved_mcp_server_name, limits::MAX_SNOOZE_PRESETS,
     validate_mcp_server_name,
@@ -131,168 +131,16 @@ pub fn validate_update_settings_extras(
 pub const MAX_READ_KEYS: usize = 64;
 pub const MAX_SETTING_FILE_BYTES: u64 = 1024 * 1024;
 
-pub const AGENT_WRITABLE_KEYS: [&str; 21] = [
-    "computerUseEnabled",
-    "promptSuggestions",
-    "newWorktreesStartFromOrigin",
-    "textGenerationModelSelection",
-    "sourceControlWritingStyle",
-    "sourceControlCustomInstructions",
-    "followChangeRequestTemplates",
-    "threadTitleInstructions",
-    "disabledGlobalSkills",
-    "disabledBuiltInSkills",
-    "agentToolListing",
-    "mcpLazyStartServers",
-    "mcpEagerServers",
-    "storageCleanup",
-    "worktreeCleanup",
-    "snoozePresets",
-    "snoozeLimitedThreads",
-    "autoResumeLimitedThreads",
-    "automaticGitFetchInterval",
-    "sidebarAutoSettleOnMerge",
-    "sidebarAutoSettleKeepPullRequests",
-];
+/// Every setting somebody may write, in the order `environment.settings_read` lists them.
+pub fn known_setting_keys() -> impl Iterator<Item = &'static str> {
+    goat2_contracts::setting_controls().map(|control| control.id)
+}
 
-pub const PERSON_ONLY_KEYS: [&str; 56] = [
-    "driverDefaultAccounts",
-    "providerAccountOrder",
-    "pausedAccounts",
-    "automaticAccountSwitching",
-    "excludeApiKeysFromAutoSwitch",
-    "codexAllowExtraCredits",
-    "runningSessionSwitchPolicy",
-    "claudeOAuthUsageChecks",
-    "defaultExecutionMachine",
-    "pullRequestWatchPolicy",
-    "githubAccountChoices",
-    "mcpServers",
-    "goatBotAlerts",
-    "notifications",
-    "proactiveBot",
-    "allowedModelProviders",
-    "keepAwakeWhileAgentsWork",
-    "artifactStorageLimitGiB",
-    "projectServerIdleMinutes",
-    "projectServerMaxPerProject",
-    "projectServerMaxGlobal",
-    "projectServerMemoryCapMiB",
-    "keepAwakeDisplay",
-    "hubStandbyReplication",
-    "hubStandbyMachines",
-    "lanConnections",
-    "directMode",
-    "publicWebhookBaseUrl",
-    "automaticRuntimeUpdates",
-    "automaticServerUpdates",
-    "automaticUpdateWindow",
-    "enableAgentThemeWrites",
-    "cuaStrictInputGuards",
-    "enableComputerScreenCapture",
-    "finalConfirm",
-    "vaultFenceEnabled",
-    "enableAgentBrowserAccess",
-    "blockedBrowserHosts",
-    "browserCaptureRedaction",
-    "showAgentCursor",
-    "cursorNameLabel",
-    "cursorWindowBorder",
-    "memoryEnabled",
-    "memorySyncEnabled",
-    "memoryEpisodicRetention",
-    "memoryDreamEnabled",
-    "memoryDreamRequireL1Approval",
-    "memoryDreamModel",
-    "memoryDreamAuthorizedProviders",
-    "memorySemanticEnabled",
-    "tailscaleProxyRouting",
-    "cliProxyEnabled",
-    "cliProxyEndpoint",
-    "providerOrder",
-    "modelFavorites",
-    "remoteLiveAccess",
-];
-
-pub const ALL_KNOWN_KEYS: [&str; 77] = [
-    "driverDefaultAccounts",
-    "providerAccountOrder",
-    "pausedAccounts",
-    "automaticAccountSwitching",
-    "excludeApiKeysFromAutoSwitch",
-    "codexAllowExtraCredits",
-    "runningSessionSwitchPolicy",
-    "claudeOAuthUsageChecks",
-    "defaultExecutionMachine",
-    "pullRequestWatchPolicy",
-    "githubAccountChoices",
-    "computerUseEnabled",
-    "cuaStrictInputGuards",
-    "enableComputerScreenCapture",
-    "finalConfirm",
-    "vaultFenceEnabled",
-    "promptSuggestions",
-    "enableAgentBrowserAccess",
-    "blockedBrowserHosts",
-    "browserCaptureRedaction",
-    "newWorktreesStartFromOrigin",
-    "textGenerationModelSelection",
-    "sourceControlWritingStyle",
-    "sourceControlCustomInstructions",
-    "followChangeRequestTemplates",
-    "threadTitleInstructions",
-    "disabledGlobalSkills",
-    "disabledBuiltInSkills",
-    "agentToolListing",
-    "mcpLazyStartServers",
-    "mcpEagerServers",
-    "storageCleanup",
-    "worktreeCleanup",
-    "snoozePresets",
-    "snoozeLimitedThreads",
-    "autoResumeLimitedThreads",
-    "automaticGitFetchInterval",
-    "sidebarAutoSettleOnMerge",
-    "sidebarAutoSettleKeepPullRequests",
-    "mcpServers",
-    "goatBotAlerts",
-    "keepAwakeWhileAgentsWork",
-    "artifactStorageLimitGiB",
-    "projectServerIdleMinutes",
-    "projectServerMaxPerProject",
-    "projectServerMaxGlobal",
-    "projectServerMemoryCapMiB",
-    "keepAwakeDisplay",
-    "hubStandbyReplication",
-    "hubStandbyMachines",
-    "lanConnections",
-    "directMode",
-    "publicWebhookBaseUrl",
-    "automaticRuntimeUpdates",
-    "automaticServerUpdates",
-    "automaticUpdateWindow",
-    "enableAgentThemeWrites",
-    "showAgentCursor",
-    "cursorNameLabel",
-    "cursorWindowBorder",
-    "memoryEnabled",
-    "memorySyncEnabled",
-    "memoryEpisodicRetention",
-    "memoryDreamEnabled",
-    "memoryDreamRequireL1Approval",
-    "memoryDreamModel",
-    "memoryDreamAuthorizedProviders",
-    "memorySemanticEnabled",
-    "tailscaleProxyRouting",
-    "cliProxyEnabled",
-    "cliProxyEndpoint",
-    "providerOrder",
-    "modelFavorites",
-    "remoteLiveAccess",
-    "notifications",
-    "proactiveBot",
-    "allowedModelProviders",
-];
+fn setting_access(key: &str) -> Option<ControlAccess> {
+    goat2_contracts::control(key)
+        .filter(|control| control.is_setting())
+        .map(|control| control.access)
+}
 
 /// Metadata describing one `HostSettings` field for CLI discovery and documentation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -776,16 +624,16 @@ pub fn all_setting_descriptors() -> &'static [SettingDescriptor] {
 
 /// Returns `true` if `key` is a known `HostSettings` field name (camelCase).
 pub fn is_known_key(key: &str) -> bool {
-    AGENT_WRITABLE_KEYS.contains(&key) || PERSON_ONLY_KEYS.contains(&key)
+    is_agent_writable(key) || is_person_only(key)
 }
 
 /// Returns `true` if `key` is in the agent-writable allowlist.
 pub fn is_agent_writable(key: &str) -> bool {
-    AGENT_WRITABLE_KEYS.contains(&key)
+    setting_access(key) == Some(ControlAccess::Agent)
 }
 
 pub fn is_person_only(key: &str) -> bool {
-    PERSON_ONLY_KEYS.contains(&key)
+    setting_access(key) == Some(ControlAccess::Person)
 }
 
 pub fn person_only_reason(key: &str) -> &'static str {
@@ -2687,11 +2535,57 @@ pub fn agent_setting_value(settings: &HostSettings, key: &str) -> Option<Value> 
         "snoozePresets" => Some(json!(settings.snooze_presets)),
         "snoozeLimitedThreads" => Some(json!(settings.snooze_limited_threads)),
         "autoResumeLimitedThreads" => Some(json!(settings.auto_resume_limited_threads)),
+        "automaticGitFetchInterval" => Some(json!(settings.automatic_git_fetch_interval)),
         "sidebarAutoSettleOnMerge" => Some(json!(settings.sidebar_auto_settle_on_merge)),
         "sidebarAutoSettleKeepPullRequests" => {
             Some(json!(settings.sidebar_auto_settle_keep_pull_requests))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod registry_tests {
+    use super::*;
+    use crate::mcp::control_extended::SETTINGS_SCHEMA;
+
+    /// The two text tables say the same about every setting as the control registry.
+    #[test]
+    fn descriptions_agree_with_the_control_registry() {
+        let keys: Vec<&str> = known_setting_keys().collect();
+        assert_eq!(keys.len(), ALL_SETTING_DESCRIPTORS.len());
+        assert_eq!(keys.len(), SETTINGS_SCHEMA.len());
+        for descriptor in &ALL_SETTING_DESCRIPTORS {
+            assert!(keys.contains(&descriptor.key), "{}", descriptor.key);
+            assert_eq!(descriptor.agent_writable, is_agent_writable(descriptor.key));
+        }
+        for spec in &SETTINGS_SCHEMA {
+            assert!(keys.contains(&spec.key), "{}", spec.key);
+            assert_eq!(spec.writable_by == "agent", is_agent_writable(spec.key));
+        }
+        assert!(!is_known_key("pullRequestWatchPolicySupported"));
+        assert!(!is_known_key("delete_thread"));
+    }
+
+    /// A setting agents may write shows its value: a missing arm would read as null.
+    #[test]
+    fn every_agent_setting_can_be_read() {
+        let settings = HostSettings::default();
+        for key in known_setting_keys().filter(|key| is_agent_writable(key)) {
+            assert!(agent_setting_value(&settings, key).is_some(), "{key}");
+        }
+    }
+
+    /// What an agent is refused today is what the registry calls more than routine.
+    #[test]
+    fn refused_agent_values_are_never_routine() {
+        for value in [json!(true), json!(false)] {
+            let refused = agent_value_refusal("computerUseEnabled", &value).is_err();
+            let (risk, _) = goat2_contracts::control("computerUseEnabled")
+                .unwrap()
+                .risk_for(&value);
+            assert_eq!(risk > goat2_contracts::ControlRiskClass::R0Routine, refused);
+        }
     }
 }
 

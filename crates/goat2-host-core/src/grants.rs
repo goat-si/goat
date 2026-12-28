@@ -400,8 +400,8 @@ fn no_active_run() -> SurfaceResult {
 }
 
 fn needs_human(id: &RequestId, grant: Grant, path: &str) -> SurfaceResult {
-    SurfaceResult::NeedsHuman {
-        handoff: Handoff {
+    SurfaceResult::needs_human(
+        Handoff {
             handoff_id: id.to_string(),
             approval: None,
             kind: "approval".to_owned(),
@@ -413,13 +413,12 @@ fn needs_human(id: &RequestId, grant: Grant, path: &str) -> SurfaceResult {
             expires_at: None,
             target_path: path.to_owned(),
         },
-        next: Some(NextCall {
+        Some(NextCall {
             after: "approval".to_owned(),
             path: path.to_owned(),
             args: None,
         }),
-        cell_abort: None,
-    }
+    )
 }
 
 fn unavailable() -> SurfaceResult {

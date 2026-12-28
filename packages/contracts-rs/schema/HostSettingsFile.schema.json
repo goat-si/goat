@@ -183,7 +183,7 @@
           "description": "What `tools/list` exposes to agents: `core` (default), `full`, or `core_eval` (v1\n`agentToolListing`, `packages/contracts/src/agentSurface/listing.ts:7-14` @916b5ccc1b2)."
         },
         "allowedModelProviders": {
-          "description": "Allowlist of model provider instance IDs, driver kinds, or ACP agent IDs permitted on this\nhost (empty = all configured providers allowed). Person-only (`SETTINGS_ACCESS` / `PERSON_ONLY_KEYS`).",
+          "description": "Allowlist of model provider instance IDs, driver kinds, or ACP agent IDs permitted on this\nhost (empty = all configured providers allowed). Person-only (`SETTINGS_ACCESS` / [crate::CONTROL_REGISTRY]).",
           "items": {
             "type": "string"
           },
@@ -964,7 +964,7 @@
       ]
     },
     "ProactiveBotSettings": {
-      "description": "Host-persisted Proactive Bot Activity Memory & Briefing configuration (`HostSettings.proactive_bot`).\nClassified person-only in `SETTINGS_ACCESS` and `PERSON_ONLY_KEYS`.",
+      "description": "Host-persisted Proactive Bot Activity Memory & Briefing configuration (`HostSettings.proactive_bot`).\nClassified person-only in `SETTINGS_ACCESS` and [crate::CONTROL_REGISTRY].",
       "properties": {
         "contextualNudgesEnabled": {
           "default": true,

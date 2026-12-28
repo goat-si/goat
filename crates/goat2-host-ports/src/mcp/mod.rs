@@ -17,6 +17,7 @@ pub mod code_mode;
 pub mod code_run;
 pub mod completion_rules;
 pub mod control_extended;
+pub mod control_plane;
 pub mod device_dispatch;
 pub mod docs;
 pub mod environment;
