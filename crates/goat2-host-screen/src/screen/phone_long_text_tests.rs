@@ -135,6 +135,8 @@ fn confirmed(detail: Value) -> Value {
 struct Phone {
     engine: Goat2PhoneEngine,
     adapter: Arc<Goat2PhoneAdapter>,
+    /// Told when the driver has a piece it never answers.
+    unanswered: Arc<tokio::sync::Notify>,
     sim: Arc<Mutex<Sim>>,
     server: tokio::task::JoinHandle<()>,
     _dir: tempfile::TempDir,
@@ -161,6 +163,8 @@ fn phone_on(platform: &'static str, fault: Fault) -> Phone {
         calls: Vec::new(),
     }));
     let state = Arc::clone(&sim);
+    let hung: Arc<tokio::sync::Notify> = Arc::default();
+    let hangs_now = Arc::clone(&hung);
     let server = tokio::spawn(async move {
         let mut looks = 0;
         let mut unanswered = Vec::new();
@@ -202,6 +206,7 @@ fn phone_on(platform: &'static str, fault: Fault) -> Phone {
             };
             if hangs {
                 unanswered.push(write);
+                hangs_now.notify_one();
                 continue;
             }
             let out = match result {
@@ -220,6 +225,7 @@ fn phone_on(platform: &'static str, fault: Fault) -> Phone {
             Arc::new(AllowAllPhonePolicy),
         ),
         adapter,
+        unanswered: hung,
         sim,
         server,
         _dir: dir,
@@ -394,14 +400,9 @@ async fn an_unknown_piece_ends_the_call_as_unknown() {
 async fn a_call_cut_off_in_a_piece_leaves_the_session_tainted() {
     let phone = phone_on("ios_simulator", Fault::HangsAt(1));
     let link = pairing_link();
-    let sent = async {
-        while phone.sent().len() < 2 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
     tokio::select! {
         ended = phone.type_text(&link) => panic!("no answer came, but the call ended: {ended:?}"),
-        () = sent => {}
+        () = phone.unanswered.notified() => {}
     }
     assert!(phone.adapter.is_tainted(DEVICE).await.unwrap());
 }
