@@ -38,6 +38,7 @@ use super::auth_shared::{
     same_sign_in,
 };
 use super::check_wait;
+use super::handoff_receiver;
 
 /// How often the other machine is asked whether the page is there.
 const ASK_EVERY: Duration = Duration::from_secs(1);
@@ -118,7 +119,7 @@ pub(super) async fn handle_login(
                 .ok()
                 .flatten()
                 .map(|v| v.origin);
-            return SurfaceResult::ok(project_auth_state(
+            let mut answer = project_auth_state(
                 host,
                 flow,
                 &entry.driver,
@@ -127,7 +128,11 @@ pub(super) async fn handle_login(
                 origin.as_deref(),
                 false,
                 handoff,
-            ));
+            );
+            if let Some(callback) = handoff_receiver::for_host(host).seen(&actual_machine, flow) {
+                callback.note(&mut answer);
+            }
+            return SurfaceResult::ok(answer);
         }
         return SurfaceResult::ok(json!({
             "mode": "remote",
@@ -196,6 +201,10 @@ pub(super) async fn handle_login(
         }
     };
 
+    let receivers = handoff_receiver::for_host(host);
+    if action == "cancel" {
+        receivers.stop(&actual_machine, &args.instance_id, args.flow_id.as_deref());
+    }
     let (value, machine) =
         match crate::control::remote_settings::call_remote(host, &actual_machine, frame).await {
             Ok(v) => v,
@@ -262,6 +271,7 @@ pub(super) async fn handle_login(
     };
 
     let mut browser_opened = false;
+    let mut callback = None;
     if action == "start"
         && fenced.is_some()
         && matches!(
@@ -271,10 +281,16 @@ pub(super) async fn handle_login(
         && let Some(ref valid_url) = validated
     {
         if handoff == "aside" {
-            if let Err(res) = launch_aside_human_handoff(valid_url).await {
-                return res;
+            // The browser comes back to this machine, so it listens before the page opens.
+            let listening = receivers.listen(host, caller, &actual_machine, &state, valid_url);
+            callback = listening.await;
+            if !callback.is_some_and(handoff_receiver::Callback::is_replay) {
+                if let Err(res) = launch_aside_human_handoff(valid_url).await {
+                    receivers.launch_failed(&actual_machine, &state, &res);
+                    return res;
+                }
+                browser_opened = true;
             }
-            browser_opened = true;
         } else if matches!(handoff, "auto" | "browser") && entry.driver != "acpRegistry" {
             browser_opened = open_local_browser(valid_url).is_ok();
         }
@@ -292,6 +308,7 @@ pub(super) async fn handle_login(
             "handoff": handoff,
             "browserOpened": browser_opened,
             "pageTimedOut": page_timed_out,
+            "callbackListening": callback == Some(handoff_receiver::Callback::Listening),
             "phase": state.phase,
         }),
     );
@@ -322,6 +339,9 @@ pub(super) async fn handle_login(
     );
     if page_timed_out {
         note_page_timed_out(&mut answer);
+    }
+    if let Some(callback) = callback {
+        callback.note(&mut answer);
     }
     SurfaceResult::ok(answer)
 }
@@ -529,6 +549,11 @@ pub(super) async fn handle_auth_respond(
         }
     };
 
+    if args.response_kind == "callback_secret_ref" {
+        // The person gives the callback by hand, so none is awaited here any more.
+        let receivers = handoff_receiver::for_host(host);
+        receivers.stop(&actual_machine, &args.instance_id, Some(&args.flow_id));
+    }
     let (value, machine) =
         match crate::control::remote_settings::call_remote(host, &actual_machine, frame).await {
             Ok(v) => v,
@@ -621,6 +646,7 @@ pub(super) async fn handle_logout(
         instance_id: ProviderInstanceId::new(args.instance_id.clone()),
         machine: None,
     };
+    handoff_receiver::for_host(host).stop(&remote, &args.instance_id, None);
     let (value, machine) =
         match crate::control::remote_settings::call_remote(host, &remote, frame).await {
             Ok(v) => v,

@@ -1,7 +1,6 @@
 //! provider.login with handoff "aside" when the sign-in page comes after the start was answered, on this machine and on
 //! another one. A script stands in for Aside and notes every start.
 
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -30,9 +29,9 @@ use crate::mcp::extra_dispatch::test_support::start_thread_with_mode;
 use crate::mcp::remote_dispatch::{OpenedPeerStream, PeerDialer, RemoteDialError};
 
 const PAGE: &str = "https://auth.openai.com/oauth/authorize?state=SECRET-STATE-1";
-const PATIENCE: Duration = Duration::from_secs(20);
+pub(super) const PATIENCE: Duration = Duration::from_secs(20);
 
-fn state(flow: &str, phase: &str, page: Option<&str>) -> ProviderAuthState {
+pub(super) fn state(flow: &str, phase: &str, page: Option<&str>) -> ProviderAuthState {
     serde_json::from_value(json!({
         "instanceId": "codex", "phase": phase, "flowId": flow, "authorizationUrl": page,
         "expiresAt": null, "message": null,
@@ -41,25 +40,40 @@ fn state(flow: &str, phase: &str, page: Option<&str>) -> ProviderAuthState {
 }
 
 /// A program in place of Aside. Each start adds one line to starts, and what it was given is added to pages.
-struct Aside {
+pub(super) struct Aside {
     dir: tempfile::TempDir,
     _used: AsideForTest,
 }
 
+const PROGRAM: &str = if cfg!(windows) { "aside.cmd" } else { "aside" };
+
 impl Aside {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let program = dir.path().join("aside");
-        let at = |name: &str| dir.path().join(name).display().to_string();
-        let script = format!(
-            "#!/bin/sh\necho start >> '{}'\ncat >> '{}'\n",
-            at("starts"),
-            at("pages")
-        );
+        let _used = aside_for_this_thread(Some(dir.path().join(PROGRAM)));
+        let aside = Self { dir, _used };
+        aside.then("", "");
+        aside
+    }
+
+    /// It ends with these lines from now on, in the shell of the system the test runs on.
+    pub(super) fn then(&self, unix: &str, windows: &str) {
+        let at = |name: &str| self.dir.path().join(name).display().to_string();
+        let (starts, pages) = (at("starts"), at("pages"));
+        let script = if cfg!(windows) {
+            format!(
+                "@echo off\r\necho start>>\"{starts}\"\r\nfindstr \"^\" >>\"{pages}\"\r\n{windows}\r\n"
+            )
+        } else {
+            format!("#!/bin/sh\necho start >> '{starts}'\ncat >> '{pages}'\n{unix}\n")
+        };
+        let program = self.dir.path().join(PROGRAM);
         std::fs::write(&program, script).unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let _used = aside_for_this_thread(Some(program));
-        Self { dir, _used }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
     }
 
     fn read(&self, name: &str) -> String {
@@ -67,7 +81,7 @@ impl Aside {
         std::fs::read_to_string(file).unwrap_or_default()
     }
 
-    fn starts(&self) -> usize {
+    pub(super) fn starts(&self) -> usize {
         self.read("starts").lines().count()
     }
 
@@ -77,17 +91,17 @@ impl Aside {
     }
 }
 
-struct Here {
-    host: Host,
-    codex: FakeEngine,
-    caller: Caller,
-    aside: Aside,
+pub(super) struct Here {
+    pub(super) host: Host,
+    pub(super) codex: FakeEngine,
+    pub(super) caller: Caller,
+    pub(super) aside: Aside,
     _dir: tempfile::TempDir,
 }
 
 impl Here {
     /// A full access run on a host whose Codex answers a sign-in with start.
-    async fn new(start: ProviderAuthState) -> Self {
+    pub(super) async fn new(start: ProviderAuthState) -> Self {
         let (host, codex, dir) = make_test_host().await;
         let method =
             json!({"id": "chatgpt", "name": "ChatGPT", "description": null, "type": "agent"});
@@ -105,8 +119,7 @@ impl Here {
         }
     }
 
-    fn login(&self, on: Option<&str>) -> JoinHandle<SurfaceResult> {
-        let (host, caller) = (self.host.clone(), self.caller.clone());
+    pub(super) fn login(&self, on: Option<&str>) -> JoinHandle<SurfaceResult> {
         let mut args = json!({
             "instanceId": "codex", "handoff": "aside",
             "clientRequestId": uuid::Uuid::new_v4().to_string(),
@@ -114,11 +127,12 @@ impl Here {
         if let Some(on) = on {
             args["host"] = json!(on);
         }
-        tokio::spawn(async move {
-            handle_host(&host, &caller, "provider.login", args)
-                .await
-                .unwrap()
-        })
+        self.call("provider.login", args)
+    }
+
+    pub(super) fn call(&self, path: &'static str, args: Value) -> JoinHandle<SurfaceResult> {
+        let (host, caller) = (self.host.clone(), self.caller.clone());
+        tokio::spawn(async move { handle_host(&host, &caller, path, args).await.unwrap() })
     }
 
     /// Returns once the provider began the sign-in and the call gave up the run's fence.
@@ -159,7 +173,7 @@ impl Here {
             .unwrap();
     }
 
-    fn end_run(&self) {
+    pub(super) fn end_run(&self) {
         let mut table = self.host.runtime_table().lock().unwrap();
         table.get_mut(&self.caller.thread_id).unwrap().active_run = None;
     }
@@ -172,7 +186,7 @@ async fn answer(call: JoinHandle<SurfaceResult>) -> SurfaceResult {
         .unwrap()
 }
 
-async fn ok(call: JoinHandle<SurfaceResult>) -> Value {
+pub(super) async fn ok(call: JoinHandle<SurfaceResult>) -> Value {
     match answer(call).await {
         SurfaceResult::Ok { value, .. } => {
             assert!(!value.to_string().contains("SECRET-STATE"), "{value}");
@@ -182,7 +196,7 @@ async fn ok(call: JoinHandle<SurfaceResult>) -> Value {
     }
 }
 
-async fn refused(call: JoinHandle<SurfaceResult>) -> SurfaceError {
+pub(super) async fn refused(call: JoinHandle<SurfaceResult>) -> SurfaceError {
     match answer(call).await {
         SurfaceResult::Error { error } => {
             assert!(!format!("{error:?}").contains("SECRET-STATE"), "{error:?}");
@@ -383,28 +397,37 @@ async fn without_aside_no_sign_in_is_begun() {
     here.host.shutdown().await;
 }
 
-const THERE: &str = "device-b";
+pub(super) const THERE: &str = "device-b";
 
 /// Another machine: it answers a start with a sign-in that is starting, and its list shows flow.
 #[derive(Clone)]
-struct There {
+pub(super) struct There {
     flow: Arc<Mutex<ProviderAuthState>>,
     /// How often its list was read.
     reads: Arc<Mutex<usize>>,
     /// Its list cannot be read while this is set.
     broken: Arc<Mutex<bool>>,
+    /// The callbacks it was given.
+    pub(super) callbacks: Arc<Mutex<Vec<Value>>>,
+    /// Its answer to a callback waits while this is locked.
+    pub(super) answers: Arc<tokio::sync::Mutex<()>>,
+    /// It goes away instead of answering a callback.
+    pub(super) lost: Arc<Mutex<bool>>,
 }
 
 impl There {
-    fn new(flow: ProviderAuthState) -> Self {
+    pub(super) fn new(flow: ProviderAuthState) -> Self {
         Self {
             flow: Arc::new(Mutex::new(flow)),
             reads: Arc::default(),
             broken: Arc::default(),
+            callbacks: Arc::default(),
+            answers: Arc::default(),
+            lost: Arc::default(),
         }
     }
 
-    fn shows(&self, now: ProviderAuthState) {
+    pub(super) fn shows(&self, now: ProviderAuthState) {
         *self.flow.lock().unwrap() = now;
     }
 
@@ -424,9 +447,13 @@ impl There {
     fn reply(&self, request: &Value) -> Value {
         let id = &request["reqId"];
         let frame = &request["body"]["frame"];
+        let flow = self.flow.lock().unwrap().clone();
         if frame["type"] == "provider_auth_start" {
-            let begun = state("f", "starting", None);
+            let begun = state(flow.flow_id.as_deref().unwrap(), "starting", None);
             return json!({"reqId": id, "ok": true, "value": {"Ok": {"authState": begun}}});
+        }
+        if frame["type"] != "subscribe_providers" {
+            return json!({"reqId": id, "ok": true, "value": {"Ok": {"authState": flow}}});
         }
         *self.reads.lock().unwrap() += 1;
         if *self.broken.lock().unwrap() {
@@ -437,7 +464,7 @@ impl There {
             "../../../../goat2-contracts/tests/fixtures/server_provider_entry/codex.json"
         ))
         .unwrap();
-        entry.auth_flow = Some(self.flow.lock().unwrap().clone());
+        entry.auth_flow = Some(flow);
         json!({"reqId": id, "ok": true, "value": {"Ok": {"providers": [entry]}}})
     }
 }
@@ -478,7 +505,16 @@ impl PeerDialer for There {
             let hello = serde_json::to_string(&hello).unwrap();
             let _ = ws.send(Message::Text(hello.into())).await;
             while let Some(Ok(Message::Text(text))) = ws.next().await {
-                let reply = there.reply(&serde_json::from_str(&text).unwrap());
+                let request: Value = serde_json::from_str(&text).unwrap();
+                let frame = &request["body"]["frame"];
+                if frame["type"] == "provider_auth_complete" {
+                    there.callbacks.lock().unwrap().push(frame.clone());
+                    drop(there.answers.lock().await);
+                    if *there.lost.lock().unwrap() {
+                        return;
+                    }
+                }
+                let reply = there.reply(&request);
                 let _ = ws.send(Message::Text(reply.to_string().into())).await;
             }
         });
