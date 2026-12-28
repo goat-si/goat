@@ -32,8 +32,10 @@ pub(crate) struct TurnMedia {
     fetched: ImageBudget,
     /// Tool calls with an image still on its way.
     held: Vec<Report>,
-    /// Hashes of the names and bytes of images already in a tool call.
-    seen: HashSet<u64>,
+    /// The named images that arrived, within the budget above.
+    arrived: HashMap<String, Arc<Image>>,
+    /// Hashes of the names and bytes of images in reported tool calls.
+    shown: HashSet<u64>,
 }
 
 /// A tool call to be reported with its images.
@@ -50,9 +52,18 @@ struct Report {
     missing: usize,
 }
 
-enum Slot {
-    Ready(Arc<Image>),
-    Waiting(String),
+/// An image of a tool call, by its name, its bytes or both. Without bytes it is still on its way.
+struct Slot {
+    name: Option<String>,
+    image: Option<Arc<Image>>,
+}
+
+impl Slot {
+    fn keys(&self) -> impl Iterator<Item = u64> {
+        let name = self.name.as_ref().map(|name| hash(name.as_bytes()));
+        let bytes = self.image.as_ref().map(|image| hash(&image.bytes));
+        name.into_iter().chain(bytes)
+    }
 }
 
 impl TurnMedia {
@@ -64,7 +75,8 @@ impl TurnMedia {
             asked: 0,
             fetched: ImageBudget::default(),
             held: Vec::new(),
-            seen: HashSet::new(),
+            arrived: HashMap::new(),
+            shown: HashSet::new(),
         }
     }
 
@@ -129,10 +141,10 @@ impl TurnMedia {
             .and_then(|image| self.fetched.admit(image.bytes.len()).map(|()| image))
             .ok()
             .map(Arc::new);
-        if let Some(image) = &image {
-            self.seen.insert(hash(&image.bytes));
-        }
         self.settle(name, image.as_ref());
+        if let Some(image) = image {
+            self.arrived.insert(name.to_owned(), image);
+        }
         let deadline = Instant::now() + self.wait;
         self.waiting.values_mut().for_each(|at| *at = deadline);
         self.report_complete();
@@ -156,8 +168,9 @@ impl TurnMedia {
         self.give_up(|_| true);
     }
 
+    /// Whether every tool call is reported.
     pub(crate) fn is_idle(&self) -> bool {
-        self.waiting.is_empty()
+        self.held.is_empty()
     }
 
     fn give_up(&mut self, over: impl Fn(Instant) -> bool) {
@@ -185,28 +198,48 @@ impl TurnMedia {
         let Some(name) = named(block) else {
             match report.budget.take(block) {
                 Ok(image) => {
-                    if self.seen.insert(hash(&image.bytes)) || !only_new {
-                        report.images.push(Slot::Ready(Arc::new(image)));
+                    if !(only_new && self.is_known(report, hash(&image.bytes))) {
+                        report.images.push(Slot {
+                            name: None,
+                            image: Some(Arc::new(image)),
+                        });
                     }
                 }
                 Err(_) => report.missing += 1,
             }
             return;
         };
-        if only_new && self.seen.contains(&hash(name.as_bytes())) {
+        if only_new && self.is_known(report, hash(name.as_bytes())) {
             return;
         }
         let mime = block.get("mimeType").and_then(Value::as_str);
         let usable = is_media_name(name)
             && mime.is_none_or(|mime| raster_mime(mime).is_some())
-            && report.images.len() < MAX_IMAGES
-            && self.held.len() < MAX_HELD;
-        if !usable || !self.ask(name, requests) {
+            && report.images.len() < MAX_IMAGES;
+        let arrived = self.arrived.get(name).cloned();
+        let shown = usable
+            && match &arrived {
+                Some(image) => report.budget.admit(image.bytes.len()).is_ok(),
+                None => self.held.len() < MAX_HELD && self.ask(name, requests),
+            };
+        if shown {
+            report.images.push(Slot {
+                name: Some(name.to_owned()),
+                image: arrived,
+            });
+        } else {
             report.missing += 1;
-            return;
         }
-        self.seen.insert(hash(name.as_bytes()));
-        report.images.push(Slot::Waiting(name.to_owned()));
+    }
+
+    fn is_known(&self, report: &Report, key: u64) -> bool {
+        self.shown.contains(&key)
+            || self
+                .held
+                .iter()
+                .chain([report])
+                .flat_map(|report| &report.images)
+                .any(|slot| slot.keys().any(|known| known == key))
     }
 
     /// Whether the named image is on its way, asked for now if need be.
@@ -233,14 +266,14 @@ impl TurnMedia {
                 ..
             } = report;
             images.retain_mut(|slot| {
-                if !matches!(slot, Slot::Waiting(waiting) if waiting == name) {
+                if slot.image.is_some() || slot.name.as_deref() != Some(name) {
                     return true;
                 }
-                match image.filter(|image| budget.admit(image.bytes.len()).is_ok()) {
-                    Some(image) => *slot = Slot::Ready(Arc::clone(image)),
-                    None => *missing += 1,
-                }
-                matches!(slot, Slot::Ready(_))
+                slot.image = image
+                    .filter(|image| budget.admit(image.bytes.len()).is_ok())
+                    .cloned();
+                *missing += usize::from(slot.image.is_none());
+                slot.image.is_some()
             });
         }
     }
@@ -256,6 +289,7 @@ impl TurnMedia {
             .partition(Report::is_waiting);
         self.held = held;
         for report in complete {
+            self.shown.extend(report.images.iter().flat_map(Slot::keys));
             let _ = self.updates.send(report.update());
         }
     }
@@ -264,17 +298,14 @@ impl TurnMedia {
 impl Report {
     fn is_waiting(&self) -> bool {
         let mut images = self.images.iter();
-        images.any(|slot| matches!(slot, Slot::Waiting(_)))
+        images.any(|slot| slot.image.is_none())
     }
 
     fn update(self) -> Value {
         let images: Vec<Arc<Image>> = self
             .images
             .into_iter()
-            .filter_map(|slot| match slot {
-                Slot::Ready(image) => Some(image),
-                Slot::Waiting(_) => None,
-            })
+            .filter_map(|slot| slot.image)
             .collect();
         let mut text = self.text;
         if self.missing > 0 {
@@ -423,6 +454,28 @@ mod tests {
             rx.try_recv().is_err(),
             "GOAT keeps the first final update only"
         );
+    }
+
+    #[test]
+    fn an_image_of_a_replaced_result_is_still_shown_by_a_later_reply() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut media = TurnMedia::new(tx, MEDIA_WAIT);
+        let names = ["media/a.png".to_owned()];
+        let first = media.tool_result("t", false, String::new(), &result(&names));
+        assert_eq!(first, names);
+        media.tool_result("t", false, "second".to_owned(), &result(&[]));
+        assert!(media.is_idle(), "nothing shown waits for the image");
+        let mut frame = Image::from_bytes(b"\x89PNG\r\n\x1a\nx".to_vec())
+            .expect("image")
+            .block();
+        frame["ref"] = json!("media/a.png");
+        media.reply(&frame);
+        let again = media.assistant_message(&result(&names));
+        assert!(again.is_empty(), "it is here already");
+        let last = std::iter::from_fn(|| rx.try_recv().ok()).last();
+        assert_eq!(images(&last.expect("shown")), 1);
+        assert!(media.assistant_message(&result(&names)).is_empty());
+        assert!(rx.try_recv().is_err(), "shown once");
     }
 
     #[test]

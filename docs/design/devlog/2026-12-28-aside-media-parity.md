@@ -44,7 +44,11 @@ Baseline `e6ee0462fe`, 2026-12-28. All findings below come from reading code at 
 - Review round 1 (gpt-6.1-terra, xhigh, on 3dbb6b7d63) found four P1 and three P2. All seven are fixed, each with a test
   that failed on that commit, except two: the listing through a link and the session without an earlier list have tests of
   the new code only.
-- The two media test files passed 50 runs with every core busy.
+- Review round 2 (the last, on dccb09d83e) found two P1 in the new writer task: a message still being written could reach
+  Aside after the interrupt of a cancel, and a failed write could leave the turn waiting. Both are fixed after it, with
+  tests that failed first, as is a P2 about images of a replaced result. No third review looked at these fixes.
+- The two media test files passed 50 runs with every core busy on dccb09d83e. The unit tests and tests/remote_media.rs did
+  so again after the fixes of round 2.
 
 NOT RUN: a live Aside daemon or Remote Control relay on any system, a build or test on Windows or macOS, a visual check in the
 web, desktop or mobile client, the whole workspace's tests.
@@ -53,3 +57,7 @@ web, desktop or mobile client, the whole workspace's tests.
 - The shapes of the `media` request and reply come from the lane brief and were not seen on a live relay.
 - Windows names artifact images by path only, since the shared link-free open has no Windows form.
 - A turn with more than eight named images shows the first eight and says how many are missing.
+- From review round 2, left as they are: a folder of more than 65536 entries is not read to its end; a read error in the
+  middle of a listing counts as its end; a file rewritten with the same size and its old modification time is not shown,
+  because the change time also moves when a person only opens a file on macOS; the 100 ms allowance for file times can
+  show a file that changed right before the turn, in a session without an earlier list.

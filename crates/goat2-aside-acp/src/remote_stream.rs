@@ -4,11 +4,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio_tungstenite::tungstenite::Message;
+use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
 use crate::cli::tool_kind_for_name;
 use crate::errors::{AsideError, sanitize_error_text};
@@ -18,15 +19,45 @@ use crate::remote_media::{MEDIA_WAIT, TurnMedia, running_update};
 
 /// Largest frame and message read. A tool result with images is one frame.
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
-/// Longest wait for a stop request to be written. The interrupt call after it does the same.
-const STOP_WAIT: Duration = Duration::from_secs(1);
+/// Longest wait for a stop request to be written before the interrupt call, which does the same, and
+/// for the last frames of a socket that takes no more.
+const WRITE_WAIT: Duration = Duration::from_secs(1);
 
 impl RemoteControlClient {
     /// Stream one turn over `/bayside/sessions/:sessionId` with structured text/thinking/tool deltas
     /// and non-blocking interactive suspension handling so `session/cancel` is observed immediately.
     pub async fn run_streaming_turn(
         &self,
+        mut req: RemoteTurnRequest<'_>,
+    ) -> Result<(String, String), AsideError> {
+        if *req.cancel_rx.borrow() {
+            return Ok((String::new(), "cancelled".to_owned()));
+        }
+        let ws_url = self.bayside_ws_url(req.host_id, req.aside_session_id)?;
+        let limits = WebSocketConfig::default()
+            .max_message_size(Some(MAX_MESSAGE_BYTES))
+            .max_frame_size(Some(MAX_MESSAGE_BYTES));
+        let (ws_stream, _) = tokio::select! {
+            _ = wait_cancel(&mut req.cancel_rx) => {
+                return Ok((String::new(), "cancelled".to_owned()));
+            }
+            res = tokio_tungstenite::connect_async_with_config(&ws_url, Some(limits), false) => {
+                res.map_err(|e| AsideError::offline(sanitize_error_text(&e.to_string())))?
+            }
+        };
+        if *req.cancel_rx.borrow() {
+            return Ok((String::new(), "cancelled".to_owned()));
+        }
+        let (sink, stream) = ws_stream.split();
+        self.follow_turn(req, sink, stream).await
+    }
+
+    /// Submits the message over an open connection and follows the turn to its end.
+    async fn follow_turn(
+        &self,
         req: RemoteTurnRequest<'_>,
+        mut sink: impl Sink<Message, Error = WsError> + Unpin + Send + 'static,
+        mut stream: impl Stream<Item = Result<Message, WsError>> + Unpin,
     ) -> Result<(String, String), AsideError> {
         let RemoteTurnRequest {
             host_id,
@@ -38,41 +69,17 @@ impl RemoteControlClient {
             updates_tx,
             suspensions_tx,
         } = req;
-        if *cancel_rx.borrow() {
-            return Ok((String::new(), "cancelled".to_owned()));
-        }
-        let ws_url = self.bayside_ws_url(host_id, aside_session_id)?;
-        let limits = WebSocketConfig::default()
-            .max_message_size(Some(MAX_MESSAGE_BYTES))
-            .max_frame_size(Some(MAX_MESSAGE_BYTES));
-        let (ws_stream, _) = tokio::select! {
-            _ = wait_cancel(&mut cancel_rx) => {
-                return Ok((String::new(), "cancelled".to_owned()));
-            }
-            res = tokio_tungstenite::connect_async_with_config(&ws_url, Some(limits), false) => {
-                res.map_err(|e| AsideError::offline(sanitize_error_text(&e.to_string())))?
-            }
-        };
-        if *cancel_rx.borrow() {
-            return Ok((String::new(), "cancelled".to_owned()));
-        }
-        let (mut sink, mut stream) = ws_stream.split();
-
-        // Writes have a task of their own, so a slow peer holds up neither reading nor a cancel. A
-        // broken socket shows when reading. The set ends the task when this turn is over.
+        // Writes have a task of their own, so a slow peer holds up neither reading nor a cancel. The set
+        // ends the task when this turn is over.
         let (outgoing, mut to_send) = mpsc::unbounded_channel::<Value>();
         let mut writer = tokio::task::JoinSet::new();
         writer.spawn(async move {
             while let Some(frame) = to_send.recv().await {
-                if sink
-                    .send(Message::Text(frame.to_string().into()))
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
+                sink.send(Message::Text(frame.to_string().into())).await?;
             }
+            Ok::<_, WsError>(())
         });
+        let mut unwritable: Option<(Instant, String)> = None;
         let _ = outgoing.send(json!({ "op": "open" }));
 
         let submit_id = uuid::Uuid::new_v4().to_string();
@@ -104,6 +111,20 @@ impl RemoteControlClient {
             }
             tokio::select! {
                 _ = media.overdue() => media.give_up_overdue(),
+                Some(written) = writer.join_next() => {
+                    if let Ok(Err(e)) = written {
+                        // What the peer sent before may still be read, its reason for closing too.
+                        let error = sanitize_error_text(&e.to_string());
+                        unwritable = Some((Instant::now() + WRITE_WAIT, error));
+                    }
+                }
+                Some(err) = write_error(&unwritable) => {
+                    for task in suspension_tasks.drain(..) {
+                        task.abort();
+                    }
+                    media.flush();
+                    ended.get_or_insert(Err(err));
+                }
                 _ = wait_cancel(&mut cancel_rx) => {
                     for task in suspension_tasks.drain(..) {
                         task.abort();
@@ -117,7 +138,9 @@ impl RemoteControlClient {
                         "requestId": uuid::Uuid::new_v4().to_string()
                     }));
                     drop(outgoing);
-                    let _ = tokio::time::timeout(STOP_WAIT, writer.join_next()).await;
+                    let _ = tokio::time::timeout(WRITE_WAIT, writer.join_next()).await;
+                    // A message still on its way must not reach Aside after the interrupt.
+                    writer.shutdown().await;
                     self.interrupt_session(host_id, aside_session_id).await?;
                     return Ok((assistant_text, "cancelled".to_owned()));
                 }
@@ -519,10 +542,19 @@ fn handle_committed_message(
     }
 }
 
+/// The error of a failed write, once the time to read what is left is over. Never without one.
+async fn write_error(unwritable: &Option<(Instant, String)>) -> Option<AsideError> {
+    match unwritable {
+        Some((at, error)) => {
+            tokio::time::sleep_until(*at).await;
+            Some(AsideError::offline(error.clone()))
+        }
+        None => std::future::pending().await,
+    }
+}
+
 /// The JSON of a text frame, None for any other, and an error when the stream is over.
-fn read_frame(
-    next: Option<Result<Message, tokio_tungstenite::tungstenite::Error>>,
-) -> Result<Option<Value>, AsideError> {
+fn read_frame(next: Option<Result<Message, WsError>>) -> Result<Option<Value>, AsideError> {
     match next {
         None => Err(AsideError::offline(
             "Aside Remote Control stream closed before turn completed",
@@ -566,4 +598,87 @@ async fn wait_cancel(rx: &mut watch::Receiver<bool>) {
         }
     }
     std::future::pending::<()>().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+    use crate::config::{AsideAcpConfig, DEFAULT_ASIDE_API_URL};
+
+    fn client(api_url: String) -> RemoteControlClient {
+        RemoteControlClient::from_config(&AsideAcpConfig {
+            aside_bin: "aside".into(),
+            api_token: Some("test-rc-token".to_owned()),
+            api_url,
+            account: None,
+            profile: None,
+            host: None,
+            caller_agent: "other".to_owned(),
+            state_dir: "unused".into(),
+            models_config_path: "unused".into(),
+            aside_home: None,
+        })
+        .expect("client")
+    }
+
+    fn request(cancel_rx: watch::Receiver<bool>) -> RemoteTurnRequest<'static> {
+        RemoteTurnRequest {
+            host_id: "host",
+            acp_session_id: "acp",
+            aside_session_id: "ses",
+            prompt: "go",
+            images: &[],
+            cancel_rx,
+            updates_tx: mpsc::unbounded_channel().0,
+            suspensions_tx: mpsc::unbounded_channel().0,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_message_that_cannot_be_written_fails_the_turn() {
+        let sink = Box::pin(futures_util::sink::unfold((), |(), _: Message| async {
+            Err::<(), _>(WsError::AlreadyClosed)
+        }));
+        let (_cancel, cancel_rx) = watch::channel(false);
+        let client = client(DEFAULT_ASIDE_API_URL.to_owned());
+        let turn = client.follow_turn(request(cancel_rx), sink, futures_util::stream::pending());
+        let end = tokio::time::timeout(Duration::from_secs(60), turn).await;
+        assert!(end.expect("the turn ends").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_message_still_being_written_is_given_up_before_the_interrupt() {
+        struct Held(Arc<AtomicBool>);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let given_up = Arc::new(AtomicBool::new(false));
+        let held = Held(Arc::clone(&given_up));
+        let sink = Box::pin(futures_util::sink::unfold(held, |held, _: Message| async {
+            std::future::pending::<()>().await;
+            Ok::<_, WsError>(held)
+        }));
+        let (seen_tx, mut seen) = mpsc::unbounded_channel();
+        let app = axum::Router::new().fallback(move || {
+            let _ = seen_tx.send(given_up.load(Ordering::SeqCst));
+            async { axum::Json(json!({ "result": {} })) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let url = format!("http://{}", listener.local_addr().expect("addr"));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let (cancel, cancel_rx) = watch::channel(false);
+        cancel.send(true).expect("cancel");
+        let end = client(url)
+            .follow_turn(request(cancel_rx), sink, futures_util::stream::pending())
+            .await;
+        assert_eq!(end.expect("cancelled").1, "cancelled");
+        assert_eq!(seen.recv().await, Some(true));
+        server.abort();
+    }
 }
