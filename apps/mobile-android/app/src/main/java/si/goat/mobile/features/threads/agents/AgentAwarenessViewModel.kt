@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.agents
 
+import si.goat.mobile.core.ffi.RustSkillContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -307,7 +308,7 @@ class AgentAwarenessViewModel(
                 }
             }
             ComposerTriggerKind.SKILL -> {
-                val sections = rankSkills(trigger.query, repository.skillCandidates(trigger.query))
+                val sections = ComposerSkillZones.sections(trigger.query, repository.skillCandidates(trigger.query), RustSkillContext())
                 sections to blankMessage(ComposerTriggerKind.SKILL, trigger.query, sections)
             }
             ComposerTriggerKind.SLASH_COMMAND -> {
@@ -320,30 +321,6 @@ class AgentAwarenessViewModel(
             }
             ComposerTriggerKind.PULL_REQUEST -> pullRequestMenu(trigger.query)
         }
-    }
-
-    private fun rankSkills(query: String, skills: List<TriggerCandidate>): List<TriggerMenuSection> {
-        val trimmed = query.trim()
-        val matched = if (trimmed.isEmpty()) {
-            skills
-        } else {
-            skills.mapNotNull { skill ->
-                val score = ComposerTriggerMenuLogic.scoreText(trimmed, skill.title, skill.aliases)
-                    ?: return@mapNotNull null
-                skill to score
-            }.sortedWith(
-                compareByDescending<Pair<TriggerCandidate, Double>> { it.second }.thenBy { it.first.sortKey },
-            ).map { it.first }
-        }
-        if (matched.isEmpty()) return emptyList()
-        return listOf(
-            TriggerMenuSection(
-                "Skills",
-                matched.map { skill ->
-                    TriggerMenuRow(skill.id, skill.title, skill.description, skill.insertText)
-                },
-            ),
-        )
     }
 
     private fun blankMessage(

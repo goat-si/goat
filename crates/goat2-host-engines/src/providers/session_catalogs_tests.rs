@@ -5,7 +5,7 @@ use goat2_contracts::ServerProviderState;
 
 use super::*;
 use crate::engine::fake::{FakeEngine, FakeScript};
-use crate::providers::status_only;
+use crate::providers::{HostLists, status_only};
 
 const ID: &str = "codex";
 const EMAIL: &str = "person@example.com";
@@ -96,11 +96,15 @@ async fn a_confirmed_list_gets_the_machines_host_skills() {
     let providers = open(dir.path());
     assert!(shown(&providers).is_empty(), "hidden until a check lands");
     let mut state = providers.state.lock().unwrap();
-    state.host_skills.insert(ID.into(), vec![skill("machine")]);
+    let machine = HostLists {
+        skills: vec![skill("machine")],
+        ..Default::default()
+    };
+    state.host_lists.insert(ID.into(), machine);
     state.probes.insert(ID.into(), signed_in(Some(EMAIL)));
     probe_landed(&mut state, ID);
     let row = &state.workspaces[ID][0];
-    assert_eq!(row.host_skills, vec![skill("machine")]);
+    assert_eq!(row.host_lists.skills, vec![skill("machine")]);
     assert_eq!(row.snapshot.skills, vec![skill("own")]);
     assert_eq!(row.snapshot.checked_at, "2026-12-25T00:00:00Z");
 }
@@ -120,7 +124,7 @@ async fn a_folder_with_a_newer_row_keeps_it() {
         commands_inherited: false,
         skills_inherited: false,
         skills_from_session: false,
-        host_skills: vec![],
+        host_lists: Default::default(),
     };
     let mut state = providers.state.lock().unwrap();
     state.workspaces.insert(ID.into(), vec![newer]);
@@ -400,12 +404,13 @@ async fn nothing_is_saved_for_an_unknown_account() {
     assert!(!dir.path().join(FILE).exists());
 }
 
-/// The person can stop trusting a folder after a session there reported its skills.
+/// The person can stop trusting a folder after a session there reported its skills and commands.
 #[tokio::test]
-async fn a_saved_list_of_a_folder_distrusted_since_loses_its_own_skills() {
+async fn a_saved_list_of_a_folder_distrusted_since_loses_what_is_its_own() {
     let dir = tempfile::tempdir().unwrap();
     let work = dir.path().join("work");
-    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(work.join(".grok/commands")).unwrap();
+    std::fs::write(work.join(".grok/commands/theirs.md"), "x").unwrap();
     let state_of = |policy: bool| {
         let fake: Arc<dyn crate::engine::EngineFactory> =
             Arc::new(FakeEngine::new(FakeScript::default()));
@@ -430,14 +435,13 @@ async fn a_saved_list_of_a_folder_distrusted_since_loses_its_own_skills() {
         "grok",
         &work.to_string_lossy(),
         "2026-12-25T00:00:00Z",
-        &[command("review")],
+        &[command("review"), command("theirs")],
         &[own("theirs", "project"), own("mine", "user")],
     );
     providers.save_session_catalogs().await;
     let (providers, _policy) = state_of(true);
     let state = providers.state.lock().unwrap();
-    assert_eq!(
-        state.workspaces["grok"][0].snapshot.skills,
-        [own("mine", "user")]
-    );
+    let shown = &state.workspaces["grok"][0].snapshot;
+    assert_eq!(shown.skills, [own("mine", "user")]);
+    assert_eq!(shown.slash_commands, [command("review")]);
 }

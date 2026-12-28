@@ -8,8 +8,26 @@ internal fun JSONObject.standInText(key: String): String? = if (isNull(key)) nul
 
 /** domains/thread_groups/rollups.rs. */
 internal class ThreadGroupsStandIn : RustThreadGroups {
-    private class Row(val key: String, val isThread: Boolean, val owner: String?, val ownerNode: String?, val counts: RustGroupCounts, val latestSeq: Long)
-    private class Machine(val epoch: String, var seq: Long, var isStale: Boolean, val rows: java.util.TreeMap<String, Row> = java.util.TreeMap())
+    private class Row(
+        val key: String, val kind: String, val owner: String?, val ownerNode: String?, val counts: RustGroupCounts, val latestSeq: Long,
+        val projectId: String?, val botId: String?, val latestActivityMs: Long?, val isOwnerMissing: Boolean,
+    ) {
+        val isThread get() = kind == "thread"
+        val mainKind get() = when (kind) {
+            "project" -> RustMainGroupKind.PROJECT
+            "other" -> RustMainGroupKind.OTHER
+            "bot" -> RustMainGroupKind.BOT
+            else -> RustMainGroupKind.OWNER_MISSING.takeIf { isThread && isOwnerMissing }
+        }
+    }
+
+    private class Machine(
+        val epoch: String, var seq: Long, var isStale: Boolean, val namedTopLevel: Boolean, val rows: java.util.TreeMap<String, Row> = java.util.TreeMap(),
+    ) {
+        var groupCount = 0L
+        var omitted = 0L
+        val hasEveryGroup get() = omitted == 0L && rows.size.toLong() == groupCount
+    }
 
     private val machines = HashMap<String?, Machine>()
 
@@ -21,15 +39,23 @@ internal class ThreadGroupsStandIn : RustThreadGroups {
         val seq = frame.getLong("seq")
         val rows = frame.getJSONArray("rows").standInObjects().map { row ->
             Row(
-                row.getString("groupKey"), row.getString("kind") == "thread", row.standInText("ownerThreadId"), row.standInText("ownerNodeId"),
+                row.getString("groupKey"), row.getString("kind"), row.standInText("ownerThreadId"), row.standInText("ownerNodeId"),
                 RustGroupCounts(row.getLong("total"), row.getLong("running"), row.getLong("needsYou"), row.getLong("unread")), row.getLong("latestSeq"),
+                row.standInText("projectId"), row.standInText("botId"),
+                row.standInText("latestActivityAt")?.let { runCatching { java.time.OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() },
+                row.optBoolean("ownerMissing"),
             )
         }
         if (frame.optBoolean("reset")) machines.remove(node)
         else if (machines[node].let { it == null || it.epoch != epoch || it.seq > seq }) return false
-        val held = machines.getOrPut(node) { Machine(epoch, seq, false) }
+        val held = machines.getOrPut(node) {
+            // The top-level groups come before the other groups under threads, so one of those shows that no top-level group was cut off.
+            Machine(epoch, seq, false, frame.optBoolean("reset") && rows.dropWhile { it.isThread }.any { it.isThread })
+        }
         held.seq = seq
         held.isStale = frame.optBoolean("stale")
+        held.groupCount = frame.optLong("groupCount", rows.size.toLong())
+        held.omitted = frame.optLong("omittedCount")
         for (row in rows) if (row.counts.total == 0L) held.rows.remove(row.key) else held.rows[row.key] = row
         true
     }.getOrDefault(false)
@@ -44,6 +70,18 @@ internal class ThreadGroupsStandIn : RustThreadGroups {
         return machine.rows.values.filter { it.isThread && it.owner != null }
             .map { RustThreadGroup(nodeId, it.key, it.owner!!, it.ownerNode, it.counts, machine.epoch, it.latestSeq, machine.isStale) }
     }
+
+    @Synchronized
+    override fun mainGroups(): List<RustMainGroups> = machines.entries.sortedWith(compareBy { it.key }).map { (nodeId, machine) ->
+        val hasAllTopLevel = machine.hasEveryGroup ||
+            machine.omitted == 0L && machine.namedTopLevel && (nodeId == null || machine.groupCount <= LINKED_MACHINE_GROUPS_MAX)
+        RustMainGroups(
+            nodeId, machine.isStale, machine.hasEveryGroup, hasAllTopLevel,
+            machine.rows.values.mapNotNull { row -> row.mainKind?.let { RustMainGroup(row.key, it, row.projectId, row.botId, row.counts, row.latestActivityMs) } },
+        )
+    }
+
+    private companion object { const val LINKED_MACHINE_GROUPS_MAX = 5_000L }
 }
 
 /** domains/thread_groups/sheet.rs. */

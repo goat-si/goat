@@ -306,6 +306,12 @@ pub enum UserInput {
     Image {
         url: String,
     },
+    /// The one skill of this name to run. Several skills can share a name, and Codex runs none of them
+    /// for a plain `$name`.
+    Skill {
+        name: String,
+        path: PathBuf,
+    },
 }
 
 impl UserInput {

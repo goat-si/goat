@@ -8,12 +8,14 @@ import { addComposerFolders, notifyFileAttachmentsUnavailable } from "../../surf
 import { NewThreadHero, NewThreadToolbar, sideChat, useNewThreadTarget } from "../../surfaces.threadColumn.ts";
 import { useV1ProviderCommands } from "../../surfaces.ts";
 import { isStandaloneClearCommand } from "@goat2/client/composer-trigger";
+import { supportsAdditionalWorkspaceFolders, supportsProviderFork } from "@goat2/client";
 import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage } from "../compactAvailability.ts";
 import { setupApproveAvailable, setupApproveCommand, setupCancelAvailable, setupSkipCommand } from "../setupRetry.ts";
 import { ThreadReadError } from "../ThreadReadError.tsx";
 import { TimelineReplaySkeleton, useSettledLines } from "../settledLines.tsx";
 import { QueuedMessages } from "../QueuedMessages.tsx";
 import { PressureHoldBanner } from "../PressureHoldBanner.tsx";
+import { WorkspaceRefusal } from "../../workspace-transfer/WorkspaceRefusal.tsx";
 import { useClient, useHostSelector, useThread, useThreadView } from "../../host/HostProvider.tsx";
 import { threadKey } from "../../host/threadIdentity.ts"; import { PanelThreadContext } from "../../rightPanel/panelThreadContext.ts"; import { openPanelTab } from "../../rightPanel/openPanelTab.ts"; import { rightPanelThreadRef } from "../../rightPanel/rightPanelControls.ts";
 import { splitPaneOwnsFind, useThreadFindShortcut } from "../threadFindShortcut.ts";
@@ -44,7 +46,7 @@ import { answerFromChat } from "../../requests/chatApproval.ts";
 import { ModelChip, modelChangePending, startableSelection, selectionToSend, useModelChangePending } from "../../providers/ModelChip.tsx";
 import { useMachineProviders } from "../../providers/machineProviders.ts";
 import { useRemoteDeleteArchive, useRemoteMoreThreadCommands, useRemoteThreadCommands, useRemoteWorktreeScripts } from "../../host/remoteThreadCommands.ts";
-import { followUpModeOf, followUpSendButtonLabels } from "../../host/followUpMode.ts";
+import { followUpModeOf, followUpSendButtonLabels, providerSupportsActiveSteering } from "../../host/followUpMode.ts";
 import { runningWithLiveWork } from "@goat2/client/runtime/state/liveWork";
 import { useAgents } from "../../agents/useAgents.ts";
 import { useProviderUsage } from "../../agents/useProviderUsage.ts";
@@ -358,6 +360,8 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   });
   const { effectiveCuaStop, handleStopComputerUse, handleResumeComputerUse, showCuaStrip, handleReturnToBot } = useThreadComputerUse({ card, viewId, client, snap, desktopCursor, dock, thread, run, setError, locale });
   const followUpBehavior = useFollowUpBehavior();
+  const engineSelection = card?.engine.modelSelection ?? displayedSelection;
+  const engineProvider = providerEntries?.find((p) => p.instanceId === engineSelection?.instanceId) ?? null;
   const sendVisualFollowUp = useStableCallback(({ prompt }: { readonly prompt: string }) => {
     const text = prompt.trim();
     if (!text || !card || fenced) return false;
@@ -373,7 +377,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       } else setComposerDraftFromTimeline(joined);
       return false;
     }
-    client.sendMessage(target, text, followUpModeOf(card, { followUpBehavior, running }));
+    client.sendMessage(target, text, followUpModeOf(card, { followUpBehavior, running, canPromoteToSteer: providerSupportsActiveSteering(engineProvider) }));
     return true;
   });
   const remoteThreadContextSupported = useRemoteThreadContextSupported(client);
@@ -410,6 +414,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         followUpBehavior,
         running,
         alternateModifier: options?.alternateModifier,
+        canPromoteToSteer: providerSupportsActiveSteering(engineProvider),
       }),
       options?.attachments,
       options?.contextRecords, undefined, options?.quotedMessage,
@@ -662,7 +667,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   // v1 ChatComposer.tsx:3776-3785: a `/side …` draft in a main thread is a local command, so the composer shows its plain
   // Send (which opens the side chat) instead of the running turn's Stop (lifted composerSideChatPresentation.ts).
   const sideChatAvailable = card !== null && !card.sideChatOf && !editing && onSideCommand !== undefined;
-  const canFork = card !== null && !card.sideChatOf && !editing;
   const { nonce: modelPickerNonce, request: requestModelPicker } = useModelPickerRequests(({ inSideChat }) => {
     if (hidden) return false;
     if (splitPane) return Boolean(document.activeElement?.closest("[data-split-thread-pane]"));
@@ -673,12 +677,12 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const activeProvider = providerEntries?.find((p) => p.instanceId === displayedSelection?.instanceId);
   const activeProviderDriver = activeProvider?.driver ?? null;
   const hostSupportsAdditionalFolders = useHostCapability(isNewMainThread && !newTarget.machine ? client : null, "multiFolderThreads") === true;
-  const supportsAdditionalFolders = hostSupportsAdditionalFolders && (activeProviderDriver === "codex" || activeProviderDriver === "claudeAgent");
+  const supportsAdditionalFolders = hostSupportsAdditionalFolders && supportsAdditionalWorkspaceFolders(activeProvider);
   const providerCwd = card ? effectiveThreadCwd(card) : (newTarget.machine ? null : (newTarget.cwd ?? null));
   // Workspace provider commands are listed by this host for a folder; a remote thread's folder is on its machine.
   const workspaceCommands = useV1ProviderCommands(activeProvider, card?.machine ? null : providerCwd);
-  const engineSelection = card?.engine.modelSelection ?? displayedSelection;
-  const engineProvider = providerEntries?.find((p) => p.instanceId === engineSelection?.instanceId) ?? null;
+  const providerAllowsFork = engineProvider ? supportsProviderFork(engineProvider) : true;
+  const canFork = card !== null && !card.sideChatOf && !editing && providerAllowsFork;
   const contextFallbackMaxTokens = resolveContextWindowFallbackMaxTokens(engineSelection, providerEntries);
   const contextModelName = resolveContextWindowModelDisplayName(engineSelection, providerEntries);
   const modelPending = useModelChangePending(card?.id ?? null);
@@ -739,6 +743,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     running: runningPrimary,
     card,
     followUpBehavior,
+    canPromoteToSteer: providerSupportsActiveSteering(engineProvider),
     macPlatform,
     locale,
   });
@@ -751,7 +756,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     planMode: interactionMode === "plan",
   });
   const handleDropThreadContext = (refs: ReadonlyArray<V1DroppedThreadContextRef>) => insertDroppedThreadContext(client, card, inputRef, refs);
-  const { heldNativeTurnId, stoppingHeldTurn, handleStopHeldTurn, stoppingBackgroundWork, handleStopBackgroundWork, goalControlPending, handleGoalControl, activeRunStop, effectiveStopButton } = useThreadRunControls({ card, viewId, activeRunId, running, fenced, run, mounted, setError, effectiveCards, remoteMoreCommands });
+  const { heldNativeTurnId, stoppingHeldTurn, handleStopHeldTurn, stoppingBackgroundWork, handleStopBackgroundWork, goalControlPending, handleGoalControl, activeRunStop, effectiveStopButton, forceStopping, handleForceStop } = useThreadRunControls({ card, viewId, activeRunId, running, fenced, run, mounted, setError, effectiveCards, remoteMoreCommands, providerEntry: engineProvider });
   // One identity for the composer's change and send handlers: the dock and submit are new values on every render, and fresh
   // handlers re-rendered the whole composer on every streamed delta.
   const changeDraft = useStableCallback((text: string) => { dock.onInput(text); workspaceCommands.refresh(); });
@@ -849,7 +854,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             // A bot conversation (a bot's chat or one of its Slack conversations) beside the bot chat reads as the bot chat:
             // messages and decisions only. Its full trace stays one click away (the pane's Full button opens the thread view).
             {...(splitPane && card.kind === "bot" ? { rowsFilter: splitBotRowsFilter } : {})}
-            enableTurnFork={!card.sideChatOf && card.kind !== "bot" && !fenced}
+            enableTurnFork={!card.sideChatOf && card.kind !== "bot" && !fenced && providerAllowsFork}
             enableCheckpointRollback={!card.sideChatOf && card.kind !== "bot" && card.kind !== "worker" && !fenced && Boolean(effectiveThreadCwd(card))}
             onSetComposerDraft={setComposerDraftFromTimeline}
             onVisualFollowUp={fenced ? undefined : sendVisualFollowUp}
@@ -891,6 +896,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
           <WorktreeHandoffResult result={handoffFeedback.result} onDismiss={dismissHandoffFeedback} />
         </div>}
         {card && <PressureHoldBanner threadId={card.id} machine={card.machine} />}
+        {card && <WorkspaceRefusal threadId={card.id} machine={card.machine} instanceId={card.engine.modelSelection.instanceId} openRequests={thread.openRequests} />}
         {notice && <div role="alert" data-side-chat-notice="" data-composer-lane="" style={{ marginBottom: 6, color: "var(--goat2-muted, #5D5D5D)", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12 }}>
           {notice.text} · <button type="button" aria-label={webT("thread.dismiss", undefined, locale)} onClick={notice.dismiss} className="cursor-pointer rounded-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" style={{ background: "transparent", border: "none", color: "inherit", font: "inherit", padding: 0, textDecoration: "underline" }}>{webT("thread.dismiss", undefined, locale)}</button>
         </div>}
@@ -941,6 +947,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
                 providerDriver={engineProvider?.driver ?? card.engineRef?.driver ?? null}
                 activeRunId={activeRunId}
                 providers={providerEntries}
+                {...(handleForceStop ? { forceStopping, onForceStop: () => void handleForceStop() } : {})}
                 {...(heldNativeTurnId !== null ? { stoppingHeldTurn, onStopHeldTurn: () => void handleStopHeldTurn(heldNativeTurnId) } : {})}
                 stoppingBackgroundWork={stoppingBackgroundWork} currentCheckoutBranch={currentCheckoutBranch} restoringBranch={restoringBranch}
                 onOpenThread={onOpenThreadKey ?? onStarted} onStopBackgroundWork={handleStopBackgroundWork}

@@ -58,6 +58,12 @@ enum LaunchedText {
         groupSummaryParts(isJob: isJob, counts: counts.core).map { part($0, locale) }.joined(separator: " · ")
     }
 
+    /// The same without the number of threads, for a project whose name stands beside its number.
+    static func news(_ counts: LaunchedGroupCounts, _ locale: Locale) -> String {
+        groupSummaryParts(isJob: false, counts: counts.core).filter { if case .threads = $0 { false } else { true } }
+            .map { part($0, locale) }.joined(separator: " · ")
+    }
+
     private static func part(_ part: FfiGroupSummaryPart, _ locale: Locale) -> String {
         switch part {
         case .threads(let count): counted(.threads, Int(clamping: count), locale)

@@ -293,6 +293,7 @@ internal object DirectWave20ComposerSubagentMappers {
     }
 
     fun mapCanonicalMentionPrefix(v: FfiCanonicalMentionPrefix): RustCanonicalMentionPrefix = when (v) {
+        FfiCanonicalMentionPrefix.BOT -> RustCanonicalMentionPrefix.BOT
         FfiCanonicalMentionPrefix.CAPABILITY -> RustCanonicalMentionPrefix.CAPABILITY
         FfiCanonicalMentionPrefix.SKILL -> RustCanonicalMentionPrefix.SKILL
         FfiCanonicalMentionPrefix.APP -> RustCanonicalMentionPrefix.APP

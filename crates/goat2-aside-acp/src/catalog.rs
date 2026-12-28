@@ -102,6 +102,16 @@ impl TransportMode {
             Self::CliFallback => "cli_fallback",
         }
     }
+
+    /// What Guard does. Only Remote Control brings Aside's questions to the client.
+    fn guard_description(self, when_asked: &'static str) -> &'static str {
+        match self {
+            Self::RemoteControl => when_asked,
+            Self::CliFallback => {
+                "Actions that need approval are denied without asking. To approve them yourself, connect Aside Remote Control."
+            }
+        }
+    }
 }
 
 /// Active per-session configuration options.
@@ -495,7 +505,11 @@ impl AsideCatalog {
     }
 
     /// Build the ACP `configOptions` array reflecting the catalog and current session selection.
-    pub fn build_config_options(&self, sel: &SessionSelection) -> Vec<Value> {
+    pub fn build_config_options(
+        &self,
+        sel: &SessionSelection,
+        transport: TransportMode,
+    ) -> Vec<Value> {
         let mut grouped: BTreeMap<String, Vec<&AsideModelEntry>> = BTreeMap::new();
         let mut group_order: Vec<String> = Vec::new();
         for model in &self.models {
@@ -626,7 +640,9 @@ impl AsideCatalog {
                 {
                     "value": MODE_GUARD,
                     "name": "Guard",
-                    "description": "Ask before modifying files or running outside the workspace."
+                    "description": transport.guard_description(
+                        "Ask before modifying files or running outside the workspace."
+                    )
                 },
                 {
                     "value": MODE_FULL_ACCESS,
@@ -639,15 +655,17 @@ impl AsideCatalog {
         out
     }
 
-    /// Build the ACP `modes` object for `session/new` / `session/load`.
-    pub fn build_modes(sel: &SessionSelection) -> Value {
+    /// Build the ACP `modes` object for `session/new` / `session/load`, for a session on this transport.
+    pub fn build_modes(sel: &SessionSelection, transport: TransportMode) -> Value {
         json!({
             "currentModeId": sel.mode,
             "availableModes": [
                 {
                     "id": MODE_GUARD,
                     "name": "Guard",
-                    "description": "Ask before accessing files or actions outside the workspace."
+                    "description": transport.guard_description(
+                        "Ask before accessing files or actions outside the workspace."
+                    )
                 },
                 {
                     "id": MODE_FULL_ACCESS,
@@ -841,139 +859,5 @@ fn normalize_speeds(speeds: &[String]) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn builds_remote_catalog_with_groups_sources_efforts_and_speeds() {
-        let remote = vec![
-            json!({
-                "id": "gpt-6.1-terra",
-                "name": "gpt-6.1-terra (native)",
-                "provider": "opencodex",
-                "reasoning": true,
-                "contextWindow": 400000,
-                "availableThinkingLevels": ["low", "medium", "high", "xhigh"],
-                "supportsFastMode": true,
-                "supportsUltrafastMode": true
-            }),
-            json!({
-                "id": "normal",
-                "name": "Normal",
-                "provider": "aside",
-                "reasoning": true,
-                "contextWindow": 200000,
-                "availableThinkingLevels": ["low", "medium", "high", "max"],
-                "supportsFastMode": false
-            }),
-        ];
-        let usage = Some(AsideUsageSummary {
-            plan_slug: Some("free".to_owned()),
-            plan_name: Some("Free".to_owned()),
-            remaining_percent: Some(100),
-            ..AsideUsageSummary::default()
-        });
-        let catalog = AsideCatalog::from_remote_models(&remote, usage);
-        assert_eq!(catalog.sources.len(), 2);
-        assert_eq!(catalog.sources[0].label, "Opencodex");
-        assert_eq!(catalog.sources[1].label, "Aside Free");
-        assert_eq!(catalog.sources[1].remaining_percent, Some(100));
-
-        let sel = catalog.default_selection();
-        assert_eq!(sel.model, "opencodex/gpt-6.1-terra");
-        let opts = catalog.build_config_options(&sel);
-        let model_opt = opts.iter().find(|o| o["id"] == "model").expect("model opt");
-        assert_eq!(
-            model_opt["_meta"]["providerSources"]
-                .as_array()
-                .map(Vec::len),
-            Some(2)
-        );
-        let speed_opt = opts
-            .iter()
-            .find(|o| o["id"] == "serviceTier")
-            .expect("serviceTier opt");
-        assert_eq!(speed_opt["options"].as_array().map(Vec::len), Some(3));
-        let thought_opt = opts
-            .iter()
-            .find(|o| o["id"] == "thought_level")
-            .expect("thought_level opt");
-        assert_eq!(
-            thought_opt["options"]
-                .as_array()
-                .and_then(|a| a.last())
-                .and_then(|v| v["value"].as_str()),
-            Some("ultrabrowse")
-        );
-    }
-
-    #[test]
-    fn a_model_id_with_a_slash_keeps_its_provider() {
-        let ids = |provider: &str, id: &str| -> Vec<String> {
-            AsideCatalog::from_remote_models(&[json!({"id": id, "provider": provider})], None)
-                .models
-                .into_iter()
-                .map(|m| m.id)
-                .collect()
-        };
-        assert_eq!(
-            ids("opencodex", "anthropic/claude-opus-5-6"),
-            ["opencodex/anthropic/claude-opus-5-6"]
-        );
-        assert_eq!(
-            ids("opencodex", "opencodex/gpt-6.1-terra"),
-            ["opencodex/gpt-6.1-terra"]
-        );
-        assert_eq!(ids("aside", "aside/normal"), ["aside/normal"]);
-    }
-
-    #[test]
-    fn clamps_unsupported_effort_and_speed() {
-        assert_eq!(
-            clamp_effort("xhigh", &["low".to_owned(), "medium".to_owned()]),
-            "medium"
-        );
-        assert_eq!(
-            clamp_speed("ultrafast", &["standard".to_owned(), "fast".to_owned()]),
-            "fast"
-        );
-        assert_eq!(clamp_speed("fast", &["standard".to_owned()]), "standard");
-    }
-
-    #[test]
-    fn fallback_marks_catalog_unverified_without_live_usage() {
-        let unverified = AsideCatalog::fallback(None, None, LocalAsideModels::default());
-        assert!(!unverified.catalog_verified);
-        let sel = unverified.default_selection();
-        let opts = unverified.build_config_options(&sel);
-        let model_opt = opts.iter().find(|o| o["id"] == "model").unwrap();
-        assert_eq!(model_opt["_meta"]["catalogVerified"], json!(false));
-
-        let verified = AsideCatalog::fallback(
-            Some(AsideUsageSummary {
-                plan_slug: Some("pro".to_owned()),
-                plan_name: Some("Pro".to_owned()),
-                remaining_percent: Some(80),
-                ..AsideUsageSummary::default()
-            }),
-            None,
-            LocalAsideModels::default(),
-        );
-        assert!(verified.catalog_verified);
-        let sel2 = verified.default_selection();
-        let opts2 = verified.build_config_options(&sel2);
-        let model_opt2 = opts2.iter().find(|o| o["id"] == "model").unwrap();
-        assert_eq!(model_opt2["_meta"]["catalogVerified"], json!(true));
-
-        let malformed = AsideCatalog::from_remote_models(
-            &[
-                json!({"id": "", "provider": ""}),
-                json!({"id": "/", "provider": "aside"}),
-                json!({"id": "  ", "provider": "opencodex"}),
-            ],
-            None,
-        );
-        assert!(!malformed.catalog_verified);
-        assert!(malformed.remote_error.is_some());
-    }
-}
+#[path = "catalog_tests.rs"]
+mod tests;

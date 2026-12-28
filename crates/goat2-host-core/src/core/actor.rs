@@ -185,7 +185,7 @@ enum Phase {
     Idle,
     WaitingPermit,
     Starting(RunPermit),
-    Running(ActiveRun),
+    Running(Box<ActiveRun>),
 }
 
 /// The one run a Stop is about (`expectedRunId`).
@@ -259,6 +259,8 @@ struct ActiveRun {
     /// The latest message that may be the answer, held back while files wait for it
     /// ([goat2_host_kit::reply_files]).
     held_reply: Option<Box<ItemCompleted>>,
+    /// Aside runs this turn. Dropped with the run, which ends what outside clients got from it.
+    aside_turn: Option<goat2_host_ports::mcp::aside_turns::AsideTurnLease>,
 }
 
 /// Captured structured digest fields for an active run (zero raw tool dumps).
@@ -946,22 +948,34 @@ mod channel_priority_tests {
         let discord = InputSource::Discord {
             connection_id: "d1".into(),
             guild_id: Some("g1".into()),
+            guild_name: None,
             channel_id: "c1".into(),
+            channel_name: None,
             thread_id: None,
             user_id: "u1".into(),
+            user_name: None,
+            is_direct_message: Some(false),
             message_id: "m1".into(),
         };
         let telegram = InputSource::Telegram {
             connection_id: "t1".into(),
             chat_id: "c1".into(),
+            chat_title: None,
             message_thread_id: None,
             user_id: "u1".into(),
+            user_name: None,
+            is_direct_message: None,
             message_id: "m1".into(),
         };
         let sidecar = InputSource::Sidecar {
             slot_id: "relay-1".into(),
+            slot_name: None,
+            platform_name: None,
             sender_id: "sender-1".into(),
+            sender_name: None,
             conversation_id: None,
+            room_name: None,
+            is_direct_message: None,
             event_key: "event-1".into(),
         };
         assert!(discord.is_human());

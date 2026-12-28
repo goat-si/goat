@@ -12,6 +12,9 @@
 //!   so no other check sees that a whole drive is behind it.
 //! - Win32/NT device namespaces (`\\.\...`, `\??\...`, `\\?\GLOBALROOT`,
 //!   and any non-drive, non-UNC `\\?\...` target).
+//!
+//! On Windows the same checks then ask where the path leads (crate::windows_links), because a link in it or its drive can
+//! stand for a share as well.
 
 use crate::error::SandboxError;
 
@@ -163,14 +166,33 @@ fn is_git_bash_drive(raw: &str) -> bool {
 }
 
 /// Why this path must not be used on this computer before anything looks it up: a share (only Windows gives two
-/// leading slashes that meaning) or a Git Bash drive.
+/// leading slashes that meaning), a Git Bash drive, or on Windows a path that leads to a share.
 pub(crate) fn remote_or_drive_reason(raw: &str) -> Option<&'static str> {
     if is_git_bash_drive(raw) {
-        Some(GIT_BASH_DRIVE)
-    } else if cfg!(windows) && is_network_share(raw) {
-        Some(NETWORK_SHARE)
-    } else {
-        None
+        return Some(GIT_BASH_DRIVE);
+    }
+    #[cfg(windows)]
+    {
+        if is_network_share(raw) {
+            return Some(NETWORK_SHARE);
+        }
+        crate::windows_links::refusal(crate::windows_links::PROGRAM, raw)
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+/// Whether a look at "path" stays on this computer. Only Windows has paths that do not say so.
+pub(crate) fn stays_here(path: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        use crate::windows_links::{Leads, resolve};
+        matches!(resolve(path), Ok(Leads::Here(_) | Leads::Missing(_)))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        true
     }
 }
 
@@ -180,10 +202,28 @@ pub(crate) fn remote_or_drive_reason(raw: &str) -> Option<&'static str> {
 /// - Git Bash drives (`/proc/cygdrive/c`, `/cygdrive/c`)
 /// - NTFS Alternate Data Streams (`:` anywhere outside a valid drive-letter prefix)
 /// - Windows reserved DOS device names (`CON`, `NUL`, `PRN`, `AUX`, `COM1`-`COM9`, `LPT1`-`LPT9`)
+///
+/// On Windows a path that passes is also followed, one name at a time, and refused when a link in it or its drive leads
+/// to another computer, or when nobody can tell. That reads this computer's disk and contacts no other one. A relative
+/// path counts from the folder of this process, as it does for every program that opens it.
 pub fn validate_windows_file_link_target(
     field: &'static str,
     raw: &str,
 ) -> Result<(), SandboxError> {
+    validate_text(field, raw)?;
+    #[cfg(windows)]
+    if let Some(reason) = crate::windows_links::refusal(field, raw) {
+        return Err(SandboxError::InvalidPath {
+            field,
+            path: raw.to_string(),
+            reason,
+        });
+    }
+    Ok(())
+}
+
+/// The part that reads the text alone, the same on every system.
+fn validate_text(field: &'static str, raw: &str) -> Result<(), SandboxError> {
     if raw.is_empty() {
         return Err(SandboxError::InvalidPath {
             field,

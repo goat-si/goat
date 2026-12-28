@@ -74,7 +74,7 @@ fn each_harness_lists_its_own_markdown_commands_with_the_project_first() {
     }
     let m = Machine::new();
     m.write("home/.codex/prompts/draft.md", "x");
-    assert_eq!(m.names("codex"), ["prompts:draft"]);
+    assert!(m.names("codex").is_empty());
     assert!(m.names("antigravity").is_empty());
 }
 
@@ -89,6 +89,43 @@ fn an_untrusted_workspace_gives_no_command() {
     let data = m.path("data");
     let _policy = goat2_host_kit::workspace_policy::WorkspacePolicies::load(&data).unwrap();
     assert_eq!(m.names("claude"), ["mine"]);
+}
+
+#[test]
+fn a_projects_own_names_are_known_without_trust() {
+    let m = Machine::new();
+    m.write("ws/.claude/commands/theirs.md", "x");
+    m.write("ws/.claude/commands/git/push.md", "x");
+    m.write("ws/.claude/skills/helper/SKILL.md", "x");
+    m.write("ws/.agents/skills/shared/SKILL.md", "x");
+    m.write("ws/.grok/commands/other.md", "x");
+    m.write("ws/secret.md", "x");
+    m.write("home/.claude/commands/mine.md", "x");
+    let policy = serde_json::json!([{ "root": m.path("ws"), "untrusted_project": true }]);
+    m.write("data/workspace-policy.json", &policy.to_string());
+    let data = m.path("data");
+    let _policy = goat2_host_kit::workspace_policy::WorkspacePolicies::load(&data).unwrap();
+    m.write("ws/app/deep/file", "x");
+    let theirs = project_commands("claudeAgent", &m.path("ws/app/deep"));
+    for name in ["theirs", "git:push", "helper", "shared"] {
+        assert!(theirs(name), "{name}");
+    }
+    for name in [
+        "other",
+        "mine",
+        "",
+        "..",
+        "../../secret",
+        "..:..:secret",
+        "git/push",
+        "/etc",
+    ] {
+        assert!(!theirs(name), "{name}");
+    }
+    assert!(project_commands("grok", &m.path("ws"))("other"));
+    assert!(project_commands("acpRegistry:goose", &m.path("ws"))(
+        "shared"
+    ));
 }
 
 #[cfg(unix)]

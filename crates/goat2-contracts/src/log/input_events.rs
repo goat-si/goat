@@ -48,8 +48,20 @@ pub enum InputSource {
     Slack {
         connection_id: String,
         team_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        team_name: Option<String>,
         channel_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        channel_name: Option<String>,
         user_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        user_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        is_direct_message: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         thread_ts: Option<String>,
@@ -62,11 +74,23 @@ pub enum InputSource {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         guild_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        guild_name: Option<String>,
         channel_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        channel_name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         thread_id: Option<String>,
         user_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        user_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        is_direct_message: Option<bool>,
         message_id: String,
     },
     /// A human message received from a Telegram chat or forum topic.
@@ -75,18 +99,42 @@ pub enum InputSource {
         chat_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
+        chat_title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
         message_thread_id: Option<String>,
         user_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        user_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        is_direct_message: Option<bool>,
         message_id: String,
     },
     /// A message relayed by a loopback sidecar slot from an unlinked external sender.
     Sidecar {
         slot_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        slot_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        platform_name: Option<String>,
         sender_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        sender_name: Option<String>,
         /// The sidecar's conversation id, when the event named one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         conversation_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        room_name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        is_direct_message: Option<bool>,
         /// The host's restart-durable dedup key of the event.
         event_key: String,
     },

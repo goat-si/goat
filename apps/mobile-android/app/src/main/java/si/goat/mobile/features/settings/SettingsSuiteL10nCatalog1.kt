@@ -435,6 +435,7 @@ internal val SETTINGS_TEXT_CATALOG_1: Map<String, Int> = hashMapOf(
     "Signed in" to R.string.b23_prov_signed_in,
     "Not installed on %1\$s" to R.string.b23_prov_not_installed_on,
     "Follow the provider's docs to finish setup." to R.string.b23_prov_follow_docs,
+    "Uses your Aside CLI sign-in (aside login) or a Remote Control API token in desktop Settings." to R.string.b23_prov_aside_uses_cli_or_token,
     "Hide account email" to R.string.b23_prov_hide_email,
     "Reveal account email" to R.string.b23_prov_reveal_email,
     "Could not open the sign-in page." to R.string.b23_prov_open_page_failed,

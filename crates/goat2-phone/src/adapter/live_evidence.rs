@@ -4,6 +4,7 @@
 
 use serde_json::{Map, Value};
 
+use crate::guards::reports_device_locked;
 use crate::wait::{HARD_SECURITY_BANNERS, HARD_SECURITY_SIGNAL_KEYS};
 
 const TRIGGER_KEYS: &[&str] = &["curtainTrigger", "curtain_trigger"];
@@ -63,7 +64,11 @@ impl LiveEvidence {
             })
         });
         Self {
-            locked: obj.get("locked").and_then(Value::as_bool),
+            locked: if reports_device_locked(detail) {
+                Some(true)
+            } else {
+                obj.get("locked").and_then(Value::as_bool)
+            },
             bundles,
             finding,
         }

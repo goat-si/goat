@@ -1,5 +1,6 @@
 //! Google Workspace AI transfer, through a whole turn: what reaches the engine and what does not.
 
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::sync::Arc;
 use std::time::Duration;
 

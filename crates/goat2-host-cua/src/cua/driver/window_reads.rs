@@ -36,6 +36,8 @@ const SHM_ENV: &str = "CUA_DRIVER_SHM_FRAMES";
 const CONTROL_TOOLS: &[&str] = &[
     "wait_for_window_settle",
     "move_cursor",
+    "hover",
+    "set_agent_cursor",
     "set_agent_cursor_enabled",
     "set_agent_cursor_motion",
     "set_agent_cursor_theme",

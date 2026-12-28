@@ -11,11 +11,24 @@ import si.goat.mobile.features.threads.ThreadListStatus
 import si.goat.mobile.features.threads.ThreadProjectLabel
 import java.util.TreeMap
 
+internal data class LiveProjectRecord(
+    val id: String,
+    val title: String,
+    val workspaceRoot: String,
+    val pinned: Boolean = false,
+    val archived: Boolean = false,
+    val repositoryKey: String? = null,
+    val card: si.goat.mobile.core.models.ProjectCard? = null,
+)
+
 /**
  * Pure card deduplication, wire cursor delta merging, UTF-8 bounded SharedPreferences wrapper,
  * and 100-machine Home-only / `push/1` sync policy helpers backing [LiveGoatCoreClientCardsStore].
  */
 internal object LiveGoatCoreClientCardsPolicy {
+    fun machineNamesJson(hosts: List<si.goat.mobile.core.auth.HostConnectionSummary>): String? = if (hosts.isEmpty()) null else
+        JSONObject().apply { hosts.forEach { if (it.id.isNotBlank() && it.name.isNotBlank()) put(it.id, it.name) } }.toString()
+
     const val CAPABILITY_PUSH_V1: String = "push/1"
     const val DEFAULT_PUSH_COALESCE_MS: Int = 300
     const val MIN_PUSH_COALESCE_MS: Int = 100
@@ -54,11 +67,26 @@ internal object LiveGoatCoreClientCardsPolicy {
                     pinned = proj.optBoolean("pinned", proj.optNonNullString("pinnedAt").isNotBlank()),
                     archived = proj.optBoolean("archived", proj.optNonNullString("archivedAt").isNotBlank()),
                     repositoryKey = repositoryKey,
+                    card = projectCard(proj),
                 ),
             )
         }
         return ParsedProjectsPayload(namesById = map, rootsById = roots, records = records)
     }
+
+    private fun projectCard(project: JSONObject) = si.goat.mobile.core.models.ProjectCard(
+        title = project.optNonNullString("title"),
+        hasCustomTitle = project.optBoolean("hasCustomTitle"),
+        repository = project.optJSONObject("repositoryIdentity")?.let { of ->
+            val origin = of.optJSONObject("origin")
+            si.goat.mobile.core.ffi.RustSectionRepository(
+                of.optNonNullString("canonicalKey"), of.optNullableString("displayName"), of.optNullableString("name"), of.optNullableString("rootPath"),
+                origin?.optNullableString("canonicalKey"), origin?.optNullableString("displayName"),
+            )
+        },
+        createdMs = LiveGoatCoreClientProjections.parseRfc3339Ms(project.optNonNullString("createdAt")),
+        updatedMs = LiveGoatCoreClientProjections.parseRfc3339Ms(project.optNonNullString("updatedAt")),
+    )
 
     fun projectNewTaskProjects(projectsByEnv: Map<String, List<LiveProjectRecord>>): List<NewTaskProject> =
         projectsByEnv.flatMap { (envId, list) ->

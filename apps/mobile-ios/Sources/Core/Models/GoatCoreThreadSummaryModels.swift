@@ -59,6 +59,12 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public var isBusyOnHost = false
     /// When the thread was created. Nil when its card does not say.
     public var createdAt: Date?
+    /// The card's own update time, which orders Settled as on the web. updatedAt prefers the last message or run.
+    public var cardUpdatedAt: Date?
+    /// The thread it belongs under is archived or deleted, so it has a row of its own. A delegated task has none, as on the web.
+    public var isOwnerGone = false
+    /// Where it works. Nil when its card is not here.
+    public var place: ThreadPlace?
     /// RN `threadLastPromptAt`: `max(createdAt, latestUserAuthoredMessageAt ?? latestUserMessageAt)` used
     /// by `sortByRankThenPrompt` so streaming `updatedAt` churn never reorders Priority rows. Nil when unknown.
     public let lastPromptAt: Date?
@@ -178,7 +184,7 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
 
     /// True when this thread is an unpinned folded launched child (folds under its launcher when in scope).
     public var isFoldedLaunchedChild: Bool {
-        if organizedParent == .detached {
+        if isOwnerGone || organizedParent == .detached {
             return false
         }
         if case .parent = organizedParent {
@@ -203,6 +209,9 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public var isFoldedChild: Bool {
         if isHiddenLineageChild {
             return true
+        }
+        if isOwnerGone {
+            return effectiveLaunchedByVia == "delegate_task" && organizedParent == .unspecified
         }
         if organizedParent == .detached {
             return false
@@ -380,8 +389,8 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
             externalJob: externalJob,
             cardSequence: cardSequence
         )
-        (copy.lastActivityAt, copy.createdAt) = (lastActivityAt, createdAt)
-        (copy.codexSessionID, copy.worksInWorktree, copy.isBusyOnHost) = (codexSessionID, worksInWorktree, isBusyOnHost)
+        (copy.lastActivityAt, copy.createdAt, copy.cardUpdatedAt, copy.isOwnerGone) = (lastActivityAt, createdAt, cardUpdatedAt, isOwnerGone)
+        (copy.codexSessionID, copy.worksInWorktree, copy.isBusyOnHost, copy.place) = (codexSessionID, worksInWorktree, isBusyOnHost, place)
         return copy
     }
 

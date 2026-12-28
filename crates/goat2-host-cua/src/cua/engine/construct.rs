@@ -230,6 +230,7 @@ impl CuaAppEngine {
             live_person_runs: Arc::new(std::sync::Mutex::new(HashMap::new())),
             live_frames_signal,
             live_control_state,
+            self_ui_leases: Arc::default(),
             mcp_flags: std::sync::atomic::AtomicU8::new(0),
             display_probe: std::sync::RwLock::new(if uses_helper {
                 Arc::new(crate::cua::desktop::display_guard::SystemDisplayLayoutProbe)
@@ -607,6 +608,12 @@ impl CuaAppEngine {
             return;
         }
         let is_subagent = matches!(reason, TurnEndReason::SubagentStop);
+        // Before the lock, which a running call can hold. A late notice about an older turn ends the
+        // lease as well, which only refuses more.
+        if !is_subagent {
+            self.self_ui_leases
+                .revoke_thread(&ThreadId(session_key.to_owned()));
+        }
         let mut inner = self.inner.lock().await;
         if inner
             .last_ended_turn_rank

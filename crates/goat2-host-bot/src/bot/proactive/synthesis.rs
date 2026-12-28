@@ -2,6 +2,7 @@
 //! no tools and no thread; everything it may use is in the prompt. A provider that is not proven
 //! tool-free, a spent budget or a failed call gets a short text built here instead, at no cost.
 
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -136,7 +137,7 @@ pub(super) struct Context {
 pub(super) fn preferences(host: &Host, bot: &BotProfile) -> String {
     if !goat2_host_core::bot::capabilities::personal_memory_access(host, &bot.session_thread_id)
         || !brief::notes_allowed(host, &bot.session_thread_id)
-        || host.may_hold_workspace_data(&bot.session_thread_id)
+        || host.keeps_workspace_data(&bot.session_thread_id)
     {
         return String::new();
     }
@@ -214,8 +215,12 @@ Rules:\n\
     let from = context.recent.len().saturating_sub(MAX_RECENT);
     for said in &context.recent[from..] {
         let (who, text) = match said {
-            brief::Said::Person(t) => ("person", t),
-            brief::Said::Bot(t) => ("you", t),
+            brief::Said::Person(t) => ("person".to_owned(), t),
+            brief::Said::Outside { person, note, text } => {
+                let who = if *person { "person" } else { "external" };
+                (format!("{who} {note}"), text)
+            }
+            brief::Said::Bot(t) => ("you".to_owned(), t),
         };
         out.push_str(&format!("- {who}: {}\n", quoted(text, 300)));
     }
@@ -471,8 +476,11 @@ pub(super) fn plain(
 /// Whether the person last wrote in Korean.
 pub(super) fn wrote_korean(recent: &[brief::Said]) -> bool {
     recent.iter().rev().find_map(|said| match said {
-        brief::Said::Person(text) => Some(text.chars().any(|c| ('가'..='힣').contains(&c))),
-        brief::Said::Bot(_) => None,
+        brief::Said::Person(text)
+        | brief::Said::Outside {
+            person: true, text, ..
+        } => Some(text.chars().any(|c| ('가'..='힣').contains(&c))),
+        brief::Said::Outside { .. } | brief::Said::Bot(_) => None,
     }) == Some(true)
 }
 
@@ -480,10 +488,10 @@ pub(super) fn recent_chat(host: &Host, thread: &ThreadId) -> Vec<brief::Said> {
     brief::tail(host, thread, &[])
 }
 
-/// [recent_chat] for the message writer: nothing from a chat that holds Google Workspace data.
+/// [recent_chat] for the message writer: nothing from a chat whose Google Workspace data stays there.
 pub(super) fn quotable_chat(host: &Host, thread: &ThreadId) -> Vec<brief::Said> {
     let said = recent_chat(host, thread);
-    if host.may_hold_workspace_data(thread) {
+    if host.keeps_workspace_data(thread) {
         Vec::new()
     } else {
         said

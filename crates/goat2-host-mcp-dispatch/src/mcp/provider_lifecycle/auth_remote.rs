@@ -13,6 +13,7 @@
 //!   `authorizationOrigin` and fixed safe phase descriptions.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use goat2_contracts::{
     ClientFrame, MachineRef, ProviderAuthBrowserAction, ProviderAuthInteraction, ProviderAuthPhase,
@@ -25,15 +26,50 @@ use goat2_host_ports::mcp::provider_lifecycle::{
 };
 use goat2_host_secrets::requests::{SecretRef, UseError};
 use serde_json::json;
+use tokio::time::Instant;
 
 use crate::api::{Caller, ErrorCode, SurfaceResult};
 use crate::core::Host;
 
 use super::audit_lifecycle;
 use super::auth_shared::{
-    extract_validated_auth_url, launch_aside_human_handoff, open_local_browser, project_auth_state,
+    PageWait, await_page, extract_validated_auth_url, launch_aside_human_handoff,
+    note_page_timed_out, open_local_browser, project_auth_state, refused_without_aside,
+    same_sign_in,
 };
 use super::check_wait;
+
+/// How often the other machine is asked whether the page is there.
+const ASK_EVERY: Duration = Duration::from_secs(1);
+
+/// Asks another machine about a sign-in there until it shows its page, no page can follow, or wait is over. Only an answer
+/// decides: a read that fails is tried again.
+pub(super) async fn until_page_on(
+    host: &Host,
+    machine: &MachineRef,
+    mut state: ProviderAuthState,
+    wait: Duration,
+) -> PageWait {
+    let until = Instant::now() + wait;
+    loop {
+        let list = crate::control::remote_settings::fetch_remote_providers(host, machine);
+        let Ok(list) = tokio::time::timeout_at(until, Box::pin(list)).await else {
+            return PageWait::TimedOut(state);
+        };
+        if let Ok((entries, _)) = list
+            && let Some(now) = same_sign_in(&entries, &state)
+        {
+            state = now;
+            if let Some(decided) = PageWait::decided(&state) {
+                return decided;
+            }
+        }
+        if Instant::now() + ASK_EVERY >= until {
+            return PageWait::TimedOut(state);
+        }
+        tokio::time::sleep(ASK_EVERY).await;
+    }
+}
 
 #[allow(
     clippy::result_large_err,
@@ -104,7 +140,8 @@ pub(super) async fn handle_login(
         }));
     }
 
-    if action == "start" && handoff == "aside" && entry.driver == "acpRegistry" {
+    let for_aside = action == "start" && handoff == "aside";
+    if for_aside && entry.driver == "acpRegistry" {
         return SurfaceResult::err(
             ErrorCode::InvalidRequest,
             "aside_unsupported_for_registry",
@@ -113,7 +150,7 @@ pub(super) async fn handle_login(
         );
     }
 
-    let gate_target = if action == "start" && handoff == "aside" {
+    let gate_target = if for_aside {
         format!("aside:{}:{}", actual_machine.node_id, args.instance_id)
     } else {
         crate::control::remote_settings::gate_target(&actual_machine)
@@ -129,6 +166,9 @@ pub(super) async fn handle_login(
         Ok(g) => g,
         Err(res) => return res,
     };
+    if for_aside && let Some(refused) = refused_without_aside() {
+        return refused;
+    }
 
     let key = crate::control::command_key(caller, PATH, &args.client_request_id);
     let frame = match action {
@@ -172,7 +212,7 @@ pub(super) async fn handle_login(
                 return res;
             }
         };
-    let Some(state) = value
+    let Some(mut state) = value
         .get("authState")
         .and_then(|v| serde_json::from_value::<ProviderAuthState>(v.clone()).ok())
     else {
@@ -183,6 +223,22 @@ pub(super) async fn handle_login(
             false,
         );
     };
+
+    let mut fenced = Some(fenced);
+    let mut page_timed_out = false;
+    if for_aside && PageWait::decided(&state).is_none() {
+        // The provider shows its page later. Other calls of the run go on meanwhile.
+        drop(fenced.take());
+        let target = Some(gate_target.as_str());
+        match await_page(host, caller, target, Some(&machine), state).await {
+            Ok(awaited) => {
+                state = awaited.state;
+                fenced = awaited.fenced;
+                page_timed_out = awaited.timed_out;
+            }
+            Err(refused) => return refused,
+        }
+    }
 
     let validated = match extract_validated_auth_url(&entry.driver, &state, true) {
         Ok(v) => v,
@@ -207,6 +263,7 @@ pub(super) async fn handle_login(
 
     let mut browser_opened = false;
     if action == "start"
+        && fenced.is_some()
         && matches!(
             state.phase,
             ProviderAuthPhase::Starting | ProviderAuthPhase::Waiting
@@ -234,6 +291,7 @@ pub(super) async fn handle_login(
             "loginAction": action,
             "handoff": handoff,
             "browserOpened": browser_opened,
+            "pageTimedOut": page_timed_out,
             "phase": state.phase,
         }),
     );
@@ -252,7 +310,7 @@ pub(super) async fn handle_login(
         );
         return refused;
     }
-    SurfaceResult::ok(project_auth_state(
+    let mut answer = project_auth_state(
         host,
         &state,
         &entry.driver,
@@ -261,7 +319,11 @@ pub(super) async fn handle_login(
         validated.as_ref().map(|v| v.origin.as_str()),
         browser_opened,
         handoff,
-    ))
+    );
+    if page_timed_out {
+        note_page_timed_out(&mut answer);
+    }
+    SurfaceResult::ok(answer)
 }
 
 pub(super) async fn handle_auth_respond(

@@ -56,9 +56,9 @@ fn turn_settings(mode: RuntimeMode) -> TurnSettings {
 
 fn input(id: &str, text: &str) -> Vec<EngineInput> {
     vec![EngineInput {
-        authored_text: None,
-        authored_range: None,
-        source_range: None,
+        authored_text: Some(text.into()),
+        authored_range: Some(0..text.len()),
+        source_range: Some(0..text.len()),
         native_skills: None,
         kind: goat2_engine_api::classify_input(&EngineDriver::Codex, text, false),
         input_id: InputId::new(id),

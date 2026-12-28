@@ -74,6 +74,7 @@ pub(super) fn entry(
         code_mode: None,
         code_mode_note: None,
         auto_compact_window: None,
+        share_active_thread_mcp: false,
         account_health: None,
         capability_manifest: None,
     }
@@ -171,4 +172,108 @@ fn sanitize_probe_turns_blank_version_and_optional_strings_into_none() {
     assert_eq!(json["installedVersion"], serde_json::Value::Null);
     assert!(json.get("message").is_none());
     assert!(json.get("binaryPath").is_none());
+}
+
+/// A factory two accounts share, whose agent has Plan mode only in the account "with-plan".
+pub(super) struct PlanInOneAccount(pub crate::engine::fake::FakeEngine);
+
+#[async_trait::async_trait]
+impl EngineFactory for PlanInOneAccount {
+    async fn start(
+        &self,
+        spec: crate::engine::SessionSpec,
+    ) -> Result<crate::engine::EngineHandle, EngineError> {
+        self.0.start(spec).await
+    }
+    fn capabilities(&self) -> goat2_contracts::ProviderCapabilities {
+        self.0.capabilities()
+    }
+    fn supports_plan_mode(&self, instance_id: &str, _: &ProviderProbeResult) -> bool {
+        instance_id == "with-plan"
+    }
+}
+
+/// A host with nothing but accounts, that offers Plan mode.
+#[derive(Clone)]
+struct PlanHost {
+    providers: Arc<Providers>,
+    store: Arc<dyn goat2_host_store::ThreadStore>,
+}
+
+#[async_trait::async_trait]
+impl crate::ProvidersHost for PlanHost {
+    fn track(&self, _: &tokio::task::JoinHandle<()>) {}
+    fn publish_refreshed(&self, _: &goat2_contracts::ThreadId) -> bool {
+        false
+    }
+    fn signin_links(&self) -> Vec<crate::SigninLink> {
+        Vec::new()
+    }
+    fn store(&self) -> &Arc<dyn goat2_host_store::ThreadStore> {
+        &self.store
+    }
+    fn providers(&self) -> &Providers {
+        &self.providers
+    }
+    fn sandbox_gate_reason(&self) -> Option<String> {
+        None
+    }
+    fn plan_mode_enabled(&self) -> bool {
+        true
+    }
+    async fn host_skills(
+        &self,
+        _: &str,
+        _: Option<&str>,
+    ) -> Vec<goat2_contracts::ServerProviderSkill> {
+        Vec::new()
+    }
+    fn clone_host(&self) -> Arc<dyn crate::ProvidersHost> {
+        Arc::new(self.clone())
+    }
+}
+
+/// Every place the host asks about Plan mode names the account it asks for.
+#[tokio::test]
+async fn plan_mode_is_asked_for_the_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = crate::engine::fake::FakeEngine::new(crate::engine::fake::FakeScript::default());
+    let factory: Arc<dyn EngineFactory> = Arc::new(PlanInOneAccount(engine));
+    let (store, _) = goat2_host_store::LaneAStore::open(&dir.path().join("store")).unwrap();
+    let host = PlanHost {
+        providers: Arc::new(Providers::open(
+            dir.path(),
+            [("codex".to_owned(), factory)].into(),
+        )),
+        store: Arc::new(store),
+    };
+    {
+        let mut state = host.providers.state.lock().unwrap();
+        for id in ["with-plan", "without-plan"] {
+            let mut instance = ProviderInstance::default_slot("codex");
+            instance.instance_id = id.to_owned();
+            state.instances.push(instance);
+            let probe = entry(id, "codex", None, &[]).probe;
+            state.probes.insert(id.to_owned(), probe);
+        }
+    }
+    let listed = {
+        let state = host.providers.state.lock().unwrap();
+        host.providers.entries(&host, &state, &[])
+    };
+    for (id, supported) in [("with-plan", true), ("without-plan", false)] {
+        let instance = ProviderInstanceId::new(id);
+        let now = host.providers.instance_plan_mode_now(&instance, true);
+        assert_eq!(now.supported, supported, "{id}: {now:?}");
+        let waited = host
+            .providers
+            .instance_plan_mode_within(&host, &instance, true, Duration::from_secs(5))
+            .await;
+        assert_eq!(waited.supported, supported, "{id}: {waited:?}");
+        let row = listed
+            .iter()
+            .find(|row| row.instance_id == instance)
+            .unwrap();
+        assert_eq!(row.plan_mode.supported, supported, "{id}");
+    }
 }

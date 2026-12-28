@@ -276,7 +276,7 @@ describe("GOAT 1 seam parity helpers", () => {
     expect(t.sent.some((f) => f.type === "stop_thread" && f.threadId === "del-run" && f.machine?.nodeId === "peer-studio")).toBe(true);
   });
 
-  it("scopes settled unfinished todo_list strictly to claudeAgent without superseding runs/switches", () => {
+  it("persists settled unfinished todo_list across providers until superseded by a newer session or provider switch", () => {
     const t = "2026-12-01T10:00:00Z";
     const unfinishedTodo: TurnItem = makeItem("t-todo", "r1", "todo-1", t, {
       type: "todo_list",
@@ -324,8 +324,8 @@ describe("GOAT 1 seam parity helpers", () => {
         currentProviderInstanceId: "codex",
         currentProviderThreadId: "codex-1",
         providers: PROVIDERS,
-      }),
-    ).toBeNull();
+      })?.progress.step,
+    ).toBe("Step B");
 
     expect(
       deriveComposerTasksPresentation(codexLines.slice(0, 2), {}, true, {

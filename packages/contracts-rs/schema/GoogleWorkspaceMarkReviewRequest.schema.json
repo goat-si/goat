@@ -1,0 +1,31 @@
+{
+  "$defs": {
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Request body for [GOOGLE_WORKSPACE_MARK_REVIEW_PATH].",
+  "properties": {
+    "acceptUnproven": {
+      "description": "The person says that the chat holds none of it, for connectors GOAT can no longer check.",
+      "type": "boolean"
+    },
+    "clear": {
+      "description": "Connectors to take off the mark. Absent only looks. One that was used here or received is\nrefused, and then nothing is cleared.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "threadId": {
+      "$ref": "#/$defs/ThreadId"
+    }
+  },
+  "required": [
+    "threadId"
+  ],
+  "title": "GoogleWorkspaceMarkReviewRequest",
+  "type": "object"
+}

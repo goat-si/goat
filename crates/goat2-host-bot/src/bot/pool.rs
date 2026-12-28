@@ -794,6 +794,7 @@ async fn write_notice_once(host: &Host, bot_id: &BotId, text: &str) -> Result<()
         vec![LogEvent::UserNotified(UserNotified {
             work: None,
             stall: None,
+            webhook: None,
             run_id: None,
             kind: NotifyKind::Result,
             text: text.to_owned(),

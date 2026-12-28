@@ -251,6 +251,45 @@ function mountThreadColumn(opts: { providerHandoff?: true; card?: ThreadCard | n
 
 const MACHINE = { nodeId: "macmini-node", name: "macmini" };
 
+it("a remote thread's empty composer offers its machine's next prompt until Tab, or until the machine withdraws it (#7088)", async () => {
+  const card = startedCard({ id: "suggest-r", title: "On macmini", machine: MACHINE } as Partial<ThreadCard>);
+  const { host, transport, client } = mountThreadColumn({ card });
+  const cards = transport.sent.find((frame) => frame.type === "subscribe_cards");
+  if (!cards || cards.type !== "subscribe_cards") throw new Error("missing card subscription");
+  const statusSub = transport.sent.find((f) => f.type === "subscribe_host_status") as (ClientFrame & { subId: string }) | undefined;
+  await act(async () => {
+    transport.emit({ type: "card_changed", subId: cards.subId, card });
+    transport.emit({ type: "cards_caught_up", subId: cards.subId, cursor: { epoch: "e1", cardSeq: card.cardSeq } });
+    if (statusSub) transport.emit({ type: "host_status", subId: statusSub.subId, remoteThreadCommands: true } as unknown as HostFrame);
+    client.retryThreadView(threadKey(card.id, MACHINE));
+    await Promise.resolve();
+  });
+  const sub = transport.sent.findLast((frame) => frame.type === "subscribe_thread" && frame.machine?.nodeId === MACHINE.nodeId);
+  if (!sub || sub.type !== "subscribe_thread") throw new Error("missing remote subscription");
+  const emit = (frame: Record<string, unknown>) => act(async () => {
+    transport.emit({ subId: sub.subId, threadId: card.id, machine: MACHINE, ...frame } as unknown as HostFrame);
+    await Promise.resolve();
+  });
+  const offer = (text: string | null, sourceRunId = "run-1") =>
+    emit({ type: "prompt_suggestion", suggestion: text === null ? null : { text, sourceRunId, generatedAt: "2026-12-28T00:00:00Z" } });
+  const ghost = () => host.querySelector('[data-composer-suggestion="true"]');
+  const box = () => host.querySelector<HTMLElement>('[data-composer-editor-container] [role="textbox"]')!;
+  await emit({ type: "thread_caught_up", cursor: { epoch: "e1", seq: 1 } });
+  await offer("Open a pull request");
+  expect(ghost()?.textContent).toBe("Open a pull requestTab");
+  await offer(null);
+  expect(ghost()).toBeNull();
+  await offer("Run the full test suite", "run-2");
+  const sent = transport.sent.length;
+  await act(async () => {
+    box().dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    await Promise.resolve();
+  });
+  expect(box().textContent).toContain("Run the full test suite");
+  expect(ghost()).toBeNull();
+  expect(transport.sent.slice(sent).some((f) => f.type === "send_input")).toBe(false);
+});
+
 it.each([
   [{ status: "failed", detail: "Setup could not start" }, "Setup could not start"],
   [{ status: "completed", scriptName: "setup", exitCode: 17, outputTail: "compiler failed" }, "compiler failed"],

@@ -55,7 +55,7 @@ import { botChatOwnsFind, useThreadFindShortcut } from "../threads/threadFindSho
 import { PressureHoldBanner } from "../threads/PressureHoldBanner.tsx";
 import { cardActiveRun, pendingBackgroundWorkHoldsTurn, collapseV1CapabilityContextForDraft, createV1ThreadChipInsertion, expandV1CapabilityChipsForSend, hasActiveComputerUseStrip, WorkspaceRestoreBanner, stopParentBackgroundWork, ThreadComputerUseStrip, useComposerAttachmentUploads, useFollowUpBehavior, useV1ComposerTriggers, useV1ThreadComposerState, V1Boundary, V1BotMarkdown, V1ComposerEditor, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, type V1ComposerEditorHandle, type V1DroppedThreadContextRef } from "../surfaces.ts";
 import { useAgents } from "../agents/useAgents.ts";
-import { usePersistentComposerStop } from "../threads/usePersistentComposerStop.ts";
+import { deriveHostRunStop, usePersistentComposerStop } from "../threads/usePersistentComposerStop.ts";
 import { ComposerPrimaryActionButton } from "../composer/ComposerPrimaryActionButton.tsx";
 import { useComposerLiveAction } from "../voice/useComposerLiveAction.ts";
 import { pastedTextInlineSendRefusal } from "../composer/largePaste.ts";
@@ -69,10 +69,11 @@ import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage 
 import { deriveStatusBanners, StatusBanners, useHostDiskCritical } from "../threads/StatusBanners.tsx";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { useProviderUsage } from "../agents/useProviderUsage.ts";
+import { WorkspaceRefusal } from "../workspace-transfer/WorkspaceRefusal.tsx";
 import { DEFAULT_SELECTION, ModelChip, modelChangePending, useBotModelChange, useThreadModelChange, type Selection } from "../providers/ModelChip.tsx";
 import { useProviderEntries } from "../providers/context.tsx";
 import { useMachineProviders, type MachineProviders } from "../providers/machineProviders.ts";
-import { followUpModeOf, followUpSendButtonLabels } from "../host/followUpMode.ts";
+import { followUpModeOf, followUpSendButtonLabels, providerSupportsActiveSteering } from "../host/followUpMode.ts";
 import { appendSnapShotContextToMessage } from "../desktop/snapShot.ts";
 import { t as webTForLocale, useWebLocale, webT } from "../i18n/index.ts";
 import { useBotModelDock } from "../bot-home/BotModelDock.tsx";
@@ -369,12 +370,11 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   const effectiveBotCards = bot.card && botAgentThreadKey && !cards[botAgentThreadKey]
     ? { ...cards, [botAgentThreadKey]: bot.card }
     : cards;
+  const botCanSteer = providerSupportsActiveSteering(contextProvider);
+  const botProviderDriver = contextProvider?.driver ?? bot.card?.engineRef?.driver ?? null;
   const stopState = usePersistentComposerStop({
-    threadKey: botAgentThreadKey,
-    rawThreadId: bot.card?.id ?? bot.threadId,
-    activeRunId,
-    running,
-    fenced,
+    threadKey: botAgentThreadKey, rawThreadId: bot.card?.id ?? bot.threadId, activeRunId, running, fenced,
+    providerDriver: botProviderDriver, providerEntry: contextProvider,
     onStop: () => (bot.threadId ? runCommand({ type: "stop_thread", threadId: bot.threadId, ...(activeRunId ? { expectedRunId: activeRunId } : {}), ...(bot.card?.machine ? { machine: bot.card.machine } : {}) }) : Promise.resolve({ ok: false })),
   });
   const handleStopBackgroundWork = async () => {
@@ -457,7 +457,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
   });
   const followUpBehavior = useFollowUpBehavior();
   // S5c-C2: the model/offline dock above the composer and the reply captions (bot-home/BotModelDock.tsx).
-  const modelDock = useBotModelDock({ bot, lines: view?.lines, outbox: ownOutbox, locale, mode: followUpModeOf(bot.card, { followUpBehavior, running }), onOpenModelPicker: () => setModelPickerNonce((n) => n + 1), onOpenBotSettings, onOpenProviderSettings });
+  const modelDock = useBotModelDock({ bot, lines: view?.lines, outbox: ownOutbox, locale, mode: followUpModeOf(bot.card, { followUpBehavior, running, canPromoteToSteer: botCanSteer }), onOpenModelPicker: () => setModelPickerNonce((n) => n + 1), onOpenBotSettings, onOpenProviderSettings });
   const remoteThreadContextSupported = useRemoteThreadContextSupported(client);
   const runCommand = async (body: Parameters<typeof client.command>[0]) => {
     setError(null);
@@ -534,6 +534,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
           followUpBehavior,
           running,
           alternateModifier: options?.alternateModifier,
+          canPromoteToSteer: botCanSteer,
         }),
         sentAttachments.length > 0 ? sentAttachments : undefined,
         sentRecords.length > 0 ? sentRecords : undefined,
@@ -569,7 +570,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     client.sendMessage(
       botSendTarget(bot),
       text,
-      followUpModeOf(bot.card, { followUpBehavior, running }),
+      followUpModeOf(bot.card, { followUpBehavior, running, canPromoteToSteer: botCanSteer }),
     );
   };
 
@@ -759,6 +760,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
     running: running && shownTarget === null,
     card: bot.card,
     followUpBehavior,
+    canPromoteToSteer: botCanSteer,
     macPlatform,
     locale,
   });
@@ -791,20 +793,15 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
       }
     })().finally(() => setStoppingHeldTurn(false));
   };
-  const hostRunStop =
-    !fenced &&
-    bot.card?.runStop &&
-    ((running && activeRunId !== null && bot.card.runStop.runId === activeRunId) ||
-      (bot.card.runStop.background && bot.card.runStop.unresponsiveAt !== undefined))
-      ? {
-          state: bot.card.runStop.unresponsiveAt !== undefined ? ("unresponsive" as const) : ("stopping" as const),
-          runId: bot.card.runStop.runId,
-          requestedAt: bot.card.runStop.requestedAt,
-          background: bot.card.runStop.background,
-          cloud: false,
-          forceStopSupported: false,
-        }
-      : null;
+  const [forceStopping, setForceStopping] = useState(false);
+  const hostRunStop = deriveHostRunStop({ card: bot.card, activeRunId, running, fenced, providerDriver: botProviderDriver, providerEntry: contextProvider });
+  // Local-only: host orchestration_change force_stop operates on local threads; remote bots relay stop_thread.
+  const canForceStopBotRun = !fenced && Boolean(bot.threadId && bot.card && !bot.card.machine && hostRunStop?.state === "unresponsive" && hostRunStop.forceStopSupported);
+  const handleForceStop = async () => {
+    if (!canForceStopBotRun || !bot.threadId || !hostRunStop || forceStopping) return;
+    setForceStopping(true);
+    await runCommand({ type: "orchestration_change", request: { op: "force_stop", input: { threadId: bot.threadId, runId: hostRunStop.runId, reason: webTForLocale("threadView.forceStop", undefined, locale) } } }).finally(() => setForceStopping(false));
+  };
   const activeRunStop =
     hostRunStop !== null
       ? stopState.runStop?.state === "unresponsive" &&
@@ -845,6 +842,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
         {bot.role === "main" && !bot.card?.machine ? <ProactiveBriefingCard onOpenThread={onOpenTask} /> : null}
         {modelDock.element}
         <BotStallDock botId={bot.botId} lines={view?.lines} onOpenTask={onOpenTask} />
+        {bot.threadId && bot.card ? <WorkspaceRefusal threadId={bot.threadId} machine={bot.card.machine} instanceId={bot.card.engine.modelSelection.instanceId} openRequests={thread.openRequests} /> : null}
         {confirmModel && welcome.kind === "preference" && welcome.selected ? <div role="alert" data-composer-lane="" style={{ display: "flex", alignItems: "center", gap: 8, paddingBlock: 8 }}>
           <span>{webTForLocale("welcome.bot.confirmModel", { model: `${welcome.selected.instanceId} · ${welcome.selected.model}` }, locale)}</span>
           <ProviderButton onClick={() => { const selected = welcome.selected; if (!selected) return; void welcome.choose(selected).then((ok) => { if (ok) { setConfirmModel(null); if (confirmModel.sendAfter && latestDraftSignature() === confirmModel.draftSignature) void send({ ...(confirmModel.alternateModifier ? { alternateModifier: true } : {}), confirmedPreference: true }); } }); }}>{webTForLocale("welcome.bot.useModel", undefined, locale)}</ProviderButton>
@@ -909,6 +907,7 @@ export function BotChat({ bot, rightPanelOpen = false, onOpenTask, onOpenWork, o
                 providerDriver={engineProvider?.driver ?? bot.card.engineRef?.driver ?? null}
                 activeRunId={activeRunId}
                 providers={providerEntries}
+                {...(canForceStopBotRun ? { forceStopping, onForceStop: () => void handleForceStop() } : {})}
                 {...(heldNativeTurnId !== null
                   ? {
                       stoppingHeldTurn,

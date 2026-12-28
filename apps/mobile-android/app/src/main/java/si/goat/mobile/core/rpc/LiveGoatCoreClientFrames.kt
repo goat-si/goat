@@ -75,6 +75,8 @@ internal class LiveGoatCoreClientFrames(
     private val coalesceYieldOnly: Boolean = false,
 ) {
     @Volatile var onTerminalFrame: ((String, JSONObject) -> Unit)? = null
+    /** Replaced only by tests. */
+    @Volatile internal var threadWork: LiveThreadWorkStore = LiveThreadWorkStore.shared
     @Volatile var onArtifactFrame: ((String, JSONObject) -> Unit)? = null
     @Volatile var onRecordAttachmentThread: ((String, String, String) -> Unit)? = null
     @Volatile var onCardsCaughtUp: ((String) -> Unit)? = null
@@ -226,7 +228,17 @@ internal class LiveGoatCoreClientFrames(
         scopedIds.forEach(cardDigests::invalidate)
         cardsStore.markThreadsVisitedLocally(scopedIds, visitedAtEpochMs)
     }
+    /** The computer no longer has these threads. They leave the saved list too. */
+    internal fun dropCards(environmentId: String, threads: List<HostScopedThreadId>) {
+        removeCards(environmentId, threads)
+        forgetSavedCards(environmentId, threads)
+    }
+    internal fun removeCards(environmentId: String, threads: List<HostScopedThreadId>) = threads.forEach {
+        cardDigests.invalidate(it.compositeId); cardsStore.removeCard(environmentId, it.environmentId, it.threadId)
+    }
+    internal fun forgetSavedCards(environmentId: String, threads: List<HostScopedThreadId>) = threads.forEach { firstCards?.forgetSaved(environmentId, it) }
     fun onEnvironmentDisconnected(environmentId: String) {
+        threadWork.disconnected(environmentId)
         cardDigests.clearEnvironment(environmentId)
         cardsStore.onEnvironmentDisconnected(environmentId); groupsAndJobs.disconnect(environmentId)
         inbox.onDisconnected(environmentId); firstCards?.endConnection(environmentId)
@@ -420,7 +432,13 @@ internal class LiveGoatCoreClientFrames(
                 handleHostStatusFrame(environmentId, root)
                 HostLiveFeatureFrameBus.dispatch(environmentId, root)
             }
-            "cards_reset" -> { cardDigests.clearEnvironment(environmentId); cardsStore.handleCardsReset(environmentId, root) }
+            "cards_reset" -> {
+                cardDigests.clearEnvironment(environmentId)
+                val keepsRows = firstCards?.keepsRowsOver(environmentId, root) == true
+                firstCards?.noteReset(environmentId, root) // First, so that no page from before it comes after it.
+                cardsStore.handleCardsReset(environmentId, root, keepsRows)
+                firstCards?.readAgain()
+            }
             "card_changed", "cards_changed" -> {
                 val list = if (type == "card_changed") listOfNotNull(root.optJSONObject("card"))
                 else collectJsonObjects(root.optJSONArray("cards") ?: return type)
@@ -431,12 +449,12 @@ internal class LiveGoatCoreClientFrames(
             "card_page" -> cardsStore.handleCardPageFrame(environmentId, root)
             "card_removed" -> {
                 val threadId = (routed?.threadId ?: root.optNullableString("threadId"))?.trim().orEmpty()
-                if (threadId.isNotEmpty()) { cardDigests.invalidate(HostScopedThreadId.format(targetEnv, threadId)); cardsStore.removeCard(environmentId, targetEnv, threadId) }
+                if (threadId.isNotEmpty()) { val id = HostScopedThreadId.format(targetEnv, threadId); firstCards?.noteRemoved(environmentId, id); cardDigests.invalidate(id); cardsStore.removeCard(environmentId, targetEnv, threadId) }
             }
             "cards_caught_up" -> {
-                firstCards?.leftOut(environmentId, root)?.forEach { cardDigests.invalidate(it.compositeId); cardsStore.removeCard(environmentId, it.environmentId, it.threadId); firstCards?.forgetSaved(environmentId, it) }
+                firstCards?.leftOut(environmentId, root)?.let { dropCards(environmentId, it) }
                 val showsAlready = cardsStore.handleCardsCaughtUp(environmentId, root, isOnlyActive = firstCards?.sendsOnlyActive(environmentId) == true)
-                if (showsAlready && root.isNull("machine")) firstCards?.noteAnswer(environmentId)
+                if (showsAlready && root.isNull("machine")) firstCards?.noteShown(environmentId)
             }
             "terminal_status", "terminal_exited", "terminal_opened", "terminal_closed",
             "terminal_removed", "terminal_changed", "terminals", "terminals_snapshot", "terminal_resume" -> {
@@ -478,7 +496,10 @@ internal class LiveGoatCoreClientFrames(
                 val closed = coverage.caughtUp(scopedId)
                 threadFrames.noteReplayGap(scopedId, closed, ThreadReplayGap.of(root))
                 threadFrames.handleThreadCaughtUp(environmentId, rawJson, root, targetEnv, coverage.newest(scopedId))
+                threadWork.caughtUp(environmentId, scopedId, root)
             }
+            "thread_live_work" ->
+                threadWork.apply(HostScopedThreadId.format(targetEnv, (routed?.threadId ?: root.optNullableString("threadId")).orEmpty().trim()), rawJson)
             "thread_event", "thread_event_batch" -> {
                 val rawThreadId = (routed?.threadId ?: root.optNullableString("threadId"))?.trim().orEmpty()
                 if (rawThreadId.isEmpty()) return type

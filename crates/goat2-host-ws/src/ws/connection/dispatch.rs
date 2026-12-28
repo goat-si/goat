@@ -169,7 +169,7 @@ pub(super) async fn dispatch(frame: ClientFrame, cx: FrameCx<'_>) {
                 if let Some(machine) = remote_thread::remote_machine(&*host, machine) {
                     let frame=ClientFrame::SubscribeThread { sub_id:id.clone(), thread_id, machine:None, after, compact_window, max_turns, max_bytes, accept_batches:Some(accept_batches), include_inherited, fold_settled_turns, allow_replay_gap };
                     remote_thread::forward(host,tx,machine,frame,Some(resync_rx)).await;
-                } else { thread(host,tx,id,thread_id,after,budget,accept_batches,include_inherited == Some(true),resync_rx,coalesce,true).await }
+                } else { thread(host,tx,id,thread_id,after,budget,accept_batches,include_inherited == Some(true),resync_rx,coalesce,prompt_suggestion::Reader::Client).await }
             }); subs.insert(sub_id,Sub::new(handle,Some(resync_tx),live).with_focus(focus));
         }
         ClientFrame::Unsubscribe { sub_id } => { providers_subs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&sub_id); subs.remove(&sub_id); }

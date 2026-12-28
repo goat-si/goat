@@ -68,6 +68,7 @@ impl McpSurface {
             vec![LogEvent::UserNotified(UserNotified {
                 work: None,
                 stall: None,
+                webhook: None,
                 run_id: Some(caller.run_id.clone()),
                 kind: args.kind.clone(),
                 text: args.text.clone(),

@@ -6,7 +6,8 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+
+use goat2_host_store::safe_files::{Edit, EditError, edit_file, is_link_like};
 
 use super::{MAX_SKILL_APPROVAL_FILE_BYTES, RESOURCE_DIRS, fold_case, sha256_hex};
 
@@ -40,26 +41,20 @@ impl From<io::Error> for FsError {
     }
 }
 
+impl From<EditError> for FsError {
+    fn from(err: EditError) -> Self {
+        match err {
+            EditError::Conflict | EditError::NotRegular | EditError::TooLarge => Self::Drift(None),
+            EditError::Io(err) => err.into(),
+        }
+    }
+}
+
 /// A regular file read in full (bounded), with the metadata of the open handle.
 pub(super) struct Current {
     pub(super) bytes: Vec<u8>,
     pub(super) meta: Metadata,
     pub(super) path: PathBuf,
-}
-
-pub(in super::super) fn is_link_like(meta: &Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return true;
-        }
-    }
-    false
 }
 
 #[derive(Clone, Copy)]
@@ -238,7 +233,7 @@ pub(super) fn create(root: &Path, rel: &[String], content: &[u8]) -> Result<(), 
     let parent = confined_parent(root, rel, Missing::Create)?.ok_or(FsError::NotFound)?;
     let target = parent.join(file_name(rel)?);
     ensure_absent(&target)?;
-    let temp = write_temp(&parent, content, None)?;
+    let temp = write_temp(&parent, content)?;
     match temp.persist_noclobber(&target) {
         Ok(()) => Ok(()),
         Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => {
@@ -253,19 +248,38 @@ pub(super) fn create(root: &Path, rel: &[String], content: &[u8]) -> Result<(), 
     }
 }
 
+/// Replaces the file only while it still is the regular file with the base content: checked again right before the
+/// rename. Everything else is drift.
 pub(super) fn modify(
     root: &Path,
     rel: &[String],
     base_sha: &str,
     content: &[u8],
 ) -> Result<(), FsError> {
-    let current = read_base(root, rel, base_sha)?;
-    let parent = current
-        .path
-        .parent()
-        .ok_or(FsError::Unsafe("the file has no folder"))?;
-    let temp = write_temp(parent, content, Some(&current.meta))?;
-    replace(temp, &current.path)
+    let parent = match confined_parent(root, rel, Missing::Refuse) {
+        Ok(parent) => parent.ok_or(FsError::Drift(None))?,
+        Err(FsError::NotFound) => return Err(FsError::Drift(None)),
+        Err(other) => return Err(other),
+    };
+    let path = parent.join(file_name(rel)?);
+    edit_file(&path, MAX_SKILL_APPROVAL_FILE_BYTES, |seen| {
+        let bytes = match &seen.bytes {
+            Some(bytes) if seen.links.is_empty() => bytes,
+            _ => return Err(FsError::Drift(None)),
+        };
+        let actual = sha256_hex(bytes);
+        if actual == base_sha {
+            Ok(Edit::Write(content.to_vec()))
+        } else {
+            Err(FsError::Drift(Some(actual)))
+        }
+    })
+    .map(|_| ())
+    .map_err(|err| match err {
+        // It went away while it was read.
+        FsError::NotFound => FsError::Drift(None),
+        other => other,
+    })
 }
 
 pub(super) fn delete(root: &Path, rel: &[String], base_sha: &str) -> Result<(), FsError> {
@@ -302,23 +316,12 @@ pub(super) fn rename(
     Ok(())
 }
 
-/// Writes `content` to a new temporary file in `parent` (same folder, so the final rename is atomic),
-/// copying the permission bits of `mode_from` so a script keeps its executable bit.
-fn write_temp(
-    parent: &Path,
-    content: &[u8],
-    mode_from: Option<&Metadata>,
-) -> Result<tempfile::TempPath, FsError> {
+/// Writes `content` to a new private file in `parent` (same folder, so the final rename is atomic).
+fn write_temp(parent: &Path, content: &[u8]) -> Result<tempfile::TempPath, FsError> {
     let mut file = tempfile::Builder::new()
         .prefix(".goat-skill-")
         .tempfile_in(parent)?;
     file.write_all(content)?;
-    #[cfg(unix)]
-    if let Some(meta) = mode_from {
-        file.as_file().set_permissions(meta.permissions())?;
-    }
-    #[cfg(not(unix))]
-    let _ = mode_from;
     file.as_file().sync_all()?;
     Ok(file.into_temp_path())
 }
@@ -354,25 +357,6 @@ fn write_exclusive(
         return Err(err.into());
     }
     Ok(())
-}
-
-/// Atomically replaces `target`, retrying briefly on Windows while an indexer or antivirus holds it.
-fn replace(mut temp: tempfile::TempPath, target: &Path) -> Result<(), FsError> {
-    let attempts: u64 = if cfg!(windows) { 5 } else { 1 };
-    let mut attempt = 1;
-    loop {
-        match temp.persist(target) {
-            Ok(()) => return Ok(()),
-            Err(err)
-                if attempt < attempts && err.error.kind() == io::ErrorKind::PermissionDenied =>
-            {
-                temp = err.path;
-                std::thread::sleep(Duration::from_millis(25 * attempt));
-                attempt += 1;
-            }
-            Err(err) => return Err(err.error.into()),
-        }
-    }
 }
 
 /// Every path `path` may really name: canonicalized paths and every hop of a link/reparse-point

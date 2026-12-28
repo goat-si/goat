@@ -3,6 +3,7 @@ import {
   ClaudeSettings,
   CodexSettings,
   ProviderDriverKind,
+  makeProviderSettingsSchema,
 } from "@goat2/contracts";
 import { acpRegistryClient } from "~/lib/providers/acp-registry/client.ts";
 import { makeProviderClientRegistry } from "~/lib/providers/core/client.ts";
@@ -38,6 +39,11 @@ export const providerClients = makeProviderClientRegistry([
     label: "Antigravity",
     acpRegistryAgentIds: ["antigravity-acp"],
     settingsSchema: AntigravitySettings,
+  },
+  {
+    driverKind: ProviderDriverKind.make("aside"),
+    label: "Aside",
+    settingsSchema: makeProviderSettingsSchema({}),
   },
   museClient,
   piClient,

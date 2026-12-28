@@ -565,3 +565,85 @@ fn ffi_send_cards_name_the_bot_and_the_message() {
     assert!(cards[0].target_is_bot);
     assert_eq!(cards[0].message_preview.as_deref(), Some("Ship it"));
 }
+
+fn skill(name: &str, source: &str) -> FfiSkillRankInput {
+    FfiSkillRankInput {
+        name: name.to_owned(),
+        display_name: None,
+        description: String::new(),
+        aliases: Vec::new(),
+        path: String::new(),
+        scope: None,
+        source: Some(source.to_owned()),
+        harness_id: None,
+        also_in: Vec::new(),
+        also_in_harnesses: Vec::new(),
+        plugin_name: None,
+        provider_driver: None,
+        enabled: None,
+        user_invocable: None,
+    }
+}
+
+#[test]
+fn the_skill_menus_cross_the_ffi_boundary_with_their_zones() {
+    let grok = FfiSkillRankInput {
+        harness_id: Some("grok".to_owned()),
+        also_in_harnesses: vec!["pi".to_owned()],
+        ..skill("lint", "agents")
+    };
+    let plugin = FfiSkillRankInput {
+        plugin_name: Some("codexclaw".to_owned()),
+        ..skill("lint", "codex")
+    };
+    let off = FfiSkillRankInput {
+        enabled: Some(false),
+        ..skill("lint-off", "codex")
+    };
+    let hidden = FfiSkillRankInput {
+        user_invocable: Some(false),
+        ..skill("lint-hidden", "codex")
+    };
+    let skills = vec![grok, plugin, off, hidden];
+    let context = FfiSkillRankContext {
+        provider_driver: Some("codex".to_owned()),
+        usage: Vec::new(),
+        now_ms: 0,
+    };
+    let rows = composer_rank_skill_menu("lint".to_owned(), skills.clone(), context.clone());
+    assert_eq!(rows.len(), 2);
+    assert_eq!((rows[0].index, rows[0].zone), (1, FfiSkillZone::Available));
+    assert_eq!(rows[0].badge.as_deref(), Some("codexclaw"));
+    assert_eq!((rows[1].index, rows[1].zone), (0, FfiSkillZone::Other));
+    assert_eq!(rows[1].source, FfiSkillSourceKind::Harness);
+    assert_eq!(rows[1].harness_id.as_deref(), Some("grok"));
+    assert_eq!(
+        (rows[1].badge.as_deref(), rows[1].also_in_count),
+        (Some("Grok"), 1)
+    );
+    assert_ne!(rows[0].id, rows[1].id);
+
+    let commands = vec![FfiProviderSlashCommandInput {
+        name: "lint-all".to_owned(),
+        description: String::new(),
+    }];
+    let menu = composer_rank_slash_menu("lint".to_owned(), commands, skills, context);
+    assert_eq!(menu.commands, vec![0]);
+    assert_eq!(menu.skills, rows);
+}
+
+#[test]
+fn picks_and_the_bot_category_cross_the_ffi_boundary() {
+    let usage = composer_record_mention_pick(Vec::new(), "tab:1".to_owned(), 5);
+    let usage = composer_record_mention_pick(usage, "bot:goat".to_owned(), 5);
+    assert_eq!(usage[1].picked_at_ms, vec![5]);
+    let later = 5 + 2 * 86_400_000;
+    assert_eq!(
+        composer_rank_recent_mentions(usage, later),
+        vec!["bot:goat", "tab:1"]
+    );
+
+    let bot = composer_parse_mention_query("bot:goat".to_owned());
+    assert_eq!(bot.prefix, Some(FfiCanonicalMentionPrefix::Bot));
+    assert_eq!(bot.query, "goat");
+}

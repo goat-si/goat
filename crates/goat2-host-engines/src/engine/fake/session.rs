@@ -28,10 +28,15 @@ impl EngineSession for FakeSession {
     async fn native_skill_snapshot(
         &self,
     ) -> Result<Option<std::sync::Arc<goat2_engine_api::NativeSkillSnapshot>>, EngineError> {
-        if self.engine.lock_shared().stall_native_skills {
+        let (stalled, skills) = {
+            let mut shared = self.engine.lock_shared();
+            shared.native_skill_reads += 1;
+            (shared.stall_native_skills, shared.native_skills.clone())
+        };
+        if stalled {
             std::future::pending::<()>().await;
         }
-        Ok(None)
+        Ok(skills)
     }
     fn goal_recorded(&self, goal: Option<goat2_contracts::ProviderGoal>, recorded: bool) {
         self.engine

@@ -8,16 +8,17 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, MutexGuard, OnceCell, mpsc, oneshot, watch};
 
-use crate::catalog::{
-    AsideCatalog, EFFORT_ULTRABROWSE, MODE_FULL_ACCESS, MODE_GUARD, SessionSelection, TransportMode,
-};
+use crate::catalog::{AsideCatalog, EFFORT_ULTRABROWSE, SessionSelection, TransportMode};
 use crate::cli;
 use crate::commands::{self, AsideSkill};
 use crate::config::{AsideAcpConfig, load_user_models_file};
-use crate::errors::{AsideDiagnostic, AsideError, ERR_INVALID_PARAMS};
+use crate::errors::{AsideDiagnostic, AsideError};
 use crate::local_models::load_local_models;
 use crate::remote::RemoteControlClient;
+use crate::session_delete::admit_and_spawn_delete;
+use crate::session_options::{handle_set_config_option, handle_set_mode};
 use crate::state::{ActiveSessionJournalEntry, StateStore, StoredSessionRecord};
+use crate::steer::TurnPrompts;
 use crate::turn::handle_session_prompt;
 use crate::usage::AsideUsageSummary;
 
@@ -32,13 +33,20 @@ pub(crate) struct LiveSession {
     pub(crate) cwd: String,
     pub(crate) project_id: Option<String>,
     pub(crate) working_dirs: Vec<String>,
+    /// The folders the Aside session was told about. They differ from the ones above after a resume with
+    /// new ones.
+    pub(crate) committed_dirs: Option<Vec<String>>,
     pub(crate) selection: SessionSelection,
     pub(crate) committed_selection: Option<SessionSelection>,
+    /// An update of the options or folders went out and was not confirmed, so Aside may have either.
+    pub(crate) options_unconfirmed: bool,
     /// The effort the session had when Ultrabrowse was switched on.
     pub(crate) effort_before_proactive: Option<String>,
     pub(crate) transport: TransportMode,
     pub(crate) remote_host_id: Option<String>,
     pub(crate) recent_summary: Vec<String>,
+    /// One option update of the Aside session at a time, so the last one sent is the last applied.
+    pub(crate) option_updates: Arc<Mutex<()>>,
 }
 
 impl LiveSession {
@@ -53,6 +61,7 @@ impl LiveSession {
 pub(crate) struct ActiveTurnHandle {
     pub(crate) cancel_tx: watch::Sender<bool>,
     pub(crate) done_rx: watch::Receiver<bool>,
+    pub(crate) prompts: Arc<TurnPrompts>,
 }
 
 pub(crate) struct ServerContext {
@@ -61,8 +70,6 @@ pub(crate) struct ServerContext {
     pub(crate) remote: Option<RemoteControlClient>,
     pub(crate) catalog: Mutex<Option<(Option<String>, AsideCatalog)>>,
     pub(crate) skills: Arc<OnceCell<Vec<AsideSkill>>>,
-    /// One option update of a running Aside session at a time, so the last one sent is the last applied.
-    pub(crate) option_updates: Mutex<()>,
     pub(crate) sessions: Mutex<HashMap<String, LiveSession>>,
     pub(crate) active_turns: Mutex<HashMap<String, ActiveTurnHandle>>,
     pub(crate) deleting_sessions: Mutex<HashSet<String>>,
@@ -72,6 +79,22 @@ pub(crate) struct ServerContext {
 }
 
 impl ServerContext {
+    pub(crate) fn new(config: AsideAcpConfig, writer_tx: mpsc::UnboundedSender<Value>) -> Self {
+        Self {
+            remote: RemoteControlClient::from_config(&config),
+            state: StateStore::new(config.state_dir.clone()),
+            config,
+            catalog: Mutex::new(None),
+            skills: Arc::default(),
+            sessions: Mutex::new(HashMap::new()),
+            active_turns: Mutex::new(HashMap::new()),
+            deleting_sessions: Mutex::new(HashSet::new()),
+            pending_client_requests: Mutex::new(HashMap::new()),
+            next_outbound_id: AtomicU64::new(1),
+            writer_tx,
+        }
+    }
+
     pub(crate) fn send_message(&self, msg: Value) {
         let _ = self.writer_tx.send(msg);
     }
@@ -193,6 +216,7 @@ impl ServerContext {
             aside_session_id: sess.aside_session_id.clone(),
             cwd: sess.cwd.clone(),
             working_dirs: sess.working_dirs.clone(),
+            committed_dirs: sess.committed_dirs.clone(),
             project_id: sess.project_id.clone(),
             transport: sess.transport.as_str().to_owned(),
             remote_host_id: sess.remote_host_id.clone(),
@@ -201,6 +225,7 @@ impl ServerContext {
             speed: sess.selection.speed.clone(),
             mode: sess.selection.mode.clone(),
             committed_selection: sess.committed_selection.clone(),
+            options_unconfirmed: sess.options_unconfirmed,
             effort_before_proactive: sess.effort_before_proactive.clone(),
             recent_summary: sess.recent_summary.clone(),
         };
@@ -211,12 +236,13 @@ impl ServerContext {
 
     /// Record a newly observed Aside session ID immediately in memory (if not deleted) and on disk.
     /// `created_with` is the selection a new CLI session was started with: it stays bound to that session
-    /// even when its first turn fails.
+    /// even when its first turn fails. `told_dirs` are the folders a new session was started with.
     pub(crate) async fn record_observed_aside_session_id(
         &self,
         acp_session_id: &str,
         aside_session_id: &str,
         created_with: Option<&SessionSelection>,
+        told_dirs: Option<&[String]>,
     ) -> Result<(), AsideError> {
         {
             let mut sessions = self.sessions.lock().await;
@@ -230,6 +256,9 @@ impl ServerContext {
             if let Some(selection) = created_with {
                 sess.committed_selection = Some(selection.clone());
             }
+            if let Some(dirs) = told_dirs {
+                sess.committed_dirs = Some(dirs.to_vec());
+            }
             sess.aside_session_id = Some(aside_session_id.to_owned());
         }
         self.persist_session(acp_session_id).await
@@ -238,7 +267,10 @@ impl ServerContext {
     /// Applies the session's options to its running Aside session over Remote Control. A refused change
     /// goes out again with the next turn.
     pub(crate) async fn push_selection(&self, session_id: &str) {
-        let updating = self.option_updates.lock().await;
+        let Some(updates) = self.option_updates(session_id).await else {
+            return;
+        };
+        let updating = updates.lock().await;
         // Read under the lock: a newer choice may have come in while this one waited.
         let session = self.sessions.lock().await.get(session_id).cloned();
         if let Some(session) = session
@@ -250,27 +282,58 @@ impl ServerContext {
             )
         {
             let (selection, dirs) = (&session.selection, &session.working_dirs);
-            let sent = remote.update_session(host_id, aside_sid, selection, Some(dirs));
-            if sent.await.is_ok() {
-                self.selection_applied(session_id, selection, &updating)
-                    .await;
-                let _ = self.persist_session(session_id).await;
+            // The change before this one took all of it along.
+            if !session.options_unconfirmed
+                && session.committed_selection.as_ref() == Some(selection)
+                && session.committed_dirs.as_ref() == Some(dirs)
+            {
+                return;
             }
+            let _ = self
+                .update_options(
+                    (remote, host_id, aside_sid),
+                    session_id,
+                    selection,
+                    dirs,
+                    &updating,
+                )
+                .await;
         }
     }
 
-    /// Aside took these options: the next turn compares with them, not with what the last turn ran on.
-    pub(crate) async fn selection_applied(
+    /// What holds the option updates of a session apart. None when it was deleted.
+    pub(crate) async fn option_updates(&self, session_id: &str) -> Option<Arc<Mutex<()>>> {
+        let sessions = self.sessions.lock().await;
+        let session = sessions.get(session_id)?;
+        Some(Arc::clone(&session.option_updates))
+    }
+
+    /// Sends the Aside session its options and folders. Until Aside confirms them, the next turn sends
+    /// them again: an answer that got lost does not say what Aside has.
+    pub(crate) async fn update_options(
         &self,
+        aside: (&RemoteControlClient, &str, &str),
         session_id: &str,
         selection: &SessionSelection,
+        dirs: &[String],
         _updating: &MutexGuard<'_, ()>,
-    ) {
-        if let Some(live) = self.sessions.lock().await.get_mut(session_id)
-            && let Some(committed) = live.committed_selection.as_mut()
-        {
-            committed.clone_from(selection);
+    ) -> Result<(), AsideError> {
+        if let Some(live) = self.sessions.lock().await.get_mut(session_id) {
+            live.options_unconfirmed = true;
         }
+        self.persist_session(session_id).await?;
+        let (remote, host_id, aside_session_id) = aside;
+        remote
+            .update_session(host_id, aside_session_id, selection, Some(dirs))
+            .await?;
+        if let Some(live) = self.sessions.lock().await.get_mut(session_id) {
+            live.options_unconfirmed = false;
+            live.committed_dirs = Some(dirs.to_vec());
+            if let Some(committed) = live.committed_selection.as_mut() {
+                committed.clone_from(selection);
+            }
+        }
+        self.persist_session(session_id).await
     }
 
     pub(crate) async fn stop_journal_entry(&self, entry: &ActiveSessionJournalEntry) -> bool {
@@ -297,17 +360,18 @@ impl ServerContext {
         }
     }
 
-    /// Sweep dead-PID journal entries serialized under each entry's profile lock, clearing each
-    /// entry ONLY after backend stop succeeds so failures remain recoverable.
+    /// Stops the runs that dead bridge processes left behind. An entry goes only after its stop
+    /// succeeded, so a failure is tried again.
     pub(crate) async fn sweep_orphaned_sessions(&self) {
-        let Ok(orphans) = self.state.list_orphaned_active_sessions() else {
-            return;
-        };
-        for entry in orphans {
-            let Ok(_lock) = self.state.lock_profile(&entry.profile_key).await else {
+        let orphans = || self.state.list_orphaned_active_sessions();
+        for entry in orphans().unwrap_or_default() {
+            // A held lock means that a live process runs a turn of that session.
+            let Ok(Some(_lock)) = self.state.try_lock_session(&entry.acp_session_id) else {
                 continue;
             };
-            if self.stop_journal_entry(&entry).await {
+            // It may have run and ended before the lock was free.
+            let left = orphans().is_ok_and(|orphans| orphans.contains(&entry));
+            if left && self.stop_journal_entry(&entry).await {
                 let _ = self.state.clear_active_session(&entry.aside_session_id);
             }
         }
@@ -339,22 +403,7 @@ where
         }
     });
 
-    let remote = RemoteControlClient::from_config(&config);
-    let state = StateStore::new(config.state_dir.clone());
-    let ctx = Arc::new(ServerContext {
-        config,
-        state,
-        remote,
-        catalog: Mutex::new(None),
-        skills: Arc::default(),
-        option_updates: Mutex::new(()),
-        sessions: Mutex::new(HashMap::new()),
-        active_turns: Mutex::new(HashMap::new()),
-        deleting_sessions: Mutex::new(HashSet::new()),
-        pending_client_requests: Mutex::new(HashMap::new()),
-        next_outbound_id: AtomicU64::new(1),
-        writer_tx,
-    });
+    let ctx = Arc::new(ServerContext::new(config, writer_tx));
 
     // Recover orphaned sessions BEFORE accepting turns so new prompts never race orphan cleanup.
     ctx.sweep_orphaned_sessions().await;
@@ -395,6 +444,7 @@ where
             "session/cancel" => {
                 handle_session_cancel(&ctx, id, params).await;
             }
+            "$/cancel_request" => cancel_request(&ctx, &params).await,
             "session/delete" => {
                 // Mark deleting synchronously to block new prompts, then run async teardown so
                 // the stdin loop stays responsive for pending cancel/permission frames.
@@ -419,7 +469,8 @@ pub async fn run_stdio_server(config: AsideAcpConfig) -> std::io::Result<()> {
 }
 
 /// Register the active turn synchronously on the reader loop BEFORE spawning so an immediate
-/// `session/cancel` or `session/delete` always observes the turn handle without racing.
+/// `session/cancel` or `session/delete` always observes the turn handle without racing. A prompt for a
+/// session whose turn runs goes into that turn.
 async fn admit_and_spawn_prompt(ctx: &Arc<ServerContext>, id: Option<Value>, params: Value) {
     let Some(session_id) = params
         .get("sessionId")
@@ -449,14 +500,16 @@ async fn admit_and_spawn_prompt(ctx: &Arc<ServerContext>, id: Option<Value>, par
         return;
     }
 
-    let (cancel_rx, done_tx) = {
+    let params = Arc::new(params);
+    let (prompts, cancel_rx, done_tx) = {
         let mut active = ctx.active_turns.lock().await;
-        if active.contains_key(&session_id) {
-            if let Some(req_id) = id {
+        if let Some(turn) = active.get(&session_id) {
+            let ending = *turn.cancel_tx.borrow() || !turn.prompts.push(id.clone(), params);
+            if ending && let Some(req_id) = id {
                 ctx.send_error(
                     req_id,
                     &AsideError::invalid_selection(
-                        "A prompt is already running on this session; cancel it first.",
+                        "The running prompt of this session is ending; send this again after it.",
                     ),
                 );
             }
@@ -464,35 +517,31 @@ async fn admit_and_spawn_prompt(ctx: &Arc<ServerContext>, id: Option<Value>, par
         }
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let (done_tx, done_rx) = watch::channel(false);
-        active.insert(session_id.clone(), ActiveTurnHandle { cancel_tx, done_rx });
-        (cancel_rx, done_tx)
+        let prompts = TurnPrompts::new(id, ctx.writer_tx.clone());
+        active.insert(
+            session_id.clone(),
+            ActiveTurnHandle {
+                cancel_tx,
+                done_rx,
+                prompts: Arc::clone(&prompts),
+            },
+        );
+        (prompts, cancel_rx, done_tx)
     };
 
     let task_ctx = Arc::clone(ctx);
     tokio::spawn(async move {
-        handle_session_prompt(task_ctx, session_id, id, params, cancel_rx, done_tx).await;
+        handle_session_prompt(task_ctx, session_id, params, prompts, cancel_rx, done_tx).await;
     });
 }
 
-async fn admit_and_spawn_delete(ctx: &Arc<ServerContext>, id: Option<Value>, params: Value) {
-    let Some(session_id) = params
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-    else {
-        if let Some(req_id) = id {
-            ctx.send_error(req_id, &AsideError::invalid_selection("Missing sessionId"));
-        }
-        return;
-    };
-    ctx.deleting_sessions
-        .lock()
-        .await
-        .insert(session_id.clone());
-    let task_ctx = Arc::clone(ctx);
-    tokio::spawn(async move {
-        handle_session_delete(task_ctx, session_id, id).await;
-    });
+/// Takes back a steer that is not on its way to Aside yet. Any other request runs on: a turn ends with
+/// `session/cancel`.
+async fn cancel_request(ctx: &ServerContext, params: &Value) {
+    if let Some(request) = params.get("requestId") {
+        let active = ctx.active_turns.lock().await;
+        let _ = active.values().any(|turn| turn.prompts.withdraw(request));
+    }
 }
 
 async fn handle_control_message(
@@ -530,7 +579,9 @@ async fn handle_control_message(
                         "embeddedContext": true,
                         "image": true
                     },
-                    "sessionCapabilities": session_caps
+                    "sessionCapabilities": session_caps,
+                    // A prompt sent while one runs goes into the running turn.
+                    "_meta": { "steerWithPrompt": true }
                 },
                 "authMethods": []
             });
@@ -572,6 +623,7 @@ async fn handle_session_new(ctx: &Arc<ServerContext>, id: Option<Value>, params:
         .to_owned();
     let (host_id, catalog) = ctx.resolve_catalog(false).await;
     let selection = catalog.default_selection();
+    let transport = catalog.transport_mode;
     let session_id = format!("acp_{}", uuid::Uuid::new_v4().simple());
 
     let (project_id, mut working_dirs) =
@@ -582,16 +634,7 @@ async fn handle_session_new(ctx: &Arc<ServerContext>, id: Option<Value>, params:
         } else {
             (None, Vec::new())
         };
-    if let Some(extra) = params
-        .get("additionalDirectories")
-        .and_then(Value::as_array)
-    {
-        for dir in extra.iter().filter_map(Value::as_str).map(str::trim) {
-            if !dir.is_empty() && !working_dirs.iter().any(|d| d == dir) {
-                working_dirs.push(dir.to_owned());
-            }
-        }
-    }
+    add_directories(&mut working_dirs, &params);
 
     let live = LiveSession {
         acp_session_id: session_id.clone(),
@@ -599,12 +642,15 @@ async fn handle_session_new(ctx: &Arc<ServerContext>, id: Option<Value>, params:
         cwd,
         project_id,
         working_dirs,
+        committed_dirs: None,
         selection: selection.clone(),
         committed_selection: None,
+        options_unconfirmed: false,
         effort_before_proactive: None,
-        transport: catalog.transport_mode,
+        transport,
         remote_host_id: host_id,
         recent_summary: Vec::new(),
+        option_updates: Arc::default(),
     };
     ctx.sessions.lock().await.insert(session_id.clone(), live);
     if let Err(err) = ctx.persist_session(&session_id).await {
@@ -617,13 +663,26 @@ async fn handle_session_new(ctx: &Arc<ServerContext>, id: Option<Value>, params:
 
     let result = json!({
         "sessionId": session_id,
-        "modes": AsideCatalog::build_modes(&selection),
-        "configOptions": catalog.build_config_options(&selection)
+        "modes": AsideCatalog::build_modes(&selection, transport),
+        "configOptions": catalog.build_config_options(&selection, transport)
     });
     if let Some(req_id) = id {
         ctx.send_response(req_id, result);
     }
     commands::advertise(ctx, session_id, skills);
+}
+
+/// Adds the folders a request names beside its cwd.
+fn add_directories(working_dirs: &mut Vec<String>, params: &Value) {
+    let extra = params
+        .get("additionalDirectories")
+        .and_then(Value::as_array);
+    for dir in extra.into_iter().flatten() {
+        let dir = dir.as_str().map(str::trim).unwrap_or_default();
+        if !dir.is_empty() && !working_dirs.iter().any(|known| known == dir) {
+            working_dirs.push(dir.to_owned());
+        }
+    }
 }
 
 async fn handle_session_resume(ctx: &Arc<ServerContext>, id: Option<Value>, params: Value) {
@@ -692,6 +751,11 @@ async fn handle_session_resume(ctx: &Arc<ServerContext>, id: Option<Value>, para
                 .aside_session_id
                 .as_ref()
                 .map(|_| rec.committed_selection.clone().unwrap_or(sel.clone()));
+            let committed_dirs = rec.committed_dirs.or_else(|| {
+                rec.aside_session_id
+                    .as_ref()
+                    .map(|_| rec.working_dirs.clone())
+            });
             let cwd = cwd_override.clone().unwrap_or(rec.cwd);
             let mut working_dirs = rec.working_dirs;
             if !cwd.is_empty() && !working_dirs.iter().any(|d| d == &cwd) {
@@ -703,12 +767,15 @@ async fn handle_session_resume(ctx: &Arc<ServerContext>, id: Option<Value>, para
                 cwd,
                 project_id: rec.project_id,
                 working_dirs,
+                committed_dirs,
                 selection: sel,
                 committed_selection: committed,
+                options_unconfirmed: rec.options_unconfirmed,
                 effort_before_proactive: rec.effort_before_proactive,
                 transport: bound_transport,
                 remote_host_id: rec.remote_host_id,
                 recent_summary: rec.recent_summary,
+                option_updates: Arc::default(),
             })
         } else {
             Err(AsideError::invalid_selection(format!(
@@ -727,13 +794,14 @@ async fn handle_session_resume(ctx: &Arc<ServerContext>, id: Option<Value>, para
         }
     };
 
-    let selection = sess.selection.clone();
-    // A turn may have changed a session that is already live.
-    ctx.sessions
-        .lock()
-        .await
-        .entry(session_id.clone())
-        .or_insert(sess);
+    let (selection, transport) = {
+        let mut sessions = ctx.sessions.lock().await;
+        // A turn may have changed a session that is already live.
+        let live = sessions.entry(session_id.clone()).or_insert(sess);
+        // The next turn tells Aside about folders it does not know yet.
+        add_directories(&mut live.working_dirs, &params);
+        (live.selection.clone(), live.transport)
+    };
     if let Err(err) = ctx.persist_session(&session_id).await {
         if let Some(req_id) = id {
             ctx.send_error(req_id, &err);
@@ -743,147 +811,13 @@ async fn handle_session_resume(ctx: &Arc<ServerContext>, id: Option<Value>, para
 
     let result = json!({
         "sessionId": session_id,
-        "modes": AsideCatalog::build_modes(&selection),
-        "configOptions": catalog.build_config_options(&selection)
+        "modes": AsideCatalog::build_modes(&selection, transport),
+        "configOptions": catalog.build_config_options(&selection, transport)
     });
     if let Some(req_id) = id {
         ctx.send_response(req_id, result);
     }
     commands::advertise(ctx, session_id, skills);
-}
-
-async fn handle_set_config_option(ctx: &Arc<ServerContext>, id: Option<Value>, params: Value) {
-    let Some(session_id) = params.get("sessionId").and_then(Value::as_str) else {
-        if let Some(req_id) = id {
-            ctx.send_error(req_id, &AsideError::invalid_selection("Missing sessionId"));
-        }
-        return;
-    };
-    let config_id = params
-        .get("configId")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let value_str = params
-        .get("value")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .trim();
-
-    let (_, catalog) = ctx.resolve_catalog(false).await;
-    let updated_sess = {
-        let mut sessions = ctx.sessions.lock().await;
-        let Some(sess) = sessions.get_mut(session_id) else {
-            if let Some(req_id) = id {
-                ctx.send_message(json!({
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "error": { "code": ERR_INVALID_PARAMS, "message": "Unknown sessionId" }
-                }));
-            }
-            return;
-        };
-        match config_id {
-            "model" if !value_str.is_empty() => sess.selection.model = value_str.to_owned(),
-            "thought_level" | "effort" if !value_str.is_empty() => {
-                sess.set_effort(value_str);
-            }
-            "serviceTier" | "speed" if !value_str.is_empty() => {
-                sess.selection.speed = value_str.to_owned();
-            }
-            "mode" | "permission_mode"
-                if value_str == MODE_GUARD || value_str == MODE_FULL_ACCESS =>
-            {
-                sess.selection.mode = value_str.to_owned();
-            }
-            "mode" | "permission_mode" => {
-                if let Some(req_id) = id {
-                    ctx.send_error(
-                        req_id,
-                        &AsideError::invalid_selection(format!("Invalid mode: {value_str}")),
-                    );
-                }
-                return;
-            }
-            _ => {}
-        }
-        catalog.clamp_selection(&mut sess.selection);
-        sess.clone()
-    };
-
-    if let Err(err) = ctx.persist_session(session_id).await {
-        if let Some(req_id) = id {
-            ctx.send_error(req_id, &err);
-        }
-        return;
-    }
-
-    ctx.push_selection(session_id).await;
-
-    let config_options = catalog.build_config_options(&updated_sess.selection);
-    ctx.send_session_update(
-        session_id,
-        json!({
-            "sessionUpdate": "config_option_update",
-            "configOptions": config_options
-        }),
-    );
-    if let Some(req_id) = id {
-        ctx.send_response(req_id, json!({ "configOptions": config_options }));
-    }
-}
-
-async fn handle_set_mode(ctx: &Arc<ServerContext>, id: Option<Value>, params: Value) {
-    let Some(session_id) = params.get("sessionId").and_then(Value::as_str) else {
-        if let Some(req_id) = id {
-            ctx.send_error(req_id, &AsideError::invalid_selection("Missing sessionId"));
-        }
-        return;
-    };
-    let Some(mode_id) = params.get("modeId").and_then(Value::as_str) else {
-        if let Some(req_id) = id {
-            ctx.send_error(req_id, &AsideError::invalid_selection("Missing modeId"));
-        }
-        return;
-    };
-    let normalized = match mode_id {
-        MODE_GUARD | "ask" => MODE_GUARD,
-        MODE_FULL_ACCESS => MODE_FULL_ACCESS,
-        other => {
-            if let Some(req_id) = id {
-                ctx.send_error(
-                    req_id,
-                    &AsideError::invalid_selection(format!("Unsupported modeId: {other}")),
-                );
-            }
-            return;
-        }
-    };
-    {
-        let mut sessions = ctx.sessions.lock().await;
-        let Some(sess) = sessions.get_mut(session_id) else {
-            if let Some(req_id) = id {
-                ctx.send_error(req_id, &AsideError::invalid_selection("Unknown sessionId"));
-            }
-            return;
-        };
-        sess.selection.mode = normalized.to_owned();
-    }
-    if let Err(err) = ctx.persist_session(session_id).await {
-        if let Some(req_id) = id {
-            ctx.send_error(req_id, &err);
-        }
-        return;
-    }
-    ctx.send_session_update(
-        session_id,
-        json!({
-            "sessionUpdate": "current_mode_update",
-            "currentModeId": normalized
-        }),
-    );
-    if let Some(req_id) = id {
-        ctx.send_response(req_id, json!({}));
-    }
 }
 
 async fn handle_session_cancel(ctx: &Arc<ServerContext>, id: Option<Value>, params: Value) {
@@ -892,85 +826,6 @@ async fn handle_session_cancel(ctx: &Arc<ServerContext>, id: Option<Value>, para
     {
         let _ = active.cancel_tx.send(true);
     }
-    if let Some(req_id) = id {
-        ctx.send_response(req_id, json!({}));
-    }
-}
-
-async fn handle_session_delete(ctx: Arc<ServerContext>, session_id: String, id: Option<Value>) {
-    // Cancel any active turn on this session and wait on its durable watch channel (fail closed on timeout).
-    let maybe_done_rx = {
-        let active = ctx.active_turns.lock().await;
-        active.get(&session_id).map(|handle| {
-            let _ = handle.cancel_tx.send(true);
-            handle.done_rx.clone()
-        })
-    };
-    if let Some(mut done_rx) = maybe_done_rx {
-        let settled = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            done_rx.wait_for(|&done| done),
-        )
-        .await
-        .is_ok();
-        if !settled {
-            ctx.deleting_sessions.lock().await.remove(&session_id);
-            if let Some(req_id) = id {
-                ctx.send_error(
-                    req_id,
-                    &AsideError::internal(
-                        "Timed out waiting for active Aside turn to finish before deleting session.",
-                    ),
-                );
-            }
-            return;
-        }
-    }
-
-    let removed = ctx.sessions.lock().await.remove(&session_id);
-    let stored = ctx.state.load_sessions().remove(&session_id);
-    let aside_sid = removed
-        .as_ref()
-        .and_then(|s| s.aside_session_id.clone())
-        .or_else(|| stored.as_ref().and_then(|r| r.aside_session_id.clone()));
-    let remote_host_id = removed
-        .as_ref()
-        .and_then(|s| s.remote_host_id.clone())
-        .or_else(|| stored.and_then(|r| r.remote_host_id));
-
-    if let Some(sid) = aside_sid {
-        let backend_res = match cli::delete_session(&ctx.config, &sid).await {
-            Ok(()) => Ok(()),
-            Err(cli_err) => {
-                if let Some(remote) = &ctx.remote {
-                    let host = match remote_host_id {
-                        Some(h) => Ok(h),
-                        None => remote.discover_host_id().await,
-                    };
-                    match host {
-                        Ok(hid) => remote.archive_session(&hid, &sid).await,
-                        Err(_) => Err(cli_err),
-                    }
-                } else {
-                    Err(cli_err)
-                }
-            }
-        };
-        if let Err(err) = backend_res {
-            if let Some(sess) = removed {
-                ctx.sessions.lock().await.insert(session_id.clone(), sess);
-            }
-            ctx.deleting_sessions.lock().await.remove(&session_id);
-            if let Some(req_id) = id {
-                ctx.send_error(req_id, &err);
-            }
-            return;
-        }
-        let _ = ctx.state.clear_active_session(&sid);
-    }
-
-    let _ = ctx.state.remove_session(&session_id);
-    ctx.deleting_sessions.lock().await.remove(&session_id);
     if let Some(req_id) = id {
         ctx.send_response(req_id, json!({}));
     }

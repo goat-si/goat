@@ -366,57 +366,68 @@ final class Wave8DPalettesAndAssetsTests: XCTestCase {
         XCTAssertEqual(rootInfo["author"] as? String, "xcode")
         XCTAssertEqual(rootInfo["version"] as? Int, 1)
 
-        // AppIcon.appiconset/Contents.json
-        let appIconURL = assetsURL.appendingPathComponent("AppIcon.appiconset", isDirectory: true)
-        let appIconContentsURL = appIconURL.appendingPathComponent("Contents.json")
-        let iconContentsData = try Data(contentsOf: appIconContentsURL)
-        let iconJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: iconContentsData) as? [String: Any])
-        let iconInfo = try XCTUnwrap(iconJSON["info"] as? [String: Any])
-        XCTAssertEqual(iconInfo["author"] as? String, "xcode")
-        XCTAssertEqual(iconInfo["version"] as? Int, 1)
-
-        let images = try XCTUnwrap(iconJSON["images"] as? [[String: Any]])
-        XCTAssertEqual(images.count, 3, "AppIcon must declare Light, Dark, and Tinted 1024x1024 entries")
-
-        var seenModes = Set<String>()
+        // Nightly (GOAT2Native) has its own icon colour, so all six images differ.
         var fileDigests = Set<Data>()
+        for (name, expectedDigests) in [("AppIcon", 3), ("AppIconNightly", 6)] {
+            // <name>.appiconset/Contents.json
+            let appIconURL = assetsURL.appendingPathComponent("\(name).appiconset", isDirectory: true)
+            let appIconContentsURL = appIconURL.appendingPathComponent("Contents.json")
+            let iconContentsData = try Data(contentsOf: appIconContentsURL)
+            let iconJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: iconContentsData) as? [String: Any])
+            let iconInfo = try XCTUnwrap(iconJSON["info"] as? [String: Any])
+            XCTAssertEqual(iconInfo["author"] as? String, "xcode")
+            XCTAssertEqual(iconInfo["version"] as? Int, 1)
 
-        for entry in images {
-            XCTAssertEqual(entry["idiom"] as? String, "universal")
-            XCTAssertEqual(entry["platform"] as? String, "ios")
-            XCTAssertEqual(entry["size"] as? String, "1024x1024")
-            let filename = try XCTUnwrap(entry["filename"] as? String)
+            let images = try XCTUnwrap(iconJSON["images"] as? [[String: Any]])
+            XCTAssertEqual(images.count, 3, "\(name) must declare Light, Dark, and Tinted 1024x1024 entries")
 
-            if let appearances = entry["appearances"] as? [[String: String]], let first = appearances.first {
-                XCTAssertEqual(first["appearance"], "luminosity")
-                let value = try XCTUnwrap(first["value"])
-                seenModes.insert(value)
-                if value == "dark" {
-                    XCTAssertEqual(filename, "AppIcon-Dark.png")
-                } else if value == "tinted" {
-                    XCTAssertEqual(filename, "AppIcon-Tinted.png")
+            var seenModes = Set<String>()
+
+            for entry in images {
+                XCTAssertEqual(entry["idiom"] as? String, "universal")
+                XCTAssertEqual(entry["platform"] as? String, "ios")
+                XCTAssertEqual(entry["size"] as? String, "1024x1024")
+                let filename = try XCTUnwrap(entry["filename"] as? String)
+
+                if let appearances = entry["appearances"] as? [[String: String]], let first = appearances.first {
+                    XCTAssertEqual(first["appearance"], "luminosity")
+                    let value = try XCTUnwrap(first["value"])
+                    seenModes.insert(value)
+                    if value == "dark" {
+                        XCTAssertEqual(filename, "\(name)-Dark.png")
+                    } else if value == "tinted" {
+                        XCTAssertEqual(filename, "\(name)-Tinted.png")
+                    } else {
+                        XCTFail("Unexpected luminosity appearance value: \(value)")
+                    }
                 } else {
-                    XCTFail("Unexpected luminosity appearance value: \(value)")
+                    seenModes.insert("light")
+                    XCTAssertEqual(filename, "\(name)-Light.png")
                 }
-            } else {
-                seenModes.insert("light")
-                XCTAssertEqual(filename, "AppIcon-Light.png")
+
+                let pngURL = appIconURL.appendingPathComponent(filename)
+                let header = try parsePNGHeader(at: pngURL)
+                XCTAssertEqual(header.width, 1024, "\(filename) width must be 1024")
+                XCTAssertEqual(header.height, 1024, "\(filename) height must be 1024")
+                XCTAssertEqual(header.bitDepth, 8, "\(filename) bit depth must be 8")
+                // iOS App Store icons must be opaque (colorType 2 = RGB, 0 = Grayscale; no alpha channel 4/6)
+                XCTAssertTrue(
+                    header.colorType == 2 || header.colorType == 0,
+                    "\(filename) must be opaque RGB/Grayscale PNG (got colorType \(header.colorType))"
+                )
+                fileDigests.insert(try Data(contentsOf: pngURL))
             }
 
-            let pngURL = appIconURL.appendingPathComponent(filename)
-            let header = try parsePNGHeader(at: pngURL)
-            XCTAssertEqual(header.width, 1024, "\(filename) width must be 1024")
-            XCTAssertEqual(header.height, 1024, "\(filename) height must be 1024")
-            XCTAssertEqual(header.bitDepth, 8, "\(filename) bit depth must be 8")
-            // iOS App Store icons must be opaque (colorType 2 = RGB, 0 = Grayscale; no alpha channel 4/6)
-            XCTAssertTrue(
-                header.colorType == 2 || header.colorType == 0,
-                "\(filename) must be opaque RGB/Grayscale PNG (got colorType \(header.colorType))"
-            )
-            fileDigests.insert(try Data(contentsOf: pngURL))
+            XCTAssertEqual(seenModes, ["light", "dark", "tinted"])
+            XCTAssertEqual(fileDigests.count, expectedDigests, "Light, Dark, and Tinted icons must be distinct rendered assets")
         }
+    }
 
-        XCTAssertEqual(seenModes, ["light", "dark", "tinted"])
-        XCTAssertEqual(fileDigests.count, 3, "Light, Dark, and Tinted icons must be distinct rendered assets")
+    func testOnlyTheNightlyAppTargetSelectsTheNightlyIcon() throws {
+        let project = try String(contentsOf: Self.packageRootURL.appendingPathComponent("project.yml"), encoding: .utf8)
+        XCTAssertEqual(project.components(separatedBy: "ASSETCATALOG_COMPILER_APPICON_NAME").count - 1, 1)
+        let fromNightly = try XCTUnwrap(project.components(separatedBy: "\n  GOAT2Native:\n").last)
+        let nightly = try XCTUnwrap(fromNightly.components(separatedBy: "\n  GOAT2NativeDev:\n").first)
+        XCTAssertTrue(nightly.contains("ASSETCATALOG_COMPILER_APPICON_NAME: AppIconNightly"))
     }
 }

@@ -624,6 +624,7 @@ async fn disabled_code_mode_skill_turns_code_run_off_live() {
         code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
         agent_tool_listing: goat2_contracts::AgentToolListing::Core,
         client: None,
+        aside_turn: None,
     };
     assert!(!host.mcp().is_code_mode_disabled_live(&grant));
     set_disabled_built_in(&host, &["code-mode"]);
@@ -659,6 +660,7 @@ async fn disabled_code_mode_skill_keeps_goat_run_out_of_a_new_process_listing() 
         code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
         agent_tool_listing: goat2_contracts::AgentToolListing::Core,
         client: None,
+        aside_turn: None,
     };
     assert!(
         host.mcp().resolve_code_mode_exposed(&grant(1)).await,

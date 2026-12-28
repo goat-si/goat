@@ -1,6 +1,7 @@
 //! Unix domain socket transport to the Desktop shell's macOS passkey bridge.
 
 use super::*;
+use crate::peer_check::{PeerChecks, peer_uid};
 
 /// Bounded timeout for non-blocking async Unix socket liveness probes.
 #[cfg(unix)]
@@ -207,16 +208,46 @@ impl UnixSocketMacPasskeyBridge {
 
     // discipline-allow: suppression-reason moved unchanged from passkeys.rs; PasskeyError is the shared error type.
     #[allow(clippy::result_large_err)]
-    async fn verify_socket_security_async(path: PathBuf) -> Result<(), PasskeyError> {
-        tokio::task::spawn_blocking(move || Self::verify_socket_security(&path))
+    pub(super) async fn verify_socket_security_async(
+        checks: &PeerChecks,
+        path: PathBuf,
+    ) -> Result<(), PasskeyError> {
+        checks
+            .run(move || Self::verify_socket_security(&path))
             .await
             .map_err(|_| PasskeyError::BridgeUnavailable {
-                detail: "macOS passkey bridge socket security check was interrupted".to_owned(),
+                detail: "macOS passkey bridge socket security check did not finish".to_owned(),
             })?
     }
 
+    /// Checks the connected peer on a duplicate of the descriptor: the check may outlive this call, and then it must not
+    /// look at a descriptor that was closed and reused.
+    // discipline-allow: suppression-reason PasskeyError is the shared error type of this file.
+    #[allow(clippy::result_large_err)]
+    pub(super) async fn verify_peer(
+        checks: &PeerChecks,
+        stream: &tokio::net::UnixStream,
+    ) -> Result<(), PasskeyError> {
+        use std::os::fd::AsFd as _;
+
+        let unverified = || PasskeyError::BridgeUnavailable {
+            detail: "could not verify macOS passkey bridge peer credentials".to_owned(),
+        };
+        let socket = stream
+            .as_fd()
+            .try_clone_to_owned()
+            .map_err(|_| unverified())?;
+        let uid = checks
+            .run(move || peer_uid(socket.as_fd()))
+            .await
+            .map_err(|_| unverified())?
+            .map_err(|_| unverified())?;
+        // SAFETY: geteuid has no arguments and no side effects.
+        verify_peer_uid(uid, unsafe { libc::geteuid() })
+    }
+
     async fn probe_socket_live_async(path: PathBuf) -> bool {
-        if Self::verify_socket_security_async(path.clone())
+        if Self::verify_socket_security_async(PeerChecks::shared(), path.clone())
             .await
             .is_err()
         {
@@ -260,7 +291,7 @@ impl MacPasskeyBridge for UnixSocketMacPasskeyBridge {
                 detail: "macOS passkey bridge socket is not configured".to_owned(),
             });
         };
-        Self::verify_socket_security_async(path.to_path_buf()).await?;
+        Self::verify_socket_security_async(PeerChecks::shared(), path.to_path_buf()).await?;
 
         let (request_rp_id, request_origin) = match &request {
             MacPasskeyBridgeRequest::Assert { request, .. } => {
@@ -286,14 +317,7 @@ impl MacPasskeyBridge for UnixSocketMacPasskeyBridge {
         let stream = UnixStream::connect(path)
             .await
             .map_err(|err| map_connect_io_error(&err))?;
-        let peer_cred = stream
-            .peer_cred()
-            .map_err(|_| PasskeyError::BridgeUnavailable {
-                detail: "could not verify macOS passkey bridge peer credentials".to_owned(),
-            })?;
-        // SAFETY: geteuid has no arguments and no side effects.
-        let current_uid = unsafe { libc::geteuid() };
-        verify_peer_uid(peer_cred.uid(), current_uid)?;
+        Self::verify_peer(PeerChecks::shared(), &stream).await?;
         let (reader_half, mut writer_half) = stream.into_split();
 
         writer_half

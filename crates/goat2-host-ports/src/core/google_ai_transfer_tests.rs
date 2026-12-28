@@ -243,3 +243,47 @@ fn a_disconnect_forgets_the_agreements_of_that_app_only() {
         assert!(store.has_consent("google-drive", "print"));
     }
 }
+
+/// The web app reads both sentences back: workspaceRefusal.test.ts has the same two.
+#[test]
+fn a_refusal_names_the_apps_and_the_ai_account() {
+    let about = |connectors: &[&str], receiver: &str| TransferAbout {
+        connectors: connectors.iter().map(|c| (*c).to_owned()).collect(),
+        receiver: receiver.into(),
+        provider_instance_id: "one".into(),
+    };
+    let blocked = TransferRefusal::Blocked {
+        reason: Some("unverified_provider_training_policy".into()),
+        about: about(&["google-drive", "gmail"], "Grok"),
+    };
+    assert_eq!(
+        blocked.message(),
+        "This chat holds Google Workspace data (Gmail, Google Drive), and Grok cannot receive it. Choose another AI account for this chat."
+    );
+    assert_eq!(
+        blocked.details(),
+        json!({
+            "googleAiTransfer": "google_ai_transfer_blocked",
+            "reason": "unverified_provider_training_policy",
+            "connectors": ["gmail", "google-drive"],
+            "receiver": "Grok",
+            "providerInstanceId": "one"
+        })
+    );
+    let consent = TransferRefusal::ConsentRequired {
+        about: about(&["google-sheets"], "Work Claude"),
+    };
+    assert_eq!(
+        consent.message(),
+        "This chat holds Google Workspace data (Google Sheets), and Work Claude needs your permission to receive it. Allow it, then try again."
+    );
+    // Connecting an app is about no chat.
+    let connecting = TransferRefusal::ConsentRequired {
+        about: TransferAbout::default(),
+    };
+    assert!(!connecting.message().contains("This chat"));
+    assert_eq!(
+        connecting.details(),
+        json!({ "googleAiTransfer": "google_ai_transfer_consent_required" })
+    );
+}

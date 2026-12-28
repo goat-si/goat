@@ -54,7 +54,9 @@ pub struct DiscordMessageAttachment {
 pub struct DiscordGatewayMessage {
     pub message_id: String,
     pub guild_id: Option<String>,
+    pub guild_name: Option<String>,
     pub channel_id: String,
+    pub channel_name: Option<String>,
     pub thread_id: Option<String>,
     pub author_id: String,
     pub author_username: String,
@@ -85,7 +87,9 @@ pub struct DiscordGatewayInteraction {
     pub interaction_token: String,
     pub kind: u8,
     pub guild_id: Option<String>,
+    pub guild_name: Option<String>,
     pub channel_id: Option<String>,
+    pub channel_name: Option<String>,
     pub user_id: String,
     pub username: String,
     pub user_is_bot: bool,
@@ -132,6 +136,15 @@ pub enum GatewayDispatch {
         author_is_bot: Option<bool>,
     },
     InteractionCreate(DiscordGatewayInteraction),
+    GuildNames {
+        guild_id: String,
+        guild_name: Option<String>,
+        channels: Vec<(String, String)>,
+    },
+    ChannelName {
+        channel_id: String,
+        name: String,
+    },
     Other {
         event_name: String,
     },
@@ -296,6 +309,59 @@ fn parse_dispatch_event(
         "MESSAGE_CREATE" => parse_message_create(d).map(GatewayDispatch::MessageCreate),
         "MESSAGE_UPDATE" => parse_message_update(d),
         "INTERACTION_CREATE" => parse_interaction_create(d).map(GatewayDispatch::InteractionCreate),
+        "GUILD_CREATE" => {
+            if let Some(guild_id) = d.get("id").and_then(Value::as_str).map(str::to_owned) {
+                let guild_name = d
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let mut channels = Vec::new();
+                for key in ["channels", "threads"] {
+                    if let Some(arr) = d.get(key).and_then(Value::as_array) {
+                        for ch in arr {
+                            if let (Some(id), Some(name)) = (
+                                ch.get("id").and_then(Value::as_str),
+                                ch.get("name")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty()),
+                            ) {
+                                channels.push((id.to_owned(), name.to_owned()));
+                            }
+                        }
+                    }
+                }
+                Ok(GatewayDispatch::GuildNames {
+                    guild_id,
+                    guild_name,
+                    channels,
+                })
+            } else {
+                Ok(GatewayDispatch::Other {
+                    event_name: event_name.to_owned(),
+                })
+            }
+        }
+        "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_CREATE" | "THREAD_UPDATE" => {
+            if let (Some(id), Some(name)) = (
+                d.get("id").and_then(Value::as_str),
+                d.get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+            ) {
+                Ok(GatewayDispatch::ChannelName {
+                    channel_id: id.to_owned(),
+                    name: name.to_owned(),
+                })
+            } else {
+                Ok(GatewayDispatch::Other {
+                    event_name: event_name.to_owned(),
+                })
+            }
+        }
         _ => Ok(GatewayDispatch::Other {
             event_name: event_name.to_owned(),
         }),
@@ -319,6 +385,13 @@ fn parse_message_create(d: &Value) -> Result<DiscordGatewayMessage, GatewayError
         .and_then(|t| t.get("id"))
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let channel_name = d
+        .get("thread")
+        .and_then(|t| t.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let author = d
         .get("author")
         .ok_or(GatewayError::MissingField("d.author"))?;
@@ -327,9 +400,20 @@ fn parse_message_create(d: &Value) -> Result<DiscordGatewayMessage, GatewayError
         .and_then(Value::as_str)
         .ok_or(GatewayError::MissingField("d.author.id"))?
         .to_owned();
-    let author_username = author
-        .get("username")
+    let author_username = d
+        .get("member")
+        .and_then(|m| m.get("nick"))
         .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            author
+                .get("global_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| author.get("username").and_then(Value::as_str))
         .unwrap_or_default()
         .to_owned();
     let author_is_bot = author.get("bot").and_then(Value::as_bool).unwrap_or(false);
@@ -402,7 +486,9 @@ fn parse_message_create(d: &Value) -> Result<DiscordGatewayMessage, GatewayError
     Ok(DiscordGatewayMessage {
         message_id,
         guild_id,
+        guild_name: None,
         channel_id,
+        channel_name,
         thread_id,
         author_id,
         author_username,
@@ -462,6 +548,13 @@ fn parse_interaction_create(d: &Value) -> Result<DiscordGatewayInteraction, Gate
                 .and_then(Value::as_str)
         })
         .map(str::to_owned);
+    let channel_name = d
+        .get("channel")
+        .and_then(|c| c.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
 
     let user = d
         .get("member")
@@ -472,9 +565,19 @@ fn parse_interaction_create(d: &Value) -> Result<DiscordGatewayInteraction, Gate
         .and_then(Value::as_str)
         .ok_or(GatewayError::MissingField("d.user.id"))?
         .to_owned();
-    let username = user
-        .and_then(|u| u.get("username"))
+    let username = d
+        .get("member")
+        .and_then(|m| m.get("nick"))
         .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            user.and_then(|u| u.get("global_name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| user.and_then(|u| u.get("username")).and_then(Value::as_str))
         .unwrap_or_default()
         .to_owned();
     let user_is_bot = user
@@ -530,7 +633,9 @@ fn parse_interaction_create(d: &Value) -> Result<DiscordGatewayInteraction, Gate
         interaction_token,
         kind,
         guild_id,
+        guild_name: None,
         channel_id,
+        channel_name,
         user_id,
         username,
         user_is_bot,
@@ -622,6 +727,8 @@ pub struct GatewaySessionState {
     pub heartbeat_interval_ms: Option<u64>,
     pub awaiting_heartbeat_ack: bool,
     quoted_references: BTreeMap<String, DiscordQuotedReference>,
+    guild_names: BTreeMap<String, String>,
+    channel_names: BTreeMap<String, String>,
 }
 
 impl GatewaySessionState {
@@ -807,11 +914,54 @@ impl GatewaySessionState {
                         }
                     }
                     GatewayDispatch::Resumed | GatewayDispatch::Other { .. } => GatewayAction::None,
+                    GatewayDispatch::GuildNames {
+                        guild_id,
+                        guild_name,
+                        channels,
+                    } => {
+                        if let Some(name) = guild_name {
+                            if self.guild_names.len() >= 128
+                                && !self.guild_names.contains_key(&guild_id)
+                                && let Some(oldest) = self.guild_names.keys().next().cloned()
+                            {
+                                self.guild_names.remove(&oldest);
+                            }
+                            self.guild_names.insert(guild_id, name);
+                        }
+                        for (cid, name) in channels {
+                            if self.channel_names.len() >= 1024
+                                && !self.channel_names.contains_key(&cid)
+                                && let Some(oldest) = self.channel_names.keys().next().cloned()
+                            {
+                                self.channel_names.remove(&oldest);
+                            }
+                            self.channel_names.insert(cid, name);
+                        }
+                        GatewayAction::None
+                    }
+                    GatewayDispatch::ChannelName { channel_id, name } => {
+                        if self.channel_names.len() >= 1024
+                            && !self.channel_names.contains_key(&channel_id)
+                            && let Some(oldest) = self.channel_names.keys().next().cloned()
+                        {
+                            self.channel_names.remove(&oldest);
+                        }
+                        self.channel_names.insert(channel_id, name);
+                        GatewayAction::None
+                    }
                     GatewayDispatch::MessageCreate(mut msg) => {
                         if self.should_drop_message(&msg) {
                             GatewayAction::DroppedSelfEcho
                         } else {
                             self.cache_message_quote(&mut msg);
+                            if msg.guild_name.is_none()
+                                && let Some(gid) = msg.guild_id.as_deref()
+                            {
+                                msg.guild_name = self.guild_names.get(gid).cloned();
+                            }
+                            if msg.channel_name.is_none() {
+                                msg.channel_name = self.channel_names.get(&msg.channel_id).cloned();
+                            }
                             GatewayAction::InboundMessage(msg)
                         }
                     }
@@ -829,10 +979,20 @@ impl GatewaySessionState {
                         );
                         GatewayAction::None
                     }
-                    GatewayDispatch::InteractionCreate(inter) => {
+                    GatewayDispatch::InteractionCreate(mut inter) => {
                         if self.should_drop_interaction(&inter) {
                             GatewayAction::DroppedSelfEcho
                         } else {
+                            if inter.guild_name.is_none()
+                                && let Some(gid) = inter.guild_id.as_deref()
+                            {
+                                inter.guild_name = self.guild_names.get(gid).cloned();
+                            }
+                            if inter.channel_name.is_none()
+                                && let Some(cid) = inter.channel_id.as_deref()
+                            {
+                                inter.channel_name = self.channel_names.get(cid).cloned();
+                            }
                             GatewayAction::InboundInteraction(inter)
                         }
                     }

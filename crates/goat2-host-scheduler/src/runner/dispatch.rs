@@ -3,6 +3,7 @@
 
 use super::thread_defaults::{resolve_gate_context, resolve_new_thread_defaults};
 use super::*;
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use goat2_host_ports::scheduled_tasks::TimerClaim;
 use goat2_host_ports::scheduled_tasks::quiet_endings::is_first_failed_start;
 

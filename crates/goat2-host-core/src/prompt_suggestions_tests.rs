@@ -1,3 +1,4 @@
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -79,14 +80,19 @@ async fn open_with(
 }
 
 fn create(host: &Host, id: &ThreadId) {
+    create_kind(host, id, ThreadKind::User);
+}
+
+fn create_kind(host: &Host, id: &ThreadId, kind: ThreadKind) {
+    let bot_id = (kind == ThreadKind::Bot).then(|| "goat".into());
     host.create(
         id,
         ThreadCreated {
             capability_ceiling: None,
-            kind: ThreadKind::User,
+            kind,
             title: "t".into(),
             project_id: None,
-            bot_id: None,
+            bot_id,
             parent: None,
             launched_by: None,
             side_chat_of: None,
@@ -286,6 +292,37 @@ async fn a_completed_person_run_gets_a_fallback_suggestion_that_clears_with_the_
     );
     // A late offer for the run that is no longer the last stays out.
     assert!(!host.offer_prompt_suggestion(&thread, &first, "Commit the fix", true));
+    host.shutdown().await;
+}
+
+/// #7088: a bot's chat gets the same suggestion as a thread, for the person's messages only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_chat_gets_a_suggestion_after_a_reply_to_the_person_only() {
+    let (host, fake, _dir) = open().await;
+    fake.set_text_answer(
+        Some(Ok(json!({"suggestion": "Run the full test suite"}))),
+        Duration::ZERO,
+    );
+    let chat = ThreadId::new("thr-bot");
+    create_kind(&host, &chat, ThreadKind::Bot);
+    let mark = host.tracked_tasks();
+    run(&host, &chat, 1, "system", "completed");
+    settled(&host, mark).await;
+    assert_eq!(
+        generate_calls(&fake),
+        0,
+        "a routine's run is not the person's"
+    );
+    let replied = run(&host, &chat, 2, "user", "completed");
+    assert_eq!(
+        shown(&host, &chat).await.as_deref(),
+        Some("Run the full test suite")
+    );
+    let suggestion = host.prompt_suggestion(&chat).unwrap();
+    assert_eq!(suggestion.source_run_id, replied);
+    host.append(&chat, vec![input("in-9", "user", "next")])
+        .unwrap();
+    assert_eq!(host.prompt_suggestion(&chat), None);
     host.shutdown().await;
 }
 
@@ -741,6 +778,16 @@ async fn the_background_model_never_sees_workspace_data_without_consent() {
     create(&host, &plain);
     host.note_workspace_data(&marked, &["gmail".to_owned()].into())
         .unwrap();
+    let model = host.store().card(&marked).unwrap().engine.model_selection;
+    assert!(host.may_send_thread_to(&marked, &model), "full access");
+    let changed = goat2_contracts::ThreadChanged {
+        runtime_mode: Some(goat2_contracts::RuntimeMode::ApprovalRequired),
+        ..Default::default()
+    };
+    let line = goat2_contracts::LogEvent::ThreadChanged(Box::new(changed));
+    for id in [&marked, &plain] {
+        host.append(id, vec![line.clone()]).unwrap();
+    }
     let mark = host.tracked_tasks();
     run(&host, &marked, 1, "user", "completed");
     assert!(host.tracked_tasks() > mark, "the fallback started");

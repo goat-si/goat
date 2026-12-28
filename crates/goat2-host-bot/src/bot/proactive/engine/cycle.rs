@@ -599,6 +599,7 @@ fn say(
         text: delivery.text.clone(),
         source: Some(NotificationSource::Proactive),
         stall: None,
+        webhook: None,
     });
     match host.append(&bot.session_thread_id, vec![event]) {
         Ok(_) => store.settle_delivery(briefing_id, true),

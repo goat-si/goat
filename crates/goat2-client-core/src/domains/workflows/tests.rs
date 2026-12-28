@@ -117,6 +117,40 @@ fn a_phase_whose_agents_were_stopped_is_over() {
 }
 
 #[test]
+fn the_agents_after_the_visible_ones_follow_in_the_same_order() {
+    use WorkflowAgentState::{Completed, Stopped};
+    let mut long = run(WorkflowRunStatus::Running);
+    long.agents = vec![agent(0, Stopped, None)];
+    long.agents
+        .extend((1..8).map(|n| agent(n, Completed, None)));
+    long.unphased_counts.total = 90;
+    let view = project_workflow_run(&long, None);
+    let indexes = |agents: &[WorkflowAgentView]| agents.iter().map(|a| a.index).collect::<Vec<_>>();
+    assert_eq!(indexes(&view.visible_agents), [1, 2, 3, 4, 5]);
+    assert_eq!(indexes(&view.more_agents), [6, 7, 0]);
+    assert_eq!(view.hidden_count, 85, "also the ones no list names");
+}
+
+#[test]
+fn an_agent_names_its_transcript_and_why_it_failed() {
+    let mut failed = run(WorkflowRunStatus::Failed);
+    let mut one = agent(0, WorkflowAgentState::Failed, None);
+    one.agent_id = Some("agent-0".into());
+    one.error = Some("Error: exit 1\n    at run (/work/a.js:1:2)".into());
+    let mut unnamed = agent(1, WorkflowAgentState::Failed, None);
+    unnamed.agent_id = Some("  ".into());
+    failed.agents = vec![one, unnamed];
+    let view = project_workflow_run(&failed, None);
+    assert_eq!(view.visible_agents[0].agent_id.as_deref(), Some("agent-0"));
+    assert_eq!(
+        view.visible_agents[0].error,
+        view.inline_failures[0].message
+    );
+    assert!(view.visible_agents[0].error.is_some());
+    assert_eq!(view.visible_agents[1].agent_id, None);
+}
+
+#[test]
 fn the_current_phase_follows_the_work() {
     use WorkflowAgentState::{Completed, Failed, Queued, Running};
     let at = |status: WorkflowRunStatus, states: &[(u32, WorkflowAgentState)]| {

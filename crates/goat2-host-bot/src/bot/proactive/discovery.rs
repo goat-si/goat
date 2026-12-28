@@ -497,6 +497,7 @@ fn tell(
         text: open.text.clone(),
         source: Some(NotificationSource::Proactive),
         stall: None,
+        webhook: None,
     });
     host.append(chat, vec![event]).map_err(|e| e.to_string())?;
     close_record(store, open.source)

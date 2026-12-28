@@ -394,6 +394,7 @@ mod tests {
             code_mode_setting: setting,
             agent_tool_listing: goat2_contracts::AgentToolListing::Core,
             client: None,
+            aside_turn: None,
         }
     }
 

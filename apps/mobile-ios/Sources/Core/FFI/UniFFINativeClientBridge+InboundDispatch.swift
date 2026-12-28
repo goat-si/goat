@@ -11,6 +11,8 @@ extension UniFFINativeClientBridge {
         private static let urgentFrameTypes: Set<String> = [
             "phone_hello", "command_result", "page", "error", "memory_status",
             "thread_event", "thread_event_batch", "thread_reset", "thread_caught_up",
+            // The running work of a thread belongs to the `thread_caught_up` before it, so it stays in that order.
+            "thread_live_work",
             "item_started", "text_append", "thread_status", "run.started", "item.completed",
             "run.finished", "outbox_ack", "artifact_updated", "artifact_changed",
             "phone_alert", "push_seal_key", "notification_dismissed", "temporary_web_session_alert",
@@ -29,6 +31,8 @@ extension UniFFINativeClientBridge {
             "bot_profiles", "bot_work_changed", "proactive_changed",
             "cards_caught_up", "inbox", "projects", "providers",
             "fleet", "fleet_summary", "fleet_delta",
+            // Between the reset before them and the cards after them.
+            "group_rollups",
         ]
 
         struct ClassifiedEnvelope: Equatable, Sendable {
@@ -48,8 +52,8 @@ extension UniFFINativeClientBridge {
             }
             if let t = env.type {
                 if t == "ping" { return ClassifiedEnvelope(lane: .ping, frameType: t, reqID: env.reqID) }
-                // The page that ends a sheet's answer stays behind the cards of that answer, which take the bulk lane.
-                if t == "card_page", rawJSON.contains("\"\(LiveGroupsAndJobsStore.sheetSubIDPrefix)") {
+                // The end of a page of a sheet or of the main list stays behind its cards, which take the bulk lane.
+                if t == "card_page", [LiveGroupsAndJobsStore.sheetSubIDPrefix, LiveMainListReads.subIDPrefix].contains(where: { rawJSON.contains("\"\($0)") }) {
                     return ClassifiedEnvelope(lane: .bulk, frameType: t, reqID: env.reqID)
                 }
                 if urgentFrameTypes.contains(t) { return ClassifiedEnvelope(lane: .urgent, frameType: t, reqID: env.reqID) }

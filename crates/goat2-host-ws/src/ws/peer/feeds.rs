@@ -490,13 +490,13 @@ async fn resolve_peer_scope(
 }
 
 /// The other machine cannot say which model reads the answer, so an agent there gets no title or
-/// text of a chat that holds Google Workspace data.
+/// text of a chat whose Google Workspace data stays here.
 fn leave_out_workspace_chats(app: &PeerApp, results: &mut crate::search::SearchResults) {
     let found = results.matches.len();
     goat2_thread_store::off_async_workers(|| {
         results
             .matches
-            .retain(|hit| !app.host.may_hold_workspace_data(&hit.thread_id));
+            .retain(|hit| !app.host.keeps_chat_text_here(&hit.thread_id));
     });
     results.total = (results.total).saturating_sub(found - results.matches.len());
 }

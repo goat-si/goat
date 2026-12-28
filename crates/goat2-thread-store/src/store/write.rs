@@ -2,6 +2,27 @@
 
 use super::*;
 
+const MAY_STILL_RUN: &str = "a cancelled message is still in the queue and may still run";
+
+/// The inputs a batch cancels, when it does nothing else. Cancellations written together with
+/// another change (archiving a thread) fail with it: a part of that command is never kept.
+pub(super) fn only_cancels(events: &[LogEvent]) -> Vec<InputId> {
+    let cancelled = |event: &LogEvent| match event {
+        LogEvent::InputChanged(e) if e.cancelled == Some(true) => Some(e.input_id.clone()),
+        _ => None,
+    };
+    let ids: Option<Vec<InputId>> = events.iter().map(cancelled).collect();
+    ids.unwrap_or_default()
+}
+
+impl Slot {
+    pub(super) fn forget_settled_cancels(&mut self) {
+        let queued = &self.fold.queued_inputs;
+        self.unconfirmed_cancels
+            .retain(|id| queued.iter().any(|q| &q.input_id == id));
+    }
+}
+
 impl Store {
     pub(super) fn append_locked(&self, slot: &mut Slot, events: Vec<LogEvent>) -> Result<Appended> {
         self.append_locked_at(slot, events, None)
@@ -10,6 +31,55 @@ impl Store {
     /// [Self::append_locked] with every line at `at` (already normalized by `line_time`)
     /// instead of the current time.
     pub(super) fn append_locked_at(
+        &self,
+        slot: &mut Slot,
+        events: Vec<LogEvent>,
+        at: Option<String>,
+    ) -> Result<Appended> {
+        let cancels = only_cancels(&events);
+        let written = self.write_batch(slot, events, at);
+        match &written {
+            Ok(_) => slot.forget_settled_cancels(),
+            // Refused before anything was tried: the caller's mistake, not a lost cancellation.
+            Err(e) if e.is_refused_write() => {}
+            Err(e) => self.keep_cancels(slot, cancels, e),
+        }
+        written
+    }
+
+    /// Remember cancellations that were not written, and keep the thread out of use for them.
+    pub(super) fn keep_cancels(&self, slot: &mut Slot, cancels: Vec<InputId>, why: &StoreError) {
+        for id in cancels {
+            if !slot.unconfirmed_cancels.contains(&id) {
+                slot.unconfirmed_cancels.push(id);
+            }
+        }
+        self.lock_unconfirmed(slot, why);
+    }
+
+    /// While a cancellation is not written, the message it is about could still run: the thread
+    /// takes no writes, and says so, until [Store::recover_thread] wrote it. A thread whose tail was
+    /// not checked keeps that state (its length is not known yet): its first use settles it.
+    pub(super) fn lock_unconfirmed(&self, slot: &mut Slot, why: &StoreError) {
+        if slot.unconfirmed_cancels.is_empty()
+            || self.read_only.is_some()
+            || !matches!(slot.health, Health::Ready | Health::Poisoned(_))
+        {
+            return;
+        }
+        let why = match why {
+            StoreError::Poisoned { detail, .. } => detail.clone(),
+            other => other.to_string(),
+        };
+        slot.health = Health::Poisoned(if why.contains(MAY_STILL_RUN) {
+            why
+        } else {
+            format!("{why}; {MAY_STILL_RUN}")
+        });
+        self.want_flush();
+    }
+
+    fn write_batch(
         &self,
         slot: &mut Slot,
         events: Vec<LogEvent>,

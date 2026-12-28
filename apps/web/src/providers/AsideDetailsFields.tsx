@@ -1,8 +1,8 @@
-// Settings > Providers > Aside > Details: Remote Control token, API URL, and optional CLI overrides.
+// Settings > Providers > Aside > Details: Remote Control token, API URL, optional CLI overrides, and sharing the active thread.
 import "../i18n/groups/providers.ts";
 import { useId, useState, type ReactNode } from "react";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
-import { Button, ErrorLine, FAINT, Row, text } from "./ui.tsx";
+import { Button, ErrorLine, FAINT, Row, Toggle, text } from "./ui.tsx";
 
 const MIN_ASIDE_API_TOKEN_LENGTH = 6;
 
@@ -17,6 +17,7 @@ const TEXT_OVERRIDES: ReadonlyArray<readonly [OverrideKey, WebTranslationKey, st
 export interface AsideDetailsFieldsProps {
   readonly instanceId: string;
   readonly config: readonly string[];
+  readonly sharesActiveThread: boolean;
   readonly busy: boolean;
   readonly patch: (key: string, body: { config?: Record<string, string | null> }) => Promise<boolean>;
   readonly field: (
@@ -30,7 +31,7 @@ export interface AsideDetailsFieldsProps {
   readonly validateUrl: (raw: string) => string | null;
 }
 
-export function AsideDetailsFields({ instanceId, config, busy, patch, field, validateUrl }: AsideDetailsFieldsProps) {
+export function AsideDetailsFields({ instanceId, config, sharesActiveThread, busy, patch, field, validateUrl }: AsideDetailsFieldsProps) {
   const tr = useWebT();
   const [apiToken, setApiToken] = useState("");
   const [apiTokenError, setApiTokenError] = useState<string | null>(null);
@@ -166,6 +167,20 @@ export function AsideDetailsFields({ instanceId, config, busy, patch, field, val
           </Row>
         );
       })}
+
+      <Row
+        label={tr("providers.aside.shareThread")}
+        actions={(
+          <Toggle
+            on={sharesActiveThread}
+            label={tr("providers.aside.shareThread")}
+            disabled={busy}
+            onChange={(on) => void patch("aside-share-thread", { config: { shareActiveThreadMcp: on ? "true" : null } })}
+          />
+        )}
+      >
+        <span style={text(12, FAINT)}>{tr("providers.aside.shareThreadHint")}</span>
+      </Row>
     </>
   );
 }

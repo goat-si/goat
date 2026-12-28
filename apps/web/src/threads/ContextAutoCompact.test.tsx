@@ -176,4 +176,26 @@ describe("the popover's auto-compact control", () => {
     expect(popover()?.querySelector('[role="alert"]')?.textContent).toContain("read-only");
     expect(pressed()).toEqual(["Auto"]);
   });
+
+  it("shows the auto-compact control for any provider whose host entry advertises autoCompactWindow", async () => {
+    const antigravity = {
+      ...base.find((entry) => entry.driver === "antigravity")!,
+      displayName: "AGY Work",
+      config: ["autoCompactWindow"],
+      autoCompactWindow: 400_000,
+    };
+    const { port, call } = fakePort([antigravity]);
+    mount(port, { usage: USAGE, provider: antigravity });
+    expect(document.querySelector("[data-context-auto-compact]")).not.toBeNull();
+    expect(popover()?.getAttribute("role")).toBe("dialog");
+    expect(pressed()).toEqual(["400k"]);
+    await act(async () => preset("200000").click());
+    expect(call).toHaveBeenCalledExactlyOnceWith("goat2.setProviderInstance", {
+      instanceId: "antigravity",
+      driver: "antigravity",
+      enabled: antigravity.enabled,
+      displayName: "AGY Work",
+      config: { autoCompactWindow: "200000" },
+    });
+  });
 });

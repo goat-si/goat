@@ -2292,11 +2292,25 @@
       "type": "object"
     },
     "GoogleWorkspaceData": {
-      "description": "google_workspace.data: Google Workspace data of these connectors is about to enter the thread.\nWritten before the data arrives. The thread's set only grows; nothing removes from it.",
+      "description": "google_workspace.data: Google Workspace data of these connectors is about to enter the thread.\nWritten before the data arrives. The thread's set grows with it; only `cleared` removes from it.",
       "properties": {
+        "cleared": {
+          "description": "Connectors a person took out of the set after GOAT looked through the history again and found\nnone of their data. Written by the owner's own command only, never by an agent. The lines that\nadded them stay in the log. A build older than this field ignores it and keeps the mark.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "connectors": {
           "items": {
             "type": "string"
+          },
+          "type": "array"
+        },
+        "fromThreadIds": {
+          "description": "The chats this data came with. Empty when the chat's own tool brought it, and on lines written\nbefore this field.",
+          "items": {
+            "$ref": "#/$defs/ThreadId"
           },
           "type": "array"
         },
@@ -2818,8 +2832,20 @@
             "channelId": {
               "type": "string"
             },
+            "channelName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "connectionId": {
               "type": "string"
+            },
+            "isDirectMessage": {
+              "type": [
+                "boolean",
+                "null"
+              ]
             },
             "kind": {
               "const": "slack",
@@ -2834,6 +2860,12 @@
             "teamId": {
               "type": "string"
             },
+            "teamName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "threadTs": {
               "type": [
                 "string",
@@ -2842,6 +2874,12 @@
             },
             "userId": {
               "type": "string"
+            },
+            "userName": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -2861,12 +2899,30 @@
             "channelId": {
               "type": "string"
             },
+            "channelName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "connectionId": {
               "type": "string"
             },
             "guildId": {
               "type": [
                 "string",
+                "null"
+              ]
+            },
+            "guildName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "isDirectMessage": {
+              "type": [
+                "boolean",
                 "null"
               ]
             },
@@ -2885,6 +2941,12 @@
             },
             "userId": {
               "type": "string"
+            },
+            "userName": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -2902,8 +2964,20 @@
             "chatId": {
               "type": "string"
             },
+            "chatTitle": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "connectionId": {
               "type": "string"
+            },
+            "isDirectMessage": {
+              "type": [
+                "boolean",
+                "null"
+              ]
             },
             "kind": {
               "const": "telegram",
@@ -2920,6 +2994,12 @@
             },
             "userId": {
               "type": "string"
+            },
+            "userName": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -2945,15 +3025,45 @@
               "description": "The host's restart-durable dedup key of the event.",
               "type": "string"
             },
+            "isDirectMessage": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "kind": {
               "const": "sidecar",
               "type": "string"
             },
+            "platformName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "roomName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "senderId": {
               "type": "string"
             },
+            "senderName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "slotId": {
               "type": "string"
+            },
+            "slotName": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -3631,6 +3741,30 @@
           "type": "string"
         }
       ]
+    },
+    "NotifiedWebhook": {
+      "description": "[UserNotified::webhook].",
+      "properties": {
+        "deliveryId": {
+          "type": "string"
+        },
+        "verifiedService": {
+          "description": "The service whose signature was verified on the delivery.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "webhookId": {
+          "description": "The webhook routine, which is also the id of its endpoint.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "webhookId",
+        "deliveryId"
+      ],
+      "type": "object"
     },
     "NotifiedWork": {
       "description": "[UserNotified::work]. The whole report of a worker is in its `child.reported` line and its thread.",
@@ -8019,6 +8153,17 @@
         },
         "text": {
           "type": "string"
+        },
+        "webhook": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotifiedWebhook"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The webhook delivery whose content this line posts. Its text is data from outside GOAT,\nnever the bot's own words."
         },
         "work": {
           "anyOf": [

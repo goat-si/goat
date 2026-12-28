@@ -57,6 +57,10 @@ impl Goat2PhoneAdapter {
         if let Some(platform) = guard.platform {
             self.note_device_platform(device_id, platform);
         }
+        // A frame that cannot tell says nothing against a lock seen before it.
+        if guard.locked.is_none() && self.remembers_lock(device_id) {
+            guard.locked = Some(true);
+        }
         let now = std::time::Instant::now();
         guard.generation = capture_started_gen;
         guard.observed_at = Some(now);
@@ -635,7 +639,10 @@ impl Goat2PhoneAdapter {
     ) -> CommandReceipt {
         let mut receipt = match self.sidecar.observe_background_with_identity(target).await {
             Ok((r, _peer)) => r,
-            Err(err) => return sidecar_error_receipt("phone.observe", &err, false),
+            Err(err) => {
+                self.note_error_lock(&target.device_id, &err);
+                return sidecar_error_receipt("phone.observe", &err, false);
+            }
         };
         crate::refusal::normalize_policy_denied_receipt(&mut receipt);
         crate::protocol::redact_secure_element_values(&mut receipt.detail);
@@ -648,7 +655,10 @@ impl Goat2PhoneAdapter {
         {
             self.latch_sidecar_paused(&target.device_id);
         }
-        if receipt.verdict == CommandVerdict::Confirmed {
+        self.note_receipt_lock(&target.device_id, &receipt);
+        if receipt.verdict != CommandVerdict::Confirmed {
+            self.distrust_last_observation(&target.device_id);
+        } else {
             let fg_bundle = parse_cached_observation(&receipt).foreground_bundle;
             let platform = self.resolve_device_platform(&target.device_id).await;
             if let PolicyDecision::Deny { code, reason } =
@@ -688,6 +698,7 @@ impl Goat2PhoneAdapter {
                     .is_none()
                     && crate::wait::is_retryable_transition_curtain(&receipt.detail);
                 if !retryable_unattested {
+                    self.distrust_last_observation(&target.device_id);
                     // The wait takes the next frame itself, so it also sees this one.
                     let mut detail = surface_reread::curtained_leak_detail(&leak, &receipt.detail);
                     if self.is_rereadable_frame(&target.device_id, &receipt).await {
@@ -876,11 +887,15 @@ impl Goat2PhoneAdapter {
         if options.if_changed_since.is_some() && observe_options::claims_unchanged(&receipt) {
             return receipt;
         }
-        if receipt.verdict == CommandVerdict::Confirmed {
+        self.note_receipt_lock(&device_id, &receipt);
+        if receipt.verdict != CommandVerdict::Confirmed {
+            self.distrust_last_observation(&device_id);
+        } else {
             if let Some(leak) = crate::guards::detect_sensitive_surface_leak(
                 &self.sensitive_denylist,
                 &receipt.detail,
             ) {
+                self.distrust_last_observation(&device_id);
                 return CommandReceipt {
                     verdict: CommandVerdict::Refused,
                     effect: ActionEffect::NotSent,

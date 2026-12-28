@@ -475,6 +475,14 @@ impl CuaAppEngine {
         Ok((target_pid, target_window_id, inner.generation))
     }
 
+    /// With screen capture off, a read that might look at the screen's pixels is not made.
+    pub(super) fn unproven_text_only_read_error() -> AppError {
+        let token = SafeRefusalCode::parse_or_unknown("driver_schema_unverifiable");
+        Self::screen_capture_disabled_error()
+            .with_raw_code(token.clone())
+            .with_detail(token)
+    }
+
     /// Runs `app.waitFor` WITHOUT holding `self.inner` across poll sleeps, checking
     /// `connection_generation` on every tick and preserving `WaitOutcome.category` and `evidence`.
     pub(super) async fn run_wait_for_unlocked(
@@ -501,7 +509,13 @@ impl CuaAppEngine {
             deadline_ms(ctx.deadline),
         )
         .await
-        .map_err(|e| app_error(&e))?;
+        .map_err(|e| {
+            if e.code == crate::cua::desktop::wait::SCREEN_CAPTURE_DISABLED {
+                Self::unproven_text_only_read_error()
+            } else {
+                app_error(&e)
+            }
+        })?;
         let mut value = outcome.value;
         if let Some(map) = value.as_object_mut() {
             map.insert("category".into(), json!(outcome.category));

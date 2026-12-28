@@ -143,6 +143,14 @@ impl EngineSession for SigninPending {
     fn live_capabilities(&self) -> Option<ProviderCapabilities> {
         self.live()?.live_capabilities()
     }
+    async fn native_skill_snapshot(
+        &self,
+    ) -> Result<Option<Arc<goat2_engine_api::NativeSkillSnapshot>>, EngineError> {
+        match self.live() {
+            Some(live) => live.native_skill_snapshot().await,
+            None => Ok(None),
+        }
+    }
     async fn start_turn(
         &self,
         inputs: Vec<EngineInput>,

@@ -148,6 +148,9 @@ public struct ThreadFeedScrollView: View {
                     }
                     // Never a lazy stack: see `ThreadFeedWindow`.
                     ThreadFeedRowStack(rows: rows, keeper: scrollTracker.keeper, laysOutAll: staticRendering, row: feedRow)
+                    ThreadLiveWorkReader(environmentID: viewModel.resolvedComposerEnvironmentID, threadID: viewModel.threadID) { work in
+                        ThreadLiveWorkSection(work: work, shownIDs: ThreadWorkflowRowParts.shownIDs(rows), viewModel: viewModel)
+                    }
                     Color.clear
                         .frame(height: 1)
                         .accessibilityHidden(true)

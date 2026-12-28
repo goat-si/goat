@@ -3,6 +3,7 @@
 import { act, createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BotChat } from "../app/BotChat.tsx";
+import type { MachineRef } from "@goat2/contracts-rs";
 import { setComposerDraftBotTarget } from "../composer/composerDraftStore.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { setWebLocaleForTest } from "../i18n/index.ts";
@@ -33,13 +34,15 @@ async function openChat(threadId: string, patch: Partial<ThreadCard> = {}) {
   const { transport, client } = connectedClient(card);
   const mounted = mountWithHost(client, createElement(BotChat, { bot: { ...botRow(card), botId: "bot-" + threadId }, onOpenTask: vi.fn(), onOpenWork: vi.fn() }));
   teardown.push(mounted.unmount);
-  act(() => emitAssistant(transport, threadId, 1, "msg-1", "The release notes are ready.", "r-1"));
+  const machine: MachineRef | undefined = card.machine;
+  act(() => emitAssistant(transport, threadId, 1, "msg-1", "The release notes are ready.", "r-1", machine));
   await flush();
   const offer = async (text: string | null, sourceRunId = "r-1") => {
     act(() => transport.emit({
       type: "prompt_suggestion",
       subId: threadSubId(transport),
       threadId,
+      ...(machine ? { machine } : {}),
       suggestion: text === null ? null : { text, sourceRunId, generatedAt: "2026-12-24T00:00:00Z" },
     }));
     await flush();
@@ -51,6 +54,28 @@ const ghost = (host: HTMLElement) => host.querySelector<HTMLElement>('[data-comp
 const textbox = (host: HTMLElement) => host.querySelector<HTMLElement>('[data-composer-editor-container] [role="textbox"]')!;
 
 describe("the bot composer's next prompt", () => {
+  it("shows for a bot on another machine, Esc hides it for that run and Tab takes the next one", async () => {
+    const machine = { nodeId: "studio-node", name: "studio" };
+    const { transport, host, offer } = await openChat("t-suggest-remote", { machine });
+    expect(transport.sent.find((f) => f.type === "subscribe_thread")).toMatchObject({ threadId: "t-suggest-remote", machine });
+    await offer("Post them to the team");
+    expect(ghost(host)?.textContent).toBe("Post them to the teamTab");
+    const press = async (key: string) => {
+      act(() => { textbox(host).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
+      await flush();
+    };
+    await press("Escape");
+    expect(ghost(host)).toBeNull();
+    // The machine sends it again after a reconnect: still dismissed for this run.
+    await offer("Post them to the team");
+    expect(ghost(host)).toBeNull();
+    await offer("Tag the release", "r-2");
+    expect(ghost(host)?.textContent).toBe("Tag the releaseTab");
+    await press("Tab");
+    expect(textbox(host).textContent).toContain("Tag the release");
+    expect(ghost(host)).toBeNull();
+  });
+
   it("shows in place of the placeholder and Tab fills it in without sending", async () => {
     const { transport, host, offer } = await openChat("t-suggest-1");
     expect(ghost(host)).toBeNull();

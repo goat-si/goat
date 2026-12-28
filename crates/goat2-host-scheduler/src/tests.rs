@@ -2257,6 +2257,7 @@ fn a_scheduled_run_reply_is_read_from_the_run_alone() {
         LogEvent::UserNotified(UserNotified {
             work: None,
             stall: None,
+            webhook: None,
             run_id: Some(RunId::new(run)),
             kind: NotifyKind::Result,
             text: "done".into(),

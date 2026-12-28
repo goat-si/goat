@@ -80,6 +80,6 @@ fn plain_meta(meta: &SecretEnvelopeMeta) -> Result<Meta, SealError> {
     })
 }
 
-fn field<const N: usize>(text: &str) -> Result<[u8; N], SealError> {
+pub(super) fn field<const N: usize>(text: &str) -> Result<[u8; N], SealError> {
     bytes(text).ok_or(SealError::Malformed)
 }

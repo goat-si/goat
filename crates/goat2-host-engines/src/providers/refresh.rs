@@ -163,10 +163,8 @@ impl Providers {
         let task = tokio::spawn(async move {
             let result = async move {
                 let host = host_for_task;
-                let result =
-                    tokio::time::timeout(PROBE_DEADLINE, factory.probe_workspace(&target, &cwd))
-                        .await;
-                let cwd_skills = host.host_skills(&instance.driver, Some(&cwd)).await;
+                let (result, cwd_lists) =
+                    host_skills::check_folder(&*host, &*factory, &target, &instance, &cwd).await;
                 let providers = host.providers();
                 let mut state = providers.state.lock().expect("providers");
                 let key = (instance.instance_id.clone(), cwd.clone());
@@ -183,7 +181,7 @@ impl Providers {
                 state.workspace_generations.remove(&key);
                 let result = match result {
                     Ok(Ok(result)) => result,
-                    // No discovery of its own: the host's skills, the machine's commands.
+                    // No discovery of its own: the host's lists, the machine's commands.
                     Ok(Err(EngineError::Unsupported(_))) => {
                         goat2_engine_api::WorkspaceProbeResult {
                             slash_commands: None,
@@ -209,8 +207,9 @@ impl Providers {
                     .iter()
                     .position(|item| item.snapshot.cwd == cwd)
                     .map(|index| inventories.remove(index));
+                let held = previous.as_ref().map(|p| p.host_lists.clone());
                 let mut inventory = merge_workspace(cwd, result, previous, &machine);
-                inventory.host_skills = cwd_skills;
+                inventory.host_lists = cwd_lists.or(held).unwrap_or_default();
                 inventories.push(inventory);
                 let evicted = (inventories.len() > 16).then(|| inventories.remove(0).snapshot.cwd);
                 if let Some(evicted) = evicted {
@@ -306,13 +305,13 @@ impl Providers {
                 // `route`: the model route the probe read (None: turned off, not probed or no
                 // route), recorded only when this probe's result is applied below.
                 // A GOAT-decided slot is checked even while off: its check decides it (#4258).
-                let (mut probe, usage_update, target, machine_skills, route) =
+                let (mut probe, usage_update, target, machine_lists, route) =
                     if !i.enabled && !i.auto() {
                         (
                             status_only(ServerProviderState::Disabled, "Turned off in settings."),
                             ProbeUsageUpdate::Unchanged,
                             None,
-                            Vec::new(),
+                            HostLists::default(),
                             None,
                         )
                     } else {
@@ -328,13 +327,13 @@ impl Providers {
                                 );
                                 // First, so an ACP waiting_row lands as its sign-in is published;
                                 // bounded by PROBE_DEADLINE so a stalled volume never hangs here.
-                                let skills = match tokio::time::timeout(
+                                let lists = match tokio::time::timeout(
                                     PROBE_DEADLINE,
-                                    host.host_skills(&i.driver, None),
+                                    HostLists::read(host, i, None),
                                 )
                                 .await
                                 {
-                                    Ok(skills) => skills,
+                                    Ok(lists) => lists,
                                     Err(_) => {
                                         tracing::warn!(
                                             target: "goat2_host_engines::providers",
@@ -343,7 +342,7 @@ impl Providers {
                                             elapsed_ms = started.elapsed().as_millis() as u64,
                                             "host skills scan timed out during provider probe"
                                         );
-                                        Vec::new()
+                                        HostLists::default()
                                     }
                                 };
                                 let (probe, usage_update) = probe(factory, &target, options).await;
@@ -388,7 +387,7 @@ impl Providers {
                                     }
                                 }
                                 let route = factory.model_route(&target);
-                                (probe, usage_update, Some(target), skills, route)
+                                (probe, usage_update, Some(target), lists, route)
                             }
                             Err(why) => {
                                 tracing::warn!(
@@ -402,7 +401,7 @@ impl Providers {
                                     status_only(ServerProviderState::Error, &why),
                                     ProbeUsageUpdate::Unchanged,
                                     None,
-                                    Vec::new(),
+                                    HostLists::default(),
                                     None,
                                 )
                             }
@@ -531,7 +530,7 @@ impl Providers {
                         self.auto_refresh
                             .record_probe(&id, &probe, catalog_cache::now_unix_ms());
                         state.probes.insert(id.clone(), probe);
-                        state.host_skills.insert(id.clone(), machine_skills);
+                        state.host_lists.insert(id.clone(), machine_lists);
                         session_catalogs::probe_landed(&mut state, &id);
                         state.row_gens.insert(id.clone(), generation);
                         if turned_off {
@@ -944,6 +943,10 @@ pub(super) fn invalidate_row(state: &mut State, instance_id: &str) {
     state.session_catalogs.forget(instance_id);
     state.probe_catalog_epochs.remove(instance_id);
     state.workspaces.remove(instance_id);
+    // The new settings can name another home, where the files' commands are not.
+    if let Some(lists) = state.host_lists.get_mut(instance_id) {
+        lists.commands.clear();
+    }
     state
         .workspace_generations
         .retain(|(id, _), _| id != instance_id);
@@ -964,26 +967,6 @@ pub(super) fn invalidate_row(state: &mut State, instance_id: &str) {
             instance_id.to_owned(),
             status_only(ServerProviderState::Warning, CHECKING),
         );
-    }
-}
-
-/// Drivers whose engine runs a `$name` from its own list natively (Claude, v1
-/// ClaudeSkillDispatch.ts:23-35 over the provider's skills; Codex, its `skills/list`), so their
-/// own skills win a name on the row; for every other driver the host's skills win.
-pub(super) const NATIVE_SKILL_DRIVERS: &[&str] = &["claudeAgent", "codex"];
-
-/// A row's (or workspace snapshot's) skills: the host's and the driver's own, with the side that
-/// owns a name on this driver's send path first.
-pub(super) fn row_skills(
-    driver: &str,
-    host: Vec<goat2_contracts::ServerProviderSkill>,
-    own: Option<Vec<goat2_contracts::ServerProviderSkill>>,
-) -> Option<Vec<goat2_contracts::ServerProviderSkill>> {
-    match own {
-        Some(own) if NATIVE_SKILL_DRIVERS.contains(&driver) => {
-            merge_provider_skills(own, Some(host))
-        }
-        own => merge_provider_skills(host, own),
     }
 }
 

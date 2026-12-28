@@ -7,8 +7,8 @@ import kotlin.math.min
 import kotlin.math.pow
 import si.goat.mobile.core.ffi.DirectSharedRuleUniFfi
 import si.goat.mobile.core.ffi.DirectSlashRankingUniFfi
+import si.goat.mobile.core.ffi.RustSkillContext
 import si.goat.mobile.core.ffi.RustSlashCommand
-import si.goat.mobile.core.ffi.RustSlashSkill
 import si.goat.mobile.features.secrets.SecretVaultStrings
 
 /**
@@ -28,6 +28,10 @@ object ComposerTriggerMenuLogic {
         "skills" to MentionKind.SKILL,
         "app" to MentionKind.APP,
         "apps" to MentionKind.APP,
+        "window" to MentionKind.WINDOW,
+        "windows" to MentionKind.WINDOW,
+        "tab" to MentionKind.TAB,
+        "tabs" to MentionKind.TAB,
         "file" to MentionKind.FILE,
         "files" to MentionKind.FILE,
         "thread" to MentionKind.THREAD,
@@ -47,14 +51,15 @@ object ComposerTriggerMenuLogic {
         return MentionQuery(null, trimmedStart)
     }
 
-    /** composerTriggerParity.ts:103-134. */
-    fun bareAtCategories(): TriggerMenuSection = TriggerMenuSection(
+    /** composerTriggerParity.ts:103-134. Tabs are offered where a thread has some open. */
+    fun bareAtCategories(includeTabs: Boolean = false): TriggerMenuSection = TriggerMenuSection(
         label = "Categories",
-        rows = listOf(
+        rows = listOfNotNull(
             category("category:skill", "Skills", "Browse available skills", "@skill:"),
             category("category:app", "Apps", "Mention a running application", "@app:"),
             category("category:file", "Files", "Search files and folders in this workspace", "@file:"),
             category("category:thread", "Threads", "Reference another conversation thread", "@thread:"),
+            if (includeTabs) category("category:tab", "Tabs", "Reference an open browser tab", "@tab:") else null,
         ),
     )
 
@@ -145,6 +150,7 @@ object ComposerTriggerMenuLogic {
         hasThread: Boolean = true,
         providerDriver: String? = null,
         offersSecret: Boolean = false,
+        place: RustSkillContext = RustSkillContext(providerDriver),
     ): List<TriggerMenuSection> {
         val commandSeeds = buildSlashSeeds(
             context = context,
@@ -156,48 +162,15 @@ object ComposerTriggerMenuLogic {
             providerDriver = providerDriver,
             offersSecret = offersSecret,
         )
-        val names = skills.map { it.title.removePrefix("/skill:").removePrefix("$").trim() }
         val order = DirectSlashRankingUniFfi.rankSlashMenu(
             query,
             commandSeeds.map { RustSlashCommand(it.name, it.description) },
-            skills.zip(names) { skill, name -> RustSlashSkill(name, null, skill.description.orEmpty(), skill.aliases) },
+            skills.map(ComposerSkillZones::inputOf),
+            place,
         )
-        val combined = order.commands.map { commandSeeds[it].toRow() } + order.skills.map { slashSkillRow(skills[it], names[it]) }
-        if (combined.isEmpty()) return emptyList()
+        val commands = order.commands.map { commandSeeds[it].toRow() }
         // ComposerCommandPopover.tsx:195 + use-composer-command-menu.ts:749
-        return listOf(TriggerMenuSection("Commands", combined))
-    }
-
-    /** Ranks `$` skills trigger candidates (composerTriggerParity.ts:656-736). */
-    fun rankSkills(
-        query: String,
-        skills: List<TriggerCandidate>,
-        nowMs: Long = 0L,
-    ): List<TriggerMenuSection> {
-        val trimmed = query.trim()
-        val scored = skills.mapNotNull { candidate ->
-            val textMatch = if (trimmed.isEmpty()) {
-                0.5
-            } else {
-                val secondary = candidate.description?.takeIf { it.isNotBlank() }?.let { listOf(it to 0.45) }.orEmpty()
-                scoreFields(trimmed, candidate.title, candidate.aliases, secondary)
-                    ?: return@mapNotNull null
-            }
-            val recencyBonus = candidate.recencyMs?.let { recency ->
-                val ageDays = max(0.0, (nowMs - recency) / 86_400_000.0)
-                5.0 * 0.5.pow(ageDays / 3.0)
-            } ?: 0.0
-            val priorBlock = min(30.0, MentionKind.SKILL.prior.toDouble() + recencyBonus + 20.0 * candidate.frecency)
-            candidate to (100.0 * textMatch + priorBlock)
-        }.sortedWith(compareByDescending<Pair<TriggerCandidate, Double>> { it.second }.thenBy { it.first.sortKey })
-            .take(30)
-        if (scored.isEmpty()) return emptyList()
-        return listOf(TriggerMenuSection("Skills", scored.map { rowFor(it.first) }))
-    }
-
-    private fun slashSkillRow(skill: TriggerCandidate, name: String): TriggerMenuRow {
-        val insert = skill.insertText.ifBlank { "$$name " }
-        return TriggerMenuRow(skill.id, "/skill:$name", skill.description, if (insert.endsWith(" ")) insert else "$insert ")
+        return ComposerSkillZones.slashSections(commands, order.skills, skills)
     }
 
     /** composerTriggerParity.ts:764-783. */

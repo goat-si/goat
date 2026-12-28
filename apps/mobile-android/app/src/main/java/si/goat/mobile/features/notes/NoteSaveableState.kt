@@ -2,6 +2,9 @@ package si.goat.mobile.features.notes
 
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
+import java.io.ByteArrayOutputStream
+import java.util.zip.DeflaterOutputStream
+import java.util.zip.InflaterInputStream
 
 /**
  * Saveable editor state for [NoteDestination] so activity recreation (rotation, theme switch)
@@ -89,13 +92,30 @@ data class NoteEditorSavedState(
 private fun noteStatusFromWire(wire: String?): NoteStatus? =
     wire?.let { raw -> NoteStatus.entries.find { it.wireName == raw } }
 
+/** A text from this length on is packed in the saved state. */
+private const val PACK_FROM_CHARS = 8_000
+
 /**
- * Bundle-safe [Saver] for [NoteEditorSavedState] (emits only String?, Int, and Boolean values).
+ * Android ends the app when the saved state of the activity is over about 500 KB, and a character takes two bytes there. A long note
+ * is saved as deflated UTF-8, a short one as it is.
+ */
+private fun packed(text: String?): Any? {
+    if (text == null || text.length < PACK_FROM_CHARS) return text
+    return ByteArrayOutputStream().also { out -> DeflaterOutputStream(out).use { it.write(text.toByteArray()) } }.toByteArray()
+}
+
+private fun unpacked(saved: Any?): String? = when (saved) {
+    is ByteArray -> InflaterInputStream(saved.inputStream()).use { it.readBytes() }.decodeToString()
+    else -> saved as? String
+}
+
+/**
+ * Bundle-safe [Saver] for [NoteEditorSavedState] (emits only String?, ByteArray, Int, and Boolean values).
  */
 val NoteEditorSavedStateSaver: Saver<NoteEditorSavedState, Any> = listSaver(
     save = { state ->
         listOf(
-            state.body,
+            packed(state.body),
             state.selectionStart,
             state.selectionEnd,
             state.status.wireName,
@@ -106,13 +126,13 @@ val NoteEditorSavedStateSaver: Saver<NoteEditorSavedState, Any> = listSaver(
             state.createSessionMarker,
             state.showSourceInToolbar,
             state.noteTitle,
-            state.savedSnapshotBody,
+            packed(state.savedSnapshotBody),
             state.savedSnapshotStatus?.wireName,
         )
     },
     restore = { raw ->
         if (raw.size < 13) return@listSaver null
-        val body = raw[0] as? String ?: ""
+        val body = unpacked(raw[0]) ?: ""
         val selectionStart = ((raw[1] as? Int) ?: body.length).coerceIn(0, body.length)
         val selectionEnd = ((raw[2] as? Int) ?: selectionStart).coerceIn(0, body.length)
         val status = noteStatusFromWire(raw[3] as? String) ?: NoteStatus.IDEA
@@ -123,7 +143,7 @@ val NoteEditorSavedStateSaver: Saver<NoteEditorSavedState, Any> = listSaver(
         val createSessionMarker = raw[8] as? String
         val showSourceInToolbar = raw[9] as? Boolean ?: true
         val noteTitle = raw[10] as? String
-        val savedSnapshotBody = raw[11] as? String
+        val savedSnapshotBody = unpacked(raw[11])
         val savedSnapshotStatus = noteStatusFromWire(raw[12] as? String)
         NoteEditorSavedState(
             body = body,

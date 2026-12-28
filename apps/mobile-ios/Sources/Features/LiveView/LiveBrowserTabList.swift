@@ -8,6 +8,7 @@ struct LiveBrowserTabList {
     private struct Entry {
         let owner: RemoteBrowserTabOwner
         let sequence: UInt64
+        var title, url: String?
     }
 
     private var entries: [String: Entry] = [:]
@@ -18,19 +19,22 @@ struct LiveBrowserTabList {
 
     var tabs: [RemoteBrowserTab] {
         RemoteBrowserTabs.sorted(entries.compactMap { id, entry in
-            closedHere.contains(id) ? nil : RemoteBrowserTab(id: id, owner: entry.owner)
+            closedHere.contains(id) ? nil : RemoteBrowserTab(id: id, owner: entry.owner, title: entry.title, url: entry.url)
         })
     }
 
     /// False when a newer change of this tab is already known.
-    mutating func apply(tabID: String, owner: RemoteBrowserTabOwner, sequence: UInt64, closed: Bool, subID: String) -> Bool {
+    mutating func apply(
+        tabID: String, owner: RemoteBrowserTabOwner, sequence: UInt64, closed: Bool, subID: String, title: String? = nil, url: String? = nil
+    ) -> Bool {
         if closed { named[subID]?.remove(tabID) } else { named[subID, default: []].insert(tabID) }
         if let existing = entries[tabID], sequence < existing.sequence { return false }
         if closed {
             entries[tabID] = nil
             closedHere.remove(tabID)
         } else {
-            entries[tabID] = Entry(owner: owner, sequence: sequence)
+            let isAgents = owner == .agent
+            entries[tabID] = Entry(owner: owner, sequence: sequence, title: isAgents ? title : nil, url: isAgents ? url : nil)
         }
         return true
     }
@@ -54,6 +58,6 @@ struct LiveBrowserTabList {
     /// Keeps the last known tabs while the computer is away. Its next list counts its changes from the start.
     mutating func disconnect() {
         named = [:]
-        entries = entries.mapValues { Entry(owner: $0.owner, sequence: 0) }
+        entries = entries.mapValues { Entry(owner: $0.owner, sequence: 0, title: $0.title, url: $0.url) }
     }
 }

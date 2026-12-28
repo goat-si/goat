@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.list
 
+import si.goat.mobile.core.ffi.RustThreadOrder
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.core.transport.FleetMachine
 import si.goat.mobile.features.threads.ThreadListActionCall
@@ -55,6 +56,9 @@ data class ThreadsUiState(
     val workingShelfExpanded: Boolean = false,
     val snoozedShelfExpanded: Boolean = false,
     val settledShelfExpanded: Boolean = false,
+    val threadOrder: RustThreadOrder = RustThreadOrder.LAST_ACTIVITY,
+    /** The list shows the threads by project. */
+    val byProject: Boolean = false,
     val workingShelfEnabled: Boolean = true,
     val showGoatBotThreads: Boolean = false,
     val hasPrioritySeam: Boolean = false,

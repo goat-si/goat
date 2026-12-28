@@ -484,6 +484,7 @@ fn write_lines(host: &Host, thread: &ThreadId, inputs: &[InputId]) {
                 task_id: None,
             }),
             stall: None,
+            webhook: None,
             // The host's own word, outside any run.
             run_id: None,
             kind: NotifyKind::Result,

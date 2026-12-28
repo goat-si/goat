@@ -22,5 +22,7 @@
   "hostError.unexpectedResponse": "Host returned an unexpected {operation} response.",
   "hostError.updateDelete": "Update the GOAT 2 host this app is connected to before deleting or archiving threads on {machine}.",
   "hostError.updateRemote": "This host runs an older GOAT 2; update it to use remote Files, terminal and Git on {machine}.",
+  "hostError.workspaceBlocked": "This chat holds Google Workspace data ({apps}), and {name} can’t receive it. Choose another AI account for this chat.",
+  "hostError.workspaceConsent": "This chat holds Google Workspace data ({apps}), and {name} needs your permission to receive it.",
   "hostError.wrongFrame": "The host answered with the wrong frame."
 }

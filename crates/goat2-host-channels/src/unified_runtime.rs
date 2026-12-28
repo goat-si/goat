@@ -388,6 +388,8 @@ struct RuntimeDeps {
     /// What Slack confirmed of streamed one-click answers. None: they are not streamed.
     slack_streams: Option<Arc<SlackConversationStore>>,
     slack_open_streams: Arc<Mutex<StreamRegistry>>,
+    /// Lookups of room and sender names, beside the messages that asked for them.
+    slack_name_lookups: Arc<Mutex<tokio::task::JoinSet<()>>>,
     /// One read of one-click replies at a time: from the cursor to the outbox and back.
     slack_scan: Arc<tokio::sync::Mutex<()>>,
     slack_http: Arc<OnceLock<Arc<SlackHttp>>>,
@@ -481,6 +483,7 @@ impl UnifiedChannelSupervisor {
                 live,
                 slack_streams,
                 slack_open_streams: Arc::default(),
+                slack_name_lookups: Arc::default(),
                 slack_scan: Arc::default(),
                 slack_http: Arc::default(),
                 supervisor_state: Arc::downgrade(&state),
@@ -733,6 +736,14 @@ impl UnifiedChannelSupervisor {
         for t in tasks {
             t.stop_gracefully().await;
         }
+        let mut lookups = std::mem::take(
+            &mut *self
+                .deps
+                .slack_name_lookups
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()),
+        );
+        lookups.shutdown().await;
         let now = now_ms();
         let (d, t, s) = {
             let mut l = self.deps.leases.lock().unwrap_or_else(|p| p.into_inner());
@@ -773,6 +784,11 @@ impl Drop for UnifiedChannelSupervisor {
         (st.started, st.sink) = (false, None);
         // The tasks end on their own; each still holds the runtime until then.
         drop(self.deps.live.cancel_all());
+        self.deps
+            .slack_name_lookups
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .abort_all();
         for t in std::mem::take(&mut st.discord_workers)
             .into_values()
             .chain(std::mem::take(&mut st.telegram_workers).into_values())

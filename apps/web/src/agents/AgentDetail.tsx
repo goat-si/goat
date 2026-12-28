@@ -14,7 +14,7 @@ import { ModelChip, useThreadModelChange, type Selection } from '../providers/Mo
 import { useProviderEntries } from '../providers/context.tsx'
 import { useProviderLock } from '../providers/lock.ts'
 import { useMachineProviders } from '../providers/machineProviders.ts'
-import { usePersistentComposerStop } from '../threads/usePersistentComposerStop.ts'
+import { deriveHostRunStop, usePersistentComposerStop } from '../threads/usePersistentComposerStop.ts'
 import { ComposerPrimaryActionButton } from '../composer/ComposerPrimaryActionButton.tsx'
 import { useComposerLiveAction } from '../voice/useComposerLiveAction.ts'
 import { interactionModeAvailable } from '../threads/planMode.ts'
@@ -192,12 +192,20 @@ function AgentDetailDockedComposer({
   const childFenced = Boolean(childCard?.fenced);
   const childActiveRunId = childCard?.activeRunId ?? childThread.activeRunId ?? agent.runId;
   const childRunning = !childFenced && (agent.lifecycle === 'running' || Boolean(childActiveRunId));
+  const childProviderEntries = childCard?.machine ? childMachineProviders.entries : providerEntries;
+  const childProviderEntry =
+    childCard?.engine?.providerInstanceId
+      ? (childProviderEntries?.find((entry) => entry.instanceId === childCard.engine.providerInstanceId) ?? null)
+      : null;
+  const childProviderDriver = childProviderEntry?.driver ?? childCard?.engineRef?.driver ?? null;
   const stopState = usePersistentComposerStop({
     threadKey: cursorThreadKey,
     rawThreadId: childCard?.id ?? agent.childThreadId ?? null,
     activeRunId: childActiveRunId,
     running: childRunning,
     fenced: childFenced,
+    providerDriver: childProviderDriver,
+    providerEntry: childProviderEntry,
     onStop: () =>
       childCard
         ? hostClient.command({
@@ -207,20 +215,14 @@ function AgentDetailDockedComposer({
           })
         : Promise.resolve({ ok: false }),
   });
-  const hostRunStop =
-    !childFenced &&
-    childCard?.runStop &&
-    ((childRunning && childActiveRunId !== null && childCard.runStop.runId === childActiveRunId) ||
-      (childCard.runStop.background && childCard.runStop.unresponsiveAt !== undefined))
-      ? {
-          state: childCard.runStop.unresponsiveAt !== undefined ? ('unresponsive' as const) : ('stopping' as const),
-          runId: childCard.runStop.runId,
-          requestedAt: childCard.runStop.requestedAt,
-          background: childCard.runStop.background,
-          cloud: false,
-          forceStopSupported: false,
-        }
-      : null;
+  const hostRunStop = deriveHostRunStop({
+    card: childCard,
+    activeRunId: childActiveRunId,
+    running: childRunning,
+    fenced: childFenced,
+    providerDriver: childProviderDriver,
+    providerEntry: childProviderEntry,
+  });
   const activeRunStop =
     hostRunStop !== null
       ? stopState.runStop?.state === 'unresponsive' &&

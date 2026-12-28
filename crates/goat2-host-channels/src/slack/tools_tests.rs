@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::tools::{
     RunningConnection, SlackToolCall, SlackToolErrorKind, SlackToolIo, UNTRUSTED_BEGIN,
-    UNTRUSTED_END, pick_connections, run,
+    UNTRUSTED_END, own_read_tools, pick_connections, run,
 };
 use crate::slack_agent::Target;
 use crate::slack_transport::SlackTransportError;
@@ -1061,8 +1061,12 @@ async fn channel_command_has_no_message_root_or_implicit_history() {
     let source = goat2_contracts::InputSource::Slack {
         connection_id: t.connection_id.clone(),
         team_id: t.team_id.clone(),
+        team_name: None,
         channel_id: t.channel_id.clone(),
+        channel_name: None,
         user_id: t.user_id.clone(),
+        user_name: None,
+        is_direct_message: Some(false),
         message_ts: "12345.67890.trigger".into(),
         thread_ts: None,
         reply_address: goat2_contracts::ReplyAddress {
@@ -1085,4 +1089,49 @@ async fn channel_command_has_no_message_root_or_implicit_history() {
         .await
         .unwrap();
     assert!(io.sent()[0].1.get("threadTs").is_none());
+}
+
+/// The provenance note names a read tool exactly when the executor takes it for that room.
+#[tokio::test]
+async fn named_read_tools_are_the_ones_the_executor_accepts() {
+    let listed = SlackToolOptIns {
+        history_channel_ids: vec!["C0123456789".into()],
+        ..all_on()
+    };
+    let opt_ins = [SlackToolOptIns::default(), all_on(), listed];
+    let mut seen = Vec::new();
+    for is_dm in [true, false] {
+        for thread in [None, Some("1700000000.000100".to_owned())] {
+            let target = Target {
+                conversation_thread_ts: thread,
+                ..target(is_dm)
+            };
+            for opt_ins in &opt_ins {
+                for owner in [false, true] {
+                    let named = own_read_tools(&target, opt_ins, owner);
+                    let caller = SlackToolCall {
+                        owner,
+                        ..call(Some(&target), opt_ins)
+                    };
+                    for (path, args) in [
+                        ("slack.thread_read", json!({})),
+                        ("slack.history", json!({"channelId": target.channel_id})),
+                    ] {
+                        let io = FakeIo::default();
+                        let accepted = run(&io, &caller, path, args).await.is_ok();
+                        assert_eq!(
+                            named.contains(&path),
+                            accepted,
+                            "{path} dm={is_dm} owner={owner} {target:?} {opt_ins:?}"
+                        );
+                    }
+                    seen.push(named);
+                }
+            }
+        }
+    }
+    // A plain direct message is readable without a thread, by anyone who may talk to the bot.
+    assert_eq!(seen[0], ["slack.thread_read"]);
+    assert!(seen.contains(&vec!["slack.thread_read", "slack.history"]));
+    assert!(seen.contains(&Vec::new()));
 }

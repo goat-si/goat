@@ -36,6 +36,7 @@ mod roots;
 pub(crate) mod safe_fs;
 mod scan;
 pub mod skill_approval;
+mod skill_tree;
 mod turn;
 pub(crate) mod workspace;
 
@@ -65,7 +66,9 @@ pub use self::budget::{
     MAX_BUILTIN_SKILLS_PER_TURN, SkillIndexBudgets, format_first_turn_skill_index,
     format_first_turn_skill_index_with_budgets,
 };
-pub use self::harness::{ActiveHarness, harness_id_for_driver, skill_source_for_driver};
+pub use self::harness::{
+    ActiveHarness, harness_id_for_driver, moves_home, skill_source_for_driver,
+};
 pub use self::instructions::{
     DEFAULT_WORKSPACE_INSTRUCTION_FILES, InstructionHead, InstructionLoadError,
     LoadedInstructionFile, WORKSPACE_INSTRUCTION_CLIP_BYTES, WORKSPACE_INSTRUCTION_MAX_BYTES,

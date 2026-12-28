@@ -126,8 +126,12 @@ async fn managed_slack_revocation_does_not_follow_conflicting_or_invalid_hints()
 
 #[path = "managed_slack_live_tests.rs"]
 mod live;
+#[path = "managed_slack_names_tests.rs"]
+mod names;
 #[path = "managed_slack_read_tests.rs"]
 mod reads;
+#[path = "managed_slack_reply_tests.rs"]
+mod replies;
 
 #[tokio::test]
 async fn managed_slack_supervisor_makes_owner_connections_available_before_inbound() {
@@ -223,8 +227,12 @@ fn oauth_identity_and_granted_scopes_are_specific_to_the_requested_team() {
     let source = InputSource::Slack {
         connection_id: A.into(),
         team_id: TEAM_A.into(),
+        team_name: None,
         channel_id: "C000ALPHA".into(),
+        channel_name: None,
         user_id: "U000ALICE".into(),
+        user_name: None,
+        is_direct_message: Some(false),
         message_ts: "1.000001".into(),
         thread_ts: None,
         reply_address: ReplyAddress {
@@ -234,7 +242,21 @@ fn oauth_identity_and_granted_scopes_are_specific_to_the_requested_team() {
             reply_broadcast: false,
         },
     };
-    let rule = crate::agent_rule::session_rule(None, Some(&mgr), Some(&source)).unwrap();
+    let rule = || {
+        crate::agent_rule::conversation_session_rule(
+            &source,
+            &[mgr.slack()],
+            crate::provenance::ReadTools::NotChecked,
+            crate::provenance::ReplyDelivery::Automatic,
+        )
+        .unwrap()
+    };
+    // Naming a message never opens the grant: until something else read it, the id stands alone.
+    assert!(!rule().contains("Studio Demo") && rule().contains(TEAM_A));
+    // The first step of every inbound frame reads the grant, and the name is remembered.
+    let deps = &mgr.supervisor().deps;
+    assert!(resolve_managed_slack_cid(deps, Some(A.into()), TEAM_A, false).is_some());
+    let rule = rule();
     for needle in [
         "Studio Demo",
         A,

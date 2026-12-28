@@ -125,6 +125,22 @@ function extractTelegramChatTitle(
   return "";
 }
 
+/** The name people see: many Telegram users have no username. */
+function extractTelegramSenderName(fromObj: Record<string, unknown> | null): string | undefined {
+  if (fromObj === null) {
+    return undefined;
+  }
+  const username = readStringField(fromObj, "username")?.trim();
+  if (username) {
+    return username;
+  }
+  const fullName = [readStringField(fromObj, "first_name"), readStringField(fromObj, "last_name")]
+    .map((part) => part?.trim())
+    .filter((part) => part)
+    .join(" ");
+  return fullName || undefined;
+}
+
 async function sendTelegramBridgeNotice(
   env: Env,
   runtime: WebhookRuntime,
@@ -531,7 +547,7 @@ export async function handleTelegramWebhook(
       fromObj !== null && (typeof fromObj["id"] === "number" || typeof fromObj["id"] === "string")
         ? String(fromObj["id"])
         : undefined;
-    const senderName = fromObj !== null ? readStringField(fromObj, "username") : undefined;
+    const senderName = extractTelegramSenderName(fromObj);
     const msgId =
       typeof messageObj["message_id"] === "number" ? String(messageObj["message_id"]) : undefined;
     const threadId =
@@ -543,7 +559,7 @@ export async function handleTelegramWebhook(
       messageObj,
       chatId,
       senderId,
-      senderName,
+      fromObj !== null ? readStringField(fromObj, "username") : undefined,
       msgId,
     );
     if (managedBotMsg !== null) {
@@ -597,6 +613,8 @@ export async function handleTelegramWebhook(
       fromObj !== null && (typeof fromObj["id"] === "number" || typeof fromObj["id"] === "string")
         ? String(fromObj["id"])
         : undefined;
+    const senderName = extractTelegramSenderName(fromObj);
+    const chatTitle = extractTelegramChatTitle(cbChat, fromObj);
     const cbId = readStringField(callbackQuery, "id");
     const cbData = readStringField(callbackQuery, "data");
     const cbThreadRaw = cbMsg !== null ? cbMsg["message_thread_id"] : undefined;
@@ -616,9 +634,11 @@ export async function handleTelegramWebhook(
       connectionId: binding.connection_id,
       dedupKey,
       channelId: chatId,
+      ...(chatTitle.length > 0 ? { chatTitle } : {}),
       ...(cbThreadId !== undefined ? { threadId: cbThreadId } : {}),
       ...(cbMessageId !== undefined ? { messageId: cbMessageId } : {}),
       ...(senderId !== undefined ? { senderId } : {}),
+      ...(senderName !== undefined ? { senderName } : {}),
       ...(cbId !== undefined ? { callbackQueryId: cbId } : {}),
       ...(cbData !== undefined ? { text: cbData } : {}),
       attachments: [],

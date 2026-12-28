@@ -82,8 +82,7 @@ impl WorkLedger {
     }
 
     /// Request `request_id`'s remote start did not happen: its frame `sent` never left or the
-    /// peer refused it. The piece leaves the ledger and its lane goes to the next queued one,
-    /// unless an earlier frame of it may still have started it on the peer (outcome unknown:
+    /// peer refused it. The piece leaves the ledger, unless an earlier frame of it may still have started it on the peer (outcome unknown:
     /// it waits for that frame's report or the silence bound) or, without `alone`, another call
     /// of the same request still holds it ([RemoteLaneHold]: that call settles it).
     pub fn abandon_remote(
@@ -92,21 +91,22 @@ impl WorkLedger {
         request_id: &str,
         sent: Option<&str>,
         alone: bool,
-        now_ms: i64,
-    ) -> Option<Promotion> {
-        let i = self.remote_index(bot, request_id)?;
+    ) {
+        let Some(i) = self.remote_index(bot, request_id) else {
+            return;
+        };
         if self.entries[i].thread_id.is_some() {
-            return None;
+            return;
         }
-        let r = self.entries[i].remote.as_mut()?;
+        let Some(r) = self.entries[i].remote.as_mut() else {
+            return;
+        };
         if let Some(sent) = sent {
             r.correlations.retain(|c| c != sent);
         }
-        if !alone || !r.correlations.is_empty() {
-            return None;
+        if alone && r.correlations.is_empty() {
+            self.entries.remove(i);
         }
-        self.entries.remove(i);
-        self.promote(bot, now_ms)
     }
 
     /// A report of remote work arrived from its peer (already checked against the correlation
@@ -151,7 +151,7 @@ impl WorkLedger {
                 let over = self.remote_settled.len().saturating_sub(RUN_ENDS_MAX);
                 self.remote_settled.drain(..over);
             }
-            return Some(RemoteSettled::Done(self.promote(&e.bot_id, now_ms)));
+            return Some(RemoteSettled::Done);
         }
         let e = &mut self.entries[i];
         if e.thread_id.is_none() {

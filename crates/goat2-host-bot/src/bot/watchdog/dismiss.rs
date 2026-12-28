@@ -8,7 +8,7 @@
 use goat2_contracts::{BotId, LatestRunOutcome, LogEvent, ThreadCard, ThreadId};
 
 use super::work_ledger::{WorkEntry, WorkState};
-use super::{enqueue_promotion, persist, publish_rows, work_ledger};
+use super::{persist, publish_rows, work_ledger};
 use crate::core::Host;
 
 /// Whether `card`'s work is over for good with no run going: archived, or its workspace
@@ -24,18 +24,15 @@ pub fn work_dismissed(host: &Host, card: &ThreadCard) -> bool {
     super::terminal_preparation(host, card)
 }
 
-/// Settle a tracked worker whose work is over ([work_dismissed]): `Some(queued)` when it left
-/// the ledger (`queued`: a lane it freed went to queued work, whose notice waits in the outbox),
-/// None when it is not tracked or its work goes on.
-pub(super) fn settle(host: &Host, card: &ThreadCard, now_ms: i64) -> Option<bool> {
-    dismiss_card(host, card, now_ms)
-}
-
-/// Dismiss only the exact local live entry and card inspected before reading the log.
-pub(crate) fn dismiss_card(host: &Host, card: &ThreadCard, now: i64) -> Option<bool> {
-    let entry = work_ledger::live_local_entry(host, &card.id)?;
+/// Settle a tracked worker whose work is over ([work_dismissed]). Dismisses only the exact local
+/// live entry and card inspected before reading the log. Returns whether it left the ledger
+/// (false: it is not tracked or its work goes on).
+pub(crate) fn dismiss_card(host: &Host, card: &ThreadCard, now: i64) -> bool {
+    let Some(entry) = work_ledger::live_local_entry(host, &card.id) else {
+        return false;
+    };
     if !work_dismissed(host, card) {
-        return None;
+        return false;
     }
     work_ledger::commit_dismiss_if_unchanged(host, &entry, card.applied_seq, now)
 }
@@ -46,7 +43,7 @@ pub(crate) fn release_terminal_preparation(host: &Host, child: &ThreadId) {
     let Some(card) = host.store().card(child) else {
         return;
     };
-    if dismiss_card(host, &card, super::now_ms()).is_some() {
+    if dismiss_card(host, &card, super::now_ms()) {
         publish_rows(host);
     }
 }
@@ -67,7 +64,7 @@ pub(crate) fn dismissed_candidates(
                 &e.bot_id == bot
                     && e.work_key == key
                     && e.request_id.as_deref() != Some(request_id)
-                    && matches!(e.state, WorkState::Running | WorkState::Queued)
+                    && e.state == WorkState::Running
                     && e.remote.is_none()
                     && e.thread_id.is_some()
             })
@@ -138,9 +135,7 @@ pub fn removed(host: &Host, thread: &ThreadId, now_ms: i64) {
         if l.entry_for_thread(thread).is_none() {
             return false;
         }
-        if let Some(p) = l.removed(thread, now_ms) {
-            enqueue_promotion(l, p, now_ms);
-        }
+        l.removed(thread, now_ms);
         true
     });
     if changed {

@@ -473,6 +473,7 @@ impl CuaAppEngine {
         self.session_locked
             .store(locked, std::sync::atomic::Ordering::SeqCst);
         if locked {
+            self.self_ui_leases.revoke_all();
             self.abort_active_recordings("screen_locked").await;
             self.live_control_state.revoke_all();
             {
@@ -547,6 +548,7 @@ impl CuaAppEngine {
             activity: self.activity_handle(),
             live_frames_signal: self.live_frames_signal.clone(),
             live_control_state: self.live_control_state.clone(),
+            self_ui_leases: self.self_ui_leases.clone(),
         }
     }
 

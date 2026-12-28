@@ -66,6 +66,15 @@ pub(super) fn homes(home: Option<&Path>) -> Vec<PathBuf> {
 /// workspace when no repository is found on the way, and nothing at or above the home folder. The
 /// caller has checked the workspace itself (effective_workspace_cwd).
 pub(crate) fn levels(cwd: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+    let mut found = levels_of_any_trust(cwd, home);
+    if found.len() > 1 {
+        found.retain(|dir| !goat2_host_kit::workspace_policy::for_path(dir).untrusted_project);
+    }
+    found
+}
+
+/// [levels] with the folders the person does not trust, whose files may not be read.
+pub(crate) fn levels_of_any_trust(cwd: &Path, home: Option<&Path>) -> Vec<PathBuf> {
     let is_repository = |dir: &Path| dir.join(".git").symlink_metadata().is_ok();
     let only = vec![cwd.to_path_buf()];
     let Ok(real) = fs::canonicalize(cwd) else {
@@ -83,11 +92,18 @@ pub(crate) fn levels(cwd: &Path, home: Option<&Path>) -> Vec<PathBuf> {
         }
         found.push(parent.to_path_buf());
         if is_repository(parent) {
-            found.retain(|dir| !goat2_host_kit::workspace_policy::for_path(dir).untrusted_project);
             return found;
         }
     }
     only
+}
+
+/// The skill folders a harness looks for in a workspace, its own and the shared one.
+pub(crate) fn folders_of(harness_id: Option<&str>) -> impl Iterator<Item = &'static str> {
+    let read = move |(folder, of, _): &&Folder| {
+        *folder == ".agents/skills" || of.is_some() && *of == harness_id
+    };
+    FOLDERS.iter().filter(read).map(|(folder, ..)| *folder)
 }
 
 /// The skill folders of the levels, nearest first. One that is missing is listed only when it is

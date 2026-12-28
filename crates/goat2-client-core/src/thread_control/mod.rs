@@ -20,6 +20,7 @@ mod composer_config;
 mod model_descriptors;
 pub mod model_switch;
 pub mod model_switch_guard;
+pub mod provider_sources;
 mod provider_wait;
 pub mod resend_fold;
 pub mod resend_fold_types;
@@ -38,6 +39,8 @@ mod tests_guard_model;
 mod tests_hold;
 #[cfg(test)]
 mod tests_options;
+#[cfg(test)]
+mod tests_provider_sources;
 #[cfg(test)]
 mod tests_turn;
 #[cfg(test)]
@@ -88,6 +91,12 @@ pub use model_switch_guard::{
     MAX_REMEMBERED_SWITCH_TARGETS, ModelSwitchGuard, ModelSwitchGuardConfig,
     ModelSwitchReconcileAction, ModelSwitchReconcileResult, PendingModelSwitch, PendingSwitchPhase,
     SwitchConfirmOutcome, SwitchConfirmResult, SwitchFailOutcome, SwitchFailResult,
+};
+pub use provider_sources::{
+    MAX_PROVIDER_SOURCES, ProviderModelSourceRecord, ProviderSourceModelRef,
+    ProviderSourceSelection, filter_models_for_provider_source, model_matches_provider_source,
+    normalize_provider_sources, provider_source_brand_driver, resolve_active_provider_source,
+    source_for_model,
 };
 pub use provider_wait::{
     PROVIDER_WAIT_TIME_PLACEHOLDER, ProviderWaitDetailPart, ProviderWaitPresentation,

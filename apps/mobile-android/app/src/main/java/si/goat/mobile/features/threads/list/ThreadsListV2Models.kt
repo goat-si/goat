@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads.list
 
 import si.goat.mobile.R
+import si.goat.mobile.core.ffi.RustFillGroupId
 import si.goat.mobile.core.ffi.RustGroupSummaryPart
 import si.goat.mobile.features.threads.PendingThreadDraft
 import si.goat.mobile.core.models.PullRequestBadgeState
@@ -258,7 +259,34 @@ sealed interface ThreadListV2Entry {
         val count: Int,
         val expanded: Boolean,
         val disabled: Boolean,
+        /** Not every thread is on this phone yet, so there can be more than [count]. */
+        val isAtLeast: Boolean = false,
         override val key: String = "v2-${kind.name.lowercase()}-shelf",
+    ) : ThreadListV2Entry
+
+    /** The name of a project in the project view. */
+    data class ProjectHeader(
+        val sectionKey: String,
+        /** Null for the threads without a project. */
+        val label: String?,
+        val count: Int,
+        val isAtLeast: Boolean,
+        /** What waits, runs and has news in it. */
+        val parts: List<RustGroupSummaryPart>,
+        val expanded: Boolean,
+        val disabled: Boolean,
+        val groupIds: List<RustFillGroupId> = emptyList(),
+        /** The machine or the path, when another section has the same label. */
+        val note: String? = null,
+        override val key: String = "v2-project:$sectionKey",
+    ) : ThreadListV2Entry
+
+    /** The last row of an open project that has more threads. */
+    data class ProjectMoreRow(
+        val sectionKey: String,
+        val paging: ThreadListV2PagingState,
+        val groupIds: List<RustFillGroupId>,
+        override val key: String = "v2-project-more:$sectionKey",
     ) : ThreadListV2Entry
 }
 
@@ -273,23 +301,18 @@ data class ThreadListV2PagingState(
     val canLoadMore: Boolean = false,
     val canShowLess: Boolean = false,
     val isSearchScope: Boolean = false,
+    /** A computer holds more threads than [hiddenCount]. */
+    val isAtLeast: Boolean = false,
+    /** Some of them come only when the person asks. */
+    val canFillMore: Boolean = false,
+    /** All that are not on screen, also those only a computer counts. Null when [hiddenCount] is all that is known. */
+    val notShownCount: Int? = null,
 ) {
-    /** Exact RN copy: "Loading", "Load failed · Retry", or "Show more ({n})". */
-    val primaryLabel: String?
-        get() = when {
-            !canLoadMore -> null
-            isLoading -> "Loading"
-            isFailed -> "Load failed · Retry"
-            else -> "Show more ($hiddenCount)"
-        }
+    /** How many rows the next tap shows. */
+    val step: Int get() = if (canFillMore) PROJECT_THREAD_PAGE_COUNT else minOf(hiddenCount, PROJECT_THREAD_PAGE_COUNT)
 
-    val primaryAccessibilityHint: String?
-        get() = if (!canLoadMore || isLoading || isFailed) {
-            null
-        } else {
-            val next = minOf(hiddenCount, PROJECT_THREAD_PAGE_COUNT)
-            "Show $next more"
-        }
+    /** What is left is named only when one tap does not show it all, as on web (sidebarPaging.tsx). */
+    val left: Int? get() = (notShownCount ?: hiddenCount).takeIf { canLoadMore && !isLoading && !isFailed && !isSearchScope && it > PROJECT_THREAD_PAGE_COUNT }
 
     val isVisible: Boolean
         get() = canLoadMore || canShowLess
@@ -316,6 +339,10 @@ data class ThreadListV2PartitionResult(
     val settledTotalCount: Int,
     val paging: ThreadListV2PagingState,
     val unsentDraftCount: Int = 0,
+    /** How much of what the filters leave is on this phone. */
+    val fill: MainListScope = MainListScope(),
     /** Every coordinator of the list with the threads it started, also those inside another group. */
     val groups: Map<String, LaunchedGroup> = emptyMap(),
+    /** The projects that are closed in the project view. Null in the other view. */
+    val closedProjects: Set<String>? = null,
 )

@@ -137,6 +137,8 @@ final class S8P11PendingDraftListTests: XCTestCase {
         let priorityOnly: [ThreadListItem] = [.priorityHeader(count: 0), .shelfHeader(.settled, count: 2, expanded: false)]
         let placed = ThreadsTabView.pendingInsertion(in: priorityOnly, hasPending: true)
         XCTAssertEqual(placed.index, 1)
-        XCTAssertTrue(placed.addsThreadsLabel)
+        XCTAssertFalse(placed.addsThreadsLabel, "the shelf below is called Threads")
+        let noShelf: [ThreadListItem] = [.priorityHeader(count: 0), .shelfHeader(.snoozed, count: 2, expanded: false)]
+        XCTAssertTrue(ThreadsTabView.pendingInsertion(in: noShelf, hasPending: true).addsThreadsLabel)
     }
 }

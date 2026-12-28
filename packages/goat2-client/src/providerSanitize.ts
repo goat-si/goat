@@ -196,13 +196,6 @@ const PROVIDER_AUTH_SOURCES: ReadonlySet<string> = new Set<ProviderAuthSource>([
   "local_offline",
 ]);
 
-const RUNTIME_MODES: ReadonlySet<string> = new Set([
-  "approval-required",
-  "auto-accept-edits",
-  "auto",
-  "full-access",
-]);
-
 const CATALOG_FRESHNESS_STATES: ReadonlySet<string> = new Set<CatalogFreshness>([
   "live",
   "cached",
@@ -246,14 +239,15 @@ export function sanitizeProviderCapabilityManifest(
       ? (raw.loginState as ProviderLoginState)
       : undefined;
   let authSource: ProviderAuthSource | undefined;
-  if (raw.authSource !== undefined) {
+  if (raw.authSource !== undefined && raw.authSource !== null) {
     if (typeof raw.authSource === "string" && PROVIDER_AUTH_SOURCES.has(raw.authSource)) {
       authSource = raw.authSource as ProviderAuthSource;
     } else {
       dropped.push("capabilityManifest.authSource");
     }
   }
-  const planTier = sanitizeOptionalString(raw.planTier, "capabilityManifest.planTier", dropped);
+  const planTier =
+    raw.planTier === null ? undefined : sanitizeOptionalString(raw.planTier, "capabilityManifest.planTier", dropped);
   const catalogFreshness =
     typeof raw.catalogFreshness === "string" && CATALOG_FRESHNESS_STATES.has(raw.catalogFreshness)
       ? (raw.catalogFreshness as CatalogFreshness)
@@ -281,15 +275,18 @@ export function sanitizeProviderCapabilityManifest(
     loginState === undefined ||
     catalogFreshness === undefined ||
     booleans.some((value) => typeof value !== "boolean") ||
-    !Array.isArray(raw.supportedRuntimeModes)
+    (raw.supportedRuntimeModes !== undefined && raw.supportedRuntimeModes !== null && !Array.isArray(raw.supportedRuntimeModes))
   ) {
     dropped.push("capabilityManifest");
     return undefined;
   }
-  const supportedRuntimeModes = raw.supportedRuntimeModes.filter(
-    (mode): mode is RuntimeMode => typeof mode === "string" && RUNTIME_MODES.has(mode),
-  );
-  if (supportedRuntimeModes.length !== raw.supportedRuntimeModes.length) {
+  const rawModes = Array.isArray(raw.supportedRuntimeModes) ? raw.supportedRuntimeModes : [];
+  const supportedRuntimeModes: RuntimeMode[] = [];
+  for (const mode of rawModes) {
+    const trimmed = trimNonEmpty(mode);
+    if (trimmed !== undefined) supportedRuntimeModes.push(trimmed as RuntimeMode);
+  }
+  if (supportedRuntimeModes.length !== rawModes.length) {
     dropped.push("capabilityManifest.supportedRuntimeModes");
   }
   const maxContextWindowTokens = sanitizeOptionalPositiveInt(
@@ -357,6 +354,8 @@ export function sanitizeProviderAuthFields(
   const planTier = sanitizeOptionalString(raw.planTier, "auth.planTier", dropped);
   const planRequired = sanitizeOptionalBoolean(raw.planRequired, "auth.planRequired", dropped);
   const expired = sanitizeOptionalBoolean(raw.expired, "auth.expired", dropped);
+  const usesGeminiApi = sanitizeOptionalBoolean(raw.usesGeminiApi, "auth.usesGeminiApi", dropped);
+  const usesStoredGeminiKey = sanitizeOptionalBoolean(raw.usesStoredGeminiKey, "auth.usesStoredGeminiKey", dropped);
   return {
     ...(type !== undefined ? { type } : {}),
     ...(label !== undefined ? { label } : {}),
@@ -372,6 +371,8 @@ export function sanitizeProviderAuthFields(
     ...(planTier !== undefined ? { planTier } : {}),
     ...(planRequired !== undefined ? { planRequired } : {}),
     ...(expired !== undefined ? { expired } : {}),
+    ...(usesGeminiApi !== undefined ? { usesGeminiApi } : {}),
+    ...(usesStoredGeminiKey !== undefined ? { usesStoredGeminiKey } : {}),
   };
 }
 

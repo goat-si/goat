@@ -1433,3 +1433,61 @@ for line in sys.stdin:
     );
     handle.session.shutdown().await;
 }
+
+/// Two accounts of one registry agent share an engine; the Plan mode of one is not the other's.
+#[test]
+fn plan_mode_of_one_account_is_not_shown_on_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let (source, _) = counting_source(dir.path(), serde_json::json!([]));
+    let engine = source.factory("example");
+    let settings = registry_agent_settings("example");
+    let probe: ProviderProbeResult = serde_json::from_value(serde_json::json!({
+        "installed": true, "version": "1.0.0", "status": "ready", "auth": {"status": "authenticated"},
+        "models": [], "checkedAt": "2026-12-29T00:00:00Z"
+    }))
+    .unwrap();
+    let target = |id: &str| ProviderTarget {
+        instance_id: id.into(),
+        launch: None,
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let check = |id: &str, supports_plan_mode: bool| {
+        let status = RegistryStatus {
+            provider: probe.clone(),
+            inspection: ProbeInspection::Ready {
+                version: Some("1.0.0".into()),
+            },
+            probe: Some(goat2_engine_acp::probe::registry::RegistryProbe {
+                agent_version: None,
+                auth_methods: Vec::new(),
+                session_management: Default::default(),
+                live: Default::default(),
+                commands: Default::default(),
+                learned_model_options: Default::default(),
+                full_access_note: None,
+                supports_plan_mode,
+            }),
+            error: None,
+            usage: None,
+        };
+        engine.checked_row(&source.inner, &settings, &target(id), status, None, 0);
+    };
+    check("with-plan", true);
+    check("without-plan", false);
+    let supports = |id: &str| engine.supports_plan_mode(id, &probe);
+    assert!(supports("with-plan"));
+    assert!(!supports("without-plan"));
+    assert!(!supports("never-checked"));
+    let mut failed = probe.clone();
+    failed.status = ServerProviderState::Error;
+    assert!(!engine.supports_plan_mode("with-plan", &failed));
+    // The agent of the other account changed, and the first account was removed.
+    check("without-plan", true);
+    engine.clear_deleted_instance("with-plan");
+    let supports = |id: &str| engine.supports_plan_mode(id, &probe);
+    assert!(!supports("with-plan"));
+    assert!(supports("without-plan"));
+}

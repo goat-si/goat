@@ -43,6 +43,14 @@ impl McpOAuthTokenStore {
         })
     }
 
+    /// [Self::lock_index] for sealing or removing one item. Refuses a locked store. The key is there before the lock is
+    /// taken, so a slow keyring never holds up another process.
+    pub(super) fn lock_to_write(&self) -> Result<StoreGuard<'_>, StoreError> {
+        self.ensure_unlocked()?;
+        self.key()?;
+        self.lock_index()
+    }
+
     /// Whether anything sealed is stored: an empty store needs no key and must not make one.
     fn has_records(&self) -> bool {
         self.secrets

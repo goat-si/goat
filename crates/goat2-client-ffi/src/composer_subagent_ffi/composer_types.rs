@@ -28,6 +28,7 @@ impl From<core::ComposerTriggerKind> for FfiCanonicalTriggerKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiCanonicalMentionPrefix {
+    Bot,
     Capability,
     Skill,
     App,
@@ -40,6 +41,7 @@ pub enum FfiCanonicalMentionPrefix {
 impl From<core::MentionPrefixKind> for FfiCanonicalMentionPrefix {
     fn from(v: core::MentionPrefixKind) -> Self {
         match v {
+            core::MentionPrefixKind::Bot => Self::Bot,
             core::MentionPrefixKind::Capability => Self::Capability,
             core::MentionPrefixKind::Skill => Self::Skill,
             core::MentionPrefixKind::App => Self::App,
@@ -182,21 +184,6 @@ impl From<FfiSlashSkillInput> for core::SlashSkillInput {
             display_name: v.display_name,
             description: v.description,
             aliases: v.aliases,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct FfiSlashMenuRanking {
-    pub commands: Vec<u32>,
-    pub skills: Vec<u32>,
-}
-
-impl From<core::SlashMenuRanking> for FfiSlashMenuRanking {
-    fn from(v: core::SlashMenuRanking) -> Self {
-        Self {
-            commands: v.commands,
-            skills: v.skills,
         }
     }
 }

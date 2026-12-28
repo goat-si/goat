@@ -185,7 +185,7 @@ const SHEET_EXT = /\.(csv|tsv|xls|xlsx|ods|numbers|parquet)$/i;
 const SHEET_MIME = /(csv|tab-separated|spreadsheet|excel)/i;
 const CODE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs|py|rs|go|java|c|cc|cpp|h|hpp|rb|php|sh|bash|zsh|css|scss|less|html|htm|xml|sql|swift|kt|kts|toml|yaml|yml|json|jsonc|graphql|proto|vue|svelte)$/i;
 const CODE_MIME = /(javascript|typescript|json|(?:\/|\+)xml\b|x-python|x-sh|shellscript|sql|css|html|yaml)/i;
-const DOC_EXT = /\.(pdf|doc|docx|md|mdx|txt|rtf|odt|pages|tex|epub)$/i;
+const DOC_EXT = /\.(pdf|doc|docx|hwp|hwpx|md|mdx|txt|rtf|odt|pages|tex|epub)$/i;
 const RICH_DOC_MIME = /(application\/pdf|text\/markdown|application\/msword|wordprocessingml|rtf)/i;
 const PLAIN_TEXT_MIME = /^text\/plain\b/i;
 

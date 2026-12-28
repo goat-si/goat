@@ -2,6 +2,8 @@
 //! Markdown → Telegram HTML transpilation, strict MarkdownV2 18-char escaping, forum topic
 //! General-topic normalization, and `/start` / `link` command parsing.
 
+use crate::app_links::app_links_to_titles;
+
 /// Soft chunk limit in Unicode scalar values (`str::chars().count()`), leaving headroom below
 /// Telegram's hard 4,096-character limit for HTML tags and reopened code fences.
 pub const TELEGRAM_CHUNK_CODE_POINTS: usize = 3_900;
@@ -606,7 +608,7 @@ fn format_table_row_as_bullet(headers: &[String], cells: &[String]) -> String {
 /// `<pre><code class="language-...">`, `<a href="...">`, `<blockquote>`), converting tables into
 /// CJK-safe bullets first and escaping `<`, `>`, `&`, `"` everywhere.
 pub fn markdown_to_telegram_html(md: &str) -> String {
-    let preprocessed = convert_markdown_tables_to_bullets(md);
+    let preprocessed = convert_markdown_tables_to_bullets(&app_links_to_titles(md));
     let lines: Vec<&str> = preprocessed.split('\n').collect();
     let mut out: Vec<String> = Vec::new();
     let mut i = 0;

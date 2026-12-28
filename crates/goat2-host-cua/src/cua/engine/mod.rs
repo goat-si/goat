@@ -11,7 +11,7 @@
 //!   (prepareDesktopInput / validateMenuInput, withoutWindowWatch and applyDesktopPointerArgs,
 //!   then the driver's own outcome).
 //! - launch_app (bind: true answers the opened window's binding).
-//! - verify_state is the same read as get_window_state; select_text goes through the input gates
+//! - app.verifyState reads the window like app.observe, and with a condition waits like app.waitFor; select_text goes through the input gates
 //!   to the driver's select_text.
 //! - hover: a window-scoped move_cursor, which never moves the person's pointer
 //!   (docs/parity/cursor.md R15). It answers a hover receipt only where the driver delivered a
@@ -84,7 +84,7 @@ use super::leases::{
     APP_LEASE_IDLE_MS, AppLeases, AppNeed, EMERGENCY_STOP_ESC_REASON, EmergencyStopState, Refusal,
     ScreenPause, admit, need_for,
 };
-use super::manifest::{AdmittedApp, admitted_app_from_id, app_key, capability_manifest};
+use super::manifest::{AdmittedApp, admitted_app_from_id, app_key};
 use super::overlay::{
     NativeOverlayBridge, OverlaySuppression, OverlayTargetBinding, build_show_command,
     host_cursor_key, overlay_app_label,
@@ -147,6 +147,7 @@ mod reliability;
 mod reliability_rpc;
 mod remote_proxy_guard;
 mod secret_fill;
+mod self_ui;
 mod session;
 mod settings_overlay;
 mod settle;
@@ -874,6 +875,8 @@ pub struct CuaAppEngine {
     live_frames_signal: Arc<super::live_frames::LiveStateSignal>,
     /// Shared synchronous takeover lease table for paired-person desktop live-view control.
     live_control_state: Arc<super::live_control::DesktopLiveControlState>,
+    /// Leases on GOAT's own window, off by default. They refine a refusal and never lift one.
+    self_ui_leases: Arc<super::self_ui_lease::SelfUiLeaseBoundary>,
     /// Bitmask of `--compact` / `--read-only` MCP mode flags (`McpSessionFlags`).
     mcp_flags: std::sync::atomic::AtomicU8,
     /// Injectable macOS Stage Manager / `<1280pt` display layout probe.

@@ -3350,6 +3350,7 @@ async fn thread_read_supports_before_position_alias_tail_and_own_thread() {
             vec![LogEvent::UserNotified(UserNotified {
                 work: None,
                 stall: None,
+                webhook: None,
                 run_id: Some(caller.run_id.clone()),
                 kind: NotifyKind::Ack,
                 text: format!("note-{n}"),
@@ -3531,6 +3532,7 @@ async fn thread_read_honors_view_run_limit_and_max_chars_per_item() {
             vec![LogEvent::UserNotified(UserNotified {
                 work: None,
                 stall: None,
+                webhook: None,
                 run_id: Some(RunId::new(run_name)),
                 kind: NotifyKind::Ack,
                 text: format!("message-{idx}-{}", "x".repeat(40)),
@@ -4426,6 +4428,7 @@ fn make_thread_with_details(
                 vec![LogEvent::UserNotified(UserNotified {
                     work: None,
                     stall: None,
+                    webhook: None,
                     run_id: None,
                     kind: NotifyKind::Ack,
                     text: answer.into(),

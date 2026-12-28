@@ -1,6 +1,6 @@
 //! Next-prompt suggestion: one short prompt the composer offers once a run completed. Live only: the
-//! host sends it in the non-stored `prompt_suggestion` frame to the person's own UI sockets, never into
-//! goat.jsonl, the card, a push or a peer socket.
+//! host sends it in the non-stored `prompt_suggestion` frame to the person's own UI sockets and to another
+//! of their machines that shows the thread and asked for it, never into goat.jsonl, the card or a push.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};

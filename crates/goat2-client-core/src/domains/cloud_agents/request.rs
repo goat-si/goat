@@ -68,8 +68,13 @@ pub fn cloud_agent_request(step_json: &str) -> Result<String, CloudAgentsError> 
             }
         }
     };
+    write(&request)
+}
+
+/// Writes a request the way the host reads it, so its own rules for the text and the numbers hold here too.
+pub(super) fn write(request: &CloudAgentRequest) -> Result<String, CloudAgentsError> {
     let invalid = |_| CloudAgentsError::InvalidRequest("the step has an invalid value".to_owned());
-    let json = serde_json::to_string(&request).map_err(invalid)?;
+    let json = serde_json::to_string(request).map_err(invalid)?;
     serde_json::from_str::<CloudAgentRequest>(&json).map_err(invalid)?;
     Ok(json)
 }

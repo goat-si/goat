@@ -148,7 +148,14 @@ fn registry_schema_fields_match_structs() {
                 full["examples"][0]["args"]["capabilities"] =
                     json!(goat2_contracts::BotSessionCapabilities::PERSONAL_CAPABILITIES);
                 // An outside client's grouping, absent for a GOAT thread.
-                for name in ["parentThreadId", "jobId", "jobKey", "sessionKey", "jobTitle", "agent"] {
+                for name in [
+                    "parentThreadId",
+                    "jobId",
+                    "jobKey",
+                    "sessionKey",
+                    "jobTitle",
+                    "agent",
+                ] {
                     full["examples"][0]["args"][name] = json!("x");
                 }
                 fields::<api::ThreadLaunchArgs>(&full);
@@ -245,10 +252,9 @@ fn registry_schema_fields_match_structs() {
                 e,
                 json!({"state": "past", "cursor": "c", "limit": 25}),
             ),
-            "job.read" => fields_of::<api::JobReadArgs>(
-                e,
-                json!({"jobId": "job_1", "completedCursor": "c"}),
-            ),
+            "job.read" => {
+                fields_of::<api::JobReadArgs>(e, json!({"jobId": "job_1", "completedCursor": "c"}))
+            }
             "job.stop_running" => fields::<api::JobStopRunningArgs>(e),
             "mailbox.register" => fields::<api::MailboxRegisterArgs>(e),
             "mailbox.send" => fields_of::<api::MailboxSendArgs>(
@@ -300,6 +306,7 @@ fn registry_schema_fields_match_structs() {
                 full["examples"][0]["args"]["displayName"] = json!("Work");
                 full["examples"][0]["args"]["paused"] = json!(true);
                 full["examples"][0]["args"]["accountOrder"] = json!(["codex"]);
+                full["examples"][0]["args"]["shareActiveThreadMcp"] = json!(true);
                 fields::<api::ProviderUpdateArgs>(&full);
             }
             "provider.set_default" => fields::<api::ProviderSetDefaultArgs>(e),
@@ -1014,7 +1021,7 @@ fn schedule_start_and_end_schema_matches_accepted_input() {
             assert_eq!(schedule::validate_update(&decoded), Ok(()));
             assert!(decoded.mutates_execution());
             let sent = [decoded.starts_at_ms(), decoded.expires_at_ms()];
-            assert_eq!(sent[usize::from(field == "expiresAt")].is_some(), true);
+            assert!(sent[usize::from(field == "expiresAt")].is_some());
         }
         // The results carry both, and the output schemas are closed.
         for e in [create, update] {

@@ -173,8 +173,12 @@ mod tests {
             accepted.from = InputSource::Slack {
                 connection_id: conn.into(),
                 team_id: team.into(),
+                team_name: None,
                 channel_id: "C000ALPHA".into(),
+                channel_name: None,
                 user_id: "U000ALICE".into(),
+                user_name: None,
+                is_direct_message: Some(false),
                 thread_ts: None,
                 message_ts: "1.000001".into(),
                 reply_address: goat2_contracts::ReplyAddress {

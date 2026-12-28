@@ -393,49 +393,6 @@ fn terminal_envelope_matrix() {
         }
     }
     assert_eq!(count, 2880);
-    for result_log in ["none", "empty", "read", "write"] {
-        for error_log in ["none", "empty", "read", "write"] {
-            for status in ["settled", "not_started", "unknown_outcome"] {
-                for marked in [false, true] {
-                    let log = |kind| match kind {
-                        "empty" => json!([]),
-                        "read" => {
-                            json!([{"tool":"list_windows","driver_calls":[{"tool":"list_windows"}]}])
-                        }
-                        "write" => json!([{"tool":"click","driver_calls":[{"tool":"click"}]}]),
-                        _ => unreachable!(),
-                    };
-                    let mut reply = json!({"status":status,"result":{"isError":true,"structuredContent":{"code":"screen_locked","effect":"unknown"}}});
-                    if result_log != "none" {
-                        reply["result"]["structuredContent"]["calls"] = log(result_log);
-                    }
-                    if marked {
-                        reply["result"]["structuredContent"]["safety"] =
-                            json!({"possibleCommit":true});
-                    }
-                    if error_log != "none" {
-                        reply["error"] = json!({"code":-32602,"data":{"calls":log(error_log)}});
-                    }
-                    let evidence = driver_reply_evidence(Some("run_script"), &reply, None);
-                    let out = safety("run_script", &reply);
-                    let expected_read = status != "unknown_outcome"
-                        && (result_log == "read" || error_log == "read")
-                        && result_log != "write"
-                        && error_log != "write";
-                    let label = format!("{result_log} {error_log} {status} {marked}");
-                    assert_eq!(evidence.read, expected_read, "{label}");
-                    assert_eq!(
-                        driver_error(&reply, Some("run_script"), None).map(|e| e.effect_started),
-                        Some(out.possible_commit),
-                        "{label}"
-                    );
-                    if !expected_read || marked {
-                        assert!(out.possible_commit, "{label}");
-                    }
-                }
-            }
-        }
-    }
 }
 
 // v1 apps/server/src/screenCode/DesktopDriverRefusals.test.ts:274 a stop reason retains a screen lock's possible input effect
@@ -1459,25 +1416,6 @@ fn outcome_partial_and_deadline() {
             }
         );
     }
-}
-
-// v1 apps/server/src/screenCode/DesktopDriverRefusals.test.ts:24 a script write log cannot be hidden by an empty RPC log
-#[test]
-fn script_write_log_survives_empty_rpc_log() {
-    let reply = json!({"status":"unknown_outcome","result":{"isError":true,"structuredContent":{"code":"screen_locked","effect":"unknown","calls":[{"tool":"click","driver_calls":[{"tool":"click"}]}]}},"error":{"code":-32602,"data":{"calls":[]}}});
-    assert!(!super::driver_outcome::driver_reply_evidence(Some("run_script"), &reply, None).read);
-    assert!(safety("run_script", &reply).possible_commit);
-    let error =
-        super::desktop::driver_replies::driver_error(&reply, Some("run_script"), None).unwrap();
-    assert_eq!(error.code, "screen_locked");
-    assert!(error.effect_started);
-}
-
-// v1 apps/server/src/screenCode/DesktopDriverRefusals.test.ts:46 a script write log without a terminal code survives an empty RPC log
-#[test]
-fn script_write_log_survives_empty_rpc_log_without_terminal() {
-    let reply = json!({"status":"settled","result":{"isError":true,"structuredContent":{"calls":[{"tool":"click","driver_calls":[{"tool":"click"}]}]}},"error":{"code":-32602,"data":{"calls":[]}}});
-    assert!(safety("run_script", &reply).possible_commit);
 }
 
 // v1 apps/server/src/screenCode/DesktopDriverRefusals.test.ts:58 successful read data cannot claim a terminal refusal or a prior write

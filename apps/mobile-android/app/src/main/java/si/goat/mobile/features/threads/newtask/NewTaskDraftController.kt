@@ -183,7 +183,8 @@ class NewTaskDraftController(
                 branchSearch = when (result) {
                     is CoreValueResult.Failure -> current.copy(load = NewTaskLoad.Failed(result.message), loadingMore = false)
                     is CoreValueResult.Success -> current.copy(
-                        branches = if (cursor == null) result.value.branches else current.branches + result.value.branches,
+                        // The host counts pages over a list sorted by the newest commit, so a commit in between repeats a branch.
+                        branches = if (cursor == null) result.value.branches else (current.branches + result.value.branches).distinctBy { it.isRemote to it.name },
                         nextCursor = result.value.nextCursor,
                         load = NewTaskLoad.Loaded(Unit),
                         loadingMore = false,

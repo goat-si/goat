@@ -118,6 +118,15 @@ pub enum TransferCommandError {
     Unavailable,
 }
 
+/// Why a chat's Google Workspace mark was not looked at, or not cleared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkspaceMarkError {
+    UnknownThread,
+    /// The chat really holds some of it, or the person has not confirmed what GOAT cannot check.
+    Kept(goat2_contracts::GoogleWorkspaceMarkReview),
+    Unavailable,
+}
+
 /// The Google Workspace AI-transfer policy of this host's receivers.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TransferStates {
@@ -166,8 +175,8 @@ impl SealedSender {
 /// What the WebSocket module needs from the host.
 #[async_trait]
 pub trait WsHost: Send + Sync + 'static {
-    /// Whether a thread here may hold Google Workspace data.
-    fn may_hold_workspace_data(&self, thread: &goat2_contracts::ThreadId) -> bool {
+    /// Whether a thread here holds Google Workspace data that may not leave this machine.
+    fn keeps_chat_text_here(&self, thread: &goat2_contracts::ThreadId) -> bool {
         let _ = thread;
         true
     }
@@ -818,6 +827,17 @@ pub trait WsHost: Send + Sync + 'static {
     fn connectors_service(&self) -> Option<Arc<crate::connectors::ConnectorService>> {
         None
     }
+    /// The chats here whose Google Workspace mark limits where they may be sent.
+    fn google_workspace_marks(&self) -> Vec<goat2_contracts::GoogleWorkspaceMark> {
+        Vec::new()
+    }
+    /// Looks through one marked chat again for a person, and clears what they ask to clear.
+    fn review_google_workspace_mark(
+        &self,
+        _request: &goat2_contracts::GoogleWorkspaceMarkReviewRequest,
+    ) -> Result<goat2_contracts::GoogleWorkspaceMarkReview, WorkspaceMarkError> {
+        Err(WorkspaceMarkError::Unavailable)
+    }
     /// The Google Workspace AI-transfer policy of every receiver on this machine.
     fn google_ai_transfer_states(&self) -> TransferStates {
         TransferStates::default()
@@ -1431,6 +1451,11 @@ pub trait McpHost: Send + Sync + 'static {
     }
     /// Resolve a bearer token. `None` = unknown or revoked token (HTTP 401).
     fn grant(&self, token: &str) -> Option<McpGrant>;
+    /// The grant of the one running Aside thread for a local request that signed in as `client`, when the person turned
+    /// that on ([crate::mcp::aside_turns]). None: the request stays an outside client's.
+    fn aside_turn_grant(&self, _client: &crate::auth::ClientTokenGrant) -> Option<McpGrant> {
+        None
+    }
     /// Where keyed call outcomes are kept across restarts (`<dataDir>/mcp-keys/mcp-keys.sqlite`); None
     /// keeps them in memory for this start only.
     fn data_dir(&self) -> Option<std::path::PathBuf> {

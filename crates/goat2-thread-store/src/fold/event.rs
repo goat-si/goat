@@ -26,10 +26,12 @@ pub fn apply(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
 fn apply_event(card: &mut ThreadCard, fold: &mut Fold, line: &LogLine) {
     match &line.event {
         LogEvent::ThreadCreated(_) | LogEvent::Checkpoint(_) => {}
-        // Only grows. A thread of unknown content stays unknown until its history was checked.
+        // Grows, except by what a person cleared. A thread of unknown content stays unknown until its
+        // history was checked.
         LogEvent::GoogleWorkspaceData(e) => {
             if e.history_checked || fold.google_workspace_connectors.is_some() {
                 let set = fold.google_workspace_connectors.get_or_insert_default();
+                set.retain(|connector| !e.cleared.contains(connector));
                 set.extend(e.connectors.iter().cloned());
                 set.sort();
                 set.dedup();

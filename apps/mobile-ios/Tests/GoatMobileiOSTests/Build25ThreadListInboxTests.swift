@@ -60,7 +60,8 @@ final class Build25ThreadListInboxTests: XCTestCase {
         page.workingSection = false
         let off = vm.layout(threads: threads, selectedThreadID: nil)
         XCTAssertEqual(off.workingCount, 0, "the Working header is gone")
-        XCTAssertEqual(Set(off.rows.map(\.id)), ["thr-page2-push", "idle"], "its threads are listed with the others")
+        XCTAssertEqual(off.rows.map(\.id), ["thr-page2-push"], "its thread is listed above the shelf")
+        XCTAssertEqual(off.settledCount, 1, "the idle one stands in the shelf either way")
         page.workingSection = true
         XCTAssertEqual(vm.layout(threads: threads, selectedThreadID: nil).workingCount, 1)
     }

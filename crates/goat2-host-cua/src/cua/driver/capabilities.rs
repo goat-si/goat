@@ -20,6 +20,17 @@ use crate::cua::capabilities::{
     validate_notification_action_input, validate_notification_filter_app,
 };
 
+/// What a tree read of the running driver does about OCR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TreeReadOcr {
+    /// It reads pixels on its own unless `"include_ocr": false` says not to.
+    TurnOff,
+    /// It has no OCR.
+    HasNone,
+    /// Nobody knows, so with screen capture off the read must not be made.
+    Unproven,
+}
+
 impl CuaDriver {
     /// Checks whether the running driver's advertised `tools/list` schema includes `tool`.
     /// Reuses the non-poisoning `advertised_tool_params` cache so transient probe failures return
@@ -36,6 +47,29 @@ impl CuaDriver {
             ToolParamSupport::Supported
         } else {
             ToolParamSupport::Unsupported
+        }
+    }
+
+    /// Whether this driver's set_value takes delivery_mode. One that does not list it refuses the whole call for it.
+    pub(crate) async fn set_value_takes_delivery_mode(&self) -> bool {
+        self.tool_param_support("set_value", "delivery_mode").await == ToolParamSupport::Supported
+    }
+
+    /// How a tree read is kept from reading the screen's pixels as well (OCR).
+    pub(crate) async fn tree_read_without_ocr(&self) -> TreeReadOcr {
+        let supports = async |param: &str| self.tool_param_support("get_window_state", param).await;
+        match supports("include_ocr").await {
+            ToolParamSupport::Supported => TreeReadOcr::TurnOff,
+            // Omitting `include_ocr` is safe only on Linux with the audited pinned `cua-driver` release (zero OCR
+            // in `platform-linux`) whose verified schema declares `include_screenshot` (always `false` on tree
+            // reads). macOS/Windows require `include_ocr` in the schema so `"include_ocr": false` is sent.
+            ToolParamSupport::Unsupported
+                if driver_version_confirms_no_implicit_ocr(&self.version)
+                    && supports("include_screenshot").await == ToolParamSupport::Supported =>
+            {
+                TreeReadOcr::HasNone
+            }
+            ToolParamSupport::Unsupported | ToolParamSupport::Unverifiable => TreeReadOcr::Unproven,
         }
     }
 

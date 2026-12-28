@@ -387,7 +387,7 @@ class Beta14HundredMachineCpuRamTest {
                     JSONArray().put(
                         JSONObject()
                             .put("id", "thr-single-emit")
-                            .put("title", "Single Emit Thread")
+                            .put("title", "Single Emit Thread").put("settledOverride", "active")
                             .put("status", "idle")
                             .put("workspace", JSONObject().put("branch", "feat/single-emit"))
                             .put("updatedAt", "2026-12-21T00:00:00Z"),
@@ -417,7 +417,7 @@ class Beta14HundredMachineCpuRamTest {
                     "card",
                     JSONObject()
                         .put("id", "thr-single-emit")
-                        .put("title", "Single Emit Thread")
+                        .put("title", "Single Emit Thread").put("settledOverride", "active")
                         .put("status", "idle")
                         .put("workspace", JSONObject().put("branch", "feat/meta-only"))
                         .put("updatedAt", "2026-12-21T00:00:00Z"),
@@ -990,7 +990,7 @@ class Beta14HundredMachineCpuRamTest {
                     "card",
                     JSONObject()
                         .put("id", "thr-cache-meta")
-                        .put("title", "Meta Cache Thread")
+                        .put("title", "Meta Cache Thread").put("settledOverride", "active")
                         .put("status", "idle")
                         .put("workspace", JSONObject().put("branch", "feat/before"))
                         .put("updatedAt", "2026-12-21T00:00:00Z"),
@@ -1024,7 +1024,7 @@ class Beta14HundredMachineCpuRamTest {
                     "card",
                     JSONObject()
                         .put("id", "thr-cache-meta")
-                        .put("title", "Meta Cache Thread")
+                        .put("title", "Meta Cache Thread").put("settledOverride", "active")
                         .put("status", "idle")
                         .put("workspace", JSONObject().put("branch", "feat/after-cache-clear"))
                         .put("updatedAt", "2026-12-21T00:00:00Z"),

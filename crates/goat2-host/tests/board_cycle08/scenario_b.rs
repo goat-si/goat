@@ -97,6 +97,7 @@ async fn agent(host: &Host, fake: &FakeEngine, key: &str, parent: Option<&Thread
         code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
         agent_tool_listing: goat2_contracts::AgentToolListing::Core,
         client: None,
+        aside_turn: None,
     };
     Agent { id, caller, grant }
 }

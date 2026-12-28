@@ -17,6 +17,8 @@ struct LiveProjectDetail: Sendable, Equatable {
     let submoduleMode: ProjectWorktreeSubmoduleMode
     let hasCustomTitle: Bool
     let repositoryActionsEnabled: Bool?
+    /// The host's own words, for the list by project.
+    var sectionCard: ProjectSectionCard?
 
     init(
         id: String,

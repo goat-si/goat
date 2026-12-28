@@ -385,6 +385,7 @@ pub(super) struct EngineStopHandle {
     pub(super) activity: ActivityHandle,
     pub(super) live_frames_signal: Arc<crate::cua::live_frames::LiveStateSignal>,
     pub(super) live_control_state: Arc<crate::cua::live_control::DesktopLiveControlState>,
+    pub(super) self_ui_leases: Arc<crate::cua::self_ui_lease::SelfUiLeaseBoundary>,
 }
 
 impl EngineStopHandle {
@@ -467,6 +468,7 @@ impl EngineStopHandle {
             pause.emergency_stop(now, normalized.clone());
             !was_stopped
         };
+        self.self_ui_leases.revoke_all();
         let inflight_threads: Vec<ThreadId> = self
             .in_flight_threads
             .lock()

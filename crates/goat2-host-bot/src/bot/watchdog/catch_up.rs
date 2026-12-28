@@ -258,10 +258,7 @@ pub(super) fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i6
                 let id = format!("bot-work:stopped-again:{}:{}", card.id, e.run_id);
                 queued |= enqueue(l, id, notice);
             } else if e.by_person {
-                for p in l.stop_by_person(&bot, &card.title, Some(&card.id), e.at_ms) {
-                    enqueue_promotion(l, p, now_ms);
-                    queued = true;
-                }
+                l.stop_by_person(&bot, &card.title, Some(&card.id), e.at_ms);
             }
         }
         for Judged {
@@ -288,10 +285,7 @@ pub(super) fn catch_up(host: &Host, card: &ThreadCard, since_ms: i64, now_ms: i6
                 // freed, done or waiting for its report).
                 l.set_run(&card.id, watch);
                 l.set_report_checked(&card.id, scanned);
-                if let Some(p) = l.ended(&card.id, reported, now_ms) {
-                    enqueue_promotion(l, p, now_ms);
-                    queued = true;
-                }
+                l.ended(&card.id, reported, now_ms);
             } else if !reported && !usage_limited {
                 if waiting_until.is_some() && went_on {
                     // It ended to wait and the worker went on: its result is a later run's.

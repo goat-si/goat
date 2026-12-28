@@ -1,0 +1,46 @@
+{
+  "$defs": {
+    "GoogleWorkspaceMark": {
+      "description": "One chat that is marked as holding Google Workspace data, where the mark limits it.",
+      "properties": {
+        "connectors": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "threadId": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "threadId",
+        "title",
+        "connectors"
+      ],
+      "type": "object"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Answer of [GOOGLE_WORKSPACE_MARKS_PATH].",
+  "properties": {
+    "marks": {
+      "items": {
+        "$ref": "#/$defs/GoogleWorkspaceMark"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "marks"
+  ],
+  "title": "GoogleWorkspaceMarks",
+  "type": "object"
+}

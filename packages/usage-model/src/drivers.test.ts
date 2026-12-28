@@ -99,6 +99,11 @@ describe("drivers", () => {
     expect(inferDriverFromInstanceId("muse-main")).toBe("muse");
     expect(inferDriverFromInstanceId("omo-main")).toBe("omo");
     expect(inferDriverFromInstanceId("acp-custom")).toBe("acpRegistry");
+    expect(inferDriverFromInstanceId("aside")).toBe("aside");
+    expect(inferDriverFromInstanceId("aside-2")).toBe("aside");
+    expect(inferDriverFromInstanceId("fx-2")).toBe("fx");
+    expect(inferDriverFromInstanceId("claude-cloud-1")).toBe("claudeCloud");
+    expect(inferDriverFromInstanceId("devinCloud-1")).toBe("devinCloud");
     expect(inferDriverFromInstanceId("custom-engine")).toBe("custom-engine");
   });
 
@@ -113,6 +118,12 @@ describe("drivers", () => {
     expect(driverDisplayLabel("claudeAgent")).toBe("Claude Code");
     expect(driverDisplayLabel("codex")).toBe("Codex");
     expect(driverDisplayLabel("acpRegistry")).toBe("ACP Registry");
+    expect(driverDisplayLabel("aside")).toBe("Aside");
+    expect(driverDisplayLabel("claudeCloud")).toBe("Claude Cloud");
+    expect(driverDisplayLabel("devinCloud")).toBe("Devin Cloud");
+    expect(driverDisplayLabel("devin")).toBe("Devin Cloud");
+    expect(driverDisplayLabel("fx")).toBe("fx");
     expect(driverDisplayLabel("toString")).toBe("toString");
+    expect(driverDisplayLabel("constructor")).toBe("constructor");
   });
 });

@@ -53,5 +53,51 @@ describe("followUpSendButtonLabels", () => {
       ariaLabel: "Send (steers the running turn)",
       title: "Click to steer, Ctrl-click to queue",
     });
+
+    // When canPromoteToSteer is false, show queue-only label with no misleading steer hint.
+    expect(
+      followUpSendButtonLabels({
+        editing: false,
+        running: true,
+        card: { followUpMode: "steer", canPromoteToSteer: false },
+        followUpBehavior: "steer",
+        canPromoteToSteer: true,
+        macPlatform: true,
+        locale: "en",
+      }),
+    ).toEqual({
+      ariaLabel: "Send (queues behind the running turn)",
+    });
+
+    // When host omits canPromoteToSteer, static provider capability false queues without steer hint.
+    expect(
+      followUpSendButtonLabels({
+        editing: false,
+        running: true,
+        card: { followUpMode: "followup" },
+        followUpBehavior: "steer",
+        canPromoteToSteer: false,
+        macPlatform: true,
+        locale: "en",
+      }),
+    ).toEqual({
+      ariaLabel: "Send (queues behind the running turn)",
+    });
+
+    // Host live canPromoteToSteer: true overrides static provider fallback false.
+    expect(
+      followUpSendButtonLabels({
+        editing: false,
+        running: true,
+        card: { followUpMode: "followup", canPromoteToSteer: true },
+        followUpBehavior: "steer",
+        canPromoteToSteer: false,
+        macPlatform: true,
+        locale: "en",
+      }),
+    ).toEqual({
+      ariaLabel: "Send (steers the running turn)",
+      title: "Click to steer, ⌘-click to queue",
+    });
   });
 });

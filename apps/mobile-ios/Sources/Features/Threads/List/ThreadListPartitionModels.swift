@@ -73,6 +73,8 @@ public enum ThreadListItem: Sendable, Equatable, Identifiable {
     case row(ThreadListRowModel)
     case launchGroup(ThreadListLaunchGroupModel)
     case shelfHeader(ThreadListShelf, count: Int, expanded: Bool)
+    case projectHeader(ThreadProjectHeaderModel)
+    case projectMore(ThreadProjectMoreModel)
 
     public var id: String {
         switch self {
@@ -82,6 +84,8 @@ public enum ThreadListItem: Sendable, Equatable, Identifiable {
         case .row(let row): return "row:\(row.id)"
         case .launchGroup(let group): return "launch-group:\(group.parentID)"
         case .shelfHeader(let shelf, _, _): return "shelf:\(shelf.rawValue)"
+        case .projectHeader(let header): return "project:\(header.key)"
+        case .projectMore(let more): return "project-more:\(more.key)"
         }
     }
 }
@@ -92,6 +96,8 @@ public struct ThreadListShelfPreferences: Sendable, Equatable, Codable {
     public var workingShelfExpanded: Bool = false
     public var snoozedShelfExpanded: Bool = false
     public var settledShelfExpanded: Bool = false
+    /// Orders Settled.
+    public var sort = ThreadListSort.lastActivity
 
     public init(
         workingShelfEnabled: Bool = true,
@@ -130,6 +136,9 @@ public struct ThreadListPartitionInput: Sendable {
     public var projectRepositoryCatalog: ThreadProjectRepositoryCatalog = .empty
     /// Which threads stand behind an external job.
     var jobRows = JobThreadRows()
+    /// Lists the threads by project. Nil for the view with Priority and the Threads shelf.
+    var projectView: ThreadProjectView?
+    var projectSectionsRule: ProjectSectionsRule?
     public var now: Date = Date()
 
     public init(threads: [ThreadSummary]) {
@@ -156,6 +165,8 @@ public struct ThreadListLayout: Sendable, Equatable {
     var unreadGroupsByRowID: [String: [ThreadListUnreadGroup]] = [:]
     /// Active bot coding threads shown in RN's collapsible `> Bots · N running` row above Priority.
     public let runningBotThreads: [ThreadSummary]
+    /// Nil when the threads are not listed by project.
+    var projects: ThreadProjectsState?
     public init(
         items: [ThreadListItem],
         priorityThreadIDs: [String],
