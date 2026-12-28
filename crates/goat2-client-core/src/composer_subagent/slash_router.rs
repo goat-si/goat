@@ -7,6 +7,7 @@ use super::composer_triggers::{
     ComposerSlashActionKind, ComposerSlashContext, ComposerSlashMenuItem, ComposerSlashRoute,
     ComposerSurface, SlashSkillInput,
 };
+use super::skill_ranking::{SkillRankContext, SkillRankInput};
 use super::slash_ranking::{rank_commands, rank_slash_menu};
 
 // ============================================================================
@@ -339,12 +340,17 @@ pub fn build_slash_command_menu(
     }
 
     let mut out = matched_commands;
-    let ranking = rank_slash_menu(query, &[], &ctx.skills);
+    let listed: Vec<SkillRankInput> = ctx.skills.iter().map(Into::into).collect();
+    let place = SkillRankContext {
+        provider_driver: ctx.provider_driver.clone(),
+        ..Default::default()
+    };
+    let ranking = rank_slash_menu(query, &[], &listed, &place);
     out.extend(
         ranking
             .skills
             .into_iter()
-            .map(|at| to_skill_item(&ctx.skills[at as usize])),
+            .map(|row| to_skill_item(&ctx.skills[row.index as usize])),
     );
     out
 }

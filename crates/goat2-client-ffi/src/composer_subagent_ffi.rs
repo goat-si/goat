@@ -9,6 +9,7 @@
 
 mod child_types;
 mod composer_types;
+mod skill_types;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -16,6 +17,7 @@ use goat2_client_core::composer_subagent as core;
 
 pub use child_types::*;
 pub use composer_types::*;
+pub use skill_types::*;
 
 // ============================================================================
 // Sync-Only Panic-Contained UniFFI Exports (R-20C)
@@ -337,16 +339,58 @@ pub fn composer_rank_trigger_candidates(
 pub fn composer_rank_slash_menu(
     query: String,
     commands: Vec<FfiProviderSlashCommandInput>,
-    skills: Vec<FfiSlashSkillInput>,
+    skills: Vec<FfiSkillRankInput>,
+    context: FfiSkillRankContext,
 ) -> FfiSlashMenuRanking {
     catch_unwind(AssertUnwindSafe(|| {
         let commands: Vec<core::ProviderSlashCommandInput> =
             commands.into_iter().map(Into::into).collect();
-        let skills: Vec<core::SlashSkillInput> = skills.into_iter().map(Into::into).collect();
-        core::rank_slash_menu(&query, &commands, &skills)
+        let skills: Vec<core::SkillRankInput> = skills.into_iter().map(Into::into).collect();
+        core::rank_slash_menu(&query, &commands, &skills, &context.into()).into()
     }))
     .unwrap_or_default()
-    .into()
+}
+
+#[uniffi::export]
+pub fn composer_rank_skill_menu(
+    query: String,
+    skills: Vec<FfiSkillRankInput>,
+    context: FfiSkillRankContext,
+) -> Vec<FfiRankedSkill> {
+    catch_unwind(AssertUnwindSafe(|| {
+        let skills: Vec<core::SkillRankInput> = skills.into_iter().map(Into::into).collect();
+        core::rank_skill_menu(&query, &skills, &context.into())
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }))
+    .unwrap_or_default()
+}
+
+#[uniffi::export]
+pub fn composer_rank_recent_mentions(usage: Vec<FfiMentionUsage>, now_ms: i64) -> Vec<String> {
+    catch_unwind(AssertUnwindSafe(|| {
+        let usage: Vec<core::MentionUsage> = usage.into_iter().map(Into::into).collect();
+        core::rank_recent_mentions(&usage, now_ms)
+    }))
+    .unwrap_or_default()
+}
+
+/// The picks to keep after one more. A failure keeps them as they were.
+#[uniffi::export]
+pub fn composer_record_mention_pick(
+    usage: Vec<FfiMentionUsage>,
+    id: String,
+    now_ms: i64,
+) -> Vec<FfiMentionUsage> {
+    catch_unwind(AssertUnwindSafe(|| {
+        let usage: Vec<core::MentionUsage> = usage.iter().cloned().map(Into::into).collect();
+        core::record_mention_pick(&usage, &id, now_ms)
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }))
+    .unwrap_or(usage)
 }
 
 #[uniffi::export]
