@@ -193,7 +193,8 @@ fn shown_value(settings: &HostSettings, key: &str, patch: Option<&Value>) -> Opt
     })
 }
 
-/// The fields of now that patch names. One that now leaves out is null.
+/// The fields of now that patch names. Now has to hold every field a patch can name: a missing one would read as null,
+/// which turns a cleanup rule off.
 fn named_fields(now: &Value, patch: &Value) -> Value {
     let names = patch.as_object().into_iter().flat_map(Map::keys);
     Value::Object(
@@ -438,7 +439,8 @@ async fn run(host: &Host, caller: &Caller, args: Value) -> Result<SurfaceResult,
         Err(refused) => return Err(refused),
     };
     let store = receipts::store(host);
-    let request = args.client_request_id.trim();
+    // As written: the router keys the call by the same text.
+    let request = args.client_request_id.as_str();
     let mut receipt = Receipt {
         run_id: format!(
             "ctl_{}",

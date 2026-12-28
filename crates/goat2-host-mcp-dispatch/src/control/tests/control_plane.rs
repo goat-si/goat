@@ -276,6 +276,93 @@ async fn every_routine_setting_can_be_taken_back() {
     host.shutdown().await;
 }
 
+/// The wire leaves two cleanup limits out while they have their defaults, and null turns them off. A plan must see 24 and
+/// 50 there, or an undo would switch the cleanup off.
+#[tokio::test]
+async fn cleanup_limits_left_out_at_their_defaults_are_read_and_restored() {
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let before = host.settings_store().get().storage_cleanup;
+    let limits = || {
+        let now = host.settings_store().get().storage_cleanup;
+        (
+            now.worktree_build_output_hours,
+            now.worktree_build_output_budget_gib,
+        )
+    };
+    assert_eq!(limits(), (Some(24), Some(50)));
+    for (key, hours, budget) in [("set", Some(48), Some(7)), ("off", None, None)] {
+        let patch =
+            json!({"worktreeBuildOutputHours": hours, "worktreeBuildOutputBudgetGib": budget});
+        let steps = [set("limits", "storageCleanup", patch)];
+        let preview = call(
+            &host,
+            &caller,
+            "control.plan",
+            json!({"plan": plan(&steps)}),
+        )
+        .await;
+        let preview: ControlPlanReview = serde_json::from_value(ok_val(preview)).unwrap();
+        let defaults = json!({"worktreeBuildOutputHours": 24, "worktreeBuildOutputBudgetGib": 50});
+        assert_eq!(preview.steps[0].diff.before, Some(defaults.clone()));
+        assert_eq!(preview.steps[0].diff.changes, Some(true));
+        let out = ok_val(run(&host, &caller, run_args(&steps, key)).await);
+        assert_eq!(out["steps"][0]["state"], "applied", "{out}");
+        assert_eq!(limits(), (hours, budget));
+        let undo = ok_val(
+            call(
+                &host,
+                &caller,
+                "control.undo",
+                json!({"runId": out["runId"]}),
+            )
+            .await,
+        );
+        assert_eq!(undo["plan"]["steps"][0]["action"]["value"], defaults);
+        let back = json!({"plan": undo["plan"], "clientRequestId": format!("{key}-back")});
+        ok_val(run(&host, &caller, back).await);
+        assert_eq!(host.settings_store().get().storage_cleanup, before);
+    }
+    host.shutdown().await;
+}
+
+/// Every field a cleanup patch can name is there when the setting is read.
+#[test]
+fn every_cleanup_field_a_patch_names_can_be_read() {
+    use goat2_contracts::codegen::schema_value;
+    use goat2_contracts::{StorageCleanupSettings, StorageCleanupSettingsPatch};
+    use goat2_contracts::{WorktreeCleanupRules, WorktreeCleanupRulesPatch};
+
+    let settings = StorageCleanupSettings::default();
+    let rules = json!(WorktreeCleanupRules::from(&settings));
+    for (patch, now) in [
+        (
+            schema_value::<StorageCleanupSettingsPatch>(),
+            settings.shown(),
+        ),
+        (schema_value::<WorktreeCleanupRulesPatch>(), rules),
+    ] {
+        let fields = patch["properties"].as_object().unwrap();
+        assert!(!fields.is_empty());
+        for field in fields.keys() {
+            assert!(now.get(field).is_some(), "{field}");
+        }
+    }
+}
+
+/// The router tells " key" from "key", so their runs are two runs.
+#[tokio::test]
+async fn a_run_belongs_to_the_exact_request_id() {
+    let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
+    let on = [set("a", "promptSuggestions", json!(true))];
+    let off = [set("a", "promptSuggestions", json!(false))];
+    let first = ok_val(run(&host, &caller, run_args(&off, "key")).await);
+    let second = ok_val(run(&host, &caller, run_args(&on, " key")).await);
+    assert_ne!(first["runId"], second["runId"]);
+    assert_eq!(second["state"], "applied");
+    assert!(host.settings_store().get().prompt_suggestions);
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_plan_with_one_step_for_a_person_runs_nothing_and_opens_no_card() {
     let (host, _codex, _dir, caller) = person_run(RuntimeMode::FullAccess).await;
