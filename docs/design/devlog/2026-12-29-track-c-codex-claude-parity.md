@@ -36,8 +36,9 @@ Already done before this work: Codex's `native_skill_snapshot()` (#7670), with t
 - **Sign-in codes count only where Codex names no other cause:** no code, an unknown code, `other`, or HTTP 400 and 403.
   A message that mentions MCP is left alone, because an MCP server has its own sign-in.
 - **A quota notice counts only when the model did not write it.** Claude Code's own messages carry the model
-  `<synthetic>`, or the result comes without any message. The notice has to be the whole text. The notice wording comes
-  from GOAT 1's Claude tests at `916b5ccc1b2`. A model that repeats a notice word for word still finishes normally.
+  `<synthetic>`, or the result comes without any message. The turn keeps its latest message, all text blocks together,
+  with its author; a tool call clears it. The notice has to be the whole text. The wording comes from GOAT 1's Claude
+  tests at `916b5ccc1b2` and from the review below. A model that repeats a notice word for word still finishes normally.
 - **The thread's mode is the ceiling for every mode, not one of them.** Launch arguments can still narrow it. This is a
   behaviour change from GOAT 1 for an instance whose arguments ask for more than its thread allows. Full access, the
   default, is unaffected. `--allow-dangerously-skip-permissions` is passed only to a full access session.
@@ -47,10 +48,25 @@ Already done before this work: Codex's `native_skill_snapshot()` (#7670), with t
 | Branch | Scope | SHA |
 |---|---|---|
 | `feat/track-c-codex-claude-engine-parity` | code and tests | `ae5b46eb93` (2026-12-29) |
+| same | review fixes | `32d2a1768a` (2026-12-29) |
+
+## Review
+
+Round 1, Neon (`gemini-4-neon`, high) on `b51055c054`, run by the coordinator: changes requested, two P1, both in the Claude quota
+notice. The Codex changes, the permission ceiling and the MCP answer had no findings. Both P1 were reproduced as failing
+tests and fixed in `32d2a1768a`:
+
+- Notices that name no limit ("You've hit your limit"), "You're out of extra usage" and "Claude AI usage limit reached"
+  were not recognized.
+- A notice Claude Code marked as an error was dropped, so an empty result after it ended the turn as done. A quote split
+  into text blocks counted as Claude Code's own, and a quote before a tool call hid a real stop after it.
+
+Two P2 were fixed too: Claude may not edit the Code Mode and Artifacts skill folders, and
+`--allow-dangerously-skip-permissions` no longer takes the flag after it as its value.
 
 ## Verification Proofs
 
-Regression tests, run first on the unfixed code (all ten failed) and then on `ae5b46eb93` (all pass):
+Regression tests, run first on the unfixed code (all failed) and then on `32d2a1768a` (all pass):
 
 | # | Test |
 |---|---|
@@ -60,13 +76,15 @@ Regression tests, run first on the unfixed code (all ten failed) and then on `ae
 | 4 | `an_ended_sign_in_asks_for_a_new_one_and_a_quoted_code_does_not` |
 | 5 | `claude_mcp_elicitation_bridges_interactively_and_tells_decline_from_cancel` |
 | 6 | `a_quota_notice_claude_code_wrote_as_the_answer_is_a_usage_limit`, `a_credit_notice_claude_code_wrote_as_the_answer_is_a_billing_stop` |
+| review P2 | `every_built_in_skill_folder_is_read_only` |
 | 7 | `launch_arguments_never_widen_the_threads_mode`, `a_pinned_mode_never_widens_a_running_session` |
 
-`an_answer_that_quotes_a_quota_notice_stays_an_answer` guards against false positives and passes on both.
+`an_answer_that_quotes_a_quota_notice_stays_an_answer` guards against false positives. Its first cases pass on
+both; the split quote from the review failed first.
 
-On `ae5b46eb93`:
+On `32d2a1768a`:
 
-- `cargo test --locked -p goat2-engine-codex -p goat2-engine-claude --no-fail-fast` -> 1262 passed, 0 failed, 13 ignored,
+- `cargo test --locked -p goat2-engine-codex -p goat2-engine-claude --no-fail-fast` -> 1263 passed, 0 failed, 13 ignored,
   with `CLAUDE_CONFIG_DIR` set to an empty scratch folder.
 - `cargo clippy --locked --all-targets -p goat2-engine-codex -p goat2-engine-claude -- -D warnings` -> exit 0.
 - `cargo fmt --all -- --check` -> exit 0. `node scripts/check-discipline.ts origin/goat2 HEAD` -> 0 findings.
@@ -83,7 +101,7 @@ NOT RUN: live Codex or Claude accounts, the 13 ignored tests, `goat2-host` and o
 
 ## Open Gaps
 
-- The independent Neon review of the pushed head is still to come. The pull request opens after it.
+- The review fixes were not reviewed again by Neon.
 - Codex is recognized by the error codes only. Whether a live Codex ever sends the refusal as prose without a code was not
   checked.
 - A clock time in a Claude notice ("resets 5:20pm") is not read. The reset comes from Claude's limit events or the last
