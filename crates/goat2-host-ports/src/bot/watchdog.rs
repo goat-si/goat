@@ -22,6 +22,14 @@ pub const SENT_MAX: usize = 500;
 pub const RETRY_FIRST_MS: i64 = 30_000;
 pub const RETRY_MAX_MS: i64 = 30 * 60_000;
 
+/// The task and joined notes of work that left the ledger without a worker ([expire_unstarted]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnstartedWork {
+    pub task: String,
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
 /// One watchdog finding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -36,6 +44,11 @@ pub enum WatchdogAlert {
         /// worker never started a run).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run_id: Option<String>,
+        /// Set when the work never got a worker and left the ledger ([expire_unstarted]): what it
+        /// was, so the bot can ask for it again. A field and no alert kind of its own, because a
+        /// version without it must still read the ledger file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unstarted: Option<UnstartedWork>,
     },
     SilentDeath {
         bot_id: BotId,
@@ -100,6 +113,13 @@ impl WatchdogAlert {
                 "stall:{thread_id}:{run_id}:{}",
                 activity_text(*last_progress_at_ms)
             ),
+            // Not the id of the "no progress" alert the same quiet stretch may have had before.
+            Self::Stalled {
+                seq,
+                last_progress_at_ms,
+                unstarted: Some(_),
+                ..
+            } => format!("bot-watchdog:unstarted:{seq}:{last_progress_at_ms}"),
             Self::Stalled {
                 seq,
                 last_progress_at_ms,
@@ -122,19 +142,70 @@ impl WatchdogAlert {
     }
 }
 
+/// Released pieces ([release_queued]) whose notice the bot has not got yet, by entry seq.
+fn unannounced(l: &WorkLedger) -> Vec<u64> {
+    (l.outbox.iter())
+        .filter_map(|o| match &o.notice {
+            Notice::Promoted { promotion } => Some(promotion.seq),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Work on this machine that got no worker within `stall_ms` leaves the ledger, and a notice gives
+/// the bot its task back: released work the bot never started, and a start whose call died before
+/// it made the worker ([WorkLedger::request] presumes it lost from then on too). A start whose call
+/// is still `in_flight` in this process may yet make its worker, and released work the bot was not
+/// told about cannot start: both stay.
+pub fn expire_unstarted(
+    l: &mut WorkLedger,
+    now_ms: i64,
+    in_flight: impl Fn(&str) -> bool,
+) -> Vec<WatchdogAlert> {
+    let unannounced = unannounced(l);
+    let stall_ms = l.config.stall_ms;
+    let mut out = Vec::new();
+    l.entries.retain(|e| {
+        let waits = match &e.request_id {
+            Some(id) => in_flight(id),
+            None => unannounced.contains(&e.seq),
+        };
+        if e.state != WorkState::Running
+            || e.thread_id.is_some()
+            || e.remote.is_some()
+            || waits
+            || now_ms - e.last_progress_at_ms < stall_ms
+        {
+            return true;
+        }
+        out.push(WatchdogAlert::Stalled {
+            bot_id: e.bot_id.clone(),
+            work_key: e.work_key.clone(),
+            seq: e.seq,
+            thread_id: None,
+            last_progress_at_ms: e.last_progress_at_ms,
+            run_id: None,
+            unstarted: Some(UnstartedWork {
+                task: e.task.clone(),
+                notes: e.notes.clone(),
+            }),
+        });
+        false
+    });
+    for alert in &out {
+        let alert = alert.clone();
+        enqueue(l, alert.id(), Notice::Alert { alert });
+    }
+    out
+}
+
 /// Report what is due at `now_ms`, each once. Silent deaths leave the ledger once reported;
 /// remote work silent for `remote_silence_ms` leaves it at once.
 pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
     let cfg = l.config;
     let mut out = Vec::new();
     let mut silent_remote: Vec<u64> = Vec::new();
-    // Released pieces ([release_queued]) whose notice the bot has not got yet.
-    let unannounced: Vec<u64> = (l.outbox.iter())
-        .filter_map(|o| match &o.notice {
-            Notice::Promoted { promotion } => Some(promotion.seq),
-            _ => None,
-        })
-        .collect();
+    let unannounced = unannounced(l);
     // A run that ended to wait on purpose is superseded once its worker went on: a run of it is
     // live, or a run that started after this one ended and is watched in its place. Run order
     // is by start time (entry seqs are allocation order, which a catch-up does not keep).
@@ -234,6 +305,7 @@ pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
                         thread_id: e.thread_id.clone(),
                         last_progress_at_ms: e.last_progress_at_ms,
                         run_id: e.run.as_ref().map(|r| r.run_id.clone()),
+                        unstarted: None,
                     });
                 }
             }
@@ -423,6 +495,13 @@ fn json(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_default()
 }
 
+fn notes_text(notes: &[String]) -> String {
+    notes
+        .iter()
+        .map(|note| format!("\nJoined note: {note}"))
+        .collect()
+}
+
 /// The system message a notice wakes the bot with (None: the notice is not for the bot).
 pub fn bot_text(notice: &Notice) -> Option<String> {
     let text = match notice {
@@ -433,6 +512,19 @@ pub fn bot_text(notice: &Notice) -> Option<String> {
                 run_id: Some(_),
                 ..
             } => return None,
+            WatchdogAlert::Stalled {
+                work_key,
+                last_progress_at_ms,
+                unstarted: Some(work),
+                ..
+            } => format!(
+                "[GOAT watchdog: NEVER_STARTED] The work {} has had no worker since {}, so GOAT no longer tracks it as running. If it is still needed and you have not started it since, call task.create with title {}.\nTask: {}{}",
+                json(work_key),
+                clock_text(*last_progress_at_ms),
+                json(work_key),
+                work.task,
+                notes_text(&work.notes)
+            ),
             WatchdogAlert::Stalled {
                 work_key,
                 thread_id,
@@ -518,17 +610,13 @@ pub fn bot_text(notice: &Notice) -> Option<String> {
                 .as_deref()
                 .map(|m| format!(", host {}", json(m)))
                 .unwrap_or_default();
-            let mut text = format!(
-                "[GOAT work queue] This work was waiting and can start now: start {} with task.create, title {}{on}.\nTask: {}",
+            format!(
+                "[GOAT work queue] This work was waiting and can start now: start {} with task.create, title {}{on}.\nTask: {}{}",
                 json(&promotion.work_key),
                 json(&promotion.work_key),
-                promotion.task
-            );
-            for note in &promotion.notes {
-                text.push_str("\nJoined note: ");
-                text.push_str(note);
-            }
-            text
+                promotion.task,
+                notes_text(&promotion.notes)
+            )
         }
         Notice::StoppedAgain {
             work_key,

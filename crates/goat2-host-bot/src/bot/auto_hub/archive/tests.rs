@@ -198,6 +198,30 @@ async fn an_interrupted_activation_resumes_before_queued_work_is_released() {
     b.shutdown().await;
 }
 
+/// A local start without a worker cannot move to another Hub. One that never gets its worker stops
+/// blocking the move once the watchdog gives it up.
+#[tokio::test]
+async fn work_that_never_started_does_not_block_a_move_for_good() {
+    use crate::bot::watchdog;
+    use crate::bot::work_ledger::{DEFAULT_STALL_MS, WorkOrigin, WorkRequest};
+    let (_src, a) = desk().await;
+    let request = WorkRequest {
+        bot_id: BotId::new("goat"),
+        work_key: "compare".into(),
+        target_machine: None,
+        task: "do compare".into(),
+        origin: WorkOrigin::Bot,
+        resume: false,
+        request_id: None,
+        remote: false,
+    };
+    work_ledger::admit(&a, request, 100).unwrap();
+    assert!(export(&a, &roster()).await.is_err());
+    watchdog::tick(&a, 100 + DEFAULT_STALL_MS);
+    export(&a, &roster()).await.unwrap();
+    a.shutdown().await;
+}
+
 #[tokio::test]
 async fn reject_missing_history_corruption_and_operation_reuse() {
     let (_src, a) = desk().await;
