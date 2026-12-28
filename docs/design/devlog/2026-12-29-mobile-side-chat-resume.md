@@ -1,7 +1,7 @@
 # Mobile side chat: go back to the one that is open
 
-Status: the fix is on the lane branch, reviewed with no P0 or P1 open, and not pushed. It has `goat2` at `0cfe3c90dc` merged in.
-The row and the list of side chats wait for the owner.
+Status: the fix is reviewed with no P0 or P1 open and lands as the first pull request. The second one makes side chats visible on the
+main thread.
 
 ## Problem
 
@@ -35,18 +35,22 @@ On iOS a side chat of a thread on another machine was also filed under the conne
 
 ## Proof
 
+On the branch with `goat2` merged in (`e552640a05`), except where a line says otherwise.
+
 | Check | Result |
 |---|---|
-| `cargo test -p goat2-client-core` (1,090, with the 15 shared side chat vectors) | pass |
+| `cargo test -p goat2-client-core` (1,104, with the 15 shared side chat vectors) | pass |
 | `cargo test -p goat2-host-ws zero_idle` (10) | pass |
 | `cargo clippy -p goat2-client-core -p goat2-client-ffi --all-targets -- -D warnings`, `cargo fmt --check` | pass |
-| `pnpm check:parity` | 0 findings |
-| iOS `swift test --skip Build26NewTaskListInboxTests` (7,670 XCTest with 106 skipped, 926 Swift Testing) | pass |
-| Android `testPreviewDebugUnitTest` without filters (7,063 with the Compose task) | pass |
+| `pnpm check:parity`, `pnpm check:ratchets`, `node scripts/check-discipline.ts` | pass |
+| iOS `swift test --skip Build26NewTaskListInboxTests` (7,692 XCTest with 108 skipped, 930 Swift Testing) | 2 tests fail, see below |
+| Android `testPreviewDebugUnitTest` without filters (7,115 with the Compose task) | pass |
 | Android `compilePreviewDebugKotlin` against freshly generated Rust bindings | pass |
 | `GOAT2DevCutover` with the real Rust library on `GOAT Dev iPhone`, paired to an isolated seeded host | see below |
 
-- On the simulator: main thread, Open side chat, back, Open side chat showed the same conversation, and the host had one side chat.
+- The 2 iOS failures are localization checks of the string `%1$@% left`, which #7715 added to `goat2`. This branch does not touch
+  that file. The same command passed (7,670 XCTest) before that commit was merged in.
+- On the simulator (`bbf39e9b72`): main thread, Open side chat, back, Open side chat showed the same conversation, and the host had one side chat.
   After the app was killed and a newer empty side chat was made on the host, a cold start went back to the conversation. No side chat
   was added. The question was sent from the host, because Phone Use could not type into the composer (`unknown_outcome`, twice).
 - With `--tests` the Android Compose classes share one JVM and disturb each other. A wide filtered run failed 103 tests that pass
@@ -55,7 +59,13 @@ On iOS a side chat of a thread on another machine was also filed under the conne
 - `NOT RUN:` an Android app with the Rust library in it. This machine has no NDK.
 - `NOT RUN:` `Build26NewTaskListInboxTests`. `testALinkInADecisionOpensItsThread` hung in a window click.
 
-## Open gap
+## Next: side chats on the main thread
+
+- (owner, 2026-12-29) A compact row above the composer of the main thread shows the side chat. It is there only when one exists, and
+  it is the same on iOS and Android.
+- (owner, 2026-12-29) `/side <question>` starts a new side chat, as on desktop. The earlier ones stay reachable from the main thread.
+
+## Open gaps
 
 - A side chat the person moved under another thread is not in the group of its main thread. If it is idle, the phone does not find
   it after a restart and starts a new one.
