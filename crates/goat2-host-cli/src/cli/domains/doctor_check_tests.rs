@@ -423,6 +423,11 @@ fn discover_bundled_cli_prefers_host_sibling_then_server_dir_and_skips_invoked_c
     let sibling_cli = app_bin_dir.join(bin_name);
     let server_cli = server_ver_dir.join(bin_name);
     std::fs::write(&stale_cli, b"stale").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stale_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     std::fs::write(&host_exe, b"host").unwrap();
     std::fs::write(&sibling_cli, b"bundled").unwrap();
     std::fs::write(&server_cli, b"server").unwrap();

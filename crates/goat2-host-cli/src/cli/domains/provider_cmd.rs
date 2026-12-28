@@ -224,12 +224,16 @@ impl On<'_> {
             .machine
             .map(|m| format!(" --host {}", m.node_id))
             .unwrap_or_default();
-        let resume_command = handoff.flow_id.as_deref().map(|flow_id| {
-            format!(
-                "goat2 provider login {} --resume {flow_id}{there}",
-                account.instance_id
-            )
-        });
+        let resume_command = handoff
+            .flow_id
+            .as_deref()
+            .filter(|id| !id.is_empty() && !id.chars().any(|c| c.is_control() || c.is_whitespace()))
+            .map(|flow_id| {
+                format!(
+                    "goat2 provider login {} --resume {flow_id}{there}",
+                    account.instance_id
+                )
+            });
         let instructions = match (&handoff.flow_id, &resume_command) {
             (Some(flow_id), Some(cmd)) => format!(
                 "This sign-in needs a person at a terminal {}. The sign-in flow ({flow_id}) was left active. Complete it in Settings > Providers in GOAT, or run `{cmd}` in your own terminal.",

@@ -147,23 +147,27 @@ fn host_checks(dir: &Path, host: &HostState) -> Vec<Check> {
     checks.extend(process(host));
     if let Some(record) = host.record.as_ref().filter(|_| host.answering) {
         let own = goat2_host_kit::build_info::version();
-        let invoked = invoked_cli_path();
-        let host_exe = running_program(record.pid);
-        let home = goat2_engine_api::home::home_dir();
-        let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-        let bundled = discover_bundled_cli(
-            &record.version,
-            host_exe.as_deref(),
-            home.as_deref(),
-            local_app_data.as_deref(),
-            invoked.as_deref(),
-        );
-        checks.extend(versions_with_paths(
-            &record.version,
-            &own,
-            invoked.as_deref(),
-            bundled.as_deref(),
-        ));
+        if !record.version.is_empty() && record.version != own {
+            let invoked = invoked_cli_path();
+            let host_exe = running_program(record.pid);
+            let home = goat2_engine_api::home::home_dir();
+            let local_app_data = std::env::var_os("LOCALAPPDATA")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from);
+            let bundled = discover_bundled_cli(
+                &record.version,
+                host_exe.as_deref(),
+                home.as_deref(),
+                local_app_data.as_deref(),
+                invoked.as_deref(),
+            );
+            checks.extend(versions_with_paths(
+                &record.version,
+                &own,
+                invoked.as_deref(),
+                bundled.as_deref(),
+            ));
+        }
     }
     checks.extend(space(goat2_host_store::artifacts::available_bytes(dir)));
     checks
@@ -296,6 +300,18 @@ fn invoked_cli_path() -> Option<PathBuf> {
     )
 }
 
+fn is_executable_file(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
 fn invoked_cli_path_from(
     argv0: Option<&std::ffi::OsStr>,
     path_env: Option<&std::ffi::OsStr>,
@@ -318,7 +334,9 @@ fn invoked_cli_path_from(
                     }
                     list
                 })
-                .find(|p| p.is_file());
+                .find(|p| {
+                    is_executable_file(p) && current_exe.is_none_or(|exe| same_binary(p, exe))
+                });
             if let Some(found) = found {
                 return Some(found);
             }
@@ -357,13 +375,14 @@ fn discover_bundled_cli(
                 candidates.push(
                     base.join("Programs")
                         .join(app)
-                        .join("resources/bin")
+                        .join("resources")
+                        .join("bin")
                         .join(bin),
                 );
             }
         }
     } else if let Some(home) = home {
-        let server = home.join(".local/share/goat2-host");
+        let server = home.join(".local").join("share").join("goat2-host");
         if !host_version.is_empty() {
             candidates.push(server.join("versions").join(host_version).join(bin));
         }
@@ -371,19 +390,30 @@ fn discover_bundled_cli(
         if cfg!(target_os = "macos") {
             for root in [PathBuf::from("/Applications"), home.join("Applications")] {
                 for app in ["GOAT 2.app", "GOAT 2 (Nightly).app", "GOAT 2 (Dev).app"] {
-                    candidates.push(root.join(app).join("Contents/Resources/bin").join(bin));
+                    candidates.push(
+                        root.join(app)
+                            .join("Contents")
+                            .join("Resources")
+                            .join("bin")
+                            .join(bin),
+                    );
                 }
             }
         } else {
             candidates.push(
-                home.join(".local/share/goat2-desktop/resources/bin")
+                home.join(".local")
+                    .join("share")
+                    .join("goat2-desktop")
+                    .join("resources")
+                    .join("bin")
                     .join(bin),
             );
             for app in ["GOAT 2", "GOAT 2 (Nightly)"] {
                 candidates.push(
                     PathBuf::from("/opt")
                         .join(app)
-                        .join("resources/bin")
+                        .join("resources")
+                        .join("bin")
                         .join(bin),
                 );
             }

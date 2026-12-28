@@ -254,6 +254,21 @@ impl Script {
                 }
                 Some(json!({"type": "command_result", "reqId": req, "ok": true}))
             }
+            "set_provider_instance" => {
+                if machine.auth_start_state.is_some()
+                    && let (Some(id), Some(driver)) =
+                        (frame["instanceId"].as_str(), frame["driver"].as_str())
+                    && !machine
+                        .providers
+                        .iter()
+                        .any(|p| p["instanceId"].as_str() == Some(id))
+                {
+                    machine
+                        .providers
+                        .push(account(id, driver, frame["displayName"].as_str()));
+                }
+                Some(json!({"type": "command_result", "reqId": req, "ok": true}))
+            }
             "provider_auth_start" => {
                 if let Some(state) = machine.auth_start_state.clone() {
                     if let Some(id) = frame["instanceId"].as_str()
@@ -1099,4 +1114,163 @@ async fn login_resume_attaches_to_existing_flow_without_restarting_and_completes
     assert_eq!(parsed["flowId"], "flow-resume-99", "{parsed}");
     assert_eq!(parsed["account"]["instanceId"], "codex-2", "{parsed}");
     assert!(!out.stdout.contains("typed-resume-secret"));
+}
+
+#[tokio::test]
+async fn login_resume_on_remote_host_forwards_machine_and_add_login_in_thread_preserves_flow() {
+    let mut studio = Machine::default();
+    studio.providers[1]["authFlow"] = json!({
+        "instanceId": "codex-2",
+        "phase": "waiting",
+        "flowId": "flow-remote-7",
+        "authorizationUrl": "https://auth.openai.com/oauth/authorize?state=rem-secret",
+        "expiresAt": null,
+        "message": null,
+        "interaction": {
+            "type": "credentials",
+            "id": "cred-remote",
+            "fields": [{"name": "apiKey", "label": "API key", "secret": true}],
+        },
+    });
+    let local_add = Machine {
+        auth_start_state: Some(json!({
+            "instanceId": "codex-3",
+            "phase": "waiting",
+            "flowId": "flow-add-thread-1",
+            "authorizationUrl": "https://auth.openai.com/oauth/authorize?state=add-secret",
+            "expiresAt": null,
+            "message": null,
+            "interaction": {
+                "type": "credentials",
+                "id": "cred-add",
+                "fields": [{"name": "apiKey", "label": "API key", "secret": true}],
+            },
+        })),
+        ..Machine::default()
+    };
+    let host = fake_host(
+        new_host_flags(),
+        &[(HERE, "Laptop"), (STUDIO, "Mac Studio")],
+        [("", local_add), (STUDIO, studio)],
+    )
+    .await;
+
+    // 1. Remote `--resume` forwards `machine` and completes without starting a new flow.
+    let remote_cmd = args::ProviderCommand::Login {
+        account: None,
+        resume: Some("flow-remote-7".into()),
+        handoff: None,
+        host: Some("Mac Studio".into()),
+    };
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let remote_outcome =
+        super::provider_cmd::execute_with_console(&host.script.data_dir, &remote_cmd, &|| {
+            super::console::Console::for_test(
+                true,
+                false,
+                Some(said.clone()),
+                Some(vec!["remote-secret-val".into()]),
+            )
+        })
+        .await;
+    assert!(host.sent("provider_auth_start").is_empty());
+    let responds = host.sent("provider_auth_respond");
+    assert_eq!(responds.len(), 1, "{responds:?}");
+    assert_eq!(responds[0]["machine"]["nodeId"], STUDIO);
+    assert_eq!(responds[0]["flowId"], "flow-remote-7");
+    let cli_cmd = args::CliCommand::Provider(remote_cmd);
+    let out = crate::cli::output::format_outcome(&remote_outcome, Some(&cli_cmd), true);
+    assert_eq!(out.exit_code, crate::cli::EXIT_OK, "{}", out.stdout);
+    let parsed: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(parsed["machine"]["nodeId"], STUDIO, "{parsed}");
+    assert_eq!(parsed["resumed"], true, "{parsed}");
+    assert_eq!(parsed["flowId"], "flow-remote-7", "{parsed}");
+
+    // 2. Remote `--resume` inside an agent thread shell emits `--host <nodeId>` in `resumeCommand`.
+    host.script.seen.lock().unwrap().clear();
+    host.script
+        .machines
+        .lock()
+        .unwrap()
+        .get_mut(STUDIO)
+        .unwrap()
+        .providers[1]["authFlow"] = json!({
+        "instanceId": "codex-2",
+        "phase": "waiting",
+        "flowId": "flow-remote-8",
+        "authorizationUrl": "https://auth.openai.com/oauth/authorize?state=rem-secret-8",
+        "expiresAt": null,
+        "message": null,
+        "interaction": {
+            "type": "credentials",
+            "id": "cred-remote-8",
+            "fields": [{"name": "apiKey", "label": "API key", "secret": true}],
+        },
+    });
+    let remote_thread_cmd = args::ProviderCommand::Login {
+        account: Some("codex-2".into()),
+        resume: Some("flow-remote-8".into()),
+        handoff: None,
+        host: Some("Mac Studio".into()),
+    };
+    let remote_handoff = super::provider_cmd::execute_with_console(
+        &host.script.data_dir,
+        &remote_thread_cmd,
+        &|| super::console::Console::for_test(false, true, Some(said.clone()), None),
+    )
+    .await;
+    assert!(host.sent("provider_auth_cancel").is_empty());
+    let cli_cmd = args::CliCommand::Provider(remote_thread_cmd);
+    let handoff_out = crate::cli::output::format_outcome(&remote_handoff, Some(&cli_cmd), true);
+    assert_eq!(handoff_out.exit_code, crate::cli::EXIT_NEEDS_APPROVAL);
+    let handoff_json: Value = serde_json::from_str(&handoff_out.stdout).unwrap();
+    assert_eq!(handoff_json["needs_person"], true, "{handoff_json}");
+    assert_eq!(handoff_json["flowId"], "flow-remote-8", "{handoff_json}");
+    assert_eq!(
+        handoff_json["origin"], "https://auth.openai.com",
+        "{handoff_json}"
+    );
+    assert_eq!(
+        handoff_json["resumeCommand"],
+        format!("goat2 provider login codex-2 --resume flow-remote-8 --host {STUDIO}"),
+        "{handoff_json}"
+    );
+    assert!(!handoff_out.stdout.contains("rem-secret-8"));
+
+    // 3. `provider add codex --login` inside an agent thread shell adds the account and hands off non-destructively.
+    host.script.seen.lock().unwrap().clear();
+    let add_cmd = args::ProviderCommand::Add {
+        driver: "codex".into(),
+        alias: Some("Added".into()),
+        login: true,
+        host: None,
+    };
+    let add_handoff =
+        super::provider_cmd::execute_with_console(&host.script.data_dir, &add_cmd, &|| {
+            super::console::Console::for_test(false, true, Some(said.clone()), None)
+        })
+        .await;
+    assert!(host.sent("provider_auth_cancel").is_empty());
+    let add_cli_cmd = args::CliCommand::Provider(add_cmd);
+    let add_json_out = crate::cli::output::format_outcome(&add_handoff, Some(&add_cli_cmd), true);
+    assert_eq!(add_json_out.exit_code, crate::cli::EXIT_NEEDS_APPROVAL);
+    let add_json: Value = serde_json::from_str(&add_json_out.stdout).unwrap();
+    assert_eq!(add_json["added"], true, "{add_json}");
+    assert_eq!(add_json["signedIn"], false, "{add_json}");
+    assert_eq!(add_json["needs_person"], true, "{add_json}");
+    assert_eq!(add_json["flowId"], "flow-add-thread-1", "{add_json}");
+    assert_eq!(add_json["origin"], "https://auth.openai.com", "{add_json}");
+    assert!(!add_json_out.stdout.contains("add-secret"));
+    let add_human_out = crate::cli::output::format_outcome(&add_handoff, Some(&add_cli_cmd), false);
+    assert_eq!(add_human_out.exit_code, crate::cli::EXIT_NEEDS_APPROVAL);
+    assert!(
+        add_human_out.stdout.contains("Added"),
+        "{}",
+        add_human_out.stdout
+    );
+    assert!(
+        add_human_out.stdout.contains("flow-add-thread-1"),
+        "{}",
+        add_human_out.stdout
+    );
 }
