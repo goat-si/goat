@@ -488,7 +488,13 @@ pub(crate) fn turn_failure(
     let size_error = payload["error"]["status"] == 413
         || payload["error"]["code"] == 413
         || crate::inline_image::too_large(detail);
-    let classified = if size_error {
+    let refused = super::failure::is_policy_refusal(&payload["error"])
+        || payload["reason"]
+            .as_str()
+            .is_some_and(goat2_engine_api::is_policy_refusal);
+    let refusal =
+        goat2_engine_api::policy_refusal_failure(goat2_engine_api::policy_refusal_message("Muse"));
+    let classified = if size_error || refused {
         None
     } else {
         super::failure::turn_category(&payload["error"], detail)
@@ -497,12 +503,21 @@ pub(crate) fn turn_failure(
     let size_message = crate::inline_image::SizeError::Payload.to_string();
     let message = if size_error {
         &size_message
+    } else if refused {
+        &refusal.message
     } else {
         classified
             .as_ref()
             .map_or("Muse turn failed", |f| f.message.as_str())
     };
     let kind = classified.as_ref().map_or("provider_error", |f| f.kind);
+    let (code, retryable) = if size_error {
+        (Some("payload_too_large"), Some(false))
+    } else if refused {
+        (refusal.code.as_deref(), refusal.retryable)
+    } else {
+        (None, None)
+    };
     let failure = item(
         turn_id,
         &format!("{turn_id}:failure"),
@@ -511,7 +526,7 @@ pub(crate) fn turn_failure(
         "failed",
         Value::Null,
         "error",
-        json!({"failure":{"class":kind,"message":message,"code":size_error.then_some("payload_too_large"),"retryable":size_error.then_some(false)}}),
+        json!({"failure":{"class":kind,"message":message,"code":code,"retryable":retryable}}),
     );
     let auth = classified.as_ref().filter(|f| f.auth).map(|_| json!({"type":"auth_required","turnId":turn_id,"url":null,"message":"Muse requires sign-in"}));
     (
@@ -524,6 +539,27 @@ pub(crate) fn turn_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_policy_stop_is_the_shared_failure() {
+        for payload in [
+            json!({"terminal":"failed","reason":"refusal"}),
+            json!({"terminal":"failed","error":{"code":"content_filter","message":"login SECRET"}}),
+            json!({"terminal":"failed","error":{"kind":"safety"}}),
+        ] {
+            let (outcome, row, auth) = turn_failure(&payload, "t", false, "now");
+            let message = goat2_engine_api::policy_refusal_message("Muse");
+            assert_eq!(outcome, json!({"type":"failed","reason":message}));
+            let row = row.expect("an error row");
+            assert_eq!(row["failure"]["code"], goat2_engine_api::POLICY_REFUSAL);
+            assert_eq!(row["failure"]["retryable"], false);
+            assert!(auth.is_none());
+        }
+        let other = json!({"terminal":"failed","error":{"message":"the refusal of a tool"}});
+        let (_, row, _) = turn_failure(&other, "t", false, "now");
+        assert!(row.expect("an error row")["failure"]["code"].is_null());
+    }
+
     /// Their output must never be stored, and the store knows them by the tool's name only.
     #[test]
     fn google_workspace_tools_stay_tool_rows_whatever_their_name_contains() {

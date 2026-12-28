@@ -598,6 +598,7 @@ impl Inner {
                     .and_then(usage::parse_cache_miss_telemetry)
                     .map(|t| t.reason_type);
                 turn.stream_message = message_id.clone();
+                turn.refused = false;
                 // v1: message_start begins a new measurement.
                 turn.last_usage = None;
                 let usage = message_body
@@ -612,6 +613,7 @@ impl Inner {
                 self.emit_usage(state, UsageSample::Message(usage), None);
             }
             Some("message_delta") => {
+                turn.note_stop_reason(event.pointer("/delta/stop_reason"));
                 let Some(delta) = event.get("usage").filter(|u| !u.is_null()) else {
                     return;
                 };
@@ -639,15 +641,23 @@ impl Inner {
                 ) else {
                     return;
                 };
+                turn.thinking.guard.output_text(text);
                 self.emit_delta(turn, &message_id, index, kind, text);
             }
             // A thinking block can start with text already (v1 :6799-6808).
             Some("content_block_start") => {
                 let block = event.get("content_block");
-                if block.and_then(|b| b.get("type")).and_then(Value::as_str) != Some("thinking") {
+                let kind = block.and_then(|b| b.get("type")).and_then(Value::as_str);
+                let index = event.get("index").and_then(Value::as_u64);
+                turn.thinking.block_started(index, kind.unwrap_or_default());
+                if kind != Some("thinking") {
                     return;
                 }
                 self.on_thinking(turn, event, block);
+            }
+            Some("content_block_stop") => {
+                let index = event.get("index").and_then(Value::as_u64);
+                turn.thinking.block_stopped(index);
             }
             _ => {}
         }
@@ -672,6 +682,7 @@ impl Inner {
             }
         }
         text.push_str(part.get("thinking").and_then(Value::as_str).unwrap_or(""));
+        turn.thinking.guard.thinking_text(&text);
         self.emit_delta(
             turn,
             &message_id,

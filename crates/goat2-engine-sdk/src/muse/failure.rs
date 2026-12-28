@@ -249,6 +249,13 @@ pub(crate) fn failure_category(
         None
     }
 }
+/// Whether Muse's error object names a stop by the provider's content policy.
+pub(crate) fn is_policy_refusal(error: &serde_json::Value) -> bool {
+    ["code", "kind"]
+        .into_iter()
+        .filter_map(|key| error.get(key)?.as_str())
+        .any(goat2_engine_api::is_policy_refusal)
+}
 /// Fixed safe sentences from `failures.ts:62-68`.
 pub(crate) fn safe_failure(engine: &str, category: FailureCategory) -> SafeFailure {
     let (message, kind, auth) = match category {

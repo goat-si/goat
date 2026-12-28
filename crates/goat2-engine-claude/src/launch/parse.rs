@@ -182,48 +182,55 @@ pub(super) fn proxy_bypass(url: &str, instance_env: &[(String, String)]) -> Vec<
     out
 }
 
-/// The effective `ENABLE_TOOL_SEARCH` (v1 resolveToolSearchOverride, ClaudeAdapterV2.ts:2352-2362):
-/// the launch arguments' settings env, then local, project and user settings files (the Claude
-/// home's `settings.json`), then the process environment.
-pub(super) fn resolve_tool_search(
-    launch_settings: &Map<String, Value>,
-    cwd: &str,
-    options: &LaunchOptions,
-) -> Option<String> {
-    let from = |settings: &Value| {
-        settings
-            .get("env")
-            .and_then(|env| env.get("ENABLE_TOOL_SEARCH"))
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-    };
-    if let Some(value) = from(&Value::Object(launch_settings.clone())) {
-        return Some(value);
-    }
-    let launch_env = |name: &str| {
-        options
-            .env
-            .iter()
-            .rev()
-            .find(|(k, _)| goat2_engine_api::process::env_name_matches(k, name))
-            .map(|(_, v)| v.clone())
-    };
-    let cwd_path = (!cwd.is_empty()).then_some(Path::new(cwd));
-    let config_dir = resolve_claude_config_dir(&options.env, cwd_path);
-    if let Some(config_dir) = config_dir {
-        for file in crate::usage::settings_files(cwd, &config_dir) {
-            let value = crate::project_mcp::read_regular_file_capped(
-                &file,
-                crate::project_mcp::MAX_APPROVAL_FILE_BYTES,
-            )
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-            .and_then(|settings| from(&settings));
-            if value.is_some() {
-                return value;
-            }
+/// The environment variables Claude Code ends up with (v1 resolveToolSearchOverride,
+/// ClaudeAdapterV2.ts:2352-2362): the launch arguments' settings env, then local, project and user
+/// settings files (the Claude home's `settings.json`), then the instance and process environment.
+pub(super) struct ConfiguredEnv<'a> {
+    settings: Vec<Value>,
+    instance: &'a [(String, String)],
+}
+
+impl<'a> ConfiguredEnv<'a> {
+    pub(super) fn read(
+        launch_settings: &Map<String, Value>,
+        cwd: &str,
+        options: &'a LaunchOptions,
+    ) -> Self {
+        let mut settings = vec![Value::Object(launch_settings.clone())];
+        let cwd_path = (!cwd.is_empty()).then_some(Path::new(cwd));
+        if let Some(config_dir) = resolve_claude_config_dir(&options.env, cwd_path) {
+            let files = crate::usage::settings_files(cwd, &config_dir).into_iter();
+            settings.extend(files.filter_map(|file| {
+                crate::project_mcp::read_regular_file_capped(
+                    &file,
+                    crate::project_mcp::MAX_APPROVAL_FILE_BYTES,
+                )
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            }));
+        }
+        Self {
+            settings,
+            instance: &options.env,
         }
     }
-    launch_env("ENABLE_TOOL_SEARCH").or_else(|| std::env::var("ENABLE_TOOL_SEARCH").ok())
+
+    pub(super) fn get(&self, name: &str) -> Option<String> {
+        let from_settings = self.settings.iter().find_map(|settings| {
+            match settings.get("env").and_then(|env| env.get(name))? {
+                Value::String(text) => Some(text.clone()),
+                Value::Number(number) => Some(number.to_string()),
+                _ => None,
+            }
+        });
+        from_settings
+            .or_else(|| {
+                let set = self.instance.iter().rev();
+                set.clone()
+                    .find(|(k, _)| goat2_engine_api::process::env_name_matches(k, name))
+                    .map(|(_, v)| v.clone())
+            })
+            .or_else(|| std::env::var(name).ok())
+    }
 }
 
 /// v1 `claudeToolSearchOverride` (ClaudeAdapterV2.ts:560-574): `auto` or `auto:N` with N in

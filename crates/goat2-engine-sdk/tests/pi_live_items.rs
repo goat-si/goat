@@ -372,3 +372,47 @@ async fn a_read_picture_names_its_file() {
     assert_eq!(named[3..], [None, None, None]);
     handle.session.shutdown().await;
 }
+
+fn empty_thinking(blocks: u32) -> Vec<Value> {
+    let update = |kind: &str| json!({"type":"message_update","assistantMessageEvent":{"type":kind,"contentIndex":0,"delta":""}});
+    let mut records = Vec::new();
+    for _ in 0..blocks {
+        records.push(json!({"type":"message_start","message":{"role":"assistant"}}));
+        records.extend(["thinking_start", "thinking_delta", "thinking_end"].map(update));
+    }
+    records
+}
+
+/// The host goes on until it is told to stop; one that ignores that is ended.
+#[tokio::test]
+async fn a_loop_of_empty_thinking_is_stopped() {
+    let failure = goat2_engine_api::empty_thinking_failure("Pi");
+    for obeys in [true, false] {
+        let mut host = Host::new().plays("turn", &empty_thinking(100));
+        if obeys {
+            let aborted =
+                json!({"type":"message_end","message":{"role":"assistant","stopReason":"aborted"}});
+            host = host.plays("aborted", &[aborted, settled()]);
+        }
+        let spec = host.spec(FULL, &[], &[]);
+        let mut handle = host.factory_for(PiProfile::Pi).start(spec).await.unwrap();
+        turn(&handle, FULL).await;
+        let events = until(&mut handle, finished).await;
+        let failed = events.iter().any(|event| {
+            matches!(event, EngineEvent::TurnFinished {
+                outcome: goat2_engine_api::TurnOutcome::Failed { reason }, ..
+            } if *reason == failure.message)
+        });
+        assert!(failed, "{obeys} {events:?}");
+        let rows = completed(&events);
+        let shown = |item: &&&TurnItem| matches!(&item.body, TurnItemBody::Error { failure: shown, .. } if *shown == failure);
+        assert_eq!(rows.iter().filter(shown).count(), 1, "{obeys}");
+        if !obeys {
+            until(&mut handle, |event| {
+                matches!(event, EngineEvent::Exited { .. })
+            })
+            .await;
+        }
+        handle.session.shutdown().await;
+    }
+}

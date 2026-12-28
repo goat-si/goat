@@ -22,6 +22,7 @@ impl Inner {
             }
         }
         turn.empty.observe(&body, turn.prompt_started);
+        turn.note_stop_reason(body.get("stop_reason"));
         self.record_cache_miss(state, &body);
         self.track_snapshot_usage(state, &body);
         let Some(turn_id) = state.turn.as_ref().map(|t| t.id.clone()) else {
@@ -789,7 +790,24 @@ impl Inner {
         let usage_limit_reset_at = turn.usage_limit_reset_at.clone();
         let usage_limit_emitted = turn.usage_limit_emitted;
         let saw_text = turn.saw_text;
+        let stopped = turn.thinking.stopped.clone();
+        let refused = turn.refused || names_policy_refusal(message.get("stop_reason"));
         let mut outcome = result_outcome(message, interrupted, usage_limit, billing_failure);
+        // A failure of the account explains the turn better than the stop reason that came with it.
+        let refused = refused
+            && stopped.is_none()
+            && !(auth_failure || api_key_refused || account_switch_refusal)
+            && !(billing_failure || usage_limit)
+            && !matches!(outcome, TurnOutcome::Interrupted);
+        if refused {
+            outcome = TurnOutcome::Failed {
+                reason: goat2_engine_api::policy_refusal_message("Claude"),
+            };
+        } else if let Some(reason) = stopped
+            && !matches!(outcome, TurnOutcome::Interrupted)
+        {
+            outcome = TurnOutcome::Failed { reason };
+        }
         if account_switch_refusal && !matches!(outcome, TurnOutcome::Interrupted) {
             // The login Claude has now belongs to another account than this session's. Asking for
             // sign-in lets the host open a sign-in request and re-probe the provider, so signing
@@ -803,7 +821,7 @@ impl Inner {
             });
             outcome = TurnOutcome::Failed { reason: text };
         }
-        if !account_switch_refusal && matches!(outcome, TurnOutcome::Failed { .. }) {
+        if !account_switch_refusal && !refused && matches!(outcome, TurnOutcome::Failed { .. }) {
             let mut signal = results::account_signal(
                 message,
                 auth_failure || api_key_refused,
@@ -894,6 +912,10 @@ impl Inner {
             }
         } else {
             self.flush_text(state, AssistantMessagePhase::Commentary);
+        }
+        if refused && let TurnOutcome::Failed { reason } = &outcome {
+            let failure = goat2_engine_api::policy_refusal_failure(reason.clone());
+            self.note_failure(state, &turn_id, "policy-refusal", failure);
         }
         // A background agent still waits for the answer to its own request.
         let ended: Vec<String> = state

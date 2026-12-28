@@ -380,7 +380,12 @@ async fn run_session(
                     && let Some(msg) = record.get("message")
                     && msg.get("role").and_then(Value::as_str) == Some("assistant")
                 {
-                    if msg.get("stopReason").and_then(Value::as_str) == Some("error") {
+                    if super::failure::is_policy_refusal(msg) {
+                        turn_error = Some(EngineError::Refused {
+                            reason: goat2_engine_api::RefusalReason::Policy,
+                            message: goat2_engine_api::policy_refusal_message(name),
+                        });
+                    } else if msg.get("stopReason").and_then(Value::as_str) == Some("error") {
                         let error = turn_error_detail(
                             msg.get("errorMessage").and_then(Value::as_str),
                             name,

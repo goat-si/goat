@@ -297,6 +297,11 @@ impl AcpSession {
                 prompt_seq: state.prompt_counter,
                 interrupted: false,
                 settled_tx,
+                resend: Some(shared_resend::Resend {
+                    blocks: blocks.clone(),
+                    gate: gate.clone(),
+                    replay_id: replay_id.clone(),
+                }),
                 work_accepted: false,
                 prompt_settled: None,
                 finalize_generation: 0,
@@ -352,9 +357,12 @@ impl AcpSession {
                 turn_id.clone(),
                 prompt_seq,
                 blocks,
-                gate,
-                settings.run_id.clone(),
-                replay_id,
+                PromptDelivery {
+                    gate,
+                    run_id: settings.run_id.clone(),
+                    replay_id,
+                    again: false,
+                },
             )
             .await
         {

@@ -199,7 +199,9 @@ pub fn build_launch(
     // v1 resolveToolSearchOverride (ClaudeAdapterV2.ts:2352-2362, 560-574): Claude Code's `auto`
     // tool search sends every MCP schema in full while they fit under a share of the context
     // window, which GOAT's tools do on 1M models, so an `auto` setting becomes `true`.
-    if tool_search_override(resolve_tool_search(&settings, request.cwd, options).as_deref()) {
+    let configured = ConfiguredEnv::read(&settings, request.cwd, options);
+    let one_hour_cache = prompt_cache::wants_one_hour(model.effort.as_deref(), &configured);
+    if tool_search_override(configured.get("ENABLE_TOOL_SEARCH").as_deref()) {
         let mut env_obj = match settings.remove("env") {
             Some(Value::Object(map)) => map,
             _ => Map::new(),
@@ -325,6 +327,9 @@ pub fn build_launch(
         })
     {
         env.push(("MCP_CONNECTION_NONBLOCKING".into(), "true".into()));
+    }
+    if one_hour_cache {
+        env.push((prompt_cache::ENABLE_1H.into(), "1".into()));
     }
     env.extend(options.cli_overrides());
     if let SubagentPolicy::Cap(limit) = request.subagents {

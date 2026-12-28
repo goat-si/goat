@@ -22,7 +22,7 @@ use std::time::Duration;
 /// HOST_STUBBORN ignores SIGTERM and the end of its input, with a child that does too. HOST_NO_SCOPE
 /// refuses a scoped thinking level as an unknown parameter, HOST_NO_LEVEL refuses every level.
 /// The file limits is the answer to get_subscription_limits, cancel the one to an extension request, which
-/// is refused without it, and cancelled is written after that. The file state holds more get_state fields. While the file mute exists get_state gets no answer.
+/// is refused without it, and cancelled is written after that. The file aborted is written after an abort. The file state holds more get_state fields. While the file mute exists get_state gets no answer.
 pub const HOST: &str = r#"#!/bin/sh
 if [ "$1" = --version ]; then echo 5.1.0; exit 0; fi
 if [ -n "$HOST_STUBBORN" ]; then trap '' TERM; sleep 600 & fi
@@ -61,6 +61,7 @@ while IFS= read -r line; do
         *'"message":"/'*) ok '{"disposition":"handled"}' ;;
         *'"message":"steer'*) ok '{"disposition":"queued"}' ;;
         *'"type":"prompt"'*) ok '{"disposition":"started"}'; echo '{"type":"agent_start"}'; play turn ;;
+        *'"type":"abort"'*) ok '{}'; play aborted ;;
         *'"type":"extension_ui_response"'*) n=$((n + 1)); play "reply$n" ;;
         *) ok '{}' ;;
     esac

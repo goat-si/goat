@@ -904,11 +904,15 @@ impl Shared {
                             TurnItemStatus::Failed,
                         )
                     } else if let Some(message) = unfinished_stop_message(stop) {
-                        turn.projector.notice(message.to_owned(), true, &mut out);
+                        let message = message.to_owned();
+                        if goat2_engine_api::is_policy_refusal(stop) {
+                            let failure = goat2_engine_api::policy_refusal_failure(message.clone());
+                            turn.projector.failure(failure, &mut out);
+                        } else {
+                            turn.projector.notice(message.clone(), true, &mut out);
+                        }
                         (
-                            TurnOutcome::Failed {
-                                reason: message.to_owned(),
-                            },
+                            TurnOutcome::Failed { reason: message },
                             TurnItemStatus::Failed,
                         )
                     } else {

@@ -30,6 +30,7 @@ use crate::process::Launch;
 
 mod build;
 pub(crate) mod parse;
+mod prompt_cache;
 mod task_list;
 mod thinking;
 mod tool_env;
