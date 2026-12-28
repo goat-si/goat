@@ -11,10 +11,12 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use crate::catalog::{AsideCatalog, MODE_FULL_ACCESS, MODE_GUARD, SessionSelection, TransportMode};
 use crate::cli;
 use crate::config::{AsideAcpConfig, load_user_models_file};
-use crate::errors::{AsideError, ERR_INVALID_PARAMS};
+use crate::errors::{AsideDiagnostic, AsideError, ERR_INVALID_PARAMS};
+use crate::local_models::load_local_models;
 use crate::remote::RemoteControlClient;
 use crate::state::{ActiveSessionJournalEntry, StateStore, StoredSessionRecord};
 use crate::turn::handle_session_prompt;
+use crate::usage::AsideUsageSummary;
 
 const AGENT_NAME: &str = "aside-acp";
 const AGENT_TITLE: &str = "Aside";
@@ -108,8 +110,16 @@ impl ServerContext {
         &self,
         force_refresh: bool,
     ) -> (Option<String>, AsideCatalog) {
-        if !force_refresh && let Some(cached) = self.catalog.lock().await.clone() {
-            return cached;
+        let cached = self.catalog.lock().await.clone();
+        if !force_refresh && let Some((host_id, mut catalog)) = cached {
+            // The model files are cheap to read again, unlike the usage call that verified the account.
+            if catalog.transport_mode == TransportMode::CliFallback {
+                let remote_error = catalog.remote_error.take();
+                catalog = self.local_catalog(catalog.usage, catalog.diagnostic);
+                catalog.remote_error = remote_error;
+                *self.catalog.lock().await = Some((host_id.clone(), catalog.clone()));
+            }
+            return (host_id, catalog);
         }
         let resolved = if let Some(remote) = &self.remote {
             match remote.probe_catalog().await {
@@ -129,12 +139,21 @@ impl ServerContext {
 
     /// The catalog of the CLI transport, with the reason when the CLI gave no usage.
     async fn cli_catalog(&self) -> AsideCatalog {
-        let user_file = load_user_models_file(&self.config.models_config_path);
         let (usage, diagnostic) = match cli::probe_usage(&self.config).await {
             Ok(usage) => (Some(usage), None),
             Err(error) => (None, Some(error.diagnostic())),
         };
-        let mut catalog = AsideCatalog::fallback(usage, user_file.as_ref());
+        self.local_catalog(usage, diagnostic)
+    }
+
+    fn local_catalog(
+        &self,
+        usage: Option<AsideUsageSummary>,
+        diagnostic: Option<AsideDiagnostic>,
+    ) -> AsideCatalog {
+        let user_file = load_user_models_file(&self.config.models_config_path);
+        let local = load_local_models(&self.config);
+        let mut catalog = AsideCatalog::fallback(usage, user_file.as_ref(), local);
         catalog.diagnostic = diagnostic;
         catalog
     }
@@ -158,6 +177,7 @@ impl ServerContext {
             effort: sess.selection.effort.clone(),
             speed: sess.selection.speed.clone(),
             mode: sess.selection.mode.clone(),
+            committed_selection: sess.committed_selection.clone(),
             recent_summary: sess.recent_summary.clone(),
         };
         self.state
@@ -166,18 +186,25 @@ impl ServerContext {
     }
 
     /// Record a newly observed Aside session ID immediately in memory (if not deleted) and on disk.
+    /// `created_with` is the selection a new CLI session was started with: it stays bound to that session
+    /// even when its first turn fails.
     pub(crate) async fn record_observed_aside_session_id(
         &self,
         acp_session_id: &str,
         aside_session_id: &str,
+        created_with: Option<&SessionSelection>,
     ) -> Result<(), AsideError> {
         let updated = {
             let mut sessions = self.sessions.lock().await;
             let Some(sess) = sessions.get_mut(acp_session_id) else {
                 return Ok(());
             };
-            if sess.aside_session_id.as_deref() == Some(aside_session_id) {
+            let bound = created_with.is_none() || sess.committed_selection.as_ref() == created_with;
+            if bound && sess.aside_session_id.as_deref() == Some(aside_session_id) {
                 return Ok(());
+            }
+            if let Some(selection) = created_with {
+                sess.committed_selection = Some(selection.clone());
             }
             sess.aside_session_id = Some(aside_session_id.to_owned());
             sess.clone()
@@ -591,7 +618,11 @@ async fn handle_session_resume(ctx: &Arc<ServerContext>, id: Option<Value>, para
             }
             let mut sel = rec.selection();
             catalog.clamp_selection(&mut sel);
-            let committed = rec.aside_session_id.as_ref().map(|_| sel.clone());
+            // Records written before the field existed count as unchanged.
+            let committed = rec
+                .aside_session_id
+                .as_ref()
+                .map(|_| rec.committed_selection.clone().unwrap_or(sel.clone()));
             let cwd = cwd_override.clone().unwrap_or(rec.cwd);
             let mut working_dirs = rec.working_dirs;
             if !cwd.is_empty() && !working_dirs.iter().any(|d| d == &cwd) {

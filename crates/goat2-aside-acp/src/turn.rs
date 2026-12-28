@@ -290,7 +290,7 @@ async fn run_remote_turn(
             )
             .await?;
         snap.aside_session_id = Some(created.clone());
-        ctx.record_observed_aside_session_id(&snap.acp_session_id, &created)
+        ctx.record_observed_aside_session_id(&snap.acp_session_id, &created, None)
             .await?;
         created
     };
@@ -499,6 +499,8 @@ async fn run_cli_turn(
     let fwd_ctx = Arc::clone(ctx);
     let acp_sid = snap.acp_session_id.clone();
     let profile_owned = profile_key.to_owned();
+    let created_with = resume_id.is_none().then(|| snap.selection.clone());
+    let forward_created_with = created_with.clone();
     let forward_task = tokio::spawn(async move {
         let mut recorded_sid: Option<String> = None;
         while let Some(ev) = events_rx.recv().await {
@@ -516,7 +518,7 @@ async fn run_cli_turn(
                         started_at_ms: now_epoch_ms(),
                     });
                 let _ = fwd_ctx
-                    .record_observed_aside_session_id(&acp_sid, sid)
+                    .record_observed_aside_session_id(&acp_sid, sid, forward_created_with.as_ref())
                     .await;
             }
             if let Some(update) = cli_event_to_acp_update(&ev) {
@@ -550,7 +552,7 @@ async fn run_cli_turn(
     if let Some(sid) = final_sid {
         snap.aside_session_id = Some(sid.clone());
         let _ = ctx
-            .record_observed_aside_session_id(&snap.acp_session_id, &sid)
+            .record_observed_aside_session_id(&snap.acp_session_id, &sid, created_with.as_ref())
             .await;
         if result.as_ref().is_ok_and(|r| r.stop_confirmed) {
             let _ = ctx.state.clear_active_session(&sid);

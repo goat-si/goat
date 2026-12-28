@@ -234,6 +234,7 @@ speeds = ["standard", "fast", "ultrafast"]
         caller_agent: "other".to_owned(),
         state_dir: state_dir.clone(),
         models_config_path: models_path,
+        aside_home: None,
     };
 
     let mut client = TestClient::start(cfg);
@@ -699,6 +700,7 @@ async fn remote_control_dynamic_catalog_cwd_binding_suspension_and_mid_session_u
         caller_agent: "other".to_owned(),
         state_dir: dir.path().join("state"),
         models_config_path: dir.path().join("missing-models.toml"),
+        aside_home: None,
     };
 
     let mut client = TestClient::start(cfg);
@@ -824,6 +826,7 @@ async fn remote_control_payment_required_falls_back_gracefully_to_cli() {
         caller_agent: "other".to_owned(),
         state_dir: dir.path().join("state"),
         models_config_path: dir.path().join("missing-models.toml"),
+        aside_home: None,
     };
 
     let mut client = TestClient::start(cfg);
@@ -989,6 +992,7 @@ async fn remote_control_cancel_during_suspension_and_premature_close_error() {
         caller_agent: "other".to_owned(),
         state_dir: dir.path().join("state"),
         models_config_path: dir.path().join("missing-models.toml"),
+        aside_home: None,
     };
 
     let mut client = TestClient::start(cfg);

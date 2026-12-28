@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 
 use crate::config::UserModelsFile;
 use crate::errors::AsideDiagnostic;
+use crate::local_models::{LocalAsideModels, PreferredModel};
 use crate::usage::AsideUsageSummary;
 
 pub const DEFAULT_MODEL_ID: &str = "default";
@@ -83,6 +84,8 @@ pub struct AsideCatalog {
     pub remote_error: Option<String>,
     /// Why the Aside CLI did not answer (closed browser, signed out, ...).
     pub diagnostic: Option<AsideDiagnostic>,
+    /// The model a new session starts with; the first one when unset or not in the catalog.
+    pub preferred: Option<PreferredModel>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -102,7 +105,7 @@ impl TransportMode {
 }
 
 /// Active per-session configuration options.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionSelection {
     pub model: String,
     pub effort: String,
@@ -123,8 +126,13 @@ impl Default for SessionSelection {
 
 impl AsideCatalog {
     /// Build a fallback catalog from built-in managed Aside models, live `aside usage --json`,
-    /// and optional user-configured `~/.config/aside-acp/models.toml`.
-    pub fn fallback(usage: Option<AsideUsageSummary>, user_file: Option<&UserModelsFile>) -> Self {
+    /// optional user-configured `~/.config/aside-acp/models.toml` (which wins), and the models connected
+    /// in Aside on this machine.
+    pub fn fallback(
+        usage: Option<AsideUsageSummary>,
+        user_file: Option<&UserModelsFile>,
+        local: LocalAsideModels,
+    ) -> Self {
         let mut sources = Vec::new();
         let mut models = Vec::new();
         let mut seen_sources = HashSet::new();
@@ -186,7 +194,29 @@ impl AsideCatalog {
             }
         }
 
+        let first_user_model = models.first().map(|m: &AsideModelEntry| m.id.clone());
         let aside_label = aside_source_label(usage.as_ref());
+        for mut model in local.models {
+            if !seen_models.insert(model.id.clone()) {
+                continue;
+            }
+            if model.provider == "aside" {
+                model.source_label = aside_label.clone();
+            } else if let Some(source) = sources.iter().find(|s| s.id == model.provider) {
+                model.source_label = source.label.clone();
+            } else {
+                seen_sources.insert(model.provider.clone());
+                sources.push(AsideProviderSource {
+                    id: model.provider.clone(),
+                    label: model.source_label.clone(),
+                    status: None,
+                    remaining_percent: None,
+                    available: true,
+                });
+            }
+            models.push(model);
+        }
+
         let aside_remaining = usage.as_ref().and_then(|u| u.remaining_percent);
         let aside_status = usage.as_ref().and_then(AsideUsageSummary::status_label);
         let is_free = usage
@@ -210,6 +240,14 @@ impl AsideCatalog {
             vec![SPEED_STANDARD.to_owned(), SPEED_FAST.to_owned()]
         };
 
+        let removed = |id: &str| {
+            local
+                .removed
+                .iter()
+                .any(|r| r == id || id.strip_prefix("aside/") == Some(r))
+        };
+        let keep_all =
+            models.is_empty() && removed(ASIDE_NORMAL_MODEL_ID) && removed(ASIDE_INSTANT_MODEL_ID);
         for builtin in [
             AsideModelEntry {
                 id: ASIDE_NORMAL_MODEL_ID.to_owned(),
@@ -240,11 +278,18 @@ impl AsideCatalog {
                 supports_ultrabrowse: false,
             },
         ] {
-            if seen_models.insert(builtin.id.clone()) {
+            if (keep_all || !removed(&builtin.id)) && seen_models.insert(builtin.id.clone()) {
                 models.push(builtin);
             }
         }
 
+        let preferred = local
+            .default_model
+            .filter(|default| models.iter().any(|m| m.id == default.id))
+            .unwrap_or_else(|| PreferredModel {
+                id: first_user_model.unwrap_or_else(|| ASIDE_NORMAL_MODEL_ID.to_owned()),
+                ..PreferredModel::default()
+            });
         let catalog_verified = usage.is_some();
         Self {
             sources,
@@ -254,6 +299,7 @@ impl AsideCatalog {
             catalog_verified,
             remote_error: None,
             diagnostic: None,
+            preferred: Some(preferred),
         }
     }
 
@@ -280,17 +326,11 @@ impl AsideCatalog {
             else {
                 continue;
             };
-            let full_id = if model_id.contains('/') {
-                let Some((p, m)) = split_provider_model(model_id) else {
-                    continue;
-                };
-                format!("{p}/{m}")
-            } else {
-                format!("{provider}/{model_id}")
-            };
-            if split_provider_model(&full_id).is_none() || !seen_ids.insert(full_id.clone()) {
+            let Some(full_id) =
+                wire_model_id(provider, model_id).filter(|id| seen_ids.insert(id.clone()))
+            else {
                 continue;
-            }
+            };
             let source_label = human_provider_label(provider, usage.as_ref());
             let name = raw
                 .get("name")
@@ -385,7 +425,7 @@ impl AsideCatalog {
         }
 
         if models.is_empty() {
-            let mut fallback = Self::fallback(usage, None);
+            let mut fallback = Self::fallback(usage, None, LocalAsideModels::default());
             fallback.transport_mode = TransportMode::RemoteControl;
             fallback.catalog_verified = false;
             fallback.remote_error =
@@ -401,6 +441,7 @@ impl AsideCatalog {
             catalog_verified: true,
             remote_error: None,
             diagnostic: None,
+            preferred: None,
         }
     }
 
@@ -409,15 +450,24 @@ impl AsideCatalog {
     }
 
     pub fn default_selection(&self) -> SessionSelection {
-        let model = self
-            .models
-            .first()
-            .map(|m| m.id.clone())
-            .unwrap_or_else(|| DEFAULT_MODEL_ID.to_owned());
+        let preferred = self
+            .preferred
+            .clone()
+            .filter(|p| self.find_model(&p.id).is_some())
+            .or_else(|| {
+                self.models.first().map(|m| PreferredModel {
+                    id: m.id.clone(),
+                    ..PreferredModel::default()
+                })
+            })
+            .unwrap_or_else(|| PreferredModel {
+                id: DEFAULT_MODEL_ID.to_owned(),
+                ..PreferredModel::default()
+            });
         let mut sel = SessionSelection {
-            model,
-            effort: "high".to_owned(),
-            speed: SPEED_STANDARD.to_owned(),
+            model: preferred.id,
+            effort: preferred.effort.unwrap_or_else(|| "high".to_owned()),
+            speed: preferred.speed.unwrap_or_else(|| SPEED_STANDARD.to_owned()),
             mode: MODE_FULL_ACCESS.to_owned(),
         };
         self.clamp_selection(&mut sel);
@@ -610,6 +660,19 @@ impl AsideCatalog {
     }
 }
 
+/// "<provider>/<model>" for a model that may have slashes of its own, or name its provider already.
+pub(crate) fn wire_model_id(provider: &str, model_id: &str) -> Option<String> {
+    let model = model_id
+        .strip_prefix(provider)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .unwrap_or(model_id);
+    if model.trim_matches('/').trim().is_empty() {
+        return None;
+    }
+    let id = format!("{provider}/{model}");
+    split_provider_model(&id).is_some().then_some(id)
+}
+
 pub fn split_provider_model(model: &str) -> Option<(&str, &str)> {
     let (provider, rest) = model.split_once('/')?;
     if provider.trim().is_empty() || rest.trim().is_empty() {
@@ -726,7 +789,7 @@ pub fn human_provider_label(provider: &str, usage: Option<&AsideUsageSummary>) -
     }
 }
 
-fn short_model_label(provider: &str, model_id: &str, display_name: &str) -> String {
+pub(crate) fn short_model_label(provider: &str, model_id: &str, display_name: &str) -> String {
     if provider == "aside" {
         return format!("Aside {display_name}");
     }
@@ -846,6 +909,26 @@ mod tests {
     }
 
     #[test]
+    fn a_model_id_with_a_slash_keeps_its_provider() {
+        let ids = |provider: &str, id: &str| -> Vec<String> {
+            AsideCatalog::from_remote_models(&[json!({"id": id, "provider": provider})], None)
+                .models
+                .into_iter()
+                .map(|m| m.id)
+                .collect()
+        };
+        assert_eq!(
+            ids("opencodex", "anthropic/claude-opus-5-6"),
+            ["opencodex/anthropic/claude-opus-5-6"]
+        );
+        assert_eq!(
+            ids("opencodex", "opencodex/gpt-6.1-terra"),
+            ["opencodex/gpt-6.1-terra"]
+        );
+        assert_eq!(ids("aside", "aside/normal"), ["aside/normal"]);
+    }
+
+    #[test]
     fn clamps_unsupported_effort_and_speed() {
         assert_eq!(
             clamp_effort("xhigh", &["low".to_owned(), "medium".to_owned()]),
@@ -860,7 +943,7 @@ mod tests {
 
     #[test]
     fn fallback_marks_catalog_unverified_without_live_usage() {
-        let unverified = AsideCatalog::fallback(None, None);
+        let unverified = AsideCatalog::fallback(None, None, LocalAsideModels::default());
         assert!(!unverified.catalog_verified);
         let sel = unverified.default_selection();
         let opts = unverified.build_config_options(&sel);
@@ -875,6 +958,7 @@ mod tests {
                 ..AsideUsageSummary::default()
             }),
             None,
+            LocalAsideModels::default(),
         );
         assert!(verified.catalog_verified);
         let sel2 = verified.default_selection();
