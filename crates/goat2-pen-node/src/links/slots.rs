@@ -30,9 +30,10 @@ use tokio::task::AbortHandle;
 
 use super::LinkOptions;
 use super::plan::load_learned;
+use super::standby::StandbyGate;
 use crate::runtime::bus::StopSignal;
 use crate::runtime::ports::{LinkDriver, RelayPlan as BoardPlan};
-use crate::runtime::relays::{SOURCE_FALLBACK, SOURCE_LEARNED, Slot as BoardSlot};
+use crate::runtime::relays::{SOURCE_FALLBACK, SOURCE_LEARNED, Slot as BoardSlot, UPLINK_STANDBY};
 use crate::runtime::{Core, DAEMON_JSON};
 
 pub(super) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -62,6 +63,8 @@ pub(super) struct Slot {
     pub(super) url: String,
     /// "" for a configured relay, else learned or fallback (changes only under the slot state lock).
     source: Mutex<String>,
+    /// A standby relay held back for the primaries: [`super::standby`] opened it and closes it.
+    pub(super) standby: bool,
     pub(super) up: Arc<Uplink>,
     pub(super) cancel: Cancel,
     m: Mutex<SlotState>,
@@ -176,6 +179,9 @@ pub struct Links {
     /// Go's `relaysMu`: orders relay changes with the learners and renewals (taken before the lifecycle lock).
     pub(super) relays_mu: Mutex<()>,
     pub(super) renew: Mutex<RenewRun>,
+    /// When the standby uplinks open and close (taken after `st`).
+    pub(super) standby: Mutex<StandbyGate>,
+    pub(super) standby_changed: Notify,
     tasks: Mutex<Tracker>,
     idle: Notify,
     pub(super) wakes: watch::Sender<u64>,
@@ -205,6 +211,8 @@ impl Links {
             st: Mutex::new(State::default()),
             relays_mu: Mutex::new(()),
             renew: Mutex::new(RenewRun::default()),
+            standby: Mutex::new(StandbyGate::default()),
+            standby_changed: Notify::new(),
             tasks: Mutex::new(Tracker::default()),
             idle: Notify::new(),
             wakes: watch::channel(0).0,
@@ -361,11 +369,12 @@ impl Links {
         }
     }
 
-    /// The lane task: the wake and recovery loops until the stop, then every uplink task is cancelled and waited for.
+    /// The lane task: the wake, recovery and standby loops until the stop, then every uplink task is cancelled and waited for.
     pub(super) async fn serve(self: Arc<Self>, core: Arc<Core>, stop: StopSignal) {
         tokio::join!(
             super::wake::wake_loop(Arc::clone(&self), Arc::clone(&core), stop.clone()),
-            super::recovery::recovery_loop(Arc::clone(&self), Arc::clone(&core), stop),
+            super::recovery::recovery_loop(Arc::clone(&self), Arc::clone(&core), stop.clone()),
+            super::standby::standby_loop(Arc::clone(&self), Arc::clone(&core), stop),
         );
         {
             let mut st = self.lock();
@@ -399,14 +408,31 @@ impl Links {
         }
     }
 
-    /// Publishes the current list with every slot's state (the caller holds P2-A's link lifecycle lock): a new board
+    /// Publishes the current list with every slot's state, and the configured standby relays without one (the caller holds P2-A's link lifecycle lock): a new board
     /// generation for the slots. Nothing when the node no longer admits relay work or the board refuses (a terminal
     /// or fail-closed halt).
     pub(super) fn reopen_locked(&self, core: &Arc<Core>, st: &mut State) {
         if !admits(core) {
             return;
         }
-        let slots = st.slots.iter().map(|s| s.board()).collect();
+        let configured = core.config().relay_list();
+        let mut slots: Vec<BoardSlot> = st.slots.iter().map(|s| s.board()).collect();
+        for u in configured.iter().filter(|u| core.stands_by(u)) {
+            if !slots.iter().any(|s| s.url == *u) {
+                slots.push(BoardSlot {
+                    url: u.clone(),
+                    uplink: UPLINK_STANDBY.into(),
+                    ..BoardSlot::default()
+                });
+            }
+        }
+        // `up` compares the listing with config.json's order
+        slots.sort_by_key(|s| {
+            configured
+                .iter()
+                .position(|u| *u == s.url)
+                .unwrap_or(usize::MAX)
+        });
         if let Some(g) = core.relays().open(slots) {
             st.generation = g;
             core.publish_relays();
@@ -485,6 +511,7 @@ impl Links {
             Slot {
                 url: url.to_owned(),
                 source: Mutex::new(source.to_owned()),
+                standby: core.stands_by(url),
                 up: Uplink::new_into(
                     url,
                     id,
@@ -553,6 +580,7 @@ impl Links {
             self.last_up_ms.store(core.now_ms(), Ordering::SeqCst);
         }
         core.set_uplink(&sl.url, st.generation, state);
+        self.observe_primaries(st);
     }
 
     /// `setUplinkState`.
@@ -750,26 +778,30 @@ impl LinkDriver for Links {
             &st.learned,
             self.opts.fallback_relays.as_deref(),
         );
-        for u in &plan.configured {
+        let now_on = |u: &&String| !core.stands_by(u);
+        for u in plan.configured.iter().filter(now_on) {
             self.add_slot_locked(core, &mut st, u, "");
         }
-        for u in &p.learned {
+        let own = st.slots.len();
+        for u in p.learned.iter().filter(now_on) {
             self.add_slot_locked(core, &mut st, u, SOURCE_LEARNED);
         }
         if st.fallback_on {
-            for u in &p.fallback {
+            for u in p.fallback.iter().filter(now_on) {
                 self.add_slot_locked(core, &mut st, u, SOURCE_FALLBACK);
             }
         }
-        if st.slots.len() != plan.configured.len() {
+        self.restart_standby_gate(core, &st);
+        if st.slots.len() != own || own != plan.configured.iter().filter(now_on).count() {
             self.reopen_locked(core, &mut st);
         }
     }
 
     /// `stopUplinks`: every slot and renewal ends and fallback turns off; the board's halt is already set.
-    fn stop(&self, _core: &Arc<Core>, _why: &str) {
+    fn stop(&self, core: &Arc<Core>, _why: &str) {
         let mut st = self.lock();
         self.retire_all_locked(&mut st);
+        self.restart_standby_gate(core, &st);
         st.fallback_on = false;
     }
 }

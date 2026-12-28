@@ -6,11 +6,23 @@
 
 use super::super::common::{Dialed, answer_error, dial_checked};
 use super::Io;
+use goat2_pen_node::standby::relay_roles;
 
 pub(super) fn run(io: &mut Io<'_>) -> i32 {
     let home = match (io.open)() {
         Ok(h) => h,
         Err(e) => return io.fail(e),
+    };
+    let roles = match relay_roles(&home) {
+        Ok(r) => r,
+        Err(e) => return io.fail(e),
+    };
+    let role = |u: &str| {
+        if roles.is_standby(u) {
+            "\trole standby"
+        } else {
+            ""
+        }
     };
     match dial_checked(&home) {
         Ok(Dialed::Rust(mut conn)) => {
@@ -37,10 +49,10 @@ pub(super) fn run(io: &mut Io<'_>) -> i32 {
                 match r["source"].as_str().filter(|s| !s.is_empty()) {
                     // Added by relay recovery, not in config.json: learned or fallback.
                     Some(src) => {
-                        let _ = writeln!(io.out, "{url}\tuplink {uplink}\t{src}");
+                        let _ = writeln!(io.out, "{url}\tuplink {uplink}\t{src}{}", role(url));
                     }
                     None => {
-                        let _ = writeln!(io.out, "{url}\tuplink {uplink}");
+                        let _ = writeln!(io.out, "{url}\tuplink {uplink}{}", role(url));
                     }
                 }
             }
@@ -52,7 +64,7 @@ pub(super) fn run(io: &mut Io<'_>) -> i32 {
                 Err(e) => return io.fail(e),
             };
             for r in cfg.relay_list() {
-                let _ = writeln!(io.out, "{r}\tdaemon not running");
+                let _ = writeln!(io.out, "{r}\tdaemon not running{}", role(&r));
             }
             0
         }

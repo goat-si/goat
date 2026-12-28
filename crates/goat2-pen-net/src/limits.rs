@@ -150,6 +150,8 @@ pub const DIRECT_HEAD_START: Duration = ms(100);
 pub const FALLBACK_HEAD_START: Duration = ms(250);
 /// The caller's later relays' wait for its first relay.
 pub const PRIMARY_HEAD_START: Duration = ms(150);
+/// Standby relays' wait for primary relays that neither answer nor fail (no Go counterpart: Go has no relay roles).
+pub const STANDBY_PRIMARY_FAILOVER_TIMEOUT: Duration = ms(3500);
 /// Nodes remembered as last won by a relay.
 pub const MAX_RELAY_WINNERS: usize = 1024;
 /// How long a winning direct candidate/port is remembered per (peer_id, network_fingerprint).
