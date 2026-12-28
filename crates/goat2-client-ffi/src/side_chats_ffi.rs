@@ -14,6 +14,65 @@ pub struct FfiSideChatCard {
     pub is_archived: bool,
     pub has_conversation: bool,
     pub created_ms: Option<i64>,
+    pub state: FfiSideChatState,
+    /// Its last activity.
+    pub updated_ms: Option<i64>,
+}
+
+/// What the person wants to know of a side chat, from the least to the most urgent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiSideChatState {
+    Idle,
+    NewAnswer,
+    Failed,
+    Working,
+    NeedsYou,
+}
+
+impl From<FfiSideChatState> for core::SideChatState {
+    fn from(state: FfiSideChatState) -> Self {
+        match state {
+            FfiSideChatState::Idle => Self::Idle,
+            FfiSideChatState::NewAnswer => Self::NewAnswer,
+            FfiSideChatState::Failed => Self::Failed,
+            FfiSideChatState::Working => Self::Working,
+            FfiSideChatState::NeedsYou => Self::NeedsYou,
+        }
+    }
+}
+
+impl From<core::SideChatState> for FfiSideChatState {
+    fn from(state: core::SideChatState) -> Self {
+        match state {
+            core::SideChatState::Idle => Self::Idle,
+            core::SideChatState::NewAnswer => Self::NewAnswer,
+            core::SideChatState::Failed => Self::Failed,
+            core::SideChatState::Working => Self::Working,
+            core::SideChatState::NeedsYou => Self::NeedsYou,
+        }
+    }
+}
+
+impl From<FfiSideChatCard> for core::SideChatCard {
+    fn from(card: FfiSideChatCard) -> Self {
+        Self {
+            id: card.id,
+            machine: card.machine,
+            side_chat_of: card.side_chat_of,
+            is_archived: card.is_archived,
+            has_conversation: card.has_conversation,
+            created_ms: card.created_ms,
+            state: card.state.into(),
+            updated_ms: card.updated_ms,
+        }
+    }
+}
+
+/// The side chats a main thread shows. `ids` is never empty, the latest activity first. `state` is the most urgent one.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiShownSideChats {
+    pub ids: Vec<String>,
+    pub state: FfiSideChatState,
 }
 
 /// The side chat opened last on this device. `had_card` is false only for a new one whose card is on the way.
@@ -32,22 +91,32 @@ pub fn resume_side_chat(
     last: Option<FfiLastSideChat>,
 ) -> Option<String> {
     catch_unwind(AssertUnwindSafe(|| {
-        let cards: Vec<_> = cards
-            .into_iter()
-            .map(|card| core::SideChatCard {
-                id: card.id,
-                machine: card.machine,
-                side_chat_of: card.side_chat_of,
-                is_archived: card.is_archived,
-                has_conversation: card.has_conversation,
-                created_ms: card.created_ms,
-            })
-            .collect();
+        let cards: Vec<_> = cards.into_iter().map(Into::into).collect();
         let last = last.map(|last| core::LastSideChat {
             id: last.id,
             had_card: last.had_card,
         });
         core::resume_side_chat(&parent_id, &machine, &cards, last.as_ref())
+    }))
+    .unwrap_or(None)
+}
+
+/// The side chats the main thread shows. None without one.
+#[uniffi::export]
+pub fn shown_side_chats(
+    parent_id: String,
+    machine: String,
+    cards: Vec<FfiSideChatCard>,
+    last_id: Option<String>,
+) -> Option<FfiShownSideChats> {
+    catch_unwind(AssertUnwindSafe(|| {
+        let cards: Vec<_> = cards.into_iter().map(Into::into).collect();
+        core::shown_side_chats(&parent_id, &machine, &cards, last_id.as_deref()).map(|shown| {
+            FfiShownSideChats {
+                ids: shown.ids,
+                state: shown.state.into(),
+            }
+        })
     }))
     .unwrap_or(None)
 }

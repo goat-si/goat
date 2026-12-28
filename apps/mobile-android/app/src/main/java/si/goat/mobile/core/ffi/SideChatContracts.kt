@@ -8,7 +8,14 @@ data class RustSideChatCard(
     val isArchived: Boolean,
     val hasConversation: Boolean,
     val createdMs: Long?,
+    val state: RustSideChatState = RustSideChatState.IDLE,
+    val updatedMs: Long? = null,
 )
+
+enum class RustSideChatState { IDLE, NEW_ANSWER, FAILED, WORKING, NEEDS_YOU }
+
+/** The side chats a main thread shows, the latest activity first, and the most urgent state among them. */
+data class RustShownSideChats(val ids: List<String>, val state: RustSideChatState)
 
 /** The side chat opened last on this phone. [hadCard] is false only for a new one whose card is on the way. */
 data class RustLastSideChat(val id: String, val hadCard: Boolean)
@@ -17,6 +24,9 @@ data class RustLastSideChat(val id: String, val hadCard: Boolean)
 interface SideChatsFfi {
     /** The id of the side chat to go back to. Null when the app has to start one. */
     fun resume(parentId: String, machine: String, cards: List<RustSideChatCard>, last: RustLastSideChat?): String?
+
+    /** Null when the thread has none to show. */
+    fun shown(parentId: String, machine: String, cards: List<RustSideChatCard>, lastId: String?): RustShownSideChats?
 
     /** `projectPage` for one page of the threads under a main thread, with its side chats. */
     fun pageJson(parentId: String, nodeId: String?, before: String?): String

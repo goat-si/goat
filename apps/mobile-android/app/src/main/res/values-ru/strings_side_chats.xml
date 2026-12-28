@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="side_chats_title">Боковые чаты</string>
+    <string name="side_chats_count">Боковые чаты: %1$d</string>
+    <string name="side_chats_new">Новый боковой чат</string>
+    <string name="side_chats_new_answer">Новый ответ</string>
+</resources>

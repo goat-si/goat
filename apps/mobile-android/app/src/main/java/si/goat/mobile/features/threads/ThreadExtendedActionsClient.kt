@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
 
@@ -27,6 +29,12 @@ interface ThreadExtendedActionsClient {
 
     /** The open side chat of a main thread to go back to, null when it has none. Fails when that cannot be found out now. */
     suspend fun resumableSideChat(threadId: String): CoreValueResult<String?> = CoreValueResult.Success(null)
+
+    /** The side chats a main thread shows, again with every change. */
+    fun sideChats(threadId: String): Flow<ThreadSideChats> = flowOf(ThreadSideChats())
+
+    /** The person picked this side chat, so "Open side chat" goes back to it. */
+    fun noteOpenedSideChat(threadId: String, sideChatId: String) = Unit
 
     suspend fun rewindThreadBranch(
         threadId: String,

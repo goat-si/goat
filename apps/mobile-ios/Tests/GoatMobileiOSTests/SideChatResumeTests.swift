@@ -242,20 +242,135 @@ final class SideChatResumeTests: XCTestCase {
         XCTAssertEqual(reads(host), 0)
     }
 
-    func testTheRuleFollowsTheCoreVectors() throws {
+    // MARK: On the main thread
+
+    /// Follows the side chats of a thread until `done` holds.
+    private func shown(_ host: Host, _ main: String, until done: @escaping @Sendable (ThreadSideChats) -> Bool) -> Task<ThreadSideChats, any Error> {
+        let stream = host.client.subscribeSideChats(environmentID: Host.env, threadID: Host.scoped(main))
+        return Task {
+            try await withThrowingTaskGroup(of: ThreadSideChats.self) { group in
+                group.addTask {
+                    for try await chats in stream where done(chats) { return chats }
+                    throw CancellationError()
+                }
+                group.addTask {
+                    // discipline-allow: test-fixed-sleep the limit of the wait
+                    try await Task.sleep(for: .seconds(10))
+                    throw CancellationError()
+                }
+                defer { group.cancelAll() }
+                return try await group.next() ?? ThreadSideChats()
+            }
+        }
+    }
+
+    func testTheMainThreadShowsTheIdleSideChatsTheHostLeftOut() async throws {
+        let host = try await connect()
+        await host.emit(["type": "cards_changed", "cards": [Host.card("main-j")]])
+        let two = shown(host, "main-j") { $0.threads.count == 2 }
+        await host.emit(Host.rollups("main-j", total: 3))
+        let request = try await host.sheetRequest()
+        try await host.answer(request, cards: [
+            Host.card("child", launcher: "main-j"),
+            sideChat("one", of: "main-j", created: "2026-12-28T09:00:00Z", answer: "Yes"),
+            sideChat("two", of: "main-j", created: "2026-12-28T09:30:00Z", answer: "No"),
+            sideChat("empty", of: "main-j", created: "2026-12-28T09:40:00Z"),
+        ], before: nil, remaining: 0)
+        let chats = try await two.value
+        XCTAssertEqual(chats.threads.map(\.id), [Host.scoped("two"), Host.scoped("one")])
+        XCTAssertEqual(chats.state, .idle)
+
+        let asks = shown(host, "main-j") { $0.state == .needsYou }
+        var waiting = sideChat("one", of: "main-j", created: "2026-12-28T09:00:00Z", answer: "Yes")
+        waiting["hasPendingApprovals"] = true
+        waiting["appliedSeq"] = 9
+        await host.emit(["type": "cards_changed", "cards": [waiting]])
+        _ = try await asks.value
+        XCTAssertEqual(reads(host), 1, "one read for each connection")
+    }
+
+    func testAThreadWithoutThreadsUnderItAsksNothing() async throws {
+        let host = try await connect()
+        await host.emit(["type": "cards_changed", "cards": [Host.card("main-k")]])
+        let none = try await shown(host, "main-k") { $0.threads.isEmpty }.value
+        XCTAssertEqual(none, ThreadSideChats())
+        XCTAssertEqual(reads(host), 0)
+    }
+
+    func testAQuestionStartsAnotherSideChatAndTheFirstStaysInReach() async throws {
+        let host = try await connect(answering: ["asked"])
+        let id = Host.scoped("main-l"), first = sideChat("first", of: "main-l", created: "2026-12-28T09:00:00Z", answer: "Yes")
+        await host.emit(["type": "cards_changed", "cards": [Host.card("main-l"), first]])
+        let started = try await host.client.startSideChat(threadID: id, prompt: "Which file?")
+        await host.emit(["type": "cards_changed", "cards": [sideChat("asked", of: "main-l", created: "2026-12-28T09:30:00Z")]])
+        let chats = try await shown(host, "main-l") { $0.threads.count == 2 }.value
+        XCTAssertEqual(chats.threads.map(\.id), [started.id, Host.scoped("first")])
+
+        host.client.noteOpenedSideChat(try XCTUnwrap(chats.threads.last))
+        let resumed = try await host.client.openSideChat(threadID: id)
+        XCTAssertEqual(resumed.id, Host.scoped("first"), "the one that was picked")
+        XCTAssertEqual(starts(host), 1)
+    }
+
+    func testNewSideChatStartsOneAlthoughTheThreadHasOne() async throws {
+        let host = try await connect(answering: ["fresh"])
+        let main = ref("main-m"), navigator = navigator(at: main)
+        await host.emit(["type": "cards_changed", "cards": [Host.card("main-m"), sideChat("first", of: "main-m", created: "2026-12-28T09:00:00Z", answer: "Yes")]])
+        let actions = ThreadChromeDestinations.routedSideChatActions(through: navigator, thread: main, client: host.client)
+        try XCTUnwrap(actions.newSideChat)()
+        for _ in 0..<500 where navigator.path.last == .thread(.existing(main)) {
+            // discipline-allow: test-fixed-sleep bounded poll of the navigation
+            try await Task.sleep(for: .milliseconds(4))
+        }
+        XCTAssertEqual(navigator.path.last, .thread(.existing(ref("fresh"))))
+        XCTAssertEqual(starts(host), 1)
+    }
+
+    func testTheWordsOfTheLine() {
+        func chats(_ count: Int, _ state: FfiSideChatState) -> ThreadSideChats {
+            ThreadSideChats(threads: (0..<count).map { ThreadSummary(id: "s\($0)", title: "Side", projectName: "", machineName: "", previewText: "", runState: .idle, unreadCount: 0, isPinned: false) }, state: state)
+        }
+        let en = ThreadSideChatCopy(locale: Locale(identifier: "en")), ko = ThreadSideChatCopy(locale: Locale(identifier: "ko"))
+        XCTAssertEqual(en.line(chats(1, .idle)), "Side chat")
+        XCTAssertEqual(en.line(chats(3, .working)), "Side chats: 3 · Working")
+        XCTAssertEqual(ko.line(chats(1, .newAnswer)), "사이드 채팅 · 새 답변")
+        XCTAssertEqual(ko.line(chats(2, .needsYou)), "사이드 채팅: 2 · 확인 필요")
+    }
+
+    private static func card(_ card: [String: Any]) -> FfiSideChatCard {
+        let states: [String: FfiSideChatState] = ["idle": .idle, "newAnswer": .newAnswer, "failed": .failed, "working": .working, "needsYou": .needsYou]
+        return FfiSideChatCard(
+            id: card["id"] as? String ?? "", machine: card["machine"] as? String ?? "", sideChatOf: card["sideChatOf"] as? String,
+            isArchived: card["archived"] as? Bool ?? false, hasConversation: card["conversation"] as? Bool ?? false,
+            createdMs: (card["createdMs"] as? NSNumber)?.int64Value, state: states[card["state"] as? String ?? "idle"] ?? .idle,
+            updatedMs: (card["updatedMs"] as? NSNumber)?.int64Value
+        )
+    }
+
+    private func vectors() throws -> [String: Any] {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("../../../../crates/goat2-client-core/tests/fixtures/side-chats.json")
-        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
-        let cases = try XCTUnwrap(root["cases"] as? [[String: Any]])
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+    }
+
+    func testTheShownSideChatsFollowTheCoreVectors() throws {
+        let cases = try XCTUnwrap(vectors()["shown"] as? [[String: Any]])
+        XCTAssertGreaterThanOrEqual(cases.count, 10)
+        for test in cases {
+            let shown = shownSideChats(
+                parentId: test["parent"] as? String ?? "", machine: test["machine"] as? String ?? "",
+                cards: try XCTUnwrap(test["cards"] as? [[String: Any]]).map(Self.card), lastId: test["lastId"] as? String
+            )
+            XCTAssertEqual(shown?.ids, test["shows"] as? [String], test["name"] as? String ?? "")
+            XCTAssertEqual(shown.map { "\($0.state)" }, test["state"] as? String, test["name"] as? String ?? "")
+        }
+    }
+
+    func testTheRuleFollowsTheCoreVectors() throws {
+        let cases = try XCTUnwrap(vectors()["cases"] as? [[String: Any]])
         XCTAssertGreaterThanOrEqual(cases.count, 12)
         for test in cases {
-            let cards = try XCTUnwrap(test["cards"] as? [[String: Any]]).map { card in
-                FfiSideChatCard(
-                    id: card["id"] as? String ?? "", machine: card["machine"] as? String ?? "", sideChatOf: card["sideChatOf"] as? String,
-                    isArchived: card["archived"] as? Bool ?? false, hasConversation: card["conversation"] as? Bool ?? false,
-                    createdMs: (card["createdMs"] as? NSNumber)?.int64Value
-                )
-            }
+            let cards = try XCTUnwrap(test["cards"] as? [[String: Any]]).map(Self.card)
             let last = (test["last"] as? [String: Any]).map { FfiLastSideChat(id: $0["id"] as? String ?? "", hadCard: $0["hadCard"] as? Bool ?? false) }
             XCTAssertEqual(
                 resumeSideChat(parentId: test["parent"] as? String ?? "", machine: test["machine"] as? String ?? "", cards: cards, last: last),

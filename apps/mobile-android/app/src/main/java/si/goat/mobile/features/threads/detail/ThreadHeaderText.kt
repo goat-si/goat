@@ -23,6 +23,7 @@ internal fun ThreadActionsMenuItem.localized(scripts: List<ThreadProjectScript>,
     "search-history" -> stringResource(R.string.w11f_find_search_history)
     OPEN_BROWSER_ITEM_ID -> stringResource(R.string.b25_open_browser)
     "side-chat-open" -> stringResource(R.string.w11f_mount_open_side_chat)
+    "side-chat-new" -> stringResource(R.string.side_chats_new)
     "side-chat-back" -> stringResource(R.string.b34_back_to_main)
     "side-chat-archive" -> stringResource(R.string.b34_archive_side_chat)
     "input-history" -> stringResource(R.string.w11f_mount_computer_use_history)

@@ -249,6 +249,12 @@ extension LiveGoatCoreClient {
         }
     }
 
+    public func subscribeSideChats(environmentID: String, threadID: String) -> AsyncThrowingStream<ThreadSideChats, any Error> {
+        subscribeThreadRuntimeProjection(environmentID: environmentID, threadID: threadID) { client, envID, rawID in
+            client.buildThreadSideChats(environmentID: envID, rawThreadID: rawID)
+        }
+    }
+
     private func subscribeThreadRuntimeProjection<Value: Equatable & Sendable>(
         environmentID: String,
         threadID: String,

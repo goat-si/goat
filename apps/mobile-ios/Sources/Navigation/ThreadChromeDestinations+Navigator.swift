@@ -11,6 +11,8 @@ private enum ThreadSideChatInFlightGate {
 @MainActor
 struct ThreadChromeSideChatActions {
     let openSideChat: (() -> Void)?
+    /// A new one, also when the thread has side chats.
+    var newSideChat: (() -> Void)?
     let backToMainThread: (() -> Void)?
     let archiveSideChat: (() -> Void)?
 }
@@ -184,13 +186,13 @@ extension ThreadChromeDestinations {
             navigator.openLinkedThread(parentRef)
         }
 
-        let openSideChat: () -> Void = {
+        func open(_ find: @escaping @MainActor () async throws -> ThreadSummary) {
             guard ThreadSideChatInFlightGate.startingThreadIDs.insert(clientThreadID).inserted else { return }
             let startedOnStack = isViewingThread(ref, in: navigator)
             Task { @MainActor in
                 defer { ThreadSideChatInFlightGate.startingThreadIDs.remove(clientThreadID) }
                 do {
-                    let child = try await client.openSideChat(threadID: clientThreadID)
+                    let child = try await find()
                     guard canCompleteNavigation(for: ref, startedOnStack: startedOnStack, in: navigator) else { return }
                     let targetMachine = child.machineID.isEmpty ? ref.environmentId : child.machineID
                     navigator.openLinkedThread(GoatThreadRef(environmentId: targetMachine, threadId: child.id))
@@ -204,6 +206,8 @@ extension ThreadChromeDestinations {
                 }
             }
         }
+
+        let openSideChat: () -> Void = { open { try await client.openSideChat(threadID: clientThreadID) } }
 
         let backToMainThread: () -> Void = {
             if let knownParent = sideChatParentThreadID?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -258,6 +262,7 @@ extension ThreadChromeDestinations {
 
         return ThreadChromeSideChatActions(
             openSideChat: openSideChat,
+            newSideChat: { open { try await client.startSideChat(threadID: clientThreadID, prompt: "") } },
             backToMainThread: backToMainThread,
             archiveSideChat: archiveSideChat
         )
