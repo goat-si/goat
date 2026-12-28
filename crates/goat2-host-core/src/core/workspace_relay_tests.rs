@@ -1,4 +1,5 @@
 use goat2_contracts::{ChildResultStatus, LogEvent, ThreadCursor};
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 
 use super::*;
 use crate::core::ChildOutcome;

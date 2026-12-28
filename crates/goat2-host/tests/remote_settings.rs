@@ -1125,6 +1125,7 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
             enable_computer_screen_capture: None,
             final_confirm: None,
             vault_fence_enabled: None,
+            enforce_workspace_transfer_in_full_access: None,
             default_execution_machine: None,
             prompt_suggestions: None,
             enable_agent_browser_access: None,

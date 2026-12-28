@@ -2,6 +2,7 @@
 //! a second clone behind the real pack handoff receiver. Only the connection and the target's own
 //! thread start are stand-ins.
 
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 

@@ -1,6 +1,7 @@
 //! Actor methods: Ending runs, settling after a run and child results.
 
 use super::*;
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 
 impl Actor {
     /// input.delivered {turn, unknown} for the active run's inputs that are still queued: the
@@ -595,7 +596,7 @@ impl Actor {
                         }),
                     };
                     // Memory reaches later chats on any provider and names no source.
-                    if memory_enabled && !self.host.may_hold_workspace_data(&self.id) {
+                    if memory_enabled && !self.host.keeps_workspace_data(&self.id) {
                         self.host
                             .inner
                             .secrets

@@ -592,8 +592,9 @@ impl Actor {
         }
         // Last of the refusals: an allowed message marks this thread as holding the sender's
         // Google Workspace data before any of it is written.
-        (self.host.admit_input(&self.id, &input))
-            .map_err(|refusal| Refusal::new(Reason::NotAllowed, refusal.message()))?;
+        (self.host.admit_input(&self.id, &input)).map_err(|refusal| {
+            Refusal::new(Reason::NotAllowed, refusal.message()).with_details(refusal.details())
+        })?;
         let mut mode = if is_agent_or_mcp_input(&input) {
             // An explicit Followup or Collect waits as asked; no mode (child results) steers.
             match input.mode {

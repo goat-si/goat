@@ -32,6 +32,7 @@
 //! Adapted: v1 records the frozen prefix with the session row in SQLite; GOAT 2 keeps it in
 //! `bots/<botId>/session.json` next to the bot's notes.
 
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
@@ -527,7 +528,7 @@ fn children(
     );
     // A worker whose result the bot was not given stays without words here too.
     for card in kids.recent.iter_mut().chain(&mut kids.open) {
-        if host.holds_more_workspace_data(&card.id, bot_thread) {
+        if host.withholds_from(&card.id, bot_thread) {
             card.title = "Work with Google Workspace data".to_owned();
             card.latest_answer_excerpt.clear();
         }

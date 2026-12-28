@@ -1,5 +1,6 @@
 //! The `cloud.*` tools through the MCP router, a real host and its receipts. Only the cloud runtime is scripted.
 
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::sync::Arc;
 
 use async_trait::async_trait;

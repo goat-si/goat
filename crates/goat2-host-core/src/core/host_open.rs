@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::projects::project_servers::ProjectServers;
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 
 impl Host {
     /// Build the host with one engine factory, registered as the `codex` driver (tests, and the
@@ -622,7 +623,7 @@ impl Host {
         let weak = host.downgrade();
         (host.inner.mesh.remote_dispatch()).set_workspace_data(Arc::new(move |thread| {
             weak.upgrade()
-                .is_none_or(|host| host.may_hold_workspace_data(thread))
+                .is_none_or(|host| host.keeps_workspace_data(thread))
         }));
         if let Some(desk) = &host.inner.opts.cua_desk {
             desk.attach(&host);

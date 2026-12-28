@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use goat2_contracts::ThreadId;
+use goat2_host_connectors::google_ai_transfer::WORKSPACE_CONNECTORS;
 use serde_json::{Map, Value, json};
 
 use super::google_ai_transfer::{TaintUnavailable, TransferRefusal, WorkspaceSet};
@@ -20,8 +21,18 @@ pub enum ResultReader<'a> {
 pub trait WorkspaceThreads {
     /// The connectors whose data a thread holds. None for an id that names no thread of this host.
     fn held(&self, id: &ThreadId) -> Option<Result<WorkspaceSet, TaintUnavailable>>;
-    /// Asks whether the model the thread runs now may get this data, and marks the thread if so.
-    fn admit_running(&self, id: &ThreadId, incoming: &WorkspaceSet) -> Option<TransferRefusal>;
+    /// Whether the model the thread runs now may still get what the thread holds.
+    fn may_run(&self, id: &ThreadId, held: &WorkspaceSet) -> bool;
+    /// Asks whether the model the thread runs now may get this data of these chats, and marks the
+    /// thread if so.
+    fn admit_running(
+        &self,
+        id: &ThreadId,
+        incoming: &WorkspaceSet,
+        from: &[ThreadId],
+    ) -> Option<TransferRefusal>;
+    /// Whether the policy may stop what this thread holds, or what comes to it.
+    fn is_checked(&self, id: &ThreadId) -> bool;
 }
 
 /// Calls made to read what another thread said. Others answer with it only by the way, so they
@@ -178,6 +189,9 @@ pub fn screen_result(
     let mut seen = BTreeMap::<String, bool>::new();
     // None: could not be read, so it stays hidden whatever the reader may get.
     let mut incoming = Some(WorkspaceSet::new());
+    let mut hidden_threads = Vec::new();
+    // What the reader gets because it has such data already, and from whom.
+    let (mut passed, mut passed_threads) = (WorkspaceSet::new(), Vec::new());
     let mut is_hidden = |id: &str| {
         if let Some(known) = seen.get(id) {
             return *known;
@@ -188,24 +202,35 @@ pub fn screen_result(
             && match host.held(&thread) {
                 None => false,
                 Some(Ok(data)) if data.is_empty() => false,
+                // Text of a chat in full access may leave this machine.
+                Some(_)
+                    if matches!(reader, ResultReader::OtherMachine)
+                        && !host.is_checked(&thread) =>
+                {
+                    false
+                }
                 // The reader has such data already, but its account may no longer be allowed more.
                 Some(Ok(data))
                     if data.is_subset(&held)
                         && *still_allowed.get_or_insert_with(|| match reader {
-                            ResultReader::Thread(id) => host.admit_running(id, &held).is_none(),
+                            ResultReader::Thread(id) => host.may_run(id, &held),
                             ResultReader::OtherMachine => false,
                         }) =>
                 {
+                    passed.extend(data);
+                    passed_threads.push(thread);
                     false
                 }
                 Some(Ok(data)) => {
                     if let Some(incoming) = &mut incoming {
                         incoming.extend(data);
                     }
+                    hidden_threads.push(thread);
                     true
                 }
                 Some(Err(_)) => {
                     incoming = None;
+                    hidden_threads.push(thread);
                     true
                 }
             };
@@ -231,6 +256,11 @@ pub fn screen_result(
             hidden.insert(id.to_owned());
         }
     });
+    if let ResultReader::Thread(id) = reader
+        && !passed.is_empty()
+    {
+        host.admit_running(id, &passed, &passed_threads);
+    }
     if !about_hidden && hidden.is_empty() {
         return value;
     }
@@ -243,9 +273,17 @@ pub fn screen_result(
     if left == value {
         return value;
     }
+    if let ResultReader::Thread(id) = reader
+        && !host.is_checked(id)
+    {
+        // It gets everything, and its mark says so. What could not be read counts as every app.
+        let every = || WORKSPACE_CONNECTORS.map(str::to_owned).into();
+        host.admit_running(id, &incoming.unwrap_or_else(every), &hidden_threads);
+        return value;
+    }
     let refusal = match (reader, incoming) {
         (ResultReader::Thread(id), Some(incoming)) if asks_for_content(path, args) => {
-            match host.admit_running(id, &incoming) {
+            match host.admit_running(id, &incoming, &hidden_threads) {
                 None => return value,
                 refusal => refusal,
             }

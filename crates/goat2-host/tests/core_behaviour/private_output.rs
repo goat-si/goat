@@ -6,6 +6,7 @@ use super::*;
 use goat2_contracts::{ItemId, TurnItemBody};
 use goat2_host::engine::{EngineEvent, fake::assistant_item};
 use goat2_host::mcp::circuit_breaker::{CircuitBreakerConfig, McpCircuitBreaker};
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 
 const CALENDAR: &str = "mcp__google-calendar__list_events";
 

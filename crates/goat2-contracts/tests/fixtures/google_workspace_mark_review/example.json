@@ -1,0 +1,23 @@
+{
+  "threadId": "thr_1",
+  "findings": [
+    {
+      "connectorId": "gmail",
+      "basis": "received",
+      "sourceThreadId": "thr_2",
+      "sourceTitle": "Mail triage"
+    },
+    {
+      "connectorId": "google-drive",
+      "basis": "not_found"
+    },
+    {
+      "connectorId": "google-docs",
+      "basis": "unproven"
+    },
+    {
+      "connectorId": "google-sheets",
+      "basis": "used_here"
+    }
+  ]
+}

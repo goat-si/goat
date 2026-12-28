@@ -313,6 +313,7 @@ mod tests {
             // Left out of the JSON while false (their default).
             keep_awake_display: true,
             vault_fence_enabled: true,
+            enforce_workspace_transfer_in_full_access: true,
             artifact_storage_limit_gib: 20,
             project_server_idle_minutes: 45,
             project_server_max_per_project: 2,

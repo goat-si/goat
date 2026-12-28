@@ -1,6 +1,7 @@
 //! Actor methods: Session started, goal control, turn model resolution and pre-send failures.
 
 use super::*;
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 
 /// After so many starts in a row the person hears about it.
 const MOST_FENCE_RESTARTS: u8 = 4;
@@ -746,6 +747,9 @@ impl Actor {
         let Some(session) = &self.session else {
             return false;
         };
+        if !self.host.checks_workspace_transfer(&self.id) {
+            return false;
+        }
         let holds_data = goat2_thread_store::off_async_workers(|| {
             self.host
                 .workspace_data_of(&self.id)

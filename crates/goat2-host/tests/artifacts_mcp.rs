@@ -7,6 +7,7 @@
 
 // Links goat2-host-testkit: its pre-main constructor runs every git of this binary with the test config.
 use goat2_host_mcp_dispatch::HostMcp as _;
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use goat2_host_testkit as _;
 
 use std::sync::Arc;

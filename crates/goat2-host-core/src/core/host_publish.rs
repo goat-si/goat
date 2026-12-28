@@ -712,6 +712,12 @@ impl Host {
         if wake_secret {
             self.notify_secret_request(id);
         }
+        // Full access and the other modes differ in whether Google Workspace data is checked.
+        if (appended.lines.iter()).any(
+            |line| matches!(&line.event, LogEvent::ThreadChanged(c) if c.runtime_mode.is_some()),
+        ) {
+            self.note_transfer_change();
+        }
     }
 
     /// Keep a bounded snapshot for late subscribers and broadcast without copying the item.

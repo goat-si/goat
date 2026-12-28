@@ -52,6 +52,7 @@
   "dock.resend.header": "メッセージを確認できません",
   "dock.resend.resend": "再送",
   "dock.resend.resendDescription": "メッセージをもう一度送信します",
+  "dock.resend.workspaceHeader": "送信されなかったメッセージ",
   "dock.secret.header": "シークレット",
   "dock.secret.placeholder": "続行するには、上でシークレットを入力または拒否してください",
   "dock.signin.acceptDescription": "ログインを確認して再開します",

@@ -6,6 +6,7 @@ use goat2_contracts::{
     DecisionRoute, DecisionSource, DecisionStatus, LogEvent, RequestId, RequestKind, RequestOpened,
     RequestOutcome, RuntimeMode, ThreadCard, ThreadId, TurnItemBody,
 };
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use serde_json::json;
 
 use crate::api::{Caller, ErrorCode, SurfaceResult};
@@ -533,7 +534,7 @@ pub async fn answer(
             "the asking thread cannot answer its own question; the person or its parent does",
         );
     }
-    if let Err(refusal) = host.admit_into_thread(&thread, [&caller.thread_id]) {
+    if let Err(refusal) = host.admit_from_senders(&thread, [&caller.thread_id]) {
         return refusal.into();
     }
     let answerer = host

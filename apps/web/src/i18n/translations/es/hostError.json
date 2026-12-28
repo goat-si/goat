@@ -22,5 +22,7 @@
   "hostError.unexpectedResponse": "El host devolvió una respuesta inesperada de {operation}.",
   "hostError.updateDelete": "Actualiza el host GOAT 2 conectado a esta aplicación antes de eliminar o archivar hilos en {machine}.",
   "hostError.updateRemote": "Este host ejecuta una versión anterior de GOAT 2; actualízalo para usar archivos, terminal y Git remotos en {machine}.",
+  "hostError.workspaceBlocked": "Este chat contiene datos de Google Workspace ({apps}) y {name} no puede recibirlos. Elige otra cuenta de IA para este chat.",
+  "hostError.workspaceConsent": "Este chat contiene datos de Google Workspace ({apps}) y {name} necesita tu permiso para recibirlos.",
   "hostError.wrongFrame": "El host respondió con una trama incorrecta."
 }

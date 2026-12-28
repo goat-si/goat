@@ -3,6 +3,7 @@
 //! children; a worker may not start children (depth 1); a parent runs up to its configured
 //! concurrent child budget (default `DEFAULT_MAX_CHILDREN_PER_PARENT` = 32).
 
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -162,7 +163,7 @@ fn isolated_memory_denial(host: &Host, caller: &Caller) -> Option<SurfaceResult>
 
 /// Memory reaches every later chat, on any provider, and does not say where a line came from.
 fn workspace_memory_denial(host: &Host, caller: &Caller) -> Option<SurfaceResult> {
-    host.may_hold_workspace_data(&caller.thread_id).then(|| {
+    host.keeps_workspace_data(&caller.thread_id).then(|| {
         err(
             ErrorCode::PermissionDenied,
             goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED,
@@ -1318,7 +1319,7 @@ impl McpHost for McpSurface {
             return err(ErrorCode::InvalidRequest, "invalid_params", msg);
         }
         // The semantic filter sends the caller's sample to the background model.
-        if args.semantic_filter.is_some() && self.may_hold_workspace_data(&caller.thread_id) {
+        if args.semantic_filter.is_some() && self.keeps_workspace_data(&caller.thread_id) {
             let model = goat2_host_ports::core::git_text_context::text_generation_route(
                 self.providers_service(),
                 self.settings_store(),
@@ -2608,14 +2609,31 @@ mod schedule_test_filter_tests {
             .host
             .note_workspace_data(&fixture.parent, &["gmail".to_owned()].into())
             .unwrap();
+        let set_mode = |mode| {
+            let changed = goat2_contracts::ThreadChanged {
+                runtime_mode: Some(mode),
+                ..Default::default()
+            };
+            let line = goat2_contracts::LogEvent::ThreadChanged(Box::new(changed));
+            (fixture.host.append(&fixture.parent, vec![line])).unwrap();
+        };
+        set_mode(goat2_contracts::RuntimeMode::ApprovalRequired);
         let refused = fixture
             .host
             .mcp()
-            .schedule_test_filter(&fixture.caller, args)
+            .schedule_test_filter(&fixture.caller, args.clone())
             .await;
         assert!(matches!(refused, SurfaceResult::Error { error }
             if error.reason == goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED));
         assert_eq!(classifier.calls.load(Ordering::SeqCst), 1);
+
+        // Full access does not stop it, also where no background model is set up.
+        set_mode(goat2_contracts::RuntimeMode::FullAccess);
+        let run = (fixture.host.mcp())
+            .schedule_test_filter(&fixture.caller, args)
+            .await;
+        assert!(matches!(run, SurfaceResult::Ok { .. }), "{run:?}");
+        assert_eq!(classifier.calls.load(Ordering::SeqCst), 2);
     }
 }
 
@@ -2624,6 +2642,7 @@ mod workspace_memory_tests {
     use super::{Host, McpHost, SurfaceResult, task_cancel_pending_start_tests::fixture};
     use crate::HostMcp as _;
     use crate::api::Caller;
+    use goat2_host_ports::core::workspace_data::WorkspaceData as _;
     use serde_json::json;
 
     /// The refusal reason of each way a chat can write what other chats later read.

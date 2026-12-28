@@ -48,6 +48,8 @@ mod import;
 #[cfg(test)]
 #[path = "connectors_import_http_tests.rs"]
 mod import_tests;
+#[path = "google_workspace_marks_http.rs"]
+mod marks;
 #[path = "connectors_oauth_http.rs"]
 mod oauth;
 #[path = "google_ai_transfer_http.rs"]
@@ -160,6 +162,14 @@ pub fn router(
             goat2_contracts::GOOGLE_AI_TRANSFER_PAID_KEY_PATH,
             post(transfer::post_paid_key).options(preflight_post),
         )
+        .route(
+            goat2_contracts::GOOGLE_WORKSPACE_MARKS_PATH,
+            get(marks::get_marks).options(preflight_get),
+        )
+        .route(
+            goat2_contracts::GOOGLE_WORKSPACE_MARK_REVIEW_PATH,
+            post(marks::post_review).options(preflight_post),
+        )
         .with_state(state)
 }
 
@@ -214,6 +224,14 @@ pub fn phone_router_with_bound_port(
         .route(
             goat2_contracts::GOOGLE_AI_TRANSFER_PAID_KEY_PATH,
             post(transfer::post_paid_key),
+        )
+        .route(
+            goat2_contracts::GOOGLE_WORKSPACE_MARKS_PATH,
+            get(marks::get_marks),
+        )
+        .route(
+            goat2_contracts::GOOGLE_WORKSPACE_MARK_REVIEW_PATH,
+            post(marks::post_review),
         )
         .route(
             CONNECTORS_OAUTH_LOGIN_PATH,
@@ -2004,6 +2022,10 @@ mod tests {
             (
                 goat2_contracts::GOOGLE_AI_TRANSFER_PAID_KEY_PATH,
                 json!({"providerInstanceId":"antigravity","fingerprint":"f","attested":true}),
+            ),
+            (
+                goat2_contracts::GOOGLE_WORKSPACE_MARK_REVIEW_PATH,
+                json!({"threadId":"thr_1","clear":["gmail"]}),
             ),
         ] {
             let post = |base: &str, query: &str, token: Option<&str>| {

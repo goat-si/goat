@@ -2292,11 +2292,25 @@
       "type": "object"
     },
     "GoogleWorkspaceData": {
-      "description": "google_workspace.data: Google Workspace data of these connectors is about to enter the thread.\nWritten before the data arrives. The thread's set only grows; nothing removes from it.",
+      "description": "google_workspace.data: Google Workspace data of these connectors is about to enter the thread.\nWritten before the data arrives. The thread's set grows with it; only `cleared` removes from it.",
       "properties": {
+        "cleared": {
+          "description": "Connectors a person took out of the set after GOAT looked through the history again and found\nnone of their data. Written by the owner's own command only, never by an agent. The lines that\nadded them stay in the log. A build older than this field ignores it and keeps the mark.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "connectors": {
           "items": {
             "type": "string"
+          },
+          "type": "array"
+        },
+        "fromThreadIds": {
+          "description": "The chats this data came with. Empty when the chat's own tool brought it, and on lines written\nbefore this field.",
+          "items": {
+            "$ref": "#/$defs/ThreadId"
           },
           "type": "array"
         },
