@@ -12,6 +12,7 @@
 pub mod artifacts;
 pub mod goat1_import;
 pub mod history_import;
+pub mod project_servers;
 mod store;
 pub mod thread_groups;
 

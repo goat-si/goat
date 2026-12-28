@@ -8,7 +8,6 @@ import {
   ArtifactsFeedController,
   EMPTY_ARTIFACTS_FEED,
   artifactsScopeKey,
-  hasPinnedVersions,
   type ArtifactListRequest,
   type ArtifactsFeed,
   type HostStatusFeedEvent,
@@ -121,12 +120,6 @@ describe("ArtifactsFeedController", () => {
     expect(h.feed().scopes.local?.status).toBe("unavailable");
     h.controller.retry(null);
     expect(h.sent.filter((frame) => frame.type === "subscribe_artifacts")).toHaveLength(2);
-  });
-
-  it("derives pinned-version presence from the count, including old hosts", () => {
-    expect(hasPinnedVersions(record("a", 1))).toBe(false);
-    expect(hasPinnedVersions({ ...record("a", 1), pinnedCount: 0 })).toBe(false);
-    expect(hasPinnedVersions({ ...record("a", 1), pinnedCount: 2 })).toBe(true);
   });
 
   it("sends nothing before host_status says the host has artifacts", () => {

@@ -520,8 +520,13 @@ where
                 Ok(Message::Text(text)) => serde_json::from_str(&text),
                 // Decoded here and not on the blocking pool, so a cancelled call loses no frame.
                 Ok(Message::Binary(bytes)) if self.ask.compressed => {
-                    match cards_zstd::decode(&bytes) {
-                        Ok(text) => serde_json::from_str(&text),
+                    let card = cards_zstd::decode(&bytes)
+                        .map_err(|err| err.to_string())
+                        .and_then(|text| {
+                            serde_json::from_str(&text).map_err(|err| err.to_string())
+                        });
+                    match card {
+                        Ok(value) => Ok(value),
                         Err(err) => {
                             tracing::warn!(%err, "a compressed peer card did not decode: the link opens again with text");
                             self.ask.text_only.store(true, Ordering::SeqCst);

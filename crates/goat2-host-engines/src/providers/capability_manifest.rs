@@ -234,6 +234,7 @@ mod tests {
             binary_path: None,
             status: ServerProviderState::Ready,
             auth: ServerProviderAuth::with_status(ServerProviderAuthStatus::Authenticated),
+            provider_sources: None,
             models: Vec::new(),
             slash_commands: None,
             skills: None,

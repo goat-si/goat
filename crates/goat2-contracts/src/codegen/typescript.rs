@@ -265,6 +265,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<SecretProviderUse>(&cfg)?;
         export::<SecretProvidersRequest>(&cfg)?;
         export::<SecretProvidersReply>(&cfg)?;
+        export::<ProjectServerRef>(&cfg)?;
         export::<SecretRequestAnswerInput>(&cfg)?;
         export::<SecretRequestFailureReason>(&cfg)?;
         export::<SecretScope>(&cfg)?;
@@ -689,6 +690,7 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<BotWaitsSnapshot>(&cfg)?;
         export::<BotWaitCancelResult>(&cfg)?;
         export::<TeamRoutinesListResult>(&cfg)?;
+        export::<ProviderModelSource>(&cfg)?;
         let mut types = Files::new();
         read_tree(&dir, &dir, &mut types)?;
         Ok::<_, String>(types)

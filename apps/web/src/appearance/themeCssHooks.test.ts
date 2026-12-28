@@ -4,7 +4,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { THEME_CSS_HOOKS } from "@goat2/shared/themeCssHooks";
-import { THEME_COLOR_ROLES } from "../lib/themePalettes.ts";
+import { THEME_COLOR_ROLES } from "@goat2/client/theme-palettes";
 import { THEME_PROTECTED_PARTS } from "../lib/themeCssSelectors.ts";
 import { findThemeCssProblem } from "../lib/themeCssSanitizer.ts";
 import { studioRole } from "./studio/studioModel.ts";

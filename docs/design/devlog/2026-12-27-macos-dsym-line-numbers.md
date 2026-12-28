@@ -56,8 +56,9 @@ One full build of `77b6ce0ab501` with this fix, compared with the build of the s
 
 ## Cost and options
 
-The macOS release job took 43 of its 90 minutes for `20261226.4`. Expect about 9 minutes more, measured on another Mac. The
-kept artifact grows from about 25 MB to 256 MB per release for 90 days. Users download none of it.
+The macOS release job took 43 minutes for `20261226.4` and may take 120. Expect about 9 minutes more, measured on another Mac.
+The kept artifact grows from about 25 MB to 256 MB per release for 90 days with thin LTO. The fat LTO lane reported 180 MB for
+its build. Users download none of it.
 
 - `line-directives-only` debug info halves the .dSYM of the small program but loses the line of our function.
 

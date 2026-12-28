@@ -13,6 +13,7 @@ import { copyLinkFreeHelperTree, writeLegacyBrowserHelperStandIns, writeLegacyEn
 import { findAppleDoubleEntries } from "./verify-mac-signing.ts";
 import {
   GOAT2_APPLE_TEAM_ID,
+  GOAT2_ASIDE_ACP_BINARY,
   GOAT2_CLI_BINARIES,
   GOAT2_PEN_BINARIES,
   GOAT2_SANDBOX_BINARY,
@@ -334,6 +335,12 @@ export async function buildCliArchive(
       await chmod(dest, 0o755);
       await verifyCodeSignature(dest, teamId, { deep: false, requireRuntime: true }, runner);
     }
+    const asideAcpSrc = join(binDir, GOAT2_ASIDE_ACP_BINARY);
+    await assertRegularFile(asideAcpSrc, `Aside ACP bridge ${GOAT2_ASIDE_ACP_BINARY}`);
+    const asideAcpDest = join(stageDir, GOAT2_ASIDE_ACP_BINARY);
+    await copyFile(asideAcpSrc, asideAcpDest);
+    await chmod(asideAcpDest, 0o755);
+    await verifyCodeSignature(asideAcpDest, teamId, { deep: false, requireRuntime: true }, runner);
 
     const resourcesDir = join(appPath, "Contents", "Resources");
     for (const legalFile of ["LICENSE", "NOTICE"] as const) {
@@ -353,7 +360,7 @@ export async function buildCliArchive(
       commit: sha,
       platform: "darwin",
       arch: "arm64",
-      binaries: [...GOAT2_CLI_BINARIES, ...penRels, ...sandboxRels],
+      binaries: [...GOAT2_CLI_BINARIES, ...penRels, ...sandboxRels, GOAT2_ASIDE_ACP_BINARY],
     };
     await writeFile(
       join(stageDir, "runtime-manifest.json"),
@@ -490,7 +497,7 @@ export async function packageMacRelease(
   // (apps/desktop/src/main.ts: <Resources>/bin/goat2-host), where goat2-host looks for the selected one first.
   // scripts/build-dev-app.sh copies them there before the app is signed; an app without either, or with one not signed
   // by the team with hardened runtime, is refused before any notarization. The same holds for the sandbox launcher.
-  for (const name of [...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY]) {
+  for (const name of [...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, GOAT2_ASIDE_ACP_BINARY]) {
     const appBin = join(appPath, "Contents", "Resources", "bin", name);
     await assertRegularFile(appBin, `desktop app Contents/Resources/bin/${name}`);
     await verifyCodeSignature(appBin, teamId, { deep: false, requireRuntime: true }, runner);

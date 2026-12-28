@@ -1,6 +1,6 @@
 import { useLatestRef } from "../lib/useLatest.ts";
 import { syncDocumentPlatformAttribute } from "../lib/platform.ts";
-import { workspaceRelativeFilePath } from "../workspaceRelativePath.ts";
+import { workspaceRelativeFilePath } from "@goat2/client/path";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { runningCardCounts } from "../host/cardSelectors.ts";
 // Renderer wiring for Wave 1 Electron preload bridges (window.goat2Desktop, apps/desktop/src/preload.cts:166-201):

@@ -1,11 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { ComposerSkillEntry } from "./composerCatalogTypes.ts";
+import { type ComposerSkillEntry, parseComposerSkillCatalog } from "@goat2/client";
 import {
   mergeCatalogAndProviderSkills,
   rankSkillsTwoZone,
   resolveActiveSkillSource,
 } from "./skillRanking.ts";
-import { parseComposerSkillCatalog } from "../host/composerCatalogRpc.ts";
 
 const FIXED_NOW = Date.parse("2026-12-01T12:00:00Z");
 

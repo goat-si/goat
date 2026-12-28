@@ -1,16 +1,30 @@
-//! The lock over a session's state, and the two answers the host reads without waiting for it.
+//! The lock over a session's state, and the answers the host reads without waiting for it.
 use super::*;
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::AtomicBool;
 use tokio::sync::MutexGuard;
 
-/// What [EngineSession::is_exited] and [EngineSession::has_pending_background_work] answer. Those
-/// are synchronous and the state lock can be held for seconds, so [StateGuard] writes them before
-/// it lets go of the lock.
+/// What [EngineSession::is_exited], [EngineSession::has_pending_background_work] and
+/// [EngineSession::take_dropped_work_notice] answer. Those are synchronous and the state lock can be held
+/// for seconds, so [StateGuard] writes them before it lets go of the lock.
 #[derive(Clone, Default)]
 pub(super) struct SessionFlags {
     pub(super) exited: Arc<AtomicBool>,
     pub(super) background_busy: Arc<AtomicBool>,
+    /// [Shared::waits]. They keep their last value when the engine ends.
+    pub(super) background: Arc<AtomicU64>,
+    pub(super) children: Arc<AtomicU64>,
+    /// Until when the wake of work that just ended can still come ([lifecycle::WAKE_GRACE]).
+    pub(super) wake_due: Arc<std::sync::Mutex<Option<tokio::time::Instant>>>,
+}
+impl SessionFlags {
+    /// The work that is known, or the wake of work that just ended.
+    pub(super) fn needs_process(&self) -> bool {
+        let due = *self.wake_due.lock().unwrap_or_else(|e| e.into_inner());
+        self.background_busy.load(Ordering::SeqCst)
+            || (!self.exited.load(Ordering::SeqCst)
+                && due.is_some_and(|due| tokio::time::Instant::now() < due))
+    }
 }
 
 pub(super) struct StateLock(Mutex<Shared>);
@@ -44,12 +58,23 @@ impl Drop for StateGuard<'_> {
     fn drop(&mut self) {
         let busy = self.0.background_work();
         self.0.flags.background_busy.store(busy, Ordering::SeqCst);
+        let (background, children) = self.0.waits();
+        let flags = &self.0.flags;
+        let waited = flags.background.swap(background, Ordering::SeqCst)
+            | flags.children.swap(children, Ordering::SeqCst);
+        if self.0.wake.is_some() {
+            *flags.wake_due.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        } else if waited > 0 && background == 0 && children == 0 {
+            let due = tokio::time::Instant::now() + lifecycle::WAKE_GRACE;
+            *flags.wake_due.lock().unwrap_or_else(|e| e.into_inner()) = Some(due);
+        }
     }
 }
 
 impl Shared {
     /// Work that would die with this process: activity GOAT did not start or has not taken over, a
-    /// compaction, a prompt or a dialog without its answer, and what runs past its turn.
+    /// compaction, a prompt or a dialog without its answer, what runs past its turn, and what the
+    /// engine says it still waits for.
     fn background_work(&self) -> bool {
         !self.exited
             && (self.unowned
@@ -57,7 +82,8 @@ impl Shared {
                 || self.compacting
                 || !self.pending_prompts.is_empty()
                 || !self.requests.is_empty()
-                || self.background_items
+                || self.background_items > 0
+                || self.owed.holds
                 || self.translator.has_async_runs())
     }
 }

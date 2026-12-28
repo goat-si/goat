@@ -409,6 +409,8 @@ async fn slow_action_does_not_stall_media_and_each_provider_call_has_one_owner()
 mod lifecycle_tests;
 #[path = "local_v2_tests.rs"]
 mod local_v2_tests;
+#[path = "v2_turns_tests.rs"]
+mod v2_turns_tests;
 
 async fn phone_start(service: &Arc<SpeechService>, device: &str) -> axum::response::Response {
     v2::start_http(
@@ -785,6 +787,7 @@ async fn test_call(kind: LiveV2Transport, port: Arc<TestPort>) -> super::Call {
         policy: Default::default(),
         resumable: false,
         degraded: false,
+        turns: Default::default(),
     }
 }
 

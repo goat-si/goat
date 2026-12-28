@@ -9,7 +9,7 @@ import ChatMarkdown from "../components/ChatMarkdown";
 import { Button } from "../components/ui/button";
 import { Kbd } from "../components/ui/kbd";
 import { ChevronRightIcon } from "../components/solar";
-import { markdownProseDirection, textDirection } from "../textDirection";
+import { markdownProseDirection, textDirection } from "@goat2/client/text-direction";
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { unlessChanged, useKeptText } from "../ui-state/keptText.ts";

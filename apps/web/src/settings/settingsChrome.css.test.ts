@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { BUILT_IN_THEMES, GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "../lib/themePaletteColors.ts";
+import { BUILT_IN_THEMES, GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "@goat2/client/theme-palettes";
 import { PAGE_COLUMN } from "./projects/styles.tsx";
 
 describe("Settings focus and layout", () => {

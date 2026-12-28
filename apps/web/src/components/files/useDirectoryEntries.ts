@@ -22,7 +22,7 @@ import {
   isAbsoluteWorkspacePath,
   joinWorkspaceDirectoryPath,
   stripWorkspaceDirectoryPrefix,
-} from "../../files/fileReadError.ts";
+} from "@goat2/client/workspace-file-read";
 import { hasParentDirSegment } from "../../files/filesBrowseRoot.ts";
 import { useEffect, useRef, useState } from "react";
 

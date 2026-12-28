@@ -9,7 +9,7 @@ import { useRef, useState, type CSSProperties, type KeyboardEvent, type PointerE
 import { useWebT } from "../i18n/index.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { translateTrait } from "./ModelCatalogBadges.tsx";
-import type { EffortStep } from "./effortModel.ts";
+import { ULTRACODE_STEP, type EffortStep } from "./effortModel.ts";
 import "./composerControls.css";
 
 /** The nearest stop for a pointer at ratio 0..1 along the usable track. */
@@ -56,7 +56,12 @@ export function EffortSlider({ orientation, steps, index, label, disabled = fals
   const shown = preview ?? safe;
   const fraction = count > 1 ? shown / (count - 1) : 0;
   const inset = INSET[orientation];
-  const valueText = empty ? t("modelChip.off") : translateTrait(steps[shown]?.label ?? "", t);
+  const shownStep = empty ? undefined : steps[shown];
+  const isUltra =
+    !dimmed &&
+    !empty &&
+    (shownStep?.id === ULTRACODE_STEP || shownStep?.id.toLowerCase() === "ultrabrowse");
+  const valueText = empty ? t("modelChip.off") : translateTrait(shownStep?.label ?? "", t);
 
   const commit = (at: number) => {
     const step = steps[at];
@@ -112,6 +117,7 @@ export function EffortSlider({ orientation, steps, index, label, disabled = fals
       data-dimmed={dimmed ? "" : undefined}
       data-dragging={preview !== null ? "" : undefined}
       data-empty={empty ? "" : undefined}
+      data-ultra={isUltra ? "" : undefined}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}

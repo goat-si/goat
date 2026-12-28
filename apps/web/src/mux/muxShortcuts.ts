@@ -5,6 +5,7 @@
 // on that side and Cmd+Option+Shift+arrow swaps with it (split/paneChords.ts). Cmd is Ctrl off macOS. Pure.
 import type { MuxPaneDirection } from "@goat2/client";
 import { EQUALIZE_KEYS, matchPaneChord, paneChordLabel, swapPaneKeys } from "../split/paneChords.ts";
+import { isMacPlatform } from "@goat2/client/runtime/shared/keybindings";
 
 export type MuxPaneShortcut = `${"focus" | "swap"}.${MuxPaneDirection}`;
 export type MuxShortcut = MuxPaneShortcut | "quickTerminal" | "zoom" | "closePane" | "dissolveSpace" | "dissolveAllSpaces" | "equalize" | "splitTerminal" | "splitTerminalDown" | "sendToChat";
@@ -19,10 +20,6 @@ export interface MuxKeyEventLike {
   readonly repeat?: boolean;
   readonly isComposing?: boolean;
   readonly getModifierState?: ((key: "AltGraph") => boolean) | undefined;
-}
-
-export function isMacPlatform(platform: string): boolean {
-  return /mac|iphone|ipad|ipod/i.test(platform);
 }
 
 export function matchMuxShortcut(event: MuxKeyEventLike, platform: string): MuxShortcut | null {

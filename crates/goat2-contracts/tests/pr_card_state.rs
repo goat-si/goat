@@ -368,6 +368,7 @@ fn watch_thread_pr_and_pr_refreshes_frames_are_closed_and_schema_valid() {
         remote_vault: false,
         machine_check: false,
         secret_providers: false,
+        project_servers: false,
         remote_storage: false,
         remote_skills_mcp: false,
         remote_mcp_edit: false,

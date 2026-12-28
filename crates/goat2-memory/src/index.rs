@@ -90,13 +90,7 @@ impl MemoryIndex {
 
         match open_and_init(root, &db_path) {
             Ok(conn) => {
-                let state = match get_meta(&conn, "state")?.as_deref() {
-                    Some("building") => MemoryIndexState::Building,
-                    Some("stale") => MemoryIndexState::Stale,
-                    Some("error") => MemoryIndexState::Error,
-                    _ => MemoryIndexState::Ready,
-                };
-                let last_error = get_meta(&conn, "error")?;
+                let (state, last_error) = stored_state(&conn)?;
                 Ok(Self {
                     root: root.to_path_buf(),
                     db_path,
@@ -130,11 +124,10 @@ impl MemoryIndex {
             return;
         }
         if let Some(conn) = &self.conn
-            && conn
-                .query_row("SELECT 1 FROM index_meta LIMIT 1", [], |r| {
-                    r.get::<_, i64>(0)
-                })
-                .is_err()
+            && let Err(err) = conn.query_row("SELECT 1 FROM index_meta LIMIT 1", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            && refresh::shows_damage(&err)
         {
             self.conn = None;
             self.state = MemoryIndexState::Error;
@@ -393,6 +386,16 @@ fn configure_auto_vacuum(conn: &Connection) -> Result<(), rusqlite::Error> {
         }
     }
     Ok(())
+}
+
+fn stored_state(conn: &Connection) -> Result<(MemoryIndexState, Option<String>), MemoryError> {
+    let state = match get_meta(conn, "state")?.as_deref() {
+        Some("building") => MemoryIndexState::Building,
+        Some("stale") => MemoryIndexState::Stale,
+        Some("error") => MemoryIndexState::Error,
+        _ => MemoryIndexState::Ready,
+    };
+    Ok((state, get_meta(conn, "error")?))
 }
 
 fn maintain_sqlite(conn: &Connection, vacuum_pages: u32, truncate: bool) {

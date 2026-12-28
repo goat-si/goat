@@ -1,0 +1,6 @@
+{
+  "type": "project_server_logs",
+  "reqId": "r1",
+  "clientRequestId": "c1",
+  "serverId": "srv_1"
+}

@@ -24,7 +24,7 @@ import {
   type IconComponent,
 } from "../solar";
 import { Button } from "../ui/button";
-import { textDirection } from "../../textDirection";
+import { textDirection } from "@goat2/client/text-direction";
 
 const ARTIFACT_TEMPLATE_ICON_BY_KIND = {
   document: FileTextIcon,

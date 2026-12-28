@@ -14,7 +14,7 @@ import {
 } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import type { ScopedThreadRef } from "@goat2/contracts";
-import { resolvePathLinkTarget } from "../pathLinkTarget";
+import { resolvePathLinkTarget } from "@goat2/client/file-links";
 import { observeResize } from "../lib/observeResize";
 import { EllipsisIcon, ListIcon, ListOrderedIcon, ListTodoIcon, MinusIcon, QuoteIcon, UndoIcon, RedoIcon } from "../components/solar";
 import { Popover, PopoverPopup, PopoverTrigger } from "../components/ui/popover";

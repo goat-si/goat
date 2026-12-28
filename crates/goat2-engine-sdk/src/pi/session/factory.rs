@@ -567,7 +567,8 @@ impl EngineFactory for PiFactory {
             goat_gate: false,
             approved_calls: HashSet::new(),
             denied: HashSet::new(),
-            background_items: false,
+            background_items: 0,
+            owed: EngineState(&state).owed().unwrap_or_default(),
             flags: flags.clone(),
             translator: Translator::new(
                 spec.thread_id.clone(),
@@ -594,6 +595,8 @@ impl EngineFactory for PiFactory {
             shared,
             flags,
             forced: Default::default(),
+            unanswered_reads: AtomicU64::new(0),
+            told_dropped_work: Default::default(),
             program,
             redaction,
             events: tx,

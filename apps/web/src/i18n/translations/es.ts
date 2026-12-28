@@ -94,6 +94,7 @@ import ns_prWatch from "./es/prWatch.json";
 import ns_preview from "./es/preview.json";
 import ns_previewSessions from "./es/previewSessions.json";
 import ns_projectMove from "./es/projectMove.json";
+import ns_projectServers from "./es/projectServers.json";
 import ns_proofTimeline from "./es/proofTimeline.json";
 import ns_providerSetup from "./es/providerSetup.json";
 import ns_providers from "./es/providers.json";
@@ -293,6 +294,7 @@ const catalog = {
   ...ns_preview,
   ...ns_previewSessions,
   ...ns_projectMove,
+  ...ns_projectServers,
   ...ns_proofTimeline,
   ...ns_providerSetup,
   ...ns_providers,

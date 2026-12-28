@@ -276,3 +276,47 @@ fn a_full_disk_leaves_the_index_alone() {
     index.refresh(&edited).unwrap();
     assert_like_a_rebuild(&index, &edited);
 }
+
+/// Holds the whole database, so that not even a read of another connection works.
+fn lock_out(root: &Path) -> Connection {
+    let other = Connection::open(root.join(INDEX_DIR).join(INDEX_DB_FILE)).unwrap();
+    other
+        .execute_batch(
+            "PRAGMA journal_mode = DELETE; PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE;",
+        )
+        .unwrap();
+    other
+}
+
+#[test]
+fn an_index_that_cannot_be_read_or_opened_for_a_moment_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut index = built(dir.path());
+    let mut edited = docs();
+    edited[2] = doc("concepts/c2.md", "a rewritten paragraph");
+
+    // Already open: the health check fails, not the refresh.
+    conn(&index)
+        .execute_batch("PRAGMA journal_mode = DELETE")
+        .unwrap();
+    conn(&index)
+        .busy_timeout(std::time::Duration::from_millis(20))
+        .unwrap();
+    let other = lock_out(dir.path());
+    assert!(index.refresh(&edited).unwrap_err().is_index_locked());
+    drop(other);
+    index.refresh(&edited).unwrap();
+    assert!(!was_rebuilt(&index));
+    assert_like_a_rebuild(&index, &edited);
+
+    // Locked while the host opens it.
+    drop(index);
+    let other = lock_out(dir.path());
+    let mut index = MemoryIndex::open(dir.path(), true).unwrap();
+    assert_eq!(index.state(), MemoryIndexState::Error);
+    assert!(index.refresh(&docs()).unwrap_err().is_index_locked());
+    drop(other);
+    index.refresh(&docs()).unwrap();
+    assert!(!was_rebuilt(&index));
+    assert_like_a_rebuild(&index, &docs());
+}

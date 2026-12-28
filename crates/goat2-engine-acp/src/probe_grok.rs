@@ -488,6 +488,7 @@ impl Snapshot {
                 ServerProviderState::Disabled
             },
             auth,
+            provider_sources: None,
             models,
             catalog_freshness,
             catalog_fetched_at: live_catalog.then(|| self.checked_at.clone()),

@@ -1,26 +1,17 @@
-import { capitalizeTerm, sourceControlClients } from "@goat2/client/runtime/sourceControlClients";
 import {
   COMPOSER_CONTEXT_REVIEW_DIFF_MAX_CHARS,
   COMPOSER_CONTEXT_REVIEW_TEXT_MAX_CHARS,
-  COMPOSER_CONTEXT_TERMINAL_TEXT_MAX_CHARS,
 } from "@goat2/contracts";
 import type {
   ComposerContextId,
   ComposerContextRecord,
   EnvironmentId,
-  FileContextRecord,
-  ImageContextRecord,
   KnownComposerContextRecord,
   MessageId,
   OrchestrationMessageContext,
   PreviewAnnotationContextRecord,
   PreviewAnnotationPayload,
-  PreviewTabContextRecord,
-  ResponseContextRecord,
   ReviewCommentContextRecord,
-  ScopedThreadRef,
-  TerminalContextRecord,
-  ThreadContextRecord,
   ThreadId,
 } from "@goat2/contracts";
 import { upgradeLegacyContextMessage } from "./composerContext/composerContextLegacy.ts";
@@ -31,20 +22,8 @@ import {
   toKindScopedComposerContextId,
 } from "./composerContext/composerContextReferences.ts";
 
-import {
-  type ComposerContextReference,
-  producerIdFromComposerContextId,
-} from "./composerContextReferences";
-import type { ComposerFileAttachment, ComposerImageAttachment } from "~/composerDraftStore";
-import type { AttachmentUploadState } from "./attachmentUploadState";
 import { normalizeElementContextSelection } from "./elementContext";
-import {
-  formatTerminalContextLabel,
-  normalizeTerminalContextText,
-  type TerminalContextDraft,
-} from "./terminalContext";
 import type { ReviewCommentContext } from "~/reviewCommentContext";
-import { capabilityContextRecordsInText } from "./composerContext/turnCapabilities.ts";
 
 const PREVIEW_LABEL_MAX_CHARS = 48;
 
@@ -95,25 +74,6 @@ function pullRequestContextNumber(comment: ReviewCommentPresentation): number | 
   return legacyNumber === undefined ? null : Number(legacyNumber);
 }
 
-export type PullRequestContextDisplayState = "open" | "draft" | "merged" | "closed";
-
-export function pullRequestContextDisplayState(
-  comment: ReviewCommentPresentation,
-): PullRequestContextDisplayState | null {
-  const pullRequest = comment.pullRequest;
-  if (pullRequest === undefined) return null;
-  return pullRequest.state === "open" && pullRequest.isDraft ? "draft" : pullRequest.state;
-}
-
-export function pullRequestContextKindLabel(comment: ReviewCommentPresentation): string {
-  const url = comment.pullRequest?.url;
-  const host = url === undefined ? null : sourceControlClients.findByChangeRequestUrl(url);
-  const term = (host ?? sourceControlClients.get(undefined)).changeRequest.singular;
-  const state = pullRequestContextDisplayState(comment);
-  if (state === null) return capitalizeTerm(term);
-  return `${capitalizeTerm(state)} ${term}`;
-}
-
 export function previewAnnotationContextLabel(annotation: PreviewAnnotationPayload): string {
   const comment = annotation.comment.trim().replace(/\s+/g, " ");
   if (comment) {
@@ -127,88 +87,12 @@ export function previewAnnotationContextLabel(annotation: PreviewAnnotationPaylo
   return annotation.pageTitle?.trim() || "Preview annotation";
 }
 
-export function terminalContextReference(context: TerminalContextDraft): ComposerContextReference {
-  return {
-    kind: "terminal",
-    contextId: toKindScopedComposerContextId("terminal", context.id),
-    label: formatTerminalContextLabel(context),
-  };
-}
-
 export function reviewCommentContextId(commentId: string): ComposerContextId {
   return toKindScopedComposerContextId("review-comment", commentId);
 }
 
 export function previewAnnotationContextId(annotationId: string): ComposerContextId {
   return toKindScopedComposerContextId("preview-annotation", annotationId);
-}
-
-export function reviewCommentContextReference(
-  comment: ReviewCommentContext,
-): ComposerContextReference {
-  return {
-    kind: "review-comment",
-    contextId: reviewCommentContextId(comment.id),
-    label: reviewCommentContextLabel(comment),
-  };
-}
-
-export function previewAnnotationContextReference(
-  annotation: PreviewAnnotationPayload,
-): ComposerContextReference {
-  return {
-    kind: "preview-annotation",
-    contextId: previewAnnotationContextId(annotation.id),
-    label: previewAnnotationContextLabel(annotation),
-  };
-}
-
-function threadContextId(threadId: ThreadId): ComposerContextId {
-  return toKindScopedComposerContextId("thread", threadId);
-}
-
-export function threadContextReference(record: ThreadContextRecord): ComposerContextReference {
-  return { kind: "thread", contextId: record.contextId, label: record.label };
-}
-
-export function threadContextRecord(ref: ScopedThreadRef, title: string): ThreadContextRecord {
-  const label = sanitizeComposerContextLabel(title, "thread");
-  return {
-    version: 1,
-    kind: "thread",
-    contextId: threadContextId(ref.threadId),
-    label,
-    environmentId: ref.environmentId,
-    threadId: ref.threadId,
-    title: label,
-  };
-}
-
-export function isResponseContextRecord(
-  record: ComposerContextRecord,
-): record is ResponseContextRecord {
-  return record.kind === "response" && "citation" in record;
-}
-
-export function responseContextReference(record: ResponseContextRecord): ComposerContextReference {
-  return { kind: "response", contextId: record.contextId, label: record.label };
-}
-
-export function terminalContextRecord(context: TerminalContextDraft): TerminalContextRecord {
-  return {
-    version: 1,
-    contextId: toKindScopedComposerContextId("terminal", context.id),
-    kind: "terminal",
-    label: sanitizeComposerContextLabel(formatTerminalContextLabel(context), "terminal"),
-    terminalId: context.terminalId,
-    terminalLabel: context.terminalLabel,
-    lineStart: context.lineStart,
-    lineEnd: context.lineEnd,
-    text: clampContextText(
-      normalizeTerminalContextText(context.text),
-      COMPOSER_CONTEXT_TERMINAL_TEXT_MAX_CHARS,
-    ),
-  };
 }
 
 export function reviewCommentContextRecord(
@@ -281,111 +165,11 @@ export function previewAnnotationContextRecord(
   };
 }
 
-export function imageContextReference(image: ComposerImageAttachment): ComposerContextReference {
-  return {
-    kind: "image",
-    contextId: toKindScopedComposerContextId("image", image.id),
-    label: image.name,
-  };
-}
-
-export function fileContextReference(file: ComposerFileAttachment): ComposerContextReference {
-  return {
-    kind: "file",
-    contextId: toKindScopedComposerContextId("file", file.id),
-    label: file.name,
-  };
-}
-
-export interface BoundComposerAttachment {
-  attachment: ComposerImageAttachment | ComposerFileAttachment;
-  attachmentId: string;
-}
-
-/** Returns null until the attachment has a server id. */
-export function uploadedAttachmentContextRecord(
-  attachment: ComposerImageAttachment | ComposerFileAttachment,
-  upload: AttachmentUploadState | undefined,
-): ImageContextRecord | FileContextRecord | null {
-  const attachmentId =
-    attachment.type === "file" && attachment.uploadedAttachmentId !== undefined
-      ? attachment.uploadedAttachmentId
-      : upload?.status === "ready"
-        ? upload.attachmentId
-        : undefined;
-  return attachmentId === undefined ? null : attachmentContextRecord({ attachment, attachmentId });
-}
-
-export function attachmentContextRecord(
-  bound: BoundComposerAttachment,
-): ImageContextRecord | FileContextRecord {
-  const { attachment, attachmentId } = bound;
-  const base = {
-    version: 1 as const,
-    contextId: toKindScopedComposerContextId(attachment.type, attachment.id),
-    label: sanitizeComposerContextLabel(attachment.name, attachment.type),
-    attachmentId,
-    name: attachment.name,
-    mimeType: attachment.mimeType,
-    sizeBytes: attachment.sizeBytes,
-  };
-  return attachment.type === "image" ? { ...base, kind: "image" } : { ...base, kind: "file" };
-}
-
-export function buildMessageContext(input: {
-  terminalContexts: ReadonlyArray<TerminalContextDraft>;
-  reviewComments: ReadonlyArray<ReviewCommentContext>;
-  previewAnnotations: ReadonlyArray<PreviewAnnotationPayload>;
-  threadContexts?: ReadonlyArray<ThreadContextRecord>;
-  previewTabs?: ReadonlyArray<PreviewTabContextRecord>;
-  replyTo?: ResponseContextRecord | null;
-  attachments?: ReadonlyArray<BoundComposerAttachment>;
-  /** The text being sent; its `@computer` / `@browser` chips become capability records. */
-  text?: string;
-}): OrchestrationMessageContext | undefined {
-  const screenshotAttachmentIds = new Set(
-    (input.attachments ?? []).flatMap(({ attachment }) =>
-      attachment.type === "image" ? [attachment.id] : [],
-    ),
-  );
-  const records: ComposerContextRecord[] = [
-    ...input.terminalContexts.map(terminalContextRecord),
-    ...input.reviewComments.map(reviewCommentContextRecord),
-    ...(input.threadContexts ?? []),
-    ...(input.replyTo ? [input.replyTo] : []),
-    ...(input.previewTabs ?? []).filter((record) =>
-      collectComposerContextReferences(input.text ?? "").some(
-        (reference) => reference.contextId === record.contextId,
-      ),
-    ),
-    ...capabilityContextRecordsInText(input.text ?? ""),
-    ...input.previewAnnotations.map((annotation) =>
-      previewAnnotationContextRecord(annotation, {
-        screenshotContextId: screenshotAttachmentIds.has(annotation.id) ? annotation.id : undefined,
-      }),
-    ),
-    ...(input.attachments ?? []).map(attachmentContextRecord),
-  ];
-  return records.length === 0 ? undefined : { version: 1, records };
-}
-
 export function asKnownContextRecord(
   record: ComposerContextRecord | undefined,
 ): KnownComposerContextRecord | undefined {
   if (!record || "payload" in record) return undefined;
   return record as KnownComposerContextRecord;
-}
-
-export function composerContextImportLookupIds(
-  record: KnownComposerContextRecord,
-): ReadonlyArray<ComposerContextId> {
-  const destinationId = toKindScopedComposerContextId(
-    record.kind,
-    producerIdFromComposerContextId(record.kind, record.contextId),
-  );
-  return destinationId === record.contextId
-    ? [record.contextId]
-    : [destinationId, record.contextId];
 }
 
 export interface ResolvedUserMessageContext {
@@ -429,104 +213,4 @@ export function resolveUserMessageContext(message: {
     records: resolved.records,
     recordsById: new Map(resolved.records.map((record) => [record.contextId, record])),
   };
-}
-
-export function terminalContextDraftFromRecord(
-  record: TerminalContextRecord,
-  threadId: ThreadId,
-): TerminalContextDraft {
-  return {
-    id: producerIdFromComposerContextId("terminal", record.contextId),
-    threadId,
-    createdAt: new Date().toISOString(),
-    terminalId: record.terminalId,
-    terminalLabel: record.terminalLabel,
-    lineStart: record.lineStart,
-    lineEnd: record.lineEnd,
-    text: record.text,
-  };
-}
-
-export function reviewCommentFromRecord(record: ReviewCommentContextRecord): ReviewCommentContext {
-  return {
-    id: producerIdFromComposerContextId("review-comment", record.contextId),
-    sectionId: record.sectionId,
-    sectionTitle: record.sectionTitle,
-    filePath: record.filePath,
-    startIndex: record.startIndex,
-    endIndex: record.endIndex,
-    rangeLabel: record.rangeLabel,
-    text: record.text,
-    diff: record.diff,
-    ...(record.fenceLanguage !== undefined ? { fenceLanguage: record.fenceLanguage } : {}),
-    ...(record.pullRequest !== undefined ? { pullRequest: record.pullRequest } : {}),
-  };
-}
-
-export function previewAnnotationFromRecord(
-  record: PreviewAnnotationContextRecord,
-): PreviewAnnotationPayload {
-  return {
-    id:
-      record.annotationId ||
-      producerIdFromComposerContextId("preview-annotation", record.contextId),
-    pageUrl: record.pageUrl,
-    pageTitle: record.pageTitle,
-    comment: record.comment,
-    elements: (record.elements ?? []).map((element, index) => ({
-      id: record.elementIds?.[index] ?? `${record.contextId}-element-${index + 1}`,
-      rect: { x: 0, y: 0, width: 0, height: 0 },
-      element: { ...element, stack: [], pickedAt: new Date().toISOString() },
-    })),
-    regions: Array.from({ length: record.regionCount ?? 0 }, (_unused, index) => ({
-      id: `${record.contextId}-region-${index + 1}`,
-      rect: { x: 0, y: 0, width: 0, height: 0 },
-    })),
-    strokes: Array.from({ length: record.strokeCount ?? 0 }, (_unused, index) => ({
-      id: `${record.contextId}-stroke-${index + 1}`,
-      color: "",
-      width: 0,
-      points: [],
-      bounds: { x: 0, y: 0, width: 0, height: 0 },
-    })),
-    styleChanges:
-      record.styleChangeDetails ??
-      record.styleChanges.flatMap((change) => {
-        const match = /^(.+?): ([\s\S]*?) → ([\s\S]*)$/.exec(change);
-        if (!match) return [];
-        return [
-          {
-            targetId: record.elementIds?.[0] ?? `${record.contextId}-element-1`,
-            selector: null,
-            property: match[1]!,
-            previousValue: match[2] === "(unset)" ? "" : match[2]!,
-            value: match[3]!,
-          },
-        ];
-      }),
-    screenshot: null,
-    createdAt: new Date().toISOString(),
-  };
-}
-
-/** Labels are display-only; folded ids can collide, so paste deduplication compares payloads. */
-export function isSameComposerContextPayload(
-  left: ComposerContextRecord,
-  right: ComposerContextRecord,
-): boolean {
-  if (left.kind !== right.kind) return false;
-  const stableKey = (record: ComposerContextRecord) => {
-    const { label: _label, contextId: _contextId, ...rest } = record;
-    const sortDeep = (value: unknown): unknown => {
-      if (Array.isArray(value)) return value.map(sortDeep);
-      if (value === null || typeof value !== "object") return value;
-      return Object.fromEntries(
-        Object.entries(value)
-          .toSorted(([leftKey], [rightKey]) => leftKey.localeCompare(rightKey))
-          .map(([key, nested]) => [key, sortDeep(nested)]),
-      );
-    };
-    return JSON.stringify(sortDeep(rest));
-  };
-  return stableKey(left) === stableKey(right);
 }

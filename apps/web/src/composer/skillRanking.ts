@@ -1,11 +1,12 @@
 // Pure multi-harness two-zone skill ranking & partitioning engine for GOAT 2.
 // Zero React/DOM dependencies.
 import {
-  SKILL_SOURCE_LABELS,
   type ComposerSkillEntry,
   type MentionUsageMetadata,
   type SkillSourceKind,
-} from "./composerCatalogTypes.ts";
+  mergeSkillAliases,
+  mergeSkillSources,
+} from "@goat2/client";
 import {
   computeFrecency,
   rankMentions,
@@ -14,6 +15,16 @@ import {
   type TextMatchTier,
 } from "./mentionRanking.ts";
 import { dedupeComposerSkills, skillEntryToCandidate } from "./mentionSections.ts";
+
+export const SKILL_SOURCE_LABELS: Readonly<Record<SkillSourceKind, string>> = {
+  workspace: "Workspace",
+  goat: "GOAT",
+  antigravity: "Antigravity",
+  codex: "Codex",
+  claude: "Claude",
+  agents: "Agents",
+  builtIn: "Built in",
+};
 
 export type HarnessSkillSource = "antigravity" | "codex" | "claude";
 
@@ -167,45 +178,8 @@ function normalizeSkillPathKey(rawPath: string | undefined): string {
     .toLowerCase();
 }
 
-function mergeSources(
-  exclude: SkillSourceKind,
-  ...lists: ReadonlyArray<ReadonlyArray<SkillSourceKind> | undefined>
-): SkillSourceKind[] {
-  const seen = new Set<SkillSourceKind>();
-  const out: SkillSourceKind[] = [];
-  for (const list of lists) {
-    if (!list) continue;
-    for (const src of list) {
-      if (src === exclude || seen.has(src)) continue;
-      seen.add(src);
-      out.push(src);
-    }
-  }
-  return out;
-}
-
-function mergeAliases(
-  first: ReadonlyArray<string> | undefined,
-  second: ReadonlyArray<string> | undefined,
-): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const list of [first, second]) {
-    if (!list) continue;
-    for (const raw of list) {
-      const trimmed = raw.trim();
-      if (!trimmed) continue;
-      const key = trimmed.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(trimmed);
-    }
-  }
-  return out;
-}
-
 function normalizeEntryAlternateSources(skill: ComposerSkillEntry): ComposerSkillEntry {
-  const merged = mergeSources(skill.source, skill.shadowed, skill.alsoIn);
+  const merged = mergeSkillSources(skill.source, skill.shadowed, skill.alsoIn);
   if (merged.length === 0) return skill;
   return {
     ...skill,
@@ -273,7 +247,7 @@ function mergeSkillCatalog(
     const nameKey = skill.name.trim().toLowerCase();
     if (nameKey) {
       seenSourceNames.add(`${skill.source}:${nameKey}`);
-      for (const alt of mergeSources(skill.source, skill.alsoIn, skill.shadowed)) {
+      for (const alt of mergeSkillSources(skill.source, skill.alsoIn, skill.shadowed)) {
         seenSourceNames.add(`${alt}:${nameKey}`);
       }
     }
@@ -389,7 +363,7 @@ function partitionSkills(
   const promoted: ComposerSkillEntry[] = [];
   for (const rawEntry of deduped) {
     const entry = normalizeEntryAlternateSources(rawEntry);
-    const alts = mergeSources(entry.source, entry.alsoIn, entry.shadowed);
+    const alts = mergeSkillSources(entry.source, entry.alsoIn, entry.shadowed);
     if (!isZone1Source(entry.source, activeSource) && alts.length > 0) {
       let targetSource: SkillSourceKind | null = null;
       if (activeSource !== null && alts.includes(activeSource)) {
@@ -403,7 +377,7 @@ function partitionSkills(
         }
       }
       if (targetSource !== null) {
-        const nextAlts = mergeSources(targetSource, alts, [entry.source]);
+        const nextAlts = mergeSkillSources(targetSource, alts, [entry.source]);
         promoted.push({
           ...entry,
           source: targetSource,
@@ -454,7 +428,7 @@ function partitionSkills(
     if (z1Idx !== undefined) {
       const z1 = zone1[z1Idx];
       if (z1) {
-        const nextAlts = mergeSources(
+        const nextAlts = mergeSkillSources(
           z1.source,
           z1.alsoIn,
           z1.shadowed,
@@ -462,7 +436,7 @@ function partitionSkills(
           entry.shadowed,
           [entry.source],
         );
-        const nextAliases = mergeAliases(z1.aliases, entry.aliases);
+        const nextAliases = mergeSkillAliases(z1.aliases, entry.aliases);
         zone1[z1Idx] = {
           ...z1,
           ...(nextAliases.length > 0 ? { aliases: nextAliases } : {}),

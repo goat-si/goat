@@ -9,7 +9,7 @@ import {
   shouldFetchComputerUseTargets,
   skillEntryToCandidate,
 } from "./mentionSections.ts";
-import type { ComposerSkillEntry, CuApp } from "./composerCatalogTypes.ts";
+import type { ComposerSkillEntry, CuApp } from "@goat2/client";
 import type { RankingCandidate } from "./mentionRanking.ts";
 
 const NOW = Date.parse("2026-12-01T12:00:00Z");

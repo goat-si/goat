@@ -8,21 +8,12 @@ import {
   type Goat2ResolveRequest,
 } from "../dock/useRequestDock.tsx";
 import type { Goat2OpenRequest } from "../dock/requests.ts";
-import {
-  CUA_EMERGENCY_STOP_EVENT,
-  ComputerUseApprovalDock,
-  ComputerUseApprovalReceipt,
-  ComputerUseEscStopHistoryLine,
-  ComputerUsePermissionDock,
-  ComputerUseResumeDock,
-  ComputerUseStatusPill,
-  ThreadComputerUseStrip,
-  getCuaCopy,
-  useEscEmergencyStop,
-  type ComputerUseApprovalCategory,
-  type ComputerUseSessionStatus,
-  type CuaLocale,
-} from "./index.ts";
+import { CUA_EMERGENCY_STOP_EVENT, ComputerUseEscStopHistoryLine, useEscEmergencyStop } from "./ComputerUseEscStopNotice.tsx";
+import { ComputerUseApprovalDock, ComputerUsePermissionDock, ComputerUseResumeDock } from "./ComputerUseApprovalDock.tsx";
+import { ComputerUseApprovalReceipt } from "./ComputerUseApprovalReceipt.tsx";
+import { ComputerUseStatusPill } from "./ComputerUseStatusPill.tsx";
+import { ThreadComputerUseStrip } from "./ThreadComputerUseStrip.tsx";
+import { getCuaCopy, type ComputerUseApprovalCategory, type ComputerUseSessionStatus, type CuaLocale } from "./cuaCopy.ts";
 import { isDesktopComputerUseCursor } from "./ThreadComputerUseStrip.tsx";
 import { DOCK_PANELS } from "../dock/deferredDockPanels.tsx";
 

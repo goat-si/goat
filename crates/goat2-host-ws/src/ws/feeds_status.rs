@@ -405,6 +405,7 @@ pub(super) async fn host_status(
                             .phones()
                             .is_some_and(|phones| phones.machine_checks().is_some()),
                         secret_providers: true,
+                        project_servers: cfg!(any(target_os = "linux", target_os = "macos")),
                         // R2 remote parity S2: Settings > Skills & MCP for another machine.
                         remote_skills_mcp: true,
                         remote_mcp_edit: true,

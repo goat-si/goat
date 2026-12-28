@@ -238,7 +238,7 @@ struct LiveThreadEngineConfig: Sendable, Equatable {
             case "low", "minimal": return .low
             case "medium", "med": return .medium
             case "high": return .high
-            case "max", "xhigh", "__ultracode", "extra high": return .max
+            case "max", "xhigh", "__ultracode", "ultrabrowse", "extra high": return .max
             default: continue
             }
         }
@@ -527,7 +527,7 @@ struct LiveThreadEngineConfig: Sendable, Equatable {
         case .low: ["low", "minimal"]
         case .medium: ["medium", "med"]
         case .high: ["high"]
-        case .max: ["max", "xhigh"]
+        case .max: ["max", "xhigh", "ultrabrowse"]
         }
         for candidate in candidates {
             if let match = choices.first(where: { $0.id.lowercased() == candidate }) {

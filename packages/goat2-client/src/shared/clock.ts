@@ -66,48 +66,7 @@ export const secondTick: ClockStore<number> = makeTickStore(
   1000,
 );
 
-/** ISO timestamp truncated to the minute (`YYYY-MM-DDTHH:mm`). */
-export const minuteTick: ClockStore<string> = makeTickStore(
-  () => new Date().toISOString().slice(0, 16),
-  60_000,
-);
-
 const serverClockSamples = new Map<string, { token: symbol; offset: number }>();
-
-export function beginServerClockSample(environmentId: string): symbol {
-  const token = Symbol();
-  serverClockSamples.delete(environmentId);
-  if (serverClockSamples.size >= 256) {
-    const oldest = serverClockSamples.keys().next().value;
-    if (oldest !== undefined) serverClockSamples.delete(oldest);
-  }
-  serverClockSamples.set(environmentId, { token, offset: 0 });
-  return token;
-}
-
-export function endServerClockSample(environmentId: string, token: symbol): void {
-  if (serverClockSamples.get(environmentId)?.token === token)
-    serverClockSamples.delete(environmentId);
-}
-
-export function recordServerClockSample(
-  environmentId: string,
-  token: symbol,
-  value: unknown,
-  requestedAtMs: number,
-  receivedAtMs: number,
-): void {
-  if (serverClockSamples.get(environmentId)?.token !== token) return;
-  const serverTimeMs = typeof value === "string" ? Date.parse(value) : NaN;
-  const offset = !Number.isFinite(serverTimeMs)
-    ? 0
-    : serverTimeMs > receivedAtMs
-      ? serverTimeMs - receivedAtMs
-      : serverTimeMs < requestedAtMs
-        ? serverTimeMs - requestedAtMs
-        : 0;
-  serverClockSamples.set(environmentId, { token, offset });
-}
 
 export function toServerClock(environmentId: string, clientMs: number): number {
   return clientMs + (serverClockSamples.get(environmentId)?.offset ?? 0);

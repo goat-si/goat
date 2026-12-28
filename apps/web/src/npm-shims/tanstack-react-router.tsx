@@ -65,11 +65,12 @@ export function useNavigate() {
 
 /** TanStack Router scrolls a navigation's hash target into view unless hashScrollIntoView is false (v1 relied on it, e.g.
  * CustomSnoozeDialog's "Edit snooze options" -> /settings/general#snooze-options). The GOAT 2 frame renders the target
- * after the navigation, so this waits a few frames (at most ~1 s) for the element, then scrolls it to the top. */
+ * after the navigation, and the first visit loads the page's code first, so this waits for the element (at most ~5 s), then
+ * scrolls it to the top. */
 function scrollToHash(options: NavigateOptions): void {
   const hash = options.hash?.replace(/^#/, "");
   if (!hash || options.hashScrollIntoView === false || typeof document === "undefined") return;
-  let frames = 60;
+  let frames = 300;
   const tick = () => {
     const target = document.getElementById(hash);
     if (target) target.scrollIntoView({ block: "start" });

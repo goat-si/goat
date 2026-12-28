@@ -4,7 +4,7 @@
 import { cardProjectLabel, type MachineRef, type ThreadCard } from "@goat2/contracts-rs";
 import { effectiveThreadCwd } from "../host/threadCwd.ts";
 import { threadKeyParts } from "../host/threadIdentity.ts";
-import type { MentionUsageMetadata } from "./composerCatalogTypes.ts";
+import type { MentionUsageMetadata } from "@goat2/client";
 import { rankTopMentions, scoreMentions, SECONDARY_WEIGHT_PATH_OR_URL, type RankingCandidate } from "./mentionRanking.ts";
 import { MENTION_PREFIX_CAP, topOfEachKind, type ParsedMentionQuery } from "./mentionSections.ts";
 

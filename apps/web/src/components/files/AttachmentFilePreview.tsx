@@ -1,15 +1,11 @@
-import { filePreviewDelimiter } from "@goat2/shared/delimitedPreview";
+import { filePreviewDelimiter } from "@goat2/client/delimited-preview";
 import type { AssetResource, EnvironmentId, ScopedThreadRef } from "@goat2/contracts";
 import { formatAttachmentSize } from "~/lib/attachmentUpload.ts";
 import { readFilePreviewResponse } from "@goat2/client/workspace-file-read";
 import { settlePromise } from "~/lib/atomCommands.ts";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
-import {
-  filePreviewKind,
-  officePreviewKind,
-  FILE_TEXT_PREVIEW_MAX_BYTES,
-} from "@goat2/shared/filePreview";
+import { filePreviewKind, officePreviewKind, FILE_TEXT_PREVIEW_MAX_BYTES } from "@goat2/client/file-preview";
 import {
   ChevronRightIcon,
   DownloadIcon,
@@ -27,7 +23,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
 import ChatMarkdown from "~/components/ChatMarkdown";
-import { maskMarkdownFrontmatter } from "@goat2/shared/markdownFrontmatter";
+import { maskMarkdownFrontmatter } from "@goat2/client/markdown-frontmatter";
 import { MediaImagePreview } from "~/components/media/MediaImagePreview";
 import { MediaVideoPlayer } from "~/components/media/MediaVideoPlayer";
 import { ScrollArea } from "~/components/ui/scroll-area";

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PROJECT_LOGO_MAX_BYTES } from "@goat2/shared/projectFavicon";
+import { PROJECT_LOGO_MAX_BYTES } from "@goat2/client/project-favicon";
 import { mintProjectLogoUrl, readBoundedImage } from "./projectLogo.ts";
 
 const listing = (tree: Record<string, ReadonlyArray<{ path: string; kind: "file" | "directory" }>>) => ({

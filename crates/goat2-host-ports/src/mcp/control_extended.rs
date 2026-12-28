@@ -471,7 +471,7 @@ pub struct SettingSchemaSpec {
     pub reason: Option<&'static str>,
 }
 
-pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 74] = [
+pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 78] = [
     SettingSchemaSpec {
         key: "driverDefaultAccounts",
         value_type: "object",
@@ -798,6 +798,42 @@ pub const SETTINGS_SCHEMA: [SettingSchemaSpec; 74] = [
         reason: Some(
             "This machine's artifact storage limit is person-only via CLI or settings UI.",
         ),
+    },
+    SettingSchemaSpec {
+        key: "projectServerIdleMinutes",
+        value_type: "number",
+        description: "Minutes without use after which a project server is stopped, unless a person keeps it running (1 to 1440, default 30).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("A person decides how much of this machine project servers may use."),
+    },
+    SettingSchemaSpec {
+        key: "projectServerMaxPerProject",
+        value_type: "number",
+        description: "How many servers one project may run at once (1 to 6, default 3).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("A person decides how much of this machine project servers may use."),
+    },
+    SettingSchemaSpec {
+        key: "projectServerMaxGlobal",
+        value_type: "number",
+        description: "How many project servers this machine may run at once (1 to 16, default 8).",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("A person decides how much of this machine project servers may use."),
+    },
+    SettingSchemaSpec {
+        key: "projectServerMemoryCapMiB",
+        value_type: "number",
+        description: "Memory one project server may use, in MiB (256 to 6144, default 2048). One over it for a minute is ended.",
+        writable_by: "person_only",
+        readable_by_agent: false,
+        allowed_values: None,
+        reason: Some("A person decides how much of this machine project servers may use."),
     },
     SettingSchemaSpec {
         key: "keepAwakeDisplay",

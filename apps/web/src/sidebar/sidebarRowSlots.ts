@@ -2,7 +2,6 @@
 // Pure: the row draws it (components/sidebar/SidebarRowSlotLines.tsx) and the Theme Studio edits it.
 
 export const ROW_SLOT_LINES = ["top", "middle", "bottom"] as const;
-export type RowSlotLine = (typeof ROW_SLOT_LINES)[number];
 
 /** Every item and its options, the default option first. */
 export const ROW_SLOT_ITEMS = {

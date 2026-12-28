@@ -5,7 +5,6 @@ import {
   classifyPlatformReadiness,
   formatGrantReadLog,
   parseHelperHello,
-  planMacHelperBuildArgs,
 } from "./helperReadiness.ts";
 
 it("parses valid protocol 1 helper hello lines and rejects malformed or unsupported versions", () => {
@@ -142,41 +141,6 @@ it("formats secret-free grant read logs with sanitized control characters", () =
   const errLine = formatGrantReadLog("si.goat.goat2.dev.computer-use", classifyHelperGrantRead(null, "eof\r\n"), null);
   assert.match(errLine, /kind=helper_unanswered/);
   assert.equal(errLine.includes("\n"), false);
-});
-
-it("plans single-arch and universal macOS helper build arguments and enforces dev-only ad-hoc", () => {
-  assert.deepEqual(planMacHelperBuildArgs({ channel: "dev", arch: "arm64", adHoc: true }), [
-    "--channel",
-    "dev",
-    "--arch",
-    "arm64",
-    "--ad-hoc",
-  ]);
-  assert.deepEqual(planMacHelperBuildArgs({ channel: "nightly", arch: "x86_64" }), [
-    "--channel",
-    "nightly",
-    "--arch",
-    "x86_64",
-  ]);
-  assert.deepEqual(
-    planMacHelperBuildArgs({
-      channel: "stable",
-      arch: "universal",
-      identity: "Developer ID Application: Example (U9ATA49N28)",
-    }),
-    [
-      "--channel",
-      "stable",
-      "--arch",
-      "universal",
-      "--identity",
-      "Developer ID Application: Example (U9ATA49N28)",
-    ],
-  );
-  assert.throws(() => planMacHelperBuildArgs({ channel: "stable", arch: "arm64", adHoc: true }));
-  assert.throws(() =>
-    planMacHelperBuildArgs({ channel: "dev", arch: "arm64", adHoc: true, identity: "Team" }),
-  );
 });
 
 it("WL-109: classifies Windows and Linux (X11, Wayland, headless) readiness without macOS TCC false positives", () => {

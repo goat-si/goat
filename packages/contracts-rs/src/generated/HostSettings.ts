@@ -159,6 +159,22 @@ keepAwakeDisplay?: boolean,
  */
 artifactStorageLimitGiB?: number,
 /**
+ * Minutes without use after which a project server is stopped, unless a person keeps it running (1 to 1440, default 30). A person's setting: only the local UI's `update_settings` changes it.
+ */
+projectServerIdleMinutes?: number,
+/**
+ * How many servers one project may run at once (1 to 6, default 3). A person's setting: only the local UI's `update_settings` changes it.
+ */
+projectServerMaxPerProject?: number,
+/**
+ * How many project servers this machine may run at once (1 to 16, default 8). A person's setting: only the local UI's `update_settings` changes it.
+ */
+projectServerMaxGlobal?: number,
+/**
+ * Memory one project server may use, in MiB (256 to 6144, default 2048). A person's setting: only the local UI's `update_settings` changes it.
+ */
+projectServerMemoryCapMiB?: number,
+/**
  * Connections on this network (docs/design/pen-lan-off.md, owner decision 2026-12-07): Pen's direct LAN listener
  * and LAN discovery. Absent until the first start after the update decides it once from Pen's advice (rule 5);
  * a person's setting from then on, changed only by the local UI's `update_settings`. Never on on Windows.

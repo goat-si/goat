@@ -10106,6 +10106,17 @@
           "$ref": "#/$defs/ProjectOpened",
           "description": "`open_project_folder`: the folder's project and whether this command created it."
         },
+        "projectServers": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectServersReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of every `project_server_*` command."
+        },
         "providerAccounts": {
           "$ref": "#/$defs/ProviderAccounts",
           "description": "Result of patch_provider_accounts: the driver's account settings right after the edit."
@@ -12811,7 +12822,8 @@
             "muse",
             "pi",
             "omo",
-            "mhc"
+            "mhc",
+            "aside"
           ],
           "type": "string"
         },
@@ -17677,6 +17689,34 @@
             }
           },
           "description": "Host-owned Proactive Bot activity memory, morning briefing, and contextual nudge settings."
+        },
+        "projectServerIdleMinutes": {
+          "description": "Minutes without use after which a project server is stopped, unless a person keeps it running (1 to 1440, default 30). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 1440,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMaxGlobal": {
+          "description": "How many project servers this machine may run at once (1 to 16, default 8). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMaxPerProject": {
+          "description": "How many servers one project may run at once (1 to 6, default 3). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 6,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMemoryCapMiB": {
+          "description": "Memory one project server may use, in MiB (256 to 6144, default 2048). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 6144,
+          "minimum": 256,
+          "type": "integer"
         },
         "promptSuggestions": {
           "default": true,
@@ -27271,6 +27311,148 @@
       },
       "type": "object"
     },
+    "ProjectServer": {
+      "description": "What a link to a server needs.",
+      "properties": {
+        "command": {
+          "description": "Redacted.",
+          "type": "string"
+        },
+        "creatorThreadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "exitCode": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "exitReason": {
+          "description": "Why it ended, as a code such as idle_timeout, loopback_violation or memory_limit_exceeded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exitSignal": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "keepRunning": {
+          "description": "Only a person sets it. The idle limit and an agent's stop of all servers then leave the server alone.",
+          "type": "boolean"
+        },
+        "lastUsedAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "rssBytes": {
+          "description": "The memory of all its processes at the last look.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "serverId": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ProjectServerStatus"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "serverId",
+        "projectId",
+        "name",
+        "url",
+        "status",
+        "command",
+        "cwd",
+        "port",
+        "keepRunning",
+        "lastUsedAtMs"
+      ],
+      "type": "object"
+    },
+    "ProjectServerStatus": {
+      "oneOf": [
+        {
+          "enum": [
+            "running"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "starting",
+          "description": "Started, and nothing listens yet.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "Ended on purpose: a stop, the idle limit, or its own successful exit.",
+          "type": "string"
+        },
+        {
+          "const": "crashed",
+          "description": "Ended by itself or for breaking a rule. It stays listed until it is removed or started again.",
+          "type": "string"
+        }
+      ]
+    },
+    "ProjectServersReply": {
+      "description": "Answer of every project_server_* command.",
+      "properties": {
+        "logs": {
+          "description": "Redacted output of the server, its end. Only for project_server_logs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "servers": {
+          "description": "The servers the command names, as they are now. Empty after a remove.",
+          "items": {
+            "$ref": "#/$defs/ProjectServer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "servers"
+      ],
+      "type": "object"
+    },
     "PromptSuggestion": {
       "description": "The predicted next prompt for a thread whose last run completed.",
       "properties": {
@@ -28402,6 +28584,41 @@
         }
       ]
     },
+    "ProviderModelSource": {
+      "description": "Connected upstream provider/account source advertised by a multi-provider runtime (e.g. Aside).",
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "remainingPercent": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "available"
+      ],
+      "type": "object"
+    },
     "ProviderOptionChoice": {
       "description": "v1 `ProviderOptionChoice`.",
       "properties": {
@@ -28643,6 +28860,16 @@
             "$ref": "#/$defs/ServerProviderModel"
           },
           "type": "array"
+        },
+        "providerSources": {
+          "description": "Connected upstream model sources grouping `models` within a single instance (e.g. Aside).",
+          "items": {
+            "$ref": "#/$defs/ProviderModelSource"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "skills": {
           "items": {
@@ -47739,6 +47966,10 @@
         },
         "pressure": {
           "$ref": "#/$defs/HostPressure"
+        },
+        "projectServers": {
+          "description": "This host keeps local servers for projects and takes the `project_server_*` commands.",
+          "type": "boolean"
         },
         "providerRoutes": {
           "description": "Route health of this host's provider instances: whether each reaches the model endpoint it routes\nthrough (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has\nnothing to say, which is also what a host before this field sends.",

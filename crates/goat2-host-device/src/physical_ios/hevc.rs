@@ -250,15 +250,6 @@ impl HevcRtpDepacketizer {
             Ok(Self::new(wire_format))
         }
     }
-    pub fn cached_vps(&self) -> Option<&[u8]> {
-        self.vps.as_deref()
-    }
-    pub fn cached_sps(&self) -> Option<&[u8]> {
-        self.sps.as_deref()
-    }
-    pub fn cached_pps(&self) -> Option<&[u8]> {
-        self.pps.as_deref()
-    }
     pub fn param_revision(&self) -> u64 {
         self.param_revision
     }

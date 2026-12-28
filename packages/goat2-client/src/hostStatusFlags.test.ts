@@ -13,7 +13,7 @@ const TRI_NULL = [
 const BOOL = [
   "executionMachineDefaults",
   "remoteProviderSetup", "remoteSkillsMcp", "remoteMcpEdit", "remoteSourceControl", "remoteComputerUse", "remoteDevices",
-  "remoteBoard", "remoteMemory", "remoteSecrets", "remoteArtifacts", "remoteBots", "remoteFleetRouting", "cloudAgents",
+  "remoteBoard", "remoteMemory", "remoteSecrets", "remoteArtifacts", "remoteBots", "remoteFleetRouting", "cloudAgents", "projectServers",
 ] as const;
 const supported = (flag: string) => `${flag}Supported` as keyof HostStatusFlags;
 
@@ -31,7 +31,7 @@ const statusWith = (value: unknown): Record<string, unknown> => ({
   ...Object.fromEntries(REMOTE_HOST_CAPABILITY_FLAGS.map((flag) => [flag, value])),
   workspaceFilesThreadScope: value, vcsLiveStatus: value, botModelPolicy: value, softDeleteReceipts: value, botChatTabs: value,
   storageCleanupBackground: value, checkpointRevertMarkers: value, checkpointRestorePlan: value, decisionFreeText: value, threadPrTracking: value,
-  threadFind: value, slackChannel: value, fleetUsage: value, conversationBranching: value, multiAccountSettings: value, cloudAgents: value, quotedReply: value,
+  threadFind: value, slackChannel: value, fleetUsage: value, conversationBranching: value, multiAccountSettings: value, cloudAgents: value, projectServers: value, quotedReply: value,
 });
 
 describe("readHostStatusFlags", () => {
@@ -44,7 +44,7 @@ describe("readHostStatusFlags", () => {
       vcsLiveStatusSupported: null, remoteSettings: false, remoteSettingsSupported: null, remoteProviderSetup: false,
       remoteProviderFlowsSupported: null, remoteStorageSupported: null, remoteSkillsMcp: false, remoteMcpEdit: false,
       remoteSourceControl: false, remoteComputerUse: false, remoteDevices: false, remoteBoard: false, remoteMemory: false, remoteSecrets: false,
-      remoteArtifacts: false, remoteBots: false, remoteFleetRouting: false, cloudAgents: false, remoteThreadContextSupported: null,
+      remoteArtifacts: false, remoteBots: false, remoteFleetRouting: false, cloudAgents: false, projectServers: false, remoteThreadContextSupported: null,
       botModelPolicySupported: null, quotedReplySupported: null, remoteMarkReadSupported: null, remoteThreadCommandsSupported: null,
       remoteDeleteArchiveSupported: null, softDeleteReceipts: null, botChatTabs: false, remoteSecretAnswersSupported: null,
       remoteAssetsSupported: null, remoteSkillsSupported: null, remoteSideChatForkSupported: null,

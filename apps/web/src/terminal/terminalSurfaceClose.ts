@@ -18,7 +18,8 @@ import { selectThreadRightPanelState, useRightPanelStore, type RightPanelSurface
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import type { ThreadTerminals } from "../state/threadTerminals";
 import { webT } from "../i18n/index.ts";
-import { getTerminalLabel, resolveTerminalSessionLabel, terminalDisplayLabel } from "./terminalLabels";
+import { terminalDisplayLabel } from "./terminalLabels";
+import { getTerminalLabel, resolveTerminalSessionLabel } from "@goat2/client/terminal-labels";
 
 type TerminalSurface = Extract<RightPanelSurface, { kind: "terminal" }>;
 
