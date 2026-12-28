@@ -153,6 +153,8 @@ pub(super) struct MessageFilter {
     events: EventReader,
     /// Tools set to Blocked, when the answer is to a tools/list request.
     blocked: Vec<String>,
+    /// The answer is to a message with a tools/list request: whether that is the first page of a list asked for alone.
+    lists_tools: Option<bool>,
     /// The answer is to a tools/list request whose list may be shortened: whether it asked for the first page.
     short_list: Option<bool>,
     /// Requests of the engine this answer has not answered yet, by id.
@@ -181,6 +183,7 @@ impl MessageFilter {
         call: HostCall,
         asked: Vec<Value>,
         blocked: Vec<String>,
+        lists_tools: Option<bool>,
         short_list: Option<bool>,
     ) -> Self {
         Self {
@@ -189,6 +192,7 @@ impl MessageFilter {
             call,
             events: EventReader::default(),
             blocked,
+            lists_tools,
             short_list,
             answers: Vec::new(),
         }
@@ -364,6 +368,9 @@ impl MessageFilter {
                         .pointer("/params/requestId")
                         .is_some_and(|id| self.call.session().cancel(id));
                 let keep = !taken_back && !server_requests::is_prompt(method);
+                if method == "notifications/tools/list_changed" {
+                    self.call.broker().forget_tools(self.call.list_of());
+                }
                 *changed = true;
                 keep
             }
@@ -374,6 +381,12 @@ impl MessageFilter {
                 }
                 if let Some(error) = fields.get("error") {
                     self.note_sign_in(error);
+                }
+                if let Some(first_page) = self.lists_tools
+                    && let Some(page) = message.get_mut("result")
+                {
+                    let list_of = self.call.list_of();
+                    *changed |= self.call.broker().ingest_tools(list_of, page, first_page);
                 }
                 if let Some(first_page) = self.short_list
                     && let Some(result) = message.get_mut("result")

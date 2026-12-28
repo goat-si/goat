@@ -13,6 +13,7 @@ use super::McpOAuthBroker;
 use super::credential::UpstreamCredential;
 use super::gateway::GatewayGrant;
 use super::server_requests::ServerSession;
+use super::tool_lists::ListOf;
 
 /// Time to reach the server and get the head of its answer.
 const SEND_TIME: Duration = Duration::from_secs(30);
@@ -64,6 +65,15 @@ impl HostCall {
 
     pub(super) fn session(&self) -> &Arc<ServerSession> {
         &self.grant.session
+    }
+
+    /// Whose tool list the server sends in this call.
+    pub(super) fn list_of(&self) -> ListOf<'_> {
+        ListOf {
+            server: &self.grant.server,
+            account_id: self.account_id.as_deref(),
+            url: &self.grant.upstream_url,
+        }
     }
 
     /// Whether this session may still reach the server with this account.

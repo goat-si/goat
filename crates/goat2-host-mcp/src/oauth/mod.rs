@@ -33,9 +33,12 @@ mod record_lock;
 mod records;
 mod refresh;
 mod refusal_text;
+mod server_headers;
 mod server_requests;
+mod session_loss;
 #[cfg(test)]
 mod tests;
+mod tool_lists;
 mod tools_list;
 
 use std::collections::HashMap;
@@ -134,6 +137,12 @@ pub struct McpOAuthBroker {
     store: McpOAuthTokenStore,
     settings: Arc<SettingsStore>,
     guard: NetGuard,
+    /// Values of the configured headers ([McpOAuthBroker::server_headers]).
+    header_values: Option<goat2_host_gateway::mcp_servers::McpServerStore>,
+    /// The tools each server listed last, to check a call before it leaves.
+    tool_lists: tool_lists::ToolLists,
+    /// Servers whose new sessions keep failing.
+    session_breakers: session_loss::Breakers,
     pending: Mutex<Vec<flow::PendingLogin>>,
     /// Per server, bumped (under the pending lock) when a sign-in starts and on every sign-out. A
     /// code exchange stores its tokens only while its login's epoch is still current, so one that
@@ -201,6 +210,9 @@ impl McpOAuthBroker {
             store,
             settings,
             guard,
+            header_values: None,
+            tool_lists: Default::default(),
+            session_breakers: Default::default(),
             pending: Mutex::new(Vec::new()),
             sign_in_epochs: Mutex::new(HashMap::new()),
             sign_in_failures: Mutex::new(HashMap::new()),
@@ -239,11 +251,15 @@ impl McpOAuthBroker {
         settings: Arc<SettingsStore>,
     ) -> Result<Self, goat2_host_secrets::store::StoreError> {
         crate::mcp::events::global_mcp_event_bus().attach_data_dir(data_dir);
-        Ok(Self::new(
+        let mut broker = Self::new(
             McpOAuthTokenStore::open(data_dir)?,
             settings,
             NetGuard::system(),
-        ))
+        );
+        broker.header_values = Some(goat2_host_gateway::mcp_servers::McpServerStore::open(
+            data_dir,
+        )?);
+        Ok(broker)
     }
 
     /// Installs the host's scope check. Until it is set the gateway refuses every call.

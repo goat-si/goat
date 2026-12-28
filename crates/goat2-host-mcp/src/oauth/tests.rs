@@ -31,9 +31,12 @@ mod declarative;
 mod hardening;
 mod issuer;
 mod lifecycle;
+mod oauth_requests;
+mod preflight;
 mod private_content;
 mod records;
 mod server_requests;
+mod session_loss;
 mod tiers;
 mod transfer;
 
@@ -109,6 +112,18 @@ struct Fake {
     mcp_breaks: AtomicBool,
     /// An answer to the server's own request arrives, and the server never says so.
     mcp_answers_hang: AtomicBool,
+    /// The MCP endpoint keeps sessions and forgets them ([session_loss]).
+    mcp_sessions: Mutex<Option<session_loss::Sessions>>,
+    /// Replaces the tools of a tools/list answer.
+    mcp_tools: Mutex<Option<Value>>,
+    /// Requests of every route: path and headers.
+    requests: Mutex<Vec<(String, HeaderMap)>>,
+    /// Client ids the token endpoint does not know (any more).
+    forgotten_clients: Mutex<std::collections::HashSet<String>>,
+    /// Every registration gets an id of its own.
+    numbered_clients: AtomicBool,
+    /// The token endpoint takes a code from a client registered again.
+    codes_outlive_clients: AtomicBool,
 }
 
 type S = Arc<Fake>;
@@ -203,10 +218,14 @@ async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
         let status = StatusCode::from_u16(status).unwrap();
         return (status, [(header::CONTENT_TYPE, kind)], body).into_response();
     }
+    if let Some(answer) = session_loss::answer(&s, &headers, &message).await {
+        return answer;
+    }
     let req: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+    let tools = s.mcp_tools.lock().unwrap().clone();
     let resp_json = if method == "tools/list" {
-        json!({
+        let mut list = json!({
             "jsonrpc": "2.0",
             "id": req["id"],
             "result": {
@@ -229,7 +248,11 @@ async fn mcp(State(s): State<S>, headers: HeaderMap, body: String) -> Response {
                     }
                 ]
             }
-        })
+        });
+        if let Some(tools) = tools {
+            list["result"]["tools"] = tools;
+        }
+        list
     } else if method == "tools/call"
         && req.pointer("/params/name").and_then(Value::as_str) == Some("get_draft")
     {
@@ -319,13 +342,18 @@ async fn as_meta(State(s): State<S>) -> Response {
 }
 
 async fn register(State(s): State<S>, axum::Json(body): axum::Json<Value>) -> Response {
-    s.registrations.fetch_add(1, Ordering::SeqCst);
+    let n = 1 + s.registrations.fetch_add(1, Ordering::SeqCst);
+    let n = if s.numbered_clients.load(Ordering::SeqCst) {
+        n
+    } else {
+        1
+    };
     assert_eq!(body["token_endpoint_auth_method"], "none");
     assert_eq!(body["redirect_uris"][0], REDIRECT);
     *s.last_registration.lock().unwrap() = body;
     (
         StatusCode::CREATED,
-        axum::Json(json!({"client_id": "dyn-client-1"})),
+        axum::Json(json!({"client_id": format!("dyn-client-{n}")})),
     )
         .into_response()
 }
@@ -379,6 +407,13 @@ fn issue(s: &S) -> Response {
 }
 
 async fn token(State(s): State<S>, Form(f): Form<HashMap<String, String>>) -> Response {
+    let known = !f
+        .get("client_id")
+        .is_some_and(|id| s.forgotten_clients.lock().unwrap().contains(id));
+    if !known {
+        let refused = axum::Json(json!({"error": "invalid_client"}));
+        return (StatusCode::UNAUTHORIZED, refused).into_response();
+    }
     match f.get("grant_type").map(String::as_str) {
         Some("authorization_code") => {
             s.code_exchanges.fetch_add(1, Ordering::SeqCst);
@@ -396,7 +431,7 @@ async fn token(State(s): State<S>, Form(f): Form<HashMap<String, String>>) -> Re
                     .into_response();
             };
             if pkce_challenge(&f["code_verifier"]) != challenge
-                || f["client_id"] != client
+                || (f["client_id"] != client && !s.codes_outlive_clients.load(Ordering::SeqCst))
                 || f["redirect_uri"] != redirect
                 || f["resource"] != format!("{}/mcp", base(&s))
             {
@@ -458,10 +493,24 @@ async fn fake() -> S {
         .route("/authorize", get(authorize))
         .route("/token", post(token))
         .route("/revoke", post(revoke))
+        .layer(axum::middleware::from_fn_with_state(
+            s.clone(),
+            note_request,
+        ))
         .with_state(s.clone());
     let addr = serve(router).await;
     *s.base.lock().unwrap() = format!("http://{addr}");
     s
+}
+
+async fn note_request(
+    State(s): State<S>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let seen = (request.uri().path().to_owned(), request.headers().clone());
+    s.requests.lock().unwrap().push(seen);
+    next.run(request).await
 }
 
 struct Scope(Mutex<Vec<(String, String)>>);

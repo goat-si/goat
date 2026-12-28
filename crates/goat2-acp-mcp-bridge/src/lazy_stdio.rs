@@ -16,6 +16,7 @@
 #![cfg(unix)]
 
 use crate::tool_catalog::{self, DescribeCall, Shortened};
+use crate::tool_preflight::{self, ToolIndex};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
@@ -405,6 +406,8 @@ struct Proxy {
     describes: HashMap<String, DescribeCall>,
     /// The server has a tool of that name itself, so calls of it are the server's.
     describe_name_taken: bool,
+    /// What the server listed, in full.
+    tools: ToolIndex,
     /// Server-to-client requests waiting for the client: rewritten id -> original id.
     server_pending: HashMap<String, Value>,
     last_activity: Instant,
@@ -605,6 +608,7 @@ where
         inflight: HashMap::new(),
         describes: HashMap::new(),
         describe_name_taken: false,
+        tools: ToolIndex::default(),
         server_pending: HashMap::new(),
         last_activity: Instant::now(),
         failures: 0,
@@ -613,6 +617,11 @@ where
         retry_at: None,
         poisoned: None,
     };
+    // The record may be older than the checks.
+    if let Some(mut tools) = proxy.cache.tools.take() {
+        proxy.ingest(&mut tools, true);
+        proxy.cache.tools = Some(tools);
+    }
     tokio::pin!(shutdown);
     loop {
         if client_gone.load(Ordering::Acquire) {
@@ -793,7 +802,7 @@ impl Proxy {
         }
     }
 
-    async fn on_client_request(&mut self, method: String, id: Value, msg: Value) {
+    async fn on_client_request(&mut self, method: String, id: Value, mut msg: Value) {
         if id.as_str().is_some_and(|s| s.starts_with(PROXY_ID_PREFIX)) {
             return self.reply_error(
                 id,
@@ -866,6 +875,14 @@ impl Proxy {
                     && let Some(call) = tool_catalog::describe_call(&msg) =>
             {
                 self.describe(id, call).await;
+            }
+            "tools/call" => {
+                self.tools.strip_internal(&mut msg);
+                // Before the server is started for a call it would refuse.
+                match self.tools.check(&msg) {
+                    Ok(()) => self.dispatch_request(id, method, msg).await,
+                    Err(refusal) => self.send_client(&refusal.answer(id)),
+                }
             }
             _ => self.dispatch_request(id, method, msg).await,
         }
@@ -1094,6 +1111,11 @@ impl Proxy {
                     }
                 }
                 let first_page = req.as_ref().is_some_and(|r| r.tools_first_page);
+                if req.as_ref().is_some_and(|r| r.lists_tools)
+                    && let Some(result) = msg.get_mut("result")
+                {
+                    self.ingest(result, first_page);
+                }
                 if first_page
                     && let Some(result) = msg.get("result").filter(|r| r.is_object()).cloned()
                 {
@@ -1127,6 +1149,7 @@ impl Proxy {
                     msg["params"]["requestId"] = Value::String(rewritten);
                 } else if method == "notifications/tools/list_changed" {
                     self.cache.tools = None;
+                    self.tools.clear();
                     self.cache.save(self.cfg.cache_path.as_ref());
                     self.emit_spool_event(
                         "tools_list_changed",
@@ -1161,6 +1184,15 @@ impl Proxy {
                 self.send_client(&msg);
             }
             (None, None) => {}
+        }
+    }
+
+    /// Leaves tools with an impossible schema out of one page of the server's list and learns the others.
+    fn ingest(&mut self, result: &mut Value, first_page: bool) {
+        for tool in tool_preflight::ingest_page(&mut self.tools, result, first_page) {
+            let details = tool.details();
+            eprintln!("lazy-stdio: {details}");
+            self.emit_spool_event("server_state_changed", None, None, details);
         }
     }
 
@@ -1275,9 +1307,10 @@ impl Proxy {
     }
 
     fn on_tools_refresh(&mut self, msg: Value) {
-        let Some(result) = msg.get("result").filter(|r| r.is_object()).cloned() else {
+        let Some(mut result) = msg.get("result").filter(|r| r.is_object()).cloned() else {
             return;
         };
+        self.ingest(&mut result, true);
         self.store_tools(&result);
         let list_changed = self
             .negotiated

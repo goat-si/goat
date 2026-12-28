@@ -28,7 +28,10 @@ use super::message_filter::{EventReader, MessageFilter, event_data, requests_in}
 use super::refresh::TokenFailure;
 use super::refusal_text::{self, server_label};
 use super::server_requests::{self, PromptReach, ServerSession, SignInNeed};
+use super::session_loss::SecondChance;
+use super::tool_lists::{ListOf, LostCall, may_have_arrived};
 use super::{McpOAuthBroker, random_token};
+use goat2_acp_mcp_bridge::session_recovery;
 use goat2_acp_mcp_bridge::tool_catalog::{self, DescribeCall};
 
 /// Prefix of every gateway token.
@@ -332,7 +335,7 @@ impl McpOAuthBroker {
             .guard
             .streaming_client_for(&checked)
             .map_err(|_| format!("Could not build upstream client for '{shown}'."))?;
-        let val = tokio::time::timeout(
+        let mut val = tokio::time::timeout(
             super::tools_list::DEADLINE,
             super::tools_list::fetch(
                 &client,
@@ -343,6 +346,14 @@ impl McpOAuthBroker {
         )
         .await
         .map_err(|_| format!("'{shown}' did not list its tools in time."))??;
+        let list_of = ListOf {
+            server,
+            account_id,
+            url: &upstream_url,
+        };
+        if let Some(result) = val.get_mut("result") {
+            self.ingest_tools(list_of, result, true);
+        }
         let Some(tools_arr) = val.pointer("/result/tools").and_then(Value::as_array) else {
             return Err("Upstream tools/list response missing result.tools array.".to_owned());
         };
@@ -463,6 +474,18 @@ impl McpOAuthBroker {
         // P1-6: Bind execution URL strictly to the authoritative `settings.mcp_servers` HTTP URL
         // matching the OAuth token resource, refusing any registry/settings URL mismatch fail-closed.
         let settings_url = self.verified_settings_http_url(server, upstream_url)?;
+        let list_of = ListOf {
+            server,
+            account_id,
+            url: &settings_url,
+        };
+        let mut payload = payload.clone();
+        self.strip_internal_arguments(list_of, &mut payload);
+        let payload = &payload;
+        if let Some(refused) = self.refused_calls(list_of, payload) {
+            return Ok((200, refused.body()?.to_string().into_bytes()));
+        }
+        let lost = self.lost_call(list_of, Some(payload));
         // This machine holds no session of the calling thread, so a server with its own header is refused.
         let UpstreamCredential {
             authorization,
@@ -503,10 +526,13 @@ impl McpOAuthBroker {
         if let Some(authorization) = authorization {
             req = req.header(header::AUTHORIZATION, authorization);
         }
-        let mut resp = req
-            .send()
-            .await
-            .map_err(|_| format!("Could not reach upstream MCP server '{server}'."))?;
+        let mut resp = match (req.send().await, &lost) {
+            (Ok(resp), _) => resp,
+            (Err(error), Some(lost)) if may_have_arrived(&error) => {
+                return Ok((200, lost.body()?.to_string().into_bytes()));
+            }
+            (Err(_), _) => return Err(format!("Could not reach upstream MCP server '{server}'.")),
+        };
         let status = resp.status().as_u16();
         let mut out = Vec::new();
         let mut utf8_carry = Vec::new();
@@ -712,12 +738,22 @@ impl McpOAuthBroker {
             .header(header::ACCEPT, "application/json")
             .header(header::AUTHORIZATION, authorization.unwrap_or_default())
             .body(dispatch.body_bytes.clone());
-        let resp = req
-            .send()
-            .await
-            .map_err(|_| format!("Could not reach upstream MCP server '{server}'."))?;
+        let unknown = || {
+            format!(
+                "unknown_outcome: '{server}' ended the connection before it answered. The message may have been sent and was not sent again. Check it before you approve another one."
+            )
+        };
+        let resp = req.send().await.map_err(|error| {
+            if may_have_arrived(&error) {
+                unknown()
+            } else {
+                format!("Could not reach upstream MCP server '{server}'.")
+            }
+        })?;
         let status = resp.status();
-        let bytes = read_bounded_bytes(resp, MAX_MCP_AUX_RESPONSE_BYTES).await?;
+        let bytes = read_bounded_bytes(resp, MAX_MCP_AUX_RESPONSE_BYTES)
+            .await
+            .map_err(|_| unknown())?;
         let text = String::from_utf8_lossy(&bytes);
         let redacted = goat2_secret_redaction::redact_text(&text);
         if !status.is_success() {
@@ -977,7 +1013,7 @@ fn sign_in_required(server: &str, account_id: Option<&str>, body: &[u8]) -> Resp
     )
 }
 
-fn access_not_recorded(server: &str, error: &str) -> Response {
+pub(super) fn access_not_recorded(server: &str, error: &str) -> Response {
     tracing::warn!(%server, %error, "a connector request was refused: its access entry failed");
     refusal(
         StatusCode::SERVICE_UNAVAILABLE,
@@ -1020,7 +1056,12 @@ async fn serve_gateway(
     body: Body,
 ) -> Response {
     let grant = bearer_grant(&broker, &headers);
+    let engine_session = headers.get("mcp-session-id").cloned();
     let mut resp = handle_gateway(&broker, &server, method, headers, body).await;
+    if let (Some(grant), Some(engine)) = (&grant, &engine_session) {
+        let sessions = &grant.session.upstream;
+        sessions.route_back(engine, resp.headers_mut());
+    }
     if let (Some(grant), Some(asks)) = (grant, resp.extensions_mut().remove::<AsksSignIn>()) {
         broker.sign_in_needed(SignInNeed {
             thread_id: grant.thread_id,
@@ -1041,7 +1082,7 @@ async fn handle_gateway(
     broker: &Arc<McpOAuthBroker>,
     server: &str,
     method: Method,
-    headers: HeaderMap,
+    mut headers: HeaderMap,
     body: Body,
 ) -> Response {
     let server = server.to_owned();
@@ -1124,6 +1165,8 @@ async fn handle_gateway(
         }
     };
     let session = grant.session.clone();
+    // From here on the headers name the server's session, which may be a newer one than the engine's.
+    let engine_session = session.upstream.route(&mut headers);
     // What the engine answers to a request of the server. Only one the gateway handed on has an answer.
     let answers = match &parsed_json {
         Some(Value::Array(items)) => items.iter().any(server_requests::is_answer),
@@ -1260,6 +1303,17 @@ async fn handle_gateway(
             "connector_scope_off",
             format!("This bot may not use the MCP server '{shown}' with this account."),
         );
+    }
+    let list_of = ListOf {
+        server: &server,
+        account_id: active_account.as_deref(),
+        url: &grant.upstream_url,
+    };
+    // Before anything reads the arguments, so that what is checked and approved is what is sent.
+    if let Some(message) = parsed_json.as_mut()
+        && broker.strip_internal_arguments(list_of, message)
+    {
+        body = Bytes::from(message.to_string());
     }
     let catalog_preset_id: Option<String> = broker
         .connectors_service()
@@ -1417,6 +1471,10 @@ async fn handle_gateway(
             {
                 return refusal(StatusCode::FORBIDDEN, code, message);
             }
+        }
+        // Before a person is asked about a call the server would refuse.
+        if let Some(refused) = broker.refused_calls(list_of, payload) {
+            return refused.response();
         }
         // D5 External-send & high-risk one-shot enforcement (StandingGrant or single-use receipt)
         // for ALL non-Gmail external sends and high-risk writes!
@@ -1874,6 +1932,7 @@ async fn handle_gateway(
             .is_some_and(|svc| svc.registry.get(&server).is_some()),
         headers: HostCall::session_headers(&headers),
     };
+    let lost = broker.lost_call(list_of, parsed_json.as_ref());
     let up = Upstream {
         broker,
         grant: &grant,
@@ -1882,6 +1941,17 @@ async fn handle_gateway(
         incoming: &headers,
         body: &body,
         declarative: declarative.as_ref(),
+        lost: lost.as_ref(),
+    };
+    let repeatable = method == Method::POST
+        && declarative.is_none()
+        && parsed_json
+            .as_ref()
+            .is_some_and(session_recovery::may_repeat);
+    let mut chance = SecondChance {
+        engine: engine_session.clone().filter(|_| repeatable),
+        headers: &headers,
+        workspace: workspace.as_ref(),
     };
     let returns_data = parsed_json.as_ref().is_some_and(|payload| {
         let item_returns_data = |item: &Value| {
@@ -1941,6 +2011,13 @@ async fn handle_gateway(
         }
     }
     let first = match up.dispatch(prepared).await {
+        Ok(resp) => resp,
+        Err(resp) => return resp,
+    };
+    let first = match chance
+        .take(&up, &mut call, authorization.as_deref(), first)
+        .await
+    {
         Ok(resp) => resp,
         Err(resp) => return resp,
     };
@@ -2063,7 +2140,16 @@ async fn handle_gateway(
         {
             return denied;
         }
-        match up.send(Some(&format!("Bearer {fresh}"))).await {
+        let fresh_authorization = format!("Bearer {fresh}");
+        let again = match up.send(Some(&fresh_authorization)).await {
+            Ok(resp) => {
+                chance
+                    .take(&up, &mut call, Some(&fresh_authorization), resp)
+                    .await
+            }
+            refused => refused,
+        };
+        match again {
             Ok(resp) if resp.status() == reqwest::StatusCode::UNAUTHORIZED => {
                 let retry_challenge =
                     super::challenge::parse_bearer_challenge_headers(resp.headers(), policy)
@@ -2175,6 +2261,20 @@ async fn handle_gateway(
         _ => false,
     });
     let blocked = if lists_tools { blocked } else { Vec::new() };
+    if method == Method::DELETE
+        && let Some(engine) = &engine_session
+    {
+        session.upstream.forget(engine);
+    }
+    if resp.status().is_success()
+        && let Some(message) = parsed_json
+            .as_ref()
+            .filter(|m| m.get("method").and_then(Value::as_str) == Some("initialize"))
+    {
+        session
+            .upstream
+            .remember(resp.headers(), message.get("params"));
+    }
     call.adopt_session(resp.headers());
     // An error of the server (a session it ended, above all) goes back as it is.
     if let Some((id, describe)) = described
@@ -2189,7 +2289,16 @@ async fn handle_gateway(
         .filter(|_| !session.describe_name_taken())
         .map(|m| m.pointer("/params/cursor").is_none_or(Value::is_null));
     let asked = requests_in(parsed_json.as_ref());
-    let filter = MessageFilter::new(call, asked, blocked, short_list);
+    let first_page = parsed_json
+        .as_ref()
+        .is_some_and(|m| m.is_object() && m.pointer("/params/cursor").is_none_or(Value::is_null));
+    let filter = MessageFilter::new(
+        call,
+        asked,
+        blocked,
+        lists_tools.then_some(first_page),
+        short_list,
+    );
     let event_stream = is_event_stream(&resp);
     match workspace {
         // A quota answer is read whole, whatever the server calls it.
@@ -2197,7 +2306,7 @@ async fn handle_gateway(
             call.stream_back(resp, filter)
         }
         None if event_stream => stream_back(resp, filter),
-        workspace => whole_back(resp, filter, workspace).await,
+        workspace => whole_back(resp, filter, workspace, lost.as_ref()).await,
     }
 }
 
@@ -2246,6 +2355,7 @@ async fn whole_back(
     resp: reqwest::Response,
     filter: MessageFilter,
     workspace: Option<WorkspaceCall>,
+    lost: Option<&LostCall>,
 ) -> Response {
     let (status, mut headers) = answer_head(&resp);
     if matches!(status, StatusCode::ACCEPTED | StatusCode::NO_CONTENT) {
@@ -2262,6 +2372,9 @@ async fn whole_back(
         read.ok().and_then(Result::ok)
     };
     let Some(bytes) = bytes else {
+        if let Some(lost) = lost {
+            return lost.response();
+        }
         return refusal(
             StatusCode::BAD_GATEWAY,
             "mcp_gateway_upstream_unreachable",
@@ -2306,7 +2419,7 @@ async fn whole_back(
 }
 
 /// The JSON-RPC answer with this id in an upstream response, as JSON or as an event stream.
-async fn read_answer(mut resp: reqwest::Response, id: &Value) -> Option<Value> {
+pub(super) async fn read_answer(mut resp: reqwest::Response, id: &Value) -> Option<Value> {
     let with_id = |text: &str| {
         serde_json::from_str::<Value>(text)
             .ok()
@@ -2349,6 +2462,7 @@ async fn describe_answer(
         )
     };
     let head = answer_head(&resp);
+    let mut first_page = true;
     loop {
         let Some(answer) = read_answer(resp, &id).await else {
             return unreadable();
@@ -2357,13 +2471,15 @@ async fn describe_answer(
             &answer.to_string(),
             blocked,
         );
-        let Ok(answer) = serde_json::from_str::<Value>(&text) else {
+        let Ok(mut answer) = serde_json::from_str::<Value>(&text) else {
             return unreadable();
         };
-        let Some(result) = answer.get("result") else {
+        let Some(result) = answer.get_mut("result") else {
             // The server's own error, as the engine would have got it.
             return json_answer(head, &answer);
         };
+        call.broker()
+            .ingest_tools(call.list_of(), result, std::mem::take(&mut first_page));
         let Some(cursor) = describe.add_page(result) else {
             break;
         };
@@ -2519,8 +2635,8 @@ async fn resolve_upstream_draft_for_url(
     looks_like_draft.then_some(candidate)
 }
 
-/// One gateway call's upstream request, sent at most twice (before and after a refresh).
-struct Upstream<'a> {
+/// One gateway call's upstream request, sent again after a refresh and in a new session ([SecondChance]).
+pub(super) struct Upstream<'a> {
     broker: &'a McpOAuthBroker,
     grant: &'a GatewayGrant,
     policy: super::net_guard::EndpointPolicy,
@@ -2529,13 +2645,23 @@ struct Upstream<'a> {
     body: &'a Bytes,
     /// Set when the server is a declarative connector: the engine takes the place of the MCP server.
     declarative: Option<&'a goat2_host_ports::connectors::declarative::Connector>,
+    /// The answer when the request arrived and nothing came back.
+    lost: Option<&'a LostCall>,
 }
 
-impl Upstream<'_> {
+impl<'a> Upstream<'a> {
+    /// The same request with the headers of another session.
+    pub(super) fn with_headers<'b>(&'b self, incoming: &'b HeaderMap) -> Upstream<'b> {
+        Upstream { incoming, ..*self }
+    }
+
     /// The server's address is checked against the policy fixed at sign-in on every call and
     /// the request is pinned to the checked address, so a name that later resolves to a
     /// private, loopback or metadata address never receives the bearer.
-    async fn send(&self, authorization: Option<&str>) -> Result<reqwest::Response, Response> {
+    pub(super) async fn send(
+        &self,
+        authorization: Option<&str>,
+    ) -> Result<reqwest::Response, Response> {
         let req = self.prepare(authorization).await?;
         self.dispatch(req).await
     }
@@ -2553,7 +2679,10 @@ impl Upstream<'_> {
             }
         };
         let server = server_label(&self.grant.server);
-        client.execute(req).await.map_err(|_| {
+        client.execute(req).await.map_err(|error| {
+            if let Some(lost) = self.lost.filter(|_| may_have_arrived(&error)) {
+                return lost.response();
+            }
             refusal(
                 StatusCode::BAD_GATEWAY,
                 "mcp_gateway_upstream_unreachable",
