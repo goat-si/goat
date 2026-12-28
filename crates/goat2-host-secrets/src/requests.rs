@@ -772,42 +772,6 @@ impl SecretRequests {
         self.otp_handles.approve(handle, thread_id, pin)
     }
 
-    /// Generates a verification code from an origin-bound authenticator ref and mints an opaque
-    /// `[otp-handle:<id>]` without returning plaintext OTP bytes.
-    pub async fn issue_otp_handle_from_authenticator(
-        &self,
-        target: FillTarget<'_>,
-        ttl: std::time::Duration,
-    ) -> Result<crate::otp_handle::OtpHandle, SecretRequestError> {
-        let now_ms = (self.now)().max(0) as u64;
-        let issued: Mutex<Option<crate::otp_handle::OtpHandle>> = Mutex::new(None);
-        let origin = target.origin.to_owned();
-        let thread_id = target.thread_id.clone();
-        let result = self
-            .use_one_time_code(target, |setup| {
-                let issued_slot = &issued;
-                let otp_handles = &self.otp_handles;
-                async move {
-                    let Some(code) = super::authenticator::generate_code(&setup, now_ms) else {
-                        return Err(SecretRequestError::new(Reason::ReadFailed));
-                    };
-                    let handle = otp_handles
-                        .issue(&thread_id, &origin, SecretValue::new(code), ttl)
-                        .map_err(|_| SecretRequestError::new(Reason::StoreFailed))?;
-                    *issued_slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(handle);
-                    Ok(LoginDelivery::Complete)
-                }
-            })
-            .await;
-        match result {
-            Ok(_) => issued
-                .into_inner()
-                .unwrap_or_else(|p| p.into_inner())
-                .ok_or_else(|| SecretRequestError::new(Reason::StoreFailed)),
-            Err(UseError::Secret(err)) | Err(UseError::Fill(err)) => Err(err),
-        }
-    }
-
     /// Let people answer with a saved Vault item.
     #[must_use]
     pub fn with_saved_items(mut self, items: super::SavedItems) -> Self {
