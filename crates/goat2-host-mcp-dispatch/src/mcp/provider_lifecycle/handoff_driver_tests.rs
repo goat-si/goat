@@ -585,19 +585,12 @@ async fn http_callback_response_always_sets_cache_control_no_store_and_security_
 
 #[tokio::test]
 async fn loopback_http_receiver_accepts_valid_callback_sets_no_store_and_rejects_bad_requests() {
-    // Bind ephemeral port first to learn an unused loopback port, then bind receiver on it.
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = probe.local_addr().unwrap().port();
-    drop(probe);
-
     let (_fake_clock, clock) = FakeClock::new(400_000);
     let sink = MockSink::new(MockSinkBehavior::Accept);
     let driver = Arc::new(SignInHandoffDriver::with_clock(sink.clone(), clock));
 
-    let origin = format!("http://127.0.0.1:{port}");
-    let mut spec = default_spec("flow-http-1");
-    spec.expected_origin = origin;
-    driver.register_session(spec).unwrap();
+    let (port, receiver) =
+        register_and_bind_loopback(&driver, "flow-http-1", "127.0.0.1", CANARY_STATE);
 
     // Non-loopback bind must be refused fail-closed.
     assert_eq!(
@@ -610,12 +603,6 @@ async fn loopback_http_receiver_accepts_valid_callback_sets_no_store_and_rejects
         Some(HandoffRegisterError::InvalidOrigin)
     );
 
-    let receiver = driver
-        .bind_loopback_receiver(
-            "flow-http-1",
-            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)),
-        )
-        .expect("loopback bind succeeds");
     let addr = receiver.local_addr();
     let server = tokio::spawn(async move { receiver.run_until_terminal().await });
 
@@ -990,20 +977,8 @@ async fn c4_audit_p1_and_p2_regressions_are_sealed() {
     // 4. P1-1 & P2-1 & P2-5: Concurrent loopback connections (slow idle preconnect + real GET)
     //    succeed immediately without head-of-line blocking, smuggling headers are rejected, and
     //    cancel_session wakes a bound receiver immediately.
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = probe.local_addr().unwrap().port();
-    drop(probe);
-
-    let mut spec_conc = default_spec("flow-conc");
-    spec_conc.expected_origin = format!("http://127.0.0.1:{port}");
-    spec_conc.expected_state = ZeroizingString::new("STATE_CONC_1");
-    driver.register_session(spec_conc).unwrap();
-    let receiver = driver
-        .bind_loopback_receiver(
-            "flow-conc",
-            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)),
-        )
-        .expect("bind");
+    let (port, receiver) =
+        register_and_bind_loopback(&driver, "flow-conc", "127.0.0.1", "STATE_CONC_1");
     let addr = receiver.local_addr();
     let server = tokio::spawn(async move { receiver.run_until_terminal().await });
 
@@ -1033,19 +1008,8 @@ async fn c4_audit_p1_and_p2_regressions_are_sealed() {
     assert_eq!(server.await.unwrap(), HandoffOutcome::Accepted);
 
     // P2-5: cancel_session wakes bound receiver immediately.
-    let probe2 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port2 = probe2.local_addr().unwrap().port();
-    drop(probe2);
-    let mut spec_cancel = default_spec("flow-cancel-wake");
-    spec_cancel.expected_origin = format!("http://127.0.0.1:{port2}");
-    spec_cancel.expected_state = ZeroizingString::new("STATE_CANCEL_1");
-    driver.register_session(spec_cancel).unwrap();
-    let recv2 = driver
-        .bind_loopback_receiver(
-            "flow-cancel-wake",
-            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port2)),
-        )
-        .expect("bind 2");
+    let (_port2, recv2) =
+        register_and_bind_loopback(&driver, "flow-cancel-wake", "127.0.0.1", "STATE_CANCEL_1");
     let srv2 = tokio::spawn(async move { recv2.run_until_terminal().await });
     tokio::task::yield_now().await;
     assert!(driver.cancel_session("flow-cancel-wake"));
@@ -1059,6 +1023,341 @@ async fn c4_audit_p1_and_p2_regressions_are_sealed() {
             reason: HandoffRejectReason::UnknownFlow
         }
     );
+}
+
+struct BlockingSink {
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    calls: AtomicUsize,
+    result: Mutex<Result<(), SinkDeliveryError>>,
+}
+
+impl BlockingSink {
+    fn new(result: Result<(), SinkDeliveryError>) -> Arc<Self> {
+        Arc::new(Self {
+            entered: Arc::new(tokio::sync::Notify::new()),
+            release: Arc::new(tokio::sync::Notify::new()),
+            calls: AtomicUsize::new(0),
+            result: Mutex::new(result),
+        })
+    }
+
+    fn call_count(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl ProviderAuthRespondSink for BlockingSink {
+    async fn deliver(&self, _delivery: HandoffDelivery) -> Result<(), SinkDeliveryError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.entered.notify_waiters();
+        self.release.notified().await;
+        *self.result.lock().unwrap()
+    }
+}
+
+fn free_loopback_port() -> u16 {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    probe.local_addr().unwrap().port()
+}
+
+/// Register and bind a loopback receiver with retry against ephemeral port collisions from
+/// parallel tests running in the same `cargo test` binary.
+fn register_and_bind_loopback(
+    driver: &Arc<SignInHandoffDriver>,
+    flow_id: &str,
+    host: &str,
+    state: &str,
+) -> (u16, LoopbackCallbackReceiver) {
+    for _ in 0..16 {
+        let port = free_loopback_port();
+        let mut spec = default_spec(flow_id);
+        spec.expected_origin = format!("http://{host}:{port}");
+        spec.expected_state = ZeroizingString::new(state);
+        driver.register_session(spec).unwrap();
+        match driver.bind_loopback_receiver(
+            flow_id,
+            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)),
+        ) {
+            Ok(receiver) => return (port, receiver),
+            Err(HandoffRegisterError::InvalidOrigin) => {
+                driver.cancel_session(flow_id);
+            }
+            Err(other) => panic!("unexpected bind error for {flow_id}: {other:?}"),
+        }
+    }
+    panic!("could not bind ephemeral loopback port for {flow_id} after 16 attempts");
+}
+
+#[tokio::test]
+async fn in_flight_delivery_is_never_aborted_by_second_get_ttl_expiry_or_accept_cap() {
+    // (a) Second GET / refresh / favicon arriving mid-delivery never aborts the in-flight sink.
+    {
+        let (_fc, clock) = FakeClock::new(800_000);
+        let sink = BlockingSink::new(Ok(()));
+        let driver = Arc::new(SignInHandoffDriver::with_clock(sink.clone(), clock));
+
+        let (port, receiver) = register_and_bind_loopback(
+            &driver,
+            "flow-inflight-second-get",
+            "127.0.0.1",
+            "STATE_INFLIGHT_A",
+        );
+        let addr = receiver.local_addr();
+        let server = tokio::spawn(async move { receiver.run_until_terminal().await });
+
+        // Open a second socket BEFORE claim so it is already accepted, plus trigger the real GET.
+        let mut second_sock = TcpStream::connect(addr).await.unwrap();
+        let req_a = format!(
+            "GET /auth/callback?code={CANARY_CODE}&state=STATE_INFLIGHT_A HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+        );
+        let first_req = tokio::spawn(async move { send_raw_http(addr, &req_a).await });
+
+        // Wait deterministically until the real delivery is in-flight inside the sink.
+        tokio::time::timeout(Duration::from_secs(2), sink.entered.notified())
+            .await
+            .expect("sink entered");
+
+        // Send a second GET on the already-accepted socket and attempt a new connection while
+        // the sink is still blocked: neither may abort the delivery!
+        let _ = second_sock
+            .write_all(
+                format!("GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes(),
+            )
+            .await;
+        let _ = TcpStream::connect(addr).await;
+        tokio::task::yield_now().await;
+
+        // Release the sink and verify the real outcome is returned cleanly.
+        sink.release.notify_waiters();
+        let first_resp = first_req.await.unwrap();
+        assert!(first_resp.starts_with("HTTP/1.1 200 OK"), "{first_resp}");
+        assert!(first_resp.contains("Cache-Control: no-store\r\n"));
+        assert_eq!(server.await.unwrap(), HandoffOutcome::Accepted);
+        assert_eq!(sink.call_count(), 1);
+    }
+
+    // (b) TTL expiring mid-delivery (claimed at 119_999ms, clock advances past 120_000ms while
+    //     sink is blocked) must still complete with the sink's real outcome.
+    {
+        let (fake_clock, clock) = FakeClock::new(900_000);
+        let sink = BlockingSink::new(Err(SinkDeliveryError::Rejected));
+        let driver = Arc::new(SignInHandoffDriver::with_clock(sink.clone(), clock));
+
+        let (port, receiver) = register_and_bind_loopback(
+            &driver,
+            "flow-inflight-ttl",
+            "127.0.0.1",
+            "STATE_INFLIGHT_B",
+        );
+        let addr = receiver.local_addr();
+        let server = tokio::spawn(async move { receiver.run_until_terminal().await });
+
+        // Claim 1ms before TTL expires.
+        fake_clock.advance_ms(HANDOFF_SESSION_TTL_MS - 1);
+        let req_b = format!(
+            "GET /auth/callback?code={CANARY_CODE}&state=STATE_INFLIGHT_B HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+        );
+        let first_req = tokio::spawn(async move { send_raw_http(addr, &req_b).await });
+
+        tokio::time::timeout(Duration::from_secs(2), sink.entered.notified())
+            .await
+            .expect("sink entered");
+
+        // Advance clock well past the 2-minute session TTL while sink is still blocked.
+        fake_clock.advance_ms(60_000);
+        tokio::task::yield_now().await;
+
+        sink.release.notify_waiters();
+        let resp = first_req.await.unwrap();
+        assert!(resp.starts_with("HTTP/1.1 400 Bad Request"), "{resp}");
+        assert!(resp.contains("Cache-Control: no-store\r\n"));
+        assert_eq!(
+            server.await.unwrap(),
+            HandoffOutcome::Rejected {
+                reason: HandoffRejectReason::SinkRejected
+            }
+        );
+        assert_eq!(sink.call_count(), 1);
+    }
+
+    // (c) Accept cap reached right as the winning callback arrives + mid-delivery connection
+    //     attempts must still invoke the sink once and return its real outcome.
+    {
+        let (_fc, clock) = FakeClock::new(1_000_000);
+        let sink = BlockingSink::new(Ok(()));
+        let driver = Arc::new(SignInHandoffDriver::with_clock(sink.clone(), clock));
+
+        let (port, receiver) = register_and_bind_loopback(
+            &driver,
+            "flow-inflight-cap",
+            "127.0.0.1",
+            "STATE_INFLIGHT_C",
+        );
+        let addr = receiver.local_addr();
+        let server = tokio::spawn(async move { receiver.run_until_terminal().await });
+
+        // Saturate 255 connects (MAX_HTTP_TOTAL_ACCEPTS - 1) before the 256th winning callback.
+        for _ in 0..(super::http::MAX_HTTP_TOTAL_ACCEPTS - 1) {
+            if let Ok(sock) = TcpStream::connect(addr).await {
+                drop(sock);
+            }
+        }
+        // Connection #256 IS the valid callback.
+        let req_c = format!(
+            "GET /auth/callback?code={CANARY_CODE}&state=STATE_INFLIGHT_C HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+        );
+        let winning_req = tokio::spawn(async move { send_raw_http(addr, &req_c).await });
+
+        tokio::time::timeout(Duration::from_secs(2), sink.entered.notified())
+            .await
+            .expect("sink entered on 256th accept");
+
+        // Attempt extra connects while sink is blocked mid-delivery.
+        for _ in 0..8 {
+            let _ = TcpStream::connect(addr).await;
+        }
+        sink.release.notify_waiters();
+
+        let resp = winning_req.await.unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        assert!(resp.contains("Cache-Control: no-store\r\n"));
+        assert_eq!(server.await.unwrap(), HandoffOutcome::Accepted);
+        assert_eq!(sink.call_count(), 1);
+    }
+}
+
+#[test]
+fn classify_error_code_covers_every_variant_and_preserves_unknown_outcome() {
+    use crate::api::ErrorCode;
+
+    let cases = [
+        (ErrorCode::Timeout, SinkDeliveryError::Timeout),
+        (ErrorCode::UnknownOutcome, SinkDeliveryError::Unknown),
+        (ErrorCode::Unavailable, SinkDeliveryError::Unknown),
+        (ErrorCode::Internal, SinkDeliveryError::Unknown),
+        (ErrorCode::ResourceExhausted, SinkDeliveryError::Unknown),
+        (ErrorCode::InvalidRequest, SinkDeliveryError::Rejected),
+        (ErrorCode::Unauthenticated, SinkDeliveryError::Rejected),
+        (ErrorCode::PermissionDenied, SinkDeliveryError::Rejected),
+        (ErrorCode::NotFound, SinkDeliveryError::Rejected),
+        (ErrorCode::Conflict, SinkDeliveryError::Rejected),
+        (ErrorCode::Expired, SinkDeliveryError::Rejected),
+        (ErrorCode::Cancelled, SinkDeliveryError::Rejected),
+        (ErrorCode::FailedPrecondition, SinkDeliveryError::Rejected),
+    ];
+
+    for (code, expected) in cases {
+        assert_eq!(
+            classify_error_code(code),
+            expected,
+            "unexpected SinkDeliveryError mapping for {code:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn localhost_dual_stack_bind_and_pre_run_cancel_race_are_sealed() {
+    // 1. Pre-run cancel race (P2-2): cancel_session AFTER bind_loopback_receiver and BEFORE
+    //    run_until_terminal is polled must exit immediately without hanging.
+    let (_fc, clock) = FakeClock::new(1_100_000);
+    let sink = MockSink::new(MockSinkBehavior::Accept);
+    let driver = Arc::new(SignInHandoffDriver::with_clock(sink.clone(), clock));
+
+    let (_port, receiver) =
+        register_and_bind_loopback(&driver, "flow-pre-cancel", "127.0.0.1", "STATE_PRE_CANCEL");
+    // Cancel BEFORE run_until_terminal is ever called!
+    assert!(driver.cancel_session("flow-pre-cancel"));
+
+    let outcome = tokio::time::timeout(Duration::from_secs(2), receiver.run_until_terminal())
+        .await
+        .expect("pre-cancelled receiver must return immediately");
+    assert_eq!(
+        outcome,
+        HandoffOutcome::Rejected {
+            reason: HandoffRejectReason::UnknownFlow
+        }
+    );
+
+    // 2. Dual-stack localhost bind (P2-1): if [::1]:port is occupied, localhost bind fails closed
+    //    and releases 127.0.0.1:port; when both are free, localhost binds dual-stack.
+    let mut verified_v6_squatter = false;
+    for attempt in 0..4 {
+        let Ok(v6_squatter) = std::net::TcpListener::bind("[::1]:0") else {
+            break;
+        };
+        let busy_port = v6_squatter.local_addr().unwrap().port();
+        // Only run the squatter check if IPv4 on that same port is free.
+        let Ok(v4_check) = std::net::TcpListener::bind(SocketAddr::V4(SocketAddrV4::new(
+            Ipv4Addr::LOCALHOST,
+            busy_port,
+        ))) else {
+            drop(v6_squatter);
+            continue;
+        };
+        drop(v4_check);
+        let flow_id = format!("flow-localhost-v6-busy-{attempt}");
+        let mut spec_busy = default_spec(&flow_id);
+        spec_busy.expected_origin = format!("http://localhost:{busy_port}");
+        spec_busy.expected_state = ZeroizingString::new(format!("STATE_LOCALHOST_BUSY_{attempt}"));
+        driver.register_session(spec_busy).unwrap();
+
+        assert_eq!(
+            driver
+                .bind_loopback_receiver(
+                    &flow_id,
+                    SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, busy_port)),
+                )
+                .err(),
+            Some(HandoffRegisterError::InvalidOrigin)
+        );
+        driver.cancel_session(&flow_id);
+        // IPv4 port must have been released cleanly when IPv6 bind failed (retry across fresh
+        // ports only if another parallel test grabbed the same ephemeral port).
+        if std::net::TcpListener::bind(SocketAddr::V4(SocketAddrV4::new(
+            Ipv4Addr::LOCALHOST,
+            busy_port,
+        )))
+        .is_ok()
+        {
+            verified_v6_squatter = true;
+            drop(v6_squatter);
+            break;
+        }
+        drop(v6_squatter);
+    }
+    if std::net::TcpListener::bind("[::1]:0").is_ok() {
+        assert!(
+            verified_v6_squatter,
+            "dual-stack localhost bind must fail closed and release IPv4 when [::1] is busy"
+        );
+
+        // When both 127.0.0.1 and [::1] are free, localhost binds dual-stack and accepts on [::1].
+        let (ds_port, ds_receiver) = register_and_bind_loopback(
+            &driver,
+            "flow-localhost-ds",
+            "localhost",
+            "STATE_LOCALHOST_DS",
+        );
+        assert_eq!(ds_receiver.listener_count(), 2);
+        let v6_addr = SocketAddr::V6(std::net::SocketAddrV6::new(
+            std::net::Ipv6Addr::LOCALHOST,
+            ds_port,
+            0,
+            0,
+        ));
+        let srv = tokio::spawn(async move { ds_receiver.run_until_terminal().await });
+        let resp = send_raw_http(
+            v6_addr,
+            &format!(
+                "GET /auth/callback?code={CANARY_CODE}&state=STATE_LOCALHOST_DS HTTP/1.1\r\nHost: localhost:{ds_port}\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        assert_eq!(srv.await.unwrap(), HandoffOutcome::Accepted);
+    }
 }
 
 async fn send_raw_http(addr: SocketAddr, request: &str) -> String {

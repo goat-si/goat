@@ -1,18 +1,22 @@
 //! Loopback-only HTTP callback receiver and `Cache-Control: no-store` response renderer for
 //! [`super::SignInHandoffDriver`].
 
-use std::net::{IpAddr, SocketAddr};
+use std::io::ErrorKind;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use goat2_host_secrets::ZeroizingString;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Notify, Semaphore, mpsc};
+use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinSet;
 
-use super::{HandoffOutcome, HandoffRegisterError, HandoffRejectReason, SignInHandoffDriver};
+use super::{
+    CancelFlag, HandoffDelivery, HandoffOutcome, HandoffRegisterError, HandoffRejectReason,
+    SignInHandoffDriver,
+};
 
 /// Maximum HTTP request head bytes read by the loopback receiver.
 const MAX_HTTP_REQUEST_BYTES: usize = 16 * 1024;
@@ -21,14 +25,17 @@ const HTTP_IO_TIMEOUT: Duration = Duration::from_secs(3);
 /// Maximum concurrent TCP connections accepted by a loopback receiver.
 pub(super) const MAX_HTTP_CONCURRENT_CONNS: usize = 4;
 /// Maximum dispatched callback requests handled by one loopback receiver before shutting down.
-const MAX_HTTP_DISPATCHED_REQUESTS: usize = 32;
+pub(super) const MAX_HTTP_DISPATCHED_REQUESTS: usize = 32;
 /// Generous upper bound on raw TCP accepts (prevents idle-socket floods without killing on benign
 /// browser speculative preconnects).
-const MAX_HTTP_TOTAL_ACCEPTS: usize = 256;
+pub(super) const MAX_HTTP_TOTAL_ACCEPTS: usize = 256;
 
 /// Loopback-only HTTP callback receiver bound to a single armed handoff session.
 ///
 /// Every HTTP response carries `Cache-Control: no-store` and static zero-script HTML copy.
+/// Once a valid callback wins the atomic single-use claim, the listener stops accepting new
+/// connections immediately and owns the in-flight delivery to completion (bounded only by the sink
+/// timeout) without ever aborting it on TTL expiry, accept/dispatch caps, or subsequent requests.
 pub struct LoopbackCallbackReceiver {
     driver: Arc<SignInHandoffDriver>,
     flow_id: String,
@@ -36,9 +43,67 @@ pub struct LoopbackCallbackReceiver {
     expected_host: String,
     expected_port: u16,
     expires_at_ms: u64,
-    cancel: Arc<Notify>,
+    cancel: Arc<CancelFlag>,
     local_addr: SocketAddr,
-    listener: TcpListener,
+    listeners: Vec<TcpListener>,
+}
+
+fn bind_tcp_nonblocking(addr: SocketAddr) -> std::io::Result<TcpListener> {
+    let std_listener = std::net::TcpListener::bind(addr)?;
+    std_listener.set_nonblocking(true)?;
+    TcpListener::from_std(std_listener)
+}
+
+/// Bind loopback listener(s) atomically:
+/// - For `localhost`, bind BOTH `127.0.0.1:<port>` and `[::1]:<port>` so another local process
+///   cannot squat on `[::1]:<port>` and hijack the callback (keeps IPv4-only if IPv6 returns
+///   `AddrNotAvailable`/`Unsupported`; drops IPv4 immediately on `AddrInUse`).
+/// - For explicit IPv4 or IPv6 literals, bind that exact address only.
+fn bind_loopback_listeners(
+    is_localhost: bool,
+    bind_addr: SocketAddr,
+    expected_port: u16,
+) -> Result<(SocketAddr, Vec<TcpListener>), HandoffRegisterError> {
+    if !is_localhost {
+        let listener =
+            bind_tcp_nonblocking(bind_addr).map_err(|_| HandoffRegisterError::InvalidOrigin)?;
+        let local_addr = listener
+            .local_addr()
+            .map_err(|_| HandoffRegisterError::InvalidOrigin)?;
+        if local_addr.port() != expected_port {
+            return Err(HandoffRegisterError::InvalidOrigin);
+        }
+        return Ok((local_addr, vec![listener]));
+    }
+
+    let v4_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, expected_port));
+    let v6_addr = SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::LOCALHOST, expected_port, 0, 0));
+    let v4 = bind_tcp_nonblocking(v4_addr).map_err(|_| HandoffRegisterError::InvalidOrigin)?;
+    let listeners = match bind_tcp_nonblocking(v6_addr) {
+        Ok(v6) => vec![v4, v6],
+        Err(err)
+            if matches!(
+                err.kind(),
+                ErrorKind::AddrNotAvailable | ErrorKind::Unsupported
+            ) =>
+        {
+            vec![v4]
+        }
+        Err(_) => {
+            drop(v4);
+            return Err(HandoffRegisterError::InvalidOrigin);
+        }
+    };
+    let primary = if bind_addr.is_ipv6() && listeners.len() == 2 {
+        listeners[1]
+            .local_addr()
+            .map_err(|_| HandoffRegisterError::InvalidOrigin)?
+    } else {
+        listeners[0]
+            .local_addr()
+            .map_err(|_| HandoffRegisterError::InvalidOrigin)?
+    };
+    Ok((primary, listeners))
 }
 
 pub(super) fn bind_loopback_receiver(
@@ -46,7 +111,7 @@ pub(super) fn bind_loopback_receiver(
     flow_id: &str,
     expected_origin: &str,
     expires_at_ms: u64,
-    cancel: Arc<Notify>,
+    cancel: Arc<CancelFlag>,
     bind_addr: SocketAddr,
 ) -> Result<LoopbackCallbackReceiver, HandoffRegisterError> {
     if !bind_addr.ip().is_loopback() {
@@ -58,18 +123,17 @@ pub(super) fn bind_loopback_receiver(
     {
         return Err(HandoffRegisterError::InvalidOrigin);
     }
-    // Enforce exact IP-literal matching when expected_origin names an IPv4/IPv6 loopback address.
-    match parsed.host() {
+    let is_localhost = match parsed.host() {
         Some(url::Host::Ipv4(ip)) if bind_addr.ip() != IpAddr::V4(ip) => {
             return Err(HandoffRegisterError::InvalidOrigin);
         }
         Some(url::Host::Ipv6(ip)) if bind_addr.ip() != IpAddr::V6(ip) => {
             return Err(HandoffRegisterError::InvalidOrigin);
         }
-        Some(url::Host::Domain(d)) if d.eq_ignore_ascii_case("localhost") => {}
-        Some(url::Host::Ipv4(_)) | Some(url::Host::Ipv6(_)) => {}
+        Some(url::Host::Domain(d)) if d.eq_ignore_ascii_case("localhost") => true,
+        Some(url::Host::Ipv4(_)) | Some(url::Host::Ipv6(_)) => false,
         _ => return Err(HandoffRegisterError::InvalidOrigin),
-    }
+    };
     let expected_host = parsed
         .host_str()
         .ok_or(HandoffRegisterError::InvalidOrigin)?
@@ -84,19 +148,7 @@ pub(super) fn bind_loopback_receiver(
         return Err(HandoffRegisterError::InvalidOrigin);
     }
 
-    let std_listener =
-        std::net::TcpListener::bind(bind_addr).map_err(|_| HandoffRegisterError::InvalidOrigin)?;
-    std_listener
-        .set_nonblocking(true)
-        .map_err(|_| HandoffRegisterError::InvalidOrigin)?;
-    let local_addr = std_listener
-        .local_addr()
-        .map_err(|_| HandoffRegisterError::InvalidOrigin)?;
-    if local_addr.port() != expected_port {
-        return Err(HandoffRegisterError::InvalidOrigin);
-    }
-    let listener =
-        TcpListener::from_std(std_listener).map_err(|_| HandoffRegisterError::InvalidOrigin)?;
+    let (local_addr, listeners) = bind_loopback_listeners(is_localhost, bind_addr, expected_port)?;
     Ok(LoopbackCallbackReceiver {
         driver,
         flow_id: flow_id.to_owned(),
@@ -106,8 +158,32 @@ pub(super) fn bind_loopback_receiver(
         expires_at_ms,
         cancel,
         local_addr,
-        listener,
+        listeners,
     })
+}
+
+async fn accept_any(listeners: &[TcpListener]) -> std::io::Result<TcpStream> {
+    match listeners {
+        [only] => only.accept().await.map(|(s, _)| s),
+        [first, second, ..] => {
+            tokio::select! {
+                res = first.accept() => res.map(|(s, _)| s),
+                res = second.accept() => res.map(|(s, _)| s),
+            }
+        }
+        [] => Err(std::io::Error::new(
+            ErrorKind::InvalidInput,
+            "no listeners bound",
+        )),
+    }
+}
+
+enum AcceptLoopResult {
+    /// A valid callback won the atomic single-use claim and handed its stream + delivery payload
+    /// directly to `run_until_terminal` for uninterruptible delivery.
+    Claimed(TcpStream, Box<HandoffDelivery>),
+    /// The accept loop terminated before any callback claimed the session.
+    Unclaimed(HandoffOutcome),
 }
 
 impl LoopbackCallbackReceiver {
@@ -115,61 +191,150 @@ impl LoopbackCallbackReceiver {
         self.local_addr
     }
 
+    /// Number of underlying loopback sockets bound (2 for dual-stack `localhost` when IPv6 is
+    /// available, 1 otherwise).
+    #[cfg(test)]
+    pub(super) fn listener_count(&self) -> usize {
+        self.listeners.len()
+    }
+
     /// Serve incoming loopback HTTP requests concurrently (bounded by [`MAX_HTTP_CONCURRENT_CONNS`])
-    /// until the flow reaches a terminal outcome (`Accepted`, `Expired`, `UnknownOutcome`,
-    /// `Replayed`, `SinkRejected`), session is cancelled, request cap is reached, or TTL expires.
+    /// until a valid callback claims the session (after which listening stops immediately and the
+    /// owned delivery runs to completion bounded only by the sink timeout), or until the session
+    /// expires, is cancelled, or hits pre-claim DoS caps.
     pub async fn run_until_terminal(self) -> HandoffOutcome {
         let sem = Arc::new(Semaphore::new(MAX_HTTP_CONCURRENT_CONNS));
         let dispatched = Arc::new(AtomicUsize::new(0));
-        let (done_tx, mut done_rx) = mpsc::channel::<HandoffOutcome>(1);
+        let claimed_flag = Arc::new(AtomicBool::new(false));
+        let (claim_tx, mut claim_rx) = mpsc::channel::<(TcpStream, HandoffDelivery)>(1);
+        let (unclaimed_tx, mut unclaimed_rx) = mpsc::channel::<HandoffOutcome>(1);
         let mut tasks = JoinSet::new();
         let mut accepted_conns: usize = 0;
 
-        let outcome = loop {
-            if accepted_conns >= MAX_HTTP_TOTAL_ACCEPTS
-                || dispatched.load(Ordering::SeqCst) >= MAX_HTTP_DISPATCHED_REQUESTS
-            {
-                break HandoffOutcome::Rejected {
-                    reason: HandoffRejectReason::UnknownFlow,
+        let loop_result = loop {
+            // If a connection task already won the atomic single-use claim, wait exclusively for
+            // it to hand over `(stream, delivery)` — never exit early on caps, TTL, or cancel.
+            if claimed_flag.load(Ordering::SeqCst) {
+                break match claim_rx.recv().await {
+                    Some((stream, delivery)) => {
+                        AcceptLoopResult::Claimed(stream, Box::new(delivery))
+                    }
+                    None => AcceptLoopResult::Unclaimed(HandoffOutcome::UnknownOutcome),
                 };
+            }
+            if let Ok((stream, delivery)) = claim_rx.try_recv() {
+                break AcceptLoopResult::Claimed(stream, Box::new(delivery));
+            }
+            let caps_hit = accepted_conns >= MAX_HTTP_TOTAL_ACCEPTS
+                || dispatched.load(Ordering::SeqCst) >= MAX_HTTP_DISPATCHED_REQUESTS;
+            if caps_hit && tasks.is_empty() {
+                break AcceptLoopResult::Unclaimed(HandoffOutcome::Rejected {
+                    reason: HandoffRejectReason::UnknownFlow,
+                });
+            }
+            if self.cancel.is_cancelled() {
+                let final_now = self.driver.now_ms();
+                break AcceptLoopResult::Unclaimed(if final_now >= self.expires_at_ms {
+                    HandoffOutcome::Expired
+                } else {
+                    HandoffOutcome::Rejected {
+                        reason: HandoffRejectReason::UnknownFlow,
+                    }
+                });
             }
             let now_ms = self.driver.now_ms();
             if now_ms >= self.expires_at_ms {
-                break HandoffOutcome::Expired;
+                break AcceptLoopResult::Unclaimed(HandoffOutcome::Expired);
             }
             let remaining = Duration::from_millis(self.expires_at_ms.saturating_sub(now_ms));
 
-            tokio::select! {
-                biased;
-                maybe_done = done_rx.recv() => {
-                    if let Some(outcome) = maybe_done {
-                        break outcome;
+            if caps_hit {
+                // Pre-claim caps reached while in-flight connection task(s) are still parsing:
+                // stop accepting new sockets and wait for in-flight tasks to finish or claim.
+                tokio::select! {
+                    biased;
+                    maybe_claimed = claim_rx.recv() => {
+                        break match maybe_claimed {
+                            Some((stream, delivery)) => AcceptLoopResult::Claimed(stream, Box::new(delivery)),
+                            None => AcceptLoopResult::Unclaimed(HandoffOutcome::UnknownOutcome),
+                        };
                     }
-                    break HandoffOutcome::UnknownOutcome;
-                }
-                _ = self.cancel.notified() => {
-                    // Wait briefly for an in-flight connection task that just claimed the session
-                    // to report its terminal outcome; if the session was cancelled externally,
-                    // exit cleanly.
-                    match tokio::time::timeout(Duration::from_millis(50), done_rx.recv()).await {
-                        Ok(Some(outcome)) => break outcome,
-                        _ => {
-                            let final_now = self.driver.now_ms();
-                            if final_now >= self.expires_at_ms {
-                                break HandoffOutcome::Expired;
+                    _ = self.cancel.cancelled() => {
+                        if claimed_flag.load(Ordering::SeqCst) {
+                            continue;
+                        }
+                        break AcceptLoopResult::Unclaimed(HandoffOutcome::Rejected {
+                            reason: HandoffRejectReason::UnknownFlow,
+                        });
+                    }
+                    joined = tokio::time::timeout(remaining, tasks.join_next()) => {
+                        match joined {
+                            Ok(Some(_)) => continue,
+                            Ok(None) => {
+                                if claimed_flag.load(Ordering::SeqCst) {
+                                    continue;
+                                }
+                                break AcceptLoopResult::Unclaimed(HandoffOutcome::Rejected {
+                                    reason: HandoffRejectReason::UnknownFlow,
+                                });
                             }
-                            break HandoffOutcome::Rejected {
-                                reason: HandoffRejectReason::UnknownFlow,
-                            };
+                            Err(_) => {
+                                if claimed_flag.load(Ordering::SeqCst) {
+                                    continue;
+                                }
+                                break AcceptLoopResult::Unclaimed(HandoffOutcome::Expired);
+                            }
                         }
                     }
                 }
-                accept_timed = tokio::time::timeout(remaining, self.listener.accept()) => {
-                    let Ok(accept_res) = accept_timed else {
-                        break HandoffOutcome::Expired;
+            }
+
+            tokio::select! {
+                biased;
+                maybe_claimed = claim_rx.recv() => {
+                    break match maybe_claimed {
+                        Some((stream, delivery)) => AcceptLoopResult::Claimed(stream, Box::new(delivery)),
+                        None => AcceptLoopResult::Unclaimed(HandoffOutcome::UnknownOutcome),
                     };
-                    let Ok((mut stream, _peer)) = accept_res else {
-                        break HandoffOutcome::UnknownOutcome;
+                }
+                maybe_unclaimed = unclaimed_rx.recv() => {
+                    // Never allow a racing unclaimed outcome (such as a second connection hitting
+                    // Replayed) to override a winning claim.
+                    if claimed_flag.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    if let Ok((stream, delivery)) = claim_rx.try_recv() {
+                        break AcceptLoopResult::Claimed(stream, Box::new(delivery));
+                    }
+                    break AcceptLoopResult::Unclaimed(
+                        maybe_unclaimed.unwrap_or(HandoffOutcome::UnknownOutcome),
+                    );
+                }
+                _ = self.cancel.cancelled() => {
+                    if claimed_flag.load(Ordering::SeqCst) {
+                        continue;
+                    }
+                    let final_now = self.driver.now_ms();
+                    break AcceptLoopResult::Unclaimed(if final_now >= self.expires_at_ms {
+                        HandoffOutcome::Expired
+                    } else {
+                        HandoffOutcome::Rejected {
+                            reason: HandoffRejectReason::UnknownFlow,
+                        }
+                    });
+                }
+                accept_timed = tokio::time::timeout(remaining, accept_any(&self.listeners)) => {
+                    let Ok(accept_res) = accept_timed else {
+                        if claimed_flag.load(Ordering::SeqCst) {
+                            continue;
+                        }
+                        break AcceptLoopResult::Unclaimed(HandoffOutcome::Expired);
+                    };
+                    let Ok(mut stream) = accept_res else {
+                        if claimed_flag.load(Ordering::SeqCst) {
+                            continue;
+                        }
+                        break AcceptLoopResult::Unclaimed(HandoffOutcome::UnknownOutcome);
                     };
                     accepted_conns += 1;
 
@@ -191,7 +356,9 @@ impl LoopbackCallbackReceiver {
                     let expected_host = self.expected_host.clone();
                     let expected_port = self.expected_port;
                     let dispatched_ref = Arc::clone(&dispatched);
-                    let tx = done_tx.clone();
+                    let claimed_ref = Arc::clone(&claimed_flag);
+                    let claim_tx_clone = claim_tx.clone();
+                    let unclaimed_tx_clone = unclaimed_tx.clone();
 
                     tasks.spawn(async move {
                         let _permit = permit;
@@ -216,16 +383,25 @@ impl LoopbackCallbackReceiver {
                                 let callback_url = ZeroizingString::new(raw);
                                 drop(target);
 
-                                let outcome = driver
-                                    .handle_callback(&flow_id, callback_url.as_str())
-                                    .await;
+                                // Synchronous atomic single-use claim; if we win, hand `(stream, delivery)`
+                                // straight to `run_until_terminal` so delivery can NEVER be aborted.
+                                let claimed = driver.try_claim_callback(&flow_id, callback_url.as_str());
                                 drop(callback_url);
 
-                                let resp = render_http_callback_response(outcome);
-                                write_http_response(&mut stream, &resp).await;
-
-                                if is_terminal_outcome(outcome) {
-                                    let _ = tx.try_send(outcome);
+                                match claimed {
+                                    Ok(delivery) => {
+                                        claimed_ref.store(true, Ordering::SeqCst);
+                                        let _ = claim_tx_clone.send((stream, delivery)).await;
+                                    }
+                                    Err(outcome) => {
+                                        let resp = render_http_callback_response(outcome);
+                                        write_http_response(&mut stream, &resp).await;
+                                        if is_terminal_unclaimed(outcome)
+                                            && !claimed_ref.load(Ordering::SeqCst)
+                                        {
+                                            let _ = unclaimed_tx_clone.try_send(outcome);
+                                        }
+                                    }
                                 }
                             }
                             HttpReadResult::Reject {
@@ -243,24 +419,34 @@ impl LoopbackCallbackReceiver {
             }
         };
 
-        // Release listening socket immediately and abort any lingering idle connections.
-        drop(self.listener);
+        // Release listening socket(s) immediately before awaiting sink delivery (and abort only
+        // non-winning / idle connection tasks — never the winning delivery).
+        drop(self.listeners);
+        drop(claim_tx);
+        drop(unclaimed_tx);
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
-        outcome
+
+        match loop_result {
+            AcceptLoopResult::Claimed(mut stream, delivery) => {
+                // Owned delivery phase: bounded ONLY by SINK_DELIVERY_TIMEOUT. Neither TTL expiry,
+                // cancel_session, connection caps, nor follow-up requests can interrupt this call.
+                let outcome = self.driver.deliver_claimed(*delivery).await;
+                let resp = render_http_callback_response(outcome);
+                write_http_response(&mut stream, &resp).await;
+                outcome
+            }
+            AcceptLoopResult::Unclaimed(outcome) => outcome,
+        }
     }
 }
 
-fn is_terminal_outcome(outcome: HandoffOutcome) -> bool {
+fn is_terminal_unclaimed(outcome: HandoffOutcome) -> bool {
     matches!(
         outcome,
-        HandoffOutcome::Accepted
-            | HandoffOutcome::Expired
-            | HandoffOutcome::UnknownOutcome
+        HandoffOutcome::Expired
             | HandoffOutcome::Rejected {
-                reason: HandoffRejectReason::Replayed
-                    | HandoffRejectReason::UnknownFlow
-                    | HandoffRejectReason::SinkRejected
+                reason: HandoffRejectReason::Replayed | HandoffRejectReason::UnknownFlow
             }
     )
 }

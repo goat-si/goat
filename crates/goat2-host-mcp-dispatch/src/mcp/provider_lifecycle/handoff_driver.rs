@@ -26,6 +26,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -335,11 +336,21 @@ impl HostProviderAuthSink {
     }
 }
 
-fn classify_error_code(code: ErrorCode) -> SinkDeliveryError {
+pub(super) fn classify_error_code(code: ErrorCode) -> SinkDeliveryError {
     match code {
         ErrorCode::Timeout => SinkDeliveryError::Timeout,
-        ErrorCode::Unavailable | ErrorCode::Internal => SinkDeliveryError::Unknown,
-        _ => SinkDeliveryError::Rejected,
+        ErrorCode::InvalidRequest
+        | ErrorCode::Unauthenticated
+        | ErrorCode::PermissionDenied
+        | ErrorCode::NotFound
+        | ErrorCode::Conflict
+        | ErrorCode::Expired
+        | ErrorCode::Cancelled
+        | ErrorCode::FailedPrecondition => SinkDeliveryError::Rejected,
+        ErrorCode::Unavailable
+        | ErrorCode::Internal
+        | ErrorCode::ResourceExhausted
+        | ErrorCode::UnknownOutcome => SinkDeliveryError::Unknown,
     }
 }
 
@@ -464,6 +475,41 @@ pub struct HandoffSessionSummary {
     pub expires_at_ms: u64,
 }
 
+/// Stored-state cancellation flag so a cancel occurring between `bind_loopback_receiver` and
+/// `run_until_terminal` (or between accept iterations) is never lost.
+pub(super) struct CancelFlag {
+    cancelled: AtomicBool,
+    notify: Notify,
+}
+
+impl CancelFlag {
+    pub(super) fn new() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            notify: Notify::new(),
+        }
+    }
+
+    pub(super) fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    pub(super) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub(super) async fn cancelled(&self) {
+        loop {
+            let notified = self.notify.notified();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
 /// Internal session record keyed by `(flow_id, expected_state_hash, expected_origin, expected_path)`.
 pub(super) struct ArmedSession {
     pub(super) flow_id: String,
@@ -473,7 +519,7 @@ pub(super) struct ArmedSession {
     pub(super) target: HandoffDeliveryTarget,
     pub(super) expires_at_ms: u64,
     pub(super) failed_attempts: u32,
-    pub(super) cancel: Arc<Notify>,
+    pub(super) cancel: Arc<CancelFlag>,
 }
 
 impl fmt::Debug for ArmedSession {
@@ -609,7 +655,7 @@ impl SignInHandoffDriver {
                 target,
                 expires_at_ms,
                 failed_attempts: 0,
-                cancel: Arc::new(Notify::new()),
+                cancel: Arc::new(CancelFlag::new()),
             },
         );
 
@@ -631,7 +677,7 @@ impl SignInHandoffDriver {
             state.armed.remove(flow_id)
         };
         if let Some(session) = removed {
-            session.cancel.notify_waiters();
+            session.cancel.cancel();
             true
         } else {
             false
@@ -652,92 +698,109 @@ impl SignInHandoffDriver {
     ///
     /// Returns ONLY a fixed zero-secret [`HandoffOutcome`].
     pub async fn handle_callback(&self, flow_id: &str, raw_callback_url: &str) -> HandoffOutcome {
+        match self.try_claim_callback(flow_id, raw_callback_url) {
+            Ok(claimed) => self.deliver_claimed(claimed).await,
+            Err(outcome) => outcome,
+        }
+    }
+
+    /// Synchronous validation + atomic single-use claim phase.
+    ///
+    /// Separated from [`Self::deliver_claimed`] so [`LoopbackCallbackReceiver`] can stop accepting
+    /// new connections and own the in-flight delivery task without ever aborting it on later
+    /// requests, TTL expiry, or connection caps.
+    pub(super) fn try_claim_callback(
+        &self,
+        flow_id: &str,
+        raw_callback_url: &str,
+    ) -> Result<HandoffDelivery, HandoffOutcome> {
         let now_ms = (self.clock)();
 
         // Pre-parse outside the state lock (never stores or logs raw_callback_url).
         let parsed = parse_incoming_callback(raw_callback_url);
 
-        let claimed = {
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            prune_state(&mut state, now_ms);
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        prune_state(&mut state, now_ms);
 
-            // Check replay strictly for THIS flow_id first (prevents cross-flow DoS/probing
-            // oracle where an attacker feeds a prior flow's state to an unrelated active flow).
-            if state.consumed.iter().any(|t| t.flow_id == flow_id) {
-                return HandoffOutcome::Rejected {
-                    reason: HandoffRejectReason::Replayed,
-                };
+        // Check replay strictly for THIS flow_id first (prevents cross-flow DoS/probing
+        // oracle where an attacker feeds a prior flow's state to an unrelated active flow).
+        if state.consumed.iter().any(|t| t.flow_id == flow_id) {
+            return Err(HandoffOutcome::Rejected {
+                reason: HandoffRejectReason::Replayed,
+            });
+        }
+
+        if let Some(session) = state.armed.get(flow_id)
+            && now_ms >= session.expires_at_ms
+        {
+            let expired_at = session.expires_at_ms;
+            if let Some(removed) = state.armed.remove(flow_id) {
+                removed.cancel.cancel();
             }
+            record_expired_marker(&mut state.expired, flow_id, expired_at);
+            return Err(HandoffOutcome::Expired);
+        }
 
-            if let Some(session) = state.armed.get(flow_id)
-                && now_ms >= session.expires_at_ms
-            {
-                let expired_at = session.expires_at_ms;
-                if let Some(removed) = state.armed.remove(flow_id) {
-                    removed.cancel.notify_waiters();
-                }
-                record_expired_marker(&mut state.expired, flow_id, expired_at);
-                return HandoffOutcome::Expired;
+        if !state.armed.contains_key(flow_id) {
+            if state.expired.contains_key(flow_id) {
+                return Err(HandoffOutcome::Expired);
             }
+            return Err(HandoffOutcome::Rejected {
+                reason: HandoffRejectReason::UnknownFlow,
+            });
+        }
 
-            if !state.armed.contains_key(flow_id) {
-                if state.expired.contains_key(flow_id) {
-                    return HandoffOutcome::Expired;
-                }
-                return HandoffOutcome::Rejected {
-                    reason: HandoffRejectReason::UnknownFlow,
-                };
-            }
-
-            // Mismatches do NOT consume the session (preventing unauthenticated local DoS), up to
-            // MAX_FAILED_ATTEMPTS.
-            let parsed_cb = match parsed {
-                Ok(cb) => cb,
-                Err(reason) => {
-                    record_failed_attempt(&mut state.armed, flow_id);
-                    return HandoffOutcome::Rejected { reason };
-                }
-            };
-
-            let validation_err = {
-                let Some(session) = state.armed.get(flow_id) else {
-                    return HandoffOutcome::Rejected {
-                        reason: HandoffRejectReason::UnknownFlow,
-                    };
-                };
-                validate_against_session(session, &parsed_cb)
-            };
-
-            if let Some(reason) = validation_err {
+        // Mismatches do NOT consume the session (preventing unauthenticated local DoS), up to
+        // MAX_FAILED_ATTEMPTS.
+        let parsed_cb = match parsed {
+            Ok(cb) => cb,
+            Err(reason) => {
                 record_failed_attempt(&mut state.armed, flow_id);
-                return HandoffOutcome::Rejected { reason };
+                return Err(HandoffOutcome::Rejected { reason });
             }
-
-            // All checks succeeded: atomically claim single-use session and retain replay tombstone
-            // for a full TTL window from consumption time.
-            let Some(session) = state.armed.remove(flow_id) else {
-                return HandoffOutcome::Rejected {
-                    reason: HandoffRejectReason::UnknownFlow,
-                };
-            };
-            push_consumed_tombstone(
-                &mut state.consumed,
-                ConsumedTombstone {
-                    flow_id: session.flow_id.clone(),
-                    expected_state_hash: session.expected_state_hash,
-                    expires_at_ms: now_ms.saturating_add(self.ttl_ms),
-                },
-            );
-            build_delivery(session, parsed_cb)
         };
 
-        // Once claimed, the single-use code is NEVER replayed or re-armed even on error/timeout.
-        match self.sink.deliver(claimed).await {
-            Ok(()) => HandoffOutcome::Accepted,
-            Err(SinkDeliveryError::Rejected) => HandoffOutcome::Rejected {
+        let validation_err = {
+            let Some(session) = state.armed.get(flow_id) else {
+                return Err(HandoffOutcome::Rejected {
+                    reason: HandoffRejectReason::UnknownFlow,
+                });
+            };
+            validate_against_session(session, &parsed_cb)
+        };
+
+        if let Some(reason) = validation_err {
+            record_failed_attempt(&mut state.armed, flow_id);
+            return Err(HandoffOutcome::Rejected { reason });
+        }
+
+        // All checks succeeded: atomically claim single-use session and retain replay tombstone
+        // for a full TTL window from consumption time.
+        let Some(session) = state.armed.remove(flow_id) else {
+            return Err(HandoffOutcome::Rejected {
+                reason: HandoffRejectReason::UnknownFlow,
+            });
+        };
+        push_consumed_tombstone(
+            &mut state.consumed,
+            ConsumedTombstone {
+                flow_id: session.flow_id.clone(),
+                expected_state_hash: session.expected_state_hash,
+                expires_at_ms: now_ms.saturating_add(self.ttl_ms),
+            },
+        );
+        Ok(build_delivery(session, parsed_cb))
+    }
+
+    /// Deliver an atomically claimed single-use callback to the sink, bounded ONLY by
+    /// [`SINK_DELIVERY_TIMEOUT`]. Once claimed, the code is NEVER replayed or re-armed.
+    pub(super) async fn deliver_claimed(&self, claimed: HandoffDelivery) -> HandoffOutcome {
+        match tokio::time::timeout(SINK_DELIVERY_TIMEOUT, self.sink.deliver(claimed)).await {
+            Ok(Ok(())) => HandoffOutcome::Accepted,
+            Ok(Err(SinkDeliveryError::Rejected)) => HandoffOutcome::Rejected {
                 reason: HandoffRejectReason::SinkRejected,
             },
-            Err(SinkDeliveryError::Timeout | SinkDeliveryError::Unknown) => {
+            Ok(Err(SinkDeliveryError::Timeout | SinkDeliveryError::Unknown)) | Err(_) => {
                 HandoffOutcome::UnknownOutcome
             }
         }
@@ -784,7 +847,7 @@ fn prune_state(state: &mut DriverState, now_ms: u64) {
         .collect();
     for (id, expired_at) in expired_flows {
         if let Some(removed) = state.armed.remove(&id) {
-            removed.cancel.notify_waiters();
+            removed.cancel.cancel();
         }
         record_expired_marker(&mut state.expired, &id, expired_at);
     }
@@ -844,7 +907,7 @@ fn record_failed_attempt(armed: &mut HashMap<String, ArmedSession>, flow_id: &st
         false
     };
     if disarm && let Some(removed) = armed.remove(flow_id) {
-        removed.cancel.notify_waiters();
+        removed.cancel.cancel();
     }
 }
 
