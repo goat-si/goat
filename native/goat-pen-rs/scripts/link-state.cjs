@@ -33,6 +33,7 @@ const FINGERPRINT_CRATES = [
   "crates/goat2-mobile-transport",
   "crates/goat2-pen-proto",
   "crates/goat2-secret-redaction",
+  "crates/goat2-usage",
 ];
 const FINGERPRINT_FILES = [
   "Cargo.toml",

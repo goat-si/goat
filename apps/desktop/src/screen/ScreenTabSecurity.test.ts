@@ -588,33 +588,33 @@ test("R2-P1-2: pre-fill evaluate taints all live docs on (threadKey, origin) acr
   assert.equal((await serveRequest(port, reqId(202), { op: "evaluate", tabRef: refA, expression: "window.__hook = 1" }, 60_000, () => 0)).kind, "ok");
 
   // All 3 fill ops refused on tab A AND on sibling tab B!
-  assert.deepEqual(
+  const expectRedactionRefused = (res: Awaited<ReturnType<typeof serveRequest>>) => {
+    assert.equal(res.kind, "refused");
+    assert.equal("reason" in res && res.reason, "redaction_refused");
+    assert.equal(res.submission_diagnostics?.schema_version, 1);
+  };
+  expectRedactionRefused(
     await serveRequest(port, reqId(203), { op: "fill_secret", tabRef: refA, origin: "https://bank.example.test", value: "pw1" }, 60_000, () => 0),
-    { kind: "refused", reason: "redaction_refused" },
   );
-  assert.deepEqual(
+  expectRedactionRefused(
     await serveRequest(port, reqId(204), { op: "fill_login", tabRef: refB, origin: "https://bank.example.test", username: "u", password: "pw1" }, 60_000, () => 0),
-    { kind: "refused", reason: "redaction_refused" },
   );
-  assert.deepEqual(
+  expectRedactionRefused(
     await serveRequest(port, reqId(205), { op: "fill_card", tabRef: refB, origin: "https://bank.example.test", number: "4242" }, 60_000, () => 0),
-    { kind: "refused", reason: "redaction_refused" },
   );
   assert.equal(fillCalls, 0);
 
   // Fragment nav on tab A (SAME loaderId) does NOT clear taint!
   setState(refA.tabId, makeState(refA.tabId, "https://bank.example.test/login#frag", "Loading"));
   setState(refA.tabId, makeState(refA.tabId, "https://bank.example.test/login#frag", "Success"));
-  assert.deepEqual(
+  expectRedactionRefused(
     await serveRequest(port, reqId(206), { op: "fill_secret", tabRef: refA, origin: "https://bank.example.test", value: "pw1" }, 60_000, () => 0),
-    { kind: "refused", reason: "redaction_refused" },
   );
 
   // Committed cross-doc nav on tab A ONLY (tab B still holds its tainted doc!) -> taint STILL holds!
   loaderIds.set(refA.tabId, "L-taint-1-2");
-  assert.deepEqual(
+  expectRedactionRefused(
     await serveRequest(port, reqId(207), { op: "fill_secret", tabRef: refA, origin: "https://bank.example.test", value: "pw1" }, 60_000, () => 0),
-    { kind: "refused", reason: "redaction_refused" },
   );
 
   // Once tab B ALSO closes (or commits a new loaderId), taint clears and fill succeeds!

@@ -722,8 +722,8 @@ pub struct ServerProviderEntry {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::serde_util::present_nonnull"
     )]
-    #[ts(optional)]
-    #[schemars(with = "crate::usage::ProviderWireUsage")]
+    #[ts(optional, as = "Option<crate::usage_schema::ProviderWireUsage>")]
+    #[schemars(with = "crate::usage_schema::ProviderWireUsage")]
     pub usage: Option<crate::usage::ProviderWireUsage>,
     /// Names of the config keys set on this instance (see `ProviderConfigPatch`), never values.
     #[serde(

@@ -35,6 +35,8 @@ pub mod mcp_oauth_store;
 /// Plaintext to sealed records, and one master key to the next.
 mod migration;
 pub mod one_password;
+/// Opaque `[otp-handle:<id>]` tokens with snapshot-pinned approval and origin binding.
+pub mod otp_handle;
 mod outbound_upload_archive;
 mod outbound_upload_binary;
 mod outbound_upload_compressed;
@@ -58,6 +60,8 @@ pub mod requests;
 /// The person's Vault items that fit a secret request.
 pub mod saved_items;
 pub mod secret_fetch;
+/// AEAD sealing for consent-gated, origin-scoped browser state handoff.
+pub mod state_seal;
 pub mod store;
 mod value_cache;
 pub mod vault;
@@ -84,11 +88,20 @@ pub use blocked_hosts::{
     evaluate_url, is_blocked_host,
 };
 pub use host_reader::{HostReferenceReader, SecretSource};
-pub use keyring::{VaultBackend, VaultMasterKey};
+pub use keyring::{
+    KEYCHAIN_WAIT_NOTICE_THRESHOLD, KeychainProbeFailure, KeychainProbeOutcome,
+    KeychainWaitCallback, KeychainWaitNotice, KeychainWaitPhase, KeychainWaitSubscription,
+    VaultBackend, VaultMasterKey, classify_linux_secret_service_error, classify_macos_status,
+    classify_windows_cred_error, probe_system_keychain, run_with_keychain_wait_notice,
+    set_keychain_wait_callback, subscribe_keychain_wait_notices,
+};
 pub use mcp_oauth_sealed::{
     MCP_OAUTH_SEALED_FILENAME, SealedMcpOAuthStore, open_oauth_bundle, seal_oauth_bundle,
 };
 pub use one_password::{OnePasswordReader, UNNAMED_PROVIDER};
+pub use otp_handle::{
+    OtpApprovalReceipt, OtpHandle, OtpHandleError, OtpHandleStore, OtpSnapshotPin, OtpUseError,
+};
 pub use outbound_upload_guard::{
     ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED, OutboundUploadFindingKind, OutboundUploadLocation,
     OutboundUploadViolation, check_outbound_upload_bytes, check_outbound_upload_file,
@@ -128,6 +141,11 @@ pub use saved_items::{Offer, SavedItems, ThreadMayUseVault};
 pub use secret_fetch::{
     HostResolver, ManagedSecretsVaultAdapter, SecretBinding, SecretFetchError, SecretFetchRequest,
     SecretFetchResponse, SecretFetchVault, SystemHostResolver, fetch_secret,
+};
+pub use state_seal::{
+    BrowserCookieRecord, BrowserStatePayload, OriginStorageRecords, STATE_SEAL_SCHEMA_VERSION,
+    SealedBrowserStateEnvelope, StateSealError, StateSealKey, open_browser_state,
+    seal_browser_state,
 };
 pub use store::{FileSecretStore, SecretStore, StoreError};
 pub use vault::{

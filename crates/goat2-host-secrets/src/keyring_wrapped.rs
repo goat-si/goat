@@ -70,13 +70,13 @@ impl WrappedKeyStore {
             Configured::Key(configured) => key.copy_from_slice(configured.expose()),
             Configured::Passphrase(passphrase) => {
                 let params = Params::new(ARGON2_MEMORY_KIB, ARGON2_PASSES, ARGON2_LANES, Some(32))
-                    .map_err(|_| KeyStoreUnavailable)?;
+                    .map_err(|_| KeyStoreUnavailable::unavailable())?;
                 Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
                     .hash_password_into(passphrase.expose().as_bytes(), salt, key.as_mut())
-                    .map_err(|_| KeyStoreUnavailable)?;
+                    .map_err(|_| KeyStoreUnavailable::unavailable())?;
             }
         }
-        VaultMasterKey::from_bytes(&mut key).ok_or(KeyStoreUnavailable)
+        VaultMasterKey::from_bytes(&mut key).ok_or_else(KeyStoreUnavailable::unavailable)
     }
 }
 
@@ -111,23 +111,24 @@ impl KeyStore for WrappedKeyStore {
         slot: KeySlot<'_>,
         _tier: Option<KeychainTier>,
     ) -> Result<Option<VaultMasterKey>, KeyStoreUnavailable> {
-        let Some(file) = read_value(&path(slot)).map_err(|_| KeyStoreUnavailable)? else {
+        let Some(file) = read_value(&path(slot)).map_err(|_| KeyStoreUnavailable::unavailable())?
+        else {
             return Ok(None);
         };
         let start = self.header_start();
         if file.len() < HEADER_LEN || !file.starts_with(&start) {
-            return Err(KeyStoreUnavailable);
+            return Err(KeyStoreUnavailable::unavailable());
         }
         let (header, sealed) = file.split_at(HEADER_LEN);
         if envelope::epoch_of(sealed) != Ok(slot.epoch) {
-            return Err(KeyStoreUnavailable);
+            return Err(KeyStoreUnavailable::unavailable());
         }
         let wrapping = self.wrapping_key(&header[start.len()..])?;
         let key = envelope::open(&wrapping, &binding(slot, &hex(header)), sealed)
-            .map_err(|_| KeyStoreUnavailable)?;
+            .map_err(|_| KeyStoreUnavailable::unavailable())?;
         VaultMasterKey::from_slice(key.expose())
             .map(Some)
-            .ok_or(KeyStoreUnavailable)
+            .ok_or_else(KeyStoreUnavailable::unavailable)
     }
 
     fn store(
@@ -138,7 +139,7 @@ impl KeyStore for WrappedKeyStore {
         let mut salt = [0u8; SALT_LEN];
         SystemRandom::new()
             .fill(&mut salt)
-            .map_err(|_| KeyStoreUnavailable)?;
+            .map_err(|_| KeyStoreUnavailable::unavailable())?;
         let mut file = self.header_start();
         file.extend_from_slice(&salt);
         let wrapping = self.wrapping_key(&salt)?;
@@ -148,9 +149,9 @@ impl KeyStore for WrappedKeyStore {
             &binding(slot, &hex(&file)),
             key.expose_master_key(),
         )
-        .map_err(|_| KeyStoreUnavailable)?;
+        .map_err(|_| KeyStoreUnavailable::unavailable())?;
         file.extend_from_slice(&sealed);
-        write_verified(&path(slot), &file).map_err(|_| KeyStoreUnavailable)?;
+        write_verified(&path(slot), &file).map_err(|_| KeyStoreUnavailable::unavailable())?;
         Ok(None)
     }
 
@@ -162,7 +163,7 @@ impl KeyStore for WrappedKeyStore {
         match std::fs::remove_file(path(slot)) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(KeyStoreUnavailable),
+            Err(_) => Err(KeyStoreUnavailable::unavailable()),
         }
     }
 }

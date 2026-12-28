@@ -280,15 +280,40 @@ impl SecretRequests {
         }
         // Confirmed: the value becomes usable. Under the lock, and only if it is still the
         // envelope this answer wrote.
-        let _guard = self.lock();
-        match self.store.get(&name) {
-            Ok(Some(bytes)) if bytes == encoded_written => {
-                let mut confirmed: StoredSecret =
-                    serde_json::from_slice(&bytes).map_err(|_| Reason::StoreFailed)?;
-                confirmed.unconfirmed = None;
-                self.write_ref(&name, &confirmed)?;
+        let confirmed_code = {
+            let _guard = self.lock();
+            match self.store.get(&name) {
+                Ok(Some(bytes)) if bytes == encoded_written => {
+                    let mut confirmed: StoredSecret =
+                        serde_json::from_slice(&bytes).map_err(|_| Reason::StoreFailed)?;
+                    confirmed.unconfirmed = None;
+                    self.write_ref(&name, &confirmed)?;
+                    if confirmed.is_code == Some(true) {
+                        confirmed
+                            .origin
+                            .clone()
+                            .map(|origin| (origin, SecretValue::new(confirmed.value.clone())))
+                    } else {
+                        None
+                    }
+                }
+                _ => return Err(Reason::StoreFailed.into()),
             }
-            _ => return Err(Reason::StoreFailed.into()),
+        };
+        if let Some((origin, code_value)) = confirmed_code {
+            let ttl = std::time::Duration::from_millis(CODE_AFTER_LOGIN_MS.max(1) as u64);
+            if let Ok(handle) = self.otp_handles.issue(&thread_id, &origin, code_value, ttl) {
+                self.request_otp_handles
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(
+                        (
+                            thread_id.as_str().to_owned(),
+                            item.request_id.as_str().to_owned(),
+                        ),
+                        handle,
+                    );
+            }
         }
         unconfirmed.armed = false;
         if let Some(hold) = &mut hold {

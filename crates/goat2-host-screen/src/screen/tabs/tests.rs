@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 
 mod fill_steps;
+mod wave_b3b_e2e;
 
 fn relay() -> Arc<TabRelay> {
     let relay = Arc::new(TabRelay::with_credential(
@@ -2555,16 +2556,15 @@ async fn tab_secret_fills_resolve_live_origin_never_leak_values_and_block_idp() 
     )
     .await;
     assert_eq!(filled.frame["status"], "completed", "{}", filled.frame);
-    let expected_receipt = json!({"filled": true, "delivery": "complete"});
-    assert_eq!(
-        filled.frame["value"],
-        json!([
-            expected_receipt,
-            expected_receipt,
-            expected_receipt,
-            expected_receipt
-        ])
-    );
+    let receipts = filled.frame["value"]
+        .as_array()
+        .expect("four fill receipts");
+    assert_eq!(receipts.len(), 4);
+    for r in receipts {
+        assert_eq!(r["filled"], true, "{r}");
+        assert_eq!(r["delivery"], "complete", "{r}");
+        assert_eq!(r["submission_diagnostics"]["schema_version"], 1, "{r}");
+    }
     let serialized_frame = filled.frame.to_string();
     for canary in [
         "CANARY-SECRET-VALUE-999",
@@ -3716,14 +3716,18 @@ async fn tab_fill_secret_refused_before_typing_keeps_one_use_ref() {
         (R::UserInControl, "user_in_control"),
         (R::Unknown("origin_mismatch".into()), "origin_mismatch"),
     ] {
+        let out = fill_secret_thrice_first_refused(reason).await;
+        assert_eq!(out[0], json!([code, true]), "{code}: {out}");
+        assert_eq!(out[1]["filled"], true, "{code}: {out}");
+        assert_eq!(out[1]["delivery"], "complete", "{code}: {out}");
         assert_eq!(
-            fill_secret_thrice_first_refused(reason).await,
-            json!([
-                [code, true],
-                {"filled": true, "delivery": "complete"},
-                ["credential_unavailable", true]
-            ]),
-            "{code}"
+            out[1]["submission_diagnostics"]["schema_version"], 1,
+            "{code}: {out}"
+        );
+        assert_eq!(
+            out[2],
+            json!(["credential_unavailable", true]),
+            "{code}: {out}"
         );
     }
 }
@@ -3738,9 +3742,10 @@ async fn tab_fill_secret_host_preflight_refusals_keep_one_use_ref() {
     ] {
         let out = fill_secret_thrice(Some(url), None).await;
         assert_eq!(out[0], json!([code, true]), "{url}: {out}");
+        assert_eq!(out[1]["filled"], true, "{url}: {out}");
+        assert_eq!(out[1]["delivery"], "complete", "{url}: {out}");
         assert_eq!(
-            out[1],
-            json!({"filled": true, "delivery": "complete"}),
+            out[1]["submission_diagnostics"]["schema_version"], 1,
             "{url}: {out}"
         );
         assert_eq!(
@@ -3767,9 +3772,10 @@ async fn tab_fill_secret_helper_refusals_before_typing_keep_one_use_ref() {
         let label = format!("{reason:?}");
         let out = fill_secret_thrice(None, Some(reason)).await;
         assert_eq!(out[0][1], json!(true), "{label}: {out}");
+        assert_eq!(out[1]["filled"], true, "{label}: {out}");
+        assert_eq!(out[1]["delivery"], "complete", "{label}: {out}");
         assert_eq!(
-            out[1],
-            json!({"filled": true, "delivery": "complete"}),
+            out[1]["submission_diagnostics"]["schema_version"], 1,
             "{label}: {out}"
         );
         assert_eq!(
@@ -3930,12 +3936,17 @@ async fn tab_fill_login_answered_none_spends_the_ref() {
     )
     .await;
     assert_eq!(res.frame["status"], "completed", "{}", res.frame);
+    let out = &res.frame["value"];
+    assert_eq!(out[0]["filled"], false, "{}", res.frame);
+    assert_eq!(out[0]["delivery"], "none", "{}", res.frame);
     assert_eq!(
-        res.frame["value"],
-        json!([
-            {"filled": false, "delivery": "none"},
-            ["credential_unavailable", true]
-        ]),
+        out[0]["submission_diagnostics"]["schema_version"], 1,
+        "{}",
+        res.frame
+    );
+    assert_eq!(
+        out[1],
+        json!(["credential_unavailable", true]),
         "{}",
         res.frame
     );

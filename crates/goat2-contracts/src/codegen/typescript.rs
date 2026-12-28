@@ -166,8 +166,8 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<DiffScope>(&cfg)?;
         export::<CheckpointRestoreSafety>(&cfg)?;
         export::<EngineDiagnosis>(&cfg)?;
-        export::<ProviderUsageSnapshot>(&cfg)?;
-        export::<UsageLedgerSnapshot>(&cfg)?;
+        export::<usage_schema::ProviderUsageSnapshot>(&cfg)?;
+        export::<usage_schema::UsageLedgerSnapshot>(&cfg)?;
         export::<PullRequestDetailTab>(&cfg)?;
         export::<PullRequestListState>(&cfg)?;
         export::<PullRequestInvolvement>(&cfg)?;

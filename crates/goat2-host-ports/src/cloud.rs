@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use goat2_contracts::{
-    CloudAgentRequest, CloudAgentResult, CommandError, CommandValue, MachineRef,
+    CloudAgentModel, CloudAgentRequest, CloudAgentResult, CommandError, CommandValue, MachineRef,
 };
 use goat2_engine_api::ProviderTarget;
 use goat2_host_engines::providers::account_start::AccountRefusal;
@@ -17,6 +17,10 @@ use crate::api::{CommandReply, Reason, command_error};
 /// What the runtime may ask about this machine's provider accounts. [Providers] implements it.
 pub trait CloudAccounts: Send + Sync {
     fn accounts(&self, rule: &CloudAccountRule) -> Vec<CloudAccountRow>;
+    /// The models the account's own program lists, with the effort levels of each. Empty: not known.
+    fn models(&self, _instance_id: &str) -> Vec<CloudAgentModel> {
+        Vec::new()
+    }
     /// Whether work may start on the account a person named.
     fn check(&self, rule: &CloudAccountRule, instance_id: &str) -> Result<(), AccountRefusal>;
     /// Whether a person may still act on a session of this account. A pause does not refuse it.
@@ -43,6 +47,9 @@ pub trait CloudAccounts: Send + Sync {
 impl CloudAccounts for Providers {
     fn accounts(&self, rule: &CloudAccountRule) -> Vec<CloudAccountRow> {
         self.cloud_accounts(rule)
+    }
+    fn models(&self, instance_id: &str) -> Vec<CloudAgentModel> {
+        self.cloud_models(instance_id)
     }
     fn check(&self, rule: &CloudAccountRule, instance_id: &str) -> Result<(), AccountRefusal> {
         self.check_cloud_account(rule, instance_id)

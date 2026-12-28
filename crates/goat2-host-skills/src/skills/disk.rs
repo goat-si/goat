@@ -285,6 +285,9 @@ fn read_skill_bytes_nofollow(
     confinement_boundary: Option<&Path>,
     max_bytes: usize,
 ) -> io::Result<(Vec<u8>, PathBuf)> {
+    if goat2_host_kit::workspace_policy::for_path(dir).untrusted_project {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
     let canon_dir = fs::canonicalize(dir)?;
     let canon_boundary = match confinement_boundary {
         Some(boundary) => {

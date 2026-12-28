@@ -42,6 +42,39 @@ fn diagnostic_step(diagnostic: ScreenTabRefusalDiagnostic) -> Option<&'static st
     })
 }
 
+/// Decodes a wire-compatible locator refusal reason (`locator_error:v1:<base>:<locator>[:<field_id>]`)
+/// emitted by desktop `ScreenRelay.ts` or direct-CDP bridges without breaking `ScreenTabOutcome`'s
+/// `deny_unknown_fields` contract. Returns `(base_reason, LocatorError)`.
+fn decode_wire_locator_refusal(
+    raw_reason: &str,
+) -> Option<(String, crate::screen::auth_diagnostics::LocatorError)> {
+    use crate::screen::auth_diagnostics::LocatorError;
+    let rest = raw_reason.strip_prefix("locator_error:v1:")?;
+    let mut parts = rest.splitn(3, ':');
+    let base = parts.next()?.trim();
+    let locator_kind = parts.next()?.trim();
+    let extra = parts.next().map(str::trim);
+    if base.is_empty() {
+        return None;
+    }
+    let locator_error = match locator_kind {
+        "not_user_visible" => {
+            let field_id = extra.filter(|s| !s.is_empty())?;
+            LocatorError::NotUserVisible {
+                field_id: field_id.to_owned(),
+            }
+        }
+        "element_not_found" => LocatorError::ElementNotFound,
+        "unsupported_frame" => LocatorError::UnsupportedFrame,
+        "field_type_mismatch" => LocatorError::FieldTypeMismatch,
+        "field_invalid" => LocatorError::FieldInvalid,
+        "field_not_editable" => LocatorError::FieldNotEditable,
+        "submit_invalid" => LocatorError::SubmitInvalid,
+        _ => return None,
+    };
+    Some((base.to_owned(), locator_error))
+}
+
 pub(super) fn unwrap_tab_outcome(
     outcome: ScreenTabOutcome,
     effecting: bool,
@@ -74,10 +107,14 @@ pub(super) fn unwrap_tab_outcome(
         ScreenTabOutcome::Refused {
             reason, diagnostic, ..
         } => {
-            let reason = serde_json::to_value(&reason)
+            let raw_reason = serde_json::to_value(&reason)
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_owned))
                 .unwrap_or_else(|| "refused".into());
+            let (reason, wire_locator_error) = match decode_wire_locator_refusal(&raw_reason) {
+                Some((base, le)) => (base, Some(le)),
+                None => (raw_reason, None),
+            };
             // The desktop scrolled the target into view and then found it still clipped or covered: no click went
             // out, but the scroll did, so the agent hears both (never "nothing was sent").
             if let Some(blocked) = reason
@@ -116,9 +153,20 @@ pub(super) fn unwrap_tab_outcome(
             } else {
                 refused(&reason, &message, step)
             };
-            if let Some(diagnostic) = diagnostic {
+            if diagnostic.is_some() || wire_locator_error.is_some() {
+                let mut detail = serde_json::Map::new();
+                if let Some(diagnostic) = diagnostic
+                    && let Ok(val) = serde_json::to_value(diagnostic)
+                {
+                    detail.insert("diagnostic".into(), val);
+                }
+                if let Some(locator_error) = wire_locator_error
+                    && let Ok(val) = serde_json::to_value(locator_error)
+                {
+                    detail.insert("locator_error".into(), val);
+                }
                 // The cell's error keeps detail, and drops keys it does not know.
-                body["error"]["detail"] = json!({"diagnostic": diagnostic});
+                body["error"]["detail"] = Value::Object(detail);
             }
             Err((body, false))
         }

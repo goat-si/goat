@@ -609,6 +609,7 @@ pub fn stranger_session(
             ChannelTag::Release,
             id,
             goat2_pen_proto::noise::PqMode::Prefer,
+            goat2_pen_node::standby::StandbyPolicy::without_home(ChannelTag::Release),
         );
         let request = goat2_pen_node::services::OpenRequest {
             node_id: node_id.to_owned(),

@@ -850,14 +850,60 @@ BUILD_VERSION_ENV="${GOAT2_BUILD_VERSION:-}"
 if [[ -z "$BUILD_VERSION_ENV" && -n "$VERSION_ARG" && "$CHANNEL" != "dev" ]]; then
   BUILD_VERSION_ENV="goat2-v$VERSION_ARG"
 fi
+# Nightly and Stable on Apple silicon build goat2-host in a step of its own with fat LTO (scripts/release/build-mac-host.sh),
+# so the first step makes only the other binaries, with thin LTO. One codegen unit per crate in both steps: the host step
+# reuses these dependencies, and goat2-host is about 21 MB larger with the default. Every other build makes all binaries at
+# once with thin LTO. To turn fat LTO off, set the default below to off. That is the whole rollback.
+FAT_LTO_HOST=on
+# The variable overrides it for one build. Stable refuses that: it rebuilds a commit that a Nightly tested, so only the
+# committed default may choose its form.
+if [[ -n "${GOAT2_FAT_LTO_HOST:-}" && "$GOAT2_FAT_LTO_HOST" != "$FAT_LTO_HOST" ]]; then
+  [[ "$GOAT2_FAT_LTO_HOST" == "on" || "$GOAT2_FAT_LTO_HOST" == "off" ]] || { echo "GOAT2_FAT_LTO_HOST must be on or off" >&2; exit 2; }
+  if [[ "$CHANNEL" == "stable" ]]; then
+    echo "::error::GOAT2_FAT_LTO_HOST=$GOAT2_FAT_LTO_HOST is not for Stable, whose goat2-host has the form its commit names ($FAT_LTO_HOST)." >&2
+    exit 2
+  fi
+  FAT_LTO_HOST="$GOAT2_FAT_LTO_HOST"
+fi
+if [[ "$CHANNEL" == "dev" || "$(uname -m)" != "arm64" ]]; then
+  FAT_LTO_HOST=off
+elif [[ "$FAT_LTO_HOST" == "off" ]]; then
+  echo "::warning::goat2-host is built with thin LTO, because fat LTO is switched off. It is larger."
+fi
+RELEASE_PROFILE_ARGS=()
+FIRST_STEP_ARGS=()
+# How an earlier build made its goat2-host (host-size.ts reads it).
+rm -f target/release/goat2-host.form
+if [[ "$FAT_LTO_HOST" == "on" ]]; then
+  RELEASE_PROFILE_ARGS=(--config 'profile.release.codegen-units=1')
+  FIRST_STEP_ARGS=(--bin goat2 --bin goat2-acp-mcp-bridge --bin aside-acp --bin goat2-screen-cell --bin goat2-sandbox-exec)
+  # Both steps need much memory. They share one wait for normal memory pressure.
+  GATE_START=$SECONDS
+  bash "$REPO/scripts/release/build-mac-host.sh" --channel "$CHANNEL" --gate-only
+  GATE_WAITED=$((SECONDS - GATE_START))
+fi
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
 # Scope size optimization to the macOS host package (goat2-host and goat2).
 # Keep strip explicit here. With just the opt-level override, Cargo 1.95
 # left the full symbol table in both executables on the release Mac.
+# Nightly and Stable store smaller unwind tables (flags, reasons and off switch: scripts/release/unwind-flags.sh). Dev
+# keeps the compiler's defaults.
+if [[ "$CHANNEL" != "dev" ]]; then
+  source "$REPO/scripts/release/unwind-flags.sh"
+  add_unwind_flags "$(unwind_host_target)"
+fi
 GOAT2_BUILD_VERSION="$BUILD_VERSION_ENV" GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked \
   -p goat2-host -p goat2-acp-mcp-bridge -p goat2-aside-acp -p goat2-screen-cell -p goat2-sandbox \
   --config 'profile.release.package.goat2-host.opt-level="s"' \
-  --config 'profile.release.package.goat2-host.strip="symbols"'
+  --config 'profile.release.package.goat2-host.strip="symbols"' \
+  ${RELEASE_PROFILE_ARGS[@]+"${RELEASE_PROFILE_ARGS[@]}"} ${FIRST_STEP_ARGS[@]+"${FIRST_STEP_ARGS[@]}"}
+if [[ "$FAT_LTO_HOST" == "on" ]]; then
+  echo "==> goat2-host with fat LTO (scripts/release/build-mac-host.sh)"
+  GOAT2_BUILD_VERSION="$BUILD_VERSION_ENV" GOAT2_BUILD_COMMIT="$SHA" bash "$REPO/scripts/release/build-mac-host.sh" --channel "$CHANNEL" --waited "$GATE_WAITED" -- \
+    --config 'profile.release.package.goat2-host.opt-level="s"' \
+    --config 'profile.release.package.goat2-host.strip="symbols"' \
+    "${RELEASE_PROFILE_ARGS[@]}"
+fi
 HOST_BIN="$REPO/target/release/goat2-host"
 # Wave A-3: thin CLI for inspecting and configuring a running local goat2-host (built alongside goat2-host).
 CLI_BIN="$REPO/target/release/goat2"
@@ -908,6 +954,10 @@ remove_release_dsyms() {
     -exec rm -rf {} + 2>/dev/null || true
 }
 remove_release_dsyms "$REPO/target/release"
+# Kept symbols must name source lines, not only functions. This stops the release before the app is packaged.
+if [[ "${GOAT2_KEEP_HOST_DSYM:-}" == 1 ]]; then
+  bash scripts/release/check-host-dsym.sh "$HOST_BIN"
+fi
 
 echo "==> apps/web (vite build)"
 # Packaged assets must resolve relative to the renderer's document URL.

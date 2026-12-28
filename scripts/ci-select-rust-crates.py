@@ -141,9 +141,9 @@ def load_metadata(repo_root: pathlib.Path, metadata_path: str | None) -> dict[st
 
 
 def load_toml_workspace(repo_root: pathlib.Path) -> dict[str, Any]:
-    """Workspace packages from the Cargo.toml files alone, in the shape of cargo metadata's name/manifest_path.
+    """Workspace packages and declared dependencies from Cargo.toml alone, without invoking cargo.
 
-    The changes job plans PR test shards with this: it installs no Rust toolchain. The live test in
+    The changes job plans PR check parts and test shards with this: it installs no Rust toolchain. The live test in
     scripts/ci-select-rust-crates.test.py checks it against cargo metadata.
     """
     root_manifest = tomllib.loads((repo_root / "Cargo.toml").read_text(encoding="utf-8"))
@@ -158,9 +158,29 @@ def load_toml_workspace(repo_root: pathlib.Path) -> dict[str, Any]:
             if resolved in excluded or resolved in seen or not manifest.is_file():
                 continue
             seen.add(resolved)
-            name = tomllib.loads(manifest.read_text(encoding="utf-8")).get("package", {}).get("name")
+            parsed = tomllib.loads(manifest.read_text(encoding="utf-8"))
+            name = parsed.get("package", {}).get("name")
             if name:
-                packages.append({"name": name, "manifest_path": str(manifest.resolve()), "dependencies": []})
+                dep_names: set[str] = set()
+
+                def collect(table: Any) -> None:
+                    if not isinstance(table, dict):
+                        return
+                    for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+                        deps = table.get(section)
+                        if isinstance(deps, dict):
+                            for key, spec in deps.items():
+                                pkg_name = spec.get("package", key) if isinstance(spec, dict) else key
+                                dep_names.add(pkg_name)
+
+                collect(parsed)
+                for target_table in (parsed.get("target") or {}).values():
+                    collect(target_table)
+                packages.append({
+                    "name": name,
+                    "manifest_path": str(manifest.resolve()),
+                    "dependencies": [{"name": dep} for dep in sorted(dep_names)],
+                })
     return {"packages": packages, "workspace_root": str(repo_root.resolve())}
 
 
@@ -554,7 +574,7 @@ def other_part_crates(meta: dict[str, Any]) -> set[str]:
 
 
 def needed_check_parts(crates: list[str]) -> list[str]:
-    """The parts ci.yml starts beside "crates". No workspace crate is below goat2-contracts, so few changes select it."""
+    """The parts ci.yml starts beside "crates". Only changes reaching goat2-contracts select "contracts"."""
     return [part for part in CHECK_PARTS[1:] if part != "contracts" or CONTRACTS_CRATE in crates]
 
 

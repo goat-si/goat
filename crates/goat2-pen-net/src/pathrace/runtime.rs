@@ -5,21 +5,25 @@
 //! The race opens one session to a node over every path at once and keeps the first whose message 2 verifies: direct
 //! candidates first, the caller's relays after the direct head start (at once when every direct candidate failed or a
 //! relay won the node's last race), the caller's later relays after the primary head start, fallbacks after the
-//! fallback head start or once every caller relay failed. Only the winner is confirmed; every other link closes 1000
+//! fallback head start or once every caller relay failed, standby relays once every other relay failed or stayed silent
+//! for [`STANDBY_PRIMARY_FAILOVER_TIMEOUT`]. Only the winner is confirmed; every other link closes 1000
 //! unconfirmed. The handshake itself is the caller's (`start`), so this crate needs no Noise: the node wires it.
 
 use super::dial_memory::DialMemory;
 use super::offline_memory::OfflineDial;
 use super::plan::{
     FailureTally, HeadStarts, PathKind, RelayWinnerCache, StartFailure, direct_wait, ends_race,
-    plan_candidates,
+    plan_with_roles,
 };
+use super::standby::{PrimaryWatch, StandbyTurn};
+use super::standby_backoff::StandbyDial;
 use crate::clock::{Cancel, SharedClock};
 use crate::conn::{BoxConn, LinkError, close_code};
 use crate::direct::DIRECT_LABEL;
-use crate::limits::{DIAL_MEMORY_HEAD_START, DIAL_RACE_TIMEOUT};
+use crate::limits::{DIAL_MEMORY_HEAD_START, DIAL_RACE_TIMEOUT, STANDBY_PRIMARY_FAILOVER_TIMEOUT};
 use crate::socket::{DialOptions, NetEnv, Trace, Tracer, closed_event, dial, dial_direct};
 use futures_util::future::BoxFuture;
+use goat2_pen_proto::relay_roles::RelayRoles;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -171,8 +175,12 @@ pub struct Race {
     pub dial_memory_head_start: Duration,
     /// The bound of the dials ([`DIAL_RACE_TIMEOUT`]).
     pub timeout: Duration,
-    /// Optional per-dial handle into `OfflineMemory` (service.dial `Mode::Any` only).
+    /// This dial's handle into `OfflineMemory`: relays that just answered 4404 for the peer are not dialed again.
     pub offline: Option<Arc<OfflineDial>>,
+    /// Which relays are standby.
+    pub roles: Arc<RelayRoles>,
+    /// This dial's handle into the peer's standby backoff.
+    pub standby: Option<Arc<StandbyDial>>,
     /// Sees each stage.
     pub trace: Option<Trace>,
 }
@@ -190,6 +198,8 @@ impl Race {
             dial_memory_head_start: DIAL_MEMORY_HEAD_START,
             timeout: DIAL_RACE_TIMEOUT,
             offline: None,
+            roles: Arc::default(),
+            standby: None,
             trace: None,
         }
     }
@@ -245,6 +255,8 @@ struct Shared {
     primary_relay_failed: Cancel,
     remembered_failed: Cancel,
     remembered_direct: Option<String>,
+    /// Every relay that is not standby.
+    primaries: PrimaryWatch,
     tracer: Arc<Tracer>,
 }
 
@@ -286,7 +298,10 @@ impl Shared {
         true
     }
 
-    fn failed(&self, kind: PathKind, url: &str, is_primary_relay: bool) {
+    fn failed(&self, kind: PathKind, url: &str, is_primary_relay: bool, code: u16) {
+        if !matches!(kind, PathKind::Direct | PathKind::Standby) {
+            self.primaries.failed(code);
+        }
         let mut st = self.lock();
         if is_primary_relay {
             self.primary_relay_failed.cancel();
@@ -307,7 +322,7 @@ impl Shared {
                     self.primary_failed.cancel();
                 }
             }
-            PathKind::Fallback => {}
+            PathKind::Fallback | PathKind::Standby => {}
         }
     }
 }
@@ -355,7 +370,7 @@ impl Race {
         let (ordered_direct, remembered_direct) =
             self.dial_memory
                 .order_candidates(node_id, &self.network_fingerprint, direct);
-        let plan = plan_candidates(&ordered_direct, relays, fallback);
+        let plan = plan_with_roles(&ordered_direct, relays, fallback, &self.roles);
         if plan.is_empty() {
             return Err(RaceError::NoPaths);
         }
@@ -412,6 +427,11 @@ impl Race {
             primary_relay_failed: Cancel::new(),
             remembered_failed: Cancel::new(),
             remembered_direct: remembered_direct.clone(),
+            primaries: PrimaryWatch::new(
+                plan.iter()
+                    .filter(|c| !matches!(c.kind, PathKind::Direct | PathKind::Standby))
+                    .count(),
+            ),
             tracer: Tracer::new(self.trace.clone(), &self.clock),
         });
         let absent: std::collections::HashSet<String> = match &self.offline {
@@ -447,7 +467,7 @@ impl Race {
                 remembered_direct.clone(),
                 self.dial_memory_head_start,
             );
-            let primary_wait = self.head_starts.primary;
+            let (primary_wait, standby) = (self.head_starts.primary, self.standby.clone());
             tokio::spawn(async move {
                 let u = cand.url.clone();
                 let is_direct = cand.kind == PathKind::Direct;
@@ -460,7 +480,7 @@ impl Race {
                     refusal: false,
                 };
                 if !is_direct && is_absent {
-                    shared.failed(cand.kind, &u, is_primary_relay);
+                    shared.failed(cand.kind, &u, is_primary_relay, close_code::OFFLINE);
                     shared.tracer.emit("offline-cached", &u);
                     let _ = tx
                         .send(lost(StartError::Link(LinkError::closed(
@@ -489,7 +509,7 @@ impl Race {
                         return;
                     }
                     if shared.direct_ctx.is_cancelled() {
-                        shared.failed(cand.kind, &u, false);
+                        shared.failed(cand.kind, &u, false, 0);
                         let _ = tx
                             .send(lost(StartError::Other("race timed out".into())))
                             .await;
@@ -515,7 +535,9 @@ impl Race {
                         }
                         shared.tracer.emit("fallback", &u);
                     }
-                    PathKind::PrimaryRelay | PathKind::SecondaryRelay if !head.is_zero() => {
+                    PathKind::PrimaryRelay | PathKind::SecondaryRelay | PathKind::Standby
+                        if !head.is_zero() =>
+                    {
                         wait_any(
                             &clock,
                             Some(head),
@@ -548,6 +570,44 @@ impl Race {
                         return;
                     }
                 }
+                if cand.kind == PathKind::Standby {
+                    let turn = shared
+                        .primaries
+                        .standby_turn(
+                            &clock,
+                            STANDBY_PRIMARY_FAILOVER_TIMEOUT,
+                            [&shared.decided, &dctx],
+                            standby.as_deref(),
+                        )
+                        .await;
+                    match turn {
+                        StandbyTurn::Dial => shared.tracer.emit("standby", &u),
+                        StandbyTurn::Over => {
+                            let _ = tx.send(lost(lost_race())).await;
+                            return;
+                        }
+                        StandbyTurn::CoolingDown => {
+                            if let Some(off) = &offline {
+                                off.assume_offline(&u);
+                            }
+                            shared.tracer.emit("standby-cooldown", &u);
+                            let e = LinkError::closed(close_code::OFFLINE);
+                            let _ = tx.send(lost(StartError::Link(e))).await;
+                            return;
+                        }
+                    }
+                }
+                let relay_ended = |code: u16| {
+                    if let Some(off) = &offline {
+                        off.ended(&u, code);
+                    }
+                    if cand.kind == PathKind::Standby
+                        && code == close_code::OFFLINE
+                        && let Some(s) = &standby
+                    {
+                        s.offline();
+                    }
+                };
                 let ctx = if is_direct {
                     shared.direct_ctx.clone()
                 } else {
@@ -570,11 +630,11 @@ impl Race {
                                 if !dctx.is_cancelled() {
                                     dial_memory.evict_on_failure(&node_id, &net_fp, &u);
                                 }
-                            } else if let Some(off) = &offline {
-                                off.ended(&u, e.code());
+                            } else {
+                                relay_ended(e.code());
                             }
                         }
-                        shared.failed(cand.kind, &u, is_primary_relay);
+                        shared.failed(cand.kind, &u, is_primary_relay, e.code());
                         shared.tracer.emit(
                             if ctx.is_cancelled() {
                                 "cancelled"
@@ -629,11 +689,11 @@ impl Race {
                                 if !dctx.is_cancelled() {
                                     dial_memory.evict_on_failure(&node_id, &net_fp, &u);
                                 }
-                            } else if let Some(off) = &offline {
-                                off.ended(&u, err.code());
+                            } else {
+                                relay_ended(err.code());
                             }
                         }
-                        shared.failed(cand.kind, &u, is_primary_relay);
+                        shared.failed(cand.kind, &u, is_primary_relay, err.code());
                         let event = if err == StartError::BadMessage2 {
                             "bad answer".to_owned()
                         } else {
@@ -744,6 +804,9 @@ impl Race {
                     // Confirmation was already on the wire: release it without recording a path.
                     P::close_secure(sec, close_code::NORMAL).await;
                     return Err(RaceError::Canceled);
+                }
+                if let Some(s) = &self.standby {
+                    s.reached();
                 }
                 if direct_count > 0 {
                     self.winners.note_winner(node_id, !is_direct);

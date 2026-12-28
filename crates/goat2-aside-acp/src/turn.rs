@@ -179,22 +179,16 @@ pub(crate) async fn handle_session_prompt(
 
     match turn_result {
         Ok((assistant_text, stop_reason)) => {
-            let updated_live = {
-                let mut sessions = ctx.sessions.lock().await;
-                if let Some(live) = sessions.get_mut(&session_id) {
-                    if let Some(ref sid) = snap.aside_session_id {
-                        live.aside_session_id = Some(sid.clone());
-                    }
+            if let Some(live) = ctx.sessions.lock().await.get_mut(&session_id) {
+                // Without a session of its own (cancelled before it had one), the turn's options belong
+                // to no session: the previous one still runs with the options it had.
+                if let Some(ref sid) = snap.aside_session_id {
+                    live.aside_session_id = Some(sid.clone());
                     live.committed_selection = Some(snap.selection.clone());
-                    record_summary_turn(&mut live.recent_summary, &prompt_text, &assistant_text);
-                    Some(live.clone())
-                } else {
-                    None
                 }
-            };
-            if let Some(live) = updated_live
-                && let Err(err) = ctx.persist_session(&live)
-            {
+                record_summary_turn(&mut live.recent_summary, &prompt_text, &assistant_text);
+            }
+            if let Err(err) = ctx.persist_session(&session_id).await {
                 if let Some(req_id) = id {
                     ctx.send_error(req_id, &err);
                 }
@@ -247,16 +241,15 @@ async fn update_session_transport(
     transport: TransportMode,
     remote_host_id: Option<String>,
 ) -> Result<(), AsideError> {
-    let updated = {
+    {
         let mut sessions = ctx.sessions.lock().await;
         let Some(live) = sessions.get_mut(session_id) else {
             return Ok(());
         };
         live.transport = transport;
         live.remote_host_id = remote_host_id;
-        live.clone()
-    };
-    ctx.persist_session(&updated)
+    }
+    ctx.persist_session(session_id).await
 }
 
 async fn run_remote_turn(
@@ -290,7 +283,7 @@ async fn run_remote_turn(
             )
             .await?;
         snap.aside_session_id = Some(created.clone());
-        ctx.record_observed_aside_session_id(&snap.acp_session_id, &created)
+        ctx.record_observed_aside_session_id(&snap.acp_session_id, &created, None)
             .await?;
         created
     };
@@ -499,6 +492,8 @@ async fn run_cli_turn(
     let fwd_ctx = Arc::clone(ctx);
     let acp_sid = snap.acp_session_id.clone();
     let profile_owned = profile_key.to_owned();
+    let created_with = resume_id.is_none().then(|| snap.selection.clone());
+    let forward_created_with = created_with.clone();
     let forward_task = tokio::spawn(async move {
         let mut recorded_sid: Option<String> = None;
         while let Some(ev) = events_rx.recv().await {
@@ -516,7 +511,7 @@ async fn run_cli_turn(
                         started_at_ms: now_epoch_ms(),
                     });
                 let _ = fwd_ctx
-                    .record_observed_aside_session_id(&acp_sid, sid)
+                    .record_observed_aside_session_id(&acp_sid, sid, forward_created_with.as_ref())
                     .await;
             }
             if let Some(update) = cli_event_to_acp_update(&ev) {
@@ -550,7 +545,7 @@ async fn run_cli_turn(
     if let Some(sid) = final_sid {
         snap.aside_session_id = Some(sid.clone());
         let _ = ctx
-            .record_observed_aside_session_id(&snap.acp_session_id, &sid)
+            .record_observed_aside_session_id(&snap.acp_session_id, &sid, created_with.as_ref())
             .await;
         if result.as_ref().is_ok_and(|r| r.stop_confirmed) {
             let _ = ctx.state.clear_active_session(&sid);
