@@ -94,7 +94,7 @@ impl Actor {
         };
         // Never write `run.started` or start an engine while a `revert_checkpoint` restore is
         // mutating this folder (R2 P1-1): wait with no timeout budget until the restore finishes.
-        let checkpoint_cwd = crate::worktree::wiring::resolve_thread_cwd(&card).await;
+        let checkpoint_cwd = crate::worktree::thread_cwd::resolve_cwd_for_person(&card).await;
         if let Ok(cwd) = &checkpoint_cwd {
             self.host
                 .inner

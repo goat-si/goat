@@ -366,7 +366,8 @@ impl ForgeHost {
     }
 
     /// Update an existing non-dismissed linked PR summary in place without reviving tombstones or
-    /// creating new links. Returns `true` if the stored entry changed.
+    /// creating new links. Returns `true` if the stored entry changed. A summary read from the data folder leaves a
+    /// link's folder on an external volume as it is: the checkout is still there, it only could not be read now.
     pub fn update_linked_pr_summary(
         &self,
         thread_id: &ThreadId,
@@ -380,11 +381,15 @@ impl ForgeHost {
                 && let Some(slot) = list
                     .iter_mut()
                     .find(|l| !l.dismissed && l.identity_key() == target)
-                && (slot.summary != summary || slot.cwd != cwd)
             {
-                slot.cwd = cwd;
-                slot.summary = summary;
-                dirty = true;
+                let keep = cwd == self.data_dir
+                    && goat2_engine_api::external_volume::volume_of(&slot.cwd).is_some();
+                let cwd = if keep { slot.cwd.clone() } else { cwd };
+                if slot.summary != summary || slot.cwd != cwd {
+                    slot.cwd = cwd;
+                    slot.summary = summary;
+                    dirty = true;
+                }
             }
             (dirty, dirty)
         }) {
@@ -479,6 +484,15 @@ impl ForgeHost {
         thread_created_at: Option<&str>,
         refresh: bool,
     ) -> Result<bool, ForgeHostError> {
+        // git would hang where the folder's own checks do.
+        let folder = cwd.to_path_buf();
+        let answers = goat2_engine_api::fs_gate::probe(cwd, move || folder.is_dir()).await;
+        if answers.is_err() {
+            return Err(ForgeHostError::Unavailable(format!(
+                "The folder {} is not responding. Try again later.",
+                cwd.display()
+            )));
+        }
         let status = read_git_status(&self.git, cwd).await?;
         if !status.is_repo || !status.has_upstream {
             return Ok(false);

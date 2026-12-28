@@ -12,6 +12,7 @@ import { writeReleaseTarGz } from "./release-tar.ts";
 import { checkPreparedCompileCache } from "../../apps/desktop/scripts/prepare-compile-cache.ts";
 import { copyLinkFreeHelperTree, writeLegacyBrowserHelperStandIns, writeLegacyEngineHelperStandIns, writeLegacyForgeHelperStandIns, writeLegacyNodeStandIns, writeLegacySpeechHelperStandIns } from "./package-platform-release.ts";
 import { findAppleDoubleEntries } from "./verify-mac-signing.ts";
+import { MAC_PRIVACY_MISMATCH, macPrivacyRequirement } from "./mac-privacy-identity.ts";
 import {
   GOAT2_APPLE_TEAM_ID,
   GOAT2_ASIDE_ACP_BINARY,
@@ -196,6 +197,13 @@ async function verifyCodeSignature(
   }
   if (options.requireRuntime && !hasHardenedRuntimeFlag(combined)) {
     throw new Error(`${basename(targetPath)}: binary is missing hardened runtime (--options runtime)`);
+  }
+  const requirement = macPrivacyRequirement(basename(targetPath), expectedTeamId);
+  if (requirement !== null) {
+    const matches = await runner("codesign", ["--verify", "--strict", `-R=${requirement}`, targetPath]);
+    if (matches.exitCode !== 0) {
+      throw new Error(`${basename(targetPath)}: ${MAC_PRIVACY_MISMATCH}: ${(matches.stderr || matches.stdout).trim()}`);
+    }
   }
 }
 
@@ -492,7 +500,8 @@ export async function packageMacRelease(
   // <Resources>/bin/goat2-host), where goat2-host looks for goat2-pen-rust first.
   // scripts/build-dev-app.sh copies it there before the app is signed; an app without either, or with one not signed
   // by the team with hardened runtime, is refused before any notarization. The same holds for the sandbox launcher.
-  for (const name of [...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, GOAT2_ASIDE_ACP_BINARY]) {
+  // goat2-host and hc are checked here too, for the identity that saved macOS privacy grants belong to.
+  for (const name of [...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, GOAT2_ASIDE_ACP_BINARY, "goat2-host", "hc"]) {
     const appBin = join(appPath, "Contents", "Resources", "bin", name);
     await assertRegularFile(appBin, `desktop app Contents/Resources/bin/${name}`);
     await verifyCodeSignature(appBin, teamId, { deep: false, requireRuntime: true }, runner);
