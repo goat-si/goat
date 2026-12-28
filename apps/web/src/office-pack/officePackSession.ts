@@ -1,4 +1,5 @@
 // One download per pack and window, shared by every open document. Closing a document does not stop it; Cancel does.
+import { visibleInterval } from "../lib/visibleInterval.ts";
 import type { OfficePackBlobs } from "./officePackFiles.ts";
 import type { OfficePackReply, OfficePackRequest } from "./officePackProtocol.ts";
 import type { OfficePackId } from "./officePacks.ts";
@@ -37,14 +38,14 @@ export function createOfficePackSession(
   let worker: Worker | null = null;
   let recheck = false;
   let afterFreeze = false;
-  let watch: ReturnType<typeof setInterval> | undefined;
+  let stopWatch = () => {};
   const listeners = new Set<() => void>();
   const publish = (next: OfficePackSnapshot) => {
     snapshot = next;
     for (const listener of listeners) listener();
   };
   const stop = () => {
-    clearInterval(watch);
+    stopWatch();
     worker?.terminate();
     worker = null;
   };
@@ -57,11 +58,11 @@ export function createOfficePackSession(
       stop();
       publish(next);
     };
-    // Counts short ticks, so that a sleeping computer or a busy page does not use up the time.
+    // Counts short ticks, so that a sleeping computer, a busy page or a hidden window does not use up the time.
     const tickMs = silentMs.working / 45;
     let silent = 0;
     let limit = silentMs.working;
-    watch = setInterval(() => {
+    stopWatch = visibleInterval(() => {
       silent += tickMs;
       if (silent < limit) return;
       afterFreeze = true;
