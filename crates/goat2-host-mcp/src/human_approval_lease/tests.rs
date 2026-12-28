@@ -441,8 +441,12 @@ fn an_unknown_origin_is_treated_as_an_agent() {
     let better = call(READ, RequestOrigin::PersonStarted);
     let refusal = lab.gate.approve(&offer, &approval, better).unwrap_err();
     assert_eq!(refusal, Refusal::RequestMismatch);
-    let roles: Vec<_> = lab.records().into_iter().map(|r| r.caller_role).collect();
-    assert_eq!(roles.last().unwrap(), "agent");
+    let offers = lab
+        .records()
+        .into_iter()
+        .filter(|r| r.action.contains(".offer/"));
+    let roles: Vec<_> = offers.map(|r| r.caller_role).collect();
+    assert_eq!(roles, ["person", "agent", "agent", "agent"]);
 }
 
 #[test]
