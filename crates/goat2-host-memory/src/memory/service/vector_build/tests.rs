@@ -482,3 +482,97 @@ async fn an_outside_edit_is_not_retried_after_a_shutdown() {
     tokio::time::sleep(Duration::from_secs(3)).await;
     assert!(!found());
 }
+
+fn outside_edit(svc: &Arc<MemoryService>, note: &str) {
+    let edited = page("p3", note);
+    fs::write(svc.memory_root().join(&edited.path), &edited.content).unwrap();
+    svc.handle_external_fs_changes(vec![ExternalMemoryChange::Modified {
+        path: edited.path,
+        sha256: String::new(),
+        content: edited.content,
+        record_history_snapshot: false,
+    }]);
+}
+
+/// The live watcher calls back on its own thread, where no async runtime is entered.
+#[tokio::test]
+async fn an_outside_edit_the_watcher_finds_is_embedded_and_offered_to_the_peers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, backend, _) = indexed_vault(dir.path()).await;
+    svc.start_watcher(MemoryWatcherConfig {
+        debounce: Duration::from_millis(60),
+        history_coalesce: Duration::from_secs(300),
+    })
+    .unwrap();
+    let mut triggers = svc.sync_triggers.subscribe();
+    let edited = page("p3", "Edited in another editor.");
+    fs::write(svc.memory_root().join(&edited.path), &edited.content).unwrap();
+    tokio::time::timeout(Duration::from_secs(20), triggers.recv())
+        .await
+        .expect("the edit started a refresh")
+        .unwrap();
+    let texts = backend.take_texts();
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("Edited in another editor."))
+    );
+    svc.shutdown();
+}
+
+/// Each of these used to queue its own refresh, which held a thread of the blocking pool until the build
+/// before it was done.
+#[tokio::test]
+async fn outside_edits_during_a_long_build_share_the_next_refresh() {
+    const EDITS: usize = 40;
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, backend, _) = indexed_vault(dir.path()).await;
+    let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    *backend.during_embed.lock().unwrap() = Some(Box::new(move || {
+        started_tx.send(()).unwrap();
+        let _ = release_rx.recv();
+    }));
+    outside_edit(&svc, "Outside edit 0.");
+    tokio::task::spawn_blocking(move || started_rx.recv_timeout(Duration::from_secs(20)))
+        .await
+        .unwrap()
+        .expect("the first build embeds");
+    for n in 1..=EDITS {
+        outside_edit(&svc, &format!("Outside edit {n}."));
+        tokio::task::yield_now().await;
+    }
+    drop(release_tx);
+    let last = format!("Outside edit {EDITS}.");
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !(backend
+            .texts
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| t.contains(&last))
+            && svc.model_manager().status().stale_files == 0)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the last edit is embedded");
+    let refreshes = svc.outside_refreshes.load(Ordering::SeqCst);
+    assert!(
+        refreshes <= 2,
+        "{refreshes} refreshes for {} edits",
+        EDITS + 1
+    );
+}
+
+#[test]
+fn the_rest_after_a_refresh_grows_with_its_cost_and_is_bounded() {
+    use crate::memory::service::background::rest_after_refresh;
+    for (took_ms, rest_ms) in [(0, 0), (200, 800), (5_000, 20_000), (60_000, 30_000)] {
+        assert_eq!(
+            rest_after_refresh(Duration::from_millis(took_ms)),
+            Duration::from_millis(rest_ms)
+        );
+    }
+}

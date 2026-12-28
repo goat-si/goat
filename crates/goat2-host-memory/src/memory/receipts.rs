@@ -23,6 +23,7 @@ use self::entries::{
 };
 pub use self::entries::{to_turn_memory_envelope, truncate_excerpt};
 use self::persist::receipt_rel_path;
+pub use self::scrub::ForgottenItems;
 
 /// Maximum number of provenance entries kept on a single turn receipt.
 pub const MAX_RECEIPT_ENTRIES_PER_TURN: usize = 64;
@@ -137,6 +138,9 @@ pub struct TurnMemoryReceiptStore {
     state: Mutex<ReceiptState>,
     disk_io_lock: Mutex<()>,
     persistence_root: OnceLock<PathBuf>,
+    /// Receipt files the forget scrub read.
+    #[cfg(test)]
+    pub(crate) scrub_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl TurnMemoryReceiptStore {

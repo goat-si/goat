@@ -32,7 +32,58 @@ where
     refreshed
 }
 
+/// The rest after a refresh that took `took`, before one for newer edits: it reads every file, so a tool
+/// that keeps writing into the memory folder would otherwise keep it running.
+pub(super) fn rest_after_refresh(took: Duration) -> Duration {
+    (took * 4).min(Duration::from_secs(30))
+}
+
+/// Refreshes the indexes until no outside edit is newer than the last refresh. Only one runs, so edits that
+/// arrive meanwhile share the next refresh. Their own rows of the text index are already written.
+async fn run_outside_edit_worker(weak: std::sync::Weak<MemoryService>) {
+    loop {
+        let Some(svc) = weak.upgrade() else {
+            return;
+        };
+        if svc.rebuild_cancel.load(Ordering::SeqCst) {
+            return;
+        }
+        let edit = svc.outside_edits.load(Ordering::SeqCst);
+        let started = Instant::now();
+        let refreshed = refresh_after_outside_edit(Arc::clone(&svc)).await;
+        let took = started.elapsed();
+        let _ = svc.sync_triggers.send(SyncTrigger::LocalWrite);
+        drop(svc);
+        // The next pass refreshes every file itself, so a newer edit ends the retries.
+        let refreshed = retry_while_index_locked(refreshed, || {
+            weak.upgrade()
+                .filter(|svc| svc.outside_edits.load(Ordering::SeqCst) == edit)
+                .map(refresh_after_outside_edit)
+        })
+        .await;
+        if let Err(err) = refreshed {
+            tracing::warn!(target: "goat2_host_memory::memory::service", %err, "memory index refresh after an outside edit failed");
+        }
+        let Some(svc) = weak.upgrade() else {
+            return;
+        };
+        if svc.outside_edits.load(Ordering::SeqCst) == edit {
+            svc.outside_edit_worker.store(false, Ordering::SeqCst);
+            // An edit that came just before found this worker and started none.
+            if svc.outside_edits.load(Ordering::SeqCst) == edit
+                || svc.outside_edit_worker.swap(true, Ordering::SeqCst)
+            {
+                return;
+            }
+        }
+        drop(svc);
+        tokio::time::sleep(rest_after_refresh(took)).await;
+    }
+}
+
 async fn refresh_after_outside_edit(svc: Arc<MemoryService>) -> Result<(), MemoryError> {
+    #[cfg(test)]
+    svc.outside_refreshes.fetch_add(1, Ordering::SeqCst);
     if svc.is_memory_pressure_active() {
         // Under memory pressure, refresh FTS only and leave vectors stale until clear.
         svc.run_blocking(|s| s.refresh_index()).await.map(drop)
@@ -154,6 +205,8 @@ impl MemoryService {
             return Ok(());
         }
         let weak = Arc::downgrade(self);
+        // The watcher calls back on its own thread, and the refresh is a task of this runtime.
+        let runtime = tokio::runtime::Handle::try_current().ok();
         let handle = spawn_memory_watcher(
             self.memory_root.clone(),
             config,
@@ -161,6 +214,7 @@ impl MemoryService {
                 let Some(svc) = weak.upgrade() else {
                     return;
                 };
+                let _entered = runtime.as_ref().map(tokio::runtime::Handle::enter);
                 svc.handle_external_fs_changes(changes);
             }),
         )?;
@@ -210,27 +264,19 @@ impl MemoryService {
             current_sem.stale_files.saturating_add(stale_count),
         );
 
-        // A later edit refreshes every file itself, so only the latest one keeps retrying.
-        let edit = self.outside_edits.fetch_add(1, Ordering::SeqCst) + 1;
-        let svc = Arc::clone(self);
-        if let Ok(rt) = tokio::runtime::Handle::try_current() {
-            rt.spawn(async move {
-                let weak = Arc::downgrade(&svc);
-                let refreshed = refresh_after_outside_edit(Arc::clone(&svc)).await;
-                let _ = svc.sync_triggers.send(SyncTrigger::LocalWrite);
-                drop(svc);
-                let refreshed = retry_while_index_locked(refreshed, || {
-                    weak.upgrade()
-                        .filter(|svc| svc.outside_edits.load(Ordering::SeqCst) == edit)
-                        .map(refresh_after_outside_edit)
-                })
-                .await;
-                if let Err(err) = refreshed {
-                    tracing::warn!(target: "goat2_host_memory::memory::service", %err, "memory index refresh after an outside edit failed");
-                }
-            });
-        }
+        self.outside_edits.fetch_add(1, Ordering::SeqCst);
+        self.start_outside_edit_worker();
         self.mark_status_dirty();
+    }
+
+    fn start_outside_edit_worker(self: &Arc<Self>) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            tracing::warn!(target: "goat2_host_memory::memory::service", "no async runtime for the refresh after an outside edit");
+            return;
+        };
+        if !self.outside_edit_worker.swap(true, Ordering::SeqCst) {
+            runtime.spawn(run_outside_edit_worker(Arc::downgrade(self)));
+        }
     }
 
     /// Starts the hourly Home-leader transactional dreaming background scheduler (idempotent).
@@ -305,8 +351,8 @@ impl MemoryService {
                 drop(ex);
             }
         }
-        self.outside_edits.fetch_add(1, Ordering::SeqCst);
         self.rebuild_cancel.store(true, Ordering::SeqCst);
+        self.outside_edits.fetch_add(1, Ordering::SeqCst);
         self.model_manager.cancel_download();
         let _ = self.model_manager.unload();
     }
