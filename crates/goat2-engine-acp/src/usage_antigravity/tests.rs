@@ -1,7 +1,9 @@
 use super::*;
+#[cfg(unix)]
 use serde_json::json;
 
 /// Recorded from agy 1.5.20 on 2026-12-01 (descriptions shortened).
+#[cfg(unix)]
 fn recorded() -> Value {
     json!({
         "conversation_id": "", "status": "SUCCESS",
