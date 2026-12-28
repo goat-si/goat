@@ -70,6 +70,7 @@ export interface StandingPermissionView {
   readonly createdAtMs?: number;
 }
 
+/** Resolves only when the machine confirmed the change, and rejects otherwise. The row then says that it failed. */
 type RowAction = (id: string) => void | Promise<unknown>;
 
 export interface AgentApprovalsSectionProps {

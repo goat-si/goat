@@ -83,8 +83,10 @@ pub struct ReportedStatus {
     pub server_version: String,
     pub protocol: ProtocolRange,
     pub capabilities: BTreeSet<String>,
-    /// Runs and subagents that work, and runs that wait on a person. An action with [RequiredAction::needs_idle]
-    /// would lose them. The target checks again before it acts, because a run can start after this status.
+    /// Runs and subagents that work, and threads that wait on a person. A waiting thread may have no run left (a
+    /// message to send again), but the status does not say so, and it counts as open work. An action with
+    /// [RequiredAction::needs_idle] would disturb them. The target checks again before it acts, because a run can
+    /// start after this status.
     pub active_runs: u32,
     /// The machine reported normal pressure and disk space. False also when it reported neither.
     pub healthy: bool,
@@ -98,10 +100,7 @@ impl From<&PeerHostStatus> for ReportedStatus {
             .running
             .saturating_add(status.threads.waiting)
             .saturating_add(status.threads.subagents_running);
-        let work = status
-            .work
-            .as_ref()
-            .map_or(0, |w| w.running.saturating_add(w.attention));
+        let work = status.work.as_ref().map_or(0, |w| w.running);
         let slots = status.admission.as_ref().map_or(0, |a| a.running);
         let calm = status
             .pressure
@@ -467,7 +466,7 @@ fn check(
             HostReadiness::Busy,
             RemediationCode::WaitForRuns,
             format!(
-                "Wait until the {runs} active run(s) on {name} end, or drain it first. Nothing was sent there."
+                "{name} has open work ({runs}). Let it finish and answer what waits for you there. Nothing was sent there."
             ),
         );
     }
