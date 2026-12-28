@@ -141,7 +141,10 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
             let subID = Self.tabListSubID(environmentID, root["subId"])
             updateTabs(key) { list in
                 self.tabListKeyBySubID[subID] = key
-                return list.apply(tabID: tabID, owner: owner, sequence: seq, closed: closed, subID: subID)
+                return list.apply(
+                    tabID: tabID, owner: owner, sequence: seq, closed: closed, subID: subID,
+                    title: LiveHostCatalogStore.nonEmpty(root["title"]), url: LiveHostCatalogStore.nonEmpty(root["url"])
+                )
             }
 
         case "browser_tab_owners_caught_up":

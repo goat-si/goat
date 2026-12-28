@@ -14,17 +14,23 @@ public struct LiveProviderSkillRecord: Sendable, Equatable, Hashable {
     public let userInvocationOnly: Bool
     public let providerInstanceID: String
     public let driver: String
+    public let source, harnessID, pluginName: String?
+    public let alsoIn, alsoInHarnesses, aliases: [String]
 
     public init(
         name: String, displayName: String? = nil, description: String? = nil, shortDescription: String? = nil,
         path: String, scope: String? = nil, enabled: Bool = true, userInvocable: Bool = true,
-        userInvocationOnly: Bool = false, providerInstanceID: String, driver: String
+        userInvocationOnly: Bool = false, providerInstanceID: String, driver: String,
+        source: String? = nil, harnessID: String? = nil, pluginName: String? = nil,
+        alsoIn: [String] = [], alsoInHarnesses: [String] = [], aliases: [String] = []
     ) {
         self.name = name; self.displayName = displayName; self.description = description
         self.shortDescription = shortDescription; self.path = path; self.scope = scope
         self.enabled = enabled; self.userInvocable = userInvocable
         self.userInvocationOnly = userInvocationOnly; self.providerInstanceID = providerInstanceID
         self.driver = driver
+        self.source = source; self.harnessID = harnessID; self.pluginName = pluginName
+        self.alsoIn = alsoIn; self.alsoInHarnesses = alsoInHarnesses; self.aliases = aliases
     }
 }
 
@@ -58,14 +64,15 @@ public struct ComposerDesktopAppItem: Identifiable, Sendable, Equatable, Hashabl
     public let frontmost: Bool
     public let installed: Bool
     public let alwaysAllowed: Bool
+    public let windows: [ComposerDesktopWindow]
 
     public init(
         id: String, name: String, bundleID: String? = nil, aliases: [String] = [],
-        running: Bool = false, frontmost: Bool = false, installed: Bool = true, alwaysAllowed: Bool = false
+        running: Bool = false, frontmost: Bool = false, installed: Bool = true, alwaysAllowed: Bool = false, windows: [ComposerDesktopWindow] = []
     ) {
         self.id = id; self.name = name; self.bundleID = bundleID; self.aliases = aliases
         self.running = running; self.frontmost = frontmost; self.installed = installed
-        self.alwaysAllowed = alwaysAllowed
+        self.alwaysAllowed = alwaysAllowed; self.windows = windows
     }
 }
 
@@ -259,15 +266,22 @@ final class LiveProviderSlashCommandsStore: @unchecked Sendable {
                 userInvocable: (item["userInvocable"] as? Bool) ?? true,
                 userInvocationOnly: (item["userInvocationOnly"] as? Bool) ?? false,
                 providerInstanceID: instanceID,
-                driver: driver
+                driver: driver,
+                source: LiveHostCatalogStore.nonEmpty(item["source"]),
+                harnessID: LiveHostCatalogStore.nonEmpty(item["harnessId"]),
+                pluginName: LiveHostCatalogStore.nonEmpty(item["pluginName"]),
+                alsoIn: GlobalSkillRecord.texts(item["alsoIn"]),
+                alsoInHarnesses: GlobalSkillRecord.texts(item["alsoInHarnesses"]),
+                aliases: GlobalSkillRecord.texts(item["aliases"])
             )
         }
         return dedupeSkills(out)
     }
 
+    /// Two providers can each have a skill of one name.
     private static func dedupeSkills(_ list: [LiveProviderSkillRecord]) -> [LiveProviderSkillRecord] {
         var seen = Set<String>()
-        return list.filter { seen.insert($0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()).inserted }
+        return list.filter { seen.insert($0.driver.lowercased() + "\n" + $0.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()).inserted }
     }
 
     private static func parseWorkspaceSnapshots(
@@ -472,7 +486,8 @@ extension LiveGoatCoreClient: GoatCoreComposerCatalogProviding {
                 running: (obj["running"] as? Bool) ?? false,
                 frontmost: (obj["frontmost"] as? Bool) ?? false,
                 installed: (obj["installed"] as? Bool) ?? true,
-                alwaysAllowed: (obj["alwaysAllowed"] as? Bool) ?? false
+                alwaysAllowed: (obj["alwaysAllowed"] as? Bool) ?? false,
+                windows: ComposerDesktopWindow.list(obj["windows"])
             )
         }
         return ComposerDesktopAppsResult(apps: items, computerUseEnabled: enabled, unavailableReason: reason)

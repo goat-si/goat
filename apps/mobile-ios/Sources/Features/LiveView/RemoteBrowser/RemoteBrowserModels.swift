@@ -100,14 +100,20 @@ public enum RemoteBrowserTabOwner: String, Equatable, Sendable {
     case unknown
 }
 
-/// A selectable browser tab. It never carries the page title or URL (liveViewStatus.ts Rule 6).
+/// A selectable browser tab. The tab list never shows the page title or URL (liveViewStatus.ts Rule 6). A tab of an agent carries
+/// them for `@tab:`, where the person picks the page.
 public struct RemoteBrowserTab: Equatable, Identifiable, Sendable {
     public var id: String
     public var owner: RemoteBrowserTabOwner
 
-    public init(id: String, owner: RemoteBrowserTabOwner) {
+    public var title: String?
+    public var url: String?
+
+    public init(id: String, owner: RemoteBrowserTabOwner, title: String? = nil, url: String? = nil) {
         self.id = id
         self.owner = owner
+        self.title = title
+        self.url = url
     }
 }
 

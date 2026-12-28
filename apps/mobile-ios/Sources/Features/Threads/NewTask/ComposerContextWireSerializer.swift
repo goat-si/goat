@@ -36,12 +36,13 @@ public struct ComposerContextWireMachine: Sendable, Equatable, Hashable {
 /// Typed representation of a Rust `ComposerContextRecord` (`crates/goat2-contracts/src/context.rs`).
 public enum ComposerContextWireRecord: Sendable, Equatable, Hashable {
     case app(mentionID: String, appBundleID: String, name: String?)
+    case window(mentionID: String, appBundleID: String, windowID: String, appName: String?, title: String?)
     case thread(mentionID: String, threadID: String, title: String?, machine: ComposerContextWireMachine?, bot: CrossThreadBot? = nil)
     case bot(mentionID: String, botID: String, name: String?)
 
     public var mentionID: String {
         switch self {
-        case .app(let id, _, _), .thread(let id, _, _, _, _), .bot(let id, _, _):
+        case .app(let id, _, _), .window(let id, _, _, _, _), .thread(let id, _, _, _, _), .bot(let id, _, _):
             return id
         }
     }
@@ -56,6 +57,10 @@ public enum ComposerContextWireRecord: Sendable, Equatable, Hashable {
             ]
             if let name, !name.isEmpty { dict["name"] = name }
             return dict
+        case .window(let mentionID, let bundleID, let windowID, let appName, let title):
+            return ComposerWireContextRecord.window(
+                mentionID: mentionID, appBundleID: bundleID, windowID: windowID, appName: appName, title: title
+            ).wireDictionary()
         case .thread(let mentionID, let threadID, let title, let machine, let bot):
             var dict: [String: Any] = [
                 "kind": "thread",
@@ -251,6 +256,15 @@ public enum ComposerContextWireSerializer {
                     }
                     return allocated.mentionID
                 },
+                registerWindow: { window in
+                    guard let bundleID = sanitizeRequiredField(window.appBundleID), let windowID = sanitizeRequiredField(window.windowID),
+                          let allocated = allocateMentionID(targetKey: "window:\(window.seed)", prefix: "window", seed: window.seed),
+                          allocated.isNew else { return }
+                    records.append(.window(
+                        mentionID: allocated.mentionID, appBundleID: bundleID, windowID: windowID,
+                        appName: sanitizeOptionalLabel(window.appName), title: sanitizeOptionalLabel(window.title)
+                    ))
+                },
                 registerThread: { threadID, cleanTitle, machine in
                     guard let allocated = allocateMentionID(targetKey: "thread:\(threadID)", prefix: "thread", seed: threadID) else {
                         return
@@ -286,13 +300,14 @@ public enum ComposerContextWireSerializer {
     // MARK: - Segment rewriting
 
     private static let tokenRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: #"(?<!!)\[([^\[\]\n]*)\]\((goat-thread://v1/[^)\s]+|goat-context://v1/[^)\s]+|capability:(?:browser|computer-use|phone))\)"#
+        pattern: #"(?<!!)\[([^\[\]\n]*)\]\((goat-thread://v1/[^)\s]+|goat-context://v1/[^)\s]+|\#(ComposerWindowLink.targetPattern)|capability:(?:browser|computer-use|phone))\)"#
     )
 
     private static func rewriteSegment(
         _ segment: String,
         remoteMachineForThread: (String) -> ComposerContextWireMachine?,
         registerApp: (_ bundleID: String, _ name: String?) -> String?,
+        registerWindow: (ComposerWindowLink.Target) -> Void,
         registerThread: (_ threadID: String, _ title: String?, _ machine: ComposerContextWireMachine?) -> Void,
         onCapability: (CapabilitySlug) -> Void
     ) -> String {
@@ -337,6 +352,7 @@ public enum ComposerContextWireSerializer {
                 }
                 output += original
             } else {
+                if let window = ComposerWindowLink.parse(href: rawHref, label: rawLabel) { registerWindow(window) }
                 output += original
             }
             cursor = fullRange.location + fullRange.length
