@@ -41,6 +41,7 @@ use crate::util::new_id;
 
 // The rest of the MCP effects, by topic (PART_HOT W3 slice 2). Each module reads this one's names
 // through `use super::*;` and its items are re-exported here, so `mcp_ops::<item>` paths hold.
+mod aside_bridge;
 mod attachments_requests;
 mod channel_tools;
 mod child_start;
@@ -644,10 +645,7 @@ impl McpHost for McpSurface {
         let matched = self.mcp_state().grant(token);
         // B-08 MCP boundary: never a grant for a confined API thread, whatever token it holds.
         if let Some(grant) = &matched
-            && self
-                .store()
-                .card(&grant.thread_id)
-                .is_some_and(|card| card.execution_fence.is_confined())
+            && self.is_confined_thread(&grant.thread_id)
         {
             return None;
         }
@@ -661,6 +659,10 @@ impl McpHost for McpSurface {
             return Some(McpGrant::outside_client(client_grant));
         }
         None
+    }
+
+    fn aside_turn_grant(&self, client: &crate::auth::ClientTokenGrant) -> Option<McpGrant> {
+        self.running_aside_grant(client)
     }
 
     async fn caller(&self, grant: &McpGrant) -> Result<Caller, SurfaceError> {

@@ -2,6 +2,10 @@ package si.goat.mobile
 
 import android.content.Context
 import android.content.res.XmlResourceParser
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.AdaptiveIconDrawable
+import android.graphics.drawable.Drawable
 import android.util.Base64
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
@@ -14,6 +18,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.core.transport.PenChannel
 import si.goat.mobile.core.storage.KeyStoreLookup
 import si.goat.mobile.core.storage.LegacyExpoSecureStoreMigrator
@@ -62,6 +67,25 @@ class GoatCutoverConfigAndAppTest {
 
             else -> error("Unexpected GOAT_APP_CHANNEL '${BuildConfig.GOAT_APP_CHANNEL}'")
         }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun launcherTileIsNightlyOnlyInPreview() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tile = if (BuildConfig.GOAT_APP_CHANNEL == "preview") 0xFF4C35B5.toInt() else 0xFF181818.toInt()
+        for (id in listOf(R.mipmap.ic_launcher, R.mipmap.ic_launcher_round)) {
+            val icon = context.getDrawable(id) as AdaptiveIconDrawable
+            assertEquals(tile, centerColor(icon.background))
+            assertEquals(0xFFECECEC.toInt(), centerColor(icon.foreground))
+        }
+    }
+
+    private fun centerColor(layer: Drawable): Int {
+        val bitmap = Bitmap.createBitmap(108, 108, Bitmap.Config.ARGB_8888)
+        layer.setBounds(0, 0, 108, 108)
+        layer.draw(Canvas(bitmap))
+        return bitmap.getPixel(54, 54)
     }
 
     @Test

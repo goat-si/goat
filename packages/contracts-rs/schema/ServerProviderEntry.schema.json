@@ -2799,6 +2799,10 @@
         }
       ]
     },
+    "shareActiveThreadMcp": {
+      "description": "Aside only: the person lets Aside's one goat2 MCP server act as the GOAT thread whose turn is running. Absent\nwhen it is off, for other drivers and on an older host.",
+      "type": "boolean"
+    },
     "showInteractionModeToggle": {
       "default": false,
       "type": "boolean"

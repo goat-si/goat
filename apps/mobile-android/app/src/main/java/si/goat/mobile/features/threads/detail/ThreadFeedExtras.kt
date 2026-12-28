@@ -22,6 +22,7 @@ import si.goat.mobile.core.rpc.FeedPreparationFailure
 import si.goat.mobile.core.rpc.FeedRowFactsStore
 import si.goat.mobile.core.rpc.InheritedHistory
 import si.goat.mobile.core.rpc.InheritedHistoryStore
+import si.goat.mobile.core.rpc.LiveThreadWorkStore
 import si.goat.mobile.core.rpc.RPC_OUTCOME_UNKNOWN
 import si.goat.mobile.core.rpc.RunEndRows
 import si.goat.mobile.core.rpc.unwrapLiveCoreClient
@@ -70,6 +71,7 @@ internal class ThreadFeedExtrasController(
     private val scope: CoroutineScope,
     private val dispatch: suspend (method: String, params: JSONObject) -> CoreActionResult,
     private val onError: (CoreActionResult) -> Unit,
+    liveWorkStore: LiveThreadWorkStore = LiveThreadWorkStore.shared,
 ) {
     private val scoped = HostScopedThreadId.parse(threadId)
     /** The thread on screen, as its computer names it. */
@@ -96,6 +98,7 @@ internal class ThreadFeedExtrasController(
      * The rows it takes out were answered by that run.
      */
     fun settlePreparations(snapshot: ThreadDetailSnapshot): ThreadDetailSnapshot {
+        liveWork.items = snapshot.items
         val failures = snapshot.items.filter { it.toolCall?.itemType == PREPARATION && it.toolCall.isSevereError }
         val latest = failures.firstOrNull()
         val open = latest?.takeUnless { isAnswered(it, snapshot) }
@@ -222,6 +225,8 @@ internal class ThreadFeedExtrasController(
     // ---- Other threads this one shows ----
 
     fun threadKeyOf(rawThreadId: String): String = HostScopedThreadId.format(scoped.environmentId, rawThreadId)
+
+    internal val liveWork = ThreadLiveWorkActions(coreClient, historyKey, liveWorkStore)
 
     /** The host looks a run up in the log of the thread it ran in. */
     fun threadKeyOfRun(runId: String): String = inherited?.sourceByRunId?.get(runId)?.let(::threadKeyOf) ?: threadId

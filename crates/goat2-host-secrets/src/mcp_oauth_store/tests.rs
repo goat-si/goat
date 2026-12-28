@@ -2,7 +2,7 @@ use super::*;
 use crate::keyring::VaultBackend;
 use crate::keyring::tests::FakeKeyring;
 
-fn record(server: &str) -> McpOAuthRecord {
+pub(super) fn record(server: &str) -> McpOAuthRecord {
     McpOAuthRecord {
         server: server.into(),
         account_id: None,

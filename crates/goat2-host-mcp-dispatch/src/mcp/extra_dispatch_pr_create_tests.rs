@@ -153,6 +153,7 @@ impl Fixture {
             code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
             agent_tool_listing: goat2_contracts::AgentToolListing::Core,
             client: None,
+            aside_turn: None,
         };
         Self {
             host,
@@ -552,6 +553,7 @@ async fn optional_cwd_opens_pr_from_nested_repo_and_rejects_outside_workspace() 
         code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
         agent_tool_listing: goat2_contracts::AgentToolListing::Core,
         client: None,
+        aside_turn: None,
     };
     let call = |payload: Value| {
         let host = host.clone();

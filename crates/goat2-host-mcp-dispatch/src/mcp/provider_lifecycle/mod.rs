@@ -15,6 +15,7 @@ mod auth_local;
 mod auth_remote;
 mod auth_shared;
 mod check_wait;
+pub(crate) mod handoff_driver;
 mod install;
 mod instances;
 

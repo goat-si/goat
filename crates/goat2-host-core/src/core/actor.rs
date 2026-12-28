@@ -185,7 +185,7 @@ enum Phase {
     Idle,
     WaitingPermit,
     Starting(RunPermit),
-    Running(ActiveRun),
+    Running(Box<ActiveRun>),
 }
 
 /// The one run a Stop is about (`expectedRunId`).
@@ -259,6 +259,8 @@ struct ActiveRun {
     /// The latest message that may be the answer, held back while files wait for it
     /// ([goat2_host_kit::reply_files]).
     held_reply: Option<Box<ItemCompleted>>,
+    /// Aside runs this turn. Dropped with the run, which ends what outside clients got from it.
+    aside_turn: Option<goat2_host_ports::mcp::aside_turns::AsideTurnLease>,
 }
 
 /// Captured structured digest fields for an active run (zero raw tool dumps).

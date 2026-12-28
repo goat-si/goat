@@ -594,6 +594,7 @@ impl Goat2PhoneAdapter {
                 &self.sensitive_denylist,
                 &receipt.detail,
             ) {
+                self.distrust_last_observation(&device_id);
                 return CommandReceipt {
                     verdict: CommandVerdict::Refused,
                     effect: ActionEffect::NotSent,

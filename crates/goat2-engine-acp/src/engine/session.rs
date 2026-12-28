@@ -217,12 +217,16 @@ impl AcpSession {
             crate::registry::modes::mode_choices(state.modes.as_ref(), &state.config_options);
         let can_switch_mode = self.shared.flavor.writes_session_modes()
             && crate::capabilities::modes_can_be_switched(&modes);
+        let has_mcp_transport =
+            crate::mcp::builtin_mcp_transport(&init, self.shared.flavor.as_ref())
+                != crate::mcp::BuiltinMcpTransport::None;
         let mut caps = crate::capabilities::negotiated_capabilities(
             &self.shared.flavor.capabilities(),
             &init,
             can_switch,
             can_switch_mode,
             self.shared.flavor.steers_with_prompt(&init),
+            has_mcp_transport,
         );
         if caps.threads.can_fork_thread && self.shared.flavor.forks_at_message(&init) {
             crate::capabilities::offer_turn_fork(&mut caps);

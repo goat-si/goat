@@ -175,6 +175,8 @@ pub struct RemoteTurnRequest<'a> {
     pub aside_session_id: &'a str,
     pub prompt: &'a str,
     pub(crate) images: &'a [Image],
+    /// The context window of the model in tokens, when Aside named it.
+    pub context_window: Option<u64>,
     pub cancel_rx: watch::Receiver<bool>,
     pub updates_tx: mpsc::UnboundedSender<Value>,
     pub suspensions_tx: mpsc::UnboundedSender<SuspensionRequest>,

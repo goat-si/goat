@@ -145,6 +145,7 @@ impl Actor {
                 .clear_run(self.id.as_str(), run.run_id.as_str());
         }
         self.workspace_hold = None;
+        run.aside_turn = None;
         // Publish the end alongside the phase change, before any async cleanup.
         self.host.runtime_update(&self.id, |rt| {
             rt.active_run = None;

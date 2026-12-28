@@ -231,13 +231,35 @@ pub(crate) fn account_signal(
             &error.message,
             error.additional_details.as_deref().unwrap_or_default(),
         ],
-        None,
+        // "other" can carry the refusal's own code.
+        info.filter(|_| code.as_deref() == Some("other")),
         now_ms,
     )?;
     if let Some(at) = reset_at.and_then(goat2_engine_api::parse_rfc3339_ms) {
         signal.reset_at_ms = Some(at);
     }
     Some(signal)
+}
+
+/// True when Codex can no longer use its sign-in: it was refused ([TurnError::is_unauthorized]), or
+/// it can not be renewed (`refresh_token_reused`, `invalid_grant` and the like), which Codex files
+/// under "other". Any other named failure only quotes such a code, and so does one about an MCP
+/// server, whose sign-in is its own.
+pub(crate) fn credentials_refused(error: &TurnError) -> bool {
+    use goat2_engine_api::AccountErrorCode::CredentialsRevoked;
+    if error.is_unauthorized() {
+        return true;
+    }
+    let info = error.codex_error_info.as_ref();
+    let unnamed = matches!(error_code(info).as_deref(), None | Some("other"))
+        || matches!(http_status(info), Some(400 | 403));
+    let about_mcp = [Some(&error.message), error.additional_details.as_ref()]
+        .into_iter()
+        .flatten()
+        .any(|text| text.to_ascii_lowercase().contains("mcp"));
+    unnamed
+        && !about_mcp
+        && account_signal(error, None, 0).is_some_and(|s| s.code == Some(CredentialsRevoked))
 }
 
 /// True when `info` is a rate limit: `rateLimitExceeded`, or an upstream HTTP 429.

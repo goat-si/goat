@@ -1431,6 +1431,11 @@ pub trait McpHost: Send + Sync + 'static {
     }
     /// Resolve a bearer token. `None` = unknown or revoked token (HTTP 401).
     fn grant(&self, token: &str) -> Option<McpGrant>;
+    /// The grant of the one running Aside thread for a local request that signed in as `client`, when the person turned
+    /// that on ([crate::mcp::aside_turns]). None: the request stays an outside client's.
+    fn aside_turn_grant(&self, _client: &crate::auth::ClientTokenGrant) -> Option<McpGrant> {
+        None
+    }
     /// Where keyed call outcomes are kept across restarts (`<dataDir>/mcp-keys/mcp-keys.sqlite`); None
     /// keeps them in memory for this start only.
     fn data_dir(&self) -> Option<std::path::PathBuf> {
