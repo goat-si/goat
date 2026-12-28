@@ -35,6 +35,7 @@ use goat2_engine_acp::agents::grok_auth::GrokAuth;
 #[cfg(test)]
 use goat2_engine_acp::agents::grok_slots::GrokAuthSlot;
 use goat2_engine_acp::agents::grok_slots::{GrokSlotConfig, GrokSlotResolver};
+use goat2_engine_acp::agents::skill_access::WorkspaceTrust;
 use goat2_engine_acp::probe::ProbeConfig;
 use goat2_engine_acp::probe::antigravity::{managed_directory, resolve_antigravity_runtime};
 use goat2_engine_acp::probe::minimax::{
@@ -120,6 +121,11 @@ fn attachment_resolver(data_dir: &Path) -> AttachmentResolver {
     Arc::new(move |thread_id, attachment| {
         super::codex::attachment_path(&threads, thread_id, attachment)
     })
+}
+
+/// Skills of a workspace the person marked as untrusted are not offered (the host's workspace policy).
+fn workspace_trust() -> WorkspaceTrust {
+    WorkspaceTrust::new(|path| !goat2_host_kit::workspace_policy::for_path(path).untrusted_project)
 }
 
 /// The host's environment as the driver's lookups read it (names and values that are UTF-8).

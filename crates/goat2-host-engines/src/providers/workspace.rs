@@ -11,6 +11,8 @@ pub struct WorkspaceInventory {
     pub snapshot: ServerProviderWorkspaceSnapshot,
     pub commands_inherited: bool,
     pub skills_inherited: bool,
+    /// The skills are what a session reported, so a later report of the folder replaces them.
+    pub skills_from_session: bool,
     pub host_skills: Vec<ServerProviderSkill>,
 }
 
@@ -40,6 +42,8 @@ pub fn merge_workspace(
             .map(|commands| (commands, false))
             .unwrap_or_else(fallback_commands)
     };
+    let skills_from_session =
+        result.skills.is_none() && previous.as_ref().is_some_and(|p| p.skills_from_session);
     let (skills, skills_inherited) =
         result
             .skills
@@ -60,6 +64,7 @@ pub fn merge_workspace(
         },
         commands_inherited,
         skills_inherited,
+        skills_from_session,
         host_skills: Vec::new(),
     }
 }

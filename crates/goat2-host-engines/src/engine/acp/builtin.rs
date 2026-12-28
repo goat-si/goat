@@ -90,6 +90,7 @@ pub fn grok_factory(data_dir: &Path, grok_bin: Option<&Path>) -> AcpEngineFactor
         slot_config,
         slot_resolver: Some(slot_resolver),
         target_instance_id: None,
+        workspace_trust: workspace_trust(),
         ..Grok::default()
     };
     host_factory(data_dir, Arc::new(flavor), ProbeConfig::default())
@@ -100,6 +101,7 @@ pub fn grok_factory(data_dir: &Path, grok_bin: Option<&Path>) -> AcpEngineFactor
 pub fn fx_factory(data_dir: &Path, fx_bin: Option<&Path>) -> AcpEngineFactory {
     let flavor = Fx {
         binary_path: fx_bin.map(|bin| bin.to_string_lossy().into_owned()),
+        workspace_trust: workspace_trust(),
         ..Fx::default()
     };
     host_factory(data_dir, Arc::new(flavor), ProbeConfig::default())

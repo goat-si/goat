@@ -71,8 +71,11 @@ impl Providers {
         producer: UsageProducer,
         session_id: String,
         commands: Vec<goat2_contracts::ServerProviderSlashCommand>,
-        skills: Vec<goat2_contracts::ServerProviderSkill>,
+        mut skills: Vec<goat2_contracts::ServerProviderSkill>,
     ) {
+        // Reads the disk, so not under the lock.
+        let driver = account_select::driver_of(&self.state.lock().expect("providers"), instance_id);
+        live_skills::drop_distrusted(&mut skills, driver.as_deref(), cwd);
         let mut state = self.state.lock().expect("providers");
         if state
             .workspace_epochs
@@ -136,8 +139,10 @@ impl Providers {
         if let Some(index) = inventories.iter().position(|item| item.snapshot.cwd == cwd) {
             let mut item = inventories.remove(index);
             item.snapshot.checked_at = checked_at.clone();
+            live_skills::take_report(&mut item, &skills);
             inventories.push(item);
         } else {
+            let skills_inherited = live_skills::says_nothing(&skills);
             inventories.push(WorkspaceInventory {
                 snapshot: goat2_contracts::ServerProviderWorkspaceSnapshot {
                     cwd: cwd.to_owned(),
@@ -147,7 +152,8 @@ impl Providers {
                     slash_commands_pending: None,
                 },
                 commands_inherited: false,
-                skills_inherited: false,
+                skills_inherited,
+                skills_from_session: true,
                 host_skills: machine_host_skills,
             });
         }
@@ -273,15 +279,23 @@ impl Providers {
                                     .get(&(instance.instance_id.clone(), snapshot.cwd.clone()));
                                 // A live session catalog is the driver's own list for its cwd;
                                 // the host's skills still come first (they win a name).
+                                let checked = if inventory.skills_inherited {
+                                    own_skills.clone()
+                                } else {
+                                    Some(std::mem::take(&mut snapshot.skills))
+                                };
                                 let own = if let Some(live) = live {
                                     snapshot.checked_at = live.checked_at.clone();
                                     snapshot.slash_commands = live.commands.clone();
                                     snapshot.slash_commands_pending = None;
-                                    Some(live.skills.clone())
-                                } else if inventory.skills_inherited {
-                                    own_skills.clone()
+                                    // Many agents list commands only. That says nothing of skills.
+                                    if live_skills::says_nothing(&live.skills) {
+                                        checked
+                                    } else {
+                                        Some(live.skills.clone())
+                                    }
                                 } else {
-                                    Some(snapshot.skills)
+                                    checked
                                 };
                                 snapshot.skills = row_skills(
                                     &instance.driver,
@@ -605,6 +619,7 @@ mod live_catalog_restamp_tests {
             },
             commands_inherited: false,
             skills_inherited: false,
+            skills_from_session: false,
             host_skills: vec![],
         }
     }

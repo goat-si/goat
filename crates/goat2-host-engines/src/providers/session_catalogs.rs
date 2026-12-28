@@ -512,7 +512,8 @@ fn show_saved(state: &mut State, instance_id: &str) {
                 skills: catalog.skills.clone(),
             },
             commands_inherited: false,
-            skills_inherited: false,
+            skills_inherited: catalog.skills.is_empty(),
+            skills_from_session: true,
             host_skills: host_skills.clone(),
         })
         .collect();

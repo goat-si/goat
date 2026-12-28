@@ -976,6 +976,8 @@ pub use policy::{
 #[cfg(test)]
 mod retain_inventory_tests;
 
+mod live_skills;
+
 #[cfg(test)]
 mod model_elsewhere_tests;
 

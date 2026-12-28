@@ -119,6 +119,7 @@ async fn a_folder_with_a_newer_row_keeps_it() {
         },
         commands_inherited: false,
         skills_inherited: false,
+        skills_from_session: false,
         host_skills: vec![],
     };
     let mut state = providers.state.lock().unwrap();
