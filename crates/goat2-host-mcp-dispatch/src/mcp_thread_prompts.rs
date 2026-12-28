@@ -10,6 +10,7 @@
 //! does taking the server away. Cards of an earlier host process are withdrawn at start: what they waited for is not known any more,
 //! and the next call that needs the sign-in opens a new one.
 
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;

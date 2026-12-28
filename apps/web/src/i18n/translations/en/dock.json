@@ -52,6 +52,7 @@
   "dock.resend.header": "Message not confirmed",
   "dock.resend.resend": "Resend",
   "dock.resend.resendDescription": "Send the message again",
+  "dock.resend.workspaceHeader": "Message not sent",
   "dock.secret.header": "Secret",
   "dock.secret.placeholder": "Enter or decline the secret above to continue",
   "dock.signin.acceptDescription": "Confirm sign-in and resume",

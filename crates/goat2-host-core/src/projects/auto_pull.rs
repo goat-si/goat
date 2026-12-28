@@ -32,7 +32,7 @@ pub async fn sweep_auto_pull(host: &Host) -> Vec<(ProjectId, AutoPullOutcome)> {
     let git = Git::default();
     let mut results = Vec::with_capacity(list.len());
     for project in list {
-        let outcome = run_auto_pull_for_project(&git, &project).await;
+        let outcome = sweep_auto_pull_for_project(&git, &project).await;
         results.push((project.id, outcome));
     }
     results

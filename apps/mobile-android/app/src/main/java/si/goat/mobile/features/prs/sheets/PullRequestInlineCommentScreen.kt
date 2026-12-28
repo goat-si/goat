@@ -1,6 +1,7 @@
 package si.goat.mobile.features.prs.sheets
 
 import androidx.compose.foundation.background
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.features.prs.ui.rememberRetained
 import si.goat.mobile.features.prs.ui.retainedKey
 import androidx.compose.foundation.layout.Arrangement
@@ -9,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -152,7 +152,7 @@ internal fun PullRequestInlineCommentBody(
                 style = GoatTokens.MonoStyle,
                 color = colors.foregroundMuted,
             )
-            SelectionContainer {
+            GoatSelectionContainer {
                 Text(
                     text = state.params.code,
                     style = GoatTokens.MonoStyle,
@@ -199,7 +199,7 @@ internal fun PullRequestInlineCommentBody(
 
         val errorText = state.draftError ?: state.loadError
         if (errorText != null) {
-            SelectionContainer {
+            GoatSelectionContainer {
                 Text(
                     text = tr.message(errorText),
                     style = MaterialTheme.typography.bodyMedium,

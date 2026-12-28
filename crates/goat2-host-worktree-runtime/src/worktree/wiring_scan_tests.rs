@@ -396,3 +396,35 @@ async fn an_expired_fork_is_cleaned_without_holding_the_worker() {
     assert_read_off_this_thread("referenced snapshots", &data);
     assert_read_off_this_thread("snapshot roots", &data);
 }
+
+/// 2026-12-29: the start-up scan and the automatic cleanups visit every folder a thread ever used. On an external volume macOS
+/// has not allowed, that alone made macOS ask a person.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_volume_that_is_not_allowed_is_left_alone_by_the_start_up_scan_and_the_cleanups() {
+    use goat2_engine_api::external_volume::test_hooks::{Access, mount};
+    let (_dir, base) = base_dir();
+    let (host, store, _data) = host(&base);
+    let disk = base.join("disk");
+    let repo = disk.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    add_card(&store, "on-the-disk", &repo, Some((&repo, None)));
+    for refused in [Access::Unknown, Access::Denied] {
+        let _mounted = mount(&disk, refused);
+        let (_, skipped) = cleanup_unreferenced_refs(&host).await;
+        assert_eq!(skipped, 1, "{refused:?}");
+        assert_eq!(git_runs(&disk, "fork snapshot repository"), 0);
+        assert!(crate::worktree::cleanup_run::waits_for_volume(&host).await);
+    }
+    let _mounted = mount(&disk, Access::Allowed);
+    assert_eq!(cleanup_unreferenced_refs(&host).await, (0, 0));
+    assert_eq!(git_runs(&disk, "fork snapshot repository"), 1);
+    assert!(!crate::worktree::cleanup_run::waits_for_volume(&host).await);
+    // Allowed, but it does not answer now.
+    let _stuck = goat2_engine_api::fs_gate::test_hooks::stick(&repo);
+    let probed = repo.clone();
+    let stalled = goat2_engine_api::fs_gate::probe(&repo, move || probed.is_dir()).await;
+    assert!(stalled.is_err(), "{stalled:?}");
+    assert!(crate::worktree::cleanup_run::waits_for_volume(&host).await);
+}

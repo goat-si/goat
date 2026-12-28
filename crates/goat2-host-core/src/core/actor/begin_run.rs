@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::{checkpoint::PreviousRun, core::settle};
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 
 #[path = "begin_run_helpers.rs"]
 mod helpers;
@@ -94,7 +95,7 @@ impl Actor {
         };
         // Never write `run.started` or start an engine while a `revert_checkpoint` restore is
         // mutating this folder (R2 P1-1): wait with no timeout budget until the restore finishes.
-        let checkpoint_cwd = crate::worktree::wiring::resolve_thread_cwd(&card).await;
+        let checkpoint_cwd = crate::worktree::thread_cwd::resolve_cwd_for_person(&card).await;
         if let Ok(cwd) = &checkpoint_cwd {
             self.host
                 .inner
@@ -616,7 +617,10 @@ impl Actor {
                                     .is_some() =>
                         {
                             TurnStartResult::Declined {
-                                reason: crate::core::google_ai_transfer::REFUSED_AT_SEND.into(),
+                                reason: self
+                                    .host
+                                    .thread_transfer_refusal(&self.id, &settings.model_selection)
+                                    .map_or(reason, |refusal| refusal.message()),
                             }
                         }
                         // Only this turn's memory (recall, brief notes) was withdrawn: send the
@@ -724,6 +728,8 @@ impl Actor {
                 // point (EffectOutbox.ts:215-219 with RunExecutionService.ts:1900-1906
                 // @916b5ccc1b2, see RunSlot::turn_accepted). The run keeps its run slot.
                 permit.turn_accepted();
+                let mcp = &self.host.inner.mcp;
+                let aside_turn = mcp.begin_aside_turn(&self.id, &run_id, &driver);
                 let mut events = vec![LogEvent::RunAccepted(RunAccepted {
                     run_id: run_id.clone(),
                     engine_turn_ref: Some(EngineTurnRef {
@@ -762,7 +768,7 @@ impl Actor {
                 let wait = self.new_wait(&run_id);
                 let accepted_run_id = run_id.clone();
                 let accepted_turn_id = turn_id.clone();
-                self.phase = Phase::Running(ActiveRun {
+                self.phase = Phase::Running(Box::new(ActiveRun {
                     started_ms: goat2_engine_api::now_ms(),
                     wait,
                     run_id,
@@ -787,7 +793,8 @@ impl Actor {
                     usage_limited: false,
                     retry_recovery: Box::default(),
                     held_reply: None,
-                });
+                    aside_turn,
+                }));
                 if let Some(stop) = &start_stop {
                     if stop.holds_once_accepted() {
                         self.set_held(true);
@@ -907,7 +914,7 @@ impl Actor {
             TurnStartResult::Unknown { reason } => {
                 let dropped_continuation = continuation.is_some().then(|| run_id.clone());
                 let wait = self.new_wait(&run_id);
-                self.phase = Phase::Running(ActiveRun {
+                self.phase = Phase::Running(Box::new(ActiveRun {
                     started_ms: goat2_engine_api::now_ms(),
                     wait,
                     run_id,
@@ -929,7 +936,8 @@ impl Actor {
                     usage_limited: false,
                     retry_recovery: Box::default(),
                     held_reply: None,
-                });
+                    aside_turn: None,
+                }));
                 // Keep finish_run's large state out of the reused-session start future: this
                 // path is nested inside the actor handler on the worker's stack.
                 Box::pin(self.finish_run(RunOutcome::KnownUnknown, Some(reason))).await;

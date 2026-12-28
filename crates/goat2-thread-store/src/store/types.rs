@@ -102,7 +102,8 @@ pub struct StartupReport {
     pub read_only: Option<String>,
     /// What a read-only open (or a write gate refusal at startup) left as it found it: a torn tail,
     /// an interrupted compaction, a run or start that was not settled, an unfinished create,
-    /// delete or restore. The next writable open handles them.
+    /// delete or restore. The next writable open handles them; a run or start also the first use
+    /// of its thread in a writable store.
     pub untouched: Vec<Problem>,
     pub timings: StartupTimings,
 }

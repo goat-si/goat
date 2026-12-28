@@ -14,6 +14,7 @@ import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 // Adapted from GOAT 1 TraitsPicker.tsx:834-877 and parity commit 03da6becb52.
 export function translateTrait(label: string, t: ReturnType<typeof useWebT>): string {
   const keys: Record<string, Parameters<typeof webT>[0]> = {
+    none: "modelChip.off",
     minimal: "modelChip.effort.minimal",
     low: "modelChip.effort.low",
     medium: "modelChip.effort.medium",
@@ -22,6 +23,8 @@ export function translateTrait(label: string, t: ReturnType<typeof useWebT>): st
     xhigh: "modelChip.effort.xhigh",
     "x-high": "modelChip.effort.xhigh",
     "extra high": "modelChip.effort.xhigh",
+    max: "modelChip.effort.max",
+    ultra: "modelChip.effort.ultra",
     ultrabrowse: "modelChip.effort.ultrabrowse",
     standard: "modelChip.effort.standard",
     fast: "modelChip.effort.fast",

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.designsystem.components.fitsClipboard
 import si.goat.mobile.designsystem.theme.LocalGoatMarks
 import si.goat.mobile.features.richcontent.rememberMessageLinkHandler
 import androidx.compose.foundation.BorderStroke
@@ -38,7 +39,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.Placeholder
@@ -137,7 +137,6 @@ internal fun MarkdownMessageBody(
     mutedProse: Boolean = false,
 ) {
     val colors = GoatTheme.colors
-    val clipboard = LocalClipboardManager.current
     val blocks = remember(markdown) { ThreadMarkdownBlockCache.getOrParse(markdown) }
     val proseColor = if (mutedProse) colors.foregroundMuted else colors.foreground
 
@@ -205,10 +204,7 @@ internal fun MarkdownMessageBody(
                     language = block.language,
                     code = block.code,
                     inCardContainer = inCardContainer,
-                    onCopy = {
-                        clipboard.setText(AnnotatedString(block.code))
-                        onCopyCode(block.code)
-                    },
+                    onCopy = { onCopyCode(block.code) },
                 )
             }
         }
@@ -318,7 +314,6 @@ private fun UserMessageBlockView(
     marker: String? = null,
 ) {
     val colors = GoatTheme.colors
-    val clipboard = LocalClipboardManager.current
     val body = MaterialTheme.typography.bodyLarge.copy(color = colors.foreground)
     when (val block = part.block) {
         is RichBlock.Heading -> {
@@ -354,10 +349,7 @@ private fun UserMessageBlockView(
             language = block.info.ifBlank { null },
             code = block.code,
             inCardContainer = true,
-            onCopy = {
-                clipboard.setText(AnnotatedString(block.code))
-                onCopyCode(block.code)
-            },
+            onCopy = { onCopyCode(block.code) },
         )
         is RichBlock.Details -> if (foldDepth < MAX_DETAILS_NESTING_DEPTH) {
             MarkdownDetailsFold(summary = block.summary, initiallyOpen = block.open) {
@@ -445,7 +437,7 @@ internal fun CodeBlockCard(
                     },
                     onClick = {
                         onCopy()
-                        copied = true
+                        copied = fitsClipboard(code)
                     },
                     modifier = Modifier.padding(vertical = 4.dp),
                 ) }

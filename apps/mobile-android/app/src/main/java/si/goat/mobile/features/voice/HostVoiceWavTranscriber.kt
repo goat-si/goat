@@ -10,6 +10,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.liveview.LiveViewHostRpc
@@ -217,7 +218,12 @@ internal class AndroidPcmVoiceCaptureBackend(
     private val permissionRequester: (suspend () -> VoicePermission)? = null,
 ) : VoiceAudioCaptureBackend {
     private val recording = AtomicBoolean(false)
+
+    @Volatile
     private var captureThread: Thread? = null
+
+    /** Filled on [captureThread] and read when the recording stops. A ByteArrayOutputStream locks itself. */
+    @Volatile
     private var pcmBuffer: ByteArrayOutputStream? = null
 
     @Volatile
@@ -290,11 +296,14 @@ internal class AndroidPcmVoiceCaptureBackend(
                     if (read > 0) {
                         val toWrite = minOf(read, maxBytes - buffer.size())
                         if (toWrite > 0) buffer.write(chunk, 0, toWrite)
-                        levelListener?.invoke(pcm16LevelDb(chunk, read))
+                        runCatching { levelListener?.invoke(pcm16LevelDb(chunk, read)) }
                     } else if (read < 0) {
                         break
                     }
                 }
+            } catch (error: Throwable) {
+                // Nobody else catches what this thread throws. What was heard until now is kept.
+                GoatCoreLog.w("Voice recording ended early: ${error.javaClass.simpleName}")
             } finally {
                 runCatching { audioRecord.stop() }
                 runCatching { audioRecord.release() }

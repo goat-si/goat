@@ -43,6 +43,7 @@ pub mod provision;
 pub mod refusal_routing;
 pub mod save_panel_refusal;
 pub mod screen_error;
+pub mod self_ui_lease;
 pub mod status;
 pub mod terminal;
 pub mod uipi;

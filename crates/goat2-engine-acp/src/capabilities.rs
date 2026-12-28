@@ -107,12 +107,18 @@ pub fn acp_base_capabilities() -> ProviderCapabilities {
 }
 
 /// v1 `negotiatedCapabilities` (capabilities.ts:110-147): what the started agent adds.
+///
+/// `has_mcp_transport` is `true` when the session wires GOAT's MCP server into the agent (via
+/// HTTP, MCP-over-ACP, or the stdio bridge). Flavors that do not consume per-session ACP
+/// `mcpServers` (such as `EngineDriver::Aside` without HTTP/ACP MCP) keep
+/// `base.tools.supports_mcp_tools` instead of claiming MCP tools unconditionally.
 pub fn negotiated_capabilities(
     base: &ProviderCapabilities,
     init: &InitializeInfo,
     can_switch_model: bool,
     can_switch_mode: bool,
     steers_with_prompt: bool,
+    has_mcp_transport: bool,
 ) -> ProviderCapabilities {
     let mut caps = base.clone();
     caps.sessions.supports_model_switch_in_session = can_switch_model;
@@ -124,8 +130,7 @@ pub fn negotiated_capabilities(
     caps.threads.can_fork_thread = native_fork_backed(init);
     caps.threads.can_fork_from_turn = false;
     caps.turns.supports_active_steering = base.turns.supports_active_steering || steers_with_prompt;
-    // v1: the stdio bridge makes the GOAT MCP toolkit available regardless of http/sse support.
-    caps.tools.supports_mcp_tools = true;
+    caps.tools.supports_mcp_tools = base.tools.supports_mcp_tools || has_mcp_transport;
     caps.checkpointing.provider_can_read_conversation_snapshot = init.load_session;
     caps
 }
@@ -195,7 +200,7 @@ mod tests {
             session_fork: true,
             ..InitializeInfo::default()
         };
-        let caps = negotiated_capabilities(&base, &init, true, true, true);
+        let caps = negotiated_capabilities(&base, &init, true, true, true, true);
         assert!(caps.sessions.supports_model_switch_in_session);
         assert!(caps.sessions.supports_runtime_mode_switch_in_session);
         assert!(caps.threads.can_read_thread_snapshot);
@@ -209,7 +214,7 @@ mod tests {
             ..InitializeInfo::default()
         };
         assert!(
-            !negotiated_capabilities(&base, &unreopenable, true, false, true)
+            !negotiated_capabilities(&base, &unreopenable, true, false, true, true)
                 .threads
                 .can_fork_thread,
             "a fork without session/load or resume cannot be resumed, so portable fork runs"
@@ -217,5 +222,25 @@ mod tests {
         assert!(caps.turns.supports_active_steering);
         assert!(caps.tools.supports_mcp_tools);
         assert!(caps.checkpointing.provider_can_read_conversation_snapshot);
+    }
+
+    #[test]
+    fn negotiation_preserves_mcp_honesty_without_transport() {
+        let base = acp_base_capabilities();
+        let init = InitializeInfo::default();
+        let without_transport = negotiated_capabilities(&base, &init, true, true, false, false);
+        assert!(
+            !without_transport.tools.supports_mcp_tools,
+            "without base MCP support or negotiated MCP transport, supports_mcp_tools stays false"
+        );
+
+        let mut base_out_of_band = acp_base_capabilities();
+        base_out_of_band.tools.supports_mcp_tools = true;
+        let out_of_band =
+            negotiated_capabilities(&base_out_of_band, &init, true, true, false, false);
+        assert!(
+            out_of_band.tools.supports_mcp_tools,
+            "base out-of-band MCP capability must be preserved even without ACP MCP transport"
+        );
     }
 }

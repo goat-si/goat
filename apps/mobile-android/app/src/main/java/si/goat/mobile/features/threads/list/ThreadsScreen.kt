@@ -1,7 +1,5 @@
 package si.goat.mobile.features.threads.list
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.text.format.DateFormat
 import android.view.HapticFeedbackConstants
@@ -44,6 +42,7 @@ import si.goat.mobile.core.transport.FleetHubClient
 import si.goat.mobile.core.transport.FleetPreferences
 import si.goat.mobile.core.transport.FleetStatus
 import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.designsystem.components.copyText
 import si.goat.mobile.features.inbox.SplitDecisionInboxEntry
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.threads.PendingThreadDraft
@@ -217,9 +216,7 @@ fun ThreadsScreen(
     val is24Hour = remember(context) { runCatching { DateFormat.is24HourFormat(context) }.getOrDefault(false) }
     val copyToClipboard: (String) -> Unit = remember(context, haptics) {
         { text ->
-            val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            manager?.setPrimaryClip(ClipData.newPlainText("GOAT thread", text))
-            haptics.lightTap()
+            if (context.copyText("GOAT thread", text)) haptics.lightTap()
         }
     }
     val canStartThreadOnBranch = remember(navigator) {

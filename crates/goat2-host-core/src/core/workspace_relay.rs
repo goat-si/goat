@@ -2,10 +2,10 @@
 //! tool results and other machines. The reader is checked first, then marked, then gets the content.
 //! A refused reader gets nothing and is not marked.
 
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::collections::BTreeMap;
 
 use goat2_contracts::{InputSource, ThreadId};
-use goat2_host_ports::core::google_ai_transfer::connectors_of_server;
 pub use goat2_host_ports::core::workspace_screen::ResultReader;
 use goat2_host_ports::core::workspace_screen::{WorkspaceThreads, boards_in, screen_result};
 use serde_json::Value;
@@ -25,85 +25,27 @@ impl WorkspaceThreads for Host {
             None => self.left_workspace_data(id).map(Ok),
         }
     }
-    fn admit_running(&self, id: &ThreadId, incoming: &WorkspaceSet) -> Option<TransferRefusal> {
-        self.running_model_refusal(id, incoming, true)
+    fn may_run(&self, id: &ThreadId, held: &WorkspaceSet) -> bool {
+        self.running_model_refusal(id, held, false).is_none()
+    }
+    fn admit_running(
+        &self,
+        id: &ThreadId,
+        incoming: &WorkspaceSet,
+        from: &[ThreadId],
+    ) -> Option<TransferRefusal> {
+        self.admit_to_running_model(id, incoming, from)
+    }
+    fn is_checked(&self, id: &ThreadId) -> bool {
+        self.checks_workspace_transfer(id)
     }
 }
 
 impl Host {
-    /// True when the thread holds Google Workspace data, or when the host cannot tell. For readers
-    /// that skip such a thread altogether. An id without a thread here (an outside MCP client)
-    /// holds nothing.
-    pub fn may_hold_workspace_data(&self, id: &ThreadId) -> bool {
-        if self.inner.store.card(id).is_none() {
-            return self.left_workspace_data(id).is_some();
-        }
-        goat2_thread_store::off_async_workers(|| {
-            self.workspace_data_of(id)
-                .map_or(true, |data| !data.is_empty())
-        })
-    }
-
-    /// True when the thread holds connectors' data that `reader` does not already hold.
-    pub fn holds_more_workspace_data(&self, id: &ThreadId, reader: &ThreadId) -> bool {
-        goat2_thread_store::off_async_workers(|| {
-            let Ok(data) = self.workspace_data_of(id) else {
-                return true;
-            };
-            !data.is_empty() && !data.is_subset(&self.workspace_data_of(reader).unwrap_or_default())
-        })
-    }
-
-    /// Lets content of `sources` into the thread, for the model its card names, and marks it. The
-    /// turn that sends it checks the model really used.
-    pub fn admit_into_thread<'a>(
-        &self,
-        id: &ThreadId,
-        sources: impl IntoIterator<Item = &'a ThreadId>,
-    ) -> Result<(), TransferRefusal> {
-        goat2_thread_store::off_async_workers(|| {
-            let sources = sources.into_iter().filter(|source| *source != id);
-            let incoming = self
-                .inherited_workspace_data(sources)
-                .map_err(|_| TransferRefusal::Unavailable)?;
-            self.admit_data(id, incoming.into_iter().collect())
-        })
-    }
-
-    /// [Self::admit_into_thread] for something the MCP server `server` sent.
-    pub fn admit_server_data(&self, id: &ThreadId, server: &str) -> Result<(), TransferRefusal> {
-        self.admit_data(id, self.connectors_of_server(server))
-    }
-
-    /// The Google Workspace connectors the MCP server `server` stands for.
-    pub(crate) fn connectors_of_server(&self, server: &str) -> WorkspaceSet {
-        connectors_of_server(&self.known_workspace_servers(), server)
-    }
-
-    fn admit_data(&self, id: &ThreadId, incoming: WorkspaceSet) -> Result<(), TransferRefusal> {
-        goat2_thread_store::off_async_workers(|| {
-            let unavailable = |_| TransferRefusal::Unavailable;
-            if incoming.is_empty() {
-                return Ok(());
-            }
-            let own = self.workspace_data_of(id).map_err(unavailable)?;
-            let card = self
-                .inner
-                .store
-                .card(id)
-                .ok_or(TransferRefusal::Unavailable)?;
-            let all = own.union(&incoming).cloned().collect();
-            match self.transfer_refusal_for(&all, &card.engine.model_selection) {
-                Some(refusal) => Err(refusal),
-                None => self.note_workspace_data(id, &incoming).map_err(unavailable),
-            }
-        })
-    }
-
     /// Why `author` may not write a routine that runs outside its own chat: the prompt would reach
     /// a chat nobody marks.
     pub fn routine_text_refusal(&self, author: &ThreadId) -> Option<SurfaceResult> {
-        self.may_hold_workspace_data(author).then(|| {
+        self.keeps_workspace_data(author).then(|| {
             SurfaceResult::err(
                 ErrorCode::PermissionDenied,
                 goat2_contracts::GOOGLE_AI_TRANSFER_BLOCKED,
@@ -111,19 +53,6 @@ impl Host {
                 false,
             )
         })
-    }
-
-    /// What `source` said, for `receiver`, or the notice that it was left out.
-    pub(crate) fn relayed_text(
-        &self,
-        receiver: &ThreadId,
-        source: &ThreadId,
-        text: String,
-    ) -> String {
-        match self.admit_into_thread(receiver, [source]) {
-            Ok(()) => text,
-            Err(_) => WITHHELD.to_owned(),
-        }
     }
 
     /// Admits what a child reports at its end. Refused, the parent still learns that it ended, and how.
@@ -177,12 +106,15 @@ impl Host {
             InputSource::Child { thread_id } => Some(thread_id),
             _ => None,
         };
-        let sources = input
-            .sender_thread_id
-            .iter()
-            .chain(input.source.as_ref().map(|source| &source.thread_id))
+        // A result the thread waits for, or a fork the person merges back, is asked for. A message is not.
+        let asked_for = (input.source.as_ref().map(|source| &source.thread_id))
+            .into_iter()
             .chain(child);
-        self.admit_into_thread(id, sources)
+        self.admit_from_senders(
+            id,
+            input.sender_thread_id.iter().filter(|s| Some(*s) != child),
+        )?;
+        self.admit_into_thread(id, asked_for)
     }
 
     /// A tool result with the text of threads left out whose Workspace data the reader may not get.

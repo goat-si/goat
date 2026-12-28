@@ -225,6 +225,8 @@ sealed interface ThreadListV2Entry {
         val canMoveDown: Boolean = false,
         val historyArchive: ThreadHistoryArchive? = null,
         val childKind: ThreadChildKind? = null,
+        /** Host reports auto-review active on this thread; silent (`false`) by default (`PHIL-02`). */
+        val autoReviewActive: Boolean = false,
         /** The message a search listed this row for. The row opens its thread there. */
         val searchMessageId: String? = null,
         override val key: String = "v2-thread:${thread.environmentId}:${thread.id}",

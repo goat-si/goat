@@ -14,6 +14,7 @@ use crate::api::{
 use crate::core::Host;
 
 use super::accounts;
+use goat2_host_ports::mcp::provider_lifecycle::aside_thread_mcp_gate_target;
 
 // `validate_instance_id` lives in goat2-host-ports (PART_HOT Wave 2 W2-ports): the settings validators use it.
 pub use goat2_host_ports::control::provider::validate_instance_id;
@@ -206,7 +207,19 @@ pub async fn update(host: &Host, caller: &Caller, args: ProviderUpdateArgs) -> S
         }
         Err(res) => return res,
     };
-    let gate_target = machine.as_ref().map(super::remote_settings::gate_target);
+    if machine.is_some() && args.share_active_thread_mcp.is_some() {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            "shareActiveThreadMcp can be changed only by an agent on the machine that has the Aside account.",
+            false,
+        );
+    }
+    let gate_target = if args.share_active_thread_mcp == Some(true) {
+        Some(aside_thread_mcp_gate_target(&args.instance_id))
+    } else {
+        machine.as_ref().map(super::remote_settings::gate_target)
+    };
     let _fenced = match crate::control::gate::fence_and_authorize_write(
         host,
         caller,
@@ -229,6 +242,7 @@ pub async fn update(host: &Host, caller: &Caller, args: ProviderUpdateArgs) -> S
     let instance_fields: Vec<&'static str> = [
         args.enabled.map(|_| "enabled"),
         args.code_mode.map(|_| "codeMode"),
+        args.share_active_thread_mcp.map(|_| "shareActiveThreadMcp"),
     ]
     .into_iter()
     .flatten()
@@ -294,6 +308,9 @@ pub async fn update(host: &Host, caller: &Caller, args: ProviderUpdateArgs) -> S
     };
     out["enabled"] = json!(enabled);
     out["codeMode"] = json!(code_mode);
+    if let Some(shares) = args.share_active_thread_mcp {
+        out["shareActiveThreadMcp"] = json!(shares);
+    }
     if let Some(machine) = &machine {
         out["machine"] = json!(machine);
     }
@@ -302,7 +319,7 @@ pub async fn update(host: &Host, caller: &Caller, args: ProviderUpdateArgs) -> S
     SurfaceResult::ok(out)
 }
 
-/// The enabled and codeMode fields of a provider.update on this machine.
+/// The enabled, codeMode and shareActiveThreadMcp fields of a provider.update on this machine.
 async fn patch_own_instance(
     host: &Host,
     client_request_id: String,
@@ -320,6 +337,12 @@ async fn patch_own_instance(
         config.0.insert(
             crate::providers::settings::CODE_MODE.to_owned(),
             Some(value.to_owned()),
+        );
+    }
+    if let Some(shares) = args.share_active_thread_mcp {
+        config.0.insert(
+            crate::providers::settings::ASIDE_SHARE_ACTIVE_THREAD_MCP.to_owned(),
+            shares.then(|| "true".to_owned()),
         );
     }
     let frame = ClientFrame::SetProviderInstance {

@@ -87,5 +87,8 @@
         <item>Modellsuche leeren</item>
         <item>Modelle filtern</item>
         <item>Lauf {0} hat die Engine möglicherweise nicht erreicht. Sende ihn erneut oder verwirf ihn.</item>
+        <item>{0}-Modellquellen</item>
+        <item>{0}-Quelle: {1}</item>
+        <item>{0}% übrig</item>
     </string-array>
 </resources>

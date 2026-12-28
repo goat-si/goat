@@ -1,11 +1,11 @@
 //! Reading files other programs own: skills, manifests and settings of harnesses. Nothing here waits
 //! on a pipe or a device, follows a link in the last step, or reads without a limit.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
 
-use super::skill_approval::fs_ops::is_link_like;
+use goat2_host_store::safe_files::open_regular;
 
 /// Largest manifest or settings file read. A larger one counts as absent: the part before a cut
 /// could say something else than the whole.
@@ -26,32 +26,6 @@ pub(crate) fn read_bounded_regular_file(path: &Path, max_bytes: usize) -> io::Re
     let truncated = bytes.len() > max_bytes;
     bytes.truncate(max_bytes);
     Ok(BoundedRead { bytes, truncated })
-}
-
-fn open_regular(path: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        // Without O_NONBLOCK, opening a pipe waits for a writer.
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = options.open(path)?;
-    let meta = file.metadata()?;
-    if is_link_like(&meta) || !meta.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "not a regular file",
-        ));
-    }
-    Ok(file)
 }
 
 fn untrusted(path: &Path) -> bool {

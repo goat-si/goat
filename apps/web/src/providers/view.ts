@@ -5,6 +5,9 @@ import type { AcpRegistrySearchAgent, ServerProviderEntry } from "./wire.ts";
 import { CLOUD, DRIVERS, PRESETS, driverLabel } from "./catalogMeta.ts";
 import { webT, type WebLocale } from "../i18n/index.ts";
 import { deriveAvailableInstanceId, deriveInstanceId } from "@goat2/client/provider-instance-ids";
+import { isCloudProviderEntry } from "@goat2/client";
+
+const isCloudEntry = (e: ServerProviderEntry): boolean => isCloudProviderEntry(e) || Boolean(CLOUD[e.driver]);
 
 /** Board colours: green ready, blue under way or not installed, needs a sign-in the person owes (the amber of "needs you"),
  * red broken, amber at a limit; grey for off or unknown. */
@@ -74,7 +77,7 @@ export function providerState(e: ServerProviderEntry): ProviderState {
 /** "Codex", with the chosen or automatic account label; registry agents use their name. */
 export function titleParts(e: ServerProviderEntry): { name: string; account: string | null } {
   if (e.driver === "acpRegistry") return { name: e.displayName ?? e.acpAgentId ?? e.instanceId, account: null };
-  return { name: driverLabel(e.driver), account: e.displayName || e.accountName || null };
+  return { name: e.cloudName ?? driverLabel(e.driver), account: e.displayName || e.accountName || null };
 }
 export const title = (e: ServerProviderEntry) => { const t = titleParts(e); return t.account ? `${t.name} \u00b7 ${t.account}` : t.name; };
 
@@ -205,7 +208,7 @@ export function catalog(entries: ReadonlyArray<ServerProviderEntry>, keptOff: Re
   const items: CatalogItem[] = [];
   const kinds = new Set<string>();
   for (const e of entries) {
-    if (retired(e) || e.driver === "acpRegistry" || CLOUD[e.driver] || kinds.has(e.driver)) continue;
+    if (retired(e) || e.driver === "acpRegistry" || isCloudEntry(e) || kinds.has(e.driver)) continue;
     kinds.add(e.driver);
     const mine = added.filter((a) => a.driver === e.driver);
     const base = entries.find((x) => x.driver === e.driver && x.instanceId === e.driver) ?? e;
@@ -270,12 +273,12 @@ export function catalog(entries: ReadonlyArray<ServerProviderEntry>, keptOff: Re
 
 /** Not added, switched off, not checked yet: GOAT learns whether they are installed once they are added. */
 export function unchecked(entries: ReadonlyArray<ServerProviderEntry>, keptOff: ReadonlyArray<string>, hidden: ReadonlyArray<string> = []): ServerProviderEntry[] {
-  return entries.filter((e) => !retired(e) && e.driver !== "acpRegistry" && !CLOUD[e.driver] && !isAdded(e, keptOff, hidden) && !isUnserved(e) && !installKnown(e) && e.instanceId === e.driver);
+  return entries.filter((e) => !retired(e) && e.driver !== "acpRegistry" && !isCloudEntry(e) && !isAdded(e, keptOff, hidden) && !isUnserved(e) && !installKnown(e) && e.instanceId === e.driver);
 }
 
 /** First run (board 2LEV-2): providers found on this Mac that are not added yet. */
 export function detected(entries: ReadonlyArray<ServerProviderEntry>, keptOff: ReadonlyArray<string>, hidden: ReadonlyArray<string> = []): ServerProviderEntry[] {
-  return entries.filter((e) => !retired(e) && e.driver !== "acpRegistry" && !CLOUD[e.driver] && !isAdded(e, keptOff, hidden) && !isUnserved(e)
+  return entries.filter((e) => !retired(e) && e.driver !== "acpRegistry" && !isCloudEntry(e) && !isAdded(e, keptOff, hidden) && !isUnserved(e)
     && installKnown(e) && e.probe.installed && e.probe.cli !== "missing" && e.instanceId === e.driver);
 }
 

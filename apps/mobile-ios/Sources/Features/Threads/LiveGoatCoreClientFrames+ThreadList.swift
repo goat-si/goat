@@ -36,6 +36,13 @@ struct LiveThreadCardLifecycleRecord: Sendable {
     var activeRunID: String? = nil
     /// The person brought the thread back from Settled.
     var isKeptActive = false
+    /// Explicit host auto-review signal, runtime mode, and `engineRef.driver` for dynamic provider-list resolution.
+    var autoReviewExplicit: Bool? = nil
+    var runtimeMode: String? = nil
+    var engineRefDriver: String? = nil
+    var isFenced = false
+    /// Host reports auto-review active on this thread card; silent (`false`) by default (`PHIL-02`).
+    var autoReviewActive = false
 }
 
 struct LiveHostStatusCapabilities: Sendable, Equatable {
@@ -105,6 +112,26 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
     }
 
     func isCatchingUp(_ environmentID: String) -> Bool { lock.withLock { catchUpByEnv[environmentID]?.finished == false } }
+
+    func isAutoReviewActive(scopedID: String) -> Bool {
+        lock.withLock {
+            guard let rec = lifecyclesByScopedID[scopedID] else { return false }
+            return resolveAutoReviewActiveLocked(rec, scopedID: scopedID)
+        }
+    }
+
+    private func resolveAutoReviewActiveLocked(_ rec: LiveThreadCardLifecycleRecord, scopedID: String) -> Bool {
+        guard !rec.isFenced else { return false }
+        if let explicit = rec.autoReviewExplicit { return explicit }
+        guard rec.runtimeMode?.lowercased() == "auto" else { return false }
+        let envID = HostScopedThreadID.environmentID(from: scopedID) ?? rec.transportEnvironmentID
+        let mapped: String? = rec.providerInstanceID.flatMap { inst in
+            providerDriversByEnv[envID]?[inst]
+                ?? (envID == rec.transportEnvironmentID ? providerDriversByEnv[rec.transportEnvironmentID]?[inst] : nil)
+        }
+        let effective = mapped ?? rec.engineRefDriver
+        return effective?.lowercased() == "codex"
+    }
 
     private func adjustRemoteCountLocked(_ rec: LiveThreadCardLifecycleRecord, delta: Int) {
         guard let node = rec.remoteMachineNodeID else { return }
@@ -236,16 +263,23 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
     }
 
     func buildThreadListLifecycle(forScopedID scopedID: String, hasLocalOutboxSend: Bool, isConnected: Bool, now: Date) -> ThreadListLifecycle {
-        let (rec, visited) = lock.withLock { (lifecyclesByScopedID[scopedID], localVisitedAtMsByScopedID[scopedID]) }
+        let (rec, visited, autoReview) = lock.withLock { () -> (LiveThreadCardLifecycleRecord?, Int64?, Bool) in
+            let r = lifecyclesByScopedID[scopedID]
+            return (r, localVisitedAtMsByScopedID[scopedID], r.map { resolveAutoReviewActiveLocked($0, scopedID: scopedID) } ?? false)
+        }
         return Self.makeLifecycle(record: rec, localVisitedMs: visited, hasLocalOutboxSend: hasLocalOutboxSend, isConnected: isConnected,
-                                  isMarkedUnread: facts.manualUnread.threadIDs.contains(scopedID), nowMs: Int64(now.timeIntervalSince1970 * 1000.0))
+                                  isMarkedUnread: facts.manualUnread.threadIDs.contains(scopedID), nowMs: Int64(now.timeIntervalSince1970 * 1000.0),
+                                  autoReviewActiveOverride: autoReview)
     }
 
     /// For a card that is not in the list.
     func lifecycle(of record: LiveThreadCardLifecycleRecord, scopedID: String, isConnected: Bool) -> ThreadListLifecycle {
-        let visited = lock.withLock { localVisitedAtMsByScopedID[scopedID] }
+        let (visited, autoReview) = lock.withLock {
+            (localVisitedAtMsByScopedID[scopedID], resolveAutoReviewActiveLocked(record, scopedID: scopedID))
+        }
         return Self.makeLifecycle(record: record, localVisitedMs: visited, hasLocalOutboxSend: false, isConnected: isConnected,
-                                  isMarkedUnread: facts.manualUnread.threadIDs.contains(scopedID), nowMs: Int64(Date().timeIntervalSince1970 * 1000.0))
+                                  isMarkedUnread: facts.manualUnread.threadIDs.contains(scopedID), nowMs: Int64(Date().timeIntervalSince1970 * 1000.0),
+                                  autoReviewActiveOverride: autoReview)
     }
 
     func buildLifecycleSnapshotBatch(
@@ -260,7 +294,8 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
             for id in threadIDs {
                 let rec = lifecyclesByScopedID[id]
                 let transport = rec?.transportEnvironmentID ?? HostScopedThreadID.environmentID(from: id) ?? fallbackActiveEnv ?? ""
-                lifecycles[id] = Self.makeLifecycle(record: rec, localVisitedMs: localVisitedAtMsByScopedID[id], hasLocalOutboxSend: queuedScopedKeys.contains(id), isConnected: connectedEnvs.contains(transport), isMarkedUnread: markedUnread.contains(id), nowMs: nowMs)
+                let autoReview = rec.map { resolveAutoReviewActiveLocked($0, scopedID: id) } ?? false
+                lifecycles[id] = Self.makeLifecycle(record: rec, localVisitedMs: localVisitedAtMsByScopedID[id], hasLocalOutboxSend: queuedScopedKeys.contains(id), isConnected: connectedEnvs.contains(transport), isMarkedUnread: markedUnread.contains(id), nowMs: nowMs, autoReviewActiveOverride: autoReview)
                 if let rNode = rec?.remoteMachineNodeID, remoteCaps[rNode] == nil, let tEnv = rec?.transportEnvironmentID {
                     remoteCaps[rNode] = hostStatusByEnv[tEnv] ?? LiveHostStatusCapabilities()
                 }
@@ -273,7 +308,7 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         }
     }
 
-    private static func makeLifecycle(record rec: LiveThreadCardLifecycleRecord?, localVisitedMs: Int64?, hasLocalOutboxSend: Bool, isConnected: Bool, isMarkedUnread: Bool, nowMs: Int64) -> ThreadListLifecycle {
+    private static func makeLifecycle(record rec: LiveThreadCardLifecycleRecord?, localVisitedMs: Int64?, hasLocalOutboxSend: Bool, isConnected: Bool, isMarkedUnread: Bool, nowMs: Int64, autoReviewActiveOverride: Bool? = nil) -> ThreadListLifecycle {
         guard let rec else { return ThreadListLifecycle(canOperate: isConnected, hasQueuedSend: hasLocalOutboxSend) }
         let raisedHand = raisedHandWhileSnoozed(rec)
         let isQueued = hasQueuedTurnStart(rec, nowMs: nowMs) || hasLocalOutboxSend
@@ -294,6 +329,7 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         lifecycle.wokeAt = rec.wokeAt
         lifecycle.isMarkedUnread = isMarkedUnread
         lifecycle.isKeptActive = rec.isKeptActive
+        lifecycle.autoReviewActive = autoReviewActiveOverride ?? rec.autoReviewActive
         return lifecycle
     }
 
@@ -335,7 +371,8 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
 
     static func parseLifecycleRecord(
         from obj: [String: Any], transportEnvironmentID: String, rawThreadID: String,
-        status: ThreadListStatus, branch: String?, providerInstanceID: String?, updatedAtMs: Int64
+        status: ThreadListStatus, branch: String?, providerInstanceID: String?, updatedAtMs: Int64,
+        resolvedDriver: String? = nil
     ) -> LiveThreadCardLifecycleRecord {
         let rawStatus = ((obj["status"] as? String) ?? "idle").lowercased()
         let fenced = (obj["fenced"] as? [String: Any]) != nil
@@ -389,7 +426,12 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
             autoSettleDisabled: nonEmpty(obj["autoSettleDisabledAt"]) != nil,
             providerInstanceID: providerInstanceID, queueRevision: queueRevision, heldNativeTurnID: heldNativeTurnID,
             contextUsage: ThreadCardUsage(card: obj), hasActiveRun: nonEmpty(obj["activeRunId"]) != nil,
-            activeRunID: fenced ? nil : nonEmpty(obj["activeRunId"]), isKeptActive: settledOverride == "active"
+            activeRunID: fenced ? nil : nonEmpty(obj["activeRunId"]), isKeptActive: settledOverride == "active",
+            autoReviewExplicit: ThreadAutoReviewCardDetector.explicitSignal(card: obj),
+            runtimeMode: ThreadAutoReviewCardDetector.runtimeMode(card: obj),
+            engineRefDriver: ThreadAutoReviewCardDetector.engineRefDriver(card: obj),
+            isFenced: fenced,
+            autoReviewActive: !fenced && ThreadAutoReviewCardDetector.isActive(card: obj, resolvedDriver: resolvedDriver)
         )
     }
 

@@ -338,6 +338,7 @@ pub(super) async fn execute_9(
             cua_strict_input_guards,
             final_confirm,
             vault_fence_enabled,
+            enforce_workspace_transfer_in_full_access,
             default_execution_machine,
             prompt_suggestions,
             enable_agent_browser_access,
@@ -522,6 +523,7 @@ pub(super) async fn execute_9(
                         cua_strict_input_guards,
                         final_confirm,
                         vault_fence_enabled,
+                        enforce_workspace_transfer_in_full_access,
                         default_execution_machine,
                         prompt_suggestions,
                         enable_agent_browser_access,
@@ -584,6 +586,9 @@ pub(super) async fn execute_9(
                 .map_err(|why| command_error(Reason::NotAllowed, why))?;
             if let Some(before) = accounts_before {
                 host.inner.providers.accounts_changed(host, &before);
+            }
+            if enforce_workspace_transfer_in_full_access.is_some() {
+                host.workspace_transfer_setting_changed();
             }
             if cleanup_settings_changed
                 && crate::worktree::cleanup_run::rules(&host.inner.settings.get()).is_none()

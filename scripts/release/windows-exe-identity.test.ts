@@ -30,9 +30,10 @@ import { buildWindowsNsisScript } from "./windows-nsis-script.ts";
 
 const TEST_SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 const ICON = fileURLToPath(new URL("../../assets/goat2/goat2-windows.ico", import.meta.url));
+const NIGHTLY_ICON = fileURLToPath(new URL("../../assets/goat2/nightly/goat2-windows.ico", import.meta.url));
 const CHANNELS = [
-  { channel: "nightly", version: "0.2.0-nightly.20261203.1" },
-  { channel: "stable", version: "0.2.0" },
+  { channel: "nightly", version: "0.2.0-nightly.20261203.1", iconPath: NIGHTLY_ICON },
+  { channel: "stable", version: "0.2.0", iconPath: ICON },
 ] as const;
 
 /** A PE exe with the version strings Electron ships, so a stamp has something to replace. */
@@ -79,8 +80,8 @@ describe("Windows desktop exe identity (#7235)", () => {
     }
   });
 
-  for (const { channel, version } of CHANNELS) {
-    it(channel + ": the packaged exe, the installer and the running app agree on name, AppUserModelID and shortcut", async () => {
+  for (const { channel, version, iconPath } of CHANNELS) {
+    it(channel + ": the packaged exe, the installer and the running app agree on name, icon, AppUserModelID and shortcut", async () => {
       const work = await mkdtemp(join(tmpdir(), "goat2-exe-parity-"));
       try {
         const { repoRoot, binDir, electronDist, pubKeyFile, serverRuntimeDir } = await seedCrossPlatformRepo(work, "windows", "x64");
@@ -103,7 +104,7 @@ describe("Windows desktop exe identity (#7235)", () => {
         const identity = desktopChannelIdentity(channel);
         const stagedAppDir = join(stageDir, "app");
         const exe = join(stagedAppDir, identity.displayName + ".exe");
-        assert.deepEqual(await windowsExeIdentityIssues(exe, { displayName: identity.displayName, version, iconPath: ICON }), []);
+        assert.deepEqual(await windowsExeIdentityIssues(exe, { displayName: identity.displayName, version, iconPath }), []);
 
         // Electron writes <ProductName>.lnk; the installer and the startup sync must mean the same file.
         const productName = (await readWindowsExeIdentity(exe)).productName ?? "";

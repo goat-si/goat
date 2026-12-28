@@ -85,6 +85,8 @@ public struct ThreadListLifecycle: Sendable, Equatable {
     public var wokeAt: Date?
     /// The person marked the thread unread on this phone (`ThreadManualUnreadMarks`).
     public var isMarkedUnread = false
+    /// Host reports auto-review active on this thread card; silent (`false`) by default (`PHIL-02`).
+    public var autoReviewActive = false
 
     public var isRemote: Bool { remoteMachineName != nil }
 }

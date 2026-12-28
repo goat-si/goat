@@ -165,7 +165,7 @@ export type SidebarProviderEntry = Pick<
   | "acpRegistryAgentId"
   | "acpRegistryIconUrl"
   | "models"
->;
+> & { readonly plainMark?: boolean };
 
 export function SidebarThreadTooltip({
   thread,
@@ -1488,6 +1488,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       badgeContent="none"
       badgeClassName="h-2 min-w-2 px-0"
       iconClassName="size-3.5 shrink-0 opacity-60"
+      cloudBadge={!providerEntry.plainMark}
     />
   ) : null;
   const projectLabel =

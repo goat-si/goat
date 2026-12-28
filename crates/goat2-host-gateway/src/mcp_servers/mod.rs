@@ -91,12 +91,13 @@ pub enum McpTransportKind {
 
 /// Supported external MCP server transports for a provider driver kind (GOAT v1
 /// `GOAT_MCP_SERVER_SUPPORT`, `packages/contracts/src/mcpServers.ts:76-86` @ `916b5ccc1b2`).
+/// `"aside"` returns `&[]`: `aside-acp` ignores per-session ACP `mcpServers`.
 pub fn supported_transports_for_driver_kind(driver_kind: &str) -> &'static [McpTransportKind] {
     match driver_kind {
         "codex" | "claudeAgent" | "opencode" | "muse" | "pi" | "omo" | "mhc" => {
             &[McpTransportKind::Stdio, McpTransportKind::Http]
         }
-        "grok" | "antigravity" | "acpRegistry" | "fx" | "aside" => &[McpTransportKind::Stdio],
+        "grok" | "antigravity" | "acpRegistry" | "fx" => &[McpTransportKind::Stdio],
         _ => &[],
     }
 }
@@ -553,7 +554,7 @@ impl McpServerStore {
                 continue;
             }
             let via_gateway = transport_kind == McpTransportKind::Http && gateway.contains(name);
-            if !supported.contains(&transport_kind) && !via_gateway {
+            if supported.is_empty() || (!supported.contains(&transport_kind) && !via_gateway) {
                 skipped.push(SkippedExternalMcpServer {
                     name: name.clone(),
                     reason: SkipReason::UnsupportedTransport,
@@ -991,9 +992,8 @@ impl McpServerStore {
 }
 
 #[cfg(test)]
+mod google_name_tests;
+#[cfg(test)]
 mod header_names_tests;
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod google_name_tests;

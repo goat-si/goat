@@ -8,7 +8,8 @@
 //! - **Lanes**: every admitted piece of work starts at once and holds a lane (its entry) until it
 //!   ends, is stopped or is abandoned. The ledger does not limit how many a bot holds. Work that
 //!   an earlier version left waiting for a lane starts with the first watchdog round
-//!   ([super::watchdog::release_queued]).
+//!   ([super::watchdog::release_queued]). Work here that gets no worker within the stall window
+//!   leaves the ledger ([super::watchdog::expire_unstarted]).
 //! - **STOPPED_AGAIN**: when the person stops a piece of work, its key is blocked for 24 hours.
 //!   A bot's retry or a routine asking for the same key gets `StoppedAgain { until_ms }`. Only
 //!   the person's explicit resume (`origin: Person, resume: true`, or [WorkLedger::resume])

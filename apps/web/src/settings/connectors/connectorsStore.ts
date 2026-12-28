@@ -194,6 +194,23 @@ export async function refreshConnectors(
   }
 }
 
+/** One request to this computer's host outside the snapshot. A GET without a payload. */
+export async function connectorsRequest<T>(path: string, payload?: Record<string, unknown>): Promise<{ readonly ok: boolean; readonly body: T | null }> {
+  const endpoint = resolveEndpoint();
+  if (!endpoint) return { ok: false, body: null };
+  try {
+    const response = await endpoint.fetchFn(buildUrl(endpoint.base, path, null), {
+      method: payload ? "POST" : "GET",
+      headers: buildHeaders(endpoint.token, payload !== undefined),
+      cache: "no-store",
+      ...(payload ? { body: JSON.stringify(payload) } : {}),
+    });
+    return { ok: response.ok, body: (await response.json().catch(() => null)) as T | null };
+  } catch {
+    return { ok: false, body: null };
+  }
+}
+
 async function runConnectorPost(
   remoteMachineId: string | null,
   busyKey: string,

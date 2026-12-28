@@ -58,7 +58,7 @@ struct ThreadOpenSkeletonView: View {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(palette.groupedCard.color)
                         .frame(height: 12)
-                        .containerRelativeFrame(.horizontal, alignment: .leading) { width, _ in max(0, width - 32) * replies[index] }
+                        .containerRelativeFrame(.horizontal, alignment: .leading) { @Sendable width, _ in max(0, width - 32) * replies[index] }
                 }
             }
         }

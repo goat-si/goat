@@ -527,7 +527,7 @@ fn is_sign_in_revoked(lower: &str) -> bool {
 }
 
 /// Whether the text names a tool or an MCP server, whose own failure it can then repeat.
-fn quotes_a_tool(lower: &str) -> bool {
+pub(crate) fn quotes_a_tool(lower: &str) -> bool {
     lower
         .split(|c: char| !c.is_ascii_alphanumeric())
         .any(|word| matches!(word, "mcp" | "tool"))

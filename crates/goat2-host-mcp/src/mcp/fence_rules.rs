@@ -38,7 +38,7 @@ fn rule(path: &str) -> Option<Rule> {
         ("provider", _) => Refuse(ACCOUNTS),
         ("connector", "ask_owner_share") => Allow,
         ("connector", _) => Refuse(ACCOUNTS),
-        ("environment" | "skill", _) => Refuse(SETTINGS),
+        ("environment" | "skill" | "control", _) => Refuse(SETTINGS),
         ("bot", "create" | "update") => Refuse(SETTINGS),
         ("bot", "cancel_wait" | "notes_change" | "proactive_update" | "propose" | "wait_until") => {
             Allow

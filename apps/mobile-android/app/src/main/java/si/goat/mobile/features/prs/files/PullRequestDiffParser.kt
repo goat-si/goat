@@ -146,7 +146,8 @@ fun combinePullRequestDiffPages(
     }
 
     val allFiles = orderDiffFilesForReview(
-        parsedPages.flatMap { page -> if (page is PullRequestParsedDiff.Files) page.files else emptyList() },
+        // A commit between two pages can move a file from one to the next.
+        parsedPages.flatMap { page -> if (page is PullRequestParsedDiff.Files) page.files else emptyList() }.distinctBy { it.path },
     )
     if (allFiles.isEmpty()) return parsedPages.firstOrNull() ?: PullRequestParsedDiff.Empty
 

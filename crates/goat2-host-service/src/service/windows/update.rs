@@ -84,7 +84,10 @@ pub(super) fn status_for_update_with(
         deadline: Instant::now() + Duration::from_secs(60),
     };
     let Some(xml) = ctx.xml()? else {
-        return Ok(json!({"installed": false, "running": false}));
+        // No task runs the server, but one started another way may still run: an update restarts it only
+        // when it is named here, as systemd and launchd do.
+        let server = runner.host_status(dir, Duration::from_secs(2));
+        return Ok(json!({"installed": false, "running": false, "server": server}));
     };
     let exe = ctx.owned_command(&xml)?;
     let version_exe = ctx.resolve(&exe)?;

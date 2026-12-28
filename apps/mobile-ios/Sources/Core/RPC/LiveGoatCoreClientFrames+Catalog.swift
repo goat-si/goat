@@ -224,10 +224,14 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         if let mainNodeID = Self.nonEmpty(mainObj?["nodeId"]), mainNodeID != ownerNodeID {
             return lock.withLock { poolOwnerByEnv.removeValue(forKey: environmentID) != nil }
         }
+        // These two are sent as text because they use the whole UInt64 range.
+        func counter(_ value: Any?) -> UInt64 {
+            (value as? String).flatMap { UInt64($0) } ?? LiveGoatCoreClientProjections.uint64Value(value) ?? 0
+        }
         let record = LivePoolOwnerRecord(
             nodeID: ownerNodeID, mainBotID: Self.nonEmpty(mainObj?["botId"]),
-            generation: LiveGoatCoreClientProjections.uint64Value(ownerObj["generation"]) ?? 0,
-            rosterRevision: LiveGoatCoreClientProjections.uint64Value(ownerObj["rosterRevision"]) ?? 0,
+            generation: counter(ownerObj["generation"]),
+            rosterRevision: counter(ownerObj["rosterRevision"]),
             remoteBotRevision: LiveGoatCoreClientProjections.uint64Value(root["remoteBotRevision"]) ?? 0
         )
         return lock.withLock {
@@ -330,6 +334,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             let accountLabel = ProviderAccountIdentity.accountLabel(entry: provider)
             let showsToggle = (provider["showInteractionModeToggle"] as? Bool) ?? false
             let rawModels = ((provider["probe"] as? [String: Any])?["models"] as? [[String: Any]]) ?? (provider["models"] as? [[String: Any]]) ?? []
+            let providerSources = ComposerProviderSourceResolver.parse((provider["probe"] as? [String: Any])?["providerSources"])
             let supportedModes = Self.parseRuntimeModes(provider["capabilityManifest"] as? [String: Any])
 
             for rawModel in rawModels {
@@ -350,6 +355,8 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                     supportsReasoningEffort: supportsReasoning, optionDescriptors: descriptors,
                     supportedRuntimeModes: supportedModes, showsInteractionModeToggle: showsToggle, isDefault: isDefault,
                     subtitle: availability.note(provider: label, locale: GoatL10n.activeLocale) ?? Self.nonEmpty(rawModel["subProvider"]) ?? Self.nonEmpty(rawModel["subtitle"]) ?? Self.nonEmpty(rawModel["subProviderLabel"]),
+                    subProvider: Self.nonEmpty(rawModel["subProvider"]),
+                    providerSources: providerSources,
                     isLegacy: (rawModel["isLegacy"] as? Bool) ?? false, isHidden: (rawModel["isHidden"] as? Bool) ?? false,
                     canHide: (rawModel["canHide"] as? Bool) ?? true, isUnavailable: availability != .ready || (rawModel["isUnavailable"] as? Bool) ?? false,
                     providerDriver: driver.isEmpty ? nil : driver, providerAccountLabel: accountLabel

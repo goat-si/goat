@@ -13,8 +13,11 @@ pub mod artifacts;
 pub mod goat1_import;
 pub mod history_import;
 pub mod project_servers;
+pub mod safe_files;
 mod store;
 pub mod thread_groups;
 
-pub use goat2_thread_store::{ThreadFindScan, bound_item, scrub_unified_patch_with};
+pub use goat2_thread_store::{
+    ThreadFindScan, bound_item, off_async_workers, scrub_unified_patch_with,
+};
 pub use store::*;

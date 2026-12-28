@@ -699,6 +699,10 @@ pub(crate) fn start(host: &Host) -> bool {
             if host.is_shutting_down() {
                 return;
             }
+            // First, and whatever the reasons for a pass: nothing below may touch such a volume.
+            if super::cleanup_run::waits_for_volume(&host).await {
+                continue;
+            }
             let folder = host.options().data_dir.join("worktrees");
             let is_disk_low = still_low(&folder).await;
             let is_blocked = cold_tick_held_by(&host.pressure().reasons) == ColdHold::Always;

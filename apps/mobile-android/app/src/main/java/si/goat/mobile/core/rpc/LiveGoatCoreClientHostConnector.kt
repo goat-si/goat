@@ -259,7 +259,7 @@ internal class LiveGoatCoreClientHostConnector(
     suspend fun disconnectHost(hostId: String): CoreActionResult {
         val attached = runtime.disconnect(hostId)
         if (attached != null) {
-            bridge.closePenSocket(attached.socketId, 1000, "user_disconnect")
+            runCatching { bridge.closePenSocket(attached.socketId, 1000, "user_disconnect") }
             bridge.onSocketClosed(hostId, attached.socketId, attached.attachmentEpoch, 1000, "user_disconnect", clockMs())
         }
         runtime.rebuildHostList()
@@ -270,7 +270,8 @@ internal class LiveGoatCoreClientHostConnector(
         disconnectHost(hostId)
         val nodeIds = runtime.frames.localNodeIdToEnvironmentIdSnapshot() // Without the computer its node id has no meaning any more.
         pushController.clearEnvironment(hostId)
-        sealedPush?.forget(hostId)
+        // While its keys are there the computer stays in the list, so that the person can remove it again.
+        if (sealedPush?.forget(hostId) == false) return CoreActionResult.Unavailable(HostStorageFailure().message.orEmpty())
         val pairing = pairingControllerProvider()
         try {
             pairing.removeHost(hostId)
@@ -330,7 +331,9 @@ internal class LiveGoatCoreClientHostConnector(
             return CoreActionResult.Unavailable(failure.message.orEmpty())
         }
         if (enabled) {
-            if (runtime.activeEnvironmentId == null || pairing.getHost(runtime.activeEnvironmentId!!)?.isEnabled == false) {
+            // Another thread can clear the active computer in between.
+            val activeId = runtime.activeEnvironmentId
+            if (activeId == null || pairing.getHost(activeId)?.isEnabled == false) {
                 runtime.activeEnvironmentId = hostId
                 runtime.reconnect.setHomeHostId(hostId)
                 runCatching { pairing.saveActiveHostId(hostId) }

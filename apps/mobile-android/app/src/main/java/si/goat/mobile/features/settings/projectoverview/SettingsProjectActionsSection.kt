@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
@@ -37,6 +36,7 @@ import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatChip
 import si.goat.mobile.designsystem.components.GoatPrimaryButton
 import si.goat.mobile.designsystem.components.GoatSecondaryButton
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.components.GoatTextField
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -174,7 +174,7 @@ private fun ScriptRow(script: ProjectScriptItem, source: String, actions: @Compo
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 10.dp, bottom = 10.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(script.name, style = GoatType.RowTitle, color = colors.foreground)
-            SelectionContainer {
+            GoatSelectionContainer {
                 Text(script.command, style = GoatType.Mono, color = colors.foregroundMuted, maxLines = 4, overflow = TextOverflow.Ellipsis)
             }
             script.previewUrl?.let {

@@ -66,6 +66,8 @@ pub mod storage;
 pub mod stored_launch;
 pub mod symlinks;
 pub mod thread_cwd;
+#[cfg(all(test, unix))]
+mod volume_access_tests;
 pub mod work_tree_check;
 pub use goat2_engine_api::verbatim;
 

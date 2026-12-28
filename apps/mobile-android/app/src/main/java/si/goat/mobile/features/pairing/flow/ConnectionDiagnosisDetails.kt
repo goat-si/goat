@@ -1,8 +1,6 @@
 package si.goat.mobile.features.pairing.flow
 
 import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -12,7 +10,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.outlined.Cloud
@@ -46,6 +43,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
+import si.goat.mobile.designsystem.components.copyText
 import si.goat.mobile.features.pairing.pairing.ConnectionDiagnosis
 import si.goat.mobile.features.pairing.pairing.ConnectionHopResult
 import si.goat.mobile.features.pairing.pairing.EnvironmentMachineKind
@@ -83,7 +82,7 @@ internal fun connectionHelpCopy(): CopyTranslator {
 }
 
 /**
- * Copies [text] via Android [ClipboardManager] and emits tactile feedback, matching RN
+ * Copies [text] to the clipboard and emits tactile feedback, matching RN
  * `copyTextWithHaptic` (`apps/mobile/src/lib/copyTextWithHaptic.ts`).
  */
 private fun copyTextToClipboardWithHaptic(
@@ -92,12 +91,7 @@ private fun copyTextToClipboardWithHaptic(
     label: String,
     text: String,
 ) {
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-    if (clipboard != null) {
-        runCatching {
-            clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
-        }
-    }
+    context.copyText(label, text)
     runCatching {
         hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
     }
@@ -191,7 +185,7 @@ fun ConnectionDiagnosisDetails(
                     "${help(label)}: ${if (label == "Route") help(value) else value}"
                 }
             }
-            SelectionContainer {
+            GoatSelectionContainer {
                 Text(
                     text = factsText,
                     style = PairingText.xs.copy(fontFamily = FontFamily.Monospace),

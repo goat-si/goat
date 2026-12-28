@@ -87,5 +87,8 @@
         <item>Effacer la recherche de modèles</item>
         <item>Filtrer les modèles</item>
         <item>L\'exécution {0} n\'a peut-être pas atteint le moteur. Renvoyez-la ou abandonnez-la.</item>
+        <item>Sources de modèles {0}</item>
+        <item>Source {0} : {1}</item>
+        <item>{0}% restant</item>
     </string-array>
 </resources>

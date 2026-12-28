@@ -441,10 +441,16 @@ struct ThreadCompactTitle: View {
     let title: String
     let subtitle: String?
     let width: CGFloat
+    var autoReviewActive: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(title).font(.headline.bold())
+            HStack(spacing: 6) {
+                Text(title).font(.headline.bold())
+                if autoReviewActive {
+                    ThreadAutoReviewBadgeView(active: true)
+                }
+            }
             if let subtitle, !subtitle.isEmpty {
                 Text(subtitle).font(.caption).foregroundStyle(.secondary)
             }

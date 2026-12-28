@@ -202,6 +202,7 @@ async fn every_status_has_a_state_and_reading_only_gets() {
         assert_eq!(read.lifecycle, Some(expected), "{status}");
         if status == "completed" {
             assert_eq!(read.message.as_deref(), Some("All done"));
+            assert!(!read.is_note);
         }
         let asked = server.asked();
         assert_eq!(asked[0].line, "GET /v1beta/interactions/v1_first HTTP/1.1");
@@ -258,14 +259,14 @@ async fn a_message_without_an_answer_is_not_sent_twice() {
     let known = known("unsure", Some("env_1"));
     let lost = control_with(&server, &call, &known, &send_it()).await;
     let lost = lost.unwrap();
-    assert_eq!(lost.lifecycle, Some(L::Unknown("not_reported".into())));
-    assert!(lost.message.unwrap().contains("not known whether"));
+    assert_eq!(lost.lifecycle, Some(L::Unconfirmed));
+    assert!(lost.is_note && lost.message.unwrap().contains("not known whether"));
     let why = refused(control_with(&server, &call, &known, &send_it()).await);
     assert!(why.contains("Start a new session"), "{why}");
     assert_eq!(server.asked().len(), 1);
     // Reading shows the turn before it, which says nothing about the lost message.
     let read = read_with(&server, &call, &known).await.unwrap();
-    assert_eq!(read.lifecycle, Some(L::Unknown("not_reported".into())));
+    assert_eq!(read.lifecycle, Some(L::Unconfirmed));
     refused(control_with(&server, &call, &known, &send_it()).await);
     let stop = serde_json::from_value(json!({ "kind": "stop" })).unwrap();
     refused(control_with(&server, &call, &known, &stop).await);
@@ -370,6 +371,27 @@ async fn a_quiet_message_and_a_foreign_position_send_nothing() {
     assert!(server.asked().is_empty());
 }
 
+#[test]
+fn an_answer_keeps_every_step_and_leaves_thoughts_out() {
+    let output = |text: &str| json!({ "type": "model_output", "content": [{ "text": text }] });
+    let interaction = json!({ "id": "v1_first", "status": "completed", "steps": [
+        { "type": "thought", "summary": "hidden" }, { "type": "function_call" }, output("Found it."),
+        { "type": "code_execution_call" }, { "type": "code_execution_result" }, output(" "), output("Done."),
+    ] });
+    let interaction: Interaction = serde_json::from_value(interaction).unwrap();
+    let position = Position::of(&known("steps", None)).unwrap();
+    let agent = |text: &str| Said::Agent(text.into());
+    let expected = [
+        Said::Steps(1),
+        agent("Found it."),
+        Said::Steps(1),
+        agent("Done."),
+    ];
+    let read = update(&interaction, position);
+    assert_eq!(read.said, expected);
+    assert_eq!(read.message.as_deref(), Some("Done."));
+}
+
 /// The driver against the test's server. A message is held back until a person asked for a stop.
 struct Held {
     server: Server,
@@ -431,7 +453,7 @@ async fn a_message_is_not_sent_after_a_stop() {
         };
         let request = serde_json::from_value(request).unwrap();
         match runtime.run(call, &request).await {
-            Ok(CloudAgentResult::Session { session }) => Ok(*session),
+            Ok(CloudAgentResult::Session { session, .. }) => Ok(*session),
             Ok(other) => panic!("not a session: {other:?}"),
             Err(error) => Err(error.message),
         }

@@ -686,3 +686,51 @@ fn a_file_is_queued_once_per_message() {
         .unwrap();
     assert_eq!(rows, 1);
 }
+
+/// Reading documents is work nobody asked for (2026-12-29): on an external volume it waits until macOS allows it, also
+/// when only a link in the project leads there, and a disk that hangs keeps no more than one read of a document.
+#[cfg(unix)]
+#[test]
+fn a_document_on_an_external_volume_waits_for_the_permission() {
+    use super::helper::{Input, Outcome};
+    use super::queue::open_named;
+    use goat2_engine_api::external_volume::test_hooks::{Access, mount};
+    use goat2_engine_api::fs_gate::{is_not_responding, test_hooks::stick};
+
+    let f = open();
+    let dir = tempfile::tempdir().unwrap();
+    let (own, disk) = (dir.path().join("own"), dir.path().join("disk"));
+    for folder in [&own, &disk] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("notes.pdf"), b"%PDF").unwrap();
+    }
+    std::os::unix::fs::symlink(&disk, own.join("linked")).unwrap();
+    let thread = |id: &str, cwd: &std::path::Path| {
+        let id = ThreadId::from(id);
+        let mut created = base_created("Quiet title");
+        created.engine.cwd = cwd.to_string_lossy().into_owned();
+        f.store.create(&id, created).unwrap();
+        id
+    };
+    let (on_own, on_disk) = (thread("own", &own), thread("disk", &disk));
+    let read = |id: &ThreadId, path: &str| open_named(&f.store, id, path, &|| false);
+    let waits = |answer| matches!(answer, Err(Outcome::Unavailable(_)));
+    {
+        let _mounted = mount(&disk, Access::Unknown);
+        assert!(waits(read(&on_disk, "notes.pdf")));
+        assert!(waits(read(&on_own, "linked/notes.pdf")));
+        assert!(matches!(read(&on_own, "notes.pdf"), Ok(Input::File(_))));
+    }
+    let _mounted = mount(&disk, Access::Allowed);
+    assert!(matches!(read(&on_disk, "notes.pdf"), Ok(Input::File(_))));
+    let linked = stick(&own.join("linked"));
+    assert!(waits(read(&on_own, "linked/notes.pdf")));
+    assert_eq!(linked.entered(), 1);
+    assert!(!is_not_responding(&own), "the thread's own folder is fine");
+    drop(linked);
+    let stuck = stick(&disk);
+    assert!(waits(read(&on_disk, "notes.pdf")));
+    assert!(is_not_responding(&disk));
+    assert!(waits(read(&on_disk, "notes.pdf")));
+    assert_eq!(stuck.entered(), 1, "the second read was not started");
+}

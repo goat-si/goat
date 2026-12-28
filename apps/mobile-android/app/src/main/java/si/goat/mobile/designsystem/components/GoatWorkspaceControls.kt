@@ -96,10 +96,7 @@ fun GoatWorkspaceSearchField(
     var isFocused by remember { mutableStateOf(false) }
 
     LaunchedEffect(autoFocus) {
-        if (autoFocus) {
-            focusRequester.requestFocus()
-            keyboardController?.show()
-        }
+        if (autoFocus && focusRequester.requestFocusWhenShown()) keyboardController?.show()
     }
 
     val shape = RoundedCornerShape(24.dp)
@@ -174,8 +171,7 @@ fun GoatWorkspaceSearchField(
                     }
                     .clickable(role = Role.Button) {
                         onClear()
-                        focusRequester.requestFocus()
-                        keyboardController?.show()
+                        if (focusRequester.requestFocusSafely()) keyboardController?.show()
                     },
                 contentAlignment = Alignment.Center,
             ) {

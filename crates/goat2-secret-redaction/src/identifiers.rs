@@ -7,13 +7,28 @@
 //!
 //! Three things find an identifier: its shape (addresses, UDIDs, Slack and Telegram ids), the name in front of it ("chat_id=",
 //! a JSON key), and an earlier find of the same value. The last one also catches the short forms people write of a long id.
+//!
+//! A commit id has the shape of an old UDID or of a MAC address, and a version can have the shape of an address. What stands in
+//! front of them decides ("commit", "version"), and a value that anything names as a device is never a commit.
+//!
+//! A list goes by its name in a text as in JSON ([lists]): each item of "deviceIds" is a "deviceId".
+//!
+//! packages/goat2-client/src/shared/identifiers.ts answers the shared cases alike. It does not know the commit and version rules,
+//! the ids in links and lists, and the interface names yet.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 use serde_json::Value;
+
+use crate::lists;
+pub use crate::names::singular;
+use crate::names::{
+    is_build_field, is_no_value, is_version_number, joined, judged, looks_like_id, named,
+    names_commit, names_version,
+};
 
 /// What an identifier names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -70,7 +85,16 @@ macro_rules! pattern {
 
 // A name, a separator and a value: "chat_id: -100123", "udid=\"0000\"", "deviceId\":\"x\"".
 #[rustfmt::skip]
-pattern!(LABELLED, r#"([A-Za-z][A-Za-z0-9_-]{1,40})(\\?["']?[ \t]{0,4}(?:=|:)[ \t]{0,4}(?:Some\()?\\?["']?)([^\s"'\\,;()\[\]{}<>]+)"#);
+pattern!(LABELLED, r#"([A-Za-z][A-Za-z0-9_-]{1,40})(\\{0,7}["']?[ \t]{0,4}(?:=|:)[ \t]{0,4}(?:Some\()?\\{0,7}["']?)([^\s"'\\,;()\[\]{}<>]+)"#);
+// The name and separator in front of a list. [lists::items] reads on from there.
+#[rustfmt::skip]
+pattern!(LISTED, r#"([A-Za-z][A-Za-z0-9_-]{1,40})\\{0,7}["']?(?:[ \t]{0,4}(?:=>|->|=|:)[ \t]{0,4}(?:\\{0,7}["'])?|([ \t]{1,4})[\[{])"#);
+// What can be the start of a field behind another one without a comma. After "|" it is one only when the name speaks of ids,
+// because "auth0|a=b" can be one id.
+pattern!(
+    NEXT_FIELD,
+    r#"([|&])\\{0,7}["']?([A-Za-z][A-Za-z0-9_.-]{0,63})\\{0,7}["']?[ \t]{0,4}[=:]"#
+);
 // The same without a separator, for a value that is a number: "chat 123456789".
 pattern!(
     COUNTED,
@@ -98,6 +122,28 @@ pattern!(
     IPV6,
     r"([0-9A-Fa-f]*:[0-9A-Fa-f]*:[0-9A-Fa-f:.]*)(%[A-Za-z0-9_.~-]+)?"
 );
+// A MAC address without separators after the name of an interface. There it can also be all digits.
+pattern!(
+    INTERFACE,
+    r"(?i)\b((?:(?:mac|hardware|ethernet|wi-?fi|bluetooth)[ _-]addr(?:ess)?|mac|bssid|hwaddr|lladdr|ether)[ \t]{1,4})([0-9a-f]{12}|[0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4})"
+);
+// The form of a switch after the name of a network card. Digits without dots are counters there.
+pattern!(
+    CARD,
+    r"(?i)\b((?:eth|en|wlan|wl|bond|br)[0-9][0-9a-z]{0,6}[ \t]{0,2}[:=]?[ \t]{0,4})([0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4})"
+);
+// The ids in a link to a chat or in a route of a messenger. Discord writes the server, the channel and the message in a row.
+pattern!(
+    LINK,
+    r"(?i)(/(?:channels|guilds)/(?:@me/)?|\bt\.me/c/)(-?[0-9]{5,20}(?:/[0-9]{5,20})*)"
+);
+// The id after the name of a messenger. Shorter numbers are dates and counts in a path.
+pattern!(ROUTE, r"(?i)\b((?:discord|telegram)/)(-?[0-9]{9,20})");
+// The ids git writes in full, and the length of the short ones that look like a MAC address.
+pattern!(COMMIT, r"[0-9A-Fa-f]{40}|[0-9A-Fa-f]{12}");
+pattern!(HEX, r"[0-9A-Fa-f]{40,}");
+pattern!(STAND_IN, r"zq([0-9]{6})(?:zq){16}");
+pattern!(MARKER, r"\[(DEVICE|IP|MAC|CHAT|PERSON)_([0-9]{1,6})\]");
 pattern!(IPV4, r"[0-9]{1,3}(?:\.[0-9]{1,3}){3}");
 // Slack ids, Telegram supergroups and the 17 to 20 digit ids of Discord.
 pattern!(CHAT, r"[CDGTUW][A-Z0-9]{8,11}|-100[0-9]{9,11}|[0-9]{17,20}");
@@ -106,81 +152,6 @@ pattern!(
     SHORT,
     r"(…|\.\.\.)?([0-9A-Za-z]+(?:[-_][0-9A-Za-z]+)*)(…|\.\.\.)?"
 );
-
-/// The kind of value a field of this name holds. True when the name alone decides; else the value has to look like an id.
-fn named(name: &str) -> Option<(IdentifierKind, bool)> {
-    let plain: String = name
-        .chars()
-        .filter(|c| !matches!(c, '_' | '-'))
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    let certain = |kind| Some((kind, true));
-    let maybe = |kind| Some((kind, false));
-    match plain.as_str() {
-        "deviceid" | "deviceserial" | "serial" | "serialnumber" | "ecid" | "imei"
-        | "hardwareuuid" => certain(IdentifierKind::Device),
-        "device" | "phone" | "simulator" => maybe(IdentifierKind::Device),
-        "mac" | "macaddr" | "macaddress" | "bssid" | "hwaddr" => maybe(IdentifierKind::Mac),
-        "chatid" | "channelid" | "conversationid" | "guildid" | "teamid" | "roomid" | "groupid"
-        | "topicid" | "jid" => certain(IdentifierKind::Chat),
-        "chat" | "channel" | "conversation" | "telegram" | "tg" | "discord" | "slack"
-        | "whatsapp" | "signal" => maybe(IdentifierKind::Chat),
-        "personid" | "userid" | "senderid" | "memberid" | "authorid" | "contactid"
-        | "phonenumber" => certain(IdentifierKind::Person),
-        "person" | "user" | "sender" => maybe(IdentifierKind::Person),
-        other if other.ends_with("udid") => certain(IdentifierKind::Device),
-        other if other.ends_with("userid") => certain(IdentifierKind::Person),
-        other if other.ends_with("chatid") || other.ends_with("channelid") => {
-            certain(IdentifierKind::Chat)
-        }
-        _ => None,
-    }
-}
-
-/// Words a field holds when it names nothing.
-fn is_no_value(value: &str) -> bool {
-    matches!(
-        value.to_ascii_lowercase().as_str(),
-        "null"
-            | "none"
-            // The name before the brackets in "chat_id: Some(..)".
-            | "some"
-            | "nil"
-            | "unknown"
-            | "true"
-            | "false"
-            | "local"
-            | "auto"
-            | "default"
-            | "missing"
-            | "invalid"
-            | "is"
-            | "was"
-            | "not"
-            | "and"
-            | "or"
-            | "must"
-            | "required"
-            | "empty"
-    )
-}
-
-fn looks_like_id(kind: IdentifierKind, value: &str) -> bool {
-    let digits = value.bytes().filter(u8::is_ascii_digit).count();
-    match kind {
-        IdentifierKind::Device => {
-            value.len() >= 8 && digits >= 3 && !value.starts_with("emulator-")
-        }
-        IdentifierKind::Mac => {
-            let hex = value.bytes().filter(u8::is_ascii_hexdigit).count();
-            hex == 12
-                && value
-                    .bytes()
-                    .all(|b| b.is_ascii_hexdigit() || matches!(b, b':' | b'-' | b'.'))
-        }
-        _ => digits >= 5,
-    }
-}
 
 fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
@@ -200,13 +171,67 @@ fn ends(after: &str) -> bool {
     !after.chars().next().is_some_and(is_word)
 }
 
+/// The end of a text after the last character that "splits" takes, which can have several bytes.
+fn after_last(text: &str, splits: impl Fn(char) -> bool) -> &str {
+    text.rsplit(splits).next().unwrap_or(text)
+}
+
 /// The word before a value, without the separator between them.
 fn word_before(before: &str) -> String {
     let trimmed = before.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
-    let start = trimmed
-        .rfind(|c: char| !c.is_ascii_alphanumeric())
-        .map_or(0, |at| at + 1);
-    trimmed[start..].to_ascii_lowercase()
+    after_last(trimmed, |c| !c.is_ascii_alphanumeric()).to_ascii_lowercase()
+}
+
+/// The end of a text, as far back as a name in front of a value can begin.
+fn tail(text: &str, bytes: usize) -> &str {
+    let mut start = text.len().saturating_sub(bytes);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    &text[start..]
+}
+
+/// Without what can stand between a name and its value: "commit: **", "(sha=", "\\\"rev\\\":\\\"". A comma, a full stop or a new line
+/// ends what the name speaks about.
+fn without_separator(before: &str) -> &str {
+    before.trim_end_matches([
+        ' ', '\t', ':', '=', '/', '"', '\'', '`', '\\', '(', '[', '<', '*', '#',
+    ])
+}
+
+/// The name before a value like [word_before], with all of its words: "commit_sha=" is "commitsha". Empty when there is none.
+fn name_before(before: &str) -> String {
+    let near = without_separator(tail(before, 64));
+    joined(after_last(near, |c| {
+        !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-')
+    }))
+}
+
+/// Whether a commit id belongs after this text: "commit ", "\"gitSha\": \"", "git show ".
+fn announces_commit(before: &str) -> bool {
+    let near = without_separator(tail(before, 32)).to_ascii_lowercase();
+    names_commit(&name_before(before))
+        || ["show", "checkout", "revert", "cherry-pick", "reset --hard"]
+            .iter()
+            .any(|verb| {
+                near.strip_suffix(verb)
+                    .is_some_and(|start| start.ends_with("git "))
+            })
+}
+
+/// Whether the id of a phone belongs after this text: "udid ", "deviceId=", "iPhone ".
+fn announces_device(before: &str) -> bool {
+    let near = without_separator(tail(before, 64));
+    near.ends_with(|c: char| c.is_ascii_alphanumeric())
+        && (named(&name_before(near)).is_some_and(|(kind, _)| kind == IdentifierKind::Device)
+            || follows_device_word(near))
+}
+
+fn follows_device_word(before: &str) -> bool {
+    matches!(
+        word_before(before).as_str(),
+        "device" | "devices" | "simulator" | "sim" | "udid" | "iphone" | "ipad" | "phone"
+    )
 }
 
 /// The IPv6 address in a run of hex digits and colons, as byte offsets into it. The run can start with the end of a word and
@@ -263,6 +288,9 @@ pub struct Pseudonyms {
     known: BTreeMap<String, IdentifierKind>,
     /// Device ids without their dashes, for their short forms.
     devices: Vec<String>,
+    /// Values that a name called a commit, and values that a name called a device or a network card. The second one counts more.
+    commits: BTreeSet<String>,
+    labelled: BTreeSet<String>,
     replaced: usize,
 }
 
@@ -291,15 +319,132 @@ impl Pseudonyms {
             Value::Array(items) => items.iter().for_each(|item| self.learn_json(item)),
             Value::Object(map) => {
                 for (key, value) in map {
-                    let replaced = self.replaced;
-                    if self.scrub_field(key, value).is_none() {
-                        self.learn_json(value);
-                    }
-                    self.replaced = replaced;
+                    self.learn_named(key, value);
                 }
             }
             _ => {}
         }
+    }
+
+    fn learn_named(&mut self, name: &str, value: &Value) {
+        match value {
+            Value::Array(items) => {
+                for item in items {
+                    self.learn_named(singular(name), item);
+                }
+            }
+            Value::String(text) if self.keeps(name, text) => {}
+            _ => {
+                let replaced = self.replaced;
+                if self.scrub_field(name, value).is_none() {
+                    self.learn_json(value);
+                }
+                self.replaced = replaced;
+            }
+        }
+    }
+
+    /// Leaves out the numbers of the markers in "text", which an earlier export gave to values that nobody knows here.
+    pub fn reserve(&mut self, text: &str) {
+        for found in MARKER.captures_iter(text) {
+            let kind = match &found[1] {
+                "DEVICE" => IdentifierKind::Device,
+                "IP" => IdentifierKind::Ip,
+                "MAC" => IdentifierKind::Mac,
+                "CHAT" => IdentifierKind::Chat,
+                _ => IdentifierKind::Person,
+            };
+            let number = found[2].parse().unwrap_or(0);
+            let last = self.last.entry(kind).or_default();
+            *last = number.max(*last);
+        }
+    }
+
+    /// Whether the text of a field is a commit id or a version and stays as it is. The caller first removes what it knows to be
+    /// secret or private, because this only looks at the shape.
+    pub fn keeps(&mut self, name: &str, text: &str) -> bool {
+        if !is_build_field(name, text) {
+            return false;
+        }
+        if names_commit(&joined(name)) {
+            self.commits.insert(text.to_owned());
+            return self.is_commit(text);
+        }
+        !self.labelled.contains(text)
+    }
+
+    /// [crate::redact_diagnostic] for a text that [Self::scrub] gets next. The rule for bare hex keys would also take a commit id
+    /// and an old UDID. Those pass here when a name in front of them, or anywhere in the export, says what they are.
+    pub fn redact_diagnostic(&mut self, text: &str) -> String {
+        // A registered secret is one wherever it stands.
+        let text = crate::redact_live_values(text, crate::replacement());
+        if text.contains("zqzq") {
+            return crate::redact_diagnostic(&text);
+        }
+        self.note_named(&text);
+        let mut held = Vec::new();
+        // Not cut out but swapped for a word of the same length, so that every other rule still finds a value here.
+        let swapped = self.each(&HEX, &text, |me, c, before, after| {
+            let value = &c[0];
+            let alone = value.len() == 40
+                && !before.ends_with(|c: char| is_word(c) || matches!(c, '*' | '.' | '-'))
+                && !after.starts_with(|c: char| is_word(c) || c == '-');
+            let explained = me.is_commit(value)
+                || me.labelled.contains(&value.to_ascii_lowercase())
+                || announces_device(before);
+            if !alone || !explained || crate::is_secret_name(tail(before, 24)) {
+                return None;
+            }
+            let at = held.len();
+            held.push(value.to_owned());
+            (at < 1_000_000).then(|| format!("zq{at:06}{}", "zq".repeat(16)))
+        });
+        STAND_IN
+            .replace_all(&crate::redact_diagnostic(&swapped), |c: &Captures<'_>| {
+                let at = c[1].parse::<usize>().ok();
+                at.and_then(|at| held.get(at))
+                    .map_or_else(|| crate::replacement().to_owned(), Clone::clone)
+            })
+            .into_owned()
+    }
+
+    /// Finds what the words in front of a value call it, before anything in the text is replaced.
+    fn note_named(&mut self, text: &str) {
+        for found in COMMIT.find_iter(text) {
+            let (before, after) = (&text[..found.start()], &text[found.end()..]);
+            if !begins(before) || !ends(after) {
+                continue;
+            }
+            let value = found.as_str();
+            if announces_device(before) {
+                self.labelled.insert(value.to_ascii_lowercase());
+            } else if announces_commit(before) && !value.bytes().any(|b| b.is_ascii_uppercase()) {
+                self.commits.insert(value.to_owned());
+            }
+        }
+    }
+
+    fn is_commit(&self, value: &str) -> bool {
+        self.commits.contains(value)
+            && !self.labelled.contains(value)
+            && !self.is_part_of_phone(value)
+    }
+
+    /// Whether this is the start or the end of a known device id. 40 digits that nothing names can be a commit, so their start
+    /// says nothing about a phone.
+    fn is_part_of_phone(&self, value: &str) -> bool {
+        self.devices
+            .iter()
+            .filter(|id| id.len() != 40 || self.labelled.contains(*id))
+            .any(|id| id.starts_with(value) || id.ends_with(value))
+    }
+
+    /// The marker for a value whose name says what it is.
+    fn labelled_marker(&mut self, kind: IdentifierKind, value: &str) -> String {
+        if matches!(kind, IdentifierKind::Device | IdentifierKind::Mac) {
+            self.labelled.insert(value.to_ascii_lowercase());
+        }
+        self.marker(kind, value)
     }
 
     fn marker(&mut self, kind: IdentifierKind, value: &str) -> String {
@@ -318,6 +463,12 @@ impl Pseudonyms {
                 self.devices.push(bare);
             }
         }
+        self.unlearned_marker(kind, value)
+    }
+
+    /// The marker for a value in this one place. The rest of the export does not go by it.
+    fn unlearned_marker(&mut self, kind: IdentifierKind, value: &str) -> String {
+        let plain = value.to_ascii_lowercase();
         // One device written with and without dashes, or one MAC address in three styles, is one thing.
         let key = match kind {
             IdentifierKind::Device => plain.replace('-', ""),
@@ -339,20 +490,74 @@ impl Pseudonyms {
 
     /// The marker for the value of a JSON field, when the name of the field says that it is an identifier.
     pub fn scrub_field(&mut self, name: &str, value: &Value) -> Option<String> {
-        let (kind, certain) = named(name)?;
         let text = match value {
             Value::String(text) => text.trim().to_owned(),
             Value::Number(number) => number.to_string(),
             _ => return None,
         };
-        let is_id = if certain {
-            !is_no_value(&text)
-        } else {
-            looks_like_id(kind, &text)
-        };
-        // A value with a marker in it, or with spaces, is a text and not one id.
-        let single = !text.is_empty() && !text.contains(['[', ' ']);
-        (is_id && single).then(|| self.marker(kind, &text))
+        if named(name).is_none() && named(singular(name)).is_some() {
+            // "deviceIds": "a, b". Any other words in the text leave it to [Self::scrub].
+            let mut out = String::new();
+            let end = self.scrub_items(name, &text, 0, true, &mut out);
+            return (end == text.len() && out != text).then_some(out);
+        }
+        let kind = judged(name, &text)?;
+        Some(self.labelled_marker(kind, &text))
+    }
+
+    /// Replaces the ids in the list at "start" and adds all of the list to "out". Returns where it ends. "many" as in
+    /// [lists::items].
+    fn scrub_items(
+        &mut self,
+        name: &str,
+        text: &str,
+        start: usize,
+        many: bool,
+        out: &mut String,
+    ) -> usize {
+        let one = singular(name);
+        let is_id = |value: &str| judged(one, value).is_some();
+        let (items, end) = lists::items(text, start, many, &is_id);
+        let mut copied = start;
+        for lists::Item { range: item, guess } in items {
+            let value = &text[item.clone()];
+            if self.keeps(one, value) {
+                continue;
+            }
+            if let Some(kind) = judged(one, value) {
+                out.push_str(&text[copied..item.start]);
+                out.push_str(&if guess {
+                    self.unlearned_marker(kind, value)
+                } else {
+                    self.labelled_marker(kind, value)
+                });
+                copied = item.end;
+            }
+        }
+        out.push_str(&text[copied..end]);
+        end
+    }
+
+    /// Lists in a text, whose items a JSON value would judge by the name of the list.
+    fn scrub_lists(&mut self, text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut at = 0;
+        while let Some(found) = LISTED.captures_at(text, at) {
+            let Some(head) = found.get(0) else { break };
+            // Only a blank in between: the match took the bracket along to see that there is one, and words in it can be prose.
+            let blank = found.get(2).is_some();
+            let start = head.end() - usize::from(blank);
+            out.push_str(&text[at..start]);
+            let one = singular(&found[1]);
+            at = if named(one).is_some() || names_commit(&joined(one)) {
+                let many = !blank && one != &found[1];
+                self.scrub_items(&found[1], text, start, many, &mut out)
+            } else {
+                start
+            };
+        }
+        out.push_str(&text[at..]);
+        out
     }
 
     /// Replaces every identifier in a JSON value, by the names of its fields and in its texts and keys.
@@ -368,10 +573,7 @@ impl Pseudonyms {
             Value::Object(map) => Value::Object(
                 map.into_iter()
                     .map(|(key, value)| {
-                        let value = match self.scrub_field(&key, &value) {
-                            Some(marker) => Value::String(marker),
-                            None => self.scrub_json(value),
-                        };
+                        let value = self.scrub_named(&key, value);
                         (self.scrub(&key), value)
                     })
                     .collect(),
@@ -380,9 +582,25 @@ impl Pseudonyms {
         }
     }
 
-    /// Replaces every identifier in "text". Doing it again changes nothing.
-    pub fn scrub(&mut self, text: &str) -> String {
-        let mut out = self.each(&LABELLED, text, |me, c, before, _| {
+    fn scrub_named(&mut self, name: &str, value: Value) -> Value {
+        match value {
+            Value::Array(items) => Value::Array(
+                items
+                    .into_iter()
+                    .map(|item| self.scrub_named(singular(name), item))
+                    .collect(),
+            ),
+            Value::String(text) if self.keeps(name, &text) => Value::String(text),
+            value => match self.scrub_field(name, &value) {
+                Some(marker) => Value::String(marker),
+                None => self.scrub_json(value),
+            },
+        }
+    }
+
+    /// Values with a name in front of them.
+    fn scrub_labelled(&mut self, text: &str) -> String {
+        self.each(&LABELLED, text, |me, c, before, _| {
             let (kind, certain) = named(&c[1])?;
             let whole = &c[3];
             // "device: chat" of a sentence, "user:password@host", and the colon that ends a clause.
@@ -395,18 +613,65 @@ impl Pseudonyms {
             if value.is_empty() || !is_id || !begins(before) || whole.contains("://") {
                 return None;
             }
-            let marker = me.marker(kind, value);
+            let marker = me.labelled_marker(kind, value);
             Some(format!(
                 "{}{}{marker}{}",
                 &c[1],
                 &c[2],
                 &whole[value.len()..]
             ))
-        });
+        })
+    }
+
+    /// Replaces every identifier in "text". Doing it again changes nothing.
+    pub fn scrub(&mut self, text: &str) -> String {
+        self.note_named(text);
+        let listed = self.scrub_lists(text);
+        // Field by field, because the value of one reads on over the next: "state=5&deviceId=001E".
+        let mut out = String::with_capacity(listed.len());
+        let mut at = 0;
+        for found in NEXT_FIELD.captures_iter(&listed) {
+            let Some(start) = found.get(0).map(|field| field.start()) else {
+                continue;
+            };
+            let name = found[2].rsplit('.').next().unwrap_or("");
+            if &found[1] == "&" || named(singular(name)).is_some() {
+                out.push_str(&self.scrub_labelled(&listed[at..start]));
+                at = start;
+            }
+        }
+        out.push_str(&self.scrub_labelled(&listed[at..]));
         out = self.each(&COUNTED, &out, |me, c, _, after| {
             let (kind, _) = named(&c[1])?;
             ends(after).then(|| format!("{}{}{}", &c[1], &c[2], me.marker(kind, &c[3])))
         });
+        for pattern in [&INTERFACE, &CARD] {
+            out = self.each(pattern, &out, |me, c, _, after| {
+                let digits = c[2].replace('.', "").to_ascii_lowercase();
+                let empty = digits.bytes().all(|b| b == b'0') || digits == "ffffffffffff";
+                let longer =
+                    after.starts_with('.') && after[1..].starts_with(|c: char| c.is_ascii_digit());
+                (ends(after) && !longer && !empty).then(|| {
+                    format!(
+                        "{}{}",
+                        &c[1],
+                        me.labelled_marker(IdentifierKind::Mac, &c[2])
+                    )
+                })
+            });
+        }
+        for pattern in [&LINK, &ROUTE] {
+            out = self.each(pattern, &out, |me, c, _, after| {
+                if !ends(after) {
+                    return None;
+                }
+                let ids: Vec<String> = c[2]
+                    .split('/')
+                    .map(|id| me.marker(IdentifierKind::Chat, id))
+                    .collect();
+                Some(format!("{}{}", &c[1], ids.join("/")))
+            });
+        }
         out = self.shaped(&JID, IdentifierKind::Chat, &out, |_, _, _| true);
         out = self.shaped(&UDID, IdentifierKind::Device, &out, |_, before, after| {
             !before.ends_with('-') && !after.starts_with('-')
@@ -414,11 +679,7 @@ impl Pseudonyms {
         out = self.shaped(&UUID, IdentifierKind::Device, &out, |value, before, _| {
             let capital = value.bytes().any(|b| b.is_ascii_uppercase())
                 && !value.bytes().any(|b| b.is_ascii_lowercase());
-            let named = matches!(
-                word_before(before).as_str(),
-                "device" | "devices" | "simulator" | "sim" | "udid" | "iphone" | "ipad" | "phone"
-            );
-            !before.ends_with('-') && (capital || named)
+            !before.ends_with('-') && (capital || follows_device_word(before))
         });
         out = self.shaped(&MAC, IdentifierKind::Mac, &out, is_mac);
         out = self.each(&IPV6, &out, |me, c, before, after| {
@@ -456,7 +717,11 @@ impl Pseudonyms {
                     .collect::<Result<Vec<_>, _>>()
                     .is_ok_and(|p| {
                         let ip = Ipv4Addr::new(p[0], p[1], p[2], p[3]);
-                        !ip.is_loopback() && !ip.is_unspecified()
+                        let port = next.first() == Some(&b':')
+                            && next.get(1).is_some_and(u8::is_ascii_digit);
+                        let version =
+                            !port && is_version_number(ip) && names_version(&name_before(before));
+                        !ip.is_loopback() && !ip.is_unspecified() && !version
                     })
         });
         out = self.shaped(&CHAT, IdentifierKind::Chat, &out, |value, before, _| {
@@ -483,8 +748,14 @@ impl Pseudonyms {
             if before.ends_with('[') && after.starts_with(']') {
                 return None;
             }
+            if me.is_commit(value) {
+                return None;
+            }
             let plain = value.to_ascii_lowercase();
-            let marker = if let Some(kind) = me.known.get(&plain).copied() {
+            // Read before the phone was known, its short form can look like a MAC address.
+            let phone = me.is_part_of_phone(&plain);
+            let known = me.known.get(&plain).copied();
+            let marker = if let Some(kind) = known.filter(|k| *k != IdentifierKind::Mac || !phone) {
                 me.marker(kind, value)
             } else {
                 let bare = plain.replace('-', "");
@@ -513,7 +784,15 @@ impl Pseudonyms {
     ) -> String {
         self.each(regex, text, |me, c, before, after| {
             let value = &c[0];
-            (begins(before) && ends(after) && holds(value, before, after))
+            let other = match kind {
+                IdentifierKind::Device => me.is_commit(value),
+                // The short form of a phone gets the marker of the phone in [Self::known_again].
+                IdentifierKind::Mac => {
+                    me.is_commit(value) || me.is_part_of_phone(&value.to_ascii_lowercase())
+                }
+                _ => false,
+            };
+            (!other && begins(before) && ends(after) && holds(value, before, after))
                 .then(|| me.marker(kind, value))
         })
     }
@@ -523,7 +802,7 @@ impl Pseudonyms {
         &mut self,
         regex: &Regex,
         text: &str,
-        replace: impl Fn(&mut Self, &Captures<'_>, &str, &str) -> Option<String>,
+        mut replace: impl FnMut(&mut Self, &Captures<'_>, &str, &str) -> Option<String>,
     ) -> String {
         let mut out = String::with_capacity(text.len());
         let mut copied = 0;
@@ -549,6 +828,10 @@ fn unwrap_brackets(text: &str, opening: &str) -> String {
         out.push_str(&rest[..at]);
         rest = &rest[at + 1..];
         let end = rest.find(']').map_or(rest.len(), |end| end + 1);
+        if rest[end..].starts_with(',') {
+            // The bracket of a list.
+            out.push('[');
+        }
         out.push_str(&rest[..end]);
         rest = &rest[end..];
         rest = rest.strip_prefix(']').unwrap_or(rest);

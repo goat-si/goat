@@ -278,7 +278,6 @@ struct ThreadPendingApprovalCard: View {
     var body: some View {
         let presentation = ThreadApprovalPresentation.resolve(approval)
         let options = approval.offeredOptions(fallback: presentation.fallbackOptions)
-        let generatedOptions = approval.options.isEmpty || (approval.singleCallOnly && !approval.options.contains { [.accept, .decline, .cancel].contains($0.decision) })
         let warning = options.compactMap(\.warning).first
         let disabled = isResponding || isClosed
         VStack(alignment: .leading, spacing: 12) {
@@ -327,7 +326,7 @@ struct ThreadPendingApprovalCard: View {
                 VStack(alignment: .leading, spacing: 10) {
                     ThreadWrappingButtons {
                         ForEach(options, id: \.decision) { option in
-                            decision(option, disabled: disabled, generated: generatedOptions)
+                            decision(option, disabled: disabled)
                         }
                     }
                     if isResponding, !isUnconfirmed {
@@ -363,10 +362,13 @@ struct ThreadPendingApprovalCard: View {
         }
     }
 
-    private func localizedOption(_ label: String) -> String {
+    static func localizedOptionLabel(_ label: String, locale: Locale) -> String {
         switch label {
         case "Allow once": GoatL10n.sourceText("Allow once", locale: locale)
         case "Allow session": GoatL10n.sourceText("Allow session", locale: locale)
+        case "Always allow", "Allow always": GoatL10n.sourceText("Always allow", locale: locale)
+        case "Always allow this session": GoatL10n.sourceText("Always allow this session", locale: locale)
+        case "Approve": GoatL10n.sourceText("Approve", locale: locale)
         case "Decline": GoatL10n.sourceText("Decline", locale: locale)
         case "Continue": GoatL10n.sourceText("Continue", locale: locale)
         case "Cancel": GoatL10n.sourceText("Cancel", locale: locale)
@@ -379,13 +381,13 @@ struct ThreadPendingApprovalCard: View {
         }
     }
 
-    private func decision(_ option: ThreadApprovalOption, disabled: Bool, generated: Bool) -> some View {
+    private func decision(_ option: ThreadApprovalOption, disabled: Bool) -> some View {
         let primary = option.decision == .accept
         let colors = primary
             ? ThreadMessageCardView.primaryActionColors(palette: palette, isDisabled: disabled)
             : ThreadMessageCardView.secondaryActionColors(palette: palette, isDisabled: disabled)
         return Button { onRespond(option.decision.action) } label: {
-            Text(generated ? localizedOption(option.label) : option.label)
+            Text(Self.localizedOptionLabel(option.label, locale: locale))
                 .font(.system(size: 15, weight: primary ? .semibold : .medium))
                 .foregroundStyle(colors.foreground.color)
                 .lineLimit(1)

@@ -316,11 +316,14 @@ impl Goat2PhoneAdapter {
     /// The sidecar also refuses input as paused while it cannot read its stored state, which is over
     /// by itself. So a refusal that names no person or stop, and that the sidecar's own lock does not
     /// confirm, has to happen twice in a row. Then it is shown as a pause that a person can end.
+    ///
+    /// Every answer to an input passes here, so a lock it names is remembered too.
     pub(super) async fn note_sidecar_pause_refusal(
         &self,
         device_id: &str,
         receipt: &CommandReceipt,
     ) {
+        self.note_receipt_lock(device_id, receipt);
         let unconfirmed = || {
             self.unconfirmed_pauses
                 .lock()

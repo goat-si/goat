@@ -448,10 +448,14 @@ pub fn project_request_opened(
         .and_then(Value::as_str)
         .map(ProjectedProviderRequestKind::from_wire);
 
-    let approval_options = parse_approval_options(item.and_then(|i| i.get("options")));
-    let supports_accept_always = approval_options
-        .iter()
-        .any(|o| o.decision == "acceptAlways");
+    let single_call_only = obj.get("codeCellApproval").is_some_and(|v| !v.is_null());
+    let raw_approval_options = parse_approval_options(item.and_then(|i| i.get("options")));
+    let approval_options = super::approval_options::project_thread_approval_options(
+        &raw_approval_options,
+        single_call_only,
+    );
+    let supports_accept_always =
+        super::approval_options::supports_accept_always(&approval_options, single_call_only);
     let exact = kind == ProjectedRequestKind::Approval
         && item
             .and_then(|i| i.get("exact"))

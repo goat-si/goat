@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
@@ -35,6 +34,7 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.core.ffi.QuotedMessage
 import si.goat.mobile.designsystem.components.GoatModalSheet
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatType
@@ -130,7 +130,7 @@ internal fun QuoteOriginalContent(quote: QuotedMessage) {
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         quote.authorLabel?.let { Text(it, style = GoatType.Caption, fontWeight = FontWeight.SemiBold, color = colors.foregroundMuted) }
-        SelectionContainer {
+        GoatSelectionContainer {
             // The quote of an old message is Markdown. Its plain words read better here than the marks.
             Text(quote.selectedText?.takeUnless { quote.isWrittenInText } ?: quote.excerpt, style = GoatType.Body, color = colors.foreground)
         }

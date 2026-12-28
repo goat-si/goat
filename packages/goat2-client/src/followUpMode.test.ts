@@ -43,4 +43,47 @@ describe("followUpModeOf", () => {
       followUpModeOf({ followUpMode: "collect" }, { running: false, followUpBehavior: "steer" }),
     ).toBe("collect");
   });
+
+  it("honors card.canPromoteToSteer over static option fallback while running", () => {
+    expect(
+      followUpModeOf(
+        { followUpMode: "steer", canPromoteToSteer: false },
+        { running: true, followUpBehavior: "steer", canPromoteToSteer: true },
+      ),
+    ).toBe("followup");
+    expect(
+      followUpModeOf(
+        { followUpMode: "followup", canPromoteToSteer: false },
+        { running: true, followUpBehavior: "queue", alternateModifier: true },
+      ),
+    ).toBe("followup");
+    // When host omits canPromoteToSteer, fall back to static provider capability option.
+    expect(
+      followUpModeOf(
+        { followUpMode: "followup" },
+        { running: true, followUpBehavior: "steer", canPromoteToSteer: false },
+      ),
+    ).toBe("followup");
+    // Host's live canPromoteToSteer: true (e.g. Antigravity 1.5+) wins over static fallback false.
+    expect(
+      followUpModeOf(
+        { followUpMode: "followup", canPromoteToSteer: true },
+        { running: true, followUpBehavior: "steer", canPromoteToSteer: false },
+      ),
+    ).toBe("steer");
+    // Collect mode is always preserved even when steering is unavailable.
+    expect(
+      followUpModeOf(
+        { followUpMode: "collect", canPromoteToSteer: false },
+        { running: true, followUpBehavior: "steer" },
+      ),
+    ).toBe("collect");
+    // Idle threads keep their durable followUpMode rule.
+    expect(
+      followUpModeOf(
+        { followUpMode: "steer", canPromoteToSteer: false },
+        { running: false, followUpBehavior: "steer" },
+      ),
+    ).toBe("steer");
+  });
 });

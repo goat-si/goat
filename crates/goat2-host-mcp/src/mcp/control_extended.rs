@@ -7,6 +7,8 @@
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use goat2_host_ports::mcp::control_plane;
+
 use crate::api::{Caller, ErrorCode, SurfaceResult};
 
 // `handles`, the typed arguments and the validators both halves run live in goat2-host-ports.
@@ -16,7 +18,12 @@ pub use goat2_host_ports::mcp::control_extended::*;
 pub fn is_write_path(path: &str) -> bool {
     matches!(
         path,
-        "bot.create" | "bot.update" | "skill.set_enabled" | "workflow.run" | "secret.fetch"
+        "bot.create"
+            | "bot.update"
+            | "skill.set_enabled"
+            | "workflow.run"
+            | "secret.fetch"
+            | "control.run"
     )
 }
 
@@ -44,6 +51,7 @@ pub fn write_gate_target(path: &str, args: &Value) -> Option<String> {
             let decoded: SecretFetchArgs = serde_json::from_value(args.clone()).ok()?;
             secret_fetch_gate_target(&decoded)
         }
+        "control.run" => control_plane::run_gate_target(args),
         _ => None,
     }
 }
@@ -74,7 +82,7 @@ pub fn validate(path: &str, args: &Value) -> Option<Result<(), serde_json::Error
         >(args)),
         "channel.list" => Some(check_decode::<ChannelListArgs>(args)),
         "channel.status" => Some(check_decode::<ChannelStatusArgs>(args)),
-        _ => None,
+        _ => control_plane::validate(path, args),
     }
 }
 
@@ -479,7 +487,7 @@ pub fn prevalidate(path: &str, args: &Value, entry: &Value) -> Option<SurfaceRes
             }
             None
         }
-        _ => None,
+        _ => control_plane::problem(path, args).map(|problem| super::invalid(entry, problem)),
     }
 }
 

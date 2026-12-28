@@ -63,6 +63,67 @@ pub fn unchecked_connectors_in_item(item: &TurnItem, known: &KnownServers) -> BT
         .collect()
 }
 
+/// The threads a stored call to GOAT's own tools may have read.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ThreadsRead {
+    pub threads: BTreeSet<String>,
+    /// It read a board, which holds the words of threads the call does not name.
+    pub any_known: bool,
+}
+
+/// GOAT tools that send words away and answer without what another thread said.
+const SENDS_ONLY: [&str; 9] = [
+    "thread_send",
+    "thread_launch",
+    "thread_start",
+    "task_create",
+    "thread_interrupt",
+    "thread_organize",
+    "thread_report_result",
+    "origin_report",
+    "board_post",
+];
+
+/// Which threads a stored tool call read. A call this does not know counts as a read.
+pub fn threads_read_by_item(item: &TurnItem) -> ThreadsRead {
+    let mut read = ThreadsRead::default();
+    let TurnItemBody::DynamicTool { input, .. } = &item.body else {
+        return read;
+    };
+    let labels = labels(item);
+    let Some(tool) = labels.first().filter(|tool| is_goat_tool(tool)) else {
+        return read;
+    };
+    // One gateway tool takes the path and arguments of the call it stands for.
+    let path = input.get("path").and_then(serde_json::Value::as_str);
+    let path = path.unwrap_or(tool).to_ascii_lowercase().replace('.', "_");
+    let args = input.get("args").unwrap_or(input);
+    let waits = args
+        .get("waitForReply")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+        || args.get("mode").and_then(serde_json::Value::as_str) == Some("wait");
+    if !waits && SENDS_ONLY.iter().any(|name| path.ends_with(name)) {
+        return read;
+    }
+    read.any_known = path.contains("board_");
+    let mut waiting = vec![input];
+    while let Some(value) = waiting.pop() {
+        match value {
+            serde_json::Value::String(text) => {
+                let id = text.strip_prefix("brd_").unwrap_or(text);
+                if id.starts_with("thr_") && !id.contains(char::is_whitespace) {
+                    read.threads.insert(id.to_owned());
+                }
+            }
+            serde_json::Value::Array(items) => waiting.extend(items),
+            serde_json::Value::Object(fields) => waiting.extend(fields.values()),
+            _ => {}
+        }
+    }
+    read
+}
+
 /// Names a server as GOAT mounts it, `<name>_goat`, alone or with a tool behind it.
 fn is_goat_mount(label: &str) -> bool {
     let label = label.to_ascii_lowercase();

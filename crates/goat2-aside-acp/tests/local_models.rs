@@ -4,9 +4,11 @@
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 
+use goat2_aside_acp::catalog::AsideCatalog;
 use goat2_aside_acp::config::AsideAcpConfig;
 use goat2_aside_acp::local_models::load_local_models;
 use goat2_aside_acp::server::run_server;
+use goat2_aside_acp::usage::AsideUsageSummary;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
 
@@ -1070,5 +1072,479 @@ async fn canary_secrets_are_never_retained_and_settings_confinement_holds() {
     assert!(
         oversized.models.iter().all(|m| m.id != "oversized/model"),
         "oversized settings.json must be refused: {oversized:?}"
+    );
+}
+
+#[tokio::test]
+async fn string_form_models_preserve_standard_efforts_while_explicit_non_reasoning_stays_off() {
+    let fx = Fixture::new();
+    fx.write(
+        "u/0/models.json",
+        &json!({"providers": {
+            "opencodex": {
+                "models": [
+                    {"id": "plain-off", "reasoning": false},
+                    {"id": "unknown-cap"}
+                ]
+            }
+        }}),
+    );
+    fx.write(
+        "u/0/settings.json",
+        &json!({
+            "customModels": [
+                "openrouter/google/gemini-2.5-pro",
+                "my-local-llm",
+                {"id": "opencodex/explicit-off", "reasoning": false}
+            ],
+            "asideModelCatalog": {
+                "added": ["pro"]
+            }
+        }),
+    );
+
+    let local = load_local_models(&fx.config);
+    let efforts_for = |id: &str| {
+        local
+            .models
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap_or_else(|| panic!("missing {id}: {local:?}"))
+            .efforts
+            .clone()
+    };
+    let standard = ["low", "medium", "high", "ultrabrowse"];
+    assert_eq!(efforts_for("openrouter/google/gemini-2.5-pro"), standard);
+    assert_eq!(efforts_for("custom/my-local-llm"), standard);
+    assert_eq!(efforts_for("aside/pro"), standard);
+    assert_eq!(efforts_for("opencodex/unknown-cap"), standard);
+    assert_eq!(efforts_for("opencodex/plain-off"), ["off"]);
+    assert_eq!(efforts_for("opencodex/explicit-off"), ["off"]);
+
+    // End-to-end ACP: selecting a string-form model does NOT clamp `high` down to `--effort off`.
+    let mut client = Client::start(&fx.config);
+    let session = client.new_session().await["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+    client
+        .set(&session, "model", "openrouter/google/gemini-2.5-pro")
+        .await;
+    client.set(&session, "thought_level", "high").await;
+    client.prompt(&session, "check custom string effort").await;
+    let custom_run = fx.calls("exec").pop().expect("custom exec");
+    assert!(
+        custom_run.contains("--model openrouter/google/gemini-2.5-pro")
+            && custom_run.contains("--effort high")
+            && !custom_run.contains("--effort off"),
+        "{custom_run}"
+    );
+
+    client.set(&session, "model", "aside/pro").await;
+    client.set(&session, "thought_level", "high").await;
+    client.prompt(&session, "check added string effort").await;
+    let added_run = fx.calls("exec").pop().expect("added exec");
+    assert!(
+        added_run.contains("--model aside/pro")
+            && added_run.contains("--effort high")
+            && !added_run.contains("--effort off"),
+        "{added_run}"
+    );
+
+    client
+        .set(&session, "model", "opencodex/explicit-off")
+        .await;
+    client.prompt(&session, "check explicit off effort").await;
+    let off_run = fx.calls("exec").pop().expect("off exec");
+    assert!(
+        off_run.contains("--model opencodex/explicit-off") && off_run.contains("--effort off"),
+        "{off_run}"
+    );
+}
+
+#[tokio::test]
+async fn aside_catalog_added_builtin_ids_do_not_clobber_builtin_metadata() {
+    let fx = Fixture::new();
+    fx.write(
+        "u/0/settings.json",
+        &json!({
+            "defaultModel": {
+                "provider": "aside",
+                "modelId": "normal",
+                "thinkingLevel": "max",
+                "speed": "fast"
+            },
+            "customModels": [
+                "aside/normal",
+                "aside/instant"
+            ],
+            "asideModelCatalog": {
+                "added": [
+                    "normal",
+                    "aside/normal",
+                    "instant",
+                    "aside/instant",
+                    {"id": "normal", "name": "Bare Stub"},
+                    "pro"
+                ]
+            }
+        }),
+    );
+
+    let local = load_local_models(&fx.config);
+    assert!(
+        local
+            .models
+            .iter()
+            .all(|m| m.id != "aside/normal" && m.id != "aside/instant"),
+        "built-in Aside IDs must not be emitted as stubs from settings: {local:?}"
+    );
+    assert!(local.models.iter().any(|m| m.id == "aside/pro"));
+
+    // Plan-aware built-in metadata (efforts, Fast mode, 200k context) survives intact.
+    let pro_usage = AsideUsageSummary {
+        plan_slug: Some("pro".to_owned()),
+        plan_name: Some("Pro".to_owned()),
+        remaining_percent: Some(90),
+        ..AsideUsageSummary::default()
+    };
+    let catalog = AsideCatalog::fallback(Some(pro_usage), None, local);
+    let normal = catalog.find_model("aside/normal").expect("aside/normal");
+    assert_eq!(normal.name, "Normal");
+    assert_eq!(normal.short_name.as_deref(), Some("Aside Normal"));
+    assert_eq!(normal.context_window_tokens, Some(200_000));
+    assert_eq!(
+        normal.efforts,
+        ["low", "medium", "high", "max", "ultrabrowse"]
+    );
+    assert_eq!(normal.speeds, ["standard", "fast"]);
+
+    let instant = catalog.find_model("aside/instant").expect("aside/instant");
+    assert_eq!(instant.name, "Instant");
+    assert_eq!(instant.context_window_tokens, Some(200_000));
+    assert_eq!(instant.efforts, ["off", "low", "medium"]);
+    assert!(!instant.supports_ultrabrowse);
+
+    let sel = catalog.default_selection();
+    assert_eq!(sel.model, "aside/normal");
+    assert_eq!(sel.effort, "max");
+    assert_eq!(sel.speed, "fast");
+
+    // End-to-end ACP session preserves built-in metadata too.
+    let model = fx.model_option().await;
+    let normal_choice = choices(&model)
+        .into_iter()
+        .find(|c| c["value"] == "aside/normal")
+        .expect("aside/normal choice");
+    assert_eq!(normal_choice["name"], "Normal");
+    assert_eq!(normal_choice["_meta"]["contextWindowTokens"], 200_000);
+    assert_eq!(
+        normal_choice["_meta"]["reasoningEfforts"],
+        json!(["low", "medium", "high", "max", "ultrabrowse"])
+    );
+
+    // Explicitly removing `normal` still hides it even when also present in `added`.
+    fx.write(
+        "u/0/settings.json",
+        &json!({
+            "asideModelCatalog": {
+                "added": ["normal", "pro"],
+                "removed": ["normal"]
+            }
+        }),
+    );
+    let after_remove = fx.model_option().await;
+    assert_eq!(ids(&after_remove), ["aside/pro", "aside/instant"]);
+}
+
+#[tokio::test]
+async fn double_provider_prefix_is_stripped_at_most_once_and_never_after_split() {
+    let fx = Fixture::new();
+    fx.write(
+        "u/0/models.json",
+        &json!({"providers": {
+            "openrouter": {
+                "models": [
+                    {"id": "openrouter/openrouter/auto", "reasoning": true}
+                ]
+            }
+        }}),
+    );
+    fx.write(
+        "u/0/settings.json",
+        &json!({
+            "customModels": [
+                "openrouter/openrouter/auto-str",
+                {"id": "openrouter/openrouter/auto-obj"},
+                {"provider": "openrouter", "id": "openrouter/openrouter/auto-explicit"}
+            ],
+            "asideModelCatalog": {
+                "added": [
+                    "aside/aside/nested-tier"
+                ]
+            },
+            "defaultModel": {
+                "modelId": "openrouter/openrouter/auto-str",
+                "thinkingLevel": "high"
+            }
+        }),
+    );
+
+    let local = load_local_models(&fx.config);
+    let found_ids: Vec<&str> = local.models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(
+        found_ids,
+        [
+            "openrouter/openrouter/auto",
+            "openrouter/openrouter/auto-str",
+            "openrouter/openrouter/auto-obj",
+            "openrouter/openrouter/auto-explicit",
+            "aside/aside/nested-tier",
+        ]
+    );
+    assert_eq!(
+        local.default_model.as_ref().map(|d| d.id.as_str()),
+        Some("openrouter/openrouter/auto-str")
+    );
+
+    // Explicit provider + double-prefixed modelId in defaultModel also strips at most once.
+    fx.write(
+        "u/0/settings.json",
+        &json!({
+            "defaultModel": {
+                "provider": "openrouter",
+                "modelId": "openrouter/openrouter/auto",
+                "thinkingLevel": "high"
+            }
+        }),
+    );
+    let explicit_default = load_local_models(&fx.config);
+    assert_eq!(
+        explicit_default
+            .default_model
+            .as_ref()
+            .map(|d| d.id.as_str()),
+        Some("openrouter/openrouter/auto")
+    );
+}
+
+#[tokio::test]
+async fn mistyped_optional_fields_do_not_discard_settings_or_models_and_never_retain_secrets() {
+    let fx = Fixture::new();
+    fx.write(
+        "accounts.json",
+        &json!({
+            "currentAccountId": "not-a-number",
+            "accounts": [{"token": SECRET}]
+        }),
+    );
+    fx.write(
+        "u/0/models.json",
+        &json!({"providers": {
+            "scalar-provider": SECRET,
+            "gw-resilient": {
+                "name": 12345,
+                "apiKey": SECRET,
+                "models": [
+                    {"id": 42, "apiKey": SECRET},
+                    null,
+                    "not-an-object",
+                    {
+                        "id": "surviving-model",
+                        "name": "Surviving Model",
+                        "contextWindow": "200k",
+                        "supportsFastMode": "yes",
+                        "supportsUltrafastMode": [true],
+                        "thinkingLevelMap": ["bad", SECRET],
+                        "availableThinkingLevels": "high"
+                    }
+                ]
+            }
+        }}),
+    );
+    fx.write(
+        "u/0/settings.json",
+        &json!({
+            "defaultModel": {
+                "provider": "gw-resilient",
+                "modelId": "surviving-model",
+                "thinkingLevel": 123,
+                "speed": true
+            },
+            "customModels": {
+                "unexpected": "object-valued",
+                "apiKey": SECRET
+            },
+            "asideModelCatalog": {
+                "added": [
+                    {"id": 42, "apiKey": SECRET},
+                    {
+                        "id": "pro-resilient",
+                        "name": 999,
+                        "reasoning": "yes",
+                        "contextWindow": "200k",
+                        "supportsFastMode": "yes",
+                        "supportsUltrafastMode": 1,
+                        "thinkingLevelMap": "not-a-map",
+                        "availableThinkingLevels": [123, "high", {"secret": SECRET}]
+                    }
+                ],
+                "removed": ["normal", 42, null, {"secret": SECRET}]
+            }
+        }),
+    );
+
+    let local = load_local_models(&fx.config);
+    let by_id = |id: &str| {
+        local
+            .models
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap_or_else(|| panic!("missing {id}: {local:?}"))
+    };
+
+    let surviving = by_id("gw-resilient/surviving-model");
+    assert_eq!(surviving.source_label, "Gw-resilient");
+    assert_eq!(surviving.context_window_tokens, None);
+    assert_eq!(surviving.speeds, ["standard"]);
+    assert_eq!(surviving.efforts, ["low", "medium", "high", "ultrabrowse"]);
+
+    let pro = by_id("aside/pro-resilient");
+    assert_eq!(pro.name, "pro-resilient");
+    assert_eq!(pro.context_window_tokens, None);
+    assert_eq!(pro.speeds, ["standard"]);
+    assert_eq!(pro.efforts, ["high", "ultrabrowse"]);
+
+    assert_eq!(
+        local.default_model.as_ref().map(|d| d.id.as_str()),
+        Some("gw-resilient/surviving-model")
+    );
+    assert_eq!(local.removed, ["normal"]);
+
+    // Hidden built-in `aside/normal` must NOT be resurrected by mistyped settings fields.
+    let session = Client::start(&fx.config).new_session().await;
+    let model = option(&session, "model");
+    assert!(
+        !ids(&model).contains(&"aside/normal".to_owned()),
+        "hidden normal model was resurrected: {model}"
+    );
+    assert_eq!(model["currentValue"], "gw-resilient/surviving-model");
+
+    let debug_repr = format!("{local:?}");
+    let session_json = session.to_string();
+    assert!(!debug_repr.contains(SECRET), "secret leaked in Debug");
+    assert!(!session_json.contains(SECRET), "secret leaked in ACP");
+
+    // Mistyped `provider` field (e.g. number) must reject that item/default rather than
+    // misattributing `modelId`'s leading slash segment as a provider, while preserving siblings.
+    fx.write(
+        "u/0/settings.json",
+        &json!({
+            "defaultModel": {
+                "provider": 123,
+                "modelId": "anthropic/claude-opus-5-6"
+            },
+            "customModels": [
+                {"provider": 123, "id": "anthropic/claude-opus-5-6"},
+                {"id": "opencodex/good-sibling", "contextWindow": "200k"}
+            ],
+            "asideModelCatalog": {
+                "added": [
+                    {"provider": 123, "id": "bad-prov"},
+                    "good-added"
+                ],
+                "removed": ["normal"]
+            }
+        }),
+    );
+    let mistyped_provider = load_local_models(&fx.config);
+    assert_eq!(mistyped_provider.default_model, None);
+    assert!(
+        mistyped_provider
+            .models
+            .iter()
+            .all(|m| m.id != "anthropic/claude-opus-5-6" && m.id != "aside/bad-prov"),
+        "mistyped provider must not misattribute models: {mistyped_provider:?}"
+    );
+    assert!(
+        mistyped_provider
+            .models
+            .iter()
+            .any(|m| m.id == "opencodex/good-sibling")
+    );
+    assert!(
+        mistyped_provider
+            .models
+            .iter()
+            .any(|m| m.id == "aside/good-added")
+    );
+    assert_eq!(mistyped_provider.removed, ["normal"]);
+}
+
+#[tokio::test]
+async fn thinking_map_edge_cases_and_object_double_prefix_behave_consistently() {
+    let fx = Fixture::new();
+    fx.write(
+        "u/0/models.json",
+        &json!({"providers": {
+            "opencodex": {
+                "models": [
+                    {"id": "all-null-map", "thinkingLevelMap": {"low": null, "high": null}},
+                    {
+                        "id": "empty-map-fallback",
+                        "thinkingLevelMap": {},
+                        "availableThinkingLevels": ["medium", "max"]
+                    },
+                    {
+                        "id": "mistyped-available",
+                        "availableThinkingLevels": [123, null, {"k": "v"}]
+                    },
+                    {
+                        "id": "case-insensitive-map",
+                        "thinkingLevelMap": {" HIGH ": "provider-hi", "Low": "provider-lo"}
+                    }
+                ]
+            }
+        }}),
+    );
+    fx.write(
+        "u/0/settings.json",
+        &json!({
+            "asideModelCatalog": {
+                "added": [
+                    {"id": "aside/aside/nested-obj", "name": "Nested Obj"}
+                ]
+            }
+        }),
+    );
+
+    let local = load_local_models(&fx.config);
+    let efforts_for = |id: &str| {
+        local
+            .models
+            .iter()
+            .find(|m| m.id == id)
+            .unwrap_or_else(|| panic!("missing {id}: {local:?}"))
+            .efforts
+            .clone()
+    };
+    assert_eq!(efforts_for("opencodex/all-null-map"), ["off"]);
+    assert_eq!(
+        efforts_for("opencodex/empty-map-fallback"),
+        ["medium", "max", "ultrabrowse"]
+    );
+    assert_eq!(
+        efforts_for("opencodex/mistyped-available"),
+        ["low", "medium", "high", "ultrabrowse"]
+    );
+    assert_eq!(
+        efforts_for("opencodex/case-insensitive-map"),
+        ["low", "high", "ultrabrowse"]
+    );
+    assert!(
+        local
+            .models
+            .iter()
+            .any(|m| m.id == "aside/aside/nested-obj" && m.name == "Nested Obj")
     );
 }

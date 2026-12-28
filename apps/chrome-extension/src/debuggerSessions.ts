@@ -1,6 +1,7 @@
 // Domain re-arming, OOPIF child session attachment, isolated-world evaluation,
 // onDetach state transitions, and bounded screenshot capture helpers for DebuggerManager.
 
+import { capConsoleEvent } from "./consoleEventCaps.ts";
 import { ISOLATED_WORLD_NAME, type HumanYieldManager } from "./humanYield.ts";
 import type { ClockAdapter } from "./nativePort.ts";
 import { BridgeOperationError, PROTOCOL_VERSION, isRecord, type DetachReason } from "./protocol.ts";
@@ -515,6 +516,6 @@ export function handleDebuggerEventHelper(
     tabId,
     ...(source.sessionId !== undefined ? { sessionId: source.sessionId } : {}),
     method,
-    params: safeParams,
+    params: capConsoleEvent(method, safeParams),
   });
 }

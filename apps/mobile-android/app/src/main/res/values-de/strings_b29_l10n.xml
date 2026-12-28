@@ -1111,5 +1111,10 @@
         <item>Für dieses Projekt wurde kein unterstütztes Git-Remote gefunden.</item>
         <item>Dieser Computer hat das Gerät entfernt. Kopple es erneut.</item>
         <item>Es ist kein gekoppelter Computer verbunden.</item>
+        <item>Immer erlauben</item>
+        <item>Automatisch prüfen</item>
+        <item>Automatisch genehmigt</item>
+        <item>Automatisch abgelehnt</item>
+        <item>Zur Prüfung gesendet</item>
     </string-array>
 </resources>

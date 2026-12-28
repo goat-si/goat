@@ -31,7 +31,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -67,6 +66,7 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.core.media.HostMediaPayload
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.features.media.viewer.LightboxMath
 import si.goat.mobile.features.richcontent.code.SyntaxHighlighter
 import si.goat.mobile.features.richcontent.code.resolveHighlightLanguage
@@ -323,7 +323,7 @@ internal fun AttachmentSourceCodeBody(
             .horizontalScroll(horizontalScrollState)
     }
 
-    SelectionContainer(modifier = listModifier) {
+    GoatSelectionContainer(modifier = listModifier) {
         LazyColumn(
             modifier = if (wordWrap) Modifier.fillMaxSize() else Modifier.widthIn(min = 360.dp),
             contentPadding = PaddingValues(vertical = 10.dp, horizontal = 8.dp),
@@ -379,7 +379,7 @@ internal fun AttachmentDelimitedTableBody(
                 message = stringResource(R.string.files_table_truncated_notice),
             )
         }
-        SelectionContainer(
+        GoatSelectionContainer(
             modifier = Modifier
                 .fillMaxSize()
                 .horizontalScroll(horizontalScrollState),

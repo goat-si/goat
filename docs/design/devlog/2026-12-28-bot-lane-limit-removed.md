@@ -54,7 +54,45 @@ Remove the limit. No new number and no setting.
 
 ## Open
 
-- Released local work the bot has not started yet blocks a Hub export until the bot starts it, as any
-  start under way does.
+- Released local work the bot has not started yet blocks a Hub export, as any start under way does, until
+  the bot starts it or it is given up (see the note below).
 - As before this change, a notice already in the bot's input queue cannot be withdrawn, and a notice
   imported by an interrupted Hub transfer can be delivered before the transfer resumes.
+
+## 2026-12-28: work that never gets a worker leaves the ledger (#7631)
+
+Base: `goat2` at `3c6c14aea3`.
+
+**Problem.** Two kinds of local work stayed in the ledger as running for good: released work the bot never
+started, and a start whose process died before it made the worker. Nothing waits behind them any more, but
+the Tasks list showed them as working and a Hub export was refused (`unresolved local work admission`,
+`crates/goat2-host-bot/src/bot/auto_hub/archive/ledger.rs`). `release_unstarted` needs a worker thread, so it
+skipped both.
+
+**Decision.** `expire_unstarted` (`crates/goat2-host-ports/src/bot/watchdog.rs`) drops such an entry after the
+existing 20-minute stall window. There is no new setting and no limit.
+
+- The bot gets one `NEVER_STARTED` notice with the stored task and its joined notes. A later call for the
+  same title is an ordinary new start.
+- A start whose call still runs in this process is kept, however long it takes (the machine can sleep in the
+  middle of it). Otherwise its worker would run untracked.
+- Released work is kept until its notice is delivered, and then while the bot is in a run or has messages it
+  has not read. Otherwise a bot in a long turn could lose many released pieces at once, and asking for them
+  again would count toward the fan-out pause.
+- Work on another machine keeps its own silence bound.
+- The notice is an optional field on the stored stall alert. A new alert kind would make an earlier version
+  put the whole ledger file aside.
+
+- A notice about work the bot started again meanwhile is dropped at delivery.
+
+**Known behavior.** While a `NEVER_STARTED` notice waits for delivery, an older version refuses a Hub archive
+that carries it (it reads only its own exact encoding). The next copy after the delivery is accepted. Before
+this change the export itself was refused, for good.
+
+**Review.** Claude Opus, read-only, on `ed18025e15`: no P0 or P1. The unread notice, the late notice, the test
+gaps and this archive note come from it.
+
+**Proof.** On the base, the four tests that existed for the missing timeout fail
+(`crates/goat2-host-bot/src/bot/watchdog/unstarted_tests.rs` and
+`work_that_never_started_does_not_block_a_move_for_good` in `auto_hub/archive/tests.rs`). The slow start test
+passes there, because the base gives up nothing. Commands and results are in the PR body.

@@ -21,6 +21,7 @@ public struct SettingsProviderAccount: Identifiable, Equatable, Sendable {
     public let routeReason: String?
     public let routeEndpoint: String?
     public var status: String?
+    public let message: String?
     public let freshness: String?
     public let authSourceInstanceID: String?
     public var id: String { instanceID }
@@ -28,7 +29,7 @@ public struct SettingsProviderAccount: Identifiable, Equatable, Sendable {
                 authStatus: String, authType: String?, email: String?, canLogout: Bool?, canAuthenticate: Bool?,
                 documentationURL: String?, modelRoute: String?, routeState: String? = nil, routeHomeLabel: String? = nil,
                 routeReason: String? = nil, routeEndpoint: String? = nil,
-                status: String? = nil, freshness: String? = nil, authSourceInstanceID: String? = nil,
+                status: String? = nil, message: String? = nil, freshness: String? = nil, authSourceInstanceID: String? = nil,
                 accountName: String? = nil,
                 accentColor: String? = nil, hasHostAccent: Bool = false, configuredKeys: [String] = []) {
         self.instanceID = instanceID; self.driver = driver; self.displayName = displayName
@@ -38,7 +39,7 @@ public struct SettingsProviderAccount: Identifiable, Equatable, Sendable {
         self.documentationURL = documentationURL; self.modelRoute = modelRoute
         self.routeState = routeState; self.routeHomeLabel = routeHomeLabel
         self.routeReason = routeReason; self.routeEndpoint = routeEndpoint
-        self.status = status; self.freshness = freshness; self.authSourceInstanceID = authSourceInstanceID
+        self.status = status; self.message = message; self.freshness = freshness; self.authSourceInstanceID = authSourceInstanceID
         self.accentColor = accentColor; self.hasHostAccent = hasHostAccent; self.configuredKeys = configuredKeys
     }
     /// `#RRGGBB` of the account's dot (`ProviderAccentStore`); nil draws none.

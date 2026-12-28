@@ -221,6 +221,9 @@ struct ThreadRowView: View, Equatable {
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                            if row.lifecycle.autoReviewActive {
+                                ThreadAutoReviewBadgeView(active: true)
+                            }
                             if let pullRequest {
                                 pullRequestBadge(pullRequest)
                             }
@@ -506,12 +509,14 @@ struct ThreadRowView: View, Equatable {
     }
 
     private var accessibilityLabel: String {
-        ThreadRowTrailing.accessibilityLabel(
+        let base = ThreadRowTrailing.accessibilityLabel(
             row,
             timeLabel: ThreadRelativeTime.label(since: thread.updatedAt, now: Date(), locale: effectiveLocale),
             snoozeWakeLabel: resolvedSnoozeWakeLabel,
             locale: effectiveLocale
         )
+        guard row.lifecycle.autoReviewActive else { return base }
+        return "\(base), \(GoatL10n.sourceText("Auto review", locale: effectiveLocale))"
     }
 
     private var accessibilityHint: String {

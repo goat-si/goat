@@ -2,6 +2,7 @@ package si.goat.mobile.features.threads.detail
 
 import kotlinx.coroutines.flow.drop
 import androidx.compose.runtime.snapshotFlow
+import si.goat.mobile.designsystem.components.rememberBoundedClipboard
 import si.goat.mobile.features.liveview.overlay.Wave11FBoardSheetHost
 import si.goat.mobile.features.liveview.overlay.Wave11FFeedOverlays
 import si.goat.mobile.features.liveview.overlay.Wave11FPreviewDockStrip
@@ -29,9 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -175,7 +174,7 @@ fun ThreadDetailScreen(
             }
         }
     }
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberBoundedClipboard()
     val navigator = si.goat.mobile.navigation.LocalGoatNavigator.current
     val resolvedOnOpenThread = remember(onOpenThread, navigator, environmentId, coreClient) {
         onOpenThread ?: threadLinkOpener(navigator, environmentId) { coreClient.workspace.value }
@@ -226,7 +225,7 @@ fun ThreadDetailScreen(
             onToggleRunFold = feedController::toggleRunFold,
             onToggleWorkGroup = feedController::toggleWorkGroup,
             onToggleWorkRow = feedController::toggleWorkRow,
-            onCopy = { text -> clipboard.setText(AnnotatedString(text)) },
+            onCopy = { text -> clipboard.copy(text) },
             onRetryLoad = viewModel::retryLoad,
             onRetryPending = viewModel::retryOutbox,
             onCancelPending = viewModel::cancelOutbox,

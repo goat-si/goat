@@ -40,6 +40,7 @@ import si.goat.mobile.designsystem.components.GoatPillButton
 import si.goat.mobile.designsystem.components.GoatPrimaryButton
 import si.goat.mobile.designsystem.components.GoatSwitchRow
 import si.goat.mobile.designsystem.components.rememberGoatFormSheet
+import si.goat.mobile.designsystem.components.requestFocusWhenShown
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatType
@@ -144,7 +145,7 @@ private fun BranchDraftField(draft: TextFieldValue, enabled: Boolean, onDraft: (
     val shape = RoundedCornerShape(FieldRadius)
     val focus = remember { FocusRequester() }
     val label = stringResource(R.string.b23_branch_placeholder)
-    LaunchedEffect(focus) { focus.requestFocus() }
+    LaunchedEffect(focus) { focus.requestFocusWhenShown() }
     val parts = remember(draft.text) { ThreadMentionDraft.of(draft.text) }
     if (parts.hasChips) ThreadMentionChipRow(parts, enabled = enabled, onChange = { onDraft(TextFieldValue(it, TextRange(parts.body.length))) })
     BasicTextField(

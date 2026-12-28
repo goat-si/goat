@@ -196,6 +196,7 @@ import ns_workLabels from "./fr/workLabels.json";
 import ns_workerSteps from "./fr/workerSteps.json";
 import ns_workflow from "./fr/workflow.json";
 import ns_workspace from "./fr/workspace.json";
+import ns_workspaceTransfer from "./fr/workspaceTransfer.json";
 import ns_worktree from "./fr/worktree.json";
 
 const catalog = {
@@ -395,6 +396,7 @@ const catalog = {
   ...ns_workerSteps,
   ...ns_workflow,
   ...ns_workspace,
+  ...ns_workspaceTransfer,
   ...ns_worktree,
 };
 

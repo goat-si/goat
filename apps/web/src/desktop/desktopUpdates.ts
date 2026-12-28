@@ -137,7 +137,10 @@ export function describeDesktopUpdateStatus(
 ): DesktopUpdateStatusSummary {
   const summary = describeStatus(state, locale, restartingPending);
   const failureNotice = describeLastInstallFailure(state, locale);
-  return failureNotice === null ? summary : { ...summary, failureNotice, canOpenLog: true };
+  if (failureNotice === null) return summary;
+  // After a failed install the person can always install that version by hand, whatever the updater does now.
+  const failedVersion = state?.lastInstallFailure?.version ?? state?.notAppliedVersion;
+  return { ...manualDownload(failedVersion), ...summary, failureNotice, canOpenLog: true };
 }
 
 function describeStatus(

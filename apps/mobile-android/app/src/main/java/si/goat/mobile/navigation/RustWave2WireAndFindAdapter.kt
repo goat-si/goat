@@ -70,7 +70,7 @@ object RustWave2WireAndFindAdapter {
         if (t.startsWith("::$")) {
             val colon = t.indexOf(':', 3)
             val envLen = if (colon > 3) t.substring(3, colon).toIntOrNull() else null
-            if (envLen != null && envLen > 0 && colon + 1 + envLen < t.length) {
+            if (envLen != null && envLen > 0 && envLen < t.length - colon - 1) {
                 val env = t.substring(colon + 1, colon + 1 + envLen)
                 val tid = t.substring(colon + 1 + envLen)
                 if (env.isNotBlank() && tid.isNotBlank()) return ParsedHostScopedId(true, env, tid, formatCanonical(env, tid))

@@ -12,18 +12,54 @@
 //!    JSON-RPC to the same authenticated endpoint. The credential travels in the server's
 //!    environment, never on its command line (v1 `cli/acpMcpBridge.ts:8`).
 //!
-//! An agent never starts without GOAT tools: when GOAT has an endpoint and the bridge cannot be
-//! found, session setup fails.
+//! An agent that consumes per-session stdio MCP servers never starts without GOAT tools: when GOAT
+//! has an endpoint and the bridge cannot be found, session setup fails. Flavors that do not
+//! consume per-session stdio `mcpServers` (such as `EngineDriver::Aside`) do not require or inject
+//! `goat2-acp-mcp-bridge` unless they opt into HTTP or MCP-over-ACP transport.
 
 use std::path::{Path, PathBuf};
 
 use agent_client_protocol::v1::schema::{
     EnvVariable, HttpHeader, McpServer, McpServerAcp, McpServerHttp, McpServerSse, McpServerStdio,
 };
+use goat2_contracts::EngineDriver;
 use goat2_engine_api::{EngineError, ExternalMcpTransport, ResolvedExternalMcpServer, SessionSpec};
 
 use crate::flavor::AcpFlavor;
 use crate::wire::InitializeInfo;
+
+/// How GOAT's built-in `"goat"` MCP server is delivered to an ACP agent during session setup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltinMcpTransport {
+    /// Direct HTTP MCP (`mcpCapabilities.http` and `AcpFlavor::prefers_http_mcp`).
+    Http,
+    /// Tunneled over ACP (`mcpCapabilities.acp`).
+    Acp,
+    /// Relayed through `goat2-acp-mcp-bridge` over stdio.
+    StdioBridge,
+    /// Per-session ACP `mcpServers` injection is not used (for example `EngineDriver::Aside`
+    /// without opt-in HTTP or MCP-over-ACP transport).
+    None,
+}
+
+/// Whether this ACP flavor consumes per-session stdio MCP servers (GOAT's `goat2-acp-mcp-bridge`,
+/// external stdio servers, and stdio gateway relays) in `session/new`.
+pub fn supports_stdio_mcp_injection(flavor: &dyn AcpFlavor) -> bool {
+    flavor.engine_driver() != EngineDriver::Aside
+}
+
+/// Selects the ACP `mcpServers` transport for GOAT's built-in `"goat"` server.
+pub fn builtin_mcp_transport(init: &InitializeInfo, flavor: &dyn AcpFlavor) -> BuiltinMcpTransport {
+    if init.mcp_http && flavor.prefers_http_mcp() {
+        BuiltinMcpTransport::Http
+    } else if init.mcp_acp {
+        BuiltinMcpTransport::Acp
+    } else if supports_stdio_mcp_injection(flavor) {
+        BuiltinMcpTransport::StdioBridge
+    } else {
+        BuiltinMcpTransport::None
+    }
+}
 
 /// v1 `AcpMcpStdioBridge.ts:571-572`: the bridge reads the endpoint and credential from these.
 pub const BRIDGE_ENDPOINT_ENV: &str = "GOAT_ACP_MCP_ENDPOINT";
@@ -256,6 +292,7 @@ pub fn mcp_servers_for(
     bridge: Option<&McpBridgeCommand>,
 ) -> Result<Vec<McpServer>, EngineError> {
     let private = flavor.is_private_inference_for(spec);
+    let stdio_supported = supports_stdio_mcp_injection(flavor);
     let (gateway, direct): (Vec<_>, Vec<_>) = spec
         .external_mcp_servers
         .iter()
@@ -265,38 +302,46 @@ pub fn mcp_servers_for(
     let mut servers = Vec::new();
     if !spec.mcp.url.is_empty() {
         let builtin_meta = flavor.builtin_mcp_meta();
-        let builtin = if init.mcp_http && flavor.prefers_http_mcp() {
-            McpServer::Http(
-                McpServerHttp::new(SERVER_NAME, spec.mcp.url.clone())
-                    .headers(vec![HttpHeader::new("Authorization", authorization(spec))])
-                    .meta(builtin_meta),
-            )
-        } else if init.mcp_acp {
-            McpServer::Acp(McpServerAcp::new(SERVER_NAME, SERVER_NAME).meta(builtin_meta))
-        } else {
-            let Some(bridge) = bridge else {
-                return Err(EngineError::StartFailed(format!(
-                    "GOAT's MCP bridge ({BRIDGE_BINARY}) was not found next to the GOAT executable or at ${BRIDGE_PATH_ENV}; {} would start without GOAT tools",
-                    flavor.driver()
-                )));
-            };
-            McpServer::Stdio(
-                McpServerStdio::new(SERVER_NAME, bridge.program.clone())
-                    .args(bridge.args.clone())
-                    .env(vec![
-                        EnvVariable::new(BRIDGE_ENDPOINT_ENV, spec.mcp.url.clone()),
-                        EnvVariable::new(BRIDGE_AUTHORIZATION_ENV, authorization(spec)),
-                    ])
-                    .meta(builtin_meta),
-            )
-        };
-        servers.push(builtin);
+        match builtin_mcp_transport(init, flavor) {
+            BuiltinMcpTransport::Http => {
+                servers.push(McpServer::Http(
+                    McpServerHttp::new(SERVER_NAME, spec.mcp.url.clone())
+                        .headers(vec![HttpHeader::new("Authorization", authorization(spec))])
+                        .meta(builtin_meta),
+                ));
+            }
+            BuiltinMcpTransport::Acp => {
+                servers.push(McpServer::Acp(
+                    McpServerAcp::new(SERVER_NAME, SERVER_NAME).meta(builtin_meta),
+                ));
+            }
+            BuiltinMcpTransport::StdioBridge => {
+                let Some(bridge) = bridge else {
+                    return Err(EngineError::StartFailed(format!(
+                        "GOAT's MCP bridge ({BRIDGE_BINARY}) was not found next to the GOAT executable or at ${BRIDGE_PATH_ENV}; {} would start without GOAT tools",
+                        flavor.driver()
+                    )));
+                };
+                servers.push(McpServer::Stdio(
+                    McpServerStdio::new(SERVER_NAME, bridge.program.clone())
+                        .args(bridge.args.clone())
+                        .env(vec![
+                            EnvVariable::new(BRIDGE_ENDPOINT_ENV, spec.mcp.url.clone()),
+                            EnvVariable::new(BRIDGE_AUTHORIZATION_ENV, authorization(spec)),
+                        ])
+                        .meta(builtin_meta),
+                ));
+            }
+            BuiltinMcpTransport::None => {}
+        }
     }
-    servers.extend(external_stdio_servers(&direct));
+    if stdio_supported {
+        servers.extend(external_stdio_servers(&direct));
+    }
     servers.extend(external_http_servers(&direct, init));
     // Private Inference / Bedrock: no external egress, so OAuth gateway servers stay out (as HTTP
     // servers always did for these agents) instead of refusing the session.
-    if !private {
+    if !private && stdio_supported {
         servers.extend(gateway_bridge_servers(&gateway, bridge));
     }
     Ok(servers)
@@ -721,6 +766,124 @@ mod tests {
                 Some(&bridge),
             )
             .is_err()
+        );
+    }
+
+    struct AsideTestFlavor {
+        prefer_http: bool,
+    }
+
+    impl AcpFlavor for AsideTestFlavor {
+        fn driver(&self) -> &'static str {
+            "aside"
+        }
+
+        fn engine_driver(&self) -> EngineDriver {
+            EngineDriver::Aside
+        }
+
+        fn launch(&self, _spec: &SessionSpec) -> Result<crate::flavor::LaunchCommand, EngineError> {
+            Err(EngineError::Unsupported("dummy".into()))
+        }
+
+        fn prefers_http_mcp(&self) -> bool {
+            self.prefer_http
+        }
+    }
+
+    #[test]
+    fn aside_does_not_require_or_inject_stdio_mcp_bridge_and_keeps_opt_in_http() {
+        let external = vec![
+            ResolvedExternalMcpServer {
+                name: "fs".into(),
+                provider_name: "fs_goat".into(),
+                transport: ExternalMcpTransport::Stdio {
+                    command: "npx".into(),
+                    args: vec!["-y".into(), "@mcp/fs".into()],
+                    env: [("API_KEY".to_owned(), "sk-aside-unused".to_owned())].into(),
+                },
+            },
+            gateway_entry(),
+        ];
+        let spec = test_spec(external);
+        let bridge =
+            McpBridgeCommand::new("/usr/local/bin/goat2-acp-mcp-bridge", Vec::<String>::new());
+
+        // Without goat2-acp-mcp-bridge: Aside starts cleanly with empty mcpServers.
+        let no_bridge = mcp_servers_for(
+            &InitializeInfo::default(),
+            &spec,
+            &AsideTestFlavor { prefer_http: false },
+            None,
+        )
+        .expect("Aside must not fail when goat2-acp-mcp-bridge is absent");
+        assert!(no_bridge.is_empty(), "got {no_bridge:?}");
+
+        // Even when goat2-acp-mcp-bridge exists, Aside receives no ignored stdio bridge or
+        // external stdio / gateway bridge entries.
+        let with_bridge = mcp_servers_for(
+            &InitializeInfo::default(),
+            &spec,
+            &AsideTestFlavor { prefer_http: false },
+            Some(&bridge),
+        )
+        .expect("Aside with bridge present must succeed");
+        assert!(with_bridge.is_empty(), "got {with_bridge:?}");
+
+        // Opt-in HTTP MCP (when advertised + preferred) still works without goat2-acp-mcp-bridge.
+        let init_http = InitializeInfo {
+            mcp_http: true,
+            ..InitializeInfo::default()
+        };
+        assert_eq!(
+            builtin_mcp_transport(&init_http, &AsideTestFlavor { prefer_http: false }),
+            BuiltinMcpTransport::None
+        );
+        let http_not_preferred = mcp_servers_for(
+            &init_http,
+            &test_spec(Vec::new()),
+            &AsideTestFlavor { prefer_http: false },
+            None,
+        )
+        .expect("Aside advertising HTTP without prefers_http_mcp must not require stdio bridge");
+        assert!(http_not_preferred.is_empty(), "got {http_not_preferred:?}");
+
+        let http_servers = mcp_servers_for(
+            &init_http,
+            &spec,
+            &AsideTestFlavor { prefer_http: true },
+            None,
+        )
+        .expect("Aside opt-in HTTP MCP must work without stdio bridge");
+        assert_eq!(http_servers.len(), 1);
+        assert!(matches!(&http_servers[0], McpServer::Http(s) if s.name == SERVER_NAME));
+
+        // MCP-over-ACP still works if advertised without goat2-acp-mcp-bridge.
+        let init_acp = InitializeInfo {
+            mcp_acp: true,
+            ..InitializeInfo::default()
+        };
+        let acp_servers = mcp_servers_for(
+            &init_acp,
+            &spec,
+            &AsideTestFlavor { prefer_http: false },
+            None,
+        )
+        .expect("Aside MCP-over-ACP must work without stdio bridge");
+        assert_eq!(acp_servers.len(), 1);
+        assert!(matches!(&acp_servers[0], McpServer::Acp(s) if s.name == SERVER_NAME));
+
+        // Non-Aside ACP drivers must still fail closed when goat2-acp-mcp-bridge is missing.
+        let err = mcp_servers_for(
+            &InitializeInfo::default(),
+            &test_spec(Vec::new()),
+            &DummyFlavor { prefer_http: false },
+            None,
+        )
+        .expect_err("non-Aside ACP driver without bridge must still fail closed");
+        assert!(
+            matches!(err, EngineError::StartFailed(ref msg) if msg.contains(BRIDGE_BINARY)),
+            "expected StartFailed mentioning bridge, got {err:?}"
         );
     }
 }

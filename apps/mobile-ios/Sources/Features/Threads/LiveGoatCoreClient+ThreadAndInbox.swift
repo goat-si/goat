@@ -47,9 +47,10 @@ extension LiveGoatCoreClient {
             }
             return ThreadMergeBackTarget(targetThreadID: parentID, runID: nil)
         }()
+        let scopedThreadID = HostScopedThreadID.format(environmentID: logicalEnvID, threadID: rawThreadID)
         let menus = threadChromeMenus(route: route, projectID: resolvedProjectID)
         return ThreadChromeSnapshot(
-            threadID: HostScopedThreadID.format(environmentID: logicalEnvID, threadID: rawThreadID),
+            threadID: scopedThreadID,
             projectId: resolvedProjectID,
             isDraft: false,
             hasThread: true,
@@ -65,7 +66,8 @@ extension LiveGoatCoreClient {
             isRemoteMachineThread: isRemote,
             sideChat: sideChatRole,
             canReadComputerUseHistory: true,
-            parentThread: threadParentLink(of: summary, on: logicalEnvID)
+            parentThread: threadParentLink(of: summary, on: logicalEnvID),
+            autoReviewActive: frames.threadList.isAutoReviewActive(scopedID: scopedThreadID)
         )
     }
 

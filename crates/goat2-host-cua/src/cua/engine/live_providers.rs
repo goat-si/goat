@@ -618,6 +618,7 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 "aborted_by_user" | "input_cancelled" | "emergency_stopped"
                 | "stopped_by_person" => {
                     engine.live_control_state.revoke_all();
+                    engine.self_ui_leases.revoke_all();
                     Err(LiveViewControlError::new(
                         "stopped",
                         "Computer use was stopped.",
@@ -625,6 +626,7 @@ impl crate::cua::live_control::DesktopLiveControlProvider for EngineDesktopLiveC
                 }
                 "screen_locked" => {
                     engine.live_control_state.revoke_all();
+                    engine.self_ui_leases.revoke_all();
                     Err(LiveViewControlError::new(
                         "paused",
                         "The computer screen is locked.",

@@ -1,8 +1,6 @@
 package si.goat.mobile.features.bots.chat
 
 import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import androidx.annotation.StringRes
@@ -14,7 +12,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -50,7 +47,9 @@ import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.GoatMenu
 import si.goat.mobile.designsystem.components.GoatMenuAction
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.components.MessageMoreButton
+import si.goat.mobile.designsystem.components.copyText
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.richcontent.marks.InlineMarkScanner
@@ -135,11 +134,8 @@ object GoatBotMessageActionsResolver {
     }
 }
 
-internal fun copyBotMessageToClipboard(context: Context, text: String): Boolean = runCatching {
-    val manager = context.getSystemService(ClipboardManager::class.java) ?: return false
-    manager.setPrimaryClip(ClipData.newPlainText("Message", InlineMarkScanner.strip(text)))
-    true
-}.getOrDefault(false)
+internal fun copyBotMessageToClipboard(context: Context, text: String): Boolean =
+    context.copyText("Message", InlineMarkScanner.strip(text), notify = false)
 
 internal fun shareBotMessage(context: Context, text: String): Boolean = runCatching {
     val send = Intent(Intent.ACTION_SEND).apply {
@@ -241,7 +237,7 @@ internal fun GoatBotSelectTextSheet(
                 }
             }
             HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
-            SelectionContainer(
+            GoatSelectionContainer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())

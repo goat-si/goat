@@ -3,6 +3,7 @@
 //! pre-checks, bounded parallel step execution, privilege-ceiling & Pool brain-fence enforcement,
 //! recursion protection, and nonce-delimited redacted inter-step output passing.
 
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
@@ -965,7 +966,7 @@ async fn execute_single_step(
         };
     }
 
-    if let Err(refusal) = host.admit_into_thread(&tid, quoted) {
+    if let Err(refusal) = host.admit_from_senders(&tid, quoted) {
         return TeamStepResult {
             step_id: step.id.clone(),
             bot_id: Some(bot.bot_id.as_str().to_owned()),

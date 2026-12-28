@@ -203,7 +203,7 @@ fun buildTimelineRows(
         filtered.commits.forEach { commit ->
             add(TimelineRowItem.Commit("commit:${commit.oid}", commit.committedDate, commit))
         }
-    }.sortedWith(
+    }.distinctBy { it.key }.sortedWith(
         if (filter.newestFirst) {
             compareByDescending { PullRequestTime.epochMillis(it.timestamp) }
         } else {

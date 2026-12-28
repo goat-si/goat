@@ -36,6 +36,7 @@ mod roots;
 pub(crate) mod safe_fs;
 mod scan;
 pub mod skill_approval;
+mod skill_tree;
 mod turn;
 pub(crate) mod workspace;
 

@@ -3,9 +3,15 @@
 // acpRegistry}.ts at goat 916b5ccc1b2); this file only narrows the unions for the provider code.
 export type {
   AcpRegistryPrepareResult, AcpRegistrySearchAgent, AcpRegistrySearchResult, ProviderAuthState, ProviderCodeMode, ProviderInstallState,
-  ProviderModelSource, ProviderProbeResult, ServerProviderEntry, ServerProviderModel,
+  ProviderModelSource, ProviderProbeResult, ServerProviderModel,
 } from "@goat2/contracts-rs";
-import type { ClientFrame, CommandValue } from "@goat2/contracts-rs";
+import type { ClientFrame, CommandValue, ServerProviderEntry as HostProviderEntry } from "@goat2/contracts-rs";
+
+/** An entry of the host's list, or a cloud account that the picker lists in the same way (cloud-agents/cloudPicker.ts). */
+export type ServerProviderEntry = HostProviderEntry & {
+  /** The provider's name, on a cloud account only. How such an account signs in is not known here, so it carries no sign-in badge. */
+  readonly cloudName?: string;
+};
 
 type ProviderCommandType =
   | "refresh_providers" | "provider_install_start" | "provider_install_cancel" | "provider_auth_start" | "provider_auth_cancel"

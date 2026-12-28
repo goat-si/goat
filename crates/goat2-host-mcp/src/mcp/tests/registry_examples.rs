@@ -449,6 +449,10 @@ fn registry_examples_decode() {
                 "channel.list" => {
                     serde_json::from_value::<control_extended::ChannelListArgs>(a).map(|_| ())
                 }
+                path if goat2_host_ports::mcp::control_plane::handles(path) => {
+                    assert_eq!(goat2_host_ports::mcp::control_plane::problem(path, &a), None);
+                    Ok(())
+                }
                 "channel.status" => {
                     serde_json::from_value::<control_extended::ChannelStatusArgs>(a).map(|_| ())
                 }

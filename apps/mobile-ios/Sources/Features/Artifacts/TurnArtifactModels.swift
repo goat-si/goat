@@ -309,13 +309,10 @@ public enum GoatTurnArtifactProjector {
         return s
     }
 
+    /// Up to 2^53 - 1 as in `ThreadTurnArtifactProjection`, so the next version still fits.
     private static func positiveInt(_ value: Any?) -> Int? {
-        if let i = value as? Int, i > 0 { return i }
-        if let n = value as? NSNumber {
-            let d = n.doubleValue
-            if d > 0, d.rounded() == d, d <= Double(Int.max) { return Int(d) }
-        }
-        return nil
+        guard let d = (value as? NSNumber)?.doubleValue, d > 0, d.rounded() == d, d <= 9_007_199_254_740_991 else { return nil }
+        return Int(d)
     }
 
     private static func parseJSONObject(_ json: String?) -> [String: Any]? {

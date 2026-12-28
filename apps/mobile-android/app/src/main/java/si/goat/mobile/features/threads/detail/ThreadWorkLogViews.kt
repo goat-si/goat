@@ -1,7 +1,5 @@
 package si.goat.mobile.features.threads.detail
 
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 import androidx.compose.animation.core.LinearEasing
@@ -60,6 +58,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
+import si.goat.mobile.designsystem.components.rememberBoundedClipboard
 import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.features.threads.ThreadFeedLineCounts
 import si.goat.mobile.designsystem.components.rememberSystemReduceMotionEnabled
@@ -350,10 +349,10 @@ internal fun ThreadWorkRowDetails(callText: String?, detail: String?, answer: St
         if (!answer.isNullOrBlank()) {
             Text(answer, style = ThreadWorkLogMetrics.LabelStyle, color = colors.foreground)
         }
-        val clipboard = LocalClipboardManager.current
+        val clipboard = rememberBoundedClipboard()
         if (isProse && !detail.isNullOrBlank()) {
             MarkdownMessageBody(
-                detail, onCopyCode = { clipboard.setText(AnnotatedString(it)) }, onOpenThreadLink = rememberThreadLinkOpener(), inCardContainer = true, mutedProse = true,
+                detail, onCopyCode = { clipboard.copy(it) }, onOpenThreadLink = rememberThreadLinkOpener(), inCardContainer = true, mutedProse = true,
             )
         }
         listOfNotNull(callText, detail.takeUnless { isProse }).filter { it.isNotBlank() }.forEach { block ->

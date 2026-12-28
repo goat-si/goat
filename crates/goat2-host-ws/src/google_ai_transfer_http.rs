@@ -145,6 +145,7 @@ pub(crate) fn login_failure(
     });
     if let TransferRefusal::Blocked {
         reason: Some(reason),
+        ..
     } = refusal
     {
         body["reason"] = json!(reason);
@@ -296,12 +297,13 @@ mod tests {
     async fn a_refused_connection_names_the_policy_code_on_sign_in_and_install() {
         let blocked = TransferRefusal::Blocked {
             reason: Some("why".into()),
+            about: Default::default(),
         };
         for (refusal, status) in [
             (blocked, 403),
             (
                 TransferRefusal::ConsentRequired {
-                    connectors: Default::default(),
+                    about: Default::default(),
                 },
                 403,
             ),
