@@ -137,9 +137,7 @@ pub fn validate_folder_grant_id(raw: &str) -> Result<String, AsideError> {
             .chars()
             .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '\\' | '?' | '#'))
     {
-        return Err(AsideError::invalid_selection(
-            "Invalid folder grant id.",
-        ));
+        return Err(AsideError::invalid_selection("Invalid folder grant id."));
     }
     Ok(trimmed.to_owned())
 }
@@ -215,8 +213,9 @@ impl RemoteControlClient {
     }
 
     fn build_api_url(&self, segments: &[&str]) -> Result<Url, AsideError> {
-        let mut parsed = Url::parse(&self.api_url)
-            .map_err(|e| AsideError::internal(self.scrub_token(&format!("invalid ASIDE_API_URL: {e}"))))?;
+        let mut parsed = Url::parse(&self.api_url).map_err(|e| {
+            AsideError::internal(self.scrub_token(&format!("invalid ASIDE_API_URL: {e}")))
+        })?;
         {
             let mut path = parsed
                 .path_segments_mut()
@@ -231,7 +230,9 @@ impl RemoteControlClient {
 
     /// Fetch official Aside plan and weekly credit remaining percent.
     pub async fn fetch_usage(&self) -> Option<AsideUsageSummary> {
-        let url = self.build_api_url(&["billing", "v2", "subscription"]).ok()?;
+        let url = self
+            .build_api_url(&["billing", "v2", "subscription"])
+            .ok()?;
         let resp = self
             .http
             .get(url)
@@ -659,8 +660,9 @@ impl RemoteControlClient {
     ) -> Result<String, AsideError> {
         let host_id = validate_path_segment("host_id", host_id)?;
         let session_id = validate_path_segment("session_id", session_id)?;
-        let mut parsed =
-            self.build_api_url(&["remote", "hosts", host_id, "bayside", "sessions", session_id])?;
+        let mut parsed = self.build_api_url(&[
+            "remote", "hosts", host_id, "bayside", "sessions", session_id,
+        ])?;
         let ws_scheme = match parsed.scheme() {
             "https" => "wss",
             "http" => "ws",
@@ -771,10 +773,7 @@ fn parse_folder_grants(raw: &Value) -> Result<(Vec<FolderGrant>, usize), AsideEr
                 .or_else(|| obj.get("mode")),
             64,
         );
-        let granted_at = clean_opt_str(
-            obj.get("grantedAt").or_else(|| obj.get("createdAt")),
-            64,
-        );
+        let granted_at = clean_opt_str(obj.get("grantedAt").or_else(|| obj.get("createdAt")), 64);
         out.push(FolderGrant {
             path,
             grant_id,

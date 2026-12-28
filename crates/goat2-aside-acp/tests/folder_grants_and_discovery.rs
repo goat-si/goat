@@ -175,7 +175,10 @@ async fn folder_grants_list_and_revoke_over_allowlisted_trpc_and_reject_traversa
         .await
         .expect("list grants");
     assert_eq!(grants.len(), 2);
-    assert_eq!(omitted, 1, "unparseable entry must be counted, not silently dropped");
+    assert_eq!(
+        omitted, 1,
+        "unparseable entry must be counted, not silently dropped"
+    );
     assert_eq!(grants[0].path, "/Users/dev/work/goat");
     assert_eq!(grants[0].grant_id.as_deref(), Some("grant-1"));
     assert_eq!(grants[0].scope.as_deref(), Some("read-write"));
@@ -286,7 +289,10 @@ async fn remote_errors_never_leak_opaque_api_token() {
     let report = collect_diagnostics(&cfg).await;
     let rendered = report.grants_error.expect("grants error");
     assert!(!rendered.contains("xyz_443322"), "token leaked: {rendered}");
-    assert!(rendered.contains("[REDACTED]"), "expected redaction: {rendered}");
+    assert!(
+        rendered.contains("[REDACTED]"),
+        "expected redaction: {rendered}"
+    );
     server.abort();
 }
 

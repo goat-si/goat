@@ -6,7 +6,9 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use super::{is_secret_config_storage_key, saved, secret_config_storage_key, settings, valid_instance_id};
+use super::{
+    is_secret_config_storage_key, saved, secret_config_storage_key, settings, valid_instance_id,
+};
 
 /// Errors when resolving an Aside provider instance from disk.
 #[derive(Debug, Clone, PartialEq, Eq)]

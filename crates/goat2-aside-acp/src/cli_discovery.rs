@@ -63,16 +63,22 @@ pub(crate) fn validate_cli_selector<'a>(label: &str, raw: &'a str) -> Result<&'a
 }
 
 fn contains_email(s: &str) -> bool {
-    s.split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '(' | ')' | '[' | ']' | ',' | ';' | '"' | '\''))
-        .any(|token| {
-            let Some((local, domain)) = token.split_once('@') else {
-                return false;
-            };
-            !local.is_empty()
-                && domain.contains('.')
-                && !domain.starts_with('.')
-                && !domain.ends_with('.')
-        })
+    s.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '<' | '>' | '(' | ')' | '[' | ']' | ',' | ';' | '"' | '\''
+            )
+    })
+    .any(|token| {
+        let Some((local, domain)) = token.split_once('@') else {
+            return false;
+        };
+        !local.is_empty()
+            && domain.contains('.')
+            && !domain.starts_with('.')
+            && !domain.ends_with('.')
+    })
 }
 
 fn looks_like_filesystem_path(s: &str) -> bool {
@@ -148,10 +154,8 @@ pub(crate) fn parse_accounts_json(raw: &Value) -> Vec<DiscoveredAccount> {
             .get("active")
             .and_then(Value::as_bool)
             .unwrap_or(id_matches);
-        let subscription_plan = clean_label(
-            obj.get("subscriptionPlan").or_else(|| obj.get("plan")),
-            64,
-        );
+        let subscription_plan =
+            clean_label(obj.get("subscriptionPlan").or_else(|| obj.get("plan")), 64);
         let has_session = obj
             .get("hasSession")
             .and_then(Value::as_bool)

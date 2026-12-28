@@ -262,11 +262,17 @@ async fn diagnostics_and_revoke_flow_strips_secrets_and_validates_traversal() {
     let body_text = body.to_string();
     assert!(!body_text.contains(token), "token leaked: {body_text}");
     assert!(!body_text.contains("secret@example.com"), "email leaked");
-    assert!(!body_text.contains("/Users/secret/path"), "profilePath leaked");
+    assert!(
+        !body_text.contains("/Users/secret/path"),
+        "profilePath leaked"
+    );
     assert_eq!(body["diagnostics"]["config"]["hasApiToken"], true);
     assert_eq!(body["diagnostics"]["config"]["account"], "u0");
     assert_eq!(body["diagnostics"]["grantsAvailable"], true);
-    assert_eq!(body["diagnostics"]["folderGrants"][0]["path"], "/Users/dev/project");
+    assert_eq!(
+        body["diagnostics"]["folderGrants"][0]["path"],
+        "/Users/dev/project"
+    );
     assert_eq!(body["diagnostics"]["accounts"][0]["selector"], "u0");
 
     // Traversal must be rejected with 400.
@@ -275,7 +281,9 @@ async fn diagnostics_and_revoke_flow_strips_secrets_and_validates_traversal() {
         .uri("/api/providers/aside/folder-grants/revoke")
         .header("authorization", "Bearer ui-tok")
         .header("content-type", "application/json")
-        .body(Body::from(r#"{"instanceId":"aside","path":"/Users/dev/../etc/passwd"}"#))
+        .body(Body::from(
+            r#"{"instanceId":"aside","path":"/Users/dev/../etc/passwd"}"#,
+        ))
         .expect("req");
     let (status, _, _) = call_app(&mut app, bad_revoke).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -286,7 +294,9 @@ async fn diagnostics_and_revoke_flow_strips_secrets_and_validates_traversal() {
         .uri("/api/providers/aside/folder-grants/revoke")
         .header("authorization", "Bearer ui-tok")
         .header("content-type", "application/json")
-        .body(Body::from(r#"{"instanceId":"aside","path":"/Users/dev/project","grantId":"g1"}"#))
+        .body(Body::from(
+            r#"{"instanceId":"aside","path":"/Users/dev/project","grantId":"g1"}"#,
+        ))
         .expect("req");
     let (status, _, body) = call_app(&mut app, ok_revoke).await;
     assert_eq!(status, StatusCode::OK);

@@ -258,7 +258,10 @@ pub async fn delete_session(cfg: &AsideAcpConfig, session_id: &str) -> Result<()
     run_short_command(cfg, &args, 10).await.map(|_| ())
 }
 
-fn push_checked_account_flag(cfg: &AsideAcpConfig, args: &mut Vec<String>) -> Result<(), AsideError> {
+fn push_checked_account_flag(
+    cfg: &AsideAcpConfig,
+    args: &mut Vec<String>,
+) -> Result<(), AsideError> {
     if let Some(account) = cfg.account_selector() {
         let safe = validate_cli_selector("account", account)?;
         args.push("--account".to_owned());

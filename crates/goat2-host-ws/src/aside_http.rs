@@ -196,7 +196,11 @@ fn translate_peer_response(
     let peer_has_structured_not_found = peer_resp.status == StatusCode::NOT_FOUND
         && serde_json::from_slice::<serde_json::Value>(&peer_resp.body)
             .ok()
-            .and_then(|v| v.pointer("/error/code").and_then(serde_json::Value::as_str).map(str::to_owned))
+            .and_then(|v| {
+                v.pointer("/error/code")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            })
             .is_some();
     if !peer_has_structured_not_found
         && matches!(
@@ -271,13 +275,13 @@ fn to_aside_config(resolved: &ResolvedAsideInstance) -> AsideAcpConfig {
 
 fn map_config_err(err: AsideConfigError) -> (StatusCode, &'static str, String) {
     match err {
-        AsideConfigError::InvalidInstanceId => {
-            (StatusCode::BAD_REQUEST, "invalid_instance_id", err.to_string())
-        }
+        AsideConfigError::InvalidInstanceId => (
+            StatusCode::BAD_REQUEST,
+            "invalid_instance_id",
+            err.to_string(),
+        ),
         AsideConfigError::NotFound => (StatusCode::NOT_FOUND, "not_found", err.to_string()),
-        AsideConfigError::WrongDriver => {
-            (StatusCode::BAD_REQUEST, "wrong_driver", err.to_string())
-        }
+        AsideConfigError::WrongDriver => (StatusCode::BAD_REQUEST, "wrong_driver", err.to_string()),
         AsideConfigError::Unreadable(msg) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             "config_unreadable",
@@ -317,7 +321,15 @@ async fn get_diagnostics(
         return *resp;
     }
     match maybe_remote(&state, raw_query.as_deref()) {
-        Err(msg) => return err_resp(&state, &headers, StatusCode::BAD_REQUEST, "invalid_machine", msg),
+        Err(msg) => {
+            return err_resp(
+                &state,
+                &headers,
+                StatusCode::BAD_REQUEST,
+                "invalid_machine",
+                msg,
+            );
+        }
         Ok(Some((machine_id, rest_query))) => {
             let target = if rest_query.is_empty() {
                 PATH_DIAGNOSTICS.to_owned()
@@ -383,7 +395,15 @@ async fn post_revoke_grant(
     };
 
     match maybe_remote(&state, raw_query.as_deref()) {
-        Err(msg) => return err_resp(&state, &headers, StatusCode::BAD_REQUEST, "invalid_machine", msg),
+        Err(msg) => {
+            return err_resp(
+                &state,
+                &headers,
+                StatusCode::BAD_REQUEST,
+                "invalid_machine",
+                msg,
+            );
+        }
         Ok(Some((machine_id, rest_query))) => {
             let target = if rest_query.is_empty() {
                 PATH_REVOKE_GRANT.to_owned()
@@ -452,11 +472,7 @@ async fn post_revoke_grant(
     })
     .await;
     match outcome {
-        Ok(Ok(res)) => finish(
-            &state,
-            &headers,
-            json_response(StatusCode::OK, json!(res)),
-        ),
+        Ok(Ok(res)) => finish(&state, &headers, json_response(StatusCode::OK, json!(res))),
         Ok(Err(err)) => {
             let (status, code) = map_aside_err(&err);
             err_resp(
