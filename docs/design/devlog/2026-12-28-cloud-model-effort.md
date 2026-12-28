@@ -50,7 +50,7 @@ Every program ran signed out in an empty home, so no session was started and not
 6. **Antigravity stays on the API key and has no effort.** Decided with the requester after the checks above. A Google sign-in stays `credential_missing`: every start would fail, and `agy --remote-agent acp` runs the turn on this
    machine (devlog of the Grok sign-in). When a release of agy supports `--remote-agent --print`, this can be looked at again.
 7. **A chosen model or effort that is gone stops the start.** The list can change between the choice and Send now, and a start on the provider's default would cost money on a model nobody chose. The composer says so and names what is left, so sending again is a
-   choice. The same holds for a choice that a person changes while the repository is checked.
+   choice. This is asked once more right before the request is made. The handoff dialog names the model it starts with, and another account picked there runs its provider's default. The same holds for a choice that a person changes while the repository is checked.
 8. **`goat2-host-core` gets no line**, and the wire contract does not change.
 
 ## Clients
@@ -62,6 +62,9 @@ Every program ran signed out in an empty home, so no session was started and not
 
 Round 1 (independent, `gpt-6.1-terra` at xhigh, on `52b5c266f2`): FAIL, no P0, three P1. All three are fixed, each with a test that failed on the reviewed code: a choice that was gone started on the default model (decision 7), a hung list of Grok models lost the repository
 answer, and a check or start that ran while the account signed in again kept the earlier account's models (both decision 2).
+
+Round 2 (last, on `30b2cea1e2`): FAIL, no P0, two P1, two P2. All four are fixed, again with tests that failed first: the accounts could be read again between the check of the choice and the start, a list of repositories that came just before the end of the request was
+lost to the wait for the models, a slot that was pushed out and made anew could be taken for the earlier one, and the handoff dialog did not say that another account drops the model. No third round was run, because the lane allows two.
 
 ## Open Gaps
 

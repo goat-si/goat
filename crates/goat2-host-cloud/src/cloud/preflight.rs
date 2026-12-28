@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -35,6 +36,12 @@ pub struct SlotKey {
     pub account: String,
 }
 
+/// A number no slot had before, so a slot that is made anew is never taken for the one that was there.
+fn next_epoch() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed)
+}
+
 /// The sign-in and the epoch of a slot when a call to its provider began.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mark {
@@ -56,7 +63,7 @@ struct Slot {
     models: Vec<CloudAgentModel>,
     /// The sign-in the answers belong to.
     generation: Option<u64>,
-    /// Moves when answers are dropped, so a check that was running then stores nothing.
+    /// Another one when answers are dropped, so a check that was running then stores nothing.
     epoch: u64,
     rounds: u64,
     wait_until: Option<Instant>,
@@ -71,7 +78,7 @@ impl Slot {
             answers: HashMap::new(),
             models: Vec::new(),
             generation,
-            epoch: 0,
+            epoch: next_epoch(),
             rounds: 0,
             wait_until: None,
             failures: 0,
@@ -82,7 +89,7 @@ impl Slot {
 
     fn forget(&mut self) {
         self.answers.clear();
-        self.epoch += 1;
+        self.epoch = next_epoch();
     }
 
     fn waits(&self) -> Option<Duration> {
@@ -366,7 +373,7 @@ impl PreflightCache {
                 continue;
             }
             let before = slot.answers.len();
-            slot.epoch += 1;
+            slot.epoch = next_epoch();
             if reason == Reason::SignedIn {
                 slot.models.clear();
             }

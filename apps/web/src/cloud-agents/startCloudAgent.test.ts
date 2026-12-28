@@ -7,7 +7,7 @@ import type { CloudCheckout } from "./cloudCheck.ts";
 import { changeCloudChoices, pickCloudTarget, readCloudDraft, resetCloudDraft } from "./cloudDraftStore.ts";
 import { loadCloudAccounts } from "./cloudOverviews.ts";
 import { forgetOpenStarts } from "./cloudStartKeys.ts";
-import { startCloudFromComposer } from "./startCloudAgent.ts";
+import { startAndShow, startCloudFromComposer } from "./startCloudAgent.ts";
 
 const place = vi.hoisted(() => ({ checkout: null as unknown }));
 vi.mock("./draftCheckout.ts", () => ({ draftCheckout: () => place.checkout }));
@@ -48,6 +48,31 @@ it.each([
   expect(starts()).toHaveLength(1);
   expect(starts()[0]).not.toHaveProperty("effort");
   expect(starts()[0]?.model).toBe(left.model ?? undefined);
+});
+
+it("starts nothing when the choice went while the repository was checked", async () => {
+  const { client, scene, starts, offer } = await chosen(folder);
+  scene.hold = "git_status";
+  const sending = startCloudFromComposer(client, text);
+  await vi.waitFor(() => { expect(scene.seen.at(-1)?.type).toBe("git_status"); });
+  offer([{ id: "swe-3", efforts: [] }]);
+  // The panel reads the accounts too.
+  await loadCloudAccounts(client, null);
+  scene.release();
+  expect(await sending).toMatchObject({ sent: false, message: expect.stringContaining("Devin no longer offers") });
+  expect(starts()).toEqual([]);
+  expect(await startCloudFromComposer(client, text)).toEqual({ sent: true });
+  expect(starts()).toHaveLength(1);
+});
+
+it("has no way to start with a choice that is gone", async () => {
+  const { client, starts, offer } = await chosen(null);
+  const { target, choices } = readCloudDraft();
+  offer([]);
+  await loadCloudAccounts(client, null);
+  if (!target) throw new Error("no account");
+  expect(await startAndShow(client, { target, prompt: "Go", repos: [], choices })).toMatchObject({ ok: false, outcome: "refused", reason: "choice_gone" });
+  expect(starts()).toEqual([]);
 });
 
 it("sends the chosen model and effort", async () => {

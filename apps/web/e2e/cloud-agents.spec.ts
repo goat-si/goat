@@ -437,6 +437,38 @@ test("switching back and trying again never run together", async ({ browser }) =
   await done();
 });
 
+test("a handoff pushes nothing for a model that is gone, and names the model it starts with", async ({ browser }) => {
+  const { page, done } = await open(browser, "light");
+  await pick(page, "devin-work");
+  await expect(page.locator('[data-cloud-gate="start"]')).toBeVisible();
+  await page.locator('[data-cloud-option="model"]').click();
+  await page.getByRole("option", { name: "SWE-2", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await page.getByLabel("Message", { exact: true }).fill("Tidy up");
+  // The check of this Send tells other models than the ones the person chose from.
+  await patch(page, { named: { "devin-work": [{ id: "devin-auto", label: "Fusion", efforts: [] }] } });
+  await page.keyboard.press("Enter");
+  const dialog = page.locator("[data-cloud-handoff]");
+  const push = dialog.locator("[data-cloud-handoff-push]");
+  await expect(push).toBeEnabled();
+  // Another account never had the choice, and the dialog says what it would run.
+  await dialog.locator("[data-cloud-handoff-account]").click();
+  await page.getByRole("option", { name: "Devin · Personal" }).click();
+  await expect(dialog.locator("[data-cloud-handoff-model]")).toHaveText("Devin's default model");
+  await dialog.locator("[data-cloud-handoff-account]").click();
+  await page.getByRole("option", { name: "Devin · Work" }).click();
+  await push.click();
+  await expect(dialog.locator("[data-cloud-handoff-trouble]")).toContainText("Devin no longer offers this account the model");
+  expect(await writes(page)).toEqual([]);
+  await expect(dialog.locator("[data-cloud-handoff-model]")).toHaveText("Devin's default model");
+  await push.click();
+  await expect(page.locator('[data-cloud-handoff="done"]')).toBeVisible();
+  expect(await writes(page)).toEqual(["commit_push", "spawn"]);
+  const spawn = (await seen(page)).find((frame) => frame.request?.kind === "spawn");
+  expect(spawn?.request?.input).not.toHaveProperty("model");
+  await done();
+});
+
 test("a limit the account cannot keep stops the start", async ({ browser }) => {
   const { page, done } = await open(browser, "light");
   await pick(page, "devin-work");

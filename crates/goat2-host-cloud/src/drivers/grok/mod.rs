@@ -71,16 +71,17 @@ impl Default for GrokCloud {
     }
 }
 
-/// The answer of asked. The other request runs beside it and is dropped when it is not done within grace after that.
+/// The answer of asked. The other request runs beside it and is dropped when it is not done within grace after that. grace is asked
+/// once the answer is there.
 async fn first_of<T>(
     asked: impl Future<Output = T>,
     beside: impl Future<Output = ()>,
-    grace: Duration,
+    grace: impl FnOnce() -> Duration,
 ) -> T {
     let (mut asked, mut beside) = (pin!(asked), pin!(beside));
     tokio::select! {
         answer = &mut asked => {
-            let _ = tokio::time::timeout(grace, beside).await;
+            let _ = tokio::time::timeout(grace(), beside).await;
             answer
         }
         () = &mut beside => asked.await,
@@ -362,7 +363,9 @@ impl CloudAgentDriver for GrokCloud {
             }
         };
         let repositories = (self.api).ask(call, "/repositories", None, call.left());
-        let list = first_of(repositories, models, MODELS_GRACE).await;
+        // An answer that came just before the end of the request still has to get out.
+        let grace = || MODELS_GRACE.min(call.left() / 2);
+        let list = first_of(repositories, models, grace).await;
         let list = list.map_err(|failed| failed.error)?;
         let reached: HashSet<String> = (list["items"].as_array().into_iter().flatten())
             .filter_map(|item| repository(item["url"].as_str()?))

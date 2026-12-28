@@ -51,6 +51,10 @@ export async function startAndShow(client: HostClient, input: Parameters<typeof 
   if (limitLost(input.choices, capabilitiesOf(readCloudAccounts(client), input.target))) {
     return { ok: false, reason: "limit_unsupported", message: limitMessage(input.target), outcome: "refused", judged: false };
   }
+  // The accounts may have been read again since the last look, so this is asked right before the request is made.
+  if (choiceGone(input.choices, capabilitiesOf(readCloudAccounts(client), input.target))) {
+    return { ok: false, reason: "choice_gone", message: choiceGoneMessage(input.target), outcome: "refused", judged: false };
+  }
   const answer = await startCloudSession(client, startRequest(client, input), input.target.machine);
   if (!answer.ok) {
     // The host may list the session as unknown. The sidebar shows it, so a person can look before starting another.
@@ -70,6 +74,17 @@ export async function startAndShow(client: HostClient, input: Parameters<typeof 
   return answer;
 }
 
+/** Stops a start whose model or effort is gone. The composer names what is left, so the next Send is a choice. The open panel would cover
+ *  the message. */
+function stopForGoneChoice(client: HostClient, target: CloudTarget, choices: CloudChoices): ComposerCloudResult | null {
+  const can = capabilitiesOf(readCloudAccounts(client), target);
+  if (!choiceGone(choices, can)) return null;
+  const { model, effort } = currentChoices(choices, can);
+  changeCloudChoices({ model, effort });
+  changeCloudDraft({ panelOpen: false });
+  return held(choiceGoneMessage(target));
+}
+
 export async function startCloudFromComposer(client: HostClient, input: ComposerCloudStart): Promise<ComposerCloudResult> {
   const { target } = readCloudDraft();
   if (!target) return held(null);
@@ -82,19 +97,16 @@ export async function startCloudFromComposer(client: HostClient, input: Composer
   const { choices } = readCloudDraft();
   if (limitLost(choices, capabilitiesOf(readCloudAccounts(client), target))) return inPanel(limitMessage(target));
   if (limitCents(choices.limit) === "invalid") return inPanel(webT("cloudAgents.limit.invalid"));
-  const can = capabilitiesOf(readCloudAccounts(client), target);
-  if (choiceGone(choices, can)) {
-    // The composer names what is left, so the next Send is a choice. The open panel would cover the message.
-    const { model, effort } = currentChoices(choices, can);
-    changeCloudChoices({ model, effort });
-    changeCloudDraft({ panelOpen: false });
-    return held(choiceGoneMessage(target));
-  }
+  const early = stopForGoneChoice(client, target, choices);
+  if (early) return early;
   const checkout = draftCheckout(readNewThreadDraft());
   const check = checkout && !readCloudDraft().withoutRepository ? await runCloudCheck(client, target, checkout) : null;
   const draft = readCloudDraft();
   // While the check ran, the person may have picked something else. Nothing goes out for a choice they left.
   if (draft.target !== target || draft.choices !== choices) return held(null);
+  // Another reader of the accounts may have learned of other models meanwhile.
+  const late = stopForGoneChoice(client, target, choices);
+  if (late) return late;
   const decision = startDecision(checkout, check, draft);
   if (decision.kind === "panel") return inPanel(null);
   if (decision.kind === "handoff" && checkout) {

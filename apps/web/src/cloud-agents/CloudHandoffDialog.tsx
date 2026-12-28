@@ -19,7 +19,7 @@ import { loadCloudAccounts, readCloudAccounts, useCloudAccounts } from "./cloudO
 import { useCloudRead } from "./cloudReads.ts";
 import { cloudProviderMeta } from "./cloudProviders.ts";
 import { forgetOpenStarts } from "./cloudStartKeys.ts";
-import { choiceGone, limitLost } from "./cloudSpawn.ts";
+import { choiceGone, currentChoices, limitLost, type CloudChoices } from "./cloudSpawn.ts";
 import { accountRows, canPickAccount, capabilitiesOf, cloudTargetKey, defaultCloudTarget, findAccount, sameCloudTarget, type CloudTarget } from "./cloudTargets.ts";
 import { handoffPort } from "./handoffPort.ts";
 import { oneAtATime } from "./oneAtATime.ts";
@@ -70,6 +70,8 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
   /** The branch the folder came from, the files that were handed over and where they are now. */
   const [home, setHome] = useState<string | null>(null);
   const [handed, setHanded] = useState<{ readonly paths: ReadonlyArray<string>; readonly kept: HandedOver }>({ paths: [], kept: "folder" });
+  /** What a person chose for the account the dialog opened with. */
+  const [asked, setAsked] = useState<CloudChoices>(request.choices);
   /** The person accepted that the access could not be verified. */
   const [unverified, setUnverified] = useState(false);
   const [asks, setAsks] = useState(0);
@@ -102,15 +104,29 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
   // The commit that waits for its push holds only what was confirmed for it.
   const block = resume ? null : preview ? handoffBlock(preview, selected, { secrets, commits }) : "commits";
   const wrongPrompt = prompt.trim() === "" ? null : promptBlock(prompt);
-  const overLimit = target !== null && limitLost(request.choices, capabilitiesOf(accounts, target));
-  // Another account never had the choice. The one it was made for may have lost it since.
-  const gone = target !== null && sameCloudTarget(target, request.target) && choiceGone(request.choices, capabilitiesOf(accounts, target));
-  const ready = target !== null && !overLimit && !gone && prompt.trim() !== "" && wrongPrompt === null && !busy && !switching;
+  // The model was chosen from one account's list. Another account runs its provider's default, and the dialog says so.
+  const made: CloudChoices = sameCloudTarget(target, request.target) ? asked : { ...asked, model: null, effort: null };
+  const offered = target ? capabilitiesOf(accounts, target) : null;
+  const model = made.model === null ? t("cloudAgents.option.defaultModel", { provider: cloudProviderMeta(target?.providerId ?? "").label })
+    : [offered?.models.find((entry) => entry.id === made.model)?.label ?? made.model, made.effort].filter(Boolean).join(" · ");
+  const overLimit = target !== null && limitLost(made, offered);
+  const ready = target !== null && !overLimit && prompt.trim() !== "" && wrongPrompt === null && !busy && !switching;
   const close = () => { if (!busy && !switching) openCloudDialog(null); };
 
+  /** Stops before a step for a model or an effort that is gone, and shows what is left. Trying again is a choice then. */
+  const stopForGoneChoice = (): boolean => {
+    const can = target ? capabilitiesOf(readCloudAccounts(client), target) : null;
+    if (!target || !choiceGone(made, can)) return false;
+    const { model: left, effort } = currentChoices(made, can);
+    setAsked({ ...made, model: left, effort });
+    setStep("idle");
+    setTrouble({ message: choiceGoneMessage(target), offer: "retry" });
+    return true;
+  };
+
   const start = async (repo: CloudAgentRepoTarget, another: boolean) => {
-    if (!target) return;
-    const input = { target, prompt, repos: [repo], choices: request.choices };
+    if (!target || stopForGoneChoice()) return;
+    const input = { target, prompt, repos: [repo], choices: made };
     if (another) forgetOpenStarts();
     if (isAnotherStart(startRequest(client, input), target.machine)) {
       setStep("idle");
@@ -128,7 +144,7 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
   };
 
   const run = (offer: Trouble["offer"]) => alone(async () => {
-    if (!target || !preview) return;
+    if (!target || !preview || stopForGoneChoice()) return;
     const anyway = unverified || offer === "anyway";
     setUnverified(anyway);
     setTrouble(null);
@@ -241,13 +257,16 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
             </dd>
             <dt className="text-muted-foreground">{t("cloudAgents.handoff.branch")}</dt>
             <dd className="wrap-anywhere px-[calc(--spacing(2)-1px)] font-mono text-xs" data-cloud-handoff-branch="">{branch}</dd>
+            {target && request.choices.model !== null ? <>
+              <dt className="text-muted-foreground">{t("cloudAgents.option.model")}</dt>
+              <dd className="wrap-anywhere px-[calc(--spacing(2)-1px)] text-xs" data-cloud-handoff-model="">{model}</dd>
+            </> : null}
             {request.choices.limit.trim() !== "" ? <>
               <dt className="text-muted-foreground">{t("cloudAgents.limit.label")}</dt>
               <dd className="px-[calc(--spacing(2)-1px)] text-xs tabular-nums" data-cloud-handoff-limit="">{request.choices.limit.trim()}</dd>
             </> : null}
           </dl>
           {overLimit && target ? <p role="alert" data-cloud-limit-lost="" className="text-(--signal-danger) text-xs">{limitMessage(target)}</p> : null}
-          {gone && target ? <p role="alert" data-cloud-choice-gone="" className="text-(--signal-danger) text-xs">{choiceGoneMessage(target)}</p> : null}
           {known && !reaches ? (
             <div className="flex items-center gap-2">
               <p role="alert" data-cloud-handoff-access="" className="text-(--signal-danger) text-xs">{known.gate ? t(known.gate.title, { provider }) : known.message}</p>
