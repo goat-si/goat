@@ -48,6 +48,8 @@ libc.workspace = true
 windows-sys.workspace = true
 
 [dev-dependencies]
+# Folders that count as external volumes or never answer (documents/tests.rs).
+goat2-engine-api = { workspace = true, features = ["test-support"] }
 goat2-host-kit = { workspace = true, features = ["test-support"] }
 goat2-host-engines.workspace = true
 goat2-host-testkit.workspace = true

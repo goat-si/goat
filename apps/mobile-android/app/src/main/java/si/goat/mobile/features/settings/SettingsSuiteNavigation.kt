@@ -38,6 +38,8 @@ sealed interface SettingsTarget {
     data class ScheduledTaskEdit(val taskId: String, val environmentId: String? = null) : SettingsTarget
     data object ScheduledTaskBranch : SettingsTarget
     data object ScheduledTaskModel : SettingsTarget
+    /** Opens the top-level Inbox tab directly from Settings (e.g. Agent approvals waiting banner). */
+    data object Inbox : SettingsTarget
     /** A thread by its own id on [environmentId], such as the last run of a routine. */
     data class Thread(val environmentId: String, val threadId: String) : SettingsTarget
 }
@@ -83,6 +85,7 @@ object SettingsSuiteRoutes {
         SettingsRoute.GOAT_BOT -> GoatRouteName.SettingsGoatBot
         SettingsRoute.CHANNELS -> GoatRouteName.SettingsChannels
         SettingsRoute.CONNECTORS -> GoatRouteName.SettingsConnectors
+        SettingsRoute.AGENT_APPROVALS -> GoatRouteName.SettingsAgentApprovals
         SettingsRoute.DECISION_INBOX -> GoatRouteName.SettingsDecisionInbox
         SettingsRoute.SCHEDULED_TASKS -> GoatRouteName.SettingsScheduledTasks
         SettingsRoute.PROJECT_OVERVIEW -> GoatRouteName.SettingsProjectOverview
@@ -125,6 +128,7 @@ object SettingsSuiteRoutes {
         is SettingsTarget.License -> GoatRoute.SettingsOpenSourceLicense(target.entryKey)
         SettingsTarget.Legal -> GoatRoute.SettingsLegal
         is SettingsTarget.Url -> null
+        SettingsTarget.Inbox -> null
         is SettingsTarget.CreateTaskOn -> GoatRoute.settingsPageRoute(
             GoatRouteName.SettingsScheduledTaskNew, GoatRouteParams(mapOf(ENVIRONMENT_ID to target.environmentId)),
         )

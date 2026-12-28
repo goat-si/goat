@@ -14,7 +14,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use goat2_contracts::{
     CloudAgentCapabilities, CloudAgentControl, CloudAgentGithubAccess, CloudAgentLifecycle,
-    CloudAgentModel, CloudAgentProviderIdKnown, CloudAgentSpawnRequest, CloudAgentVmPreset,
+    CloudAgentModel, CloudAgentProviderIdKnown, CloudAgentSpawnRequest, CloudAgentTimelineMode,
+    CloudAgentVmPreset,
 };
 use goat2_engine_api::ProviderTarget;
 use goat2_host_engines::providers::cloud_accounts::CloudAccountRule;
@@ -23,9 +24,10 @@ use self::access::{Tools, default_branch_only, may_cost, only_linux, only_one};
 use self::cli::Scratch;
 use self::follow::{End, Seen, Start};
 use super::{
-    CloudAgentDriver, CloudWakePolicy, DriverCall, DriverError, KnownModels, ProbedRepo,
+    CloudAgentDriver, CloudWakePolicy, DriverCall, DriverError, KnownModels, ProbedRepo, Said,
     SessionUpdate,
 };
+use crate::cloud::record::SessionRecord;
 use crate::cloud::repos::Repository;
 use crate::cloud::sessions::SessionRow;
 
@@ -66,6 +68,7 @@ pub(super) fn not_reported(message: &str) -> SessionUpdate {
     SessionUpdate {
         lifecycle: Some(CloudAgentLifecycle::Unknown("not_reported".into())),
         message: Some(message.to_owned()),
+        is_note: true,
         ..SessionUpdate::default()
     }
 }
@@ -145,13 +148,21 @@ fn update(seen: Seen, read_only: bool) -> SessionUpdate {
         None => SessionUpdate {
             lifecycle: Some(CloudAgentLifecycle::Running),
             message: read_only.then(|| READ_ONLY_NOTE.to_owned()),
+            is_note: true,
             ..SessionUpdate::default()
         },
-        Some(End::Completed) => sleeping(seen.text),
-        Some(End::Interrupted) => sleeping(Some("The turn was stopped.".into())),
+        Some(End::Completed) => SessionUpdate {
+            said: seen.text.clone().map(Said::Agent).into_iter().collect(),
+            ..sleeping(seen.text)
+        },
+        Some(End::Interrupted) => SessionUpdate {
+            is_note: true,
+            ..sleeping(Some("The turn was stopped.".into()))
+        },
         Some(End::Failed) => SessionUpdate {
             lifecycle: Some(CloudAgentLifecycle::Failed),
             message: Some("Codex reported that the turn failed.".into()),
+            is_note: true,
             ..SessionUpdate::default()
         },
         Some(End::Lost | End::Busy | End::NotStarted(_)) => not_reported(NOT_FOLLOWED),
@@ -187,15 +198,17 @@ pub(super) async fn spawn_with(
     cli::write_repository(folder.path(), repo, facts.default_branch.as_deref())
         .map_err(|_| cli::not_prepared())?;
     call.may_send()?;
+    let read_only = environment.is_none();
     let session = follow::start(Start {
         command: cli::codex(&call.target, &args, folder.path())?,
         input: input.prompt.clone(),
         folder,
         account: call.account_id.clone(),
         reserved: None,
+        record: call.record.as_ref().map(SessionRecord::writer),
+        read_only,
     })
     .await?;
-    let read_only = environment.is_none();
     Ok(SessionUpdate {
         session_id: Some(session),
         stream_position: read_only.then(|| READ_ONLY.to_owned()),
@@ -231,11 +244,16 @@ async fn send(
         folder,
         account: call.account_id.clone(),
         reserved: Some(reserved),
+        record: call.record.as_ref().map(SessionRecord::writer),
+        read_only: is_read_only(known),
     });
     match sent.await {
         Ok(_) => Ok(update(Seen::default(), is_read_only(known))),
         // An error would leave the session as it was, although a new turn may run.
-        Err(DriverError::Unconfirmed(_)) => Ok(not_reported(UNSURE)),
+        Err(DriverError::Unconfirmed(_)) => Ok(SessionUpdate {
+            lifecycle: Some(CloudAgentLifecycle::Unconfirmed),
+            ..not_reported(UNSURE)
+        }),
         Err(error) => Err(error),
     }
 }
@@ -323,6 +341,8 @@ impl CloudAgentDriver for CodexCloud {
             resource_samples: false,
             send: None,
             stop: None,
+            timeline: Some(CloudAgentTimelineMode::Stream),
+            read_status: None,
         })
     }
 
@@ -354,6 +374,11 @@ impl CloudAgentDriver for CodexCloud {
         known: &SessionRow,
     ) -> Result<SessionUpdate, DriverError> {
         match follow::turn(&call.account_id, session_id(known)?) {
+            // Its last message may run or may never have arrived. What GOAT follows says nothing about it.
+            Some(turn) if turn.is_lost() => Ok(not_reported(UNSURE)),
+            None if known.state.lifecycle == CloudAgentLifecycle::Unconfirmed => {
+                Ok(not_reported(UNSURE))
+            }
             Some(turn) => Ok(update(turn.now(), is_read_only(known))),
             // It ran when GOAT ended.
             None if known.state.lifecycle.is_active() => Ok(not_reported(NOT_FOLLOWED)),

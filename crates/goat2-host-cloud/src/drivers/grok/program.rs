@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use goat2_contracts::{CloudAgentLifecycle as Lifecycle, CloudAgentProviderIdKnown};
+use goat2_contracts::{
+    CloudAgentDiffStats, CloudAgentLifecycle as Lifecycle, CloudAgentProviderIdKnown,
+};
 use goat2_engine_acp::agents::grok_slots::{GROK_HOME_ENV, GROK_PRIVATE_INFERENCE_ENV};
 use goat2_engine_api::ProviderTarget;
 use goat2_engine_api::path_env::resolve_program;
@@ -15,7 +17,7 @@ use super::api::KEY;
 use crate::cloud::sessions::SessionRow;
 use crate::cloud::urls;
 use crate::drivers::codex::cli::{self, Output, RunError, Scratch};
-use crate::drivers::{DriverCall, DriverError, SessionUpdate, variable};
+use crate::drivers::{DriverCall, DriverError, Said, SessionUpdate, variable};
 
 /// More of a transcript than this is not read.
 const MAX_TRANSCRIPT: usize = 16 * 1024 * 1024;
@@ -231,13 +233,20 @@ impl Program {
         let changed = agent.changed.map(|at| at.to_string());
         if changed.is_some() && changed == known.stream_position {
             update.message = known.state.message.clone();
+            update.is_note = known.state.message_is_note == Some(true);
             return Ok(update);
         }
         // The state is known already, so a transcript that stalls takes only its own share of the time.
         let limit = self.transcript.min(call.left() / 2);
         update.message = match self.last_message(&call.target, &agent, limit).await {
-            Ok(said) => said,
-            Err(_) => Some(NOT_READ.into()),
+            Ok(words) => {
+                update.said = words.clone().map(Said::Agent).into_iter().collect();
+                words
+            }
+            Err(_) => {
+                update.is_note = true;
+                Some(NOT_READ.into())
+            }
         };
         update.stream_position = changed;
         Ok(update)
@@ -271,6 +280,7 @@ pub(super) struct Agent {
     name: Option<String>,
     branch: Option<String>,
     pull_request: Option<String>,
+    diff: Option<CloudAgentDiffStats>,
     /// When it last changed.
     changed: Option<i64>,
 }
@@ -301,6 +311,14 @@ impl Agent {
             name: text("name").filter(|name| !name.trim().is_empty()),
             branch: text("branchName"),
             pull_request,
+            diff: (|| {
+                let count = |name: &str| u32::try_from(agent[name].as_u64()?).ok();
+                Some(CloudAgentDiffStats {
+                    files_changed: count("filesChanged")?,
+                    lines_added: count("linesAdded")?,
+                    lines_removed: count("linesRemoved")?,
+                })
+            })(),
             changed: agent["updatedAtMs"].as_i64(),
         })
     }
@@ -312,6 +330,7 @@ impl Agent {
             title: self.name.clone(),
             branch: self.branch.clone(),
             pull_request_url: self.pull_request.clone(),
+            diff_stats: self.diff.clone(),
             ..SessionUpdate::default()
         }
     }

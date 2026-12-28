@@ -123,7 +123,7 @@ pub(super) async fn execute_2(
             };
 
             let cwd = if restore_files {
-                match crate::worktree::wiring::resolve_thread_cwd(&card).await {
+                match crate::worktree::thread_cwd::resolve_cwd_for_person(&card).await {
                     Ok(path) => path,
                     Err(err) => {
                         return Err(Refused::passing(

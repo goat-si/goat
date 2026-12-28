@@ -1250,6 +1250,7 @@ final class LiveTF2UnwiredSweepTests: XCTestCase {
             .settingsGoatBot,
             .settingsChannels,
             .settingsConnectors,
+            .settingsAgentApprovals,
             .settingsDecisionInbox,
             .decisions,
             .mediaStudio,

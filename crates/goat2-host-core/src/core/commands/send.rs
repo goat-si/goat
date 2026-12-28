@@ -286,7 +286,7 @@ pub(super) async fn prevalidate_user_send(
                 None | Some(goat2_contracts::WorktreePreparation::Ready)
             )
         })
-        && let Err(err) = crate::worktree::wiring::resolve_thread_cwd(&card).await
+        && let Err(err) = crate::worktree::thread_cwd::resolve_cwd_for_person(&card).await
     {
         use crate::worktree::wiring::WorktreeCwdError as E;
         match err {

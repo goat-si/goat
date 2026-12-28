@@ -44,6 +44,7 @@ object SettingsSearch {
         "SettingsGoatBot" to listOf("bot", "home"),
         "SettingsChannels" to listOf("slack", "discord", "telegram", "channels", "oauth", "deep link", "bot", "workspace", "server", "link code", "manifest", "socket mode"),
         "SettingsConnectors" to listOf("connectors", "mcp", "gmail", "google workspace", "notion", "linear", "figma", "apple apps", "oauth", "standing grants", "draft to send"),
+        "SettingsAgentApprovals" to listOf("approvals", "agent approvals", "leases", "grants", "standing grants", "revoke", "receipts", "undo", "permissions"),
         "SettingsDecisionInbox" to listOf("decisions", "questions", "approvals"),
         "SettingsAbout" to listOf("version", "diagnostics", "client storage", "cache", "legal", "privacy", "terms", "open source licenses", "experimental", "transport", "rust", "pen"),
     )
@@ -59,6 +60,7 @@ object SettingsSearch {
         "SettingsMicrophone" to listOf("마이크", "음성"),
         "SettingsThreads" to listOf("스레드 동작", "스누즈"),
         "SettingsArchive" to listOf("보관"),
+        "SettingsAgentApprovals" to listOf("에이전트 승인", "승인", "권한", "철회", "허용"),
     )
 
     fun emptyDetail(query: String): String = "No settings match \u201C" + query.trim() + "\u201D."

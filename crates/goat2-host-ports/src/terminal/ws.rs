@@ -581,7 +581,7 @@ pub async fn open(
         .store()
         .card(thread_id)
         .ok_or_else(|| command_error(Reason::ThreadNotFound, "thread not found"))?;
-    let resolved_cwd = crate::worktree::wiring::resolve_thread_cwd(&card)
+    let resolved_cwd = goat2_host_worktree::thread_cwd::resolve_cwd_for_person(&card)
         .await
         .map_err(crate::ws::remote_panel::validate::thread_cwd_error)?;
     let cwd = cwd.unwrap_or(resolved_cwd);

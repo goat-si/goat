@@ -26,10 +26,11 @@ use tokio::time::Instant;
 
 use super::lifecycle::settle_run;
 use super::preflight::{Checked, Mark, PreflightCache, SlotKey};
-use super::record::{MAX_TEXT, SessionRecord, apply, plain_id, time};
+use super::record::{MAX_TEXT, SessionRecord, apply_answer, plain_id, time};
 use super::redact::Redactor;
 use super::repos::{self, Repository, Target};
 use super::sessions::{SessionBook, SessionRow};
+use super::timeline::Note;
 use super::turns::Turns;
 use super::urls;
 use crate::drivers::{
@@ -701,6 +702,12 @@ impl CloudRuntimeDispatch {
                 max_cost_cents: None,
                 resources: None,
                 message: None,
+                message_is_note: None,
+                model: input.model.as_deref().map(|model| stored.text(model)),
+                effort: input.effort.as_deref().map(|effort| stored.text(effort)),
+                last_prompt_at: Some(now.clone()),
+                completed_at: None,
+                diff_stats: None,
                 created_at: now.clone(),
                 updated_at: now,
             },
@@ -714,13 +721,16 @@ impl CloudRuntimeDispatch {
                 "The list of cloud sessions could not be saved, so nothing was started.",
             )
         })?;
-        driver_call.record = Some(SessionRecord {
-            book: Arc::clone(&book),
-            id: id.clone(),
-            provider: input.provider_id,
-            redactor: Arc::new(stored),
+        book.tell(&id, vec![Note::Prompt(stored.text(&input.prompt))])
+            .await;
+        driver_call.record = Some(SessionRecord::new(
+            Arc::clone(&book),
+            id.clone(),
+            input.provider_id,
+            Arc::new(stored),
             turn,
-        });
+            None,
+        ));
         let step = driver.spawn(&driver_call, input, &wanted);
         let (result, redactor) = driven(&driver_call, call, step).await;
         self.learn(call, driver, &driver_call, mark, &redactor);
@@ -733,12 +743,17 @@ impl CloudRuntimeDispatch {
         });
         match result {
             Ok(update) => {
+                let mut notes = Vec::new();
                 let row = book.update(&id, |row| {
-                    row.state.lifecycle = CloudAgentLifecycle::Booting;
-                    apply(row, input.provider_id, update);
+                    if row.state.lifecycle == CloudAgentLifecycle::Submitting {
+                        row.state.lifecycle = CloudAgentLifecycle::Booting;
+                    }
+                    let record = driver_call.record.as_ref();
+                    notes = apply_answer(row, record, input.provider_id, update);
                 });
                 let row = row.await;
                 unanswered.answered();
+                book.tell(&id, notes).await;
                 row.ok_or_else(|| command_error(Reason::Internal, "The session's row is gone."))
             }
             // The guard marks the row.
@@ -810,12 +825,21 @@ impl CloudRuntimeDispatch {
         let wake = control.map_or(CloudWakePolicy::ReadOnlyCached, wake_policy);
         let mut driver_call = Self::driver_call(call, driver, &account, wake, deadline)
             .map_err(|error| driver_error(error, None))?;
-        driver_call.record = turn.map(|turn| SessionRecord {
-            book: Arc::clone(&book),
-            id: id.to_owned(),
-            provider,
-            redactor: Arc::new(Redactor::new(call.accounts.stored_secrets(), Vec::new())),
-            turn,
+        driver_call.record = turn.map(|turn| {
+            let redactor = Redactor::new(call.accounts.stored_secrets(), Vec::new());
+            let book = Arc::clone(&book);
+            let prompt = match control {
+                Some(CloudAgentControl::Send { text, .. }) => Some(redactor.text(text)),
+                _ => None,
+            };
+            SessionRecord::new(
+                book,
+                id.to_owned(),
+                provider,
+                Arc::new(redactor),
+                turn,
+                prompt,
+            )
         });
         let step = async {
             match control {
@@ -842,14 +866,21 @@ impl CloudRuntimeDispatch {
                 }
             })?,
         };
+        let sent = matches!(control, Some(CloudAgentControl::Send { .. }));
+        let prompt = driver_call.record.as_ref().and_then(SessionRecord::prompt);
+        let mut notes: Vec<Note> = prompt.into_iter().collect();
         let row = book.update(id, |row| {
+            if sent {
+                row.state.last_prompt_at = Some(time(Utc::now()));
+            }
             // An answer that comes after a later step's does not undo it.
             let latest = match control {
                 Some(_) => row.answered_step < number,
                 None => *row == known,
             };
             if latest {
-                apply(row, provider, update);
+                let record = driver_call.record.as_ref();
+                notes.extend(apply_answer(row, record, provider, update));
                 row.answered_step = if control.is_some() {
                     number
                 } else {
@@ -857,8 +888,9 @@ impl CloudRuntimeDispatch {
                 };
             }
         });
-        row.await
-            .ok_or_else(|| command_error(Reason::Internal, "The session's row is gone."))
+        let row = row.await;
+        book.tell(id, notes).await;
+        row.ok_or_else(|| command_error(Reason::Internal, "The session's row is gone."))
     }
 
     async fn step(
@@ -911,7 +943,8 @@ impl CloudRuntimeDispatch {
         };
         let mut session = Box::new(row.state);
         settle_run(&mut session);
-        Ok(CloudAgentResult::Session { session })
+        let timeline = self.book().await?.conversation(&session.id).await;
+        Ok(CloudAgentResult::Session { session, timeline })
     }
 }
 

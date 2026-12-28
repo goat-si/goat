@@ -92,6 +92,7 @@ internal fun localizedSettingsRouteTitle(route: SettingsRoute): String = when (r
     SettingsRoute.GOAT_BOT -> stringResource(R.string.settings_suite_route_goat_bot)
     SettingsRoute.CHANNELS -> stringResource(R.string.settings_suite_route_channels)
     SettingsRoute.CONNECTORS -> stringResource(R.string.settings_suite_route_connectors)
+    SettingsRoute.AGENT_APPROVALS -> stringResource(R.string.settings_suite_route_agent_approvals)
     SettingsRoute.DECISION_INBOX -> stringResource(R.string.settings_suite_route_decision_inbox)
     SettingsRoute.SCHEDULED_TASKS -> stringResource(R.string.settings_suite_route_scheduled_tasks)
     SettingsRoute.PROJECT_OVERVIEW -> stringResource(R.string.settings_suite_route_project_overview)
@@ -116,6 +117,7 @@ internal fun settingsTextResId(canonical: String): Int? = SettingsTextCatalog.ex
 
 private val SETTINGS_TEXT_TO_RES: Map<String, Int> = mapOf(
     "Settings" to R.string.settings_suite_title,
+    "Agent approvals" to R.string.settings_suite_route_agent_approvals,
     "Back" to R.string.settings_suite_back,
     "Close" to R.string.settings_suite_close,
     "Dismiss" to R.string.settings_suite_dismiss,

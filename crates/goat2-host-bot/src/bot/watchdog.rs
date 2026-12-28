@@ -49,6 +49,8 @@ pub(super) mod dismiss;
 mod release;
 mod reports;
 mod rows;
+#[cfg(test)]
+mod unstarted_tests;
 mod waiting;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -531,8 +533,9 @@ pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
         }
     }
     release_unstarted(host, now_ms);
+    let unstarted = work_ledger::expire_unstarted(host, now_ms);
     let bots = releasable_bots(host);
-    let (alerts, released) = work_ledger::with(host, |l| {
+    let (mut alerts, released) = work_ledger::with(host, |l| {
         // Queued work can still come in from a Hub transfer written by an earlier version.
         let released = release_queued(l, now_ms, |b| bots.contains(b));
         let alerts = scan(l, now_ms);
@@ -548,6 +551,7 @@ pub fn tick(host: &Host, now_ms: i64) -> Vec<WatchdogAlert> {
         l.prune(now_ms);
         (alerts, released)
     });
+    alerts.extend(unstarted);
     let dirty = host
         .bot_services()
         .work
@@ -680,9 +684,7 @@ async fn deliver(host: &Host, o: &Outgoing) -> Result<(), String> {
         }
         return Ok(());
     }
-    if let Notice::Promoted { promotion } = &o.notice
-        && !work_ledger::with(host, |l| still_running(l, promotion))
-    {
+    if work_ledger::with(host, |l| start_is_moot(l, &o.notice)) {
         return Ok(());
     }
     let Some(text) = super::silent_recap::enrich_notice(host, &o.notice, bot_text(&o.notice))

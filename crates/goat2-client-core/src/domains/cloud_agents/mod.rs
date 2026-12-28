@@ -11,6 +11,7 @@ mod preflight;
 mod request;
 mod session;
 mod start;
+mod thread;
 
 #[cfg(test)]
 mod tests;
@@ -32,6 +33,9 @@ pub use preflight::{CloudPreflightState, CloudPreflightView, CloudRepoView};
 pub use request::cloud_agent_request;
 pub use session::{CloudAgentsProjection, CloudSessionView};
 pub use start::{CloudStartRefusal, CloudStartRetry, cloud_start_retry};
+pub use thread::{
+    CloudThread, CloudThreadMarks, CloudThreadStatus, cloud_thread, cloud_thread_key, cloud_threads,
+};
 
 use goat2_contracts::{CloudAgentProviderOverview, CloudAgentResult};
 use serde::Deserialize;
@@ -101,11 +105,14 @@ pub fn project_cloud_agents(
             sessions,
             next_cursor,
         } => Ok(session::project(&sessions, next_cursor, &providers)),
-        CloudAgentResult::Session { session } => Ok(session::project(
-            std::slice::from_ref(session.as_ref()),
-            None,
-            &providers,
-        )),
+        CloudAgentResult::Session { session, timeline } => {
+            let session = std::slice::from_ref(session.as_ref());
+            let mut shown = session::project(session, None, &providers);
+            if let Some(view) = shown.sessions.first_mut() {
+                view.timeline = timeline;
+            }
+            Ok(shown)
+        }
         _ => Err(wrong_kind("the answer")),
     }
 }

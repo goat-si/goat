@@ -454,7 +454,7 @@ impl Actor {
         // run.finished is written so a list read never sees the run ended with no capture pending. The
         // capture is queued on its own task; the next run's baseline waits for it within its budget.
         if let Some(card) = self.host.inner.store.card(&self.id) {
-            match crate::worktree::wiring::resolve_thread_cwd(&card).await {
+            match crate::worktree::thread_cwd::resolve_cwd_for_person(&card).await {
                 Ok(cwd) => {
                     self.host
                         .inner

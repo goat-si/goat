@@ -347,6 +347,7 @@ impl Work {
             }
             Fate::Open(said) => {
                 update.message = said;
+                update.is_note = true;
                 false
             }
         };
@@ -414,5 +415,6 @@ impl Work {
         };
         update.lifecycle = Some(ended.map_or(Lifecycle::Unconfirmed, |now| now.lifecycle()));
         update.message = Some(text.into());
+        update.is_note = true;
     }
 }

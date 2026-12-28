@@ -298,14 +298,21 @@ extension GoatBotPageProjection {
         }
         let detail = nonEmpty(itemObj?["prompt"]) ?? nonEmpty(approvalObj?["command"]) ?? nonEmpty(approvalObj?["prompt"]) ?? nonEmpty(obj["context"]) ?? nonEmpty(obj["summary"]) ?? nonEmpty(obj["text"])
         let reason = nonEmpty(itemObj?["reason"]) ?? nonEmpty(approvalObj?["reason"]) ?? nonEmpty(obj["reason"])
-        let title = nonEmpty(obj["summary"]) ?? nonEmpty(obj["title"]) ?? nonEmpty(itemObj?["title"]) ?? nonEmpty(approvalObj?["title"]) ?? ""
+        let humanApproval = AgentApprovalsCore.projectHumanApprovalCard(wireObject: obj)
+            ?? card.flatMap { AgentApprovalsCore.projectHumanApprovalCard(wireObject: $0) }
+        // Structured human_approval/1 cards never promote untrusted root summary/title into the bold card heading.
+        let title = if humanApproval != nil {
+            nonEmpty(obj["threadTitle"]) ?? nonEmpty(card?["threadTitle"]) ?? ""
+        } else {
+            nonEmpty(obj["summary"]) ?? nonEmpty(obj["title"]) ?? nonEmpty(itemObj?["title"]) ?? nonEmpty(approvalObj?["title"]) ?? ""
+        }
         // Access to one app is the only request without choices of its own that may last for the conversation. A code
         // cell's request stays a single call (dock/requests.ts:449-470).
         let grantedApp = obj["codeCellApproval"] is [String: Any] ? nil : nonEmpty((obj["computerUseApp"] as? [String: Any])?["app"])
         return GoatBotApproval(
             requestID: reqID, threadTitle: title, requestKind: requestKind, appName: grantedApp.map { "Computer use: \($0)" },
             detail: detail, reason: reason, options: kind == "signin" ? [] : approvalOptions(obj, card: card), canOperate: canOperate,
-            mayOfferSession: grantedApp != nil, isAppGrant: grantedApp != nil
+            mayOfferSession: grantedApp != nil, isAppGrant: grantedApp != nil, humanApproval: humanApproval
         )
     }
 

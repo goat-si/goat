@@ -22,6 +22,7 @@
   "thread.cancel": "취소",
   "thread.cancelEditing": "수정 취소",
   "thread.clearSessionFailed": "세션을 초기화하지 못했습니다.",
+  "thread.cloudComposerPlaceholder": "클라우드 에이전트에게 맡길 작업을 적어 주세요",
   "thread.composerAria": "메시지",
   "thread.composerPlaceholder": "무엇이든 물어보세요. @ 파일, $ 스킬, / 명령어",
   "thread.confirm.archive": "\"{title}\" 스레드를 보관할까요?",

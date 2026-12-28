@@ -313,7 +313,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
                     ) : null}
                     {activeGroup && activeProviderSource && s.entry && (s.entry.probe.providerSources?.length ?? 0) > 0 ? (
                       <ProviderSourceSwitcherPill provider={s.title} source={activeProviderSource} open={sourceMenu} buttonRef={sourcePill} onToggle={() => { setAccountMenu(false); setSourceMenu((o) => !o); }} />
-                    ) : !(activeGroup && activeGroup.accounts.length > 1) && s.entry && needsYou(s.entry) === null ? <ProviderLoginBadge entry={s.entry} /> : null}
+                    ) : !(activeGroup && activeGroup.accounts.length > 1) && s.entry && !s.entry.cloudName && needsYou(s.entry) === null ? <ProviderLoginBadge entry={s.entry} /> : null}
                   </div>
                 </div>
                 {s.handoffHint ? (

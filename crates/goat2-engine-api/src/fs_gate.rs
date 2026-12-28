@@ -15,6 +15,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+use crate::external_volume::{Volume, note_read, volume_of};
+
 /// How long one probe of a folder may take before the request answers "not responding".
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -25,6 +27,19 @@ pub const PROBES_PER_FOLDER: usize = 2;
 /// At most this many probes run at once on the whole host (all folders): half of tokio's default
 /// blocking pool, so stuck folders can never use it all up.
 pub const PROBES_IN_FLIGHT: usize = 256;
+
+/// At most this many ordinary probes of one external volume run at once, whatever folders they name. A read that hangs
+/// keeps its place. macOS queued 64 requests of all programs together before every read of the disk stopped (2026-12-29).
+pub const VOLUME_PROBES: usize = 6;
+
+/// The same for a person's checks ([probe_for_person]), counted apart so that ordinary ones can never use up their places.
+const VOLUME_PERSON_PROBES: usize = 8;
+
+/// This many stuck probes speak for their whole external volume: other folders there are not read.
+const VOLUME_STUCK: usize = 2;
+
+/// After the backoff one more ordinary probe may look whether the volume answers again, while fewer than this hang.
+const VOLUME_RETRY_BELOW: usize = 4;
 
 /// Ordinary probes fail fast for this long while a timed-out probe remains parked.
 pub const NOT_RESPONDING_BACKOFF: Duration = Duration::from_secs(30);
@@ -61,9 +76,16 @@ struct Running {
     backoff_until: Option<Instant>,
     /// A newer workspace read succeeded. Keep this run and both permits until it exits.
     superseded: bool,
+    /// The external volume it reads. A disk mounted again at the same place is another volume, so this stays as it was.
+    volume: Option<Volume>,
 }
 
 impl Running {
+    fn retry_at(&self) -> Instant {
+        self.backoff_until
+            .unwrap_or(self.started + PROBE_TIMEOUT + NOT_RESPONDING_BACKOFF)
+    }
+
     fn stuck(&self, now: Instant) -> bool {
         !self.superseded
             && (self.backoff_until.is_some()
@@ -73,6 +95,8 @@ impl Running {
 
 struct Folder {
     permits: Arc<Semaphore>,
+    /// The external volume it lies on, as of the last probe.
+    volume: Option<Volume>,
     /// Probes of this folder running now, by op id.
     running: HashMap<u64, Running>,
     /// Admitted probes still waiting for a permit: the folder (and its semaphore) stays while any
@@ -84,6 +108,7 @@ impl Folder {
     fn new() -> Self {
         Self {
             permits: Arc::new(Semaphore::new(PROBES_PER_FOLDER)),
+            volume: None,
             running: HashMap::new(),
             waiting: 0,
         }
@@ -127,8 +152,24 @@ impl Op {
     }
 }
 
+/// The places of one external volume.
+struct Places {
+    ordinary: Arc<Semaphore>,
+    person: Arc<Semaphore>,
+}
+
+impl Default for Places {
+    fn default() -> Self {
+        Self {
+            ordinary: Arc::new(Semaphore::new(VOLUME_PROBES)),
+            person: Arc::new(Semaphore::new(VOLUME_PERSON_PROBES)),
+        }
+    }
+}
+
 struct Folders {
     map: HashMap<PathBuf, Folder>,
+    volumes: HashMap<Volume, Places>,
     /// Idle folders are dropped when the map grows past this (then it doubles from what is left).
     prune_at: usize,
 }
@@ -137,7 +178,34 @@ impl Folders {
     /// Drop idle folders (none running, waiting, held or marked).
     fn prune(&mut self, now: Instant) {
         self.map.retain(|_, folder| !folder.idle(now));
+        self.volumes.retain(|volume, _| {
+            self.map.values().any(|f| {
+                f.volume.as_ref() == Some(volume)
+                    || f.running
+                        .values()
+                        .any(|run| run.volume.as_ref() == Some(volume))
+            })
+        });
         self.prune_at = (self.map.len() * 2).max(256);
+    }
+
+    /// The stuck probes of `volume`, whatever folder they read.
+    fn stuck_on(&self, volume: &Volume, now: Instant) -> impl Iterator<Item = &Running> {
+        self.map
+            .values()
+            .flat_map(move |folder| folder.stuck(now).map(|(_, run)| run))
+            .filter(move |run| run.volume.as_ref() == Some(volume))
+    }
+
+    fn volume_not_responding(&self, volume: &Volume, now: Instant) -> bool {
+        self.stuck_on(volume, now).count() >= VOLUME_STUCK
+    }
+
+    /// Whether an ordinary probe leaves `volume` alone for now.
+    fn volume_refuses(&self, volume: &Volume, now: Instant) -> bool {
+        self.volume_not_responding(volume, now)
+            && (self.stuck_on(volume, now).count() >= VOLUME_RETRY_BELOW
+                || self.stuck_on(volume, now).any(|run| now < run.retry_at()))
     }
 }
 
@@ -178,6 +246,7 @@ fn gate() -> &'static Gate {
     GATE.get_or_init(|| Gate {
         folders: Mutex::new(Folders {
             map: HashMap::new(),
+            volumes: HashMap::new(),
             prune_at: 256,
         }),
         in_flight: Arc::new(Semaphore::new(PROBES_IN_FLIGHT)),
@@ -195,22 +264,34 @@ impl Gate {
 
     /// A recovery never queues for the folder. It can use only a spare permit.
     fn admit(&self, key: &Path, workspace: bool) -> Result<Admission, FsGateError> {
+        // Looked up before the lock: it follows links on the startup disk.
+        let volume = volume_of(key);
         let now = Instant::now();
         let mut folders = self.lock();
         if folders.map.len() >= folders.prune_at {
             folders.prune(now);
         }
+        let mut places = None;
+        if let Some(volume) = &volume {
+            if !workspace && folders.volume_refuses(volume, now) {
+                return Err(cached(key));
+            }
+            let all = folders.volumes.entry(volume.clone()).or_default();
+            places = Some(if workspace {
+                all.person.clone()
+            } else {
+                all.ordinary.clone()
+            });
+        }
         let folder = folders
             .map
             .entry(key.to_path_buf())
             .or_insert_with(Folder::new);
+        folder.volume.clone_from(&volume);
         let mut recovery = None;
         let mut reserved = None;
         if let Some((id, run)) = folder.stuck(now).next() {
-            let until = run
-                .backoff_until
-                .unwrap_or(run.started + PROBE_TIMEOUT + NOT_RESPONDING_BACKOFF);
-            if !workspace && now < until {
+            if !workspace && now < run.retry_at() {
                 return Err(cached(key));
             }
             reserved = Some(
@@ -226,6 +307,9 @@ impl Gate {
         Ok(Admission {
             key: key.to_path_buf(),
             permits: folder.permits.clone(),
+            places,
+            volume,
+            asked: now,
             recovery,
             reserved,
         })
@@ -239,20 +323,31 @@ impl Gate {
 
     /// The answer when the deadline passed before the probe could start.
     fn late(&self, key: &Path) -> FsGateError {
-        let now = Instant::now();
-        if self
-            .lock()
-            .map
-            .get(key)
-            .is_some_and(|folder| folder.not_responding(now))
-        {
+        if self.not_responding(key) {
             cached(key)
         } else {
             FsGateError::Busy { path: display(key) }
         }
     }
 
-    fn started(&self, key: &Path, op: &Op, recovery: Option<u64>) -> Result<(), FsGateError> {
+    /// Whether `key` or, by its other folders, the external volume it was last seen on does not answer.
+    fn not_responding(&self, key: &Path) -> bool {
+        let now = Instant::now();
+        let folders = self.lock();
+        let Some(folder) = folders.map.get(key) else {
+            return false;
+        };
+        folder.not_responding(now)
+            || (folder.volume.as_ref()).is_some_and(|v| folders.volume_not_responding(v, now))
+    }
+
+    fn started(
+        &self,
+        key: &Path,
+        op: &Op,
+        recovery: Option<u64>,
+        volume: Option<Volume>,
+    ) -> Result<(), FsGateError> {
         let mut folders = self.lock();
         let folder = folders
             .map
@@ -271,6 +366,7 @@ impl Gate {
                 wall: SystemTime::now(),
                 backoff_until: None,
                 superseded: false,
+                volume,
             },
         );
         Ok(())
@@ -290,15 +386,33 @@ impl Gate {
         }
     }
 
-    fn recovered(&self, key: &Path, id: u64) {
+    /// A person's read succeeded: the stall it was tried against is over. On an external volume that holds for every read
+    /// that hung there before it was asked, and the places those still hold are given out anew.
+    fn recovered(
+        &self,
+        key: &Path,
+        recovery: Option<u64>,
+        volume: Option<&Volume>,
+        asked: Instant,
+    ) {
+        let now = Instant::now();
         let mut folders = self.lock();
-        if let Some(run) = folders
-            .map
-            .get_mut(key)
-            .and_then(|folder| folder.running.get_mut(&id))
-        {
-            run.superseded = true;
-            drop(folders);
+        let mut any = false;
+        for (path, folder) in &mut folders.map {
+            for (id, run) in &mut folder.running {
+                let tried = path == key && recovery == Some(*id);
+                let same = volume.is_some() && run.volume.as_ref() == volume;
+                if tried || (same && run.started < asked && run.stuck(now)) {
+                    run.superseded = true;
+                    any = true;
+                }
+            }
+        }
+        if any && let Some(volume) = volume {
+            folders.volumes.insert(volume.clone(), Places::default());
+        }
+        drop(folders);
+        if any {
             changed();
         }
     }
@@ -341,6 +455,10 @@ fn cached(key: &Path) -> FsGateError {
 struct Admission {
     recovery: Option<u64>,
     reserved: Option<OwnedSemaphorePermit>,
+    /// The external volume of the folder and its places for this kind of probe.
+    volume: Option<Volume>,
+    places: Option<Arc<Semaphore>>,
+    asked: Instant,
     key: PathBuf,
     permits: Arc<Semaphore>,
 }
@@ -370,6 +488,7 @@ impl Drop for AbortUnstarted {
 /// Runs the probe's bookkeeping when the blocking closure ends, also when it panics.
 struct Finish {
     recovery: Option<u64>,
+    volume: Option<Volume>,
     key: PathBuf,
     op: Arc<Op>,
 }
@@ -399,7 +518,17 @@ pub async fn probe_workspace<F>(path: &Path, f: F) -> Result<std::io::Result<()>
 where
     F: FnOnce() -> std::io::Result<()> + Send + 'static,
 {
-    probe_inner(path, f, Some(Result::is_ok)).await
+    probe_for_person(path, f, Result::is_ok).await
+}
+
+/// [probe] for something a person asked for and waits on, such as a message to a thread. It is tried even while the folder
+/// or its external volume counts as not responding, and an answer that is ok opens the volume again for every caller.
+pub async fn probe_for_person<T, F>(path: &Path, f: F, ok: fn(&T) -> bool) -> Result<T, FsGateError>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    probe_inner(path, f, Some(ok)).await
 }
 
 async fn probe_inner<T, F>(
@@ -425,6 +554,14 @@ where
             _ => return Err(gate.late(&key)),
         },
     };
+    let place = match admission.places.take() {
+        None => None,
+        Some(places) => match tokio::time::timeout_at(deadline, places.acquire_owned()).await {
+            Ok(Ok(place)) => Some(place),
+            _ => return Err(gate.late(&key)),
+        },
+    };
+    let (volume, asked) = (admission.volume.take(), admission.asked);
     drop(admission);
     let slot = match tokio::time::timeout_at(deadline, gate.in_flight.clone().acquire_owned()).await
     {
@@ -434,10 +571,12 @@ where
     let op = Arc::new(Op::new());
     let finish = Finish {
         recovery,
+        volume: volume.clone(),
         key: key.clone(),
         op: op.clone(),
     };
-    let mut task = tokio::task::spawn_blocking(move || run(finish, (folder_permit, slot), f));
+    let mut task =
+        tokio::task::spawn_blocking(move || run(finish, (folder_permit, place, slot), f));
     let _abort_unstarted = AbortUnstarted {
         handle: task.abort_handle(),
         op: op.clone(),
@@ -452,11 +591,11 @@ where
     match joined {
         Ok(result) => {
             let value = result?;
-            if let Some(id) = recovery
-                && success.is_some_and(|ok| ok(&value))
-                && tokio::time::Instant::now() <= deadline
-            {
-                gate.recovered(&key, id);
+            if success.is_some_and(|ok| ok(&value)) && tokio::time::Instant::now() <= deadline {
+                gate.recovered(&key, recovery, volume.as_ref(), asked);
+                if let Some(volume) = &volume {
+                    note_read(volume);
+                }
             }
             Ok(value)
         }
@@ -503,6 +642,14 @@ where
     else {
         return Err(gate.late(&key));
     };
+    let place = match admission.places.take() {
+        None => None,
+        Some(places) => match acquire(&places) {
+            Some(place) => Some(place),
+            None => return Err(gate.late(&key)),
+        },
+    };
+    let volume = admission.volume.take();
     drop(admission);
     let Some(slot) = acquire(&gate.in_flight) else {
         return Err(gate.late(&key));
@@ -510,12 +657,13 @@ where
     let op = Arc::new(Op::new());
     let finish = Finish {
         recovery,
+        volume,
         key: key.clone(),
         op: op.clone(),
     };
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let job = move || {
-        let _ = tx.send(run(finish, (folder_permit, slot), f));
+        let _ = tx.send(run(finish, (folder_permit, place, slot), f));
     };
     // Inside a runtime the probe takes a pooled blocking thread (aborted when this call stops
     // waiting before it started); elsewhere a thread of its own.
@@ -554,10 +702,19 @@ where
 
 fn run<T>(
     finish: Finish,
-    permits: (OwnedSemaphorePermit, OwnedSemaphorePermit),
+    permits: (
+        OwnedSemaphorePermit,
+        Option<OwnedSemaphorePermit>,
+        OwnedSemaphorePermit,
+    ),
     f: impl FnOnce() -> T,
 ) -> Result<T, FsGateError> {
-    gate().started(&finish.key, &finish.op, finish.recovery)?;
+    gate().started(
+        &finish.key,
+        &finish.op,
+        finish.recovery,
+        finish.volume.clone(),
+    )?;
     maybe_block(&finish.key);
     let value = f();
     drop(finish);
@@ -565,14 +722,13 @@ fn run<T>(
     Ok(value)
 }
 
-/// Whether `path` has an unresolved stall, even if a recovery check can run.
+/// Whether `path` has an unresolved stall, even if a recovery check can run. Also true when several other folders of its
+/// external volume have one.
 pub fn is_not_responding(path: impl AsRef<Path>) -> bool {
-    let now = Instant::now();
-    gate()
-        .lock()
-        .map
-        .get(path.as_ref())
-        .is_some_and(|folder| folder.not_responding(now))
+    let path = path.as_ref();
+    gate().not_responding(path)
+        || volume_of(path)
+            .is_some_and(|volume| gate().lock().volume_not_responding(&volume, Instant::now()))
 }
 
 /// Every folder with an unresolved stall, oldest first.

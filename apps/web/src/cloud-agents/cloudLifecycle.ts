@@ -3,7 +3,6 @@ import type { CloudAgentCapabilities, CloudAgentSessionState } from "@goat2/cont
 import type { WebTranslationKey } from "../i18n/index.ts";
 
 export type CloudTone = "needs" | "working" | "failed" | "quiet";
-export type CloudGroup = "needs" | "working" | "rest";
 
 const STATES: Readonly<Record<string, { readonly label: WebTranslationKey; readonly tone: CloudTone }>> = {
   submitting: { label: "cloudAgents.state.submitting", tone: "working" },
@@ -16,19 +15,21 @@ const STATES: Readonly<Record<string, { readonly label: WebTranslationKey; reado
   expired: { label: "cloudAgents.state.expired", tone: "quiet" },
   failed: { label: "cloudAgents.state.failed", tone: "failed" },
   unknown: { label: "cloudAgents.state.unknown", tone: "needs" },
+  // The provider takes the work and does not tell where it is.
+  not_reported: { label: "cloudAgents.state.notReported", tone: "quiet" },
 };
 
 /** A state from a newer host reads as unknown, without asking a person for anything. */
 export const cloudState = (lifecycle: string) =>
   (Object.hasOwn(STATES, lifecycle) ? STATES[lifecycle] : undefined) ?? { label: "cloudAgents.state.other" as const, tone: "quiet" as const };
 
-export function cloudGroup(lifecycle: string): CloudGroup {
-  const { tone } = cloudState(lifecycle);
-  return tone === "needs" || tone === "failed" ? "needs" : tone === "working" ? "working" : "rest";
-}
-
 /** Asking the provider makes sense only while something moves there. Every other session shows what the host knows. */
 export const asksProvider = (lifecycle: string): boolean => cloudState(lifecycle).tone === "working";
+
+/** Whether a person's "Check now" can learn anything: the provider confirmed the session and tells about it. After a lost message, one without
+ *  a page (Antigravity) only repeats that nothing is known. */
+export const canCheck = (session: Pick<CloudAgentSessionState, "lifecycle" | "sessionId" | "url">, can: CloudAgentCapabilities | null): boolean =>
+  session.sessionId !== undefined && can?.readStatus !== false && !(session.lifecycle === "unknown" && session.url === undefined);
 
 export type CloudStep = "sleep" | "wake" | "keepAwake" | "cancelKeepAwake" | "raiseBudgetAndResume" | "stop";
 /** message: goes to a machine that is on. wake: the message starts the machine, so its button says so. */
@@ -64,6 +65,9 @@ export function cloudSteps(session: Pick<CloudAgentSessionState, "lifecycle" | "
     case "sleeping":
       // Some providers wake a machine only through a message.
       return { steps: can.sleep ? ["wake", ...stop] : stop, message: message("wake") };
+    case "not_reported":
+      // The provider takes messages and says nothing about the machine: a message may start it, and there is no known work to stop.
+      return { steps: [], message: message("wake") };
     default:
       return NONE;
   }

@@ -49,7 +49,9 @@ import {
   type DailyShortcutLookup,
   type ShortcutKeyEventLike,
 } from "./shortcuts.ts";
-import { panelKeyOf, type UiState } from "./uiState.ts";
+import { cloudCode } from "../cloud-agents/cloudSidebarCode.ts";
+import { cloudRefOfRow, openRowKey, placeOfRow } from "./rowPlace.ts";
+import { isNewChatOpen, panelKeyOf, type UiState } from "./uiState.ts";
 import { threadKey } from "../host/threadIdentity.ts";
 import { homeBotOrder } from "../bot-home/botHomeModel.ts";
 import { stepBotId } from "./botNavigation.ts";
@@ -156,7 +158,7 @@ function resolveVisibleThreadIds(
   cur: DailyShortcutStateSnapshot,
 ): string[] {
   if (hasMountedSidebarThreadList(doc)) {
-    return visibleSidebarThreadIds(doc).filter((id) => Object.hasOwn(cur.cards, id));
+    return visibleSidebarThreadIds(doc).filter((id) => Object.hasOwn(cur.cards, id) || cloudRefOfRow(id) !== null);
   }
   return deriveSidebarThreadIds({
     cards: cur.cards,
@@ -258,6 +260,12 @@ export function dispatchDailyShortcut(
       shortcutActionToast("error", title, description);
     });
 
+  const cloud = cur.ui.mode === "threads" && cur.ui.cloudSessionRef ? cloudCode() : null;
+  if (cloud && cur.ui.cloudSessionRef && cloud.runCloudShortcut(cloud.readCloudSessions(deps.client), action.type, cur.ui.cloudSessionRef, pinnedOrderKeysFromCards(cur.cards))) {
+    event.preventDefault();
+    return true;
+  }
+
   switch (action.type) {
     case "open_command_palette":
       // Lifted GOAT 1 CommandPalette owns Cmd+K/Ctrl+K directly; V1CommandPalette's capture-phase guard blocks it over ConfirmDialog.
@@ -307,7 +315,7 @@ export function dispatchDailyShortcut(
       return true;
 
     case "toggle_diff":
-      if (cur.ui.mode !== "threads" || cur.ui.externalJobId) return false;
+      if (cur.ui.mode !== "threads" || cur.ui.externalJobId || cur.ui.cloudSessionRef) return false;
       event.preventDefault();
       (deps.toggleDiffPanel ?? toggleThreadDiffPanel)(cur.ui.threadId);
       return true;
@@ -319,7 +327,7 @@ export function dispatchDailyShortcut(
 
     case "toggle_browser":
       // GOAT 1 togglePreviewPanel (useRightPanelActions.ts:186-199): only where a built-in browser exists (desktop).
-      if (cur.ui.mode !== "threads" || cur.ui.externalJobId) return false;
+      if (cur.ui.mode !== "threads" || cur.ui.externalJobId || cur.ui.cloudSessionRef) return false;
       if (!(deps.toggleBrowser ?? toggleThreadBrowser)(cur.ui.threadId)) return false;
       event.preventDefault();
       return true;
@@ -425,12 +433,12 @@ export function dispatchDailyShortcut(
       const visibleIds = resolveVisibleThreadIds(doc, cur);
       const targetId = resolveAdjacentThreadId({
         threadIds: visibleIds,
-        currentThreadId: cur.ui.threadId,
+        currentThreadId: openRowKey(cur.ui),
         direction: action.type === "previous_thread" ? "previous" : "next",
       });
       if (!targetId) return false;
       event.preventDefault();
-      deps.setUi({ mode: "threads", threadId: targetId, nativeAgent: null });
+      deps.setUi(placeOfRow(targetId));
       return true;
     }
 
@@ -557,7 +565,7 @@ export function dispatchDailyShortcut(
       return true;
 
     case "cycle_composer_host": {
-      if (cur.ui.mode !== "threads" || cur.ui.threadId !== null) return false;
+      if (!isNewChatOpen(cur.ui)) return false;
       const trigger = findVisibleButton(doc, 'button[data-composer-shortcut~="composer.host"]:not(:disabled)', '[data-slot="composer-shell"]');
       if (!trigger || !trigger.closest('[data-new-thread-machine-picker]')) return false;
       event.preventDefault();
@@ -639,7 +647,7 @@ export function dispatchDailyShortcut(
         const targetId = resolveVisibleThreadIds(doc, cur)[action.index - spaces.length];
         if (!targetId) return false;
         event.preventDefault();
-        deps.setUi({ mode: "threads", threadId: targetId, nativeAgent: null });
+        deps.setUi(placeOfRow(targetId));
         return true;
       }
       if (cur.ui.mode === "bots") {

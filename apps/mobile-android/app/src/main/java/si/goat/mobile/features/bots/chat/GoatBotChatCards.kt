@@ -24,6 +24,10 @@ import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.designsystem.l10n.botApprovalCopy
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.features.inbox.HumanApprovalCardSection
+import si.goat.mobile.features.settings.agentapprovals.AgentApprovalsCore
+import si.goat.mobile.features.settings.agentapprovals.UnverifiedAgentReasonBox
+import si.goat.mobile.features.settings.agentapprovals.rememberAgentApprovalsStrings
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.threads.ThreadRequestCalls
 import si.goat.mobile.features.threads.detail.CutApprovalNote
@@ -56,19 +60,29 @@ internal fun GoatBotApprovalCard(
             style = MaterialTheme.typography.titleMedium,
             color = colors.foreground,
         )
-        if (request.detail.isNotBlank()) {
-            Text(
-                text = request.detail,
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.foreground,
-            )
-        }
-        if (request.reason.isNotBlank()) {
-            Text(
-                text = request.reason,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.foregroundMuted,
-            )
+        if (request.humanApproval != null) {
+            HumanApprovalCardSection(request.humanApproval)
+            if (request.humanApproval.actionSummary.isBlank()) {
+                val fallbackDetail = request.detail.takeIf { it.isNotBlank() }?.let(AgentApprovalsCore::sanitizeUnverifiedReason)
+                if (fallbackDetail != null) {
+                    UnverifiedAgentReasonBox(fallbackDetail, rememberAgentApprovalsStrings().unverified)
+                }
+            }
+        } else {
+            if (request.detail.isNotBlank()) {
+                Text(
+                    text = request.detail,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.foreground,
+                )
+            }
+            if (request.reason.isNotBlank()) {
+                Text(
+                    text = request.reason,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.foregroundMuted,
+                )
+            }
         }
         request.codeCell?.let { ThreadCodeCellApprovalDetails(it) }
         if (closed) {

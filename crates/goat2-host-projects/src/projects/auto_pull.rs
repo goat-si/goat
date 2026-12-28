@@ -33,6 +33,8 @@ fn auto_pull_lock_for(workspace_root: &Path) -> Arc<tokio::sync::Mutex<()>> {
 pub enum AutoPullOutcome {
     Disabled,
     SkippedDeletedOrArchived,
+    /// On an external volume macOS has not allowed yet.
+    SkippedVolumeNotAllowed,
     SkippedNotGitRepo,
     SkippedDetachedHead,
     SkippedNoUpstream,
@@ -74,6 +76,17 @@ fn has_in_progress_git_operation(git_dir: &Path) -> bool {
         "rebase-apply",
     ];
     SENTINELS.iter().any(|name| git_dir.join(name).exists())
+}
+
+/// [run_auto_pull_for_project] for the timed sweep, which must not make macOS ask about an external volume.
+pub async fn sweep_auto_pull_for_project(git: &Git, project: &Project) -> AutoPullOutcome {
+    let root = Path::new(project.workspace_root.as_str());
+    if project.auto_pull == Some(true)
+        && !goat2_engine_api::external_volume::background_may_read(root)
+    {
+        return AutoPullOutcome::SkippedVolumeNotAllowed;
+    }
+    run_auto_pull_for_project(git, project).await
 }
 
 /// Executes a safe fast-forward-only pull for `project` when `project.auto_pull == Some(true)`.

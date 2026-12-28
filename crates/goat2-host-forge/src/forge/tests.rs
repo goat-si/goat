@@ -3696,3 +3696,37 @@ async fn thread_pull_request_lists_linked_prs_newest_first() {
         .collect();
     assert_eq!(numbers, vec![4242, 4365, 4300]);
 }
+
+/// A sweep that had to read from the data folder must not move the link there: the cleanup after a merge and later
+/// actions find the checkout by it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_read_from_the_data_folder_keeps_the_checkout_of_a_link_on_an_external_volume() {
+    use super::host::{ForgeHost, ForgeHostConfig};
+    use goat2_contracts::ThreadId;
+    use goat2_engine_api::external_volume::test_hooks::{Access, mount};
+
+    let data = tempfile::tempdir().unwrap();
+    let disk = tempfile::tempdir().unwrap();
+    let checkout = disk.path().join("w");
+    std::fs::create_dir_all(&checkout).unwrap();
+    let forge = ForgeHost::open(
+        data.path().to_path_buf(),
+        Some(ForgeHostConfig::default()),
+        None,
+    );
+    let tid = ThreadId::new("th-disk");
+    let open = make_pr_summary(1, "feat/one", PullRequestState::Open, "PR One");
+    forge.link_thread_pr(tid.clone(), checkout.clone(), open.clone());
+    let merged = make_pr_summary(1, "feat/one", PullRequestState::Merged, "PR One");
+    {
+        let _mounted = mount(disk.path(), Access::Unknown);
+        assert!(forge.update_linked_pr_summary(&tid, data.path().to_path_buf(), merged));
+        let link = forge.linked_thread_prs(&tid).remove(0);
+        assert_eq!(link.summary.state, PullRequestState::Merged);
+        assert_eq!(link.cwd, checkout);
+    }
+    // A folder that is not on this host moves to the data folder, as before.
+    forge.update_linked_pr_summary(&tid, data.path().to_path_buf(), open);
+    assert_eq!(forge.linked_thread_prs(&tid)[0].cwd, data.path());
+}

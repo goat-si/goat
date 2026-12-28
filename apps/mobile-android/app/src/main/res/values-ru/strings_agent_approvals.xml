@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agent_approvals_title">Разрешения агентов</string>
+    <string name="agent_approvals_description">Запросы, которые ждут вашего ответа, и действия подключённых приложений, которые вы всегда разрешаете.</string>
+    <string name="agent_approvals_waiting">Запросы, ожидающие вашего ответа: %1$d</string>
+    <string name="agent_approvals_open_inbox">Открыть входящие</string>
+    <string name="agent_approvals_leases_title">Одобрено на ограниченное время</string>
+    <string name="agent_approvals_standing_title">Всегда разрешено</string>
+    <string name="agent_approvals_standing_description">Эти действия подключённых приложений выполняются без запроса. Они остаются разрешёнными, пока вы их не отзовёте.</string>
+    <string name="agent_approvals_remote_note">Эти действия выполняются на том компьютере без запроса. Чтобы отозвать их, откройте настройки на том компьютере.</string>
+    <string name="agent_approvals_receipts_title">Недавние решения</string>
+    <string name="agent_approvals_loading">Чтение разрешений…</string>
+    <string name="agent_approvals_load_failed">Не удалось прочитать разрешения.</string>
+    <string name="agent_approvals_retry">Повторить</string>
+    <string name="agent_approvals_empty_title">Нет активных разрешений</string>
+    <string name="agent_approvals_empty_detail">Когда вы всегда разрешаете запрос подключённого приложения, он появляется здесь. Правила для отдельных инструментов находятся в разделе «Коннекторы».</string>
+    <string name="agent_approvals_revoke">Отозвать</string>
+    <string name="agent_approvals_revoking">Отзыв…</string>
+    <string name="agent_approvals_revoke_failed">Не удалось отозвать. Разрешение может всё ещё действовать. Повторите попытку.</string>
+    <string name="agent_approvals_revoke_for">Отозвать разрешение: %1$s</string>
+    <string name="agent_approvals_undo">Отменить</string>
+    <string name="agent_approvals_undoing">Отмена…</string>
+    <string name="agent_approvals_undo_for">Отменить на %1$s</string>
+    <string name="agent_approvals_undo_failed">Не удалось отменить. Проверьте %1$s, прежде чем повторять попытку.</string>
+    <string name="agent_approvals_details">Подробности</string>
+    <string name="agent_approvals_lease_id">ID разрешения</string>
+    <string name="agent_approvals_plan_hash">Хеш плана</string>
+    <string name="agent_approvals_unverified">Написано агентом, не проверено</string>
+    <string name="agent_approvals_risk_r1">Низкий риск</string>
+    <string name="agent_approvals_risk_r2">Средний риск</string>
+    <string name="agent_approvals_risk_r3">Высокий риск</string>
+    <string name="agent_approvals_risk_r4">Критический риск</string>
+    <string name="agent_approvals_time_left">Осталось %1$s</string>
+    <string name="agent_approvals_only_bot">Только для %1$s</string>
+    <string name="agent_approvals_since">Разрешено с %1$s</string>
+    <string name="agent_approvals_status_accepted">Принято</string>
+    <string name="agent_approvals_status_rejected">Отклонено</string>
+    <string name="agent_approvals_status_unknown">Результат неизвестен</string>
+    <string name="agent_approvals_status_undone">Отменено</string>
+    <string name="agent_approvals_unknown_hint">%1$s: результат не подтверждён. Проверьте его там, прежде чем повторять попытку.</string>
+    <string name="agent_approvals_show_all">Показать все (%1$d)</string>
+    <string name="agent_approvals_target_label">Получатель</string>
+    <string name="agent_approvals_scope_label">Область</string>
+    <string name="agent_approvals_origin_label">Источник</string>
+    <string name="agent_approvals_lease_duration_label">Срок действия</string>
+</resources>

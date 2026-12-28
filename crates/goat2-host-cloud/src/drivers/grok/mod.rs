@@ -24,7 +24,7 @@ use async_trait::async_trait;
 use goat2_contracts::{
     CloudAgentCapabilities, CloudAgentControl, CloudAgentGithubAccess,
     CloudAgentLifecycle as Lifecycle, CloudAgentModel, CloudAgentProviderIdKnown,
-    CloudAgentRepoAccess, CloudAgentRepoVisibility, CloudAgentSpawnRequest,
+    CloudAgentRepoAccess, CloudAgentRepoVisibility, CloudAgentSpawnRequest, CloudAgentTimelineMode,
 };
 use goat2_engine_acp::agents::grok_model::GROK_DEFAULT_MODEL_SLUG;
 use goat2_engine_api::ProviderTarget;
@@ -153,11 +153,14 @@ impl GrokCloud {
         from: Option<&str>,
     ) -> Story {
         let mut story = Story::default();
+        // It began at the start of the run once more.
+        let mut again = false;
         let path = format!("/agents/{id}/runs/{run}/stream");
         let read = async {
             let mut parts = match self.api.stream(call, &path, from).await {
                 // The position is too old or of another run.
                 Err(failed) if from.is_some() && matches!(failed.status, Some(400 | 410)) => {
+                    again = true;
                     self.api.stream(call, &path, None).await
                 }
                 other => other,
@@ -170,6 +173,10 @@ impl GrokCloud {
         };
         // The state was read already, so a stream that fails only leaves out the text.
         let _ = tokio::time::timeout(STREAM_TIME.min(call.left() / 2), read).await;
+        // Without a position the next look begins at the start too.
+        if again || story.position.is_none() {
+            story.keep_last();
+        }
         story
     }
 
@@ -305,6 +312,8 @@ impl CloudAgentDriver for GrokCloud {
             resource_samples: false,
             send: None,
             stop: None,
+            timeline: Some(CloudAgentTimelineMode::Stream),
+            read_status: None,
         })
     }
 
@@ -319,6 +328,7 @@ impl CloudAgentDriver for GrokCloud {
             steer: false,
             send: Some(false),
             stop: Some(false),
+            timeline: Some(CloudAgentTimelineMode::Summary),
             ..can
         })
     }
@@ -446,7 +456,8 @@ impl CloudAgentDriver for GrokCloud {
                 .and_then(|(of, event)| (of == run).then_some(event));
             let story = self.listen(call, id, run, from).await;
             let before = known.state.message.clone().filter(|_| from.is_some());
-            update.message = story.message.or(before);
+            update.message = story.message().map(str::to_owned).or(before);
+            update.said = story.said;
             update.stream_position = story.position.map(|event| format!("{run} {event}"));
         }
         Ok(update)

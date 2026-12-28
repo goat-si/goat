@@ -666,7 +666,9 @@ pub(crate) fn start(host: &Host) -> bool {
             if host.is_shutting_down() {
                 return;
             }
-            if cold_tick_held_by(&host.pressure().reasons) == ColdHold::Always {
+            if cold_tick_held_by(&host.pressure().reasons) == ColdHold::Always
+                || super::cleanup_run::waits_for_volume(&host).await
+            {
                 continue;
             }
             let due = last.is_none_or(|at| at.elapsed() >= PASS_EVERY.min(sweep));
