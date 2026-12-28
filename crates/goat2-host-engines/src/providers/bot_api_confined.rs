@@ -90,6 +90,14 @@ impl EngineFactory for ApiGateFactory {
         self.inner.supports_plan_mode(probe)
     }
 
+    fn supports_plan_mode_for(
+        &self,
+        instance_id: &str,
+        probe: &goat2_contracts::ProviderProbeResult,
+    ) -> bool {
+        self.inner.supports_plan_mode_for(instance_id, probe)
+    }
+
     fn screen_approval_identity(&self) -> bool {
         self.inner.screen_approval_identity()
     }

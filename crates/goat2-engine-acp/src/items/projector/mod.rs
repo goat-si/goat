@@ -91,6 +91,8 @@ pub struct TurnProjector {
     tools: Vec<ToolState>,
     written_tools: Vec<String>,
     plan: Option<(PlanId, Vec<PlanStep>)>,
+    /// The todo lists written so far: the ordinal each keeps and the steps it was last written with.
+    written_plans: HashMap<PlanId, (u32, Vec<PlanStep>)>,
     /// Text of every finished assistant segment (the turn's answer, for diagnostics and tests).
     pub answer: String,
     /// Monotonic counter incremented whenever non-whitespace assistant text is appended in this
@@ -160,6 +162,7 @@ impl TurnProjector {
             tools: Vec::new(),
             written_tools: Vec::new(),
             plan: None,
+            written_plans: HashMap::new(),
             answer: String::new(),
             assistant_text_seq: 0,
             reply_ends_in_text: false,

@@ -347,11 +347,14 @@ fn probe_inspection(inspection: Inspection) -> Option<ProbeInspection> {
 
 #[async_trait]
 impl EngineFactory for RegistryAgentEngine {
-    fn supports_plan_mode(&self, probe: &ProviderProbeResult) -> bool {
-        if !probe.installed || probe.status != ServerProviderState::Ready {
-            return false;
-        }
-        lock(&self.plan_mode_supported).values().any(|&v| v)
+    /// The accounts of one agent share this engine, so only the answer for an instance says anything
+    /// ([EngineFactory::supports_plan_mode] stays false).
+    fn supports_plan_mode_for(&self, instance_id: &str, probe: &ProviderProbeResult) -> bool {
+        probe.installed
+            && probe.status == ServerProviderState::Ready
+            && lock(&self.plan_mode_supported)
+                .get(instance_id)
+                .is_some_and(|supported| *supported)
     }
     async fn start(&self, spec: SessionSpec) -> Result<EngineHandle, EngineError> {
         self.start_gated(spec, None).await

@@ -211,6 +211,12 @@ pub trait EngineFactory: Send + Sync + 'static {
     fn supports_plan_mode(&self, _probe: &ProviderProbeResult) -> bool {
         false
     }
+    /// [Self::supports_plan_mode] for the instance the probe belongs to. A factory that serves
+    /// several instances whose agents can differ answers here; one that wraps another has to
+    /// forward it.
+    fn supports_plan_mode_for(&self, _instance_id: &str, probe: &ProviderProbeResult) -> bool {
+        self.supports_plan_mode(probe)
+    }
     /// Every approval this driver raises for a GOAT tool names its target tool (server, tool, call
     /// id) from sources the driver checked against each other, or is refused; an approval no source
     /// routes to an MCP tool at all shows no tool and is never a screen approval. So the host may

@@ -27,6 +27,29 @@ fn is_slash_command(text: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':' | b'-'))
 }
 
+/// What a failed prompt says about the account ([Shared::read_account_failure]).
+struct AccountFailure {
+    /// The flavor's own words for a refused sign-in.
+    sign_in: Option<String>,
+    /// The shared reading found a refused sign-in.
+    refused: bool,
+    /// The usage limit and the reset it named.
+    usage_limit: Option<(String, Option<String>)>,
+}
+
+impl AccountFailure {
+    fn is_sign_in(&self) -> bool {
+        self.sign_in.is_some() || self.refused
+    }
+    /// What to ask the person, when the sign-in was refused.
+    fn sign_in_request(&self) -> Option<String> {
+        self.sign_in.clone().or_else(|| {
+            self.refused
+                .then(|| "Sign in to the agent to continue.".to_owned())
+        })
+    }
+}
+
 impl Shared {
     /// The prompt's content blocks, and whether `preamble` went in front of them.
     pub(super) fn prompt_blocks(
@@ -493,12 +516,14 @@ impl Shared {
                         message: error.message.clone(),
                         data: error.data.clone(),
                     };
-                    let sign_in_message = shared.flavor.is_prompt_auth_error(&prompt_error);
-                    if let Some(msg) = sign_in_message.clone() {
+                    let failure = shared.read_account_failure(&prompt_error);
+                    if let Some(msg) = failure.sign_in_request() {
                         shared.auth_required(None, Some(msg));
                     }
-                    let refused_sign_in = sign_in_message.is_some();
-                    let formatted = sign_in_message
+                    let refused_sign_in = failure.is_sign_in();
+                    // Where only the shared reading found it, the turn fails with the agent's words.
+                    let formatted = failure
+                        .sign_in
                         .or_else(|| {
                             let id = replay_id.as_deref()?;
                             shared.flavor.replayed_prompt_message(&prompt_error, id)
@@ -521,9 +546,7 @@ impl Shared {
                     // Compute UsageLimited payload; settle_with_options emits it atomically inside
                     // finalize_checked only when this prompt actually settles the turn as Failed
                     // (never when interrupted, superseded, or rolled back to a prior prompt).
-                    let usage_limit = shared
-                        .flavor
-                        .prompt_usage_limit(&prompt_error, &shared.extra_secrets);
+                    let usage_limit = failure.usage_limit;
                     if let Some(signal) = crate::usage_limit::prompt_account_signal(
                         shared.flavor.driver(),
                         &prompt_error,
@@ -573,56 +596,97 @@ impl Shared {
         Ok(())
     }
 
+    /// Reads a failed prompt for a refused sign-in or a used-up limit. The flavor's reading comes
+    /// first. An agent whose flavor has none ([AcpFlavor::reads_account_failures]) is read by what ACP
+    /// and HTTP define and by the error's words, but not where these repeat what a tool or an MCP
+    /// server met. Quota words win over ACP's sign-in code, as in the account signal
+    /// ([crate::usage_limit::prompt_account_signal]): servers also use it for errors of any kind.
+    fn read_account_failure(&self, error: &PromptError) -> AccountFailure {
+        const UNAUTHORIZED: i32 = 401;
+        const TOO_MANY_REQUESTS: i32 = 429;
+        const MAX_DATA_NODES: usize = 64;
+        let mut read = AccountFailure {
+            sign_in: self.flavor.is_prompt_auth_error(error),
+            refused: false,
+            usage_limit: self.flavor.prompt_usage_limit(error, &self.extra_secrets),
+        };
+        if read.is_sign_in() || read.usage_limit.is_some() || self.flavor.reads_account_failures() {
+            return read;
+        }
+        let mut texts = vec![error.message.clone()];
+        if let Some(data) = &error.data {
+            crate::usage_limit::collect_json_strings(data, 0, &mut { MAX_DATA_NODES }, &mut texts);
+        }
+        let quoted = crate::agents::antigravity_recovery::quotes_a_tool(
+            &texts.join("\n").to_ascii_lowercase(),
+        );
+        if error.code == TOO_MANY_REQUESTS || !quoted {
+            let agent = match self.flavor.engine_driver() {
+                goat2_contracts::EngineDriver::AcpRegistry { .. } => "ACP agent",
+                _ => self.flavor.driver(),
+            };
+            read.usage_limit =
+                crate::usage_limit::classify_prompt_usage_limit(agent, error, &self.extra_secrets);
+        }
+        let sign_in_code = error.code == UNAUTHORIZED
+            || error.code == i32::from(agent_client_protocol::ErrorCode::AUTH_REQUIRED);
+        read.refused = read.usage_limit.is_none()
+            && (sign_in_code || (!quoted && self.states_refused_sign_in(&error.message)));
+        read
+    }
+
+    /// Whether the message itself says that the sign-in was refused or has ended for good. The error's
+    /// data does not count: it can hold the status of a request some tool made.
+    fn states_refused_sign_in(&self, message: &str) -> bool {
+        const INTERNAL_ERROR: i32 = -32603;
+        let error = PromptError {
+            code: INTERNAL_ERROR,
+            message: message.to_owned(),
+            data: None,
+        };
+        crate::usage_limit::prompt_account_signal(
+            self.flavor.driver(),
+            &error,
+            true,
+            None,
+            goat2_engine_api::now_ms(),
+        )
+        .is_some_and(|signal| {
+            signal.http_status == Some(401)
+                || signal.code == Some(goat2_engine_api::AccountErrorCode::CredentialsRevoked)
+        })
+    }
+
     /// A failure the stop reason hid ([AcpFlavor::watch_prompt_outcome]) says as much about the
     /// account as a `session/prompt` error: it asks for the sign-in and reports the account signal.
-    /// Returns the turn's failure reason, and the usage limit for the settlement to report. The
-    /// flavor's reading comes first; without one the failure's own words count
-    /// ([crate::usage_limit]), as only its text is known here. The agent's own name stays out of
+    /// Returns the turn's failure reason, and the usage limit for the settlement to report. Only its
+    /// text is known here ([Self::read_account_failure]). The agent's own name stays out of
     /// what GOAT says: it is as untrusted as any other text of the agent, and the reason is cleaned
     /// as that of a prompt error is.
     fn report_hidden_failure(&self, message: String) -> (String, Option<(String, Option<String>)>) {
         const INTERNAL_ERROR: i32 = -32603;
-        const UNAUTHORIZED: u16 = 401;
         let error = PromptError {
             code: INTERNAL_ERROR,
             message,
             data: None,
         };
-        let usage_limit = self
-            .flavor
-            .prompt_usage_limit(&error, &self.extra_secrets)
-            .or_else(|| {
-                crate::usage_limit::classify_prompt_usage_limit(
-                    self.flavor.driver(),
-                    &error,
-                    &self.extra_secrets,
-                )
-            });
-        let read_sign_in = self.flavor.is_prompt_auth_error(&error);
-        // Counts as a refused sign-in only where the text itself says that and nothing else.
-        let signal = crate::usage_limit::prompt_account_signal(
-            self.flavor.driver(),
-            &error,
-            true,
-            usage_limit.as_ref(),
-            goat2_engine_api::now_ms(),
-        );
-        let refused = usage_limit.is_none()
-            && signal
-                .as_ref()
-                .is_some_and(|signal| signal.http_status == Some(UNAUTHORIZED));
-        if read_sign_in.is_some() || refused {
-            let ask = read_sign_in
-                .clone()
-                .unwrap_or_else(|| "Sign in to the agent to continue.".to_owned());
+        let failure = self.read_account_failure(&error);
+        if let Some(ask) = failure.sign_in_request() {
             self.auth_required(None, Some(ask));
         }
-        if let Some(signal) = signal {
+        if let Some(signal) = crate::usage_limit::prompt_account_signal(
+            self.flavor.driver(),
+            &error,
+            failure.is_sign_in(),
+            failure.usage_limit.as_ref(),
+            goat2_engine_api::now_ms(),
+        ) {
             emit(self, EngineEvent::AccountSignal { signal });
         }
-        let reason = read_sign_in
+        let reason = failure
+            .sign_in
             .unwrap_or_else(|| format_prompt_rpc_error(&error.message, None, &self.extra_secrets));
-        (reason, usage_limit)
+        (reason, failure.usage_limit)
     }
 
     pub(super) async fn apply_settings(&self, settings: &TurnSettings) -> Result<(), String> {

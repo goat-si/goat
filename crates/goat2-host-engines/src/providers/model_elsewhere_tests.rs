@@ -172,3 +172,55 @@ fn sanitize_probe_turns_blank_version_and_optional_strings_into_none() {
     assert!(json.get("message").is_none());
     assert!(json.get("binaryPath").is_none());
 }
+
+/// A factory two accounts share, whose agent has Plan mode only in the account "with-plan".
+pub(super) struct PlanInOneAccount(pub crate::engine::fake::FakeEngine);
+
+#[async_trait::async_trait]
+impl EngineFactory for PlanInOneAccount {
+    async fn start(
+        &self,
+        spec: crate::engine::SessionSpec,
+    ) -> Result<crate::engine::EngineHandle, EngineError> {
+        self.0.start(spec).await
+    }
+    fn capabilities(&self) -> goat2_contracts::ProviderCapabilities {
+        self.0.capabilities()
+    }
+    fn supports_plan_mode_for(&self, instance_id: &str, _: &ProviderProbeResult) -> bool {
+        instance_id == "with-plan"
+    }
+}
+
+/// Every place the host asks about Plan mode names the account it asks for.
+#[tokio::test]
+async fn plan_mode_is_asked_for_the_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = crate::engine::fake::FakeEngine::new(crate::engine::fake::FakeScript::default());
+    let factory: Arc<dyn EngineFactory> = Arc::new(PlanInOneAccount(engine));
+    let mut host = super::fence_support_tests::Host::open(dir.path());
+    host.providers = Arc::new(Providers::open(
+        dir.path(),
+        [("codex".to_owned(), factory)].into(),
+    ));
+    {
+        let mut state = host.providers.state.lock().unwrap();
+        for id in ["with-plan", "without-plan"] {
+            let mut instance = ProviderInstance::default_slot("codex");
+            instance.instance_id = id.to_owned();
+            state.instances.push(instance);
+            let probe = entry(id, "codex", None, &[]).probe;
+            state.probes.insert(id.to_owned(), probe);
+        }
+    }
+    for (id, supported) in [("with-plan", true), ("without-plan", false)] {
+        let instance = ProviderInstanceId::new(id);
+        let now = host.providers.instance_plan_mode_now(&instance, true);
+        assert_eq!(now.supported, supported, "{id}: {now:?}");
+        let waited = host
+            .providers
+            .instance_plan_mode_within(&host, &instance, true, Duration::from_secs(5))
+            .await;
+        assert_eq!(waited.supported, supported, "{id}: {waited:?}");
+    }
+}
