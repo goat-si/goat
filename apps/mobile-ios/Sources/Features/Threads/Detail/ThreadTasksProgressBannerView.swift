@@ -23,7 +23,12 @@ public struct ThreadFeedTaskList: Sendable, Equatable, Hashable {
             let base = (raw["id"] as? String)?.feedTrimmedNonEmpty ?? "\(text):\(index)"
             let repeats = seen[base] ?? 0
             seen[base] = repeats + 1
-            let status = ThreadFeedTaskStatus(rawValue: ((raw["status"] as? String) ?? "").lowercased()) ?? .pending
+            let rawStatus = ((raw["status"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let status: ThreadFeedTaskStatus = switch rawStatus {
+            case "completed", "done": .completed
+            case "running", "in_progress", "inprogress": .running
+            default: .pending
+            }
             return ThreadFeedTaskStep(id: repeats == 0 ? base : "\(base):\(repeats)", text: text, status: status)
         }
         guard !parsed.isEmpty else { return nil }

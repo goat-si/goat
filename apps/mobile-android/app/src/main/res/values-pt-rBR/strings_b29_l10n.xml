@@ -1111,5 +1111,10 @@
         <item>Nenhum remoto Git compatível encontrado para este projeto.</item>
         <item>O computador removeu o acesso deste dispositivo. Pareie novamente.</item>
         <item>Nenhum computador pareado está conectado.</item>
+        <item>Sempre permitir</item>
+        <item>Revisão automática</item>
+        <item>Aprovado automaticamente</item>
+        <item>Recusado automaticamente</item>
+        <item>Enviado para revisão</item>
     </string-array>
 </resources>

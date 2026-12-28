@@ -221,6 +221,9 @@ struct ThreadRowView: View, Equatable {
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                            if row.lifecycle.autoReviewActive {
+                                ThreadAutoReviewBadgeView(active: true)
+                            }
                             if let pullRequest {
                                 pullRequestBadge(pullRequest)
                             }

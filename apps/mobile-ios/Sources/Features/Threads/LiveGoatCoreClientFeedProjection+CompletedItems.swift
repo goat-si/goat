@@ -26,6 +26,15 @@ extension LiveGoatCoreClientFeedProjection {
         let id = (item["id"] as? String) ?? seq.map { "seq-\($0)" } ?? "item-\(index)"
         let bodyType = ((item["type"] as? String) ?? "").lowercased()
         let hostTitle = (item["title"] as? String)?.feedTrimmedNonEmpty ?? ""
+        let itemAutoReview = ThreadAutoReviewDecision.parse(fromItem: item)
+        defer {
+            if let itemAutoReview,
+               let idx = entries.lastIndex(where: { $0.id == id }),
+               case .activity(var matched) = entries[idx] {
+                matched.autoReview = itemAutoReview
+                entries[idx] = .activity(matched)
+            }
+        }
         /// How a command, an edit or a search ended. `item_started` items have no outcome yet, and a line of the log is an
         /// item that ended, so only a failure, a refusal or a stop overrides those two.
         func workLifecycle(isError: Bool, exitCode: Int? = nil) -> ThreadFeedLifecycle {
@@ -515,8 +524,8 @@ extension LiveGoatCoreClientFeedProjection {
                 entries.append(list(createdAt: fallbackDate))
                 return
             }
-            // A line of the log is newer than the start of the same item.
-            guard !isRunning, let index = entries.lastIndex(where: { $0.id == id }),
+            // A newer `todo_list` update (live or completed) replaces the earlier entry in place so reload/live snapshots stay current.
+            guard let index = entries.lastIndex(where: { $0.id == id }),
                   case .activity(let earlier) = entries[index], earlier.kind == .proposedPlan else { return }
             if earlier.runID == runID {
                 entries[index] = list(createdAt: earlier.createdAt)

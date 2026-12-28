@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import si.goat.mobile.features.threads.detail.ThreadAutoReviewDecision
 
 internal enum class FeedPlanStepStatus { PENDING, RUNNING, COMPLETED }
 
@@ -38,6 +39,9 @@ internal data class FeedRowFacts(
     val itemId: String,
     val toolLabel: String? = null,
     val planSteps: List<FeedPlanStep> = emptyList(),
+    val planExplanation: String? = null,
+    val planSeq: Long? = null,
+    val autoReview: ThreadAutoReviewDecision? = null,
     val innerCalls: FeedInnerCalls? = null,
     val preparation: FeedPreparationFailure? = null,
     val runEnd: FeedRunEnd? = null,
@@ -55,8 +59,38 @@ internal object FeedRowFactsStore {
     private val subagentById = LinkedHashMap<String, FeedSubagentFacts>()
 
     fun record(facts: FeedRowFacts) = synchronized(lock) {
+        val prev = byItemId[facts.itemId]
+        // Merge non-null metadata (e.g., autoReview) and prevent older paginated todo_list seq from regressing newer steps.
+        val mergedSteps = if (facts.planSteps.isNotEmpty()) {
+            val prevSeq = prev?.planSeq
+            val incomingSeq = facts.planSeq
+            if (prev != null && prev.planSteps.isNotEmpty() && prevSeq != null && incomingSeq != null && incomingSeq < prevSeq) {
+                prev.planSteps
+            } else {
+                facts.planSteps
+            }
+        } else {
+            prev?.planSteps.orEmpty()
+        }
+        val mergedSeq = when {
+            facts.planSteps.isEmpty() -> prev?.planSeq
+            prev?.planSeq != null && facts.planSeq != null -> maxOf(prev.planSeq, facts.planSeq)
+            else -> facts.planSeq ?: prev?.planSeq
+        }
+        val mergedExplanation = if (mergedSteps === prev?.planSteps) prev?.planExplanation else (facts.planExplanation ?: prev?.planExplanation)
+        val merged = facts.copy(
+            toolLabel = facts.toolLabel ?: prev?.toolLabel,
+            planSteps = mergedSteps,
+            planExplanation = mergedExplanation,
+            planSeq = mergedSeq,
+            autoReview = facts.autoReview ?: prev?.autoReview,
+            innerCalls = facts.innerCalls ?: prev?.innerCalls,
+            preparation = facts.preparation ?: prev?.preparation,
+            runEnd = facts.runEnd ?: prev?.runEnd,
+            isRetrying = facts.isRetrying || (prev?.isRetrying == true),
+        )
         // Most items say nothing extra, and they take no place.
-        if (facts == FeedRowFacts(facts.itemId)) { if (byItemId.remove(facts.itemId) != null) _revisionFlow.value += 1L } else put(byItemId, facts.itemId, facts)
+        if (merged == FeedRowFacts(merged.itemId)) { if (byItemId.remove(merged.itemId) != null) _revisionFlow.value += 1L } else put(byItemId, merged.itemId, merged)
     }
 
     fun recordSubagent(subagentId: String, facts: FeedSubagentFacts) = synchronized(lock) { put(subagentById, subagentId, facts) }

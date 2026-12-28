@@ -36,6 +36,8 @@ struct LiveThreadCardLifecycleRecord: Sendable {
     var activeRunID: String? = nil
     /// The person brought the thread back from Settled.
     var isKeptActive = false
+    /// Host reports auto-review active on this thread card; silent (`false`) by default (`PHIL-02`).
+    var autoReviewActive = false
 }
 
 struct LiveHostStatusCapabilities: Sendable, Equatable {
@@ -105,6 +107,8 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
     }
 
     func isCatchingUp(_ environmentID: String) -> Bool { lock.withLock { catchUpByEnv[environmentID]?.finished == false } }
+
+    func isAutoReviewActive(scopedID: String) -> Bool { lock.withLock { lifecyclesByScopedID[scopedID]?.autoReviewActive ?? false } }
 
     private func adjustRemoteCountLocked(_ rec: LiveThreadCardLifecycleRecord, delta: Int) {
         guard let node = rec.remoteMachineNodeID else { return }
@@ -294,6 +298,7 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         lifecycle.wokeAt = rec.wokeAt
         lifecycle.isMarkedUnread = isMarkedUnread
         lifecycle.isKeptActive = rec.isKeptActive
+        lifecycle.autoReviewActive = rec.autoReviewActive
         return lifecycle
     }
 
@@ -389,7 +394,8 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
             autoSettleDisabled: nonEmpty(obj["autoSettleDisabledAt"]) != nil,
             providerInstanceID: providerInstanceID, queueRevision: queueRevision, heldNativeTurnID: heldNativeTurnID,
             contextUsage: ThreadCardUsage(card: obj), hasActiveRun: nonEmpty(obj["activeRunId"]) != nil,
-            activeRunID: fenced ? nil : nonEmpty(obj["activeRunId"]), isKeptActive: settledOverride == "active"
+            activeRunID: fenced ? nil : nonEmpty(obj["activeRunId"]), isKeptActive: settledOverride == "active",
+            autoReviewActive: !fenced && ThreadAutoReviewCardDetector.isActive(card: obj)
         )
     }
 

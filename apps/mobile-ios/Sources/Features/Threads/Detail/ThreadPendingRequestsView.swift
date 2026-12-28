@@ -363,10 +363,13 @@ struct ThreadPendingApprovalCard: View {
         }
     }
 
-    private func localizedOption(_ label: String) -> String {
+    static func localizedOptionLabel(_ label: String, locale: Locale) -> String {
         switch label {
         case "Allow once": GoatL10n.sourceText("Allow once", locale: locale)
         case "Allow session": GoatL10n.sourceText("Allow session", locale: locale)
+        case "Always allow", "Allow always": GoatL10n.sourceText("Always allow", locale: locale)
+        case "Always allow this session": GoatL10n.sourceText("Always allow this session", locale: locale)
+        case "Approve": GoatL10n.sourceText("Approve", locale: locale)
         case "Decline": GoatL10n.sourceText("Decline", locale: locale)
         case "Continue": GoatL10n.sourceText("Continue", locale: locale)
         case "Cancel": GoatL10n.sourceText("Cancel", locale: locale)
@@ -385,7 +388,7 @@ struct ThreadPendingApprovalCard: View {
             ? ThreadMessageCardView.primaryActionColors(palette: palette, isDisabled: disabled)
             : ThreadMessageCardView.secondaryActionColors(palette: palette, isDisabled: disabled)
         return Button { onRespond(option.decision.action) } label: {
-            Text(generated ? localizedOption(option.label) : option.label)
+            Text(Self.localizedOptionLabel(option.label, locale: locale))
                 .font(.system(size: 15, weight: primary ? .semibold : .medium))
                 .foregroundStyle(colors.foreground.color)
                 .lineLimit(1)

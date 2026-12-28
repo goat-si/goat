@@ -60,6 +60,7 @@ internal data class ThreadOperationalCard(
     val providerWait: ThreadProviderWait? = null,
     val needsYou: Boolean = false,
     val processes: List<ThreadBackgroundTask> = emptyList(),
+    val autoReviewActive: Boolean = false,
 ) {
     /** The last run was cut off and nothing is running or waiting for an answer. */
     val hasInterruptedRun: Boolean
@@ -84,6 +85,7 @@ internal data class ThreadOperationalCard(
                     val id = process.textOrNull("processId") ?: return@mapNotNull null
                     ThreadBackgroundTask(id, process.textOrNull("label"), isSubagent = false)
                 },
+                autoReviewActive = isCardAutoReviewActive(card),
             )
         }
 

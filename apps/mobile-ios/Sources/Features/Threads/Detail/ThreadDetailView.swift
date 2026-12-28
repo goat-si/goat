@@ -637,7 +637,8 @@ public struct ThreadDetailView: View {
         if #available(iOS 26.0, *), usesCompactHeader {
             ToolbarItem(placement: .topBarLeading) {
                 ThreadCompactTitle(title: navigationTitle, subtitle: navigationSubtitle,
-                    width: ThreadHeaderLayout.titleWidth(usableWidth: usableWidth, actions: items.count))
+                    width: ThreadHeaderLayout.titleWidth(usableWidth: usableWidth, actions: items.count),
+                    autoReviewActive: snapshot.autoReviewActive)
             }
             .sharedBackgroundVisibility(.hidden)
         }

@@ -9,6 +9,7 @@ import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.bots.face.ThreadFaceFacts
 import si.goat.mobile.features.bots.string
 import si.goat.mobile.features.bots.chat.GoatBotReplyText
+import si.goat.mobile.features.threads.detail.isCardAutoReviewActive
 import si.goat.mobile.features.threads.launched.ExternalJobRef
 
 /**
@@ -233,6 +234,7 @@ internal object LiveThreadCardParser {
             codexSessionId = CodexThreadLink.sessionOfEngine(obj.optJSONObject("engineRef")),
             externalJob = obj.optNonNullString("externalJobId").trim().ifEmpty { null }?.let { ExternalJobRef(environmentId, it) },
             face = faceFacts(obj, envId, rawStatus, isFenced || isFailedStartHold, localNodeIdToEnvId),
+            autoReviewActive = !isFenced && isCardAutoReviewActive(obj),
         ) to rawProjectId
     }
 

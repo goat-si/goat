@@ -7,8 +7,9 @@ use super::requests::{
     project_request_resolved,
 };
 use super::turn_items::{
-    InheritedInputRole, ProjectedMessageRole, ProjectedTurnItem, is_placeholder_reply,
-    mirror_dedup_key, project_turn_item, resolve_input_attribution,
+    InheritedInputRole, ProjectedAutoReviewDecision, ProjectedMessageRole, ProjectedTurnItem,
+    is_placeholder_reply, mirror_dedup_key, parse_auto_review_decision, project_turn_item,
+    resolve_input_attribution,
 };
 use crate::indexes::js_trim;
 use serde::{Deserialize, Serialize};
@@ -57,6 +58,8 @@ pub enum ProjectedLogEvent {
         run_id: Option<String>,
         ordinal: u32,
         status: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        auto_review: Option<ProjectedAutoReviewDecision>,
         item: ProjectedTurnItem,
     },
     RequestOpened {
@@ -349,6 +352,7 @@ pub fn classify_log_line(
                 .and_then(Value::as_str)
                 .unwrap_or("completed")
                 .to_owned();
+            let auto_review = parse_auto_review_decision(item_obj);
             let item = project_turn_item(item_obj, run_id.as_deref(), &inherited_roles)?;
             let clears_streaming =
                 matches!(item, ProjectedTurnItem::UserMessage { is_human: true, .. });
@@ -358,6 +362,7 @@ pub fn classify_log_line(
                     run_id,
                     ordinal,
                     status,
+                    auto_review,
                     item,
                 },
                 clears_streaming,

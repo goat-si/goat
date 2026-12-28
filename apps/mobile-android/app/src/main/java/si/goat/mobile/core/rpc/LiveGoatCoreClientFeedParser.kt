@@ -417,7 +417,11 @@ internal object LiveGoatCoreClientFeedParser {
         }
         val sameIdIdx = target.indexOfLast { it.id == item.id }
         if (sameIdIdx >= 0) {
-            val preservedReadAt = item.readAtEpochMs ?: target[sameIdIdx].readAtEpochMs
+            val existing = target[sameIdIdx]
+            // Older paginated history or lower seq must not regress a newer item (e.g., `todo_list` across reloads).
+            val incomingOlder = prepend || (item.seq != null && existing.seq != null && item.seq < existing.seq)
+            if (incomingOlder) return
+            val preservedReadAt = item.readAtEpochMs ?: existing.readAtEpochMs
             target[sameIdIdx] = if (preservedReadAt != item.readAtEpochMs) item.copy(readAtEpochMs = preservedReadAt) else item
         } else if (prepend) target.add(0, item) else target.add(item)
     }

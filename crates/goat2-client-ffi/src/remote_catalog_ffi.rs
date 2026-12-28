@@ -180,6 +180,10 @@ impl From<FfiResolvedCardMetadata> for ResolvedCardMetadata {
             model_id: v.model_id,
             model_options: v.model_options.into_iter().map(Into::into).collect(),
             interaction_mode: v.interaction_mode,
+            auto_review_active: v
+                .runtime_mode
+                .as_deref()
+                .is_some_and(|m| m.eq_ignore_ascii_case("auto")),
             runtime_mode: v.runtime_mode,
             is_relayed: v.is_relayed,
             is_synthetic: v.is_synthetic,
