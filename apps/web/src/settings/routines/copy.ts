@@ -89,6 +89,8 @@ export interface RoutinesCopy {
   readonly notificationPolicies: Readonly<Record<RoutineNotificationPolicy, string>>;
   readonly nextRunLabel: string;
   readonly lastRunLabel: string;
+  readonly startLabel: string;
+  readonly endLabel: string;
   readonly notificationsLabel: string;
   readonly pausedText: string;
   readonly enabledText: string;
@@ -357,6 +359,8 @@ export function getRoutinesCopy(locale: WebLocale): RoutinesCopy {
     },
     nextRunLabel: t("settings.routines.nextRunLabel", undefined, locale),
     lastRunLabel: t("settings.routines.lastRunLabel", undefined, locale),
+    startLabel: t("settings.routines.startLabel", undefined, locale),
+    endLabel: t("settings.routines.endLabel", undefined, locale),
     notificationsLabel: t("settings.routines.notificationsLabel", undefined, locale),
     pausedText: t("settings.routines.pausedText", undefined, locale),
     enabledText: t("settings.routines.enabledText", undefined, locale),

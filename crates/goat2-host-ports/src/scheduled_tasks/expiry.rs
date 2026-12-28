@@ -18,18 +18,22 @@ impl TaskRecord {
         self.expires_at_ms.is_some_and(|end| end <= now_ms)
     }
 
-    /// Whether the routine may start: turned on and not past its end.
+    /// Whether the routine may start by itself: turned on, past its start and not past its end.
     pub fn live_at(&self, now_ms: i64) -> bool {
-        self.enabled && !self.expired_at(now_ms)
+        self.enabled && self.started_at(now_ms) && !self.expired_at(now_ms)
     }
 }
 
 /// An RFC 3339 time with an offset, as milliseconds.
 pub fn parse_expires_at(raw: &str) -> Result<i64, String> {
+    parse_time("expiresAt", raw)
+}
+
+pub(super) fn parse_time(field: &str, raw: &str) -> Result<i64, String> {
     chrono::DateTime::parse_from_rfc3339(raw.trim())
         .map(|at| at.timestamp_millis())
         .map_err(|_| {
-            "expiresAt must be a time with an offset, such as 2026-12-31T18:00:00+09:00".into()
+            format!("{field} must be a time with an offset, such as 2026-12-31T18:00:00+09:00")
         })
 }
 

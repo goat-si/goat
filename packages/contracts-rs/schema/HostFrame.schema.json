@@ -33602,6 +33602,13 @@
         "scheduledTaskId": {
           "type": "string"
         },
+        "startsAt": {
+          "description": "When the routine starts (RFC 3339); absent without a start. Before it only a manual run starts one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "title": {
           "type": "string"
         },

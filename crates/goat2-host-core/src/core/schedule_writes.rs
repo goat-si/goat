@@ -251,6 +251,7 @@ impl Host {
         let (schedule, webhook_secret, webhook_signature_secret_ref) =
             convert_schedule_trigger(&args.schedule);
         let webhook_routing = webhook_routing_patch(&args.schedule).and_then(|p| p.apply(None));
+        let starts_at_ms = args.starts_at_ms();
         let expires_at_ms = args.expires_at_ms();
         let policy = args
             .notification_policy
@@ -274,6 +275,7 @@ impl Host {
             gate_script: args.gate_script,
             gate_timeout_ms: args.gate_timeout_ms,
             webhook_routing,
+            starts_at_ms,
             expires_at_ms,
         };
         let thread = req.bound_thread_id.as_deref().map(ThreadId::new);
@@ -359,6 +361,7 @@ impl Host {
             );
         }
 
+        let starts_at_ms = args.starts_at_ms();
         let expires_at_ms = args.expires_at_ms();
         let title = match args.title {
             None => None,
@@ -418,6 +421,7 @@ impl Host {
             gate_script: args.gate_script,
             gate_timeout_ms: args.gate_timeout_ms,
             webhook_routing_patch: trigger.webhook_routing_patch,
+            starts_at_ms,
             expires_at_ms,
             ..Default::default()
         };

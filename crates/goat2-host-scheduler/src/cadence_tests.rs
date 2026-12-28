@@ -985,13 +985,19 @@ fn top_of_hour_tasks_get_a_deterministic_stagger_and_exact_timing_opts_out() {
         every_ms: HOUR as u64,
     };
     assert_eq!(
-        compute_next_run_for("sched_fixed", &every, &StoredTiming::default(), probe),
+        compute_next_run_for("sched_fixed", &every, &StoredTiming::default(), None, probe),
         Some(probe + HOUR)
     );
 
     // Between the slot and its staggered time, today's firing is still ahead.
     assert_eq!(
-        compute_next_run_for("sched_fixed", &nine, &StoredTiming::default(), slot + 1),
+        compute_next_run_for(
+            "sched_fixed",
+            &nine,
+            &StoredTiming::default(),
+            None,
+            slot + 1
+        ),
         Some(slot + 26_836)
     );
 }
@@ -1035,7 +1041,7 @@ fn active_hours_defer_automatic_firings_to_the_next_window_opening() {
     };
     let day = window("09:00", "17:00", Some("UTC"), true);
     let next = |timing: &StoredTiming, now: i64| {
-        compute_next_run_for("sched_window", &hourly, timing, now)
+        compute_next_run_for("sched_window", &hourly, timing, None, now)
     };
 
     assert_eq!(

@@ -180,6 +180,7 @@
   "botHome.routineNeverRun": "Jamais exécutée",
   "botHome.routinePaused": "En pause",
   "botHome.routineRunning": "En cours d’exécution",
+  "botHome.routineStarts": "Début {time}",
   "botHome.routineSucceeded": "Dernière exécution réussie",
   "botHome.routineSwitchLabel": "Exécuter {title} selon le calendrier",
   "botHome.routineToggleFailed": "Impossible de mettre à jour {title} : {reason}",

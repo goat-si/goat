@@ -88,7 +88,7 @@ pub fn backoff_delay_ms(failures: u32) -> i64 {
 /// After a failed automatic firing (already recorded), move the task's next run up to its retry
 /// time when that comes before the next regular run. Disabled and webhook tasks are left alone,
 /// and so is a task whose schedule or timing changed since the firing (`fired_with`): its next
-/// run was already recomputed under the new rules.
+/// run was already recomputed under the new rules. A retry never comes before a start set since.
 pub fn apply_failure_backoff(
     store: &mut ScheduleStore,
     task_id: &str,
@@ -105,6 +105,7 @@ pub fn apply_failure_backoff(
     };
     // Event-triggered tasks have no timer: a backoff "retry" would turn them into timed runs.
     if !task.enabled
+        || !task.started_at(now_ms)
         || task.schedule.is_event_triggered()
         || (&task.schedule, &task.timing) != fired_with
     {

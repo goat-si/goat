@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::AtomicU64;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{InputId, RunId, ThreadId};
@@ -65,6 +65,8 @@ pub struct ScheduledTaskService {
     webhook_writes: Arc<Mutex<()>>,
     /// When the ticker may next ask the Hub to claim bot timers ([super::guards::HubClaimBackoff]).
     hub_claim_backoff: Mutex<super::guards::HubClaimBackoff>,
+    /// Until when webhook endpoints were opened at their routine's start ([Self::open_started]).
+    pub(super) starts_opened_ms: AtomicI64,
     #[cfg(any(test, feature = "test-support"))]
     tick_claim_attempts: Arc<AtomicU64>,
 }
@@ -235,6 +237,7 @@ impl ScheduledTaskService {
         let _ = store.settle_stale_running((clock)())?;
         Ok(Arc::new(Self {
             store: Arc::new(Mutex::new(store)),
+            starts_opened_ms: AtomicI64::new((clock)()),
             clock,
             wake: Arc::new(Notify::new()),
             dispatching: Arc::new(Mutex::new(HashSet::new())),
@@ -258,9 +261,11 @@ impl ScheduledTaskService {
     /// Create an isolated in-memory service (for unit tests).
     pub fn in_memory(clock: Option<ScheduleClock>) -> Result<Arc<Self>, ScheduleError> {
         let store = ScheduleStore::open_in_memory()?;
+        let clock = clock.unwrap_or_else(system_clock);
         Ok(Arc::new(Self {
             store: Arc::new(Mutex::new(store)),
-            clock: clock.unwrap_or_else(system_clock),
+            starts_opened_ms: AtomicI64::new((clock)()),
+            clock,
             wake: Arc::new(Notify::new()),
             dispatching: Arc::new(Mutex::new(HashSet::new())),
             dispatch_done: Arc::new(Notify::new()),
@@ -739,8 +744,13 @@ impl ScheduledTaskService {
             task.check_caller(caller_project_id)?;
             task.timing = timing;
             if task.enabled && !task.schedule.is_event_triggered() {
-                task.next_run_at_ms =
-                    compute_next_run_for(&task.id, &task.schedule, &task.timing, now_ms);
+                task.next_run_at_ms = compute_next_run_for(
+                    &task.id,
+                    &task.schedule,
+                    &task.timing,
+                    task.starts_at_ms,
+                    now_ms,
+                );
             }
             task.updated_at_ms = now_ms;
             store.update_task(&task)?;
@@ -807,7 +817,13 @@ impl ScheduledTaskService {
                 task.next_run_at_ms = if task.schedule.is_event_triggered() {
                     None
                 } else {
-                    compute_next_run_for(&task.id, &task.schedule, &task.timing, now_ms)
+                    compute_next_run_for(
+                        &task.id,
+                        &task.schedule,
+                        &task.timing,
+                        task.starts_at_ms,
+                        now_ms,
+                    )
                 };
                 task.updated_at_ms = now_ms;
                 store.update_task(&task)?;

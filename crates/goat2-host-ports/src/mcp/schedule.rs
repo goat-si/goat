@@ -13,7 +13,7 @@ use events::{reject_mcp_event_fields, validate_mcp_event_trigger, validate_threa
 #[path = "schedule_app_event.rs"]
 mod app_event;
 pub use app_event::app_event_schedule;
-use app_event::{reject_app_event_fields, validate_app_event_trigger, validate_expires_at};
+use app_event::{reject_app_event_fields, validate_app_event_trigger, validate_window};
 #[path = "schedule_test_filter.rs"]
 mod test_filter;
 pub use test_filter::{
@@ -378,6 +378,9 @@ pub struct ScheduleCreateArgs {
     /// Optional timeout (ms) for `gate_script` (`100..=120_000`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_timeout_ms: Option<u64>,
+    /// When the routine starts: an RFC 3339 time with an offset. Before it only a manual run starts one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_at: Option<String>,
     /// When the routine ends: an RFC 3339 time with an offset. It then turns itself off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<String>,
@@ -461,6 +464,13 @@ pub struct ScheduleUpdateArgs {
         skip_serializing_if = "Option::is_none"
     )]
     pub gate_timeout_ms: Option<Option<u64>>,
+    /// When the routine starts (`null` removes the start).
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub starts_at: Option<Option<String>>,
     /// When the routine ends (`null` removes the end).
     #[serde(
         default,
@@ -485,6 +495,7 @@ impl ScheduleUpdateArgs {
             || self.enabled == Some(true)
             || self.gate_script.is_some()
             || self.gate_timeout_ms.is_some()
+            || self.starts_at.is_some()
             || self.expires_at.is_some()
     }
 
@@ -864,7 +875,7 @@ pub fn validate_create(args: &ScheduleCreateArgs) -> Result<(), String> {
     }
     validate_prompt(&args.prompt)?;
     validate_trigger(&args.schedule)?;
-    validate_expires_at(args.expires_at.as_deref())?;
+    validate_window(args.starts_at.as_deref(), args.expires_at.as_deref())?;
     if let Some(title) = args.title.as_deref() {
         validate_title(title)?;
     }
@@ -910,7 +921,9 @@ pub fn validate_update(args: &ScheduleUpdateArgs) -> Result<(), String> {
     if let Some(schedule) = args.schedule.as_ref() {
         validate_trigger(schedule)?;
     }
-    validate_expires_at(args.expires_at.as_ref().and_then(|end| end.as_deref()))?;
+    let starts_at = args.starts_at.as_ref().and_then(|start| start.as_deref());
+    let expires_at = args.expires_at.as_ref().and_then(|end| end.as_deref());
+    validate_window(starts_at, expires_at)?;
     if let Some(client_request_id) = args.client_request_id.as_deref() {
         validate_client_request_id(client_request_id)?;
     }

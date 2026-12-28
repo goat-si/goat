@@ -230,6 +230,10 @@ impl Runner {
             if let Err(err) = &expired {
                 tracing::warn!(%err, "expired scheduled tasks were not turned off");
             }
+            // The ticker wakes at least every [MAX_TICK_SLEEP], so an endpoint opens within that of its start.
+            if let Err(err) = self.open_started() {
+                tracing::warn!(%err, "webhook endpoints of started scheduled tasks were not opened");
+            }
             let (earliest, first_end) = {
                 let store = self.store().lock().unwrap_or_else(|p| p.into_inner());
                 (store.earliest_next_run_ms(), store.earliest_expiry_ms())

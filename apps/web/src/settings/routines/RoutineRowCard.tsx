@@ -364,6 +364,15 @@ export function RoutineRowCard({
           </span>
         </div>
 
+        {([["start", copy.startLabel, routine.startsAt], ["end", copy.endLabel, routine.expiresAt]] as const).map(([edge, label, at]) =>
+          at ? (
+            <div key={edge} data-routine-window={edge} style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
+              <span style={text(12, FAINT, 500)}>{label}</span>
+              <span style={{ ...TABULAR_VALUE, color: MUTED }}>{formatRoutineTimestamp(at, locale)}</span>
+            </div>
+          ) : null,
+        )}
+
         <div style={{ display: "flex", flexDirection: "column", gap: 3, minWidth: 0 }}>
           <span style={text(12, FAINT, 500)}>{copy.lastRunLabel}</span>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>

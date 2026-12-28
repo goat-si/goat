@@ -180,6 +180,7 @@
   "botHome.routineNeverRun": "Ещё не запускалась",
   "botHome.routinePaused": "Приостановлено",
   "botHome.routineRunning": "Выполняется",
+  "botHome.routineStarts": "Начало {time}",
   "botHome.routineSucceeded": "Последний запуск прошёл успешно",
   "botHome.routineSwitchLabel": "Запускать «{title}» по расписанию",
   "botHome.routineToggleFailed": "Не удалось обновить «{title}»: {reason}",

@@ -43,6 +43,7 @@ fn routine(id: &str, thread: &ThreadId, next: Option<i64>) -> TaskRecord {
         timing: Default::default(),
         created_at_ms: 1,
         updated_at_ms: 1,
+        starts_at_ms: None,
         expires_at_ms: None,
     }
 }

@@ -100,7 +100,9 @@ function runText(routine: RoutineEntry, now: Date, copy: BotHomeCopy): string {
     case "failed":
       return withWhen(copy.routineFailed);
     case "never":
-      return copy.routineNeverRun;
+      return routine.enabled && routine.startsAt && Date.parse(routine.startsAt) > now.getTime()
+        ? fillCopy(copy.routineStarts, { time: shortTime(routine.startsAt, now) })
+        : copy.routineNeverRun;
   }
 }
 

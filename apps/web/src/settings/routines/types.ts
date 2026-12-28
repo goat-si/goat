@@ -97,6 +97,8 @@ export interface RoutineEntry {
    * A bot owns a routine when this is its sessionThreadId (GOAT 1 botRoutines.ts: task.threadId === botThreadId).
    */
   readonly boundThreadId: string | null;
+  /** When the routine starts (RFC 3339); before that only a manual run starts it. Null or absent without a start. */
+  readonly startsAt?: string | null;
   /** When the routine ends (RFC 3339); the host then turns it off. Null or absent without an end. */
   readonly expiresAt?: string | null;
   /** Optional 0-token shell pre-check command run before waking the agent. */

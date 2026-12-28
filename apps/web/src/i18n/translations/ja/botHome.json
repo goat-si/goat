@@ -180,6 +180,7 @@
   "botHome.routineNeverRun": "未実行",
   "botHome.routinePaused": "一時停止",
   "botHome.routineRunning": "実行中",
+  "botHome.routineStarts": "開始 {time}",
   "botHome.routineSucceeded": "前回の実行は成功しました",
   "botHome.routineSwitchLabel": "{title} をスケジュール実行",
   "botHome.routineToggleFailed": "{title} を更新できませんでした：{reason}",

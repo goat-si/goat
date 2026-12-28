@@ -180,6 +180,7 @@
   "botHome.routineNeverRun": "Not run yet",
   "botHome.routinePaused": "Paused",
   "botHome.routineRunning": "Running now",
+  "botHome.routineStarts": "Starts {time}",
   "botHome.routineSucceeded": "Last run succeeded",
   "botHome.routineSwitchLabel": "Run {title} on schedule",
   "botHome.routineToggleFailed": "Couldn't update {title}: {reason}",

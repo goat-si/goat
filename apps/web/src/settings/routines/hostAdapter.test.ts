@@ -151,6 +151,18 @@ describe("createHostRoutinesStore", () => {
     ]);
   });
 
+  it("reads a routine's start and end, and leaves them out when the host sends none", async () => {
+    const window = { startsAt: "2027-01-18T00:00:00.000Z", expiresAt: "2027-01-19T00:00:00.000Z" };
+    const { client } = makeClient(async () => ({
+      ok: true, value: { scheduledTasks: [makeTaskView(window), makeTaskView({ scheduledTaskId: "open" })] },
+    }));
+    const listed = await createHostRoutinesStore(client).listRoutines();
+    if (!listed.ok) throw new Error("the list was refused");
+    expect(listed.routines[0]).toMatchObject(window);
+    expect(listed.routines[1]).not.toHaveProperty("startsAt");
+    expect(listed.routines[1]).not.toHaveProperty("expiresAt");
+  });
+
   it("lists routines from CommandValue.scheduledTasks including webhook metadata", async () => {
     const fixedTask = makeTaskView();
     const webhookTask = makeTaskView({

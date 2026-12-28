@@ -284,3 +284,65 @@ fn a_routine_with_a_relay_route_shows_its_public_address_to_the_owner_only() {
     assert_eq!(shown.webhook_url, Some(address));
     assert_eq!(shown.webhook_url_unavailable_reason, None);
 }
+
+/// A webhook routine with a start is held like a paused one, and the ticker's pass opens it once the start comes. A
+/// start that comes while the host is off is opened by the boot reconcile.
+#[test]
+fn a_webhook_endpoint_opens_at_the_routines_start() {
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    const START: i64 = 1_800_000_000_000;
+    let now = Arc::new(AtomicI64::new(START - 1_000));
+    let dir = tempfile::tempdir().unwrap();
+    let open = || {
+        let clock = Arc::clone(&now);
+        let svc = ScheduledTaskService::open(
+            dir.path(),
+            Some(Arc::new(move || clock.load(Ordering::SeqCst))),
+        )
+        .unwrap();
+        let clock = Arc::clone(&now);
+        let clock: goat2_host_gateway::gateway::share_links::ClockFn =
+            Arc::new(move || clock.load(Ordering::SeqCst).unsigned_abs());
+        let db = Arc::new(GatewayStore::open(dir.path().join("gateway.sqlite")).unwrap());
+        let gateway =
+            Arc::new(WebhookIngressGateway::with_store(clock.clone(), db.clone()).unwrap());
+        super::gateway_sync::install(&svc, &gateway, &db, &clock);
+        (svc, gateway)
+    };
+    let held = |gateway: &WebhookIngressGateway, id: &str| gateway.get_config(id).unwrap().held;
+
+    let (svc, gateway) = open();
+    let create = |starts_at_ms| {
+        svc.create_task(CreateTaskRequest {
+            project_id: "default".into(),
+            title: "Hook".into(),
+            prompt: "Handle {{body.action}}".into(),
+            schedule: StoredSchedule::Webhook {
+                signature: None,
+                max_delivery_age_minutes: None,
+                dedupe: None,
+                filters: None,
+                allow_checks_without_pull_request: None,
+                capture_mode: None,
+            },
+            starts_at_ms: Some(starts_at_ms),
+            ..Default::default()
+        })
+        .unwrap()
+        .scheduled_task_id
+    };
+    let (soon, later) = (create(START), create(START + 60_000));
+    assert!(held(&gateway, &soon) && held(&gateway, &later));
+    assert_eq!(svc.open_started().unwrap(), 0);
+
+    now.store(START, Ordering::SeqCst);
+    assert_eq!(svc.open_started().unwrap(), 1);
+    assert!(!held(&gateway, &soon) && held(&gateway, &later));
+    assert_eq!(svc.open_started().unwrap(), 0, "once");
+
+    drop((svc, gateway));
+    now.store(START + 60_000, Ordering::SeqCst);
+    let (_svc, gateway) = open();
+    assert!(!held(&gateway, &soon) && !held(&gateway, &later));
+}
