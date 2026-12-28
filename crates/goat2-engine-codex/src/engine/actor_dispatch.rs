@@ -18,6 +18,15 @@ pub(super) fn sandbox_policy(mut policy: Value, extra_roots: &[String]) -> Value
     policy
 }
 
+/// `items` with the skills the author names in `inputs`, as the host handed them over.
+fn with_native_skills(
+    mut items: Vec<UserInput>,
+    inputs: &[EngineInput],
+) -> Result<Vec<UserInput>, String> {
+    items.extend(attachments::native_skill_items(inputs)?);
+    Ok(items)
+}
+
 impl Actor {
     pub(super) async fn start_turn(
         &mut self,
@@ -80,7 +89,9 @@ impl Actor {
             &self.spec_thread,
             &codex_inputs,
             self.options.attachment_resolver.as_ref(),
-        ) {
+        )
+        .and_then(|items| with_native_skills(items, &inputs))
+        {
             Ok(input) => input,
             Err(reason) => {
                 let _ = reply.send(TurnStartResult::Declined { reason });
@@ -841,7 +852,9 @@ impl Actor {
             &self.spec_thread,
             &inputs,
             self.options.attachment_resolver.as_ref(),
-        ) {
+        )
+        .and_then(|items| with_native_skills(items, &inputs))
+        {
             Ok(input) => input,
             Err(reason) => {
                 let _ = reply.send(SteerResult::Declined { reason });

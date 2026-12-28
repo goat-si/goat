@@ -412,6 +412,10 @@ fun ThreadsScreen(
                 immediate = immediateHubBanner,
             )
 
+            val viewChoices = ThreadsViewChoices(
+                state.threadOrder, activeViewModel::setThreadOrder, state.byProject, (activeViewModel::setByProject).takeIf { activeViewModel.canListByProject },
+                isReady = state.shelfPreferencesLoaded,
+            )
             ThreadsFilterRow(
                 state = state,
                 onSelectMachine = activeViewModel::selectMachine,
@@ -420,6 +424,7 @@ fun ThreadsScreen(
                 onToggleTerminals = activeViewModel::toggleTerminals,
                 onSelectProject = activeViewModel::selectProject,
                 onResetFilters = activeViewModel::resetThreadFilters,
+                view = viewChoices,
             )
 
             val shownGroups = groups.takeIf { !state.isSearchOpen }
@@ -489,11 +494,11 @@ fun ThreadsScreen(
                 }
                 val listScopeKey = remember(
                     state.selectedMachineId, state.selectedProjectKey, state.searchQuery,
-                    state.workingShelfExpanded, state.snoozedShelfExpanded, state.settledShelfExpanded, botsFoldExpanded,
+                    state.workingShelfExpanded, state.snoozedShelfExpanded, state.settledShelfExpanded, botsFoldExpanded, state.threadOrder, state.byProject,
                 ) {
                     listOf(
                         state.selectedMachineId, state.selectedProjectKey, state.searchQuery,
-                        state.workingShelfExpanded, state.snoozedShelfExpanded, state.settledShelfExpanded, botsFoldExpanded,
+                        state.workingShelfExpanded, state.snoozedShelfExpanded, state.settledShelfExpanded, botsFoldExpanded, state.threadOrder, state.byProject,
                     )
                 }
 
@@ -602,11 +607,11 @@ fun ThreadsScreen(
                                         activeViewModel.markAllPriorityRead()
                                     },
                                     onClearRead = activeViewModel::clearReadPriority,
+                                    view = viewChoices,
                                 )
 
-                                is ThreadListV2Entry.ThreadsDivider -> GoatListSectionHeader(
-                                    label = stringResource(R.string.threads_section_threads),
-                                )
+                                // Only a line: the shelf below is the one called Threads.
+                                is ThreadListV2Entry.ThreadsDivider -> GoatListSectionHeader(label = "")
 
                                 is ThreadListV2Entry.PendingRow -> {
                                     val onSelectThisDraft = remember(entry.draft, onSelectPendingDraft) {
@@ -640,6 +645,14 @@ fun ThreadsScreen(
 
                                 is ThreadListV2Entry.PastJobsRow -> PastJobsLine(entry.count, { activeViewModel.sheets.openPast(entry.computers) })
 
+                                is ThreadListV2Entry.ProjectHeader -> ProjectSectionHeader(entry, { activeViewModel.toggleProject(entry) })
+
+                                is ThreadListV2Entry.ProjectMoreRow -> ThreadListV2ShowMoreFooter(
+                                    paging = entry.paging,
+                                    onLoadMore = { activeViewModel.showMoreOfProject(entry) },
+                                    onShowLess = { activeViewModel.showLessOfProject(entry.sectionKey) },
+                                )
+
                                 is ThreadListV2Entry.ShelfHeader -> {
                                     val onToggleThisShelf = remember(entry.kind, onToggleShelfByKind) {
                                         { onToggleShelfByKind(entry.kind) }
@@ -654,18 +667,13 @@ fun ThreadsScreen(
 
                         // The line of the ended jobs stands below everything else, also below Show more.
                         val end = displayedListItems.size - if (displayedListItems.lastOrNull() is ThreadListV2Entry.PastJobsRow) 1 else 0
-                        val groupsAt = if (shownGroups == null) end else threadGroupsIndex(displayedListItems)
+                        val groupsAt = if (shownGroups == null) 0 else threadGroupsIndex(displayedListItems)
+                        // Show more ends the Threads shelf, and Snoozed stands below it.
+                        val snoozedAt = displayedListItems.indexOfFirst { it is ThreadListV2Entry.ShelfHeader && it.kind == ThreadListV2ShelfKind.SNOOZED }
+                        val pagingAt = if (snoozedAt >= 0) snoozedAt else end
                         entryItems(displayedListItems.subList(0, groupsAt))
                         shownGroups?.run { sections(onOpenThreadByRef) }
-                        entryItems(displayedListItems.subList(groupsAt, end))
-
-                        // The bots' work is not a thread of the list: without one the list still says so (RN HomeScreen.tsx:992-1016).
-                        val onlyBots = displayedListItems.subList(0, end).all { it is ThreadListV2Entry.BotsFoldHeader || it is ThreadListV2Entry.BotsFoldRow }
-                        if (onlyBots && savedDrafts.isEmpty() && !state.paging.isVisible) {
-                            item(key = "threads-empty-message", contentType = ThreadsListItemContentType.EMPTY_MESSAGE) {
-                                Box(Modifier.fillParentMaxHeight(EMPTY_MESSAGE_HEIGHT)) { ThreadsFilteredEmptyBody(state = state) }
-                            }
-                        }
+                        entryItems(displayedListItems.subList(groupsAt, pagingAt))
 
                         if (state.paging.isVisible) {
                             item(key = "threads-paging-footer", contentType = ThreadsListItemContentType.PAGING_FOOTER) {
@@ -676,6 +684,16 @@ fun ThreadsScreen(
                                 )
                             }
                         }
+                        entryItems(displayedListItems.subList(pagingAt, end))
+
+                        // The bots' work is not a thread of the list: without one the list still says so (RN HomeScreen.tsx:992-1016).
+                        val onlyBots = displayedListItems.subList(0, end).all { it is ThreadListV2Entry.BotsFoldHeader || it is ThreadListV2Entry.BotsFoldRow }
+                        if (onlyBots && savedDrafts.isEmpty() && !state.paging.isVisible) {
+                            item(key = "threads-empty-message", contentType = ThreadsListItemContentType.EMPTY_MESSAGE) {
+                                Box(Modifier.fillParentMaxHeight(EMPTY_MESSAGE_HEIGHT)) { ThreadsFilteredEmptyBody(state = state) }
+                            }
+                        }
+
                         entryItems(displayedListItems.subList(end, displayedListItems.size))
                     }
                 }

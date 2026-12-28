@@ -11,11 +11,11 @@ use std::sync::Arc;
 use base64::Engine as _;
 use goat2_pen_proto::identity::PenIdentity;
 use goat2_pen_proto::webhook::{
-    Answer, BindUpdate, EdgeAck, HostCommand, HostEvent, LeaseRevoked, Refusal, Registration,
-    Request, ToNode, ToRelay, attach_len, encode_attach,
+    Answer, BindUpdate, EdgeAck, HostCommand, HostEvent, LeaseRevoked, PROTOCOL_OFFLINE, Refusal,
+    Registration, Request, ToNode, ToRelay, attach_len, encode_attach,
 };
 use goat2_pen_relay::serve::server::{EntitlementOptions, ServeOptions, TlsMode, listen, serve_on};
-use goat2_pen_relay::webhook_ingress::WebhookListenerConfig;
+use goat2_pen_relay::webhook_ingress::{OfflineConfig, WebhookListenerConfig};
 use goat2_pen_relay::{CoreRelayFactory, NoHooks};
 use support::*;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
@@ -24,14 +24,17 @@ use tokio::net::UnixStream;
 const HOST: &str = "hooks.example.com";
 
 async fn relay(state: &Path, signer: &Signer) -> (String, SocketAddr) {
+    relay_with(state, signer, OfflineConfig::default()).await
+}
+
+async fn relay_with(state: &Path, signer: &Signer, offline: OfflineConfig) -> (String, SocketAddr) {
     let ln = listen("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", ln.local_addr().unwrap());
     let mut opts = ServeOptions::new("", TlsMode::Plain);
-    opts.config.webhook_ingress = Some(WebhookListenerConfig::new(
-        "127.0.0.1:0".into(),
-        HOST.into(),
-        state.join("routes.json"),
-    ));
+    opts.config.webhook_ingress = Some(WebhookListenerConfig {
+        offline,
+        ..WebhookListenerConfig::new("127.0.0.1:0".into(), HOST.into(), state.join("routes.json"))
+    });
     let (keys, _) =
         goat2_pen_relay::serve::keys::read_entitlement_keys(&[signer.key_flag()], None).unwrap();
     opts.entitlement = Some(EntitlementOptions {
@@ -70,6 +73,16 @@ impl Host {
         c.read_line(&mut line).await.unwrap();
         assert_eq!(line, "{\"t\":\"webhook.attached\"}\n");
         Host(c)
+    }
+
+    /// A connection to nothing, in place of a host that left.
+    async fn nowhere() -> Host {
+        Host(BufReader::new(UnixStream::pair().unwrap().0))
+    }
+
+    async fn hello(&mut self) {
+        let hello = encode_attach(&HostCommand::hello(PROTOCOL_OFFLINE)).unwrap();
+        self.0.write_all(&hello).await.unwrap();
     }
 
     async fn next(&mut self) -> HostEvent {
@@ -174,7 +187,7 @@ impl Machine {
     /// Stores the next delivery and returns the epoch it was framed for.
     async fn store_next(&mut self) -> u64 {
         let (link, id, message) = self.host.message().await;
-        let ToNode::Deliver { delivery } = message else {
+        let ToNode::Deliver { delivery, .. } = message else {
             panic!("unexpected message {message:?}");
         };
         let ack = EdgeAck::Stored;
@@ -227,6 +240,7 @@ async fn one_host_attaches_and_answers_deliveries_until_it_leaves() {
         max_body_bytes: 1000,
         portable: false,
         hosted_relay_bearer_opt_in: false,
+        offline_ttl_secs: 0,
     };
     let request = Request::Register { registration };
     host.say(link, 7, ToRelay::Request { request }).await;
@@ -294,6 +308,7 @@ async fn a_route_moves_between_two_daemons_and_keeps_its_address() {
         max_body_bytes: 1000,
         portable: true,
         hosted_relay_bearer_opt_in: false,
+        offline_ttl_secs: 0,
     };
     let register = Request::Register { registration };
     assert_eq!(old.ask(register).await, Answer::Done);
@@ -318,4 +333,78 @@ async fn a_route_moves_between_two_daemons_and_keeps_its_address() {
     assert_eq!((sent, epoch), (200, 2));
     old.daemon.stop().await;
     new.daemon.stop().await;
+}
+
+/// Through a real daemon and the served relay: a host that never says which version it speaks is told nothing new, and
+/// what was kept while no host was attached reaches one that says it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deliveries_kept_without_a_host_reach_one_that_says_it_knows_them() {
+    let state = tempfile::tempdir().unwrap();
+    let signer = Signer::new();
+    let offline = OfflineConfig {
+        max_ttl_secs: 3600,
+        ..OfflineConfig::default()
+    };
+    let (url, hooks) = relay_with(state.path(), &signer, offline).await;
+    let mut machine = Machine::start(&url, &signer).await;
+    let path = format!("/v1/hooks/whpub_{}", "C".repeat(43));
+    machine.host.hello().await;
+    let (link, _, welcome) = machine.host.message().await;
+    assert!(
+        matches!(&welcome, ToNode::Welcome { offline: Some(o), .. } if o.max_ttl_secs == 3600),
+        "{welcome:?}"
+    );
+    let registration = Registration {
+        account_id: "acct-p2c".into(),
+        verified_custom_domain_host: None,
+        normalized_host: HOST.into(),
+        opaque_token: path.rsplit('/').next().unwrap().into(),
+        webhook_id: "hook".into(),
+        hub_node_id: machine.id.node_id(),
+        hub_epoch: 1,
+        max_body_bytes: 1000,
+        portable: false,
+        hosted_relay_bearer_opt_in: false,
+        offline_ttl_secs: 3600,
+    };
+    let register = Request::Register { registration };
+    assert_eq!(machine.ask(register).await, Answer::Done);
+
+    let sock = machine._home.sock();
+    let old = std::mem::replace(&mut machine.host, Host::nowhere().await);
+    drop(old);
+    // Kept once the relay learned that the host left. Before that it is a live delivery nobody answers.
+    let kept = || {
+        std::fs::read_dir(state.path().join("routes.json.offline"))
+            .unwrap()
+            .count()
+    };
+    while kept() < 2 {
+        http(hooks, "POST", &path).await;
+    }
+
+    machine.host = Host::attach(&sock).await;
+    let (_, _, welcome) = machine.host.message().await;
+    assert!(
+        matches!(welcome, ToNode::Welcome { offline: None, .. }),
+        "an older host refuses a field it does not know: {welcome:?}"
+    );
+    machine.host.hello().await;
+    let mut ids = Vec::new();
+    while ids.len() < 2 {
+        let (to, frame, message) = machine.host.message().await;
+        assert!(to >= link);
+        if let ToNode::Deliver {
+            relay_delivery_id, ..
+        } = message
+        {
+            ids.push(relay_delivery_id.expect("a kept one"));
+            let ack = EdgeAck::Stored;
+            let done = ToRelay::Ack { ack, reason: None };
+            machine.host.say(to, frame, done).await;
+        }
+    }
+    assert_ne!(ids[0], ids[1]);
+    until("both settled", || kept() == 0).await;
+    machine.daemon.stop().await;
 }

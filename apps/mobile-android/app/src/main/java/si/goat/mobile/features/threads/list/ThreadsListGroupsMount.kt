@@ -168,7 +168,9 @@ internal fun threadGroupsIndex(entries: List<ThreadListV2Entry>): Int {
             is ThreadListV2Entry.BotsFoldHeader, is ThreadListV2Entry.BotsFoldRow, is ThreadListV2Entry.PinnedHeader,
             is ThreadListV2Entry.PriorityHeader,
             -> false
-            is ThreadListV2Entry.ThreadsDivider, is ThreadListV2Entry.ShelfHeader, is ThreadListV2Entry.PendingRow, is ThreadListV2Entry.PastJobsRow -> true
+            is ThreadListV2Entry.ThreadsDivider, is ThreadListV2Entry.ShelfHeader, is ThreadListV2Entry.ProjectHeader, is ThreadListV2Entry.PendingRow,
+            is ThreadListV2Entry.PastJobsRow,
+            -> true
             else -> !hasTopSection
         }
     }

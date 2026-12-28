@@ -19,7 +19,7 @@ pub(super) fn sample_reply_address() -> ReplyAddress {
     }
 }
 
-pub(super) fn new_test_manager() -> (TempDir, SlackChannelManager) {
+pub(crate) fn new_test_manager() -> (TempDir, SlackChannelManager) {
     let dir = TempDir::new().expect("tempdir");
     let backend = Arc::new(InMemoryControlLeaseBackend::new());
     let mgr = SlackChannelManager::open_at(

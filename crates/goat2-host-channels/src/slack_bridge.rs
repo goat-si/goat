@@ -227,12 +227,22 @@ pub fn inbound_event(
         event_id: text(&dedup, "eventId"),
         client_msg_id: text(&dedup, "clientMsgId"),
         team_id: required(&dedup, "teamId")?,
+        team_name: text(envelope, "teamName")
+            .or_else(|| text(&dedup, "teamName"))
+            .or_else(|| text(envelope, "team_name")),
         channel_id: required(&dedup, "channelId")?,
+        channel_name: text(envelope, "channelName")
+            .or_else(|| text(&dedup, "channelName"))
+            .or_else(|| text(envelope, "channel_name")),
         is_direct_message: envelope
             .get("isDirectMessage")
             .and_then(Value::as_bool)
             .unwrap_or(false),
         user_id: required(&dedup, "userId")?,
+        user_name: text(envelope, "userName")
+            .or_else(|| text(envelope, "senderName"))
+            .or_else(|| text(envelope, "username"))
+            .or_else(|| text(&dedup, "userName")),
         bot_id: text(envelope, "botId"),
         app_id: text(envelope, "appId"),
         thread_ts: text(&dedup, "threadTs"),

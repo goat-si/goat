@@ -368,6 +368,7 @@ fn person_writes(host: &Host, id: &str) {
                     text: id.into(),
                     source: Some(goat2_contracts::NotificationSource::Session),
                     stall: None,
+                    webhook: None,
                 },
             )],
         )
@@ -838,6 +839,7 @@ async fn multi_chunk_send_copy_reuses_single_session_and_single_store_for_capabl
                     text: format!("chunk-{i}-{big_text}"),
                     source: None,
                     stall: None,
+                    webhook: None,
                 })],
             )
             .unwrap();
@@ -918,6 +920,7 @@ async fn multi_chunk_send_copy_reuses_single_session_and_single_store_for_capabl
                 text: format!("legacy-extra-{big_text}"),
                 source: None,
                 stall: None,
+                webhook: None,
             })],
         )
         .unwrap();

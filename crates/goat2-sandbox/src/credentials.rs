@@ -431,78 +431,6 @@ pub fn is_sensitive_credential_file_name(name: &str) -> bool {
             .any(|pattern| normalized.contains(pattern))
 }
 
-fn add_dynamic_home_file_targets(home: &Path, targets: &mut Vec<CredentialMaskTarget>) {
-    let mut pending = vec![(home.to_path_buf(), true)];
-    while let Some((directory, is_home)) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(&directory) else {
-            if !is_home {
-                targets.push(CredentialMaskTarget {
-                    path: directory,
-                    kind: CredentialMaskKind::Directory,
-                });
-            }
-            continue;
-        };
-        for entry in entries {
-            let Ok(entry) = entry else {
-                targets.push(CredentialMaskTarget {
-                    path: directory.clone(),
-                    kind: CredentialMaskKind::Directory,
-                });
-                continue;
-            };
-            let path = entry.path();
-            let Ok(kind) = entry.file_type() else {
-                targets.push(CredentialMaskTarget {
-                    path,
-                    kind: CredentialMaskKind::File,
-                });
-                continue;
-            };
-            let sensitive = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(is_sensitive_credential_file_name);
-            if sensitive && (kind.is_file() || kind.is_symlink()) {
-                targets.push(CredentialMaskTarget {
-                    path,
-                    kind: CredentialMaskKind::File,
-                });
-            } else if kind.is_symlink() {
-                // Follow only the standard user-content roots when they are redirected. Other
-                // linked directories are left available to builds and are never traversed.
-                if is_home
-                    && std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_dir())
-                    && path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| {
-                            matches!(
-                                name,
-                                "Documents" | "Downloads" | "Desktop" | "Library" | "AppData"
-                            )
-                        })
-                {
-                    pending.push((path, false));
-                }
-            } else if kind.is_dir()
-                && (!is_home
-                    || path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| {
-                            matches!(
-                                name,
-                                "Documents" | "Downloads" | "Desktop" | "Library" | "AppData"
-                            )
-                        }))
-            {
-                pending.push((path, false));
-            }
-        }
-    }
-}
-
 /// Sensitive subdirectories relative to any GOAT data folder root (default `.goat2*` or custom
 /// `GOAT2_DATA_DIR` / `GOAT2_HOME`). Managed `worktrees/` is intentionally excluded.
 pub const GOAT_DATA_DIR_CREDENTIAL_DIRS: &[&str] = &[
@@ -638,17 +566,23 @@ fn configured_custom_goat_data_dirs(windows: bool) -> Vec<PathBuf> {
 
 /// Build the deduplicated list of Unix credential targets for a single Unix absolute `home`
 /// (plus any configured custom Unix `GOAT2_DATA_DIR` / `GOAT2_HOME`).
+///
+/// `granted` is what the policy opens: those folders are searched first for credential files known by name. A
+/// folder that could not be searched to its end is a target itself. On macOS the person's content folders are
+/// not searched, and the Seatbelt profile has rules for the names.
 pub fn unix_credential_targets_for_home(
     home: &str,
     include_macos: bool,
+    granted: &[PathBuf],
 ) -> Vec<CredentialMaskTarget> {
-    unix_credential_targets_for_home_os(Path::new(home), include_macos)
+    unix_credential_targets_for_home_os(Path::new(home), include_macos, granted)
 }
 
 /// [unix_credential_targets_for_home] for a home that need not be UTF-8.
 pub fn unix_credential_targets_for_home_os(
     home: &Path,
     include_macos: bool,
+    granted: &[PathBuf],
 ) -> Vec<CredentialMaskTarget> {
     // Always with `/`, also when a plan is made on Windows.
     let base = home.components().as_path().as_os_str();
@@ -684,7 +618,7 @@ pub fn unix_credential_targets_for_home_os(
             kind: CredentialMaskKind::File,
         });
     }
-    add_dynamic_home_file_targets(home, &mut targets);
+    crate::credential_scan::add_home_file_targets(home, granted, &mut targets);
     let default_roots = [join(".goat2"), join(".goat2-dev"), join(".goat2-release")];
     for custom_root in configured_custom_goat_data_dirs(false) {
         if !default_roots.contains(&custom_root) {
@@ -695,8 +629,12 @@ pub fn unix_credential_targets_for_home_os(
 }
 
 /// Build the list of Windows credential targets for a Windows `%USERPROFILE%` path
-/// (plus any configured custom Windows `GOAT2_DATA_DIR` / `GOAT2_HOME`).
-pub fn windows_credential_targets_for_profile(profile: &Path) -> Vec<CredentialMaskTarget> {
+/// (plus any configured custom Windows `GOAT2_DATA_DIR` / `GOAT2_HOME`). For `granted` see
+/// [unix_credential_targets_for_home].
+pub fn windows_credential_targets_for_profile(
+    profile: &Path,
+    granted: &[PathBuf],
+) -> Vec<CredentialMaskTarget> {
     let mut targets = Vec::new();
     for rel in WINDOWS_CREDENTIAL_DIRS {
         targets.push(CredentialMaskTarget {
@@ -710,7 +648,7 @@ pub fn windows_credential_targets_for_profile(profile: &Path) -> Vec<CredentialM
             kind: CredentialMaskKind::File,
         });
     }
-    add_dynamic_home_file_targets(profile, &mut targets);
+    crate::credential_scan::add_home_file_targets(profile, granted, &mut targets);
     let default_roots = [
         profile.join(".goat2"),
         profile.join(".goat2-dev"),
@@ -792,7 +730,7 @@ mod tests {
 
     #[test]
     fn unix_credential_targets_protect_secrets_without_blanket_masking_worktrees_or_cargo_root() {
-        let targets = unix_credential_targets_for_home("/Users/alice", true);
+        let targets = unix_credential_targets_for_home("/Users/alice", true, &[]);
         assert!(targets.iter().any(|t| {
             t.path == Path::new("/Users/alice/.ssh") && t.kind == CredentialMaskKind::Directory
         }));
@@ -849,8 +787,8 @@ mod tests {
 
     #[test]
     fn delivered_secret_files_are_hidden_in_every_data_folder() {
-        let unix = unix_credential_targets_for_home("/home/alice", false);
-        let windows = windows_credential_targets_for_profile(Path::new("C:\\Users\\alice"));
+        let unix = unix_credential_targets_for_home("/home/alice", false, &[]);
+        let windows = windows_credential_targets_for_profile(Path::new("C:\\Users\\alice"), &[]);
         for data in [".goat2", ".goat2-dev", ".goat2-release"] {
             for folder in [
                 "secrets",

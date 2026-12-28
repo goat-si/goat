@@ -61,6 +61,8 @@ internal data class ThreadsPartitionLocalState(
     val botsFoldExpanded: Boolean = false,
     /** Counts the times a kept bot thread was due to leave the fold, which projects the list again. */
     val botsFoldReleases: Int = 0,
+    /** How many quiet threads each project of the project view lists. */
+    val projectLimits: Map<String, Int> = emptyMap(),
 )
 
 /** Lightweight UI chrome state overlaid in O(1) without re-running thread partitioning. */
@@ -134,6 +136,7 @@ internal data class ThreadsPartitionSeamInputs(
     val drafts: List<PendingThreadDraft>,
     val projects: List<PaletteProject>,
     val launched: LaunchedSlice = LaunchedSlice(),
+    val fill: MainListFill = MainListFill(),
 )
 
 /** Everything one projection of the thread list reads. */

@@ -19,6 +19,8 @@ use crate::unix_paths::{
 #[path = "macos_workspace.rs"]
 mod workspace;
 use workspace::{local_port_rules, workspace_protection_rules};
+#[path = "macos_credential_names.rs"]
+mod credential_names;
 
 /// One resolved macOS Seatbelt credential-masking rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,7 +92,8 @@ pub(crate) fn push_with_macos_firmlinks(
 ///
 /// Non-Unix-absolute `homes` (such as Windows drive paths when running cross-OS tests) are
 /// ignored. Every rule is expanded with canonical symlink targets, macOS `/private/*` firmlinks,
-/// and `/System/Volumes/Data` variants so Seatbelt cannot be bypassed via firmlink aliases.
+/// and `/System/Volumes/Data` variants so Seatbelt cannot be bypassed via firmlink aliases. Files that are known
+/// by name only have their own rules in the compiled profile.
 pub fn seatbelt_credential_files(
     homes: &[String],
     extra_masked: &[PathBuf],
@@ -132,7 +135,7 @@ pub fn seatbelt_credential_files(
             continue;
         }
         let norm_home = normalize_lexical_unix(home);
-        for target in unix_credential_targets_for_home(&norm_home, true) {
+        for target in unix_credential_targets_for_home(&norm_home, true, &[]) {
             let is_dir = matches!(target.kind, CredentialMaskKind::Directory);
             add_target(&target.path, is_dir)?;
         }
@@ -389,6 +392,10 @@ pub fn compile_seatbelt_profile_for_homes(
             "(deny file-map-executable ({matcher} \"{}\"))\n",
             rule.escaped_path
         ));
+    }
+
+    if policy.mask_credentials {
+        out.push_str(&credential_names::credential_name_rules(homes)?);
     }
 
     out.push_str(&workspace_protection_rules(policy)?);

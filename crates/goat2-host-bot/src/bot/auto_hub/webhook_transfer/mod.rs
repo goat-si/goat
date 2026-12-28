@@ -16,8 +16,11 @@ mod crypto;
 mod export_journal;
 mod journal;
 mod live;
+mod offline_ttl;
+mod ports;
 mod recovery;
 mod source_end;
+mod status;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -35,6 +38,8 @@ use goat2_host_ports::scheduled_tasks::webhook_transfer::{
 };
 use goat2_pen_proto::identity;
 
+use crate::bot::HostBots as _;
+
 pub use bundle::{
     ActivationProof, MAX_PORTABLE_WEBHOOK_BUNDLE_BYTES, PortableWebhookBundle,
     WebhookSchemeTransfer,
@@ -42,9 +47,13 @@ pub use bundle::{
 pub use export_journal::{ExportJournal, ExportJournalState};
 pub use journal::{TransferJournal, TransferJournalState, validate_transfer_id};
 pub use live::LivePenWebhookRelayControl;
+pub(in crate::bot::auto_hub) use live::now_ms;
+pub use offline_ttl::DEFAULT_OFFLINE_TTL_SECS;
+pub(in crate::bot::auto_hub) use ports::{MovePorts, open_exports};
 pub use recovery::{RecoveryIssue, RecoveryReport};
 use source_end::{abort_export, abort_exported_with_proof, give_up, retire_export};
 pub use source_end::{abort_portable_export, retire_source_after_activation};
+pub use status::{RelayOffer, RelayStatus, RelayTold, Revoked, Rotated, RouteState, RouteStatus};
 
 /// One relay binding as observed by the Hub. `expired` is the relay's expired-epoch fence for a departed old Hub.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -869,10 +878,25 @@ pub fn start_webhook_ingress(host: &crate::core::Host, gateway: Arc<GatewayStore
     ) {
         host.track(&listener);
     }
+    if crate::bot::runtime::installed(host) {
+        // From here on portable webhooks follow the Hub, and this one takes those of others.
+        let ports = MovePorts::live(&relay, gateway.clone());
+        host.bot_services().auto_hub.webhooks.start(ports);
+    }
     if let Some(task) = relay.start(host.approval_values().clone()) {
         host.track(&task);
     }
     host.start_scheduler_webhook_consumer(gateway);
+}
+
+/// The connection to the relays that serve this host's public webhooks: their offers, why an address works or not, how
+/// long deliveries are kept while this Hub is offline, and a new address in place of a leaked one. None while the
+/// webhook ingress does not run.
+pub fn relay_control(host: &crate::core::Host) -> Option<LivePenWebhookRelayControl> {
+    if !crate::bot::runtime::installed(host) {
+        return None;
+    }
+    host.bot_services().auto_hub.webhooks.ports()?.control()
 }
 
 fn log_recovery(result: Result<RecoveryReport, TransferError>) {

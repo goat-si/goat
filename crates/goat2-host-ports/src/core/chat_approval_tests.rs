@@ -119,9 +119,13 @@ fn both_identity_gates_are_required() {
     channel.source = InputSource::Discord {
         connection_id: "c".into(),
         guild_id: None,
+        guild_name: None,
         channel_id: "ch".into(),
+        channel_name: None,
         thread_id: None,
         user_id: "u".into(),
+        user_name: None,
+        is_direct_message: Some(true),
         message_id: "m".into(),
     };
     assert_eq!(precheck(&channel), Err(ChatApprovalRefusal::NotOwner));

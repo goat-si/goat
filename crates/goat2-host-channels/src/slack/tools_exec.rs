@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::Duration;
 
-use goat2_contracts::{SlackToolGate, SlackToolTier};
+use goat2_contracts::{SlackToolGate, SlackToolOptIns, SlackToolTier};
 use goat2_host_kit::inline_marks::strip_inline_marks;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -244,6 +244,48 @@ pub async fn run(
     }
 }
 
+/// A caller who is not the owner reads a channel only by thread; a direct message is one
+/// conversation either way.
+fn thread_readable(owner: bool, channel: &str, thread_ts: Option<&str>) -> bool {
+    owner || channel.starts_with('D') || thread_ts.is_some()
+}
+
+/// Channel history of a caller who is not the owner stays on the connection's allowlist.
+fn history_listed(owner: bool, opt_ins: &SlackToolOptIns, channel: &str) -> bool {
+    owner || opt_ins.history_channel_ids.iter().any(|id| id == channel)
+}
+
+/// The read tools [run] accepts on a connected workspace for the conversation of `target` itself.
+/// The member check before a disclosure never applies here: the answer goes to the room it is
+/// read from ([Exec::check_disclosure]).
+pub fn own_read_tools(
+    target: &Target,
+    opt_ins: &SlackToolOptIns,
+    owner: bool,
+) -> Vec<&'static str> {
+    let gate = SlackToolGate::new(true, opt_ins, false);
+    let open = |tier| {
+        let refusal = if owner {
+            gate.refusal(tier)
+        } else {
+            gate.external_refusal(tier)
+        };
+        refusal.is_none()
+    };
+    let channel = target.channel_id.as_str();
+    let mut tools = Vec::new();
+    if open(SlackToolTier::Connected) && thread_readable(owner, channel, target.thread_ts()) {
+        tools.push("slack.thread_read");
+    }
+    if open(SlackToolTier::History)
+        && slack_id("channelId", channel, b"CGD").is_ok()
+        && history_listed(owner, opt_ins, channel)
+    {
+        tools.push("slack.history");
+    }
+    tools
+}
+
 /// Opens the upload of an agent behind the Vault fence.
 async fn open_fenced(caller: &FencedCaller, file: &Path) -> Result<std::fs::File, SlackToolError> {
     let (caller, path) = (caller.clone(), file.to_path_buf());
@@ -373,7 +415,7 @@ impl Exec<'_, '_> {
                 (channel, ts)
             }
         };
-        if !self.call.owner && !channel.starts_with('D') && thread_ts.is_none() {
+        if !thread_readable(self.call.owner, &channel, thread_ts.as_deref()) {
             return Err(SlackToolError::refused(
                 "slack_thread_required",
                 "This command has no Slack thread. Use slack.history for an allowed channel.",
@@ -667,7 +709,7 @@ impl Exec<'_, '_> {
     async fn history(&self, args: HistoryArgs) -> Result<Value, SlackToolError> {
         let channel = slack_id("channelId", &args.channel_id, b"CGD")?;
         if !self.call.owner {
-            if !self.call.opt_ins.history_channel_ids.contains(&channel) {
+            if !history_listed(self.call.owner, self.call.opt_ins, &channel) {
                 return Err(SlackToolError::refused(
                     "slack_channel_not_allowed",
                     format!(

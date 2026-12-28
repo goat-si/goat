@@ -743,6 +743,7 @@ async fn retry_respects_a_scheduled_fallback_but_not_an_earlier_bubble() {
         LogEvent::UserNotified(UserNotified {
             work: None,
             stall: None,
+            webhook: None,
             run_id: Some(run.clone()),
             kind: NotifyKind::Result,
             text: "Report".into(),

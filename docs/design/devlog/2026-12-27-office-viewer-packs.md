@@ -185,6 +185,36 @@ packaged size and the first-page times were measured on `1271237165` and not rep
 After release, on the first signed Nightly that carries this: open a Word, Excel and PowerPoint file in the installed app, which
 covers the packaged app, the macOS keychain and the published pack together.
 
+## Frozen first download (2026-12-28, branch `goat2_office_pack_stall`)
+
+Reported by another lane: 3 of 48 first downloads stood still in Chromium on one machine. The server had sent everything, the worker
+held its lock and did nothing for 56 s. That machine's disk later stopped answering.
+
+Observed on `52786a273a`, macOS arm64: 260 of 260 first downloads clean (Chrome 160, headless shell 60, desktop app 40). The longest
+time without a change was 4.8 s, with the server slowed to 10 MB/s. The freeze was not reproduced, so its cause is open.
+
+With a fault put into the worker, on `52786a273a` in Chrome 157: Cancel and Download again help when a storage step never answers or
+the worker is in an endless loop. When it sits in a native call, `terminate()` does not free its Web Lock, and only a restart helps.
+The desktop app does the same.
+
+Decisions:
+
+1. A storage step may take 20 s. After that the download goes on from memory.
+2. A blocked worker cannot run a timer, so the page counts the time without a sign of life and ends the worker after 45 s, or 75 s
+   for a window that waits for another one. Every received chunk, storage step, unpacked chunk and written megabyte is a sign.
+   Hidden windows do not count time.
+3. After such an end, every try until the app starts again takes no lock and leaves the private storage alone (coordinator's rule).
+4. No new texts.
+
+Proofs on `8163e28240`: Office, pack and file unit tests 88 passed. Office and pack browser tests 12 passed, with the exfiltration trap.
+Web typecheck, web build and `pnpm check:ratchets` exit 0. Desktop app with the native-call fault: message after 46 s, Try again opened
+the document in 0.8 s, and after a restart the viewer was stored again. 15 of 15 normal first downloads in the desktop app clean.
+Against the sources of `52786a273a`, 9 of the 21 unit tests and the blocked-worker and held-lock browser tests fail.
+
+Review (gpt-6.1-terra, xhigh), two rounds: three P1, all fixed. The fix for the last one, `8163e28240`, has not been seen by a reviewer.
+
+NOT RUN: a disk that really stops answering, the installed app, Windows, Linux, a real published pack.
+
 ## Open Gaps
 
 1. The packs are not published, so PR A must not ship in a Nightly before PR C.

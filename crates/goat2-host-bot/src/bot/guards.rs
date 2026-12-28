@@ -515,6 +515,7 @@ fn session_first(host: &Host, thread: &ThreadId, run: &RunId, text: String) {
     let event = LogEvent::UserNotified(UserNotified {
         work: None,
         stall: None,
+        webhook: None,
         run_id: Some(run.clone()),
         kind: NotifyKind::Ack,
         text: text.clone(),
@@ -792,6 +793,7 @@ fn commit_at(
     let event = LogEvent::UserNotified(UserNotified {
         work: None,
         stall: None,
+        webhook: None,
         run_id: p.run.clone(),
         kind: NotifyKind::Ack,
         text,
@@ -1270,6 +1272,7 @@ fn run_lines(
     let event = LogEvent::UserNotified(UserNotified {
         work: None,
         stall: None,
+        webhook: None,
         run_id: Some(run.clone()),
         kind,
         text,

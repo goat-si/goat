@@ -1,7 +1,7 @@
 //! What is kept of a refused request: enough to see why a sender fails, nothing that could be used to send as it.
 
 use super::*;
-use crate::gateway::store::WebhookIngressRejection;
+use crate::gateway::store::{MAY_HAVE_RUN, WebhookIngressRejection};
 
 /// Headers whose value is kept. Every other value is replaced: a proxy may put the address, and with it a URL token,
 /// into a header of any name.
@@ -75,6 +75,13 @@ impl WebhookIngressGateway {
                 404,
                 "rejected_token",
                 "the token of this address is missing or wrong".to_owned(),
+            ),
+            Err(err @ WebhookGatewayError::Storage(MAY_HAVE_RUN)) => (
+                Self::http_status_for_error(err),
+                MAY_HAVE_RUN,
+                "a delivery kept while this machine was offline may have run already, so it did not run now: \
+                 send it again from its sender if it is missing"
+                    .to_owned(),
             ),
             Err(err) => (
                 Self::http_status_for_error(err),

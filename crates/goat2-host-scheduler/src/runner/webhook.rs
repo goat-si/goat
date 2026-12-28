@@ -3,6 +3,8 @@
 
 use super::*;
 
+use goat2_contracts::NotifiedWebhook;
+use goat2_host_channels::provenance::{TriggerSource, trigger_note};
 use goat2_host_ports::scheduled_tasks::semantic_filter;
 use goat2_host_ports::scheduled_tasks::webhook_routing::StoredWebhookDeliveryMode;
 use goat2_host_ports::scheduled_tasks::webhook_template;
@@ -130,7 +132,7 @@ impl Runner {
             let (rendered, missing) = if post {
                 webhook_template::render_post(&task.prompt, delivery)
             } else {
-                webhook_template::render(&task.prompt, delivery, &nonce)
+                run_prompt(&task, delivery, &nonce, intake.signature_verified)
             };
             let log = goat2_host_ports::scheduled_tasks::WebhookRequestLog::from_pending(
                 delivery,
@@ -168,7 +170,7 @@ impl Runner {
         } else if post {
             webhook_template::render_post(&task.prompt, delivery)
         } else {
-            webhook_template::render(&task.prompt, delivery, &nonce)
+            run_prompt(&task, delivery, &nonce, intake.signature_verified)
         };
         if let Some(burst) = intake.burst
             && !post
@@ -233,8 +235,14 @@ impl Runner {
                 .unwrap_or_default();
             let room = webhook_template::MAX_POST_TEXT_CHARS - note.chars().count();
             let text = format!("{}{note}", clamp_chars(&prompt, room));
+            let origin = NotifiedWebhook {
+                webhook_id: delivery.webhook_id.clone(),
+                delivery_id: delivery.delivery_id.clone(),
+                verified_service: verified_service(&task, intake.signature_verified)
+                    .map(str::to_owned),
+            };
             return self
-                .deliver_webhook_post(host, &task, &routing, &delivery.delivery_id, &text)
+                .deliver_webhook_post(host, &task, &routing, origin, &text)
                 .await;
         }
         // What this delivery was decided with; dispatch re-checks it after its bot checks.
@@ -525,9 +533,10 @@ impl Runner {
         host: &Host,
         task: &TaskRecord,
         routing: &goat2_host_ports::scheduled_tasks::StoredWebhookRouting,
-        delivery_id: &str,
+        origin: NotifiedWebhook,
         text: &str,
     ) -> Result<(), ScheduleError> {
+        let delivery_id = &origin.delivery_id.clone();
         let Some(target) = task
             .bound_thread_id
             .as_deref()
@@ -599,6 +608,7 @@ impl Runner {
         let event = LogEvent::UserNotified(UserNotified {
             work: None,
             stall: None,
+            webhook: Some(origin),
             run_id: None,
             kind: NotifyKind::Notice,
             text: text.to_owned(),
@@ -612,6 +622,38 @@ impl Runner {
             }
         }
     }
+}
+
+/// The service that signed the delivery, named only when its signature was verified.
+fn verified_service(task: &TaskRecord, signature_verified: bool) -> Option<&str> {
+    match &task.schedule {
+        StoredSchedule::Webhook {
+            signature: Some(signature),
+            ..
+        } if signature_verified => signature
+            .scheme
+            .as_deref()
+            .filter(|scheme| matches!(*scheme, "github" | "slack")),
+        _ => None,
+    }
+}
+
+/// The prompt a run of `task` gets for `delivery`: the rendered routine prompt, then the shared
+/// provenance note of the delivery.
+fn run_prompt(
+    task: &TaskRecord,
+    delivery: &crate::gateway::store::PendingWebhook,
+    nonce: &str,
+    signature_verified: bool,
+) -> (String, Vec<String>) {
+    let (prompt, missing) = webhook_template::render(&task.prompt, delivery, nonce);
+    let verified_service = verified_service(task, signature_verified);
+    let note = trigger_note(&TriggerSource::Webhook {
+        webhook_id: &delivery.webhook_id,
+        verified_service,
+        delivery_id: &delivery.delivery_id,
+    });
+    (format!("{prompt}\n\n{note}"), missing)
 }
 
 fn pending_record(

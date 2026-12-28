@@ -58,7 +58,7 @@ class ThreadsViewModelTest {
 
         // R5-05: Index pagination starts with Show more (2), then loads page 2 settled threads.
         assertTrue(vm.uiState.value.hasMorePages)
-        assertEquals("Show more (2)", vm.uiState.value.paging.primaryLabel)
+        assertEquals(2 to null, vm.uiState.value.paging.run { step to left })
         val countBefore = vm.uiState.value.allThreads.size
         vm.loadMore()
         assertFalse(vm.uiState.value.hasMorePages)

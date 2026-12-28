@@ -331,6 +331,14 @@ fn base64_matches_the_standard_vectors() {
     }
 }
 
+/// The connection that is already there. On macOS it takes over that the listener does not wait.
+fn accept_waiting(listener: &TcpListener) -> TcpStream {
+    listener.set_nonblocking(true).unwrap();
+    let (stream, _) = listener.accept().unwrap();
+    stream.set_nonblocking(false).unwrap();
+    stream
+}
+
 #[test]
 fn tunnel_checks_every_head_including_early_bytes() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -352,8 +360,7 @@ fn tunnel_checks_every_head_including_early_bytes() {
     let mut response = [0; 12];
     client.read_exact(&mut response).unwrap();
     assert_eq!(&response, b"HTTP/1.1 200");
-    listener.set_nonblocking(true).unwrap();
-    let (mut upstream, _) = listener.accept().unwrap();
+    let mut upstream = accept_waiting(&listener);
     upstream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
@@ -385,8 +392,7 @@ fn ending_the_launch_revokes_established_plaintext_tunnel() {
     let mut response = [0; 12];
     client.read_exact(&mut response).unwrap();
     assert_eq!(&response, b"HTTP/1.1 200");
-    listener.set_nonblocking(true).unwrap();
-    let (mut upstream, _) = listener.accept().unwrap();
+    let mut upstream = accept_waiting(&listener);
     upstream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
@@ -419,8 +425,7 @@ fn tunnel_upload(payload: &[u8]) -> Vec<u8> {
     let mut response = [0; 12];
     client.read_exact(&mut response).unwrap();
     assert_eq!(&response, b"HTTP/1.1 200");
-    listener.set_nonblocking(true).unwrap();
-    let (mut upstream, _) = listener.accept().unwrap();
+    let mut upstream = accept_waiting(&listener);
     upstream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();

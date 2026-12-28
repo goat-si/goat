@@ -4,6 +4,7 @@
 //! reporting, `chat.update`, idempotent reactions and a page-capped `conversations.list`.
 
 use std::collections::HashSet;
+use std::sync::atomic::Ordering;
 
 use serde_json::{Map, Value, json};
 
@@ -12,6 +13,7 @@ use super::format::{
     ChunkOptions, DEFAULT_SLACK_CHUNK_CHARS, MAX_SLACK_REPLY_CHUNKS,
     chunk_and_format_slack_message, format_slack_mrkdwn,
 };
+use super::outbound_text::outbound_text;
 use super::routing::ReplyAddress;
 use super::validate::{is_emoji_name, is_slack_id, utf16_len};
 use super::web_api::{
@@ -253,6 +255,7 @@ impl OutboundResult {
 
 /// `deliverSlackOutboundMessage`: a markdown block when asked and accepted, else chunked mrkdwn
 /// (`ctx` carries the connection's limiter and lease fence; every attempt re-checks the fence).
+/// Both carry the reply as [outbound_text] prepares it.
 pub async fn deliver_outbound(
     ctx: &ApiCtx,
     request: &OutboundMessage,
@@ -262,16 +265,16 @@ pub async fn deliver_outbound(
     }
     let address = &request.reply_address;
     let channel = address.channel_id.clone();
+    let text = outbound_text(&request.text);
     let mut markdown_fallback = None;
     if request.use_markdown_block {
-        let chars =
-            utf16_len(&request.text) + count_markdown_block_chars(request.blocks.as_deref());
+        let chars = utf16_len(&text) + count_markdown_block_chars(request.blocks.as_deref());
         if chars > SLACK_MARKDOWN_BLOCK_MAX_CHARS {
             markdown_fallback = Some("markdown_too_long".to_owned());
         } else {
             let params = PostParams {
                 channel: channel.clone(),
-                text: request.text.clone(),
+                text: text.clone(),
                 thread_ts: address.thread_ts.clone(),
                 blocks: request.blocks.clone(),
                 use_markdown_block: true,
@@ -290,14 +293,19 @@ pub async fn deliver_outbound(
                 }
                 // A rejected markdown block was not posted: the chunks below deliver it once.
                 Err(error) => match is_markdown_fallback(&error) {
-                    Some(code) => markdown_fallback = Some(code),
+                    Some(code) => {
+                        if let Some(started) = &ctx.post_started {
+                            started.store(false, Ordering::SeqCst);
+                        }
+                        markdown_fallback = Some(code);
+                    }
                     None => return Err(error),
                 },
             }
         }
     }
     let chunks = chunk_and_format_slack_message(
-        &request.text,
+        &text,
         &ChunkOptions {
             max_chars: DEFAULT_SLACK_CHUNK_CHARS,
             format_mrkdwn: true,

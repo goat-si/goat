@@ -26,6 +26,7 @@ use serde_json::Value;
 use crate::slack::conversations::{
     SlackCardClaim, SlackConversationStore, SlackPostedCard, SlackStreamedText,
 };
+use crate::slack_native::format::continued;
 
 /// How long streamed text gathers before one append (Slack's chat.appendStream is Tier 4).
 pub const COALESCE: Duration = Duration::from_millis(400);
@@ -302,7 +303,8 @@ pub fn covered(record: &SlackStreamedText, line: &ReplyLine) -> Option<Covered> 
     {
         return None;
     }
-    let rest = text[shown.len()..].trim_start();
+    let rest = continued(text, shown.len());
+    let rest = rest.trim_start();
     Some(if rest.is_empty() {
         Covered::All
     } else {

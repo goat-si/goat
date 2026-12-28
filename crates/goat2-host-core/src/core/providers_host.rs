@@ -48,6 +48,10 @@ impl ProvidersHost for Host {
         host_skills(self, driver, cwd).await
     }
 
+    fn skills_home_dir(&self) -> Option<PathBuf> {
+        self.inner.opts.skills_home_dir.clone()
+    }
+
     async fn auth_transition_sessions(
         &self,
         instance_id: &str,

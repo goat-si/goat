@@ -540,6 +540,7 @@ pub(crate) use models::{
 use models::{chatgpt_models, configured_cyber_access, configured_service_tier, deadline_models};
 pub use models::{format_model_name, model_from_codex};
 use skills::machine_skills;
+pub(crate) use skills::own_skills;
 pub(crate) use skills::parse_skills_list;
 pub use skills::probe_workspace;
 #[cfg(test)]

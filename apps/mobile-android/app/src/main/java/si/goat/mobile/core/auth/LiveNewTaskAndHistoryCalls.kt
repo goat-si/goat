@@ -496,7 +496,7 @@ internal class LiveNewTaskAndHistoryCalls(
     }
 
     fun loadPaletteProjects(): CoreValueResult<List<PaletteProject>> = CoreValueResult.Success(
-        runtime.frames.allProjects().map { (envId, proj) -> PaletteProject(envId, proj.id, proj.title, proj.workspaceRoot, proj.pinned, proj.archived) },
+        runtime.frames.allProjects().map { (envId, proj) -> PaletteProject(envId, proj.id, proj.title, proj.workspaceRoot, proj.pinned, proj.archived, proj.card) },
     )
 
     suspend fun searchThreadMessagesScoped(

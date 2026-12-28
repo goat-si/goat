@@ -288,6 +288,16 @@ mod tests {
                 0.6
             );
 
+            // WebSocket clients read it at the top level: older ones refuse a schedule field they do not know.
+            let wire: goat2_contracts::ScheduledTaskView = view.into();
+            let wire = serde_json::to_value(wire).unwrap();
+            assert_eq!(wire["deliveryMode"], "post");
+            assert_eq!(
+                wire["semanticFilter"],
+                serde_json::json!({"instruction": "a failed deploy", "minConfidence": 0.6})
+            );
+            assert_eq!(wire["schedule"], serde_json::json!({"type": "webhook"}));
+
             // A task without routing shows none and stores NULL.
             let plain =
                 create(&svc, None, webhook(), Some(StoredWebhookRouting::default())).unwrap();

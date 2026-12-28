@@ -29,10 +29,12 @@ use serde::{Deserialize, Serialize};
 use super::outbox::PendingWebhook;
 use super::store::{
     GatewayStore, GatewayStoreError, PublicWebhookRoute, decode_webhook_auth, drop_route,
-    encode_webhook_auth_mode, encode_webhook_scheme, put_route, set_url_secret_ref,
+    encode_webhook_auth_mode, encode_webhook_scheme, put_route, relay_seen, set_url_secret_ref,
     side_secret_refs, tighten_sqlite_files_best_effort, url_secret_ref, valid_route,
 };
-use super::webhooks::{WebhookAuthScheme, WebhookEndpoint, WebhookSecret, WebhookUrlSecret};
+use super::webhooks::{
+    MAX_REPLAY_ENTRIES, WebhookAuthScheme, WebhookEndpoint, WebhookSecret, WebhookUrlSecret,
+};
 use crate::secrets::store::SecretStore;
 
 /// One consistent copy of a webhook's gateway state, taken on the source Hub. Holds the plaintext secret in
@@ -127,11 +129,13 @@ impl GatewayStore {
         let now = ms_i64(now_ms)?;
         let mut conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let tx = sql(conn.transaction_with_behavior(TransactionBehavior::Deferred))?;
-        let replay_nonces = read_nonces(&tx, webhook_id, now)?;
+        let mut replay_nonces = read_nonces(&tx, webhook_id, now)?;
+        let room = MAX_REPLAY_ENTRIES.saturating_sub(replay_nonces.len());
+        replay_nonces.extend(relay_seen::to_replay_keys(&tx, webhook_id, now_ms, room)?);
         let outbox = {
             let mut stmt = sql(tx.prepare(
                 "SELECT delivery_id, body, received_at_ms, headers_json, request_path, request_query \
-                 FROM webhook_outbox WHERE webhook_id = ?1 ORDER BY received_at_ms, delivery_id",
+                 FROM webhook_outbox WHERE webhook_id = ?1 ORDER BY received_at_ms, rowid",
             ))?;
             let rows = sql(stmt.query_map(params![webhook_id], |r| {
                 Ok((
@@ -310,7 +314,7 @@ impl GatewayStore {
             };
             let outbox = {
                 let mut stmt = sql(conn.prepare(
-                    "SELECT delivery_id, body, received_at_ms, headers_json, request_path, request_query FROM webhook_outbox_staging WHERE transfer_id = ?1 AND webhook_id = ?2 ORDER BY received_at_ms, delivery_id",
+                    "SELECT delivery_id, body, received_at_ms, headers_json, request_path, request_query FROM webhook_outbox_staging WHERE transfer_id = ?1 AND webhook_id = ?2 ORDER BY received_at_ms, rowid",
                 ))?;
                 let rows = sql(stmt.query_map(params![transfer_id, webhook_id], |r| {
                     Ok((
@@ -472,6 +476,7 @@ impl GatewayStore {
                  WHERE transfer_id = ?1 AND webhook_id = ?2",
                 params![transfer_id, webhook_id],
             ))?;
+            relay_seen::from_replay_keys(&tx, webhook_id)?;
             let old_url_ref = set_url_secret_ref(&tx, webhook_id, url_ref.as_deref())?;
             // At the next epoch already: the relay sends nothing for it here before the bind update.
             let old_token_ref = match (public_route, &token_ref) {
@@ -511,7 +516,7 @@ impl GatewayStore {
         let moved = sql(tx.execute(
             "INSERT OR IGNORE INTO webhook_outbox (delivery_id, webhook_id, body, received_at_ms, headers_json, request_path, request_query) \
              SELECT delivery_id, webhook_id, body, received_at_ms, headers_json, request_path, request_query \
-             FROM webhook_outbox_staging WHERE transfer_id = ?1",
+             FROM webhook_outbox_staging WHERE transfer_id = ?1 ORDER BY received_at_ms, rowid",
             params![transfer_id],
         ))?;
         clear_staged(&tx, transfer_id, None)?;

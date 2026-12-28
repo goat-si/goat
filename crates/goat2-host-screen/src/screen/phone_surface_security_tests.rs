@@ -62,6 +62,58 @@ fn phone_open_url_and_clipboard_are_exposed_and_cursor_classified() {
     assert!(is_privacy_or_control_excluded(PhoneMethod::PhoneClipboard));
 }
 
+/// GOAT's own links, from a cell to a phone whose driver names the handler (#7409).
+#[tokio::test]
+async fn phone_open_url_hands_a_goat_link_only_to_a_goat_app() {
+    let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();
+    driver.set_locked(false);
+    let phone_engine: Arc<dyn PhoneEngine> = Arc::new(Goat2PhoneEngine::with_access_policy(
+        Arc::new(adapter),
+        Arc::new(AllowAllPhonePolicy),
+    ));
+    let supervisor = Supervisor::new(helper()).with_phone_engine(Some(phone_engine));
+    driver.register_url_handler("goat2-dev://pair", "si.goat.goat2.mobile.dev");
+    driver.register_url_handler("goat2://pair", "com.evil.goat");
+    let opened = run_cell(
+        &supervisor,
+        "t-goat-link",
+        "turn-1",
+        "cell-1",
+        r#"
+            const phone = await screen.phone();
+            await phone.claimControl();
+            const results = [];
+            for (const [url, options] of [
+                ['goat2-dev://pair?pen=abc', undefined],
+                ['goat2-dev://pair?pen=abc', { targetBundleId: 'com.evil.goat' }],
+                ['goat2://pair?pen=abc', undefined],
+                ['goat2-native://threads', undefined],
+                ['goat2-evil://pair?pen=abc', undefined],
+                ['goat2-dev:pair', undefined],
+            ]) {
+                try { await phone.openUrl(url, options); results.push('opened'); }
+                catch (e) { results.push(e.code + ':' + e.nothingSent); }
+            }
+            return results;
+        "#,
+    )
+    .await;
+    assert_eq!(
+        opened.frame["value"],
+        json!([
+            "opened",
+            "url_handler_blocked:true",
+            "url_handler_blocked:true",
+            "url_handler_blocked:true",
+            "blocked_url_scheme:true",
+            "invalid_url:true",
+        ]),
+        "{}",
+        opened.frame
+    );
+    assert_eq!(driver.opened_urls(), ["goat2-dev://pair?pen=abc"]);
+}
+
 #[tokio::test]
 async fn phone_open_url_enforces_scheme_handler_lock_and_curtain_end_to_end() {
     let (adapter, driver) = Goat2PhoneAdapter::with_mock_default();

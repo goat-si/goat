@@ -342,8 +342,12 @@ val cloudAgentsRequiredUniFfiExports = listOf(
     "func_cloud_agents_available_json",
     "func_cloud_agents_cost_limit_cents",
     "func_cloud_agents_refresh_settles",
+    "func_cloud_agents_start_retry",
     "func_cloud_agents_step_outcome",
+    "func_cloud_start_form_json",
+    "func_cloud_start_request_json",
     "func_project_cloud_agents_json",
+    "func_project_cloud_preflight_json",
 )
 // Groups of threads and external jobs (thread_groups_ffi, external_jobs_ffi).
 val threadGroupsRequiredUniFfiExports = listOf(

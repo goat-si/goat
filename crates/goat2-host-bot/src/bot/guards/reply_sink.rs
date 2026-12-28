@@ -363,6 +363,7 @@ fn write_fixed(host: &Host, thread: &ThreadId, run: Option<&RunId>, lang: Receip
     let event = LogEvent::UserNotified(UserNotified {
         work: None,
         stall: None,
+        webhook: None,
         run_id: run.cloned(),
         kind: NotifyKind::Result,
         text: lang.session_no_reply().to_owned(),

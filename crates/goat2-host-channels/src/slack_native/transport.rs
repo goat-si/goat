@@ -204,6 +204,14 @@ impl NativeSlackTransport {
     }
 }
 
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 #[async_trait]
 impl SlackTransport for NativeSlackTransport {
     async fn request(
@@ -225,7 +233,12 @@ impl SlackTransport for NativeSlackTransport {
         let method = method.to_owned();
         // Like a request in the helper's hands, the work goes on when the caller stops waiting:
         // a post that may already be on its way is never cut off half-sent.
+        // These two only read: they end with their caller, so a lookup that was given up or turned
+        // off does not reach Slack later.
+        let ends_with_caller =
+            matches!(method.as_str(), "slack/channel_info" | "slack/user_lookup");
         let task = tokio::spawn(async move { runtime.dispatch(&method, params).await });
+        let _abort = ends_with_caller.then(|| AbortOnDrop(task.abort_handle()));
         match tokio::time::timeout(timeout, task).await {
             Ok(Ok(Ok(answer))) => Ok(answer),
             Ok(Ok(Err(error))) => Err(error.into_transport()),

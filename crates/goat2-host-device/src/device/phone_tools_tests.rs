@@ -17,20 +17,22 @@ const TALKBACK: &str =
 type Answer = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// Answers each command by its words. A recorder is a real process that ends on an interrupt.
-struct Fake {
+pub(super) struct Fake {
     log: StdMutex<Vec<String>>,
     answer: Answer,
 }
 
 impl Fake {
-    fn new(answer: impl Fn(&str) -> Option<String> + Send + Sync + 'static) -> Arc<Self> {
+    pub(super) fn new(
+        answer: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> Arc<Self> {
         Arc::new(Self {
             log: StdMutex::default(),
             answer: Box::new(answer),
         })
     }
 
-    fn ran(&self, part: &str) -> usize {
+    pub(super) fn ran(&self, part: &str) -> usize {
         let log = self.log.lock().unwrap();
         log.iter().filter(|line| line.contains(part)).count()
     }

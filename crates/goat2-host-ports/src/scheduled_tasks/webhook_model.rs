@@ -292,6 +292,10 @@ impl From<WebhookDeliveryView> for goat2_contracts::ScheduledTaskWebhookDelivery
             body: v.body,
             body_truncated: v.body_truncated,
             rendered_prompt: v.rendered_prompt,
+            filter_reason: None,
+            ingress_rejected: None,
+            http_status: None,
+            replay_of_delivery_id: None,
         }
     }
 }

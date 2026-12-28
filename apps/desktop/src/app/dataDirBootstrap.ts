@@ -1,5 +1,5 @@
-// The data folder check that runs before anything else in main.ts writes to GOAT2_DATA_DIR (#5639). A folder GOAT
-// cannot write to (read-only, wrong owner, a full disk) used to throw from module evaluation (mkdirSync of the logs
+// The write check that runs before anything else in main.ts writes to GOAT2_DATA_DIR (#5639), once desktopDataDir.ts has
+// accepted the path and made the folder. A folder GOAT cannot write to (read-only, wrong owner, a full disk) used to throw from module evaluation (mkdirSync of the logs
 // folder), and Electron then kept a windowless process with no dialog, no log and nothing on stderr. The check creates
 // the data and logs folders and writes and removes one probe file; main.ts then shows why and exits instead of booting.
 // Data never moves to another folder.
@@ -9,12 +9,13 @@ import { join } from "node:path";
 /** sysexits EX_CONFIG: the app cannot start with this configuration. */
 export const DATA_DIR_EXIT_CODE = 78;
 
-export type DataDirProblemKind = "unwritable" | "full" | "failed";
+/** refused: the path itself is not allowed (sensitivePath.ts), so nothing was created or checked there. */
+export type DataDirProblemKind = "unwritable" | "full" | "failed" | "refused";
 
 export interface DataDirProblem {
   readonly kind: DataDirProblemKind;
-  /** The folder or file the failing call named (the data folder when the error names none). */
-  readonly path: string;
+  /** The folder or file the failing call named (the data folder when the error names none); null for a refused path. */
+  readonly path: string | null;
   readonly code: string | null;
   readonly message: string;
 }
@@ -40,7 +41,7 @@ export function dataDirProblemOf(error: unknown, dataDir: string): DataDirProble
 }
 
 /** Null when GOAT can write to its data folder; the reason it cannot otherwise. Never throws. */
-export function prepareDesktopDataDir(input: {
+export function checkDataDirWritable(input: {
   readonly dataDir: string;
   readonly logsDir: string;
   readonly pid: number;
@@ -62,5 +63,6 @@ export function prepareDesktopDataDir(input: {
 
 /** The one stderr line a launch from a terminal (or a log collector) gets. */
 export function dataDirProblemLine(problem: DataDirProblem): string {
-  return "GOAT 2 cannot use its data folder " + problem.path + (problem.code ? " (" + problem.code + ")" : "") + ": " + problem.message;
+  const line = "GOAT 2 cannot use its data folder" + (problem.path === null ? "" : " " + problem.path) + (problem.code ? " (" + problem.code + ")" : "") + ": " + problem.message;
+  return line.replace(/[\r\n]+/gu, " ");
 }

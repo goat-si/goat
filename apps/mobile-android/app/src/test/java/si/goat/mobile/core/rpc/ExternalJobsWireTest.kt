@@ -43,7 +43,7 @@ class ExternalJobsWireTest {
     private fun Beta26Computer.card(id: String, job: String?, node: String? = null) = emit(
         JSONObject().put("type", "card_changed").put("subId", "s").put(
             "card",
-            JSONObject().put("id", id).put("title", id).put("status", "idle").put("appliedSeq", 3).put("externalJobId", job ?: JSONObject.NULL)
+            JSONObject().put("id", id).put("title", id).put("status", "idle").put("settledOverride", "active").put("appliedSeq", 3).put("externalJobId", job ?: JSONObject.NULL)
                 .apply { node?.let { put("machine", JSONObject().put("nodeId", it).put("name", "macmini")) } },
         ),
     )

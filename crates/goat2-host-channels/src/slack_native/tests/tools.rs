@@ -514,6 +514,34 @@ async fn scope_headers_and_missing_scope_survive_transport() {
     );
 }
 
+/// A given-up room lookup is not retried behind its caller's back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_room_lookup_ends_with_its_caller() {
+    use crate::slack_transport::SlackTransport;
+    let mut h = Harness::new().await;
+    h.start(json!({})).await;
+    h.mock.answer(
+        "conversations.info",
+        Answer::status(429, json!({})).header("retry-after", "1"),
+    );
+    let calls = |h: &Harness| h.mock.calls("conversations.info").len();
+    let params = leased(json!({"channelId": "C0A"}));
+    let wait = std::time::Duration::from_secs(10);
+    tokio::select! {
+        answer = h.transport.request("slack/channel_info", params.clone(), wait) => {
+            panic!("answered during the rate limit: {answer:?}")
+        }
+        () = async { while calls(&h) == 0 { tokio::task::yield_now().await } } => {}
+    }
+    h.mock.answer(
+        "conversations.info",
+        Answer::json(json!({"ok": true, "channel": {"id": "C0A", "name": "general"}})),
+    );
+    let info = h.ok("slack/channel_info", params).await;
+    assert_eq!(info["name"], "general");
+    assert_eq!(calls(&h), 2, "the given-up lookup asked again");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn channel_tools_validate_and_page() {
     let mut h = Harness::new().await;

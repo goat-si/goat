@@ -410,6 +410,12 @@ fn nonlocal_scheduled_task_responses_strip_gate_script_and_timeout() {
         webhook_path: Some("/v1/hooks/sched_gate/WEBHOOK_TOKEN_CANARY_5531".into()),
         capture_mode: Some(false),
         expires_at: None,
+        semantic_filter: None,
+        delivery_mode: None,
+        post_template: None,
+        previous_secret_grace_until: None,
+        public_route_active: None,
+        public_route_status: None,
     };
     let task_json = base_task("sched_gate_1", inline_json_prompt);
     let task_toml = base_task("sched_gate_2", inline_toml_prompt);
@@ -480,6 +486,7 @@ fn routine_writes_need_an_owner_phone_with_operate_and_settings_write() {
             fresh_session: None,
             gate_script,
             gate_timeout_ms,
+            expires_at: None,
         }
     };
     let update = |title: Option<String>,
@@ -499,6 +506,7 @@ fn routine_writes_need_an_owner_phone_with_operate_and_settings_write() {
             fresh_session: None,
             gate_script,
             gate_timeout_ms: None,
+            expires_at: None,
         }
     };
     let writes = [
@@ -513,6 +521,7 @@ fn routine_writes_need_an_owner_phone_with_operate_and_settings_write() {
             req_id: "r".into(),
             client_request_id: "c".into(),
             scheduled_task_id: id(),
+            grace_period_seconds: None,
         },
     ];
     for frame in &writes {
@@ -592,6 +601,7 @@ fn phone_routine_writes_never_carry_team_routines_and_rotation_replies_are_redac
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            expires_at: None,
         };
         let update = ClientFrame::UpdateScheduledTask {
             req_id: "r".into(),
@@ -606,6 +616,7 @@ fn phone_routine_writes_never_carry_team_routines_and_rotation_replies_are_redac
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            expires_at: None,
         };
         for frame in [create, update] {
             assert_eq!(
@@ -649,6 +660,12 @@ fn phone_routine_writes_never_carry_team_routines_and_rotation_replies_are_redac
         webhook_path: Some("/v1/hooks/sched_hook/ROTATION_TOKEN_CANARY_7741".into()),
         capture_mode: Some(false),
         expires_at: None,
+        semantic_filter: None,
+        delivery_mode: None,
+        post_template: None,
+        previous_secret_grace_until: None,
+        public_route_active: None,
+        public_route_status: None,
     };
     let mut value = goat2_contracts::CommandValue {
         scheduled_task_webhook_rotation: Some(Box::new(
@@ -656,6 +673,7 @@ fn phone_routine_writes_never_carry_team_routines_and_rotation_replies_are_redac
                 task,
                 webhook_secret_once: None,
                 secret_already_revealed: true,
+                grace_until: None,
             },
         )),
         ..goat2_contracts::CommandValue::default()
@@ -694,6 +712,7 @@ fn phone_routine_binding_changes_stay_local_ui() {
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            expires_at: None,
         };
         assert_eq!(
             phone_frame_policy(&frame),

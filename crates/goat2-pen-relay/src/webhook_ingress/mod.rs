@@ -14,6 +14,7 @@
 //! |---|---|
 //! | committed | `200` |
 //! | already committed (replay window, incl. 72h) | `409` |
+//! | Hub offline, route keeps deliveries ([OfflineConfig]) | `200` or `202` once sealed on disk, `429`/`503` when full |
 //! | Hub offline, pinned webhook | `503 hub_webhook_pinned_offline`, `Retry-After: 5` |
 //! | Hub offline / moving (`Migrating`) / outbox full | `503`, `Retry-After: 5` |
 //! | uplink live, no commit within `store_deadline` (default 5 s, 2-10 s) | `504 {"error":"hub_store_timeout","retryable":true}` |
@@ -26,8 +27,10 @@
 //! already holds ([PenHubUplink], frames in goat2_pen_proto::webhook), and the same uplink carries the Hub's requests
 //! about its routes ([RouteTable]).
 
+mod durable;
 mod edge;
 pub(crate) mod link;
+mod offline;
 mod registry;
 mod service;
 mod uplink;
@@ -40,7 +43,8 @@ pub use edge::{
     WebhookIngress, ack_response,
 };
 pub use link::HubReply;
-pub use registry::{BindingView, Caller, Route, RouteState, RouteTable};
+pub use offline::OfflineConfig;
+pub use registry::{BindingView, Caller, PreviousToken, Route, RouteState, RouteTable};
 pub(crate) use service::WebhookService;
 pub use service::{MAX_CONNECTIONS, MAX_CONNECTIONS_PER_SOURCE, WebhookListenerConfig};
 pub use uplink::PenHubUplink;

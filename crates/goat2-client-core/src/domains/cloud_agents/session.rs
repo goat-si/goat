@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use super::actions::{self, CloudActionView, CloudSessionNotice};
 use super::badge::{CloudBadge, CloudBadgeTone, badge};
-use super::page;
+use super::{choice, page};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -89,13 +89,7 @@ fn view(
         (provider.accounts.iter())
             .find(|account| account.provider_instance_id == state.provider_instance_id)
     });
-    // An account can do less than its provider, depending on how it signs in.
-    let can = provider
-        .filter(|provider| provider.available)
-        .and_then(|provider| {
-            (account.and_then(|account| account.capabilities.as_ref()))
-                .or(provider.capabilities.as_ref())
-        });
+    let can = provider.and_then(|provider| choice::capabilities(provider, account));
     let ended = matches!(
         state.lifecycle,
         CloudAgentLifecycle::Expired | CloudAgentLifecycle::Failed

@@ -1,17 +1,19 @@
 //! Input classification, plan support and the live capability mask a turn is prepared with.
 
 use super::*;
-
-/// True when a queued input is locally authored by a person or explicitly sent by an agent via
-/// GOAT tools, and therefore allowed to carry `$skill` expansions and structured composer context.
-pub(in crate::core) fn is_trusted_context_input(q: &QueuedInput) -> bool {
-    matches!(q.source, InputSource::User)
-        || matches!(q.created_by, Some(goat2_contracts::Actor::Agent))
-}
+use goat2_contracts::BotSessionCapabilities;
+use goat2_host_channels::slack::SlackChannelManager;
+use goat2_host_channels::slack::tools::{SlackCaller, SlackLineage, SlackToolRuntime};
+use goat2_host_channels::unified_manager::UnifiedBotChannelsManager;
+use goat2_host_ports::core::channel_provenance::ChannelProvenanceHost;
 
 pub use goat2_host_ports::connectors::provenance::{
     agent_send_mode, is_person_composed_input as is_person_composed,
 };
+pub(in crate::core) use goat2_host_ports::core::turn_prep::{
+    is_native_skill_author, is_trusted_context_input,
+};
+pub(super) use goat2_host_ports::core::turn_prep::{plan_unsupported_msg, prepare_turn_source};
 
 pub(super) fn is_person_queued(q: &QueuedInput) -> bool {
     is_person_composed(
@@ -77,40 +79,12 @@ impl ContextRecordGate {
     }
 }
 
-/// True when the queued text is its author's own words, so a `$name` in it may run a provider's
-/// native skill: a local person's message, or one a local GOAT agent sent naming its own thread.
-/// A peer's launch or send and an outside MCP client's message name no local sender thread, and
-/// a peer's text carries host-added notes (the reporting note, the sender note), so their
-/// mentions never dispatch natively; the host still injects its own skills for them.
-pub(in crate::core) fn is_native_skill_author(q: &QueuedInput) -> bool {
-    match q.created_by {
-        Some(goat2_contracts::Actor::Agent) => q.sender_thread_id.is_some(),
-        _ => matches!(q.source, InputSource::User),
-    }
-}
-
 /// True when an input comes from an agent, MCP tool call, or child wake rather than a human UI
 /// send or system merge-back.
 pub(super) fn is_agent_or_mcp_input(input: &NewInput) -> bool {
     input.created_by == Some(goat2_contracts::Actor::Agent)
         || input.creation_source == Some(goat2_contracts::CreationSource::Mcp)
         || matches!(input.from, InputSource::Child { .. })
-}
-
-pub(super) fn prepare_turn_source(
-    input: &mut crate::engine::EngineInput,
-    original: &str,
-) -> (Option<std::ops::Range<usize>>, bool) {
-    let range = input
-        .source_range
-        .clone()
-        .filter(|range| input.text.get(range.clone()) == Some(original));
-    let can_dispatch = range.is_some() && input.verified_authored_range().ok().flatten().is_some();
-    if !can_dispatch {
-        input.authored_range = None;
-        input.authored_text = None;
-    }
-    (range, can_dispatch)
 }
 
 pub(in crate::core) fn effective_card_plan(host: &Host, card: &ThreadCard) -> bool {
@@ -121,17 +95,6 @@ pub(in crate::core) fn effective_card_plan(host: &Host, card: &ThreadCard) -> bo
                     .inner
                     .providers
                     .instance_launch_args_is_plan_mode(&card.engine.provider_instance_id)))
-}
-
-fn plan_unsupported_msg(
-    provider: &goat2_contracts::ProviderInstanceId,
-    supported: bool,
-    reason: Option<&str>,
-) -> Option<String> {
-    (!supported).then(|| {
-        let r = reason.unwrap_or("Plan mode is unsupported");
-        format!("plan_mode_unsupported: Provider {provider} cannot enforce Plan mode: {r}")
-    })
 }
 
 /// Fail closed for persisted or legacy Plan cards whose selected provider cannot enforce Plan.
@@ -249,4 +212,26 @@ pub(crate) async fn phone_device_access(host: &Host, thread: &ThreadId) -> bool 
         .devices()
         .agent_access_allowed_for(project_id.as_deref())
         .await
+}
+
+impl ChannelProvenanceHost for Host {
+    fn thread_store(&self) -> Arc<dyn crate::store::ThreadStore> {
+        self.store().clone()
+    }
+    fn channel_caller(&self, id: &ThreadId) -> (SlackCaller, BotSessionCapabilities) {
+        let mut notes = SlackLineage::default();
+        let (caps, external) =
+            crate::bot::capabilities::walk_capabilities(self, id, false, Some(&mut notes));
+        (notes.caller(!external), caps)
+    }
+    fn slack_manager(&self) -> Option<Arc<SlackChannelManager>> {
+        crate::channels::slack_runtime::runtime(self).map(|rt| rt.manager().clone())
+    }
+    fn with_slack_tools<T>(&self, with: impl FnOnce(Option<SlackToolRuntime<'_>>) -> T) -> T {
+        let runtime = crate::channels::slack_runtime::runtime(self);
+        with(runtime.as_ref().map(|rt| rt.tools()))
+    }
+    fn channels(&self) -> Option<Arc<UnifiedBotChannelsManager>> {
+        self.bot_channels().filter(|_| self.bot_channels_enabled())
+    }
 }

@@ -268,6 +268,10 @@ struct Shared {
     probe_delay: Duration,
     /// When set, a session's native skill list never answers (a stalled discovery).
     stall_native_skills: bool,
+    /// What a session's native skill list answers ([FakeEngine::set_native_skills]).
+    native_skills: Option<Arc<goat2_engine_api::NativeSkillSnapshot>>,
+    /// How often a session was asked for it.
+    native_skill_reads: usize,
     /// While set and not yet opened, probes wait for [ProbeHold::release] after their delay
     /// ([FakeEngine::hold_probes]).
     probe_hold: Option<tokio::sync::watch::Receiver<bool>>,

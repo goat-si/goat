@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="threads_show_more">さらに %1$d 件を表示</string>
+    <string name="threads_left">残り%1$s件</string>
+    <string name="threads_shelf_label">スレッド %1$s件</string>
+    <string name="threads_shelf_open">スレッドを表示</string>
+    <string name="threads_shelf_close">スレッドを隠す</string>
+    <string name="threads_view_menu">表示と並び替え</string>
+    <string name="threads_group_by">グループ化</string>
+    <string name="threads_group_default">GOAT 既定</string>
+    <string name="threads_group_project">プロジェクト</string>
+    <string name="threads_sort_by">並び替え</string>
+    <string name="threads_sort_activity">最終アクティビティ</string>
+    <string name="threads_sort_created">作成日時</string>
+</resources>

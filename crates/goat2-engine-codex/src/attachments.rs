@@ -111,6 +111,32 @@ pub fn codex_input(
     Ok(items)
 }
 
+/// The skills of Codex's own that the author names, once each, in the order they appear. Text that GOAT
+/// added around the message names none.
+pub fn native_skill_items(inputs: &[EngineInput]) -> Result<Vec<UserInput>, String> {
+    let mut items: Vec<UserInput> = Vec::new();
+    for input in inputs {
+        let Some(own) = &input.native_skills else {
+            continue;
+        };
+        let Some(range) = input.verified_authored_range()? else {
+            continue;
+        };
+        for (_, name) in goat2_engine_api::native_skill_mentions(&input.text[range]) {
+            if let Some(skill) = own.0.iter().find(|skill| skill.name == name) {
+                let item = UserInput::Skill {
+                    name: skill.name.clone(),
+                    path: skill.path.clone(),
+                };
+                if !items.contains(&item) {
+                    items.push(item);
+                }
+            }
+        }
+    }
+    Ok(items)
+}
+
 /// Unicode general category Sc (currency symbols), the `\p{Sc}` of v1's skill pattern.
 fn is_currency_symbol(c: char) -> bool {
     matches!(c as u32,
@@ -257,6 +283,59 @@ mod tests {
                 Err("Failed to read attachment 'att-1'.".into())
             );
         }
+    }
+
+    #[test]
+    fn only_the_authors_own_words_name_a_skill_once_each() {
+        let own = |names: &[&str]| {
+            let skills = names.iter().map(|name| goat2_engine_api::NativeSkill {
+                name: (*name).into(),
+                path: format!("/s/{name}/SKILL.md").into(),
+                user_invocation_only: false,
+            });
+            Arc::new(goat2_engine_api::NativeSkillSnapshot(skills.collect()))
+        };
+        let message = |before: &str, authored: &str, after: &str| EngineInput {
+            kind: goat2_engine_api::EngineInputKind::Prompt,
+            input_id: goat2_contracts::InputId::new("input"),
+            text: format!("{before}{authored}{after}"),
+            authored_text: Some(authored.into()),
+            authored_range: Some(before.len()..before.len() + authored.len()),
+            source_range: None,
+            native_skills: Some(own(&["one", "two", "added"])),
+            attachments: vec![],
+        };
+        let named = |inputs: &[EngineInput]| {
+            let items = native_skill_items(inputs).unwrap().into_iter();
+            let names = items.map(|item| match item {
+                UserInput::Skill { name, path } => {
+                    assert_eq!(path, PathBuf::from(format!("/s/{name}/SKILL.md")));
+                    name
+                }
+                other => panic!("{other:?}"),
+            });
+            names.collect::<Vec<_>>()
+        };
+        let first = message("$added\n", "한글 €two $one $two $unknown", "\n$added");
+        let goal = message("", "/goal Ship it with $one", "");
+        assert_eq!(named(&[first.clone(), goal.clone()]), ["two", "one"]);
+        assert_eq!(named(std::slice::from_ref(&goal)), ["one"]);
+        // Text nobody vouches for, and a session that reported nothing.
+        let unauthored = EngineInput {
+            authored_text: None,
+            authored_range: None,
+            ..first.clone()
+        };
+        let unreported = EngineInput {
+            native_skills: None,
+            ..first.clone()
+        };
+        assert!(named(&[unauthored, unreported]).is_empty());
+        let moved = EngineInput {
+            authored_range: Some(0..3),
+            ..first
+        };
+        assert!(native_skill_items(&[moved]).is_err());
     }
 
     #[test]

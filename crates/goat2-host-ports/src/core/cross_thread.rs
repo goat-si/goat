@@ -153,13 +153,7 @@ pub fn effective_bot_capabilities(bot: &BotProfile) -> BotSessionCapabilities {
 /// Returns `true` when `source` came from an external messaging channel (Slack, Discord, Telegram,
 /// or a sidecar slot).
 pub fn is_external_channel_source(source: &InputSource) -> bool {
-    matches!(
-        source,
-        InputSource::Slack { .. }
-            | InputSource::Discord { .. }
-            | InputSource::Telegram { .. }
-            | InputSource::Sidecar { .. }
-    )
+    goat2_host_channels::provenance::is_external_source(source)
 }
 
 /// Fail-closed check: returns `true` only when `input` was authored directly by a person in the
@@ -387,8 +381,13 @@ mod tests {
     fn sidecar_source_is_an_external_channel() {
         let sidecar = InputSource::Sidecar {
             slot_id: "relay-1".into(),
+            slot_name: None,
+            platform_name: None,
             sender_id: "sender-1".into(),
+            sender_name: None,
             conversation_id: Some("conversation-1".into()),
+            room_name: None,
+            is_direct_message: None,
             event_key: "event-1".into(),
         };
         assert!(is_external_channel_source(&sidecar));

@@ -10,6 +10,12 @@ protocol GoatCloudAgentsClientProtocol: Sendable {
     func runsCloudAgents(environmentID: String) async -> Bool
     /// Returns the `cloudAgent` answer as JSON.
     func sendCloudAgentStep(environmentID: String, requestJSON: String, clientRequestID: String) async throws -> String
+    /// The machine's projects that have a repository.
+    func cloudAgentProjects(environmentID: String) async -> [CloudStartProject]
+}
+
+extension GoatCloudAgentsClientProtocol {
+    func cloudAgentProjects(environmentID: String) async -> [CloudStartProject] { [] }
 }
 
 struct CloudAgentsFailure: Error, Equatable, Sendable {
@@ -24,6 +30,12 @@ extension LiveGoatCoreClient: GoatCloudAgentsClientProtocol {
 
     func runsCloudAgents(environmentID: String) async -> Bool {
         frames.catalog.runsCloudAgents(environmentID: environmentID)
+    }
+
+    func cloudAgentProjects(environmentID: String) async -> [CloudStartProject] {
+        frames.catalog.liveProjects(environmentID: environmentID).filter { !$0.isArchived && !$0.isScratch }.compactMap { project in
+            project.repositoryIdentity.map { CloudStartProject(id: project.id, title: project.title, repository: $0) }
+        }
     }
 
     func sendCloudAgentStep(environmentID: String, requestJSON: String, clientRequestID: String) async throws -> String {
@@ -57,6 +69,13 @@ extension CutoverGatedGoatCoreClient: GoatCloudAgentsClientProtocol {
             await (underlying as? any GoatCloudAgentsClientProtocol)?.runsCloudAgents(environmentID: environmentID) ?? false
         }
         return runs ?? false
+    }
+
+    func cloudAgentProjects(environmentID: String) async -> [CloudStartProject] {
+        let projects = try? await gated("reading projects for a cloud agent") { underlying in
+            await (underlying as? any GoatCloudAgentsClientProtocol)?.cloudAgentProjects(environmentID: environmentID) ?? []
+        }
+        return projects ?? []
     }
 
     func sendCloudAgentStep(environmentID: String, requestJSON: String, clientRequestID: String) async throws -> String {

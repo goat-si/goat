@@ -514,6 +514,7 @@ class Beta10RealPhoneFixesTest {
         // Active section also sorts by max(lastPromptAt, unsettledAt), NOT updatedEpochMs/lastActivityAt!
         val activeOldPromptHighActivity = JSONObject()
             .put("id", "t-active-noisy")
+            .put("settledOverride", "active")
             .put("title", "Noisy Active")
             .put("status", "idle")
             .put("createdAt", "2026-12-20T01:00:00Z")
@@ -521,6 +522,7 @@ class Beta10RealPhoneFixesTest {
             .put("lastActivityAt", "2026-12-20T23:59:00Z")
         val activeRecentPrompt = JSONObject()
             .put("id", "t-active-prompted")
+            .put("settledOverride", "active")
             .put("title", "Prompted Active")
             .put("status", "idle")
             .put("createdAt", "2026-12-20T01:00:00Z")

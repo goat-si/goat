@@ -13,12 +13,15 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.ffi.DirectThreadListUniFfi
+import si.goat.mobile.core.ffi.RustThreadOrder
 import si.goat.mobile.core.models.CoreConnectionState
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.transport.FleetHubClient
@@ -93,6 +96,8 @@ class ThreadsViewModel(
     private val computeDispatcher: CoroutineDispatcher = resolveDefaultThreadsComputeDispatcher(scope),
     private val searchDebounceMs: Long = resolveDefaultThreadsSearchDebounceMs(scope),
     projectionIntervalMs: Long = resolveDefaultThreadsProjectionIntervalMs(scope),
+    /** Puts threads under their projects. Without it there is no project view to choose. */
+    private val projectSections: ProjectSectionsSource? = if (DirectThreadListUniFfi.hasProjectSections) SharedProjectSections() else null,
 ) {
     private val pacer = ThreadsProjectionPacer(minIntervalMs = projectionIntervalMs)
 
@@ -158,8 +163,9 @@ class ThreadsViewModel(
         draftsFlow,
         seams.map { it.projects }.distinctUntilChanged(),
         launchedFlow.launchedSlices(),
-    ) { metadata, drafts, projects, launched ->
-        ThreadsPartitionSeamInputs(metadata, drafts, projects, launched)
+        listClient?.mainListFill ?: MutableStateFlow(MainListFill()),
+    ) { metadata, drafts, projects, launched, fill ->
+        ThreadsPartitionSeamInputs(metadata, drafts, projects, launched, fill)
     }
 
     private val indexProjectKey: String? get() = indexProjectKey(filterStore.selectedProjectKey)
@@ -202,8 +208,11 @@ class ThreadsViewModel(
             wireLaunchPageSources = listClient?.currentLaunchPageSources().orEmpty(),
             liveWorkingGuard = liveWorkingGuard,
             botsFoldHold = botsFoldHold,
+            projectSections = projectSections,
+            homeId = hubIdFlow.value,
         ).also { projected ->
             lastPartition = projected.partition
+            keepClosedProjects(projected.partition)
             settleBotsFold(projected.partition.entries)
             sheets.onList(projected.listedThreads())
         }
@@ -288,6 +297,11 @@ class ThreadsViewModel(
                 resetSettledPaging(clearIndexCache = true)
                 refreshIndexPageScope()
             }
+        }
+        if (listClient != null) {
+            // The first load below covers this version. One that came before the collector began is still a new one.
+            val first = listClient.projectsVersion.value
+            scope.launch { listClient.projectsVersion.dropWhile { it == first }.collectLatest { reloadProjects() } }
         }
         scope.launch {
             coreClient.workspace
@@ -380,11 +394,42 @@ class ThreadsViewModel(
 
     fun toggleSnoozedShelf() = filterStore.toggleSnoozedShelf()
 
+    fun setThreadOrder(order: RustThreadOrder) = filterStore.setThreadOrder(order)
+
+    val canListByProject: Boolean get() = projectSections != null
+
+    fun setByProject(byProject: Boolean) = filterStore.setByProject(byProject)
+
+    /** A closed project starts short again when it is opened (web ThreadSidebarProjectsView.tsx). */
+    internal fun toggleProject(header: ThreadListV2Entry.ProjectHeader) {
+        val closed = lastPartition.closedProjects ?: return
+        partitionLocal.update { it.copy(projectLimits = it.projectLimits - header.sectionKey) }
+        filterStore.setClosedProjects(if (header.sectionKey in closed) closed - header.sectionKey else closed + header.sectionKey)
+        if (!header.expanded && header.isAtLeast && header.groupIds.isNotEmpty()) listClient?.fillMore(header.groupIds)
+    }
+
+    internal fun showMoreOfProject(row: ThreadListV2Entry.ProjectMoreRow) {
+        val more = ProjectMore.of(row)
+        if (more.retries) listClient?.retryFill()
+        if (more.addsRows) partitionLocal.update {
+            it.copy(projectLimits = it.projectLimits + (row.sectionKey to (it.projectLimits[row.sectionKey] ?: THREAD_LIST_V2_SETTLED_INITIAL_COUNT) + PROJECT_THREAD_PAGE_COUNT))
+        }
+        more.reads?.let { listClient?.fillMore(it) }
+    }
+
+    internal fun showLessOfProject(sectionKey: String) = partitionLocal.update { it.copy(projectLimits = it.projectLimits - sectionKey) }
+
+    /** The projects a long list closed at first stay closed while threads come in and the projects change places. */
+    private fun keepClosedProjects(list: ThreadListV2PartitionResult) {
+        if (filterStore.shelfPreferences.closedProjects == null) list.closedProjects?.takeIf { it.isNotEmpty() }?.let(filterStore::setClosedProjects)
+    }
+
     /** RN `HomeScreen.tsx:644-646` (R5-05): collapsing Settled resets settled paging to initial count. */
     fun toggleSettledShelf() {
         val prefs = filterStore.shelfPreferences
         if (!prefs.preferencesLoaded) return
         if (prefs.settledShelfExpanded) resetSettledPaging()
+        else if (lastPartition.settledTotalCount < THREAD_LIST_V2_SETTLED_INITIAL_COUNT) fillMore()
         filterStore.toggleSettledShelf()
     }
 
@@ -429,6 +474,10 @@ class ThreadsViewModel(
         }
         val current = partitionLocal.value
         if (current.isLoadingMore) return
+        if (listClient?.mainListFill?.value?.isActive == true && current.indexHasMore != true && !coreClient.workspace.value.threadPagination.hasMore) {
+            loadMoreOfFill()
+            return
+        }
         val targetLimit = if (current.isLoadMoreFailed) current.settledLimit else current.settledLimit + PROJECT_THREAD_PAGE_COUNT
         scope.launch {
             partitionLocal.update { it.copy(settledLimit = targetLimit, isLoadingMore = true, isLoadMoreFailed = false) }
@@ -468,6 +517,21 @@ class ThreadsViewModel(
                 partitionLocal.update { it.copy(isLoadingMore = false, isLoadMoreFailed = true) }
             }
         }
+    }
+
+    /** The computers count their threads: more rows of what is here, and the next page where that ends. */
+    private fun loadMoreOfFill() {
+        val list = lastPartition
+        if (list.hiddenSettledCount == 0 && list.fill.hasFailed) {
+            listClient?.retryFill()
+            return
+        }
+        partitionLocal.update { it.copy(settledLimit = it.settledLimit + PROJECT_THREAD_PAGE_COUNT) }
+        if (list.hiddenSettledCount < PROJECT_THREAD_PAGE_COUNT) fillMore()
+    }
+
+    private fun fillMore() {
+        if (lastPartition.fill.canLoadMore) listClient?.fillMore(lastPartition.fill.groupIds)
     }
 
     fun showLess() = resetSettledPaging()
@@ -621,8 +685,14 @@ class ThreadsViewModel(
         }
     }
 
+    private suspend fun reloadProjects() {
+        val loaded = (coreClient.loadPaletteProjects() as? CoreValueResult.Success)?.value.orEmpty()
+        seams.update { if (it.projects == loaded) it else it.copy(projects = loaded) }
+    }
+
     private suspend fun reloadClientSeams() {
-        val loadedProjects = (coreClient.loadPaletteProjects() as? CoreValueResult.Success)?.value.orEmpty()
+        // The rest waits for answers of the computers, and the projects are here already.
+        reloadProjects()
         val loadedTerminals = ((coreClient as? ThreadsTerminalClient)?.loadThreadsTerminals() as? CoreValueResult.Success)?.value
         val loadedSummary = (listClient?.loadShellSummaryCounts() as? CoreValueResult.Success)?.value.orEmpty()
         if (listClient != null && partitionLocal.value.indexHasMore == null) {
@@ -637,6 +707,6 @@ class ThreadsViewModel(
                 partitionLocal.update { it.copy(indexHasMore = page.value.hasMore, indexHiddenCount = page.value.hiddenCount) }
             }
         }
-        seams.value = ThreadsSeamSnapshot(loadedProjects, loadedTerminals, loadedSummary)
+        seams.update { it.copy(terminals = loadedTerminals, shellSummaryCounts = loadedSummary) }
     }
 }

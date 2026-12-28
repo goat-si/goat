@@ -410,6 +410,17 @@ impl FakeEngine {
         self.lock_shared().stall_native_skills = true;
     }
 
+    /// The skills every session reports as the engine's own.
+    pub fn set_native_skills(&self, skills: Vec<goat2_engine_api::NativeSkill>) {
+        let snapshot = goat2_engine_api::NativeSkillSnapshot(skills);
+        self.lock_shared().native_skills = Some(Arc::new(snapshot));
+    }
+
+    /// How often sessions were asked for their own skills.
+    pub fn native_skill_reads(&self) -> usize {
+        self.lock_shared().native_skill_reads
+    }
+
     /// Make every probe take `delay`.
     pub fn set_probe_delay(&self, delay: Duration) {
         self.lock_shared().probe_delay = delay;

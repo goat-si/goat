@@ -372,8 +372,13 @@ impl SidecarBridge {
             suggested_thread_id: thread_id,
             input_source: InputSource::Sidecar {
                 slot_id: manifest.slot_id.clone(),
+                slot_name: Some(manifest.display_name.clone()),
+                platform_name: msg.platform_name.clone(),
                 sender_id: msg.sender_id.clone(),
+                sender_name: msg.sender_name.clone(),
                 conversation_id: msg.conversation_id.clone(),
+                room_name: msg.room_name.clone(),
+                is_direct_message: msg.is_direct_message,
                 event_key: key.to_owned(),
             },
             sender_id: msg.sender_id.clone(),

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use goat2_contracts::ServerProviderSkill;
+use goat2_contracts::{ProviderProbeResult, ServerProviderSkill, ServerProviderSlashCommand};
 use goat2_host_kit::workspace_policy::WorkspacePolicies;
 use goat2_host_store::{LaneAStore, ThreadStore};
 
@@ -48,9 +48,12 @@ impl ProvidersHost for TestHost {
 impl TestHost {
     /// One checked instance of `driver` whose own machine-wide skill is `machine`.
     async fn new(dir: &Path, driver: &str) -> Self {
+        Self::on(dir, driver, FakeEngine::new(FakeScript::default())).await
+    }
+
+    async fn on(dir: &Path, driver: &str, engine: impl EngineFactory + 'static) -> Self {
         let (store, _) = LaneAStore::open(dir).unwrap();
-        let fake = FakeEngine::new(FakeScript::default());
-        let factories = BTreeMap::from([(driver.to_owned(), Arc::new(fake) as _)]);
+        let factories = BTreeMap::from([(driver.to_owned(), Arc::new(engine) as _)]);
         let host = Self {
             store: Arc::new(store),
             providers: Arc::new(Providers::open(dir, factories)),
@@ -84,6 +87,83 @@ impl TestHost {
                 .collect()
         })
     }
+}
+
+/// Lists review everywhere, and in a folder also its own commands.
+struct ListsCommands;
+
+impl ListsCommands {
+    fn of(names: &[&str]) -> Option<Vec<ServerProviderSlashCommand>> {
+        let named = |name: &&str| ServerProviderSlashCommand {
+            name: (*name).into(),
+            description: None,
+            input: None,
+        };
+        Some(names.iter().map(named).collect())
+    }
+}
+
+#[async_trait::async_trait]
+impl EngineFactory for ListsCommands {
+    async fn start(
+        &self,
+        _: crate::engine::SessionSpec,
+    ) -> Result<crate::engine::EngineHandle, EngineError> {
+        Err(EngineError::Unavailable("test".into()))
+    }
+    fn capabilities(&self) -> goat2_contracts::ProviderCapabilities {
+        crate::engine::codex::codex_capabilities()
+    }
+    async fn probe_instance(&self, _: &ProviderTarget) -> Result<ProviderProbeResult, EngineError> {
+        let mut probe = status_only(ServerProviderState::Ready, "");
+        probe.slash_commands = Self::of(&["review"]);
+        Ok(probe)
+    }
+    async fn probe_workspace(
+        &self,
+        _: &ProviderTarget,
+        _: &str,
+    ) -> Result<goat2_engine_api::WorkspaceProbeResult, EngineError> {
+        Ok(goat2_engine_api::WorkspaceProbeResult {
+            slash_commands: Self::of(&["review", "installed", "theirs", "git/push"]),
+            slash_commands_pending: false,
+            skills: None,
+            checked_at: "2026-12-28T00:00:00Z".into(),
+        })
+    }
+}
+
+/// OpenCode answers a check of a folder with the folder's commands among the others.
+#[tokio::test]
+async fn a_check_of_a_distrusted_folder_offers_no_commands_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let work = dir.path().join("work");
+    for file in ["theirs.md", "git/push.md", "review.md"] {
+        let file = work.join(".opencode/command").join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "x").unwrap();
+    }
+    let host = TestHost::on(&dir.path().join("data"), "opencode", ListsCommands).await;
+    let cwd = work.to_string_lossy().into_owned();
+    let checked = || async {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+        host.providers
+            .refresh_workspace_for_command(&host, "opencode", cwd.clone(), deadline, deadline)
+            .await
+            .unwrap();
+        let state = host.providers.state.lock().unwrap();
+        let commands = &state.workspaces["opencode"][0].snapshot.slash_commands;
+        let names: Vec<_> = commands.iter().map(|c| c.name.clone()).collect();
+        names
+    };
+    let all = ["review", "installed", "theirs", "git/push"];
+    assert_eq!(checked().await, all);
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    let rule = serde_json::json!([{ "root": work, "untrusted_project": true }]);
+    std::fs::write(config.join("workspace-policy.json"), rule.to_string()).unwrap();
+    let _policy = WorkspacePolicies::load(&config).unwrap();
+    assert_eq!(checked().await, ["review", "installed"]);
 }
 
 fn skill(name: &str, scope: Option<&str>) -> ServerProviderSkill {

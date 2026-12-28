@@ -183,6 +183,8 @@ pub struct Goat2PhoneAdapter {
     pause_state_listener: StdMutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Open `wait_auth` handoffs for sidecar devices (in-process devices keep theirs in the engine).
     sidecar_wait_auth: StdMutex<BTreeMap<String, crate::guards::WaitAuthController>>,
+    /// What the host can ask a phone beside its driver.
+    device_tools: StdMutex<Option<Arc<dyn crate::PhoneDeviceTools>>>,
     /// Cached probe of capabilities bound to the live sidecar daemon instance identity.
     sidecar_caps: StdMutex<Option<(SidecarInstanceKey, SidecarCapabilities)>>,
     /// Daemon generation that last attested each device's surface.
@@ -263,6 +265,7 @@ impl Goat2PhoneAdapter {
             support_off_stop: StdMutex::default(),
             pause_state_listener: StdMutex::new(None),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
+            device_tools: StdMutex::default(),
             sidecar_caps: StdMutex::new(None),
             attested_devices: StdMutex::new(BTreeMap::new()),
             driver_tainted: StdMutex::new(BTreeMap::new()),
@@ -391,6 +394,11 @@ impl Goat2PhoneAdapter {
         self.engine.clipboard_scope()
     }
 
+    /// Attaches the host's tools. Only they can say who gets a GOAT link when the driver cannot.
+    pub fn set_device_tools(&self, tools: Arc<dyn crate::PhoneDeviceTools>) {
+        *self.device_tools.lock().unwrap_or_else(|e| e.into_inner()) = Some(tools);
+    }
+
     /// Replaces the URL scheme validation policy for `phone.openUrl`.
     pub fn set_url_policy(&self, policy: UrlOpenPolicy) {
         self.engine.set_url_policy(policy);
@@ -476,6 +484,7 @@ impl Goat2PhoneAdapter {
             support_off_stop: StdMutex::default(),
             pause_state_listener: StdMutex::new(None),
             sidecar_wait_auth: StdMutex::new(BTreeMap::new()),
+            device_tools: StdMutex::default(),
             sidecar_caps: StdMutex::new(None),
             attested_devices: StdMutex::new(BTreeMap::new()),
             driver_tainted: StdMutex::new(BTreeMap::new()),
@@ -779,6 +788,7 @@ mod home_escape;
 mod idempotency;
 mod input;
 mod live_evidence;
+mod live_input;
 mod observe_options;
 pub use observe_options::TAINT_CLEAR_REFUSED_CODE;
 mod open_app;

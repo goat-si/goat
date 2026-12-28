@@ -18,7 +18,7 @@ pub(crate) enum StartLine {
     Stderr,
 }
 
-/// Runs `adb` and `xcrun`. Tests bring their own.
+/// Runs `adb`, `xcrun` and `plutil`. Tests bring their own.
 #[async_trait::async_trait]
 pub(crate) trait ToolRunner: Send + Sync {
     async fn run(&self, program: &str, args: &[&str], deadline: Duration)
@@ -59,6 +59,12 @@ pub(super) async fn simctl(runner: &dyn ToolRunner, args: &[&str]) -> Option<Str
     let mut full = vec!["simctl"];
     full.extend_from_slice(args);
     text(runner.run("xcrun", &full, COMMAND_DEADLINE).await)
+}
+
+/// A property list as XML, whatever form the file has.
+pub(super) async fn plist_xml(runner: &dyn ToolRunner, path: &str) -> Option<String> {
+    let args = ["-convert", "xml1", "-o", "-", path];
+    text(runner.run("plutil", &args, COMMAND_DEADLINE).await)
 }
 
 fn text(result: Result<Output, String>) -> Option<String> {
