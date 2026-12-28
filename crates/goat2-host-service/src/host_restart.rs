@@ -713,17 +713,32 @@ fn service_command(program: &Path, verb: &str, dir: &Path) -> Result<Value, Stri
 /// Starts `program serve` for the folder at the old port, detached from this process, again when it ends before any
 /// host answers (the folder can still be held for a moment).
 fn start_directly(dir: &Path, old: &HostJson, program: &Path) -> Result<(Next, u32), String> {
+    let log = dir.join("service.log");
+    let start = || crate::update::spawn_server(program, dir, Some(old.port), true);
+    // On Windows a start can fail for a moment (Task Scheduler, a scanner that holds the file).
+    let retry = cfg!(windows).then_some(RETRY);
     let until = Instant::now() + COME_BACK;
+    let (next, server) = start_until(until, retry, || next_host(dir, old), start, &log)?;
+    // A task gives no pid: the host that answers after its start is the one it runs.
+    let pid = server.map_or(0, |s| s.pid().unwrap_or(next.record.pid));
+    Ok((next, pid))
+}
+
+/// Starts a host with `start` until `next` sees one answer, and again when it ends at once. The old host is already
+/// stopped, so a start that fails is tried again after `retry` until `until`; without `retry` it is the answer.
+fn start_until<N>(
+    until: Instant,
+    retry: Option<Duration>,
+    mut next: impl FnMut() -> Option<N>,
+    mut start: impl FnMut() -> Result<crate::update::SpawnedServer, String>,
+    log: &Path,
+) -> Result<(N, Option<crate::update::SpawnedServer>), String> {
     let mut server: Option<crate::update::SpawnedServer> = None;
     let mut next_try = Instant::now();
     let mut why = "it did not answer in time".to_owned();
     loop {
-        if let Some(next) = next_host(dir, old) {
-            // A task gives no pid: the host that answers after its start is the one it runs.
-            let pid = server
-                .as_ref()
-                .map_or(0, |s| s.pid().unwrap_or(next.record.pid));
-            return Ok((next, pid));
+        if let Some(next) = next() {
+            return Ok((next, server));
         }
         let now = Instant::now();
         if now >= until {
@@ -733,18 +748,20 @@ fn start_directly(dir: &Path, old: &HostJson, program: &Path) -> Result<(Next, u
             if let Some(status) = running.ended() {
                 why = format!(
                     "the new host ended at once ({status}), see {}",
-                    dir.join("service.log").display()
+                    log.display()
                 );
                 server = None;
                 next_try = now + RETRY;
             }
         } else if now >= next_try {
-            server = Some(crate::update::spawn_server(
-                program,
-                dir,
-                Some(old.port),
-                true,
-            )?);
+            match (start(), retry) {
+                (Ok(started), _) => server = Some(started),
+                (Err(e), None) => return Err(e),
+                (Err(e), Some(pause)) => {
+                    why = e;
+                    next_try = Instant::now() + pause;
+                }
+            }
         }
         std::thread::sleep(POLL);
     }
@@ -753,3 +770,36 @@ fn start_directly(dir: &Path, old: &HostJson, program: &Path) -> Result<(Next, u
 #[cfg(all(test, unix))]
 #[path = "host_restart_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod start_tests {
+    use super::*;
+
+    /// The old host is stopped by now: one failed start must not end the restart.
+    #[test]
+    fn a_start_that_fails_is_tried_again_until_the_host_answers() {
+        let tries = std::cell::Cell::new(0);
+        let start = || {
+            tries.set(tries.get() + 1);
+            match tries.get() {
+                1 => Err("Task Scheduler did not start it".to_owned()),
+                _ => Ok(crate::update::SpawnedServer::Task(
+                    "\\goat2-server-1-2".into(),
+                )),
+            }
+        };
+        let next = || (tries.get() > 1).then_some("answers");
+        let soon = Instant::now() + Duration::from_secs(20);
+        let log = Path::new("service.log");
+        let done = start_until(soon, Some(Duration::ZERO), next, start, log);
+        assert_eq!(done.map(|(next, _)| next), Ok("answers"));
+        assert_eq!(tries.get(), 2);
+        // Still failing at the end: the reason is the start's own.
+        for retry in [None, Some(Duration::ZERO)] {
+            let start = || Err("access denied".to_owned());
+            let until = Instant::now() + POLL;
+            let end = start_until(until, retry, || None::<()>, start, log);
+            assert_eq!(end.map(|_| ()), Err("access denied".to_owned()));
+        }
+    }
+}

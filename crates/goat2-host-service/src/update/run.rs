@@ -415,6 +415,15 @@ fn activate(
 /// server were updated too.
 pub(super) fn still_running(server: &serde_json::Value, version: &str) -> String {
     match server["version"].as_str() {
+        Some(old)
+            if server["running"] == true
+                && old.trim() != version.trim()
+                && (server["owner"] == "app" || app_owned(server)) =>
+        {
+            format!(
+                " The running server is still {old}: the GOAT app runs it and updates it with itself."
+            )
+        }
         Some(old) if server["running"] == true && old.trim() != version.trim() => format!(
             " The running server is still {old}; run 'goat2 host restart' to move it to {version}."
         ),
@@ -422,12 +431,19 @@ pub(super) fn still_running(server: &serde_json::Value, version: &str) -> String
     }
 }
 
+/// Whether the GOAT app owns the server a status names, also while that server runs on without the app ("Keep
+/// Running in Background" changes `owner` to `service` and keeps `ownerId`). The app replaces it with the server it
+/// ships; one started from here has no owner id, so the app could not take it over again.
+fn app_owned(server: &serde_json::Value) -> bool {
+    server["ownerId"].as_str().is_some_and(|id| !id.is_empty())
+}
+
 /// Whether an update may restart the server status ([crate::service::status_for_update]) names: one that runs
-/// without a service manager, when the caller allows it.
+/// without a service manager and without the GOAT app, when the caller allows it.
 #[must_use]
 pub fn restarts_unmanaged(allowed: bool, status: &serde_json::Value) -> bool {
     let server = &status["server"];
-    allowed && server["running"] == true && server["owner"] == "service"
+    allowed && server["running"] == true && server["owner"] == "service" && !app_owned(server)
 }
 
 pub(super) fn service_is_current(
@@ -583,6 +599,21 @@ pub(super) fn wait_for_go(
 /// How long a restarted server without a service manager has to answer on its new version.
 pub const UNMANAGED_COME_BACK: std::time::Duration = std::time::Duration::from_secs(90);
 
+/// How long a server whose stop was not confirmed may still take to end: it closes its engines, Pen and computer use
+/// one after the other.
+const UNMANAGED_STOP_ENDS: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// What became of a server whose stop reported an error ([UnmanagedHost::after_failed_stop]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailedStop {
+    /// It runs on and is not stopping: nothing changed.
+    Running,
+    /// It is stopping, or does not say.
+    Ending,
+    /// No server holds the data folder.
+    Gone,
+}
+
 /// What restarting a service-owned server that no service manager runs needs; tests fake it.
 pub trait UnmanagedHost {
     /// Whether a server [UnmanagedHost::start] starts outlives this process; checked before
@@ -594,6 +625,8 @@ pub trait UnmanagedHost {
     fn busy_threads(&self) -> Result<u64, String>;
     /// Stops the server this data dir records as `pid`, through its authenticated stop path.
     fn stop(&self, pid: u32) -> Result<(), String>;
+    /// Where the server `pid` is after [UnmanagedHost::stop] failed: it may have accepted the stop and end later.
+    fn after_failed_stop(&self, pid: u32) -> FailedStop;
     /// Starts `exe serve` for this data dir, detached from this process.
     fn start(&self, exe: &Path) -> Result<(), String>;
     /// The version of the service-owned server answering for this data dir now, if one does.
@@ -661,8 +694,24 @@ pub fn restart_unmanaged_with(
         }
         Err(e) => return Err(format!("Not restarting the running server: {e}.")),
     }
-    host.stop(pid)
-        .map_err(|e| format!("Could not stop the running server: {e}"))?;
+    if let Err(e) = host.stop(pid) {
+        // An error is no proof that it runs on: a slow shutdown and a lost answer read the same. Leaving now would
+        // leave nobody to start the next server once it ends.
+        let step = std::time::Duration::from_secs(2);
+        let mut waited = std::time::Duration::ZERO;
+        while !on(host, version) {
+            match host.after_failed_stop(pid) {
+                FailedStop::Gone => break,
+                FailedStop::Ending if waited < UNMANAGED_STOP_ENDS => {
+                    host.pause(step);
+                    waited += step;
+                }
+                FailedStop::Ending | FailedStop::Running => {
+                    return Err(format!("Could not stop the running server: {e}"));
+                }
+            }
+        }
+    }
     let started = if on(host, version) {
         Ok(())
     } else {
@@ -748,7 +797,8 @@ pub(crate) fn spawn_server(
     let log = data_dir.join("service.log");
     if detached::breakaway_preflight().is_err() {
         let runner = crate::service::task::ProcessRunner;
-        return detached::start_server_task(&runner, exe, data_dir, port, &log)
+        let pause = std::time::Duration::from_secs(2);
+        return detached::start_server_task(&runner, exe, data_dir, port, &log, pause)
             .map(|task| SpawnedServer::Task(task.name))
             .map_err(|e| format!("could not start {}: {e}", exe.display()));
     }
@@ -812,6 +862,26 @@ impl UnmanagedHost for LiveUnmanaged {
             std::time::Duration::from_secs(30),
         )
         .map(|_| ())
+    }
+
+    fn after_failed_stop(&self, pid: u32) -> FailedStop {
+        if crate::host_process::ensure_host_absent(&self.data_dir).is_ok() {
+            return FailedStop::Gone;
+        }
+        let two = std::time::Duration::from_secs(2);
+        let same = crate::host_process::read_host_json(&self.data_dir.join("host.json"))
+            .is_none_or(|record| record.pid == pid);
+        let runs_on = if same {
+            crate::host_process::service_stopping(&self.data_dir, pid, two) == Ok(false)
+        } else {
+            // Another server took the folder.
+            self.running_version().is_some()
+        };
+        if runs_on {
+            FailedStop::Running
+        } else {
+            FailedStop::Ending
+        }
     }
 
     fn start(&self, exe: &Path) -> Result<(), String> {

@@ -11,7 +11,8 @@ export function isolateInstallerScript(nsi: string, probe: { readonly regKey: st
     .replace(/(Software\\Classes\\)goat2(?:-nightly)?(?=["\\])/gu, (_match, key: string) => key + probe.id)
     .replace(/(Software\\Classes\\CLSID\\)\{[0-9A-Fa-f-]{36}\}/gu, (_match, key: string) => key + probe.clsid)
     .replace(/^ *Call (?:un\.)?goat2_path_(?:add|remove)$/gmu, "  Nop");
-  const live = LIVE_NAMES.filter((name) => name.test(isolated));
+  const clsids = [...isolated.matchAll(/CLSID\\(\{[0-9A-Fa-f-]{36}\})/gu)].map((match) => match[1]).filter((clsid) => clsid !== probe.clsid);
+  const live = [...LIVE_NAMES.filter((name) => name.test(isolated)), ...clsids];
   if (live.length > 0) throw new Error("the probe installer still uses names of a real GOAT install: " + live.map(String).join(", "));
   return isolated;
 }

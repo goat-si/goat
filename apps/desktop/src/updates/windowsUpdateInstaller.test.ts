@@ -332,11 +332,21 @@ describe("startWindowsUpdateInstall", () => {
   it("says why both starts failed, keeps GOAT open and leaves nothing that blocks a retry", async () => {
     const req = await request();
     const inside = fakeHelper("ready", 4711, "0x00002000 1");
-    const outside = { spawnOutsideJob: async () => { throw new Error("Access denied"); } };
+    // The real launcher, so its own wording is what the person reads.
+    const { EventEmitter } = await import("node:events");
+    const { PassThrough } = await import("node:stream");
+    const refusing = (() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new PassThrough() });
+      setImmediate(() => { child.stdout.write("error Access denied\r\n"); child.emit("close", 1); });
+      return child;
+    }) as unknown as Parameters<typeof startWindowsHelperOutsideJob>[3];
+    const outside = { spawnOutsideJob: (file: string, args: readonly string[], env: NodeJS.ProcessEnv) => startWindowsHelperOutsideJob(file, args, env, refusing) };
     await assert.rejects(startWindowsUpdateInstall(req, { ...inside, ...outside }), (error: Error) => {
       assert.match(error.message, /ends every process in it when the job closes/u);
       assert.match(error.message, /outside that job failed too: .*Access denied/u);
       assert.match(error.message, /quit GOAT and run the new installer from the release page/u);
+      assert.equal(error.message.split("run the new installer").length, 2, "the advice is said once");
+      assert.equal(error.message.split("was not changed").length, 2);
       assert.doesNotMatch(error.message, /Failed to open verified desktop update installer/u);
       return true;
     });

@@ -387,7 +387,7 @@ export function parseWindowsHelperJobReport(content: string): { readonly pid: nu
 
 const RUN_THE_INSTALLER = "; quit GOAT and run the new installer from the release page instead";
 /** What the helper's own log explains, with the way that needs no helper. */
-const HELPER_DID_NOT_START = "the update helper did not start (see " + WINDOWS_HELPER_LOG_FILENAME + ")" + RUN_THE_INSTALLER;
+const HELPER_DID_NOT_START = "the update helper did not start (see " + WINDOWS_HELPER_LOG_FILENAME + ")";
 
 /**
  * Whether the helper outlives GOAT where Windows left it (#5892): null when it may go on, else why not.
@@ -492,13 +492,22 @@ export async function startWindowsUpdateInstall(
   let outside = "";
   if (deps.spawnOutsideJob !== undefined) {
     const second = await armWindowsHelper(request, files, deps.spawnOutsideJob, deps.killProcess).catch((error: unknown) => {
-      if (error instanceof UpdateDiagnostic && error.message.includes(ANOTHER_UPDATE_RUNS)) throw error;
-      return { kind: "refused", reason: error instanceof Error ? error.message : String(error) } as const;
+      if (error instanceof HelperNotStarted) return { kind: "refused", reason: error.reason } as const;
+      throw error;
     });
     if (second.kind === "started") return second.started;
     outside = "; starting it outside that job failed too: " + second.reason;
   }
   return fail(first.reason + outside + RUN_THE_INSTALLER);
+}
+
+/** A helper that never got to work, with the bare reason: a message about both starts says the advice once. */
+class HelperNotStarted extends UpdateDiagnostic {
+  readonly reason: string;
+  constructor(reason: string) {
+    super("updateWindowsNotStarted", { reason: reason + RUN_THE_INSTALLER });
+    this.reason = reason;
+  }
 }
 
 interface WindowsHelperFiles {
@@ -550,8 +559,7 @@ async function armWindowsHelper(
     helperPid = await spawn(resolveWindowsPowerShell(request.env), args, request.env);
   } catch (error) {
     await rm(scriptPath, { force: true }).catch(() => undefined);
-    if (error instanceof UpdateDiagnostic) throw error;
-    fail((error instanceof Error ? error.message : String(error)) + RUN_THE_INSTALLER);
+    throw new HelperNotStarted(error instanceof Error ? error.message : String(error));
   }
   const endHelper = (pid: number | undefined): void => {
     if (pid === undefined) return;
@@ -567,7 +575,7 @@ async function armWindowsHelper(
     const report = await waitForHelper(readyPath, helperPid, Date.now() + timeoutMs, "job");
     if (report.kind !== "job") {
       endHelper(helperPid);
-      fail(HELPER_DID_NOT_START);
+      throw new HelperNotStarted(HELPER_DID_NOT_START);
     }
     // #5892: the helper waits, holding nothing, until GOAT lets it go on; refused, it is ended (it also gives up by
     // itself), the install lock was never taken and GOAT stays open.
@@ -582,7 +590,7 @@ async function armWindowsHelper(
     if (answer.kind === "busy") fail(ANOTHER_UPDATE_RUNS);
     if (answer.kind !== "ready") {
       endHelper(helperPid ?? report.pid);
-      fail(HELPER_DID_NOT_START);
+      throw new HelperNotStarted(HELPER_DID_NOT_START);
     }
   } finally {
     await rm(readyPath, { force: true }).catch(() => undefined);
@@ -815,7 +823,7 @@ function runWindowsLauncher(
       settled = true;
       const parsed = parseWindowsLauncherLine(line);
       if ("pid" in parsed) resolvePid(parsed.pid);
-      else reject(new UpdateDiagnostic("updateDiagnostic77", { v1: "could not start the update helper: " + parsed.error }));
+      else reject(new Error("could not start the update helper: " + parsed.error));
     };
     launcher.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
       outputChunks.push(chunk);
@@ -838,7 +846,7 @@ function runWindowsLauncher(
       }
       if (settled) return;
       settled = true;
-      reject(new UpdateDiagnostic("updateDiagnostic77", { v1: "the Windows launcher exited without reporting an update helper PID" }));
+      reject(new Error("the Windows launcher exited without reporting an update helper PID"));
     });
   });
 }

@@ -1000,7 +1000,7 @@ fn status_for_update_reports_only_verified_registered_executable() {
     assert!(status(&fake).is_err());
 }
 
-/// A server that no scheduled task runs (started by hand, over SSH or kept in the background): the updater
+/// A server that no scheduled task runs (started by hand or over SSH): the updater
 /// restarts it only when the status names it. Without it `update --yes --restart-unmanaged` reported success
 /// and left the old server running.
 #[test]
@@ -1025,6 +1025,10 @@ fn status_for_update_without_a_task_names_the_running_server() {
     assert_eq!(running["server"]["version"], "old");
     assert!(crate::update::restarts_unmanaged(true, &running));
     assert!(!crate::update::restarts_unmanaged(false, &running));
+    // The GOAT app's own server, kept in the background: the app replaces it with the one it ships.
+    let mut kept = running.clone();
+    kept["server"]["ownerId"] = "app-1".into();
+    assert!(!crate::update::restarts_unmanaged(true, &kept));
 
     fake.0.borrow_mut().host_pid = 0;
     let stopped = status(&fake);
