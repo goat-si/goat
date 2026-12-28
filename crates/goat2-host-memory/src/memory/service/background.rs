@@ -45,10 +45,11 @@ async fn run_outside_edit_worker(weak: std::sync::Weak<MemoryService>) {
         let Some(svc) = weak.upgrade() else {
             return;
         };
+        // Read before the check: a shutdown stops the work first and then counts as an edit.
+        let edit = svc.outside_edits.load(Ordering::SeqCst);
         if svc.rebuild_cancel.load(Ordering::SeqCst) {
             return;
         }
-        let edit = svc.outside_edits.load(Ordering::SeqCst);
         let started = Instant::now();
         let refreshed = refresh_after_outside_edit(Arc::clone(&svc)).await;
         let took = started.elapsed();
@@ -64,6 +65,8 @@ async fn run_outside_edit_worker(weak: std::sync::Weak<MemoryService>) {
         if let Err(err) = refreshed {
             tracing::warn!(target: "goat2_host_memory::memory::service", %err, "memory index refresh after an outside edit failed");
         }
+        // Also when nothing new has come yet: the next edit would start a refresh at once.
+        tokio::time::sleep(rest_after_refresh(took)).await;
         let Some(svc) = weak.upgrade() else {
             return;
         };
@@ -76,8 +79,6 @@ async fn run_outside_edit_worker(weak: std::sync::Weak<MemoryService>) {
                 return;
             }
         }
-        drop(svc);
-        tokio::time::sleep(rest_after_refresh(took)).await;
     }
 }
 

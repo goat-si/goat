@@ -583,7 +583,7 @@ async fn each_outside_edit_after_the_last_refresh_ended_starts_the_next() {
         let note = format!("Separate edit {n}.");
         outside_edit(&svc, &note);
         until_embedded(&backend, &note).await;
-        // Half of the edits meet a task that is just ending.
+        // Half of the edits arrive while the task still runs or rests.
         if n % 2 == 0 {
             while svc.outside_edit_worker.load(Ordering::SeqCst) {
                 tokio::time::sleep(Duration::from_millis(5)).await;
@@ -598,6 +598,8 @@ async fn an_outside_edit_while_memory_is_off_does_not_start_the_model() {
     let (svc, backend, _) = indexed_vault(dir.path()).await;
     svc.model_manager().unload();
     svc.update_settings(false, false);
+    svc.set_vector_sync_debounce_ms_for_test(0);
+    svc.start_background();
     let loads = backend.loads.load(Ordering::SeqCst);
     let mut triggers = svc.sync_triggers.subscribe();
     outside_edit(&svc, "Edited while memory is off.");
@@ -608,8 +610,27 @@ async fn an_outside_edit_while_memory_is_off_does_not_start_the_model() {
     assert_eq!(backend.loads.load(Ordering::SeqCst), loads);
     assert_eq!(backend.take_texts(), Vec::<String>::new());
 
-    // The next build after memory is back on embeds it.
+    // Turning memory on again embeds it.
     svc.update_settings(true, false);
-    sync(&svc).await;
-    assert_eq!(backend.take_texts().len(), CHUNKS_PER_FILE as usize);
+    until_embedded(&backend, "Edited while memory is off.").await;
+}
+
+/// An editor that saves a little slower than a refresh takes would otherwise start one for each save.
+#[tokio::test]
+async fn an_outside_edit_soon_after_a_refresh_waits_for_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let (svc, backend, _) = indexed_vault(dir.path()).await;
+    let took = Duration::from_millis(200);
+    *backend.during_embed.lock().unwrap() = Some(Box::new(move || std::thread::sleep(took)));
+    let mut triggers = svc.sync_triggers.subscribe();
+    outside_edit(&svc, "The first save.");
+    tokio::time::timeout(Duration::from_secs(60), triggers.recv())
+        .await
+        .expect("the first refresh ended")
+        .unwrap();
+    let ended = Instant::now();
+    outside_edit(&svc, "The second save.");
+    until_embedded(&backend, "The second save.").await;
+    let rested = ended.elapsed();
+    assert!(rested >= took * 8, "the next refresh came after {rested:?}");
 }
