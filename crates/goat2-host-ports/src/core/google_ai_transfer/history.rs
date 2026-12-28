@@ -293,7 +293,8 @@ impl Look<'_> {
     }
 
     /// Every connector on the way, whatever the order. The most a first look may find: a chat this one
-    /// only read is a reason to keep a mark, never to make one.
+    /// only read is a reason to keep a mark, never to make one. A read is guessed from any chat id in a
+    /// call, and the look before this one did not follow reads either.
     fn at_most(&mut self, root: &ThreadId) -> Result<WorkspaceSet, TaintUnavailable> {
         let mut found = WorkspaceSet::new();
         let mut seen = BTreeSet::new();

@@ -6,7 +6,7 @@ import { deferredSurface } from "../deferredSurface.ts";
 import { webT } from "../i18n/index.ts";
 import { V1Boundary } from "../V1Boundary.tsx";
 import type { WorkspaceRefusalNoticeProps } from "./WorkspaceRefusalNotice.tsx";
-import { setRefusedSwitch, useRefusedSwitch, workspaceAppNames, workspaceRefusalOfText } from "./workspaceRefusal.ts";
+import { refusedSwitch, setRefusedSwitch, useRefusedSwitch, workspaceAppNames, workspaceRefusalOfText } from "./workspaceRefusal.ts";
 
 const REASON = { blocked: "hostError.workspaceBlocked", consent: "hostError.workspaceConsent" } as const;
 
@@ -32,6 +32,8 @@ export function WorkspaceRefusal({ threadId, machine, instanceId, openRequests }
   if (machine) return null;
   if (refused !== null) {
     const again = () => {
+      // A pick made since then counts, also when the answer to this one comes late.
+      if (refusedSwitch(threadId) !== refused) return;
       setRefusedSwitch(threadId, null);
       refused.again();
     };

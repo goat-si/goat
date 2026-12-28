@@ -105,8 +105,9 @@ pub trait WorkspaceData {
         if incoming.is_empty() {
             return Ok(());
         }
-        let fold = self.threads().fold(id).ok_or(TaintUnavailable)?;
-        let known = fold.google_workspace_connectors.unwrap_or_default();
+        // An older chat gets its first answer before the arrival is written. A look that began before
+        // and ends after it can then only add to the set.
+        let known = self.workspace_data_of(id)?;
         let consents = (self.connector_service()).map(|svc| &svc.transfer_consents);
         // A connector can be on the mark without a line that says how its data came in, and a person may
         // take such a one off. So the first arrival is written even when the mark has it already.

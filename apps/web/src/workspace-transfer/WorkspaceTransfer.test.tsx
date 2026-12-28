@@ -21,11 +21,13 @@ let findings: GoogleWorkspaceMarkFinding[] = [];
 let marks: unknown[] = [];
 let calls: { path: string; body: Record<string, unknown> }[] = [];
 let close = () => {};
+let whileSaving = () => {};
 
 beforeEach(() => {
   findings = [];
   marks = [];
   calls = [];
+  whileSaving = () => {};
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = new URL(String(input), "http://host.test").pathname;
     const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -36,7 +38,10 @@ beforeEach(() => {
     }
     const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
     calls.push({ path, body });
-    if (path !== REVIEW) return reply(200, { updated: true });
+    if (path !== REVIEW) {
+      whileSaving();
+      return reply(200, { updated: true });
+    }
     const clear = (body.clear ?? []) as string[];
     const isKept = (finding: GoogleWorkspaceMarkFinding) => finding.basis === "used_here" || finding.basis === "received" || (finding.basis === "unproven" && body.acceptUnproven !== true);
     if (findings.some((finding) => clear.includes(finding.connectorId) && isKept(finding))) return reply(409, { code: "google_workspace_mark_kept", threadId: "t1", findings });
@@ -126,6 +131,18 @@ it("offers consent for the named account and then switches the model again", asy
   expect(calls).toEqual(["gmail", "google-drive"].map((connectorId) => ({ path: CONSENT, body: { connectorId, fingerprint: "print-1", consented: true } })));
   expect(again).toHaveBeenCalledTimes(1);
   expect(q("[data-workspace-refusal]")).toBeNull();
+});
+
+it("does not go back to a model the person has left while the consent was saved", async () => {
+  const [first, second] = [vi.fn(), vi.fn()];
+  const refusal = { kind: "consent", connectors: ["gmail"], receiver: "Codex", instanceId: "codex" } as const;
+  setRefusedSwitch("t1", { refusal, again: first });
+  await show(notice());
+  await press("[data-workspace-allow]");
+  whileSaving = () => setRefusedSwitch("t1", { refusal, again: second });
+  await press("[data-app-primary]");
+  expect(first).not.toHaveBeenCalled();
+  expect(second).not.toHaveBeenCalled();
 });
 
 it("offers no consent for an account that cannot have the data", async () => {

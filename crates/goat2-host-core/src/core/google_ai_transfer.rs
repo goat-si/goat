@@ -221,7 +221,7 @@ impl Host {
         }
     }
 
-    /// After a person turned the check for full access on or off.
+    /// After a person turned the check for full access on or off, or a chat changed its mode.
     pub(crate) fn workspace_transfer_setting_changed(&self) {
         self.note_transfer_change();
         self.stop_refused_runs();
@@ -238,8 +238,12 @@ impl Host {
     /// After a stricter answer was saved: ends the runs whose thread holds data that the model they
     /// run on may no longer get. A new turn is refused by its own check.
     pub(super) fn stop_refused_runs(&self) {
+        // Without a runtime there is no run to end.
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
         let host = self.clone();
-        self.track(&tokio::spawn(async move {
+        self.track(&runtime.spawn(async move {
             let live = host
                 .inner
                 .sessions

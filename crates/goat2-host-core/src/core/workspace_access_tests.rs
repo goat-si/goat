@@ -9,6 +9,7 @@ use goat2_contracts::{
     RuntimeMode, ThreadChanged, ThreadKind,
 };
 use goat2_host_ports::api::{WorkspaceMarkError, WsHost};
+use goat2_host_ports::connectors::google_ai_transfer::WORKSPACE_CONNECTORS;
 use serde_json::{Value, json};
 
 use super::*;
@@ -42,6 +43,25 @@ fn in_mode(r: &Rig, id: &str, connectors: &[&str], mode: RuntimeMode) -> ThreadI
         .append(&id, vec![LogEvent::ThreadChanged(Box::new(changed))])
         .unwrap();
     id
+}
+
+fn running(r: &Rig, id: &ThreadId) -> bool {
+    (r.host.runtime_of(id)).is_some_and(|rt| rt.active_run.is_some() && !rt.stopping)
+}
+
+/// Starts a turn that only a stop ends, and waits until the engine has it, so that no check on the way
+/// there can still refuse it.
+async fn open_turn(r: &Rig, id: &ThreadId) {
+    r.fake.set_script(crate::engine::fake::FakeScript {
+        auto_finish: false,
+        ..Default::default()
+    });
+    send(&r.host, id, id.as_str(), "followup").await;
+    let delivered = || {
+        let lines = r.host.inner.store.read_after(id, 0).unwrap();
+        (lines.iter()).any(|line| matches!(line.event, LogEvent::InputDelivered(_)))
+    };
+    until("the turn runs", || delivered() && running(r, id)).await;
 }
 
 async fn opt_in(r: &Rig, on: bool) {
@@ -196,15 +216,11 @@ async fn turning_the_check_on_applies_it_to_full_access_and_ends_refused_runs() 
     let id = in_mode(&r, "thr_full", &["gmail"], RuntimeMode::FullAccess);
     let plain = in_mode(&r, "thr_plain", &[], RuntimeMode::FullAccess);
     for id in [&id, &plain] {
-        send(&r.host, id, id.as_str(), "followup").await;
-        until("the turn runs", || ran(&r, id) == 1).await;
+        open_turn(&r, id).await;
     }
     opt_in(&r, true).await;
-    let running = |id: &ThreadId| {
-        (r.host.runtime_of(id)).is_some_and(|rt| rt.active_run.is_some() && !rt.stopping)
-    };
-    until("the refused run is stopped", || !running(&id)).await;
-    assert!(running(&plain), "an ordinary run goes on");
+    until("the refused run is stopped", || !running(&r, &id)).await;
+    assert!(running(&r, &plain), "an ordinary run goes on");
     for provider in PROVIDERS {
         assert!(
             r.host.thread_transfer_refusal(&id, &to(provider)).is_some(),
@@ -226,6 +242,27 @@ async fn turning_the_check_on_applies_it_to_full_access_and_ends_refused_runs() 
     consent(&r.host, "gmail", false);
     opt_in(&r, false).await;
     assert_eq!(r.host.thread_transfer_refusal(&id, &to("grok")), None);
+    r.host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn leaving_full_access_ends_a_run_that_is_now_refused() {
+    let r = rig(None).await;
+    let id = in_mode(&r, "thr_full", &["gmail"], RuntimeMode::FullAccess);
+    let plain = in_mode(&r, "thr_plain", &[], RuntimeMode::FullAccess);
+    for id in [&id, &plain] {
+        open_turn(&r, id).await;
+    }
+    for id in [&id, &plain] {
+        let changed = ThreadChanged {
+            runtime_mode: Some(RuntimeMode::ApprovalRequired),
+            ..Default::default()
+        };
+        let line = LogEvent::ThreadChanged(Box::new(changed));
+        r.host.append(id, vec![line]).unwrap();
+    }
+    until("the refused run is stopped", || !running(&r, &id)).await;
+    assert!(running(&r, &plain), "an ordinary run goes on");
     r.host.shutdown().await;
 }
 
@@ -468,6 +505,20 @@ fn a_log_that_does_not_explain_its_mark_is_not_narrowed() {
     o.deliver(&c, &d, 1);
     o.mark(&c, &["gmail"], 3);
     assert_eq!(o.held(&d), set(&["gmail"]));
+}
+
+#[test]
+fn an_arrival_in_an_older_chat_outlives_a_look_that_began_before_it() {
+    let o = old();
+    let a = o.thread("thr_a", |_| {});
+    o.host.note_workspace_data(&a, &set(&["gmail"])).unwrap();
+    // The answer of a look that read the log before the arrival was written.
+    let empty = LogEvent::GoogleWorkspaceData(goat2_contracts::GoogleWorkspaceData {
+        history_checked: true,
+        ..Default::default()
+    });
+    o.host.append(&a, vec![empty]).unwrap();
+    assert_eq!(o.held(&a), set(&["gmail"]));
 }
 
 #[test]

@@ -11,13 +11,13 @@ machine. A person can turn the check on for full access too. The other modes kee
 
 1. Setting `enforceWorkspaceTransferInFullAccess`, default false, person only (Rust registry and
    `SETTINGS_ACCESS`), local windows only. Turning it on ends the runs it now refuses.
-2. One question on the host, `workspace_transfer_enforced(thread)`: true unless the thread's card says
-   full access and the setting is off. An unknown mode or a missing card is enforced. Every place that
+2. One question on the host, checks_workspace_transfer(thread): true unless the thread's card says
+   full access and the setting is off. An unknown mode or a missing card is checked. Every place that
    refuses, withholds or skips because of a mark asks it.
    - A model gets a thread's content: the thread's own mode decides.
    - A thread reads another one (tool results, child results, waits): the reader's mode decides.
-   - A thread pushes its text into another one (send, queue edit, answer, artifact comment): the check
-     is skipped only when both are in full access.
+   - A thread pushes its text into another one (send, queue edit, answer, artifact comment, team
+     routine): the check is skipped only when both are in full access.
    - Another machine: the mode of the thread whose text leaves decides.
 3. Marks are still written in full access, so turning the check on later, or leaving full access, works
    on true records.
@@ -29,7 +29,35 @@ machine. A person can turn the check on for full access too. The other modes kee
 6. A refusal carries its code, the connectors and the AI account to the model picker, the held message
    and the bot chat, with a way to App Connections and to the mark.
 
+## What the build changed in the plan
+
+- goat2-host-core was 355 lines over its size ratchet. The rules moved into one trait,
+  WorkspaceData in crates/goat2-host-ports/src/core/workspace_data.rs, and host-core keeps the six
+  functions it needs from the host. The old methods are deleted.
+- The notice above the composer had no styles: the composer area is outside [data-v1]. It now draws
+  in V1Boundary, and a test holds that.
+- A semantic filter test in full access without a background model was still refused. Fixed.
+- A full access chat whose log cannot be read can still be a source. It counts as holding every
+  Workspace app. The mode is taken from the card read before, since the store drops a chat it could
+  not read.
+
+## Review round 1 (gpt-6.1-terra, xhigh, 0bc652e703b): blocked, 4 P1 and 1 P2
+
+- P1 fixed: an arrival in a chat without a recorded set was written before the chat had one, so a look
+  that ran at the same time could drop it. A first look now comes before the arrival, as on the base.
+- P1 not taken: a first look does not mark a chat for what it only read with a tool. The base look did
+  not follow reads either, and a read is guessed from any chat id in a call, so following it would
+  bring back false marks (#7514). Reads still count when a person reviews a mark. Reads since marks
+  exist are marked when they happen.
+- P1 fixed: a chat that leaves full access during a run now ends the run when it is refused.
+- P1 fixed: a tool result is withheld when the reader is refused between the question and the
+  arrival, or when the arrival cannot be written.
+- P2 fixed: a consent saved late no longer returns to a model the person has left.
+
 ## Not in this change
 
 - Connecting a Google app still needs an AI account that may have its data. That gate has no thread.
 - Text that leaves for another machine carries no mark there, as before for allowed transfers.
+- Live voice over linked machines still asks for consent for every Workspace app, also in full access:
+  the marks and modes of the chats there are not known here.
+- A reader in full access gets what it asks for from a chat in another mode, and is marked.

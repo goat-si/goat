@@ -749,7 +749,9 @@ async fn the_background_model_never_sees_workspace_data_without_consent() {
         ..Default::default()
     };
     let line = goat2_contracts::LogEvent::ThreadChanged(Box::new(changed));
-    host.append(&marked, vec![line]).unwrap();
+    for id in [&marked, &plain] {
+        host.append(id, vec![line.clone()]).unwrap();
+    }
     let mark = host.tracked_tasks();
     run(&host, &marked, 1, "user", "completed");
     assert!(host.tracked_tasks() > mark, "the fallback started");

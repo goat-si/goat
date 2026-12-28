@@ -178,14 +178,26 @@ pub fn screen_result(
     reader: ResultReader<'_>,
     path: &str,
     args: &Value,
+    value: Value,
+    members: &BTreeMap<String, ThreadId>,
+) -> Value {
+    screen(host, reader, path, args, value, members, None)
+}
+
+/// [screen_result]. still_allowed: whether the reader may get more of what it holds, once known.
+fn screen(
+    host: &dyn WorkspaceThreads,
+    reader: ResultReader<'_>,
+    path: &str,
+    args: &Value,
     mut value: Value,
     members: &BTreeMap<String, ThreadId>,
+    mut still_allowed: Option<bool>,
 ) -> Value {
     let held = match reader {
         ResultReader::Thread(id) => host.held(id).and_then(Result::ok).unwrap_or_default(),
         ResultReader::OtherMachine => WorkspaceSet::new(),
     };
-    let mut still_allowed = None;
     let mut seen = BTreeMap::<String, bool>::new();
     // None: could not be read, so it stays hidden whatever the reader may get.
     let mut incoming = Some(WorkspaceSet::new());
@@ -258,8 +270,10 @@ pub fn screen_result(
     });
     if let ResultReader::Thread(id) = reader
         && !passed.is_empty()
+        && host.admit_running(id, &passed, &passed_threads).is_some()
     {
-        host.admit_running(id, &passed, &passed_threads);
+        // Refused since it was asked, or the arrival could not be written: nothing passes unseen.
+        return screen(host, reader, path, args, value, members, Some(false));
     }
     if !about_hidden && hidden.is_empty() {
         return value;
@@ -310,6 +324,46 @@ pub fn screen_result(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reader that holds mail and is refused between the question and the arrival.
+    struct Withdrawn(std::cell::Cell<usize>);
+
+    impl WorkspaceThreads for Withdrawn {
+        fn held(&self, _: &ThreadId) -> Option<Result<WorkspaceSet, TaintUnavailable>> {
+            Some(Ok(["gmail".to_owned()].into()))
+        }
+        fn may_run(&self, _: &ThreadId, _: &WorkspaceSet) -> bool {
+            true
+        }
+        fn admit_running(
+            &self,
+            _: &ThreadId,
+            _: &WorkspaceSet,
+            _: &[ThreadId],
+        ) -> Option<TransferRefusal> {
+            self.0.set(self.0.get() + 1);
+            Some(TransferRefusal::Unavailable)
+        }
+        fn is_checked(&self, _: &ThreadId) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn a_reader_refused_at_the_last_moment_gets_no_words() {
+        let host = Withdrawn(Default::default());
+        let reader = ThreadId::from("thr_reader");
+        let value = json!({"thread": {"id": "thr_mail", "title": "Mail from Ann"}});
+        let args = json!({"threadId": "thr_mail"});
+        let reader = ResultReader::Thread(&reader);
+        let got = screen_result(&host, reader, "thread.read", &args, value, &BTreeMap::new());
+        assert!(!got.to_string().contains("Ann"), "{got}");
+        assert_eq!(
+            got["withheld"]["code"],
+            goat2_contracts::GOOGLE_AI_TRANSFER_UNAVAILABLE
+        );
+        assert_eq!(host.0.get(), 2);
+    }
 
     #[test]
     fn a_reduced_result_keeps_ids_and_states_and_no_words() {

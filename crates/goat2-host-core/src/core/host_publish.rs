@@ -716,7 +716,7 @@ impl Host {
         if (appended.lines.iter()).any(
             |line| matches!(&line.event, LogEvent::ThreadChanged(c) if c.runtime_mode.is_some()),
         ) {
-            self.note_transfer_change();
+            self.workspace_transfer_setting_changed();
         }
     }
 

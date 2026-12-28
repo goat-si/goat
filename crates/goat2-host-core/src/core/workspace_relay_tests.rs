@@ -267,6 +267,11 @@ async fn quoting_the_notice_of_left_out_text_does_not_pass_the_check() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_withdrawn_consent_ends_the_run_and_hides_what_the_reader_held_too() {
     let r = rig(None).await;
+    // Only a stop ends a turn here.
+    r.fake.set_script(crate::engine::fake::FakeScript {
+        auto_finish: false,
+        ..Default::default()
+    });
     consent(&r.host, "gmail", true);
     thread(&r.host, "thr_mail", &["gmail"], None);
     let id = thread(&r.host, "thr_reader", &["gmail"], None);

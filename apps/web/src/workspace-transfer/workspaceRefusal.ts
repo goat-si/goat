@@ -76,12 +76,14 @@ export function setRefusedSwitch(threadId: string, refused: RefusedSwitch | null
   for (const listener of listeners) listener();
 }
 
+export const refusedSwitch = (threadId: string): RefusedSwitch | null => switches.get(threadId) ?? null;
+
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => listeners.delete(listener);
 };
 
 export function useRefusedSwitch(threadId: string): RefusedSwitch | null {
-  const read = () => switches.get(threadId) ?? null;
+  const read = () => refusedSwitch(threadId);
   return useSyncExternalStore(subscribe, read, read);
 }
