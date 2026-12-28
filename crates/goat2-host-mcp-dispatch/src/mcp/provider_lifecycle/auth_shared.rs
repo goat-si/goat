@@ -223,7 +223,11 @@ fn page_not_opened(refused: SurfaceResult, state: &ProviderAuthState) -> Surface
                     | ErrorCode::Internal
             ) =>
         {
-            let message = format!("{BEGUN}: {}", error.message);
+            let message = if error.reason == "no_active_run" {
+                format!("{BEGUN}: the calling run has ended.")
+            } else {
+                format!("{BEGUN}: {}", error.message)
+            };
             SurfaceResult::err(error.code, error.reason, message, false)
         }
         SurfaceResult::Error { error } if error.reason != "runtime_mode_changed" => {
@@ -256,7 +260,7 @@ fn page_not_opened(refused: SurfaceResult, state: &ProviderAuthState) -> Surface
 pub(super) fn note_page_timed_out(answer: &mut Value) {
     answer["pageTimedOut"] = json!(true);
     answer["message"] = json!(
-        "No sign-in page was ready in time, so none was opened. Look at the sign-in with action 'status', or call provider.login again with a new clientRequestId, which goes on with a sign-in that still runs."
+        "The sign-in page could not be opened in time. Look at the sign-in with action 'status', or call provider.login again with a new clientRequestId, which goes on with a sign-in that still runs."
     );
 }
 

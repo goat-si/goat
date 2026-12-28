@@ -21,7 +21,8 @@ use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::approval_scope_tests::make_test_host;
-use super::auth_shared::{AsideForTest, aside_for_this_thread};
+use super::auth_local::until_page_here;
+use super::auth_shared::{AsideForTest, PageWait, aside_for_this_thread};
 use super::*;
 use crate::api::{SurfaceError, WsHost};
 use crate::engine::fake::FakeEngine;
@@ -217,6 +218,21 @@ async fn a_page_that_comes_later_is_opened_once_and_the_run_goes_on_meanwhile() 
 }
 
 #[tokio::test]
+async fn the_page_of_another_sign_in_of_the_account_is_not_taken() {
+    let here = Here::new(state("f", "waiting", Some(PAGE))).await;
+    ok(here.login(None)).await;
+    let wait = Duration::from_millis(200);
+    let older = until_page_here(&here.host, state("older", "starting", None), wait).await;
+    assert!(
+        matches!(&older, PageWait::TimedOut(shown) if shown.flow_id.as_deref() == Some("older")),
+        "{older:?}"
+    );
+    let own = until_page_here(&here.host, state("f", "starting", None), wait).await;
+    assert!(matches!(own, PageWait::Ready(_)), "{own:?}");
+    here.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_sign_in_that_ends_before_its_page_opens_nothing() {
     for end in ["failed", "cancelled"] {
         let here = Here::new(state("f", "starting", None)).await;
@@ -277,6 +293,7 @@ async fn a_run_that_ended_or_is_stopping_opens_nothing() {
         here.provider_says(state("f", "waiting", Some(PAGE))).await;
         let error = refused(call).await;
         assert_eq!(error.reason, "no_active_run", "{error:?}");
+        assert!(!error.message.contains("nothing was written"), "{error:?}");
         assert_eq!(error.details.unwrap()["flowId"], "f");
         assert_eq!(here.aside.starts(), 0);
         here.host.shutdown().await;
