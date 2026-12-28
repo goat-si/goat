@@ -12,7 +12,7 @@ use futures_util::FutureExt as _;
 use goat2_contracts::{ProviderAuthFailure, ProviderAuthFailureReason};
 use tokio::sync::Notify;
 
-use super::account_health::{
+use super::account_identity::{
     AccountExpectation, AccountMatchOutcome, SignIn, UnconfirmedReason, same_account,
 };
 use super::account_select::{match_instance, match_sign_in, same_provider};

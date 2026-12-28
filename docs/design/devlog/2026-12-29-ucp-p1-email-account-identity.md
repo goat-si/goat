@@ -76,6 +76,11 @@ Independent, `claude-opus-5-6` at high, read only, 2026-12-29.
   said is dropped when its own sign-in ends during the check, and a sign-out ends the doubt of decision 10. This entry
   answers the third. The fourth is the second item under Limits.
 
+- Reported by the coordinating thread, on `ab4dedefb7`: a second model (Gemini 4 Neon) passed the logic and found one P1,
+  the `rust-file-lines-over-1000` ratchet. `account_health.rs` had grown to 1094 lines. The identity code and its tests
+  moved unchanged to `account_identity.rs` and `account_identity_tests.rs`, with one line in `mod.rs`. The ratchets were not
+  run before the pull request opened.
+
 ## Verification Proofs
 
 Observed on 2026-12-29 on macOS.

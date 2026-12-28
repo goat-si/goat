@@ -4,7 +4,7 @@ use goat2_contracts::account_settings::{MAX_ACCOUNT_NAME_CHARS, MAX_MOVE_THREADS
 use goat2_contracts::settings::provider_order;
 use goat2_contracts::{HostSettings, ProviderAccountEdit, ProviderAccounts, ThreadId};
 
-use super::account_health::{AccountExpectation, AccountMatchOutcome};
+use super::account_identity::{AccountExpectation, AccountMatchOutcome};
 use super::account_moves::{AccountMove, default_account};
 use super::account_select::match_instance;
 use super::*;

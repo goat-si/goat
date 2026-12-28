@@ -9,9 +9,11 @@ use goat2_contracts::{
 use goat2_engine_api::AccountSignal;
 
 use super::account_health::{
-    AccountCandidate, AccountExpectation, AccountFacts, AccountKind, AccountMatchOutcome,
-    AccountSelectionDecision, CooldownBook, HealthFile, SignIn, UnconfirmedReason, choose,
-    classify, evaluate, is_api_key, is_limit, match_account, same_account, worth_showing,
+    AccountCandidate, AccountFacts, AccountKind, AccountSelectionDecision, CooldownBook,
+    HealthFile, choose, classify, evaluate, is_api_key, is_limit, worth_showing,
+};
+use super::account_identity::{
+    AccountExpectation, AccountMatchOutcome, SignIn, UnconfirmedReason, match_account, same_account,
 };
 use super::*;
 
