@@ -269,6 +269,7 @@ impl AcpSession {
             state.turn_counter += 1;
             state.prompt_counter += 1;
             state.stopped_wake_quarantine = false;
+            state.drop_unresolved();
             let turn_id = turn_id_of(
                 &shared.session_id(),
                 &shared.launch_nonce,

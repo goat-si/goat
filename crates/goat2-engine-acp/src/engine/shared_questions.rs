@@ -2,6 +2,7 @@
 
 use std::sync::PoisonError;
 
+use super::held_requests::{Filed, HeldRequest};
 use super::*;
 
 impl State {
@@ -16,6 +17,40 @@ impl State {
             unused = format!("{key}:{}", self.request_counter);
         }
         unused
+    }
+
+    /// Show a question that was just filed, unless the person has it from before a restart.
+    #[allow(clippy::too_many_arguments)] // reason: how it was filed, beside what the event says
+    fn open_question(
+        &mut self,
+        fingerprint: Option<String>,
+        held: Option<HeldRequest>,
+        turn_id: String,
+        key: String,
+        summary: String,
+        item: TurnItem,
+        out: &mut Vec<EngineEvent>,
+    ) {
+        let item = Some(Box::new(item));
+        let now = HeldRequest {
+            key: key.clone(),
+            sequence: self.request_counter,
+            fingerprint: String::new(),
+            kind: RequestKind::Question,
+            summary: summary.clone(),
+            item: item.clone(),
+            answer: None,
+        };
+        if !self.note_asked(fingerprint, held, now) {
+            out.push(EngineEvent::RequestOpened {
+                turn_id,
+                key,
+                item_id: None,
+                kind: RequestKind::Question,
+                summary,
+                item,
+            });
+        }
     }
 }
 
@@ -70,10 +105,24 @@ impl Shared {
                 let _ = responder.respond(answer(None));
                 return;
             };
+            let fingerprint = held_requests::fingerprint(
+                "question",
+                Some(&native_id),
+                &json!([summary, questions]),
+            );
+            let Some(Filed {
+                key,
+                responder,
+                held,
+            }) = state.file_request(fingerprint.as_deref(), responder, |state| {
+                state.question_key(format!("question:{native_id}"))
+            })
+            else {
+                return;
+            };
             if let Some(turn) = state.turn.as_mut() {
                 turn.projector.close_segments(&mut out);
             }
-            let key = state.question_key(format!("question:{native_id}"));
             let item = self.request_item(
                 &mut state,
                 &turn_id,
@@ -87,17 +136,14 @@ impl Shared {
                     questions,
                 },
             );
-            state
-                .pending
-                .insert(key.clone(), Pending::ExtQuestion { responder, answer });
-            out.push(EngineEvent::RequestOpened {
-                turn_id,
-                key,
-                item_id: None,
-                kind: RequestKind::Question,
-                summary,
-                item: Some(Box::new(item)),
-            });
+            state.pending.insert(
+                key.clone(),
+                Pending::ExtQuestion {
+                    responder: responder.into(),
+                    answer,
+                },
+            );
+            state.open_question(fingerprint, held, turn_id, key, summary, item, &mut out);
         }
         for event in out {
             emit(self, event);
@@ -175,17 +221,10 @@ impl Shared {
                 turn.projector.close_segments(&mut out);
             }
             state.request_counter += 1;
-            let key = match &native_id {
+            if mode == "url" {
                 // The host remembers answered sign-in keys for this entire connection.
                 // Reused wire ids must still get a fresh manual request.
-                _ if mode == "url" => format!("url-elicitation:{}", state.request_counter),
-                Some(id) => state.question_key(format!("elicitation:{id}")),
-                None => {
-                    let number = state.request_counter;
-                    state.question_key(format!("elicitation:{number}"))
-                }
-            };
-            if mode == "url" {
+                let key = format!("url-elicitation:{}", state.request_counter);
                 // v1 registry onUrlElicitation (adapter.ts:5329-5362, coordinator
                 // requestUrlAuthentication): the agent's request stays open until the person
                 // accepts or declines. The link goes only through AuthRequired, which the host
@@ -205,7 +244,7 @@ impl Shared {
                 state.pending.insert(
                     key.clone(),
                     Pending::Elicitation {
-                        responder,
+                        responder: responder.into(),
                         form: None,
                         url_attempt: unique_id
                             .filter(|_| self.matches_elicitation_session(&params))
@@ -262,6 +301,26 @@ impl Shared {
                 respond(responder, json!({"action": "decline"}));
                 return;
             };
+            let fingerprint = held_requests::fingerprint(
+                "elicitation",
+                native_id.as_deref(),
+                &json!([params.get("sessionId"), message, schema]),
+            );
+            let Some(Filed {
+                key,
+                responder,
+                held,
+            }) = state.file_request(fingerprint.as_deref(), responder, |state| {
+                let id = native_id.unwrap_or_else(|| state.request_counter.to_string());
+                state.question_key(format!("elicitation:{id}"))
+            })
+            else {
+                drop(state);
+                for event in out {
+                    emit(self, event);
+                }
+                return;
+            };
             let questions = match &form {
                 QuestionForm::Parsed(form) => form.questions.clone(),
                 QuestionForm::Native(form, _) => form.questions.clone(),
@@ -282,24 +341,18 @@ impl Shared {
             state.pending.insert(
                 key.clone(),
                 Pending::Elicitation {
-                    responder,
+                    responder: responder.into(),
                     form: Some(form),
                     url_attempt: None,
                     nested,
                 },
             );
-            out.push(EngineEvent::RequestOpened {
-                turn_id,
-                key,
-                item_id: None,
-                kind: RequestKind::Question,
-                summary: if message.is_empty() {
-                    "The agent has a question".into()
-                } else {
-                    message
-                },
-                item: Some(Box::new(item)),
-            });
+            let summary = if message.is_empty() {
+                "The agent has a question".into()
+            } else {
+                message
+            };
+            state.open_question(fingerprint, held, turn_id, key, summary, item, &mut out);
         }
         for event in out {
             emit(self, event);
@@ -307,10 +360,22 @@ impl Shared {
     }
 
     /// Answer every open request as cancelled (ACP: a cancelled prompt cancels its requests).
-    pub(super) fn cancel_pending(&self, state: &mut State, out: &mut Vec<EngineEvent>) {
+    /// `unresolved`: the turn failed under them, so the session's next process may ask them again
+    /// ([held_requests]). Otherwise they are over.
+    pub(super) fn cancel_pending(
+        &self,
+        state: &mut State,
+        out: &mut Vec<EngineEvent>,
+        unresolved: bool,
+    ) {
         state.url_completions.cancel();
-        state.question_keys.clear();
-        for (key, pending) in state.pending.drain() {
+        state.question_keys = state.held.iter().map(|held| held.key.clone()).collect();
+        state.withdrawing.clear();
+        if !unresolved {
+            state.drop_unresolved();
+        }
+        for (key, pending) in std::mem::take(&mut state.pending) {
+            state.note_closed(&key, unresolved);
             match pending {
                 Pending::Permission { responder, .. } => {
                     let _ = responder.respond(cancelled());

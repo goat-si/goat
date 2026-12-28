@@ -883,6 +883,14 @@ pub trait AcpFlavor: Send + Sync + 'static {
     ) -> ModelWrite {
         self.model_write(selection, setup)
     }
+    /// The agent's own computer use beside GOAT's desktop control ([crate::computer_use]).
+    fn computer_use_arbitration(&self) -> crate::computer_use::ComputerUseArbitration {
+        crate::computer_use::ComputerUseArbitration::Off
+    }
+    /// Its subagents' sessions take §session/cancel§ of their own.
+    fn cancels_child_sessions(&self, _init: &InitializeInfo) -> bool {
+        self.capabilities().subagents.can_close_subagents
+    }
     /// v1 `steersWithPrompt`: a second `session/prompt` steers the running turn.
     fn steers_with_prompt(&self, _init: &InitializeInfo) -> bool {
         false

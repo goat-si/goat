@@ -11,6 +11,24 @@
 use super::*;
 
 impl Shared {
+    /// The child session of a subagent the wire named none for, from the agent's own records.
+    pub(super) async fn unbound_child(&self, item_id: &str) -> Option<String> {
+        let parent = self.session_id.get().cloned()?;
+        let (native_id, siblings, excluded) =
+            self.state().subagents.unbound_lookup_for_item(item_id)?;
+        let flavor = Arc::clone(&self.flavor);
+        tokio::task::spawn_blocking(move || {
+            flavor
+                .resolve_subagent_children(&parent, &siblings, &excluded)
+                .into_iter()
+                .find(|(native, _)| *native == native_id)
+                .map(|(_, child)| child)
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     /// Start the watch when the flavor has one, the active turn has a running subagent with a
     /// known child session, and no watch runs yet. Cheap; called after every session update.
     pub(super) fn ensure_subagent_idle_watch(self: &Arc<Self>) {

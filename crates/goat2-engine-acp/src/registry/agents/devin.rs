@@ -62,7 +62,7 @@ pub fn normalize_devin_tool_call(mut tool: ToolState) -> ToolState {
     {
         tool.title = Some(name);
     }
-    tool
+    crate::computer_use::normalize_computer_call(tool)
 }
 
 /// v1 `devinAcp.ts:39-56`: a tool call carrying `subagent_started` / `subagent_completed`.
@@ -144,6 +144,28 @@ mod tests {
             meta: Some(meta),
             ..ToolState::default()
         }
+    }
+
+    #[test]
+    fn devin_computer_calls_name_their_kind_action_and_app() {
+        let meta = json!({"cognition.ai/inferenceToolName": "computer",
+            "cognition.ai/targetApplication": "Example\u{7}Editor"});
+        let mut call = tool(meta, Some("Tool"));
+        call.raw_input = Some(json!({"action": "left_click", "coordinate": [1, 2]}));
+        let call = normalize_devin_tool_call(call);
+        assert_eq!(call.name.as_deref(), Some("computer"));
+        assert_eq!(call.kind.as_deref(), Some("other"));
+        assert_eq!(
+            call.title.as_deref(),
+            Some("Computer use: left click in Example Editor")
+        );
+        let bare = tool(
+            json!({"cognition.ai/inferenceToolName": "computer"}),
+            Some("Open the menu"),
+        );
+        let bare = normalize_devin_tool_call(bare);
+        assert_eq!(bare.title.as_deref(), Some("Open the menu"));
+        assert_eq!(bare.name.as_deref(), Some("computer"));
     }
 
     #[test]

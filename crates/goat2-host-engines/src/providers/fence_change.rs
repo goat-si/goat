@@ -39,6 +39,7 @@ const OPEN_TO_ALL: &[&str] = &[
     settings::GCP_PROJECT,
     settings::GROK_LEGACY_SUB,
     settings::READ_MINIMAX_CODE_QUOTA,
+    settings::REFUSAL_FALLBACK_MODELS,
     settings::SERVER_PASSWORD,
     settings::USE_SYSTEM_LOGIN,
 ];

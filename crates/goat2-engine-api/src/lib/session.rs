@@ -291,6 +291,17 @@ pub trait EngineSession: Send + Sync {
         self.start_turn(inputs, settings).await
     }
     async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult;
+    /// Take back a message an accepted [Self::steer] sent into the running turn, named by its
+    /// [crate::interject_id], up to the moment a model step reads it. Every input that steer carried goes
+    /// with it. An error means that the message is unknown or that the engine did not say what became of
+    /// it: it then still counts as sent. Default: Unsupported.
+    async fn interject_withdraw(
+        &self,
+        interject_id: &str,
+    ) -> Result<crate::InterjectWithdrawal, EngineError> {
+        let _ = interject_id;
+        Ok(crate::InterjectWithdrawal::Unsupported)
+    }
     /// Run a continuation the engine offered ([EngineEvent::ContinuationRequested]): resume the
     /// turn it holds under `key`, with `inputs` (the continuation's own input). A driver that
     /// no longer holds `key` (a restart, a later offer replaced it, the workflow ended) answers

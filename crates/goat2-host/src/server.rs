@@ -510,7 +510,12 @@ async fn start_inner(
     // under the data dir. The fake engine stands in for Codex alone and has none.
     if real_engine {
         match crate::engine::acp::RegistrySource::new(&data_dir) {
-            Ok(registry) => host.set_acp_registry(registry),
+            Ok(registry) => {
+                registry.set_desktop_control_probe(std::sync::Arc::new(
+                    goat2_host_cua::driver::is_helper_busy,
+                ));
+                host.set_acp_registry(registry);
+            }
             // A fixed message from the HTTPS client builder: no path.
             Err(why) => tracing::warn!(%why, "ACP registry not available"),
         }

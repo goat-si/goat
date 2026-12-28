@@ -48,6 +48,8 @@
 //! - `GOAT_ACP_HANG_PROMPT_FOREVER=1`: `partial before stall`, then wait for `session/cancel`.
 //! - `GOAT_ACP_EXIT_ON_CANCEL=1`: exit on `session/cancel` instead of answering.
 //! - `GOAT_ACP_IGNORE_CANCEL=1` (GOAT 2): ignore `session/cancel` (a wedged prompt).
+//! - `GOAT_ACP_HOLD_STEERS=<file>` (GOAT 2): with `GOAT_ACP_STEERS_WITH_PROMPT=1`, a steer waits unread until the
+//!   file exists. `$/cancel_request` for it is answered -32800 (not with `GOAT_ACP_IGNORE_CANCEL=1`).
 //! - `GOAT_ACP_FAIL_PROMPT=1`: answer `session/prompt` with an error.
 //! - `GOAT_ACP_CRASH_PROMPT=1`: exit during the prompt. (GOAT 2) `GOAT_ACP_CRASH_STDERR=<text>` is printed on stderr
 //!   first; with `GOAT_ACP_CRASH_STDERR_PARTIAL=1` (GOAT 2) without a newline.
@@ -268,6 +270,8 @@ struct Agent {
     cancelled: Mutex<HashMap<String, Sender<()>>>,
     /// The running prompt's request id per session (steering ends it).
     running: Mutex<HashMap<String, Value>>,
+    /// The request ids `$/cancel_request` named.
+    withdrawn: Mutex<Vec<Value>>,
     model: Mutex<String>,
     mode: Mutex<String>,
 }
@@ -956,6 +960,18 @@ fn prompt(agent: Arc<Agent>, id: Value, params: Value) {
         .and_then(Value::as_str)
         .map(str::to_owned);
     if flag("GOAT_ACP_STEERS_WITH_PROMPT") {
+        if let Some(read) = env("GOAT_ACP_HOLD_STEERS")
+            && agent.running.lock().unwrap().contains_key(&session)
+        {
+            while !std::path::Path::new(&read).exists() {
+                if agent.withdrawn.lock().unwrap().contains(&id) {
+                    agent.write(json!({"jsonrpc": "2.0", "id": id,
+                        "error": {"code": -32800, "message": "Request cancelled"}}));
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         let previous = agent
             .running
             .lock()
@@ -1386,6 +1402,7 @@ fn main() {
         authenticated: AtomicBool::new(false),
         cancelled: Mutex::new(HashMap::new()),
         running: Mutex::new(HashMap::new()),
+        withdrawn: Mutex::new(Vec::new()),
         model: Mutex::new(model_values().remove(0)),
         mode: Mutex::new(
             mock_modes()
@@ -1485,6 +1502,12 @@ fn main() {
                 let agent = Arc::clone(&agent);
                 let params = message.get("params").cloned().unwrap_or(Value::Null);
                 std::thread::spawn(move || handle_request(agent, id, method, params));
+            }
+            (Some(method), None)
+                if method == "$/cancel_request" && !flag("GOAT_ACP_IGNORE_CANCEL") =>
+            {
+                let id = message["params"]["requestId"].clone();
+                agent.withdrawn.lock().unwrap().push(id);
             }
             (Some(method), None) if method == "session/cancel" => {
                 if flag("GOAT_ACP_EXIT_ON_CANCEL") {

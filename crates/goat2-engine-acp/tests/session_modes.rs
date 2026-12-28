@@ -314,3 +314,48 @@ async fn a_v2_childs_own_state_ends_it_and_a_second_message_adds_no_row() {
     };
     assert_eq!(prompt, "find the bug");
 }
+
+/// The protocol's own child frames read the same whichever registry agent sent them.
+#[tokio::test]
+async fn copilot_child_sessions_on_v2_are_subagents_too() {
+    let (events, outcome) = play("github-copilot-cli", "2", &child_steps()).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let written = subagents(&events);
+    assert_eq!(written.len(), 1, "{events:?}");
+    assert_eq!(written[0].title.as_deref(), Some("Bug hunt"));
+    assert_eq!(written[0].status, TurnItemStatus::Completed);
+}
+
+/// A provider that packs its call id and item id into one id with a newline between them is read by the
+/// call id alone, so an update that names only the call reaches the same row.
+#[tokio::test]
+async fn newline_packed_tool_call_ids_name_one_call() {
+    let root = |update: Value| json!({"update": update});
+    let steps = [
+        root(
+            json!({"sessionUpdate": "tool_call", "toolCallId": "call_1\nfc_9", "title": "Read it",
+            "kind": "read", "status": "in_progress"}),
+        ),
+        root(
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "call_1", "status": "completed"}),
+        ),
+    ];
+    let (events, outcome) = play("some-agent", "1", &steps).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let rows: Vec<TurnItem> = events
+        .iter()
+        .filter_map(|event| match event {
+            EngineEvent::ItemCompleted { item, .. } if item.id.as_str().contains(":tool:") => {
+                Some((**item).clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rows.len(), 1, "{events:?}");
+    assert!(
+        rows[0].id.as_str().ends_with(":tool:call_1"),
+        "{:?}",
+        rows[0].id
+    );
+    assert_eq!(rows[0].status, TurnItemStatus::Completed);
+}

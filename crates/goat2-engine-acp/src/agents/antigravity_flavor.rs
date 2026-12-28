@@ -29,7 +29,9 @@ impl AcpFlavor for Antigravity {
         c.sessions.supports_model_switch_in_session = true;
         c.sessions.supports_runtime_mode_switch_in_session = true;
         c.tools.supports_mcp_tools = true;
-        c.subagents.supports_subagents = true;
+        super::antigravity_subagent::declare_capabilities(&mut c);
+        // `session/resume` or `session/load` goes on with the same conversation.
+        c.turns.supports_native_resume = Some(true);
         c
     }
     /// v1 `buildAntigravityAcpSpawnInput` (antigravityAuthSupport.ts:513-554) with the credential

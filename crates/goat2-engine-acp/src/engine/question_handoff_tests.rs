@@ -173,13 +173,14 @@ async fn a_numbered_key_never_meets_an_id_of_the_agent() {
     let (session, mut events) = session(goat2_contracts::RuntimeMode::FullAccess);
     let mut keys = HashSet::new();
     let mut open = Vec::new();
-    for id in [
-        "interaction_7",
-        "interaction_7",
-        "interaction_7:1",
-        "interaction_7:2",
+    // Different questions: the same one asked again while it is open is one request.
+    for (id, title) in [
+        ("interaction_7", "Which?"),
+        ("interaction_7", "Which other?"),
+        ("interaction_7:1", "Which?"),
+        ("interaction_7:2", "Which?"),
     ] {
-        let mut params = interaction("Which?", json!([{"optionId": "a", "name": "a"}]));
+        let mut params = interaction(title, json!([{"optionId": "a", "name": "a"}]));
         params["toolCall"]["toolCallId"] = json!(id);
         open.push(ask(&session, "session/request_permission", params).await);
         let (key, ..) = opened(&mut events);

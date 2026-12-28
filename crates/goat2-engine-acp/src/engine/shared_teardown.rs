@@ -208,6 +208,7 @@ impl Shared {
                 out.push(EngineEvent::ContinuationWithdrawn { key: wake.key });
             }
             let mut open_turn = state.turn.take();
+            let stopped = open_turn.as_ref().is_some_and(|turn| turn.interrupted);
             if let Some(turn) = open_turn.as_mut() {
                 state.subagents.release_held_tools(&mut turn.projector);
             }
@@ -252,7 +253,9 @@ impl Shared {
                 let _ = turn.settled_tx.send(true);
                 out.push(EngineEvent::TurnFinished { turn_id, outcome });
             }
-            self.cancel_pending(state, &mut out);
+            self.cancel_pending(state, &mut out, !stopped);
+            out.extend(state.held.iter().filter_map(|held| held.closing()));
+            self.keep_held_requests(state);
             clean_idle
         };
         for event in out {
