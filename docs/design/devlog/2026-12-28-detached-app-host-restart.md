@@ -28,6 +28,9 @@ Base `6fb06edf2873f2ae57e1abeab07f5c1a3479e655`. Read from code unless marked ot
   detached can be replaced without a restart, and the host keeps ignoring its closed stdin. The host still decides idle.
 - The explicit form does not compare versions on the host. The desktop does before it sends the stop.
 - The "Update the host service" banner is not shown for such a host, since there is no service to update.
+- Review round 1 (P1): the idle stop did not count a running provider install or removal, for app-owned hosts too. The app
+  sends that stop by itself, so it could leave a runtime half installed. The host now counts it as work and admits no new one
+  once it accepts the stop (`crates/goat2-host-core/src/lifecycle.rs`, `stop_if_idle_fenced`).
 
 ## Verification Proofs
 
@@ -36,5 +39,6 @@ See the pull request for the commands and results on the final commit.
 ## Remaining Work
 
 - A detached host from before `nightly.20261224.4` refuses the idle stop. `goat2 host restart` or a reboot ends it.
+- Hosts from before this change do not count a running install in their idle stop, detached or not.
 - A host that `goat2 host restart` started belongs to the CLI, so the app still refuses to replace it.
 - Windows: the process group of an attached host cannot be proven, so the app refuses as before.

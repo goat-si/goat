@@ -1,8 +1,7 @@
 //! What the app needs to quit well (PRD /lifecycle "앱을 끌 때"): how much work this host runs, and
 //! the two answers to "N threads running on this Mac will stop": keep the host running in the
 //! background (detach: it no longer exits when the app's stdin closes and becomes `owner:
-//! service` in `host.json`, with `ownerId` kept: only the app that started it may still replace it, with an explicit
-//! stop), or stop it. Every route needs the UI token.
+//! service` in `host.json`, so only the app its `ownerId` names may replace it), or stop it. Every route needs the UI token.
 //! `goat2-host stop` uses the stop route with the token from `host.json`.
 //!
 //! The host decides between detach and the app's stop: one state (owned, detached, stopping) under
@@ -149,11 +148,7 @@ async fn stop(State(app): State<App>, headers: HeaderMap) -> Response {
     if !authorized(&app, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    // Nobody watches: an installer cut off now would leave a runtime half installed (#7237).
-    let closed = || app.host.fleet_updater().close_installs();
-    if headers.contains_key("x-goat-unattended")
-        && !app.host.providers_service().close_installs(closed)
-    {
+    if headers.contains_key("x-goat-unattended") && !close_installs(&app.host) {
         let refused = axum::Json(json!({ "refused": "installing" }));
         return (StatusCode::CONFLICT, refused).into_response();
     }
@@ -203,17 +198,26 @@ async fn stop_if_idle(State(app): State<App>, headers: HeaderMap) -> Response {
     }
 }
 
+/// Lets no runtime install or removal start again, unless one runs (false): with nobody watching, none is cut off (#7237).
+fn close_installs(host: &Host) -> bool {
+    let updater = || host.fleet_updater().close_installs();
+    host.providers_service().close_installs(updater)
+}
+
 /// `/lifecycle/stop-if-idle` without a race (#4768): admission of new runs closes first, then idle is
 /// read (threads with work, runs, engine starts not settled yet), so no run is admitted between the
 /// read and the stop. An accepted stop keeps admission closed until this process exits (a stop is
-/// final); a refused one reopens it.
+/// final); a refused one reopens it. A runtime install is work too (#7655), asked last: a host that stays closes none.
 pub(crate) fn stop_if_idle_fenced(
     lifecycle: &Lifecycle,
     host: &Host,
     explicit: bool,
 ) -> Result<(), Refused> {
     let hold = host.inner.sched.hold_new_runs();
-    let busy = || crate::auto_update::work_in_flight(host);
+    let busy = || match crate::auto_update::work_in_flight(host) {
+        0 => usize::from(!close_installs(host)),
+        work => work,
+    };
     let decided = if explicit {
         lifecycle.stop_if_idle(busy)
     } else {

@@ -51,7 +51,7 @@ owner log `<dataDir>/server-owner.log`, appended under the store lock). "Proven 
 ownerId = this app's id, the recorded pid alive with its recorded identity (start time + executable), the owner
 log's last line names that start (owner `app:<ownerId>`, instance, generation,
 pid, startedAt), and `/health` reports the same pid, instance, owner, ownerId, startedAt, data dir and process group
-(pgid = pid; not provable on Windows yet). "Idle" = the host reports no busy thread, decided by the host itself
+(pgid = pid; not provable on Windows yet). "Idle" = the host reports no busy thread and installs no runtime, decided by the host itself
 (`POST /lifecycle/stop-if-idle`, under the lifecycle lock that also decides a detach).
 
 "Keep running in the background" (`POST /lifecycle/detach`) changes only `owner`, to `service`. The ownerId and the owner
