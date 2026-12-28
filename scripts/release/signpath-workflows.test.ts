@@ -751,10 +751,10 @@ NodeTest.test("split cross-build: each part builds and checks its binaries; the 
     // Build: part host is goat2-host alone, part aux the other three, part all (linux-arm64) the four as before; aux and
     // all then build goat2-pen-rust in a cargo invocation of its own, stamped with the release version.
     const build = xbuildSteps.get("Build Rust host binaries") ?? "";
-    const cargoArgs = (platform: string, part: string) => {
-      const log = NodePath.join(dir, "cargo-" + platform + "-" + part + ".log");
+    const cargoArgs = (platform: string, part: string, name = "plain") => {
+      const log = NodePath.join(dir, "cargo-" + name + "-" + platform + "-" + part + ".log");
       const rustTarget = platform === "windows" ? "aarch64-pc-windows-msvc" : "aarch64-unknown-linux-gnu";
-      const result = run(build, { CARGO_LOG: log, PLATFORM: platform, XBUILD_PART: part, RUST_TARGET: rustTarget, XWIN_ARGS: "", XBUILD_C_DRIVER: "clang", TAG: "goat2-v1.2.3", VERSION: "1.2.3", SHA: "0".repeat(40) }, dir);
+      const result = run(build, { CARGO_LOG: log, PLATFORM: platform, CHANNEL: "nightly", XBUILD_PART: part, RUST_TARGET: rustTarget, XWIN_ARGS: "", XBUILD_C_DRIVER: "clang", TAG: "goat2-v1.2.3", VERSION: "1.2.3", SHA: "0".repeat(40) }, dir);
       NodeAssert.equal(result.status, 0, result.stdout + result.stderr);
       return NodeFS.readFileSync(log, "utf8").trim();
     };
@@ -771,6 +771,13 @@ NodeTest.test("split cross-build: each part builds and checks its binaries; the 
     // The sandbox launcher goes with Linux aux and all; no Windows build above names it.
     NodeAssert.ok(cargoArgs("linux", "aux").includes(" -p goat2-screen-cell --bin goat2-screen-cell -p goat2-sandbox --bin goat2-sandbox-exec\n"));
     NodeAssert.doesNotMatch(cargoArgs("linux", "host"), /goat2-sandbox/);
+    // A commit with build-linux-host.sh builds Linux through it, and nothing else does.
+    const linuxHost = NodePath.join(dir, "scripts", "release", "build-linux-host.sh");
+    NodeFS.writeFileSync(linuxHost, "echo \"script $* $GOAT2_BUILD_VERSION\" >> \"$CARGO_LOG\"\n");
+    const only = (platform: string, part: string) => cargoArgs(platform, part, "with-script");
+    NodeAssert.equal(only("linux", "all"), "script --target aarch64-unknown-linux-gnu --channel nightly --timings goat2-v1.2.3" + penRust("zigbuild --release --locked --target aarch64-unknown-linux-gnu.2.28"));
+    for (const [platform, part] of [["linux", "host"], ["windows", "host"]] as const) NodeAssert.doesNotMatch(only(platform, part), /script/);
+    NodeFS.rmSync(linuxHost);
     NodeAssert.notEqual(run(build, { CARGO_LOG: "/dev/null", PLATFORM: "windows", XBUILD_PART: "both", RUST_TARGET: "x", TAG: "t", SHA: "s" }, dir).status, 0, "an unknown part fails");
 
     // Check and bundle: every binary of the part gets the path, static-CRT checks; goat2-host.exe its manifest check.

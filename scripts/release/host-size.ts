@@ -3,7 +3,7 @@
 // ceiling in bytes per release target for goat2-host and goat2. A name that ends in -eh-frame is the size of that
 // binary's __eh_frame section, which grows back when a macOS build loses its unwind flags (unwind-flags.sh). A name that
 // ends in -fat is the ceiling of that binary when it was built with fat LTO. The plain name is then for the thin build,
-// which a Nightly announces when memory is short (build-mac-host.sh). <dir>/<binary>.form says which one was built. Node
+// which a Nightly announces when memory is short (build-mac-host.sh, build-linux-host.sh). <dir>/<binary>.form says which one was built. Node
 // built-ins only.
 //
 //   node scripts/release/host-size.ts check --target <target> --bin-dir <dir> [--form fat|thin] [--report-only | --tighten]
@@ -74,15 +74,15 @@ export function budgetForForms(budget: SizeBudget, target: string, isFat: (binar
   return { ...budget, [target]: Object.fromEntries(kept) };
 }
 
-/** What build-mac-host.sh wrote beside the binary, or null without the file. It must describe this very binary. */
-export function builtForm(binDir: string, binary: string): "fat" | "thin-fallback" | null {
+/** What build-mac-host.sh or build-linux-host.sh wrote beside the binary, or null without the file. It must describe this very binary. */
+export function builtForm(binDir: string, binary: string): "fat" | "thin" | "thin-fallback" | null {
   const path = NodePath.join(binDir, binary);
   if (!NodeFS.existsSync(path + ".form")) return null;
-  const [, form, size] = /^(fat|thin-fallback) (\d+)\n$/.exec(NodeFS.readFileSync(path + ".form", "utf8")) ?? [];
+  const [, form, size] = /^(fat|thin|thin-fallback) (\d+)\n$/.exec(NodeFS.readFileSync(path + ".form", "utf8")) ?? [];
   if (form === undefined) throw new Error(path + ".form is not readable");
   const actual = NodeFS.statSync(path, { throwIfNoEntry: false })?.size;
   if (actual !== Number(size)) throw new Error(path + ".form describes a binary of " + size + " bytes, and this one has " + actual);
-  return form as "fat" | "thin-fallback";
+  return form as "fat" | "thin" | "thin-fallback";
 }
 
 export function sizeWaivers(texts: readonly string[]): Set<string> {
@@ -171,7 +171,7 @@ function check(args: readonly string[]): number {
   }
   const { problems, lines } = checkSizes(checked, target, sizes);
   for (const [binary, form] of forms) {
-    const words = { fat: "fat LTO", thin: "thin LTO", "thin-fallback": "thin LTO, the announced fallback of a build without enough memory" }[form];
+    const words = { fat: "fat LTO", thin: "thin LTO", "thin-fallback": "the announced fallback of a build without enough memory for fat LTO" }[form];
     lines.unshift(target + "/" + binary + " was built with " + words);
   }
   for (const line of lines) console.log(line);

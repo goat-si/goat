@@ -50,7 +50,9 @@ NodeTest.test("the committed budget covers every release target", () => {
   const committed = parseBudget(read(BUDGET));
   NodeAssert.deepEqual(Object.keys(committed).sort(), ["linux-arm64", "linux-x64", "macos-arm64", "win-arm64", "win-x64"]);
   for (const [target, sizes] of Object.entries(committed)) {
-    NodeAssert.deepEqual(Object.keys(sizes).sort(), target === "macos-arm64" ? ["goat2", "goat2-host", "goat2-host-eh-frame", "goat2-host-fat"] : ["goat2", "goat2-host"]);
+    NodeAssert.deepEqual(Object.keys(sizes).sort(), [
+      "goat2", "goat2-host", ...(target === "macos-arm64" ? ["goat2-host-eh-frame"] : []), ...(target.startsWith("win-") ? [] : ["goat2-host-fat"]),
+    ]);
   }
   for (const bad of ["[]", '{"linux-x64":{"goat2-host":"1"}}', '{"linux-x64":{"goat2-host":0}}']) NodeAssert.throws(() => parseBudget(bad), /host-size-budget/);
 });
@@ -218,7 +220,7 @@ NodeTest.test("a fat host and an announced thin fallback have a ceiling each, an
     NodeAssert.match(tooBig.out, /^::error::macos-arm64\/goat2-host-fat is 2,001 bytes, 1 over its ceiling of 2,000/m);
     const fallback = check("thin-fallback 9000\n", 9000);
     NodeAssert.equal(fallback.status, 0, fallback.out);
-    NodeAssert.match(fallback.out, /^macos-arm64\/goat2-host was built with thin LTO, the announced fallback/m);
+    NodeAssert.match(fallback.out, /^macos-arm64\/goat2-host was built with the announced fallback of a build without enough memory for fat LTO$/m);
     NodeAssert.doesNotMatch(fallback.out, /goat2-host-fat/);
     NodeAssert.match(check("thin-fallback 10001\n", 10_001).out, /^::error::macos-arm64\/goat2-host is 10,001 bytes/m);
     NodeAssert.equal(check(null, 9000).status, 0, "fat LTO switched off, or a commit before it");
