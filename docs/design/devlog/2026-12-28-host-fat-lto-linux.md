@@ -49,7 +49,7 @@ Both steps run with `CARGO_PROFILE_RELEASE_LTO=thin`. Only `goat2-host` is compi
   The sizes were those of the single builds. At least 61 GiB stayed available, and up to 12 runner jobs used at most 21.3 GiB.
 - Inferred: 14 runner jobs at that rate use about 25 GiB. Both first steps add 45 GiB (measured below). The slice of the runners allows 96 GiB
   before it slows them down. So no leg waits for the other.
-- Inferred: the host build step of a Nightly grows from 13 to 14 minutes to about 31 on x64 and from 20 to 23 to about 40 on arm64.
+- Inferred, corrected under "First Nightly": the host build step of a Nightly grows from 13 to 14 minutes to about 31 on x64 and from 20 to 23 to about 40 on arm64.
   The measured release times were scaled by the ratio of the first step here, plus the second step, which runs mostly on one core.
 
 ## The arm64 peak and the machine outliner
@@ -117,6 +117,33 @@ Observed on 2026-12-28 at `ad62bdf2774c`, both targets started together in fresh
   through the same function, the slice of the runners had 92 GiB left.
 - A commit that only changed this entry followed.
 
+## First Nightly
+
+Observed on 2026-12-28 in release run 52312937399, `goat2-v0.1.1-nightly.20261228.2` at `14b7f8f9d9a6`, compared with
+`goat2-v0.1.1-nightly.20261228.1` at `5d306c832f82`, the last one without fat LTO:
+
+| | linux-x64 | linux-arm64 |
+|---|---:|---:|
+| goat2-host, bytes | 320,262,680 -> 204,455,016 | 294,992,120 -> 178,788,088 |
+| goat2, bytes | 53,246,696 -> 35,415,664 | 51,050,384 -> 31,060,896 |
+| Host archive (`goat2-host-linux-*.tar.gz`), bytes | 207,641,483 -> 164,758,370 | 189,457,444 -> 150,189,949 |
+| First step + second step, seconds | 666 + 1,076 | 647 + 1,148 |
+| Step "Build Rust host binaries", seconds | 849 -> 1,742 | 1,370 -> 2,248 |
+| Whole job, minutes of 120 | 31.0 -> 42.0 | 23.8 -> 38.5 |
+
+- Both hosts were fat, with no wait and no fallback. They built side by side. x64 started with 80 GiB available and arm64 with 93.
+- The hosts are at 92.9% and 91.7% of their ceilings.
+- Windows x64 was the longest job of the release with 72.4 minutes. The release was published 1 h 40 min after its start, and
+  20261228.1 took 1 h 42 min.
+
+What the estimates got wrong:
+
+- Time was slightly too high: about 31 minutes for the x64 step, which took 29.0, and about 40 for arm64, which took 37.5.
+- The arm64 step also builds the Pen node (502 s in 20261228.1, 452 s now). The estimate scaled that part as if it were host build.
+- The two host build steps together took about 30 runner minutes more. The estimate given to the coordinator was 35.
+
+The peak memory of the release builds is not in their logs, so it is not confirmed there.
+
 ## Known gap, for every form
 
 The shipped Linux host is stripped, so its crash output has no function names. A separate symbol file with line tables would fix that and
@@ -124,7 +151,7 @@ would also name inlined functions. It is a possible later change.
 
 ## NOT RUN
 
-- NOT RUN: Stable form on arm64, a release job with this change, a real fallback for lack of memory.
+- NOT RUN: Stable form on arm64, a Stable release with this change, a real fallback for lack of memory.
 - NOT RUN: panics on the stripped hosts as shipped, and any start of the arm64 host of the real run.
 - NOT RUN: arm64 hardware that runs Linux directly, other distributions, glibc older than 2.39 at run time.
 - NOT RUN: the speed of the thin Stable form, and speed on an idle x64 machine.
