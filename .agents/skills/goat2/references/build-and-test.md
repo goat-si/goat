@@ -22,7 +22,7 @@
 | one Rust crate | `cargo fmt --check`, `cargo clippy -p <crate> --all-targets -- -D warnings`, `cargo test -p <crate>` |
 | a `goat2-host-*` crate | the above plus `cargo test -p goat2-host` (it re-exports them) and `cargo check --workspace --all-targets --locked` |
 | contracts | `cargo test -p goat2-contracts`, regenerate `packages/contracts-rs`, `pnpm -r typecheck` |
-| `pen/` (Go) | `gofmt -l .`, `go vet ./...`, `go test ./...` in `pen/` (Go version pinned in `pen/go.mod`) |
+| `pen/` (protocol contract, test vectors, installers) | `cargo test -p goat2-pen-proto -p goat2-pen-net -p goat2-mesh`, `node --test scripts/release/pen-install-trust.test.ts` |
 
 The landing gate inside `scripts/lane-merge.sh` uses the same scope; it lands and pushes, so it is not a local check (see [landing](landing.md)).
 

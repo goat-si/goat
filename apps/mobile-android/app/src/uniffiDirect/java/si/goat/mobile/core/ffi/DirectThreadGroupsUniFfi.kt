@@ -75,6 +75,7 @@ private class NativeThreadGroups(private val handle: ThreadGroupsHandle) : RustT
     override fun isKnown(nodeId: String?) = handle.isKnown(nodeId)
     override fun threadGroups(nodeId: String?) = handle.threadGroups(nodeId)
         .map { RustThreadGroup(it.nodeId, it.groupKey, it.ownerThreadId, it.ownerNodeId, counts(it.counts), it.epoch, it.latestSeq.toLong(), it.isStale) }
+    override fun mainGroups() = handle.allMainGroups().map(DirectThreadListUniFfi::mainGroups)
 }
 
 private class NativeExternalJobs(private val handle: ExternalJobsHandle) : RustExternalJobs {

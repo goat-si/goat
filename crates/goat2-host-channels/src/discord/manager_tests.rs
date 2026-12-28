@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use goat2_contracts::{
-    BotId, ChannelAuthMode, ChannelBotBinding, ChannelConnectionMode,
+    BotId, ChannelAuthMode, ChannelBotBinding, ChannelConnectionMode, ChannelConnectionStatus,
     DISCORD_CONVERSATION_THREAD_PREFIX, DISCORD_UNLINKED_THREAD_PREFIX, RuntimeMode,
 };
 use serde_json::json;
@@ -40,7 +40,9 @@ fn sample_event(conn_id: &str, lease_seq: u64, msg_id: &str, user_id: &str) -> D
         message_id: Some(msg_id.to_owned()),
         interaction_id: None,
         guild_id: Some("guild-1".to_owned()),
+        guild_name: None,
         channel_id: "chan-1".to_owned(),
+        channel_name: None,
         discord_thread_id: None,
         is_direct_message: false,
         user_id: user_id.to_owned(),
@@ -548,6 +550,16 @@ async fn lifecycle_ping_reconnect_disconnect_listed_scope_and_dm_link_flow() {
     let (_, lease1) = mgr.reconnect("disc-life", "mac-host-1", 1_000).unwrap();
     let (_, lease2) = mgr.reconnect("disc-life", "mac-host-1", 2_000).unwrap();
     assert!(lease2.lease_seq > lease1.lease_seq);
+    let (snapshot, _) = mgr.get_connection("disc-life").unwrap().unwrap();
+    assert_eq!(snapshot.reconnect_attempts, Some(2));
+    mgr.record_runtime_status(
+        "disc-life",
+        ChannelConnectionStatus::Reconnecting,
+        Some("transport reset".into()),
+    )
+    .unwrap();
+    let (snapshot, _) = mgr.get_connection("disc-life").unwrap().unwrap();
+    assert_eq!(snapshot.reconnect_attempts, Some(3));
 
     // Stale lease is rejected on inbound admission.
     assert!(matches!(

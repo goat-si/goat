@@ -38,6 +38,8 @@ describe("desktop boot bundle", async () => {
       "shell/DesktopShellEnvironment.ts",
       "shell/externalLauncher.ts",
       "tray/DesktopTray.ts",
+      // Built once the subsystems are installed (main.ts installSubsystems), after the first window opens.
+      "window/DesktopApplicationMenu.ts",
       "cliShim.ts",
       // Reached only through the installed tray or renderer IPC (P4-A): the tray emergency stop, the tray menu payload
       // parser and file drags.
@@ -63,6 +65,9 @@ describe("desktop boot bundle", async () => {
       // Watches app windows, which open after the subsystems are installed (main.ts installSubsystems).
       "window/idleMemoryReclaim.ts",
       "window/idleMemoryReclaimWindow.ts",
+      // Reached only through the first Office or Hangul document (ElectronProtocol.ts loads it with import()).
+      "electron/officePackRelay.ts",
+      "electron/officePackProtocol.ts",
       // Reached only through Help › Copy Diagnostics (app/startupDiagnostics.ts loads it with import()).
       "app/desktopDiagnostics.ts",
     ]) {
@@ -77,6 +82,14 @@ describe("desktop boot bundle", async () => {
       const chunk = output.output.find((item) => item.type === "chunk" && item.fileName === file);
       assert.ok(chunk !== undefined && chunk.type === "chunk");
       assert.doesNotMatch(chunk.code, /\bfrom\s*["']@goat2\/secret-redaction["']/u, file + " imports @goat2/secret-redaction");
+    }
+  });
+
+  it("keeps the data folder's credential path guard and its startup error in the boot chunk", () => {
+    // main.ts runs it before it creates the data folder, so it can wait for no other chunk and no package. The same goes for
+    // the startup error a refused or unusable folder leads to (#5639).
+    for (const guard of ["app/desktopDataDir.ts", "app/sensitivePath.ts", "app/startupDiagnostics.ts", "app/fatalStartupDialog.ts"]) {
+      assert.ok(boot.modules.has(guard), guard + " is not in the boot chunk");
     }
   });
 

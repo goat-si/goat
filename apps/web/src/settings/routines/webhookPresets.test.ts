@@ -386,6 +386,29 @@ describe("webhook wire parsers", () => {
     }})).toMatchObject({ deliveryId: "del-10", status: "verified" });
   });
 
+  it("reads an unsigned URL-token delivery by its outcome and keeps the signature flag", () => {
+    const row = (outcome: string, extra: Record<string, unknown> = {}) =>
+      parseWebhookDeliveryRecord({
+        id: "whdel-1",
+        receivedAt: "2026-12-18T00:00:00Z",
+        outcome,
+        signatureVerified: false,
+        ...extra,
+      });
+    for (const outcome of ["accepted", "dispatched", "posted", "duplicate", "coalesced", "pending"]) {
+      expect(row(outcome), outcome).toMatchObject({ status: "verified", ok: true, signatureVerified: false });
+    }
+    expect(row("captured")).toMatchObject({ status: "captured", ok: true, signatureVerified: false });
+    expect(row("filtered")).toMatchObject({ status: "filtered", ok: false, signatureVerified: false });
+    for (const outcome of ["rejected_signature", "dispatch_failed", "expired", "unknown"]) {
+      expect(row(outcome), outcome).toMatchObject({ status: "failed", ok: false });
+    }
+    // An explicit failure still wins over the outcome.
+    expect(row("accepted", { status: "failed" })).toMatchObject({ status: "failed", ok: false });
+    expect(row("accepted", { verified: false })).toMatchObject({ status: "failed", ok: false });
+    expect(row("accepted", { ok: false })).toMatchObject({ ok: false });
+  });
+
   it("collects deliveries from an array or a wrapped payload and skips bad rows", () => {
     const row = {
       delivery_id: "d1",
@@ -506,16 +529,6 @@ describe("webhook wire parsers", () => {
       message: "Bad HMAC",
       delivery: { deliveryId: "d-bad-sig", status: "failed", ok: false },
     });
-    expect(parseWebhookDeliveryRecord({
-      id: "d-unverified-accepted",
-      received_at: "2026-12-18T00:00:00Z",
-      outcome: "accepted",
-      signatureVerified: false,
-    })).toMatchObject({
-      deliveryId: "d-unverified-accepted",
-      status: "failed",
-      ok: false,
-    });
     // Minimal nested failure objects without display metadata must still fail the test event.
     expect(
       parseWebhookTestEventPayload({
@@ -623,7 +636,7 @@ describe("webhook wire parsers", () => {
     expect(formatJsonPreview(circular)).toBe("");
   });
 
-  it("handles W1-A owner-initiated whtest-/whreplay- deliveries with signatureVerified:false honestly while keeping non-owner fail-closed", () => {
+  it("handles W1-A owner-initiated whtest-/whreplay- deliveries with signatureVerified:false honestly and an accepted external one by its outcome", () => {
     const ownerTestAccepted = parseWebhookDeliveryRecord({
       id: "whtest-abc123",
       taskId: "sched-1",
@@ -712,8 +725,8 @@ describe("webhook wire parsers", () => {
       firingAccepted: true,
     });
     expect(externalUnverified).toMatchObject({
-      status: "failed",
-      ok: false,
+      status: "verified",
+      ok: true,
       source: "external",
       signatureVerified: false,
     });

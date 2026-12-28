@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Builds the release-channel Rust Pen 2 node (goat2-pen-rust, Phase 4a-2) that every GOAT 2 server archive and desktop
-# bundle ships beside goat2-pen (docs/design/devlog/2026-12-19-pen-rust-phase4a-2-packaging.md). The host runs it
-# by default since Phase 4b; Go goat2-pen is the opt-out (GOAT_PEN_IMPL=go or the Labs switch) and the fallback.
+# Builds the release-channel Pen 2 node, goat2-pen-rust, that every GOAT 2 server archive and desktop bundle ships beside
+# goat2-host. The packagers also write it as goat2-pen (GOAT2_PEN_BINARY in server-archive-layout.ts).
 #
 #   bash scripts/release/build-pen-rust.sh --target <rust target triple|host> --version <semver> --out <file>
 #        [--builder cargo|zigbuild|xwin] [-- <extra cargo arguments>]
@@ -69,6 +68,9 @@ cargo) cmd=(cargo build) ;;
 zigbuild) cmd=(cargo zigbuild) ;;
 xwin) cmd=(cargo xwin build) ;;
 esac
+# The same unwind flags as the host binaries of this target (scripts/release/unwind-flags.sh).
+. "$(dirname "${BASH_SOURCE[0]}")/unwind-flags.sh"
+if [ "$target" = host ]; then add_unwind_flags "$(unwind_host_target)"; else add_unwind_flags "$target"; fi
 # ${a[@]+...}: bash 3.2 (macOS) treats an empty array as unset under set -u.
 GOAT2_PEN_VERSION="$version" "${cmd[@]}" ${extra[@]+"${extra[@]}"} --release --locked ${target_args[@]+"${target_args[@]}"} \
 	-p goat2-pen-cli --bin goat2-pen-rust

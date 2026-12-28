@@ -1,0 +1,48 @@
+name: Windows SDK cache
+
+# Keeps the MSVC CRT and Windows SDK that .github/actions/setup-cargo-xwin restores saved on goat2. "Fast Windows Rust
+# check" runs on pull requests, which only restore, and is skipped when a pull request merges, so nothing saved the entry
+# and every check downloaded the SDK first: 6 to 14 minutes, median 8.7, in 19 of 19 sampled runs
+# (docs/design/devlog/2026-12-27-ci-speed-research.md, P1). GitHub also evicts entries without notice.
+# The action finds the entry (then this ends in under a minute) or the next step downloads it, and the action's own cache
+# step saves it when the job ends. Nothing is compiled. Hosted runner only, never lidge.
+
+on:
+  schedule:
+    - cron: "41 */6 * * *"
+  push:
+    branches: [goat2]
+    paths:
+      - '.github/actions/setup-cargo-xwin/action.yml'
+      - '.github/workflows/windows-sdk-cache.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-sdk-cache
+  cancel-in-progress: false
+
+jobs:
+  save:
+    name: Save the Windows SDK cache
+    # Only an entry of the default branch reaches pull requests.
+    if: github.repository == 'goat-si/goat' && github.ref == 'refs/heads/goat2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions
+
+      - uses: ./.github/actions/setup-cargo-xwin
+
+      # Returns at once when the restored entry is complete (its DONE mark lists the architectures).
+      - name: Download the MSVC CRT and Windows SDK when the cache had none
+        run: |
+          set -euo pipefail
+          cargo xwin cache xwin
+          test -s "$XWIN_CACHE_DIR/xwin/DONE"
+          du -sh "$XWIN_CACHE_DIR/xwin"

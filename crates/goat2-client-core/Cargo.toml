@@ -11,6 +11,8 @@ publish = false
 [dependencies]
 goat2-client-markdown.workspace = true
 goat2-contracts.workspace = true
+# Pseudonyms for ids in the exported support bundle (src/diagnostics/collector.rs).
+goat2-secret-redaction.workspace = true
 # Sealed push (src/notifications/sealed_push.rs). ring stays out of the Apple archive (check-apple-deps.sh).
 aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
 base64.workspace = true
@@ -26,4 +28,4 @@ zeroize.workspace = true
 # Layer 0: the crates under the goat2-host split (docs/structure/41_host_crates.md, scripts/check-layers.py).
 [package.metadata.goat2]
 layer = 0
-same_layer_deps = ["goat2-contracts", "goat2-client-markdown"]
+same_layer_deps = ["goat2-contracts", "goat2-client-markdown", "goat2-secret-redaction"]

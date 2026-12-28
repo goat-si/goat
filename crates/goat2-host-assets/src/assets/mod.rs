@@ -22,6 +22,8 @@ pub(crate) mod dimensions;
 mod host_media;
 mod host_media_referenced;
 mod html_list;
+mod image_dedupe;
+mod link_count;
 pub mod surface_icons;
 mod thread_media;
 mod thread_referenced;
@@ -675,6 +677,8 @@ fn if_none_match_matches(if_none_match: Option<&str>, etag: Option<&str>) -> boo
 
 const STREAM_CHUNK_SIZE: usize = 64 * 1024;
 
+#[cfg(all(test, unix))]
+mod image_dedupe_tests;
 #[cfg(test)]
 mod tests;
 

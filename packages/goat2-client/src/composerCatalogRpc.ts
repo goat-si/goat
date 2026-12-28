@@ -2,16 +2,16 @@
 // `rescan_global_skills` with `threadId`/`cwd`/`includeBuiltIn` answers the multi-root `globalSkills`
 // inventory (`source`, `slug`) behind `$`, and zero-prompt `list_desktop_apps` answers `desktopApps`
 // behind `@` Computer Use targets. Older hosts degrade to "unsupported" instead of failing.
-// Shared by Web (apps/web/src/host/composerCatalogRpc.ts) and Mobile; pure, no DOM or React.
+// Shared by the web and the phone; pure, no DOM or React.
 import type {
   CommandError,
   DesktopAppsListing,
   DesktopAppsUnavailableReason,
   GlobalSkillEntry,
+  SkillSource,
 } from "@goat2/contracts-rs";
 
-// The composer catalog shapes (Web keeps the same declarations in apps/web/src/composer/composerCatalogTypes.ts;
-// its re-export shim checks both stay identical).
+// The composer catalog shapes.
 export type SkillSourceKind =
   | "workspace"
   | "goat"
@@ -49,6 +49,9 @@ export interface ComposerSkillEntry {
   readonly aliases?: ReadonlyArray<string> | undefined;
   readonly pluginName?: string | undefined;
   readonly alsoIn?: ReadonlyArray<SkillSourceKind> | undefined;
+  /** Canonical harness identifier. Harnesses without their own source kind travel as `agents` plus this. */
+  readonly harnessId?: string | undefined;
+  readonly alsoInHarnesses?: ReadonlyArray<string> | undefined;
   readonly shadowed?: ReadonlyArray<SkillSourceKind> | undefined;
   readonly usage?: MentionUsageMetadata | undefined;
 }
@@ -113,13 +116,22 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+/** Null only when no source is named: a kind added by a newer host reads as `agents`, so its skills stay listed. */
 function normalizeSkillSource(value: unknown): SkillSourceKind | null {
-  if (typeof value !== "string") return null;
+  if (typeof value !== "string" || value.trim().length === 0) return null;
   if (VALID_SKILL_SOURCES.has(value)) return value as SkillSourceKind;
   const lower = value.toLowerCase();
   if (lower === "builtin" || lower === "built_in" || lower === "built-in") return "builtIn";
   if (VALID_SKILL_SOURCES.has(lower)) return lower as SkillSourceKind;
-  return null;
+  return "agents";
+}
+
+const toWireSkillSource = (source: SkillSourceKind): SkillSource => (source === "builtIn" ? "builtin" : source);
+
+/** `normalizeSkillSource` in the wire spelling. */
+export function parseWireSkillSource(value: unknown): SkillSource | null {
+  const source = normalizeSkillSource(value);
+  return source === null ? null : toWireSkillSource(source);
 }
 
 function nonEmptyString(value: unknown): string | undefined {
@@ -141,6 +153,31 @@ function parseNonEmptyStringList(value: unknown): string[] {
   return out;
 }
 
+const MAX_HARNESS_ID_LENGTH = 64;
+const MAX_HARNESS_IDS = 32;
+
+export function parseHarnessId(value: unknown): string | undefined {
+  const id = nonEmptyString(value)?.trim();
+  return id !== undefined && id.length <= MAX_HARNESS_ID_LENGTH ? id : undefined;
+}
+
+/** Harness id lists as one, in first-seen order: at most 32 valid ids, without repeats or the excluded id. */
+export function mergeHarnessIds(exclude: string | undefined, ...lists: ReadonlyArray<unknown>): string[] {
+  const seen = new Set<string>(exclude === undefined ? [] : [exclude.toLowerCase()]);
+  const out: string[] = [];
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (out.length === MAX_HARNESS_IDS) return out;
+      const id = parseHarnessId(item);
+      if (id === undefined || seen.has(id.toLowerCase())) continue;
+      seen.add(id.toLowerCase());
+      out.push(id);
+    }
+  }
+  return out;
+}
+
 function parseSkillSourceList(value: unknown, excludeSource: SkillSourceKind): SkillSourceKind[] {
   if (!Array.isArray(value)) return [];
   const seen = new Set<SkillSourceKind>();
@@ -154,7 +191,8 @@ function parseSkillSourceList(value: unknown, excludeSource: SkillSourceKind): S
   return out;
 }
 
-function mergeUniqueStrings(
+/** Two alias lists as one: trimmed, without blanks, and without a second spelling that differs only in case. */
+export function mergeSkillAliases(
   first: ReadonlyArray<string> | undefined,
   second: ReadonlyArray<string> | undefined,
 ): string[] {
@@ -174,7 +212,8 @@ function mergeUniqueStrings(
   return out;
 }
 
-function mergeUniqueSources(
+/** Source lists as one, in first-seen order, without the excluded source. */
+export function mergeSkillSources(
   exclude: SkillSourceKind,
   ...lists: ReadonlyArray<ReadonlyArray<SkillSourceKind> | undefined>
 ): SkillSourceKind[] {
@@ -196,9 +235,9 @@ function mergeDuplicateSkillEntry(
   second: ComposerSkillEntry,
 ): ComposerSkillEntry {
   const extraSource = second.source !== first.source ? [second.source] : undefined;
-  const aliases = mergeUniqueStrings(first.aliases, second.aliases);
-  const alsoIn = mergeUniqueSources(first.source, first.alsoIn, second.alsoIn, extraSource);
-  const shadowed = mergeUniqueSources(
+  const aliases = mergeSkillAliases(first.aliases, second.aliases);
+  const alsoIn = mergeSkillSources(first.source, first.alsoIn, second.alsoIn, extraSource);
+  const shadowed = mergeSkillSources(
     first.source,
     first.shadowed,
     second.shadowed,
@@ -211,6 +250,8 @@ function mergeDuplicateSkillEntry(
   const realpath = first.realpath ?? second.realpath;
   const contentHash = first.contentHash ?? second.contentHash;
   const pluginName = first.pluginName ?? second.pluginName;
+  const harnessId = first.harnessId ?? (second.source === first.source ? second.harnessId : undefined);
+  const alsoInHarnesses = mergeHarnessIds(harnessId, first.alsoInHarnesses, second.alsoInHarnesses, [second.harnessId]);
   return {
     ...first,
     ...(displayName !== undefined ? { displayName } : {}),
@@ -220,6 +261,8 @@ function mergeDuplicateSkillEntry(
     ...(pluginName !== undefined ? { pluginName } : {}),
     ...(aliases.length > 0 ? { aliases } : {}),
     ...(alsoIn.length > 0 ? { alsoIn } : {}),
+    ...(harnessId !== undefined ? { harnessId } : {}),
+    ...(alsoInHarnesses.length > 0 ? { alsoInHarnesses } : {}),
     ...(shadowed.length > 0 ? { shadowed } : {}),
   };
 }
@@ -240,7 +283,9 @@ function parseSkillEntry(value: unknown): ComposerSkillEntry | null {
   const pluginName = nonEmptyString(value.pluginName);
   const aliases = parseNonEmptyStringList(value.aliases);
   const alsoIn = parseSkillSourceList(value.alsoIn, source);
-  const shadowed = mergeUniqueSources(source, parseSkillSourceList(value.shadowed, source), alsoIn);
+  const harnessId = parseHarnessId(value.harnessId);
+  const alsoInHarnesses = mergeHarnessIds(harnessId, value.alsoInHarnesses);
+  const shadowed = mergeSkillSources(source, parseSkillSourceList(value.shadowed, source), alsoIn);
   return {
     pickBehavior: "skill-chip",
     name: token,
@@ -253,6 +298,8 @@ function parseSkillEntry(value: unknown): ComposerSkillEntry | null {
     ...(aliases.length > 0 ? { aliases } : {}),
     ...(pluginName !== undefined ? { pluginName } : {}),
     ...(alsoIn.length > 0 ? { alsoIn } : {}),
+    ...(harnessId !== undefined ? { harnessId } : {}),
+    ...(alsoInHarnesses.length > 0 ? { alsoInHarnesses } : {}),
     ...(shadowed.length > 0 ? { shadowed } : {}),
   };
 }
@@ -260,7 +307,7 @@ function parseSkillEntry(value: unknown): ComposerSkillEntry | null {
 /**
  * Maps a `rescan_global_skills` result (`{ globalSkills: GlobalSkillsInventory }`) onto the composer
  * catalog. Preserves same-named skills across different harnesses (e.g. Antigravity vs Codex);
- * collapses only exact physical duplicates (same non-empty `realpath`) or same `(source, name.toLowerCase())`.
+ * collapses only exact physical duplicates (same non-empty `realpath`) or same `(source, harnessId, name)`, ignoring case.
  */
 export function parseComposerSkillCatalog(value: unknown, cwd?: string | null): ComposerSkillCatalog | null {
   if (!isRecord(value)) return null;
@@ -273,7 +320,7 @@ export function parseComposerSkillCatalog(value: unknown, cwd?: string | null): 
     const parsed = parseSkillEntry(item);
     if (!parsed) continue;
     const rpKey = parsed.realpath?.trim() || "";
-    const sourceNameKey = `${parsed.source}:${parsed.name.trim().toLowerCase()}`;
+    const sourceNameKey = JSON.stringify([parsed.source, parsed.harnessId?.toLowerCase(), parsed.name.trim().toLowerCase()]);
     const existing =
       (rpKey ? indexByRealpath.get(rpKey) : undefined) ?? indexBySourceName.get(sourceNameKey);
     if (existing === undefined) {
@@ -510,8 +557,8 @@ export const DEFAULT_FAKE_COMPUTER_USE_TARGETS: ComputerUseTargets = {
 
 /** The wire `GlobalSkillEntry` a host sends for one composer catalog entry (fakeHost scenes). */
 export function composerSkillToWire(skill: ComposerSkillEntry): GlobalSkillEntry {
-  const source = skill.source === "builtIn" ? "builtin" : skill.source;
-  const alsoIn = skill.alsoIn?.map((s) => (s === "builtIn" ? "builtin" : s));
+  const source = toWireSkillSource(skill.source);
+  const alsoIn = skill.alsoIn?.map(toWireSkillSource);
   return {
     name: skill.name,
     path: skill.path,
@@ -526,6 +573,8 @@ export function composerSkillToWire(skill: ComposerSkillEntry): GlobalSkillEntry
     ...(skill.aliases && skill.aliases.length > 0 ? { aliases: [...skill.aliases] } : {}),
     ...(skill.pluginName !== undefined ? { pluginName: skill.pluginName } : {}),
     ...(alsoIn && alsoIn.length > 0 ? { alsoIn } : {}),
+    ...(skill.harnessId !== undefined ? { harnessId: skill.harnessId } : {}),
+    ...(skill.alsoInHarnesses && skill.alsoInHarnesses.length > 0 ? { alsoInHarnesses: [...skill.alsoInHarnesses] } : {}),
   };
 }
 

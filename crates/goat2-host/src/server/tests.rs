@@ -242,9 +242,9 @@ fn the_real_engine_registers_codex_claude_and_the_acp_drivers() {
     };
     let real = super::built_in_factories(&cfg(EngineChoice::Codex), dir.path());
     // Codex, Claude and the ACP engines, plus the host's SDK selection (Node Exit EH-1: Muse and
-    // OpenCode native, Cursor on an available helper; engine::sdk tests cover every switch).
+    // OpenCode native; engine::sdk tests cover every switch).
     let sdk = crate::engine::sdk::host_sdk_factories(dir.path());
-    let mut expected = vec!["antigravity", "claudeAgent", "codex", "fx", "grok"];
+    let mut expected = vec!["antigravity", "aside", "claudeAgent", "codex", "fx", "grok"];
     expected.extend(sdk.keys().map(String::as_str));
     expected.sort();
     assert_eq!(
@@ -256,9 +256,13 @@ fn the_real_engine_registers_codex_claude_and_the_acp_drivers() {
         goat2_engine_claude::claude_capabilities()
     );
     use goat2_engine_acp::AcpFlavor;
-    use goat2_engine_acp::agents::{antigravity::Antigravity, fx::Fx, grok::Grok};
+    use goat2_engine_acp::agents::{antigravity::Antigravity, aside::Aside, fx::Fx, grok::Grok};
     assert_eq!(real["grok"].capabilities(), Grok::default().capabilities());
     assert_eq!(real["fx"].capabilities(), Fx::default().capabilities());
+    assert_eq!(
+        real["aside"].capabilities(),
+        Aside::default().capabilities()
+    );
     assert_eq!(
         real["antigravity"].capabilities(),
         Antigravity::default().capabilities()

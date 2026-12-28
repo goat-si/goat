@@ -5,11 +5,11 @@ import type { ThreadId } from "./ThreadId.ts";
 /**
  * Who put an input in the mailbox.
  */
-export type InputSource = { "kind": "user" } | { "kind": "child", threadId: ThreadId, } | { "kind": "system" } | { "kind": "slack", connectionId: string, teamId: string, channelId: string, userId: string, threadTs?: string, messageTs: string, replyAddress: ReplyAddress, } | { "kind": "discord", connectionId: string, guildId?: string, channelId: string, threadId?: string, userId: string, messageId: string, } | { "kind": "telegram", connectionId: string, chatId: string, messageThreadId?: string, userId: string, messageId: string, } | { "kind": "sidecar", slotId: string, senderId: string,
+export type InputSource = { "kind": "user" } | { "kind": "child", threadId: ThreadId, } | { "kind": "system" } | { "kind": "slack", connectionId: string, teamId: string, teamName?: string, channelId: string, channelName?: string, userId: string, userName?: string, isDirectMessage?: boolean, threadTs?: string, messageTs: string, replyAddress: ReplyAddress, } | { "kind": "discord", connectionId: string, guildId?: string, guildName?: string, channelId: string, channelName?: string, threadId?: string, userId: string, userName?: string, isDirectMessage?: boolean, messageId: string, } | { "kind": "telegram", connectionId: string, chatId: string, chatTitle?: string, messageThreadId?: string, userId: string, userName?: string, isDirectMessage?: boolean, messageId: string, } | { "kind": "sidecar", slotId: string, slotName?: string, platformName?: string, senderId: string, senderName?: string,
 /**
  * The sidecar's conversation id, when the event named one.
  */
-conversationId?: string,
+conversationId?: string, roomName?: string, isDirectMessage?: boolean,
 /**
  * The host's restart-durable dedup key of the event.
  */

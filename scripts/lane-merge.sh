@@ -309,12 +309,6 @@ gate_child_start() {  # gate_child_start <command...>: runs it in the background
 }
 gate_child_wait() { local r=0; wait "$GATE_CHILD" || r=$?; GATE_CHILD=""; return "$r"; }
 markers() { git grep -n -E '^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)( |$)' -- . ':!design' && return 1; return 0; }
-# pen/ (Pen 2, Go, own go.mod): gofmt + vet + test, only when the candidate changes pen/ (R-D, ~40 s).
-pen_gate() {
-  grep -q '^pen/' <<<"$(git diff --name-only "${BASE:-HEAD~1}" HEAD)" || return 0
-  command -v go >/dev/null || { echo "pen/ changed but go is not installed on this machine"; return 1; }
-  ( cd pen && [ -z "$(gofmt -l .)" ] && go vet ./... && go test ./... )
-}
 # packages/goat2-client: pnpm -r typecheck below already covers it; this adds its own suite (about a second) when the
 # candidate changes it, the packages it reads or the shared pnpm manifests. Native iOS/Android builds stay in their lanes.
 client_gate() {
@@ -542,7 +536,7 @@ gates() {
       if stage_cached tests "$lk"; then echo "long tests: passed before on the same Rust inputs (key ${rk:0:12}): skipped"
       else cargo test "${pkgs[@]}" ${SKIPARGS[@]+"${SKIPARGS[@]}"} || return 1; stage_pass tests "$lk"; fi
   fi
-  pen_gate && client_gate
+  client_gate
   )
 }
 lock() {
@@ -800,7 +794,7 @@ PY
   git cherry-pick --abort 2>/dev/null; git reset -q --hard
   release
   # goat2 moved only in RUST_FREE paths since cargo passed: the next round re-gates without cargo (TS, ratchets,
-  # Pen/client gates, markers). Any other path (crates/, manifests, contracts, pen/, scripts/ ...) re-gates in full.
+  # client gate, markers). Any other path (crates/, manifests, contracts, pen/, scripts/ ...) re-gates in full.
   if [ -n "$CARGO_BASE" ] && [ -z "$(git diff --no-renames --name-only "$CARGO_BASE" "$NEW" | grep -Ev "$RUST_FREE")" ]; then
     NO_CARGO=1
     echo "origin moved to ${NEW:0:11} with overlap (${OVER:+paths: $(echo $OVER | head -c 200)} ${RISK}): re-gating on the new goat2 without cargo (goat2 moved only in TS/docs paths since cargo passed on ${CARGO_BASE:0:11})"

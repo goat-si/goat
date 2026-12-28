@@ -4,6 +4,9 @@
 //! computer that holds it and runs there while that computer is the Hub. Every copy
 //! and move leaves it out, so it can never hold back the bot's other routines (#6215).
 //! A computer that installs its own archive (late-solo adoption) rebinds them.
+//!
+//! One kind of webhook does move, on its own and after the archive is installed: one whose public
+//! address the owner marked portable ([super::super::webhook_move]).
 use super::*;
 use crate::scheduled_tasks::{
     LastRunRecord, LastRunStatus, StoredNotificationPolicy, StoredSchedule, StoredTiming,
@@ -38,6 +41,38 @@ pub(super) struct Routine {
 /// know, and a copy without the end would never stop.
 fn local_only(task: &TaskRecord) -> bool {
     task.gate_script.is_some() || task.schedule.is_event_triggered() || task.expires_at_ms.is_some()
+}
+
+/// The webhooks that follow the Hub, with the chat each is bound to. Not one of a routine that is
+/// off or has a gate script, nor one whose address is not portable: those stay local-only.
+pub(super) fn portable_webhooks(
+    host: &Host,
+    gateway: &goat2_host_core::gateway::store::GatewayStore,
+) -> ResultOf<Vec<(String, ThreadId)>> {
+    let tasks = host
+        .scheduled_tasks()
+        .store()
+        .lock()
+        .map_err(|_| "scheduler lock")?
+        .list_tasks(None)
+        .map_err(|_| "cannot read webhooks")?;
+    let mut found = Vec::new();
+    for task in tasks {
+        let Some(thread) = task.bound_thread_id else {
+            continue;
+        };
+        if !task.enabled || !task.schedule.is_webhook() || task.gate_script.is_some() {
+            continue;
+        }
+        let route = gateway.public_route(&task.id);
+        if route
+            .map_err(|_| "cannot read webhook addresses")?
+            .is_some_and(|r| r.portable)
+        {
+            found.push((task.id, ThreadId::new(thread)));
+        }
+    }
+    Ok(found)
 }
 
 pub(super) fn capture(host: &Host, threads: &BTreeSet<ThreadId>) -> ResultOf<Vec<Routine>> {

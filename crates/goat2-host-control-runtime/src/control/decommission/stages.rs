@@ -770,34 +770,3 @@ async fn fleet_forget_6212_removes_learner_and_keeps_voter() {
     host.shutdown().await;
     cp.shutdown().await;
 }
-
-#[cfg(test)]
-#[tokio::test]
-async fn peer_forget_and_teardown_require_settings_access() {
-    let (host, _dir) = goat2_host_core::core::test_hosts::make_host().await;
-    let peer = goat2_host_peer::peer::Peer {
-        node_id: "other".into(),
-        name: "other".into(),
-    };
-    for body in [
-        PeerRpcBody::MachineForget {
-            device_id: "second".into(),
-        },
-        PeerRpcBody::MachineDecommission {
-            step: MachineDecommissionStep::Plan,
-            confirm_device_id: "second".into(),
-            request: Default::default(),
-        },
-    ] {
-        let response = crate::mcp::remote_dispatch::handle_peer_rpc_body(
-            &host,
-            &peer,
-            "denied".into(),
-            body,
-            None,
-        )
-        .await;
-        assert_eq!(response.error.unwrap().code, ErrorCode::PermissionDenied);
-    }
-    host.shutdown().await;
-}

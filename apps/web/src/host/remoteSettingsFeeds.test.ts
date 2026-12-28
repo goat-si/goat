@@ -269,6 +269,21 @@ describe("provider setup on another machine through a real HostClient", () => {
     transport.emit(makeHostStatusFrame(statusSubId, true, { remoteProviderSetup: true }));
     return { transport, client, port: hostProviderPort(client, MAC_B) };
   };
+
+  it("preserves a create conflict and treats a remote link failure as unknown", async () => {
+    const { transport, port } = openWithSetup();
+    const payload = { instanceId: "codex-2", driver: "codex", enabled: true, createOnly: true, clientRequestId: "create-one" };
+    const conflict = port.call("goat2.setProviderInstance", payload);
+    const first = transport.sent.at(-1);
+    expect(first).toMatchObject({ ...payload, type: "set_provider_instance", machine: MAC_B });
+    transport.emit({ type: "command_result", reqId: first && "reqId" in first ? first.reqId : "", ok: false, error: { code: "conflict", reason: "instance_exists", message: "Taken", retryable: false } });
+    await expect(conflict).rejects.toMatchObject({ reason: "instance_exists" });
+    const unknown = port.call("goat2.setProviderInstance", payload);
+    const second = transport.sent.at(-1);
+    transport.emit({ type: "command_result", reqId: second && "reqId" in second ? second.reqId : "", ok: false, error: { code: "unavailable", reason: "remote_unreachable", message: "Offline", retryable: true } });
+    await expect(unknown).rejects.not.toHaveProperty("reason", "instance_exists");
+    port.dispose();
+  });
   const lastOf = (sent: readonly ClientFrame[], type: string) =>
     [...sent].reverse().find((f) => f.type === type) as (ClientFrame & { reqId: string; clientRequestId: string }) | undefined;
   const flush = async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve(); };

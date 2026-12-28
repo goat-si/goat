@@ -510,26 +510,4 @@ impl ConnectorService {
         }
         Ok(())
     }
-
-    /// Atomically verifies and consumes ONE single-use human-approved Draft->Send receipt matching
-    /// `(account_id, connector_id, effective_payload_hash, policy_version)`.
-    pub fn consume_approved_draft_send_atomic(
-        &self,
-        account_id: &str,
-        connector_id: &str,
-        effective_payload_hash: &str,
-        policy_version: u64,
-        now_ms: i64,
-    ) -> bool {
-        self.consume_approved_draft_sends_batch_atomic(
-            &[(
-                account_id,
-                connector_id,
-                effective_payload_hash,
-                policy_version,
-            )],
-            now_ms,
-        )
-        .is_ok()
-    }
 }

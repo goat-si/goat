@@ -237,3 +237,55 @@ fn a_shared_folder_gets_a_rollback_journal() {
         },
     );
 }
+
+/// The new address may be on another relay. The first one still has to hear that the old one stopped.
+#[test]
+fn a_relay_that_loses_an_address_to_another_is_told_too() {
+    let f = fixture();
+    let offers = |hosts: &[&str]| {
+        let hosts = hosts.iter().map(|host| ((*host).to_owned(), 1000));
+        f.store.relay_offers().set(hosts.collect());
+    };
+    offers(&["b.example.com"]);
+    let first = f.store.open_public_route("hook", true, false).unwrap();
+    // Both are there: the webhook stays where it is.
+    offers(&["a.example.com", "b.example.com"]);
+    f.store.close_public_route("hook").unwrap();
+    let second = f.store.open_public_route("hook", true, false).unwrap();
+    assert_eq!(second.host, "b.example.com");
+    assert!(!f.store.public_route_removal_pending("hook").unwrap());
+
+    offers(&["a.example.com"]);
+    f.store.close_public_route("hook").unwrap();
+    let third = f.store.open_public_route("hook", true, false).unwrap();
+    assert_eq!(third.host, "a.example.com");
+    assert!(third.hub_epoch > second.hub_epoch && second.hub_epoch > first.hub_epoch);
+    assert!(f.store.public_route_removal_pending("hook").unwrap());
+    let tasks = f.store.public_route_tasks("b.example.com").unwrap();
+    let [PublicRouteTask::Revoke(old)] = &tasks[..] else {
+        panic!("{tasks:?}");
+    };
+    assert_eq!(
+        (&old.webhook_id[..], old.hub_epoch),
+        ("hook", second.hub_epoch)
+    );
+    f.store.forget_removed_route(old).unwrap();
+    assert!(!f.store.public_route_removal_pending("hook").unwrap());
+    assert!(
+        f.store
+            .public_route_tasks("b.example.com")
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(f.store.public_route("hook").unwrap().unwrap(), third);
+
+    // Back on the first relay the new record there replaces the old one by itself.
+    offers(&["b.example.com"]);
+    f.store.close_public_route("hook").unwrap();
+    f.store.open_public_route("hook", true, false).unwrap();
+    offers(&["a.example.com"]);
+    f.store.close_public_route("hook").unwrap();
+    f.store.open_public_route("hook", true, false).unwrap();
+    let tasks = f.store.public_route_tasks("a.example.com").unwrap();
+    assert!(matches!(&tasks[..], [PublicRouteTask::Register(_)]));
+}

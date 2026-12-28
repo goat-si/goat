@@ -15,7 +15,6 @@ const FONT = '"SF Pro", system-ui, sans-serif';
 const INK = "var(--goat2-ink, #0D0D0D)";
 const MUTED = "var(--goat2-muted, #5D5D5D)";
 const BORDER = "var(--goat2-border, #ECECEC)";
-const SURFACE = "var(--goat2-surface, #FFFFFF)";
 
 const PLANNED_BOX: CSSProperties = {
   ...CARD_SURFACE,

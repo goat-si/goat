@@ -369,9 +369,6 @@ interface GoatCoreClient :
     ): CoreValueResult<UsageResetCreditOutcome> =
         CoreValueResult.Failure(USAGE_NOT_ATTACHED_REASON, isUnavailable = true)
 
-    suspend fun enableCursorKeychainUsage(environmentId: String): CoreActionResult =
-        CoreActionResult.Unavailable(USAGE_NOT_ATTACHED_REASON)
-
     suspend fun loadFleetUsageSnapshot(): CoreValueResult<UsageFleetOverview> =
         CoreValueResult.Failure(USAGE_NOT_ATTACHED_REASON, isUnavailable = true)
 

@@ -21,9 +21,9 @@ import {
   turnItemCreatedAt,
   turnItemWorkLogEntry,
 } from "@goat2/client/runtime/work-log/turnItemEntry";
-import type { HtmlRenderReference } from "@goat2/shared/htmlRender";
+import type { HtmlRenderReference } from "@goat2/client/html-render";
 import { turnItemDetailRevision } from "@goat2/client/runtime/work-log/itemDetail";
-import type { McpAppReference } from "@goat2/shared/mcpApp";
+import type { McpAppReference } from "@goat2/client/mcp-app";
 import {
   htmlRenderFromToolItem,
   mcpAppFromToolItem,
@@ -49,9 +49,9 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Equal from "effect/Equal";
 import { shallow } from "zustand/vanilla/shallow";
+import { workflowOfItem } from "./timeline/workflowItems.ts";
 
-export { deriveRevertTurnCountByUserMessageId, findRevertCheckpoint } from "./sessionRevert";
-export { formatDuration } from "@goat2/shared/orchestrationTiming";
+export { deriveRevertTurnCountByUserMessageId } from "./sessionRevert";
 export {
   workEntryDisplayIndicatesToolFailure,
   workEntryIndicatesToolFailure,
@@ -397,7 +397,8 @@ const PERSISTENT_RESOURCE_V2_ITEM_TYPES = new Set<OrchestrationV2TurnItem["type"
 export function timelineEntryIsPersistentResourceCard(entry: TimelineEntry): boolean {
   return (
     entry.kind === "sent-message" ||
-    (entry.kind === "event" && PERSISTENT_RESOURCE_V2_ITEM_TYPES.has(entry.projectedItem.item.type))
+    (entry.kind === "event" &&
+      (PERSISTENT_RESOURCE_V2_ITEM_TYPES.has(entry.projectedItem.item.type) || workflowOfItem(entry.projectedItem.item) !== undefined))
   );
 }
 

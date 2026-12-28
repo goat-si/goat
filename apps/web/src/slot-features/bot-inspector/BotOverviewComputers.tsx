@@ -7,7 +7,7 @@ import { useHostSelector } from "../../host/HostProvider.tsx";
 import { useFleetFeed } from "../../fleet/useFleetFeed.ts";
 import { readHostHomeMetadata } from "../../fleet/fleetControlMeta.ts";
 import { findLocalFleetMachine } from "../../fleet/localMachine.ts";
-import { fleetMachineState } from "../../fleet/machineState.ts";
+import { fleetMachineState } from "@goat2/client";
 import { ChevronRightIcon, ComputerChromeIcon, ServerChromeIcon } from "../../bot-home/BotChromeChips.tsx";
 import { fillCopy, useBotHomeCopy, type BotHomeCopy } from "../../bot-home/copy.ts";
 import { overviewConnection, type OverviewConnection } from "../../bot-home/taskListState.ts";

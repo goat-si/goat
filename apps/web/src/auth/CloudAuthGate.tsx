@@ -108,7 +108,7 @@ export interface CloudAuthGateProps {
   readonly snapshotOverride?: CloudAccountStoreSnapshot;
 }
 
-/** Canonical borderless GOAT 2 emblem (direction B2, @goat2/shared/goatMark geometry, ICON-SYSTEM-01). */
+/** Canonical borderless GOAT 2 emblem (direction B2, @goat2/client/goat-mark geometry, ICON-SYSTEM-01). */
 export function GoatEmblem({ size = 28 }: { readonly size?: number }) {
   return (
     <svg

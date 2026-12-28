@@ -246,6 +246,23 @@ impl CuaDriver {
             .await
     }
 
+    /// Whether the window's app hangs, or None when the person stopped the driver meanwhile. On the heap, because every
+    /// driver call waits here, and the futures around it nest so deep that a larger one can fill a thread's stack.
+    pub(crate) fn hung_unless_stopped(
+        &self,
+        window_id: u64,
+        deadline: tokio::time::Instant,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Option<bool>> + Send>> {
+        let mut abort_rx = self.abort_rx.clone();
+        Box::pin(async move {
+            tokio::select! {
+                biased;
+                _ = abort_rx.wait_for(|stopped| *stopped) => None,
+                hung = window_liveness::is_hung(window_id, deadline) => Some(hung),
+            }
+        })
+    }
+
     async fn call_envelope_inner(
         &self,
         tool: &str,
@@ -305,6 +322,7 @@ impl CuaDriver {
             );
         }
         let sent_args = (!host_only_type_secret).then(|| args.clone());
+        let window = window_liveness::target_of(tool, &args);
         let Value::Object(mut arguments) = args else {
             return refused(
                 "invalid_target",
@@ -332,6 +350,18 @@ impl CuaDriver {
         let mut abort_rx = self.abort_rx.clone();
         if *abort_rx.borrow() {
             return lost(format!("{tool}: driver stopped"), true, false);
+        }
+        if let Some(window_id) = window {
+            match self.hung_unless_stopped(window_id, deadline).await {
+                None => return lost(format!("{tool}: stopped by person"), true, false),
+                Some(false) => {}
+                Some(true) => {
+                    return EnvelopeReply {
+                        envelope: window_liveness::refusal(),
+                        images: Vec::new(),
+                    };
+                }
+            }
         }
 
         let (content, structured_content, is_error) = match &self.backend {

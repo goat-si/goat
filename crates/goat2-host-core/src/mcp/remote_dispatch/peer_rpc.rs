@@ -103,7 +103,7 @@ pub fn resolve_target_machine(host: &Host, machine: &MachineRef) -> Option<Strin
     Some(machine.node_id.clone())
 }
 
-pub(crate) async fn local_device_id(host: &Host) -> Option<String> {
+pub async fn local_device_id(host: &Host) -> Option<String> {
     WsHost::this_machine(host)
         .map(|m| m.node_id)
         .or_else(|| {

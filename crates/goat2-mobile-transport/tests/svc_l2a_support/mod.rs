@@ -1,11 +1,11 @@
 //! The real-server harness of the L2-A services (moved from `svc_l2a_interop.rs` so the FFI tests of
 //! `goat2-client-ffi` drive the same programs): children reaped on drop, the fake login service, a relay with extra flags,
 //! entitlements, the daemon control socket and the loopback goat2 program (PENSVC/1, the pairing HTTP, a listed client's
-//! room key or inner WebSocket). The including test file declares `mod pen_go_support` at its root.
+//! room key or inner WebSocket). The including test file declares `mod pen_support` at its root.
 
 #![allow(dead_code)] // discipline-allow: suppression-reason each test binary uses a different subset of the harness
 
-use crate::pen_go_support::{Node, NodeOptions, READY_TIMEOUT, Relay, Root, goat2_pen};
+use crate::pen_support::{Node, NodeOptions, READY_TIMEOUT, Relay, Root};
 use goat2_mobile_transport::pen::identity::{
     PenIdentity, base32_id, decode_b64url, decode_key_32, encode_b64url,
 };
@@ -15,10 +15,9 @@ use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
@@ -87,47 +86,9 @@ impl Drop for Child {
     }
 }
 
-pub fn repo_pen() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../pen")
-}
-
-/// Builds the fake login service once per test binary.
-pub fn logintest_bin() -> PathBuf {
-    static BIN: OnceLock<PathBuf> = OnceLock::new();
-    BIN.get_or_init(|| {
-        let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("logintest-l2a");
-        let mut cmd = Command::new("go");
-        cmd.current_dir(repo_pen())
-            .args(["build", "-o"])
-            .arg(&out)
-            .arg("./internal/logintest/cmd/logintest")
-            .env_clear();
-        for key in [
-            "PATH",
-            "HOME",
-            "TMPDIR",
-            "GOCACHE",
-            "GOMODCACHE",
-            "GOPATH",
-            "GOPROXY",
-            "GOFLAGS",
-        ] {
-            if let Some(v) = std::env::var_os(key) {
-                cmd.env(key, v);
-            }
-        }
-        assert!(
-            cmd.status().expect("go build logintest").success(),
-            "go build of logintest failed"
-        );
-        out
-    })
-    .clone()
-}
-
 /// A goat2-pen command with `node`'s isolated homes under `root` (the harness's Root::command environment).
 pub fn pen_command(root: &Root, node: &str) -> Command {
-    let mut cmd = Command::new(goat2_pen());
+    let mut cmd = Command::new(goat2_pen_testkit::pen_binary());
     let home = root.path().join(node);
     cmd.env_clear()
         .env("PATH", std::env::var_os("PATH").unwrap_or_default())

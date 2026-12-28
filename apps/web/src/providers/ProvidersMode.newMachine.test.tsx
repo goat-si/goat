@@ -59,12 +59,7 @@ describe("Providers on a newly joined machine (#4258)", () => {
   it("lists only switched-on providers and reads missing and signed-out ones as setup steps", () => {
     const container = mountProviders();
     const ids = Array.from(container.querySelectorAll("[data-provider-row]")).map((el) => el.getAttribute("data-provider-row"));
-    expect(ids).toEqual(["codex", "claudeAgent", "cursor"]);
-
-    const cursor = row(container, "cursor");
-    expect(cursor?.textContent).toContain("Not installed");
-    expect(cursor?.textContent).not.toContain("Not found");
-    expect(dot(cursor)).toBe("blue");
+    expect(ids).toEqual(["codex", "claudeAgent"]);
 
     const claude = row(container, "claudeAgent");
     expect(claude?.textContent).toContain("Needs sign-in");

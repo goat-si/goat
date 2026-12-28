@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="skill_zones_available">In diesem Thread verfügbar</string>
+    <string name="skill_zones_other">Andere Harnesses</string>
+    <string name="skill_zones_recent">Zuletzt verwendet</string>
+    <string name="skill_zones_windows">Fenster</string>
+    <string name="skill_zones_open_tabs">Offene Tabs</string>
+    <string name="skill_zones_tabs">Tabs</string>
+    <string name="skill_zones_tabs_hint">Auf einen offenen Browser-Tab verweisen</string>
+    <string name="skill_zones_built_in">Integriert</string>
+    <string name="skill_zones_project">Projekt</string>
+    <string name="skill_zones_global">Global</string>
+    <string name="skill_zones_also_in">auch an %1$d weiteren Orten</string>
+</resources>

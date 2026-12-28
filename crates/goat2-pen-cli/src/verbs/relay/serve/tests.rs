@@ -760,3 +760,63 @@ fn webhook_flags_need_a_listener_keys_a_host_and_a_state_file() {
     let open = [&base[..3], &full[..]].concat();
     assert!(parse(&open).err().unwrap().contains("entitlement keys"));
 }
+
+#[test]
+fn webhooks_for_offline_hosts_are_kept_only_when_asked_and_72_hours_at_most() {
+    let key = key_arg(1);
+    let base = [
+        "--plain",
+        "--listen",
+        "127.0.0.1:0",
+        "--allow-anonymous-uplink",
+        "--entitlement-key",
+        &key,
+        "--webhook-listen",
+        "127.0.0.1:0",
+        "--webhook-host",
+        "hooks.example.com",
+        "--webhook-state",
+        "routes.json",
+    ];
+    let with = |extra: &[&str]| {
+        let parsed = parse(&[&base[..], extra].concat())?;
+        Ok::<_, String>(parsed.config.webhook_ingress.unwrap().offline)
+    };
+    assert_eq!(with(&[]).unwrap().max_ttl_secs, 0);
+    let all = with(&[
+        "--webhook-offline-ttl-secs",
+        "259200",
+        "--webhook-offline-route-items",
+        "10",
+        "--webhook-offline-route-mib",
+        "2",
+        "--webhook-offline-items",
+        "100",
+        "--webhook-offline-mib",
+        "64",
+        "--webhook-offline-key",
+        "offline.key",
+        "--webhook-offline-status",
+        "202",
+    ])
+    .unwrap();
+    assert_eq!((all.max_ttl_secs, all.accepted_status), (259_200, 202));
+    assert_eq!((all.route_items, all.route_bytes), (10, 2 << 20));
+    assert_eq!((all.total_items, all.total_bytes), (100, 64 << 20));
+    assert_eq!(all.key_file, Some("offline.key".into()));
+    for (name, value, says) in [
+        ("ttl-secs", "259201", "72 hours"),
+        ("ttl-secs", "-1", "72 hours"),
+        ("status", "204", "200 or 202"),
+        ("route-items", "0", "at least 1"),
+        ("route-items", "10001", "no more than the relay's"),
+        ("mib", "15", "no more than the relay's"),
+        ("mib", "-1", "no more than the relay's"),
+    ] {
+        let flag = format!("--webhook-offline-{name}");
+        let err = with(&[&flag, value]).err().unwrap_or_default();
+        assert!(err.contains(says), "{flag} {value}: {err}");
+    }
+    let alone = parse(&[&base[..6], &["--webhook-offline-ttl-secs", "60"]].concat());
+    assert!(alone.err().unwrap().contains("need --webhook-listen"));
+}

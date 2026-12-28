@@ -52,7 +52,7 @@ impl Screening {
             },
             screening => screening,
         };
-        match (live_secret(handle).await, screening) {
+        match (live_secret(handle, screening).await, screening) {
             (LiveSecret::Generated, _) => Self::Refused,
             (_, Self::Full) | (LiveSecret::Text, _) => Self::Full,
             (LiveSecret::Unread, _) => Self::Refused,
@@ -91,19 +91,16 @@ fn has_unread_frame(root: &Value) -> bool {
     found
 }
 
-/// The text stylesheets add to the page, in one read: a page can have thousands of generated icons. An element that
-/// has no box of its own (display: contents) is read by itself.
+/// The text stylesheets add to the page, in one read: a page can have thousands of generated icons. The ones without a
+/// box of their own (display: contents) are in no layout and are read together after it.
 async fn generated_text(handle: &TabHandle, root: &Value) -> Option<String> {
-    let mut pseudos = Vec::new();
+    let mut any = false;
     super::super::pierce::walk(root, 0, &mut |node| {
-        if node.get("pseudoType").is_some() {
-            pseudos.push((node["backendNodeId"].as_i64(), node["nodeId"].as_i64()));
-        }
-        true
+        any |= node.get("pseudoType").is_some();
+        !any
     });
-    let mut out = String::new();
-    if pseudos.is_empty() {
-        return Some(out);
+    if !any {
+        return Some(String::new());
     }
     let snapshot = handle
         .cdp(
@@ -129,24 +126,40 @@ async fn generated_text(handle: &TabHandle, root: &Value) -> Option<String> {
             }
         }
     }
-    let mut alone = 0;
-    for (backend, node) in pseudos {
-        if let Some(content) = backend.and_then(|id| contents.get(&id)) {
-            out.push('\n');
-            out.push_str(&super::super::pierce::css_content_text(content));
-            continue;
+    let pseudos = super::super::pierce::pseudo_elements(root, &|id| contents.contains_key(&id))?;
+    let mut boxless = Vec::new();
+    let mut texts: Vec<Option<String>> = Vec::with_capacity(pseudos.len());
+    let mut waiting = Vec::new();
+    for pseudo in pseudos {
+        match pseudo {
+            Ok(id) => {
+                let content = contents.get(&id);
+                texts.push(content.map(|c| super::super::pierce::css_content_text(c)));
+            }
+            Err(alone) => {
+                waiting.push(texts.len());
+                texts.push(None);
+                boxless.push(alone);
+            }
         }
-        alone += 1;
-        if alone > super::super::pierce::MAX_PSEUDO
-            || !super::super::pierce::generated_content(handle, &[node?], &mut out).await
-        {
-            return None;
+    }
+    if !boxless.is_empty() {
+        let read = super::super::pierce::boxless_content(handle, &boxless).await?;
+        for (at, text) in waiting.into_iter().zip(read) {
+            texts[at] = text;
         }
+    }
+    // In document order: a secret can be split over neighbours.
+    let mut out = String::new();
+    for text in texts.into_iter().flatten() {
+        out.push('\n');
+        out.push_str(&text);
     }
     Some(out)
 }
 
-async fn live_secret(handle: &TabHandle) -> LiveSecret {
+/// A screened capture (Full) only asks for generated text: its masks look for the secret in everything else.
+async fn live_secret(handle: &TabHandle, screening: Screening) -> LiveSecret {
     use crate::secrets::redact::{live_secret_count, redact_live_values};
     if live_secret_count() == 0 {
         return LiveSecret::None;
@@ -163,6 +176,9 @@ async fn live_secret(handle: &TabHandle) -> LiveSecret {
     };
     if holds(&generated) {
         return LiveSecret::Generated;
+    }
+    if screening == Screening::Full {
+        return LiveSecret::None;
     }
     let Some((text, attributes)) = super::super::pierce::strings(&root, LIVE_SECRET_TEXT_LIMIT)
     else {

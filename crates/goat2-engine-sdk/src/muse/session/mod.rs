@@ -7,11 +7,14 @@
 mod agents;
 mod compact;
 mod detail;
+mod goal;
+mod goal_command;
 mod mode;
 mod notify;
 mod relay;
 mod requests;
 mod scrub;
+mod skills;
 mod start;
 mod state;
 mod stream;
@@ -23,11 +26,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use goat2_contracts::{EngineDriver, EngineItemLocator, EngineTurnRef, RunId, ThreadId, TurnItem};
+use goat2_contracts::{
+    EngineDriver, EngineItemLocator, EngineTurnRef, GoalControlAction, ProviderInstanceId, RunId,
+    ThreadId, TurnItem,
+};
 use goat2_engine_api::{
-    EngineError, EngineEvent, EngineInput, EngineSession, Instructions, ProgramStatus,
-    RequestAnswer, RunningProgram, SendGate, SteerResult, SubagentDetail, TurnSettings,
-    TurnStartResult,
+    EngineError, EngineEvent, EngineGoalControlResult, EngineInput, EngineSession, Instructions,
+    ProgramStatus, RequestAnswer, RunningProgram, SendGate, SteerResult, SubagentDetail,
+    TurnSettings, TurnStartResult,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{Notify, mpsc, watch};
@@ -38,12 +44,14 @@ use super::wire::{CommandOptions, MspClient, MspError, MspInbound};
 use crate::attachments::AttachmentResolver;
 use crate::jsonl::Inbound;
 use crate::process::{ChildProcess, group_rss_bytes_of};
+use crate::workspace_trust::WorkspaceTrust;
 use mode::ModeError;
 use relay::Relay;
 use scrub::Scrubber;
 use state::State;
 use stream::DeltaStage;
 
+pub(in crate::muse) use start::environment_secrets;
 pub(crate) use start::start_session;
 
 /// index.ts `command`: every session command is bounded at 30 s.
@@ -69,6 +77,10 @@ struct Config {
     /// Where `session/setModel` routes.
     provider_id: String,
     resumed: bool,
+    provider_instance_id: ProviderInstanceId,
+    /// The host's own generation of the catalog, handed back with every report.
+    provider_catalog_epoch: u64,
+    workspace_trust: Option<WorkspaceTrust>,
 }
 
 struct Inner {
@@ -375,6 +387,18 @@ impl EngineSession for MuseSession {
         .await;
         inner.lock().config_epoch += 1;
         changed
+    }
+
+    async fn stop_subagent(&self, target_id: &str) -> Result<(), EngineError> {
+        self.inner.stop_agent(target_id).await
+    }
+
+    async fn goal_control(
+        &self,
+        action: GoalControlAction,
+        _run_id: Option<RunId>,
+    ) -> Result<EngineGoalControlResult, EngineError> {
+        self.inner.goal_control(action, None).await
     }
 
     async fn read_item(&self, locator: &EngineItemLocator) -> Result<TurnItem, EngineError> {

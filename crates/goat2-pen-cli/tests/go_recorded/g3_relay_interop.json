@@ -1,0 +1,1 @@
+{"g3_admin_listener_sigterm_drain_and_meter_state_interop:restored meter state":["health: 200 \"{\\\"ok\\\":true,\\\"version\\\":\\\"pen-relay/1.0\\\"}\"","transfer close: Some(4430)","SIGTERM exit: Some(0)"]}

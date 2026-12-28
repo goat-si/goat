@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use goat2_contracts::{
     AppEventAttemptView, AppEventCatalogItem, AppEventProvider, AppEventSourceConfig,
-    AppEventTransport, ScheduledTaskWebhookFilter, ScheduledTaskWebhookFilterOp,
+    AppEventTransport, ScheduledTaskWebhookFilter,
 };
 use goat2_host_channels::app_event_sink::{
     AppEventAdmission, AppEventEnvelope, AppEventSink, AppEventSinkError,
@@ -20,11 +20,10 @@ use goat2_host_channels::email_trigger::{
     EmailRejectReason, EmailTriggerMessage, EmailTriggerRule,
 };
 
+use goat2_host_channels::provenance::{TriggerSource, frame_literal, trigger_note};
+
 use super::store::QueuedAppEvent;
-use super::{
-    ScheduleError, ScheduledTaskService, StoredSchedule, StoredWebhookFilter,
-    StoredWebhookFilterOp, TaskRecord,
-};
+use super::{ScheduleError, ScheduledTaskService, StoredSchedule, StoredWebhookFilter, TaskRecord};
 
 /// A queued batch closes at this many events.
 pub const MAX_COALESCED_EVENTS: usize = 20;
@@ -328,31 +327,11 @@ pub fn contract_from_stored(schedule: StoredSchedule) -> goat2_contracts::Schedu
 }
 
 pub fn filter_from_contract(f: ScheduledTaskWebhookFilter) -> StoredWebhookFilter {
-    StoredWebhookFilter {
-        path: f.path,
-        op: match f.op {
-            ScheduledTaskWebhookFilterOp::Equals => StoredWebhookFilterOp::Equals,
-            ScheduledTaskWebhookFilterOp::NotEquals => StoredWebhookFilterOp::NotEquals,
-            ScheduledTaskWebhookFilterOp::StartsWith => StoredWebhookFilterOp::StartsWith,
-            ScheduledTaskWebhookFilterOp::In => StoredWebhookFilterOp::In,
-            ScheduledTaskWebhookFilterOp::Exists => StoredWebhookFilterOp::Exists,
-        },
-        value: f.value,
-    }
+    f.into()
 }
 
 pub fn filter_to_contract(f: StoredWebhookFilter) -> ScheduledTaskWebhookFilter {
-    ScheduledTaskWebhookFilter {
-        path: f.path,
-        op: match f.op {
-            StoredWebhookFilterOp::Equals => ScheduledTaskWebhookFilterOp::Equals,
-            StoredWebhookFilterOp::NotEquals => ScheduledTaskWebhookFilterOp::NotEquals,
-            StoredWebhookFilterOp::StartsWith => ScheduledTaskWebhookFilterOp::StartsWith,
-            StoredWebhookFilterOp::In => ScheduledTaskWebhookFilterOp::In,
-            StoredWebhookFilterOp::Exists => ScheduledTaskWebhookFilterOp::Exists,
-        },
-        value: f.value,
-    }
+    f.into()
 }
 
 /// What admission does with one event for one routine.
@@ -622,21 +601,26 @@ pub fn frame_app_events(prompt: &str, events: &[QueuedAppEvent], nonce: &str) ->
         events.len()
     );
     for (i, e) in events.iter().enumerate() {
+        let clean = |id: &Option<String>| id.as_deref().map(neutralize);
+        let (account, channel, sender) = (
+            clean(&e.account_id),
+            clean(&e.channel_id),
+            clean(&e.sender_id),
+        );
+        let note = trigger_note(&TriggerSource::AppEvent {
+            provider: e.provider,
+            connection_id: &neutralize(&e.connection_id),
+            account_id: account.as_deref(),
+            channel_id: channel.as_deref(),
+            sender_id: sender.as_deref(),
+        });
         out.push_str(&format!(
-            "--- event {} of {} | type={} | at={}{}{}\n{}\n",
+            "--- event {} of {} | type={} | at={}\n{note}\n{}\n",
             i + 1,
             events.len(),
-            neutralize(&e.event_type),
+            frame_literal(&neutralize(&e.event_type)),
             super::time::format_rfc3339_ms(e.received_at_ms),
-            e.sender_id
-                .as_deref()
-                .map(|s| format!(" | sender={}", neutralize(s)))
-                .unwrap_or_default(),
-            e.channel_id
-                .as_deref()
-                .map(|c| format!(" | channel={}", neutralize(c)))
-                .unwrap_or_default(),
-            neutralize(&e.text)
+            crate::untrusted::neutralize_channel_text(&neutralize(&e.text))
         ));
     }
     out.push_str(&format!("[/UNTRUSTED_APP_EVENT nonce={nonce}]"));

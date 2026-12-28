@@ -14,6 +14,7 @@
 //! - `GOAT_ACP_ANTIGRAVITY_AUTH_ERROR=no-browser` (GOAT 2): `authenticate` fails as the 1.5 CLI
 //!   does without a display.
 //! - `GOAT_ACP_ANTIGRAVITY_SESSION_AUTH=always` (GOAT 2): `session/new` keeps answering -32000.
+//! - `GOAT_ACP_COMMANDS_DELAY_MS` (GOAT 2): list the command `late` that long after `session/new`.
 //! - `GOAT_ACP_ANTIGRAVITY_HARNESS_FAILURE=pending`: print the harness failure on stderr during
 //!   the prompt and never answer it.
 //! - `GOAT_ACP_ANTIGRAVITY_INTERACTION=1` (GOAT 2): ask an `interaction_` permission question,
@@ -438,6 +439,20 @@ pub fn handle_request(agent: &Arc<Agent>, id: &Value, method: &str, params: &Val
                             "availableCommands": [{"name": "review", "description": "Review the diff"}]
                         }),
                     );
+                }
+                if let Some(delay) = env("GOAT_ACP_COMMANDS_DELAY_MS").and_then(|v| v.parse().ok())
+                {
+                    let (agent, session_id) = (std::sync::Arc::clone(agent), session_id.clone());
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(delay));
+                        agent.update(
+                            &session_id,
+                            json!({
+                                "sessionUpdate": "available_commands_update",
+                                "availableCommands": [{"name": "late", "description": "Listed late"}]
+                            }),
+                        );
+                    });
                 }
             }
             "session/resume" | "session/load" => {

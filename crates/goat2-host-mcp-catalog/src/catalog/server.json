@@ -1,0 +1,317 @@
+[
+  {
+    "path": "server.start",
+    "hostRoutable": false,
+    "name": "goat_server_start",
+    "summary": "Start a long-running local server for this project",
+    "description": "Start a development server or another long-running local server. It belongs to the project and goes on after this turn, this thread and a restart of GOAT. The same command in the same folder answers with the server that already runs. Waits up to 10 seconds until it listens.",
+    "effect": "write",
+    "requires": "thread",
+    "capability": "terminal.operate",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "server.list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192,
+          "description": "Shell command. It gets PORT and HOST=127.0.0.1 and has to use them."
+        },
+        "cwd": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Folder in this thread's workspace (default: the workspace)."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Short name for the list."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Idempotency key, so that a retry does not act twice."
+        }
+      },
+      "required": [
+        "command",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Start a development server",
+        "args": {
+          "command": "npm run dev -- --port $PORT",
+          "cwd": "apps/web",
+          "name": "web",
+          "clientRequestId": "start-web-1"
+        }
+      }
+    ],
+    "guide": "Use server.start for servers that should stay up and process.run for commands that end. GOAT chooses the port and sets PORT, HOST, HOSTNAME, BIND_HOST and GOAT_SERVER_PORT. Servers listen on 127.0.0.1 only: a command that asks for another address is refused with loopback_only_policy, and a server that opens one is ended (exitReason loopback_violation). A server that is not used for 30 minutes stops; server.open, server.logs, server.start and server.restart count as use. Only a person can keep one running longer. The limits are 3 servers per project and 8 per machine unless a person changes them. Status crashed comes with exitCode or exitReason; read server.logs. Refused in Plan mode; requires approval in ApprovalRequired mode.",
+    "annotations": {
+      "title": "Start a project server",
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "path": "server.list",
+    "hostRoutable": false,
+    "name": "goat_server_list",
+    "summary": "List the local servers of this project",
+    "description": "List the servers of this project with address, status and why one ended. A crashed server stays listed until it is restarted or a person removes it.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "List the servers",
+        "args": {}
+      }
+    ],
+    "guide": "Reconcile server.start here. Listing does not count as use.",
+    "annotations": {
+      "title": "List project servers",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "server.open",
+    "hostRoutable": false,
+    "name": "goat_server_open",
+    "summary": "Get the address of a running project server",
+    "description": "Answer the URL of a running server of this project and count it as used.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "serverId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "From server.start or server.list."
+        }
+      },
+      "required": [
+        "serverId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Get the address",
+        "args": {
+          "serverId": "srv_01ARYZ6S41TSV4RRFFQ69G5FAV"
+        }
+      }
+    ],
+    "guide": "The URL works on this machine only. not_running means that it has ended: server.logs says why, server.restart starts it at the same address.",
+    "annotations": {
+      "title": "Open a project server",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "server.logs",
+    "hostRoutable": false,
+    "name": "goat_server_logs",
+    "summary": "Read the end of a project server's output",
+    "description": "Read the redacted end of the output of a server of this project, also after it has ended.",
+    "effect": "read",
+    "requires": "thread",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "serverId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "From server.start or server.list."
+        },
+        "tailBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65536,
+          "description": "Bytes from the end (default 16384)."
+        }
+      },
+      "required": [
+        "serverId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Read the output",
+        "args": {
+          "serverId": "srv_01ARYZ6S41TSV4RRFFQ69G5FAV",
+          "tailBytes": 4096
+        }
+      }
+    ],
+    "guide": "Secrets are redacted. Counts as use of a running server.",
+    "annotations": {
+      "title": "Read a project server's output",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "server.restart",
+    "hostRoutable": false,
+    "name": "goat_server_restart",
+    "summary": "Restart a project server at the same address",
+    "description": "End a server of this project if it runs and start it again with the same command and port.",
+    "effect": "write",
+    "requires": "thread",
+    "capability": "terminal.operate",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "server.list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "serverId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "From server.start or server.list."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Idempotency key, so that a retry does not act twice."
+        }
+      },
+      "required": [
+        "serverId",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Restart a server",
+        "args": {
+          "serverId": "srv_01ARYZ6S41TSV4RRFFQ69G5FAV",
+          "clientRequestId": "restart-web-1"
+        }
+      }
+    ],
+    "guide": "port_occupied_by_foreign_process means that another program took the port. GOAT never ends such a program; tell the person. Requires approval in ApprovalRequired mode.",
+    "annotations": {
+      "title": "Restart a project server",
+      "idempotentHint": false,
+      "openWorldHint": true
+    }
+  },
+  {
+    "path": "server.stop",
+    "hostRoutable": false,
+    "name": "goat_server_stop",
+    "summary": "Stop a project server",
+    "description": "End a server of this project with all its processes. It stays listed and keeps its address.",
+    "effect": "destructive",
+    "requires": "thread",
+    "capability": "terminal.operate",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "server.list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "serverId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "From server.start or server.list."
+        },
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Idempotency key, so that a retry does not act twice."
+        }
+      },
+      "required": [
+        "serverId",
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Stop a server",
+        "args": {
+          "serverId": "srv_01ARYZ6S41TSV4RRFFQ69G5FAV",
+          "clientRequestId": "stop-web-1"
+        }
+      }
+    ],
+    "guide": "Requires approval in ApprovalRequired mode.",
+    "annotations": {
+      "title": "Stop a project server",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "path": "server.stop_all",
+    "hostRoutable": false,
+    "name": "goat_server_stop_all",
+    "summary": "Stop the servers of this project",
+    "description": "End all servers of this project except those a person keeps running. skippedKeepRunningIds names these.",
+    "effect": "destructive",
+    "requires": "thread",
+    "capability": "terminal.operate",
+    "idempotency": "key",
+    "keyRequired": true,
+    "reconcile": "server.list",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "clientRequestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Idempotency key, so that a retry does not act twice."
+        }
+      },
+      "required": [
+        "clientRequestId"
+      ],
+      "additionalProperties": false
+    },
+    "examples": [
+      {
+        "title": "Stop all servers",
+        "args": {
+          "clientRequestId": "stop-all-1"
+        }
+      }
+    ],
+    "guide": "Servers of other projects are not touched. Requires approval in ApprovalRequired mode.",
+    "annotations": {
+      "title": "Stop the servers of this project",
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  }
+]

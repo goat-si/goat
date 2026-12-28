@@ -1,15 +1,11 @@
-import { filePreviewDelimiter } from "@goat2/shared/delimitedPreview";
+import { filePreviewDelimiter } from "@goat2/client/delimited-preview";
 import type { AssetResource, EnvironmentId, ScopedThreadRef } from "@goat2/contracts";
 import { formatAttachmentSize } from "~/lib/attachmentUpload.ts";
 import { readFilePreviewResponse } from "@goat2/client/workspace-file-read";
 import { settlePromise } from "~/lib/atomCommands.ts";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
-import {
-  filePreviewKind,
-  officePreviewKind,
-  FILE_TEXT_PREVIEW_MAX_BYTES,
-} from "@goat2/shared/filePreview";
+import { filePreviewKind, officePreviewKind, FILE_TEXT_PREVIEW_MAX_BYTES } from "@goat2/client/file-preview";
 import {
   ChevronRightIcon,
   DownloadIcon,
@@ -27,7 +23,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
 import ChatMarkdown from "~/components/ChatMarkdown";
-import { maskMarkdownFrontmatter } from "@goat2/shared/markdownFrontmatter";
+import { maskMarkdownFrontmatter } from "@goat2/client/markdown-frontmatter";
 import { MediaImagePreview } from "~/components/media/MediaImagePreview";
 import { MediaVideoPlayer } from "~/components/media/MediaVideoPlayer";
 import { ScrollArea } from "~/components/ui/scroll-area";
@@ -50,6 +46,7 @@ import {
   FileSurfaceNotice,
 } from "./fileSurfaceChrome";
 import { renderedToggleLabel } from "./filePreviewMode";
+import { saveFile } from "~/timeline/saveFile";
 
 const LargeTextViewer = lazy(() => import("./LargeTextViewer"));
 
@@ -249,14 +246,7 @@ export function AttachmentFilePreview(props: {
         if (!response.ok) throw new Error(webT("files.preview.fileLoadFailed"));
         file = await response.blob();
       }
-      // Blob downloads keep desktop's custom app scheme from navigating to an external browser.
-      const downloadUrl = URL.createObjectURL(file);
-      // Scheduled before the click so the URL is revoked even if the click throws.
-      setTimeout(() => URL.revokeObjectURL(downloadUrl), 30_000);
-      const anchor = document.createElement("a");
-      anchor.href = downloadUrl;
-      anchor.download = props.name;
-      anchor.click();
+      saveFile(file, props.name);
     }).then((result) => {
       if (!AsyncResult.isSuccess(result)) {
         const cause = Cause.squash(result.cause);
@@ -347,6 +337,7 @@ export function AttachmentFilePreview(props: {
         kind={officeKind}
         sizeBytes={props.sizeBytes}
         threadRef={props.threadRef}
+        onSave={save}
       />
     </Suspense>
   ) : kind === "pdf" || kind === "html" ? (

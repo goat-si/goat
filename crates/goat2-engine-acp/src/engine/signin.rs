@@ -174,6 +174,23 @@ impl EngineSession for SigninPending {
         }
     }
 
+    async fn interject_withdraw(
+        &self,
+        interject_id: &str,
+    ) -> Result<goat2_engine_api::InterjectWithdrawal, EngineError> {
+        match self.live() {
+            Some(live) => live.interject_withdraw(interject_id).await,
+            None => Err(EngineError::Unavailable("the agent has not started".into())),
+        }
+    }
+
+    async fn stop_subagent(&self, target_id: &str) -> Result<(), EngineError> {
+        match self.live() {
+            Some(live) => live.stop_subagent(target_id).await,
+            None => Err(EngineError::Unavailable("the agent has not started".into())),
+        }
+    }
+
     async fn start_continuation(
         &self,
         key: &str,

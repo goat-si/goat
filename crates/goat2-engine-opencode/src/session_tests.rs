@@ -55,6 +55,20 @@ impl Backend for FakeBackend {
             None => Ok(None),
         }
     }
+    async fn stop_subagent(&self, item_id: &str) -> Result<(), EngineError> {
+        self.0.calls.lock().unwrap().push(format!("stop {item_id}"));
+        Ok(())
+    }
+    async fn goal_control(
+        &self,
+        _action: goat2_contracts::GoalControlAction,
+    ) -> Result<goat2_engine_api::EngineGoalControlResult, EngineError> {
+        Ok(goat2_engine_api::EngineGoalControlResult {
+            goal: Some(secret_goal()),
+            cleared: false,
+            resumed_turn_id: None,
+        })
+    }
     async fn start_turn(&self, inputs: Vec<Input>, _settings: Settings) -> TurnStartResult {
         self.0.calls.lock().unwrap().push("start_turn".into());
         self.0.inputs.lock().unwrap().extend(inputs);
@@ -114,6 +128,14 @@ impl Backend for FakeBackend {
             std::future::pending::<()>().await;
         }
     }
+}
+
+fn secret_goal() -> goat2_contracts::ProviderGoal {
+    serde_json::from_value(serde_json::json!({
+        "objective": "log in with hunter2-password", "status": "paused",
+        "lastCheck": "hunter2-password was refused",
+    }))
+    .unwrap()
 }
 
 struct Gate {
@@ -507,4 +529,17 @@ fn the_static_capabilities_promise_started_tools_but_no_streamed_output() {
     let capabilities = goat2_engine_sdk::capabilities::opencode();
     assert!(capabilities.tools.emits_tool_started);
     assert!(!capabilities.streaming.streams_tool_output);
+}
+
+#[tokio::test]
+async fn a_subagent_stop_and_a_goal_change_reach_the_backend_and_the_goal_is_scrubbed() {
+    let (session, script, mut rx) = session(None, false);
+    session.stop_subagent("child-item").await.unwrap();
+    assert_eq!(*script.calls.lock().unwrap(), ["stop child-item"]);
+    let action = goat2_contracts::GoalControlAction::Pause;
+    let done = session.goal_control(action, None).await.unwrap();
+    session.sink.goal_updated(Some(secret_goal()));
+    let printed = format!("{done:?} {:?}", drain(&mut rx));
+    assert_eq!(printed.matches("log in with").count(), 2, "{printed}");
+    assert!(!printed.contains("hunter2"), "{printed}");
 }

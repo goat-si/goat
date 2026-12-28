@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="skill_zones_available">Disponíveis nesta conversa</string>
+    <string name="skill_zones_other">Outros harnesses</string>
+    <string name="skill_zones_recent">Recentes</string>
+    <string name="skill_zones_windows">Janelas</string>
+    <string name="skill_zones_open_tabs">Abas abertas</string>
+    <string name="skill_zones_tabs">Abas</string>
+    <string name="skill_zones_tabs_hint">Fazer referência a uma aba aberta do navegador</string>
+    <string name="skill_zones_built_in">Integrada</string>
+    <string name="skill_zones_project">Projeto</string>
+    <string name="skill_zones_global">Global</string>
+    <string name="skill_zones_also_in">também em mais %1$d</string>
+</resources>

@@ -364,6 +364,15 @@ class BridgeRpcDispatcherTest {
     }
 
     @Test
+    fun aPauseWhileTheLockIsCheckedKeepsTheFiles() = runTest {
+        val rig = Rig()
+        val file = rig.inbox.add("a.txt", "hi".byteInputStream())
+        rig.device.onLockAsked = { rig.control.pause(Origin.PERSON) }
+        assertEquals("paused", rig.call("file_remove", "id" to file.id).code)
+        assertEquals("nothing was removed", 1, rig.inbox.list().size)
+    }
+
+    @Test
     fun aPictureIsDroppedWhenAProtectedAppAppearsOrThePersonPauses() = runTest {
         val switching = Rig()
         switching.device.onCapture = { switching.device.windows = listOf(window(BANK)) }
@@ -578,5 +587,36 @@ class BridgeRpcDispatcherTest {
         assertTrue(rig.call("swipe", "x1" to 0, "y1" to 0, "x2" to SCREEN.width - 1, "y2" to SCREEN.height - 1, "durationMs" to 300).getBoolean("ok"))
         assertEquals("invalid_params", rig.call("swipe", "x1" to 0, "y1" to 0, "x2" to SCREEN.width, "y2" to 0, "durationMs" to 300).code)
     }
-}
 
+    @Test
+    fun aHoldReachesTheGestureExactlyAndHasALimit() = runTest {
+        val rig = Rig()
+        val drag = arrayOf<Pair<String, Any>>("x1" to 5, "y1" to 900, "x2" to 5, "y2" to 500, "durationMs" to 300)
+        assertTrue(rig.call("swipe", *drag, "holdMs" to 650).getBoolean("ok"))
+        assertEquals("hold 650 swipe", rig.device.log.last())
+        for (bad in listOf(-1, BridgeRpcDispatcher.MAX_HOLD_MS + 1)) {
+            assertEquals("invalid_params", rig.call("swipe", *drag, "holdMs" to bad).code)
+        }
+        rig.device.onTouch = { rig.control.pause(Origin.PERSON) }
+        val ended = rig.call("swipe", *drag, "holdMs" to 650)
+        assertEquals("gesture_failed", ended.code)
+        assertFalse("a part of it may have landed", ended.getJSONObject("error").getBoolean("retryable"))
+    }
+
+    @Test
+    fun aMissingServiceSaysWhyItIsAway() = runTest {
+        val rig = Rig()
+        rig.hasDevice = false
+        rig.hasListener = false
+        fun JSONObject.why() = getJSONObject("error").optString("disconnectReason")
+        assertEquals("service_unbound", rig.call("observe").why())
+        assertEquals("notification_listener_unbound", rig.call("notifications_list").why())
+        rig.notificationsAllowed = false
+        assertEquals("notification_access_off", rig.call("notifications_list").why())
+        rig.hasDevice = true
+        rig.device.windows = listOf(window(null))
+        val changing = rig.call("observe")
+        assertEquals("accessibility_unavailable", changing.code)
+        assertFalse("the service is there", changing.getJSONObject("error").has("disconnectReason"))
+    }
+}

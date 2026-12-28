@@ -244,7 +244,7 @@ class Beta24ThreadListInboxTest {
         ThreadListSettingsStore.attach(context)
         val model = ThreadsViewModel(coreClient = client, scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
         model.screenShown()
-        fun shelves() = model.uiState.value.listItems.filterIsInstance<ThreadListV2Entry.ShelfHeader>().map { it.kind to it.count }
+        fun shelves() = model.uiState.value.listItems.filterIsInstance<ThreadListV2Entry.ShelfHeader>().filter { it.kind != ThreadListV2ShelfKind.SETTLED }.map { it.kind to it.count }
         assertEquals(listOf(ThreadListV2ShelfKind.WORKING to 1), shelves())
         assertFalse("Delegated here" in model.rows())
         flip(SettingsControlIds.THREAD_WORKING_SECTION, false)
@@ -488,7 +488,7 @@ class Beta24ThreadListInboxTest {
         }
         val model = ThreadsViewModel(coreClient = client, scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler)))
         model.screenShown()
-        assertTrue("${model.rows()}", "Release" in model.rows())
+        assertEquals("idle threads stand on the closed shelf", emptyList<String>(), model.rows())
         model.updateSearchQuery("socket")
         assertEquals(listOf("Release"), model.rows())
     }

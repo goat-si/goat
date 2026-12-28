@@ -1,19 +1,19 @@
 //! Turn-time skill loading for [GlobalSkills]: the bounded `<goat_skill>` blocks and the
 //! skill prefix a turn's text gets (split out of `skills/mod.rs`, no behavior change).
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
-use goat2_contracts::{
-    GOAT_SKILL_NAME_PREFIX, GOAT_SKILL_SCOPE, SkillSource, is_valid_skill_folder_name,
-};
+use goat2_contracts::{GOAT_SKILL_NAME_PREFIX, GOAT_SKILL_SCOPE, SkillSource};
+use goat2_engine_api::SkillScope;
 
 use super::budget::{BUILTIN_SKILL_TURN_BUDGET_CHARS, MAX_BUILTIN_SKILLS_PER_TURN};
 use super::disk::{
     find_plugin_skill_in_roots, find_skill_in_ordered_roots, is_disk_skill_disabled,
-    read_skill_file_nofollow, sanitize_skill_body,
+    read_skill_file_nofollow, sanitize_skill_body, skill_file,
 };
 use super::prompt_paths::read_in_full_paths_notice;
+use super::safe_fs::is_external_skill_name;
 use super::{
     DiscoveredSkillRoot, GlobalSkills, MAX_FILE, MAX_SKILL, MAX_SKILLS_PER_TURN, MAX_TOTAL,
     TurnSkillContext, builtin, directory_name, escape_xml_attr, joined_utf16_len,
@@ -92,7 +92,7 @@ impl GlobalSkills {
     ///    `$codexclaw:loop`) searched across matching plugin roots in active-harness order.
     /// 3. Plain `$<token>` skills (e.g. `$cxc-loop`, `$aside-jun`, `$loop`) searched in ordered
     ///    roots (`workspace > goat > active harness (+ plugins) > agents > other harnesses`),
-    ///    matching direct folder name first and then frontmatter `name:` within each root.
+    ///    matching the name each skill is listed by first, and folder names after that.
     /// 4. Named built-in skills (`goat-discipline`, `goat-docs`) at lowest precedence.
     ///
     /// Enforces [MAX_SKILLS_PER_TURN], [MAX_FILE], [MAX_SKILL], and [MAX_TOTAL] across all
@@ -141,15 +141,10 @@ impl GlobalSkills {
                     } else {
                         SkillSource::Agents
                     };
-                    DiscoveredSkillRoot {
-                        path: root.clone(),
-                        source,
-                        plugin_name: None,
-                        confinement_root: is_ws
-                            .then_some(ctx.workspace_boundary)
-                            .flatten()
-                            .map(Path::to_path_buf),
-                    }
+                    let mut root = DiscoveredSkillRoot::new(root.clone(), source);
+                    let boundary = ctx.workspace_boundary.filter(|_| is_ws);
+                    root.confinement_root = boundary.map(Path::to_path_buf);
+                    root
                 })
                 .collect()
         } else {
@@ -170,6 +165,7 @@ impl GlobalSkills {
                 name: String,
                 dir: PathBuf,
                 confinement_boundary: Option<PathBuf>,
+                source: SkillSource,
             },
         }
 
@@ -177,12 +173,21 @@ impl GlobalSkills {
         let in_scope = |names: &[&str]| ctx.skill_scope.is_none_or(|s| s.allows_any(names));
         let goat_ok =
             |folder: &str| in_scope(&[folder, &format!("{GOAT_SKILL_NAME_PREFIX}{folder}")]);
+        // Names of external skills differ by case only on some systems, so no spelling gets around it.
+        let external_ok = |name: &str| {
+            let has = |names: &BTreeSet<String>| names.iter().any(|n| n.eq_ignore_ascii_case(name));
+            match ctx.skill_scope {
+                None | Some(SkillScope::All) => true,
+                Some(SkillScope::Only(names)) => has(names),
+                Some(SkillScope::Except(names)) => !has(names),
+            }
+        };
         // A disk hit that is a GOAT skill (by its slug, or a link to one) is checked as that skill.
         let disk_ok = |slug: Option<&str>, folder: &str, dir: &Path| {
-            let linked = goat2_engine_api::goat_skill_folder(&self.root, &dir.join("SKILL.md"));
+            let linked = goat2_engine_api::goat_skill_folder(&self.root, &skill_file(dir));
             match linked.or_else(|| Some(slug?.strip_prefix(GOAT_SKILL_NAME_PREFIX)?.to_owned())) {
                 Some(goat) => goat_ok(&goat),
-                None => in_scope(&[slug.unwrap_or(folder)]),
+                None => external_ok(slug.unwrap_or(folder)),
             }
         };
         let mut seen: HashSet<String> = HashSet::new();
@@ -231,6 +236,7 @@ impl GlobalSkills {
                         name: raw.clone(),
                         dir: self.root.join(folder),
                         confinement_boundary: None,
+                        source: SkillSource::Goat,
                     });
                 }
                 continue;
@@ -240,7 +246,7 @@ impl GlobalSkills {
             if let Some((prefix, token)) = raw.split_once(':') {
                 if prefix != GOAT_SKILL_SCOPE
                     && plugins::is_valid_plugin_component(prefix)
-                    && is_valid_skill_folder_name(token)
+                    && is_external_skill_name(token)
                     && let Some(found) = find_plugin_skill_in_roots(prefix, token, ordered_roots)
                 {
                     let is_disabled =
@@ -257,6 +263,7 @@ impl GlobalSkills {
                             name: raw.clone(),
                             dir: found.dir,
                             confinement_boundary: found.confinement_boundary,
+                            source: found.source,
                         });
                     }
                 }
@@ -266,7 +273,7 @@ impl GlobalSkills {
             // 3. Plain user/workspace/plugin skill ($<token>, e.g. $cxc-loop, $aside-jun),
             //    searched in exact ordered roots (workspace > goat > active harness (+ plugins)
             //    > agents > other harnesses (+ plugins)).
-            if is_valid_skill_folder_name(raw)
+            if is_external_skill_name(raw)
                 && let Some(found) = find_skill_in_ordered_roots(raw, ordered_roots, &self.root)
             {
                 let is_disabled = is_disk_skill_disabled(
@@ -282,6 +289,7 @@ impl GlobalSkills {
                         name: raw.clone(),
                         dir: found.dir,
                         confinement_boundary: found.confinement_boundary,
+                        source: found.source,
                     });
                 }
                 continue;
@@ -321,7 +329,7 @@ impl GlobalSkills {
         struct Prepared {
             name: String,
             dir: Option<PathBuf>,
-            builtin: bool,
+            source: SkillSource,
             block: Option<BoundedSkillBlock>,
         }
         let prepared: Vec<Prepared> = resolved
@@ -333,7 +341,7 @@ impl GlobalSkills {
                     Prepared {
                         name,
                         dir: None,
-                        builtin: true,
+                        source: SkillSource::Builtin,
                         block: Some(block),
                     }
                 }
@@ -341,6 +349,7 @@ impl GlobalSkills {
                     name,
                     dir,
                     confinement_boundary,
+                    source,
                 } => {
                     let block =
                         read_skill_file_nofollow(&dir, confinement_boundary.as_deref(), MAX_FILE)
@@ -355,8 +364,8 @@ impl GlobalSkills {
                             });
                     Prepared {
                         name,
+                        source,
                         dir: Some(dir),
-                        builtin: false,
                         block,
                     }
                 }
@@ -373,29 +382,33 @@ impl GlobalSkills {
             let mut unread: Vec<(String, Option<PathBuf>)> = Vec::new();
             let mut builtin_used = 0usize;
             let mut custom_used = 0usize;
-            for item in &prepared {
-                let Some(bounded) = item.block.as_ref() else {
+            let selected = super::budget::select_skills(
+                &prepared,
+                |item| item.source,
+                |item| {
+                    let Some(bounded) = &item.block else {
+                        return false;
+                    };
+                    // Each block costs its length plus the separator before the next block or notice.
+                    let cost = bounded.units + 2;
+                    if (item.source == SkillSource::Builtin && builtin_used + cost > builtin_cap)
+                        || builtin_used + custom_used + cost + notice_units > MAX_TOTAL
+                    {
+                        return false;
+                    }
+                    if item.source == SkillSource::Builtin {
+                        builtin_used += cost;
+                    } else {
+                        custom_used += cost;
+                    }
+                    true
+                },
+            );
+            for (item, keep) in prepared.iter().zip(selected) {
+                let Some(bounded) = item.block.as_ref().filter(|_| keep) else {
                     unread.push((item.name.clone(), item.dir.clone()));
                     continue;
                 };
-                // A block that does not fit is left out whole and named in the notice, as before
-                // the built-in pool existed; it is never cut to fill the remaining space.
-                // Each placed block costs its length plus the "\n\n" separator, matching
-                // `joined_utf16_len` when the notice follows.
-                let cost = bounded.units + 2;
-                let over_builtin_pool = item.builtin && builtin_used + cost > builtin_cap;
-                if over_builtin_pool
-                    || joined_utf16_len(&blocks, Some(&bounded.block), Some(&worst_notice))
-                        > MAX_TOTAL
-                {
-                    unread.push((item.name.clone(), item.dir.clone()));
-                    continue;
-                }
-                if item.builtin {
-                    builtin_used += cost;
-                } else {
-                    custom_used += cost;
-                }
                 blocks.push(bounded.block.clone());
                 if bounded.truncated {
                     unread.push((item.name.clone(), item.dir.clone()));

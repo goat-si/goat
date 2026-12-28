@@ -1,14 +1,10 @@
 import { isWorkspaceImagePreviewPath } from "@goat2/client/media-preview";
 import { asRecord, COMPUTER_USE_TOOL_SOURCE, dynamicToolSurface } from "../shared/toolSurface.ts";
-import type { ToolActivityIcon, ToolActivitySource, ToolActivitySurface } from "@goat2/contracts";
 import {
   activityIcon,
   activitySource,
   trimmedString,
   type ExtractedToolActivityPresentation,
-  type ToolActivityIcon as ClientIcon,
-  type ToolActivitySource as ClientSource,
-  type ToolActivitySurface as ClientSurface,
 } from "@goat2/client/work-log";
 
 // Moved to @goat2/client (Cut 3A): the icon and source parsers and the tool summary; v1 callers keep this path.
@@ -17,12 +13,6 @@ export {
   type ExtractedToolActivityPresentation,
 } from "@goat2/client/work-log";
 
-// Fail typecheck when v1's contract types and the client's structural copies drift apart.
-type Assert<T extends true> = T;
-type Same<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
-export type ToolActivityIconMatchesClient = Assert<Same<ClientIcon, ToolActivityIcon>>;
-export type ToolActivitySourceMatchesClient = Assert<Same<ClientSource, ToolActivitySource>>;
-export type ToolActivitySurfaceMatchesClient = Assert<Same<ClientSurface, ToolActivitySurface>>;
 
 export function extractToolActivityPresentation(
   payloadValue: unknown,

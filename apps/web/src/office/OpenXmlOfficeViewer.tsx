@@ -7,17 +7,21 @@ import {
   FileSurfaceNotice,
 } from "~/components/files/fileSurfaceChrome";
 import { Button } from "~/components/ui/button";
+import { OfficePackGate } from "~/office-pack/OfficePackGate";
+import { officePackSession } from "~/office-pack/officePackSession";
 import { useWebT } from "~/timeline/webI18n";
 import { FilePasswordPrompt } from "./FilePasswordPrompt";
-import type { OfficeFileSource, OpenXmlKind } from "./officePreviewProtocol";
+import { isHangulKind, type DocumentKind, type OfficeFileSource } from "./officePreviewProtocol";
 import { createOpenXmlSession } from "./officeViewerSession";
+import { isPreviewError } from "./previewFailure";
 
 const WordDocument = lazy(() => import("./WordDocument"));
 const Spreadsheet = lazy(() => import("./Spreadsheet"));
+const HangulDocument = lazy(() => import("./HangulDocument"));
 const Presentation = lazy(() => import("./Presentation"));
 
 export default function OpenXmlOfficeViewer(
-  props: OfficeFileSource & { readonly kind: OpenXmlKind },
+  props: OfficeFileSource & { readonly kind: DocumentKind },
 ) {
   const t = useWebT();
   const [session] = useState(() =>
@@ -74,6 +78,11 @@ export default function OpenXmlOfficeViewer(
   }
 
   const prepared = snapshot.prepared;
+  const pack = officePackSession(isHangulKind(props.kind) ? "hangul" : "office");
+  const failRender = (cause: unknown) => {
+    if (isPreviewError(cause) && cause.code === "office-pack-damaged") pack.reportDamaged();
+    else session.failRender(cause);
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -88,30 +97,46 @@ export default function OpenXmlOfficeViewer(
       {prepared.truncated ? (
         <FileSurfaceNotice>{t("office.notice.truncated")}</FileSurfaceNotice>
       ) : null}
-      <Suspense fallback={<FileSurfaceLoading />}>
-        {prepared.view ? (
-          <Spreadsheet
-            bytes={prepared.bytes}
-            view={prepared.view}
-            threadRef={props.threadRef}
-            onDetails={session.setDetails}
-            onError={session.failRender}
-          />
-        ) : props.kind === "docx" ? (
-          <WordDocument
-            bytes={prepared.bytes}
-            threadRef={props.threadRef}
-            onDetails={session.setDetails}
-            onError={session.failRender}
-          />
-        ) : (
-          <Presentation
-            bytes={prepared.bytes}
-            onDetails={session.setDetails}
-            onError={session.failRender}
-          />
+      <OfficePackGate session={pack}>
+        {(files) => (
+          <Suspense fallback={<FileSurfaceLoading />}>
+            {prepared.view ? (
+              <Spreadsheet
+                bytes={prepared.bytes}
+                pack={files}
+                view={prepared.view}
+                threadRef={props.threadRef}
+                onDetails={session.setDetails}
+                onError={failRender}
+              />
+            ) : isHangulKind(props.kind) ? (
+              <HangulDocument
+                bytes={prepared.bytes}
+                pack={files}
+                threadRef={props.threadRef}
+                onSave={props.onSave}
+                onDetails={session.setDetails}
+                onError={failRender}
+              />
+            ) : props.kind === "docx" ? (
+              <WordDocument
+                bytes={prepared.bytes}
+                pack={files}
+                threadRef={props.threadRef}
+                onDetails={session.setDetails}
+                onError={failRender}
+              />
+            ) : (
+              <Presentation
+                bytes={prepared.bytes}
+                pack={files}
+                onDetails={session.setDetails}
+                onError={failRender}
+              />
+            )}
+          </Suspense>
         )}
-      </Suspense>
+      </OfficePackGate>
     </div>
   );
 }

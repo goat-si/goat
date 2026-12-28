@@ -173,6 +173,7 @@ fn clean_log(lines: &[Value], room: usize) -> (Vec<String>, bool) {
 impl Goat2PhoneEngine {
     /// Attaches the host's tools. Without them every call here is refused.
     pub fn set_device_tools(&self, tools: Arc<dyn PhoneDeviceTools>) {
+        self.adapter.set_device_tools(Arc::clone(&tools));
         *self.tools.write().unwrap_or_else(|p| p.into_inner()) = Some(tools);
     }
 

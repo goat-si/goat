@@ -94,6 +94,8 @@ async function probeParentDocuments(sendFor: FrameSendLookup, topFrameId: string
   let at = point;
   for (const [index, hop] of hops.entries()) {
     const state = await probeClickTargetInIsolatedWorld(hop.send, { backendNodeId: hop.ownerNodeId, frameId: hop.parentFrameId }, at);
+    // Scrolling the target clears a bar of its own document only: one of a parent document covers it like any layer.
+    if (state === "occluded_by_sticky") return "occluded";
     if (state === "occluded" || state === "not_in_viewport") return state;
     if (state !== "visible") return "unknown";
     if (index === hops.length - 1) break;

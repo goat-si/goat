@@ -160,6 +160,16 @@ mod tests {
         assert!(
             text.contains("opened") && text.contains("issue") && text.contains("webhook-data-")
         );
+        // The run's prompt ends with the shared provenance note of this delivery.
+        let note = text.lines().last().unwrap();
+        for marker in [
+            "[GOAT: external trigger (not typed in this app) | platform: Webhook (platform unknown)",
+            &format!("connection: \"{}\"", task.scheduled_task_id),
+            &format!("message: \"{}\"", delivery.id),
+            "read tools: none | reply: none.",
+        ] {
+            assert!(note.contains(marker), "no `{marker}` in {note}");
+        }
         assert_eq!(delivery.missing_fields, vec!["body.absent"]);
         let other_body = br#"{"action":"closed"}"#;
         let other_signature = compute_webhook_signature(

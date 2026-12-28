@@ -13,9 +13,9 @@ export { closeThreadRightPanelTab, offeredRightPanelSurfaces, OFFERED_SURFACES, 
 // Right-panel mount for GOAT 2 threads: connects per-thread surfaces (Browser, Terminal, Files, Changes, Pull Requests, Side
 // Chat, Agents, Board, Artifact) to rightPanelStore, wires per-profile browser tabs, anchors the SpacesChip inside the surface area.
 import { scopedThreadKey, scopeThreadRef } from "@goat2/client/scoped-refs";
-import { formatFilePathForClipboard } from "./clipboardPath";
+import { formatFilePathForClipboard } from "@goat2/client/media-actions";
 import { ThreadId, type ScopedThreadRef } from "@goat2/contracts";
-import { resolvePathLinkTarget } from "../pathLinkTarget";
+import { resolvePathLinkTarget } from "@goat2/client/file-links";
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { useLatestRef } from "../lib/useLatest.ts";
 import type { PreviewSessionSnapshot } from "@goat2/contracts";
@@ -532,7 +532,7 @@ function PresentRightPanel(
       ? <div data-right-panel="board" className="flex min-h-0 min-w-0 flex-1 flex-col">{props.boardSurface(open)}</div>
       : <UnavailableSurface surface={activeSurface} />
   ) : activeSurface.kind === "media" ? <MediaPanelSurface key={activeSurface.id} threadId={activeSurface.threadId} attachmentId={activeSurface.attachmentId} />
-  : activeSurface.kind === "artifact" ? <ArtifactPanelSurface key={activeSurface.id} artifactId={activeSurface.artifactId} machine={activeSurface.machine} version={activeSurface.version} openedAt={activeSurface.openedAt} onClose={props.fullPane && state.surfaces.length === 1 ? () => { closeThreadRightPanelTab(props.threadId); } : undefined} />
+  : activeSurface.kind === "artifact" ? <ArtifactPanelSurface key={activeSurface.id} panelId={scopedThreadKey(ref)} artifactId={activeSurface.artifactId} machine={activeSurface.machine} version={activeSurface.version} openedAt={activeSurface.openedAt} onClose={props.fullPane && state.surfaces.length === 1 ? () => { closeThreadRightPanelTab(props.threadId); } : undefined} />
   : activeSurface.kind === "file" && activeSurface.attachment ? <AttachmentPanelSurface key={activeSurface.id} attachment={activeSurface.attachment} threadId={activeSurface.threadId ?? ref.threadId} />
   : worktreeNotice !== null &&
     (activeSurface.kind === "files" ||

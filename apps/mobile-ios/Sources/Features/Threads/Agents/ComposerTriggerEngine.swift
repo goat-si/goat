@@ -1,11 +1,14 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 public enum ComposerTriggerKind: String, Sendable, Equatable { case path; case pullRequest = "pull-request"; case slashCommand = "slash-command"; case skill }
 public struct ComposerTrigger: Sendable, Equatable { public var kind: ComposerTriggerKind; public var query: String; public var rangeStart: Int; public var rangeEnd: Int }
-public enum ComposerMentionPrefix: String, Sendable, Equatable { case capability, skill, app, file, thread, bot }
+public enum ComposerMentionPrefix: String, Sendable, Equatable { case capability, skill, app, window, tab, file, thread, bot }
 public struct ParsedComposerMentionQuery: Sendable, Equatable { public var prefix: ComposerMentionPrefix?; public var query: String; public var rawQuery: String }
 public enum ComposerTriggerAction: Sendable, Equatable { case insert(String); case insertPrefix(String); case clearToken(command: String) }
-public enum ComposerTriggerRowKind: String, Sendable, Equatable { case category, bot, skill, app, thread, file, model, capability, slashCommand, pullRequest }
+public enum ComposerTriggerRowKind: String, Sendable, Equatable { case category, bot, skill, app, window, tab, thread, file, model, capability, slashCommand, pullRequest }
 public struct ComposerTriggerCandidate: Identifiable, Sendable, Equatable {
     public var id: String
     public var kind: ComposerTriggerRowKind
@@ -19,6 +22,12 @@ public struct ComposerTriggerCandidate: Identifiable, Sendable, Equatable {
     public var trailingBadge: String?
     /// Whose face the row shows, for a bot.
     public var bot: CrossThreadBot?
+    /// What the ranking knows of a skill.
+    var skill: FfiSkillRankInput?
+    /// What a pick of the row is kept under, when that is not its id.
+    var pickID: String?
+    /// The badge for a screen reader, which cannot make sense of "+2".
+    var spokenBadge: String?
 
     public init(
         id: String,
@@ -57,6 +66,8 @@ public struct ComposerTriggerRow: Identifiable, Sendable, Equatable {
     public var trailingBadge: String?
     /// Whose face the row shows, for a bot.
     public var bot: CrossThreadBot?
+    var pickID: String?
+    var spokenBadge: String?
 
     public init(
         id: String,

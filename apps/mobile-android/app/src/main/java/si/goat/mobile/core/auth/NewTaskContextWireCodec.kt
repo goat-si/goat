@@ -269,6 +269,8 @@ object NewTaskContextWireCodec {
                 is ComposerContextWireRecord.Thread -> if (seenThreadIds.add(record.threadId)) {
                     merged += NewTaskContextWireRecord.Thread(record.mentionId, record.threadId, record.title, record.machine?.nodeId, record.machine?.name, record.botId, record.botName)
                 }
+                is ComposerContextWireRecord.Window ->
+                    merged += NewTaskContextWireRecord.Window(record.mentionId, record.appBundleId, record.windowId, record.appName, record.windowTitle)
                 else -> Unit
             }
         }

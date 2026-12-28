@@ -261,6 +261,8 @@ data class ComposerSuggestion(
     val insertText: String,
     val title: String,
     val subtitle: String,
+    /** Other names it is found by. */
+    val aliases: List<String> = emptyList(),
 )
 
 enum class OutboxStatus {

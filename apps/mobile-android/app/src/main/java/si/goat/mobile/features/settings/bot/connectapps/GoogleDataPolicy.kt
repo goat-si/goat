@@ -109,7 +109,6 @@ private val KNOWN_AIS = mapOf(
     "antigravity" to KnownAi("Gemini", "Google", "https://support.google.com/gemini/answer/13278892"),
     "gemini" to KnownAi("Gemini", "Google", "https://support.google.com/gemini/answer/13278892"),
     "grok" to KnownAi("Grok", "xAI", "https://x.ai/legal/faq"),
-    "cursor" to KnownAi("Cursor", "Cursor", "https://cursor.com/privacy"),
 )
 
 /** The driver of Claude is named "claudeAgent" on the wire (goat2-engine-claude). */

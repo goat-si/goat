@@ -8,7 +8,7 @@ import { HTML_RENDER_DEFAULT_FONTS, htmlRenderTheme } from "@goat2/client/html-r
 import { EnvironmentId, ProviderInstanceId, RunId, ThreadId, TurnItemId, type Handoff } from "@goat2/contracts";
 import { DEFAULT_SANS_FONT_STACK } from "../../appearanceFonts.ts";
 import { demoProviderEntries } from "../../host/fakeProviders.ts";
-import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "../../lib/themePaletteColors.ts";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "@goat2/client/theme-palettes";
 import { ModelChip } from "../../providers/ModelChip.tsx";
 import { ProvidersProvider } from "../../providers/context.tsx";
 import type { HostProviderPort } from "../../providers/hostProviderPort.ts";

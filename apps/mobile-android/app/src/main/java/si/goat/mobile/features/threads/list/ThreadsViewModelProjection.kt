@@ -193,6 +193,7 @@ internal fun initialThreadsUiState(
         workingShelfExpanded = filters.shelves.workingShelfExpanded,
         snoozedShelfExpanded = filters.shelves.snoozedShelfExpanded,
         settledShelfExpanded = filters.shelves.settledShelfExpanded,
+        threadOrder = filters.shelves.threadOrder,
         workingShelfEnabled = filters.settings.workingSection,
         showGoatBotThreads = filters.settings.showGoatBotThreads,
         hasPrioritySeam = hasPrioritySeam,
@@ -218,6 +219,8 @@ internal fun computeThreadsHeavyProjection(
     wireLaunchPageSources: List<LaunchPageSourceSnapshot> = emptyList(),
     liveWorkingGuard: ThreadsLiveWorkingGuard? = null,
     botsFoldHold: ThreadsBotsFoldHold = ThreadsBotsFoldHold(),
+    projectSections: ProjectSectionsSource? = null,
+    homeId: String? = null,
 ): ThreadsHeavyProjection {
     val (reconciledThreads, reconciledMetadata) = ThreadsLiveStatusReconciler.reconcileForProjection(
         threads = workspace.threads,
@@ -274,6 +277,7 @@ internal fun computeThreadsHeavyProjection(
             workingShelfExpanded = filters.shelves.workingShelfExpanded,
             snoozedShelfExpanded = filters.shelves.snoozedShelfExpanded,
             settledShelfExpanded = filters.shelves.settledShelfExpanded,
+            threadOrder = filters.shelves.threadOrder,
             settledLimit = localState.settledLimit,
             launched = seamInputs.launched,
             priorityHolds = holdTracker.activeHoldsFor(searching),
@@ -292,6 +296,10 @@ internal fun computeThreadsHeavyProjection(
             botsFoldExpanded = localState.botsFoldExpanded,
             heldBotThreadIds = botsFoldHold.observe(effectiveWorkspace.threads, reconciledMetadata, nowEpochMs),
             launchPages = launchPages,
+            fill = seamInputs.fill,
+            projectView = projectSections?.takeIf { filters.shelves.byProject }?.let { 
+                ProjectViewInput(it, filters.shelves.closedProjects, localState.projectLimits, homeId ?: effectiveWorkspace.hosts.firstOrNull()?.id)
+            },
         ),
     )
     holdTracker.observeAfterPartition(
@@ -399,6 +407,8 @@ internal fun combineHeavyProjectionWithChrome(
         workingShelfExpanded = heavy.shelves.workingShelfExpanded,
         snoozedShelfExpanded = heavy.shelves.snoozedShelfExpanded,
         settledShelfExpanded = heavy.shelves.settledShelfExpanded,
+        threadOrder = heavy.shelves.threadOrder,
+        byProject = heavy.shelves.byProject,
         workingShelfEnabled = heavy.settings.workingSection,
         showGoatBotThreads = heavy.settings.showGoatBotThreads,
         hasPrioritySeam = heavy.hasPrioritySeam,
@@ -465,6 +475,7 @@ internal fun projectThreadsUiState(
             workingShelfExpanded = filters.shelves.workingShelfExpanded,
             snoozedShelfExpanded = filters.shelves.snoozedShelfExpanded,
             settledShelfExpanded = filters.shelves.settledShelfExpanded,
+            threadOrder = filters.shelves.threadOrder,
             settledLimit = localState.settledLimit,
             priorityHolds = if (effectiveQuery.trim().isEmpty()) localState.priorityHolds else emptyMap(),
             priorityReleases = localState.priorityReleases,
@@ -529,6 +540,7 @@ internal fun projectThreadsUiState(
         workingShelfExpanded = filters.shelves.workingShelfExpanded,
         snoozedShelfExpanded = filters.shelves.snoozedShelfExpanded,
         settledShelfExpanded = filters.shelves.settledShelfExpanded,
+        threadOrder = filters.shelves.threadOrder,
         workingShelfEnabled = filters.settings.workingSection,
         showGoatBotThreads = filters.settings.showGoatBotThreads,
         hasPrioritySeam = hasPrioritySeam,

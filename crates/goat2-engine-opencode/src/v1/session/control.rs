@@ -244,7 +244,11 @@ impl Inner {
         let mut failed = within(deadline, self.api.abort(&self.engine_ref))
             .await
             .is_err();
-        if self.abort_descendants(deadline).await.is_err() {
+        if self
+            .abort_descendants(&self.engine_ref, deadline)
+            .await
+            .is_err()
+        {
             failed = true;
         }
         let mut guard = self.lock();
@@ -263,10 +267,40 @@ impl Inner {
         Ok(())
     }
 
-    /// `session.ts:813-827`: abort each descendant, breadth first, at most 2048.
-    async fn abort_descendants(&self, deadline: tokio::time::Instant) -> Result<(), ()> {
-        let mut seen = std::collections::HashSet::from([self.engine_ref.clone()]);
-        let mut pending = VecDeque::from([self.engine_ref.clone()]);
+    /// Stop the subagent of `task` part `part` with the sessions it started. The rest of the turn goes on,
+    /// and its end arrives like any other end of a child.
+    pub(super) async fn stop_subagent(&self, part: &str) -> Result<(), EngineError> {
+        let child = {
+            let st = self.lock();
+            (st.s.tasks.get(part))
+                .filter(|task| !task.ended && !st.s.closed)
+                .and_then(|task| task.child.clone())
+                .filter(|child| st.s.child_sessions.contains(child))
+        };
+        let child = child.ok_or_else(|| {
+            EngineError::Unavailable("the OpenCode subagent is not working".into())
+        })?;
+        let deadline = tokio::time::Instant::now() + READ_TIMEOUT;
+        let stopped = within(deadline, self.api.abort(&child)).await.is_ok();
+        // What it started is stopped also when its own stop was not confirmed.
+        let nested = self.abort_descendants(&child, deadline).await.is_ok();
+        if stopped && nested {
+            Ok(())
+        } else {
+            Err(EngineError::Transport(
+                "OpenCode could not stop the subagent".into(),
+            ))
+        }
+    }
+
+    /// `session.ts:813-827`: abort each descendant of `root`, breadth first, at most 2048.
+    async fn abort_descendants(
+        &self,
+        root: &str,
+        deadline: tokio::time::Instant,
+    ) -> Result<(), ()> {
+        let mut seen = std::collections::HashSet::from([root.to_owned()]);
+        let mut pending = VecDeque::from([root.to_owned()]);
         while let Some(parent) = pending.pop_front() {
             let children = within(deadline, self.api.children(&parent))
                 .await

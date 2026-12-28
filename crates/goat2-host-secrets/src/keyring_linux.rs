@@ -9,11 +9,24 @@ use secret_service::EncryptionType;
 use secret_service::blocking::{Collection, SecretService};
 use zeroize::Zeroizing;
 
-use crate::keyring::{KEYRING_SERVICE, KeyStoreUnavailable};
+use crate::keyring::{KEYRING_SERVICE, KeyStoreUnavailable, classify_linux_secret_service_error};
 
-fn unavailable(step: &'static str) -> KeyStoreUnavailable {
-    tracing::warn!(step, "the Secret Service refused a vault key operation");
-    KeyStoreUnavailable
+fn unavailable(step: &'static str, locked: bool, prompt_required: bool) -> KeyStoreUnavailable {
+    let classification = classify_linux_secret_service_error(locked, prompt_required);
+    tracing::warn!(
+        step,
+        classification = ?classification,
+        "the Secret Service refused a vault key operation"
+    );
+    KeyStoreUnavailable::new(classification)
+}
+
+fn classify_ss_err(err: &secret_service::Error) -> (bool, bool) {
+    match err {
+        secret_service::Error::Locked => (true, false),
+        secret_service::Error::Prompt => (false, true),
+        _ => (false, false),
+    }
 }
 
 fn attributes(account: &str) -> HashMap<&str, &str> {
@@ -23,12 +36,19 @@ fn attributes(account: &str) -> HashMap<&str, &str> {
 fn with_collection<T>(
     act: impl FnOnce(&Collection<'_>) -> Result<T, KeyStoreUnavailable>,
 ) -> Result<T, KeyStoreUnavailable> {
-    let service = SecretService::connect(EncryptionType::Dh).map_err(|_| unavailable("connect"))?;
-    let collection = service
-        .get_default_collection()
-        .map_err(|_| unavailable("collection"))?;
-    if collection.is_locked().map_err(|_| unavailable("locked"))? {
-        return Err(unavailable("locked"));
+    let service = SecretService::connect(EncryptionType::Dh).map_err(|e| {
+        let (locked, prompt) = classify_ss_err(&e);
+        unavailable("connect", locked, prompt)
+    })?;
+    let collection = service.get_default_collection().map_err(|e| {
+        let (locked, prompt) = classify_ss_err(&e);
+        unavailable("collection", locked, prompt)
+    })?;
+    if collection.is_locked().map_err(|e| {
+        let (locked, prompt) = classify_ss_err(&e);
+        unavailable("locked", locked, prompt)
+    })? {
+        return Err(unavailable("locked", true, false));
     }
     act(&collection)
 }
@@ -38,15 +58,19 @@ pub(crate) fn load(
     _tier: Option<KeychainTier>,
 ) -> Result<Option<Zeroizing<Vec<u8>>>, KeyStoreUnavailable> {
     with_collection(|collection| {
-        let items = collection
-            .search_items(attributes(account))
-            .map_err(|_| unavailable("load"))?;
+        let items = collection.search_items(attributes(account)).map_err(|e| {
+            let (locked, prompt) = classify_ss_err(&e);
+            unavailable("load", locked, prompt)
+        })?;
         let Some(item) = items.first() else {
             return Ok(None);
         };
         item.get_secret()
             .map(|bytes| Some(Zeroizing::new(bytes)))
-            .map_err(|_| unavailable("load"))
+            .map_err(|e| {
+                let (locked, prompt) = classify_ss_err(&e);
+                unavailable("load", locked, prompt)
+            })
     })
 }
 
@@ -64,7 +88,10 @@ pub(crate) fn store(
                 "application/octet-stream",
             )
             .map(|_| None)
-            .map_err(|_| unavailable("store"))
+            .map_err(|e| {
+                let (locked, prompt) = classify_ss_err(&e);
+                unavailable("store", locked, prompt)
+            })
     })
 }
 
@@ -73,11 +100,15 @@ pub(crate) fn delete(
     _tier: Option<KeychainTier>,
 ) -> Result<(), KeyStoreUnavailable> {
     with_collection(|collection| {
-        let items = collection
-            .search_items(attributes(account))
-            .map_err(|_| unavailable("delete"))?;
+        let items = collection.search_items(attributes(account)).map_err(|e| {
+            let (locked, prompt) = classify_ss_err(&e);
+            unavailable("delete", locked, prompt)
+        })?;
         for item in items {
-            item.delete().map_err(|_| unavailable("delete"))?;
+            item.delete().map_err(|e| {
+                let (locked, prompt) = classify_ss_err(&e);
+                unavailable("delete", locked, prompt)
+            })?;
         }
         Ok(())
     })

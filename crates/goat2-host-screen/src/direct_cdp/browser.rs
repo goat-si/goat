@@ -14,7 +14,7 @@ use super::fetch_fence::FetchFenceState;
 use super::guard::LoopbackGrants;
 use super::lifecycle::{HeadlessChromiumLifecycle, TabLifecycleAdapter};
 use super::new_pages::CreateInFlight;
-use super::process::{BrowserProcess, LaunchError, LaunchSpec};
+use super::process::{BrowserProcess, LaunchError, LaunchSpec, STARTUP_TIMEOUT};
 use super::sensitive_redaction::SENSITIVE_TRACKER_SCRIPT;
 use super::socks::{EgressProxy, ProxyConfig};
 use super::stability::{BrowserOwnership, CallFenceRegistry, create_target_with_window_fallback};
@@ -24,7 +24,8 @@ use super::webauthn::install_headless_virtual_authenticator;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -40,6 +41,16 @@ pub(crate) struct Browser {
     pub(crate) fetch_fence: BrowserFetchFence,
     /// Where each browser context saves its downloads (ops_download.rs).
     pub(crate) downloads: super::ops_download::ContextDownloads,
+    /// Secrets filled into pages, and what stays shut because of them (ops_fill.rs).
+    pub(crate) fills: super::ops_fill::FillMemory,
+    /// Live per-session origin grant table checked on navigation, fetch, observe, and reads.
+    pub(crate) origin_grants: super::origin_grants::OriginGrantTable,
+    /// Optional fixed session key for origin grants (Chrome MV3 profile key; `None` uses tab thread key).
+    pub(crate) grant_session_key: Option<String>,
+    /// Session AEAD sealing key for consent-gated browser state export/import (`None` disables handoff).
+    pub(crate) state_seal_key: Option<Arc<goat2_host_secrets::state_seal::StateSealKey>>,
+    /// Trusted host-owned registry of explicit browser state handoff approvals.
+    pub(crate) state_consents: super::state_handoff::StateHandoffConsentRegistry,
     pub(crate) call_fences: CallFenceRegistry,
     pub(crate) reattaching_tabs: Mutex<HashSet<String>>,
     pub(crate) egress: EgressOptions,
@@ -48,8 +59,114 @@ pub(crate) struct Browser {
     event_task: Mutex<Option<JoinHandle<()>>>,
     pub(crate) tab_prefix: String,
     pub(crate) next_tab: AtomicU64,
+    /// Held per thread while its shared context is made, so tabs opened at once wait for one context.
+    making_context: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     /// (per thread, total) open tab limits.
     pub(crate) tab_limits: (usize, usize),
+}
+
+/// A tab that is being opened. It holds one of its thread's places from before its context is chosen until
+/// the tab is registered, so tabs opened at once cannot pass the limits together, and it keeps its context
+/// from being disposed when another open there fails. An open that ends without its tab, also because
+/// nobody waits for it any more, takes back what it made.
+pub(crate) struct OpeningTab {
+    browser: Arc<Browser>,
+    thread_key: String,
+    /// Its entry in [State::adopting]: a name of its own, then the id of its page.
+    place: String,
+    context: Option<Arc<Context>>,
+    /// The page the browser made for it.
+    page: Option<String>,
+    /// The tab is open, or everything was taken back.
+    settled: bool,
+}
+
+impl OpeningTab {
+    fn uses(&mut self, state: &mut State, context: &Arc<Context>) {
+        let held = (self.thread_key.clone(), context.id.clone());
+        state.adopting.insert(self.place.clone(), held);
+        self.context = Some(context.clone());
+    }
+
+    /// The page exists: registering the tab under its id gives the place back.
+    fn created(&mut self, target_id: &str) {
+        let mut state = self.browser.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(held) = state.adopting.remove(&self.place) {
+            state.adopting.insert(target_id.to_owned(), held);
+        }
+        self.place = target_id.to_owned();
+        self.page = Some(target_id.to_owned());
+    }
+
+    /// Gives the place back, and forgets the page and its tab unless the tab is open.
+    fn give_back(&self) {
+        let mut state = self.browser.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.adopting.remove(&self.place);
+        let Some(page) = self.page.as_ref().filter(|_| !self.settled) else {
+            return;
+        };
+        state.new_pages.forget(page);
+        let tab = state.tabs.values().find(|t| t.target_id == *page);
+        if let Some(tab_id) = tab.map(|t| t.tab_id.clone()) {
+            state.drop_tab(&tab_id);
+        }
+    }
+
+    /// Ends an open that failed: nothing it made stays.
+    async fn undo(mut self) {
+        self.give_back();
+        let (context, page) = (self.context.clone(), self.page.clone());
+        take_back(&self.browser, context, page).await;
+        self.settled = true;
+    }
+}
+
+impl Drop for OpeningTab {
+    fn drop(&mut self) {
+        self.give_back();
+        if self.settled || self.context.is_none() {
+            return;
+        }
+        // Without a runtime the host is stopping, and the browser goes with it.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let (browser, context, page) =
+                (self.browser.clone(), self.context.take(), self.page.take());
+            runtime.spawn(async move { take_back(&browser, context, page).await });
+        }
+    }
+}
+
+/// Closes the page of an open that failed and disposes its context when nothing else uses it.
+async fn take_back(browser: &Arc<Browser>, context: Option<Arc<Context>>, page: Option<String>) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    if let Some(page) = page
+        && close_unanswered(browser, &page, deadline).await
+    {
+        // Another tab may keep the context, and nothing else knows this page any more.
+        let browser = browser.clone();
+        tokio::spawn(async move {
+            for _ in 0..CLOSE_RETRIES {
+                if !close_unanswered(&browser, &page, Instant::now() + CLOSE_RETRY_BUDGET).await {
+                    return;
+                }
+            }
+            tracing::warn!("direct CDP: a page that was never opened could not be closed");
+        });
+    }
+    if let Some(context) = context {
+        browser.release_context(&context, deadline).await;
+    }
+}
+
+/// How often, and how long each time, a page whose close got no answer is closed again.
+const CLOSE_RETRIES: usize = 5;
+const CLOSE_RETRY_BUDGET: Duration = Duration::from_secs(10);
+
+/// Closes a page; true when the browser did not answer in time. An error it answers means the page is gone.
+async fn close_unanswered(browser: &Browser, page: &str, deadline: Instant) -> bool {
+    let params = json!({"targetId": page});
+    let closed = browser.call_session(None, "Target.closeTarget", params, deadline);
+    matches!(closed.await, Err(CdpError::Timeout))
 }
 
 impl std::fmt::Debug for Browser {
@@ -84,12 +201,14 @@ impl Drop for Browser {
 }
 
 impl Browser {
-    /// Starts the browser-wide proxy and the browser, then turns on auto-attach.
+    /// Starts the browser-wide proxy and the browser, then turns on auto-attach, all before "deadline" and within
+    /// [STARTUP_TIMEOUT].
     pub(crate) async fn launch(
         options: &BrowserOptions,
         tab_prefix: String,
         deadline: Instant,
     ) -> Result<Arc<Self>, LaunchError> {
+        let deadline = deadline.min(Instant::now() + STARTUP_TIMEOUT);
         // The browser-wide proxy never allows loopback; contexts get their own.
         let proxy = EgressProxy::start(ProxyConfig {
             allow_loopback: false,
@@ -104,6 +223,7 @@ impl Browser {
             proxy_url: proxy.proxy_url(),
             by_pipe: super::process::wants_pipe(),
             sandbox: options.sandbox,
+            language: LaunchSpec::host_language(),
         };
         let (process, conn, events) =
             BrowserProcess::launch_guarded(&spec, deadline, options.ws_guard.clone()).await?;
@@ -119,6 +239,11 @@ impl Browser {
             state: Mutex::new(State::default()),
             fetch_fence: BrowserFetchFence::default(),
             downloads: Default::default(),
+            fills: Default::default(),
+            origin_grants: options.origin_grants.clone(),
+            grant_session_key: None,
+            state_seal_key: options.state_seal_key.clone(),
+            state_consents: options.state_consents.clone(),
             call_fences: CallFenceRegistry::default(),
             reattaching_tabs: Mutex::new(HashSet::new()),
             egress: EgressOptions {
@@ -129,6 +254,7 @@ impl Browser {
             event_task: Mutex::new(None),
             tab_prefix,
             next_tab: AtomicU64::new(1),
+            making_context: Mutex::default(),
             tab_limits: (options.max_tabs_per_thread, options.max_tabs_total),
         });
         let task = tokio::spawn(super::events::run(Arc::downgrade(&browser), events));
@@ -145,8 +271,8 @@ impl Browser {
     }
 
     /// Construct a `Browser` backed by an external `CdpTransport` + `TabLifecycleAdapter`
-    /// (such as the Chrome MV3 Native Messaging bridge) sharing the full `direct_cdp` ops core.
-    #[allow(dead_code)] // reason: wired by ChromeExtensionEngine in PR E4
+    /// with standalone origin grants and state handoff registries (used by tests).
+    #[allow(dead_code)] // reason: helper for external-transport unit tests
     pub(crate) fn from_external_transport(
         transport: Arc<dyn CdpTransport>,
         lifecycle: Arc<dyn TabLifecycleAdapter>,
@@ -155,6 +281,48 @@ impl Browser {
         allow_loopback: bool,
         tab_prefix: String,
         tab_limits: (usize, usize),
+    ) -> Arc<Self> {
+        let state_seal_key = match goat2_host_secrets::state_seal::StateSealKey::generate() {
+            Ok(key) => Some(Arc::new(key)),
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "could not generate browser state handoff sealing key; state handoff disabled"
+                );
+                None
+            }
+        };
+        Self::from_external_transport_shared(
+            transport,
+            lifecycle,
+            events,
+            policy,
+            allow_loopback,
+            tab_prefix,
+            tab_limits,
+            super::origin_grants::OriginGrantTable::new(),
+            None,
+            state_seal_key,
+            super::state_handoff::StateHandoffConsentRegistry::new(),
+        )
+    }
+
+    /// Construct a `Browser` backed by an external `CdpTransport` + `TabLifecycleAdapter`
+    /// sharing authoritative origin grants, sealing key, and state-handoff consents with the
+    /// Chrome bridge broker (so live revocations and consents stay unified without restarts).
+    #[allow(clippy::too_many_arguments)] // reason: wires external transport with shared broker security state
+    pub(crate) fn from_external_transport_shared(
+        transport: Arc<dyn CdpTransport>,
+        lifecycle: Arc<dyn TabLifecycleAdapter>,
+        events: mpsc::UnboundedReceiver<TransportEvent>,
+        policy: PolicyFn,
+        allow_loopback: bool,
+        tab_prefix: String,
+        tab_limits: (usize, usize),
+        origin_grants: super::origin_grants::OriginGrantTable,
+        grant_session_key: Option<String>,
+        state_seal_key: Option<Arc<goat2_host_secrets::state_seal::StateSealKey>>,
+        state_consents: super::state_handoff::StateHandoffConsentRegistry,
     ) -> Arc<Self> {
         let browser = Arc::new(Self {
             transport,
@@ -165,6 +333,11 @@ impl Browser {
             state: Mutex::new(State::default()),
             fetch_fence: BrowserFetchFence::default(),
             downloads: Default::default(),
+            fills: Default::default(),
+            origin_grants,
+            grant_session_key,
+            state_seal_key,
+            state_consents,
             call_fences: CallFenceRegistry::default(),
             reattaching_tabs: Mutex::new(HashSet::new()),
             egress: EgressOptions { allow_loopback },
@@ -173,6 +346,7 @@ impl Browser {
             event_task: Mutex::new(None),
             tab_prefix,
             next_tab: AtomicU64::new(1),
+            making_context: Mutex::default(),
             tab_limits,
         });
         let task = tokio::spawn(super::events::run_transport_events(
@@ -181,6 +355,12 @@ impl Browser {
         ));
         *browser.event_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
         browser
+    }
+
+    /// Authoritative session key used for [Self::origin_grants] checks: the Chrome profile key
+    /// for external bridge sessions, or the tab's thread key for headless Chromium.
+    pub(crate) fn grant_session_for<'a>(&'a self, thread: &'a str) -> &'a str {
+        self.grant_session_key.as_deref().unwrap_or(thread)
     }
 
     /// Access the tab lifecycle adapter attached to this browser.
@@ -270,9 +450,36 @@ impl Browser {
             .map(f)
     }
 
+    /// Holds a place for a tab `thread_key` is about to open; None when that would pass a limit.
+    pub(crate) fn reserve_tab(
+        self: &Arc<Self>,
+        thread_key: &str,
+        (max_per_thread, max_total): (usize, usize),
+    ) -> Option<OpeningTab> {
+        let opening = OpeningTab {
+            browser: self.clone(),
+            thread_key: thread_key.to_owned(),
+            place: format!("opening-{}", self.next_tab.fetch_add(1, Ordering::Relaxed)),
+            context: None,
+            page: None,
+            settled: false,
+        };
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (per_thread, total) = state.tab_counts(thread_key);
+        if per_thread >= max_per_thread || total >= max_total {
+            // Its drop takes the lock again.
+            drop(state);
+            return None;
+        }
+        let held = (thread_key.to_owned(), String::new());
+        state.adopting.insert(opening.place.clone(), held);
+        drop(state);
+        Some(opening)
+    }
+
     async fn new_context(
         &self,
-        thread_key: &str,
+        opening: &mut OpeningTab,
         ephemeral: bool,
         deadline: Instant,
     ) -> Result<Arc<Context>, OpenError> {
@@ -302,42 +509,68 @@ impl Browser {
             .and_then(Value::as_str)
             .ok_or(OpenError::Unavailable)?
             .to_owned();
-        super::ops_download::enable(self, &id, deadline).await;
         let context = Arc::new(Context {
             id: id.clone(),
-            thread_key: thread_key.to_owned(),
+            thread_key: opening.thread_key.clone(),
             ephemeral,
             grants,
             _proxy: Some(proxy),
         });
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.contexts.insert(id, context.clone());
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            opening.uses(&mut state, &context);
+            state.contexts.insert(id.clone(), context.clone());
+        }
+        super::ops_download::enable(self, &id, deadline).await;
         if !ephemeral {
-            state
+            self.state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
                 .thread_contexts
-                .insert(thread_key.to_owned(), context.clone());
+                .insert(opening.thread_key.clone(), context.clone());
         }
         Ok(context)
     }
 
+    /// The thread's shared context, kept for `opening`.
+    fn shared_context(&self, opening: &mut OpeningTab) -> Option<Arc<Context>> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let context = state.thread_contexts.get(&opening.thread_key).cloned()?;
+        opening.uses(&mut state, &context);
+        Some(context)
+    }
+
+    fn making_context_of(&self, thread_key: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut making = self
+            .making_context
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        making.retain(|_, held| held.strong_count() > 0);
+        if let Some(held) = making.get(thread_key).and_then(Weak::upgrade) {
+            return held;
+        }
+        let held = Arc::default();
+        making.insert(thread_key.to_owned(), Arc::downgrade(&held));
+        held
+    }
+
     async fn context_for(
         &self,
-        thread_key: &str,
+        opening: &mut OpeningTab,
         incognito: bool,
         deadline: Instant,
     ) -> Result<Arc<Context>, OpenError> {
-        if !incognito
-            && let Some(existing) = self
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .thread_contexts
-                .get(thread_key)
-                .cloned()
-        {
+        if incognito {
+            return self.new_context(opening, true, deadline).await;
+        }
+        let making = self.making_context_of(&opening.thread_key);
+        let Ok(_making) = tokio::time::timeout_at(deadline, making.lock()).await else {
+            return Err(OpenError::Expired);
+        };
+        if let Some(existing) = self.shared_context(opening) {
             return Ok(existing);
         }
-        self.new_context(thread_key, incognito, deadline).await
+        self.new_context(opening, false, deadline).await
     }
 
     /// Disposes `context` when no tab uses it any more (incognito always, shared when empty).
@@ -347,9 +580,10 @@ impl Browser {
             let unused = !state.tabs.values().any(|t| t.context.id == context.id)
                 && !state.adopting.values().any(|(_, id)| *id == context.id)
                 && !state.new_pages.uses(&context.id);
+            // Tabs that failed to open together each give it back: only the first disposes it.
+            let unused = unused && state.contexts.remove(&context.id).is_some();
             if unused {
                 state.new_pages.context_gone(&context.id);
-                state.contexts.remove(&context.id);
                 if state
                     .thread_contexts
                     .get(&context.thread_key)
@@ -399,12 +633,12 @@ impl Browser {
     /// interception on, and registers it. Uses 0-window macOS `newWindow: true` fallback.
     pub(crate) async fn open_tab(
         self: &Arc<Self>,
-        thread_key: &str,
+        mut opening: OpeningTab,
         incognito: bool,
         deadline: Instant,
     ) -> Result<String, OpenError> {
         self.touch_profile_heartbeat();
-        let context = self.context_for(thread_key, incognito, deadline).await?;
+        let context = self.context_for(&mut opening, incognito, deadline).await?;
         let creating = CreateInFlight::start(self, &context.id);
         let created = create_target_with_window_fallback(
             self.transport.as_ref(),
@@ -424,31 +658,21 @@ impl Browser {
             if let Err(error) = &created {
                 creating.failed(error);
             }
-            self.release_context(&context, deadline).await;
+            opening.undo().await;
             return Err(OpenError::Unavailable);
         };
+        opening.created(&target_id);
         creating.created(&target_id);
         match self
-            .setup_tab(thread_key, &context, &target_id, deadline)
+            .setup_tab(&opening.thread_key, &context, &target_id, deadline)
             .await
         {
-            Ok(tab_id) => Ok(tab_id),
+            Ok(tab_id) => {
+                opening.settled = true;
+                Ok(tab_id)
+            }
             Err(error) => {
-                let close_by = Instant::now() + std::time::Duration::from_secs(2);
-                self.state
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .new_pages
-                    .forget(&target_id);
-                let _ = self
-                    .call_session(
-                        None,
-                        "Target.closeTarget",
-                        json!({"targetId": target_id}),
-                        close_by,
-                    )
-                    .await;
-                self.release_context(&context, close_by).await;
+                opening.undo().await;
                 Err(error)
             }
         }
@@ -677,3 +901,7 @@ fn new_tab_entry(new: NewTab<'_>) -> TabEntry {
         load_fired: true,
     }
 }
+
+#[cfg(test)]
+#[path = "browser_tests.rs"]
+mod tests;

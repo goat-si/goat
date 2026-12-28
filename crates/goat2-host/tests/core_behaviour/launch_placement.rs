@@ -8,6 +8,15 @@ use goat2_host::api::ThreadLaunchArgs;
 
 async fn project(t: &T, key: &str, root: &std::path::Path) -> ProjectId {
     std::fs::create_dir_all(root).unwrap();
+    register(t, key, root).await.unwrap()
+}
+
+/// Registers a folder that is already there.
+async fn register(
+    t: &T,
+    key: &str,
+    root: &std::path::Path,
+) -> Result<ProjectId, goat2_host::api::CommandError> {
     t.host
         .command(ClientFrame::CreateProject {
             req_id: format!("r-{key}"),
@@ -20,11 +29,14 @@ async fn project(t: &T, key: &str, root: &std::path::Path) -> ProjectId {
             machine: None,
         })
         .await
-        .unwrap()
-        .project_created
-        .unwrap()
-        .project
-        .id
+        .map(|done| done.project_created.unwrap().project.id)
+}
+
+/// The home folder of whoever runs the tests, by its real path. Registering it writes nothing there.
+fn real_home() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
+    let real = std::fs::canonicalize(home).expect("HOME is a folder");
+    Some(goat2_engine_api::verbatim::plain_path(&real).into_owned())
 }
 
 fn launch(
@@ -185,25 +197,44 @@ async fn a_launch_with_a_cwd_is_filed_under_the_project_that_holds_it() {
         Some(other)
     );
 
-    // A cwd of `~` is placed as this host's home (the projects service expands it, as the engine
-    // folder is expanded at creation). Registering the home folder writes nothing into it.
-    if let Some(real_home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
-        let user_home = project(&t, "user-home", std::path::Path::new(&real_home)).await;
-        let tilde = t
-            .host
-            .mcp()
-            .thread_launch(
-                &me,
-                ThreadLaunchArgs {
-                    capabilities: None,
-                    cwd: Some("~".into()),
-                    ..launch("tilde", None, Some(&user_home))
-                },
-            )
-            .await;
-        assert_eq!(launched_project(&t, &tilde), Some(user_home));
+    // The whole home folder is no project unless this host's policy acknowledges it.
+    if let Some(user_home) = real_home() {
+        let refused = register(&t, "user-home", &user_home).await.unwrap_err();
+        assert_eq!(refused.reason, "project_invalid", "{refused:?}");
     }
 }
+
+/// A cwd of `~` is placed as this host's home: the projects service expands it, as the engine folder
+/// is expanded at creation. The host's policy acknowledges that one folder, as a person would.
+#[tokio::test]
+async fn a_launch_into_the_tilde_is_filed_under_the_acknowledged_home() {
+    let Some(user_home) = real_home() else {
+        return;
+    };
+    let t = setup_with(manual(), |o| {
+        let policy = serde_json::json!([{ "root": user_home, "acknowledge_sensitive_root": true }]);
+        std::fs::write(o.data_dir.join("workspace-policy.json"), policy.to_string()).unwrap();
+    })
+    .await;
+    let home = register(&t, "user-home", &user_home).await.unwrap();
+    let a = start_user_thread(&t, "caller", Some("go")).await;
+    eventually("caller running", || running(&t, &a)).await;
+    let me = caller(&t, &a).await;
+    let tilde = std::path::Path::new("~");
+    for (title, named) in [("tilde", None), ("tilde and project", Some(&home))] {
+        let launched = t
+            .host
+            .mcp()
+            .thread_launch(&me, launch(title, Some(tilde), named))
+            .await;
+        assert_eq!(
+            launched_project(&t, &launched).as_ref(),
+            Some(&home),
+            "{title}"
+        );
+    }
+}
+
 /// With the project store unreadable a launch into a project is refused: its folder is unknown, and
 /// the caller's folder is not it (#7236).
 #[tokio::test]

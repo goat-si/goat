@@ -1,6 +1,7 @@
 //! Discord Gateway v10 WebSocket frame parser, state machine (Hello/Heartbeat/Identify/Ready/
 //! Dispatch/Resume/Reconnect/InvalidSession with self-echo drop), and `tokio-tungstenite` runner.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
@@ -36,6 +37,7 @@ const OP_HEARTBEAT_ACK: u8 = 11;
 
 const INITIAL_RECONNECT_BACKOFF_MS: u64 = 1_000;
 const MAX_RECONNECT_BACKOFF_MS: u64 = 30_000;
+const MAX_QUOTED_REFERENCES: usize = 256;
 
 /// Metadata for an attachment carried on a Discord `MESSAGE_CREATE` dispatch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,7 +54,9 @@ pub struct DiscordMessageAttachment {
 pub struct DiscordGatewayMessage {
     pub message_id: String,
     pub guild_id: Option<String>,
+    pub guild_name: Option<String>,
     pub channel_id: String,
+    pub channel_name: Option<String>,
     pub thread_id: Option<String>,
     pub author_id: String,
     pub author_username: String,
@@ -60,6 +64,17 @@ pub struct DiscordGatewayMessage {
     pub content: String,
     pub attachments: Vec<DiscordMessageAttachment>,
     pub referenced_message_id: Option<String>,
+    pub quoted_reference: Option<DiscordQuotedReference>,
+}
+
+/// The bounded text Discord includes with a quoted message. The session cache
+/// replaces this value when Discord later sends MESSAGE_UPDATE.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscordQuotedReference {
+    pub message_id: String,
+    pub content: String,
+    pub author_username: String,
+    pub author_is_bot: bool,
 }
 
 /// Normalized inbound `INTERACTION_CREATE` dispatch from Discord Gateway v10.
@@ -72,7 +87,9 @@ pub struct DiscordGatewayInteraction {
     pub interaction_token: String,
     pub kind: u8,
     pub guild_id: Option<String>,
+    pub guild_name: Option<String>,
     pub channel_id: Option<String>,
+    pub channel_name: Option<String>,
     pub user_id: String,
     pub username: String,
     pub user_is_bot: bool,
@@ -112,7 +129,22 @@ pub enum GatewayDispatch {
     },
     Resumed,
     MessageCreate(DiscordGatewayMessage),
+    MessageUpdate {
+        message_id: String,
+        content: Option<String>,
+        author_username: Option<String>,
+        author_is_bot: Option<bool>,
+    },
     InteractionCreate(DiscordGatewayInteraction),
+    GuildNames {
+        guild_id: String,
+        guild_name: Option<String>,
+        channels: Vec<(String, String)>,
+    },
+    ChannelName {
+        channel_id: String,
+        name: String,
+    },
     Other {
         event_name: String,
     },
@@ -275,7 +307,61 @@ fn parse_dispatch_event(
         }
         "RESUMED" => Ok(GatewayDispatch::Resumed),
         "MESSAGE_CREATE" => parse_message_create(d).map(GatewayDispatch::MessageCreate),
+        "MESSAGE_UPDATE" => parse_message_update(d),
         "INTERACTION_CREATE" => parse_interaction_create(d).map(GatewayDispatch::InteractionCreate),
+        "GUILD_CREATE" => {
+            if let Some(guild_id) = d.get("id").and_then(Value::as_str).map(str::to_owned) {
+                let guild_name = d
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let mut channels = Vec::new();
+                for key in ["channels", "threads"] {
+                    if let Some(arr) = d.get(key).and_then(Value::as_array) {
+                        for ch in arr {
+                            if let (Some(id), Some(name)) = (
+                                ch.get("id").and_then(Value::as_str),
+                                ch.get("name")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty()),
+                            ) {
+                                channels.push((id.to_owned(), name.to_owned()));
+                            }
+                        }
+                    }
+                }
+                Ok(GatewayDispatch::GuildNames {
+                    guild_id,
+                    guild_name,
+                    channels,
+                })
+            } else {
+                Ok(GatewayDispatch::Other {
+                    event_name: event_name.to_owned(),
+                })
+            }
+        }
+        "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_CREATE" | "THREAD_UPDATE" => {
+            if let (Some(id), Some(name)) = (
+                d.get("id").and_then(Value::as_str),
+                d.get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+            ) {
+                Ok(GatewayDispatch::ChannelName {
+                    channel_id: id.to_owned(),
+                    name: name.to_owned(),
+                })
+            } else {
+                Ok(GatewayDispatch::Other {
+                    event_name: event_name.to_owned(),
+                })
+            }
+        }
         _ => Ok(GatewayDispatch::Other {
             event_name: event_name.to_owned(),
         }),
@@ -299,6 +385,13 @@ fn parse_message_create(d: &Value) -> Result<DiscordGatewayMessage, GatewayError
         .and_then(|t| t.get("id"))
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let channel_name = d
+        .get("thread")
+        .and_then(|t| t.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let author = d
         .get("author")
         .ok_or(GatewayError::MissingField("d.author"))?;
@@ -307,9 +400,20 @@ fn parse_message_create(d: &Value) -> Result<DiscordGatewayMessage, GatewayError
         .and_then(Value::as_str)
         .ok_or(GatewayError::MissingField("d.author.id"))?
         .to_owned();
-    let author_username = author
-        .get("username")
+    let author_username = d
+        .get("member")
+        .and_then(|m| m.get("nick"))
         .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            author
+                .get("global_name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| author.get("username").and_then(Value::as_str))
         .unwrap_or_default()
         .to_owned();
     let author_is_bot = author.get("bot").and_then(Value::as_bool).unwrap_or(false);
@@ -323,6 +427,31 @@ fn parse_message_create(d: &Value) -> Result<DiscordGatewayMessage, GatewayError
         .and_then(|r| r.get("message_id"))
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let quoted_reference = d
+        .get("referenced_message")
+        .and_then(Value::as_object)
+        .and_then(|quoted| {
+            let id = quoted.get("id").and_then(Value::as_str)?;
+            let content = quoted
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            Some(DiscordQuotedReference {
+                message_id: id.to_owned(),
+                content: content.to_owned(),
+                author_username: quoted
+                    .get("author")
+                    .and_then(|author| author.get("username"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                author_is_bot: quoted
+                    .get("author")
+                    .and_then(|author| author.get("bot"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+        });
 
     let attachments = d
         .get("attachments")
@@ -357,7 +486,9 @@ fn parse_message_create(d: &Value) -> Result<DiscordGatewayMessage, GatewayError
     Ok(DiscordGatewayMessage {
         message_id,
         guild_id,
+        guild_name: None,
         channel_id,
+        channel_name,
         thread_id,
         author_id,
         author_username,
@@ -365,6 +496,28 @@ fn parse_message_create(d: &Value) -> Result<DiscordGatewayMessage, GatewayError
         content,
         attachments,
         referenced_message_id,
+        quoted_reference,
+    })
+}
+
+fn parse_message_update(d: &Value) -> Result<GatewayDispatch, GatewayError> {
+    let message_id = d
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or(GatewayError::MissingField("d.id"))?
+        .to_owned();
+    Ok(GatewayDispatch::MessageUpdate {
+        message_id,
+        content: d.get("content").and_then(Value::as_str).map(str::to_owned),
+        author_username: d
+            .get("author")
+            .and_then(|author| author.get("username"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        author_is_bot: d
+            .get("author")
+            .and_then(|author| author.get("bot"))
+            .and_then(Value::as_bool),
     })
 }
 
@@ -395,6 +548,13 @@ fn parse_interaction_create(d: &Value) -> Result<DiscordGatewayInteraction, Gate
                 .and_then(Value::as_str)
         })
         .map(str::to_owned);
+    let channel_name = d
+        .get("channel")
+        .and_then(|c| c.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
 
     let user = d
         .get("member")
@@ -405,9 +565,19 @@ fn parse_interaction_create(d: &Value) -> Result<DiscordGatewayInteraction, Gate
         .and_then(Value::as_str)
         .ok_or(GatewayError::MissingField("d.user.id"))?
         .to_owned();
-    let username = user
-        .and_then(|u| u.get("username"))
+    let username = d
+        .get("member")
+        .and_then(|m| m.get("nick"))
         .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            user.and_then(|u| u.get("global_name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| user.and_then(|u| u.get("username")).and_then(Value::as_str))
         .unwrap_or_default()
         .to_owned();
     let user_is_bot = user
@@ -463,7 +633,9 @@ fn parse_interaction_create(d: &Value) -> Result<DiscordGatewayInteraction, Gate
         interaction_token,
         kind,
         guild_id,
+        guild_name: None,
         channel_id,
+        channel_name,
         user_id,
         username,
         user_is_bot,
@@ -554,6 +726,9 @@ pub struct GatewaySessionState {
     pub last_seq: Option<u64>,
     pub heartbeat_interval_ms: Option<u64>,
     pub awaiting_heartbeat_ack: bool,
+    quoted_references: BTreeMap<String, DiscordQuotedReference>,
+    guild_names: BTreeMap<String, String>,
+    channel_names: BTreeMap<String, String>,
 }
 
 impl GatewaySessionState {
@@ -626,10 +801,55 @@ impl GatewaySessionState {
                 .is_some_and(|id| id == inter.user_id)
     }
 
+    fn cache_message_quote(&mut self, msg: &mut DiscordGatewayMessage) {
+        if let Some(reference) = msg.quoted_reference.clone() {
+            if self.quoted_references.len() >= MAX_QUOTED_REFERENCES
+                && !self.quoted_references.contains_key(&reference.message_id)
+                && let Some(oldest) = self.quoted_references.keys().next().cloned()
+            {
+                self.quoted_references.remove(&oldest);
+            }
+            self.quoted_references
+                .insert(reference.message_id.clone(), reference);
+        }
+        if msg.quoted_reference.is_none()
+            && let Some(message_id) = msg.referenced_message_id.as_deref()
+        {
+            msg.quoted_reference = self.quoted_references.get(message_id).cloned();
+        }
+    }
+
+    fn update_cached_quote(
+        &mut self,
+        message_id: String,
+        content: Option<String>,
+        author_username: Option<String>,
+        author_is_bot: Option<bool>,
+    ) {
+        let Some(entry) = self.quoted_references.get_mut(&message_id) else {
+            return;
+        };
+        if let Some(content) = content {
+            entry.content = content;
+        }
+        if let Some(author_username) = author_username {
+            entry.author_username = author_username;
+        }
+        if let Some(author_is_bot) = author_is_bot {
+            entry.author_is_bot = author_is_bot;
+        }
+    }
+
     pub fn clear_resume_state(&mut self) {
         self.session_id = None;
         self.resume_gateway_url = None;
         self.last_seq = None;
+        self.quoted_references.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn quote_cache_len(&self) -> usize {
+        self.quoted_references.len()
     }
 
     /// Processes one parsed [`GatewayFrame`] and returns the next [`GatewayAction`].
@@ -694,17 +914,85 @@ impl GatewaySessionState {
                         }
                     }
                     GatewayDispatch::Resumed | GatewayDispatch::Other { .. } => GatewayAction::None,
-                    GatewayDispatch::MessageCreate(msg) => {
+                    GatewayDispatch::GuildNames {
+                        guild_id,
+                        guild_name,
+                        channels,
+                    } => {
+                        if let Some(name) = guild_name {
+                            if self.guild_names.len() >= 128
+                                && !self.guild_names.contains_key(&guild_id)
+                                && let Some(oldest) = self.guild_names.keys().next().cloned()
+                            {
+                                self.guild_names.remove(&oldest);
+                            }
+                            self.guild_names.insert(guild_id, name);
+                        }
+                        for (cid, name) in channels {
+                            if self.channel_names.len() >= 1024
+                                && !self.channel_names.contains_key(&cid)
+                                && let Some(oldest) = self.channel_names.keys().next().cloned()
+                            {
+                                self.channel_names.remove(&oldest);
+                            }
+                            self.channel_names.insert(cid, name);
+                        }
+                        GatewayAction::None
+                    }
+                    GatewayDispatch::ChannelName { channel_id, name } => {
+                        if self.channel_names.len() >= 1024
+                            && !self.channel_names.contains_key(&channel_id)
+                            && let Some(oldest) = self.channel_names.keys().next().cloned()
+                        {
+                            self.channel_names.remove(&oldest);
+                        }
+                        self.channel_names.insert(channel_id, name);
+                        GatewayAction::None
+                    }
+                    GatewayDispatch::MessageCreate(mut msg) => {
                         if self.should_drop_message(&msg) {
                             GatewayAction::DroppedSelfEcho
                         } else {
+                            self.cache_message_quote(&mut msg);
+                            if msg.guild_name.is_none()
+                                && let Some(gid) = msg.guild_id.as_deref()
+                            {
+                                msg.guild_name = self.guild_names.get(gid).cloned();
+                            }
+                            if msg.channel_name.is_none() {
+                                msg.channel_name = self.channel_names.get(&msg.channel_id).cloned();
+                            }
                             GatewayAction::InboundMessage(msg)
                         }
                     }
-                    GatewayDispatch::InteractionCreate(inter) => {
+                    GatewayDispatch::MessageUpdate {
+                        message_id,
+                        content,
+                        author_username,
+                        author_is_bot,
+                    } => {
+                        self.update_cached_quote(
+                            message_id,
+                            content,
+                            author_username,
+                            author_is_bot,
+                        );
+                        GatewayAction::None
+                    }
+                    GatewayDispatch::InteractionCreate(mut inter) => {
                         if self.should_drop_interaction(&inter) {
                             GatewayAction::DroppedSelfEcho
                         } else {
+                            if inter.guild_name.is_none()
+                                && let Some(gid) = inter.guild_id.as_deref()
+                            {
+                                inter.guild_name = self.guild_names.get(gid).cloned();
+                            }
+                            if inter.channel_name.is_none()
+                                && let Some(cid) = inter.channel_id.as_deref()
+                            {
+                                inter.channel_name = self.channel_names.get(cid).cloned();
+                            }
                             GatewayAction::InboundInteraction(inter)
                         }
                     }

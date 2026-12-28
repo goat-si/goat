@@ -13,7 +13,7 @@ pub(super) struct ObserveMeta {
     pub(super) delta_capable: bool,
 }
 
-fn row_metadata_sig(element: &Value) -> String {
+pub(super) fn row_metadata_sig(element: &Value) -> String {
     serde_json::to_string(&json!([element.get("level"), element.get("field")])).unwrap_or_default()
 }
 
@@ -24,17 +24,90 @@ pub(super) struct BuiltObservation {
     /// Where each row of `text` is.
     pub(super) rows: Vec<Range<usize>>,
     pub(super) full_elements: Vec<Value>,
+    /// Rows of the page a diff neither shows nor builds on: the agent was never shown them.
+    pub(super) hidden_rows: usize,
     pub(super) snapshot: StoredTabObservation,
 }
 
+/// Longest part of a removed row a diff repeats: enough to recognise it.
+const REMOVED_ROW_MAX_CHARS: usize = 256;
+
+/// For each raw element, whether the observation leaves it out: a text or generic child that is not interactive and
+/// only repeats the name its parent's row shows. The others keep their numbers.
+pub(super) fn repeated_children(elements: &[Value]) -> Vec<bool> {
+    // The name on the row of each element, or on the row that stands for one left out.
+    let mut names: HashMap<(Option<&str>, u64), &str> = HashMap::new();
+    let mut repeated = Vec::with_capacity(elements.len());
+    for element in elements {
+        let frame = element["frameId"].as_str();
+        let parent_name = element["parentBackendNodeId"]
+            .as_u64()
+            .and_then(|parent| names.get(&(frame, parent)).copied());
+        let stands_for = parent_name.filter(|name| only_repeats(element, name));
+        repeated.push(stands_for.is_some());
+        let own_name = element["name"]
+            .as_str()
+            .filter(|_| element["omitted"].is_null());
+        if let (Some(node), Some(name)) =
+            (element["backendNodeId"].as_u64(), stands_for.or(own_name))
+        {
+            names.insert((frame, node), name);
+        }
+    }
+    repeated
+}
+
+fn only_repeats(element: &Value, name: &str) -> bool {
+    let plain = matches!(element["role"].as_str(), Some("text" | "generic"))
+        && ["omitted", "field", "href"]
+            .iter()
+            .all(|key| element[*key].is_null())
+        && element["states"]
+            .as_array()
+            .is_none_or(|states| states.iter().all(|state| state == "offscreen"));
+    let mut said = ["name", "text"]
+        .iter()
+        .filter_map(|key| element[*key].as_str())
+        .filter(|words| !words.trim().is_empty())
+        .peekable();
+    plain
+        && said.peek().is_some()
+        && said.all(|words| words.split_whitespace().eq(name.split_whitespace()))
+}
+
+/// The page's scroll position in one line (`scroll: y=1200/5400`), or None when the backend gives none or the page does
+/// not scroll. `scroll` is the offset the element bounds include, so 0, 0 without a maximum says nothing about the page.
+fn scroll_summary(value: &Value) -> Option<String> {
+    let scroll = value.get("scroll")?;
+    let number = |key: &str| {
+        let number = scroll.get(key)?.as_f64().filter(|n| n.is_finite())?;
+        Some(number.round() as i64)
+    };
+    let max = |key: &str| number(key).filter(|max| *max > 0);
+    let at = |axis: &str, at: i64, max: Option<i64>| match max {
+        Some(max) => format!("{axis}={at}/{max}"),
+        None => format!("{axis}={at}"),
+    };
+    let max_y = max("maxY");
+    let y = number("y")
+        .filter(|y| *y != 0 || max_y.is_some())
+        .map(|y| at("y", y, max_y));
+    let x = number("x")
+        .filter(|x| *x != 0)
+        .map(|x| at("x", x, max("maxX")));
+    let parts: Vec<String> = y.into_iter().chain(x).collect();
+    (!parts.is_empty()).then(|| format!("scroll: {}", parts.join(" ")))
+}
+
 /// Order of the compact state prefix: value states, then states that block or limit actuation, then visibility.
-const STATE_PREFIX_ORDER: [&str; 12] = [
+const STATE_PREFIX_ORDER: [&str; 13] = [
     "checked",
     "mixed",
     "selected",
     "pressed",
     "expanded",
     "collapsed",
+    "filled",
     "disabled",
     "readonly",
     "required",
@@ -49,7 +122,7 @@ fn append(out: &mut String, text: std::fmt::Arguments<'_>) {
 }
 
 /// Appends the ` [state, ...]` prefix: known states in one fixed order, then the others in source order, each once.
-fn append_states(out: &mut String, element: &Value, required: bool) {
+fn append_states(out: &mut String, element: &Value, required: bool, filled: bool) {
     let raw: &[Value] = element["states"].as_array().map_or(&[], Vec::as_slice);
     let mut first = true;
     let mut push = |state: &str| {
@@ -60,6 +133,7 @@ fn append_states(out: &mut String, element: &Value, required: bool) {
     for known in STATE_PREFIX_ORDER {
         if raw.iter().any(|state| state.as_str() == Some(known))
             || (required && known == "required")
+            || (filled && known == "filled")
         {
             push(known);
         }
@@ -100,6 +174,20 @@ fn append_selected(out: &mut String, field: Option<&Value>) {
     }
 }
 
+/// Whether the row says `filled`: the field holds something that no state, label or value on the row shows.
+fn shows_filled(field: Option<&Value>) -> bool {
+    let Some(field) = field.filter(|field| field["filled"] == true) else {
+        return false;
+    };
+    let has_label = field["selected"]
+        .as_array()
+        .is_some_and(|labels| labels.iter().any(Value::is_string));
+    let has_value = field["value"]
+        .as_str()
+        .is_some_and(|value| !value.is_empty());
+    !matches!(field["kind"].as_str(), Some("checkbox" | "radio")) && !has_label && !has_value
+}
+
 /// Appends one element row without its number to `out`, the text buffer all rows of a snapshot share.
 pub(super) fn render_element_body(out: &mut String, element: &Value) {
     let role = element["role"].as_str().unwrap_or("generic");
@@ -138,7 +226,7 @@ pub(super) fn render_element_body(out: &mut String, element: &Value) {
         .and_then(|field| field.get("required"))
         .and_then(Value::as_bool)
         == Some(true);
-    append_states(out, element, required);
+    append_states(out, element, required, shows_filled(field));
     if let Some(name) = element["name"].as_str() {
         append(out, format_args!(" {name:?}"));
     }
@@ -205,11 +293,21 @@ impl RowWriter {
     }
 }
 
+/// `text` with the page's scroll line, if there is one, above it.
+pub(super) fn under_scroll_line(line: Option<&str>, text: &str) -> String {
+    match line {
+        Some(line) if text.is_empty() => line.to_owned(),
+        Some(line) => format!("{line}\n{text}"),
+        None => text.to_owned(),
+    }
+}
+
 fn make_element_entry(
     index: usize,
     element: &Value,
     target_id: &Value,
     observation_id: &str,
+    ref_generation: u64,
 ) -> Value {
     let role = element["role"].as_str().unwrap_or("generic");
     let mut entry = json!({
@@ -217,6 +315,7 @@ fn make_element_entry(
         "role": role,
         "ref": {
             "targetId": target_id,
+            "generation": ref_generation,
             "observationId": observation_id,
             "frameId": element["frameId"],
             "backendNodeId": element["backendNodeId"],
@@ -255,6 +354,7 @@ pub(super) fn build_observation(
     previous: Option<&StoredTabObservation>,
 ) -> BuiltObservation {
     let observation_id = crate::util::new_id("obs");
+    let ref_generation = previous.map_or(1, |prev| prev.generation.saturating_add(1));
     let target_id = target_ref.get("id").cloned().unwrap_or(Value::Null);
     let raw_elements = value["elements"].as_array();
     let current_surface_gen = value.get("surfaceGeneration").and_then(Value::as_u64);
@@ -324,20 +424,32 @@ pub(super) fn build_observation(
     };
 
     let truncated = cut || value["truncated"] == true;
+    let all_elements = raw_elements.map_or(&[][..], Vec::as_slice);
+    let repeated = repeated_children(all_elements);
+    let kept_elements = || {
+        all_elements
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !repeated[*i])
+    };
+    let scroll_line = scroll_summary(value);
     let mut writer = RowWriter::new(raw_elements);
     let mut elements = Vec::new();
     let mut full_elements = Vec::new();
     let mut removed_indices: Vec<usize> = Vec::new();
     let mut current_order: Vec<usize> = Vec::new();
     let mut order_changed = false;
+    let mut hidden_rows = 0usize;
     let mut delta_only = false;
     let mut stored_rows = Vec::new();
-    let mut next_index = 1usize;
+    let mut next_index;
 
     let (mode, base_id_out, indexed_text) = if let Some(prev) = diff_base {
         let prev_map: HashMap<&(Option<String>, u64), &StoredTabObservationRow> =
             prev.rows.iter().map(|r| (&r.key, r)).collect();
         let mut cur_keys = BTreeSet::new();
+        // The rows the agent has already been shown, in today's order.
+        let mut known_order: Vec<usize> = Vec::new();
         next_index = prev.next_index;
         let mut diff = String::new();
         let mut note = |line: std::fmt::Arguments<'_>| {
@@ -351,7 +463,7 @@ pub(super) fn build_observation(
         delta_only = !truncated
             && meta.delta_capable
             && meta.base_observation_id.as_deref() == Some(prev.observation_id.as_str());
-        for element in raw_elements.into_iter().flatten() {
+        for (_, element) in kept_elements() {
             let frame_id = element
                 .get("frameId")
                 .and_then(Value::as_str)
@@ -368,26 +480,38 @@ pub(super) fn build_observation(
             let body = writer.push(index, element);
             let shown_body = &writer.text[body.clone()];
             let changed_or_added = if let Some(old) = old {
-                let body_changed = prev.body(old) != shown_body;
-                if body_changed {
+                let changed = prev.body(old) != shown_body || old.metadata_sig != metadata_sig;
+                if changed {
                     note(format_args!("~ [{index}] {shown_body}"));
                 }
-                body_changed || old.metadata_sig != metadata_sig
+                changed
             } else {
                 next_index += 1;
-                order_changed = true;
                 note(format_args!("+ [{index}] {shown_body}"));
                 true
             };
-            current_order.push(index);
+            let known = old.is_some_and(|old| old.shown);
+            // A row left out of the base stays left out until it changes.
+            let shown = known || changed_or_added;
+            if known {
+                known_order.push(index);
+            }
+            if shown {
+                current_order.push(index);
+                order_changed |= !known;
+            } else {
+                hidden_rows += 1;
+            }
             stored_rows.push(StoredTabObservationRow {
                 index,
                 key,
                 body,
                 metadata_sig,
+                shown,
             });
-            let entry = make_element_entry(index, element, &target_id, &observation_id);
-            if !delta_only || changed_or_added {
+            let entry =
+                make_element_entry(index, element, &target_id, &observation_id, ref_generation);
+            if shown && (!delta_only || changed_or_added) {
                 elements.push(entry.clone());
             }
             full_elements.push(entry);
@@ -395,31 +519,53 @@ pub(super) fn build_observation(
         let prev_surviving_order: Vec<usize> = prev
             .rows
             .iter()
-            .filter(|old| cur_keys.contains(&old.key))
+            .filter(|old| old.shown && cur_keys.contains(&old.key))
             .map(|old| old.index)
             .collect();
-        if current_order != prev_surviving_order {
-            order_changed = true;
-        }
-        for old in &prev.rows {
+        let moved = known_order != prev_surviving_order;
+        order_changed |= moved;
+        for old in prev.rows.iter().filter(|old| old.shown) {
             if !cur_keys.contains(&old.key) {
-                note(format_args!("- [{}] {}", old.index, prev.body(old)));
+                let body = prev.body(old);
+                match body.char_indices().nth(REMOVED_ROW_MAX_CHARS) {
+                    Some((end, _)) => note(format_args!(
+                        "- [{}] {}{OBSERVATION_TRUNCATION_MARKER}",
+                        old.index,
+                        &body[..end]
+                    )),
+                    None => note(format_args!("- [{}] {body}", old.index)),
+                }
                 removed_indices.push(old.index);
             }
         }
-        let text = if diff.is_empty() {
+        let mut text = if diff.is_empty() && moved {
+            "(order changed)".to_owned()
+        } else if diff.is_empty() {
+            // A row the agent was never shown may have gone: that is not named, and not called "no change".
+            let unseen_gone = prev
+                .rows
+                .iter()
+                .any(|old| !old.shown && !cur_keys.contains(&old.key));
             format!(
-                "no change since {}; numbers as in that observation",
+                "no change{} since {}; numbers as in that observation",
+                if unseen_gone {
+                    " in the rows shown"
+                } else {
+                    ""
+                },
                 prev.observation_id
             )
         } else {
             diff
         };
+        if scroll_line != prev.scroll_line {
+            text = under_scroll_line(scroll_line.as_deref(), &text);
+        }
         ("diff", Some(prev.observation_id.clone()), text)
     } else {
-        for (i, element) in raw_elements.into_iter().flatten().enumerate() {
+        next_index = all_elements.len() + 1;
+        for (i, element) in kept_elements() {
             let index = i + 1;
-            next_index = index + 1;
             let body = writer.push(index, element);
             let metadata_sig = row_metadata_sig(element);
             if let Some(node_id) = element.get("backendNodeId").and_then(Value::as_u64) {
@@ -432,12 +578,15 @@ pub(super) fn build_observation(
                     key: (frame_id, node_id),
                     body,
                     metadata_sig,
+                    shown: true,
                 });
             }
-            let entry = make_element_entry(index, element, &target_id, &observation_id);
+            let entry =
+                make_element_entry(index, element, &target_id, &observation_id, ref_generation);
             elements.push(entry);
         }
-        ("full", None, writer.text.clone())
+        let text = under_scroll_line(scroll_line.as_deref(), &writer.text);
+        ("full", None, text)
     };
 
     let omitted: Vec<Value> = value["omitted"]["byReason"]
@@ -514,6 +663,8 @@ pub(super) fn build_observation(
     let RowWriter { text, rows } = writer;
     let text = Arc::new(text);
     let snapshot = StoredTabObservation {
+        generation: ref_generation,
+        guard: None,
         observation_id,
         surface_generation: current_surface_gen,
         url: current_url,
@@ -522,6 +673,7 @@ pub(super) fn build_observation(
         scope: meta.scope.clone(),
         frames: current_frames,
         frame_list: current_frame_list,
+        scroll_line,
         text: text.clone(),
         rows: if truncated { Vec::new() } else { stored_rows },
         next_index,
@@ -532,6 +684,7 @@ pub(super) fn build_observation(
         text,
         rows,
         full_elements,
+        hidden_rows,
         snapshot,
     }
 }

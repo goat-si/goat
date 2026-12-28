@@ -32,23 +32,22 @@ export interface ZoomControlHandle {
   setZoomFactor(factor: number): void;
 }
 
-/** Resets Electron webContents zoom to 1.0 before viewport resize/emulation and returns a restorer. */
-function normalizeZoomForResize(zoom: ZoomControlHandle | undefined): () => void {
-  if (!zoom) return () => undefined;
-  let previous = 1;
+/** Sets Electron's webContents zoom to 1.0 before a viewport emulation. Returns what puts the zoom back, or null when it was 1.0. */
+function normalizeZoomForResize(zoom: ZoomControlHandle): (() => void) | null {
   try {
-    previous = zoom.getZoomFactor();
-    if (previous !== 1) zoom.setZoomFactor(1);
+    const previous = zoom.getZoomFactor();
+    if (previous === 1) return null;
+    zoom.setZoomFactor(1);
+    return () => {
+      try {
+        zoom.setZoomFactor(previous);
+      } catch {
+        // Guest already destroyed.
+      }
+    };
   } catch {
-    return () => undefined;
+    return null;
   }
-  return () => {
-    try {
-      if (previous !== 1) zoom.setZoomFactor(previous);
-    } catch {
-      // Guest already destroyed.
-    }
-  };
 }
 
 /** Sends the steps in order; stops at an open dialog (nothing more is sent) or a failed or unanswered step. */
@@ -58,10 +57,13 @@ export async function runEmulationPlan(
   dialogOpen: () => boolean,
   timeoutMs: number = EMULATION_STEP_TIMEOUT_MS,
   zoom?: ZoomControlHandle,
+  /** Told how to put the zoom back when a viewport emulation set it to 1.0: a reset does it. */
+  keepZoom?: (restore: () => void) => void,
 ): Promise<EmulationRun> {
   const hasViewportResize = steps.some((step) => step.method === "Emulation.setDeviceMetricsOverride");
   if (hasViewportResize && zoom) {
-    normalizeZoomForResize(zoom);
+    const restore = normalizeZoomForResize(zoom);
+    if (restore) keepZoom?.(restore);
   }
   for (const step of steps) {
     if (dialogOpen()) return "dialog_open";
@@ -122,7 +124,11 @@ export interface AgentEmulationFields {
   emulation?: TabEmulationState | null;
   /** The emulation must be cleared; retried on every state event until the clear lands. */
   emulationMustClear?: boolean;
-  emulationClearing?: boolean;
+  /** The clear under way and the plan being sent: never both, or the later answer would undo the other's work. */
+  emulationClearing?: Promise<boolean> | undefined;
+  emulationApplying?: Promise<unknown> | undefined;
+  /** Puts back the page zoom a viewport emulation set to 1.0. */
+  restoreZoom?: (() => void) | undefined;
 }
 
 interface EmulatedTab extends AgentEmulationFields {
@@ -147,16 +153,17 @@ export function createAgentEmulationKeeper(deps: {
     setAgentMedia(tab.webContentsId, null);
     tab.emulation = null;
     tab.emulationMustClear = false;
+    tab.emulationClearing = undefined;
+    tab.emulationApplying = undefined;
+    tab.restoreZoom = undefined;
   };
-  /** True when nothing is left to clear. */
-  const tryClear = async (runtimeTabId: string, tab: EmulatedTab): Promise<boolean> => {
+  const clearNow = async (runtimeTabId: string, tab: EmulatedTab): Promise<boolean> => {
+    while (tab.emulationApplying) await tab.emulationApplying;
     const previous = tab.emulation;
     if (!previous) {
       tab.emulationMustClear = false;
       return true;
     }
-    if (!tab.emulationMustClear || tab.emulationClearing || tab.closed) return false;
-    tab.emulationClearing = true;
     try {
       const session = await deps.tabs.cdp(runtimeTabId);
       if (session === null || typeof session === "string") return false;
@@ -167,13 +174,28 @@ export function createAgentEmulationKeeper(deps: {
         ...(waitForClosed ? { dialogClosed: () => waitForClosed(runtimeTabId) } : {}),
       });
       if (ran !== "ok") return false;
-      if (tab.emulation === previous) drop(tab);
+      if (tab.emulation === previous) {
+        tab.restoreZoom?.();
+        drop(tab);
+      }
       return true;
     } catch {
       return false;
-    } finally {
-      tab.emulationClearing = false;
     }
+  };
+  /** True when nothing is left to clear. A clear under way is shared. */
+  const tryClear = (runtimeTabId: string, tab: EmulatedTab): Promise<boolean> => {
+    if (!tab.emulation) {
+      tab.emulationMustClear = false;
+      return Promise.resolve(true);
+    }
+    if (tab.emulationClearing) return tab.emulationClearing;
+    if (!tab.emulationMustClear || tab.closed) return Promise.resolve(false);
+    const clearing = clearNow(runtimeTabId, tab).finally(() => {
+      if (tab.emulationClearing === clearing) tab.emulationClearing = undefined;
+    });
+    tab.emulationClearing = clearing;
+    return clearing;
   };
   return {
     drop,

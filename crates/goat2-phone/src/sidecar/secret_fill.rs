@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{SidecarTransport, target_params};
+use super::{SidecarTransport, command_params, input_params};
 use crate::protocol::{
     BatchActionReceipt, BatchActionRequest, CommandReceipt, CommandTarget, FillSecretMode,
     PhoneCommand, PhoneError,
@@ -99,7 +99,7 @@ impl SidecarTransport {
         mode: FillSecretMode,
         expected_peer: Option<super::UdsPeerIdentity>,
     ) -> Result<PrepareFillSecretResult, PhoneError> {
-        let mut params = target_params(target);
+        let mut params = input_params(target)?;
         if let Some(map) = params.as_object_mut() {
             map.insert(
                 "observedSnapshotId".to_owned(),
@@ -148,7 +148,7 @@ impl SidecarTransport {
         mode: FillSecretMode,
         expected_peer: Option<super::UdsPeerIdentity>,
     ) -> Result<CommandReceipt, PhoneError> {
-        let mut params = target_params(target);
+        let mut params = input_params(target)?;
         if let Some(map) = params.as_object_mut() {
             map.insert(
                 "prepareToken".to_owned(),
@@ -186,7 +186,7 @@ impl SidecarTransport {
         expected_foreground_bundle: Option<&str>,
         expected_peer: Option<super::UdsPeerIdentity>,
     ) -> Result<CommandReceipt, PhoneError> {
-        let mut params = target_params(target);
+        let mut params = command_params(target, std::slice::from_ref(command))?;
         if let Some(map) = params.as_object_mut() {
             map.insert(
                 "command".to_owned(),
@@ -229,7 +229,7 @@ impl SidecarTransport {
         expected_foreground_bundle: Option<&str>,
         expected_peer: Option<super::UdsPeerIdentity>,
     ) -> Result<BatchActionReceipt, PhoneError> {
-        let mut params = target_params(target);
+        let mut params = command_params(target, &batch.steps)?;
         if let Some(map) = params.as_object_mut() {
             map.insert(
                 "batch".to_owned(),
@@ -442,7 +442,7 @@ impl SidecarTransport {
         expected_foreground_bundle: Option<&str>,
         expected_peer: Option<super::uds::UdsPeerIdentity>,
     ) -> Result<CommandReceipt, PhoneError> {
-        let mut params = target_params(target);
+        let mut params = input_params(target)?;
         if let Some(map) = params.as_object_mut() {
             map.insert("x".to_owned(), json!(x));
             map.insert("y".to_owned(), json!(y));
@@ -471,7 +471,7 @@ impl SidecarTransport {
         expected_foreground_bundle: Option<&str>,
         expected_peer: Option<super::uds::UdsPeerIdentity>,
     ) -> Result<CommandReceipt, PhoneError> {
-        let mut params = target_params(target);
+        let mut params = input_params(target)?;
         if let Some(map) = params.as_object_mut() {
             map.insert(
                 "options".to_owned(),

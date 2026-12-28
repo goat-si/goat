@@ -350,7 +350,7 @@ class LiveGoatCoreClient private constructor(
         sealedPush?.let { keys -> runtime.onPushSealKey = { env, socket, raw -> LiveGoatCoreClientHostConnector.onPushSealKey(runtime, keys, env, socket, raw) } }
         runtime.frames.onTerminalFrame = terminalsStore::handleInboundTerminalFrame
         runtime.onInboundBinaryFrame = { envId, payload -> terminalsStore.handleInboundTerminalBinaryFrame(envId, payload) != null }
-        runtime.frames.onCardsCaughtUp = { envId -> runtime.firstCards.noteAnswer(envId); terminalsStore.onCardsCaughtUp(envId); maybeSendSetPushPolicy(envId) }
+        runtime.frames.onCardsCaughtUp = { envId -> runtime.firstCards.noteShown(envId); terminalsStore.onCardsCaughtUp(envId); maybeSendSetPushPolicy(envId) }
         runtime.frames.onHostStatusUpdated = { envId, status -> roster.onHostStatusUpdated(envId, status); maybeSendSetPushPolicy(envId) }
         runtime.frames.onEnvironmentDisconnectedCallback = { envId ->
             pushPolicySentSocketByEnv.remove(envId)
@@ -554,7 +554,6 @@ class LiveGoatCoreClient private constructor(
     override suspend fun hostMemoryAvailable(environmentId: String) = surfaces.cloudAndNewTask.hostMemoryAvailable(environmentId)
     override suspend fun loadScopedUsageLedger(target: UsageScopedTarget, refresh: Boolean) = surfaces.cloudAndNewTask.loadScopedUsageLedger(target, refresh)
     override suspend fun consumeUsageResetCredit(environmentId: String, accountId: String, creditId: String?) = surfaces.cloudAndNewTask.consumeUsageResetCredit(environmentId, accountId, creditId)
-    override suspend fun enableCursorKeychainUsage(environmentId: String) = surfaces.cloudAndNewTask.enableCursorKeychainUsage(environmentId)
     override suspend fun loadFleetUsageSnapshot() = surfaces.cloudAndNewTask.loadFleetUsageSnapshot()
     override suspend fun forkThreadFromMessage(threadId: String, messageId: String) = surfaces.cloudAndNewTask.forkThreadFromMessage(threadId, messageId)
 

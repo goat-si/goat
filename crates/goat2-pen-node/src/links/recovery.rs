@@ -11,7 +11,6 @@
 //! `forgetLearnedRelays`, `setFallback`, `relayFallbackAfter`, `relayRecoveryLoop`).
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use goat2_pen_net::direct::DIRECT_LABEL;
@@ -55,6 +54,13 @@ impl Links {
         )
     }
 
+    /// The fallback relays relay recovery opens: the plan's without the standby ones ([`super::standby`] opens those).
+    pub(super) fn fallback_locked(&self, core: &Core, st: &State) -> Vec<String> {
+        let mut f = self.plan_locked(core, st).fallback;
+        f.retain(|u| !core.stands_by(u));
+        f
+    }
+
     /// `relayPlan`: the relays this node uses now (P2-D races member dials over them).
     pub fn relay_plan(&self, core: &Core) -> RelayPlan {
         let st = self.lock();
@@ -71,6 +77,10 @@ impl Links {
         let Some(core) = self.core() else {
             return;
         };
+        if core.stands_by(url) {
+            // Learning it would keep an uplink there; the standby uplinks open and close by themselves.
+            return;
+        }
         if !self.relay_plan(&core).fallback.iter().any(|u| u == url) {
             return;
         }
@@ -161,7 +171,7 @@ impl Links {
         }
         st.fallback_on = on;
         if on {
-            let fallback = self.plan_locked(core, &st).fallback;
+            let fallback = self.fallback_locked(core, &st);
             core.log(&format!(
                 "no relay uplink up for {}; also dialing this build's relays [{}]",
                 go_dur(self.opts.relay_fallback_after),
@@ -173,14 +183,7 @@ impl Links {
                 }
             }
         } else {
-            let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut st.slots)
-                .into_iter()
-                .partition(|s| s.source() == SOURCE_FALLBACK);
-            st.slots = kept;
-            for s in gone {
-                s.retired.store(true, Ordering::SeqCst);
-                s.cancel.cancel();
-            }
+            self.retire_locked(&mut st, |s| s.source() == SOURCE_FALLBACK && !s.standby);
         }
         self.reopen_locked(core, &mut st);
     }
@@ -203,12 +206,12 @@ pub(super) async fn recovery_loop(links: Arc<Links>, core: Arc<Core>, mut stop: 
         let (fallback, halted, on, primary_up) = {
             let st = links.lock();
             (
-                links.plan_locked(&core, &st).fallback,
+                links.fallback_locked(&core, &st),
                 st.run.is_none() || !core.relays().halted().is_empty(),
                 st.fallback_on,
                 st.slots
                     .iter()
-                    .any(|s| s.source() != SOURCE_FALLBACK && s.state() == "up"),
+                    .any(|s| s.source() != SOURCE_FALLBACK && !s.standby && s.state() == "up"),
             )
         };
         if fallback.is_empty() || halted || primary_up {

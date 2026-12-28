@@ -4,6 +4,7 @@
 //! `pen/internal/magicdns/resolve.go`, the deleted Go phone client's `direct_addrs.go`).
 
 use crate::pen::wire::{close_code, is_allowed_qr_direct_ip, relay_key};
+use goat2_pen_proto::relay_roles::{RelayRole, RelayRoles};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,6 +14,8 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_DIRECT_HEAD_START_MS: u64 = 100;
 pub const DEFAULT_PRIMARY_HEAD_START_MS: u64 = 150;
 pub const DEFAULT_FALLBACK_HEAD_START_MS: u64 = 250;
+/// Standby relays' wait for primary relays that neither answer nor fail (the node's `limits.rs` has the same).
+pub const STANDBY_PRIMARY_FAILOVER_TIMEOUT: Duration = Duration::from_millis(3500);
 pub const MAX_RELAY_WINNERS: usize = 1024;
 
 /// Tailscale Quad100 MagicDNS server (`100.100.100.100:53`).
@@ -90,6 +93,8 @@ pub enum CandidateKind {
 pub struct RaceCandidate {
     pub url: String,
     pub kind: CandidateKind,
+    /// A standby relay waits for every primary relay of the race, whoever named it.
+    pub role: RelayRole,
 }
 
 /// Deduplicate direct, saved relay, and fallback relay candidates matching `pathrace.OpenPathsFallback`:
@@ -101,6 +106,17 @@ pub fn plan_candidates(
     relays: &[String],
     fallback: &[String],
 ) -> Vec<RaceCandidate> {
+    plan_with_roles(direct, relays, fallback, &RelayRoles::default())
+}
+
+/// [plan_candidates] with the standby relays of `roles` told apart. The first relay that is not standby is the
+/// [CandidateKind::PrimaryRelay].
+pub fn plan_with_roles(
+    direct: &[String],
+    relays: &[String],
+    fallback: &[String],
+    roles: &RelayRoles,
+) -> Vec<RaceCandidate> {
     let mut is_direct = HashSet::new();
     let mut out = Vec::new();
     for u in direct {
@@ -108,6 +124,7 @@ pub fn plan_candidates(
             out.push(RaceCandidate {
                 url: u.clone(),
                 kind: CandidateKind::Direct,
+                role: RelayRole::Primary,
             });
         }
     }
@@ -122,14 +139,17 @@ pub fn plan_candidates(
             saved_relays.push(u.clone());
         }
     }
-    for (idx, u) in saved_relays.iter().enumerate() {
+    let mut first = true;
+    for u in &saved_relays {
+        let role = roles.role(u);
         out.push(RaceCandidate {
             url: u.clone(),
-            kind: if idx == 0 {
+            kind: if role == RelayRole::Primary && std::mem::take(&mut first) {
                 CandidateKind::PrimaryRelay
             } else {
                 CandidateKind::SecondaryRelay
             },
+            role,
         });
     }
     // Fallback relays only join when at least one saved relay exists (relay-free stays relay-free).
@@ -143,6 +163,7 @@ pub fn plan_candidates(
                 out.push(RaceCandidate {
                     url: u.clone(),
                     kind: CandidateKind::Fallback,
+                    role: roles.role(u),
                 });
             }
         }

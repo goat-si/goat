@@ -352,7 +352,7 @@ function withoutReadings(presentations: LimitPresentations, now: number) {
           const entry = unreadable.get(provider.driver) ?? { messages: new Set(), via: [] };
           entry.messages.add(limitsNotice(limits) ?? "The OpenCodex pool could not be read.");
           entry.via.push(
-            `${provider.displayName?.trim() || (DRIVER_NAME[provider.driver] ?? "An instance")} on ${label}`,
+            `${provider.displayName?.trim() || provider.accountName?.trim() || (DRIVER_NAME[provider.driver] ?? "An instance")} on ${label}`,
           );
           unreadable.set(provider.driver, entry);
         }

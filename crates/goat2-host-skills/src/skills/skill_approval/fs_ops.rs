@@ -47,7 +47,7 @@ pub(super) struct Current {
     pub(super) path: PathBuf,
 }
 
-pub(super) fn is_link_like(meta: &Metadata) -> bool {
+pub(in super::super) fn is_link_like(meta: &Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
     }

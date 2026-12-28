@@ -8,6 +8,7 @@ import {
   type AgentCursorSnapshot,
   type LiveViewControlState,
   type MachineRef,
+  type PreviewFrameCap,
   type PreviewFrameEvent,
   type PreviewFrameSurface,
 } from "@goat2/contracts-rs";
@@ -142,6 +143,8 @@ export function useLiveDesktopFrame(
   options: {
     readonly maxWidth?: number;
     readonly frameIntervalMs?: number;
+    /** Browser frames wider than 960 px (DPR-aware); compared by value, so a new object per render is fine. */
+    readonly frameCap?: PreviewFrameCap;
     /** Prefer dedicated zero-`/ws` binary `/ws/control/media` when connected to a local host. */
     readonly useBinaryMedia?: boolean;
   } = {},
@@ -158,9 +161,10 @@ export function useLiveDesktopFrame(
   const label = target?.target;
   const maxWidth = options.maxWidth ?? PREVIEW_FRAME_MAX_WIDTH;
   const frameIntervalMs = options.frameIntervalMs ?? PREVIEW_FRAME_MIN_INTERVAL_MS;
+  const frameCapJson = options.frameCap ? JSON.stringify(options.frameCap) : "";
   const useBinaryMedia = options.useBinaryMedia === true;
   const key = target
-    ? `${cardId ?? ""}\0${target.threadId}\0${machineNodeId}\0${surface ?? ""}\0${tabId ?? ""}\0${bundleId ?? ""}\0${label ?? ""}\0${maxWidth}\0${frameIntervalMs}\0${useBinaryMedia ? "bin" : "ws"}`
+    ? `${cardId ?? ""}\0${target.threadId}\0${machineNodeId}\0${surface ?? ""}\0${tabId ?? ""}\0${bundleId ?? ""}\0${label ?? ""}\0${maxWidth}\0${frameIntervalMs}\0${frameCapJson}\0${useBinaryMedia ? "bin" : "ws"}`
     : null;
   const subKey = watching && client && threadId && typeof client.subscribePreviewFrames === "function" ? key : null;
 
@@ -168,6 +172,7 @@ export function useLiveDesktopFrame(
   useEffect(() => {
     if (!subKey || !client || !threadId || typeof client.subscribePreviewFrames !== "function") return;
     let active = true;
+    const frameCap = frameCapJson ? { frameCap: JSON.parse(frameCapJson) as PreviewFrameCap } : {};
     let fallbackUnsubscribe: (() => void) | null = null;
     const startLegacySubscription = () => {
       if (!active || fallbackUnsubscribe !== null) return;
@@ -181,6 +186,7 @@ export function useLiveDesktopFrame(
           ...(label ? { target: label } : {}),
           maxWidth,
           frameIntervalMs,
+          ...frameCap,
         },
         (event) => {
           if (!active) return;
@@ -213,6 +219,7 @@ export function useLiveDesktopFrame(
           ...(bundleId ? { bundleId } : {}),
           maxWidth,
           frameIntervalMs,
+          ...frameCap,
         },
         {
           onViewport: (viewportWidth, viewportHeight) => {
@@ -281,7 +288,7 @@ export function useLiveDesktopFrame(
       fallbackUnsubscribe?.();
       setState((prev) => (prev.client === client && prev.subKey === subKey ? EMPTY_FRAME_STATE : prev));
     };
-  }, [client, subKey, cardId, threadId, machineNodeId, machineName, surface, tabId, bundleId, label, maxWidth, frameIntervalMs, useBinaryMedia]);
+  }, [client, subKey, cardId, threadId, machineNodeId, machineName, surface, tabId, bundleId, label, maxWidth, frameIntervalMs, frameCapJson, useBinaryMedia]);
 
   return subKey !== null && state.subKey === subKey && state.client === client ? state.event : null;
 }

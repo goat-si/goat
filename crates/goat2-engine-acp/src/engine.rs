@@ -256,6 +256,10 @@ pub struct AcpEngineFactory {
     /// Sessions cleanly stopped by planned GOAT idle reclaim (src/engine/idle_resume.rs); clones
     /// share it so it survives `Actor::evict` while starting empty after a real host restart.
     idle_reclaimed: Arc<idle_resume::IdleReclaimedSessions>,
+    /// What this factory's sessions were asking when their processes ended (src/engine/held_requests.rs).
+    held_requests: Arc<held_requests::HeldRequests>,
+    /// Whether GOAT controls this desktop now.
+    desktop_control: Option<crate::computer_use::DesktopControlProbe>,
     /// Strict MCP-only sandbox allowlist (when started via `start_strict_mcp_session`).
     strict_mcp_only_tools: Option<Vec<String>>,
 }
@@ -278,7 +282,7 @@ struct UrlAttempt {
 
 enum Pending {
     Permission {
-        responder: ValueResponder,
+        responder: held_requests::Responders,
         options: Vec<Value>,
         /// The tool this approval showed, with the session its call belongs to (P2-B). Re-checked
         /// against the driver's record before an accept is sent.
@@ -292,9 +296,11 @@ enum Pending {
         /// The turn of an `execute` approval: accepting it opens client terminals (v1
         /// adapter.ts:5261-5269).
         execute_turn: Option<String>,
+        /// The agent's own computer use, and whether the approval said that GOAT controls the desktop.
+        computer: Option<bool>,
     },
     Elicitation {
-        responder: ValueResponder,
+        responder: held_requests::Responders,
         form: Option<QuestionForm>,
         /// Only an in-turn URL with a unique wire id may wait after explicit consent.
         url_attempt: Option<UrlAttempt>,
@@ -303,7 +309,7 @@ enum Pending {
     },
     /// A flavor's extension request waiting for the person (see [ExtRequest::AskUser]).
     ExtQuestion {
-        responder: ValueResponder,
+        responder: held_requests::Responders,
         answer: ExtAnswer,
     },
 }
@@ -500,9 +506,31 @@ struct State {
     request_counter: u64,
     ordinal: u32,
     pending: HashMap<String, Pending>,
+    /// What the person saw of the requests in [Self::pending] that can be asked again
+    /// ([held_requests]).
+    asked: Vec<held_requests::HeldRequest>,
+    /// Requests of the session's last process that the agent has not asked again yet.
+    held: Vec<held_requests::HeldRequest>,
+    /// Requests that were open when their turn failed: they are asked again if the process ends now.
+    unresolved: Vec<held_requests::HeldRequest>,
+    unresolved_since: Option<std::time::Instant>,
+    /// Answers given before the agent asked again, by request key.
+    repeated_answers: Vec<(String, RequestAnswer)>,
+    /// The three lists changed since the journal was written.
+    journal_stale: bool,
+    /// The turn whose finished run waits for a single subagent ([deferred_work]).
+    solo_child_hold: Option<String>,
+    /// The turn that was told the agent and GOAT use the desktop at once.
+    desktop_notice_turn: Option<String>,
+    /// Steers being taken back, by prompt ([interject]).
+    withdrawing: HashMap<u64, oneshot::Sender<bool>>,
+    /// The keys of the questions this turn asked, answered ones included.
+    question_keys: HashSet<String>,
     url_completions: url_completion::UrlCompletions,
     modes: Option<ModeState>,
     config_options: Vec<Value>,
+    /// The last provider retry reported: its turn and attempt.
+    provider_retry: Option<(String, u32)>,
     setup: SessionSetup,
     /// Text that goes in front of the next prompt (preamble, instructions without a system channel).
     preamble: Option<String>,
@@ -685,6 +713,11 @@ struct Shared {
     fork_points: Arc<fork::ForkPoints>,
     /// The factory's planned idle-reclaim registry ([AcpEngineFactory::idle_reclaimed]).
     idle_reclaimed: Arc<idle_resume::IdleReclaimedSessions>,
+    /// The factory's requests of ended processes ([AcpEngineFactory::held_requests]).
+    held_requests: Arc<held_requests::HeldRequests>,
+    read_interjects: Mutex<interject::ReadInterjects>,
+    /// Whether GOAT controls this desktop now ([AcpEngineFactory::with_desktop_control_probe]).
+    desktop_control: Option<crate::computer_use::DesktopControlProbe>,
 }
 
 impl Drop for Shared {
@@ -715,6 +748,7 @@ pub(crate) mod approval_prompt;
 mod shared_prompt;
 mod shared_questions;
 mod shared_requests;
+mod shared_retry;
 mod shared_rpc;
 mod shared_settle;
 mod shared_subagent_idle;
@@ -735,8 +769,10 @@ mod factory;
 mod factory_handshake;
 mod factory_start;
 mod fork;
+mod held_requests;
 mod idle;
 mod idle_resume;
+mod interject;
 mod launch;
 mod mcp_ready;
 mod outliving;
@@ -771,6 +807,10 @@ mod outliving_tests;
 mod prompt_usage_tests;
 #[cfg(test)]
 mod protocol_v2_tests;
+#[cfg(test)]
+mod question_handoff_tests;
+#[cfg(test)]
+mod skill_prompt_tests;
 #[cfg(test)]
 mod url_completion_tests;
 #[cfg(test)]

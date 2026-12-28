@@ -3,6 +3,8 @@ import {
   droppedProviderFieldsWarning,
   sanitizeProviderAuthFields,
   sanitizeProviderModel,
+  sanitizeProviderModelSource,
+  sanitizeProviderSkill,
   sanitizeProviderSlashCommand,
   type DroppedProviderFields,
 } from "./providerSanitize.ts";
@@ -135,5 +137,47 @@ describe("providerSanitize", () => {
     expect(malformed?.slug).toBe("gpt-6.3-astra");
     expect(malformed?.capabilities?.audioInput).toBeUndefined();
     expect(malformedDropped).toContain("models.capabilities.audioInput");
+  });
+
+  it("sanitizes providerSources, clamps remainingPercent, and drops malformed sources", () => {
+    const dropped: DroppedProviderFields = [];
+    expect(
+      sanitizeProviderModelSource(
+        { id: "aside", label: "Aside Free", status: "100%", remainingPercent: 100, available: true },
+        dropped,
+      ),
+    ).toEqual({ id: "aside", label: "Aside Free", status: "100%", remainingPercent: 100, available: true });
+    expect(dropped).toEqual([]);
+
+    expect(
+      sanitizeProviderModelSource({ id: "", label: "Bad", available: true }, dropped),
+    ).toBeNull();
+    expect(dropped).toContain("providerSources");
+  });
+
+  it("keeps a skill's harness metadata and reads a source from a newer host as agents", () => {
+    const dropped: DroppedProviderFields = [];
+    const skill = {
+      name: "lint",
+      path: "/skills/lint",
+      enabled: true,
+      source: "builtin",
+      harnessId: "grok",
+      alsoIn: ["codex", "claude"],
+      alsoInHarnesses: ["codex", "claude", "pi"],
+      pluginName: "quality-tools",
+      aliases: ["quality-tools:lint"],
+    };
+    expect(sanitizeProviderSkill(skill, dropped)).toEqual(skill);
+    expect(sanitizeProviderSkill({ ...skill, source: "mars", alsoIn: ["mars", "agents", "codex"] }, dropped)).toMatchObject({
+      source: "agents",
+      alsoIn: ["codex"],
+    });
+    expect(dropped).toEqual([]);
+
+    const legacy = { name: "lint", path: "/skills/lint", enabled: true };
+    expect(sanitizeProviderSkill(legacy, dropped)).toEqual(legacy);
+    expect(sanitizeProviderSkill({ ...legacy, source: 7, harnessId: " ", alsoIn: "codex", alsoInHarnesses: 1 }, dropped)).toEqual(legacy);
+    expect(dropped).toEqual(["skills.source", "skills.harnessId", "skills.alsoIn", "skills.alsoInHarnesses"]);
   });
 });

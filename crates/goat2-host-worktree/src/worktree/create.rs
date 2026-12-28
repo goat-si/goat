@@ -43,11 +43,14 @@ use super::symlinks::{SymlinkDirectoriesReport, apply_project_symlink_directorie
 
 mod base_fetch;
 mod branch;
+mod creation_lock;
 mod hooks;
 mod submodules;
 
 pub use base_fetch::*;
 pub use branch::*;
+use creation_lock::{ACTIVE_LOCKS, creation_reason};
+pub use creation_lock::{HolderState, creation_holder};
 pub use hooks::*;
 pub use submodules::*;
 
@@ -148,72 +151,6 @@ pub struct CreatedWorktree {
     /// Free space is low (v1 elevated level); the worktree was still made.
     pub disk_warning: Option<String>,
     pub carry_snapshot_oid: Option<String>,
-}
-
-/// Creation locks this process holds (by reason) until [`release_worktree`].
-static ACTIVE_LOCKS: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
-
-const LOCK_PREFIX: &str = "goat2-create-";
-
-/// v1 `worktreeCreationReason` (`worktreeCreationLock.ts:9-12`). GOAT 2 records its process id
-/// as the holder, and uses its own prefix so a v1 server on the same machine never takes GOAT 2's
-/// lock for its own (or the reverse).
-fn creation_reason() -> String {
-    format!(
-        "{LOCK_PREFIX}{}-{}",
-        std::process::id(),
-        uuid::Uuid::new_v4()
-    )
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HolderState {
-    /// Still being prepared.
-    Live,
-    /// The preparing process is gone; the lock can be recovered.
-    Dead,
-    /// GOAT cannot tell (a v1 lock, or a process id now used by another program).
-    Unknown,
-}
-
-/// v1 `worktreeCreationHolder` (`worktreeCreationLock.ts:14-17`); `None` for a lock that is not
-/// a creation lock.
-pub fn creation_holder(reason: &str) -> Option<HolderState> {
-    if reason.starts_with("goat-create-") {
-        return Some(HolderState::Unknown);
-    }
-    let rest = reason.strip_prefix(LOCK_PREFIX)?;
-    let pid: u32 = rest.split('-').next()?.parse().ok()?;
-    if pid == std::process::id() {
-        let live = ACTIVE_LOCKS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(reason);
-        return Some(if live {
-            HolderState::Live
-        } else {
-            HolderState::Dead
-        });
-    }
-    Some(if pid_alive(pid) {
-        HolderState::Unknown
-    } else {
-        HolderState::Dead
-    })
-}
-
-fn pid_alive(pid: u32) -> bool {
-    #[cfg(unix)]
-    {
-        // SAFETY: signal 0 only checks whether the process exists.
-        let r = unsafe { libc::kill(pid as libc::pid_t, 0) };
-        r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        true
-    }
 }
 
 /// The free space where the worktree goes (a test can stand in a value for a branch).
@@ -612,6 +549,20 @@ pub async fn create_worktree_cancellable(
             }
             _ => input.ref_name.clone(),
         };
+        // Only a branch created by this carry attempt may be rolled back.
+        // Compare its tip with the original base before deleting the ref.
+        let rollback_base = if input.carry_snapshot.is_some() && creates_branch {
+            Some(
+                git.stdout(
+                    OP,
+                    cwd,
+                    &["rev-parse", "--verify", &format!("{start}^{{commit}}")],
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         let cow_plan = if move_after_add.is_none() {
             super::cow_seed::plan_cow_seed(
                 git,
@@ -784,6 +735,44 @@ pub async fn create_worktree_cancellable(
             lock_guard.disarm();
             if error.detail.contains("already exists") && error.detail.contains("branch") {
                 error.reason = GitFailureReason::BranchAlreadyExists;
+            }
+            if registered
+                && error.reason == GitFailureReason::NonZeroExit
+                && let (Some(base), Some(branch)) = (rollback_base.as_deref(), new_branch)
+                && git
+                    .stdout(OP, &path, &["rev-parse", "HEAD"])
+                    .await
+                    .is_ok_and(|oid| oid.trim() == base.trim())
+                && git
+                    .stdout(OP, &path, &["symbolic-ref", "HEAD"])
+                    .await
+                    .is_ok_and(|name| name.trim() == format!("refs/heads/{branch}"))
+                && super::remove::remove_worktree(git, cwd, &path, false)
+                    .await
+                    .is_ok()
+                && !path.exists()
+            {
+                if git
+                    .run(
+                        OP,
+                        cwd,
+                        &[
+                            "update-ref",
+                            "--no-deref",
+                            "-d",
+                            &format!("refs/heads/{branch}"),
+                            base.trim(),
+                        ],
+                        GitOptions::default(),
+                    )
+                    .await
+                    .is_err()
+                {
+                    error
+                        .detail
+                        .push_str(" Checkout removed but the branch could not be rolled back.");
+                }
+                return Err(error);
             }
             if registered {
                 error.detail = format!(

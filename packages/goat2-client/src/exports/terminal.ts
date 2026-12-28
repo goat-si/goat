@@ -26,7 +26,6 @@ export {
 export {
   acceptsTerminalInput,
   shouldFoldIdleTerminal,
-  spawnSpinnerVisible,
   TERMINAL_IDLE_FOLD_MS,
   TERMINAL_SPAWN_SPINNER_DELAY_MS,
   terminalSidebarGroup,

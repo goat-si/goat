@@ -3,7 +3,9 @@
 // here. markdownPrewarm.ts loads them when the page is idle; app/startContent.ts loads them before the first render when
 // the thread it opens already holds one.
 import type { ComponentProps } from "react";
-import { htmlRenderFrameHeight, HTML_RENDER_COLUMN_WIDTH, HTML_RENDER_WIDE_WIDTH } from "@goat2/shared/htmlRender";
+import { htmlRenderFrameHeight } from "@goat2/client/runtime/shared/htmlRender";
+import { HTML_RENDER_COLUMN_WIDTH } from "@goat2/contracts/agentSurface/html";
+import { HTML_RENDER_WIDE_WIDTH } from "@goat2/client/html-render";
 import { DeferredLoadFailedNotice } from "../DeferredLoadFailed.tsx";
 import { deferredSurface } from "../deferredSurface.ts";
 import type { MediaGenCard as MediaGenCardType } from "../media-gen/MediaGenCard.tsx";

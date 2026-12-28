@@ -109,8 +109,6 @@ pub const HOST_CURSOR_THEME_ID: &str = "goat.default";
 pub const HOST_CURSOR_MOTION_STYLE: &str = "signature_arc";
 /// Host-pinned native cursor timing curve. Agents cannot override motion timing.
 pub const HOST_CURSOR_MOTION_TIMING: &str = "steady";
-/// Host-pinned reduced-motion policy (`auto` follows the operating system setting).
-pub const HOST_CURSOR_REDUCED_MOTION: &str = "auto";
 /// Bounded grace period for restoring the cursor overlay after a screenshot finishes.
 pub const CURSOR_RESTORE_TIMEOUT: Duration = Duration::from_secs(2);
 

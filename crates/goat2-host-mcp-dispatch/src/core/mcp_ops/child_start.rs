@@ -150,6 +150,9 @@ pub(super) fn child_selection(
             false,
         )));
     }
+    if let Some(refusal) = host.provider_registry().retired_refusal(&wanted) {
+        return Err(unavailable("provider_unavailable", refusal));
+    }
     if explicit && instance.is_none() {
         return Err(unavailable(
             "provider_unavailable",

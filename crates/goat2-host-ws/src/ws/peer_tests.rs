@@ -114,6 +114,9 @@ impl WsHost for ThreadPeerHost {
     fn item_is_running(&self, id: &ThreadId, item: &Arc<TurnItem>) -> bool {
         self.inner.item_is_running(id, item)
     }
+    fn prompt_suggestion(&self, id: &ThreadId) -> Option<goat2_contracts::PromptSuggestion> {
+        self.inner.prompt_suggestion(id)
+    }
     async fn command(&self, command: crate::api::Command) -> crate::api::CommandReply {
         self.inner.command(command).await
     }
@@ -124,6 +127,52 @@ impl WsHost for ThreadPeerHost {
         (node == "p")
             .then(|| self.binding.lock().unwrap().clone())
             .flatten()
+    }
+}
+
+/// #7088: a viewer from before the suggestion frame ends its relay on a type it does not know, so only one that asked
+/// gets it.
+#[tokio::test]
+async fn a_peer_gets_the_next_prompt_only_after_it_asked() {
+    let (_dir, inner, _url) = setup().await;
+    let suggestion: goat2_contracts::PromptSuggestion = serde_json::from_value(
+        json!({"text": "Run the tests", "sourceRunId": "r1", "generatedAt": "2026-12-28T00:00:00Z"}),
+    )
+    .unwrap();
+    *inner.suggestion.lock().unwrap() = Some(suggestion.clone());
+    let host = Arc::new(ThreadPeerHost {
+        inner: inner.clone(),
+        binding: std::sync::Mutex::new(Some("device-p".into())),
+    });
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["p"]));
+    let (streams, rx) = mpsc::channel(8);
+    tokio::spawn(serve_peers(rx, peer_router(host, access, WsOptions::default())));
+    let subscribe = json!({"type":"subscribe_thread","subId":"s","threadId":"t"}).to_string();
+    for asks in [false, true] {
+        let mut ws = dial(&streams, "p", PEER_THREAD_PATH).await.unwrap();
+        if asks {
+            let ask = json!({"type":"peer_prompt_suggestions"}).to_string();
+            ws.send(ClientMessage::Text(ask.into())).await.unwrap();
+        }
+        ws.send(ClientMessage::Text(subscribe.clone().into())).await.unwrap();
+        let mut types = Vec::new();
+        let mut read_to = async |until: &str| loop {
+            let message = tokio::time::timeout(Duration::from_secs(10), ws.next()).await;
+            let ClientMessage::Text(text) = message.unwrap().unwrap().unwrap() else { continue };
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            types.push(frame["type"].as_str().unwrap().to_owned());
+            if types.last().is_some_and(|kind| kind == until) { return }
+        };
+        read_to("thread_caught_up").await;
+        // A live change too, then a line that follows it.
+        inner.lines.send(ThreadLive::PromptSuggestion(Some(Box::new(suggestion.clone())))).unwrap();
+        let item: Arc<TurnItem> = running_item("after");
+        *inner.running.lock().unwrap() = vec![item.clone()];
+        inner.lines.send(ThreadLive::ItemStarted(item)).unwrap();
+        read_to("item_started").await;
+        inner.running.lock().unwrap().clear();
+        assert_eq!(types.iter().any(|kind| kind == "prompt_suggestion"), asks, "{types:?}");
     }
 }
 
@@ -1935,6 +1984,54 @@ async fn large_thread_frames_are_compressed_only_for_a_viewer_that_opted_in() {
     assert!(binary, "a viewer that opted in gets the large page compressed");
     assert_eq!(frame["type"], "page");
     assert_eq!(frame["lines"].as_array().unwrap().len(), 100);
+}
+
+/// The card stream's hello offers compressed cards; only a viewer that opted in gets them, and both read the
+/// same cards.
+#[tokio::test]
+async fn cards_are_compressed_only_for_a_viewer_that_opted_in() {
+    use goat2_host_peer::cards_zstd;
+
+    let (_dir, host, _url) = setup().await;
+    let access = PeerAccess::new("self");
+    access.set_members(members(&["p"]));
+    let (streams, rx) = mpsc::channel(8);
+    tokio::spawn(serve_peers(rx, peer_router(host, access, WsOptions::default())));
+    let mut cards = Vec::new();
+    for opt_in in [false, true] {
+        let mut ws = dial(&streams, "p", PEER_CARDS_PATH).await.unwrap();
+        if opt_in {
+            ws.send(ClientMessage::Text(cards_zstd::opt_in().into())).await.unwrap();
+        }
+        ws.send(ClientMessage::Text(json!({"type":"subscribe_cards","subId":"c"}).to_string().into()))
+            .await
+            .unwrap();
+        let mut seen = Vec::new();
+        loop {
+            let message = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await
+                .expect("a frame within 5 s")
+                .expect("stream open")
+                .expect("frame");
+            let (binary, text) = match message {
+                ClientMessage::Text(text) => (false, text.to_string()),
+                ClientMessage::Binary(bytes) => (true, cards_zstd::decode(&bytes).unwrap()),
+                other => panic!("unexpected {other:?}"),
+            };
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            match frame["type"].as_str().unwrap() {
+                "card_changed" => {
+                    assert_eq!(binary, opt_in);
+                    seen.push(frame);
+                }
+                "cards_caught_up" => break,
+                _ => assert!(!binary, "{frame}"),
+            }
+        }
+        assert!(!seen.is_empty());
+        cards.push(seen);
+    }
+    assert_eq!(cards[0], cards[1]);
 }
 
 /// Morning QA #7: right after a restart every remote machine read as "remote host closed before

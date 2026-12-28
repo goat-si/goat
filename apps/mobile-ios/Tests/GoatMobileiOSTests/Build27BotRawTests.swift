@@ -108,9 +108,38 @@ final class Build27BotRawTests: XCTestCase {
             let said = "Ready.\n" + footer
             let rows = project([report("w", said), notified("Deploy finished: " + said)]).rows
             XCTAssertEqual(rows.map(\.kind), [.bot], footer)
-            XCTAssertNil(results([report("w", said), notified("Deploy finished: " + said, ["work": [
-                "kind": "child", "threadId": "w", "title": "Deploy", "state": "completed",
-            ]])])[0], footer)
+        }
+    }
+
+    /// The line of a current host is only a title and a state, so the question has to come from the report. The result stands
+    /// alone and open until the person closes it.
+    func testAShortLineShowsTheQuestionOfItsReport() async throws {
+        let work: [String: Any] = ["kind": "child", "threadId": "w", "title": "Deploy", "state": "completed"]
+        for footer in ["NEEDS INPUT: which branch should I deploy?", "- **입력 필요:** 배포해도 될까요?"] {
+            let said = "Ready.\n" + footer
+            let rows = project([
+                report("a", "One"), notified("Build finished: One"), report("w", said), notified("Deploy 완료.", ["work": work]),
+                report("b", "Two"), notified("Test finished: Two"),
+            ]).rows
+            let result = try XCTUnwrap(rows.count == 3 ? rows[1].workResult : nil, footer)
+            XCTAssertEqual(result.report, said)
+            XCTAssertEqual(result.threadID, "w")
+            XCTAssertTrue(result.needsAnswer)
+            let shown = goatBotChatListItems(rows, calendar: Calendar(identifier: .gregorian)).compactMap { item -> [String]? in
+                if case .workResults(let rows, _) = item { return rows.compactMap(\.workResult?.title) }
+                return nil
+            }
+            XCTAssertEqual(shown, [["Build"], ["Deploy"], ["Test"]])
+
+            let model = GoatBotFullViewModel(service: PreviewGoatBotFullService())
+            await model.start()
+            await GoatBotFullTestHarness.settle(model)
+            XCTAssertTrue(model.isWorkOpen([rows[1]]))
+            XCTAssertFalse(model.isWorkOpen([rows[0]]))
+            model.toggleWork([rows[1]])
+            XCTAssertFalse(model.isWorkOpen([rows[1]]))
+            model.toggleWork([rows[1]])
+            XCTAssertTrue(model.isWorkOpen([rows[1]]))
         }
     }
 

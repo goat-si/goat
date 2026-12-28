@@ -1,0 +1,7 @@
+{
+  "type": "project_server_set_keep_running",
+  "reqId": "r1",
+  "clientRequestId": "c1",
+  "serverId": "srv_1",
+  "keepRunning": true
+}

@@ -76,6 +76,41 @@ async fn three_accounts() -> TestHost {
     host
 }
 
+fn add_only(key: &str, id: &str, name: &str) -> ClientFrame {
+    serde_json::from_value(json!({
+        "type": "set_provider_instance", "reqId": key, "clientRequestId": key, "instanceId": id,
+        "driver": "codex", "enabled": true, "displayName": name, "createOnly": true,
+    }))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn of_two_adds_with_the_same_id_one_is_made_and_the_other_is_told() {
+    let t = open_test_host("device-a", "Mac A").await;
+    let host = &t.host;
+    let (work, home) = tokio::join!(
+        host.command(add_only("k-work", "codex-2", "Work")),
+        host.command(add_only("k-home", "codex-2", "Home")),
+    );
+    let (refused, name, key) = match (work, home) {
+        (Ok(_), Err(refused)) => (refused, "Work", "k-work"),
+        (Err(refused), Ok(_)) => (refused, "Home", "k-home"),
+        both => panic!("exactly one is made: {both:?}"),
+    };
+    assert_eq!(refused.reason, "instance_exists");
+    let kept = || host.provider_registry().instance("codex-2").unwrap();
+    assert_eq!(kept().display_name.as_deref(), Some(name));
+
+    // The one whose answer was lost asks again and hears that it is its own.
+    host.command(add_only(key, "codex-2", name)).await.unwrap();
+    // Letter case makes no other id, and a frame without createOnly still changes the instance.
+    let other_case = host.command(add_only("k-case", "CODEX-2", "Case")).await;
+    assert_eq!(other_case.unwrap_err().reason, "instance_exists");
+    assert_eq!(kept().display_name.as_deref(), Some(name));
+    add(host, "codex-2", true).await;
+    assert_eq!(kept().display_name, None);
+}
+
 #[tokio::test]
 async fn each_edit_changes_only_the_entry_it_names() {
     let t = three_accounts().await;

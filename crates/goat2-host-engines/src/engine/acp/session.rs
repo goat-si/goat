@@ -67,6 +67,15 @@ impl EngineSession for OnLaunch {
     async fn interrupt(&self, turn_id: &str) -> Result<(), EngineError> {
         self.session.interrupt(turn_id).await
     }
+    async fn interject_withdraw(
+        &self,
+        interject_id: &str,
+    ) -> Result<goat2_engine_api::InterjectWithdrawal, EngineError> {
+        self.session.interject_withdraw(interject_id).await
+    }
+    async fn stop_subagent(&self, target_id: &str) -> Result<(), EngineError> {
+        self.session.stop_subagent(target_id).await
+    }
     async fn stop_held_turn(
         &self,
         native_turn_id: &str,

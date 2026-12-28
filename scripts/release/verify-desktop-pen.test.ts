@@ -1,4 +1,4 @@
-// Desktop bundles carry the Pen 2 nodes goat2-pen (Go, the default) and goat2-pen-rust (Rust, Phase 4a-2) beside the
+// Desktop bundles carry the Pen 2 node goat2-pen-rust and its copy goat2-pen beside the
 // goat2-host the app launches (apps/desktop/src/main.ts starts <resources>/bin/goat2-host; goat2-host looks for the
 // selected node in its own folder first). The verifier refuses a Linux or Windows desktop bundle without either, with
 // one for another arch, or (Linux) with one that is not executable or not stamped with the release version. The macOS
@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { stampWindowsExeIdentity } from "../../apps/desktop/scripts/windows-exe-identity.ts";
-import { GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, GOAT2_SERVER_HELPERS, type CommandRunner, type CrossArch } from "./release-types.ts";
+import { GOAT2_ASIDE_ACP_BINARY, GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, GOAT2_SERVER_HELPERS, type CommandRunner, type CrossArch } from "./release-types.ts";
 import {
   buildMinimalElfBuffer, buildMinimalPeBuffer, checkBundledPenVersion, inspectLinuxDesktopTree, inspectWindowsStagedAppDir,
 } from "./verify-binary-format.ts";
@@ -37,7 +37,7 @@ async function seedLinuxApp(appRoot: string, arch: CrossArch): Promise<void> {
   await writeFile(join(appRoot, "goat2-desktop.desktop"), "[Desktop Entry]\nType=Application\nExec=goat2-desktop.sh %U\n");
   await writeFile(join(appRoot, "resources", "app.asar"), "asar-payload");
   await writeFile(join(appRoot, "resources", "THIRD-PARTY-NOTICES.txt"), "notices\n");
-  for (const bin of [...GOAT2_CLI_BINARIES, "hc", ...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, "libonnxruntime.so"]) {
+  for (const bin of [...GOAT2_CLI_BINARIES, "hc", ...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, GOAT2_ASIDE_ACP_BINARY, "libonnxruntime.so"]) {
     await writeFile(join(appRoot, "resources", "bin", bin), elf, { mode: 0o755 });
   }
   await mkdir(join(appRoot, "resources", "herdr-core"), { recursive: true });
@@ -54,7 +54,7 @@ async function seedWindowsApp(stagedDir: string, arch: CrossArch): Promise<void>
   const iconPath = fileURLToPath(new URL("../../assets/goat2/goat2-windows.ico", import.meta.url));
   await stampWindowsExeIdentity(join(stagedDir, "GOAT 2.exe"), { displayName: "GOAT 2", version: "0.0.0", iconPath });
   await writeFile(join(stagedDir, "resources", "app.asar"), "asar-payload");
-  for (const name of [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES]) await writeFile(join(bin, `${name}.exe`), pe);
+  for (const name of [...GOAT2_CLI_BINARIES, ...GOAT2_PEN_BINARIES, GOAT2_ASIDE_ACP_BINARY]) await writeFile(join(bin, `${name}.exe`), pe);
   await writeFile(join(bin, "onnxruntime.dll"), pe);
   await writeFile(join(bin, "hc.exe"), buildMinimalPeBuffer("x64"));
   await writeFile(join(bin, "conpty", "conpty.dll"), buildMinimalPeBuffer("x64"));
@@ -87,6 +87,9 @@ describe("desktop bundles carry goat2-pen and goat2-pen-rust beside goat2-host",
       assert.equal(ok.penOk, true);
       assert.equal(ok.other, true);
       assert.ok(ok.checks.includes(`desk: resources/bin/${name} ELF arch (x64)`));
+
+      await writeFile(pen, Buffer.concat([buildMinimalElfBuffer("x64"), Buffer.from("another build")]), { mode: 0o755 });
+      assert.equal((await inspect()).problems, "desk: resources/bin/goat2-pen is not a copy of goat2-pen-rust");
 
       await rm(pen);
       const missing = await inspect();
@@ -186,6 +189,9 @@ describe("desktop bundles carry goat2-pen and goat2-pen-rust beside goat2-host",
       const ok = await inspect();
       assert.equal(ok.problems, "");
       assert.ok(ok.checks.includes(`staged-app-dir: resources/bin/${name}.exe PE arch (arm64)`));
+
+      await writeFile(penExe, Buffer.concat([buildMinimalPeBuffer("arm64"), Buffer.from("another build")]));
+      assert.ok((await inspect()).problems.includes("resources/bin/goat2-pen.exe is not a copy of goat2-pen-rust.exe"));
 
       await rm(penExe);
       assert.ok((await inspect()).problems.includes(`staged-app-dir: resources/bin/${name}.exe: `));

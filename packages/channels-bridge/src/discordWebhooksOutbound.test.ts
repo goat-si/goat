@@ -76,6 +76,7 @@ describe("Managed Discord interactions webhook & outbound relay", () => {
       type: 2,
       guild_id: "G_DM_1",
       channel_id: "CH_1",
+      channel: { id: "CH_1", type: 0, name: "ops" },
       application_id: "discord-client-id-123",
       token: "inter-tok-0123456789abcdef",
       data: {
@@ -200,6 +201,9 @@ describe("Managed Discord interactions webhook & outbound relay", () => {
       "/new hello from DM",
       "approve:req_1 allow",
     ]);
+    // The room name goes along where Discord sends one; a DM has none.
+    expect(inbound[0]?.channelName).toBe("ops");
+    expect(inbound[2]?.channelName).toBeUndefined();
     expect(inbound[2]?.isDirectMessage).toBe(true);
     expect(inbound[2]?.guildId).toBeUndefined();
     expect(inbound[2]?.externalScopeId).toBe("user:U_OWNER_1");

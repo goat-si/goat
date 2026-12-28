@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+mod credit_spend;
 mod request_bound;
 
 /// TTL for single-use value-bound high-risk / Draft->Send approval receipts (1 hour).
@@ -24,6 +25,9 @@ pub enum ExternalSendClassification {
     PermanentEmailDeletion,
     /// Sending mail through Gmail or Outlook: only an approved draft.
     GmailDraftToSend,
+    /// Action that spends credits or incurs billable usage: always requires an explicit one-shot
+    /// `CreditSpendConfirmation` even when the thread runs in `FullAccess` mode.
+    CreditSpendConfirmation,
     ExternalMessageOrInvite,
     HighRiskOneShot,
 }
@@ -192,7 +196,12 @@ impl ExternalSendLabeler {
             return ExternalSendClassification::GmailDraftToSend;
         }
 
-        // 3. High-risk one-shot effects (payments, account deletion, arbitrary file writes).
+        // 3. Credit/billable spend actions ALWAYS require one-shot CreditSpendConfirmation even at FullAccess.
+        if Self::is_credit_or_billable_spend_name(tool_name) {
+            return ExternalSendClassification::CreditSpendConfirmation;
+        }
+
+        // 4. High-risk one-shot effects (payments, account deletion, arbitrary file writes).
         if tool.contains("payment")
             || tool.contains("charge")
             || tool.contains("transfer_funds")
@@ -260,7 +269,8 @@ impl ExternalSendLabeler {
             "invite", "reply", "forward", "pay", "charge", "transfer", "write", "append", "insert",
             "mutate", "exec", "run", "archive", "merge", "approve", "grant", "revoke", "set",
             "put", "patch", "modify", "edit", "move", "rename", "copy", "close", "reopen",
-            "cancel", "publish", "deploy", "trigger", "start", "stop", "restart",
+            "cancel", "publish", "deploy", "trigger", "start", "stop", "restart", "spend",
+            "consume", "deduct", "debit", "redeem", "purchase", "buy", "billable",
         ];
         prefixes
             .iter()
@@ -277,6 +287,13 @@ pub enum D5PolicyDecision {
         message: String,
     },
     RequireDraftToSendApproval {
+        code: &'static str,
+        message: String,
+        effective_payload_hash: String,
+    },
+    /// Mandatory one-shot confirmation for credit-spending / billable connector actions even at
+    /// `FullAccess` (never satisfied by a StandingGrant).
+    RequireCreditSpendConfirmation {
         code: &'static str,
         message: String,
         effective_payload_hash: String,
@@ -449,6 +466,7 @@ impl StandingGrantStore {
         match ExternalSendLabeler::classify(conn, act) {
             ExternalSendClassification::PermanentEmailDeletion
             | ExternalSendClassification::GmailDraftToSend
+            | ExternalSendClassification::CreditSpendConfirmation
             | ExternalSendClassification::HighRiskOneShot => {
                 return Err(PolicyStoreError::StandingGrantForbidden(act.to_owned()));
             }
@@ -660,42 +678,19 @@ impl StandingGrantStore {
         policy_version: u64,
         now_ms: i64,
     ) -> D5Peek {
-        let has_receipt = receipt_id.is_some_and(|rid| {
-            self.has_valid_unconsumed_receipt(
-                rid,
-                account_id,
-                connector_id,
-                tool_name,
-                effective_payload_hash,
-                policy_version,
-                now_ms,
-            )
-        });
-        match ExternalSendLabeler::classify_with_context(
+        self.peek_d5_policy_with_spend(
             connector_id,
             upstream_url,
             catalog_preset_id,
+            account_id,
             tool_name,
-        ) {
-            ExternalSendClassification::PermanentEmailDeletion => D5Peek::HardBlock {
-                code: "permanent_email_deletion_forbidden",
-                message: format!(
-                    "Permanent email deletion ({tool_name}) is forbidden; use trash or archive instead."
-                ),
-            },
-            ExternalSendClassification::GmailDraftToSend => D5Peek::DraftToSend,
-            ExternalSendClassification::HighRiskOneShot => D5Peek::HumanReceiptRequired {
-                class: ExternalSendClassification::HighRiskOneShot,
-                has_valid_receipt: has_receipt,
-            },
-            ExternalSendClassification::ExternalMessageOrInvite => D5Peek::ConsentRequired {
-                standing_grant_matches: recipient_or_target.is_some_and(|target| {
-                    self.matches_standing_grant(account_id, connector_id, tool_name, target)
-                }),
-                has_valid_receipt: has_receipt,
-            },
-            ExternalSendClassification::None => D5Peek::Unconstrained,
-        }
+            recipient_or_target,
+            effective_payload_hash,
+            receipt_id,
+            policy_version,
+            now_ms,
+            false,
+        )
     }
 
     /// Evaluates D5 policy precedence for one tool call (irrespective of `FullAccess`!).
@@ -704,8 +699,10 @@ impl StandingGrantStore {
     /// 1. Permanent email deletion -> HARD BLOCK
     /// 2. Gmail Draft->Send -> ALWAYS requires valid single-use `effective_payload_hash` receipt
     ///    (including resolved `draftId` contents if `draftId` is set), BEFORE FullAccess & StandingGrant
-    /// 3. High-risk one-shot -> requires single-use value-bound receipt (never StandingGrant)
-    /// 4. Other external send -> allowed by matching 4-tuple StandingGrant OR single-use receipt
+    /// 3. Credit/billable spend -> ALWAYS requires explicit one-shot `CreditSpendConfirmation`
+    ///    receipt, BEFORE FullAccess & StandingGrant
+    /// 4. High-risk one-shot -> requires single-use value-bound receipt (never StandingGrant)
+    /// 5. Other external send -> allowed by matching 4-tuple StandingGrant OR single-use receipt
     #[allow(clippy::too_many_arguments)] // -- D5 evaluation binds connector, account, tool, target, hash, draft flags, receipt, clock
     pub fn evaluate_d5_call(
         &self,
@@ -720,91 +717,19 @@ impl StandingGrantStore {
         policy_version: u64,
         now_ms: i64,
     ) -> D5PolicyDecision {
-        match ExternalSendLabeler::classify(connector_id, tool_name) {
-            ExternalSendClassification::PermanentEmailDeletion => D5PolicyDecision::HardBlock {
-                code: "permanent_email_deletion_forbidden",
-                message: format!(
-                    "Permanent email deletion ('{tool_name}') is forbidden; use trash or archive instead."
-                ),
-            },
-            ExternalSendClassification::GmailDraftToSend => {
-                if draft_id_present && !draft_content_resolved {
-                    return D5PolicyDecision::HardBlock {
-                        code: "draft_content_unverified",
-                        message: "Gmail draftId send requires resolving exact draft contents (To/Cc/Bcc/Subject/Body/Attachments) before approval."
-                            .to_owned(),
-                    };
-                }
-                if let Some(rid) = receipt_id
-                    && self.consume_receipt_atomic(
-                        rid,
-                        account_id,
-                        connector_id,
-                        tool_name,
-                        effective_payload_hash,
-                        policy_version,
-                        now_ms,
-                    )
-                {
-                    return D5PolicyDecision::Allow;
-                }
-                D5PolicyDecision::RequireDraftToSendApproval {
-                    code: "draft_to_send_approval_required",
-                    message: format!(
-                        "Gmail send '{tool_name}' requires an explicit Draft->Send human approval card even at Full Access."
-                    ),
-                    effective_payload_hash: effective_payload_hash.to_owned(),
-                }
-            }
-            ExternalSendClassification::HighRiskOneShot => {
-                if let Some(rid) = receipt_id
-                    && self.consume_receipt_atomic(
-                        rid,
-                        account_id,
-                        connector_id,
-                        tool_name,
-                        effective_payload_hash,
-                        policy_version,
-                        now_ms,
-                    )
-                {
-                    return D5PolicyDecision::Allow;
-                }
-                D5PolicyDecision::RequireConsent {
-                    code: "high_risk_one_time_receipt_required",
-                    message: format!(
-                        "High-risk action '{tool_name}' requires a one-time value-bound human approval receipt."
-                    ),
-                }
-            }
-            ExternalSendClassification::ExternalMessageOrInvite => {
-                if let Some(target) = recipient_or_target
-                    && self.matches_standing_grant(account_id, connector_id, tool_name, target)
-                {
-                    return D5PolicyDecision::Allow;
-                }
-                if let Some(rid) = receipt_id
-                    && self.consume_receipt_atomic(
-                        rid,
-                        account_id,
-                        connector_id,
-                        tool_name,
-                        effective_payload_hash,
-                        policy_version,
-                        now_ms,
-                    )
-                {
-                    return D5PolicyDecision::Allow;
-                }
-                D5PolicyDecision::RequireConsent {
-                    code: "external_send_consent_required",
-                    message: format!(
-                        "External send '{tool_name}' on '{connector_id}' requires per-call approval or a 4-tuple standing grant."
-                    ),
-                }
-            }
-            ExternalSendClassification::None => D5PolicyDecision::Allow,
-        }
+        self.evaluate_d5_call_with_spend(
+            connector_id,
+            account_id,
+            tool_name,
+            recipient_or_target,
+            effective_payload_hash,
+            draft_id_present,
+            draft_content_resolved,
+            receipt_id,
+            policy_version,
+            now_ms,
+            false,
+        )
     }
 
     fn persist_locked(&self, state: &PersistedStandingGrants) -> Result<(), PolicyStoreError> {

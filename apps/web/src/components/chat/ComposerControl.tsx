@@ -5,7 +5,6 @@ import type { ComponentProps, ComponentType, SVGProps } from "react";
 import { ChevronDownIcon } from "~/components/solar";
 
 import { cn } from "~/lib/utils";
-import { Separator } from "../ui/separator";
 
 export type ComposerControlSize = "sm" | "xs";
 
@@ -86,22 +85,6 @@ export function ComposerControlChevron({
       )}
       data-composer-control-chevron
       strokeWidth={2.25}
-    />
-  );
-}
-
-export function ComposerControlSeparator({
-  className,
-  size = "sm",
-  ...props
-}: Omit<ComponentProps<typeof Separator>, "orientation"> & {
-  size?: ComposerControlSize;
-}) {
-  return (
-    <Separator
-      orientation="vertical"
-      className={cn("mx-0.5 hidden sm:block", size === "xs" ? "h-3.5!" : "h-4", className)}
-      {...props}
     />
   );
 }

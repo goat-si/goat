@@ -198,8 +198,8 @@ pub fn render_json_schemas() -> Files {
     schema_file::<AgentCursorSnapshot>(&mut files, "AgentCursorSnapshot");
     schema_file::<DiffScope>(&mut files, "DiffScope");
     schema_file::<EngineDiagnosis>(&mut files, "EngineDiagnosis");
-    schema_file::<ProviderUsageSnapshot>(&mut files, "ProviderUsageSnapshot");
-    schema_file::<UsageLedgerSnapshot>(&mut files, "UsageLedgerSnapshot");
+    schema_file::<usage_schema::ProviderUsageSnapshot>(&mut files, "ProviderUsageSnapshot");
+    schema_file::<usage_schema::UsageLedgerSnapshot>(&mut files, "UsageLedgerSnapshot");
     schema_file::<PullRequestDetailTab>(&mut files, "PullRequestDetailTab");
     schema_file::<PullRequestListState>(&mut files, "PullRequestListState");
     schema_file::<PullRequestInvolvement>(&mut files, "PullRequestInvolvement");
@@ -312,6 +312,7 @@ pub fn render_json_schemas() -> Files {
     schema_file::<SecretProviderUse>(&mut files, "SecretProviderUse");
     schema_file::<SecretProvidersRequest>(&mut files, "SecretProvidersRequest");
     schema_file::<SecretProvidersReply>(&mut files, "SecretProvidersReply");
+    schema_file::<ProjectServerRef>(&mut files, "ProjectServerRef");
     schema_file::<SecretRequestAnswerInput>(&mut files, "SecretRequestAnswerInput");
     schema_file::<SecretRequestFailureReason>(&mut files, "SecretRequestFailureReason");
     schema_file::<McpAppRequestErrorReason>(&mut files, "McpAppRequestErrorReason");

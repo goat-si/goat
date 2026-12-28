@@ -1,11 +1,16 @@
-export { AGENT_ALERT_SCOPES, agentAlertScopeOf, isAgentAlertScope, ownedAlertLineage, withAgentAlertScope, type AgentAlertScope } from "../agentAlertScope.ts";
-export { DEFAULT_HOST_NOTIFICATION_SETTINGS, REDACTED_NOTIFICATION_PREVIEW, isMutedByQuietHours, isQuietWindowActive, parseQuietHoursTime } from "../quietHours.ts";
 export {
-  BUILT_IN_SKILLS,
-  isBuiltInSkillName,
-  isMessageInvocableBuiltInSkill,
-  type BuiltInSkillSpec,
-} from "../builtInSkills.ts";
+  agentAlertScopeOf,
+  isAgentAlertScope,
+  ownedAlertLineage,
+  withAgentAlertScope,
+  type AgentAlertScope,
+} from "../agentAlertScope.ts";
+export {
+  DEFAULT_HOST_NOTIFICATION_SETTINGS,
+  isMutedByQuietHours,
+  isQuietWindowActive,
+  parseQuietHoursTime,
+} from "../quietHours.ts";
 export {
   buildOfflineProblemReport,
   fetchBundledHelpDocs,
@@ -25,6 +30,8 @@ export {
   DEFAULT_FAKE_COMPUTER_USE_TARGETS,
   DEFAULT_FAKE_DESKTOP_APPS,
   composerSkillToWire,
+  mergeSkillAliases,
+  mergeSkillSources,
   parseComposerSkillCatalog,
   parseComputerUseTargets,
   type ComposerSkillCatalog,
@@ -51,6 +58,7 @@ export {
   truncateCodePoints,
 } from "../composerContext.ts";
 export {
+  EMPTY_PHONES_FEED,
   PHONE_PAIRING_OUTCOME_COPY,
   PhonesFeedController,
   phoneCommandMessage,
@@ -74,6 +82,7 @@ export {
   sanitizeProviderCli,
   sanitizeProviderList,
   sanitizeProviderModel,
+  sanitizeProviderModelSource,
   sanitizeProviderOptionDescriptor,
   sanitizeProviderSetup,
   sanitizeProviderSkill,
@@ -87,10 +96,8 @@ export {
   formatContextWindowTokens,
   isProviderReadyForSelection,
   resolveCatalogFreshness,
-  resolveProviderAuthSource,
   resolveProviderLoginState,
   summarizeModelCapabilities,
-  summarizeProviderManifest,
   type ModelCapabilitySummary,
 } from "../providerManifest.ts";
 export { PullRequestRefreshesFeedController, type PullRequestRefreshesFeed } from "../pullRequestRefreshes.ts";
@@ -104,6 +111,12 @@ export {
   readOnlyPullRequestViewerPermissions,
   type PullRequestCheckStatusKnown,
 } from "../pullRequestWire.ts";
+export {
+  PROJECT_SERVER_LOG_CHARS,
+  isActiveProjectServer,
+  mergeProjectServerLog,
+  withProjectServers,
+} from "../projectServers.ts";
 export {
   RemoteProjectsFeedController,
   hostOutdatedMessage,
@@ -150,13 +163,9 @@ export {
   type ScopedUsageLedger,
 } from "../usageLedger.ts";
 export {
-  GOAT2_BOT_API_METHODS,
-  isMobileBotApiPhoneOp,
   redactBotApiSecrets,
   type BotApiAttemptView,
   type BotApiKeyStatus,
   type BotApiOp,
   type BotApiResult,
-  type Goat2BotApiOpResult,
-  type MobileBotApiPhoneOp,
 } from "../appState/botApi.ts";

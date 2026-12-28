@@ -481,7 +481,10 @@ pub fn walk_capabilities(
                         | goat2_contracts::InputSource::Sidecar { .. } => {
                             return (BotSessionCapabilities::NO_PERSONAL_CAPABILITIES, true);
                         }
-                        _ => {}
+                        goat2_contracts::InputSource::Slack { .. }
+                        | goat2_contracts::InputSource::User
+                        | goat2_contracts::InputSource::Child { .. }
+                        | goat2_contracts::InputSource::System => {}
                     }
                 }
             }
@@ -708,8 +711,13 @@ mod tests {
                     input_id: InputId::new("in_sidecar_capability"),
                     from: InputSource::Sidecar {
                         slot_id: "relay-1".into(),
+                        slot_name: None,
+                        platform_name: None,
                         sender_id: "sender-1".into(),
+                        sender_name: None,
                         conversation_id: Some("conversation-1".into()),
+                        room_name: None,
+                        is_direct_message: None,
                         event_key: "event-1".into(),
                     },
                     mode: InputMode::Followup,

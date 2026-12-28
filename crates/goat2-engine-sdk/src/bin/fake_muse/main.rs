@@ -36,6 +36,35 @@ fn substitute(value: &mut Value, session: &str, turn: &str) {
         _ => {}
     }
 }
+/// `muse skills ...`: `skills` is the printed answer, after `skillsDelayMs`, and `skillsFailure` exits 1.
+/// The run is logged as a `cli/skills` frame with its arguments and folder.
+fn list_skills(scenario: &Value, args: &[String]) {
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let log = std::env::var_os("GOAT2_FAKE_MUSE_LOG").and_then(|path| {
+        (std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path))
+        .ok()
+    });
+    if let Some(mut log) = log {
+        let run = json!({ "method": "cli/skills", "params": { "args": args, "cwd": cwd } });
+        let _ = writeln!(log, "{run}");
+    }
+    if scenario["skillsFailure"] == true {
+        std::process::exit(1);
+    }
+    std::thread::sleep(Duration::from_millis(
+        scenario["skillsDelayMs"].as_u64().unwrap_or(0),
+    ));
+    println!(
+        "{}",
+        scenario
+            .get("skills")
+            .unwrap_or(&json!({ "skills": [], "diagnostics": [] }))
+    );
+}
+
 fn main() {
     let scenario: Value = std::env::var_os("GOAT2_FAKE_MUSE_SCENARIO")
         .and_then(|p| std::fs::read(p).ok())
@@ -52,6 +81,10 @@ fn main() {
         }
         println!("muse 1.4.6");
         return;
+    }
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "skills") {
+        return list_skills(&scenario, &args);
     }
     let mut log = std::env::var_os("GOAT2_FAKE_MUSE_LOG").and_then(|p| {
         std::fs::OpenOptions::new()

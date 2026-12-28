@@ -1,9 +1,9 @@
-//! T4 for lane P2-D over real Go relays: two Rust daemons with `SessionsLane` installed, node A reached through a
-//! Go `relay serve --plain` (an uplink driver for the tests stands in for P2-C's), node B racing its outgoing session
-//! over two Go relays (one where A is offline), and the Go `goat2-pen pipe` CLI of a third member dialing A through
+//! T4 for lane P2-D over Rust relays: two Rust daemons with `SessionsLane` installed, node A reached through a
+//! `relay serve --plain` (an uplink driver for the tests stands in for P2-C's), node B racing its outgoing session
+//! over two relays (one where A is offline), and the Rust `goat2-pen pipe` CLI of a third member dialing A through
 //! the relay. Covered: the race picks the relay that answers, the TCP stream reaches A's loopback port and back, A's
 //! session meter and traffic window count it under the right member and relay (and `status` and `ls` show it on the
-//! control socket), a revoke committed on A closes B's live session 4401 through the relay, and a Go initiator's hybrid
+//! control socket), a revoke committed on A closes B's live session 4401 through the relay, and a Rust initiator's hybrid
 //! session is served end to end.
 #![cfg(unix)]
 
@@ -29,18 +29,18 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, Buf
 use tokio::net::{TcpListener, UnixStream};
 
 struct Mesh {
-    relay: GoRelay,
-    other_relay: GoRelay,
+    relay: PenRelay,
+    other_relay: PenRelay,
     a: Node,
     b: Node,
     c: Scratch,
     links: Arc<TestLinks>,
 }
 
-/// A founds a mesh and admits B and C (a Go home), all three hold the same mesh; A uplinks to `relay`.
+/// A founds a mesh and admits B and C, all three hold the same mesh; A uplinks to `relay`.
 async fn mesh() -> Mesh {
-    let relay = GoRelay::spawn();
-    let other_relay = GoRelay::spawn();
+    let relay = PenRelay::spawn();
+    let other_relay = PenRelay::spawn();
     let a = scratch("node-a", std::slice::from_ref(&relay.url));
     a.found("node-a");
     let b = scratch("node-b", &[]);
@@ -585,11 +585,11 @@ async fn a_revoke_on_a_closes_bs_live_relay_session_4401() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn go_pipe_reaches_a_through_the_go_relay() {
+async fn rust_pipe_reaches_a_through_the_relay() {
     let m = mesh().await;
     let port = echo_server().await;
     let c_node = m.c.id.node_id();
-    let mut cmd = go_command(&goat2_pen(), m.c.dir.path());
+    let mut cmd = peer_command(goat2_pen_testkit::pen_binary(), m.c.dir.path());
     cmd.args([
         "pipe",
         "--home",
@@ -628,7 +628,7 @@ async fn go_pipe_reaches_a_through_the_go_relay() {
     assert_eq!(out, b"hello from go\n", "{err}");
     let a = m.a.sessions.clone();
     let peer = c_node.clone();
-    until("A flushed the Go session", || {
+    until("A flushed the pipe session", || {
         a.meters()
             .meters()
             .iter()

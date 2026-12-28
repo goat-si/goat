@@ -864,7 +864,9 @@ impl<F: RegistryFetch> AcpRegistryCatalog<F> {
                 .iter()
                 .map(|model| model.slug().to_owned())
                 .collect(),
-        );
+        )
+        .with_refusal_fallback_models(&settings.refusal_fallback_models)
+        .with_computer_use_arbitration(settings.computer_use_arbitration);
         let program = Path::new(settings.command_path.trim());
         if program.file_name() == Some(program.as_os_str()) {
             flavor.path_command = Some(program.to_owned());

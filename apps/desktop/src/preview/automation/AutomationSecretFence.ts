@@ -119,7 +119,7 @@ interface TabFenceRecord {
 }
 
 export interface SecretFence {
-  withOriginGate<T>(threadKey: string, origin: string | null, work: () => Promise<T>): Promise<T>;
+  withOriginGate<T>(threadKey: string, origin: string | null, work: () => Promise<T>, filling?: boolean): Promise<T>;
   recordFill(input: {
     readonly runtimeTabId: string;
     readonly threadKey: string;
@@ -255,6 +255,7 @@ export function createSecretFence(): SecretFence {
   const taintedByOrigin = new Map<string, Map<string, DocRecord>>();
   const taintedByTab = new Map<string, DocRecord>();
   const gates = new Map<string, Promise<void>>();
+  const fillingOrigins = new Set<string>();
 
   const addTaintToMap = (map: Map<string, DocRecord>, tabId: string, doc: DocIdentity, historyWired: boolean) => {
     let rec = map.get(tabId);
@@ -286,7 +287,7 @@ export function createSecretFence(): SecretFence {
   };
 
   return {
-    async withOriginGate<T>(threadKey: string, origin: string | null, work: () => Promise<T>): Promise<T> {
+    async withOriginGate<T>(threadKey: string, origin: string | null, work: () => Promise<T>, filling?: boolean): Promise<T> {
       const key = `${threadKey}\u0000${origin ?? "*"}`;
       const prev = gates.get(key) ?? Promise.resolve();
       let release: () => void = () => undefined;
@@ -296,9 +297,11 @@ export function createSecretFence(): SecretFence {
       const tail = prev.then(() => next);
       gates.set(key, tail);
       await prev;
+      if (filling) fillingOrigins.add(key);
       try {
         return await work();
       } finally {
+        if (filling) fillingOrigins.delete(key);
         release();
         if (gates.get(key) === tail) gates.delete(key);
       }
@@ -446,6 +449,7 @@ export function createSecretFence(): SecretFence {
       liveOrigin: string | null,
       readDoc: DocIdentityReader,
     ): Promise<boolean> {
+      if (liveOrigin !== null && fillingOrigins.has(originKey(threadKey, liveOrigin))) return true;
       const own = tabFences.get(runtimeTabId);
       if (own !== undefined && (await isRecordCurrentlyActive(runtimeTabId, own.doc, readDoc))) return true;
       if (liveOrigin !== null) {
@@ -542,6 +546,38 @@ function checkLiveOrigin(state: DesktopPreviewTabState, fallbackUrl: string | nu
   return null;
 }
 
+/**
+ * The origin of the page a fill runs on, or why nothing may be typed. A field of the page itself must be on the
+ * credential's origin. A field in an observed frame can belong to another one: hasProvenOrigin
+ * (AutomationCredentialFill.ts) proves the origin of the document that holds it right before typing.
+ */
+function fillPageOrigin(
+  state: DesktopPreviewTabState,
+  fallbackUrl: string | null,
+  target: { readonly origin: string; readonly frameId?: string },
+): string | AutomationRefusal {
+  const pageOrigin = liveOriginOf(state, fallbackUrl);
+  if (pageOrigin !== null && target.frameId !== undefined) return pageOrigin;
+  return checkLiveOrigin(state, fallbackUrl, target.origin) ?? target.origin;
+}
+
+/**
+ * Runs a fill while no script runs on the page (evaluate waits on the page's origin) or on the origin of the field's
+ * frame. Every fill takes its gates in the same order, so two of them never wait for each other.
+ */
+function withFillGates<T>(fence: SecretFence, threadKey: string, pageOrigin: string, fieldOrigin: string, work: () => Promise<T>): Promise<T> {
+  const [first = pageOrigin, second] = [...new Set([pageOrigin, fieldOrigin])].sort();
+  return fence.withOriginGate(threadKey, first, () =>
+    second === undefined ? work() : fence.withOriginGate(threadKey, second, work, true), true);
+}
+
+/**
+ * Whether a login fill may have put the password on the page. Only a fill that lists the username and nothing else is
+ * known not to have (a sign-in page that asks for the password on its next step).
+ */
+const mayHoldPassword = (outcome: { readonly delivery: string; readonly filledFields: ReadonlyArray<string> }): boolean =>
+  outcome.delivery !== "none" && (outcome.filledFields.length === 0 || outcome.filledFields.some((field) => field !== "username"));
+
 const hashSecret = (parts: ReadonlyArray<string>): string =>
   createHash("sha256").update(parts.join("\u0000")).digest("hex");
 
@@ -614,10 +650,10 @@ export function createSecretFillActions(
       ) {
         return refusal("params_not_allowed", "fill_secret requires a valid origin, non-empty secret value, kind, and optional target.");
       }
-      const originError = checkLiveOrigin(checked.state, checked.tab.url, target.origin);
-      if (originError) return originError;
+      const pageOrigin = fillPageOrigin(checked.state, checked.tab.url, target);
+      if (typeof pageOrigin !== "string") return pageOrigin;
       if (!ctx.tabs.fillSecretField) return refusal("unavailable", "fill_secret is not wired on this desktop build.");
-      return ctx.fence.withOriginGate(ctx.threadKey, target.origin, async () => {
+      return withFillGates(ctx.fence, ctx.threadKey, pageOrigin, target.origin, async () => {
         if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readDoc, historyWired)) {
           return refusal("redaction_refused", TAINT_REFUSAL_MSG);
         }
@@ -632,7 +668,7 @@ export function createSecretFillActions(
         }
         const rechecked = ctx.live(ref);
         if ("kind" in rechecked) return ctx.ledger().settle(requestId, rechecked);
-        const recheckOrigin = checkLiveOrigin(rechecked.state, rechecked.tab.url, target.origin);
+        const recheckOrigin = checkLiveOrigin(rechecked.state, rechecked.tab.url, pageOrigin);
         if (recheckOrigin) return ctx.ledger().settle(requestId, recheckOrigin);
         const preDoc = await readDoc(ref.tabId);
         // A cancel or the deadline can land while the document is read: check again right before filling.
@@ -681,11 +717,11 @@ export function createSecretFillActions(
       ) {
         return { receipt: refusal("params_not_allowed", "fill_login requires an origin and at least username or password.") };
       }
-      const originError = checkLiveOrigin(checked.state, checked.tab.url, target.origin);
-      if (originError) return { receipt: originError };
+      const pageOrigin = fillPageOrigin(checked.state, checked.tab.url, target);
+      if (typeof pageOrigin !== "string") return { receipt: pageOrigin };
       if (!ctx.tabs.fillLoginFields) return { receipt: refusal("unavailable", "fill_login is not wired on this desktop build.") };
       const secrets = hasPass && credentials.password ? [credentials.password] : [];
-      return ctx.fence.withOriginGate(ctx.threadKey, target.origin, async () => {
+      return withFillGates(ctx.fence, ctx.threadKey, pageOrigin, target.origin, async () => {
         if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readDoc, historyWired)) {
           return { receipt: refusal("redaction_refused", TAINT_REFUSAL_MSG) };
         }
@@ -700,7 +736,7 @@ export function createSecretFillActions(
         }
         const rechecked = ctx.live(ref);
         if ("kind" in rechecked) return { receipt: ctx.ledger().settle(requestId, rechecked) };
-        const recheckOrigin = checkLiveOrigin(rechecked.state, rechecked.tab.url, target.origin);
+        const recheckOrigin = checkLiveOrigin(rechecked.state, rechecked.tab.url, pageOrigin);
         if (recheckOrigin) return { receipt: ctx.ledger().settle(requestId, recheckOrigin) };
         const preDoc = await readDoc(ref.tabId);
         // A cancel or the deadline can land while the document is read: check again right before filling.
@@ -737,7 +773,7 @@ export function createSecretFillActions(
             await recordPost(true);
             return { receipt: ctx.ledger().settle(requestId, refusal("unavailable", "fill_login could not be completed.")) };
           }
-          if (res.delivery !== "none") await recordPost(false);
+          if (mayHoldPassword(res)) await recordPost(false);
           const receipt = ctx.ledger().settle(requestId, { kind: "dispatched", requestId, ref, at: ctx.now() });
           return { receipt, delivery: res.delivery, filledFields: res.filledFields };
         } catch {
@@ -762,11 +798,11 @@ export function createSecretFillActions(
       ) {
         return { receipt: refusal("params_not_allowed", "fill_card requires an origin and at least one card field.") };
       }
-      const originError = checkLiveOrigin(checked.state, checked.tab.url, target.origin);
-      if (originError) return { receipt: originError };
+      const pageOrigin = fillPageOrigin(checked.state, checked.tab.url, target);
+      if (typeof pageOrigin !== "string") return { receipt: pageOrigin };
       if (!ctx.tabs.fillCardFields) return { receipt: refusal("unavailable", "fill_card is not wired on this desktop build.") };
       const secrets = [card.number, card.cvc].filter((v): v is string => typeof v === "string" && v.length > 0);
-      return ctx.fence.withOriginGate(ctx.threadKey, target.origin, async () => {
+      return withFillGates(ctx.fence, ctx.threadKey, pageOrigin, target.origin, async () => {
         if (await ctx.fence.isOriginTainted(ref.tabId, ctx.threadKey, target.origin, readDoc, historyWired)) {
           return { receipt: refusal("redaction_refused", TAINT_REFUSAL_MSG) };
         }
@@ -781,7 +817,7 @@ export function createSecretFillActions(
         }
         const rechecked = ctx.live(ref);
         if ("kind" in rechecked) return { receipt: ctx.ledger().settle(requestId, rechecked) };
-        const recheckOrigin = checkLiveOrigin(rechecked.state, rechecked.tab.url, target.origin);
+        const recheckOrigin = checkLiveOrigin(rechecked.state, rechecked.tab.url, pageOrigin);
         if (recheckOrigin) return { receipt: ctx.ledger().settle(requestId, recheckOrigin) };
         const preDoc = await readDoc(ref.tabId);
         // A cancel or the deadline can land while the document is read: check again right before filling.

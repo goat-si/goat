@@ -326,7 +326,7 @@ impl Translator {
                     status,
                     mut title,
                     mut progress,
-                    ..
+                    detail,
                 } => {
                     self.redact_opt_string(&mut title);
                     self.redact_opt_string(&mut progress);
@@ -336,8 +336,8 @@ impl Translator {
                         status,
                         title,
                         progress,
-                        // These drivers report none, so none passes here unredacted.
-                        detail: None,
+                        // Only OmO's work has one, scrubbed where it is read (omo_work.rs).
+                        detail,
                     });
                 }
                 EngineEvent::AuthRequired {

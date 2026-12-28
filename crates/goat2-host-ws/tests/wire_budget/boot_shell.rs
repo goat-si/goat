@@ -370,7 +370,7 @@ pub async fn shell_rows(rows: &mut Vec<Row>) {
     ));
 
     // #27: the same 140 cards as another machine reads them over the peer cards stream
-    // (/mesh/cards): card frames as text, which that stream sends without the peer codec today.
+    // (/mesh/cards): each card frame compressed for a viewer that opted in (peer_cards.zstd/1).
     let peer: Vec<Frame> = big_frames
         .iter()
         .filter(|f| {
@@ -393,17 +393,21 @@ pub async fn shell_rows(rows: &mut Vec<Row>) {
         format!("{} of {} cards", got.len(), store_cards.len())
     });
     let peer_bytes = bytes(&peer);
+    let peer_wire = texts(&peer)
+        .iter()
+        .map(|t| goat2_host_peer::cards_zstd::encode(t).map_or(t.len(), |packed| packed.len()))
+        .sum();
     rows.push(Row {
         id: 27,
         name: "pen2-remote-shell-snapshot",
         bucket: "B6",
         ring: "C",
-        wire: peer_bytes,
+        wire: peer_wire,
         decoded: peer_bytes,
         frames: peer.len(),
         projected: gate::projected_ws(&texts(&peer)),
         integrity,
-        path: "#7's card frames as the peer cards stream (/mesh/cards) carries them: text, no peer codec on that stream today",
+        path: "#7's card frames as the peer cards stream (/mesh/cards) carries them to a viewer that opted in to peer_cards.zstd/1",
     });
 
     // Each running thread reports progress every 2 s for 60 s (commentary moves its card's excerpt):

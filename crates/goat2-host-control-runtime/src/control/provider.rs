@@ -150,6 +150,7 @@ pub async fn set_enabled(
         display_name: entry.display_name.clone(),
         config: ProviderConfigPatch::default(),
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     };
     if let Err(error) = WsHost::command(host, frame).await {
@@ -331,6 +332,7 @@ async fn patch_own_instance(
         display_name: entry.display_name.clone(),
         config,
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     };
     WsHost::command(host, frame)
@@ -594,6 +596,7 @@ pub async fn set_default(
         display_name: entry.display_name.clone(),
         config: ProviderConfigPatch::default(),
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     };
     if let Err(error) = WsHost::command(host, enable_frame).await {

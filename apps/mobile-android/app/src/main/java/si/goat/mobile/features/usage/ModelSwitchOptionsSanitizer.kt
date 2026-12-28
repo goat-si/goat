@@ -138,6 +138,7 @@ internal object ModelSwitchOptionsSanitizer {
         "extra_high" to "xhigh",
         "extra-high" to "xhigh",
         "max" to "max",
+        "ultrabrowse" to "ultrabrowse",
     )
 
     fun isDefaultPlaceholder(instanceId: String?): Boolean =

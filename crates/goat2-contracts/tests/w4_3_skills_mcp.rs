@@ -280,6 +280,47 @@ fn rescan_global_skills_and_entry_metadata_are_backward_compatible() {
     }
 }
 
+#[test]
+fn skill_entries_carry_harness_metadata_and_leave_legacy_payload_bytes_unchanged() {
+    use goat2_contracts::{GlobalSkillEntry, ServerProviderSkill};
+
+    // Exact strings: a host that knows no harness metadata must keep writing the older bytes.
+    let legacy_global = r#"{"name":"lint","path":"/skills/lint","scope":"agents","enabled":true,"source":"agents"}"#;
+    let entry: GlobalSkillEntry = serde_json::from_str(legacy_global).unwrap();
+    assert_eq!(serde_json::to_string(&entry).unwrap(), legacy_global);
+
+    let legacy_provider = r#"{"name":"lint","path":"/skills/lint","scope":"user","enabled":true}"#;
+    let skill: ServerProviderSkill = serde_json::from_str(legacy_provider).unwrap();
+    assert_eq!(serde_json::to_string(&skill).unwrap(), legacy_provider);
+
+    // A harness without its own SkillSource travels as `agents` plus its identifier.
+    let global = json!({
+        "name": "lint",
+        "path": "/skills/lint",
+        "scope": "agents",
+        "enabled": true,
+        "source": "agents",
+        "harnessId": "grok",
+        "alsoInHarnesses": ["pi", "opencode"]
+    });
+    let entry: GlobalSkillEntry = serde_json::from_value(global.clone()).unwrap();
+    assert_eq!(serde_json::to_value(entry).unwrap(), global);
+
+    let provider = json!({
+        "name": "lint",
+        "path": "/skills/lint",
+        "enabled": true,
+        "source": "agents",
+        "harnessId": "grok",
+        "alsoIn": ["codex", "claude"],
+        "alsoInHarnesses": ["codex", "claude", "pi"],
+        "pluginName": "quality-tools",
+        "aliases": ["quality-tools:lint"]
+    });
+    let skill: ServerProviderSkill = serde_json::from_value(provider.clone()).unwrap();
+    assert_eq!(serde_json::to_value(skill).unwrap(), provider);
+}
+
 /// #5720: `settingsReadIssue` is optional and absent-only like `externalMcpInjectionEnabled`: a frame from an older host
 /// (no field) reads as None, a kind from a newer host reads as Unknown instead of refusing the whole frame, and an
 /// older reader ignores the field (the frame is open).

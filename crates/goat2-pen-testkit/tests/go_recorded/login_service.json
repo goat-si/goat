@@ -1,0 +1,811 @@
+{
+  "a registers": {
+    "body": {
+      "meshId": "mesh-1",
+      "nodeId": "gr2q7gf5lh6pzfdnurnkvputhm",
+      "ok": true
+    },
+    "status": 200
+  },
+  "a registers again": {
+    "body": {
+      "error": "assertion_used"
+    },
+    "status": 409
+  },
+  "a registers with another's proof": {
+    "body": {
+      "error": "bad_proof"
+    },
+    "status": 400
+  },
+  "a reset sign-in registers": {
+    "body": {
+      "error": "login_intent_required"
+    },
+    "status": 403
+  },
+  "a second reset": {
+    "body": {
+      "displacedCount": 0,
+      "entitlement": "",
+      "meshId": "mesh-5",
+      "nodeId": "yw4ub3j7mxbzdfs55auv7rosl4",
+      "ok": true,
+      "relayPushResults": [
+        {
+          "ok": true
+        }
+      ]
+    },
+    "status": 200
+  },
+  "a signs in: start": {
+    "body": {
+      "deviceCode": "<drawn>",
+      "expiresIn": 600,
+      "interval": 2,
+      "userCode": "<drawn>",
+      "verificationUri": "<url>/device"
+    },
+    "status": 200
+  },
+  "a signs in: token": {
+    "body": {
+      "account": {
+        "accountId": "acct-1",
+        "email": "person@example.test",
+        "sub": "sub-1"
+      },
+      "assertion": {
+        "accountId": "acct-1",
+        "email": "person@example.test",
+        "exp": "<drawn>",
+        "iat": "<drawn>",
+        "iss": "<url>",
+        "kid": "<drawn>",
+        "noisePub": "-0Gx_PdcEif6CIdgVqXtB6xE_gwRbsLegLjlI5WdeCQ",
+        "signPub": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+        "sub": "sub-1",
+        "v": 1
+      },
+      "capabilities": {
+        "fleetReset": true
+      },
+      "loginKey": {
+        "kid": "<drawn>",
+        "pub": "<drawn>"
+      },
+      "mesh": null
+    },
+    "status": 200
+  },
+  "a signs in: token again": {
+    "body": {
+      "status": "slow_down"
+    },
+    "status": 429
+  },
+  "apple: another's proof": {
+    "body": {
+      "error": "bad proof"
+    },
+    "status": 400
+  },
+  "apple: no token": {
+    "body": {
+      "error": "bad request"
+    },
+    "status": 400
+  },
+  "apple: unknown token": {
+    "body": {
+      "error": "denied"
+    },
+    "status": 403
+  },
+  "b registers": {
+    "body": {
+      "meshId": "mesh-1",
+      "nodeId": "ni4ahvpqlgicuhdnv66jxjdssi",
+      "ok": true
+    },
+    "status": 200
+  },
+  "b registers another mesh": {
+    "body": {
+      "error": "mesh_mismatch",
+      "meshId": "mesh-1"
+    },
+    "status": 409
+  },
+  "b signs in: start": {
+    "body": {
+      "deviceCode": "<drawn>",
+      "expiresIn": 600,
+      "interval": 2,
+      "userCode": "<drawn>",
+      "verificationUri": "<url>/device"
+    },
+    "status": 200
+  },
+  "b signs in: token": {
+    "body": {
+      "account": {
+        "accountId": "acct-1",
+        "email": "person@example.test",
+        "sub": "sub-1"
+      },
+      "assertion": {
+        "accountId": "acct-1",
+        "email": "person@example.test",
+        "exp": "<drawn>",
+        "iat": "<drawn>",
+        "iss": "<url>",
+        "kid": "<drawn>",
+        "noisePub": "IZ5NgA2paNKl_LAJx4T0dGxxOO257khEtznoMLBc9CQ",
+        "signPub": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q",
+        "sub": "sub-1",
+        "v": 1
+      },
+      "capabilities": {
+        "fleetReset": true
+      },
+      "loginKey": {
+        "kid": "<drawn>",
+        "pub": "<drawn>"
+      },
+      "mesh": {
+        "members": [
+          {
+            "name": "nodea",
+            "nodeId": "gr2q7gf5lh6pzfdnurnkvputhm",
+            "noisePub": "-0Gx_PdcEif6CIdgVqXtB6xE_gwRbsLegLjlI5WdeCQ",
+            "signPub": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+          }
+        ],
+        "meshId": "mesh-1"
+      }
+    },
+    "status": 200
+  },
+  "b signs in: token again": {
+    "body": {
+      "status": "slow_down"
+    },
+    "status": 429
+  },
+  "d signs in to reset again: start": {
+    "body": {
+      "deviceCode": "<drawn>",
+      "expiresIn": 600,
+      "interval": 2,
+      "userCode": "<drawn>",
+      "verificationUri": "<url>/device"
+    },
+    "status": 200
+  },
+  "d signs in to reset again: token": {
+    "body": {
+      "account": {
+        "accountId": "acct-1",
+        "email": "person@example.test",
+        "sub": "sub-1"
+      },
+      "assertion": {
+        "accountId": "acct-1",
+        "email": "person@example.test",
+        "exp": "<drawn>",
+        "iat": "<drawn>",
+        "iss": "<url>",
+        "kid": "<drawn>",
+        "noisePub": "2nhdmqPNyIwkAXYFNa1fQ23IOlQuKU-q8H-yJTsAlBY",
+        "signPub": "ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw",
+        "sub": "sub-1",
+        "v": 1
+      },
+      "capabilities": {
+        "fleetReset": true
+      },
+      "loginKey": {
+        "kid": "<drawn>",
+        "pub": "<drawn>"
+      },
+      "mesh": {
+        "members": [
+          {
+            "name": "noded",
+            "nodeId": "yw4ub3j7mxbzdfs55auv7rosl4",
+            "noisePub": "2nhdmqPNyIwkAXYFNa1fQ23IOlQuKU-q8H-yJTsAlBY",
+            "signPub": "ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw"
+          }
+        ],
+        "meshId": "mesh-3"
+      }
+    },
+    "status": 200
+  },
+  "d signs in to reset again: token again": {
+    "body": {
+      "status": "slow_down"
+    },
+    "status": 429
+  },
+  "d signs in to reset: start": {
+    "body": {
+      "deviceCode": "<drawn>",
+      "expiresIn": 600,
+      "interval": 2,
+      "userCode": "<drawn>",
+      "verificationUri": "<url>/device"
+    },
+    "status": 200
+  },
+  "d signs in to reset: token": {
+    "body": {
+      "account": {
+        "accountId": "acct-1",
+        "email": "person@example.test",
+        "sub": "sub-1"
+      },
+      "assertion": {
+        "accountId": "acct-1",
+        "email": "person@example.test",
+        "exp": "<drawn>",
+        "iat": "<drawn>",
+        "iss": "<url>",
+        "kid": "<drawn>",
+        "noisePub": "2nhdmqPNyIwkAXYFNa1fQ23IOlQuKU-q8H-yJTsAlBY",
+        "signPub": "ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw",
+        "sub": "sub-1",
+        "v": 1
+      },
+      "capabilities": {
+        "fleetReset": true
+      },
+      "loginKey": {
+        "kid": "<drawn>",
+        "pub": "<drawn>"
+      },
+      "mesh": {
+        "members": [
+          {
+            "name": "nodea",
+            "nodeId": "gr2q7gf5lh6pzfdnurnkvputhm",
+            "noisePub": "-0Gx_PdcEif6CIdgVqXtB6xE_gwRbsLegLjlI5WdeCQ",
+            "signPub": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+          },
+          {
+            "name": "nodeb",
+            "nodeId": "ni4ahvpqlgicuhdnv66jxjdssi",
+            "noisePub": "IZ5NgA2paNKl_LAJx4T0dGxxOO257khEtznoMLBc9CQ",
+            "signPub": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+          }
+        ],
+        "meshId": "mesh-1"
+      }
+    },
+    "status": 200
+  },
+  "d signs in to reset: token again": {
+    "body": {
+      "status": "slow_down"
+    },
+    "status": 429
+  },
+  "d signs in: start": {
+    "body": {
+      "deviceCode": "<drawn>",
+      "expiresIn": 600,
+      "interval": 2,
+      "userCode": "<drawn>",
+      "verificationUri": "<url>/device"
+    },
+    "status": 200
+  },
+  "d signs in: token": {
+    "body": {
+      "account": {
+        "accountId": "acct-1",
+        "email": "person@example.test",
+        "sub": "sub-1"
+      },
+      "assertion": {
+        "accountId": "acct-1",
+        "email": "person@example.test",
+        "exp": "<drawn>",
+        "iat": "<drawn>",
+        "iss": "<url>",
+        "kid": "<drawn>",
+        "noisePub": "2nhdmqPNyIwkAXYFNa1fQ23IOlQuKU-q8H-yJTsAlBY",
+        "signPub": "ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw",
+        "sub": "sub-1",
+        "v": 1
+      },
+      "capabilities": {
+        "fleetReset": true
+      },
+      "loginKey": {
+        "kid": "<drawn>",
+        "pub": "<drawn>"
+      },
+      "mesh": {
+        "members": [
+          {
+            "name": "nodea",
+            "nodeId": "gr2q7gf5lh6pzfdnurnkvputhm",
+            "noisePub": "-0Gx_PdcEif6CIdgVqXtB6xE_gwRbsLegLjlI5WdeCQ",
+            "signPub": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+          },
+          {
+            "name": "nodeb",
+            "nodeId": "ni4ahvpqlgicuhdnv66jxjdssi",
+            "noisePub": "IZ5NgA2paNKl_LAJx4T0dGxxOO257khEtznoMLBc9CQ",
+            "signPub": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+          }
+        ],
+        "meshId": "mesh-1"
+      }
+    },
+    "status": 200
+  },
+  "d signs in: token again": {
+    "body": {
+      "status": "slow_down"
+    },
+    "status": 429
+  },
+  "delete": {
+    "body": {
+      "accountId": "acct-1",
+      "deleted": true
+    },
+    "status": 200
+  },
+  "delete again": {
+    "body": {
+      "error": "not_found"
+    },
+    "status": 404
+  },
+  "delete: bad request": {
+    "body": {
+      "error": "bad request"
+    },
+    "status": 400
+  },
+  "delete: by a displaced machine": {
+    "body": {
+      "error": "forbidden",
+      "message": "signer is not authorized for this account"
+    },
+    "status": 403
+  },
+  "delete: stale": {
+    "body": {
+      "error": "bad proof or stale ts"
+    },
+    "status": 400
+  },
+  "early access: another scheme": {
+    "body": {
+      "error": "missing_bearer"
+    },
+    "status": 401
+  },
+  "early access: no bearer": {
+    "body": {
+      "error": "missing_bearer"
+    },
+    "status": 401
+  },
+  "early access: unknown bearer": {
+    "body": {
+      "error": "invalid_bearer"
+    },
+    "status": 401
+  },
+  "forget": {
+    "body": {
+      "ok": true
+    },
+    "status": 200
+  },
+  "forget again": {
+    "body": {
+      "ok": true
+    },
+    "status": 200
+  },
+  "forget: another's key": {
+    "body": {
+      "error": "bad proof or stale ts"
+    },
+    "status": 400
+  },
+  "forget: bad request": {
+    "body": {
+      "error": "bad request"
+    },
+    "status": 400
+  },
+  "forget: by a stranger": {
+    "body": {
+      "error": "signer is not under this account"
+    },
+    "status": 403
+  },
+  "forget: stale": {
+    "body": {
+      "error": "bad proof or stale ts"
+    },
+    "status": 400
+  },
+  "keys": {
+    "body": {
+      "keys": [
+        {
+          "kid": "<drawn>",
+          "pub": "<drawn>"
+        }
+      ]
+    },
+    "status": 200
+  },
+  "redeem": {
+    "body": {
+      "error": "invalid_code"
+    },
+    "status": 404
+  },
+  "redeem: a sign in the code": {
+    "body": {
+      "error": "invalid_code_format"
+    },
+    "status": 400
+  },
+  "redeem: another prefix": {
+    "body": {
+      "error": "invalid_code_format"
+    },
+    "status": 400
+  },
+  "redeem: another scheme": {
+    "body": {
+      "error": "invalid_code"
+    },
+    "status": 404
+  },
+  "redeem: another's key": {
+    "body": {
+      "error": "bad_proof_or_stale_ts"
+    },
+    "status": 400
+  },
+  "redeem: bad request": {
+    "body": {
+      "error": "bad_request"
+    },
+    "status": 400
+  },
+  "redeem: by a stranger": {
+    "body": {
+      "error": "forbidden"
+    },
+    "status": 403
+  },
+  "redeem: for another account": {
+    "body": {
+      "error": "forbidden"
+    },
+    "status": 403
+  },
+  "redeem: groups of another size": {
+    "body": {
+      "error": "invalid_code_format"
+    },
+    "status": 400
+  },
+  "redeem: nobody": {
+    "body": {
+      "error": "unauthorized"
+    },
+    "status": 401
+  },
+  "redeem: short code": {
+    "body": {
+      "error": "invalid_code_format"
+    },
+    "status": 400
+  },
+  "redeem: stale": {
+    "body": {
+      "error": "bad_proof_or_stale_ts"
+    },
+    "status": 400
+  },
+  "redeem: unknown bearer": {
+    "body": {
+      "error": "invalid_bearer"
+    },
+    "status": 401
+  },
+  "refresh": {
+    "body": {
+      "error": "entitlement_unavailable"
+    },
+    "status": 403
+  },
+  "refresh: bad request": {
+    "body": {
+      "error": "bad_request"
+    },
+    "status": 400
+  },
+  "refresh: by a stranger": {
+    "body": {
+      "error": "node_not_registered"
+    },
+    "status": 403
+  },
+  "refresh: displaced": {
+    "body": {
+      "actorNodeName": "noded",
+      "displacedAtMs": "<drawn>",
+      "error": "fleet_reset_displaced"
+    },
+    "status": 403
+  },
+  "refresh: stale": {
+    "body": {
+      "error": "bad_proof_or_stale_ts"
+    },
+    "status": 400
+  },
+  "refresh: with a bearer": {
+    "body": {
+      "error": "unexpected_bearer_on_pop_refresh"
+    },
+    "status": 401
+  },
+  "register: bad request": {
+    "body": {
+      "error": "bad request"
+    },
+    "status": 400
+  },
+  "register: null assertion": {
+    "body": {
+      "error": "bad request"
+    },
+    "status": 400
+  },
+  "reset again": {
+    "body": {
+      "error": "assertion_used"
+    },
+    "status": 409
+  },
+  "reset: another mesh than proven": {
+    "body": {
+      "error": "bad_proof"
+    },
+    "status": 400
+  },
+  "reset: another old mesh": {
+    "body": {
+      "error": "mesh_mismatch"
+    },
+    "status": 409
+  },
+  "reset: another phrase": {
+    "body": {
+      "error": "bad_request"
+    },
+    "status": 400
+  },
+  "reset: no recovery code": {
+    "body": {
+      "error": "recovery_code_required"
+    },
+    "status": 403
+  },
+  "reset: ordinary sign-in": {
+    "body": {
+      "error": "reset_intent_required"
+    },
+    "status": 403
+  },
+  "reset: same mesh": {
+    "body": {
+      "error": "same_mesh"
+    },
+    "status": 400
+  },
+  "reset: stale": {
+    "body": {
+      "error": "bad_proof"
+    },
+    "status": 400
+  },
+  "reset: the lost answer": {
+    "body": {
+      "error": "upstream"
+    },
+    "status": 502
+  },
+  "reset: wrong recovery code": {
+    "body": {
+      "error": "invalid_recovery_code"
+    },
+    "status": 403
+  },
+  "start: bad key": {
+    "body": {
+      "error": "bad proof"
+    },
+    "status": 400
+  },
+  "start: bad name": {
+    "body": {
+      "error": "bad proof"
+    },
+    "status": 400
+  },
+  "start: github": {
+    "body": {
+      "deviceCode": "<drawn>",
+      "expiresIn": 600,
+      "interval": 2,
+      "provider": "github",
+      "userCode": "<drawn>",
+      "verificationUri": "<url>/github/device",
+      "verificationUriComplete": "<url>/github/device?user_code"
+    },
+    "status": 200
+  },
+  "start: google": {
+    "body": {
+      "deviceCode": "<drawn>",
+      "expiresIn": 600,
+      "interval": 2,
+      "provider": "google",
+      "userCode": "<drawn>",
+      "verificationUri": "<url>/device"
+    },
+    "status": 200
+  },
+  "start: name of another type": {
+    "body": {
+      "error": "bad request"
+    },
+    "status": 400
+  },
+  "start: no proof": {
+    "body": {
+      "error": "bad proof"
+    },
+    "status": 400
+  },
+  "start: not an object": {
+    "body": {
+      "error": "bad request"
+    },
+    "status": 400
+  },
+  "start: proof of another name": {
+    "body": {
+      "error": "bad proof"
+    },
+    "status": 400
+  },
+  "start: unknown intent": {
+    "body": {
+      "error": "bad request"
+    },
+    "status": 400
+  },
+  "start: unknown member": {
+    "body": {
+      "error": "bad request"
+    },
+    "status": 400
+  },
+  "start: unknown provider": {
+    "body": {
+      "error": "unsupported provider"
+    },
+    "status": 400
+  },
+  "token: bad request": {
+    "body": {
+      "error": "bad request"
+    },
+    "status": 400
+  },
+  "token: unknown code": {
+    "body": {
+      "error": "bad proof"
+    },
+    "status": 400
+  },
+  "unknown route": {
+    "body": null,
+    "status": 404
+  },
+  "vouch": {
+    "body": {
+      "activeHosts": 3,
+      "alreadyRegistered": false,
+      "deviceKind": "host",
+      "maxHosts": 0,
+      "meshId": "mesh-1",
+      "nodeId": "wyxim75c6m5p4ywv22ywilqwee",
+      "ok": true,
+      "vouched": true
+    },
+    "status": 200
+  },
+  "vouch again": {
+    "body": {
+      "activeHosts": 3,
+      "alreadyRegistered": true,
+      "deviceKind": "host",
+      "maxHosts": 0,
+      "meshId": "mesh-1",
+      "nodeId": "wyxim75c6m5p4ywv22ywilqwee",
+      "ok": true,
+      "vouched": true
+    },
+    "status": 200
+  },
+  "vouch: a forgotten machine": {
+    "body": {
+      "error": "member_forgotten",
+      "retryAfterSec": 2400
+    },
+    "status": 409
+  },
+  "vouch: another mesh": {
+    "body": {
+      "error": "mesh_mismatch"
+    },
+    "status": 409
+  },
+  "vouch: bad name": {
+    "body": {
+      "error": "bad_request"
+    },
+    "status": 400
+  },
+  "vouch: by a stranger": {
+    "body": {
+      "error": "voucher_not_eligible"
+    },
+    "status": 403
+  },
+  "vouch: by a vouched machine": {
+    "body": {
+      "error": "voucher_not_eligible"
+    },
+    "status": 403
+  },
+  "vouch: from the future": {
+    "body": {
+      "error": "bad_request"
+    },
+    "status": 400
+  },
+  "vouch: itself": {
+    "body": {
+      "error": "bad_request"
+    },
+    "status": 400
+  },
+  "vouch: stale": {
+    "body": {
+      "error": "bad_request"
+    },
+    "status": 400
+  }
+}

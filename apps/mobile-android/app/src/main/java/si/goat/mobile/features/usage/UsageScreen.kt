@@ -161,7 +161,6 @@ fun UsageScreen(
                 usageViewModel.load(refresh = true)
             }
         },
-        onEnableCursorKeychain = usageViewModel::enableCursorKeychain,
         onOpenExternalUrl = openExternalUrl,
         onOpenAccount = onOpenAccount,
         onOpenConnections = onOpenConnections,
@@ -189,7 +188,6 @@ fun UsageScreenContent(
     onToggleEnvironment: (String) -> Unit = {},
     onRefresh: () -> Unit = {},
     onRefreshFleet: () -> Unit = onRefresh,
-    onEnableCursorKeychain: (String) -> Unit = {},
     onOpenExternalUrl: (String) -> Unit = {},
     onOpenAccount: (
         accountKey: String,
@@ -381,7 +379,6 @@ fun UsageScreenContent(
                         onOpenAccount = { accountKey, windowId, windowKind ->
                             onOpenAccount(accountKey, windowId, windowKind, state.selectedEnvironmentIds)
                         },
-                        onEnableCursorKeychain = onEnableCursorKeychain,
                         onOpenExternalUrl = onOpenExternalUrl,
                         onRetry = onRefresh,
                         scrollToTopNonce = limitsScrollToTopNonce,
@@ -421,7 +418,6 @@ fun UsageScreenContent(
                         onSelectFleetScope = onSelectAllMachines,
                         onSelectMachineScope = onSelectMachineScope,
                         onRetry = onRefresh,
-                        onEnableCursorKeychain = onEnableCursorKeychain,
                         onOpenExternalUrl = onOpenExternalUrl,
                         modifier = Modifier.fillMaxSize(),
                     )

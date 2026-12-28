@@ -44,6 +44,9 @@ pub(crate) mod ops_fetch;
 mod ops_fetch_pdf_tests;
 #[cfg(test)]
 mod ops_fetch_tests;
+pub(crate) mod ops_fill;
+#[cfg(test)]
+mod ops_fill_tests;
 pub(crate) mod ops_input;
 pub(crate) mod ops_keys;
 pub(crate) mod ops_live;
@@ -65,6 +68,7 @@ mod ops_upload_tests;
 pub(crate) mod ops_wait;
 #[cfg(test)]
 mod ops_wait_contract_tests;
+pub mod origin_grants;
 pub(crate) mod outcome;
 pub mod paint_guard;
 pub(crate) mod pdf_text;
@@ -104,6 +108,7 @@ pub(crate) mod stability;
 pub(crate) mod stability_recovery;
 #[cfg(test)]
 mod stability_transport_tests;
+pub mod state_handoff;
 pub(crate) mod tab;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -122,6 +127,9 @@ pub use lifecycle::{
     ChromeExtensionLifecycle, ExternalTabSummary, HeadlessChromiumLifecycle, LifecycleError,
     TabLifecycleAdapter,
 };
+pub use origin_grants::{
+    ORIGIN_GRANT_REVOKED_CODE, OriginGrantError, OriginGrantTable, OriginRevocationWatcher,
+};
 pub use paint_guard::{
     PaintReadiness, TabPaintSnapshot, TabPaintState, UNPAINTED_TAB_CODE, UnpaintedReason,
     UnpaintedTabError, evaluate_paint_readiness, parse_layout_viewport_metrics,
@@ -134,6 +142,12 @@ pub use presence_lease::{
 };
 pub use sensitive_redaction::{SNAPSHOT_REDACTED, redact_snapshot_form_value};
 pub use stability::{BrowserOwnership, TabLiveness};
+pub use state_handoff::{
+    STATE_HANDOFF_CONSENT_REQUIRED_CODE, StateExportReceipt, StateHandoffConsent,
+    StateHandoffConsentRegistry, StateHandoffError, StateHandoffOp, StateHandoffReceipt,
+    cookie_matches_consented_origins, filter_cookies_for_consented_origins,
+    filter_storage_for_consented_origins, open_consented_state, seal_consented_state,
+};
 pub use transport::{
     CdpError, CdpTarget, CdpTransport, NativeMessagingCdpTransport, TransportDetachReason,
     TransportEvent, WsCdpTransport,

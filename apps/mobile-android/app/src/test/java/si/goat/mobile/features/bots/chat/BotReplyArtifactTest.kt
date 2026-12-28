@@ -76,6 +76,27 @@ class BotReplyArtifactTest {
         assertEquals("the timeline sorts by time and must keep it there", entries[0].createdAtMillis, card.createdAtMillis)
     }
 
+    /** Files whose words are hidden are a reply too, so the card of the run stands under them, as on iPhone. */
+    @Test
+    fun aReplyOfOnlyFilesKeepsTheArtifactOfItsRunBelowIt() {
+        val files = said(2, "NO_REPLY")
+        files.getJSONObject("item").put("attachments", JSONArray(listOf(
+            JSONObject().put("type", "file").put("id", "att_1").put("name", "a.docx").put("mimeType", "application/octet-stream").put("sizeBytes", 3),
+        )))
+        val entries = entries(called(1, "artifact.create"), files)
+        val reply = entries[0] as GoatBotEntry.Bot
+        assertEquals("" to listOf("a.docx"), reply.text to reply.attachments.map { it.name })
+        assertEquals(artifact, (entries[1] as GoatBotEntry.Artifact).artifactId)
+
+        val rows = goatBotShownRows(
+            listOf(
+                GoatBotChatRow.Item(reply, GoatBotGroupPosition.FIRST, showReceipt = false),
+                GoatBotChatRow.Item(entries[1], GoatBotGroupPosition.LAST, showReceipt = false),
+            ),
+        ) { false }.map { it as GoatBotChatRow.Item }
+        assertEquals("the time stands once, under the card", listOf(false to null, false to reply), rows.map { it.hasFooter to it.footerReply })
+    }
+
     @Test
     fun readingOrDeletingAnArtifactGivesNoCard() {
         assertEquals(1, entries(called(1, "artifact.read"), called(2, "artifact.delete"), said(3, "Done.")).size)

@@ -15,13 +15,11 @@ import {
   type ThemeColors,
   type ThemeDefinition,
   type ThemeVariants,
-} from "@goat2/client/theme-palettes";
-import {
   BUILT_IN_THEMES,
   GOAT_CHAT_THEME,
   GOAT_DARK_THEME_COLORS,
   GOAT_LIGHT_THEME_COLORS,
-} from "./lib/themePaletteColors.ts";
+} from "@goat2/client/theme-palettes";
 import { themeIdFromName } from "./themeIdFromName.ts";
 
 export { themeIdFromName };
@@ -57,20 +55,7 @@ export const THEME_FILE_VERSION = 1 as const;
 // v1 themePalette.ts:44-59
 const THEME_COLOR_ROLE_SET: ReadonlySet<string> = new Set(THEME_COLOR_ROLES);
 export type ThemeColorOverrides = Readonly<Partial<Record<ThemeColorRole, string>>>;
-export type ThemeVariantOverrides = Readonly<Partial<Record<ThemeAppearance, ThemeColorOverrides>>>;
-export type ThemePreferenceMode = ThemeAppearance | "system";
 export type ThemeCollection = Readonly<{ id: string; label: string }>;
-export type ThemeFile = Readonly<{
-  version: typeof THEME_FILE_VERSION;
-  id: string;
-  name: string;
-  appearance: ThemeAppearance;
-  colors: ThemeColorOverrides;
-  variants?: ThemeVariantOverrides;
-  collection?: ThemeCollection;
-  managed?: boolean;
-  css?: string;
-}>;
 
 // v1 themePalette.ts:74-101
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -216,23 +201,6 @@ function decodeThemeColors(colors: ThemeColors): ThemeColors {
       return [role, color];
     }),
   ) as Record<ThemeColorRole, string>;
-}
-
-function canonicalizeThemeDefinition(theme: ThemeDefinition): ThemeDefinition {
-  return {
-    ...theme,
-    colors: decodeThemeColors(theme.colors),
-    ...(theme.variants
-      ? {
-          variants: Object.fromEntries(
-            Object.entries(theme.variants).map(([appearance, colors]) => [
-              appearance,
-              decodeThemeColors(colors),
-            ]),
-          ) as ThemeVariants,
-        }
-      : {}),
-  };
 }
 
 function mixThemeRgbColors(

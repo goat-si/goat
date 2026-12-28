@@ -1,6 +1,7 @@
 package si.goat.mobile.features.bots
 
 import si.goat.mobile.core.rpc.LoggedChildReport
+import si.goat.mobile.crash.CrashRedactor
 import si.goat.mobile.features.bots.chat.GoatBotWorkResult
 import si.goat.mobile.features.bots.chat.GoatBotWorkResultState
 import si.goat.mobile.features.threads.ThreadFeedItem
@@ -32,8 +33,11 @@ internal class LiveGoatBotWorkResults(private val reports: List<LoggedChildRepor
         // Between the title and the report the computer says the state in the language of the chat.
         val rest = head?.let { item.body.substring(it.length) }
         val colon = rest?.indexOf(": ") ?: -1
+        val report = if (isSchedule) null else reports.lastOrNull { it.childThreadId == work.threadId && (work.runId == null || it.childRunId == null || it.childRunId == work.runId) && it.summary.isNotBlank() }
         val body = when {
             schedule != null -> schedule.body
+            // The line no longer quotes the report: the log of the bot has it.
+            report != null -> CrashRedactor.redactText(withoutEmptyAsk(report.summary))
             rest == null -> item.body
             colon in 0..STATE_LENGTH -> rest.substring(colon + 2)
             rest.length <= STATE_LENGTH -> ""
@@ -110,6 +114,13 @@ internal class LiveGoatBotWorkResults(private val reports: List<LoggedChildRepor
         /** The line a worker ends with when it needs the person (crates/goat2-host-ports/src/bot/empty_prompt.rs). */
         private val ASKS = Regex("(?im)^[\\s>*\\-]*[*_`]*(?:needs[ _]input|입력 필요)[*_`]*\\s*[:：][*_`]*\\s*(.*)$")
         private val NOTHING = setOf("", "none", "no", "nothing", "n/a", "na", "-", "없음", "없습니다", "없어요")
+
+        /** The report without a closing line that asks for nothing. */
+        private fun withoutEmptyAsk(report: String): String {
+            val said = report.trimEnd()
+            val last = said.substringAfterLast('\n')
+            return if (ASKS.containsMatchIn(last) && !asksPerson(last)) said.substringBeforeLast('\n', "").trimEnd() else said
+        }
 
         fun asksPerson(report: String): Boolean =
             ASKS.findAll(report).any { it.groupValues[1].trim().trim('*', '_', '(', ')', '.', '\u0060', ' ').lowercase() !in NOTHING }

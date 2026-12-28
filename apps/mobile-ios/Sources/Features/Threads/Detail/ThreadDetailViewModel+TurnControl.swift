@@ -231,7 +231,7 @@ extension ThreadDetailViewModel {
 enum ThreadProviderNames {
     private static let names = [
         "claudeAgent": "Claude", "codex": "Codex", "cursor": "Cursor", "grok": "Grok", "opencode": "OpenCode",
-        "antigravity": "Antigravity", "pi": "Pi",
+        "antigravity": "Antigravity", "pi": "Pi", "aside": "Aside",
     ]
     static func name(driver: String) -> String? { names[driver] }
 }

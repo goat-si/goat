@@ -2,8 +2,8 @@
 // marks.css reads. Loaded with the Markdown renderer, never with the entry.
 import "./marks.css";
 import "../i18n/groups/marks.ts";
-import { MARK_RANKS, MARK_TONES, type MarkTone } from "@goat2/shared/inlineMarks";
-import type { ThemeAppearance } from "@goat2/client/theme-palettes";
+import { MARK_RANKS, MARK_TONES, type MarkTone } from "../lib/markdown/inlineMarks.ts";
+import { type ThemeAppearance, GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "@goat2/client/theme-palettes";
 import { shownCustomTheme, subscribeAppearancePalette } from "../appearanceHostSync.ts";
 import {
   computeCompositedContrast,
@@ -14,7 +14,6 @@ import {
 } from "../appearanceThemeImport.ts";
 import { getRenderedAppearance, subscribeRenderedAppearance } from "../hooks/useTheme.ts";
 import { subscribeWebLocale, t } from "../i18n/index.ts";
-import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "../lib/themePaletteColors.ts";
 import type { ThemeExtraValue } from "./themeExtras.ts";
 
 export const MARK_SHAPES = ["highlighter", "plate", "band", "underline", "pill", "none"] as const;

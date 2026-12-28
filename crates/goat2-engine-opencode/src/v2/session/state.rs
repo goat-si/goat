@@ -17,6 +17,7 @@ use super::super::events::Projection;
 use super::super::model_ref::ModelRef;
 use super::super::permissions::Rule;
 use super::super::timing::Signal;
+use super::goal::GoalState;
 use crate::seam::Settings;
 
 /// The most events a buffer may hold, and their bytes (`session.ts`: 4096 / 4 MiB everywhere).
@@ -134,6 +135,9 @@ pub(super) struct Turn {
     pub id: String,
     /// Empty for a continuation (no native boundary).
     pub prompt_id: String,
+    /// The turn is a goal command. OpenCode names the input that carries the goal itself.
+    pub goal_start: bool,
+    pub goal_input: Option<String>,
     pub admitted: bool,
     pub draining: bool,
     pub queue: VecDeque<Value>,
@@ -164,6 +168,8 @@ impl Turn {
         Self {
             id,
             prompt_id,
+            goal_start: false,
+            goal_input: None,
             admitted: false,
             draining: true,
             queue: VecDeque::new(),
@@ -307,6 +313,7 @@ pub(super) struct State {
     pub cancelled_form_timer: Option<Signal>,
     /// `closeRuntime` was called (the TS `closing` promise exists).
     pub closing_started: bool,
+    pub goal: GoalState,
 }
 
 impl State {
@@ -360,6 +367,7 @@ impl State {
             cancelled_request_ids: HashSet::new(),
             cancelled_form_timer: None,
             closing_started: false,
+            goal: GoalState::default(),
         }
     }
 

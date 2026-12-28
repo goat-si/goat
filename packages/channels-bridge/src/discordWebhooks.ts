@@ -239,6 +239,7 @@ export async function handleDiscordInteractionsWebhook(
   const channelId = readStringField(payload, "channel_id")?.trim();
   const channelObj = isRecord(payload["channel"]) ? payload["channel"] : null;
   const channelTypeRaw = channelObj !== null ? channelObj["type"] : undefined;
+  const channelName = channelObj !== null ? readStringField(channelObj, "name")?.trim() : undefined;
   const channelType = typeof channelTypeRaw === "number" ? channelTypeRaw : 0;
 
   const memberObj = isRecord(payload["member"]) ? payload["member"] : null;
@@ -297,6 +298,7 @@ export async function handleDiscordInteractionsWebhook(
     connectionId: binding.connection_id,
     dedupKey,
     ...(channelId !== undefined ? { channelId } : {}),
+    ...(channelName ? { channelName } : {}),
     ...(senderId !== undefined ? { senderId } : {}),
     ...(senderName !== undefined ? { senderName } : {}),
     ...(text !== undefined ? { text } : {}),

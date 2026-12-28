@@ -347,8 +347,8 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
         // Also releases the key, matching lane E command dedupe (goat2_host_dedupe_transient):
         // a keyed MCP retry and a command retry behave the same.
         "child_budget" => fixable(ResourceExhausted),
-        // thread.start from a worker thread: the first check.
-        "depth_limit" => before(PermissionDenied),
+        // Worker and local lineage limits are checked before creating a child.
+        "depth_limit" | "nesting_depth_exceeded" => before(PermissionDenied),
         // report_result from a thread that is not a worker: the first check.
         "not_a_worker" => before(FailedPrecondition),
         "worker_only" => before(PermissionDenied),
@@ -444,6 +444,14 @@ pub fn class_of(reason: &str) -> Option<FailureClass> {
 mod tests {
     use super::{before, class_of};
     use crate::api::ErrorCode;
+
+    #[test]
+    fn nesting_limit_is_a_pre_spawn_refusal() {
+        assert_eq!(
+            class_of("nesting_depth_exceeded"),
+            Some(before(ErrorCode::PermissionDenied))
+        );
+    }
 
     #[test]
     fn run_not_found_is_a_failed_precondition_before_effects() {

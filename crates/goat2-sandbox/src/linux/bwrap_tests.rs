@@ -267,7 +267,8 @@ fn bwrap_file_mask_cache_verifies_parent_dev_ino_and_evicts_on_parent_swap_or_sy
 #[test]
 fn bwrap_plan_existing_only_records_and_verifies_parent_dev_ino_for_file_masks() {
     let tmp = tempfile::tempdir().unwrap();
-    let home = tmp.path().join("home_user");
+    // A mask is recorded at the real path, and the temporary folder of macOS lies behind a link.
+    let home = std::fs::canonicalize(tmp.path()).unwrap().join("home_user");
     std::fs::create_dir(&home).unwrap();
     let netrc = home.join(".netrc");
     std::fs::write(&netrc, "machine example.com login a password b").unwrap();
@@ -831,4 +832,49 @@ fn the_containers_own_devices_and_processes_are_not_covered_by_this_machines() {
         &plan.args,
         &["--ro-bind", "/dev/dri", "/dev/dri"]
     ));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn mask_projects_aliases_and_omits_absent_read_only_children() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let real = root.join("real");
+    std::fs::create_dir(&real).unwrap();
+    let alias = root.join("alias");
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    std::fs::write(real.join("hidden"), "").unwrap();
+    let policy = SandboxPolicy {
+        read_paths: vec![real.clone(), alias.clone()],
+        masked_paths: vec![alias.join("hidden"), alias.join("absent")],
+        ..Default::default()
+    };
+    let plan = build_bwrap_plan_for_homes(&policy, SeccompArch::X86_64, &[], false).unwrap();
+    for path in [alias, real] {
+        assert!(plan.masked_files.contains(&path.join("hidden")));
+        assert!(!plan.masked_files.contains(&path.join("absent")));
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn live_masks_check_the_backing_parent_of_each_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    let alias = dir.path().join("alias");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &alias).unwrap();
+    std::fs::write(real.join("file"), "").unwrap();
+    let policy = SandboxPolicy {
+        read_paths: vec![alias.clone(), real.clone()],
+        masked_paths: vec![real.join("file")],
+        ..Default::default()
+    };
+    let plan = build_bwrap_plan_for_homes(&policy, SeccompArch::X86_64, &[], true).unwrap();
+    assert!(plan.masked_files.contains(&alias.join("file")));
+    assert!(
+        plan.file_mask_entries
+            .iter()
+            .any(|e| e.target == real.join("file"))
+    );
 }

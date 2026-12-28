@@ -139,8 +139,13 @@ impl Actor {
                         )
                     })
                 });
+                // So can the access mode, which an engine that fixes it at launch cannot follow.
+                let instance = &capabilities.provider_instance_id;
+                let mode_changed = !self.switches_of(handle.session.as_ref(), instance).1
+                    && self.wanted_modes() != capabilities.modes;
                 if self.memory_reset_pending
                     || bot_reset_fenced
+                    || mode_changed
                     || !capability_policy_current(&self.host, &self.id, capabilities.policy)
                 {
                     self.memory_reset_pending = false;
@@ -148,6 +153,7 @@ impl Actor {
                     drop(policy_fence);
                     handle.session.shutdown().await;
                     drop(permit);
+                    self.fail_pending_goal_control(Reason::NotAvailable, FENCE_CHANGED);
                     self.maybe_start();
                     return;
                 }
@@ -218,6 +224,7 @@ impl Actor {
                         pgen,
                         session,
                         cwd,
+                        modes: capabilities.modes,
                         engine_ref: handle.engine_ref.clone(),
                         driver: handle.engine_ref.driver.clone(),
                         usage_epoch,
@@ -481,9 +488,11 @@ impl Actor {
             let run_id = is_resume.then(|| RunId::new(new_id("run")));
             if let (Some(run_id), Some(permit)) = (run_id.as_ref(), permit.as_ref()) {
                 let slot = permit.slot();
-                // A resumed goal carries no message.
-                self.host
-                    .runtime_update(&self.id, |rt| rt.run_has_person = false);
+                self.host.runtime_update(&self.id, |rt| {
+                    // A resumed goal carries no message.
+                    rt.run_has_person = false;
+                    rt.run_mode = Some((run_id.clone(), card.engine.runtime_mode.clone()));
+                });
                 if session.reports_turn_started() {
                     self.host.open_start_gate(
                         &self.id,
@@ -514,7 +523,15 @@ impl Actor {
                     });
                 }
             }
-            let result = session.goal_control(action, run_id.clone()).await;
+            let settings = self.settings_of(&card, run_id.clone());
+            let ready = match is_resume {
+                true => self.set_changed_modes(&settings).await,
+                false => Ok(()),
+            };
+            let result = match ready {
+                Ok(()) => session.goal_control(action, run_id.clone()).await,
+                Err(refused) => Err(refused),
+            };
             match result {
                 Ok(outcome) => {
                     let mut events = Vec::new();
@@ -526,16 +543,6 @@ impl Actor {
                     match (outcome.resumed_turn_id, run_id, permit) {
                         (Some(turn_id), Some(run_id), Some(permit)) => {
                             permit.turn_accepted();
-                            let settings = TurnSettings {
-                                run_id: Some(run_id.clone()),
-                                model_selection: card.engine.model_selection.clone(),
-                                runtime_mode: card.engine.runtime_mode.clone(),
-                                interaction_mode: if self.host.is_thread_in_plan_mode(&self.id) {
-                                    goat2_contracts::ProviderInteractionMode::Plan
-                                } else {
-                                    goat2_contracts::ProviderInteractionMode::Default
-                                },
-                            };
                             events.push(LogEvent::RunStarted(RunStarted {
                                 run_id: run_id.clone(),
                                 input_ids: Vec::new(),
@@ -577,6 +584,7 @@ impl Actor {
                                     digest_capture: Box::default(),
                                     usage_limited: false,
                                     retry_recovery: Box::default(),
+                                    held_reply: None,
                                 });
                             } else {
                                 self.host.refuse_start_gate(&self.id, &run_id);
@@ -968,7 +976,11 @@ impl Actor {
         let personal_skills =
             crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id)
                 .personal_skills;
-        let snapshot = if let Some(session) = self.session.as_ref().filter(|_| personal_skills) {
+        // Listing them can start a process, so only a message that names a skill asks for them.
+        let names_a_skill =
+            (batch.iter()).any(|q| !goat2_engine_api::native_skill_mentions(&q.text).is_empty());
+        let asks = personal_skills && names_a_skill;
+        let snapshot = if let Some(session) = self.session.as_ref().filter(|_| asks) {
             // Discovery failing or stalling (a hung network folder) leaves the input as written,
             // with no native dispatch: the turn never waits on it past the deadline.
             tokio::time::timeout(
@@ -1001,26 +1013,16 @@ impl Actor {
             .unwrap_or_default();
         let disabled_global = settings.disabled_global_skills.clone();
         let disabled_builtin = settings.disabled_built_in_skills.clone();
-        let active_driver = self
-            .host
-            .inner
-            .store
-            .card(&self.id)
+        let card = self.host.inner.store.card(&self.id);
+        let active_source = card
             .and_then(|card| {
-                self.host
-                    .inner
-                    .providers
-                    .instance(card.engine.provider_instance_id.as_str())
-                    .map(|inst| inst.driver)
+                let instance = card.engine.provider_instance_id.as_str();
+                self.host.inner.providers.harness_of(instance)
             })
             .or_else(|| {
-                self.session
-                    .as_ref()
-                    .map(|s| s.driver.driver_kind().to_owned())
+                let session = self.session.as_ref()?;
+                crate::skills::skill_source_for_driver(session.driver.driver_kind())
             });
-        let active_source = active_driver
-            .as_deref()
-            .and_then(crate::skills::skill_source_for_driver);
         let context_gate = super::ContextRecordGate::of(&self.host, &self.id);
         let trusted_record_slices: Vec<&[goat2_contracts::ComposerContextRecord]> = batch
             .iter()
@@ -1033,25 +1035,33 @@ impl Actor {
                 }
             })
             .collect();
-        let resolved_remote_threads =
+        let (resolved_remote_threads, provenances) = tokio::join!(
             crate::mcp::remote_dispatch::resolve_remote_thread_contexts_for_batch(
                 &self.host,
                 &self.id,
                 &trusted_record_slices,
-            )
-            .await;
+            ),
+            goat2_host_ports::core::channel_provenance::of_batch(&self.host, &self.id, batch),
+        );
         let card_for_delegation = self.host.inner.store.card(&self.id);
         let pairs: Vec<_> = batch
             .iter()
             .zip(inputs.iter())
             .zip(resolved_remote_threads)
-            .map(|((q, eng), resolved)| {
+            .zip(provenances)
+            .map(|(((q, eng), resolved), prov)| {
                 let delegated_local_history = card_for_delegation.as_ref().is_some_and(|c| {
                     crate::bot::capabilities::is_local_owner_delegated_worker_message(
                         &self.host, c, q,
                     )
                 });
-                (q.clone(), eng.clone(), resolved, delegated_local_history)
+                (
+                    q.clone(),
+                    eng.clone(),
+                    resolved,
+                    delegated_local_history,
+                    prov,
+                )
             })
             .collect();
         let (store, thread) = (self.host.inner.store.clone(), self.id.clone());
@@ -1086,7 +1096,7 @@ impl Actor {
             pairs
                 .into_iter()
                 .zip(quotes)
-                .map(|((q, mut eng, resolved_threads, delegated_local_history), quote)| {
+                .map(|((q, mut eng, resolved_threads, delegated_local_history, external_provenance), quote)| {
                     let (range, can_dispatch) = prepare_turn_source(&mut eng, &q.text);
                     let allow = is_trusted_context_input(&q);
                     let eligible: Vec<String> = goat2_engine_api::native_skill_mentions(&q.text)
@@ -1109,7 +1119,10 @@ impl Actor {
                         String::new()
                     };
                     let note = crate::core::instructions::with_message_sender_note(
-                        &crate::core::instructions::MessageSender::from_queued(&q),
+                        &crate::core::instructions::MessageSender::from_queued(
+                            &q,
+                            external_provenance,
+                        ),
                         "",
                     );
                     let mut added = String::new();

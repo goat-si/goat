@@ -1,12 +1,10 @@
 //! Capability flags per driver kind, kept as JSON objects.
 //!
-//! `cursor.json` holds the flags of the native ACP driver (goat2-engine-cursor `capabilities::native`),
-//! which replaced the v1 SDK driver. goat2-host-engines `engine::sdk` tests that the two are equal.
-//!
-//! Every other file is the literal v1 object from goat origin/dev `916b5ccc1b2`, extracted with
+//! Every file but `omo.json` is the literal v1 object from goat origin/dev `916b5ccc1b2`, extracted with
 //! `eval` of the TypeScript literal (no edits):
 //! - `opencode.json`: `packages/provider-opencode/src/server/adapterProtocol.ts:27-122`
-//! - `muse.json`: `packages/provider-muse/src/server/capabilities.ts:3-97`
+//! - `muse.json`: `packages/provider-muse/src/server/capabilities.ts:3-97`, and native goals, which the
+//!   native driver controls
 //! - `pi.json`: `packages/provider-pi/src/server/piToolOutput.ts:7-103` (v1 Pi adapter returns it for
 //!   both the Pi and OmO profiles, `provider-pi/src/server/adapter.ts:138-139`)
 //!
@@ -14,7 +12,6 @@
 
 use goat2_contracts::{EngineDriver, ProviderCapabilities};
 
-const CURSOR: &str = include_str!("capabilities/cursor.json");
 const OPENCODE: &str = include_str!("capabilities/opencode.json");
 const OPENCODE2: &str = include_str!("capabilities/opencode2.json");
 const MUSE: &str = include_str!("capabilities/muse.json");
@@ -38,7 +35,6 @@ fn mhc() -> ProviderCapabilities {
 /// The v1 flags for a driver this crate serves; `None` for any other driver.
 pub fn for_driver(driver: &EngineDriver) -> Option<ProviderCapabilities> {
     let json = match driver {
-        EngineDriver::Cursor => CURSOR,
         EngineDriver::Opencode => OPENCODE,
         EngineDriver::Muse => MUSE,
         EngineDriver::Pi => PI,
@@ -85,7 +81,7 @@ mod tests {
     /// The type adds only v1's own decoding defaults (`sessions.executionLocation` etc.).
     #[test]
     fn v1_literals_round_trip_unchanged() {
-        for json in [CURSOR, OPENCODE, OPENCODE2, MUSE, PI, OMO] {
+        for json in [OPENCODE, OPENCODE2, MUSE, PI, OMO] {
             let original: Value = serde_json::from_str(json).unwrap();
             let typed = parse(json);
             let back = serde_json::to_value(&typed).unwrap();
@@ -100,30 +96,6 @@ mod tests {
         assert!(muse.turns.supports_active_steering);
         assert!(!muse.turns.supports_steering_by_interrupt_restart);
         assert!(for_driver(&EngineDriver::Codex).is_none());
-    }
-
-    /// `cursor.json` says what the native ACP driver can do (goat2-engine-cursor
-    /// `capabilities::native`), so nothing that reads these flags offers what a turn then refuses.
-    #[test]
-    fn cursor_flags_match_the_native_acp_driver() {
-        let cursor = for_driver(&EngineDriver::Cursor).unwrap();
-        assert!(!cursor.turns.supports_active_steering);
-        assert_eq!(cursor.turns.active_steering_interrupts_tools, None);
-        assert!(cursor.turns.supports_steering_by_interrupt_restart);
-        assert!(!cursor.turns.exposes_native_turn_id);
-        assert!(cursor.sessions.supports_runtime_mode_switch_in_session);
-        assert!(!cursor.streaming.streams_plan_text);
-        assert!(cursor.approvals.supports_command_approval);
-        assert!(cursor.approvals.supports_file_read_approval);
-        assert!(cursor.approvals.supports_file_change_approval);
-        assert!(cursor.approvals.approval_callbacks_are_live_only);
-        assert!(cursor.planning.supports_structured_questions);
-        assert!(!cursor.planning.plan_deltas_have_item_ids);
-        assert!(!cursor.subagents.can_wait_for_subagents);
-        assert_eq!(
-            cursor.runtime_policy.enforcement,
-            goat2_contracts::RuntimePolicyEnforcement::ClientBoundary
-        );
     }
 
     #[test]

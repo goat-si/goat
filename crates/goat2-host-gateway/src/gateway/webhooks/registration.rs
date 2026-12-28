@@ -4,37 +4,55 @@ use goat2_contracts::WebhookIngressConfig;
 use serde::Deserialize;
 
 use super::{
-    WebhookEndpoint, WebhookGatewayError, WebhookIngressGateway, WebhookSecret, WebhookUrlSecret,
+    WebhookAuthScheme, WebhookEndpoint, WebhookEndpointSpec, WebhookGatewayError,
+    WebhookIngressGateway, WebhookSecret, WebhookSender, WebhookUrlSecret,
 };
 
-/// `github` verifies GitHub's `X-Hub-Signature-256` header; an omitted field means `standard`.
+/// The service that sends to the endpoint; an omitted field means `standard`. `gitlabToken` is GitLab's secret token:
+/// its signing tokens are Standard Webhooks secrets.
 #[derive(Debug, Deserialize, Default, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum RegistrationScheme {
     #[default]
     Standard,
     Github,
+    Slack,
+    Stripe,
+    Linear,
+    GitlabToken,
+    Vercel,
 }
 
 impl WebhookEndpoint {
-    /// The endpoint an admin registration creates. A GitHub endpoint takes GitHub's signature
+    /// The endpoint an admin registration creates. One for a service takes that service's signature
     /// header, prefix and encoding and keeps the caller's id, hold flag and limits.
     pub fn registered(
         config: WebhookIngressConfig,
         secret: WebhookSecret,
         scheme: RegistrationScheme,
     ) -> Self {
-        match scheme {
-            RegistrationScheme::Standard => Self::new(config, secret),
-            RegistrationScheme::Github => {
-                let mut endpoint = Self::github(config.webhook_id, secret);
-                endpoint.config.held = config.held;
-                endpoint.config.replay_window_secs = config.replay_window_secs;
-                endpoint.config.max_payload_bytes = config.max_payload_bytes;
-                endpoint.config.rate_limit_per_minute = config.rate_limit_per_minute;
-                endpoint
-            }
-        }
+        let sender = |sender| Self::for_sender(config.webhook_id.clone(), sender, secret.clone());
+        let mut endpoint = match scheme {
+            RegistrationScheme::Standard => return Self::new(config, secret),
+            RegistrationScheme::Github => Self::github(config.webhook_id.clone(), secret.clone()),
+            RegistrationScheme::Slack => Self::slack(config.webhook_id.clone(), secret.clone()),
+            RegistrationScheme::Stripe => sender(WebhookSender::Stripe),
+            RegistrationScheme::Linear => sender(WebhookSender::Linear),
+            RegistrationScheme::GitlabToken => sender(WebhookSender::GitLabToken),
+            RegistrationScheme::Vercel => sender(WebhookSender::VercelSha1),
+        };
+        endpoint.config.held = config.held;
+        endpoint.config.replay_window_secs = if scheme == RegistrationScheme::Linear {
+            // Linear's window is shorter than the default a caller sends for every scheme.
+            config
+                .replay_window_secs
+                .min(endpoint.config.replay_window_secs)
+        } else {
+            config.replay_window_secs
+        };
+        endpoint.config.max_payload_bytes = config.max_payload_bytes;
+        endpoint.config.rate_limit_per_minute = config.rate_limit_per_minute;
+        endpoint
     }
 }
 
@@ -88,6 +106,22 @@ struct PublicRouteInput {
 }
 
 impl WebhookIngressGateway {
+    /// [Self::sync_endpoint] for an endpoint of one service: config is that of [WebhookEndpoint::for_sender] with the
+    /// caller's hold flag and limits.
+    pub fn sync_sender_endpoint(
+        &self,
+        config: WebhookIngressConfig,
+        sender: WebhookSender,
+        secret: Option<WebhookSecret>,
+    ) -> Result<(), WebhookGatewayError> {
+        let spec = WebhookEndpointSpec {
+            config,
+            scheme: WebhookAuthScheme::Standard,
+            timestamp_in_signed_payload: false,
+        };
+        self.sync_endpoint_as(spec, Some(sender), secret)
+    }
+
     /// Carry out one authenticated admin request: an endpoint registration, or {"publicRoute": {...}} for a registered
     /// one. A new public address is the JSON answer.
     pub fn administer(

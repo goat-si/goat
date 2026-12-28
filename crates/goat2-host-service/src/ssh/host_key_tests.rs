@@ -118,7 +118,7 @@ async fn collects_without_signing_in_into_the_private_scratch_file() {
     ] {
         assert!(args.iter().any(|a| a == needed), "missing {needed}");
     }
-    assert_eq!(&args[args.len() - 3..], ["--", "devbox", "true"]);
+    assert_eq!(&args[args.len() - 3..], ["--", "devbox", "exit 0"]);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -950,4 +950,47 @@ fn process_ssh_transport_supports_askpass_and_preserves_security_floor() {
     }
     assert!(!scp.iter().any(|a| a == "-B"));
     assert!(!scp.iter().any(|a| a == "BatchMode=yes"));
+}
+
+/// goat2-releases#3: the host-key probe and the sign-in check sent `true`, which neither cmd.exe nor PowerShell (the
+/// shells of Windows OpenSSH) knows, so a Windows host that had accepted the key read as unreachable.
+#[tokio::test]
+async fn probes_and_the_sign_in_check_send_a_command_every_default_shell_knows() {
+    let fake = Fake {
+        calls: Mutex::default(),
+        line: String::new(),
+        stderr: String::new(),
+    };
+    let _ = probe_host_key(&fake, &[], vec!["--".into(), "winbox".into()]).await;
+    let _ = check_sign_in(&fake, &[], "winbox").await;
+    let calls = fake.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2);
+    for args in &calls {
+        let command = args.last().unwrap();
+        #[cfg(windows)]
+        {
+            // As Windows OpenSSH starts them, with only the Windows folders on PATH (Git or MSYS may add a true.exe).
+            let system32 =
+                std::path::Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32");
+            let powershell = system32.join(r"WindowsPowerShell\v1.0\powershell.exe");
+            for (shell, flag) in [(system32.join("cmd.exe"), "/c"), (powershell, "-c")] {
+                let run = std::process::Command::new(&shell)
+                    .args([flag, command])
+                    .env("PATH", &system32)
+                    .output()
+                    .unwrap();
+                assert!(run.status.success(), "{shell:?} {command}: {run:?}");
+            }
+        }
+        #[cfg(unix)]
+        assert!(
+            std::process::Command::new("sh")
+                .args(["-c", command])
+                .status()
+                .unwrap()
+                .success(),
+            "{command}"
+        );
+        assert_eq!(command, "exit 0");
+    }
 }

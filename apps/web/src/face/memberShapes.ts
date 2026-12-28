@@ -3,7 +3,7 @@
 // tuft or snout (owner FACE FINAL); its eye centres are the shape's eye rects' centres in that box (the reference's L, R, Y).
 import { SHAPES } from "@goat2/bot-face";
 import { type FaceState, SHAPE_RISE } from "@goat2/bot-face/engine/still";
-import type { FaceEyeCentres } from "./faceArt.ts";
+import type { GoatBotEyeCentres } from "@goat2/client/bot-face-head";
 
 export const MEMBER_BODY_TRANSFORM = "translate(2 0) scale(0.5)";
 const EYE_HALF = { x: 1.6, y: 3.3 }; // the shape's eye rect is 3.2 x 6.6 (BotFace eye rects)
@@ -12,7 +12,7 @@ export type MemberShapeId = keyof typeof SHAPES;
 export const memberShapeId = (shape: string): MemberShapeId => (Object.hasOwn(SHAPES, shape) ? shape : "squircle") as MemberShapeId;
 
 /** The eye centres of a still face, at the height the engine starts from in that state. */
-export function memberEyes(shape: MemberShapeId, state: FaceState): FaceEyeCentres {
+export function memberEyes(shape: MemberShapeId, state: FaceState): GoatBotEyeCentres {
   const [left, right] = SHAPES[shape].eyes;
   if (left === undefined || right === undefined) {
     throw new TypeError(`member shape ${shape} is missing an eye`);

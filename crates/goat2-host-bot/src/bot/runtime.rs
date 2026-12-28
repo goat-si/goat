@@ -430,12 +430,25 @@ impl BotRuntime for BotService {
         guards::check_promise(host, thread, run, answer).await
     }
 
-    fn child_reports_answered_by_thread(&self, host: &Host, thread: &ThreadId) {
-        guards::child_reports_answered_by_thread(host, thread)
+    fn held_results_stopped(&self, host: &Host, thread: &ThreadId) {
+        guards::held_results::person_stopped(host, thread)
     }
 
-    fn child_reports_stopped(&self, host: &Host, run: &RunId) {
-        guards::child_reports_stopped(host, run)
+    fn held_results_asked(&self, host: &Host, thread: &ThreadId, run: &RunId) {
+        guards::held_results::asked(host, thread, run)
+    }
+
+    fn withdrawn_held_wakes(
+        &self,
+        host: &Host,
+        thread: &ThreadId,
+        queued: &[goat2_contracts::QueuedInput],
+    ) -> Vec<InputId> {
+        guards::held_results::withdrawn_wakes(host, thread, queued)
+    }
+
+    fn held_wake_is_stale(&self, host: &Host, client_request_id: &str) -> bool {
+        guards::held_results::wake_is_stale(host, client_request_id)
     }
 
     fn watch_child_report(
@@ -459,8 +472,8 @@ impl BotRuntime for BotService {
         guards::may_send(host, run, kind)
     }
 
-    fn sent(&self, host: &Host, run: &RunId, kind: NotifyKind, text: &str) {
-        guards::sent(host, run, kind, text)
+    fn sent(&self, host: &Host, thread: &ThreadId, run: &RunId, kind: NotifyKind, text: &str) {
+        guards::sent(host, thread, run, kind, text)
     }
 
     fn claim_wake_fence(

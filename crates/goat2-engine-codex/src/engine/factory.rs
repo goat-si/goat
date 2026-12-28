@@ -568,11 +568,10 @@ pub(crate) fn base_launch(
         CODEX_ORIGINATOR.into(),
     ));
     launch.env_set.extend(options.env_set.iter().cloned());
-    if let Some(home) = layout.and_then(HomeLayout::codex_home) {
-        launch
-            .env_set
-            .push(("CODEX_HOME".into(), home.as_os_str().to_owned()));
+    if let Some(layout) = layout {
+        layout.push_env(&mut launch.env_set);
     }
+    launch.state_dirs = crate::log_files::state_dirs(options, layout, &launch.env_set);
     launch
 }
 

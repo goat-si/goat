@@ -1,5 +1,5 @@
-//! Code join through the rendezvous on a Go relay (`goat2-pen relay serve --plain` from this checkout), between two
-//! Rust nodes and between a Rust node and the Go daemon in both directions (`pen/internal/daemon/codejoin_relay_test.go`).
+//! Code join through the rendezvous on a Rust relay (`goat2-pen-rust relay serve --plain`), between two
+//! Rust nodes. The Go answers from both directions are recorded from `pen/` at `2b747c0bf5`.
 
 use std::time::Duration;
 
@@ -64,11 +64,20 @@ fn join_line(address: &str, name: &str) -> Vec<u8> {
 /// `TestCodeJoinThroughTheRelayRendezvous` between two Rust nodes, and `TestCodeJoinRendezvousOnlyWhileOpen`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rust_to_rust_through_the_rendezvous() {
+    let go = json(include_bytes!(
+        "../../../tests/go_recorded/codes_rendezvous.json"
+    ));
+    for (address, joiner) in [("127.0.0.1:9", "joiner"), ("10.255.255.1:9", "gjoiner")] {
+        relay_join(address, joiner, &go).await;
+    }
+}
+
+async fn relay_join(address: &str, joiner: &str, go: &serde_json::Value) {
     let rt = tempfile::Builder::new()
         .prefix("p2g-relay-")
         .tempdir_in("/tmp")
         .unwrap();
-    let (_relay, url) = GoChild::relay(rt.path());
+    let (_relay, url) = RelayChild::relay(rt.path());
     let a = scratch("member", std::slice::from_ref(&url));
     let an = start(
         &a,
@@ -78,7 +87,7 @@ async fn rust_to_rust_through_the_rendezvous() {
         },
     )
     .await;
-    let b = scratch("joiner", std::slice::from_ref(&url));
+    let b = scratch(joiner, std::slice::from_ref(&url));
     let bn = start(&b, Setup::default()).await;
     assert_eq!(
         call(&an.sock, &relay_line("has space")).await,
@@ -89,6 +98,7 @@ async fn rust_to_rust_through_the_rendezvous() {
         open,
         b"{\"t\":\"code-join-relay\",\"open\":true,\"relays\":1,\"up\":true}\n"
     );
+    assert_eq!(json(&open), go["member"]["open"]);
     reachable(&url, LABEL, true).await;
     // another join.code.relay with the label keeps it open
     assert_eq!(call(&an.sock, &relay_line(LABEL)).await, open);
@@ -96,24 +106,43 @@ async fn rust_to_rust_through_the_rendezvous() {
     watch.send(b"{\"op\":\"join.code.watch\"}\n").await;
     watch.line().await;
     let mut join = Client::verified(&bn.sock).await;
-    join.send(&join_line("127.0.0.1:9", "joiner")).await;
+    join.send(&join_line(address, joiner)).await;
     let code = join.json().await;
     assert_eq!(
         (code["t"].as_str(), code["path"].as_str()),
         (Some("code"), Some("relay")),
         "{code}"
     );
+    assert_eq!(code["t"], go["joiner"]["type"]);
+    assert_eq!(code["path"], go["joiner"]["path"]);
     let w = watch.json().await;
     assert_eq!(w["requests"][0]["code"], code["code"]);
+    assert_eq!(w["requests"][0]["name"], joiner);
+    if joiner == "joiner" {
+        assert_eq!(w["requests"][0]["name"], go["member"]["watchedName"]);
+    }
     let id = w["requests"][0]["id"].as_str().unwrap();
-    call(
+    let accepted = call(
         &an.sock,
         format!("{{\"op\":\"join.code.answer\",\"id\":\"{id}\",\"accept\":true}}\n").as_bytes(),
     )
     .await;
+    assert_eq!(json(&accepted)["state"], "accepted");
+    assert_eq!(json(&accepted)["state"], go["member"]["accepted"]);
     join.send(b"{\"op\":\"confirm\"}\n").await;
     let end = join.json().await;
-    assert_eq!(names(&end), ["joiner", "member"], "{end}");
+    let expected = if joiner == "joiner" {
+        &go["member"]["names"]
+    } else {
+        &go["joiner"]["names"]
+    };
+    assert_eq!(serde_json::json!(names(&end)), *expected, "{end}");
+    until("the member sees the joiner", || {
+        an.core.view().members.len() == 2
+    })
+    .await;
+    let members = call(&an.sock, b"{\"op\":\"ls\"}\n").await;
+    assert_eq!(serde_json::json!(names(&json(&members))), *expected);
     // closed: the rendezvous answers nobody
     assert_eq!(
         call(&an.sock, &relay_line("")).await,
@@ -124,104 +153,6 @@ async fn rust_to_rust_through_the_rendezvous() {
     bn.stop().await;
 }
 
-/// A Go `goat2-pen` member opens its rendezvous; the Rust joiner finds it there and joins.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_rust_joiner_joins_a_go_member_through_its_rendezvous() {
-    let rt = tempfile::Builder::new()
-        .prefix("p2g-relay-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let (_relay, url) = GoChild::relay(rt.path());
-    let g = tempfile::Builder::new()
-        .prefix("p2g-gm-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let _go = GoChild::daemon(g.path(), &["--name", "member", "--relay", &url]);
-    let gsock = g.path().join("pen/control.sock");
-    let open = ask_go(&gsock, &relay_line(LABEL));
-    assert!(
-        json(&open)["open"].as_bool().unwrap(),
-        "{}",
-        String::from_utf8_lossy(&open)
-    );
-    reachable(&url, LABEL, true).await;
-    let mut watch = GoConn::open(&gsock, b"{\"op\":\"join.code.watch\"}\n");
-    watch.line();
-    let b = scratch("joiner", std::slice::from_ref(&url));
-    let bn = start(&b, Setup::default()).await;
-    let mut join = Client::verified(&bn.sock).await;
-    join.send(&join_line("127.0.0.1:9", "joiner")).await;
-    let code = join.json().await;
-    assert_eq!(code["path"], "relay", "{code}");
-    let w = json(&watch.line());
-    assert_eq!(w["requests"][0]["code"], code["code"], "{w}");
-    let id = w["requests"][0]["id"].as_str().unwrap();
-    let a = ask_go(
-        &gsock,
-        format!("{{\"op\":\"join.code.answer\",\"id\":\"{id}\",\"accept\":true}}\n").as_bytes(),
-    );
-    assert!(String::from_utf8_lossy(&a).contains("accepted"));
-    join.send(b"{\"op\":\"confirm\"}\n").await;
-    let end = join.json().await;
-    assert_eq!(names(&end), ["joiner", "member"], "{end}");
-    assert_eq!(
-        names(&json(&ask_go(&gsock, b"{\"op\":\"ls\"}\n"))),
-        ["joiner", "member"]
-    );
-    bn.stop().await;
-}
-
-/// The Go joiner finds the Rust member's rendezvous and joins (its direct attempt at a private address fails first).
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_go_joiner_joins_a_rust_member_through_its_rendezvous() {
-    let rt = tempfile::Builder::new()
-        .prefix("p2g-relay-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let (_relay, url) = GoChild::relay(rt.path());
-    let a = scratch("member", std::slice::from_ref(&url));
-    let an = start(
-        &a,
-        Setup {
-            sessions: true,
-            ..Setup::default()
-        },
-    )
-    .await;
-    let open = call(&an.sock, &relay_line(LABEL)).await;
-    assert!(json(&open)["up"].as_bool().unwrap());
-    reachable(&url, LABEL, true).await;
-    let mut watch = Client::verified(&an.sock).await;
-    watch.send(b"{\"op\":\"join.code.watch\"}\n").await;
-    watch.line().await;
-    let g = tempfile::Builder::new()
-        .prefix("p2g-gj-")
-        .tempdir_in("/tmp")
-        .unwrap();
-    let _go = GoChild::daemon(g.path(), &["--name", "gjoiner", "--relay", &url]);
-    let gsock = g.path().join("pen/control.sock");
-    let mut join = GoConn::open(&gsock, &join_line("10.255.255.1:9", "gjoiner"));
-    let code = json(&join.line());
-    assert_eq!(code["path"], "relay", "{code}");
-    let w = watch.json().await;
-    assert_eq!(w["requests"][0]["code"], code["code"], "{w}");
-    assert_eq!(w["requests"][0]["name"], "gjoiner");
-    let id = w["requests"][0]["id"].as_str().unwrap();
-    call(
-        &an.sock,
-        format!("{{\"op\":\"join.code.answer\",\"id\":\"{id}\",\"accept\":true}}\n").as_bytes(),
-    )
-    .await;
-    join.send(b"{\"op\":\"confirm\"}\n");
-    let end = json(&join.line());
-    assert_eq!(names(&end), ["gjoiner", "member"], "{end}");
-    until("the member sees the joiner", || {
-        an.core.view().members.len() == 2
-    })
-    .await;
-    an.stop().await;
-}
-
 /// `TestCodeJoinMagicDNSUnreachableUsesTheRendezvous`: a MagicDNS name that answers in the tailnet but whose listener
 /// does not still falls back to the rendezvous.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -230,7 +161,7 @@ async fn an_unreachable_magicdns_name_uses_the_rendezvous() {
         .prefix("p2g-relay-")
         .tempdir_in("/tmp")
         .unwrap();
-    let (_relay, url) = GoChild::relay(rt.path());
+    let (_relay, url) = RelayChild::relay(rt.path());
     let a = scratch("member", std::slice::from_ref(&url));
     let an = start(
         &a,

@@ -1,4 +1,4 @@
-//! P2-C relay recovery, live against Go `relay serve --plain`: a node whose configured relay is gone opens fallback
+//! P2-C relay recovery, live against Rust `relay serve --plain`: a node whose configured relay is gone opens fallback
 //! uplinks on this build's other relays after three failed checks (the checks run on an injected clock), learns the
 //! relay a member answered on, closes the other fallbacks once a learned uplink is up, and reopens the learned relay
 //! after a restart; a learned file of another configured list, or a relay off the list, is never used, and a relay
@@ -19,7 +19,7 @@ const CHECK: Duration = Duration::from_secs(10);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fallback_after_three_failed_checks_then_learn_close_the_rest_and_reopen_after_a_restart() {
-    let (b, c) = (GoRelay::spawn(&[]), GoRelay::spawn(&[]));
+    let (b, c) = (PenRelay::spawn(&[]), PenRelay::spawn(&[]));
     let a = dead_url();
     let s = scratch(std::slice::from_ref(&a));
     let logs = Logs::default();
@@ -114,7 +114,7 @@ async fn fallback_after_three_failed_checks_then_learn_close_the_rest_and_reopen
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn learned_relays_of_another_configured_list_or_off_the_list_are_never_dialed() {
-    let b = GoRelay::spawn(&[]);
+    let b = PenRelay::spawn(&[]);
     let a = dead_url();
     let s = scratch(std::slice::from_ref(&a));
     let logs = Logs::default();

@@ -291,6 +291,17 @@ pub trait EngineSession: Send + Sync {
         self.start_turn(inputs, settings).await
     }
     async fn steer(&self, turn_id: &str, inputs: Vec<EngineInput>) -> SteerResult;
+    /// Take back a message an accepted [Self::steer] sent into the running turn, named by its
+    /// [crate::interject_id], up to the moment a model step reads it. Every input that steer carried goes
+    /// with it. An error means that the message is unknown or that the engine did not say what became of
+    /// it: it then still counts as sent. Default: Unsupported.
+    async fn interject_withdraw(
+        &self,
+        interject_id: &str,
+    ) -> Result<crate::InterjectWithdrawal, EngineError> {
+        let _ = interject_id;
+        Ok(crate::InterjectWithdrawal::Unsupported)
+    }
     /// Run a continuation the engine offered ([EngineEvent::ContinuationRequested]): resume the
     /// turn it holds under `key`, with `inputs` (the continuation's own input). A driver that
     /// no longer holds `key` (a restart, a later offer replaced it, the workflow ended) answers
@@ -483,6 +494,20 @@ pub trait EngineSession: Send + Sync {
     /// stops an idle process while this is true, however long the work runs. Default false.
     fn has_pending_background_work(&self) -> bool {
         false
+    }
+    /// [Self::has_pending_background_work] as the engine says at this moment, asked right before the
+    /// host stops an idle process. A driver whose engine can hold work without announcing every change
+    /// asks it here, within a short bound, and answers true when it cannot tell. Default: what the
+    /// driver has tracked.
+    async fn background_work_now(&self) -> bool {
+        self.has_pending_background_work()
+    }
+    /// What to tell the person when this process ends, or has ended, before background work that would
+    /// have woken the thread did: one or more full sentences. The host asks when it lets go of the
+    /// session and writes the answer to the thread. Answered once, because a host that shuts down can
+    /// see the same end twice. None (default): nothing was lost, or it was told already.
+    fn take_dropped_work_notice(&self) -> Option<String> {
+        None
     }
     /// Stop the process group (lane B `kill_group()`). Idempotent.
     async fn shutdown(&self);

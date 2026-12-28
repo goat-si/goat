@@ -13,6 +13,7 @@ import { resolveModelShortName } from "@goat2/client/model-short-name";
 import { modelSelectionsEqual } from "./modelTraits.ts";
 import { useProviderEntries, useProvidersMachine } from "./context.tsx";
 import { iconOf, title, titleParts } from "./view.ts";
+import { driverLabel } from "./catalogMeta.ts";
 import type { ServerProviderEntry, ServerProviderModel } from "./wire.ts";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { findCatalogModel, type Selection } from "./defaultSelection.ts";
@@ -329,7 +330,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const shrinkBox = { minWidth: 0, flexShrink: 1, overflow: "hidden", whiteSpace: "nowrap" } as const;
   const nameStyle = { ...text(13, INK, 500), minWidth: 0, flex: "1 1 auto", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } as const;
   const effortText = translateTrait(effort ?? "", t);
-  const shown = selected ? [...(composer ? [] : [entry ? title(entry) : selection.instanceId]), short, ...(!composer && effort ? [effortText] : [])].join(" \u00b7 ") : t("welcome.defaults.chooseModel");
+  const shown = selected ? [...(composer ? [] : [entry ? title(entry) : driverLabel(selection.instanceId)]), short, ...(!composer && effort ? [effortText] : [])].join(" \u00b7 ") : t("welcome.defaults.chooseModel");
   // v23 rail: one phrase "⚡ <logo> <model> <effort>"; Persistent shows only ∞ in the effort slot.
   const persistent = persistence?.supported === true && persistence.enabled;
   // While a model change waits for the host, Persistence would be built from the selection before it (C-Gate P2): lock it.

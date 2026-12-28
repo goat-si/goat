@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 
-import { dataDirProblemLine, dataDirProblemOf, prepareDesktopDataDir, type DataDirFs } from "./dataDirBootstrap.ts";
+import { checkDataDirWritable, dataDirProblemLine, dataDirProblemOf, type DataDirFs } from "./dataDirBootstrap.ts";
 
 const failing = (code: string, at: "mkdir" | "write"): DataDirFs => ({
   mkdirSync: (path) => {
@@ -21,7 +21,7 @@ describe("data folder check (#5639)", () => {
     const root = mkdtempSync(join(tmpdir(), "goat2-data-dir-"));
     try {
       const dataDir = join(root, "data");
-      assert.equal(prepareDesktopDataDir({ dataDir, logsDir: join(dataDir, "logs"), pid: 42 }), null);
+      assert.equal(checkDataDirWritable({ dataDir, logsDir: join(dataDir, "logs"), pid: 42 }), null);
       assert.ok(existsSync(join(dataDir, "logs")));
       assert.deepEqual(readdirSync(dataDir), ["logs"]);
     } finally {
@@ -33,10 +33,10 @@ describe("data folder check (#5639)", () => {
     const root = mkdtempSync(join(tmpdir(), "goat2-data-dir-"));
     const dataDir = join(root, "readonly");
     try {
-      prepareDesktopDataDir({ dataDir, logsDir: join(dataDir, "logs"), pid: 1 });
+      checkDataDirWritable({ dataDir, logsDir: join(dataDir, "logs"), pid: 1 });
       chmodSync(dataDir, 0o555);
       chmodSync(join(dataDir, "logs"), 0o555);
-      const problem = prepareDesktopDataDir({ dataDir, logsDir: join(dataDir, "logs"), pid: 2 });
+      const problem = checkDataDirWritable({ dataDir, logsDir: join(dataDir, "logs"), pid: 2 });
       assert.equal(problem?.kind, "unwritable");
       assert.equal(problem?.code, "EACCES");
     } finally {
@@ -47,7 +47,7 @@ describe("data folder check (#5639)", () => {
 
   it("tells a full disk from a folder it may not write, and anything else from both", () => {
     for (const [code, kind] of [["EACCES", "unwritable"], ["EPERM", "unwritable"], ["EROFS", "unwritable"], ["ENOSPC", "full"], ["EDQUOT", "full"], ["EIO", "failed"]] as const) {
-      const problem = prepareDesktopDataDir({ dataDir: "/data", logsDir: "/data/logs", pid: 3, fs: failing(code, code === "EROFS" ? "mkdir" : "write") });
+      const problem = checkDataDirWritable({ dataDir: "/data", logsDir: "/data/logs", pid: 3, fs: failing(code, code === "EROFS" ? "mkdir" : "write") });
       assert.equal(problem?.kind, kind, code);
       assert.equal(problem?.code, code);
     }
@@ -60,5 +60,7 @@ describe("data folder check (#5639)", () => {
     const line = dataDirProblemLine(problem);
     assert.match(line, /^GOAT 2 cannot use its data folder \/data\/logs \(EACCES\): /);
     assert.ok(!line.includes("\n"));
+    assert.equal(dataDirProblemLine({ kind: "refused", path: null, code: null, message: "why" }), "GOAT 2 cannot use its data folder: why");
+    assert.ok(!dataDirProblemLine({ kind: "failed", path: "/a\nb", code: null, message: "x\r\ny" }).match(/[\r\n]/u));
   });
 });

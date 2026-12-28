@@ -847,6 +847,7 @@ fn checked_row_forwards_minimax_usage_to_sink_and_clears_on_sign_out() {
             )
         },
         models: Vec::new(),
+        provider_sources: None,
         catalog_freshness: None,
         catalog_fetched_at: None,
         checked_at: "2026-11-30T00:00:00Z".into(),
@@ -1312,4 +1313,123 @@ async fn a_grok_login_that_saves_credentials_signs_the_slot_in() {
     .await;
     assert_eq!(phase, goat2_contracts::ProviderAuthPhase::Succeeded);
     assert!(signed_in);
+}
+
+/// The two registry settings and the host's desktop probe reach the agent's process and its approvals.
+#[cfg(unix)]
+#[tokio::test]
+async fn devin_gets_its_fallback_models_and_yields_the_desktop_to_goat() {
+    use goat2_engine_api::{EngineEvent, EngineInput, EngineInputKind, SessionSpec, TurnSettings};
+    let dir = tempfile::tempdir().unwrap();
+    let agent = dir.path().join("devin");
+    let seen = dir.path().join("seen");
+    write_test_script(
+        &agent,
+        r#"#!/usr/bin/env python3
+import json, os, sys
+
+def send(message):
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+    sys.stdout.flush()
+
+prompt = None
+for line in sys.stdin:
+    msg = json.loads(line)
+    method, req = msg.get("method"), msg.get("id")
+    if method == "initialize":
+        send({"id": req, "result": {"protocolVersion": 1, "agentCapabilities": {}, "authMethods": []}})
+    elif method == "session/new":
+        send({"id": req, "result": {"sessionId": "s"}})
+    elif method == "session/prompt":
+        prompt = req
+        send({"id": 900, "method": "session/request_permission", "params": {"sessionId": "s",
+            "toolCall": {"toolCallId": "c", "title": "Tool", "kind": "other",
+                "_meta": {"cognition.ai/inferenceToolName": "computer"}, "rawInput": {"action": "key"}},
+            "options": [{"optionId": "yes", "name": "Allow", "kind": "allow_once"},
+                {"optionId": "no", "name": "Reject", "kind": "reject_once"}]}})
+    elif method is None and req == 900:
+        with open(os.environ["SEEN"], "w") as out:
+            json.dump([os.environ.get("DEVIN_REFUSAL_FALLBACK"), msg["result"]["outcome"]], out)
+        send({"id": prompt, "result": {"stopReason": "end_turn"}})
+    elif req is not None:
+        send({"id": req, "result": {}})
+"#,
+    );
+    let (source, _index) = counting_source(dir.path(), serde_json::json!([]));
+    source.set_desktop_control_probe(Arc::new(|| true));
+    let config = BTreeMap::from(
+        [
+            ("source", "local"),
+            ("commandPath", agent.to_str().unwrap()),
+            ("refusalFallbackModels", "model-a,model-b"),
+            ("computerUseArbitration", "deny"),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned())),
+    );
+    let engine = source
+        .factory_for_instance("my-devin", Some("devin"), &config)
+        .expect("a factory");
+    let selection = goat2_contracts::ModelSelection {
+        instance_id: "my-devin".into(),
+        model: "default".into(),
+        options: None,
+    };
+    let mode = goat2_contracts::RuntimeMode::FullAccess;
+    let mut spec = SessionSpec::new(
+        "thread".into(),
+        goat2_contracts::EngineConfig {
+            additional_workspace_roots: None,
+            interaction_mode: None,
+            provider_instance_id: "my-devin".into(),
+            model_selection: selection.clone(),
+            runtime_mode: mode.clone(),
+            cwd: dir.path().display().to_string(),
+        },
+        goat2_engine_api::McpEndpoint {
+            url: String::new(),
+            bearer_token: String::new(),
+        },
+    );
+    spec.instance = Some(ProviderTarget {
+        instance_id: "my-devin".into(),
+        launch: Some(goat2_engine_api::LaunchSpec {
+            binary: None,
+            args: Vec::new(),
+            env: BTreeMap::from([("SEEN".to_owned(), seen.display().to_string())]),
+        }),
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    });
+    let mut handle = engine.start(spec).await.expect("start");
+    let input = EngineInput {
+        authored_text: None,
+        authored_range: None,
+        source_range: None,
+        native_skills: None,
+        kind: EngineInputKind::Prompt,
+        input_id: "in-1".into(),
+        text: "go".into(),
+        attachments: vec![],
+    };
+    handle
+        .session
+        .start_turn(vec![input], &TurnSettings::new(selection, mode))
+        .await;
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while !matches!(
+            handle.events.recv().await.expect("an event"),
+            EngineEvent::TurnFinished { .. }
+        ) {}
+    })
+    .await
+    .expect("the turn ends");
+    let seen: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&seen).unwrap()).unwrap();
+    assert_eq!(
+        seen,
+        serde_json::json!(["model-a,model-b", {"outcome": "selected", "optionId": "no"}])
+    );
+    handle.session.shutdown().await;
 }

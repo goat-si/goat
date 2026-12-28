@@ -3,7 +3,7 @@ import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { GOAT2_APPLE_TEAM_ID, GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, cliArchiveStem, expectedCuHelperBundleId, expectedDesktopBundleId } from "./release-types.ts";
+import { GOAT2_APPLE_TEAM_ID, GOAT2_ASIDE_ACP_BINARY, GOAT2_CLI_BINARIES, GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, cliArchiveStem, expectedCuHelperBundleId, expectedDesktopBundleId } from "./release-types.ts";
 import type { CommandResult, CommandRunner } from "./release-types.ts";
 import { buildMinimalMachOBuffer } from "./verify-binary-format.ts";
 import { macAsarIntegrityPlistEntry, stageMacAppFuseFixture } from "./desktop-fuses.ts";
@@ -112,7 +112,7 @@ async function seedMockAppTree(
   );
   const machBuf = buildMinimalMachOBuffer(machOArch);
   stageMacAppFuseFixture(appDir, machBuf, fuseWire);
-  for (const bin of [...GOAT2_CLI_BINARIES, "hc", ...(omitPen ? [] : [...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY])]) {
+  for (const bin of [...GOAT2_CLI_BINARIES, "hc", ...(omitPen ? [] : [...GOAT2_PEN_BINARIES, GOAT2_SANDBOX_BINARY, GOAT2_ASIDE_ACP_BINARY])]) {
     await writeFile(join(appDir, "Contents", "Resources", "bin", bin), machBuf);
   }
   if (pubKeyPem !== undefined) {
@@ -248,7 +248,7 @@ export function createMockVerifyRunner(
           commit: cfg.manifestCommit ?? cfg.sha,
           platform: "darwin",
           arch: "arm64",
-          binaries: [...GOAT2_CLI_BINARIES, "goat2-pen", "goat2-pen-rust", GOAT2_SANDBOX_BINARY],
+          binaries: [...GOAT2_CLI_BINARIES, "goat2-pen", "goat2-pen-rust", GOAT2_SANDBOX_BINARY, GOAT2_ASIDE_ACP_BINARY],
         }),
       );
       await seedServerPieces(rootDir, "darwin", "arm64", machBuf, cfg.dmgPubKeyPem ?? SERVER_ONLY_KEY_PEM);

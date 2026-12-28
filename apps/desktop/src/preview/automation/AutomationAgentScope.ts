@@ -4,7 +4,7 @@
 import { createAgentEmulationKeeper, type AgentEmulationFields } from "./AutomationEmulation.ts";
 import type { AutomationController } from "./AutomationPort.ts";
 import type { AutomationTabSource } from "./AutomationPortsContract.ts";
-import { createAgentRouteKeeper, type AgentRouteFields } from "./AutomationRoutes.ts";
+import { createAgentRouteKeeper, type AgentRouteFields, type RoutePrivacy } from "./AutomationRoutes.ts";
 import type { AgentEgressOptions } from "./egressGuard.ts";
 
 /** Fields an agent tab carries for its agent-scoped state; lastEffectAt is the latest step and lastEffectStartedAt marks the latest page action's start for download waits. */
@@ -22,7 +22,7 @@ interface ScopedTab extends AgentScopeFields {
   readonly authorizedLoopbackOrigin?: string | null;
 }
 
-export function createAgentScopeKeeper(deps: {
+export function createAgentScopeKeeper(deps: RoutePrivacy & {
   readonly tabs: Pick<AutomationTabSource, "cdp" | "state" | "hasOpenDialog" | "waitForDialogClosed">;
   readonly tabOf: (runtimeTabId: string) => ScopedTab | undefined;
   readonly tabIds: () => Iterable<string>;
@@ -41,9 +41,11 @@ export function createAgentScopeKeeper(deps: {
       routes.afterState(runtimeTabId, tab);
       emulation.afterState(runtimeTabId, tab);
     },
-    /** The port of a thread went away: let every held request of its tabs go. */
+    /** The port of a thread went away: let every held request of its tabs go, and give their pages back as they were. */
     disposeThread(threadKey: string): void {
-      routes.clearAll([...deps.tabIds()].filter((id) => deps.tabOf(id)?.threadKey === threadKey));
+      const ids = [...deps.tabIds()].filter((id) => deps.tabOf(id)?.threadKey === threadKey);
+      routes.clearAll(ids);
+      for (const id of ids) void emulation.requestClear(id);
     },
   };
 }

@@ -138,5 +138,3 @@ export function createDesktopNotificationService(deps: DesktopNotificationDeps) 
     size: () => retained.size,
   };
 }
-
-export type DesktopNotificationService = ReturnType<typeof createDesktopNotificationService>;

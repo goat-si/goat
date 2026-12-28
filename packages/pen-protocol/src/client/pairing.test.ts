@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - node:crypto is the independent reference for the derivations.
 import * as NodeCrypto from "node:crypto";
-import { APP_SCHEMES } from "@goat2/shared/mobileAppIdentity";
+import { APP_SCHEMES } from "@goat2/client/mobile-app-identity";
 import { describe, expect, it } from "vite-plus/test";
 import service from "../../vectors/service.json" with { type: "json" };
 import pair from "../../vectors/servicepair.json" with { type: "json" };

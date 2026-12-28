@@ -258,6 +258,31 @@ fn a_declared_url_secret_is_required_and_never_stored_with_the_delivery() {
 }
 
 #[test]
+fn edge_delivery_rejects_malformed_percent_encoding_with_400() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = WebhookSecret::new(b"edge".to_vec()).unwrap();
+    let store = Arc::new(GatewayStore::open(dir.path().join("g.sqlite")).unwrap());
+    let gw =
+        WebhookIngressGateway::with_store(Arc::new(|| 1_764_624_000_000), store.clone()).unwrap();
+    gw.register_endpoint(WebhookEndpoint::github("wh-edge", secret.clone()))
+        .unwrap();
+
+    let mut bad_query = framed(&secret, 5, None);
+    bad_query.query = "foo=%ZZ".into();
+    assert_eq!(
+        handle_edge_delivery(&gw, &bad_query, 5),
+        (WebhookEdgeAck::Rejected(400), None)
+    );
+
+    let mut bad_path = framed(&secret, 5, None);
+    bad_path.path = "/v1/hooks/wh-edge%2".into();
+    assert_eq!(
+        handle_edge_delivery(&gw, &bad_path, 5),
+        (WebhookEdgeAck::Rejected(400), None)
+    );
+}
+
+#[test]
 fn an_unknown_endpoint_answers_404_with_or_without_a_url_secret() {
     let dir = tempfile::tempdir().unwrap();
     let secret = WebhookSecret::new(b"edge".to_vec()).unwrap();

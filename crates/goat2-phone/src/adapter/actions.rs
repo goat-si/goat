@@ -20,6 +20,8 @@ impl Goat2PhoneAdapter {
         secret_override: Option<Arc<dyn SecretProvider>>,
         in_batch: bool,
     ) -> CommandReceipt {
+        // Before waiting for the device: another command can hold it over a pause and a resume.
+        let target = target.fenced(&self.privacy_curtain);
         let needs_lock = command.is_mutating() || matches!(command, PhoneCommand::ReleaseHid);
         if needs_lock {
             let dev_lock = self.device_recovery_lock(&target.device_id);

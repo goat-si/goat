@@ -28,11 +28,13 @@ use serde::{Deserialize, Serialize};
 
 use super::outbox::PendingWebhook;
 use super::store::{
-    GatewayStore, GatewayStoreError, PublicWebhookRoute, decode_signature_encoding, drop_route,
-    encode_webhook_scheme, put_route, set_url_secret_ref, tighten_sqlite_files_best_effort,
-    url_secret_ref, valid_route,
+    GatewayStore, GatewayStoreError, PublicWebhookRoute, decode_webhook_auth, drop_route,
+    encode_webhook_auth_mode, encode_webhook_scheme, put_route, relay_seen, set_url_secret_ref,
+    side_secret_refs, tighten_sqlite_files_best_effort, url_secret_ref, valid_route,
 };
-use super::webhooks::{WebhookAuthScheme, WebhookEndpoint, WebhookSecret, WebhookUrlSecret};
+use super::webhooks::{
+    MAX_REPLAY_ENTRIES, WebhookAuthScheme, WebhookEndpoint, WebhookSecret, WebhookUrlSecret,
+};
 use crate::secrets::store::SecretStore;
 
 /// One consistent copy of a webhook's gateway state, taken on the source Hub. Holds the plaintext secret in
@@ -88,6 +90,9 @@ struct StagedEndpointRecord {
     public_route: Option<SealedPublicRoute>,
 }
 
+const SENDER_STAYS: GatewayStoreError =
+    GatewayStoreError::CorruptData("a webhook with sender rules can not move to another hub");
+
 fn ms_i64(ms: u64) -> Result<i64, GatewayStoreError> {
     i64::try_from(ms).map_err(|_| GatewayStoreError::CorruptData("timestamp overflow"))
 }
@@ -101,95 +106,6 @@ fn sql<T>(r: Result<T, rusqlite::Error>) -> Result<T, GatewayStoreError> {
 }
 
 impl GatewayStore {
-    /// Load one persisted webhook endpoint (with its secret), or `None`.
-    pub fn load_webhook_endpoint(
-        &self,
-        webhook_id: &str,
-    ) -> Result<Option<WebhookEndpoint>, GatewayStoreError> {
-        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
-        let row = sql(conn
-            .query_row(
-                "SELECT scheme, signature_header, timestamp_header, signature_prefix, encoding, \
-                 replay_window_secs, max_payload_bytes, rate_limit_per_minute, held, \
-                 timestamp_in_signed_payload, secret_ref, auth_mode, \
-                 (SELECT u.secret_ref FROM webhook_url_secrets u WHERE u.webhook_id = ?1) \
-                 FROM webhook_endpoints WHERE webhook_id = ?1",
-                params![webhook_id],
-                |row| {
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                        row.get::<_, String>(4)?,
-                        row.get::<_, i64>(5)?,
-                        row.get::<_, i64>(6)?,
-                        row.get::<_, i64>(7)?,
-                        row.get::<_, i64>(8)?,
-                        row.get::<_, i64>(9)?,
-                        row.get::<_, String>(10)?,
-                        row.get::<_, Option<String>>(11)?,
-                        row.get::<_, Option<String>>(12)?,
-                    ))
-                },
-            )
-            .optional())?;
-        drop(conn);
-        let Some((
-            scheme_raw,
-            signature_header,
-            timestamp_header,
-            signature_prefix,
-            encoding_raw,
-            replay_window_raw,
-            max_payload_raw,
-            rate_limit_raw,
-            held_raw,
-            ts_signed_raw,
-            secret_ref,
-            auth_mode,
-            url_secret,
-        )) = row
-        else {
-            return Ok(None);
-        };
-        let secret_bytes = self
-            .secrets
-            .get(&secret_ref)
-            .map_err(|_| GatewayStoreError::Io)?
-            .ok_or(GatewayStoreError::CorruptData("missing webhook secret"))?;
-        let secret = WebhookSecret::new(secret_bytes)
-            .map_err(|_| GatewayStoreError::CorruptData("empty webhook secret"))?;
-        let config = WebhookIngressConfig {
-            webhook_id: webhook_id.to_owned(),
-            signature_header,
-            timestamp_header,
-            signature_prefix,
-            encoding: decode_signature_encoding(&encoding_raw)?,
-            replay_window_secs: u32::try_from(replay_window_raw)
-                .map_err(|_| GatewayStoreError::CorruptData("invalid replay_window_secs"))?,
-            max_payload_bytes: u32::try_from(max_payload_raw)
-                .map_err(|_| GatewayStoreError::CorruptData("invalid max_payload_bytes"))?,
-            rate_limit_per_minute: u32::try_from(rate_limit_raw)
-                .map_err(|_| GatewayStoreError::CorruptData("invalid rate_limit_per_minute"))?,
-            held: held_raw != 0,
-            url_secret_required: false,
-        };
-        let endpoint = WebhookEndpoint {
-            config,
-            secret,
-            timestamp_in_signed_payload: ts_signed_raw != 0,
-            scheme: super::store::decode_webhook_scheme_with_auth_mode(
-                &scheme_raw,
-                auth_mode.as_deref(),
-            )?,
-            url_secret: None,
-        };
-        Ok(Some(
-            endpoint.with_url_secret(self.read_url_secret(url_secret)?),
-        ))
-    }
-
     /// Unexpired replay nonces of one webhook (read only; expired rows are left for the next prune).
     pub fn load_live_replay_nonces_for(
         &self,
@@ -213,11 +129,13 @@ impl GatewayStore {
         let now = ms_i64(now_ms)?;
         let mut conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let tx = sql(conn.transaction_with_behavior(TransactionBehavior::Deferred))?;
-        let replay_nonces = read_nonces(&tx, webhook_id, now)?;
+        let mut replay_nonces = read_nonces(&tx, webhook_id, now)?;
+        let room = MAX_REPLAY_ENTRIES.saturating_sub(replay_nonces.len());
+        replay_nonces.extend(relay_seen::to_replay_keys(&tx, webhook_id, now_ms, room)?);
         let outbox = {
             let mut stmt = sql(tx.prepare(
                 "SELECT delivery_id, body, received_at_ms, headers_json, request_path, request_query \
-                 FROM webhook_outbox WHERE webhook_id = ?1 ORDER BY received_at_ms, delivery_id",
+                 FROM webhook_outbox WHERE webhook_id = ?1 ORDER BY received_at_ms, rowid",
             ))?;
             let rows = sql(stmt.query_map(params![webhook_id], |r| {
                 Ok((
@@ -272,6 +190,8 @@ impl GatewayStore {
             secret: WebhookSecret::new(vec![1]).map_err(|_| INVALID)?,
             timestamp_in_signed_payload: import.timestamp_in_signed_payload,
             scheme: import.scheme,
+            sender: None,
+            previous: None,
             // Stands in for the sealed value: a declared secret without one, or the reverse, is refused here.
             url_secret: import
                 .sealed_url_secret
@@ -284,7 +204,7 @@ impl GatewayStore {
         let endpoint_json = serde_json::to_string(&StagedEndpointRecord {
             config: import.config.clone(),
             scheme: encode_webhook_scheme(import.scheme).to_owned(),
-            auth_mode: super::store::encode_webhook_auth_mode(import.scheme).map(str::to_owned),
+            auth_mode: encode_webhook_auth_mode(import.scheme, None).map(str::to_owned),
             timestamp_in_signed_payload: import.timestamp_in_signed_payload,
             sealed_url_secret: import.sealed_url_secret.clone(),
             public_route: import.public_route.clone(),
@@ -394,7 +314,7 @@ impl GatewayStore {
             };
             let outbox = {
                 let mut stmt = sql(conn.prepare(
-                    "SELECT delivery_id, body, received_at_ms, headers_json, request_path, request_query FROM webhook_outbox_staging WHERE transfer_id = ?1 AND webhook_id = ?2 ORDER BY received_at_ms, delivery_id",
+                    "SELECT delivery_id, body, received_at_ms, headers_json, request_path, request_query FROM webhook_outbox_staging WHERE transfer_id = ?1 AND webhook_id = ?2 ORDER BY received_at_ms, rowid",
                 ))?;
                 let rows = sql(stmt.query_map(params![transfer_id, webhook_id], |r| {
                     Ok((
@@ -427,12 +347,14 @@ impl GatewayStore {
                     "staged endpoint id mismatch",
                 ));
             }
+            let (scheme, sender) =
+                decode_webhook_auth(&record.scheme, record.auth_mode.as_deref())?;
+            if sender.is_some() {
+                return Err(SENDER_STAYS);
+            }
             out.push(StagedWebhookImport {
                 config: record.config,
-                scheme: super::store::decode_webhook_scheme_with_auth_mode(
-                    &record.scheme,
-                    record.auth_mode.as_deref(),
-                )?,
+                scheme,
                 timestamp_in_signed_payload: record.timestamp_in_signed_payload,
                 sealed_secret,
                 sealed_url_secret: record.sealed_url_secret,
@@ -545,7 +467,7 @@ impl GatewayStore {
                     i64::from(cfg.held),
                     i64::from(staged.timestamp_in_signed_payload),
                     secret_ref,
-                    super::store::encode_webhook_auth_mode(staged.scheme),
+                    encode_webhook_auth_mode(staged.scheme, None),
                 ],
             ))?;
             sql(tx.execute(
@@ -554,6 +476,7 @@ impl GatewayStore {
                  WHERE transfer_id = ?1 AND webhook_id = ?2",
                 params![transfer_id, webhook_id],
             ))?;
+            relay_seen::from_replay_keys(&tx, webhook_id)?;
             let old_url_ref = set_url_secret_ref(&tx, webhook_id, url_ref.as_deref())?;
             // At the next epoch already: the relay sends nothing for it here before the bind update.
             let old_token_ref = match (public_route, &token_ref) {
@@ -593,7 +516,7 @@ impl GatewayStore {
         let moved = sql(tx.execute(
             "INSERT OR IGNORE INTO webhook_outbox (delivery_id, webhook_id, body, received_at_ms, headers_json, request_path, request_query) \
              SELECT delivery_id, webhook_id, body, received_at_ms, headers_json, request_path, request_query \
-             FROM webhook_outbox_staging WHERE transfer_id = ?1",
+             FROM webhook_outbox_staging WHERE transfer_id = ?1 ORDER BY received_at_ms, rowid",
             params![transfer_id],
         ))?;
         clear_staged(&tx, transfer_id, None)?;
@@ -604,6 +527,7 @@ impl GatewayStore {
         sql(tx.commit())?;
         self.maybe_maintain_locked(&conn);
         drop(conn);
+        self.webhook_enqueued().notify_one();
         self.relay_offers().notify();
         tighten_sqlite_files_best_effort(&self.path);
         Ok(moved)
@@ -641,6 +565,7 @@ impl GatewayStore {
             )
             .optional())?;
         let old_url_ref = url_secret_ref(&tx, webhook_id)?;
+        let side_refs = side_secret_refs(&tx, webhook_id)?;
         let ours = matches!(
             fence_of(&tx, webhook_id)?,
             Some((t, role)) if t == transfer_id && role == "target"
@@ -669,7 +594,12 @@ impl GatewayStore {
         sql(tx.commit())?;
         drop(conn);
         if ours {
-            self.remove_secret_refs([old_ref, old_url_ref, old_token_ref].into_iter().flatten());
+            self.remove_secret_refs(
+                [old_ref, old_url_ref, old_token_ref]
+                    .into_iter()
+                    .flatten()
+                    .chain(side_refs),
+            );
         }
         tighten_sqlite_files_best_effort(&self.path);
         Ok(())
@@ -722,6 +652,8 @@ impl GatewayStore {
 
     /// Source side, step 1: fence a live webhook for export under `transfer_id` (idempotent for the same
     /// transfer). From now on enqueue refuses with a retryable `503` and the outbox consumer skips its rows.
+    /// A webhook with its own sender rules is refused: the transfer bundle has no field for them, and the target would
+    /// check its deliveries by other rules. A previous secret in its grace is not carried over either.
     pub fn fence_webhook_for_export(
         &self,
         webhook_id: &str,
@@ -729,13 +661,20 @@ impl GatewayStore {
     ) -> Result<(), GatewayStoreError> {
         let mut conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let tx = sql(conn.transaction_with_behavior(TransactionBehavior::Immediate))?;
-        let live: bool = sql(tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM webhook_endpoints WHERE webhook_id = ?1)",
-            params![webhook_id],
-            |r| r.get(0),
-        ))?;
-        if !live {
-            return Err(GatewayStoreError::CorruptData("no live webhook to export"));
+        let auth: Option<(String, Option<String>)> = sql(tx
+            .query_row(
+                "SELECT scheme, auth_mode FROM webhook_endpoints WHERE webhook_id = ?1",
+                params![webhook_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional())?;
+        let (scheme, auth_mode) =
+            auth.ok_or(GatewayStoreError::CorruptData("no live webhook to export"))?;
+        if decode_webhook_auth(&scheme, auth_mode.as_deref())?
+            .1
+            .is_some()
+        {
+            return Err(SENDER_STAYS);
         }
         match fence_of(&tx, webhook_id)? {
             Some((t, role)) if t == transfer_id && role == "source" => {}
@@ -766,6 +705,7 @@ impl GatewayStore {
             params![webhook_id, transfer_id],
         ))?;
         drop(conn);
+        self.webhook_enqueued().notify_one();
         self.relay_offers().notify();
         tighten_sqlite_files_best_effort(&self.path);
         Ok(n > 0)
@@ -833,6 +773,7 @@ impl GatewayStore {
             )
             .optional())?;
         let old_url_ref = url_secret_ref(&tx, webhook_id)?;
+        let side_refs = side_secret_refs(&tx, webhook_id)?;
         sql(tx.execute(
             "DELETE FROM webhook_replay_nonces WHERE webhook_id = ?1",
             params![webhook_id],
@@ -861,7 +802,12 @@ impl GatewayStore {
         let old_token_ref = drop_route(&tx, webhook_id)?;
         sql(tx.commit())?;
         drop(conn);
-        self.remove_secret_refs([old_ref, old_url_ref, old_token_ref].into_iter().flatten());
+        self.remove_secret_refs(
+            [old_ref, old_url_ref, old_token_ref]
+                .into_iter()
+                .flatten()
+                .chain(side_refs),
+        );
         tighten_sqlite_files_best_effort(&self.path);
         Ok(())
     }

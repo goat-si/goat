@@ -399,6 +399,7 @@ impl Actor {
         if self.bot_conversation && self.host.bot_runtime().bot_writes_frozen(&self.host) {
             return;
         }
+        self.withdraw_held_wakes();
         // Idle with no run: a hold left by a start that did not become a run goes now.
         if matches!(self.phase, Phase::Idle) {
             self.workspace_hold = None;

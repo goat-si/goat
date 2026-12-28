@@ -1,6 +1,15 @@
 // Fail-closed classification for pages and fields where agent actions require a person.
 
+import { ISOLATED_WORLD_NAME } from "./humanYield.ts";
 import { BridgeOperationError, isRecord } from "./protocol.ts";
+
+/** Copy of the pattern in packages/secret-redaction/src/sensitiveLabels.ts; a test compares the two. */
+export const SENSITIVE_FIELD_LABEL_PATTERN =
+  /(?:비밀\s*번호|인증\s*번호|주민\s*(?:등록\s*)?번호|카드\s*번호|계좌\s*번호|보안\s*카드|보안\s*문자|보안\s*코드|간편\s*비밀\s*번호|결제\s*비밀\s*번호|유효\s*기간|생년\s*월일|암호|패스워드|패스코드|密码|验证码|身份证|银行卡|パスワード|暗証番号|パスコード|\b(?:pass(?:word|wd|phrase|code)?|one[-_ ]?time[-_ ]?(?:pass)?code|cvv|cvc|otp|totp|2fa|mfa|ssn|pin[-_ ]?code|verification[-_ ]?code|api[-_ ]?key|credit[-_ ]?card|card[-_ ]?num)\b)/i;
+const SECRET_HINT_PATTERN =
+  /(?:passw(?:or)?d|passwd|passcode|secret|token|otp|totp|2fa|mfa|verification[-_ ]?code|security[-_ ]?code|api[-_ ]?key|private[-_ ]?key|패스\s*코드|비번)/i;
+const CARD_HINT_PATTERN =
+  /(?:cvv|cvc|csc|card[-_ ]?num|credit[-_ ]?card|card[-_ ]?number|카드\s*번호|유효\s*기간)/i;
 
 export type SensitivePageKind = "payment" | "oauth_consent";
 export type SensitiveTargetKind =
@@ -74,9 +83,17 @@ export function buildSensitiveSurfaceProbeExpression(
     const point = ${JSON.stringify(point)};
     const typing = ${JSON.stringify(typing)};
     const activation = ${JSON.stringify(activation)};
-    const secretHint = /(?:passw(?:or)?d|passwd|passcode|secret|token|otp|totp|2fa|mfa|verification[-_ ]?code|security[-_ ]?code|api[-_ ]?key|private[-_ ]?key)/i;
-    const cardHint = /(?:cvv|cvc|csc|card[-_ ]?num|credit[-_ ]?card|card[-_ ]?number)/i;
+    const labelHint = ${SENSITIVE_FIELD_LABEL_PATTERN};
+    const secretHint = ${SECRET_HINT_PATTERN};
+    const cardHint = ${CARD_HINT_PATTERN};
+    const holdsNoText = ["button", "checkbox", "color", "image", "radio", "range", "reset", "submit"];
     const attr = (el, name) => typeof el.getAttribute === "function" ? (el.getAttribute(name) || "") : "";
+    const drawnAsDots = (el) => {
+      try {
+        const drawn = el.ownerDocument.defaultView.getComputedStyle(el).getPropertyValue("-webkit-text-security");
+        return drawn !== "" && drawn !== "none";
+      } catch { return false; }
+    };
     const fieldKind = (el) => {
       if (!el || el.nodeType !== 1) return null;
       const tag = el.tagName;
@@ -87,15 +104,20 @@ export function buildSensitiveSurfaceProbeExpression(
       if (type === "password" || ac.includes("password")) return "secret_input";
       if (ac.split(/\\s+/).includes("one-time-code")) return "one_time_code";
       if (/(?:^|\\s)cc-/u.test(ac)) return "payment_input";
+      if (holdsNoText.includes(type)) return null;
       const hints = [el.id || "", attr(el, "name"), attr(el, "aria-label"), attr(el, "placeholder"), attr(el, "title")];
       if (el.labels) for (const label of el.labels) hints.push(label.textContent || "");
+      for (const id of attr(el, "aria-labelledby").split(/\\s+/)) {
+        const label = id && el.getRootNode().getElementById?.(id);
+        if (label) hints.push(label.textContent || "");
+      }
       const joined = hints.join(" ");
       if (cardHint.test(joined)) return "payment_input";
-      if (secretHint.test(joined)) return "secret_input";
+      if (secretHint.test(joined) || labelHint.test(joined) || drawnAsDots(el)) return "secret_input";
       return null;
     };
     const deepKind = (el) => {
-      for (let cur = el; cur; cur = cur.parentElement) {
+      for (let cur = el; cur; cur = cur.parentElement || cur.getRootNode().host) {
         const kind = fieldKind(cur);
         if (kind) return kind;
       }
@@ -105,16 +127,22 @@ export function buildSensitiveSurfaceProbeExpression(
     const frameDocument = (el) => {
       try { return el.contentDocument || null; } catch { return null; }
     };
-    // This document and every frame document it can read (same origin), bounded: a payment or authorization page or
-    // a secret field inside a readable frame counts as if it were on the page itself.
+    // This document, every frame document it can read (same origin) and every open shadow root in them, bounded: a
+    // payment or authorization page or a secret field in there counts as if it were on the page itself.
     const docs = [];
-    const collect = (doc, depth) => {
-      if (!doc || docs.length >= 64) return;
-      docs.push(doc);
-      if (depth >= 8) return;
-      for (const frame of doc.querySelectorAll("iframe,frame")) collect(frameDocument(frame), depth + 1);
+    const roots = [];
+    let unwalked = false;
+    const collect = (root, frames, shadows) => {
+      if (frames > 8 || shadows > 32 || docs.length >= 64 || roots.length >= 20000) { unwalked = true; return; }
+      if (!root.host) docs.push(root);
+      roots.push(root);
+      for (const el of root.querySelectorAll("*")) {
+        if (el.shadowRoot) collect(el.shadowRoot, frames, shadows + 1);
+        const inner = isFrame(el) ? frameDocument(el) : null;
+        if (inner) collect(inner, frames + 1, shadows);
+      }
     };
-    collect(document, 0);
+    collect(document, 0, 0);
     const docPageKind = (doc) => {
       let path = "";
       let query = new URLSearchParams();
@@ -148,29 +176,29 @@ export function buildSensitiveSurfaceProbeExpression(
     let targetKind = mode === "active" ? (unreadableFrame ? (typing ? "unverifiable_frame" : null) : deepKind(target)) : null;
     // The element hit at the point decides: a readable frame is followed inside; a frame this page cannot read (or
     // one nested too deep) hides what the click activates, so a press, release or drag there is refused (fail closed).
-    const kindAtPoint = (doc, x, y, depth) => {
-      const stack = doc.elementsFromPoint(x, y);
+    // Open shadow roots are looked into at every layer under the point.
+    const seen = new Set();
+    const kindAtPoint = (root, x, y, depth, onTop) => {
+      seen.add(root);
+      const stack = root.elementsFromPoint(x, y);
       const hit = stack[0];
-      if (isFrame(hit)) {
+      if (onTop && isFrame(hit)) {
         const inner = depth < 8 ? frameDocument(hit) : null;
         if (!inner) return activation ? "unverifiable_frame" : null;
         const r = hit.getBoundingClientRect();
-        return kindAtPoint(inner, x - r.left - hit.clientLeft, y - r.top - hit.clientTop, depth + 1);
+        return kindAtPoint(inner, x - r.left - hit.clientLeft, y - r.top - hit.clientTop, depth + 1, true);
       }
       for (const el of stack) {
-        const kind = deepKind(el);
+        const shadow = el.shadowRoot;
+        const kind = deepKind(el) || (shadow && !seen.has(shadow) ? kindAtPoint(shadow, x, y, depth, onTop && el === hit) : null);
         if (kind) return kind;
       }
       return null;
     };
-    if (mode === "point" && point) targetKind = kindAtPoint(document, point.x, point.y, 0);
-    let hasSecretInputs = false;
-    for (const doc of docs) {
-      for (const el of doc.querySelectorAll("input,textarea,[contenteditable=true],[role=textbox]")) {
-        if (fieldKind(el)) { hasSecretInputs = true; break; }
-      }
-      if (hasSecretInputs) break;
-    }
+    if (mode === "point" && point) targetKind = kindAtPoint(document, point.x, point.y, 0, true);
+    // What was not walked may hold a secret field (fail closed).
+    const hasSecretInputs = unwalked || roots.some((root) =>
+      Array.from(root.querySelectorAll("input,textarea,[contenteditable],[role=textbox]")).some((el) => fieldKind(el) !== null));
     return { pageKind, targetKind, hasSecretInputs };
   })()`;
 }
@@ -194,26 +222,65 @@ export function parseSensitiveSurfaceProbe(raw: unknown): SensitiveSurfaceProbe 
   return { pageKind, targetKind, hasSecretInputs: value["hasSecretInputs"] };
 }
 
+type SendCommand = (
+  method: string,
+  params: Record<string, unknown>,
+) => Promise<Record<string, unknown> | undefined>;
+
+/**
+ * Evaluates in the extension's own world of the target's top frame, where page scripts cannot change what the probe
+ * reads. The browser returns the same world for a document each time, so no context id is kept: after a navigation a
+ * kept one can name another document. frameId is the last one known and is looked up again when it fails.
+ */
+async function evaluateInOwnWorld(
+  sendCommand: SendCommand,
+  frameId: string | null,
+  expression: string,
+): Promise<Record<string, unknown> | undefined> {
+  const evaluateIn = async (id: unknown) => {
+    const world = await sendCommand("Page.createIsolatedWorld", {
+      frameId: id,
+      worldName: ISOLATED_WORLD_NAME,
+      grantUniveralAccess: false,
+    });
+    const contextId = world?.["executionContextId"];
+    if (typeof contextId !== "number") throw new Error("No isolated world for the page");
+    return sendCommand("Runtime.evaluate", { contextId, expression, returnByValue: true });
+  };
+  if (frameId !== null && frameId !== "") {
+    try {
+      return await evaluateIn(frameId);
+    } catch {
+      // The frame or its document was replaced; ask which one is there now.
+    }
+  }
+  const tree = (await sendCommand("Page.getFrameTree", {}))?.["frameTree"];
+  const frame = isRecord(tree) ? tree["frame"] : undefined;
+  return evaluateIn(isRecord(frame) ? frame["id"] : undefined);
+}
+
 /**
  * Refuses (nothing sent) an agent action that would act on a payment or authorization page, type into a secret,
  * one-time-code or card field, fill from script while secret fields are present, or act on a frame the page cannot
  * inspect. Runs right before the command reaches the browser; an inspection that fails refuses too (fail closed).
  */
 export async function assertSensitiveSurfaceAllowed(
-  sendCommand: (method: string, params: Record<string, unknown>) => Promise<Record<string, unknown> | undefined>,
+  sendCommand: SendCommand,
   tabUrl: string | undefined,
   method: string,
   params?: Record<string, unknown>,
+  frameId: string | null = null,
 ): Promise<void> {
   if (!isSensitiveSurfaceMutation(method, params)) return;
   const pageKind = classifySensitivePageUrl(tabUrl);
   if (pageKind !== null) throw sensitiveSurfaceRefusal(pageKind);
   let probeRaw: Record<string, unknown> | undefined;
   try {
-    probeRaw = await sendCommand("Runtime.evaluate", {
-      expression: buildSensitiveSurfaceProbeExpression(method, params),
-      returnByValue: true,
-    });
+    probeRaw = await evaluateInOwnWorld(
+      sendCommand,
+      frameId,
+      buildSensitiveSurfaceProbeExpression(method, params),
+    );
   } catch {
     throw sensitiveSurfaceRefusal();
   }

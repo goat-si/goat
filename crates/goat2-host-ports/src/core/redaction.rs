@@ -9,6 +9,41 @@ fn ensure_compact_output_writable(meta: &mut goat2_contracts::CompactToolOutput)
     goat2_contracts::tool_output_meta::fit_compact_tool_output(meta);
 }
 
+/// Takes secrets out of what a started item shows live: the patch of a file change, and what a subagent was
+/// asked and said. `clean` is the host's rule for live text. [redact_approval_item] does it for completed ones.
+pub fn clean_started_item(
+    values: &ApprovalValues,
+    item: &mut TurnItem,
+    clean: impl Fn(&mut String),
+) {
+    match &mut item.body {
+        TurnItemBody::FileChange { .. } => {
+            redact_tool_output_values(values, &mut item.body);
+            if let TurnItemBody::FileChange {
+                patch, diff_str, ..
+            } = &mut item.body
+            {
+                for patch in [patch, diff_str].into_iter().flatten() {
+                    *patch = crate::store::scrub_unified_patch_with(
+                        patch,
+                        crate::secrets::redact::redact_text,
+                    );
+                }
+            }
+        }
+        TurnItemBody::Subagent {
+            prompt,
+            progress,
+            result,
+            ..
+        } => {
+            let more = [progress, result, &mut item.title].into_iter().flatten();
+            more.chain([prompt]).for_each(clean);
+        }
+        _ => {}
+    }
+}
+
 pub fn redact_approval_item(values: &ApprovalValues, item: &mut TurnItem) {
     let scrub_live_and_pattern = |text: &str| -> String {
         let without_live = values.redact(text);
@@ -175,6 +210,16 @@ pub fn redact_approval_item(values: &ApprovalValues, item: &mut TurnItem) {
                     ensure_compact_output_writable(meta);
                 }
             }
+        }
+        TurnItemBody::Subagent {
+            prompt,
+            progress,
+            result,
+            ..
+        } => {
+            let more = [progress, result, &mut item.title].into_iter().flatten();
+            more.chain([prompt])
+                .for_each(|text| *text = scrub_live_and_pattern(text));
         }
         _ => {
             if let Some(title) = &mut item.title {

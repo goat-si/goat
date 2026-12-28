@@ -610,10 +610,10 @@ async fn run(
         crate::protocol::client::CODEX_ORIGINATOR.into(),
     ));
     base.env_set.extend(instance.env_set.iter().cloned());
-    if let Some(home) = layout.and_then(crate::home_layout::HomeLayout::codex_home) {
-        base.env_set
-            .push(("CODEX_HOME".into(), home.as_os_str().to_owned()));
+    if let Some(layout) = layout {
+        layout.push_env(&mut base.env_set);
     }
+    base.state_dirs = crate::log_files::state_dirs(&instance, layout, &base.env_set);
     fence::set(&mut base, options, Some(target), Purpose::Text)
         .map_err(EngineError::StartFailed)?;
     let own_folder = match active() {

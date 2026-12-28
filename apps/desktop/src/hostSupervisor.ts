@@ -227,7 +227,8 @@ export class HostSupervisor {
       updateNeeded,
       stale,
       announce: {
-        ...(record.owner === "service" ? { serviceVersion: record.version } : {}),
+        // A host this app started and kept running in the background is no service to update by hand (#7655).
+        ...(record.owner === "service" && record.ownerId !== this.#ownerId ? { serviceVersion: record.version } : {}),
         wsUrl: `ws://127.0.0.1:${record.port}/ws`,
         mcpUrl: `http://127.0.0.1:${record.port}/mcp`,
         port: record.port,
@@ -399,7 +400,8 @@ export class HostSupervisor {
   /**
    * "Keep running in the background": the owned host detaches (ignores the app's stdin closing,
    * becomes owner "service" in host.json) and this supervisor lets go of it, so stop() and quitting
-   * send it nothing. A later app start attaches to it. False when the host refused or did not answer.
+   * send it nothing. A later app start attaches to it and, when it ships a newer host, replaces it once idle
+   * (hostOwnership.ts). False when the host refused or did not answer.
    */
   async detachAndRelease(timeoutMs = 3_000): Promise<boolean> {
     return this.#releaseHost(timeoutMs, null);

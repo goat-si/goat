@@ -18,6 +18,12 @@ impl FakeEngine {
     pub fn set_live_capabilities(&self, caps: Option<goat2_contracts::ProviderCapabilities>) {
         self.lock_shared().live_capabilities = caps;
     }
+
+    /// Sessions take settings between turns, or refuse them. Unset, they do not support it.
+    pub fn set_takes_settings(&self, takes: bool) {
+        self.lock_shared().takes_settings = Some(takes);
+    }
+
     /// Builder configuring what `EngineFactory::screen_approval_identity()` reports (defaults to
     /// `true` so fake sessions exercise screen capabilities unless a test opts out).
     pub fn with_screen_approval_identity(self, enabled: bool) -> Self {
@@ -402,6 +408,17 @@ impl FakeEngine {
     /// Make every session's native skill list hang (a discovery stuck on a slow folder).
     pub fn stall_native_skill_discovery(&self) {
         self.lock_shared().stall_native_skills = true;
+    }
+
+    /// The skills every session reports as the engine's own.
+    pub fn set_native_skills(&self, skills: Vec<goat2_engine_api::NativeSkill>) {
+        let snapshot = goat2_engine_api::NativeSkillSnapshot(skills);
+        self.lock_shared().native_skills = Some(Arc::new(snapshot));
+    }
+
+    /// How often sessions were asked for their own skills.
+    pub fn native_skill_reads(&self) -> usize {
+        self.lock_shared().native_skill_reads
     }
 
     /// Make every probe take `delay`.

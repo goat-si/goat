@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { trimEndChars } from "./linearText.ts";
-import { seededTextCases } from "./linearTextTestUtils.ts";
+import { seededTextCases } from "./__tests__/seededTextCases.ts";
 import { validateArchiveEntryPath } from "./zipArchiveSafety.ts";
 
 const ORIGINAL_TRAILING_DOTS_AND_SPACES = /[. ]+$/u;

@@ -18,11 +18,6 @@ build without kache; kache only makes lane machines faster.
   kache daemon start
   ```
 
-## Go
-
-`pen/` and the `goat2-host` seam tests need the Go version pinned in `pen/go.mod`. If a non-login shell does not
-find `go`, prefix that one command with the Go bin folder on `PATH`; do not skip the tests.
-
 ## Toolchains
 
 Rust, Go, Node and Xcode are installed or upgraded by the machine's owner while no build runs, never from a task.

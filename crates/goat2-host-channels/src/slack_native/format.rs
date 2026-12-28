@@ -19,6 +19,16 @@ pattern!(
     LINK,
     r"\[((?:[^\]\[\n]|\[[^\]\[\n]*\])+)\]\((https?://[^)\s]+)\)"
 );
+// What a cut must not go through: a link, or Slack's own `<@U...>` syntax.
+pattern!(
+    WHOLE,
+    r"\[(?:[^\]\[\n]|\[[^\]\[\n]*\])+\]\([a-z][a-z0-9+.\-]*://[^)\s]+\)|<[@#!][^<>\n]+>"
+);
+// A person or a channel, escaped with the rest of the text. A finished link is passed over.
+pattern!(
+    MENTION,
+    r"<https?://[^>]*>|&lt;((?:@[UW]|#[CG])[A-Z0-9]{1,31}(?:\|[^&<>|\n]*)?)&gt;"
+);
 pattern!(CODE, r"```[\s\S]*?```|`[^`\n]+`");
 pattern!(BOLDITALIC, r"\*\*\*([^*\n]+)\*\*\*");
 pattern!(BOLD, r"\*\*([^*\n]+)\*\*");
@@ -33,7 +43,7 @@ fn replace(s: String, re: &Option<Regex>, replacement: &str) -> String {
         |r| r.replace_all(&s, replacement).into_owned(),
     )
 }
-/// Converts Markdown to Slack markup as `formatSlackMrkdwn` does.
+/// Converts Markdown to Slack markup as `formatSlackMrkdwn` does. Mentions of people and channels outside code stay live.
 pub fn format_slack_mrkdwn(text: &str) -> String {
     let escaped = text
         .replace('&', "&amp;")
@@ -59,6 +69,18 @@ pub fn format_slack_mrkdwn(text: &str) -> String {
                     "<{}|{}>",
                     c.get(2).map_or("", |m| m.as_str()).replace('|', "%7C"),
                     c.get(1).map_or("", |m| m.as_str())
+                )
+            })
+            .into_owned()
+        },
+    );
+    s = MENTION.as_ref().map_or_else(
+        || s.clone(),
+        |r| {
+            r.replace_all(&s, |c: &Captures<'_>| {
+                c.get(1).map_or_else(
+                    || c.get(0).map_or("", |m| m.as_str()).to_owned(),
+                    |m| format!("<{}>", m.as_str()),
                 )
             })
             .into_owned()
@@ -186,7 +208,7 @@ fn floor_cut(s: &str, units: usize) -> usize {
     }
     s.len()
 }
-fn boundary(s: &str, limit: usize, protect: bool) -> usize {
+fn boundary(s: &str, limit: usize) -> usize {
     let cut = byte_cut(s, limit);
     if cut >= s.len() {
         return s.len();
@@ -205,7 +227,7 @@ fn boundary(s: &str, limit: usize, protect: bool) -> usize {
                 .map(|i| i + 1)
         })
         .unwrap_or(cut);
-    if protect && let Some(re) = LINK.as_ref() {
+    if let Some(re) = WHOLE.as_ref() {
         let window = s
             .get(..floor_cut(s, limit.saturating_add(512)))
             .unwrap_or(s);
@@ -280,7 +302,7 @@ pub fn chunk_slack_message(text: &str, max_chars: usize) -> Vec<String> {
     let mut start = true;
     while !rest.is_empty() {
         let cut = if utf16_len(rest) > budget {
-            boundary(rest, budget, false)
+            boundary(rest, budget)
         } else {
             rest.len()
         };
@@ -292,8 +314,47 @@ pub fn chunk_slack_message(text: &str, max_chars: usize) -> Vec<String> {
         open = after;
         start = piece.ends_with('\n');
         rest = rest.get(cut..).unwrap_or("");
+        // The message just cut closed its fence itself: the text's own closing line would open an empty one.
+        if start && let Some(after) = after_closing_line(rest, open.as_ref()) {
+            (rest, open) = (after, None);
+        }
     }
     out
+}
+/// The text after its first line, when that line closes `open`.
+fn after_closing_line<'a>(text: &'a str, open: Option<&Fence>) -> Option<&'a str> {
+    let (line, after) = text.split_once('\n').unwrap_or((text, ""));
+    scan(line, Some(open?.clone()), true)
+        .is_none()
+        .then_some(after)
+}
+/// `text` from byte `at` on as a message of its own: a code block open there is opened again.
+pub(crate) fn continued(text: &str, at: usize) -> String {
+    let (shown, rest) = text.split_at(at);
+    let line_start = shown.rfind('\n').map_or(0, |i| i + 1);
+    let line_end = rest.find('\n').map_or(text.len(), |i| at + i);
+    let before = scan(&text[..line_start], None, true);
+    let open = scan(&text[..line_end], None, true);
+    // A line that opens or closes a block counts as shown, however little of it was.
+    let (rest, line_starts) = if before.is_some() == open.is_some() {
+        (rest, at == line_start || at == line_end)
+    } else {
+        (&text[line_end..], true)
+    };
+    let Some(fence) = open else {
+        return rest.to_owned();
+    };
+    let code = rest.strip_prefix('\n').unwrap_or(rest);
+    let after = after_closing_line(code, Some(&fence));
+    if let Some(after) = after.filter(|_| line_starts) {
+        return after.to_owned();
+    }
+    if code.trim().is_empty() {
+        return String::new();
+    }
+    // Marks from the middle of a line now open one, where they would close the block.
+    let mark = if after.is_some() { "\u{200b}" } else { "" };
+    format!("{}{}\n{mark}{code}", fence.marker, fence.lang)
 }
 /// Options for `chunkAndFormatSlackMessage`.
 #[derive(Debug, Clone)]
@@ -407,7 +468,7 @@ pub fn chunk_and_format_slack_message(raw: &str, options: &ChunkOptions) -> Vec<
             rest = rest.get(cut..).unwrap_or("");
             continue;
         }
-        let mut cut = boundary(rest, lo, true).min(max_cut);
+        let mut cut = boundary(rest, lo).min(max_cut);
         let mut piece = rest.get(..cut).unwrap_or("");
         let (mut formatted, mut after) = render_piece(piece);
         if utf16_len(&formatted) > budget {

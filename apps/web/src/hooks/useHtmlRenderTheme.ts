@@ -13,12 +13,10 @@ import {
   getThemeColorsForAppearance,
   type ThemeAppearance,
   type ThemeColors,
-} from "@goat2/client/theme-palettes";
-import {
   BUILT_IN_THEMES,
   GOAT_DARK_THEME_COLORS,
   GOAT_LIGHT_THEME_COLORS,
-} from "../lib/themePaletteColors.ts";
+} from "@goat2/client/theme-palettes";
 import { useTheme } from "./useTheme";
 import { useAppearancePaletteState } from "../appearanceHostSync.ts";
 import {

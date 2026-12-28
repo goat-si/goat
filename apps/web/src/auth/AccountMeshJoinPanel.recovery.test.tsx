@@ -18,12 +18,21 @@ beforeEach(() => {
   setWebLocaleForTest("en");
 });
 afterEach(async () => {
-  ui.unmount();
-  await resetRecoveryStores();
-  setWebLocaleForTest(null);
-  vi.restoreAllMocks();
-  vi.useRealTimers();
+  try {
+    ui?.unmount();
+    await resetRecoveryStores();
+  } finally {
+    setWebLocaleForTest(null);
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
 });
+
+// Let the subscribed clock observe the deadline without replaying every intervening second.
+async function tickTo(timeMs: number) {
+  vi.setSystemTime(timeMs - 1000);
+  await tick(1000);
+}
 
 async function show(join: CloudAccountMeshJoinInfo, routes: AccountHost["routes"] = {}) {
   const host = accountHost(routes);
@@ -54,7 +63,8 @@ describe("AccountMeshJoinPanel without another computer", () => {
   });
 
   it("counts a denial down although nowMs stands still, and leaves no timer behind", async () => {
-    await show(meshJoin({ state: "refused", refusalCode: "denied_by_member", deniedUntilMs: NOW_MS + 898_000, canRetry: true }));
+    const deniedUntilMs = NOW_MS + 898_000;
+    await show(meshJoin({ state: "refused", refusalCode: "denied_by_member", deniedUntilMs, canRetry: true }));
     const timer = () => ui.find("[data-mesh-join-denied-timer]")?.textContent;
     expect(timer()).toBe("You can ask again in 14m 58s");
     await tick(2000);
@@ -63,19 +73,20 @@ describe("AccountMeshJoinPanel without another computer", () => {
     act(() => setWebLocaleForTest("ko"));
     expect(timer()).toBe("14분 56초 뒤에 다시 요청할 수 있어요");
     act(() => setWebLocaleForTest("en"));
-    await tick(896_000);
+    await tickTo(deniedUntilMs);
     expect(timer()).toBe("You can ask again now.");
     ui.unmount();
     expect(vi.getTimerCount()).toBe(0);
   });
 
   it("says why the wait is long and how the other computer ends it, until it is over", async () => {
-    await show(meshJoin({ state: "refused", refusalCode: "denied_by_member", deniedUntilMs: NOW_MS + 86_400_000, canRetry: true }));
+    const deniedUntilMs = NOW_MS + 86_400_000;
+    await show(meshJoin({ state: "refused", refusalCode: "denied_by_member", deniedUntilMs, canRetry: true }));
     const help = () => ui.find("[data-mesh-join-denied-help]")?.textContent;
     expect(help()).toContain("15 minutes, then 2 hours, then 24 hours");
     expect(help()).toContain('find "Blocked computers" and choose "Unblock"');
     expect(ui.find("[data-mesh-join-invite-input]"), "a code gets past the wait").not.toBeNull();
-    await tick(86_401_000);
+    await tickTo(deniedUntilMs + 1000);
     expect(help()).toBeUndefined();
     ui.unmount();
     await show(meshJoin({ state: "refused", refusalCode: "denied_by_member", canRetry: true }));

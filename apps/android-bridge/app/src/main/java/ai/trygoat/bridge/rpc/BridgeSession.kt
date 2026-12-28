@@ -9,6 +9,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.util.UUID
 
 /** One connection. Operations run in order, while health and control_state are answered at once. */
 class BridgeSession(
@@ -20,10 +21,11 @@ class BridgeSession(
 ) : BridgeLinkSupervisor.Session {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]))
     private val queue = Channel<BridgeRequest>(MAX_WAITING)
+    private val id = UUID.randomUUID().toString()
 
     init {
         scope.launch {
-            for (request in queue) link.send(dispatcher.dispatch(request))
+            for (request in queue) link.send(dispatcher.dispatch(request, id))
         }
     }
 
@@ -39,10 +41,10 @@ class BridgeSession(
         }
         if (request.op in BridgeRpcDispatcher.IMMEDIATE_OPS) {
             scope.launch {
-                link.send(dispatcher.dispatch(request))
+                link.send(dispatcher.dispatch(request, id))
                 if (request.op == "control_state") onControlAnswered()
             }
-        } else if (!queue.trySend(request).isSuccess) {
+        } else if (!queue.trySend(dispatcher.onArrival(request)).isSuccess) {
             link.send(BridgeWire.failure(request.id, BridgeException(ErrorCode.BUSY, "Too many requests are waiting.")))
         }
     }
@@ -53,6 +55,7 @@ class BridgeSession(
     override fun close() {
         queue.close()
         scope.cancel()
+        dispatcher.endSession(id)
     }
 
     private companion object {

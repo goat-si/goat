@@ -12,7 +12,7 @@
 ### 1.1 Identity & 2D Boundary (Owner Locked)
 
 - **Zero Medallion Backing:** Never draw a circle, plate, ring, or medallion behind any bot face anywhere inside the app.
-- **2D Brand Assets Stay 2D:** The macOS/desktop App Icon (`assets/goat2/app-icon-macos.svg`) and Brand Mark (`packages/shared/src/goatMark.ts`) remain strictly **2D** — do not 3D-fy them.
+- **2D Brand Assets Stay 2D:** The macOS/desktop App Icon (`assets/goat2/app-icon-macos.svg`) and Brand Mark (`packages/goat2-client/src/shared/goatMark.ts`) remain strictly **2D** — do not 3D-fy them.
 - **Member Bots:** Each member bot draws its own silhouette from `@goat2/bot-face` (`packages/bot-face/src/shapes.ts`, 16 shapes, 11 colours) in the shared `2 2 20 20` viewBox with white eyes at the shape's eye centres, no horns/tuft/snout, and no backing plate.
 
 ### 1.2 Seamless Contour & Matte Velvet Material (`FE-GRADIENT-02` Avatar Exemption)

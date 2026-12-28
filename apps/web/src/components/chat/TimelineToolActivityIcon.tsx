@@ -3,8 +3,8 @@ import {
   type ToolActivityIcon,
   type ToolActivityNativeAppReference,
 } from "@goat2/contracts";
-import { toolActivityFaviconUrl } from "@goat2/shared/favicon";
-import { getProjectFaviconCacheKey } from "@goat2/shared/projectFavicon";
+import { toolActivityFaviconUrl } from "@goat2/client/favicon";
+import { getProjectFaviconCacheKey } from "@goat2/client/project-favicon";
 import { type ReactNode, use, useState } from "react";
 import { useAssetUrlState } from "../../assets/assetUrls";
 import { cn } from "~/lib/utils";

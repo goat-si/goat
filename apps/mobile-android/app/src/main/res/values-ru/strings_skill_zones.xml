@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="skill_zones_available">Доступно в этой ветке</string>
+    <string name="skill_zones_other">Другие среды</string>
+    <string name="skill_zones_recent">Недавние</string>
+    <string name="skill_zones_windows">Окна</string>
+    <string name="skill_zones_open_tabs">Открытые вкладки</string>
+    <string name="skill_zones_tabs">Вкладки</string>
+    <string name="skill_zones_tabs_hint">Сослаться на открытую вкладку браузера</string>
+    <string name="skill_zones_built_in">Встроенный</string>
+    <string name="skill_zones_project">Проект</string>
+    <string name="skill_zones_global">Общий</string>
+    <string name="skill_zones_also_in">есть ещё в %1$d местах</string>
+</resources>

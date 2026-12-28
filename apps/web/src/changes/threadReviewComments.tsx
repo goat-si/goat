@@ -2,14 +2,14 @@ import { useWebT, webT } from "../i18n/index";
 // P3-D slice 4 (PRD part3/diff.md section 4, Dev S11): a diff line comment goes from the Changes tab to the thread's
 // composer and, with the next message, to the bot. The comments live in the composer draft seam per thread (the
 // Changes tab's composerDraftTarget); GOAT 2's host takes no context records yet, so the message carries them as v1's
-// legacy send does for a server that drops records (packages/shared/src/composerContextLegacySend.ts, lifted):
+// legacy send does for a server that drops records (lib/composerContext/composerContextLegacySend.ts):
 // one <review_comment> block per comment after the typed text.
 import { scopeThreadRef } from "@goat2/client/scoped-refs";
 import { ThreadId, type ScopedThreadRef } from "@goat2/contracts";
 
 import { reviewCommentContextLabel, reviewCommentContextRecord } from "../lib/composerContextRecords";
-import { serializeLegacyContextMessage } from "@goat2/shared/composerContextLegacySend";
-import { upgradeLegacyContextMessage } from "@goat2/shared/composerContextLegacy";
+import { serializeLegacyContextMessage } from "../lib/composerContext/composerContextLegacySend.ts";
+import { upgradeLegacyContextMessage } from "../lib/composerContext/composerContextLegacy.ts";
 import type { ReviewCommentContext } from "../reviewCommentContext";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";

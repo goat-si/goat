@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="b34_file_loading">내려받는 중…</string>
+    <string name="b34_file_failed">내려받지 못했어요. 다시 시도하세요.</string>
+    <string name="b34_file_gone">이 파일은 컴퓨터에 더 이상 없어요.</string>
+    <string name="b34_file_save">휴대폰에 저장</string>
+    <string name="b34_file_save_named">%1$s 저장 또는 공유</string>
+    <string name="b34_file_retry_named">%1$s 다시 시도</string>
+</resources>

@@ -538,6 +538,7 @@ async fn run_live_active_writer_decline(expected_method: &'static str, prompt: &
         force_stop,
         child: Default::default(),
         answered_secrets: Default::default(),
+        native_skills: None,
     };
     let settings = TurnSettings::new(
         ModelSelection {
@@ -666,6 +667,7 @@ async fn a_forced_stop_ends_the_process_while_the_driver_is_stuck() {
         force_stop: stuck.force_stop,
         child: Arc::clone(&stuck.actor.child),
         answered_secrets: Default::default(),
+        native_skills: None,
     };
     let started = std::time::Instant::now();
     session.force_shutdown("stopped by force").await;

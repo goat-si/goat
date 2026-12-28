@@ -2,6 +2,8 @@
   "providers.account.creditsAvailable": "可用",
   "providers.account.creditsUnlimited": "无限",
   "providers.account.default": "默认",
+  "providers.account.delete": "删除",
+  "providers.account.deleteAria": "删除 {account}",
   "providers.account.deleteNote": "删除会移除该账户以及 GOAT 在这台设备上为它创建的专用文件夹。",
   "providers.account.extraCredits": "额外额度：{amount}",
   "providers.account.hereOnly": "仅此处：{account}",

@@ -44,7 +44,10 @@ final class SettingsProviderHomeControlsModel {
             guard saved.id == environment.id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
             if SettingsProviderHomeRoutePlan.referenceCleared(before: proposed, after: saved.providerInstances[instanceID]) {
                 let provider = environment.providers.first { $0.instanceID == instanceID }
-                let name = provider.map { SettingsProviderAccountsSelection.displayName(driver: $0.driver, instanceID: $0.instanceID, displayName: $0.displayName, modelRoute: $0.modelRoute) } ?? instanceID
+                let name = provider.map {
+                    SettingsProviderAccountsSelection.displayName(driver: $0.driver, instanceID: $0.instanceID,
+                        displayName: $0.displayName, accountName: $0.accountName, modelRoute: $0.modelRoute)
+                } ?? instanceID
                 notice = GoatL10n.sourceText("The saved key for \(name) was cleared because its address changed. Re-enter it in Settings on desktop or web.")
             }
             let refreshed = try await source.refresh(environmentID: environment.id, instanceID: instanceID)

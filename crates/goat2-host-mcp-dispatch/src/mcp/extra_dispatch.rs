@@ -133,6 +133,12 @@ fn handle_host_boxed<'a>(
                 cloud::handle(host, caller, &owned, args).await
             }))
         }
+        p if p.starts_with("server.") => {
+            let owned = p.to_owned();
+            Some(Box::pin(async move {
+                server::handle(host, caller, &owned, args).await
+            }))
+        }
         p if board::handles(p) => {
             let owned = p.to_owned();
             Some(Box::pin(async move {
@@ -438,6 +444,8 @@ use goal_side_compact::*;
 
 mod process;
 use process::*;
+
+mod server;
 
 mod ssh;
 pub(crate) use ssh::*;

@@ -1,5 +1,9 @@
 package si.goat.mobile.features.threads.list
 
+import si.goat.mobile.core.ffi.DirectThreadListUniFfi
+import si.goat.mobile.core.ffi.RustMainGroupKind
+import si.goat.mobile.core.ffi.RustOrderedThread
+import si.goat.mobile.core.ffi.RustThreadOrder
 import si.goat.mobile.core.rpc.ThreadItemIds
 import si.goat.mobile.features.threads.launched.CoordinatorCounts
 import si.goat.mobile.features.threads.launched.GroupRead
@@ -401,3 +405,35 @@ internal fun threadScopeKey(thread: ThreadSummary): String = "${thread.environme
 
 internal fun extractFolderName(workspaceRoot: String?): String? =
     ThreadProjectLabel.folderLabel(workspaceRoot)
+
+/** The order of the Threads shelf, which is desktop's. */
+internal fun orderedForShelf(
+    threads: List<ThreadSummary>, metaMap: Map<String, ThreadListItemMetadata>, order: RustThreadOrder,
+): List<ThreadSummary> {
+    val times = threads.map { RustOrderedThread(it.id, metaMap[it.id]?.createdAtEpochMs, it.cardUpdatedAtMs ?: it.updatedEpochMs.takeIf { at -> at > 0L }) }
+    return DirectThreadListUniFfi.orderThreads(times, order).map(threads::get)
+}
+
+/**
+ * How much of what the filters of [input] leave is on this phone. A thread without a project can still belong to one by its folder, so its group
+ * counts for every project.
+ */
+internal fun fillScopeOf(input: ThreadListV2Input): MainListScope {
+    if (!input.fill.isActive || input.isDisjointScope) return MainListScope()
+    val projectKey = input.selectedProjectKey ?: return input.fill.scope(input.selectedMachineId)
+    val keys = MainGroupProjects(input)
+    return input.fill.scope(input.selectedMachineId) { group ->
+        group.kind == RustMainGroupKind.OTHER || group.kind == RustMainGroupKind.PROJECT && keys.keyOf(group).let { it == null || it == projectKey }
+    }
+}
+
+/** The project a group of the main list is shown under: by the project's own folder, or else by a thread of it. Null when neither is here. */
+internal class MainGroupProjects(private val input: ThreadListV2Input) {
+    private val projects = input.projectGrouping.projects.associateBy { it.environmentId to it.id }
+    private val byThread: Map<Pair<String, String>, ThreadSummary> by lazy {
+        input.threads.associateBy { it.environmentId to input.metadataByThreadId[it.id]?.groupKey.orEmpty() }
+    }
+
+    fun keyOf(group: MainGroup): String? = projects[group.machineId to group.projectId]?.let(input.projectGrouping::projectKey)
+        ?: byThread[group.machineId to group.id.groupKey]?.let { input.projectGrouping.threadKey(it, input.metadataByThreadId[it.id]) }
+}

@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
+import si.goat.mobile.core.ffi.RustThreadOrder
 import si.goat.mobile.core.transport.FleetKeyValueStore
 import si.goat.mobile.core.transport.FleetPreferences
 import si.goat.mobile.core.models.encodeJsonString
@@ -32,6 +33,12 @@ data class ThreadsShelfPreferences(
     val workingShelfExpanded: Boolean = false,
     val snoozedShelfExpanded: Boolean = false,
     val settledShelfExpanded: Boolean = false,
+    /** The order of the Threads shelf that the person chose. */
+    val threadOrder: RustThreadOrder = RustThreadOrder.LAST_ACTIVITY,
+    /** The threads are listed by project. */
+    val byProject: Boolean = false,
+    /** The projects that are closed there. Null until one was. */
+    val closedProjects: Set<String>? = null,
 )
 
 /**
@@ -163,6 +170,14 @@ class ThreadsFilterStore(
         }
     }
 
+    fun setThreadOrder(order: RustThreadOrder) {
+        mutateShelves { current -> current.copy(threadOrder = order) }
+    }
+
+    fun setByProject(byProject: Boolean) = mutateShelves { it.copy(byProject = byProject) }
+
+    fun setClosedProjects(keys: Set<String>) = mutateShelves { it.copy(closedProjects = keys) }
+
     private inline fun mutateShelves(transform: (ThreadsShelfPreferences) -> ThreadsShelfPreferences) {
         synchronized(stateLock) {
             val current = _shelfPreferences.value
@@ -201,6 +216,9 @@ class ThreadsFilterStore(
             workingShelfExpanded = workingExpanded,
             snoozedShelfExpanded = snoozedExpanded,
             settledShelfExpanded = settledExpanded,
+            threadOrder = if (map["threadOrder"] == ORDER_CREATED) RustThreadOrder.CREATED else RustThreadOrder.LAST_ACTIVITY,
+            byProject = map["byProject"] == true,
+            closedProjects = (map["closedProjects"] as? List<*>)?.filterIsInstance<String>()?.toSet(),
         )
     }
 
@@ -258,6 +276,7 @@ class ThreadsFilterStore(
         const val KEY = "goat.threads.filters.v1"
         const val SHELVES_KEY = "goat.threads.shelves.v1"
         const val PREFS_NAME = "goat_threads_filters"
+        private const val ORDER_CREATED = "created"
 
         private val hydrationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val preloadedSnapshots = WeakHashMap<SharedPreferences, PreloadedSnapshot>()
@@ -273,6 +292,9 @@ class ThreadsFilterStore(
                 append("\"workingShelfExpanded\":${prefs.workingShelfExpanded},")
                 append("\"snoozedShelfExpanded\":${prefs.snoozedShelfExpanded},")
                 append("\"settledShelfExpanded\":${prefs.settledShelfExpanded}")
+                if (prefs.threadOrder == RustThreadOrder.CREATED) append(",\"threadOrder\":\"$ORDER_CREATED\"")
+                if (prefs.byProject) append(",\"byProject\":true")
+                prefs.closedProjects?.let { keys -> append(keys.joinToString(",", ",\"closedProjects\":[", "]", transform = ::encodeJsonString)) }
                 append("}")
             }
         }

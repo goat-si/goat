@@ -6,6 +6,7 @@
  * Adapted from v1 scripts/publish-nightly-release.ts & scripts/lib/github-releases.ts
  * into standalone Node 26 native TypeScript with zero external dependencies.
  */
+import { environmentHold } from "./stable-hold.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -718,10 +719,17 @@ async function allRemoteAssetsMatch(
   return true;
 }
 
+/**
+ * Waits between reads of a file that was just written. GitHub can answer the first read with the old content (Stable
+ * v0.1.0, run 52097809198), and a failure here leaves a public release whose feeds are only partly synced.
+ */
+const SYNC_READ_BACK_WAITS_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const;
+
 async function syncRepositoryFiles(
   client: GitHubReleasesClient,
   options: PublishCliOptions,
   localByName: ReadonlyMap<string, LocalReleaseAsset>,
+  sleep: (ms: number) => Promise<void>,
 ): Promise<void> {
   for (const target of repositorySyncTargets(options.channel)) {
     const local = localByName.get(target.localName);
@@ -734,7 +742,12 @@ async function syncRepositoryFiles(
     const existing = await client.getContents(target.repoPath);
     if (existing?.sha !== expectedBlobSha) {
       await client.putContents(target.repoPath, bytes, options.tag, existing?.sha);
-      const verified = await client.getContents(target.repoPath);
+      let verified = await client.getContents(target.repoPath);
+      for (const wait of SYNC_READ_BACK_WAITS_MS) {
+        if (verified?.sha === expectedBlobSha) break;
+        await sleep(wait);
+        verified = await client.getContents(target.repoPath);
+      }
       if (verified?.sha !== expectedBlobSha) {
         throw new PublishReleaseError(`Synced repository file verification failed for ${target.repoPath}.`);
       }
@@ -768,6 +781,8 @@ export async function publishRelease(input: {
   readonly options: PublishCliOptions;
   readonly client?: GitHubReleasesClient;
   readonly highlights?: string | readonly string[];
+  /** Tests pass their own, so that they do not wait. */
+  readonly sleep?: (ms: number) => Promise<void>;
 }): Promise<PublishResult> {
   const { options } = input;
   validatePublishOptions(options);
@@ -799,6 +814,7 @@ export async function publishRelease(input: {
 
   const client = input.client;
   if (!client) throw new PublishReleaseError("GitHub client is required when --dry-run is not set.");
+  const sleep = input.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
   const isRcStage = options.channel === "stable" && options.stage === "rc";
   const prerelease = options.channel === "nightly" || isRcStage;
@@ -819,7 +835,7 @@ export async function publishRelease(input: {
     }
     const serialSuperseded = liveSerial !== null && (candidateSerial === null || liveSerial > candidateSerial);
     if (!isRcStage && findNewerPublishedVersion(releases, options.channel, options.version) === null && !serialSuperseded) {
-      await syncRepositoryFiles(client, options, localByName);
+      await syncRepositoryFiles(client, options, localByName, sleep);
       if (!prerelease) {
         await client.publishDraft({ id: existingPublished.id, tag: options.tag, prerelease: false, makeLatest: "true", name: options.name, body: notes });
       }
@@ -883,7 +899,7 @@ export async function publishRelease(input: {
   if (!(await allRemoteAssetsMatch(client, published.id, localAssets))) {
     throw new PublishReleaseError("Published release assets failed post-publish verification.");
   }
-  if (!isRcStage) await syncRepositoryFiles(client, options, localByName);
+  if (!isRcStage) await syncRepositoryFiles(client, options, localByName, sleep);
   // Stage 2: promote stable non-prerelease to make_latest="true" only after public tag, assets, and feeds are verified.
   if (!prerelease) {
     await client.publishDraft({ id: published.id, tag: options.tag, prerelease: false, makeLatest: "true", name: options.name, body: notes });
@@ -928,6 +944,10 @@ export function parsePublishCliArgs(
   }
 
   if (channel !== "nightly" && channel !== "stable") throw new PublishReleaseError("--channel must be nightly or stable.");
+  if (channel === "stable" && !dryRun) {
+    const hold = environmentHold(env);
+    if (hold) throw new PublishReleaseError(`Stable publication blocked: ${hold} is active.`);
+  }
   const rawHighlights = highlights ?? env.GOAT2_RELEASE_HIGHLIGHTS;
   const trimmedHighlights = rawHighlights !== undefined && rawHighlights.trim().length > 0 ? rawHighlights : undefined;
 

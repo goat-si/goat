@@ -317,9 +317,7 @@ fn path_hits_survive_an_unmatched_quote() {
 #[track_caller]
 fn refused_by(kind: InstallKind, word: &str) {
     match kind {
-        InstallKind::Refused(why) | InstallKind::OtherProgram(why) => {
-            assert!(why.contains(word), "{why}")
-        }
+        InstallKind::Refused(why) => assert!(why.contains(word), "{why}"),
         other => panic!("refused naming {word}: {other:?}"),
     }
 }
@@ -389,11 +387,6 @@ fn native_windows_installs_update_through_their_own_exe() {
     assert_eq!(
         classify("grok", &cand("grok", grok, grok, None)),
         InstallKind::native(&["update"])
-    );
-    let agent = r"C:\Users\a\.grok\bin\agent.exe";
-    refused_by(
-        classify("cursor", &cand("cursor", agent, agent, None)),
-        "Grok's CLI",
     );
     let omo = r"C:\Users\a\.local\bin\omo.exe";
     assert_eq!(
@@ -993,76 +986,14 @@ fn windows_bun_vite_plus_native_ocx_and_write_probe() {
     }
 }
 
-/// Windows native Claude bundle under `versions\bundles\...` updates itself, and Windows probe
-/// skips Grok `agent.exe` so Grok-only machines omit Cursor while real Cursor later on PATH is found.
-#[cfg(unix)]
-#[tokio::test]
-async fn windows_claude_bundle_and_grok_cursor_skip() {
+/// Windows native Claude bundle under `versions\bundles\...` updates itself.
+#[test]
+fn windows_claude_bundle_updates_itself() {
     // Claude native Windows bundle under versions\bundles\...
     let claude_cmd = r"C:\Users\u\.local\bin\claude.exe";
     let claude_bundle = r"C:\Users\u\.local\share\claude\versions\bundles\2.1.357@abc\claude.exe";
     assert_eq!(
         classify("claude", &cand("claude", claude_cmd, claude_bundle, None)),
         InstallKind::native(&["update"])
-    );
-
-    // Grok-only Windows machine: C:\...\.grok\bin\agent.exe produces NO cursor row.
-    let dir = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(dir.path()).unwrap();
-    let grok_bin = root.join(".grok/bin");
-    std::fs::create_dir_all(&grok_bin).unwrap();
-    let grok_agent = grok_bin.join("agent.exe");
-    crate::service::runtime_install::tests::exe(
-        &grok_agent,
-        "#!/bin/sh\necho 'grok 2.0.21 [unified]'\n",
-    );
-    let path_grok_only = std::env::join_paths([grok_bin.as_path()]).unwrap();
-    let facts = probe_in(
-        &path_grok_only,
-        Some(OsStr::new(".EXE;.CMD")),
-        None,
-        &[],
-        &[],
-    )
-    .await;
-    let rows = crate::service::runtime_install::installs(&facts);
-    assert!(
-        rows.iter().all(|r| r.row != "cursor"),
-        "Grok-only Windows machine must not emit a cursor row: {rows:#?}"
-    );
-
-    // Real Cursor Agent later on PATH after Grok's agent.exe is discovered, and its sibling
-    // `cursor-agent.cmd` alias in the same install folder is not falsely treated as a shadowed copy.
-    let cursor_dir = root.join("AppData/Local/cursor-agent");
-    std::fs::create_dir_all(&cursor_dir).unwrap();
-    let cursor_cmd = cursor_dir.join("agent.cmd");
-    let cursor_alias_cmd = cursor_dir.join("cursor-agent.cmd");
-    std::fs::write(&cursor_cmd, "@echo off\r\necho 2026.12.04-abc\r\n").unwrap();
-    std::fs::write(&cursor_alias_cmd, "@echo off\r\necho 2026.12.04-abc\r\n").unwrap();
-    let path_with_cursor =
-        std::env::join_paths([grok_bin.as_path(), cursor_dir.as_path()]).unwrap();
-    let facts = probe_in(
-        &path_with_cursor,
-        Some(OsStr::new(".EXE;.CMD")),
-        None,
-        &[],
-        &[],
-    )
-    .await;
-    let rows = crate::service::runtime_install::installs(&facts);
-    let cursor = rows
-        .iter()
-        .find(|r| r.row == "cursor")
-        .expect("real Cursor Agent later on PATH must be found");
-    assert_eq!(cursor.command, cursor_cmd.display().to_string());
-    assert!(
-        cursor.shadowed.is_empty(),
-        "sibling cursor-agent.cmd alias must not shadow agent.cmd: {:?}",
-        cursor.shadowed
-    );
-    let why = cursor.refusal().expect("Windows .cmd cursor refusal");
-    assert!(
-        why.contains("updates itself on Windows") && !why.contains("updating another copy"),
-        "{why}"
     );
 }

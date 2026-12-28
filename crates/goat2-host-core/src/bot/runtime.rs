@@ -140,8 +140,16 @@ pub trait BotRuntime: Send + Sync + 'static {
     fn schedule_created(&self, host: &Host, run: &RunId);
     fn schedule_finished(&self, host: &Host, run: &RunId);
     async fn check_promise(&self, host: &Host, thread: &ThreadId, run: &RunId, answer: &str);
-    fn child_reports_answered_by_thread(&self, host: &Host, thread: &ThreadId);
-    fn child_reports_stopped(&self, host: &Host, run: &RunId);
+    // Results held back from the person (crate::bot::guards::held_results).
+    fn held_results_stopped(&self, host: &Host, thread: &ThreadId);
+    fn held_results_asked(&self, host: &Host, thread: &ThreadId, run: &RunId);
+    fn withdrawn_held_wakes(
+        &self,
+        host: &Host,
+        thread: &ThreadId,
+        queued: &[QueuedInput],
+    ) -> Vec<InputId>;
+    fn held_wake_is_stale(&self, host: &Host, client_request_id: &str) -> bool;
     fn watch_child_report(
         &self,
         host: &Host,
@@ -153,7 +161,7 @@ pub trait BotRuntime: Send + Sync + 'static {
     );
     fn observed(&self, host: &Host, thread: &ThreadId, lines: &[LogLine]);
     fn may_send(&self, host: &Host, run: &RunId, kind: NotifyKind) -> bool;
-    fn sent(&self, host: &Host, run: &RunId, kind: NotifyKind, text: &str);
+    fn sent(&self, host: &Host, thread: &ThreadId, run: &RunId, kind: NotifyKind, text: &str);
 
     // Waits (crate::bot::waits).
     fn claim_wake_fence(

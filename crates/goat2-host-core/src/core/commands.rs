@@ -54,7 +54,7 @@ mod refresh;
 mod remote_vault;
 pub(super) mod reset_bot_memory;
 mod routing;
-pub(crate) mod secret_intake;
+pub mod secret_intake;
 mod secrets;
 mod send;
 pub(in crate::core) mod send_owner;
@@ -66,6 +66,7 @@ use self::computer_use::*;
 pub use self::create::*;
 pub(crate) use self::dedupe::*;
 use self::execute_0_1::*;
+pub use self::execute_2_3::remove_peer_thread_worktree;
 pub(crate) use self::execute_2_3::*;
 use self::execute_4_5::*;
 #[cfg(not(test))]

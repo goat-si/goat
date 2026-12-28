@@ -3,7 +3,8 @@ import { createElement, act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EnvironmentId, ThreadId } from "@goat2/contracts";
-import type { HostClient, HostSnapshot } from "../host/client.ts";
+import type { HostClient } from "../host/client.ts";
+import type { HostSnapshot } from "@goat2/client";
 import { HostProvider } from "../host/HostProvider.tsx";
 import { emptyState } from "../host/store.ts";
 import {

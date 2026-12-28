@@ -2,14 +2,10 @@
 import { useSyncExternalStore } from "react";
 import { ProjectId, type EnvironmentId, type ProjectCloneSnapshot, type ScopedProjectRef } from "@goat2/contracts";
 import type { ProjectCloneSnapshot as HostClone } from "@goat2/contracts-rs";
-import { scopedProjectKey } from "@goat2/client/scoped-refs";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 
 export type CloneSnapshot = ProjectCloneSnapshot & { readonly cloneId: string; readonly errorReason: string | null };
 let clones: ReadonlyArray<CloneSnapshot> = [];
-let silenceVersion = 0;
-const silenced = new Set<string>();
-const holds: ReadonlySet<string> = new Set();
 const listeners = new Set<() => void>();
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 const emit = () => { for (const listener of listeners) listener(); };
@@ -27,10 +23,6 @@ export function useProjectClone(ref: ScopedProjectRef | null): CloneSnapshot | n
   return ref?.environmentId === GOAT2_ENVIRONMENT_ID ? snapshot.find((clone) => clone.projectId === ref.projectId) ?? null : null;
 }
 export function findHostProjectClone(id: string): CloneSnapshot | undefined { return clones.find((clone) => clone.cloneId === id || clone.projectId === id); }
-export function useProjectCloneToastSilenceVersion() { return useSyncExternalStore(subscribe, () => silenceVersion, () => silenceVersion); }
-export function useProjectCloneToastHolds() { return holds; }
-export function isProjectCloneToastSilenced(ref: ScopedProjectRef) { return silenced.has(scopedProjectKey(ref)); }
-export function silenceProjectCloneToasts(ref: ScopedProjectRef) { if (!silenced.has(scopedProjectKey(ref))) { silenced.add(scopedProjectKey(ref)); silenceVersion++; emit(); } }
-export function clearProjectCloneStateForTests() { clones = []; silenced.clear(); silenceVersion++; emit(); }
+export function clearProjectCloneStateForTests() { clones = []; emit(); }
 
 export { formatCloneFailureMessage } from "../projectCloneFormatting";

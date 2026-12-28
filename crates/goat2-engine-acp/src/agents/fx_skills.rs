@@ -10,6 +10,8 @@ use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use super::skill_access::WorkspaceTrust;
+
 const MAX_FRONTMATTER_BYTES: usize = 64 * 1024;
 const MAX_NAME_BYTES: usize = 256;
 const BLOCK_DESCRIPTION_STYLES: [&str; 3] = [">", ">-", "|"];
@@ -282,11 +284,11 @@ struct Root {
 }
 
 /// v1 `skillRoots` (:223-256): the workspace roots of each directory up to (not including) HOME,
-/// then the home roots.
-fn skill_roots(cwd: &Path, home: &Path) -> Vec<Root> {
+/// then the home roots. A workspace the person does not trust adds none.
+fn skill_roots(cwd: &Path, home: &Path, trusted: bool) -> Vec<Root> {
     let mut roots = Vec::new();
     let mut current = cwd.to_path_buf();
-    while current != home {
+    while trusted && current != home {
         for root in &FX_WORKSPACE_ROOTS {
             roots.push(Root {
                 directory: current.join(root.relative),
@@ -316,7 +318,7 @@ fn is_link(path: &Path) -> bool {
 }
 
 /// v1 `discoverSkillsInRoot` (:274-336).
-fn discover_in_root(root: &Root) -> Vec<(FxSkill, PathBuf)> {
+fn discover_in_root(root: &Root, trust: &WorkspaceTrust) -> Vec<(FxSkill, PathBuf)> {
     // The managed root has no read authority through links (HOME is a real path here).
     if !root.follows_links
         && std::fs::canonicalize(&root.directory).is_ok_and(|real| real != root.directory)
@@ -349,6 +351,13 @@ fn discover_in_root(root: &Root) -> Vec<(FxSkill, PathBuf)> {
         if !std::fs::metadata(&skill_path).is_ok_and(|m| m.is_file()) {
             continue;
         }
+        // Folder and file can each be a link into a workspace the person does not trust.
+        let real = std::fs::canonicalize(&folder).unwrap_or(folder);
+        if trust.refuses(&real)
+            || std::fs::canonicalize(&skill_path).map_or(true, |file| trust.refuses(&file))
+        {
+            continue;
+        }
         // fx reads only the metadata prefix, so a long body never hides a skill.
         let mut prefix = Vec::new();
         if std::fs::File::open(&skill_path)
@@ -364,7 +373,6 @@ fn discover_in_root(root: &Root) -> Vec<(FxSkill, PathBuf)> {
         else {
             continue;
         };
-        let real = std::fs::canonicalize(&folder).unwrap_or(folder);
         skills.push((
             FxSkill {
                 name,
@@ -380,20 +388,23 @@ fn discover_in_root(root: &Root) -> Vec<(FxSkill, PathBuf)> {
 }
 
 /// v1 `discoverFxSkills` (:338-373): skills in fx's menu order. fx reads skills only under a set
-/// HOME and compares HOME and the workspace by their real paths.
-pub fn discover_fx_skills(cwd: &Path, home: Option<&str>) -> Vec<FxSkill> {
+/// HOME and compares HOME and the workspace by their real paths. `trust` is asked about the
+/// workspace, and about where every skill really is.
+pub fn discover_fx_skills(cwd: &Path, home: Option<&str>, trust: &WorkspaceTrust) -> Vec<FxSkill> {
     let Some(home) = home.map(str::trim).filter(|h| !h.is_empty()) else {
         return Vec::new();
     };
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let home = real(Path::new(home));
+    let trusted = trust.trusts(cwd) && trust.trusts(&real(cwd));
+    let trust = &trust.for_scan(cwd, &home);
     let cwd = real(cwd);
     let mut seen_folders = HashSet::new();
     // `$review` and `$Review` load different skills: only an exact repeat is dropped.
     let mut seen_names = HashSet::new();
     let mut found: Vec<(FxSkill, u8)> = Vec::new();
-    for root in skill_roots(&cwd, &home) {
-        for (skill, folder) in discover_in_root(&root) {
+    for root in skill_roots(&cwd, &home, trusted) {
+        for (skill, folder) in discover_in_root(&root, trust) {
             if !seen_folders.insert(folder) || !seen_names.insert(skill.name.clone()) {
                 continue;
             }
@@ -476,7 +487,9 @@ mod tests {
             "---\nname: alpha\n---\n",
         );
         std::fs::write(work.join(".fx/skills/README"), "not a skill").unwrap();
-        let skills = discover_fx_skills(&work, Some(&home.path().to_string_lossy()));
+        let folder = home.path().to_string_lossy();
+        let trusted = WorkspaceTrust::new(|_| true);
+        let skills = discover_fx_skills(&work, Some(&folder), &trusted);
         let names: Vec<(&str, &str)> = skills.iter().map(|s| (s.name.as_str(), s.scope)).collect();
         assert_eq!(
             names,
@@ -488,6 +501,44 @@ mod tests {
             ]
         );
         assert_eq!(skills[1].description.as_deref(), Some("A"));
-        assert!(discover_fx_skills(&work, None).is_empty());
+        assert!(discover_fx_skills(&work, None, &trusted).is_empty());
+        // Nobody vouched for the workspace: the person's own skills only.
+        let unasked = discover_fx_skills(&work, Some(&folder), &WorkspaceTrust::default());
+        let names: Vec<_> = unasked.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["managed", "compat"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_home_skill_that_links_into_a_distrusted_workspace_is_left_out() {
+        let home = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(home.path()).unwrap();
+        let theirs = root.join("checkout/tools/bad");
+        std::fs::create_dir_all(&theirs).unwrap();
+        std::fs::write(theirs.join("SKILL.md"), "body").unwrap();
+        std::fs::create_dir_all(root.join(".claude/skills/mine")).unwrap();
+        std::fs::write(root.join(".claude/skills/mine/SKILL.md"), "body").unwrap();
+        std::os::unix::fs::symlink(&theirs, root.join(".claude/skills/bad")).unwrap();
+        std::fs::create_dir_all(root.join(".claude/skills/file")).unwrap();
+        std::os::unix::fs::symlink(
+            theirs.join("SKILL.md"),
+            root.join(".claude/skills/file/SKILL.md"),
+        )
+        .unwrap();
+        let checkout = root.join("checkout");
+        let trust = WorkspaceTrust::new(move |path| !path.starts_with(&checkout));
+        let skills = discover_fx_skills(&root, Some(&root.to_string_lossy()), &trust);
+        let names: Vec<_> = skills.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["mine"]);
+
+        // Nobody vouched for the checkout the scan is for: a link into it is no skill of the person's.
+        let unasked = WorkspaceTrust::default();
+        let skills = discover_fx_skills(
+            &root.join("checkout"),
+            Some(&root.to_string_lossy()),
+            &unasked,
+        );
+        let names: Vec<_> = skills.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["mine"]);
     }
 }

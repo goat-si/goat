@@ -1,5 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
+import si.goat.mobile.features.threads.composer.MentionPicksStore
+import androidx.compose.runtime.LaunchedEffect
 import si.goat.mobile.features.threads.ComposerAttachHostCalls
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.threads.ComposerFileAttachmentCapability
@@ -149,6 +151,9 @@ internal fun ThreadComposerSection(
             !feedSlice.hasOpenRequest && feedSlice.heldTurnId == null && feedSlice.canOperateThread && composer.hasMessages,
     )
 
+    val picksContext = LocalContext.current
+    remember(picksContext) { MentionPicksStore.attach(picksContext) }
+    LaunchedEffect(viewModel, wave11f) { wave11f.browserTabs.collect(viewModel::updateBrowserTabs) }
     val secrets = rememberThreadComposerSecrets(ref.environmentId, ref.threadId)
     val popover = state.popoverState
     if (popover != null && popover.isVisible) {

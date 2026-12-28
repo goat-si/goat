@@ -108,6 +108,7 @@ impl SubagentTracker {
             subagent.last_ms = subagent.last_ms.max(now);
             subagent.activity += 1;
             subagent.report = None;
+            subagent.stop_requested = false;
             subagent.idle_floor = Some(flavor.subagent_child_record_len(child).unwrap_or(u64::MAX));
             if subagent.status == TurnItemStatus::Completed
                 && !subagent.quiet
@@ -154,6 +155,17 @@ impl SubagentTracker {
     pub(crate) fn batch_blocks_turn(&self, turn_id: &str) -> bool {
         self.subagents.iter().any(|s| {
             s.owner_turn_id == turn_id && s.batch.is_some() && blocks_settlement(s.status.clone())
+        })
+    }
+
+    /// A subagent started on its own still works in a session the watch can read.
+    pub(crate) fn bound_child_blocks_turn(&self, turn_id: &str) -> bool {
+        self.subagents.iter().any(|s| {
+            s.owner_turn_id == turn_id
+                && s.batch.is_none()
+                && s.child_session_id.is_some()
+                && !s.quiet
+                && blocks_settlement(s.status.clone())
         })
     }
 
@@ -272,7 +284,7 @@ impl SubagentTracker {
                 .as_deref()
                 .and_then(|m| clean_live_name(m, 200, scrub))
                 .or(model),
-            status: if stopped {
+            status: if stopped || subagent.stop_requested {
                 TurnItemStatus::Cancelled
             } else {
                 TurnItemStatus::Completed

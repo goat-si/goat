@@ -79,14 +79,19 @@ async fn open_with(
 }
 
 fn create(host: &Host, id: &ThreadId) {
+    create_kind(host, id, ThreadKind::User);
+}
+
+fn create_kind(host: &Host, id: &ThreadId, kind: ThreadKind) {
+    let bot_id = (kind == ThreadKind::Bot).then(|| "goat".into());
     host.create(
         id,
         ThreadCreated {
             capability_ceiling: None,
-            kind: ThreadKind::User,
+            kind,
             title: "t".into(),
             project_id: None,
-            bot_id: None,
+            bot_id,
             parent: None,
             launched_by: None,
             side_chat_of: None,
@@ -205,21 +210,21 @@ fn generated_models(fake: &FakeEngine) -> Vec<String> {
 
 /// With the background model left on Auto, the fallback call runs on the shared lightweight chain
 /// (goat2-host-kit lightweight_model): with no Codex or Claude provider, Antigravity's
-/// gemini-4-hydrogen, ahead of Cursor, which v1's order alone would pick. A pinned
+/// gemini-4-hydrogen, ahead of Grok, which v1's order alone would pick. A pinned
 /// textGenerationModelSelection runs as pinned.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_fallback_call_runs_on_the_auto_lightweight_model_or_the_pinned_one() {
     let (host, fakes, _dir) = open_with(&[
-        ("cursor", &["auto", "composer-2"]),
+        ("grok", &["grok-build"]),
         ("antigravity", &["gemini-4-neon", "gemini-4-hydrogen"]),
     ])
     .await;
-    let (cursor, antigravity) = (&fakes["cursor"], &fakes["antigravity"]);
+    let (grok, antigravity) = (&fakes["grok"], &fakes["antigravity"]);
     antigravity.set_text_answer(
         Some(Ok(json!({"suggestion": "Run the full test suite"}))),
         Duration::ZERO,
     );
-    cursor.set_text_answer(
+    grok.set_text_answer(
         Some(Ok(json!({"suggestion": "Open a pull request"}))),
         Duration::ZERO,
     );
@@ -231,13 +236,13 @@ async fn the_fallback_call_runs_on_the_auto_lightweight_model_or_the_pinned_one(
         Some("Run the full test suite")
     );
     assert_eq!(generated_models(antigravity), ["gemini-4-hydrogen"]);
-    assert_eq!(generated_models(cursor), Vec::<String>::new());
+    assert_eq!(generated_models(grok), Vec::<String>::new());
 
     WsHost::command(
         &host,
         serde_json::from_value(json!({
             "type": "update_settings", "reqId": "r1", "clientRequestId": "c1",
-            "textGenerationModelSelection": {"instanceId": "cursor", "model": "composer-2"}
+            "textGenerationModelSelection": {"instanceId": "grok", "model": "grok-build"}
         }))
         .unwrap(),
     )
@@ -248,7 +253,7 @@ async fn the_fallback_call_runs_on_the_auto_lightweight_model_or_the_pinned_one(
         shown(&host, &thread).await.as_deref(),
         Some("Open a pull request")
     );
-    assert_eq!(generated_models(cursor), ["composer-2"]);
+    assert_eq!(generated_models(grok), ["grok-build"]);
     assert_eq!(generated_models(antigravity), ["gemini-4-hydrogen"]);
     host.shutdown().await;
 }
@@ -286,6 +291,37 @@ async fn a_completed_person_run_gets_a_fallback_suggestion_that_clears_with_the_
     );
     // A late offer for the run that is no longer the last stays out.
     assert!(!host.offer_prompt_suggestion(&thread, &first, "Commit the fix", true));
+    host.shutdown().await;
+}
+
+/// #7088: a bot's chat gets the same suggestion as a thread, for the person's messages only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_chat_gets_a_suggestion_after_a_reply_to_the_person_only() {
+    let (host, fake, _dir) = open().await;
+    fake.set_text_answer(
+        Some(Ok(json!({"suggestion": "Run the full test suite"}))),
+        Duration::ZERO,
+    );
+    let chat = ThreadId::new("thr-bot");
+    create_kind(&host, &chat, ThreadKind::Bot);
+    let mark = host.tracked_tasks();
+    run(&host, &chat, 1, "system", "completed");
+    settled(&host, mark).await;
+    assert_eq!(
+        generate_calls(&fake),
+        0,
+        "a routine's run is not the person's"
+    );
+    let replied = run(&host, &chat, 2, "user", "completed");
+    assert_eq!(
+        shown(&host, &chat).await.as_deref(),
+        Some("Run the full test suite")
+    );
+    let suggestion = host.prompt_suggestion(&chat).unwrap();
+    assert_eq!(suggestion.source_run_id, replied);
+    host.append(&chat, vec![input("in-9", "user", "next")])
+        .unwrap();
+    assert_eq!(host.prompt_suggestion(&chat), None);
     host.shutdown().await;
 }
 

@@ -3,9 +3,15 @@
 
 use std::sync::Arc;
 
+use futures_util::future::BoxFuture;
 use goat2_host_core::core::{Host, PeerToolSurface};
+use goat2_host_peer::access::PeerAccess;
+use goat2_host_peer::peer::Peer;
+use goat2_host_peer::rpc::{PeerRpcRequest, PeerRpcResponse};
 use goat2_host_ports::api::McpHost;
 use ref_cast::RefCast;
+
+use crate::mcp::remote_dispatch::handle_peer_rpc_with_access;
 
 /// A [Host] with its MCP effects. Cheap to clone; it derefs to the [Host] it wraps, and
 /// [McpSurface::of] views a `&Host` as one without a clone.
@@ -36,6 +42,16 @@ impl PeerToolSurface for McpDispatch {
         crate::chrome_authorizer::install(host);
         crate::mcp_thread_prompts::install(host);
         Arc::new(McpSurface(host.clone()))
+    }
+
+    fn peer_rpc<'a>(
+        &self,
+        host: &'a Host,
+        peer: &'a Peer,
+        request: PeerRpcRequest,
+        access: Option<&'a Arc<PeerAccess>>,
+    ) -> BoxFuture<'a, PeerRpcResponse> {
+        Box::pin(handle_peer_rpc_with_access(host, peer, request, access))
     }
 }
 

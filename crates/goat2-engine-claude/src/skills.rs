@@ -24,6 +24,8 @@ pub struct Skill {
     pub enabled: bool,
     pub user_invocation_only: bool,
     pub user_invocable: bool,
+    /// The plugin that ships the skill.
+    pub plugin_name: Option<String>,
 }
 /// Values are the environment of the selected Claude instance, not the host process.
 pub struct DiscoveryOptions {
@@ -38,6 +40,8 @@ pub struct DiscoveryOptions {
     pub managed_settings: Vec<PathBuf>,
     /// Whether config_dir was explicitly selected (controls the account file location).
     pub private_config: bool,
+    /// The host's workspace policy (see [crate::LaunchOptions::workspace_trust]).
+    pub workspace_trust: Option<crate::WorkspaceTrust>,
 }
 impl DiscoveryOptions {
     pub fn new(home: PathBuf, config_dir: PathBuf) -> Self {
@@ -57,7 +61,15 @@ impl DiscoveryOptions {
             managed_dir,
             managed_settings: Vec::new(),
             private_config: true,
+            workspace_trust: None,
         }
+    }
+
+    /// The host's policy rejects project content at `path`. Without a policy nothing is rejected here.
+    fn distrusts(&self, path: &Path) -> bool {
+        self.workspace_trust
+            .as_ref()
+            .is_some_and(|trust| !trust.is_trusted(path))
     }
 
     /// Resolve Windows managed locations from the selected launch environment, case-insensitively.
@@ -79,9 +91,14 @@ impl DiscoveryOptions {
         self.managed_dir = program_files.map(|p| p.join("ClaudeCode"));
     }
 }
+#[path = "skills_ancestors.rs"]
+mod ancestors;
 #[path = "skills_budget.rs"]
 mod budget;
+#[path = "skills_frontmatter.rs"]
+mod frontmatter;
 use budget::Budget;
+use frontmatter::frontmatter;
 const SETTINGS: usize = 1024 * 1024;
 const REGISTRY: usize = 2 * 1024 * 1024;
 const MANIFEST: usize = 64 * 1024;
@@ -171,11 +188,12 @@ fn plugin_repo_root(cwd: &Path) -> Option<PathBuf> {
 fn read_settings(o: &DiscoveryOptions) -> Settings {
     let mut result = Settings::default();
     let mut paths = vec![(o.config_dir.join("settings.json"), false, false)];
-    if let Some(cwd) = &o.cwd {
+    if let Some(cwd) = o.cwd.as_ref().filter(|cwd| !o.distrusts(cwd)) {
         paths.push((cwd.join(".claude/settings.json"), false, true));
         paths.push((cwd.join(".claude/settings.local.json"), false, false));
         if let Some(root) = repo_root(cwd)
             && root != *cwd
+            && !o.distrusts(&root)
         {
             paths.push((root.join(".claude/settings.local.json"), false, false));
         }
@@ -237,96 +255,6 @@ fn read_settings(o: &DiscoveryOptions) -> Settings {
         // v1 reads settings env only from user and managed settings, not project files.
     }
     result
-}
-#[derive(Default)]
-struct Frontmatter {
-    name: Option<String>,
-    description: Option<String>,
-    user_only: bool,
-    non_invocable: bool,
-}
-fn boolean(v: Option<&serde_yaml::Value>) -> Option<bool> {
-    let v = v?;
-    if let Some(b) = v.as_bool() {
-        return Some(b);
-    }
-    if let Some(n) = v.as_i64() {
-        return match n {
-            0 => Some(false),
-            1 => Some(true),
-            _ => None,
-        };
-    }
-    match v.as_str()?.trim().to_ascii_lowercase().as_str() {
-        "true" | "yes" | "on" | "y" => Some(true),
-        "false" | "no" | "off" | "n" => Some(false),
-        _ => None,
-    }
-}
-fn frontmatter(text: &str) -> Result<Frontmatter, ()> {
-    let normalized = text.replace("\r\n", "\n");
-    let Some(rest) = normalized.strip_prefix("---\n") else {
-        return Ok(Frontmatter::default());
-    };
-    let Some(end) = rest
-        .find("\n---\n")
-        .or_else(|| rest.strip_suffix("\n---").map(str::len))
-    else {
-        return Ok(Frontmatter::default());
-    };
-    let yaml = &rest[..end];
-    let parsed: serde_yaml::Value = serde_yaml::from_str(yaml)
-        .or_else(|_| {
-            // Claude accepts plain values containing ': '; quote only the affected scalars.
-            let repaired = yaml
-                .lines()
-                .map(|line| {
-                    let Some((k, v)) = line.split_once(':') else {
-                        return line.to_owned();
-                    };
-                    if k.is_empty()
-                        || !k
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-                    {
-                        return line.to_owned();
-                    }
-                    let value = v.trim_start();
-                    if value.contains(": ")
-                        && !value.starts_with([
-                            '\'', '"', '[', '{', '|', '>', '&', '*', '!', '#', '%', '@', '`', '-',
-                            '?', ':',
-                        ])
-                    {
-                        let (scalar, comment) =
-                            value.split_once(" #").map_or((value, ""), |(a, b)| {
-                                (a, &value[a.len()..a.len() + 2 + b.len()])
-                            });
-                        format!("{k}: {}{comment}", serde_json::Value::from(scalar))
-                    } else {
-                        line.to_owned()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            serde_yaml::from_str(&repaired)
-        })
-        .map_err(|_| ())?;
-    let map = parsed.as_mapping().ok_or(())?;
-    let get = |s: &str| map.get(serde_yaml::Value::String(s.to_owned()));
-    let string = |s: &str| {
-        get(s)
-            .and_then(serde_yaml::Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-    };
-    Ok(Frontmatter {
-        name: string("name"),
-        description: string("description"),
-        user_only: boolean(get("disable-model-invocation")) == Some(true),
-        non_invocable: boolean(get("user-invocable")) == Some(false),
-    })
 }
 #[derive(Clone)]
 struct Root {
@@ -833,26 +761,35 @@ pub fn discover(o: &DiscoveryOptions) -> Vec<Skill> {
         scope: Scope::User,
         prefix: None,
     });
-    if let Some(cwd) = &o.cwd {
-        roots.push(Root {
-            path: cwd.join(".claude/skills"),
+    let project_trusted = o.cwd.as_ref().is_none_or(|cwd| !o.distrusts(cwd));
+    if let Some(cwd) = o.cwd.as_ref().filter(|_| project_trusted) {
+        let folders = std::iter::once(cwd.clone()).chain(ancestors::folders(o, cwd));
+        roots.extend(folders.map(|folder| Root {
+            path: folder.join(".claude/skills"),
             scope: Scope::Project,
             prefix: None,
-        });
+        }));
     }
     for dir in launch_directories(&o.launch_args, "--add-dir", true) {
         if dir.is_empty() || (o.cwd.is_none() && !Path::new(&dir).is_absolute()) {
             continue;
         }
-        roots.push(Root {
-            path: resolve(o.cwd.as_deref().unwrap_or(&o.home), Path::new(&dir))
-                .join(".claude/skills"),
-            scope: Scope::Project,
-            prefix: None,
-        });
+        let folder = resolve(o.cwd.as_deref().unwrap_or(&o.home), Path::new(&dir));
+        if !o.distrusts(&folder) {
+            roots.push(Root {
+                path: folder.join(".claude/skills"),
+                scope: Scope::Project,
+                prefix: None,
+            });
+        }
     }
     let mut plugin_budget = Budget::new(2048, 8 * 1024 * 1024);
-    roots.extend(plugin_discovery(o, &settings, &mut plugin_budget));
+    let plugins = plugin_discovery(o, &settings, &mut plugin_budget);
+    roots.extend(
+        plugins.into_iter().filter(|root| {
+            (project_trusted || root.scope == Scope::User) && !o.distrusts(&root.path)
+        }),
+    );
     let mut budget = Budget::new(4096, 16 * 1024 * 1024);
     let mut result = BTreeMap::new();
     for root in roots {
@@ -942,6 +879,7 @@ pub fn discover(o: &DiscoveryOptions) -> Vec<Skill> {
                     enabled: setting != Some("off"),
                     user_invocation_only: fm.user_only || setting == Some("user-invocable-only"),
                     user_invocable: !fm.non_invocable,
+                    plugin_name: root.prefix.clone(),
                 },
             );
         }

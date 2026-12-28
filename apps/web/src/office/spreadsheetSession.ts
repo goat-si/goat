@@ -1,5 +1,6 @@
 import "~/i18n/groups/office";
 import type { CellAddr, Selection } from "@betteroffice/xlsx/headless";
+import type { OfficePackBlobs } from "../office-pack/officePackFiles";
 import { webT } from "~/timeline/webI18n";
 import type { WorkbookView } from "./officePreviewProtocol";
 import { PreviewError } from "./previewFailure";
@@ -39,6 +40,7 @@ interface RestartRequest {
 
 export function createSpreadsheetSession(deps: {
   readonly bytes: ArrayBuffer;
+  readonly pack: OfficePackBlobs;
   readonly view: WorkbookView;
   readonly onDetails: (text: string) => void;
   readonly onError: (cause: unknown) => void;
@@ -92,7 +94,7 @@ export function createSpreadsheetSession(deps: {
     void activeEngine
       .call(
         "open",
-        { bytes: buffer, view: deps.view },
+        { bytes: buffer, view: deps.view, pack: deps.pack },
         { transfer: [buffer], signal: activeController.signal },
       )
       .then(async (value) => {

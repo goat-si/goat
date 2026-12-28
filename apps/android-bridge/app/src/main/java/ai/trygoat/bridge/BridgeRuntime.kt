@@ -7,9 +7,11 @@ import android.os.PowerManager
 import android.os.SystemClock
 import androidx.core.app.NotificationManagerCompat
 import ai.trygoat.bridge.access.AgentPresenceOverlay
+import ai.trygoat.bridge.access.BoundedPass
 import ai.trygoat.bridge.access.SensitivePackageGuard
 import ai.trygoat.bridge.control.BridgeControlState
 import ai.trygoat.bridge.control.ControlSnapshot
+import ai.trygoat.bridge.control.IdleHomeReturn
 import ai.trygoat.bridge.control.Origin
 import ai.trygoat.bridge.control.PausedBy
 import ai.trygoat.bridge.control.PreferencesControlStore
@@ -29,6 +31,7 @@ import ai.trygoat.bridge.notify.NotificationPort
 import ai.trygoat.bridge.notify.NotificationReader
 import ai.trygoat.bridge.notify.OperationIdempotencyStore
 import ai.trygoat.bridge.notify.ProtectedTextMatcher
+import ai.trygoat.bridge.notify.SpentActions
 import ai.trygoat.bridge.pairing.KeystoreSecretBox
 import ai.trygoat.bridge.pairing.PairingLink
 import ai.trygoat.bridge.pairing.PairingStore
@@ -94,17 +97,21 @@ class BridgeRuntime(
     @Volatile
     private var session: BridgeSession? = null
 
+    /** One for all, so that the limit on threads that wait for another app counts for the whole app. */
+    private val passes = BoundedPass()
     private val dispatcher: BridgeRpcDispatcher = BridgeRpcDispatcher(
         control = control,
         guard = guard,
         matcher = matcher,
         hashes = hashes,
         idempotency = OperationIdempotencyStore(context.getSharedPreferences("operations", Context.MODE_PRIVATE)),
+        spent = SpentActions(context.getSharedPreferences("actions", Context.MODE_PRIVATE), hashes),
         device = { device },
         presence = { overlay },
         notifications = { notifications },
         health = ::health,
         files = FileOperations(inbox, incoming),
+        passes = passes,
         onActivity = { scope.launch(Dispatchers.Main) { overlay?.showActivity() } },
     )
     private val monitor = PenNetworkMonitor(context.getSystemService(ConnectivityManager::class.java))
@@ -127,7 +134,16 @@ class BridgeRuntime(
     init {
         control.addListener(::onControlChanged)
         scope.launch(Dispatchers.Main) { link.state.collect { overlay?.setConnected(it == LinkState.CONNECTED) } }
-        scope.launch { link.state.collect { if (it != LinkState.CONNECTED) incoming.drop() } }
+        scope.launch {
+            link.state.collect {
+                if (it != LinkState.CONNECTED) {
+                    incoming.drop()
+                    // Without a connection there is no bar, and without the bar nobody can tell whether the person uses the phone.
+                    control.use.forget()
+                }
+            }
+        }
+        IdleHomeReturn(control.use, { device }, { overlay }, scope, passes).start()
         scope.launch {
             monitor.state.map { it.isOnline to it.current?.transport }.distinctUntilChanged().drop(1).collect { (online, transport) ->
                 emit("network_changed", JSONObject().put("online", online).putOpt("transport", transport))
@@ -163,6 +179,13 @@ class BridgeRuntime(
         get() = settings.getBoolean("screenCovered", false)
         set(value) {
             settings.edit().putBoolean("screenCovered", value).commit()
+        }
+
+    /** The cover of a return to the home screen that did not end. Kept, so a restart of the service does not lift it. */
+    var isCoverHeld: Boolean
+        get() = settings.getBoolean("coverHeld", false)
+        set(value) {
+            settings.edit().putBoolean("coverHeld", value).commit()
         }
 
     var pausesWithVolumeKey: Boolean
@@ -231,6 +254,7 @@ class BridgeRuntime(
         deviceLeft = reason
         device = null
         overlay = null
+        control.use.forget()
         emitServiceState()
     }
 
@@ -294,7 +318,10 @@ class BridgeRuntime(
         DeviceBridgeForegroundService.stop(context)
     }
 
-    private fun statePayload(state: ControlSnapshot) = JSONObject().put("paused", state.paused).put("revoked", state.revoked)
+    private fun statePayload(state: ControlSnapshot) = JSONObject()
+        .put("paused", state.paused)
+        .put("revoked", state.revoked)
+        .put("pauseEpoch", state.pauseEpoch)
 
     private fun health() = HealthInfo(
         deviceId = pairing.deviceId,

@@ -1,4 +1,5 @@
 import "~/i18n/groups/office";
+import type { OfficePackBlobs } from "../office-pack/officePackFiles";
 import { webT } from "~/timeline/webI18n";
 import {
   createOfficePagesController,
@@ -6,8 +7,8 @@ import {
   type PaintPage,
 } from "./officePagesController";
 import { PreviewError } from "./previewFailure";
-import { rasterize } from "./vector-pictures";
-import type { WordMethods, WordPageSize, WordSpan } from "./word-protocol";
+import { rasterize, type VectorBitmap } from "./vector-pictures";
+import type { WordMethods, WordOpened, WordPageSize, WordSpan } from "./word-protocol";
 import { createWorkerClient } from "./worker-rpc";
 
 export interface WordSessionSnapshot {
@@ -28,6 +29,9 @@ export interface WordSession {
   cancelBookmarkOnMove(): void;
 }
 
+/** A page asks again when its pictures had to make room for another page. After this many turns it stays as it is. */
+const PICTURE_ROUNDS = 3;
+
 const noopPaint: PaintPage = async () => undefined;
 
 function pageCountDetails(count: number, loading: boolean): string {
@@ -39,6 +43,13 @@ function pageCountDetails(count: number, loading: boolean): string {
 
 export function createWordSession(deps: {
   readonly bytes: ArrayBuffer;
+  readonly pack: OfficePackBlobs;
+  readonly password?: string | undefined;
+  /** The engine to draw with. Word when absent. */
+  readonly createWorker?: (() => Worker) | undefined;
+  readonly onOpened?: ((result: WordOpened) => void) | undefined;
+  /** A page left out pictures. */
+  readonly onLimited?: (() => void) | undefined;
   readonly onDetails: (text: string) => void;
   readonly onError: (cause: unknown) => void;
 }): WordSession {
@@ -90,7 +101,7 @@ export function createWordSession(deps: {
     bookmarks.laidOut = false;
     bookmarks.pending = undefined;
 
-    const worker = new Worker(new URL("./document.worker.ts", import.meta.url), { type: "module" });
+    const worker = deps.createWorker?.() ?? new Worker(new URL("./document.worker.ts", import.meta.url), { type: "module" });
     const activeEngine = createWorkerClient<WordMethods>(worker);
     engine = activeEngine;
 
@@ -101,7 +112,7 @@ export function createWordSession(deps: {
     worker.addEventListener("messageerror", fail);
 
     const paint: PaintPage = async (index, canvas, scale, signal) => {
-      const paintAttempt = async (again: boolean): Promise<void> => {
+      const paintAttempt = async (round: number): Promise<void> => {
         const painted = await activeEngine.call(
           "paint",
           { index, scale, ratio: window.devicePixelRatio || 1 },
@@ -119,8 +130,13 @@ export function createWordSession(deps: {
         canvas.width = painted.bitmap.width;
         canvas.height = painted.bitmap.height;
         context.transferFromImageBitmap(painted.bitmap);
-        if (again || !painted.vectors.length) return;
-        const bitmaps = await Promise.all(painted.vectors.map(rasterize));
+        if (painted.limited || (round === PICTURE_ROUNDS && painted.vectors.length > 0)) deps.onLimited?.();
+        if (round === PICTURE_ROUNDS || !painted.vectors.length) return;
+        // One at a time: they are decoded in the window, and a page can bring many.
+        const bitmaps: VectorBitmap[] = [];
+        for (const vector of painted.vectors) {
+          if (!signal.aborted) bitmaps.push(await rasterize(vector));
+        }
         if (signal.aborted) {
           bitmaps.forEach((value) => value.bitmap?.close());
           return;
@@ -129,16 +145,17 @@ export function createWordSession(deps: {
           transfer: bitmaps.flatMap((value) => (value.bitmap ? [value.bitmap] : [])),
           signal,
         });
-        if (!signal.aborted) await paintAttempt(true);
+        if (!signal.aborted) await paintAttempt(round + 1);
       };
-      await paintAttempt(false);
+      await paintAttempt(1);
     };
 
     const buffer = deps.bytes.slice(0);
     void activeEngine
-      .call("open", { bytes: buffer }, { transfer: [buffer], signal: activeController.signal })
+      .call("open", { bytes: buffer, pack: deps.pack, password: deps.password }, { transfer: [buffer], signal: activeController.signal })
       .then(async (first) => {
         if (activeController.signal.aborted) return;
+        deps.onOpened?.(first);
         pagesController.update({ pages: first.pages, paint, onError: deps.onError });
         publish({ pages: first.pages });
         deps.onDetails(pageCountDetails(first.pages.length, first.loading));

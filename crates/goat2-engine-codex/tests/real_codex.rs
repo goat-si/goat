@@ -352,6 +352,80 @@ async fn real_codex_instance_probe_in_an_empty_overlay() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// goat-si/goat2-releases#2 with the real Codex on Windows, in temporary homes (the person's ~/.codex
+/// is not touched and nothing signs in): two accounts are checked at the same time, again and again,
+/// the second one can start its sign-in, and only the shared home holds databases.
+#[cfg(windows)]
+#[tokio::test]
+#[ignore = "runs the real installed codex"]
+async fn real_codex_runs_a_second_account_on_windows() {
+    use goat2_contracts::{ProviderAuthPhase, ServerProviderAuthStatus};
+    let root = tempfile::tempdir().unwrap();
+    let (shared, second) = (root.path().join("shared"), root.path().join("second"));
+    let account = |id: &str, home: Option<&std::path::Path>| goat2_engine_api::ProviderTarget {
+        instance_id: ProviderInstanceId::new(id),
+        launch: None,
+        home: home.map(std::path::Path::to_path_buf),
+        shared_home: Some(shared.clone()),
+        server_url: None,
+        server_password: None,
+    };
+    let (first, other) = (account("codex", None), account("codex_2", Some(&second)));
+    let factory = CodexEngineFactory::new(CodexEngineOptions::default());
+    std::fs::create_dir_all(&shared).unwrap();
+    for round in 0..3 {
+        // The second account goes first once: it must not make databases of its own.
+        if round == 0 {
+            factory.probe_instance(&other).await.expect("second alone");
+        }
+        let (a, b) = tokio::join!(
+            factory.probe_instance(&first),
+            factory.probe_instance(&other)
+        );
+        for checked in [a.expect("first"), b.expect("second")] {
+            eprintln!(
+                "round {round}: version {:?}, auth {:?}",
+                checked.version, checked.auth.status
+            );
+            assert_eq!(
+                checked.auth.status,
+                ServerProviderAuthStatus::Unauthenticated,
+                "{:?}",
+                checked.message
+            );
+        }
+        let databases = |home: &std::path::Path| {
+            let entries = std::fs::read_dir(home).unwrap();
+            let names = entries.map(|e| e.unwrap().file_name().into_string().unwrap());
+            names
+                .filter(|name| name.contains(".sqlite") && !name.ends_with(".lock"))
+                .count()
+        };
+        assert!(databases(&shared) > 0);
+        assert_eq!(databases(&second), 0);
+    }
+
+    let (tx, mut updates) = tokio::sync::mpsc::unbounded_channel();
+    let started = factory
+        .auth_start(&other, Some("chatgpt".into()), tx)
+        .await
+        .expect("sign-in starts");
+    let waiting = tokio::time::timeout(Duration::from_secs(30), updates.recv())
+        .await
+        .expect("waiting in time")
+        .expect("a waiting state");
+    assert_eq!(
+        waiting.phase,
+        ProviderAuthPhase::Waiting,
+        "{:?}",
+        waiting.message
+    );
+    let flow = started.flow_id.clone().unwrap();
+    let cancelled = factory.auth_cancel(&other, &flow).await.expect("cancel");
+    assert_eq!(cancelled.phase, ProviderAuthPhase::Cancelled);
+    assert!(!shared.join("auth.json").exists() && !second.join("auth.json").exists());
+}
+
 /// Codex's own login, started and cancelled for real in a temporary overlay home (the person's
 /// ~/.codex is not touched and nothing signs in): the browser and device-code answers are what
 /// the driver reads, and cancel ends the flow.

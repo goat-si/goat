@@ -265,6 +265,7 @@ fn add_agent(agent_id: &str) -> ClientFrame {
         display_name: None,
         config: Default::default(),
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     }
 }
@@ -313,6 +314,7 @@ fn add_agent_with_env(agent_id: &str, environment: &[(&str, &str)]) -> ClientFra
                 sensitive: Some(true),
             })
             .collect(),
+        create_only: false,
         machine: None,
     }
 }
@@ -2080,6 +2082,7 @@ async fn an_instance_keeps_its_driver_and_agent() {
         display_name: None,
         config: Default::default(),
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     };
     command(&s.host, codex(Some("stray"), true)).await;

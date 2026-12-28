@@ -3,4 +3,4 @@
 /**
  * Predicate operators supported by webhook payload filters.
  */
-export type ScheduledTaskWebhookFilterOp = "equals" | "notEquals" | "startsWith" | "in" | "exists";
+export type ScheduledTaskWebhookFilterOp = "equals" | "notEquals" | "startsWith" | "in" | "exists" | "contains" | "notContains" | "containsIgnoreCase" | "regex";

@@ -26,6 +26,9 @@ const PREVIEW_FAILURE_KEYS = {
   "office-timeout": "office.error.timeout",
   "office-engine-stopped": "office.error.engineStopped",
   "office-engine-unreadable": "office.error.engineUnreadable",
+  "hangul-damaged": "office.notice.damaged",
+  "hangul-invalid": "office.error.hangulInvalid",
+  "hangul-protected": "office.error.hangulProtected",
   "word-xml-nesting": "office.error.wordXmlNesting",
   "word-section-markup": "office.error.wordSectionMarkup",
   "word-limited-section-markup": "office.error.wordLimitedSectionMarkup",
@@ -59,6 +62,7 @@ const PREVIEW_FAILURE_KEYS = {
   "office-image-too-large": "office.error.imageTooLarge",
   "office-viewer-load-failed": "office.error.viewerLoadFailed",
   "office-viewer-unreadable": "office.error.viewerUnreadable",
+  "office-pack-damaged": "office.pack.error.damaged",
 } as const satisfies Record<PreviewFailureCode, Parameters<typeof webT>[0]>;
 
 export function previewFailureText(failure: PreviewFailure): string {

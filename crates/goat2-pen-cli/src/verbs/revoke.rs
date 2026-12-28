@@ -47,7 +47,16 @@ impl CallError {
 /// `daemon.Call` / `CallWithin`: one request on a checked connection (only a Rust daemon passes the check) and its
 /// answer, an `error` answer being the error.
 pub(super) fn call(home: &Home, req: &Value, within: Option<Duration>) -> Result<Value, CallError> {
-    let mut c = match dial_checked(home) {
+    call_on(dial_checked(home), req, within)
+}
+
+/// [call] on a connection the caller opened.
+pub(super) fn call_on(
+    dialed: Result<Dialed, String>,
+    req: &Value,
+    within: Option<Duration>,
+) -> Result<Value, CallError> {
+    let mut c = match dialed {
         Ok(Dialed::Rust(c)) => c,
         Ok(Dialed::NotRunning) => return Err(CallError::NotRunning),
         Err(e) => return Err(CallError::Failed(e)),
@@ -170,6 +179,14 @@ pub(super) fn resolve<'a>(members: &'a [Mem], arg: &str, alias: &str) -> Result<
         0 => Err(format!("no node named {}", quote(arg))),
         _ => Err(ambiguous(arg, &by)),
     }
+}
+
+/// The node id of the member `arg` names, among the current and the revoked ones (`ls --until-revoked`).
+pub(super) fn node_id_of(home: &Home, arg: &str) -> Result<String, String> {
+    let ls = call(home, &json!({"op": "ls"}), None).map_err(|e| e.text())?;
+    let mut all = mems(&ls["members"]);
+    all.extend(mems(&ls["revoked"]));
+    resolve(&all, arg, &alias(home)).map(|m| m.node_id.clone())
 }
 
 /// `normalFingerprint`.

@@ -8,6 +8,7 @@ use hyper::body::Incoming;
 use hyper::{Request, Response};
 
 use super::edge::{DEFAULT_STORE_DEADLINE, WebhookIngress};
+use super::offline::{self, OfflineConfig};
 use crate::service::{Body, Peer, RelayService};
 use crate::transport::TransportConfig;
 
@@ -28,6 +29,8 @@ pub struct WebhookListenerConfig {
     pub state_file: PathBuf,
     /// Certificate and key files; without them the listener is plain, for a TLS proxy on the same machine.
     pub tls: Option<(PathBuf, PathBuf)>,
+    /// What is kept while a Hub is offline: nothing unless configured.
+    pub offline: OfflineConfig,
 }
 
 impl WebhookListenerConfig {
@@ -38,6 +41,7 @@ impl WebhookListenerConfig {
             store_deadline_ms: DEFAULT_STORE_DEADLINE.as_millis() as u64,
             state_file,
             tls: None,
+            offline: OfflineConfig::default(),
         }
     }
 
@@ -56,7 +60,16 @@ impl WebhookListenerConfig {
     }
 }
 
-pub(crate) struct WebhookService(pub(crate) Arc<WebhookIngress>);
+pub(crate) struct WebhookService(Arc<WebhookIngress>);
+
+impl WebhookService {
+    /// The service, and beside it the task that delivers and expires what is kept. Needs a runtime.
+    pub(crate) fn start(ingress: WebhookIngress) -> Self {
+        let ingress = Arc::new(ingress);
+        tokio::spawn(offline::run(Arc::downgrade(&ingress)));
+        WebhookService(ingress)
+    }
+}
 
 impl RelayService for WebhookService {
     fn serve(&self, req: Request<Incoming>, peer: Peer) -> BoxFuture<'static, Response<Body>> {

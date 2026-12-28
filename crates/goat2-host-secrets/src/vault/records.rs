@@ -237,8 +237,12 @@ impl VaultCore {
         &self.dir
     }
 
-    pub(crate) fn kind(&self) -> VaultBackendKind {
+    pub fn kind(&self) -> VaultBackendKind {
         self.keys.kind()
+    }
+
+    pub(crate) fn last_keychain_failure(&self) -> Option<crate::keyring::KeychainProbeFailure> {
+        self.keys.last_failure()
     }
 
     fn is_ephemeral(&self) -> bool {

@@ -350,6 +350,13 @@ pub enum FlavorEvent {
         message: String,
         reset_at: Option<String>,
     },
+    /// The agent retries its provider after `failure` and the turn goes on. An agent that does not number its
+    /// attempts leaves `retry.attempt` 0: they are then counted in the turn. Ignored for another session.
+    ProviderRetry {
+        session_id: String,
+        failure: goat2_contracts::ProviderFailure,
+        retry: goat2_contracts::ProviderRetry,
+    },
     /// v1 `AcpAdapterV2ExtensionContext.finishSubagent` (`adapterFlavor.ts:78-83`): an extension
     /// reported that the child session of a native subagent ended (Copilot `subagent.completed`, xAI
     /// `subagent_finished`).
@@ -681,15 +688,6 @@ pub trait AcpFlavor: Send + Sync + 'static {
     /// The command line for this thread's runtime mode. `SessionSpec.launch` overrides are applied
     /// by the driver afterwards (binary replaces the program, args replace, env adds).
     fn launch(&self, spec: &SessionSpec) -> Result<LaunchCommand, EngineError>;
-    /// Check the identity of a candidate before it receives the session environment.
-    /// Flavors with a shared executable name can reject a collision as unavailable.
-    fn check_candidate<'a>(
-        &'a self,
-        _program: &'a std::path::Path,
-        _spec: &'a SessionSpec,
-    ) -> BoxFuture<'a, Result<(), EngineError>> {
-        Box::pin(async { Ok(()) })
-    }
     /// Adjust the final command once `SessionSpec.launch` (or a probe's launch settings) has been
     /// merged in. Grok fills a blank merged `XAI_API_KEY` from the stored key here (v1
     /// `applyStoredGrokApiKey` on the merged environment, provider-grok auth.ts:57-64).
@@ -852,6 +850,11 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn plan_session_mode(&self, choices: &[(String, String)]) -> Option<String> {
         crate::registry::modes::plan_mode(choices).map(str::to_owned)
     }
+    /// Whether [Self::mode_write] follows a changed runtime mode through the session's modes. A session that
+    /// offers a choice of them then changes its access mode without a new process.
+    fn writes_session_modes(&self) -> bool {
+        false
+    }
     /// How the session mode for `mode` is written. The default writes [Self::session_mode_for]
     /// with `session/set_mode` when the agent offers it and it is not current.
     fn mode_write(&self, mode: RuntimeMode, context: &ModeContext<'_>) -> ModeWrite {
@@ -879,6 +882,14 @@ pub trait AcpFlavor: Send + Sync + 'static {
         _init: &InitializeInfo,
     ) -> ModelWrite {
         self.model_write(selection, setup)
+    }
+    /// The agent's own computer use beside GOAT's desktop control ([crate::computer_use]).
+    fn computer_use_arbitration(&self) -> crate::computer_use::ComputerUseArbitration {
+        crate::computer_use::ComputerUseArbitration::Off
+    }
+    /// Its subagents' sessions take §session/cancel§ of their own.
+    fn cancels_child_sessions(&self, _init: &InitializeInfo) -> bool {
+        self.capabilities().subagents.can_close_subagents
     }
     /// v1 `steersWithPrompt`: a second `session/prompt` steers the running turn.
     fn steers_with_prompt(&self, _init: &InitializeInfo) -> bool {
@@ -1025,11 +1036,9 @@ pub trait AcpFlavor: Send + Sync + 'static {
     fn extract_subagent_session_event(&self, params: &Value) -> Option<SubagentSessionEvent> {
         crate::registry::agents::claude::extract_claude_subagent_session_event(params)
     }
-    /// The agent reports its child sessions in its own `session/update` frames on ACP v1 too
-    /// (cursor-agent's `subagent_spawned` / `subagent_state_update`), so
-    /// [Self::extract_subagent_session_event] is read whatever protocol version was negotiated.
-    /// Off: only a negotiated ACP v2 agent's child-session events are read.
-    fn reports_subagent_sessions(&self) -> bool {
+    /// No tool call of this agent is known to start a subagent ([Self::extract_subagent]): the first
+    /// child-session frame that says what a child is for makes it one.
+    fn child_sessions_are_subagents(&self) -> bool {
         false
     }
     /// v1 `subagentsIdleOnTurnCompletion` (`AntigravityAdapterV2.ts:257`, `adapter.ts:6394-6407`):
@@ -1131,8 +1140,14 @@ pub trait AcpFlavor: Send + Sync + 'static {
         None
     }
     /// The limit, as [Self::prompt_usage_limit] returns it, when the last message of a prompt that
-    /// ended normally is only the provider's notice of a used-up limit.
+    /// ended normally is only the provider's notice of a used-up limit. The message comes as the agent
+    /// sent it, with the line breaks around it.
     fn answer_usage_limit(&self, _answer: &str) -> Option<(String, Option<String>)> {
+        None
+    }
+    /// The message for the person when that last message is only the agent's notice of a failure that is
+    /// no limit of the account.
+    fn answer_failure(&self, _answer: &str) -> Option<String> {
         None
     }
     /// Record `session_id` as retired so subsequent handshakes open a fresh session instead of

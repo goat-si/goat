@@ -790,6 +790,7 @@ fn notify_stall(
                 kind: NotifyKind::Notice,
                 text: stall_text(&title, l.config.stall_ms),
                 source: Some(NotificationSource::Watchdog),
+                webhook: None,
                 stall: Some(stall),
             })],
         )

@@ -2,7 +2,7 @@ import "../i18n/groups/boardTab.ts";
 import { webT } from "../i18n/index";
 import { sideChatNumber } from "../sideChat/sideChatTabs";
 import type { PreviewSessionSnapshot } from "@goat2/contracts";
-import { getTerminalLabel } from "../terminal/terminalLabels";
+import { getTerminalLabel } from "@goat2/client/terminal-labels";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import type { DesktopPreviewOverlay } from "~/previewStateStore";
 import type { RightPanelSurface } from "~/rightPanelStore";

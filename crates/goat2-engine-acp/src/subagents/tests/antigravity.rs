@@ -1375,3 +1375,65 @@ fn unbound_subagent_is_watched_and_honors_pre_discovery_wake_floor_and_preexisti
         panic!("expected Subagent body");
     }
 }
+
+/// A native `run_workflow` call is one row: dispatched with a child it runs until that child ends,
+/// and without one the call's own end is the workflow's.
+#[test]
+fn antigravity_workflows_are_tracked_as_child_work() {
+    const CHILD: &str = "f35081eb-9caf-4a72-97e3-0b8a33c7f023";
+    let flavor = crate::agents::antigravity::Antigravity::default();
+    let mut tracker = SubagentTracker::default();
+    tracker.configure(ThreadId::new("thread-1"), "antigravity", "antigravity");
+    tracker.set_session("root");
+    let mut projector = projector();
+    let mut turn = Some(TurnRef {
+        turn_id: "turn-1",
+        projector: &mut projector,
+    });
+    let mut out = Vec::new();
+    let mut feed = |tracker: &mut SubagentTracker, update: Value, out: &mut Vec<EngineEvent>| {
+        assert_eq!(
+            tracker.root_tool(&flavor, false, &update, &mut turn, out),
+            ToolRoute::Handled,
+            "{update}"
+        );
+    };
+    let call = |id: &str| {
+        json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": "Run run_workflow",
+            "kind": "other", "status": "in_progress",
+            "rawInput": {"Name": "release-check", "Prompt": "Check the release"}})
+    };
+    feed(&mut tracker, call("wf-1"), &mut out);
+    let started = started_subagent_items(&out);
+    assert_eq!(started.len(), 1);
+    assert_eq!(started[0].1.title.as_deref(), Some("release-check"));
+    feed(
+        &mut tracker,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "wf-1", "status": "completed",
+            "rawOutput": {"conversationId": CHILD}}),
+        &mut out,
+    );
+    assert!(subagent_items(&out).is_empty(), "its child still runs");
+    assert_eq!(tracker.running_children("turn-1"), [CHILD.to_owned()]);
+
+    out.clear();
+    feed(&mut tracker, call("wf-2"), &mut out);
+    feed(
+        &mut tracker,
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "wf-2", "status": "completed",
+            "rawOutput": "All checks passed."}),
+        &mut out,
+    );
+    let done = subagent_items(&out);
+    assert_eq!(done.len(), 1);
+    assert_eq!(done[0].1.status, TurnItemStatus::Completed);
+    assert_eq!(result_of(&done[0].1).as_deref(), Some("All checks passed."));
+
+    // An MCP tool of the same name is not the agent's.
+    let mut mcp = call("wf-3");
+    mcp["_meta"] = json!({"is_mcp_tool_call": true});
+    assert!(matches!(
+        tracker.root_tool(&flavor, false, &mcp, &mut turn, &mut out),
+        ToolRoute::Project(_)
+    ));
+}

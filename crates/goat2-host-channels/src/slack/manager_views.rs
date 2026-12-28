@@ -115,6 +115,10 @@ impl SlackChannelManager {
             if let Some(store) = &self.config_store {
                 store.set_tool_opt_ins(connection_id, &opt_ins)?;
             }
+            self.names
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .set_member_lookup(connection_id, opt_ins.members);
             conn.tool_opt_ins = opt_ins;
         }
         self.settings_result(connection_id, now_ms)
@@ -288,6 +292,7 @@ pub fn slack_to_unified_config(
         mode,
         enabled: cfg.enabled,
         status: map_slack_status(cfg.status),
+        reconnect_attempts: None,
         display_name: oauth
             .and_then(|b| b.team_name.clone())
             .or_else(|| cfg.team_id.clone()),

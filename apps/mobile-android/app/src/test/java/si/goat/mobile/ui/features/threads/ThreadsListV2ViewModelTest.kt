@@ -82,7 +82,7 @@ class ThreadsListV2ViewModelTest {
             vm.toggleSettledShelf()
             assertTrue(vm.uiState.value.settledShelfExpanded)
             assertEquals(10, vm.uiState.value.listItems.filterIsInstance<ThreadListV2Entry.ThreadRow>().size)
-            assertEquals("Show more (5)", vm.uiState.value.paging.primaryLabel)
+            assertEquals(5 to null, vm.uiState.value.paging.run { step to left })
 
             // Loading page 2 shows all 15 rows and Show less.
             vm.loadMore()
@@ -95,7 +95,7 @@ class ThreadsListV2ViewModelTest {
             vm.toggleSettledShelf()
             assertTrue(vm.uiState.value.settledShelfExpanded)
             assertEquals(10, vm.uiState.value.listItems.filterIsInstance<ThreadListV2Entry.ThreadRow>().size)
-            assertEquals("Show more (5)", vm.uiState.value.paging.primaryLabel)
+            assertEquals(5 to null, vm.uiState.value.paging.run { step to left })
             assertFalse(vm.uiState.value.paging.canShowLess)
         }
 
@@ -111,12 +111,12 @@ class ThreadsListV2ViewModelTest {
 
         // Start loadMore -> enters Loading state.
         vm.loadMore()
-        assertEquals("Loading", vm.uiState.value.paging.primaryLabel)
+        assertTrue(vm.uiState.value.paging.run { canLoadMore && isLoading })
         assertTrue(vm.uiState.value.paging.isLoading)
 
         // Complete with failure -> enters "Load failed · Retry".
         gate.complete(CoreValueResult.Failure("Timeout", isUnavailable = false))
-        assertEquals("Load failed · Retry", vm.uiState.value.paging.primaryLabel)
+        assertTrue(vm.uiState.value.paging.run { canLoadMore && isFailed })
         assertTrue(vm.uiState.value.paging.isFailed)
 
         // Retry succeeds -> clears failed state and hides footer when hasMore becomes false.
@@ -132,7 +132,7 @@ class ThreadsListV2ViewModelTest {
         vm.loadMore()
         assertFalse(vm.uiState.value.paging.isFailed)
         assertFalse(vm.uiState.value.paging.isLoading)
-        assertNull(vm.uiState.value.paging.primaryLabel)
+        assertFalse(vm.uiState.value.paging.canLoadMore)
     }
 
     @Test

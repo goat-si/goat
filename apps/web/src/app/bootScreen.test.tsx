@@ -13,7 +13,7 @@ import {
   GOAT_MARK_PEAK_PATH,
   GOAT_MARK_PEAK_WIDTH,
   GOAT_MARK_VIEWBOX,
-} from "@goat2/shared/goatMark";
+} from "@goat2/client/goat-mark";
 import { HostClient } from "../host/client.ts";
 import { demoWorld } from "../host/demoWorld.ts";
 import { FakeHost } from "../host/fakeHost.ts";

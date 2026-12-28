@@ -1,14 +1,14 @@
 // Section grouping, type-prefix parser, deduplication, and app-window nesting for unified `@` mentions.
 // Pure module — zero React/DOM dependencies.
 import {
-  extractBundleIdAlias,
   type ComposerSkillEntry,
   type ComputerUseTargets,
   type CuApp,
   type CuWindow,
   type MentionUsageMetadata,
-  type SkillSourceKind,
-} from "./composerCatalogTypes.ts";
+  mergeSkillAliases,
+} from "@goat2/client";
+import { isZone1Place, skillAlternates, skillItemIdForCatalogEntry, skillPlace, skillScope, withAlternates } from "./skillHarness.ts";
 import {
   compareRankedMentions,
   foldSearchText,
@@ -169,11 +169,6 @@ export interface MentionUnavailableNoticeRow {
   readonly settingsAction?: string | undefined;
 }
 
-export interface MentionAppEntry {
-  readonly app: CuApp;
-  readonly nestedWindows: ReadonlyArray<CuWindow>;
-}
-
 /** Deduplicates apps by `bundleId`, merging running state, windows, and aliases. */
 export function dedupeCuApps(apps: ReadonlyArray<CuApp>): CuApp[] {
   const byBundle = new Map<string, CuApp>();
@@ -215,112 +210,66 @@ export function dedupeCuApps(apps: ReadonlyArray<CuApp>): CuApp[] {
   return [...byBundle.values()];
 }
 
-function mergeSkillAliasLists(
-  first: ReadonlyArray<string> | undefined,
-  second: ReadonlyArray<string> | undefined,
-): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const list of [first, second]) {
-    if (!list) continue;
-    for (const raw of list) {
-      const trimmed = raw.trim();
-      if (!trimmed) continue;
-      const key = trimmed.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(trimmed);
-    }
-  }
-  return out;
-}
-
-function mergeSkillSourceLists(
-  exclude: SkillSourceKind,
-  ...lists: ReadonlyArray<ReadonlyArray<SkillSourceKind> | undefined>
-): SkillSourceKind[] {
-  const seen = new Set<SkillSourceKind>();
-  const out: SkillSourceKind[] = [];
-  for (const list of lists) {
-    if (!list) continue;
-    for (const src of list) {
-      if (src === exclude || seen.has(src)) continue;
-      seen.add(src);
-      out.push(src);
-    }
-  }
-  return out;
-}
-
 /**
  * Deduplicates skills WITHOUT collapsing distinct same-named skills across different harnesses.
  * Collapses only:
  *   1. Exact physical symlink duplicates (same non-empty `realpath`)
- *   2. Same harness + name (`(source, name.toLowerCase())`)
+ *   2. Same source, harness and name (`(source, harnessId, name.toLowerCase())`)
  *   3. Exact identical content across harnesses (same non-empty `(name.toLowerCase(), contentHash)`)
+ * The first copy stays, unless a later one is `activeHarness`'s own and the first belongs to another harness.
  */
 export function dedupeComposerSkills(
   skills: ReadonlyArray<ComposerSkillEntry>,
+  activeHarness: string | null = null,
 ): ComposerSkillEntry[] {
   const result: ComposerSkillEntry[] = [];
   const byRealpath = new Map<string, number>();
-  const bySourceName = new Map<string, number>();
+  const byScopeName = new Map<string, number>();
   const byNameHash = new Map<string, number>();
 
   for (const skill of skills) {
     const nameKey = skill.name.trim().toLowerCase();
     if (!nameKey) continue;
     const rpKey = skill.realpath?.trim() || "";
-    const sourceNameKey = `${skill.source}:${nameKey}`;
+    const scopeNameKey = `${skillScope(skill)}:${nameKey}`;
     const hashKey = skill.contentHash?.trim() ? `${nameKey}:${skill.contentHash.trim()}` : "";
 
     const existingIdx =
       (rpKey ? byRealpath.get(rpKey) : undefined) ??
-      bySourceName.get(sourceNameKey) ??
+      byScopeName.get(scopeNameKey) ??
       (hashKey ? byNameHash.get(hashKey) : undefined);
+    const prev = existingIdx === undefined ? undefined : result[existingIdx];
+    const idx = prev && existingIdx !== undefined ? existingIdx : result.length;
+    result[idx] = prev ? mergeSkillCopies(prev, skill, activeHarness) : skill;
+    if (!byScopeName.has(scopeNameKey)) byScopeName.set(scopeNameKey, idx);
+    if (rpKey && !byRealpath.has(rpKey)) byRealpath.set(rpKey, idx);
+    if (hashKey && !byNameHash.has(hashKey)) byNameHash.set(hashKey, idx);
+  }
+  return result;
+}
 
-    if (existingIdx === undefined) {
-      const idx = result.length;
-      result.push(skill);
-      bySourceName.set(sourceNameKey, idx);
-      if (rpKey) byRealpath.set(rpKey, idx);
-      if (hashKey) byNameHash.set(hashKey, idx);
-      continue;
-    }
-
-    const prev = result[existingIdx];
-    if (!prev) continue;
-    const extraSource = skill.source !== prev.source ? [skill.source] : undefined;
-    const aliases = mergeSkillAliasLists(prev.aliases, skill.aliases);
-    const alsoIn = mergeSkillSourceLists(prev.source, prev.alsoIn, skill.alsoIn, extraSource);
-    const shadowed = mergeSkillSourceLists(
-      prev.source,
-      prev.shadowed,
-      skill.shadowed,
-      prev.alsoIn,
-      skill.alsoIn,
-      extraSource,
-    );
-    const displayName = prev.displayName ?? skill.displayName;
-    const description = prev.description ?? skill.description;
-    const realpath = prev.realpath ?? skill.realpath;
-    const contentHash = prev.contentHash ?? skill.contentHash;
-    const pluginName = prev.pluginName ?? skill.pluginName;
-    result[existingIdx] = {
-      ...prev,
+function mergeSkillCopies(first: ComposerSkillEntry, second: ComposerSkillEntry, activeHarness: string | null): ComposerSkillEntry {
+  const takesOver = activeHarness !== null && skillPlace(second) === activeHarness && !isZone1Place(skillPlace(first), activeHarness);
+  const [kept, other] = takesOver ? [second, first] : [first, second];
+  const aliases = mergeSkillAliases(kept.aliases, other.aliases);
+  const displayName = kept.displayName ?? other.displayName;
+  const description = kept.description ?? other.description;
+  const realpath = kept.realpath ?? other.realpath;
+  const contentHash = kept.contentHash ?? other.contentHash;
+  // Another harness's plugin is not where the kept copy comes from.
+  const pluginName = kept.pluginName ?? (skillPlace(other) === skillPlace(kept) ? other.pluginName : undefined);
+  return withAlternates(
+    {
+      ...kept,
       ...(displayName !== undefined ? { displayName } : {}),
       ...(description !== undefined ? { description } : {}),
       ...(realpath !== undefined ? { realpath } : {}),
       ...(contentHash !== undefined ? { contentHash } : {}),
       ...(pluginName !== undefined ? { pluginName } : {}),
       ...(aliases.length > 0 ? { aliases } : {}),
-      ...(alsoIn.length > 0 ? { alsoIn } : {}),
-      ...(shadowed.length > 0 ? { shadowed } : {}),
-    };
-    if (rpKey && !byRealpath.has(rpKey)) byRealpath.set(rpKey, existingIdx);
-    if (hashKey && !byNameHash.has(hashKey)) byNameHash.set(hashKey, existingIdx);
-  }
-  return result;
+    },
+    [...skillAlternates(kept), skillPlace(other), ...skillAlternates(other)],
+  );
 }
 
 function toUsage(
@@ -399,7 +348,7 @@ function buildSkillCandidate(
     });
   }
   return {
-    id: id ?? `skill:${skill.source}:${skill.name}`,
+    id: id ?? skillItemIdForCatalogEntry(skill),
     kind: "skill",
     primary: displayName,
     aliases,
@@ -412,6 +361,14 @@ function buildSkillCandidate(
     usage: toUsage(skill.usage),
     data: skill,
   };
+}
+
+function extractBundleIdAlias(bundleId: string): string | null {
+  const trimmed = bundleId.trim();
+  if (!trimmed) return null;
+  const lastDot = trimmed.lastIndexOf(".");
+  const segment = lastDot >= 0 ? trimmed.slice(lastDot + 1) : trimmed;
+  return segment.length > 0 ? segment : null;
 }
 
 export function cuAppToCandidate(app: CuApp): RankingCandidate<CuApp> {

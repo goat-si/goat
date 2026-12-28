@@ -147,3 +147,19 @@ NodeTest.test("goat2-release.yml runs it first in prepare, with the inputs prepa
     NodeAssert.equal(line(script), line(validate), name);
   }
 });
+
+NodeTest.test("legacy and malformed holds fail closed without overriding the canonical hold", POSIX, () => {
+  for (const [canonical, legacy, blockedBy] of [
+    ["off", "true", "GOAT_STABLE_HOLD"],
+    ["", "unexpected", "GOAT_STABLE_HOLD"],
+    ["f alse", "0", "GOAT2_STABLE_HOLD"],
+    ["1", "false", "GOAT2_STABLE_HOLD"],
+  ] as const) {
+    const run = preflight({ ...STABLE, GOAT2_STABLE_HOLD: canonical, GOAT_STABLE_HOLD: legacy });
+    NodeAssert.equal(run.status, 1, run.output);
+    NodeAssert.ok(run.errors.join().includes(blockedBy), run.output);
+  }
+  NodeAssert.equal(preflight({ ...STABLE, GOAT_STABLE_HOLD: " FaLse " }).status, 0);
+  NodeAssert.equal(preflight({ ...STABLE, INPUT_PUBLISH: "false", GOAT_STABLE_HOLD: "yes" }).status, 0);
+  NodeAssert.equal(preflight({ ...TAG, GOAT_STABLE_HOLD: "yes" }).status, 0);
+});

@@ -50,8 +50,7 @@
             "grokCloud",
             "codexCloud",
             "claudeCloud",
-            "antigravityCloud",
-            "cursorCloud"
+            "antigravityCloud"
           ],
           "description": "Provider id from cloud.capabilities."
         },
@@ -201,8 +200,7 @@
             "grokCloud",
             "codexCloud",
             "claudeCloud",
-            "antigravityCloud",
-            "cursorCloud"
+            "antigravityCloud"
           ],
           "description": "Provider id from cloud.capabilities."
         },

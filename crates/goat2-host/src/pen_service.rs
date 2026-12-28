@@ -81,7 +81,7 @@ pub fn push_target(data_dir: &Path) -> Option<goat2_contracts::PhonePushTarget> 
 pub const RAFT_SERVICE: &str = crate::control_plane::RAFT_SERVICE;
 
 /// Builds a [`crate::pen_supervisor::SupervisorConfig`] for `data_dir` when a channel-matching
-/// `goat2-pen` binary is available on this machine and GOAT2_MANAGED_PEN does not turn it off.
+/// `goat2-pen-rust` binary is available on this machine and GOAT2_MANAGED_PEN does not turn it off.
 pub fn supervisor_config(data_dir: &Path) -> Option<crate::pen_supervisor::SupervisorConfig> {
     if goat2_mesh::pen::managed_pen_off() {
         return None;
@@ -188,29 +188,21 @@ fn spawn_managed_until(
         let lan = mesh.lan.clone();
         let diagnostics = mesh.diagnostics.clone();
         let node = pen_node(&data_dir);
-        let mut pen_impl =
-            goat2_host_mesh::pen_node::impl_start(node.channel, diagnostics.as_ref());
-        if pen_impl.pen_off {
-            return stop_requested(&mut stopping).await; // GOAT_PEN_IMPL=rust without goat2-pen-rust: no Pen at all
-        }
+        let report = goat2_host_mesh::pen_node::problem_report(node.channel, diagnostics.as_ref());
         let wake = Arc::new(tokio::sync::Notify::new());
         // A Pen session that registers or ends makes the supervisor probe at once (Perf-R7 idle cadence).
         let pen_seen = Arc::new(tokio::sync::Notify::new());
-        // Everything that drives Pen reads the implementation when it starts, so a fallback to Go starts it again.
-        let start_service = || {
-            AbortOnDrop(spawn_woken(
-                host.clone(),
-                data_dir.clone(),
-                options.clone(),
-                mesh.clone(),
-                Some(wake.clone()),
-                Some(pen_seen.clone()),
-            ))
-        };
-        let mut _service = start_service();
+        let _service = AbortOnDrop(spawn_woken(
+            host.clone(),
+            data_dir.clone(),
+            options.clone(),
+            mesh.clone(),
+            Some(wake.clone()),
+            Some(pen_seen.clone()),
+        ));
         let managed_off = goat2_mesh::pen::managed_pen_off();
         if managed_off {
-            tracing::info!("GOAT2_MANAGED_PEN is off: this host starts no goat2-pen");
+            tracing::info!("GOAT2_MANAGED_PEN is off: this host starts no goat2-pen-rust");
         }
         // A fresh install (no Pen node yet) has nothing to migrate: its setting is stored off before any Pen starts
         // (docs/design/pen-lan-off.md, slice 2b review r2).
@@ -221,9 +213,6 @@ fn spawn_managed_until(
         let mut supervisor: Option<crate::pen_supervisor::PenSupervisor> = None;
         let mut _ready = None;
         loop {
-            if managed_off && let Some(plan) = &pen_impl.fallback {
-                plan.follow_unmanaged(&node).await;
-            }
             if !should_supervise(&node) {
                 _ready = None;
                 if let Some(sup) = supervisor.take() {
@@ -239,11 +228,7 @@ fn spawn_managed_until(
                 && let Some(mut config) = (pen.config)(&data_dir)
             {
                 config.spawn_env = lan_spawn_env(lan.clone(), node.channel);
-                config.node_report = diagnostics.clone().map(|d| {
-                    crate::pen_supervisor::NodeReport(Arc::new(move |p| d.report_pen_node(p)))
-                });
-                config.impl_report = pen_impl.report.clone();
-                config.fallback = pen_impl.fallback.clone();
+                config.report = report.clone();
                 tracing::info!(
                     dir = %node.dir.display(),
                     channel = ?node.channel,
@@ -262,15 +247,6 @@ fn spawn_managed_until(
                     if let Some(sup) = &supervisor {
                         sup.probe_now();
                     }
-                }
-                () = goat2_host_mesh::pen_node::moved_to_go(pen_impl.fallback.as_ref()) => {
-                    // the default Rust cannot run here (Phase 4b): everything starts again on Go, and diagnostics say why
-                    _ready = None;
-                    if let Some(sup) = supervisor.take() {
-                        sup.stop().await;
-                    }
-                    pen_impl = goat2_host_mesh::pen_node::impl_start(node.channel, diagnostics.as_ref());
-                    _service = start_service();
                 }
                 () = stop_requested(&mut stopping) => {
                     if let Some(sup) = supervisor.take() {
@@ -344,7 +320,7 @@ pub struct MeshParts {
     /// Optional host-managed speech service mounted on the paired-phone Pen router.
     pub speech: Option<Arc<crate::speech::SpeechService>>,
     pub devices: Option<Arc<crate::device::DeviceService>>,
-    /// Where the Pen supervisor reports a node behind the bundled goat2-pen.
+    /// Where the Pen supervisor reports the node's problems.
     pub diagnostics: Option<crate::diagnostics::HostDiagnostics>,
 }
 

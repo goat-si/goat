@@ -77,11 +77,9 @@ import si.goat.mobile.features.devtools.worktrees.LiveWorktreeInventoryCalls
 import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryScreen
 import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryStrings
 import si.goat.mobile.features.devtools.worktrees.WorktreeInventoryViewModel
-import si.goat.mobile.features.settings.machines.cloudagents.CloudAgentsHeldSteps
 import si.goat.mobile.features.settings.machines.cloudagents.CloudAgentsScreen
-import si.goat.mobile.features.settings.machines.cloudagents.CloudAgentsViewModel
+import si.goat.mobile.features.settings.machines.cloudagents.rememberCloudAgents
 import si.goat.mobile.features.settings.machines.cloudagents.rememberCloudAgentsStrings
-import si.goat.mobile.features.threads.list.ThreadHostAccessStore
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.settings.bot.AutomationPillButton
 import si.goat.mobile.features.settings.SettingsActions
@@ -118,7 +116,7 @@ fun SettingsEnvironmentDetailScreen(
     val worktrees = rememberWorktreeInventory(environmentId, coreClient)
     val computerUse = rememberComputerUseReadiness(environmentId, coreClient)
     var worktreesOpen by rememberSaveable(environmentId) { mutableStateOf(false) }
-    val cloudAgents = rememberCloudAgents(environmentId, coreClient)
+    val cloudAgents = rememberCloudAgents(environmentId, coreClient, directHostRpc(environmentId, coreClient))
     var cloudAgentsOpen by rememberSaveable(environmentId) { mutableStateOf(false) }
     if (cloudAgents != null && cloudAgentsOpen) {
         CloudAgentsScreen(viewModel = cloudAgents, onNavigateBack = { cloudAgentsOpen = false }, modifier = modifier)
@@ -162,24 +160,6 @@ private fun rememberComputerUseReadiness(environmentId: String, coreClient: Goat
         factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST") // Builds only ComputerUseReadinessViewModel.
             override fun <T : ViewModel> create(modelClass: Class<T>): T = ComputerUseReadinessViewModel(hostRpc, environmentId) as T
-        },
-    )
-}
-
-/** Null for a machine that does not run cloud agents, and for one this phone does not reach itself. */
-@Composable
-private fun rememberCloudAgents(environmentId: String, coreClient: GoatCoreClient): CloudAgentsViewModel? {
-    val hosts by ThreadHostAccessStore.snapshot.collectAsStateWithLifecycle()
-    val hostRpc = directHostRpc(environmentId, coreClient) ?: return null
-    if (hosts.byEnvironment[environmentId]?.runsCloudAgents != true) return null
-    return viewModel(
-        key = "cloud-agents-$environmentId",
-        factory = object : ViewModelProvider.Factory {
-            @Suppress("UNCHECKED_CAST") // Builds only CloudAgentsViewModel.
-            override fun <T : ViewModel> create(modelClass: Class<T>): T = CloudAgentsViewModel(
-                send = { method, params, requestId -> hostRpc.performLiveViewRpc(environmentId, method, params, requestId) },
-                held = CloudAgentsHeldSteps.of(environmentId),
-            ) as T
         },
     )
 }

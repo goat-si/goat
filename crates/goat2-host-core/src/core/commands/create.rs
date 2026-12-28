@@ -156,7 +156,7 @@ pub(crate) fn with_call_deadline(msg: Msg) -> Msg {
 }
 
 /// A thread write of the Pool's main bot taken after its MCP call's brain deadline (GOAT2_POOL=1).
-pub(crate) const BRAIN_PERMIT_RAN_OUT: &str =
+pub const BRAIN_PERMIT_RAN_OUT: &str =
     "not done: this machine's Pool brain permit ran out before the thread took it";
 
 /// The per-thread fence that serializes a thread's model changes (ChangeThread) and bot

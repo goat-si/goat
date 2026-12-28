@@ -127,6 +127,7 @@ internal object LiveGoatCoreClientProjections {
             isOwnedByMe = card.owned,
             lastMessagePreview = plainLine(card.subtitle),
             updatedEpochMs = card.sortTsMs,
+            restsWhenIdle = true, // The saved list does not say who was kept active.
         )
     }
 
@@ -149,6 +150,7 @@ internal object LiveGoatCoreClientProjections {
             isOwnedByMe = true,
             lastMessagePreview = "",
             updatedEpochMs = card.updatedAtMs,
+            restsWhenIdle = true, // The saved list does not say who was kept active.
             parentThreadId = card.parentThreadId,
         )
     }
@@ -397,7 +399,7 @@ internal object LiveGoatCoreClientProjections {
     fun legacyThreadBaselineScopeKey(environmentId: String, threadId: String): String =
         DirectCoreUtilityUniFfi.legacyThreadBaselineScopeKey(environmentId, threadId) ?: JSONArray().put(environmentId).put(threadId).toString()
     fun normalizeReasoningEffortEnumName(rawEffort: String): String? = when (rawEffort.trim().lowercase()) {
-        "low" -> "LOW"; "medium" -> "MEDIUM"; "high" -> "HIGH"; "max", "xhigh" -> "MAX"; else -> null
+        "low" -> "LOW"; "medium" -> "MEDIUM"; "high" -> "HIGH"; "max", "xhigh", "ultrabrowse" -> "MAX"; else -> null
     }
     fun normalizeInteractionModeEnumName(rawMode: String): String = when (rawMode.trim().lowercase()) {
         "plan" -> "PLAN"; "review" -> "REVIEW"; "steer" -> "STEER"; else -> "DEFAULT"

@@ -276,11 +276,13 @@ pub fn rotate_webhook_token(
             task: view.into(),
             webhook_secret_once: None,
             secret_already_revealed: true,
+            grace_until: None,
         },
         WebhookSecretRotation::Rotated { view, secret } => RotateWebhookTokenResult {
             task: view.into(),
             webhook_secret_once: Some(secret),
             secret_already_revealed: false,
+            grace_until: None,
         },
     })
 }

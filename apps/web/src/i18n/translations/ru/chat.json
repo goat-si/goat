@@ -201,6 +201,7 @@
   "chat.threadNotFound": "Этого треда нет ни на одной ответившей машине",
   "chat.tokenTransitionOne": "{before} → {after} токен",
   "chat.tokenTransitionOther": "{before} → {after} токенов",
+  "chat.valueDisplayTruncated": "Показан конец (всего {size} байт). Начало скрыто; чтобы скопировать всё, нажмите кнопку копирования.",
   "chat.videoLoadFailed": "Не удалось загрузить видео.",
   "chat.videoUnavailable": "Видео недоступно",
   "chat.viewCitation": "Посмотреть цитируемый текст помощника: {label}",

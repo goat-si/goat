@@ -6,6 +6,7 @@
 //! - [`bot_address`]: the bot a typed `@name` means, Korean particles included.
 //! - [`composer_triggers`] & [`slash_router`]: UTF-16 safe `$`, `@`, `/`, `#` trigger parser,
 //!   CommonMark code detector, typed `/slash` catalog & send-intercept router.
+//! - [`skill_ranking`] & [`mention_usage`]: the two zones of the skill menus, and what was picked before.
 //! - [`context_serializer`] & [`context_envelope`]: Canonical `ComposerContextRecord` wire
 //!   validation/serialization (`context_links` reads and writes thread and app links) and `<goat_context version="1">` expander, extractor, and collapser.
 
@@ -18,7 +19,9 @@ pub mod context_envelope;
 mod context_links;
 pub mod context_serializer;
 pub mod feed_thread_titles;
+pub mod mention_usage;
 pub mod nested_fold;
+pub mod skill_ranking;
 pub mod slash_ranking;
 pub mod slash_router;
 pub mod turn_thread_cards;
@@ -68,7 +71,13 @@ pub use context_serializer::{
 pub use feed_thread_titles::{
     CrossThreadFeedEntry, FeedThreadName, FeedThreadTitleIndex, collect_cross_thread_targets,
 };
+pub use mention_usage::{
+    MentionUsage, mention_frecency, rank_recent_mentions, record_mention_pick,
+};
 pub use nested_fold::fold_nested_thread_tree;
+pub use skill_ranking::{
+    RankedSkill, SkillRankContext, SkillRankInput, SkillSourceKind, SkillZone, rank_skill_menu,
+};
 pub use slash_ranking::{SlashMenuRanking, rank_slash_menu};
 pub use slash_router::{build_slash_command_menu, route_submitted_slash_command};
 pub use turn_thread_cards::{

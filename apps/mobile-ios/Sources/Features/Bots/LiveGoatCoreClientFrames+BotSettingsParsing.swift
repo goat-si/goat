@@ -201,7 +201,10 @@ extension LiveGoatCoreClientBotSettingsStore {
             if let enabled = provider["enabled"] as? Bool, !enabled { continue }
             guard let instanceID = nonEmpty(provider["instanceId"]) ?? nonEmpty(provider["driver"]) else { continue }
             let driver = nonEmpty(provider["driver"]) ?? instanceID
-            let providerLabel = nonEmpty(provider["displayName"]) ?? nonEmpty(provider["label"]) ?? driver.capitalized
+            let providerLabel = SettingsProviderAccountsSelection.displayName(
+                driver: driver, instanceID: instanceID, displayName: nonEmpty(provider["displayName"]),
+                accountName: nonEmpty(provider["accountName"]), modelRoute: nil
+            )
             let probe = provider["probe"] as? [String: Any]
             let rawModels = dictionaryArray(probe?["models"]) ?? dictionaryArray(provider["models"]) ?? []
             for rawModel in rawModels {

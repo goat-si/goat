@@ -76,8 +76,10 @@ describe("form actions through the port", () => {
     assert.equal((await h.serve({ op: "fill_login", target, origin: ORIGIN, password: "pw" })).kind, "ok");
     assert.equal((await h.serve({ op: "fill_card", target, origin: ORIGIN, number: "4242" })).kind, "ok");
     assert.deepEqual(seen, [["secret", 7, ORIGIN, "secret", "frame-a"], ["login", 7, ORIGIN, "frame-a"], ["card", 7, ORIGIN, "frame-a"]]);
-    // The tab's own origin still has to match, and a frame alone names no field.
-    assert.deepEqual(await h.serve({ op: "fill_secret", target, origin: "https://pay.example.test", value: "pw" }), { kind: "refused", reason: "origin_mismatch" });
+    // Without a frame the tab's own origin has to match, and a frame alone names no field.
+    const wrongOrigin = await h.serve({ op: "fill_secret", target: { kind: "ref", elementRef: { backendNodeId: 7 } }, origin: "https://pay.example.test", value: "pw" });
+    assert.deepEqual({ kind: wrongOrigin.kind, reason: "reason" in wrongOrigin ? wrongOrigin.reason : undefined }, { kind: "refused", reason: "origin_mismatch" });
+    assert.equal(wrongOrigin.submission_diagnostics?.schema_version, 1);
     const frameOnly = await h.port.fillSecret(h.id(), h.ref, { origin: ORIGIN, frameId: "frame-a" }, "pw");
     assert.equal("reason" in frameOnly && frameOnly.reason, "params_not_allowed");
     assert.equal(seen.length, 3);
@@ -116,7 +118,9 @@ describe("form actions through the port", () => {
     for (const fill of fills) {
       const h = await setup({ fillSecretField: async () => status, fillLoginFields: async () => status, fillCardFields: async () => status, evaluateExpression: async () => ({ value: 1 }) });
       status = "target_gone";
-      assert.deepEqual(await h.serve(fill), { kind: "refused", reason: "params_not_allowed" }, fill.op);
+      const gone = await h.serve(fill);
+      assert.deepEqual({ kind: gone.kind, reason: "reason" in gone ? gone.reason : undefined }, { kind: "refused", reason: "params_not_allowed" }, fill.op);
+      assert.equal(gone.submission_diagnostics?.schema_version, 1, fill.op);
       status = "unknown_after_effect";
       const outcome = await h.serve(fill);
       assert.deepEqual([outcome.kind, "reason" in outcome && outcome.reason], ["unknown", "lost_channel"], fill.op);

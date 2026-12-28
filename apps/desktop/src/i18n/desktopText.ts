@@ -1,9 +1,8 @@
 // The English fallback names this computer the way its platform does (macOS "Mac", Windows "PC", Linux "computer";
-// apps/web/src/i18n/machine.ts), and where a hidden GOAT keeps running (macOS menu bar, Windows and Linux system tray).
+// apps/web/src/i18n/machine.ts).
 // The web app imports this module for its ids, where there is no process: it then reads as macOS.
 const HOST_PLATFORM = typeof process === "undefined" ? "darwin" : process.platform;
 const THIS_MACHINE_EN = HOST_PLATFORM === "darwin" ? "this Mac" : HOST_PLATFORM === "win32" ? "this PC" : "this computer";
-const RESIDENCY_PLACE_EN = HOST_PLATFORM === "darwin" ? "the menu bar" : "the system tray";
 
 /** Native UI copy. English stays available before the renderer sends its selected catalog. */
 export const DESKTOP_TEXT_EN = {
@@ -61,14 +60,9 @@ export const DESKTOP_TEXT_EN = {
   updateAppOnlyDetail: "Updating only the app keeps the work running, but the host core stays on its current version.",
   backgroundFailure: "GOAT 2 could not keep running in the background",
   backgroundFailureDetail: "Nothing was stopped. Quit again to stop the work, or keep the app open.",
-  residencyNotice: `GOAT is still running in ${RESIDENCY_PLACE_EN} · Change in Settings`,
-  residencyQuitOne: "1 run will stop",
   "sandbox.question": "Open web pages without sandbox protection?",
   "sandbox.questionDetail": "GOAT is running without Chromium's sandbox, so a malicious web page could reach your files and other apps. Settings › Security & System shows how to turn it on. GOAT asks this once.",
   "sandbox.openPages": "Open Web Pages",
-  residencyQuitOther: "{count} runs will stop",
-  residencyQuitUnknown: "Active runs may stop",
-  residencyKeep: "Keep running in background",
   residencyQuit: "Quit",
   shortcutString: "Shortcut must be a string.",
   shortcutControls: "Shortcut must not contain control characters.",
@@ -364,6 +358,7 @@ export const DESKTOP_TEXT_EN = {
   dataDirFullHelp: "Free up space on this disk, then open GOAT again. GOAT quits now.",
   dataDirFailed: "GOAT can't use its data folder",
   dataDirFailedHelp: "Check that the folder exists and GOAT can write to it, then open GOAT again. GOAT quits now.",
+  dataDirRefusedHelp: "The folder's path contains a credential file name or an invisible character. Start GOAT with GOAT2_DATA_DIR set to another folder. GOAT quits now.",
   startupFailed: "GOAT couldn't start",
   startupFailedHelp: "Part of the app failed to load. Reinstalling GOAT usually fixes this. GOAT quits now.",
 } as const;
@@ -409,7 +404,7 @@ export function setDesktopUiStrings(value: unknown): boolean {
 export function getDesktopLocale(): string { return currentLocale; }
 
 /** Languages with more than two forms use count-neutral Other translations. */
-export function desktopPluralId(base: "quitCount" | "residencyQuit" | "hostBusy" | "trayNeedsYou" | "trayRunning" | "trayStopComputerUse" | "hudAppActive", count: number): DesktopTextId {
+export function desktopPluralId(base: "quitCount" | "hostBusy" | "trayNeedsYou" | "trayRunning" | "trayStopComputerUse" | "hudAppActive", count: number): DesktopTextId {
   const form = new Intl.PluralRules(currentLocale).select(count);
   const one = `${base}One` as DesktopTextId;
   return form === "one" && (count === 1 || DESKTOP_TEXT_EN[one].includes("{count}")) ? one : `${base}Other` as DesktopTextId;

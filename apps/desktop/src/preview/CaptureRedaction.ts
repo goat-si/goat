@@ -33,6 +33,7 @@ import {
   type RedactionRect,
 } from "./captureRedactionPage.ts";
 import { captureRedactionChanges } from "./captureRedactionChanges.ts";
+import { captureRedactionGenerated } from "./captureRedactionGenerated.ts";
 import type { DomNode, FrameRecord, FrameTreeNode } from "./captureRedactionFrame.ts";
 import { shownArea, topViewportRects } from "./captureRedactionRects.ts";
 import { PreviewCaptureRedactionError, type CaptureRefusalDiagnostic, type PreviewCaptureRedactionSubreason } from "./ManagerErrors.ts";
@@ -174,7 +175,7 @@ export const prepareCaptureRedaction = async (input: {
   /** The person's setting and every value GOAT filled. It leaves no frame unscreened while filledSecrets holds one. */
   readonly exemption?: CaptureExemption | undefined;
   /** Non-sensitive subframes that navigated during an earlier capture attempt and must stay opaquely masked. */
-  readonly documentSize?: { width: number; height: number };
+  readonly documentSize?: { width: number; height: number; startsBeforeOrigin?: boolean };
   readonly keepHiddenFrameIds?: ReadonlyArray<string>;
   /** Test seam: command deadlines (defaults CAPTURE_REDACTION_COMMAND_TIMEOUT_MS / _DOCUMENT_TIMEOUT_MS). */
   readonly timeouts?: { readonly commandMs?: number; readonly documentMs?: number };
@@ -781,7 +782,7 @@ export const prepareCaptureRedaction = async (input: {
     }
 
     // Step 2: the mask in every frame's isolated world.
-    const install = (frame: FrameRecord) => `(${captureRedactionPage.toString()})(${JSON.stringify(showAttribute)}, ${JSON.stringify(maskAttribute)}, ${JSON.stringify(key)}, false, ${captureRedactionChanges.toString()}, ${JSON.stringify(frame.isTop ? input.documentSize : undefined)})`;
+    const install = (frame: FrameRecord) => `(${captureRedactionPage.toString()})(${JSON.stringify(showAttribute)}, ${JSON.stringify(maskAttribute)}, ${JSON.stringify(key)}, false, ${captureRedactionChanges.toString()}, ${JSON.stringify(frame.isTop ? input.documentSize : undefined)}, ${captureRedactionGenerated.toString()})`;
     for (const frame of frames.values()) {
       try {
         const world = await send<{ executionContextId?: unknown }>(
@@ -805,6 +806,7 @@ export const prepareCaptureRedaction = async (input: {
     await adoptShadowRoots();
 
     // Steps 3 and 4: collect, decide with the shared ruleset, apply.
+    const origins = new Map<string, string>();
     let budget = CAPTURE_TEXT_BUDGET_BYTES;
     for (const frame of frames.values()) {
       if (frame.state !== "installed") continue;
@@ -812,6 +814,7 @@ export const prepareCaptureRedaction = async (input: {
         const collected = await callHelper<CollectedFrame>(frame, "collect", budget);
         budget = Math.max(0, budget - collected.used);
         frame.unread = collected.overflow;
+        if (collected.origin && (collected.origin !== "null" || collected.sharesOpaqueOrigin)) origins.set(frame.frameId, collected.origin);
         if (exemption?.frame(collected.origin) && !exemption.holdsFilled(textsOf(collected)) && !mayHideFilled(exemption, collected.overflow)) frame.exemptOrigin = collected.origin;
         const decision = frame.exemptOrigin !== undefined
           ? showFrame(collected)
@@ -844,6 +847,11 @@ export const prepareCaptureRedaction = async (input: {
       if (frame.isTop || frame.state !== "verified" || frame.parentId === undefined) continue;
       const parent = frames.get(frame.parentId);
       if (!parent || parent.state !== "verified") continue;
+      // A sensitive foreign document can paint outside the field boxes we
+      // measured. Keep its whole owner masked, including through nested frames.
+      const origin = origins.get(frame.frameId);
+      if ((frame.hid?.[0] === "sensitive_field" || frame.hid?.[0] === "secret_text") &&
+          (!origin || !topFrameId || origin !== origins.get(topFrameId) || origin !== origins.get(parent.frameId))) continue;
       if (shouldKeepHidden(frame)) {
         log(`capture redaction: frame ${frame.frameId} kept opaquely masked on settle retry`);
         continue;

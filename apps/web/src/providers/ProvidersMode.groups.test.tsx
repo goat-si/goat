@@ -47,10 +47,10 @@ const hold = (method: string) => { let release = () => {}; host.gate(method, new
 describe("one row per provider", () => {
   it("shows a provider's accounts as one row, with its state and how many there are", () => {
     open();
-    expect(rows()).toEqual(["codex", "claudeAgent", "cursor", "opencode", "antigravity", "pi", "omo", "acp-kimi-code", "acp-kilo"]);
+    expect(rows()).toEqual(["codex", "claudeAgent", "opencode", "antigravity", "pi", "omo", "acp-kimi-code", "acp-kilo"]);
     expect(row("codex")?.textContent).toBe("CodexReady \u00b7 2 accounts");
     expect(row("codex")?.querySelector("[data-dot]")?.getAttribute("data-dot")).toBe("green");
-    expect(row("cursor")?.textContent).toBe("CursorReady \u00b7 Cursor account");
+    expect(row("opencode")?.textContent).toBe("OpenCodeReady \u00b7 3 providers");
     expect(document.querySelectorAll("[data-account-card]")).toHaveLength(2);
   });
 
@@ -63,7 +63,7 @@ describe("one row per provider", () => {
     await act(async () => { change({ settingsSearch: { instanceId: "claudeAgent-2" } }); });
     expect([detail(), current()]).toEqual(["claudeAgent-2", ["claudeAgent"]]);
     expect(row("claudeAgent")?.textContent).toContain("2 accounts");
-    expect(rows()).toHaveLength(9);
+    expect(rows()).toHaveLength(8);
   });
 
   it("opens the account by its card even when it was removed from the list", async () => {
@@ -78,7 +78,7 @@ describe("one row per provider", () => {
     open({ instanceId: "codex-2" });
     await click(row("codex"));
     expect(detail()).toBe("codex-2");
-    await click(row("cursor"));
+    await click(row("opencode"));
     await click(row("codex"));
     expect(detail()).toBe("codex");
     await click(cardName("codex-2"));
@@ -92,11 +92,11 @@ describe("one row per provider", () => {
     open({ instanceId: "codex" });
     await click($('[data-account-card="codex-2"] [data-account-set-default]'));
     expect(detail()).toBe("codex");
-    await click(row("cursor"));
+    await click(row("opencode"));
     await click(row("codex"));
     expect(detail()).toBe("codex-2");
     await click(buttonNamed(document, "Pause Work"));
-    await click(row("cursor"));
+    await click(row("opencode"));
     await click(row("codex"));
     expect(detail()).toBe("codex");
   });
@@ -121,10 +121,10 @@ describe("one row per provider", () => {
     const grip = $('[data-provider-grip="codex"]');
     expect(grip?.getAttribute("aria-label")).toBe("Reorder Codex");
     await act(async () => { grip?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true })); });
-    expect(host.updateSettings).toHaveBeenCalledExactlyOnceWith({ providerOrder: ["claudeAgent", "codex", "codex-2", "cursor", "opencode", "antigravity", "pi", "omo", "acp-kimi-code", "acp-kilo"] });
+    expect(host.updateSettings).toHaveBeenCalledExactlyOnceWith({ providerOrder: ["claudeAgent", "codex", "codex-2", "opencode", "antigravity", "pi", "omo", "acp-kimi-code", "acp-kilo"] });
     expect(host.patches).toEqual([]);
-    expect(rows().slice(0, 3)).toEqual(["claudeAgent", "codex", "cursor"]);
-    expect($("[data-providers-order-status]")?.textContent).toBe("Codex moved to position 2 of 9.");
+    expect(rows().slice(0, 3)).toEqual(["claudeAgent", "codex", "opencode"]);
+    expect($("[data-providers-order-status]")?.textContent).toBe("Codex moved to position 2 of 8.");
     expect(document.activeElement).toBe($('[data-provider-grip="codex"]'));
   });
 });
@@ -149,7 +149,7 @@ describe("the page stays with the person", () => {
     expect([detail(), current()]).toEqual(["codex-2", ["codex"]]);
   });
 
-  for (const ids of [["codex", "codex-2", "cursor"], ["codex", "cursor"]]) {
+  for (const ids of [["codex", "codex-2", "opencode"], ["codex", "opencode"]]) {
     it("keeps an unnamed built-in it landed on while it is switched off (" + ids.join(", ") + ")", async () => {
       open({}, unnamed(only(...ids), "codex"), {});
       expect(detail()).toBe("codex");
@@ -166,17 +166,30 @@ describe("the page stays with the person", () => {
   }
 
   it("hands a deleted account over to the same provider, also when the list comes first", async () => {
-    const entries = only("cursor", "codex", "codex-2");
+    const entries = only("opencode", "codex", "codex-2");
     open({ instanceId: "codex-2" }, entries);
-    await act(async () => { await host.updateSettings({ providerOrder: ["cursor", "codex", "codex-2"] }); });
-    expect(rows()).toEqual(["cursor", "codex"]);
+    await act(async () => { await host.updateSettings({ providerOrder: ["opencode", "codex", "codex-2"] }); });
+    expect(rows()).toEqual(["opencode", "codex"]);
     await act(async () => { action("delete")?.click(); });
     expect(host.sent("goat2.deleteProviderInstance")).toEqual([{ instanceId: "codex-2" }]);
     expect([detail(), current(), detailShown()]).toEqual(["codex", ["codex"], true]);
   });
 
+  it("keeps the page when another account's card is deleted, and hands over when its own is", async () => {
+    const third = { ...only("codex-2")[0]!, instanceId: "codex-3", displayName: "Side" };
+    open({ instanceId: "codex-2" }, [...only("opencode", "codex", "codex-2"), third]);
+    const remove = async (id: string) => { const button = $('[data-account-card="' + id + '"] [data-provider-action="delete-account"]'); button?.focus(); await click(button); };
+    await remove("codex-3");
+    expect(host.sent("goat2.deleteProviderInstance")).toEqual([{ instanceId: "codex-3" }]);
+    expect([detail(), current(), detailShown(), ui.settingsSearch]).toEqual(["codex-2", ["codex"], true, { instanceId: "codex-2" }]);
+    expect(document.activeElement).toBe(cardName("codex-2"));
+    await remove("codex-2");
+    expect([detail(), current(), detailShown()]).toEqual(["codex", ["codex"], true]);
+    expect(document.activeElement).toBe($("[data-provider-detail] h1"));
+  });
+
   it("hands a removed account over to the same provider", async () => {
-    open({ instanceId: "codex" }, only("cursor", "codex", "codex-2"));
+    open({ instanceId: "codex" }, only("opencode", "codex", "codex-2"));
     await click(action("remove"));
     expect([detail(), current(), detailShown()]).toEqual(["codex-2", ["codex"], true]);
     expect(row("codex")?.textContent).toBe("Codex \u00b7 WorkReady \u00b7 ChatGPT Team");
@@ -185,7 +198,7 @@ describe("the page stays with the person", () => {
 
   it("hands a removed account over to one that is still there and takes work", async () => {
     const third = { ...only("codex-2")[0]!, instanceId: "codex-3", displayName: "Side" };
-    open({ instanceId: "codex" }, [...only("cursor", "codex", "codex-2"), third]);
+    open({ instanceId: "codex" }, [...only("opencode", "codex", "codex-2"), third]);
     const answer = hold("goat2.setProviderInstance");
     await click(action("remove"));
     // Another window deletes the next account before this one's answer.
@@ -195,7 +208,7 @@ describe("the page stays with the person", () => {
   });
 
   it("stays on the list when the person went back while the account was being removed", async () => {
-    open({ instanceId: "codex" }, only("cursor", "codex", "codex-2"));
+    open({ instanceId: "codex" }, only("opencode", "codex", "codex-2"));
     const answer = hold("goat2.setProviderInstance");
     await click(action("remove"));
     await click($("[data-settings-ld-back]"));

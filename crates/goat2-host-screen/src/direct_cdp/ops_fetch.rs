@@ -98,6 +98,32 @@ pub(crate) async fn fetch_value(
     if (handle.browser.policy)().refusal(parsed.as_str()).is_some() {
         return Err(refused("blocked_host"));
     }
+    let Some((thread, tab_url)) = handle.with_tab(|t| (t.thread_key.clone(), t.url.clone())) else {
+        return Err(refused("tab_closed"));
+    };
+    let grant_session = handle.browser.grant_session_for(&thread);
+    if let Err(err) = handle
+        .browser
+        .origin_grants
+        .check_origin(grant_session, parsed.as_str())
+    {
+        return Err(refused(err.wire_code()));
+    }
+    if let Err(err) = handle
+        .browser
+        .origin_grants
+        .check_origin(grant_session, &tab_url)
+    {
+        return Err(refused(err.wire_code()));
+    }
+    let mut target_watcher = handle
+        .browser
+        .origin_grants
+        .watch_origin(grant_session, parsed.as_str());
+    let mut tab_watcher = handle
+        .browser
+        .origin_grants
+        .watch_origin(grant_session, &tab_url);
     let left = handle.deadline.saturating_duration_since(Instant::now());
     if left.is_zero() {
         return Err(refused("expired"));
@@ -105,18 +131,23 @@ pub(crate) async fn fetch_value(
     let timeout = left
         .min(Duration::from_millis(MAX_FETCH_TIMEOUT_MS))
         .max(Duration::from_millis(100));
-    let fetched = handle
-        .call_world(
-            TAB_FETCH_FN,
-            &[
-                json!(parsed.as_str()),
-                json!(MAX_FETCH_BODY_BYTES),
-                json!(timeout.as_millis() as u64),
-                json!(format),
-                json!(MAX_FETCH_PDF_BYTES),
-            ],
-        )
-        .await;
+    let fetch_args = [
+        json!(parsed.as_str()),
+        json!(MAX_FETCH_BODY_BYTES),
+        json!(timeout.as_millis() as u64),
+        json!(format),
+        json!(MAX_FETCH_PDF_BYTES),
+    ];
+    let fetched = tokio::select! {
+        biased;
+        () = target_watcher.wait_revoked() => {
+            return Err(refused(super::origin_grants::ORIGIN_GRANT_REVOKED_CODE));
+        }
+        () = tab_watcher.wait_revoked() => {
+            return Err(refused(super::origin_grants::ORIGIN_GRANT_REVOKED_CODE));
+        }
+        res = handle.call_world(TAB_FETCH_FN, &fetch_args) => res,
+    };
     let fetched = match fetched {
         Ok(Value::Object(fetched)) => fetched,
         Ok(_) | Err(OpError::Failed) => return Err(refused("unavailable")),
@@ -198,7 +229,25 @@ pub(crate) async fn fetch_value(
     Ok(value)
 }
 
-/// tab.read() of a PDF tab (a headful browser's viewer shows stub chrome, not the text) or of a .pdf URL whose page
+/// Whether a path ends in .pdf or in a document's id behind a /pdf/ segment (/pdf/2401.01234v2), as the desktop asks.
+fn is_pdf_path(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    if path.ends_with(".pdf") {
+        return true;
+    }
+    let mut segments = path.strip_suffix('/').unwrap_or(&path).rsplit('/');
+    segments.next().is_some_and(|id| !id.is_empty()) && segments.next() == Some("pdf")
+}
+
+/// Whether a content type is a PDF's.
+pub(crate) fn is_pdf_type(content_type: &str) -> bool {
+    let kind = content_type.split(';').next().unwrap_or("").trim();
+    ["application/pdf", "application/x-pdf"]
+        .iter()
+        .any(|pdf| kind.eq_ignore_ascii_case(pdf))
+}
+
+/// tab.read() of a PDF tab (a headful browser's viewer shows stub chrome, not the text) or of a PDF's URL whose page
 /// shows no words: the document's text from a fetch of the tab's URL, else the PDF fallback. Some(refusal) when the
 /// fetch refused for redaction (the read refuses too); None otherwise, with the page updated in place.
 pub(crate) async fn read_pdf_into(
@@ -212,9 +261,7 @@ pub(crate) async fn read_pdf_into(
         observation.get("contentType").and_then(Value::as_str) == Some("application/pdf");
     let raw_url = handle.with_tab(|t| t.url.clone()).unwrap_or_default();
     let parsed = url::Url::parse(&raw_url).ok();
-    let pdf_url = parsed
-        .as_ref()
-        .is_some_and(|u| u.path().to_ascii_lowercase().ends_with(".pdf"));
+    let pdf_url = parsed.as_ref().is_some_and(|u| is_pdf_path(u.path()));
     let wordless_pdf_url = pdf_url && !has_words(page);
     if !(obs_is_pdf || wordless_pdf_url) {
         return None;

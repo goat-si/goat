@@ -152,7 +152,7 @@ public struct GoatBotChatRow: Identifiable, Sendable, Equatable, Hashable {
     public let options: [String]
     /// The raw words of the error this row says in a sentence.
     public let failureDetail: String?
-    /// Photos, videos and files the person sent with this message (GoatBotUserAttachments.tsx).
+    /// Photos, videos and files that came with this message, from the person (GoatBotUserAttachments.tsx) or the bot.
     public var attachments: [ThreadMessageAttachment]
     /// The host wrote this line for work whose report is not known yet.
     let isHostLine: Bool
@@ -299,10 +299,11 @@ public func goatBotChatListItems(
             if let unreadFirstRowID, unreadCount > 0, row.id == unreadFirstRowID {
                 out.append(.unreadDivider(id: GoatBotFeedRules.unreadDividerID, count: unreadCount))
             }
-            // Results that follow each other are one line. A day stamp or the New line between them keeps them apart.
+            // Results that follow each other are one line. A day stamp or the New line between them keeps them apart, and one that
+            // asks the person something stands alone.
             if row.workResult == nil {
                 out.append(.row(row, position))
-            } else if case .workResults(let earlier, let first) = out.last {
+            } else if case .workResults(let earlier, let first) = out.last, !(earlier + [row]).contains(where: { $0.workResult?.needsAnswer == true }) {
                 let isFirst = first == .first || first == .single, isLast = position == .last || position == .single
                 out[out.count - 1] = .workResults(earlier + [row], isFirst ? (isLast ? .single : .first) : (isLast ? .last : .middle))
             } else {

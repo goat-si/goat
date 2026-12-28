@@ -928,3 +928,85 @@ async fn the_accounts_own_program_runs_in_an_empty_folder_with_the_accounts_vari
     drop(acp);
     assert!(!std::path::Path::new(folder).exists());
 }
+
+impl Lab {
+    /// The models the account offers itself. None: the ones of the provider's entry.
+    async fn own_models(&self) -> Option<Vec<CloudAgentModel>> {
+        let answer = self.run(json!({ "kind": "overview" })).await.unwrap();
+        let CloudAgentResult::Overview { mut providers } = answer else {
+            panic!("not an overview: {answer:?}")
+        };
+        let own = providers.remove(0).accounts.remove(0).capabilities;
+        own.map(|own| own.models)
+    }
+}
+
+fn model(id: &str, label: &str, efforts: &[&str]) -> CloudAgentModel {
+    CloudAgentModel {
+        id: id.into(),
+        label: Some(label.into()),
+        efforts: efforts.iter().map(|effort| (*effort).to_owned()).collect(),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_models_devin_offered_are_shown_with_their_effort_levels() {
+    let lab = lab(World::default());
+    assert_eq!(lab.own_models().await, None);
+    assert!(
+        lab.devin.world().log.is_empty(),
+        "an overview asks no provider"
+    );
+    let ask =
+        json!({ "kind": "preflight", "input": { "providerId": "devinCloud", "repos": app() } });
+    lab.run(ask).await.unwrap();
+    let own = lab.own_models().await.unwrap();
+    let expected = [
+        model("devin-auto", "Fusion", &[]),
+        model("swe-low", "swe", &["Low", "High"]),
+    ];
+    assert_eq!(own, expected);
+    // Every offered pair is one a start takes.
+    let (picked, effort) = (&own[1].id, &own[1].efforts[1]);
+    lab.spawn(json!({ "model": picked, "effort": effort }))
+        .await
+        .unwrap();
+    let taken = (lab.devin.world().log.iter())
+        .find(|(_, params)| params["configId"] == "devin_version")
+        .map(|(_, params)| params["value"].clone());
+    assert_eq!(taken, Some(json!("swe-high")));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_start_also_shows_what_devin_offers() {
+    let lab = lab(World::default());
+    lab.spawn(json!({})).await.unwrap();
+    assert_eq!(lab.own_models().await.unwrap().len(), 2);
+}
+
+#[test]
+fn variants_of_one_group_are_one_model() {
+    let value = |id: &str, name: &str, group: &str, label: &str| {
+        json!({ "value": id, "name": name,
+            "_meta": { "cognition.ai/group": group, "cognition.ai/groupLabel": label } })
+    };
+    let options = Options(vec![
+        json!({ "id": "devin_version", "currentValue": "b-high", "options": [
+        value("a-low", "Alpha 1.6 (Low)", "a", "Low"),
+        value("b-low", "Beta", "b", "Low"),
+        value("a-max", "Alpha 1.6 (Max)", "a", "Max"),
+        value("b-high", "Beta Thinking", "b", "High"),
+        value("c-only", "Gamma", "c", "Medium"),
+        { "value": "d", "name": "Delta" },
+        { "value": "", "name": "Nothing" },
+    ] }),
+    ]);
+    let expected = [
+        model("a-low", "Alpha 1.6", &["Low", "Max"]),
+        // The variant the account uses now is the one a start without an effort gets.
+        model("b-high", "b", &["Low", "High"]),
+        model("c-only", "Gamma", &[]),
+        model("d", "Delta", &[]),
+    ];
+    assert_eq!(start::models(&options), expected);
+}

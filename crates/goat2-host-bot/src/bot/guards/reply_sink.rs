@@ -57,7 +57,7 @@ pub(super) struct Sinks {
 pub(super) struct Stored<T> {
     loaded: bool,
     dirty: bool,
-    book: T,
+    pub(super) book: T,
 }
 
 /// What a run's lines did for the person ([super::run_lines]).
@@ -102,7 +102,7 @@ impl Book for InputMarks {
 }
 
 impl<T: Book> Stored<T> {
-    fn get(&mut self, path: std::path::PathBuf) -> &mut Self {
+    pub(super) fn get(&mut self, path: std::path::PathBuf) -> &mut Self {
         if !self.loaded {
             self.loaded = true;
             match T::load(&path) {
@@ -120,7 +120,7 @@ impl<T: Book> Stored<T> {
     }
 
     /// Write the book; returns whether it is on disk.
-    fn write(&mut self, path: &std::path::Path) -> bool {
+    pub(super) fn write(&mut self, path: &std::path::Path) -> bool {
         match self.book.save(path) {
             Ok(()) => {
                 self.dirty = false;
@@ -363,6 +363,7 @@ fn write_fixed(host: &Host, thread: &ThreadId, run: Option<&RunId>, lang: Receip
     let event = LogEvent::UserNotified(UserNotified {
         work: None,
         stall: None,
+        webhook: None,
         run_id: run.cloned(),
         kind: NotifyKind::Result,
         text: lang.session_no_reply().to_owned(),

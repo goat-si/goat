@@ -5,7 +5,7 @@ fn plan_support_delegates_to_factory_across_drivers() {
     let engine = crate::engine::fake::FakeEngine::new(crate::engine::fake::FakeScript::default());
     engine.set_supports_plan_mode(true);
     let probe = entry("codex", "codex", None, &[]).probe;
-    for driver in ["codex", "cursor", "opencode", "claudeAgent", "acpRegistry"] {
+    for driver in ["codex", "opencode", "claudeAgent", "acpRegistry"] {
         assert!(
             plan_mode_support(driver, &engine, &probe, true).supported,
             "driver {driver} should inherit Plan support from its factory"
@@ -34,7 +34,12 @@ fn plan_support_delegates_to_factory_across_drivers() {
     assert!(!plan_mode_support("codex", &engine, &checking, true).supported);
 }
 
-fn entry(id: &str, driver: &str, agent: Option<&str>, models: &[&str]) -> ServerProviderEntry {
+pub(super) fn entry(
+    id: &str,
+    driver: &str,
+    agent: Option<&str>,
+    models: &[&str],
+) -> ServerProviderEntry {
     let models: Vec<serde_json::Value> = models
             .iter()
             .map(|m| serde_json::json!({ "slug": m, "name": m, "isCustom": false, "isDefault": false, "capabilities": null }))
@@ -50,6 +55,7 @@ fn entry(id: &str, driver: &str, agent: Option<&str>, models: &[&str]) -> Server
         instance_id: id.into(),
         driver: driver.into(),
         display_name: None,
+        account_name: None,
         enabled: true,
         acp_agent_id: agent.map(Into::into),
         setup: None,

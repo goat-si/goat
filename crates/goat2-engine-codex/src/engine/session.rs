@@ -90,6 +90,8 @@ pub struct CodexSession {
     pub(super) force_stop: tokio::sync::watch::Sender<Option<String>>,
     pub(super) child: SharedChild,
     pub(super) answered_secrets: AnsweredSecrets,
+    /// None: a confined session, which gets no skills from GOAT and names none to Codex.
+    pub(super) native_skills: Option<native_skills::NativeSkills>,
 }
 
 /// How long [CodexSession]'s force_shutdown waits for the killed process to be reaped.
@@ -235,6 +237,16 @@ impl EngineSession for CodexSession {
             .expect("goal delivery")
             .recorded(&goal, recorded);
     }
+
+    async fn native_skill_snapshot(
+        &self,
+    ) -> Result<Option<Arc<goat2_engine_api::NativeSkillSnapshot>>, EngineError> {
+        match &self.native_skills {
+            Some(skills) => Ok(Some(Arc::new(skills.snapshot().await?))),
+            None => Ok(None),
+        }
+    }
+
     async fn start_turn(
         &self,
         inputs: Vec<EngineInput>,
@@ -434,7 +446,7 @@ impl EngineSession for CodexSession {
     }
 
     async fn read_item(&self, locator: &EngineItemLocator) -> Result<TurnItem, EngineError> {
-        // One item of one turn (app-server thread/items/read, schema codex-0.179.0
+        // One item of one turn (app-server thread/items/read, schema codex-0.180.0
         // v2/ThreadItemsReadParams.json), not the whole history (thread/read includeTurns,
         // deprecated for paginated threads; lane B review). Deadline: transport::deadline_for.
         let fail = |what: &str| EngineError::Transport(what.to_string());

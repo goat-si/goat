@@ -3,7 +3,7 @@
 // ran; asking again with the same key lets the target's request dedupe answer what it already did instead of doing it
 // twice (a second skill removal after the folder was made again, a second install).
 import type { MachineRef } from "@goat2/contracts-rs";
-import { newId } from "./client.ts";
+import { newId } from "@goat2/client";
 
 export interface RemoteAnswer {
   readonly ok: boolean;

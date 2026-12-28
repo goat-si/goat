@@ -69,7 +69,7 @@ fn refusal(text: &str) -> Option<Refusal> {
 
 /// The error's own words. Other strings in its data can repeat what the person or a tool wrote, and
 /// retiring a session loses its history.
-fn error_texts(error: &PromptError) -> impl Iterator<Item = &str> {
+pub(super) fn error_texts(error: &PromptError) -> impl Iterator<Item = &str> {
     let data = error.data.as_ref();
     std::iter::once(error.message.as_str()).chain(
         ["/message", "/error", "/error/message", "/details"]

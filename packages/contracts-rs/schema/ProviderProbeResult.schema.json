@@ -291,6 +291,41 @@
       ],
       "type": "string"
     },
+    "ProviderModelSource": {
+      "description": "Connected upstream provider/account source advertised by a multi-provider runtime (e.g. Aside).",
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "remainingPercent": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "available"
+      ],
+      "type": "object"
+    },
     "ProviderOptionChoice": {
       "description": "v1 `ProviderOptionChoice`.",
       "properties": {
@@ -651,6 +686,36 @@
     "ServerProviderSkill": {
       "description": "v1 provider skill metadata.",
       "properties": {
+        "aliases": {
+          "description": "Additional searchable identifiers.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "alsoIn": {
+          "description": "Other sources that provided the same skill.",
+          "items": {
+            "$ref": "#/$defs/SkillSource"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "alsoInHarnesses": {
+          "description": "Other harness identifiers that provided the same skill.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "description": {
           "type": [
             "string",
@@ -666,11 +731,25 @@
         "enabled": {
           "type": "boolean"
         },
+        "harnessId": {
+          "description": "Canonical harness identifier, as in `GlobalSkillEntry.harness_id`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "name": {
           "type": "string"
         },
         "path": {
           "type": "string"
+        },
+        "pluginName": {
+          "description": "Name of the plugin that ships the skill.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "scope": {
           "type": [
@@ -683,6 +762,17 @@
             "string",
             "null"
           ]
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Origin root category, as in `GlobalSkillEntry.source`."
         },
         "userInvocable": {
           "type": [
@@ -750,6 +840,19 @@
         "warning",
         "error",
         "disabled"
+      ],
+      "type": "string"
+    },
+    "SkillSource": {
+      "description": "Origin root that provided a discovered skill, ordered by resolution precedence:\n`workspace` > `goat` > `antigravity` > `codex` > `claude` > `agents` > `builtin`.",
+      "enum": [
+        "workspace",
+        "goat",
+        "antigravity",
+        "codex",
+        "claude",
+        "agents",
+        "builtin"
       ],
       "type": "string"
     },
@@ -852,6 +955,16 @@
         "$ref": "#/$defs/ServerProviderModel"
       },
       "type": "array"
+    },
+    "providerSources": {
+      "description": "Connected upstream model sources grouping `models` within a single instance (e.g. Aside).",
+      "items": {
+        "$ref": "#/$defs/ProviderModelSource"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
     },
     "skills": {
       "items": {

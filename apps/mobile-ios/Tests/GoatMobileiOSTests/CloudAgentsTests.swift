@@ -79,6 +79,7 @@ final class CloudAgentsTests: XCTestCase {
     }
 
     /// The app's clock and held steps, shared by the pages of one test.
+    @MainActor
     private final class Phone {
         let held = CloudAgentsHeldSteps()
         var nowMs: UInt64 = 1_000_000

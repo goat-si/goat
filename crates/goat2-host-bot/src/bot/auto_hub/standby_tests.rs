@@ -221,6 +221,50 @@ pub(crate) async fn off_releases_a_leftover_revision(
     assert!(!state(owner).await.unwrap().copies().is_empty());
 }
 
+/// #7510: the same while a copy from before is still at machines that do not answer. A timer and
+/// `create` pass, and copies turned on again make a real one of the roster as it is then.
+pub(crate) async fn off_ends_a_copy_under_way(
+    hosts: &BTreeMap<String, Host>,
+    create: Option<impl AsyncFn(&'static str)>,
+) {
+    let (_locks, _peers) = full_mesh_voters(hosts).await;
+    let owner = &hosts["first"];
+    let receivers = [&hosts["second"], &hosts["third"]];
+    transfer::tests::off_during_copy(owner, &receivers, async {
+        if let Some(create) = create {
+            return create("BesideCopy").await;
+        }
+        let claim = async {
+            let (mut claims, mut last) = (0, None);
+            while claims == 0 {
+                let released = &mut |why: &str| panic!("timer released: {why}");
+                last = transfer::claim_timers(owner, &mut || claims += 1, released)
+                    .await
+                    .err();
+                tokio::task::yield_now().await;
+            }
+            assert_eq!((claims, last), (1, None));
+        };
+        let claimed = tokio::time::timeout(Duration::from_secs(5), claim).await;
+        claimed.expect("a timer waited for a copy nobody wants");
+    })
+    .await;
+
+    replicate(owner, true);
+    let receipt = clean(owner).await;
+    let hub = state(owner).await.unwrap();
+    assert_eq!(receipt.roster_revision, hub.roster_revision);
+    let copy = transfer::replica_bytes(&hosts[&receipt.replica], &receipt).await;
+    let copy = String::from_utf8_lossy(&copy);
+    assert!(hub.roster.values().all(|id| copy.contains(id.as_str())));
+}
+
+pub(crate) async fn off_ends_a_claim_under_way(hosts: &BTreeMap<String, Host>) {
+    let (_locks, _peers) = full_mesh_voters(hosts).await;
+    let receivers = [&hosts["second"], &hosts["third"]];
+    transfer::tests::off_during_claim(&hosts["first"], &receivers).await;
+}
+
 /// With copies on, a new bot still needs the waiting revision certified, and a refused copy keeps it.
 pub(crate) async fn on_keeps_the_clean_barrier(
     hosts: &BTreeMap<String, Host>,

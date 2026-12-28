@@ -1,12 +1,13 @@
 //! Official `codex app-server` WebRTC V3 realtime bridge (BYOS).
 //!
 //! Communicates exclusively over the official `codex app-server` JSON-RPC 2.0
-//! stdio protocol (`schema/codex-0.179.0/v2/ThreadRealtime*.json`). GOAT never
+//! stdio protocol (`schema/codex-0.180.0/v2/ThreadRealtime*.json`). GOAT never
 //! reads, forwards, or proxies consumer OAuth tokens; `codex app-server` owns
 //! its own official session authentication and returns only the WebRTC SDP
 //! answer and realtime notifications.
 
 pub(crate) mod items;
+mod turns;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -26,6 +27,8 @@ use crate::protocol::server::{
 };
 use crate::protocol::{METHOD_NOT_FOUND, RpcId, methods};
 use crate::transport::{CallError, Connection, Inbound, TransportConfig};
+
+pub use turns::{DelegatedTurn, TurnFault};
 
 /// Maximum initial context items accepted by Codex realtime V3 (`ThreadRealtimeStartParams.json`).
 pub const MAX_REALTIME_INITIAL_ITEMS: usize = 128;
@@ -223,6 +226,12 @@ pub enum RealtimeNotification {
         thread_id: String,
         message: String,
     },
+    /// The turn the voice handed work to is in trouble, or out of it again.
+    Turn {
+        thread_id: String,
+        turn_id: String,
+        state: DelegatedTurn,
+    },
     Closed {
         thread_id: String,
         reason: Option<String>,
@@ -239,6 +248,7 @@ impl RealtimeNotification {
             | Self::ItemTranscript { thread_id, .. }
             | Self::OutputAudioDelta { thread_id, .. }
             | Self::Error { thread_id, .. }
+            | Self::Turn { thread_id, .. }
             | Self::Closed { thread_id, .. } => thread_id,
         }
     }
@@ -707,33 +717,39 @@ impl CodexRealtimeBridge {
             // After the realtime close the stream stays open for as long as the child lives, so its end
             // tells the consumer that the process is gone.
             let mut closed = false;
+            let mut turns = turns::Turns::default();
             while let Some(frame) = inbound.recv().await {
-                match frame {
+                let (event, overflowed) = match frame {
                     Inbound::Request { id, request } => {
                         decline_server_request(&pump_conn, &id, request);
+                        continue;
                     }
                     Inbound::Notification(Notification::Realtime(rt))
                         if rt.thread_id() == pump_thread =>
                     {
-                        let overflowed = pump_conn.received_realtime();
-                        if closed {
-                            continue;
-                        }
-                        closed = matches!(rt, RealtimeNotification::Closed { .. });
-                        let terminal = overflowed || closed;
-                        if !terminal && events_tx.capacity() <= 1 {
-                            let _ = events_tx.try_send(RealtimeNotification::Error {
-                                thread_id: pump_thread.clone(),
-                                message: EVENT_OVERFLOW.into(),
-                            });
-                            break;
-                        }
-                        if events_tx.try_send(rt).is_err() || overflowed {
-                            break;
-                        }
+                        (rt, pump_conn.received_realtime())
                     }
+                    Inbound::Notification(frame) => match turns.read(&pump_thread, frame) {
+                        Some(event) => (event, false),
+                        None => continue,
+                    },
                     Inbound::Closed | Inbound::Retired { .. } => break,
-                    _ => {}
+                    _ => continue,
+                };
+                if closed {
+                    continue;
+                }
+                closed = matches!(event, RealtimeNotification::Closed { .. });
+                let terminal = overflowed || closed;
+                if !terminal && events_tx.capacity() <= 1 {
+                    let _ = events_tx.try_send(RealtimeNotification::Error {
+                        thread_id: pump_thread.clone(),
+                        message: EVENT_OVERFLOW.into(),
+                    });
+                    break;
+                }
+                if events_tx.try_send(event).is_err() || overflowed {
+                    break;
                 }
             }
         });
@@ -795,16 +811,6 @@ impl CodexRealtimeBridge {
             }
             Err(error) => Err(error),
         }
-    }
-
-    /// Queries the live voice catalog from `codex app-server` (always sending `params: {}`).
-    pub async fn list_voices(&self) -> Result<ThreadRealtimeListVoicesResponse, CallError> {
-        self.conn
-            .request(
-                methods::THREAD_REALTIME_LIST_VOICES,
-                &ThreadRealtimeListVoicesParams {},
-            )
-            .await
     }
 
     /// Gracefully stops the realtime session and terminates any spawned child process group.

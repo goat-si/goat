@@ -749,6 +749,19 @@ impl Parser<'_> {
         }
         self.process_emphasis(opener.prev_delim);
         if !opener.image {
+            let url = &self.t[opener.c_start + 1..at];
+            let fragment = &self.t[dest.0..dest.1];
+            if title.is_none()
+                && reversed_github_pr(url, fragment)
+                && let Some((first, rest)) = self.nodes[opener.node + 1..close].split_first_mut()
+            {
+                // Underscores can split the URL across nodes. Point the single visible run at the number.
+                for node in rest {
+                    node.kind = Nk::Removed;
+                }
+                first.text = std::mem::replace(&mut self.links[link].href, url.to_owned());
+                (first.c_start, first.c_end) = dest;
+            }
             // Links cannot contain links: every "[" still open becomes plain text.
             self.watermark = self.brackets.len();
         }
@@ -853,4 +866,32 @@ impl Parser<'_> {
             }
         }
     }
+}
+
+/// Some replies write [GitHub PR URL](#number). Only repair an exact match.
+fn reversed_github_pr(label: &str, href: &str) -> bool {
+    let Some(number) = href.strip_prefix('#') else {
+        return false;
+    };
+    let Some(path) = label.strip_prefix("https://github.com/") else {
+        return false;
+    };
+    let Some((owner, tail)) = path.split_once('/') else {
+        return false;
+    };
+    let Some((repo, id)) = tail.split_once("/pull/") else {
+        return false;
+    };
+    !owner.is_empty()
+        && owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !matches!(repo, "" | "." | "..")
+        && repo
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+        && !number.is_empty()
+        && !number.starts_with('0')
+        && number.bytes().all(|b| b.is_ascii_digit())
+        && number == id
 }

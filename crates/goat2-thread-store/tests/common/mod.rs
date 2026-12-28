@@ -211,6 +211,7 @@ pub fn notified(text: &str) -> LogEvent {
     LogEvent::UserNotified(UserNotified {
         work: None,
         stall: None,
+        webhook: None,
         run_id: None,
         kind: NotifyKind::Result,
         text: text.into(),

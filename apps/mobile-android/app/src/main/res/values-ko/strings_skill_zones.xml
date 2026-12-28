@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="skill_zones_available">이 스레드에서 사용 가능</string>
+    <string name="skill_zones_other">다른 하네스</string>
+    <string name="skill_zones_recent">최근</string>
+    <string name="skill_zones_windows">창</string>
+    <string name="skill_zones_open_tabs">열린 탭</string>
+    <string name="skill_zones_tabs">탭</string>
+    <string name="skill_zones_tabs_hint">열린 브라우저 탭 참조</string>
+    <string name="skill_zones_built_in">기본 제공</string>
+    <string name="skill_zones_project">프로젝트</string>
+    <string name="skill_zones_global">전역</string>
+    <string name="skill_zones_also_in">다른 %1$d곳에도 있음</string>
+</resources>

@@ -180,7 +180,6 @@ struct SettingsMemoryPreviewTests {
         let environment = "synthetic-selected-tunnel"
         let providers = try await client.loadMemoryDreamProviders(environmentID: environment)
         #expect(providers.contains { $0.instanceId == "codex" && $0.canAuthorize })
-        #expect(providers.contains { $0.instanceId == "cursor" && !$0.canAuthorize })
         try await client.updateMemorySettings(environmentID: environment, patch: .init(memoryDreamAuthorizedProviders: ["codex", " codex "]))
         do {
             try await client.updateMemorySettings(environmentID: environment, patch: .init(memoryDreamAuthorizedProviders: ["bad id"]))

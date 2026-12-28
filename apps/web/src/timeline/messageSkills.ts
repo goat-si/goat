@@ -3,22 +3,12 @@
 // `$name` with SkillInlineText; the phone decides the same way (enrichedSkillLinkRegex over the thread's skills).
 // An unknown `$word` is not in this list and stays plain text.
 import type { ServerProviderSkill } from "@goat2/contracts";
-import type { SkillSourceKind } from "../composer/composerCatalogTypes.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { useRemoteThreadMachine } from "../remote/RemoteSurfaceNotice.tsx";
 import { buildSkillTriggerItems } from "../composer/composerSkillSlashSources.ts";
+import { skillItemIdForCatalogEntry } from "../composer/skillHarness.ts";
 import { useComposerSkillSources } from "../composer/useComposerSkillSources.ts";
 
-// Every installed skill counts, the other harnesses' too: the message was already sent with it.
-const ALL_HARNESSES: ReadonlySet<SkillSourceKind> = new Set<SkillSourceKind>([
-  "workspace",
-  "goat",
-  "antigravity",
-  "codex",
-  "claude",
-  "agents",
-  "builtIn",
-]);
 const NO_SKILLS: ReadonlyArray<ServerProviderSkill> = [];
 
 /** Whether any of these texts may name a `$skill`, so the catalog is worth loading. A cheap first look only: whether
@@ -58,14 +48,17 @@ export function useThreadMessageSkills(input: {
     globalSkills,
     disabledGlobalSkills,
     disabledBuiltInSkills,
-    expandedOtherHarnesses: ALL_HARNESSES,
+    // Every installed skill counts, the other harnesses' too: the message was already sent with it.
+    expandedOtherHarnesses: "all",
   });
   const skills: ServerProviderSkill[] = [];
   const seen = new Set<string>();
+  const byRowId = new Map(catalogSkills?.map((skill) => [skillItemIdForCatalogEntry(skill), skill]));
   for (const item of items) {
     if (item.kind !== "skill" || seen.has(item.name)) continue;
     seen.add(item.name);
     const entry =
+      byRowId.get(item.id) ??
       catalogSkills?.find((skill) => skill.name === item.name) ??
       globalSkills.find((skill) => skill.name === item.name);
     const description = entry?.description?.trim() || item.description.trim();

@@ -2363,7 +2363,7 @@ async fn open_terminals_names_live_folders_of_every_owner_without_starting_a_cor
     let open = TerminalService::new(config(&core2)).open_terminals().await;
     assert_eq!(open.reason(&sibling).as_deref(), Some("open terminal"));
     // A list without its terminals is no proof that none is open: every folder is kept.
-    core2.list_result(json!({"hidden_finished": 0}));
+    core2.list_result(Some(json!({"hidden_finished": 0})));
     let open = TerminalService::new(config(&core2)).open_terminals().await;
     assert_eq!(
         open.reason(&ended_dir).as_deref(),

@@ -7,11 +7,11 @@
 //!
 //! GOAT 1 ran the same job for remote machines (provider host sync,
 //! `apps/server/src/provider/ProviderHostSyncRecipes.ts:66-140` at 916b5ccc1b2): npm packages
-//! `@openai/codex`, `@xai-official/grok`, `omo-ai`, Pi's package, and Cursor's release layout.
-//! GOAT 2 follows it for the npm-distributed CLIs. For Claude Code, Cursor, OpenCode and OmO it runs the
+//! `@openai/codex`, `@xai-official/grok`, `omo-ai` and Pi's package.
+//! GOAT 2 follows it for the npm-distributed CLIs. For Claude Code, OpenCode and OmO it runs the
 //! vendor's documented installer (owner 2026-12-07: "use each provider's official installer
 //! path"): Claude's native installer (`claude.ai/install.sh`, the vendor's recommended method),
-//! Cursor's `cursor.com/install`, OpenCode's `opencode.ai/install`, OmO's `get.omo.dev/install.sh`. None
+//! OpenCode's `opencode.ai/install`, OmO's `get.omo.dev/install.sh`. None
 //! needs Node.js.
 //! Antigravity, Muse Code and fx have no npm package; each vendor's install page gives one script
 //! (antigravity.google/docs/cli/getting-started, dev.meta.ai/docs/muse-code,
@@ -74,8 +74,6 @@ pub struct Recipe {
     pub display_name: &'static str,
     /// The program the install provides (also what the probe looks for).
     pub binary: &'static str,
-    /// Other names the same CLI installs under.
-    pub aliases: &'static [&'static str],
     pub method: Method,
     /// A folder (under the home folder) the vendor installer puts the binary in, linked into
     /// `~/.local/bin` when it is not already there, so the host finds it without a restart.
@@ -90,7 +88,6 @@ pub(super) const RECIPES: &[Recipe] = &[
         driver: "codex",
         display_name: "Codex",
         binary: "codex",
-        aliases: &[],
         method: Method::Npm {
             package: "@openai/codex",
             extra_args: &[],
@@ -102,21 +99,8 @@ pub(super) const RECIPES: &[Recipe] = &[
         driver: "claudeAgent",
         display_name: "Claude Code",
         binary: "claude",
-        aliases: &[],
         method: Method::VendorScript {
             url: "https://claude.ai/install.sh",
-        },
-        vendor_bin_dir: None,
-        self_updating: false,
-    },
-    Recipe {
-        driver: "cursor",
-        display_name: "Cursor",
-        // Cursor's installer links `agent`; older installs have only `cursor-agent` (v1 :81-83).
-        binary: "agent",
-        aliases: &["cursor-agent"],
-        method: Method::VendorScript {
-            url: "https://cursor.com/install",
         },
         vendor_bin_dir: None,
         self_updating: false,
@@ -125,7 +109,6 @@ pub(super) const RECIPES: &[Recipe] = &[
         driver: "opencode",
         display_name: "OpenCode",
         binary: "opencode",
-        aliases: &[],
         method: Method::VendorScript {
             url: "https://opencode.ai/install",
         },
@@ -136,7 +119,6 @@ pub(super) const RECIPES: &[Recipe] = &[
         driver: "antigravity",
         display_name: "Antigravity",
         binary: "agy",
-        aliases: &[],
         method: Method::VendorScript {
             url: "https://antigravity.google/cli/install.sh",
         },
@@ -147,7 +129,6 @@ pub(super) const RECIPES: &[Recipe] = &[
         driver: "grok",
         display_name: "Grok",
         binary: "grok",
-        aliases: &[],
         method: Method::Npm {
             package: "@xai-official/grok",
             extra_args: &[],
@@ -159,7 +140,6 @@ pub(super) const RECIPES: &[Recipe] = &[
         driver: "pi",
         display_name: "Pi",
         binary: "pi",
-        aliases: &[],
         // GOAT 1's package (provider-pi profile.ts). `@mariozechner/pi-coding-agent` is deprecated
         // on npm ("please use @earendil-works/pi-coding-agent instead going forward") and stopped
         // at 0.73.x; GOAT 2's Pi extension imports `@earendil-works/pi-coding-agent`.
@@ -174,7 +154,6 @@ pub(super) const RECIPES: &[Recipe] = &[
         driver: "omo",
         display_name: "OmO",
         binary: "omo",
-        aliases: &[],
         method: Method::VendorScript {
             url: "https://get.omo.dev/install.sh",
         },
@@ -185,7 +164,6 @@ pub(super) const RECIPES: &[Recipe] = &[
         driver: "muse",
         display_name: "Muse Code",
         binary: "muse",
-        aliases: &[],
         method: Method::VendorScript {
             url: "https://dev.meta.ai/install.sh",
         },
@@ -196,7 +174,6 @@ pub(super) const RECIPES: &[Recipe] = &[
         driver: "fx",
         display_name: "fx",
         binary: "fx",
-        aliases: &[],
         method: Method::VendorScript {
             url: "https://fx.sh/setup.sh",
         },
@@ -310,7 +287,7 @@ pub fn search_dirs(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Vec<P
     }
 }
 
-/// Where `recipe`'s binary (or an alias) is now, if anywhere in `dirs`.
+/// Where `recipe`'s binary is now, if anywhere in `dirs`.
 pub fn find_installed(recipe: &Recipe, dirs: &[PathBuf]) -> Option<PathBuf> {
     super::binary_identity::select(recipe.driver, installed_files(recipe, dirs))
 }
@@ -322,11 +299,10 @@ pub(super) fn installed_files<'a>(
     dirs: &'a [PathBuf],
 ) -> impl Iterator<Item = PathBuf> + 'a {
     #[cfg(windows)]
-    return windows::installed_files(recipe.binary, recipe.aliases, dirs);
+    return windows::installed_files(recipe.binary, dirs);
     #[cfg(not(windows))]
-    std::iter::once(recipe.binary)
-        .chain(recipe.aliases.iter().copied())
-        .flat_map(|name| dirs.iter().map(move |d| d.join(name)))
+    dirs.iter()
+        .map(|d| d.join(recipe.binary))
         .filter(|p| is_executable(p))
 }
 

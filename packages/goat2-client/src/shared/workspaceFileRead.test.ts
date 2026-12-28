@@ -8,7 +8,7 @@ import {
   stripWorkspaceDirectoryPrefix,
   trimTrailingSlashes,
 } from "./workspaceFileRead.ts";
-import { seededTextCases } from "./linearTextTestUtils.ts";
+import { seededTextCases } from "./__tests__/seededTextCases.ts";
 
 const ORIGINAL_TRAILING_BACKSLASHES = /\\+$/;
 const ORIGINAL_TRAILING_SLASHES = /\/+$/;

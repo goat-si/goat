@@ -24,6 +24,9 @@ export type PreviewFailureCode =
   | "office-timeout"
   | "office-engine-stopped"
   | "office-engine-unreadable"
+  | "hangul-damaged"
+  | "hangul-invalid"
+  | "hangul-protected"
   | "word-xml-nesting"
   | "word-section-markup"
   | "word-limited-section-markup"
@@ -55,6 +58,7 @@ export type PreviewFailureCode =
   | "presentation-slide-count"
   | "presentation-no-canvas"
   | "office-image-too-large"
+  | "office-pack-damaged"
   | "office-viewer-load-failed"
   | "office-viewer-unreadable";
 

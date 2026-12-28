@@ -812,7 +812,18 @@ async fn grok_ready_with_initialize_models() {
     let slugs: Vec<&str> = result.models.iter().map(|m| m.slug.as_str()).collect();
     assert_eq!(slugs, ["grok-build", "grok-4"]);
     assert_eq!(descriptor_ids(&result, "grok-build"), ["reasoningEffort"]);
-    assert_eq!(cli_calls(&log), ["--version", "models ", "acp agent stdio"]);
+    let mut calls = cli_calls(&log);
+    // The last two run side by side.
+    calls[2..].sort();
+    assert_eq!(
+        calls,
+        [
+            "--version",
+            "models ",
+            "acp agent stdio",
+            "acp inspect --json"
+        ]
+    );
 }
 
 /// v1 grok status.ts:535-542,588-605: a logged-out line is checked once more before it counts.

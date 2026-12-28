@@ -1,6 +1,8 @@
 package ai.trygoat.bridge.rpc
 
+import ai.trygoat.bridge.access.BoundedPass
 import ai.trygoat.bridge.access.Bounds
+import ai.trygoat.bridge.access.PassDeadline
 import ai.trygoat.bridge.access.ScreenRead
 import ai.trygoat.bridge.access.TouchPath
 import ai.trygoat.bridge.access.UiNode
@@ -34,14 +36,17 @@ interface CapturedImage {
 interface DevicePort {
     fun isLocked(): Boolean
 
+    /** Nothing is on the display, so there is nothing to hide and no frame to wait for. */
+    fun isDisplayOff(): Boolean
+
     /** Android 10 has no screenshots for accessibility services. */
     val canCapture: Boolean
 
     /** Whether a picture can be made without the windows of this app in it (Android 14 and later). */
     val canCaptureWindows: Boolean
 
-    /** [checkSecure] also asks Android whether each window may be captured, which takes longer. */
-    suspend fun readScreen(checkSecure: Boolean): ScreenRead
+    /** [checkSecure] also asks Android whether each window may be captured, which takes longer. Runs in a [BoundedPass]. */
+    suspend fun readScreen(checkSecure: Boolean, deadline: PassDeadline): ScreenRead
 
     suspend fun capture(): CapturedImage
 
@@ -54,29 +59,37 @@ interface DevicePort {
     /** False when the touch did not run to its end, for one because [fence] was lost. Then a part of it may have landed. */
     suspend fun tap(x: Int, y: Int, fence: TouchFence): Boolean
 
-    /** See [tap]. */
-    suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, fence: TouchFence): Boolean
-    fun focusedInput(): UiNode?
+    /** See [tap]. The finger stays at the start for [holdMs] first, and then moves for [durationMs]. */
+    suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, holdMs: Int, fence: TouchFence): Boolean
+    fun focusedInput(deadline: PassDeadline): UiNode?
 
     /**
-     * Types into [node]. [allowPassword] is false unless the text came from the vault. [beforeCommit] runs directly before the
-     * text is handed over and throws to stop it.
+     * Types into [node]. [allowPassword] is false unless the text came from the vault. [beforeCommit] runs directly before anything
+     * that the app notices, the focus as well as the text, and throws to stop it. Runs in a [BoundedPass].
      */
     suspend fun enterText(
         node: UiNode,
         text: String,
         submit: Boolean,
         allowPassword: Boolean,
+        deadline: PassDeadline,
         beforeCommit: () -> Unit,
     ): TextResult
 
-    fun press(key: DeviceKey): Boolean
+    /** Enter goes to [field], the one that has the focus. The other keys need none. */
+    fun press(key: DeviceKey, field: UiNode? = null): Boolean
+
+    /** Whether the home screen is in front and nothing but thin bars lies above it. Runs in a [BoundedPass]. */
+    suspend fun isHomeInFront(deadline: PassDeadline): Boolean
 
     /** False when the app is not installed or cannot open [url]. */
     fun open(packageName: String, url: String?): Boolean
 
     /** The one app Android opens [url] with, or null when there is none or the person would be asked. */
     fun handlerOf(url: String): String?
+
+    /** Every app that could take [url], also without being the default. */
+    fun appsFor(url: String): List<String>
 }
 
 /** The visible sign that a host is at work. */
@@ -90,6 +103,9 @@ interface PresencePort {
     /** Moves the control pill out of the way of [path], or throws when there is no free place for it. */
     suspend fun keepClear(path: TouchPath)
     suspend fun suppressForScreenshot(suppressed: Boolean)
+
+    /** Covers the display while the phone goes back to its home screen. False when the display did not confirm a new cover. */
+    suspend fun holdCover(held: Boolean): Boolean
 }
 
 class HealthInfo(

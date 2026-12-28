@@ -119,7 +119,7 @@ fn my_name(host: &Host) -> String {
 }
 
 /// A frame that a linked machine passed on for one of its phones. It is never passed on again.
-pub(crate) async fn from_peer(
+pub async fn from_peer(
     host: &Host,
     node_id: &str,
     device: Box<EnvelopeDevice>,

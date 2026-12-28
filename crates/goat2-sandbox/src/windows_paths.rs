@@ -5,8 +5,12 @@
 //! - Windows reserved DOS device names (`CON`, `NUL`, `PRN`, `AUX`, `COM1`-`COM9`, `LPT1`-`LPT9`,
 //!   including spaces before extensions, trailing dots/spaces, or Win32 superscript digits `¹`/`²`/`³`).
 //! - NTFS Alternate Data Streams (`:` anywhere outside a single Windows drive-letter prefix).
-//! - UNC `IPC$` shares (`\\server\IPC$`, `//server/IPC$`, `\\?\UNC\server\IPC$`, including mixed
-//!   or repeated slashes) and Win32/NT device namespaces (`\\.\...`, `\??\...`, `\\?\GLOBALROOT`,
+//! - Network shares (`\\server\share`, `//server/share`, `\\?\UNC\server\share`, including mixed or repeated
+//!   slashes and `IPC$`). Windows signs in to the server with the user's NTLM credentials as soon as such a path is
+//!   looked up, so it has to be refused before anything touches it.
+//! - Drives as Git Bash names them (`/proc/cygdrive/c`, `/cygdrive/c`): a Windows program reads that text as a folder,
+//!   so no other check sees that a whole drive is behind it.
+//! - Win32/NT device namespaces (`\\.\...`, `\??\...`, `\\?\GLOBALROOT`,
 //!   and any non-drive, non-UNC `\\?\...` target).
 
 use crate::error::SandboxError;
@@ -119,33 +123,61 @@ fn is_globalroot_target(rest: &str) -> bool {
         && (bytes.len() == 10 || bytes.get(10).is_some_and(|&b| is_slash(b)))
 }
 
-/// Extracts `(server, share)` from a UNC body (the part after `\\` / `//` / `\\?\UNC\`),
-/// skipping repeated slashes so `//server//IPC$` and `\\?\UNC\\server\\IPC$` cannot evade detection.
-fn parse_unc_server_and_share_body(body: &str) -> Option<(&str, &str)> {
-    let mut parts = body.split(['\\', '/']).filter(|s| !s.is_empty());
-    let server = parts.next()?;
-    let share = parts.next()?;
-    Some((server, share))
+const NETWORK_SHARE: &str = "a network share is forbidden: looking it up signs in to its server";
+const GIT_BASH_DRIVE: &str = "a Git Bash drive path (/proc/cygdrive/<drive>) is forbidden";
+
+/// Whether "raw" names a server. Any two leading slashes do on Windows, also "\\?\UNC\".
+fn is_network_share(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    let server = match strip_extended_prefix(raw) {
+        Some(rest) => strip_unc_keyword(rest),
+        None if bytes.len() > 2 && is_slash(bytes[0]) && is_slash(bytes[1]) => Some(&raw[2..]),
+        None => None,
+    };
+    server.is_some_and(|server| server.bytes().any(|byte| !is_slash(byte)))
 }
 
-fn check_unc_ipc_share(field: &'static str, raw: &str, unc_body: &str) -> Result<(), SandboxError> {
-    if let Some((_server, share)) = parse_unc_server_and_share_body(unc_body)
-        && share
-            .trim_end_matches([' ', '.'])
-            .eq_ignore_ascii_case("IPC$")
-    {
-        return Err(SandboxError::InvalidPath {
-            field,
-            path: raw.to_string(),
-            reason: "UNC IPC$ share target is forbidden",
-        });
+/// Whether Git Bash finds a drive, or the list of them, at "raw". "." and ".." are taken out first. A relative path that
+/// climbs out of the folder it starts in may end up anywhere, so it counts as one from the root.
+fn is_git_bash_drive(raw: &str) -> bool {
+    let mut from_root = raw.as_bytes().first().is_some_and(|&byte| is_slash(byte));
+    let mut names: Vec<&str> = Vec::new();
+    for name in raw.split(['/', '\\']) {
+        match name {
+            "" | "." => {}
+            ".." => from_root |= names.pop().is_none(),
+            _ => names.push(name),
+        }
     }
-    Ok(())
+    if !from_root {
+        return false;
+    }
+    let is =
+        |name: Option<&&str>, wanted: &str| name.is_some_and(|n| n.eq_ignore_ascii_case(wanted));
+    let mut names = names.as_slice();
+    // /proc/<process>/root is the root again.
+    while is(names.first(), "proc") && is(names.get(2), "root") {
+        names = &names[3..];
+    }
+    is(names.first(), "cygdrive") || (is(names.first(), "proc") && is(names.get(1), "cygdrive"))
+}
+
+/// Why this path must not be used on this computer before anything looks it up: a share (only Windows gives two
+/// leading slashes that meaning) or a Git Bash drive.
+pub(crate) fn remote_or_drive_reason(raw: &str) -> Option<&'static str> {
+    if is_git_bash_drive(raw) {
+        Some(GIT_BASH_DRIVE)
+    } else if cfg!(windows) && is_network_share(raw) {
+        Some(NETWORK_SHARE)
+    } else {
+        None
+    }
 }
 
 /// Reject dangerous cross-OS Windows file link targets and special paths:
 /// - Win32/NT device namespaces (`\\.\...`, `\??\...`, `\\?\GLOBALROOT`, non-drive/non-UNC `\\?\...`)
-/// - UNC `IPC$` shares (`\\server\IPC$`, `//server/IPC$`, `\\?\UNC\server\IPC$`, mixed/repeated slashes)
+/// - Network shares (`\\server\share`, `//server/share`, `\\?\UNC\server\share`, mixed/repeated slashes)
+/// - Git Bash drives (`/proc/cygdrive/c`, `/cygdrive/c`)
 /// - NTFS Alternate Data Streams (`:` anywhere outside a valid drive-letter prefix)
 /// - Windows reserved DOS device names (`CON`, `NUL`, `PRN`, `AUX`, `COM1`-`COM9`, `LPT1`-`LPT9`)
 pub fn validate_windows_file_link_target(
@@ -175,6 +207,20 @@ pub fn validate_windows_file_link_target(
             reason: "Win32 device namespace target is forbidden",
         });
     }
+    let refused = if is_network_share(raw) {
+        Some(NETWORK_SHARE)
+    } else if is_git_bash_drive(raw) {
+        Some(GIT_BASH_DRIVE)
+    } else {
+        None
+    };
+    if let Some(reason) = refused {
+        return Err(SandboxError::InvalidPath {
+            field,
+            path: raw.to_string(),
+            reason,
+        });
+    }
 
     let after_prefix = if let Some(ext_rest) = strip_extended_prefix(raw) {
         if is_globalroot_target(ext_rest) {
@@ -184,24 +230,16 @@ pub fn validate_windows_file_link_target(
                 reason: "Win32 device namespace target is forbidden",
             });
         }
-        if let Some(unc_body) = strip_unc_keyword(ext_rest) {
-            check_unc_ipc_share(field, raw, unc_body)?;
-            unc_body
-        } else if crate::policy::is_windows_drive_absolute(ext_rest) {
+        if crate::policy::is_windows_drive_absolute(ext_rest) {
             ext_rest
         } else {
-            // Non-drive, non-UNC `\\?\` targets directly address the Win32 `\??` object namespace.
+            // Other `\\?\` targets directly address the Win32 `\??` object namespace.
             return Err(SandboxError::InvalidPath {
                 field,
                 path: raw.to_string(),
                 reason: "Win32 extended device namespace target is forbidden",
             });
         }
-    } else if bytes.len() >= 2 && is_slash(bytes[0]) && is_slash(bytes[1]) {
-        // Any 2+ leading slash prefix (including mixed `\/`, `/\`, `///`) is checked for UNC `IPC$`.
-        let unc_body = &raw[2..];
-        check_unc_ipc_share(field, raw, unc_body)?;
-        unc_body
     } else {
         raw
     };
@@ -246,4 +284,93 @@ pub fn validate_windows_file_link_target(
 /// [`validate_windows_file_link_target`].
 pub fn is_dangerous_windows_link_target(raw: &str) -> bool {
     validate_windows_file_link_target("link_target", raw).is_err()
+}
+
+/// Only a failed probe of a drive root may discard a grant. A denied file is
+/// never evidence that an entire volume is locked.
+#[cfg(any(windows, test))]
+pub(crate) fn unavailable_volume(code: u32) -> bool {
+    matches!(code, 5 | 0x80310000) // ERROR_ACCESS_DENIED, FVE_E_LOCKED_VOLUME
+}
+
+#[cfg(windows)]
+pub(crate) fn skip_locked_grants(policy: &mut crate::policy::SandboxPolicy) {
+    use std::path::PathBuf;
+    let mut skip = std::collections::BTreeMap::new();
+    let mut available = |path: &PathBuf| {
+        let Some(root) = path.ancestors().last().filter(|p| p.is_absolute()) else {
+            return true;
+        };
+        !*skip.entry(root.to_owned()).or_insert_with(|| {
+            std::fs::metadata(root).is_err_and(|e| {
+                e.raw_os_error()
+                    .is_some_and(|code| unavailable_volume(code as u32))
+            })
+        })
+    };
+    policy.read_paths.retain(&mut available);
+    policy.write_paths.retain(&mut available);
+    policy.scratch_paths.retain(&mut available);
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn retry_acl(mut write: impl FnMut() -> u32) -> u32 {
+    for delay in [5, 15, 45] {
+        let status = write();
+        if status != 32 {
+            return status;
+        } // ERROR_SHARING_VIOLATION
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+    }
+    write()
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn desktop_path(station: Option<&str>, name: &str) -> Option<String> {
+    station
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("{s}\\{name}"))
+}
+
+#[test]
+fn volume_and_acl_errors_are_scoped_and_bounded() {
+    assert!(unavailable_volume(0x80310000));
+    assert!(unavailable_volume(5));
+    assert!(!unavailable_volume(32));
+    let mut calls = 0;
+    assert_eq!(
+        retry_acl(|| {
+            calls += 1;
+            if calls < 3 { 32 } else { 0 }
+        }),
+        0
+    );
+    assert_eq!(calls, 3);
+    calls = 0;
+    assert_eq!(
+        retry_acl(|| {
+            calls += 1;
+            32
+        }),
+        32
+    );
+    assert_eq!(calls, 4);
+    calls = 0;
+    assert_eq!(
+        retry_acl(|| {
+            calls += 1;
+            5
+        }),
+        5
+    );
+    assert_eq!(calls, 1);
+}
+
+#[test]
+fn desktop_uses_current_station_or_inheritance() {
+    assert_eq!(
+        desktop_path(Some("Service-1"), "app"),
+        Some("Service-1\\app".to_string())
+    );
+    assert_eq!(desktop_path(None, "app"), None);
 }

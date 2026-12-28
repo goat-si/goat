@@ -154,6 +154,10 @@ pub struct ChannelConnectionConfig {
     pub enabled: bool,
     #[serde(default)]
     pub status: ChannelConnectionStatus,
+    /// Number of reconnect attempts observed for this connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reconnect_attempts: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub display_name: Option<String>,
@@ -704,22 +708,34 @@ mod tests {
         let discord = InputSource::Discord {
             connection_id: "disc-1".into(),
             guild_id: Some("g1".into()),
+            guild_name: Some("GOAT HQ".into()),
             channel_id: "c1".into(),
+            channel_name: Some("general".into()),
             thread_id: Some("th1".into()),
             user_id: "u1".into(),
+            user_name: Some("alice".into()),
+            is_direct_message: Some(false),
             message_id: "m1".into(),
         };
         let telegram = InputSource::Telegram {
             connection_id: "tg-1".into(),
             chat_id: "-100123".into(),
+            chat_title: Some("Ops".into()),
             message_thread_id: Some("42".into()),
             user_id: "99".into(),
+            user_name: Some("bob".into()),
+            is_direct_message: Some(false),
             message_id: "55".into(),
         };
         let sidecar = InputSource::Sidecar {
             slot_id: "relay-1".into(),
+            slot_name: Some("WA Relay".into()),
+            platform_name: Some("WhatsApp".into()),
             sender_id: "sender-1".into(),
+            sender_name: Some("Carol".into()),
             conversation_id: Some("conversation-1".into()),
+            room_name: Some("Team".into()),
+            is_direct_message: Some(false),
             event_key: "event-1".into(),
         };
         assert!(discord.is_human());
@@ -730,12 +746,27 @@ mod tests {
             if matches!(src, InputSource::Sidecar { .. }) {
                 assert_eq!(encoded["kind"], json!("sidecar"));
                 assert_eq!(encoded["slotId"], json!("relay-1"));
+                assert_eq!(encoded["slotName"], json!("WA Relay"));
+                assert_eq!(encoded["platformName"], json!("WhatsApp"));
                 assert_eq!(encoded["senderId"], json!("sender-1"));
+                assert_eq!(encoded["senderName"], json!("Carol"));
                 assert_eq!(encoded["conversationId"], json!("conversation-1"));
+                assert_eq!(encoded["roomName"], json!("Team"));
+                assert_eq!(encoded["isDirectMessage"], json!(false));
                 assert_eq!(encoded["eventKey"], json!("event-1"));
             }
             let decoded: InputSource = serde_json::from_value(encoded).unwrap();
             assert_eq!(decoded, src);
+        }
+
+        // Legacy logs without optional provenance fields decode cleanly.
+        for legacy_json in [
+            json!({"kind":"discord","connectionId":"disc-1","channelId":"c1","userId":"u1","messageId":"m1"}),
+            json!({"kind":"telegram","connectionId":"tg-1","chatId":"-100123","userId":"99","messageId":"55"}),
+            json!({"kind":"sidecar","slotId":"relay-1","senderId":"sender-1","eventKey":"event-1"}),
+        ] {
+            let decoded: InputSource = serde_json::from_value(legacy_json).unwrap();
+            assert!(decoded.is_human());
         }
     }
 

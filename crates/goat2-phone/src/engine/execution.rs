@@ -21,7 +21,7 @@ impl CommandEngine {
         command: PhoneCommand,
         secret_override: Option<Arc<dyn SecretProvider>>,
     ) -> CommandReceipt {
-        let target = target.into();
+        let target = target.into().fenced(&self.privacy_curtain);
         let device_id = target.device_id.as_str();
         let method = command.method_name();
 
@@ -47,14 +47,18 @@ impl CommandEngine {
         }
 
         if let PhoneCommand::ReleaseHid = &command {
-            let driver = {
+            let (driver, release, debt) = {
                 let state = self.state.lock().await;
                 let Some(session) = state.sessions.get(device_id) else {
                     return refused(None, "device_not_found", json!({ "method": method }));
                 };
-                Arc::clone(&session.driver)
+                (
+                    Arc::clone(&session.driver),
+                    Arc::clone(&session.release),
+                    session.release.owe(),
+                )
             };
-            return match driver.release_hid(device_id).await {
+            return match release.settle(driver, device_id, debt).await {
                 Ok(()) => CommandReceipt {
                     verdict: CommandVerdict::Confirmed,
                     effect: ActionEffect::Done,
@@ -65,15 +69,7 @@ impl CommandEngine {
                 },
                 // Errors raised before anything reached the device are refusals; any other
                 // failure (transport, driver) leaves the release's effect unknown.
-                Err(
-                    err @ (PhoneError::DeviceNotFound(_)
-                    | PhoneError::InvalidArgument(_)
-                    | PhoneError::Unimplemented(_)
-                    | PhoneError::ControlLocked(_)
-                    | PhoneError::StaleControlEpoch { .. }
-                    | PhoneError::PolicyDenied { .. }
-                    | PhoneError::Busy { .. }),
-                ) => refused(
+                Err(err) if release_never_left(&err) => refused(
                     None,
                     error_code_for(&err),
                     json!({ "method": method, "reason": err.to_string() }),
@@ -159,6 +155,7 @@ impl CommandEngine {
             );
         }
 
+        self.settle_release_before_input(device_id).await;
         let (driver, platform, last_obs, active_epoch, call_id) = {
             let mut state = self.state.lock().await;
             if state.emergency_stopped
@@ -169,9 +166,17 @@ impl CommandEngine {
             {
                 return refused(None, "emergency_stopped", json!({ "method": method }));
             }
+            if let Some(err) = state.away(device_id) {
+                return refused_by(None, method, &err);
+            }
             let Some(lock) = state.locks.get(device_id).cloned() else {
                 return refused(None, "device_not_found", json!({ "method": method }));
             };
+            if !lock.paused
+                && let Err(err) = target.check_pause()
+            {
+                return refused_by(None, method, &err);
+            }
             let active_epoch = if let Some(expected) = target.control_epoch {
                 if let Err(denied) = state.locks.validate_epoch_detailed(device_id, expected) {
                     return refused(
@@ -192,7 +197,7 @@ impl CommandEngine {
             let Some(session) = state.sessions.get(device_id) else {
                 return refused(None, "device_not_found", json!({ "method": method }));
             };
-            if session.taint.is_tainted() {
+            if session.taint.is_tainted() || session.release.is_owed() {
                 return refused(None, "tainted_session", json!({ "method": method }));
             }
             if session.wait_auth.is_pending() {
@@ -252,13 +257,7 @@ impl CommandEngine {
         // surfaces appearing after the last observe() never slip past in-process dispatch.
         let live_obs = match driver.peek_observation(device_id).await {
             Ok(obs) => obs,
-            Err(_) => {
-                return refused(
-                    active_snapshot,
-                    "foreground_app_unknown",
-                    json!({ "method": method, "code": "foreground_app_unknown" }),
-                );
-            }
+            Err(err) => return screen_unknown(active_snapshot, method, &err),
         };
         if live_obs.secure_screen_detected {
             let code = match command {
@@ -761,10 +760,24 @@ impl CommandEngine {
         target: impl Into<CommandTarget>,
         request: BatchActionRequest,
     ) -> BatchActionReceipt {
-        let target = target.into();
+        let target = target.into().fenced(&self.privacy_curtain);
         crate::batch::run_batch_steps(request.steps, request.stop_on_failure, |step| {
             self.execute_one(target.clone(), step)
         })
         .await
     }
+}
+
+/// Whether a failed release was refused before anything reached the device.
+pub(super) fn release_never_left(err: &PhoneError) -> bool {
+    matches!(
+        err,
+        PhoneError::DeviceNotFound(_)
+            | PhoneError::InvalidArgument(_)
+            | PhoneError::Unimplemented(_)
+            | PhoneError::ControlLocked(_)
+            | PhoneError::StaleControlEpoch { .. }
+            | PhoneError::PolicyDenied { .. }
+            | PhoneError::Busy { .. }
+    )
 }

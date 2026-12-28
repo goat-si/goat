@@ -9,6 +9,7 @@
 
 mod child_types;
 mod composer_types;
+mod skill_types;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -16,6 +17,7 @@ use goat2_client_core::composer_subagent as core;
 
 pub use child_types::*;
 pub use composer_types::*;
+pub use skill_types::*;
 
 // ============================================================================
 // Sync-Only Panic-Contained UniFFI Exports (R-20C)
@@ -337,16 +339,16 @@ pub fn composer_rank_trigger_candidates(
 pub fn composer_rank_slash_menu(
     query: String,
     commands: Vec<FfiProviderSlashCommandInput>,
-    skills: Vec<FfiSlashSkillInput>,
+    skills: Vec<FfiSkillRankInput>,
+    context: FfiSkillRankContext,
 ) -> FfiSlashMenuRanking {
     catch_unwind(AssertUnwindSafe(|| {
         let commands: Vec<core::ProviderSlashCommandInput> =
             commands.into_iter().map(Into::into).collect();
-        let skills: Vec<core::SlashSkillInput> = skills.into_iter().map(Into::into).collect();
-        core::rank_slash_menu(&query, &commands, &skills)
+        let skills: Vec<core::SkillRankInput> = skills.into_iter().map(Into::into).collect();
+        core::rank_slash_menu(&query, &commands, &skills, &context.into()).into()
     }))
     .unwrap_or_default()
-    .into()
 }
 
 #[uniffi::export]

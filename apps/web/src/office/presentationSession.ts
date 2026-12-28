@@ -1,4 +1,5 @@
 import "~/i18n/groups/office";
+import type { OfficePackBlobs } from "../office-pack/officePackFiles";
 import { webT } from "~/timeline/webI18n";
 import {
   createOfficePagesController,
@@ -27,6 +28,7 @@ const noopPaint: PaintPage = async () => undefined;
 
 export function createPresentationSession(deps: {
   readonly bytes: ArrayBuffer;
+  readonly pack: OfficePackBlobs;
   readonly onDetails: (text: string) => void;
   readonly onError: (cause: unknown) => void;
 }): PresentationSession {
@@ -123,7 +125,7 @@ export function createPresentationSession(deps: {
 
     const buffer = deps.bytes.slice(0);
     void activeEngine
-      .call("open", { bytes: buffer }, { transfer: [buffer], signal: activeController.signal })
+      .call("open", { bytes: buffer, pack: deps.pack }, { transfer: [buffer], signal: activeController.signal })
       .then((slides) => {
         if (activeController.signal.aborted) return;
         if (slides.length === 0 || slides.length > 500) {

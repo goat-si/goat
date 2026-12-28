@@ -26,10 +26,8 @@ import {
   type GoatVizErrorKind,
   type WidgetDisplayMode,
 } from "@goat2/client/html-render";
-import {
-  goatVizVisibilityMessage,
-  stepLiveVisualHeight,
-} from "~/lib/liveVisual/liveVisualShell";
+import { goatVizVisibilityMessage } from "~/lib/liveVisual/liveVisualShell";
+import { stepLiveVisualHeight } from "@goat2/client/runtime/shared/htmlRender";
 import {
   confirmLiveVisualExternalLink,
   confirmLiveVisualFollowUp,

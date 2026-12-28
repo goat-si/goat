@@ -5091,3 +5091,224 @@ async fn live_antigravity_defuses_untrusted_goal_while_preserving_authored_goal(
         "trusted user-authored /goal must still activate goal mode; got: {reply2:?}"
     );
 }
+
+/// Stopping one native subagent cancels that child's own session and leaves the turn alone.
+#[tokio::test]
+async fn stopping_a_native_subagent_cancels_only_its_session() {
+    const CHILD: &str = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
+    let dir = tempfile::tempdir().unwrap();
+    let script = write_script(
+        dir.path(),
+        &[
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "call_named", "title": "Run invoke_subagent", "kind": "other", "status": "in_progress",
+                "rawInput": {"Role": "auditor", "Prompt": "Audit"}}}),
+            json!({"update": {"sessionUpdate": "tool_call_update", "toolCallId": "call_named", "status": "completed",
+                "rawOutput": {"conversationId": CHILD}}}),
+            json!({"update": {"sessionUpdate": "tool_call", "toolCallId": "call_unnamed", "title": "Run invoke_subagent", "kind": "other", "status": "in_progress",
+                "rawInput": {"Role": "tester", "Prompt": "Test"}}}),
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "both started"}}}),
+            json!({"hang": true}),
+        ],
+    );
+    let mut run = start(
+        &[("GOAT_ACP_SCRIPT", script.to_str().unwrap())],
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let TurnStartResult::Accepted { turn_id } = run
+        .handle
+        .session
+        .start_turn(
+            input("go"),
+            &TurnSettings::new(low(), RuntimeMode::FullAccess),
+        )
+        .await
+    else {
+        panic!("expected accepted turn");
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !matches!(
+            run.handle.events.recv().await.unwrap(),
+            EngineEvent::TextDelta { .. }
+        ) {}
+    })
+    .await
+    .expect("both launches arrived");
+    let session = &run.handle.session;
+    session.stop_subagent("call_named").await.expect("taken");
+    // Unavailable reads as "it does not run", which is true only of the unknown one.
+    let unnamed = session.stop_subagent("call_unnamed").await;
+    assert!(
+        matches!(unnamed, Err(goat2_engine_api::EngineError::Transport(_))),
+        "{unnamed:?}"
+    );
+    let unknown = session.stop_subagent("nobody").await;
+    assert!(
+        matches!(unknown, Err(goat2_engine_api::EngineError::Unavailable(_))),
+        "{unknown:?}"
+    );
+    let cancels = || logged(&read_log(&run.log), "session/cancel");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while cancels().is_empty() {
+            // discipline-allow: test-fixed-sleep a poll of the agent's log, bounded by the timeout around it
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the agent hears the stop");
+    let sessions: Vec<_> = cancels().iter().map(|c| c["sessionId"].clone()).collect();
+    assert_eq!(sessions, [json!(CHILD)]);
+    while let Ok(event) = run.handle.events.try_recv() {
+        assert!(
+            !matches!(event, EngineEvent::TurnFinished { .. }),
+            "the turn goes on"
+        );
+    }
+    run.handle.session.interrupt(&turn_id).await.unwrap();
+    run.handle.session.shutdown().await;
+}
+
+/// A turn whose steer waits unread: the run, its files, and the two that let the agent read the steer and
+/// end the first prompt.
+async fn with_unread_steer(extra: &[(&str, &str)]) -> (Run, tempfile::TempDir, PathBuf, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let (read, release) = (dir.path().join("read"), dir.path().join("release"));
+    let script = write_script(
+        dir.path(),
+        &[
+            json!({"update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Working."}}}),
+            json!({"waitFor": release.to_str().unwrap()}),
+        ],
+    );
+    let mut env = vec![
+        ("GOAT_ACP_AGENT_VERSION", "1.5.25"),
+        ("GOAT_ACP_STEERS_WITH_PROMPT", "1"),
+        ("GOAT_ACP_SCRIPT", script.to_str().unwrap()),
+        ("GOAT_ACP_HOLD_STEERS", read.to_str().unwrap()),
+    ];
+    env.extend_from_slice(extra);
+    let mut run = start(&env, RuntimeMode::FullAccess).await;
+    run.handle
+        .session
+        .start_turn(
+            input("start"),
+            &TurnSettings::new(low(), RuntimeMode::FullAccess),
+        )
+        .await;
+    let turn_id = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let EngineEvent::TextDelta { turn_id, .. } = run.handle.events.recv().await.unwrap()
+            {
+                break turn_id;
+            }
+        }
+    })
+    .await
+    .expect("the turn works");
+    let mut steer = input("also this");
+    steer[0].input_id = "steer-1".into();
+    assert_eq!(
+        run.handle.session.steer(&turn_id, steer).await,
+        goat2_engine_api::SteerResult::Accepted
+    );
+    (run, dir, read, release)
+}
+
+async fn to_the_end(run: &mut Run) -> (Vec<EngineEvent>, TurnOutcome) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let mut events = Vec::new();
+        loop {
+            let event = run.handle.events.recv().await.unwrap();
+            if let EngineEvent::TurnFinished { outcome, .. } = &event {
+                return (events, outcome.clone());
+            }
+            events.push(event);
+        }
+    })
+    .await
+    .expect("the turn ends")
+}
+
+fn steer_id() -> String {
+    goat2_engine_api::interject_id(&"steer-1".into())
+}
+
+#[tokio::test]
+async fn an_unread_steer_is_taken_back_and_the_turn_goes_on() {
+    use goat2_engine_api::InterjectWithdrawal::Withdrawn;
+    let (mut run, _dir, _, release) = with_unread_steer(&[]).await;
+    assert!(
+        run.handle
+            .session
+            .interject_withdraw("interject:other")
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        run.handle
+            .session
+            .interject_withdraw(&steer_id())
+            .await
+            .unwrap(),
+        Withdrawn
+    );
+    assert!(
+        run.handle
+            .session
+            .interject_withdraw(&steer_id())
+            .await
+            .is_err(),
+        "it does not exist any more"
+    );
+    std::fs::write(&release, "").unwrap();
+    let (events, outcome) = to_the_end(&mut run).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, EngineEvent::SteerUpdated { .. })),
+        "{events:?}"
+    );
+    assert!(!format!("{events:?}").contains("steered:"), "{events:?}");
+    run.handle.session.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_steer_the_model_read_stays() {
+    use goat2_engine_api::InterjectWithdrawal::AlreadyConsumed;
+    let (mut run, _dir, read, _release) = with_unread_steer(&[]).await;
+    std::fs::write(&read, "").unwrap();
+    let (_, outcome) = to_the_end(&mut run).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    let taken = run.handle.session.interject_withdraw(&steer_id()).await;
+    assert_eq!(taken.unwrap(), AlreadyConsumed);
+    run.handle.session.shutdown().await;
+}
+
+/// An agent that does not know the cancel: the message counts as sent, and is read as usual.
+#[tokio::test]
+async fn a_withdrawal_without_an_answer_leaves_the_steer_as_it_was() {
+    let (mut run, _dir, read, _release) =
+        with_unread_steer(&[("GOAT_ACP_IGNORE_CANCEL", "1")]).await;
+    for _ in 0..2 {
+        let error = run
+            .handle
+            .session
+            .interject_withdraw(&steer_id())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("did not say"), "{error}");
+    }
+    std::fs::write(&read, "").unwrap();
+    let (events, outcome) = to_the_end(&mut run).await;
+    assert_eq!(outcome, TurnOutcome::Done);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, EngineEvent::SteerUpdated {
+            status: goat2_engine_api::SteerStatus::Completed, input_ids, ..
+        } if input_ids == &["steer-1".into()])),
+        "{events:?}"
+    );
+    run.handle.session.shutdown().await;
+}

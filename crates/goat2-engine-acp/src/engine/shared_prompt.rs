@@ -74,15 +74,16 @@ impl Shared {
         // A picked skill is written `$name`. One the agent lists as a tagged command
         // ([crate::probe::registry]) runs as `/name`. Where commands of untrusted text are defused,
         // only the author's own words may become one.
-        let authored = slash_commands.is_none()
-            || inputs
-                .first()
+        let authored = match slash_commands {
+            None => usize::MAX,
+            Some(_) => (inputs.first())
                 .and_then(|input| input.verified_authored_range().ok().flatten())
-                .is_some_and(|range| range.start == 0);
-        if authored
-            && let Some(rest) = text.strip_prefix('$')
+                .map_or(0, |range| if range.start == 0 { range.end } else { 0 }),
+        };
+        if let Some(rest) = text.strip_prefix('$')
             && let Some(name) = rest.split(char::is_whitespace).next()
-            && crate::probe::registry::is_tagged_skill(
+            && name.len() < authored
+            && let Some(command) = crate::probe::registry::skill_command(
                 self.state()
                     .available_commands
                     .as_deref()
@@ -90,7 +91,7 @@ impl Shared {
                 name,
             )
         {
-            text = format!("/{rest}");
+            text = format!("/{command}{}", &rest[name.len()..]);
         }
         let attachments: Vec<&ChatAttachment> =
             inputs.iter().flat_map(|i| i.attachments.iter()).collect();
@@ -432,6 +433,15 @@ impl Shared {
                 Some(answer) => answer,
                 None => response.await,
             };
+            let dropped = match &answer {
+                Ok(response) => {
+                    response.get("stopReason").and_then(Value::as_str) == Some("cancelled")
+                }
+                Err(error) => error.code == agent_client_protocol::ErrorCode::REQUEST_CANCELLED,
+            };
+            if shared.finish_withdrawal(&task_turn_id, prompt_seq, dropped) {
+                return;
+            }
             match answer {
                 Ok(response) => {
                     let failure = match watch {
@@ -821,6 +831,11 @@ impl Shared {
                 }
                 ModelWrite::ConfigOptions(writes) => {
                     for write in &writes {
+                        // The runtime mode is written before the model, and an earlier write can
+                        // bring a mode option the flavor did not see when it chose these writes.
+                        if write.optional && self.is_mode_option(&write.config_id) {
+                            continue;
+                        }
                         self.write_config(write).await?;
                     }
                 }
@@ -863,6 +878,14 @@ impl Shared {
                 }
             }
             Ok(())
+        })
+    }
+
+    /// Whether the session offers this option as its mode, which only the runtime mode decides.
+    fn is_mode_option(&self, id: &str) -> bool {
+        self.state().config_options.iter().any(|option| {
+            crate::wire::config_option_id(option) == Some(id)
+                && str_field(option, "category") == Some("mode")
         })
     }
 

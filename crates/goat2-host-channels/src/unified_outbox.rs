@@ -14,15 +14,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use goat2_contracts::{ChannelConnectionMode, ChannelPlatform, ThreadId};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
+use crate::app_links::app_links_to_titles;
 use crate::bridge_client::{BridgeError, never_sent};
 use crate::discord::config_store::DiscordOutboxEnqueueRequest;
 use crate::discord::format::{DISCORD_MAX_MESSAGE_CHARS, format_and_chunk_discord_message};
 use crate::slack_native::error::SlackError;
+use crate::slack_native::messages::{OutboundMessage, OutboundResult, deliver_outbound};
+use crate::slack_native::routing::ReplyAddress;
 use crate::slack_native::token::SecretToken as SlackSecretToken;
-use crate::slack_native::web_api::{ApiCtx, HttpMethod, SlackHttp};
+use crate::slack_native::validate::js_trim;
+use crate::slack_native::web_api::{ApiCtx, Customize, SlackHttp};
 use crate::telegram::config_store::TelegramOutboxEnqueueRequest;
 use crate::telegram::format::{
     chunk_telegram_html_safe, markdown_to_telegram_html, normalize_message_thread_id,
@@ -95,8 +99,10 @@ pub(super) async fn run_managed_outbox_loop(
                     || d.slack.outbox().has_active_outbox();
                 if has_pending {
                     FlushCadence::ActiveOrPending
-                } else {
+                } else if d.has_managed_connections() {
                     FlushCadence::Idle
+                } else {
+                    FlushCadence::Unused
                 }
             }
         },
@@ -519,7 +525,10 @@ async fn flush_managed_telegram(
                     .to_ascii_lowercase()
                     .contains("can't parse entities")
             {
-                let mut fallback_payload = json!({ "chat_id": entry.chat_id, "text": entry.text });
+                let mut fallback_payload = json!({
+                    "chat_id": entry.chat_id,
+                    "text": app_links_to_titles(&entry.text),
+                });
                 if let Some(mt) = normalize_message_thread_id(entry.message_thread_id) {
                     fallback_payload["message_thread_id"] = json!(mt);
                 }
@@ -590,7 +599,10 @@ async fn flush_managed_telegram(
     }
 }
 
-async fn flush_managed_slack(deps: &RuntimeDeps, sink: &Arc<dyn UnifiedChannelInboundSink>) {
+pub(super) async fn flush_managed_slack(
+    deps: &RuntimeDeps,
+    sink: &Arc<dyn UnifiedChannelInboundSink>,
+) {
     let conns = deps.slack.list_connections(now_ms()).unwrap_or_default();
     for c in conns.into_iter().filter(|c| c.enabled && !c.has_app_token) {
         let Some((_, bundle)) = super::managed_slack::workspace(deps, &c.connection_id) else {
@@ -664,37 +676,57 @@ async fn flush_managed_slack(deps: &RuntimeDeps, sink: &Arc<dyn UnifiedChannelIn
                 );
                 continue;
             }
+            if js_trim(&entry.text).is_empty() {
+                let _ = deps.slack.outbox().mark_permanent_failure(
+                    &entry.outbox_id,
+                    lease_seq,
+                    "text must be non-empty",
+                    &[],
+                    claim_now,
+                );
+                continue;
+            }
             post_started.store(false, Ordering::SeqCst);
-            let mut body = Map::new();
-            body.insert("channel".into(), json!(entry.reply_address.channel_id));
-            body.insert("text".into(), json!(entry.text));
-            if let Some(ref ts) = entry.reply_address.thread_ts {
-                body.insert("thread_ts".into(), json!(ts));
-            }
-            if entry.reply_address.reply_broadcast {
-                body.insert("reply_broadcast".into(), json!(true));
-            }
-            let res = ctx
-                .call(
-                    "chat.postMessage",
-                    body,
-                    HttpMethod::Post,
-                    Some(&entry.reply_address.channel_id),
-                )
-                .await;
+            let address = &entry.reply_address;
+            let reply = OutboundMessage {
+                reply_address: ReplyAddress {
+                    channel_id: address.channel_id.clone(),
+                    thread_ts: address.thread_ts.clone(),
+                    team_id: address.team_id.clone(),
+                    reply_broadcast: address.reply_broadcast.then_some(true),
+                },
+                text: entry.text.clone(),
+                blocks: None,
+                use_markdown_block: true,
+                customize: Customize::default(),
+            };
+            let res = deliver_outbound(&ctx, &reply).await;
             let done_now = now_ms();
             match res {
-                Ok(record) => {
-                    let ts = record
-                        .get("ts")
-                        .and_then(Value::as_str)
-                        .unwrap_or("managed-ok");
+                Ok(OutboundResult::Delivered { timestamps, .. }) => {
+                    let ts = timestamps
+                        .first()
+                        .filter(|ts| !ts.is_empty())
+                        .map_or("managed-ok", String::as_str);
                     let _ = deps.slack.outbox().mark_delivered(
                         &entry.outbox_id,
                         lease_seq,
                         ts,
                         done_now,
                     );
+                }
+                // A part of the reply is in Slack: sending the row again would repeat it.
+                Ok(OutboundResult::Partial { chunks_sent, error }) => {
+                    let message =
+                        format!("only {chunks_sent} of the message chunks reached Slack: {error}");
+                    let _ = deps.slack.outbox().mark_ambiguous(
+                        &entry.outbox_id,
+                        lease_seq,
+                        &message,
+                        &[&tok_for_redact],
+                        done_now,
+                    );
+                    tracing::warn!(connection_id = %c.connection_id, outbox_id = %entry.outbox_id, error = %redact_err(&message, &[&tok_for_redact]), "managed slack outbound partly delivered");
                 }
                 Err(err) => {
                     let started = post_started.load(Ordering::SeqCst);

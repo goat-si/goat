@@ -95,10 +95,6 @@ fn npm_kind(name: &str, cand: &Candidate, npm: &NpmFacts, package: &'static str)
     }
 }
 
-fn is_grok_cli_windows(cand: &Candidate) -> bool {
-    is_grok_cli(cand)
-}
-
 fn bun_kind_windows(name: &str, cand: &Candidate, package: &'static str) -> Option<InstallKind> {
     let bun = cand.bun.as_ref()?;
     if bun.root.is_empty() {
@@ -236,12 +232,6 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
         }
         return InstallKind::Refused(OPENCODEX_WINDOWS.into());
     }
-    if runtime == "cursor" && is_grok_cli_windows(cand) {
-        return InstallKind::OtherProgram(format!(
-            "agent at {} is Grok's CLI (xAI's installer installs grok and agent), not Cursor Agent.",
-            cand.command
-        ));
-    }
     if let Some(kind) = vite_plus_kind_windows(runtime, name, cand) {
         return kind;
     }
@@ -315,12 +305,6 @@ pub fn classify(runtime: &str, cand: &Candidate) -> InstallKind {
         }
         "grok" if norm.contains("/.grok/") => native(InstallKind::native(&["update"])),
         "omo" if norm.ends_with("/.local/bin/omo.exe") => native(InstallKind::native(&["update"])),
-        // Cursor's Windows installer keeps the agent in %LOCALAPPDATA%\cursor-agent behind .cmd
-        // launchers, which GOAT does not start (no shell); the agent updates itself there.
-        "cursor" if norm.contains("/cursor-agent/") => InstallKind::Refused(format!(
-            "Cursor Agent at {} updates itself on Windows: run agent update on that machine.",
-            cand.command
-        )),
         _ => InstallKind::Refused(format!(
             "GOAT cannot tell how {name} at {} was installed, so it will not update it.",
             cand.command

@@ -13,6 +13,7 @@ use goat2_host_ports::cloud::{CloudCall, CloudRuntimePort};
 
 use super::*;
 use crate::cloud::CloudRuntimeDispatch;
+use crate::drivers::KnownModels;
 use crate::drivers::codex::testkit::{Kit, SLOW, eventually, script};
 
 const ID: &str = "bc-11111111-2222-4333-8444-555555555555";
@@ -237,6 +238,29 @@ async fn a_signed_in_account_is_ready_without_a_key() {
         assert!(refused.message.contains(way), "{}", refused.message);
     }
     assert!(lab.calls().is_empty());
+}
+
+/// grok cloud send takes a model and no effort. The product name "grok-build" is no model it could take.
+#[tokio::test]
+async fn the_programs_models_are_offered_without_an_effort() {
+    let lab = lab();
+    let model = |id: &str, efforts: &[&str]| CloudAgentModel {
+        id: id.into(),
+        label: None,
+        efforts: efforts.iter().map(|effort| (*effort).to_owned()).collect(),
+    };
+    let known = || KnownModels {
+        cloud: vec![model("thinker", &["low", "high"])],
+        program: vec![model("grok-build", &[]), model("grok-5", &["low", "high"])],
+    };
+    let driver = GrokCloud::default();
+    let of = |id: &str| {
+        let target = lab.kit.providers.cloud_target(id).unwrap();
+        driver.models_of(Some(&target), known())
+    };
+    assert_eq!(of("grok"), [model("grok-5", &[])]);
+    // With a key the API runs the agent, so only what the API named counts.
+    assert_eq!(of("keyed"), [model("thinker", &["low", "high"])]);
 }
 
 #[tokio::test]

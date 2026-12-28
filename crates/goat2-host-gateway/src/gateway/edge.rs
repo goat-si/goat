@@ -16,7 +16,12 @@ use goat2_contracts::{WebhookIngressDecision, WebhookIngressVerdict};
 use rand::RngCore;
 use serde_json::{Value, json};
 
-use super::webhooks::{InboundWebhookRequest, WebhookGatewayError, WebhookIngressGateway};
+use super::store::MAY_HAVE_RUN;
+use super::store::relay_seen::{CLOCK_SKEW_MS, MAX_KEPT_MS, Passage};
+use super::webhooks::{
+    InboundWebhookRequest, MAX_DELIVERY_ID_LEN, WebhookGatewayError, WebhookIngressGateway,
+    has_valid_percent_encoding,
+};
 
 /// A fresh opaque public webhook token: `whpub_` + 32 CSPRNG bytes as unpadded base64url (49 characters).
 pub fn generate_public_webhook_token() -> String {
@@ -41,14 +46,7 @@ pub fn edge_ack_for(
                 WebhookEdgeAck::Rejected(WebhookIngressGateway::http_status_for_verdict(verdict))
             }
         },
-        Err(WebhookGatewayError::UnknownEndpoint) => WebhookEdgeAck::Rejected(404),
-        Err(WebhookGatewayError::EmptySecret | WebhookGatewayError::InvalidConfig(_)) => {
-            WebhookEdgeAck::Rejected(400)
-        }
-        // Same as the host's own ingress: a missing stored secret or a store failure is a retryable 503.
-        Err(WebhookGatewayError::Storage(_) | WebhookGatewayError::MissingSecret) => {
-            WebhookEdgeAck::Rejected(503)
-        }
+        Err(err) => WebhookEdgeAck::Rejected(WebhookIngressGateway::http_status_for_error(err)),
     }
 }
 
@@ -117,6 +115,7 @@ pub fn edge_error_code(
     match result {
         Err(WebhookGatewayError::Storage("outbox_full")) => Some("outbox_full"),
         Err(WebhookGatewayError::Storage("webhook_migrating")) => Some("migrating"),
+        Err(WebhookGatewayError::Storage(MAY_HAVE_RUN)) => Some(MAY_HAVE_RUN),
         Ok(d) if d.verdict == WebhookIngressVerdict::RejectedHold => Some("held"),
         _ => None,
     }
@@ -127,12 +126,49 @@ pub fn is_internal_header(name: &str) -> bool {
     name.to_ascii_lowercase().starts_with("x-goat-internal-")
 }
 
-/// Like [handle_edge_delivery], at the epoch of the route this Hub holds. A webhook without a public route here is a
+/// Store a delivery its sender waits for, at the epoch of the route this Hub holds. A webhook without a public route here is a
 /// 404: a stale binding at a relay reaches nothing.
 pub fn handle_relay_delivery(
     gateway: &WebhookIngressGateway,
     store: &super::store::GatewayStore,
     delivery: &PublicWebhookDelivery,
+) -> (WebhookEdgeAck, Option<&'static str>) {
+    from_relay(gateway, store, delivery, Passage::Live)
+}
+
+/// Store a delivery the relay kept while this Hub was offline. The relay sends it again under the same id until it has
+/// an answer, and it counts once. A signature is checked against the time the relay received it, 72 hours ago at most.
+///
+/// A 503 with the code may_have_run is the last word on a delivery without being an answer about it: this Hub can not
+/// tell whether it ran, and did not run it now. The relay must neither send it again nor treat it as settled.
+pub fn handle_kept_delivery(
+    gateway: &WebhookIngressGateway,
+    store: &super::store::GatewayStore,
+    delivery: &PublicWebhookDelivery,
+    relay_delivery_id: &str,
+    now_ms: u64,
+) -> (WebhookEdgeAck, Option<&'static str>) {
+    let arrived_at_ms = delivery.received_at_ms;
+    let valid_id = (1..=MAX_DELIVERY_ID_LEN).contains(&relay_delivery_id.len())
+        && relay_delivery_id.bytes().all(|b| b.is_ascii_graphic());
+    if !valid_id
+        || now_ms.saturating_sub(arrived_at_ms) > MAX_KEPT_MS + CLOCK_SKEW_MS
+        || arrived_at_ms > now_ms + CLOCK_SKEW_MS
+    {
+        return (WebhookEdgeAck::Rejected(400), None);
+    }
+    let passage = Passage::Kept {
+        id: relay_delivery_id,
+        arrived_at_ms,
+    };
+    from_relay(gateway, store, delivery, passage)
+}
+
+fn from_relay(
+    gateway: &WebhookIngressGateway,
+    store: &super::store::GatewayStore,
+    delivery: &PublicWebhookDelivery,
+    passage: Passage<'_>,
 ) -> (WebhookEdgeAck, Option<&'static str>) {
     match store.public_route(&delivery.webhook_id) {
         Ok(Some(route)) => {
@@ -143,7 +179,7 @@ pub fn handle_relay_delivery(
             {
                 return (WebhookEdgeAck::Rejected(503), None);
             }
-            handle_edge_delivery(gateway, delivery, route.hub_epoch)
+            store_delivery(gateway, delivery, route.hub_epoch, passage)
         }
         Ok(None) => (WebhookEdgeAck::Rejected(404), None),
         Err(_) => (WebhookEdgeAck::Rejected(503), None),
@@ -158,8 +194,20 @@ pub fn handle_edge_delivery(
     delivery: &PublicWebhookDelivery,
     current_epoch: u64,
 ) -> (WebhookEdgeAck, Option<&'static str>) {
+    store_delivery(gateway, delivery, current_epoch, Passage::Live)
+}
+
+fn store_delivery(
+    gateway: &WebhookIngressGateway,
+    delivery: &PublicWebhookDelivery,
+    current_epoch: u64,
+    passage: Passage<'_>,
+) -> (WebhookEdgeAck, Option<&'static str>) {
     if delivery.hub_epoch != current_epoch {
         return (WebhookEdgeAck::HubOffline, Some("hub_epoch_mismatch"));
+    }
+    if !has_valid_percent_encoding(&delivery.path) || !has_valid_percent_encoding(&delivery.query) {
+        return (WebhookEdgeAck::Rejected(400), None);
     }
     let Ok(body) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&delivery.body_b64)
     else {
@@ -185,10 +233,15 @@ pub fn handle_edge_delivery(
     let mut request = InboundWebhookRequest::new(delivery.webhook_id.clone(), headers, body);
     request.source_ip = Some(delivery.peer_ip.clone());
     request.refuse_undeclared_url_secret = true;
-    let result = gateway.verify_delivery(&request);
+    let result = gateway
+        .receive_from(&request, passage)
+        .map(|receipt| receipt.decision);
     (edge_ack_for(&result), edge_error_code(&result))
 }
 
+#[cfg(test)]
+#[path = "edge_kept_tests.rs"]
+mod kept_tests;
 #[cfg(test)]
 #[path = "edge_tests.rs"]
 mod tests;

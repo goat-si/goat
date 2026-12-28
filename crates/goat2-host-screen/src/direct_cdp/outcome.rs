@@ -60,7 +60,14 @@ pub(crate) fn fits_value_budget(value: &Value) -> bool {
 
 /// Parses a wire outcome; a value that does not parse (too big, wrong shape) becomes
 /// `unknown lost_channel` when `effecting` (it may have landed) and `refused unavailable` otherwise.
-pub(crate) fn to_outcome(outcome: Value, effecting: bool) -> ScreenTabOutcome {
+pub(crate) fn to_outcome(mut outcome: Value, effecting: bool) -> ScreenTabOutcome {
+    // Strip host-diagnostic extension keys not declared on ScreenTabOutcome's strict contract.
+    if let Some(obj) = outcome.as_object_mut()
+        && obj.get("kind").and_then(Value::as_str) == Some("refused")
+    {
+        obj.remove("locator_error");
+        obj.remove("submission_diagnostics");
+    }
     serde_json::from_value::<ScreenTabOutcome>(outcome).unwrap_or_else(|_| {
         let fallback = if effecting {
             lost_channel()
@@ -104,5 +111,7 @@ pub(crate) fn is_effecting(op: &str) -> bool {
             | "fill_secret"
             | "fill_login"
             | "fill_card"
+            | "import_state"
+            | "browser.import_state"
     )
 }

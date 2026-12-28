@@ -21,7 +21,7 @@ test("Providers lists the added providers with their state; every local kind is 
   await page.goto("/?fake=1PBB-2");
   const rows: Array<[string, string]> = [
     ["codex", "CodexReady · 2 accounts"], ["claudeAgent", "ClaudeNeeds sign-in"],
-    ["cursor", "CursorReady · Cursor account"], ["opencode", "OpenCodeReady · 3 providers"], ["antigravity", "AntigravityNeeds sign-in"],
+    ["opencode", "OpenCodeReady · 3 providers"], ["antigravity", "AntigravityNeeds sign-in"],
     ["pi", "PiReady"], ["omo", "OmONeeds repair"], ["acp-kimi-code", "Kimi CodeReady"], ["acp-kilo", "KiloInstalling · 62%"],
   ];
   for (const [id, textContent] of rows) await expect(row(page, id), id).toHaveText(textContent);
@@ -29,19 +29,19 @@ test("Providers lists the added providers with their state; every local kind is 
   await expect(main(page).locator("[data-provider-state]")).toHaveText("Ready · v0.167.0 · checked just now");
   await expect(main(page).getByLabel("Account")).toContainText("y•••@example.com · ChatGPT Pro");
   await expect(main(page).getByLabel("Models")).toContainText("GPT-6.1 Sol, GPT-6.1 Terra, GPT-6 Luna and 1 more");
-  // Grok, fx and Muse Code are not added: the catalog has them, so all 11 local kinds are reachable.
+  // Grok, fx and Muse Code are not added: the catalog has them, so all local kinds are reachable.
   await sidebar(page).getByRole("button", { name: "Add a provider" }).click();
   for (const key of ["grok", "fx", "muse"]) await expect(main(page).locator(`[data-catalog-item="${key}"]`)).toBeVisible();
 });
 
 test("on/off in the header sends set_provider_instance; a provider switched off stays listed as Off", async ({ page }) => {
   await page.goto("/?fake=1PBB-2");
-  await row(page, "cursor").click();
-  await main(page).getByRole("switch", { name: "Cursor on" }).click();
-  await expect(row(page, "cursor")).toHaveText("CursorOff");
-  expect(await sent(page, "set_provider_instance")).toEqual([expect.objectContaining({ instanceId: "cursor", driver: "cursor", enabled: false })]);
-  await main(page).getByRole("switch", { name: "Cursor on" }).click();
-  await expect(row(page, "cursor")).toHaveText("CursorReady · Cursor account");
+  await row(page, "opencode").click();
+  await main(page).getByRole("switch", { name: "OpenCode on" }).click();
+  await expect(row(page, "opencode")).toHaveText("OpenCodeOff");
+  expect(await sent(page, "set_provider_instance")).toEqual([expect.objectContaining({ instanceId: "opencode", driver: "opencode", enabled: false })]);
+  await main(page).getByRole("switch", { name: "OpenCode on" }).click();
+  await expect(row(page, "opencode")).toHaveText("OpenCodeReady · 3 providers");
 });
 
 test("sign-in: Sign in starts the browser flow; when it finishes the account shows", async ({ page }) => {
@@ -92,7 +92,7 @@ test("typed sign-in values never carry over: Cancel and switching providers clea
   await startApiKey();
   await expect(main(page).getByLabel("API key")).toHaveValue("");
   await main(page).getByLabel("API key").fill("sk-second");
-  await row(page, "cursor").click();
+  await row(page, "opencode").click();
   await row(page, "claudeAgent").click();
   await expect(main(page).getByLabel("API key")).toHaveValue("");
 });
@@ -231,11 +231,10 @@ test("first run: lists what is on this Mac; Add all adds them", async ({ page })
   await page.goto("/?fake=2LEV-2");
   await expect(main(page)).toContainText("No providers yet");
   await expect(main(page)).toContainText("Installed · signed in as y•••@example.com");
-  await main(page).getByRole("button", { name: "Add all 3" }).click();
+  await main(page).getByRole("button", { name: "Add all 2" }).click();
   await expect(row(page, "codex")).toBeVisible();
   await expect(row(page, "claudeAgent")).toBeVisible();
-  await expect(row(page, "cursor")).toBeVisible();
-  expect((await sent(page, "set_provider_instance")).map((f) => f.instanceId)).toEqual(["codex", "claudeAgent", "cursor"]);
+  expect((await sent(page, "set_provider_instance")).map((f) => f.instanceId)).toEqual(["codex", "claudeAgent"]);
 });
 
 test("composer picker v2: one chip opens one panel; effort and speed follow the picked model and change the bot thread", async ({ page }) => {
@@ -580,45 +579,6 @@ test("composer picker v2: options other than effort and speed keep their control
     modelSelection: { instanceId: "acp-kimi-code", model: "default", options: [{ id: "mode", value: "code" }, { id: "webSearch", value: true }] } })]);
 });
 
-test("composer: v1's Fast switch is the speed row's Standard | Fast; Fast goes out with the new thread", async ({ page }) => {
-  await page.goto("/?fake=1NEM-1");
-  // A new thread picks across providers (a started one keeps its provider, gap G9).
-  await page.getByRole("button", { name: "New thread" }).first().click();
-  await page.getByRole("button", { name: "New thread model: gpt-6.1-sol" }).click();
-  const picker = page.getByRole("dialog", { name: "Choose a model" });
-  await picker.getByRole("button", { name: "Cursor", exact: true }).click();
-  await picker.getByRole("button", { name: "Composer 2", exact: true }).click();
-  // Cursor reports Fast on as its default; v1 shows it off until chosen (withImplicitFastModeDefault).
-  const speed = picker.getByRole("group", { name: "Speed" });
-  await expect(speed.getByRole("button", { name: "Standard" })).toHaveAttribute("aria-pressed", "true");
-  const chipSpeed = page.locator("[data-model-chip-speed]");
-  await expect(chipSpeed).toHaveCount(0);
-  await speed.getByRole("button", { name: "Fast" }).click();
-  await expect(chipSpeed).toHaveAttribute("data-model-chip-speed", "fast");
-  await speed.getByRole("button", { name: "Standard" }).click();
-  await expect(chipSpeed).toHaveCount(0);
-  await speed.getByRole("button", { name: "Fast" }).click();
-  await page.keyboard.press("Escape");
-  await page.getByRole("textbox", { name: "Message" }).fill("hello");
-  await page.keyboard.press("Enter");
-  await expect.poll(() => sent(page, "start_thread")).toEqual([expect.objectContaining({
-    modelSelection: { instanceId: "cursor", model: "composer-2", options: [{ id: "fastMode", value: true }] } })]);
-});
-
-test("composer: Fast shown off goes out as off, also when the speed row was never touched", async ({ page }) => {
-  await page.goto("/?fake=1NEM-1");
-  await page.getByRole("button", { name: "New thread" }).first().click();
-  await page.getByRole("button", { name: "New thread model: gpt-6.1-sol" }).click();
-  const picker = page.getByRole("dialog", { name: "Choose a model" });
-  await picker.getByRole("button", { name: "Cursor", exact: true }).click();
-  await picker.getByRole("button", { name: "Composer 2", exact: true }).click();
-  await page.keyboard.press("Escape");
-  await page.getByRole("textbox", { name: "Message" }).fill("hello");
-  await page.keyboard.press("Enter");
-  await expect.poll(() => sent(page, "start_thread")).toEqual([expect.objectContaining({
-    modelSelection: { instanceId: "cursor", model: "composer-2", options: [{ id: "fastMode", value: false }] } })]);
-});
-
 test("new thread: effort and speed picked in the panel go out with start_thread", async ({ page }) => {
   await page.goto("/?fake=1NEM-1");
   await page.getByRole("button", { name: "New thread" }).first().click();
@@ -672,16 +632,16 @@ test("new thread: a picked model whose provider was turned off since is refused 
   await page.getByRole("button", { name: "New thread", exact: true }).first().click();
   await page.getByRole("button", { name: "New thread model: gpt-6.1-sol" }).click();
   const picker = page.getByRole("dialog", { name: "Choose a model" });
-  await picker.getByRole("button", { name: "Cursor", exact: true }).click();
-  await picker.getByRole("button", { name: "Composer 2", exact: true }).click();
+  await picker.getByRole("button", { name: "OpenCode", exact: true }).click();
+  await picker.getByRole("button", { name: "Big Pickle", exact: true }).click();
   await page.evaluate(() => {
     const fp = (window as unknown as { __goat2FakeProviders: { entries: Array<{ instanceId: string; enabled: boolean }>; changed: () => void } }).__goat2FakeProviders;
-    fp.entries.find((e) => e.instanceId === "cursor")!.enabled = false;
+    fp.entries.find((e) => e.instanceId === "opencode")!.enabled = false;
     fp.changed();
   });
   await page.getByRole("textbox", { name: "Message" }).fill("hello");
   await page.keyboard.press("Enter");
-  await expect(page.getByText("composer-2 is not available from Cursor any more. Pick another model.")).toBeVisible();
+  await expect(page.getByText("opencode/big-pickle is not available from OpenCode any more. Pick another model.")).toBeVisible();
   expect(await sent(page, "start_thread")).toEqual([]);
 });
 

@@ -49,6 +49,8 @@ pub(in crate::screen) struct Bindings {
     pub(super) phones: std::collections::HashMap<String, StoredPhoneRef>,
     /// Tab targetRefs minted this turn ([crate::screen::tabs]).
     pub(in crate::screen) tabs: std::collections::HashMap<String, crate::screen::tabs::StoredTab>,
+    /// Real tabs with an unanswered mutation. Rebinding the same tab cannot authorize a retry.
+    pub(in crate::screen) unverified_actions: std::collections::HashSet<String>,
     /// Scale of the newest capture of each real tab, shared by every binding of it.
     pub(in crate::screen) tab_scales:
         std::collections::HashMap<String, crate::screen::tabs::TabScale>,

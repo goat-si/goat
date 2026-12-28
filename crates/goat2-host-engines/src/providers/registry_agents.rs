@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use goat2_contracts::AcpRegistryUrlAuthAction;
 
-use super::{ACP_REGISTRY, ProviderInstance, Providers};
+use super::{ACP_REGISTRY, ProviderInstance, Providers, State};
 use crate::engine::EngineFactory;
+use crate::skills::{ActiveHarness, skill_source_for_driver};
 
 /// The answer of [RegistryAgents::installed_command]: a program and its arguments, or why there is none.
 pub type InstalledCommand<'a> =
@@ -57,7 +58,32 @@ pub trait RegistryAgents: Send + Sync {
     }
 }
 
+impl ProviderInstance {
+    /// The driver as goat2-host-skills names it: a registry agent goes by its own id, so the folders
+    /// of its harness are searched first.
+    pub(super) fn harness_driver(&self) -> String {
+        match self.acp_agent_id.as_deref().map(str::trim) {
+            Some(agent) if self.driver == ACP_REGISTRY && !agent.is_empty() => {
+                format!("{ACP_REGISTRY}:{agent}")
+            }
+            _ => self.driver.clone(),
+        }
+    }
+}
+
+/// [ProviderInstance::harness_driver] of a saved instance.
+pub(super) fn harness_driver_of(state: &State, instance_id: &str) -> Option<String> {
+    let mut instances = state.instances.iter();
+    let instance = instances.find(|i| i.instance_id == instance_id)?;
+    Some(instance.harness_driver())
+}
+
 impl Providers {
+    /// The harness a thread on this account runs, for the order its skills are searched in.
+    pub fn harness_of(&self, instance_id: &str) -> Option<ActiveHarness> {
+        skill_source_for_driver(&self.instance(instance_id)?.harness_driver())
+    }
+
     /// The program and arguments of an acpRegistry account, installed or set by a person. Installs nothing.
     pub async fn agent_command(
         &self,

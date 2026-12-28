@@ -1,7 +1,7 @@
 //! Codex app-server driver for the GOAT 2 host. One `codex app-server` process per thread.
 //!
 //! Wire types are hand-written for the subset GOAT uses and checked against the pinned schema in
-//! `schema/codex-0.179.0/` (see `PROVENANCE.md`). Unknown notifications and fields are skipped;
+//! `schema/codex-0.180.0/` (see `PROVENANCE.md`). Unknown notifications and fields are skipped;
 //! unknown server requests get JSON-RPC error -32601 so Codex never waits for an answer.
 
 pub mod approvals;
@@ -18,6 +18,7 @@ pub mod home_layout;
 pub mod hooks;
 pub mod items;
 mod launch_control;
+mod log_files;
 pub mod output;
 pub mod probe;
 pub mod process;
@@ -37,10 +38,12 @@ pub mod transcript;
 pub mod transport;
 pub mod usage;
 pub mod windows_program;
+mod workspace_trust;
 #[cfg(test)]
 mod workspace_trust_tests;
 
 pub use engine::{CodexEngineFactory, CodexEngineOptions, CodexSession};
+pub use workspace_trust::WorkspaceTrust;
 
 /// The codex version whose schema is pinned in `schema/`.
-pub const CODEX_SCHEMA_VERSION: &str = "0.179.0";
+pub const CODEX_SCHEMA_VERSION: &str = "0.180.0";

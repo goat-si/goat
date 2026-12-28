@@ -28,6 +28,7 @@ use goat2_host_channels::slack_transport::{SlackBridgeEvent, SlackTransport, Sla
 
 mod agent;
 mod attachments;
+mod names;
 mod quiet_parent;
 
 const APP_TOKEN: &str = concat!("xap", "p-1-A0TEST-1234567890-abcdefabcdef0123456789");
@@ -851,6 +852,7 @@ async fn bot_notifications_are_posted_once_and_an_unknown_outcome_is_never_resen
             vec![LogEvent::UserNotified(UserNotified {
                 work: None,
                 stall: None,
+                webhook: None,
                 run_id: None,
                 kind: NotifyKind::Result,
                 text: "Staging is deployed.".into(),
@@ -910,6 +912,7 @@ async fn bot_notifications_are_posted_once_and_an_unknown_outcome_is_never_resen
             vec![LogEvent::UserNotified(UserNotified {
                 work: None,
                 stall: None,
+                webhook: None,
                 run_id: None,
                 kind: NotifyKind::Result,
                 text: "Done.".into(),
@@ -976,9 +979,12 @@ fn a_direct_message_is_one_conversation_per_dm_channel_even_in_a_thread() {
         event_id: None,
         client_msg_id: None,
         team_id: "T0123".into(),
+        team_name: None,
         channel_id: "D0123456789".into(),
+        channel_name: None,
         is_direct_message: dm,
         user_id: "U0ALICE".into(),
+        user_name: None,
         bot_id: None,
         app_id: None,
         thread_ts: thread_ts.map(str::to_owned),

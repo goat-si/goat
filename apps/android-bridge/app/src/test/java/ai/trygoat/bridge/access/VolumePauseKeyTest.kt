@@ -11,7 +11,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class VolumePauseKeyTest {
-    private val control = BridgeControlState(MemoryControlStore())
+    private val control = BridgeControlState(MemoryControlStore()) { 0 }
     private var wanted = true
     private val key = VolumePauseKey(control) { wanted }
     private fun down(repeat: Int = 0) = key.onKey(KeyEvent.KEYCODE_VOLUME_DOWN, down = true, repeat = repeat)

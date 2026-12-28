@@ -1,6 +1,7 @@
 package si.goat.mobile.core.rpc
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,15 +25,6 @@ import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
-
-internal data class LiveProjectRecord(
-    val id: String,
-    val title: String,
-    val workspaceRoot: String,
-    val pinned: Boolean = false,
-    val archived: Boolean = false,
-    val repositoryKey: String? = null,
-)
 
 /**
  * Owns thread cards, project metadata, card pagination, R-19B remote catalog metadata lookup /
@@ -114,7 +106,7 @@ internal class LiveGoatCoreClientCardsStore(
     fun markListPageSubId(subId: String) { if (subId.isNotBlank()) listPageSubIds.add(subId) }
     fun cardsCursorFor(environmentId: String): String? = cardsCursorByEnv[environmentId]
     fun hasAuthoritativeCards(): Boolean = synchronized(cardsLock) { authoritativeCardEnvs.isNotEmpty() }
-    fun heldCardIds(environmentId: String): List<String> = synchronized(cardsLock) { cardsByEnv[environmentId]?.keys?.toList().orEmpty() }
+    fun heldCards(environmentId: String): Map<String, ThreadListItemMetadata> = synchronized(cardsLock) { metadataByEnv[environmentId]?.toMap().orEmpty() }
     fun remoteCardHub(nodeId: String): Pair<String, String>? = remoteCardHubByNodeId[nodeId]
     fun remoteCardWireNodeId(canonicalNodeId: String): String? = remoteCardWireNodeIdByCanonicalId[canonicalNodeId]
     fun cardPagesFor(environmentId: String? = null, projectKey: String? = null): List<ProjectCardPageRecord> =
@@ -223,11 +215,7 @@ internal class LiveGoatCoreClientCardsStore(
         updatedAtMs: Long = clockMs(),
     ): RustShellCardV3Record? = MobileWireFfi.remoteCatalogSynthesizeShellCard(hydrated, updatedAtMs)
 
-    private fun buildMachineNamesJson(): String? {
-        val hosts = workspaceFlow.value.hosts
-        if (hosts.isEmpty()) return null
-        return JSONObject().apply { hosts.forEach { if (it.id.isNotBlank() && it.name.isNotBlank()) put(it.id, it.name) } }.toString()
-    }
+    private fun buildMachineNamesJson(): String? = LiveGoatCoreClientCardsPolicy.machineNamesJson(workspaceFlow.value.hosts)
 
     private fun clearRawBaselineLocked(environmentId: String) {
         rawCardsByEnv.remove(environmentId)
@@ -275,13 +263,15 @@ internal class LiveGoatCoreClientCardsStore(
         return cursorStr
     }
 
-    fun markThreadsVisitedLocally(scopedIds: List<String>, visitedAtEpochMs: Long) {
+    fun markThreadsVisitedLocally(scopedIds: List<String>, visitedAtEpochMs: Long) = changeLocally(
+        scopedIds, { it.copy(unreadCount = 0) },
+    ) { it.copy(hasUnseenCompletion = false, wokeAtEpochMs = null, lastVisitedAtEpochMs = visitedAtEpochMs, canMarkUnread = true) }
+
+    fun changeLocally(scopedIds: Collection<String>, card: (ThreadSummary) -> ThreadSummary, metadata: (ThreadListItemMetadata) -> ThreadListItemMetadata) {
         synchronized(cardsLock) {
             for (scopedId in scopedIds) {
-                metadataByEnv.values.forEach { map ->
-                    map[scopedId]?.let { map[scopedId] = it.copy(hasUnseenCompletion = false, wokeAtEpochMs = null, lastVisitedAtEpochMs = visitedAtEpochMs, canMarkUnread = true) }
-                }
-                cardsByEnv.values.forEach { map -> map[scopedId]?.let { map[scopedId] = it.copy(unreadCount = 0) } }
+                metadataByEnv.values.forEach { map -> map[scopedId]?.let { map[scopedId] = metadata(it) } }
+                cardsByEnv.values.forEach { map -> map[scopedId]?.let { map[scopedId] = card(it) } }
             }
             cardsDirty = true; metadataDirty = true
             catchupGuard.recordAllEnvironmentsMutated(cardsByEnv.keys)
@@ -434,7 +424,8 @@ internal class LiveGoatCoreClientCardsStore(
         onFleetUpdated()
     }
 
-    fun handleCardsReset(environmentId: String, root: JSONObject) {
+    /** [keepsRows]: the cards stay until the computer has said again which ones it has. */
+    fun handleCardsReset(environmentId: String, root: JSONObject, keepsRows: Boolean = false) {
         val remoteNodeId = root.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim()
         val canonicalRemoteId = if (remoteNodeId.isNotEmpty()) {
             LiveGoatCoreClientProjections.canonicalizeMachineNodeId(remoteNodeId, localNodeIdMapProvider()) ?: remoteNodeId
@@ -443,8 +434,8 @@ internal class LiveGoatCoreClientCardsStore(
             authoritativeCardEnvs.add(environmentId)
             if (remoteNodeId.isEmpty()) {
                 resettingCardEnvs.add(environmentId); partialCardEnvs.remove(environmentId); baselineOverflowEnvs.remove(environmentId)
-                evictEnvCardStorageLocked(environmentId)
-            } else {
+                if (!keepsRows) evictEnvCardStorageLocked(environmentId)
+            } else if (!keepsRows) {
                 val removedKeys = HashSet<String>()
                 cardsByEnv[environmentId]?.entries?.removeAll { (key, card) ->
                     (card.environmentId == canonicalRemoteId || card.environmentId == remoteNodeId).also { if (it) removedKeys.add(key) }
@@ -553,10 +544,13 @@ internal class LiveGoatCoreClientCardsStore(
     fun removeCard(transportEnvironmentId: String, cardEnvironmentId: String, rawThreadId: String) {
         val scopedId = HostScopedThreadId.format(cardEnvironmentId, rawThreadId)
         val removed = synchronized(cardsLock) {
-            val r1 = cardsByEnv[transportEnvironmentId]?.remove(scopedId) != null
-            val r2 = metadataByEnv[transportEnvironmentId]?.remove(scopedId) != null
-            rawCardsByEnv[transportEnvironmentId]?.remove(scopedId)?.let { prev ->
-                rawCardBytesByEnv[transportEnvironmentId] = ((rawCardBytesByEnv[transportEnvironmentId] ?: 0) - LiveGoatCoreClientCardsPolicy.utf8ByteLength(prev)).coerceAtLeast(0)
+            var r1 = false; var r2 = false // Its own computer knows best. One that is linked to it can still hold a copy.
+            for (holder in if (cardEnvironmentId == transportEnvironmentId) cardsByEnv.keys.toSet() else setOf(transportEnvironmentId)) {
+                r1 = cardsByEnv[holder]?.remove(scopedId) != null || r1
+                r2 = metadataByEnv[holder]?.remove(scopedId) != null || r2
+                rawCardsByEnv[holder]?.remove(scopedId)?.let { prev ->
+                    rawCardBytesByEnv[holder] = ((rawCardBytesByEnv[holder] ?: 0) - LiveGoatCoreClientCardsPolicy.utf8ByteLength(prev)).coerceAtLeast(0)
+                }
             }
             if (cardsByEnv.values.none { it.containsKey(scopedId) }) {
                 cardProjectIdByScopedId.remove(scopedId); threadModels.remove(scopedId)
@@ -607,15 +601,16 @@ internal class LiveGoatCoreClientCardsStore(
             if (synchronized(cardsLock) { resettingCardEnvs.isEmpty() }) flushCardsNow(forceIfDirtyOnly = true)
             return
         }
+        // Started after the lock is free: a publish takes [cardsPublishLock] first and this lock second.
         synchronized(cardsLock) {
-            if (cardsPublishJob?.isActive == true) return
+            if (cardsPublishJob?.run { !isCompleted && !isCancelled } == true) return
             val paceMs = if (resettingCardEnvs.isNotEmpty()) maxOf(cardsPublishDebounceMs, RESET_BURST_PUBLISH_DEBOUNCE_MS) else cardsPublishDebounceMs
             val delayMs = maxOf(paceMs, hiddenListWaitMs())
-            cardsPublishJob = scope.launch {
+            scope.launch(start = CoroutineStart.LAZY) {
                 if (coalesceYieldOnly) yield() else if (delayMs > 0L) delay(delayMs)
                 flushCardsNow(forceIfDirtyOnly = true)
-            }
-        }
+            }.also { cardsPublishJob = it }
+        }.start()
     }
 
     /** Without a scope, and in tests that only yield, every change is published right away as before. */

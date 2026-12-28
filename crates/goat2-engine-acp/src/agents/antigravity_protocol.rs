@@ -285,18 +285,20 @@ fn question_label(option: &Value) -> String {
     bound_question_text(label, QUESTION_LABEL_LIMIT)
 }
 
-/// v1 `extractAntigravityUserInputQuestion` (:241-267).
+/// v1 `extractAntigravityUserInputQuestion` (:241-267). An option without an id, or with the id of one
+/// before it, cannot be answered and is left out; v1 refused the whole question.
 pub fn user_input_question(request: &Value) -> Option<UserInputQuestion> {
-    let options = options_of(request);
-    if !is_user_input_request(request) || options.is_empty() {
+    if !is_user_input_request(request) {
         return None;
     }
     let mut ids = HashSet::new();
-    for option in &options {
+    let mut options = options_of(request);
+    options.retain(|option| {
         let id = option_id(option);
-        if id.trim().is_empty() || !ids.insert(id.to_owned()) {
-            return None;
-        }
+        !id.trim().is_empty() && ids.insert(id.to_owned())
+    });
+    if options.is_empty() {
+        return None;
     }
     let tool_call = request.get("toolCall").cloned().unwrap_or(Value::Null);
     let question = str_at(&tool_call, "title")
@@ -348,9 +350,17 @@ pub fn user_input_response(request: &Value, answers: &Map<String, Value>) -> Opt
 
 /// v1 `extractPermissionQuestion` for Antigravity (AntigravityAdapterV2.ts:304-311): ask the
 /// question and answer with the chosen option, cancelled when dismissed or unmatched
-/// (adapter.ts:5141-5146).
+/// (adapter.ts:5141-5146). A question without an answerable option is cancelled at once: as an approval
+/// it would be allowed by the runtime mode, or wait for a choice nobody is offered.
 pub fn permission_question(request: &Value) -> Option<ExtRequest> {
-    let question = user_input_question(request)?;
+    if !is_user_input_request(request) {
+        return None;
+    }
+    let Some(question) = user_input_question(request) else {
+        return Some(ExtRequest::Respond(
+            json!({"outcome": {"outcome": "cancelled"}}),
+        ));
+    };
     let request = request.clone();
     Some(ExtRequest::AskUser {
         native_id: question.id.clone(),

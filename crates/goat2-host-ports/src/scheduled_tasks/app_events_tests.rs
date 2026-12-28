@@ -1,7 +1,7 @@
 //! Tests of app event validation, admission, coalescing, email rules and framing (B-05).
 
 use super::*;
-use crate::scheduled_tasks::{CreateTaskRequest, StoredNotificationPolicy};
+use crate::scheduled_tasks::{CreateTaskRequest, StoredNotificationPolicy, StoredWebhookFilterOp};
 use goat2_contracts::AppEventAttemptOutcome as O;
 
 fn schedule(
