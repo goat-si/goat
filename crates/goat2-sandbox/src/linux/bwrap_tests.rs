@@ -267,7 +267,8 @@ fn bwrap_file_mask_cache_verifies_parent_dev_ino_and_evicts_on_parent_swap_or_sy
 #[test]
 fn bwrap_plan_existing_only_records_and_verifies_parent_dev_ino_for_file_masks() {
     let tmp = tempfile::tempdir().unwrap();
-    let home = tmp.path().join("home_user");
+    // A mask is recorded at the real path, and the temporary folder of macOS lies behind a link.
+    let home = std::fs::canonicalize(tmp.path()).unwrap().join("home_user");
     std::fs::create_dir(&home).unwrap();
     let netrc = home.join(".netrc");
     std::fs::write(&netrc, "machine example.com login a password b").unwrap();

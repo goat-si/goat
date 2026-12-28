@@ -19,6 +19,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::credential_scan::{is_named_home_credential, may_hold_credentials, unlisted_content};
 use crate::credentials::unix_credential_targets_for_home;
 use crate::unix_paths::{
     candidate_home_dirs_with_policy, is_static_forbidden_write_root, normalize_lexical_unix,
@@ -375,7 +376,8 @@ fn forbidden_windows_source(source: &Path) -> Option<&'static str> {
     if contains(source, &home) {
         return Some("user home directory root cannot be bind-mounted");
     }
-    let credentials = crate::credentials::windows_credential_targets_for_profile(&home);
+    let credentials =
+        crate::credentials::windows_credential_targets_for_profile(&home, &[source.to_path_buf()]);
     let holds = |target: &Path| contains(target, source) || contains(source, target);
     credentials.iter().any(|target| holds(&target.path)).then_some(
         "host credential path or ancestor containing credentials is forbidden as a container bind-mount source",
@@ -471,7 +473,10 @@ fn validate_single_mount(
                     reason: "user home directory root cannot be bind-mounted",
                 });
             }
-            for target in unix_credential_targets_for_home(&home, cfg!(target_os = "macos")) {
+            let granted = std::slice::from_ref(&canonical_source);
+            for target in
+                unix_credential_targets_for_home(&home, cfg!(target_os = "macos"), granted)
+            {
                 if let Some(t_str) = target.path.to_str() {
                     let norm_t = normalize_lexical_unix(t_str);
                     if normalized == norm_t
@@ -484,6 +489,18 @@ fn validate_single_mount(
                         });
                     }
                 }
+            }
+            // A container has no rules for names, so what the list above leaves out is looked through here. The
+            // source itself was opened above, and only what lies in it is read.
+            let home = Path::new(&norm_home);
+            let unlisted = unlisted_content(home, &canonical_source);
+            if is_named_home_credential(home, &canonical_source)
+                || (is_dir && !unlisted.is_empty() && may_hold_credentials(unlisted))
+            {
+                return Err(ContainerMountError::ForbiddenSource {
+                    path: spec.source.clone(),
+                    reason: "a credential file, or a folder that has one or could not be searched for one, is forbidden as a container bind-mount source",
+                });
             }
         }
     }

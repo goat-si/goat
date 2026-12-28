@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{SandboxPolicy, validate_policy_path};
+#[cfg(unix)]
+use crate::credential_scan::is_named_home_credential;
 use crate::error::SandboxError;
 use crate::workspace_protect::{contains, lies_in_protected_folder, real_root};
 
@@ -102,18 +104,29 @@ pub(crate) fn refuse_protected(
     #[cfg(unix)]
     crate::unix_paths::validate_unix_write_os_path(FIELD, path, &real, &homes)?;
 
+    #[cfg(unix)]
+    for home in homes.iter().map(Path::new) {
+        if [path, real.as_path()]
+            .iter()
+            .any(|path| is_named_home_credential(home, path))
+        {
+            return Err(refuse(path, "credential files can never be approved"));
+        }
+    }
+
+    let asked = [path.to_path_buf(), real.clone()];
     let mut secrets: Vec<PathBuf> = policy.masked_paths.clone();
     #[cfg(unix)]
     for home in &homes {
         secrets.extend(
-            crate::credentials::unix_credential_targets_for_home(home, true)
+            crate::credentials::unix_credential_targets_for_home(home, true, &asked)
                 .into_iter()
                 .map(|target| target.path),
         );
     }
     if let Some(profile) = std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()) {
         secrets.extend(
-            crate::credentials::windows_credential_targets_for_profile(Path::new(&profile))
+            crate::credentials::windows_credential_targets_for_profile(Path::new(&profile), &asked)
                 .into_iter()
                 .map(|target| target.path),
         );

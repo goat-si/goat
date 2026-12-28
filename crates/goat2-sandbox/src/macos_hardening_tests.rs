@@ -267,3 +267,56 @@ fn seatbelt_opens_only_the_named_loopback_ports() {
         }
     }
 }
+
+/// A profile for the real home of whoever runs this. Before, it opened folders for which macOS asks the person, and in
+/// a service that never ended.
+#[test]
+fn a_profile_for_the_real_home_is_made_without_waiting() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(compile_seatbelt_profile(&SandboxPolicy::default())));
+    let made = receiver.recv_timeout(std::time::Duration::from_secs(30));
+    assert!(made.expect("still waiting after 30 seconds").is_ok());
+}
+
+#[test]
+fn seatbelt_denies_credential_names_after_every_allow() {
+    let mut policy = SandboxPolicy::default();
+    policy
+        .write_paths
+        .push(PathBuf::from("/Users/alice/Documents/project"));
+    let homes = ["/Users/alice".to_string()];
+    let profile = compile_seatbelt_profile_for_homes(&policy, &homes).unwrap();
+    let rule = profile
+        .lines()
+        .find(|line| line.contains("(regex #\"^/System/Volumes/Data/Users/alice/((["))
+        .expect("rule for names under the firmlink");
+    assert!(profile.find(rule) > profile.rfind("(allow file-"));
+    for operation in [
+        "file-read*",
+        "file-write*",
+        "file-link",
+        "file-clone",
+        "file-map-executable",
+    ] {
+        assert!(rule.contains(operation), "{operation}");
+    }
+    let names = crate::credentials::UNIX_CREDENTIAL_FILES
+        .iter()
+        .chain(crate::credentials::WINDOWS_CREDENTIAL_FILES)
+        .filter(|name| !name.contains(['/', '\\']))
+        .chain(crate::credentials::SENSITIVE_CREDENTIAL_FILE_PATTERNS)
+        .chain(crate::credentials::SENSITIVE_CREDENTIAL_FILE_SUBSTRINGS);
+    for name in names {
+        assert!(
+            rule.contains(&workspace::regex_text(name, true).unwrap()),
+            "{name}"
+        );
+    }
+    for folder in crate::credential_scan::USER_CONTENT_FOLDERS {
+        let folder = workspace::regex_text(folder, true).unwrap();
+        assert!(rule.contains(&folder), "{folder}");
+    }
+    // The profile reader takes no longer string.
+    let longest = rule.split('"').map(str::len).max();
+    assert!(longest < Some(1024), "{longest:?}");
+}

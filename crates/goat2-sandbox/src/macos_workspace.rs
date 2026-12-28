@@ -15,7 +15,7 @@ use crate::workspace_protect::{ProtectedKind, ProtectedState, resolve_workspace_
 fn sbpl_caseless_regex(names: &[String], kind: ProtectedKind) -> Result<String, SandboxError> {
     let names = names
         .iter()
-        .map(|name| caseless(name))
+        .map(|name| regex_text(name, true))
         .collect::<Result<Vec<_>, _>>()?;
     let end = match kind {
         ProtectedKind::File => "$",
@@ -24,7 +24,8 @@ fn sbpl_caseless_regex(names: &[String], kind: ProtectedKind) -> Result<String, 
     Ok(format!("^({}){end}", names.join("|")))
 }
 
-fn caseless(name: &str) -> Result<String, SandboxError> {
+/// `name` as text in a Seatbelt regex, in any letter case when `ignores_case` says so.
+pub(super) fn regex_text(name: &str, ignores_case: bool) -> Result<String, SandboxError> {
     let mut out = String::new();
     for ch in name.chars() {
         if ch.is_control() {
@@ -34,13 +35,13 @@ fn caseless(name: &str) -> Result<String, SandboxError> {
             )));
         }
         match ch {
-            'a'..='z' | 'A'..='Z' => {
+            'a'..='z' | 'A'..='Z' if ignores_case => {
                 let (lower, upper) = (ch.to_ascii_lowercase(), ch.to_ascii_uppercase());
                 out.push_str(&format!("[{lower}{upper}]"));
             }
             // A quote would end the literal, so any character matches in its place.
             '"' => out.push('.'),
-            '0'..='9' | '/' | '-' | '_' | ' ' => out.push(ch),
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '/' | '-' | '_' | ' ' => out.push(ch),
             ch if ch.is_ascii() => {
                 out.push('\\');
                 out.push(ch);
