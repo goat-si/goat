@@ -61,7 +61,9 @@ collection. Base is `3c6c14aea3`, after is `db85445734`.
 ## Verification Proofs
 Observed on `db85445734` or on the same files just before that commit:
 
-- Regression proof: on the base source 3 tests of `keptDocks.memory.test.tsx` and 6 tests of the composer feed files fail.
+- Regression proof: on the base source 2 tests of `keptDocks.memory.test.tsx` and 6 tests of the composer feed files fail. The dock test of
+  repeated visits to one thread passes on the base too. That half of the leak shows only in the browser run above, where the base
+  doubles its DOM nodes when every thread is opened again.
 - Web unit tests, each run alone with one worker: `src/dock` 130, `src/requests` 103, `src/onboarding` 246, `WorkerAnswerDock` 23, composer
   feeds 20, `remoteStorageCleanup` 5, `keyedStores` 3, `hostRestart` and `signedOutUse` 81. All passed.
 - `hostRestart.test.tsx` is slow on the 16 GB Linux VM used: its first test can pass its own 30 s limit, and the next one then fails too.

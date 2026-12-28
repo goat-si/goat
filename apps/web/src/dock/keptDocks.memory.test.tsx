@@ -72,7 +72,8 @@ function visit({ thread, draftScope, draftKey, text = "", open = [] }: ChatInput
 
 async function alive(chats: ReadonlyArray<WeakRef<object>>): Promise<number> {
   for (let i = 0; i < 4; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    // V8 lets go of what a WeakRef was asked for only after the running job: one turn of the event loop, no waiting time.
+    await new Promise<void>((resolve) => setImmediate(resolve));
     collect();
   }
   return chats.filter((chat) => chat.deref() !== undefined).length;
