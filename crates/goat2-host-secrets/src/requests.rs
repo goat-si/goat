@@ -684,6 +684,18 @@ pub fn normalize_secret_origin(value: &str) -> Option<String> {
     allowed.then(|| url.origin().ascii_serialization())
 }
 
+/// Whether this is an https address in exactly the spelling that a URL parser gives back, without a user name or
+/// fragment. Then the address a person reads is the one that is called.
+pub fn is_exact_https_url(value: &str) -> bool {
+    url::Url::parse(value).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.fragment().is_none()
+            && url.as_str() == value
+    })
+}
+
 impl SecretRequests {
     /// Opens the service and sweeps expired values once (v1 :144-155, :643). Run [Self::sweep]
     /// hourly after that (v1 :644-648).

@@ -37,6 +37,8 @@ pub mod windows;
 mod windows_acl;
 #[cfg(windows)]
 mod windows_launch;
+#[cfg(any(windows, test))]
+mod windows_links;
 mod windows_paths;
 #[cfg(windows)]
 mod windows_runtime;

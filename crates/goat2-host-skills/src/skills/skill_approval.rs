@@ -649,7 +649,7 @@ fn to_hex(bytes: &[u8]) -> String {
     out
 }
 
-fn random_hex<const N: usize>() -> String {
+pub(super) fn random_hex<const N: usize>() -> String {
     let mut bytes = [0u8; N];
     rand::rng().fill_bytes(&mut bytes);
     to_hex(&bytes)

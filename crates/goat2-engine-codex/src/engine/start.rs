@@ -631,6 +631,8 @@ pub(super) fn collect_codex_skill_extra_roots(
         skills.browser_skill_path.as_deref(),
         skills.computer_use_skill_path.as_deref(),
         skills.phone_use_skill_path.as_deref(),
+        skills.code_mode_skill_path.as_deref(),
+        skills.artifacts_skill_path.as_deref(),
     ]
     .into_iter()
     .flatten()

@@ -136,8 +136,6 @@ pub const TOOL_OUTPUT_EARLIER_MARKER: &str = "[earlier output not kept]\n";
 pub const MAX_CONCURRENT_RUNS: usize = 4;
 /// Concurrent agent process starts.
 pub const MAX_CONCURRENT_STARTS: usize = 2;
-/// Concurrent children per bot thread.
-pub const MAX_CHILDREN_PER_BOT: usize = 4;
 /// Child depth. A worker thread may not start another child.
 pub const MAX_CHILD_DEPTH: usize = 1;
 

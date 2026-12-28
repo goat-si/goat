@@ -349,6 +349,15 @@ val cloudAgentsRequiredUniFfiExports = listOf(
     "func_project_cloud_agents_json",
     "func_project_cloud_preflight_json",
 )
+// Workflow runs and the running work of a thread (workflows_ffi).
+val workflowRequiredUniFfiExports = listOf(
+    "func_workflow_item_view_json",
+    "constructor_liveworkhandle_new",
+    "method_liveworkhandle_subscribed",
+    "method_liveworkhandle_apply_frame_json",
+    "method_liveworkhandle_items",
+    "method_liveworkhandle_hidden_count",
+)
 // Groups of threads and external jobs (thread_groups_ffi, external_jobs_ffi).
 val threadGroupsRequiredUniFfiExports = listOf(
     "func_group_summary_parts",
@@ -412,7 +421,7 @@ val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiEx
     remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports +
     inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports + threadGroupsRequiredUniFfiExports +
     terminalErgonomicsRequiredUniFfiExports + approvalLinkRequiredUniFfiExports + quotedReplyRequiredUniFfiExports +
-    replyArtifactsRequiredUniFfiExports + skillRankingRequiredUniFfiExports
+    replyArtifactsRequiredUniFfiExports + skillRankingRequiredUniFfiExports + workflowRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 // The link rules of the supervisor and client-ping/1. Not required: bindings without them compile `src/linkHealthStub`.
 val linkHealthUniFfiExports = listOf(

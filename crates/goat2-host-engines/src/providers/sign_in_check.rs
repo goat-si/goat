@@ -12,8 +12,10 @@ use futures_util::FutureExt as _;
 use goat2_contracts::{ProviderAuthFailure, ProviderAuthFailureReason};
 use tokio::sync::Notify;
 
-use super::account_health::{SignIn, same_account};
-use super::account_select::same_provider;
+use super::account_identity::{
+    AccountExpectation, AccountMatchOutcome, SignIn, UnconfirmedReason, same_account,
+};
+use super::account_select::{match_instance, match_sign_in, same_provider};
 use super::auth::{
     DRIVER_CALL_DEADLINE, auth_running, clean_auth, recycles_sessions_on_auth_change, signed_out,
     store_auth,
@@ -42,8 +44,36 @@ pub(super) struct SignInChecks {
     /// Per instance, the account its last checked sign-in ended on and the usage epoch that sign-in began: known
     /// before the row is, and void as soon as the epoch moves.
     accepted: HashMap<String, (u64, Account)>,
+    /// Per instance, what says for certain who is signed in. Absent from the moment a sign-in opens until it is accepted
+    /// or a check that began after it reads the instance.
+    confirmed: HashMap<String, Confirmed>,
+    /// Per instance, who was signed in when that was last certain. Confirms nobody, but can cast doubt on another entry.
+    last_read: HashMap<String, ServerProviderAuth>,
+    /// Per instance, the newest check that had begun when its last sign-in was open or ended.
+    flow_checks: HashMap<String, u64>,
+    /// Per instance, how often a sign-in opened, moved on or ended.
+    moves: HashMap<String, u64>,
+    /// Per instance, the sibling a refused sign-in was compared with, when the host had to ask who that is.
+    refused: HashMap<String, Refused>,
     /// Per provider, held while one check compares and ends.
     gates: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+}
+
+/// Where the certainty comes from.
+enum Confirmed {
+    /// The row a check left.
+    Row,
+    /// [SignInChecks::accepted].
+    SignIn,
+}
+
+/// What a sibling without a usable row said during the check that refused a sign-in.
+struct Refused {
+    flow_id: Option<String>,
+    sibling: String,
+    /// The sibling's usage epoch then.
+    epoch: u64,
+    account: Account,
 }
 
 struct Running {
@@ -100,6 +130,8 @@ struct Reading {
     siblings: HashMap<String, (u64, Account)>,
     /// The usage epoch of every sibling when the host looked for the ones to ask.
     sibling_epochs: HashMap<String, u64>,
+    /// [SignInChecks::moves] then.
+    moves: HashMap<String, u64>,
 }
 
 fn is_open(state: &State, instance_id: &str, flow_id: Option<&str>) -> bool {
@@ -171,6 +203,105 @@ pub(super) fn accepted_auth<'a>(
 ) -> Option<&'a ServerProviderAuth> {
     let (epoch, account) = state.sign_in_checks.accepted.get(instance_id)?;
     (*epoch == epoch_of(state, instance_id)).then_some(&account.auth)
+}
+
+fn has_open_flow(state: &State, instance_id: &str) -> bool {
+    let flow = state.auth.get(instance_id);
+    flow.is_some_and(|flow| auth_running(&flow.phase))
+}
+
+/// Whether a sign-in of the instance is open or being checked. The driver can have saved the new account already.
+pub(super) fn is_signing_in(state: &State, instance_id: &str) -> bool {
+    state.sign_in_checks.running.contains_key(instance_id) || has_open_flow(state, instance_id)
+}
+
+/// A sign-in of the instance is open or just ended: who was signed in before it may be over. That goes for checks that had
+/// begun by then and for what a refused sibling found out about this instance too.
+pub(super) fn sign_in_moved(state: &mut State, instance_id: &str) {
+    let begun = state.gens.get(instance_id).copied().unwrap_or(0);
+    let checks = &mut state.sign_in_checks;
+    checks.confirmed.remove(instance_id);
+    checks.flow_checks.insert(instance_id.to_owned(), begun);
+    *checks.moves.entry(instance_id.to_owned()).or_default() += 1;
+    checks
+        .refused
+        .retain(|_, refused| refused.sibling != instance_id);
+}
+
+/// The instance signed out, so its last account is nobody's concern any more.
+pub(super) fn forget_last_sign_in(state: &mut State, instance_id: &str) {
+    state.sign_in_checks.last_read.remove(instance_id);
+}
+
+/// Whether the check that lands now began after the instance's last sign-in was over. It is the newest one, or it lands
+/// over a row without a result and began after that row was made.
+fn began_after_sign_in(state: &State, instance_id: &str) -> bool {
+    let Some(flow) = state.sign_in_checks.flow_checks.get(instance_id) else {
+        return true;
+    };
+    let of = |gens: &HashMap<String, u64>| gens.get(instance_id).copied().unwrap_or(0);
+    let has_result = state
+        .probes
+        .get(instance_id)
+        .is_some_and(|row| row.auth.status != ServerProviderAuthStatus::Unknown);
+    of(&state.gens) > *flow && (has_result || of(&state.row_gens) >= *flow)
+}
+
+/// A check read who the instance is signed in as. The account id it read comes after this.
+pub(super) fn note_check(state: &mut State, instance_id: &str, auth: &ServerProviderAuth) {
+    if auth.status == ServerProviderAuthStatus::Unknown {
+        return;
+    }
+    state.health.forget_checked_id(instance_id);
+    if has_open_flow(state, instance_id) || !began_after_sign_in(state, instance_id) {
+        state.sign_in_checks.confirmed.remove(instance_id);
+        return;
+    }
+    confirm(state, instance_id, Confirmed::Row, auth);
+}
+
+fn confirm(state: &mut State, instance_id: &str, by: Confirmed, auth: &ServerProviderAuth) {
+    let checks = &mut state.sign_in_checks;
+    checks.confirmed.insert(instance_id.to_owned(), by);
+    checks
+        .last_read
+        .insert(instance_id.to_owned(), auth.clone());
+}
+
+/// Who was signed in to the instance when that was last certain.
+pub(super) fn last_sign_in<'a>(state: &'a State, instance_id: &str) -> Option<SignIn<'a>> {
+    let auth = state.sign_in_checks.last_read.get(instance_id)?;
+    Some(SignIn {
+        auth,
+        account_id: None,
+    })
+}
+
+/// The account the instance is certainly signed in to: from its last check, or from its last sign-in while no check
+/// has read it since. A session can repeat the account id of before, so only the id a check read counts.
+pub(super) fn confirmed_sign_in<'a>(
+    state: &'a State,
+    instance_id: &str,
+) -> Result<SignIn<'a>, UnconfirmedReason> {
+    if is_signing_in(state, instance_id) {
+        return Err(UnconfirmedReason::SigningIn);
+    }
+    let sign_in = match state.sign_in_checks.confirmed.get(instance_id) {
+        Some(Confirmed::Row) => state.probes.get(instance_id).map(|row| SignIn {
+            auth: &row.auth,
+            account_id: state.health.checked_id(instance_id),
+        }),
+        Some(Confirmed::SignIn) => state
+            .sign_in_checks
+            .accepted
+            .get(instance_id)
+            .filter(|(epoch, _)| *epoch == epoch_of(state, instance_id))
+            .map(|(_, account)| account.sign_in()),
+        None => None,
+    };
+    sign_in
+        .filter(|sign_in| sign_in.auth.status != ServerProviderAuthStatus::Unknown)
+        .ok_or(UnconfirmedReason::NotChecked)
 }
 
 fn siblings<'a>(
@@ -290,6 +421,7 @@ impl Providers {
                 });
             }
             s.auth.insert(instance_id.to_owned(), verifying.clone());
+            sign_in_moved(&mut s, instance_id);
             s.sign_in_checks.running.insert(
                 instance_id.to_owned(),
                 Running {
@@ -328,6 +460,54 @@ impl Providers {
             })
             .cloned()
             .unwrap_or(reported)
+    }
+
+    /// Whether the ended sign-in leaves the person with the expected account. One refused as a duplicate does so only
+    /// when the entry it names is confirmed as that account; the refused entry itself stays without it.
+    pub fn sign_in_outcome(
+        &self,
+        expected: &AccountExpectation,
+        ended: &ProviderAuthState,
+    ) -> AccountMatchOutcome {
+        let state = self.locked();
+        let own = ended.instance_id.as_str();
+        let duplicate = ended.failure.as_ref().filter(|failure| {
+            ended.phase == ProviderAuthPhase::Failed
+                && failure.reason == ProviderAuthFailureReason::DuplicateAccount
+        });
+        let id = duplicate.map_or(own, |failure| failure.instance_id.as_str());
+        let unconfirmed = |reason| AccountMatchOutcome::IdentityUnconfirmed {
+            instance_id: id.to_owned(),
+            reason,
+        };
+        if duplicate.is_none() && ended.phase != ProviderAuthPhase::Succeeded {
+            return unconfirmed(if auth_running(&ended.phase) {
+                UnconfirmedReason::SigningIn
+            } else {
+                UnconfirmedReason::NotSignedIn
+            });
+        }
+        let Some(instance) = state.instances.iter().find(|i| i.instance_id == id) else {
+            return unconfirmed(UnconfirmedReason::NotSignedIn);
+        };
+        let mut outcome = match_instance(&state, instance, expected);
+        if duplicate.is_none() {
+            return outcome;
+        }
+        if outcome == unconfirmed(UnconfirmedReason::NotChecked)
+            && let Some(refused) = state.sign_in_checks.refused.get(own)
+            && refused.flow_id == ended.flow_id
+            && refused.sibling == id
+            && refused.epoch == epoch_of(&state, id)
+        {
+            outcome = match_sign_in(&state, instance, expected, refused.account.sign_in());
+        }
+        match outcome {
+            AccountMatchOutcome::Matched { instance_id } => {
+                AccountMatchOutcome::AlreadySatisfied { instance_id }
+            }
+            other => other,
+        }
     }
 
     /// The state of the flow being checked for the instance, while it is still open.
@@ -570,6 +750,7 @@ impl Providers {
             account,
             siblings: HashMap::new(),
             sibling_epochs: HashMap::new(),
+            moves: HashMap::new(),
         };
         // An account without a name, or without the id it needs, compares with nothing, itself included.
         let account = &reading.account;
@@ -581,6 +762,7 @@ impl Providers {
             if duplicate_of(&state, &own, &reading.account, &reading.siblings).is_some() {
                 return Some(reading);
             }
+            reading.moves.clone_from(&state.sign_in_checks.moves);
             reading.sibling_epochs = siblings(&state, &own)
                 .map(|s| (s.instance_id.clone(), epoch_of(&state, &s.instance_id)))
                 .collect();
@@ -615,7 +797,7 @@ impl Providers {
         host: &dyn ProvidersHost,
         id: &str,
         succeeded: &ProviderAuthState,
-        reading: Reading,
+        mut reading: Reading,
         last: bool,
     ) -> bool {
         let (own, sibling) = {
@@ -640,12 +822,27 @@ impl Providers {
                     if let Some(check) = s.sign_in_checks.running.get_mut(id) {
                         check.deciding = true;
                     }
+                    s.sign_in_checks.refused.remove(id);
+                    let id_there = &sibling.instance_id;
+                    let moved = s.sign_in_checks.moves.get(id_there) != reading.moves.get(id_there);
+                    if let Some((epoch, account)) = reading.siblings.remove(id_there)
+                        && !moved
+                    {
+                        let refused = Refused {
+                            flow_id: succeeded.flow_id.clone(),
+                            sibling: sibling.instance_id.clone(),
+                            epoch,
+                            account,
+                        };
+                        s.sign_in_checks.refused.insert(id.to_owned(), refused);
+                    }
                     (own, sibling)
                 }
                 None => {
                     // One step: the success, the one new epoch it brings, and the account under that epoch.
                     store_auth(s, id, succeeded.clone());
                     if current {
+                        confirm(s, id, Confirmed::SignIn, &reading.account.auth);
                         let account = (epoch_of(s, id), reading.account);
                         s.sign_in_checks.accepted.insert(id.to_owned(), account);
                     }

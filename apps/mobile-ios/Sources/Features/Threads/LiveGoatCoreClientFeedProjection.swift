@@ -130,6 +130,7 @@ enum LiveGoatCoreClientFeedProjection {
                     scheduledTaskId: resolved.scheduledTaskId
                 ).sent(byThread: LiveGoatCoreClientProjections.recordedSender(entry, attribution: resolved.attribution, inherited: nil))
                     .hosted(as: GoatQuoteLog.messageID(of: entry))
+                    .woken(by: entry)
                 let intent = Self.projectedUserIntent(entry["mode"] as? String ?? entry["inputIntent"] as? String)
                 entries.append(.message(ThreadFeedMessage(
                     item: item, runID: runID, intent: intent, createdAt: activityDate, updatedAt: entryUpdatedAt ?? activityDate

@@ -73,6 +73,10 @@ impl Goat2PhoneAdapter {
                     detail: json!({ "method": method }),
                 };
             }
+            Err(err) if lock_gate::error_names_lock(&err) => {
+                self.note_error_lock(device_id, &err);
+                return lock_gate::locked_refusal(method);
+            }
             Err(PhoneError::Unimplemented(_)) => {
                 return CommandReceipt {
                     verdict: CommandVerdict::Refused,
@@ -102,6 +106,7 @@ impl Goat2PhoneAdapter {
             operation: "fill_secret".to_owned(),
             target_field: ref_id.clone(),
         };
+        let asked_at = std::time::Instant::now();
         let secret = match provider.resolve(&handle, &scope).await {
             Ok(s) => s,
             Err(_) => {
@@ -115,6 +120,32 @@ impl Goat2PhoneAdapter {
                 };
             }
         };
+        // Resolving can wait for a person. The phone can lock itself meanwhile, or show another
+        // screen, so after a real wait everything is checked again.
+        let changed = if asked_at.elapsed() > foreground::FRESH_OBSERVATION_FAST_PATH_TTL {
+            let check = foreground::ForegroundCheck {
+                live_only: true,
+                ..foreground::ForegroundCheck::default()
+            };
+            match self
+                .verify_sidecar_mutation_foreground_inner(target, method, None, check)
+                .await
+            {
+                // The secret was asked for the app in front before the wait.
+                Ok(now) if now.bundle != verified_fg.bundle => Some(
+                    actions_surface::sidecar_refused(method, "foreground_changed"),
+                ),
+                Ok(_) => None,
+                Err(refusal) => Some(refusal),
+            }
+        } else {
+            self.remembers_lock(device_id)
+                .then(|| lock_gate::locked_refusal(method))
+        };
+        if let Some(refusal) = changed {
+            drop(secret);
+            return refusal;
+        }
         if !crate::input_budget::has_input_budget() {
             drop(secret);
             return crate::input_budget::deadline_exceeded_receipt(method);

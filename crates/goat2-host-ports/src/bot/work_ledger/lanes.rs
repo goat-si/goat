@@ -1,4 +1,4 @@
-//! The ledger's local lanes: limits, requests, binding, abandoning and promotion ([WorkLedger]).
+//! The ledger's local lanes: requests, binding and abandoning ([WorkLedger]).
 
 use super::*;
 
@@ -10,24 +10,6 @@ impl WorkLedger {
         }
     }
 
-    /// The bot's lane limit (at least 1).
-    pub fn lanes_for(&self, bot: &BotId) -> u32 {
-        self.max_lanes
-            .get(bot)
-            .copied()
-            .unwrap_or(self.config.max_lanes)
-            .max(1)
-    }
-
-    /// Set a bot's lane limit; 0 returns it to the default.
-    pub fn set_max_lanes(&mut self, bot: &BotId, lanes: u32) {
-        if lanes == 0 {
-            self.max_lanes.remove(bot);
-        } else {
-            self.max_lanes.insert(bot.clone(), lanes);
-        }
-    }
-
     /// Pieces of work holding one of the bot's lanes.
     pub fn running(&self, bot: &BotId) -> usize {
         self.entries
@@ -36,27 +18,15 @@ impl WorkLedger {
             .count()
     }
 
-    /// The bot's queue, first in first.
-    pub fn queued(&self, bot: &BotId) -> Vec<&WorkEntry> {
-        let mut q: Vec<&WorkEntry> = self
-            .entries
-            .iter()
-            .filter(|e| &e.bot_id == bot && e.state == WorkState::Queued)
-            .collect();
-        q.sort_by_key(|e| e.seq);
-        q
-    }
-
     pub fn entry_for_thread(&self, thread: &ThreadId) -> Option<&WorkEntry> {
         self.index_of(thread).map(|i| &self.entries[i])
     }
 
-    /// The thread's queued or running entry (at most one per thread).
+    /// The thread's running entry (at most one per thread).
     pub(super) fn live_index(&self, thread: &ThreadId) -> Option<usize> {
-        self.entries.iter().position(|e| {
-            e.thread_id.as_ref() == Some(thread)
-                && matches!(e.state, WorkState::Queued | WorkState::Running)
-        })
+        self.entries
+            .iter()
+            .position(|e| e.thread_id.as_ref() == Some(thread) && e.state == WorkState::Running)
     }
 
     /// The thread's live entry, else its newest ended one. A worker can hold several ended
@@ -72,7 +42,7 @@ impl WorkLedger {
         })
     }
 
-    /// Whether the thread has a queued or running entry.
+    /// Whether the thread has a running entry.
     pub fn has_live(&self, thread: &ThreadId) -> bool {
         self.live_index(thread).is_some()
     }
@@ -183,9 +153,10 @@ impl WorkLedger {
         if let Some(i) = self.active_index(&bot, &key) {
             let stall_ms = self.config.stall_ms;
             let e = &mut self.entries[i];
-            // A lane is held for this work and no start is under way: a promoted piece no call
+            // A lane is held for this work and no start is under way: a released piece no call
             // claimed yet, or a start that has not produced its worker within the stall window
-            // (its outcome unknown so far, presumed lost). This request starts it.
+            // (its outcome unknown so far, presumed lost). This request starts it. A piece still
+            // queued is joined instead: its own task and notes reach the bot with its release.
             let unstarted = e.state == WorkState::Running && e.thread_id.is_none();
             // A remote start whose frame may have left (its outcome unknown), or that a call
             // here still holds, is not lost: its peer's report or the silence bound settles it.
@@ -231,10 +202,7 @@ impl WorkLedger {
             }
         }
         self.count_fanout(&bot, now_ms);
-        let running = self.running(&bot);
-        let lanes = self.lanes_for(&bot) as usize;
         let seq = self.next_seq();
-        let start = running < lanes;
         self.entries.push(WorkEntry {
             seq,
             work_key: key.clone(),
@@ -244,13 +212,9 @@ impl WorkLedger {
             origin: req.origin,
             task: cap(&req.task, TASK_MAX_CHARS),
             notes: Vec::new(),
-            state: if start {
-                WorkState::Running
-            } else {
-                WorkState::Queued
-            },
+            state: WorkState::Running,
             requested_at_ms: now_ms,
-            started_at_ms: start.then_some(now_ms),
+            started_at_ms: Some(now_ms),
             last_progress_at_ms: now_ms,
             ended_at_ms: None,
             stall_alerted: false,
@@ -266,13 +230,7 @@ impl WorkLedger {
             request_id: Some(claim),
             remote,
         });
-        if start {
-            Admission::Start { work_key: key }
-        } else {
-            Admission::Queued {
-                position: self.queued(&bot).len(),
-            }
-        }
+        Admission::Start { work_key: key }
     }
 
     /// What a retry of a live request (same [WorkRequest::request_id], same bot) gets: the
@@ -282,26 +240,19 @@ impl WorkLedger {
         let e = self.entries.iter().find(|e| {
             e.bot_id == req.bot_id
                 && e.request_id.as_deref() == Some(id)
-                && matches!(e.state, WorkState::Queued | WorkState::Running)
+                && e.state == WorkState::Running
         })?;
-        Some(match (e.state, &e.thread_id) {
-            (WorkState::Queued, _) => Admission::Queued {
-                position: self
-                    .queued(&e.bot_id)
-                    .iter()
-                    .position(|q| q.seq == e.seq)
-                    .map_or(1, |p| p + 1),
-            },
-            (_, None) => Admission::Start {
+        Some(match &e.thread_id {
+            None => Admission::Start {
                 work_key: e.work_key.clone(),
             },
-            (_, Some(thread)) => Admission::JoinedNote {
+            Some(thread) => Admission::JoinedNote {
                 existing_thread_id: Some(thread.clone()),
             },
         })
     }
 
-    /// The worker for a started (or promoted) piece of work exists now.
+    /// The worker for a started piece of work exists now.
     pub fn bind(&mut self, bot: &BotId, work_key: &str, thread: &ThreadId, now_ms: i64) -> bool {
         let key = normalize_work_key(work_key);
         let Some(e) = self.entries.iter_mut().find(|e| {
@@ -342,62 +293,34 @@ impl WorkLedger {
     }
 
     /// The start that request `request_id` holds did not happen (nothing was made): the
-    /// piece leaves the ledger and its lane goes to the next queued one. A start another
-    /// request took over, or one whose worker exists, is left alone.
-    pub fn abandon_request(
-        &mut self,
-        bot: &BotId,
-        request_id: &str,
-        now_ms: i64,
-    ) -> Option<Promotion> {
-        let i = self.entries.iter().position(|e| {
+    /// piece leaves the ledger. A start another request took over, or one whose worker exists,
+    /// is left alone. Returns whether it left.
+    pub fn abandon_request(&mut self, bot: &BotId, request_id: &str) -> bool {
+        let Some(i) = self.entries.iter().position(|e| {
             &e.bot_id == bot
                 && e.state == WorkState::Running
                 && e.thread_id.is_none()
                 && e.request_id.as_deref() == Some(request_id)
-        })?;
+        }) else {
+            return false;
+        };
         self.entries.remove(i);
-        self.promote(bot, now_ms)
+        true
     }
 
-    /// A started piece of work could not start after all: free its lane.
-    pub fn abandon(&mut self, bot: &BotId, work_key: &str, now_ms: i64) -> Option<Promotion> {
+    /// A started piece of work could not start after all: it leaves the ledger. Returns whether
+    /// it was there.
+    pub fn abandon(&mut self, bot: &BotId, work_key: &str) -> bool {
         let key = normalize_work_key(work_key);
-        let i = self.entries.iter().position(|e| {
+        let Some(i) = self.entries.iter().position(|e| {
             &e.bot_id == bot
                 && e.work_key == key
                 && e.state == WorkState::Running
                 && e.thread_id.is_none()
-        })?;
+        }) else {
+            return false;
+        };
         self.entries.remove(i);
-        self.promote(bot, now_ms)
-    }
-
-    /// Give the oldest queued piece of the bot a lane, if one is free. One per call.
-    pub fn promote(&mut self, bot: &BotId, now_ms: i64) -> Option<Promotion> {
-        if self.running(bot) >= self.lanes_for(bot) as usize {
-            return None;
-        }
-        let i = self
-            .entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| &e.bot_id == bot && e.state == WorkState::Queued)
-            .min_by_key(|(_, e)| e.seq)
-            .map(|(i, _)| i)?;
-        let e = &mut self.entries[i];
-        e.state = WorkState::Running;
-        e.started_at_ms = Some(now_ms);
-        e.last_progress_at_ms = now_ms;
-        // Any call may start it now ([Self::request]).
-        e.request_id = None;
-        Some(Promotion {
-            seq: e.seq,
-            bot_id: e.bot_id.clone(),
-            work_key: e.work_key.clone(),
-            task: e.task.clone(),
-            notes: e.notes.clone(),
-            target_machine: e.target_machine.clone(),
-        })
+        true
     }
 }

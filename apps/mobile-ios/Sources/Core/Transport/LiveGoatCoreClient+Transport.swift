@@ -446,6 +446,7 @@ extension LiveGoatCoreClient {
         sealedPush.forgetSocket(socketID)
         frames.fleetPages.disconnect(environmentID: environmentID); frames.groupsWentAway(environmentID: environmentID)
         frames.memory.clear(environmentID, socketID: socketID)
+        frames.threadWork.disconnected(transportID: environmentID)
         frames.livePreview.handleDisconnected(environmentID: environmentID)
         frames.botSettings.cancelHostStatusWaiters(for: environmentID)
         frames.catalog.clearPoolOwner(for: environmentID)

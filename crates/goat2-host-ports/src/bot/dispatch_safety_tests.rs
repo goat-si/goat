@@ -292,7 +292,6 @@ fn ledger_admissions_map_to_the_safety_verdicts() {
             until_ms: 5
         }))
     );
-    assert_eq!(Admission::Queued { position: 1 }.safety_verdict(), None);
     assert_eq!(
         Admission::Start {
             work_key: "k".into()

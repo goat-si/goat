@@ -71,8 +71,10 @@ pub(crate) mod bot {
     mod work_ledger_tests;
 }
 
-pub(crate) mod control {
+pub mod control {
     pub use goat2_host_control_runtime::control::*;
+
+    pub mod preflight;
 
     #[cfg(test)]
     pub(crate) mod tests;

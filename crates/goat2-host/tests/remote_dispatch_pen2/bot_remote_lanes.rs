@@ -5,7 +5,7 @@
 use super::*;
 
 use goat2_contracts::{BotId, BotRole};
-use goat2_host::bot::{watchdog, work_ledger};
+use goat2_host::bot::work_ledger;
 
 async fn bot_peer(node: &str) -> PeerNodeHarness {
     make_peer_with(node, &["peer-a", "peer-b"], manual_script(), |opts| {
@@ -69,7 +69,6 @@ async fn a_bots_remote_task_holds_a_lane_until_the_peers_result() {
     let b = bot_peer("peer-b").await;
     delegation_delivery::connect(&a, &b);
     let (bot, caller) = bot_caller(&a.host);
-    work_ledger::with(&a.host, |l| l.set_max_lanes(&bot, 1));
 
     let first = unwrap_ok(
         a.host
@@ -88,16 +87,16 @@ async fn a_bots_remote_task_holds_a_lane_until_the_peers_result() {
         assert_eq!(l.running(&bot), 1);
     });
 
-    // Every lane busy: queued on the bot's host, nothing sent to the peer.
+    // Another piece goes to the peer right away.
     let before = workers(&b.host);
-    let queued = unwrap_ok(
+    let second = unwrap_ok(
         a.host
             .mcp()
             .task_create(&caller, remote("Remote two", "bot-remote-2"))
             .await,
     );
-    assert_eq!(queued["admission"], "QUEUED", "{queued}");
-    assert_eq!(workers(&b.host), before);
+    assert!(second["threadId"].is_string(), "{second}");
+    assert_eq!(workers(&b.host), before + 1);
 
     // A keyed retry reaches the peer, which answers it from its record; nothing new is held.
     let again = unwrap_ok(
@@ -128,11 +127,11 @@ async fn a_bots_remote_task_holds_a_lane_until_the_peers_result() {
             .await,
     );
     work_ledger::with(&a.host, |l| {
-        assert_eq!(l.running(&bot), 1);
+        assert_eq!(l.running(&bot), 2);
         assert!(l.entry_for_thread(&worker).is_some());
     });
 
-    // The worker's run ends on peer B: its report frees the lane for the queued piece.
+    // The worker's run ends on peer B: its report frees its lane and no other.
     b.fake.finish_turn(&worker, "Remote one finished");
     until("the peer's result settles the lane", || {
         work_ledger::with(&a.host, |l| l.entry_for_thread(&worker).is_none())
@@ -143,17 +142,12 @@ async fn a_bots_remote_task_holds_a_lane_until_the_peers_result() {
             .entries
             .iter()
             .find(|e| e.state == work_ledger::WorkState::Running)
-            .expect("the queued piece took the lane");
+            .expect("the other piece runs on");
         assert_eq!(e.work_key, "remote two");
-        assert!(l.outbox.iter().any(|o| matches!(
-            &o.notice,
-            watchdog::Notice::Promoted { promotion } if promotion.work_key == "remote two"
-        )));
     });
 
-    // A keyed retry of the finished work reaches the peer (a lane is free again), which answers
+    // A keyed retry of the finished work reaches the peer, which answers
     // it from its record: no report will come for it, so it holds no lane.
-    work_ledger::with(&a.host, |l| l.set_max_lanes(&bot, 2));
     // The reports woke the bot: it calls from that run now.
     let caller = wait_for_active_caller(&a.host, &a.fake, &caller.thread_id).await;
     let replay = unwrap_ok(
@@ -170,7 +164,7 @@ async fn a_bots_remote_task_holds_a_lane_until_the_peers_result() {
             "{:?}",
             l.entries
         );
-        assert_eq!(l.running(&bot), 1, "only the promoted piece");
+        assert_eq!(l.running(&bot), 1, "only the other piece");
     });
 
     a.host.shutdown().await;
@@ -183,7 +177,6 @@ async fn a_bots_remote_launch_that_never_started_frees_its_lane_at_once() {
     let b = bot_peer("peer-b").await;
     delegation_delivery::connect(&a, &b);
     let (bot, caller) = bot_caller(&a.host);
-    work_ledger::with(&a.host, |l| l.set_max_lanes(&bot, 1));
 
     // Peer B no longer takes this machine: the launch fails before its frame leaves.
     b.access
@@ -221,7 +214,7 @@ async fn a_bots_remote_launch_that_never_started_frees_its_lane_at_once() {
         assert!(l.entries.is_empty(), "{:?}", l.entries)
     });
 
-    // The one lane is free for the next piece.
+    // The next piece starts.
     let started = unwrap_ok(
         a.host
             .mcp()

@@ -789,6 +789,7 @@ mod idempotency;
 mod input;
 mod live_evidence;
 mod live_input;
+mod lock_gate;
 mod observe_options;
 pub use observe_options::TAINT_CLEAR_REFUSED_CODE;
 mod open_app;
