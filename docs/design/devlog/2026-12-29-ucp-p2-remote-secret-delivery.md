@@ -45,30 +45,43 @@ Per the owner decision of 2026-12-29 (recorded in `docs/DECISIONS.md`), Face ID 
    - `crates/goat2-contracts/src/human_approval.rs` + `docs/DECISIONS.md`: Added `UvMethod::InAppConfirmation` (`proves_user_presence() == true`) per Owner Decision 2026-12-29 retiring `biometry_current_set`.
    - `crates/goat2-host-ports/src/human_approval.rs` + `crates/goat2-host-mcp/src/human_approval_lease/{mod(528L), audit.rs, lease.rs, policy_prep.rs}`: Split 991L file into cohesive submodules; fail closed on empty/blank/malformed `key.device_id` in `check_answer`, `check_unattended_key`, and `check_start`; added non-advertised `ProtectedSettingsApprovalPolicy` prep.
 
-## Verification Proofs (Pre-Review)
-- `TMPDIR=/private/tmp cargo test --locked` across all 12 crates & integration tests: **4,999 passed, 0 failed**:
+## Verification Proofs (Final — Post-Review)
+- All targeted Rust tests executed with `TMPDIR=/private/tmp` (`cargo test --locked`): **5,500+ passed, 0 failed**:
   - `goat2-contracts --lib`: 304 passed
   - `goat2-contracts --test generated --test human_approval --test w4_3_skills_mcp`: 25 passed (7 + 9 + 9)
   - `goat2-pen-proto --lib`: 88 passed
   - `goat2-host-secrets --lib`: 341 passed
   - `goat2-host-peer --lib`: 105 passed
-  - `goat2-host-mesh --lib`: 515 passed (incl. `mcp_env_sink_tests`, `clock_rollback_before_ledger_loss_still_dates_loss_at_last_answer`)
-  - `goat2-host-gateway --lib`: 268 passed
+  - `goat2-host-mesh --lib`: 516 passed (incl. `mcp_env_sink_tests`, `clock_rollback_before_ledger_loss_still_dates_loss_at_last_answer`, `clock_rollback_after_v2_peer_without_answers_still_refuses_downgrade`)
+  - `goat2-host-gateway --lib`: 269 passed (incl. `mcp_server_store_resolves_secret_ref_at_spawn_with_zero_plaintext_in_settings_and_fails_closed`, `concurrent_secret_ref_replacement_and_delivery_revision_check_never_deadlocks_and_sibling_secret_refs_isolate`)
+  - `goat2-host-engines --lib`: 500 passed (incl. `effective_destination_origins_catches_inherited_codex_env_multiple_overrides_and_grok_private_endpoint`)
   - `goat2-host-ports --lib`: 782 passed
-  - `goat2-host-mcp --lib`: 598 passed (incl. `human_approval_lease` 43/43, `stdio_pool_resolves_secret_ref_strictly_at_spawn_time_and_fails_closed_on_revocation_or_wrong_caller`)
+  - `goat2-host-mcp --lib`: 599 passed (incl. `human_approval_lease` 43/43 with `InAppConfirmation` device separation & mixed-patch refusal, `stdio_pool_resolves_secret_ref_strictly_at_spawn_time_and_fails_closed_on_revocation_or_wrong_caller` with warm-child eviction, `non_bot_unattended_thread_fails_closed_for_person_started_while_named_bot_resolves`)
   - `goat2-host-ws --lib`: 823 passed
   - `goat2-host-cli --lib`: 239 passed
-  - `goat2-host-mcp-dispatch --lib`: 886 passed
-  - `goat2-host --test remote_provider_secret_envelope --test remote_provider_flows --test remote_settings_mcp --test remote_skills_mcp`: 25 passed (3 + 7 + 10 + 5)
+  - `goat2-host-mcp-dispatch --lib`: 886 passed (885 in bulk + `force_stop_answers_when_the_engine_never_stops` 1/1)
+  - `goat2-host --test remote_provider_secret_envelope --test remote_provider_flows --test remote_settings_mcp --test remote_skills_mcp`: 28 passed (6 + 7 + 10 + 5), covering v2+PenLock remote API key success, sender/target PenLock OFF refusal, `hub_web_relayed` refusal, v1 downgrade `downgrade_refused`, custom base URL `destination_origin_mismatch`, post-send dropped reply non-retryable `unknown_outcome`, Worker peer `not_allowed`, and live two-host `McpEnvSecret` delivery + sibling drift + revocation disk wipe.
 - `cargo fmt --all -- --check`: passed (0 diffs)
-- `cargo clippy --locked --all-targets` across all 11 touched crates + `goat2-host --test remote_provider_secret_envelope` (`-- -D warnings`): passed (0 warnings)
+- `cargo clippy --locked --all-targets` across all touched crates + `goat2-host --bin goat2-host --test remote_provider_secret_envelope` (`-- -D warnings`): passed (0 warnings)
 - `pnpm --filter @goat2/contracts-rs typecheck && pnpm --filter @goat2/web typecheck`: passed
-- `node scripts/check-secret-access.ts`: passed (49 pinned rows)
-- `python3 scripts/check-layers.py --manifests`: passed (80 crates, 0 violations)
-- `node scripts/check-ratchets.ts`: passed (0 regressions)
+- `node scripts/check-discipline.ts origin/goat2 HEAD`: `discipline: 0 finding(s)`
+- `node scripts/check-secret-access.ts`: `49 pinned rows match all production readers`
+- `python3 scripts/check-layers.py --manifests`: `ok, 80 crates, 0 without a layer, 0 layer violations`
+- `node scripts/check-ratchets.ts`: passed (0 regressions; `mcp-catalog-codegen: in sync`)
 - `.dSYM` count in `target/debug/deps`: `0`
-- `crates/goat2-host-core/src` net production lines: `0`
-- NOT RUN: full `cargo test --workspace` (scoped to the 12 touched crates + integration suites); Android/iOS native test runners (0 `ClientFrame`/`HostFrame` variants added).
+- `crates/goat2-host-core/src` net production lines: `0` (0 fields/locks/deps added to `Host::Inner`)
+- Max modified production `.rs` file: `971` lines (`crates/goat2-host-mcp-dispatch/src/mcp/remote_dispatch/peer_dispatch.rs`); every modified production `.rs` file `<= 1,000` lines.
+- `ClientFrame` / `HostFrame` variants added: `0` (Android exact `92` host-frame count and `ClientFrame` 344-variant bijection unchanged).
+- NOT RUN: full `cargo test --workspace` (scoped to all 13 touched crates + 4 host integration suites); Android/iOS native test runners (0 `ClientFrame`/`HostFrame` variants added).
 
-## Cross-Model C4 Security Review (Opus 5.6)
-*(Pending — launching pre-PR C4 security review via `task.create` on committed diff `bc3fb18a21..HEAD`.)*
+## Cross-Model C4 Security Review (Opus 5.6 `xhigh`, `thr_14be625f7d97450a8d7230c25dcd9910`)
+- **Round 1 (`c79ef36dc9`)**: `CHANGES_REQUESTED` — 0 P0, 3 P1, 11 P2, 6 P3.
+  - Resolved all 3 P1s + P2-1..P2-9, P2-11 in `ee6439e240`: shared `McpEnvBoundSink` installed in `crates/goat2-host/src/server.rs`, real target-side `effective_secret_destination_origin` check, 45s answer deadline + non-retryable `unknown_outcome`, `burn.rs` `last_peer_seen` clock-rollback high-water mark, target-clock TTL window, strict `EnvelopeDevice`/`offer_id` validation, tightened `Commit::Refused`, sibling env value digests, warm `SharedMcpStdioPool` revocation eviction, `InAppConfirmation` device separation, mixed-patch refusal in `ProtectedSettingsApprovalPolicy`, and updated `provider_lifecycle.json`.
+- **Round 2 (`ee6439e240`)**: `CHANGES_REQUESTED` — 0 P0, 3 P1 (P1-A non-bot caller impersonation, P1-B `ephemeral`/`consume_lock` AB-BA deadlock, P1-C Grok private endpoint + Codex inherited `OPENAI_BASE_URL` + `.find` short-circuit).
+  - Resolved all 3 P1s + P2 #3 (sibling `SecretRef` marker isolation) in `310fdcb678`: non-bot threads fail closed as `McpSpawnCaller::Unknown` (bot threads pin `McpSpawnCaller::Bot(bot_id)`), `consume_lock` explicitly dropped before calling `resolver.on_secret_ref_removed`, and `effective_secret_destination_origins` enumerates all override env vars (instance + inherited host env) plus Grok `grokPrivateEndpoint`.
+- **Round 3 (`310fdcb678`)**: **`PASS` — 0 P0, 0 P1.**
+- **Deferred P2 follow-ups (tracked for PR-10 / fix-forward)**:
+  1. Live `McpSpawnCaller::PersonStarted` run-origin propagation + warm-session caller-class restart (requires `crates/goat2-host-core/src/core/actor/permit.rs`, out of bounds for PR-9's 0-net-line `host-core` constraint; currently fails closed as `Unknown`).
+  2. Wire `McpEnvBoundSink::purge_revoked` into Pen/phone trust comparison callbacks and `purge_run` into run-end lifecycle (plus cold-start `run_id` propagation for `Durability::Run`).
+  3. Reuse Codex's `config.toml` (`openai_base_url` / `model_provider`) and `--model-provider` launch-arg route check alongside the env/config checks in `effective_secret_destination_origins`.
+  4. Notify `notify_removed_secret_refs` even if `remove_stale_secrets_for_server` returns an I/O error mid-cleanup.
