@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 use super::format::normalize_message_thread_id;
 
 /// Single-use link code validity window (15 minutes).
-pub const TELEGRAM_LINK_CODE_TTL_MS: u64 = 15 * 60 * 1000;
+pub const TELEGRAM_LINK_CODE_TTL_MS: u64 = crate::link_revocation::MAX_LINK_CODE_TTL_MS;
 /// Maximum consecutive failed link-code redemption attempts before lockout.
 pub const TELEGRAM_LINK_MAX_ATTEMPTS: u32 = 5;
 /// Lockout duration after reaching [`TELEGRAM_LINK_MAX_ATTEMPTS`] failed attempts (15 minutes).
@@ -378,6 +378,7 @@ impl TelegramConfigStore {
             "telegram_link_attempts",
             "telegram_dedup_keys",
             "telegram_conversations",
+            "channel_link_revocations",
         ] {
             tx.execute(
                 &format!("DELETE FROM {table} WHERE connection_id = ?1"),
@@ -605,6 +606,7 @@ impl TelegramConfigStore {
 }
 
 fn init_schema(conn: &Connection) -> rusqlite::Result<()> {
+    crate::link_revocation::init_schema(conn)?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS telegram_connections (
             connection_id TEXT PRIMARY KEY,

@@ -52,9 +52,12 @@ impl SlackChannelManager {
         slack_user_id: &str,
     ) -> Result<bool, SlackManagerError> {
         self.ensure_exists(connection_id)?;
-        Ok(self
-            .auth
-            .unlink_user(connection_id, team_id, slack_user_id)?)
+        Ok(self.auth.unlink_user(
+            connection_id,
+            team_id,
+            slack_user_id,
+            crate::unified_manager::now_ms(),
+        )?)
     }
 
     /// Lists all linked Slack users for `connection_id`.
@@ -591,9 +594,12 @@ impl SlackChannelManager {
         }
         if let Ok(users) = self.auth.list_linked_users(connection_id) {
             for user in users {
-                let _ = self
-                    .auth
-                    .unlink_user(connection_id, &user.team_id, &user.slack_user_id);
+                let _ = self.auth.unlink_user(
+                    connection_id,
+                    &user.team_id,
+                    &user.slack_user_id,
+                    now_ms,
+                );
             }
         }
         self.auth.delete_link_codes_for_connection(connection_id)?;

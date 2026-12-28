@@ -6,6 +6,8 @@ use rand::Rng;
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
+use crate::link_revocation::{self, CodeTable, LinkScope};
+
 use super::config_store::{
     DiscordStateStore, DiscordStoreError, i64_to_u64, runtime_mode_from_storage,
     runtime_mode_to_storage, u64_to_i64,
@@ -15,7 +17,7 @@ const LINK_CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const LINK_CODE_LEN: usize = 12;
 
 /// Default link code TTL: 15 minutes.
-pub const DISCORD_LINK_CODE_TTL_MS: u64 = 15 * 60 * 1000;
+pub const DISCORD_LINK_CODE_TTL_MS: u64 = link_revocation::MAX_LINK_CODE_TTL_MS;
 /// Failed link-code redemption attempts before locking out `(connection_id, external_user_id)`.
 pub const DISCORD_LINK_MAX_ATTEMPTS: u32 = 5;
 /// Duration of a brute-force lockout on link-code redemption (15 minutes).
@@ -49,6 +51,8 @@ pub enum RedeemLinkOutcome {
 }
 
 impl DiscordStateStore {
+    /// Links a person. False when the owner unlinked them a moment ago
+    /// ([crate::link_revocation]): nothing is linked then.
     pub fn link_user(
         &self,
         connection_id: &str,
@@ -57,7 +61,7 @@ impl DiscordStateStore {
         runtime_mode_ceiling: RuntimeMode,
         display_name: Option<&str>,
         linked_at_ms: u64,
-    ) -> Result<(), DiscordStoreError> {
+    ) -> Result<bool, DiscordStoreError> {
         let connection_id = connection_id.trim();
         let external_user_id = external_user_id.trim();
         let account_id = account_id.trim();
@@ -67,6 +71,10 @@ impl DiscordStateStore {
             ));
         }
         let conn = self.lock();
+        let who = person(connection_id, external_user_id);
+        if link_revocation::refuses_link(&conn, who, linked_at_ms)? {
+            return Ok(false);
+        }
         conn.execute(
             "INSERT OR REPLACE INTO discord_user_links (
                 connection_id, external_user_id, account_id, runtime_mode_ceiling,
@@ -82,15 +90,17 @@ impl DiscordStateStore {
             ],
         )?;
         self.maybe_maintain_locked(&conn);
-        Ok(())
+        Ok(true)
     }
 
-    /// Atomically unlinks a user AND purges any pending/undelivered outbox entries destined for
+    /// Atomically unlinks a user, refuses new links of them for a while
+    /// ([crate::link_revocation]) AND purges any pending/undelivered outbox entries destined for
     /// that user on `connection_id`. Returns `(user_removed, purged_outbox_rows)`.
     pub fn unlink_user_and_purge_outbox(
         &self,
         connection_id: &str,
         external_user_id: &str,
+        now_ms: u64,
     ) -> Result<(bool, usize), DiscordStoreError> {
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -98,6 +108,8 @@ impl DiscordStateStore {
             "DELETE FROM discord_user_links WHERE connection_id = ?1 AND external_user_id = ?2",
             params![connection_id.trim(), external_user_id.trim()],
         )?;
+        let who = person(connection_id.trim(), external_user_id.trim());
+        link_revocation::revoke(&tx, CodeTable::Discord, who, now_ms)?;
         let purged = tx.execute(
             "DELETE FROM discord_outbox
              WHERE connection_id = ?1
@@ -217,7 +229,8 @@ impl DiscordStateStore {
     }
 
     /// Atomically redeems a single-use 12-char link code in an `IMMEDIATE` transaction with
-    /// brute-force lockout after [`DISCORD_LINK_MAX_ATTEMPTS`] (5) failed attempts.
+    /// brute-force lockout after [`DISCORD_LINK_MAX_ATTEMPTS`] (5) failed attempts. A person
+    /// unlinked a moment ago is locked out until their marker ends, without using up the code.
     pub fn redeem_link_code(
         &self,
         connection_id: &str,
@@ -237,6 +250,10 @@ impl DiscordStateStore {
         let now_i64 = u64_to_i64(now_ms);
         let mut conn = self.lock();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let who = person(connection_id, external_user_id);
+        if let Some(locked_until_ms) = link_revocation::revoked_until(&tx, who, now_ms)? {
+            return Ok(RedeemLinkOutcome::LockedOut { locked_until_ms });
+        }
 
         let attempt_row: Option<(i64, Option<i64>, i64)> = tx
             .query_row(
@@ -379,6 +396,14 @@ impl DiscordStateStore {
         )
         .optional()
         .map_err(Into::into)
+    }
+}
+
+fn person<'a>(connection_id: &'a str, external_user_id: &'a str) -> LinkScope<'a> {
+    LinkScope {
+        connection_id,
+        scope_id: "",
+        external_user_id,
     }
 }
 

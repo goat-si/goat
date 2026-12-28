@@ -149,9 +149,11 @@ pub struct Guards {
 }
 
 pub mod held_results;
+mod policy_stop;
 mod promise;
 pub mod reply_sink;
 pub use held_results::{format_child_fallback, watch_child_report};
+use policy_stop::PolicyStop;
 pub use promise::{check_promise, mark_fast_tier, schedule_created, schedule_finished};
 
 #[derive(Debug)]
@@ -1147,6 +1149,8 @@ pub const SESSION_NO_REPLY: &str = "I finished without writing a reply. Please a
 /// message whose run completed with no answer is never left in silence: with work handed on
 /// ([work_handed_on]) the worker reports later, so only a message nobody acknowledged gets the
 /// working line; with nothing handed on the person hears that the bot finished without a reply.
+/// A run GOAT's permissions stopped says that instead of asking the person to ask again, or
+/// beside its answer ([policy_stop]).
 pub(crate) fn run_finished(
     host: &Host,
     thread: &ThreadId,
@@ -1158,8 +1162,16 @@ pub(crate) fn run_finished(
     if reply_sink::finish_internal(host, thread, run) {
         return;
     }
-    let replied = run_lines(host, thread, run, outcome, last_answer);
-    reply_sink::after_run(host, thread, run, outcome, replied);
+    // A run someone stopped needs no reason.
+    let mut stop = match outcome {
+        RunOutcome::Interrupted => None,
+        _ => PolicyStop::of_run(host, thread, run),
+    };
+    let replied = run_lines(host, thread, run, outcome, last_answer, &mut stop);
+    reply_sink::after_run(host, thread, run, outcome, replied, &mut stop);
+    if let Some(stop) = stop {
+        stop.notice(host, thread, run);
+    }
 }
 
 /// [run_finished]'s lines for a run that may reach the person. Returns whether a result reached
@@ -1170,6 +1182,7 @@ fn run_lines(
     run: &RunId,
     outcome: &RunOutcome,
     last_answer: &str,
+    stop: &mut Option<PolicyStop>,
 ) -> reply_sink::Reply {
     use reply_sink::Reply;
     let sent = |state: &RunState| {
@@ -1253,11 +1266,11 @@ fn run_lines(
                         NotifyKind::Ack,
                     )
                 } else {
-                    (
-                        lang.session_no_reply().to_owned(),
-                        NotificationSource::Fixed,
-                        NotifyKind::Result,
-                    )
+                    let text = stop.take().map_or_else(
+                        || lang.session_no_reply().to_owned(),
+                        |stop| stop.text(lang),
+                    );
+                    (text, NotificationSource::Fixed, NotifyKind::Result)
                 }
             }
             // A worker's wake with nothing to say (its results stay held, [held_results]), or stopped:
