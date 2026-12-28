@@ -203,10 +203,14 @@ class RemoteUse(private val nowMs: () -> Long) {
         if (running > 0) isUsed = true
     }
 
-    /** Like [touches], for a finger of the host. [block] says whether the gesture ran to its end. A pause that ends it is no finger. */
+    /**
+     * Like [touches], for a finger of the host. [block] says whether the gesture ran to its end. A pause that ends it is no finger. The
+     * use counts from the start only: whoever ends the countdown while the finger is down has the last word.
+     */
     suspend fun gesture(fence: TouchFence, block: suspend () -> Boolean): Boolean {
         val mine = synchronized(this) {
-            isUsed = true
+            // A pause that came first lets no finger through, so there is nothing the host did.
+            if (!fence.isLost) isUsed = true
             Finger(nowMs()).also { finger = it }
         }
         var isDone = false
@@ -217,7 +221,7 @@ class RemoteUse(private val nowMs: () -> Long) {
             synchronized(this) {
                 mine.untilMs = nowMs()
                 mine.wasEnded = !isDone && !fence.isLost
-                if (mine.isJoined) giveToPerson() else isUsed = true
+                if (mine.isJoined) giveToPerson()
             }
         }
     }

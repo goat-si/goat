@@ -295,6 +295,8 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
             beforeCommit()
             if (!info.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) {
                 deadline.check()
+                // The app may have taken its time to refuse, and control can have ended meanwhile.
+                beforeCommit()
                 info.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             }
         }

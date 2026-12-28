@@ -366,8 +366,12 @@ class BridgeRpcDispatcher(
                     control.requireActive(generation)
                     requireUnlocked(port)
                     deadline.check()
-                    if (!entry.compareAndSet(Entry.WAITING, Entry.BEGUN) && entry.get() != Entry.BEGUN) throw PassDeadline.exceeded()
-                    control.use.touches()
+                    if (entry.compareAndSet(Entry.WAITING, Entry.BEGUN)) {
+                        // Once for the whole entry. A person who acts between its steps keeps the screen.
+                        control.use.touches()
+                    } else if (entry.get() != Entry.BEGUN) {
+                        throw PassDeadline.exceeded()
+                    }
                 }
             }
         } catch (error: BridgeException) {

@@ -175,6 +175,9 @@ class FakeDevice(var windows: List<UiWindow>) : DevicePort {
 
     override fun focusedInput(deadline: PassDeadline) = focused
 
+    /** Stands in for typing when a test wants the real service. */
+    var onEnterText: (suspend (String, PassDeadline, () -> Unit) -> TextResult)? = null
+
     override suspend fun enterText(
         node: UiNode,
         text: String,
@@ -183,6 +186,7 @@ class FakeDevice(var windows: List<UiWindow>) : DevicePort {
         deadline: PassDeadline,
         beforeCommit: () -> Unit,
     ): TextResult {
+        onEnterText?.let { return it(text, deadline, beforeCommit) }
         onBeforeCommit()
         beforeCommit()
         log += "type"

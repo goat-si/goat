@@ -11,6 +11,7 @@ import ai.trygoat.bridge.access.ScreenRead
 import ai.trygoat.bridge.access.UiWindow
 import ai.trygoat.bridge.access.WindowKind
 import ai.trygoat.bridge.code
+import ai.trygoat.bridge.rpc.TextResult
 import ai.trygoat.bridge.window
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.TestScope
@@ -20,6 +21,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -251,6 +253,52 @@ class IdleHomeReturnTest {
             assertFalse(name, "press home" in rig.device.log)
         }
         assertTrue("one finger is the one of the host", "press home" in alone.device.log)
+    }
+
+    @Test
+    fun whoeverEndsTheCountdownDuringAGestureKeepsItEnded() = runTest {
+        val signs = mapOf<String, (Rig) -> Unit>(
+            "the person" to { it.control.use.personActs() },
+            "a pause and a resume" to {
+                it.control.pause(Origin.PERSON)
+                it.control.resume(Origin.PERSON)
+            },
+            "a lost connection" to { it.control.use.forget() },
+        )
+        val sentHome = signs.filterValues { sign ->
+            val rig = rig()
+            rig.device.onTouch = { sign(rig) }
+            rig.call("tap", "x" to 5, "y" to 500)
+            pass(2 * IDLE)
+            "press home" in rig.device.log || rig.presence.isHeld
+        }
+        assertEquals("sent home although it was ended by", emptySet<String>(), sentHome.keys)
+    }
+
+    @Test
+    fun aGestureThatAPauseStoppedBeforeItBeganStartsNoCountdown() = runTest {
+        val rig = rig()
+        val fence = rig.control.touchFence(0)
+        rig.control.use.work {
+            rig.control.pause(Origin.PERSON)
+            rig.control.use.gesture(fence) { false }
+        }
+        assertNull(rig.control.use.msUntilIdle())
+    }
+
+    @Test
+    fun aPersonWhoActsWhileTheHostTypesKeepsTheScreen() = runTest {
+        val rig = rig()
+        rig.device.focused = FakeNode(isEditable = true, isFocused = true)
+        rig.device.onEnterText = { _, _, beforeCommit ->
+            beforeCommit()
+            rig.control.use.personActs()
+            beforeCommit()
+            TextResult("ime_commit", true)
+        }
+        assertTrue(rig.call("type", "text" to "hi", "submit" to true).getBoolean("ok"))
+        pass(2 * IDLE)
+        assertFalse("press home" in rig.device.log)
     }
 
     @Test
