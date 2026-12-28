@@ -1,3 +1,5 @@
+use goat2_host_testkit as _;
+
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
