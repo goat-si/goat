@@ -355,8 +355,8 @@ fn aside_connected_provider_auth_expired(raw_line: &str) -> Option<String> {
     let idx = lower.find(" sign-in has expired")?;
     let before_raw = raw_line[..idx].trim();
     let before_lower = lower[..idx].trim();
-    let (provider_raw, provider_lower) = if before_lower.starts_with("the ") {
-        (before_raw[4..].trim(), before_lower[4..].trim())
+    let (provider_raw, provider_lower) = if let Some(stripped) = before_lower.strip_prefix("the ") {
+        (before_raw[4..].trim(), stripped.trim())
     } else {
         (before_raw, before_lower)
     };
