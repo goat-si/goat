@@ -12,6 +12,15 @@
 //! 3. The node acknowledges the uplink's bytes right after each frame of this type, so a small delivery never waits for
 //!    the 64 KiB acknowledgement step.
 //!
+//! Offline delivery and token rotation came later ([PROTOCOL_OFFLINE]), and every shape here refuses fields it does not
+//! know, so nothing of them is sent before both ends said they speak it:
+//!
+//! 1. The host tells its daemon with [HostCommand::hello]. An older daemon ignores the message.
+//! 2. The daemon then puts the version in the id of its [ToRelay::Ready]. An older relay only echoes that id.
+//! 3. A relay that knows the version answers with an [OfflineOffer] in the Welcome. Without it a host never names an
+//!    offline_ttl_secs, a [Request::Rotate] or a [Request::Offline], and a relay never sends a relay_delivery_id to a
+//!    link that did not ask for the version.
+//!
 //! A frame is the uplink's 5-byte header with type [FRAME_WEBHOOK] and a JSON payload. The header's sid is the
 //! correlation id: the relay numbers deliveries, the node numbers requests, and each answer repeats the number.
 
@@ -38,6 +47,13 @@ pub const MAX_ID_BYTES: usize = 128;
 pub const LEASE_REVOKED_TAG: &str = "goat2-public-webhook-lease-revoked/v1";
 /// Domain separation tag of the bind update signature (equal to the contracts constant).
 pub const BIND_UPDATE_TAG: &str = "goat2-public-webhook-bind-update/v1";
+
+/// The version of this protocol with offline delivery and token rotation, as the id of a Ready.
+pub const PROTOCOL_OFFLINE: u32 = 2;
+/// Longest time a relay may keep a delivery for a Hub that is offline (72 hours).
+pub const MAX_OFFLINE_TTL_SECS: u32 = 72 * 3600;
+/// Longest time a rotated token may keep working beside the new one.
+pub const MAX_ROTATION_GRACE_SECS: u32 = 24 * 3600;
 
 /// True when `token` is `whpub_` + exactly 43 base64url characters.
 pub fn is_valid_token(token: &str) -> bool {
@@ -117,6 +133,15 @@ pub struct Registration {
     pub portable: bool,
     #[serde(default)]
     pub hosted_relay_bearer_opt_in: bool,
+    /// How long the relay may keep a delivery, encrypted, while the Hub is offline. 0 keeps nothing. Only for a relay
+    /// that sent an [OfflineOffer].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub offline_ttl_secs: u32,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // -- serde passes a reference
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 fn default_max_body_bytes() -> u32 {
@@ -163,6 +188,9 @@ impl Registration {
         }
         if self.hub_epoch == 0 {
             return Err("invalid epoch");
+        }
+        if self.offline_ttl_secs > MAX_OFFLINE_TTL_SECS {
+            return Err("invalid offline ttl");
         }
         Ok(())
     }
@@ -297,6 +325,16 @@ pub fn is_allowed_rejection(status: u16) -> bool {
     matches!(status, 400 | 401 | 404 | 409 | 413 | 429 | 503)
 }
 
+/// What a relay keeps for Hubs that are offline. max_ttl_secs is 0 on a relay that keeps nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OfflineOffer {
+    pub max_ttl_secs: u32,
+    /// The most deliveries and bytes one route may have waiting.
+    pub route_items: u32,
+    pub route_bytes: u64,
+}
+
 /// What a relay sends a node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -312,11 +350,18 @@ pub enum ToNode {
         /// The host senders use for routes without a custom domain.
         public_host: String,
         max_body_bytes: u32,
+        /// Only in the answer to a Ready of [PROTOCOL_OFFLINE].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offline: Option<OfflineOffer>,
     },
     /// The answer to Ready when the uplink's account may not host webhooks here.
     NotEntitled,
     Deliver {
         delivery: Delivery,
+        /// Set on a delivery the relay kept while the Hub was offline, and the same each time it is sent again. Its
+        /// sender already has a success, so only the Hub can still tell a repeat from a new delivery.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relay_delivery_id: Option<String>,
     },
     Answer {
         answer: Answer,
@@ -376,10 +421,22 @@ pub enum Request {
     PublishBindUpdate {
         update: BindUpdate,
     },
-    /// Drop the caller's route.
+    /// Drop the caller's route, its token and everything kept for it.
     Revoke {
         webhook_id: String,
         hub_epoch: u64,
+    },
+    /// Replace the token of the caller's route in one step. The registration carries the new token at a higher epoch.
+    /// With a grace the old token keeps working that long. Without one it stops at once and what was kept for it is
+    /// deleted.
+    Rotate {
+        registration: Registration,
+        #[serde(default)]
+        grace_secs: u32,
+    },
+    /// What the relay keeps for the caller's route now.
+    Offline {
+        webhook_id: String,
     },
 }
 
@@ -397,6 +454,14 @@ pub enum Answer {
         hub_epoch: u64,
         hub_node_id: String,
         migrating: bool,
+    },
+    Offline {
+        /// How long a delivery is kept now: the route's own limit or the relay's, whichever is shorter.
+        ttl_secs: u32,
+        items: u32,
+        bytes: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        oldest_received_at_ms: Option<u64>,
     },
     /// No route of the caller's account has this id. Never proof of anything about a move.
     Unknown,
@@ -466,13 +531,28 @@ pub enum HostEvent {
     Message { link: u64, id: u32, message: ToNode },
 }
 
-/// What the attached host sends on a link. The daemon itself says Ready.
+/// What the attached host sends on a link. The daemon itself says Ready. Link 0 is the daemon ([HostCommand::hello]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostCommand {
     pub link: u64,
     pub id: u32,
     pub message: ToRelay,
+}
+
+impl HostCommand {
+    /// The host's first message: the protocol version it speaks, as the id of a message to link 0. No uplink ever has
+    /// that number, so a daemon from before versions drops the message.
+    pub fn hello(version: u32) -> Self {
+        HostCommand {
+            link: 0,
+            id: version,
+            message: ToRelay::Ack {
+                ack: EdgeAck::Stored,
+                reason: None,
+            },
+        }
+    }
 }
 
 /// One attach message with its length; None when it is too large.
@@ -517,6 +597,7 @@ mod tests {
         f.registration.validate().unwrap();
         let deliver = ToNode::Deliver {
             delivery: f.delivery,
+            relay_delivery_id: None,
         };
         let frame = encode_frame(7, &deliver).unwrap();
         assert!(is_webhook_frame(&frame));
@@ -573,13 +654,23 @@ mod tests {
             encode_frame(
                 1,
                 &ToNode::Deliver {
-                    delivery: delivery.clone()
+                    delivery: delivery.clone(),
+                    relay_delivery_id: Some("d".repeat(MAX_ID_BYTES)),
                 }
             )
             .is_some()
         );
         delivery.body_b64 = encoded(MAX_RELAY_MESSAGE);
-        assert!(encode_frame(1, &ToNode::Deliver { delivery }).is_none());
+        assert!(
+            encode_frame(
+                1,
+                &ToNode::Deliver {
+                    delivery,
+                    relay_delivery_id: None
+                }
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -607,7 +698,8 @@ mod tests {
         let shown = format!(
             "{:?} {:?}",
             ToNode::Deliver {
-                delivery: f.delivery
+                delivery: f.delivery,
+                relay_delivery_id: None
             },
             ToRelay::Request {
                 request: Request::Register {
@@ -619,5 +711,45 @@ mod tests {
             !shown.contains("sentinel") && !shown.contains("whpub_"),
             "{shown}"
         );
+    }
+
+    /// A peer from before [PROTOCOL_OFFLINE] refuses unknown fields, so a message that uses none of the new ones has to
+    /// look exactly as it did.
+    #[test]
+    fn messages_without_the_new_fields_look_as_before() {
+        fn json(message: &impl Serialize) -> String {
+            serde_json::to_string(message).unwrap()
+        }
+        let f = fixture();
+        let welcome = ToNode::Welcome {
+            account_id: "a".into(),
+            public_host: "h.example.com".into(),
+            max_body_bytes: 1,
+            offline: None,
+        };
+        assert_eq!(
+            json(&welcome),
+            r#"{"t":"welcome","accountId":"a","publicHost":"h.example.com","maxBodyBytes":1}"#
+        );
+        let deliver = ToNode::Deliver {
+            delivery: f.delivery,
+            relay_delivery_id: None,
+        };
+        assert!(!json(&deliver).contains("relayDeliveryId"));
+        assert!(!json(&f.registration).contains("offlineTtlSecs"));
+        // What an older daemon gets as the hello: a well-formed message for a link it does not have.
+        assert_eq!(
+            json(&HostCommand::hello(PROTOCOL_OFFLINE)),
+            r#"{"link":0,"id":2,"message":{"t":"ack","ack":"stored"}}"#
+        );
+    }
+
+    #[test]
+    fn an_offline_ttl_over_72_hours_is_invalid() {
+        let mut registration = fixture().registration;
+        registration.offline_ttl_secs = MAX_OFFLINE_TTL_SECS;
+        registration.validate().unwrap();
+        registration.offline_ttl_secs += 1;
+        assert_eq!(registration.validate(), Err("invalid offline ttl"));
     }
 }

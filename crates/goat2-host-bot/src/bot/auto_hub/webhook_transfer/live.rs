@@ -196,6 +196,7 @@ impl LivePenWebhookRelayControl {
                             account_id,
                             public_host,
                             max_body_bytes,
+                            ..
                         } => {
                             let welcome = Welcome {
                                 account_id,
@@ -217,7 +218,7 @@ impl LivePenWebhookRelayControl {
                                 let _ = waiting.send(answer);
                             }
                         }
-                        ToNode::Deliver { delivery } => {
+                        ToNode::Deliver { delivery, .. } => {
                             let (ingress, store) =
                                 (Arc::clone(ingress), Arc::clone(&self.0.gateway));
                             let (commands, storing) = (commands.clone(), Arc::clone(&storing));
@@ -327,6 +328,7 @@ impl LivePenWebhookRelayControl {
                     max_body_bytes: route.max_body_bytes,
                     portable: route.portable,
                     hosted_relay_bearer_opt_in: route.forward_bearer,
+                    offline_ttl_secs: 0,
                 };
                 (route, Request::Register { registration })
             }

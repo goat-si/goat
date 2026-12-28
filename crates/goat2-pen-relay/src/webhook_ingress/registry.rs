@@ -10,6 +10,8 @@
 //!   one lock, so exactly one of them wins.
 //! - The table is saved before a change takes effect, so epochs and moves survive a restart. A token is kept only as its
 //!   SHA-256: the file can not be used to call a webhook.
+//! - A token that is replaced or revoked stops at once, and what was kept for it ([OfflineBuffer]) is deleted before the
+//!   change is confirmed. Only a rotation with a grace lets the old token live on for that long.
 
 use std::collections::HashMap;
 use std::io;
@@ -19,10 +21,14 @@ use std::sync::{Arc, Mutex, RwLock};
 use base64::Engine as _;
 use ed25519_dalek::{Signature, VerifyingKey};
 use goat2_pen_proto::webhook::{
-    BindUpdate, LeaseRevoked, MAX_UPLINK_BODY_BYTES, Refusal, Registration, valid_id,
+    BindUpdate, LeaseRevoked, MAX_ROTATION_GRACE_SECS, MAX_UPLINK_BODY_BYTES, Refusal,
+    Registration, valid_id,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use super::durable;
+use super::offline::{OfflineBuffer, OfflineConfig, Waiting};
 
 /// Routes one account may hold on a relay.
 pub const MAX_ROUTES_PER_ACCOUNT: usize = 256;
@@ -65,6 +71,32 @@ pub struct Route {
     pub portable: bool,
     pub bearer_opt_in: bool,
     pub state: RouteState,
+    /// How long the Hub lets the relay keep a delivery while it is offline. 0 keeps none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub offline_ttl_secs: u32,
+    /// The token before the last rotation, while its grace lasts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<PreviousToken>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // -- serde passes a reference
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+/// A rotated token that still works for a while.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreviousToken {
+    pub token_sha256: String,
+    pub until_ms: u64,
+}
+
+impl Route {
+    fn tokens(&self) -> impl Iterator<Item = &String> {
+        let previous = self.previous.as_ref().map(|p| &p.token_sha256);
+        std::iter::once(&self.token_sha256).chain(previous)
+    }
 }
 
 impl std::fmt::Debug for Route {
@@ -92,7 +124,32 @@ type Key = (String, String);
 #[derive(Clone, Default)]
 struct Table {
     routes: HashMap<Key, Arc<Route>>,
+    /// Every token that works or has deliveries waiting, a rotated one included.
     by_token: HashMap<String, Key>,
+}
+
+impl Table {
+    fn put(&mut self, key: Key, route: Route) {
+        self.remove(&key);
+        for token in route.tokens() {
+            self.by_token.insert(token.clone(), key.clone());
+        }
+        self.routes.insert(key, Arc::new(route));
+    }
+
+    fn remove(&mut self, key: &Key) {
+        if let Some(old) = self.routes.remove(key) {
+            for token in old.tokens() {
+                self.by_token.remove(token);
+            }
+        }
+    }
+}
+
+/// A new token for a route that has one.
+struct Rotation {
+    grace_secs: u32,
+    now_ms: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -108,13 +165,14 @@ struct Inner {
     /// Held across one change and its save.
     writer: Mutex<()>,
     file: Option<PathBuf>,
+    offline: Arc<OfflineBuffer>,
 }
 
 /// The route table. Cheap to clone; every clone sees the same routes.
 #[derive(Clone)]
 pub struct RouteTable(Arc<Inner>);
 
-fn token_hash(token: &str) -> String {
+pub(super) fn token_hash(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
 
@@ -131,19 +189,24 @@ fn verify(caller: &Caller, message: &[u8], sig: &str) -> Result<(), Refusal> {
 impl RouteTable {
     /// Routes in memory only (tests).
     pub fn in_memory() -> Self {
-        Self::with(Table::default(), None)
+        Self::with(Table::default(), None, OfflineBuffer::none())
     }
 
-    /// The routes saved in file, which need not exist yet. A file that can not be read stops the relay: starting
-    /// without it would forget the epochs that fence old Hubs.
-    pub fn open(file: &Path) -> io::Result<Self> {
+    /// The routes saved in file, which need not exist yet, and the deliveries kept beside it. A file that can not be
+    /// read stops the relay: starting without it would forget the epochs that fence old Hubs.
+    pub fn open(file: &Path, offline: &OfflineConfig) -> io::Result<Self> {
+        let table = Self::read(file)?;
+        let kept = OfflineBuffer::open(file, offline, |token| table.by_token.contains_key(token))?;
+        Ok(Self::with(table, Some(file.to_owned()), kept))
+    }
+
+    fn read(file: &Path) -> io::Result<Table> {
         let bytes = match std::fs::read(file) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                let table = Self::with(Table::default(), Some(file.to_owned()));
                 // Shows a folder that can not be written now, and not at the first registration.
                 save(file, &Table::default())?;
-                return Ok(table);
+                return Ok(Table::default());
             }
             Err(e) => return Err(e),
         };
@@ -155,24 +218,31 @@ impl RouteTable {
         let mut table = Table::default();
         for route in state.routes {
             let key = (route.account_id.clone(), route.webhook_id.clone());
-            if table
-                .by_token
-                .insert(route.token_sha256.clone(), key.clone())
-                .is_some()
-                || table.routes.insert(key, Arc::new(route)).is_some()
+            if table.routes.contains_key(&key)
+                || route.tokens().any(|t| table.by_token.contains_key(t))
+                || route
+                    .previous
+                    .as_ref()
+                    .is_some_and(|p| p.token_sha256 == route.token_sha256)
             {
                 return Err(invalid());
             }
+            table.put(key, route);
         }
-        Ok(Self::with(table, Some(file.to_owned())))
+        Ok(table)
     }
 
-    fn with(table: Table, file: Option<PathBuf>) -> Self {
+    fn with(table: Table, file: Option<PathBuf>, offline: OfflineBuffer) -> Self {
         RouteTable(Arc::new(Inner {
             current: RwLock::new(Arc::new(table)),
             writer: Mutex::new(()),
             file,
+            offline: Arc::new(offline),
         }))
+    }
+
+    pub(crate) fn offline(&self) -> &Arc<OfflineBuffer> {
+        &self.0.offline
     }
 
     fn table(&self) -> Arc<Table> {
@@ -182,14 +252,23 @@ impl RouteTable {
     /// Make one change. It takes effect only once it is saved. Blocking: call it off the async workers.
     fn change(&self, f: impl FnOnce(&mut Table) -> Result<bool, Refusal>) -> Result<(), Refusal> {
         let _writer = self.0.writer.lock().unwrap_or_else(|p| p.into_inner());
-        let mut next = (*self.table()).clone();
+        let before = self.table();
+        let mut next = (*before).clone();
         if !f(&mut next)? {
             return Ok(());
         }
         if let Some(file) = &self.0.file {
             save(file, &next).map_err(|_| Refusal::Storage)?;
         }
-        *self.0.current.write().unwrap_or_else(|p| p.into_inner()) = Arc::new(next);
+        let next = Arc::new(next);
+        *self.0.current.write().unwrap_or_else(|p| p.into_inner()) = Arc::clone(&next);
+        // From here on nobody can use or refill a token that went away. A crash before its deletions is made up for at
+        // the next start.
+        for token in before.by_token.keys() {
+            if !next.by_token.contains_key(token) {
+                self.0.offline.purge(token);
+            }
+        }
         Ok(())
     }
 
@@ -199,6 +278,32 @@ impl RouteTable {
         caller: &Caller,
         registration: &Registration,
         public_host: &str,
+    ) -> Result<(), Refusal> {
+        self.put(caller, registration, public_host, None)
+    }
+
+    /// Give the caller's route the registration's new token. The old one stops at once, or after the grace.
+    pub fn rotate(
+        &self,
+        caller: &Caller,
+        registration: &Registration,
+        public_host: &str,
+        grace_secs: u32,
+        now_ms: u64,
+    ) -> Result<(), Refusal> {
+        if grace_secs > MAX_ROTATION_GRACE_SECS {
+            return Err(Refusal::Invalid);
+        }
+        let rotation = Rotation { grace_secs, now_ms };
+        self.put(caller, registration, public_host, Some(rotation))
+    }
+
+    fn put(
+        &self,
+        caller: &Caller,
+        registration: &Registration,
+        public_host: &str,
+        rotation: Option<Rotation>,
     ) -> Result<(), Refusal> {
         registration.validate().map_err(|_| Refusal::Invalid)?;
         if registration.account_id != caller.account_id {
@@ -215,7 +320,7 @@ impl RouteTable {
         if registration.max_body_bytes > MAX_UPLINK_BODY_BYTES {
             return Err(Refusal::BodyCap);
         }
-        let route = Route {
+        let mut route = Route {
             account_id: caller.account_id.clone(),
             webhook_id: registration.webhook_id.clone(),
             hub_node_id: caller.node_id.clone(),
@@ -226,6 +331,8 @@ impl RouteTable {
             portable: registration.portable,
             bearer_opt_in: registration.hosted_relay_bearer_opt_in,
             state: RouteState::Active,
+            offline_ttl_secs: registration.offline_ttl_secs,
+            previous: None,
         };
         let key = (route.account_id.clone(), route.webhook_id.clone());
         self.change(|table| {
@@ -244,15 +351,33 @@ impl RouteTable {
                     if held.state != RouteState::Active {
                         return Err(Refusal::Migrating);
                     }
-                    if **held == route {
-                        return Ok(false);
+                    if route.token_sha256 == held.token_sha256 {
+                        route.previous.clone_from(&held.previous);
                     }
-                    if route.hub_epoch <= held.hub_epoch {
+                    let offline_ttl_secs = route.offline_ttl_secs;
+                    let same = Route {
+                        offline_ttl_secs: held.offline_ttl_secs,
+                        ..route.clone()
+                    } == **held;
+                    if same {
+                        // How long to keep deliveries is no part of what an epoch fences.
+                        if offline_ttl_secs == held.offline_ttl_secs {
+                            return Ok(false);
+                        }
+                    } else if route.hub_epoch <= held.hub_epoch {
                         return Err(Refusal::StaleEpoch);
+                    } else if let Some(rotation) = &rotation {
+                        if held.tokens().any(|t| *t == route.token_sha256) {
+                            return Err(Refusal::TokenInUse);
+                        }
+                        let grace_ms = u64::from(rotation.grace_secs) * 1000;
+                        route.previous = (grace_ms > 0).then(|| PreviousToken {
+                            token_sha256: held.token_sha256.clone(),
+                            until_ms: rotation.now_ms.saturating_add(grace_ms),
+                        });
                     }
-                    let old = held.token_sha256.clone();
-                    table.by_token.remove(&old);
                 }
+                None if rotation.is_some() => return Err(Refusal::WrongNode),
                 None => {
                     let held = table.routes.keys().filter(|(a, _)| *a == key.0).count();
                     if held >= MAX_ROUTES_PER_ACCOUNT || table.routes.len() >= MAX_ROUTES {
@@ -260,10 +385,7 @@ impl RouteTable {
                     }
                 }
             }
-            table
-                .by_token
-                .insert(route.token_sha256.clone(), key.clone());
-            table.routes.insert(key, Arc::new(route));
+            table.put(key, route);
             Ok(true)
         })
     }
@@ -287,14 +409,8 @@ impl RouteTable {
             }
             match f(held)? {
                 Some(next) if next == **held => return Ok(false),
-                Some(next) => {
-                    table.routes.insert(key, Arc::new(next));
-                }
-                None => {
-                    let token = held.token_sha256.clone();
-                    table.by_token.remove(&token);
-                    table.routes.remove(&key);
-                }
+                Some(next) => table.put(key, next),
+                None => table.remove(&key),
             }
             Ok(true)
         })
@@ -380,7 +496,7 @@ impl RouteTable {
                 state: RouteState::Active,
                 ..(**held).clone()
             };
-            table.routes.insert(key, Arc::new(next));
+            table.put(key, next);
             Ok(true)
         })
     }
@@ -397,38 +513,86 @@ impl RouteTable {
         })
     }
 
-    /// The route a sender's token names.
-    pub fn lookup(&self, token: &str) -> Option<Arc<Route>> {
+    /// The route a sender's token names now.
+    pub fn lookup(&self, token: &str, now_ms: u64) -> Option<Arc<Route>> {
+        self.lookup_hash(&token_hash(token), now_ms)
+    }
+
+    pub(super) fn lookup_hash(&self, hash: &str, now_ms: u64) -> Option<Arc<Route>> {
+        self.lookup_kept(hash).filter(|route| {
+            let previous = route.previous.as_ref().filter(|p| p.token_sha256 == hash);
+            previous.is_none_or(|p| now_ms < p.until_ms)
+        })
+    }
+
+    /// The route that deliveries kept for a token go to. A rotated token's still arrive after its grace.
+    pub(super) fn lookup_kept(&self, hash: &str) -> Option<Arc<Route>> {
         let table = self.table();
-        table
-            .routes
-            .get(table.by_token.get(&token_hash(token))?)
-            .cloned()
+        table.routes.get(table.by_token.get(hash)?).cloned()
+    }
+
+    /// Deletes deliveries that are too old, and forgets rotated tokens whose grace is over and that have nothing left
+    /// to deliver. Blocking.
+    pub(super) fn sweep(&self, now_ms: u64) {
+        self.0.offline.sweep(now_ms);
+        let over = |route: &Route| {
+            let previous = route.previous.as_ref();
+            previous.is_some_and(|p| {
+                p.until_ms <= now_ms && !self.0.offline.has_waiting(&p.token_sha256)
+            })
+        };
+        if !self.table().routes.values().any(|route| over(route)) {
+            return;
+        }
+        let swept = self.change(|table| {
+            let done: Vec<Key> = table
+                .routes
+                .iter()
+                .filter(|(_, route)| over(route))
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in done {
+                if let Some(route) = table.routes.get(&key) {
+                    let route = Route {
+                        previous: None,
+                        ..(**route).clone()
+                    };
+                    table.put(key, route);
+                }
+            }
+            Ok(true)
+        });
+        if let Err(error) = swept {
+            tracing::warn!(?error, "rotated webhook tokens could not be forgotten yet");
+        }
+    }
+
+    /// What is kept for a route of the caller, and for how long.
+    pub(crate) fn waiting(&self, caller: &Caller, webhook_id: &str) -> Option<(u32, Waiting)> {
+        let key = (caller.account_id.clone(), webhook_id.to_owned());
+        let table = self.table();
+        let route = table.routes.get(&key)?;
+        let mut all = Waiting::default();
+        for token in route.tokens() {
+            let one = self.0.offline.waiting(token);
+            all.items += one.items;
+            all.bytes += one.bytes;
+            all.oldest_received_at_ms = [all.oldest_received_at_ms, one.oldest_received_at_ms]
+                .into_iter()
+                .flatten()
+                .min();
+        }
+        Some((self.0.offline.ttl(route), all))
     }
 }
 
 /// Replace the state file as a whole, readable by this user alone.
 fn save(file: &Path, table: &Table) -> io::Result<()> {
-    use std::io::Write as _;
     let mut routes: Vec<Route> = table.routes.values().map(|r| (**r).clone()).collect();
     routes.sort_by(|a, b| (&a.account_id, &a.webhook_id).cmp(&(&b.account_id, &b.webhook_id)));
     let bytes = serde_json::to_vec(&StateFile {
         version: STATE_VERSION,
         routes,
     })?;
-    let mut name = file.file_name().unwrap_or_default().to_owned();
-    name.push(".new");
-    let next = file.with_file_name(name);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut out = options.open(&next)?;
-    out.write_all(&bytes)?;
-    out.sync_all()?;
-    drop(out);
-    std::fs::rename(&next, file)
+    durable::replace(file, &bytes)
 }

@@ -17,11 +17,11 @@ use super::*;
 use crate::clock::Clock;
 use crate::service::{Body, Peer};
 
-const HOST: &str = "hooks.example.com";
-const ID: &str = "scheduled-task:hook";
+pub(super) const HOST: &str = "hooks.example.com";
+pub(super) const ID: &str = "scheduled-task:hook";
 const FIXTURE: &str = include_str!("../../../goat2-contracts/src/public_webhook_v1.json");
 
-fn token(c: char) -> String {
+pub(super) fn token(c: char) -> String {
     format!("whpub_{}", c.to_string().repeat(43))
 }
 
@@ -36,7 +36,7 @@ fn key(b: u8) -> SigningKey {
     SigningKey::from_bytes(&[b; 32])
 }
 
-fn caller(node: &str, account: &str, b: u8) -> Caller {
+pub(super) fn caller(node: &str, account: &str, b: u8) -> Caller {
     Caller {
         node_id: node.into(),
         account_id: account.into(),
@@ -45,11 +45,11 @@ fn caller(node: &str, account: &str, b: u8) -> Caller {
 }
 
 /// node-a of acct-1, the Hub of every registration below.
-fn hub() -> Caller {
+pub(super) fn hub() -> Caller {
     caller("node-a", "acct-1", 1)
 }
 
-fn proof(b: u8, node: &str, epoch: u64) -> LeaseRevoked {
+pub(super) fn proof(b: u8, node: &str, epoch: u64) -> LeaseRevoked {
     let mut p = LeaseRevoked {
         hub_epoch: epoch,
         node_id: node.into(),
@@ -60,7 +60,7 @@ fn proof(b: u8, node: &str, epoch: u64) -> LeaseRevoked {
     p
 }
 
-fn update(b: u8, node: &str, epoch: u64) -> BindUpdate {
+pub(super) fn update(b: u8, node: &str, epoch: u64) -> BindUpdate {
     let mut u = BindUpdate {
         webhook_id: ID.into(),
         hub_epoch: epoch,
@@ -103,10 +103,14 @@ impl HubUplink for FakeUplink {
             UplinkState::Offline
         }
     }
+    fn takes_kept(&self, _: &Route) -> bool {
+        false
+    }
     fn store(
         &self,
         _: Arc<Route>,
         delivery: Delivery,
+        _: Option<String>,
     ) -> BoxFuture<'static, Result<HubReply, UplinkClosed>> {
         self.seen.lock().unwrap().push(delivery);
         let behaviour = self.behaviour;
@@ -123,7 +127,7 @@ impl HubUplink for FakeUplink {
     }
 }
 
-fn registration(tok: &str) -> Registration {
+pub(super) fn registration(tok: &str) -> Registration {
     Registration {
         account_id: "acct-1".into(),
         verified_custom_domain_host: Some(HOST.into()),
@@ -135,6 +139,7 @@ fn registration(tok: &str) -> Registration {
         max_body_bytes: 64,
         portable: false,
         hosted_relay_bearer_opt_in: false,
+        offline_ttl_secs: 0,
     }
 }
 
@@ -149,7 +154,7 @@ fn edge(uplink: Arc<FakeUplink>, reg: Registration) -> WebhookIngress {
     )
 }
 
-fn peer() -> Peer {
+pub(super) fn peer() -> Peer {
     Peer {
         remote: "198.51.100.7:40000".parse::<SocketAddr>().unwrap(),
         tls: true,
@@ -169,7 +174,7 @@ async fn send(
     read(resp).await
 }
 
-async fn read(resp: hyper::Response<Body>) -> (StatusCode, Option<String>, String) {
+pub(super) async fn read(resp: hyper::Response<Body>) -> (StatusCode, Option<String>, String) {
     let status = resp.status();
     let retry = resp
         .headers()
@@ -733,8 +738,8 @@ mod routes {
         let mut rotated = registration(&token('E'));
         rotated.hub_epoch = 8;
         t.register(&hub(), &rotated, HOST).unwrap();
-        assert!(t.lookup(&token('A')).is_none());
-        assert_eq!(t.lookup(&token('E')).unwrap().hub_epoch, 8);
+        assert!(t.lookup(&token('A'), 0).is_none());
+        assert_eq!(t.lookup(&token('E'), 0).unwrap().hub_epoch, 8);
     }
 
     #[test]
@@ -827,7 +832,7 @@ mod routes {
             Err(Refusal::NotMigrating)
         );
         t.revoke(&hub(), ID, 7).unwrap();
-        assert!(t.lookup(&token('A')).is_none());
+        assert!(t.lookup(&token('A'), 0).is_none());
 
         t.register(&hub(), &registration(&token('A')), HOST)
             .unwrap();
@@ -841,7 +846,7 @@ mod routes {
     fn routes_survive_a_restart_and_the_file_holds_no_token() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("webhooks.json");
-        let t = RouteTable::open(&file).unwrap();
+        let t = RouteTable::open(&file, &OfflineConfig::default()).unwrap();
         t.register(&hub(), &portable(7), HOST).unwrap();
         t.hold(&hub(), ID, "node-b", &proof(1, "node-a", 7))
             .unwrap();
@@ -854,9 +859,9 @@ mod routes {
             assert_eq!(mode & 0o777, 0o600);
         }
         drop(t);
-        let t = RouteTable::open(&file).unwrap();
+        let t = RouteTable::open(&file, &OfflineConfig::default()).unwrap();
         assert_eq!(t.binding(&hub(), ID), view(7, "node-a", true));
-        assert!(t.lookup(&token('A')).is_some());
+        assert!(t.lookup(&token('A'), 0).is_some());
         assert_eq!(
             t.register(&hub(), &portable(8), HOST),
             Err(Refusal::Migrating)
@@ -868,7 +873,31 @@ mod routes {
         assert_eq!(t.binding(&hub(), ID), view(7, "node-a", true));
 
         std::fs::write(&file, b"{}").unwrap();
-        assert!(RouteTable::open(&file).is_err());
+        assert!(RouteTable::open(&file, &OfflineConfig::default()).is_err());
+    }
+
+    /// The rename is durable only once its folder is synced, and a folder that can not be read can not be synced. A
+    /// change that may be lost with the power is not acknowledged.
+    #[cfg(unix)]
+    #[test]
+    fn a_change_whose_folder_can_not_be_synced_is_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("state");
+        std::fs::create_dir(&folder).unwrap();
+        let t = RouteTable::open(&folder.join("webhooks.json"), &OfflineConfig::default()).unwrap();
+        let mode = |mode| {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        // Files can still be created and renamed in it.
+        mode(0o300);
+        if std::fs::File::open(&folder).is_ok() {
+            return; // root reads every folder
+        }
+        let refused = t.register(&hub(), &portable(7), HOST);
+        mode(0o700);
+        assert_eq!(refused, Err(Refusal::Storage));
+        t.register(&hub(), &portable(7), HOST).unwrap();
     }
 
     #[test]

@@ -16,7 +16,8 @@ use serde_json::{Value, json};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::link::HubReply;
-use super::registry::{Route as Binding, RouteState, RouteTable};
+use super::offline::NotKept;
+use super::registry::{Route as Binding, RouteState, RouteTable, token_hash};
 use super::wire::{
     Delivery, EdgeAck, RETRY_AFTER_SECS, is_allowed_rejection, is_valid_token, is_valid_url_secret,
     normalize_host,
@@ -34,6 +35,9 @@ pub const MIN_STORE_DEADLINE: Duration = Duration::from_millis(2_000);
 pub const MAX_STORE_DEADLINE: Duration = Duration::from_millis(10_000);
 /// How long reading one request body may take.
 pub const DEFAULT_BODY_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Retry-After for a route that has as much waiting as it may: only its Hub can make room.
+const FULL_RETRY_AFTER_SECS: u32 = 60;
 
 /// Body of `GET /healthz`.
 pub const HEALTHZ_BODY: &str = r#"{"service":"goat2-webhook-ingress","ready":true}"#;
@@ -73,6 +77,8 @@ impl IngressSettings {
 pub enum UplinkState {
     Online,
     Offline,
+    /// It is connected and may not host this webhook, for example because its plan ended.
+    Refused,
 }
 
 /// The uplink went away before the Hub answered.
@@ -83,10 +89,14 @@ pub struct UplinkClosed;
 /// never earlier.
 pub trait HubUplink: Send + Sync {
     fn state(&self, route: &Binding) -> UplinkState;
+    /// Whether the Hub understands kept deliveries, that is, knows a repeated one by its id.
+    fn takes_kept(&self, route: &Binding) -> bool;
+    /// kept is the id of a delivery that was kept while the Hub was offline.
     fn store(
         &self,
         route: Arc<Binding>,
         delivery: Delivery,
+        kept: Option<String>,
     ) -> BoxFuture<'static, Result<HubReply, UplinkClosed>>;
 }
 
@@ -281,6 +291,31 @@ pub fn ack_response(ack: EdgeAck, error_code: Option<&'static str>) -> Response<
     }
 }
 
+/// The answer for a delivery that is kept until its Hub is back.
+fn kept_response(code: u16) -> Response<Body> {
+    json_response(
+        status(code),
+        json!({"stored": true, "buffered": true}),
+        None,
+    )
+}
+
+fn not_kept_response(why: NotKept) -> Response<Body> {
+    match why {
+        NotKept::RouteFull => json_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            json!({"error": "offline_buffer_full", "retryable": true}),
+            Some(FULL_RETRY_AFTER_SECS),
+        ),
+        NotKept::RelayFull => {
+            ack_response(EdgeAck::Rejected(503), Some("relay_offline_buffer_full"))
+        }
+        NotKept::TooLarge => ack_response(EdgeAck::Rejected(413), None),
+        NotKept::Gone => plain(StatusCode::NOT_FOUND),
+        NotKept::Storage => ack_response(EdgeAck::Rejected(503), Some("relay_storage")),
+    }
+}
+
 enum Route<'a> {
     Health,
     Hook {
@@ -370,6 +405,33 @@ impl WebhookIngress {
         &self.table
     }
 
+    pub(super) fn uplink(&self) -> &Arc<dyn HubUplink> {
+        &self.uplink
+    }
+
+    pub(super) fn store_deadline(&self) -> Duration {
+        self.settings.store_deadline
+    }
+
+    pub(super) fn now_ms(&self) -> u64 {
+        let now = self.clock.now().duration_since(UNIX_EPOCH);
+        now.map_or(0, |d| d.as_millis() as u64)
+    }
+
+    /// Whether a delivery is kept instead of handed over: its Hub is offline, or the Hub is back and earlier ones
+    /// still wait, which this one must not overtake.
+    fn keeps(&self, route: &Binding, token_hash: &str, state: UplinkState) -> bool {
+        let offline = self.table.offline();
+        offline.ttl(route) > 0
+            && match state {
+                UplinkState::Offline => true,
+                UplinkState::Online => {
+                    offline.has_waiting(token_hash) && self.uplink.takes_kept(route)
+                }
+                UplinkState::Refused => false,
+            }
+    }
+
     /// Serve one request. `peer` is the accepted TCP connection. The Hub sees its address, or the one a trusted proxy
     /// named.
     pub async fn handle<B>(&self, req: Request<B>, peer: Peer) -> Response<Body>
@@ -407,7 +469,9 @@ impl WebhookIngress {
         let Some(_slot) = self.load.enter(addr_source_key(sender)) else {
             return busy();
         };
-        let Some(route) = self.table.lookup(&token) else {
+        // Before anything else: a token without a route reaches neither a Hub nor a quota.
+        let token_hash = token_hash(&token);
+        let Some(route) = self.table.lookup_hash(&token_hash, self.now_ms()) else {
             return plain(StatusCode::NOT_FOUND);
         };
 
@@ -471,7 +535,15 @@ impl WebhookIngress {
             };
             ack_response(EdgeAck::HubOffline, Some(code))
         };
-        if self.uplink.state(&route) == UplinkState::Offline {
+        let state = self.uplink.state(&route);
+        let keep = self.keeps(&route, &token_hash, state);
+        if keep {
+            // Refused before the body is read when there is no room anyway.
+            let room = self.table.offline().room(&token_hash, &route.account_id, 1);
+            if let Err(why) = room {
+                return not_kept_response(why);
+            }
+        } else if state != UplinkState::Online {
             return offline();
         }
         let Some(_memory) = self.load.body(expected) else {
@@ -490,15 +562,12 @@ impl WebhookIngress {
             Ok(Ok(collected)) => collected.to_bytes(),
         };
 
-        let received_at_ms = self
-            .clock
-            .now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
+        let received_at_ms = self.now_ms();
         // The registration may have changed while the body streamed in (an ingress hold, a token rotation or a
         // re-bind). Re-read it and frame the delivery only for the binding that holds now; anything else is a
         // retryable 503. The Hub stays the authority: a fenced or re-bound Hub refuses the store by itself.
-        if self.table.lookup(&token).as_ref() != Some(&route) {
+        let now = self.table.lookup_hash(&token_hash, received_at_ms);
+        if now.as_ref() != Some(&route) {
             return ack_response(EdgeAck::HubOffline, Some("migrating"));
         }
         let delivery = Delivery {
@@ -513,7 +582,21 @@ impl WebhookIngress {
             peer_ip: sender.ip.to_string(),
             received_at_ms,
         };
-        let stored = self.uplink.store(Arc::clone(&route), delivery);
+        if keep {
+            let table = self.table.clone();
+            let kept = tokio::task::spawn_blocking(move || {
+                table
+                    .offline()
+                    .keep(&token_hash, &route, &delivery, received_at_ms, || {
+                        table.lookup_hash(&token_hash, received_at_ms).is_some()
+                    })
+            });
+            return match kept.await.unwrap_or(Err(NotKept::Storage)) {
+                Ok(()) => kept_response(self.table.offline().accepted_status()),
+                Err(why) => not_kept_response(why),
+            };
+        }
+        let stored = self.uplink.store(Arc::clone(&route), delivery, None);
         match tokio::time::timeout(self.settings.store_deadline, stored).await {
             Ok(Ok(HubReply { ack, reason })) => {
                 let ack = match ack {

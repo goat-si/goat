@@ -145,6 +145,7 @@ impl RelayState {
                 self.own(node, &webhook_id, hub_epoch)?;
                 self.routes.remove(&webhook_id);
             }
+            Request::Rotate { .. } | Request::Offline { .. } => return Err(Refusal::Invalid),
             Request::PublishBindUpdate { update } => {
                 if !self.signed_by(node, &update.signing_bytes(), &update.sig) {
                     return Err(Refusal::BadSignature);
@@ -204,6 +205,7 @@ impl TestRelay {
                 account_id: "acct-1".into(),
                 public_host: HOST.into(),
                 max_body_bytes: 640 << 10,
+                offline: None,
             },
         );
         let attached = Attached {
@@ -287,7 +289,10 @@ impl TestRelay {
         let _ = hub.events.send(HostEvent::Message {
             link: 1,
             id,
-            message: ToNode::Deliver { delivery },
+            message: ToNode::Deliver {
+                delivery,
+                relay_delivery_id: None,
+            },
         });
         tokio::spawn(async move { rx.await.unwrap_or(Sent::Offline) })
     }
