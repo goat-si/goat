@@ -232,6 +232,10 @@ fn a_hostile_text_costs_no_more_than_its_length() {
         "deviceIds=0Z1,",
         "deviceIds=",
         "deviceIds:",
+        "deviceIds=x|",
+        "|deviceIds=|",
+        "a|",
+        "&chat=",
         r#"[""#,
         r"deviceIds=[\\",
         "commit ",
@@ -723,4 +727,165 @@ fn a_json_field_with_ids_in_one_text_is_a_list_too() {
     assert_eq!(out["channelIds"], "[CHAT_1]");
     assert_eq!(out["userIds"], "none of them");
     assert_eq!(names.scrub_json(out.clone()), out);
+}
+
+#[test]
+fn a_list_ends_where_the_next_field_begins() {
+    for (text, want) in [
+        // The next field is a list of ids with a name of its own.
+        (
+            r#"devices=2, deviceIds=["001E", "00AF"]"#,
+            r#"devices=2, deviceIds=["[DEVICE_1]", "[DEVICE_2]"]"#,
+        ),
+        (
+            r#"{devices:2,deviceIds:["001E","00AF"]}"#,
+            r#"{devices:2,deviceIds:["[DEVICE_1]","[DEVICE_2]"]}"#,
+        ),
+        (
+            r#"users=3, channelIds=["eng-private"]"#,
+            r#"users=3, channelIds=["[CHAT_1]"]"#,
+        ),
+        (
+            r#"commits=3, deviceIds=["Q01E"]"#,
+            r#"commits=3, deviceIds=["[DEVICE_1]"]"#,
+        ),
+        ("users=2, deviceIds=001E", "users=2, deviceIds=[DEVICE_1]"),
+        (
+            r#"{devices:{count:2,deviceIds:["001E"]}}"#,
+            r#"{devices:{count:2,deviceIds:["[DEVICE_1]"]}}"#,
+        ),
+        (
+            r#"users=2&deviceIds=["001E"]"#,
+            r#"users=2&deviceIds=["[DEVICE_1]"]"#,
+        ),
+        ("users=2|deviceIds=001E", "users=2|deviceIds=[DEVICE_1]"),
+        (
+            r#"users=2,deviceIds => ["001E"]"#,
+            r#"users=2,deviceIds => ["[DEVICE_1]"]"#,
+        ),
+        (
+            r#"users=2,deviceIds ["001E"]"#,
+            r#"users=2,deviceIds ["[DEVICE_1]"]"#,
+        ),
+        (
+            r#"users=2,hub.deviceIds=["001E"]"#,
+            r#"users=2,hub.deviceIds=["[DEVICE_1]"]"#,
+        ),
+        (
+            r#""users" => 2, "deviceIds" => ["001E"]"#,
+            r#""users" => 2, "deviceIds" => ["[DEVICE_1]"]"#,
+        ),
+        (
+            r#"userIds=alice,"deviceIds" => ["001E"]"#,
+            r#"userIds=[PERSON_1],"deviceIds" => ["[DEVICE_1]"]"#,
+        ),
+        (
+            r#"\"users\":2,\"deviceIds\":[\"001E\"]"#,
+            r#"\"users\":2,\"deviceIds\":[\"[DEVICE_1]\"]"#,
+        ),
+        (
+            r#"users=2|deviceIds:["001E"]"#,
+            r#"users=2|deviceIds:["[DEVICE_1]"]"#,
+        ),
+        ("state=5&deviceId=001E", "state=5&deviceId=[DEVICE_1]"),
+        ("state=5|deviceId=001E", "state=5|deviceId=[DEVICE_1]"),
+        ("deviceId=001E&state=5", "deviceId=[DEVICE_1]&state=5"),
+        ("userId=auth0|q7zt", "userId=[PERSON_1]"),
+        ("channelIds=Q01E,slack:eng", "channelIds=[CHAT_1],[CHAT_2]"),
+        (
+            "deviceIds:Q01E,model:iPhone",
+            "deviceIds:[DEVICE_1],model:iPhone",
+        ),
+        ("state:5|deviceId:001E", "state:5|deviceId:[DEVICE_1]"),
+        ("users:2|deviceIds:Q01E", "users:2|deviceIds:[DEVICE_1]"),
+        (
+            r#"userId=q7zt|"deviceId"=001E"#,
+            r#"userId=[PERSON_1]|"deviceId"=[DEVICE_1]"#,
+        ),
+        (
+            "deviceId = 001E&state = 5",
+            "deviceId = [DEVICE_1]&state = 5",
+        ),
+        ("userId=auth0|abc:def", "userId=[PERSON_1]"),
+        (
+            r#"deviceIds:"Q01E",bytes:2"#,
+            r#"deviceIds:"[DEVICE_1]",bytes:2"#,
+        ),
+        (
+            r#"userIds:"Q01E", udid:2"#,
+            r#"userIds:"[PERSON_1]", udid:[DEVICE_1]"#,
+        ),
+        ("chats:15234561&state:2", "chats:[CHAT_1]&state:2"),
+        // The next field says something else, and stays.
+        (
+            "devices=2, commit=a483e7129b0c",
+            "devices=2, commit=a483e7129b0c",
+        ),
+        (
+            "deviceIds=Q01E, version=1.2.3",
+            "deviceIds=[DEVICE_1], version=1.2.3",
+        ),
+        ("users=3, elapsed_ms=15234", "users=3, elapsed_ms=15234"),
+        ("channels=4, bytes=1048576", "channels=4, bytes=1048576"),
+        (
+            r#"deviceIds="Q01E", model="iPhone""#,
+            r#"deviceIds="[DEVICE_1]", model="iPhone""#,
+        ),
+        (
+            r#"deviceIds="Q01E", model="""#,
+            r#"deviceIds="[DEVICE_1]", model="""#,
+        ),
+        (
+            "deviceIds=Q01E,model=iPhone",
+            "deviceIds=[DEVICE_1],model=iPhone",
+        ),
+        (
+            "deviceIds: Q01E, model: iPhone",
+            "deviceIds: [DEVICE_1], model: iPhone",
+        ),
+        (
+            "deviceIds=Q01E, model = iPhone",
+            "deviceIds=[DEVICE_1], model = iPhone",
+        ),
+        (
+            "deviceIds=Q01E, [1234567, 5]",
+            "deviceIds=[DEVICE_1], [1234567, 5]",
+        ),
+        ("devices: count=12345", "devices: count=12345"),
+        // Signs of a field that belong to the ids.
+        (
+            "macAddresses=a4:83:e7:12:9b:0c,b4:83:e7:12:9b:0c",
+            "macAddresses=[MAC_1],[MAC_2]",
+        ),
+        (
+            "channelIds=slack:eng,slack:ops",
+            "channelIds=[CHAT_1],[CHAT_2]",
+        ),
+        ("userIds=YWxpY2U=,Ym9i=", "userIds=[PERSON_1],[PERSON_2]"),
+        (r#"{"userIds":"YWxpY2U="}"#, r#"{"userIds":"[PERSON_1]"}"#),
+        (
+            r#"device_ids: vec![DeviceId("001E")]"#,
+            r#"device_ids: vec![DeviceId("[DEVICE_1]")]"#,
+        ),
+    ] {
+        let once = scrub_fresh(text);
+        assert_eq!(once, want, "{text}");
+        assert_eq!(scrub_fresh(&once), once, "a second pass changed {text}");
+    }
+}
+
+#[test]
+fn a_second_pass_leaves_the_field_behind_a_marker_alone() {
+    for text in [
+        "deviceId=ABC123, counts=[123456789, 5]",
+        "deviceIds=ABC123, counts=[123456789, 5]",
+        "deviceId=ABC123, [123456789, 5]",
+        "chat_id=98765, sizes: [1234567]",
+        "deviceId=ABC123, elapsed_ms=15234",
+    ] {
+        let once = scrub_fresh(text);
+        assert_eq!(scrub_fresh(&once), once, "{text}");
+        let kept = text.split_once(", ").unwrap().1;
+        assert!(once.ends_with(kept), "{once}");
+    }
 }

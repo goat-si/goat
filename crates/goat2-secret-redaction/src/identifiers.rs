@@ -89,6 +89,12 @@ pattern!(LABELLED, r#"([A-Za-z][A-Za-z0-9_-]{1,40})(\\{0,7}["']?[ \t]{0,4}(?:=|:
 // The name and separator in front of a list. [lists::items] reads on from there.
 #[rustfmt::skip]
 pattern!(LISTED, r#"([A-Za-z][A-Za-z0-9_-]{1,40})\\{0,7}["']?(?:[ \t]{0,4}(?:=>|->|=|:)[ \t]{0,4}(?:\\{0,7}["'])?|([ \t]{1,4})[\[{])"#);
+// The start of a field behind another one without a comma. The last group is a colon with the value right behind it, as in the id
+// "auth0|a:b".
+pattern!(
+    NEXT_FIELD,
+    r#"([|&])\\{0,7}["']?([A-Za-z][A-Za-z0-9_.-]{0,63})\\{0,7}["']?(?:=[^=|&\s]|[ \t]{1,4}=|:[ \t"'\\\[]|(:))"#
+);
 // The same without a separator, for a value that is a number: "chat 123456789".
 pattern!(
     COUNTED,
@@ -581,11 +587,9 @@ impl Pseudonyms {
         }
     }
 
-    /// Replaces every identifier in "text". Doing it again changes nothing.
-    pub fn scrub(&mut self, text: &str) -> String {
-        self.note_named(text);
-        let listed = self.scrub_lists(text);
-        let mut out = self.each(&LABELLED, &listed, |me, c, before, _| {
+    /// Values with a name in front of them.
+    fn scrub_labelled(&mut self, text: &str) -> String {
+        self.each(&LABELLED, text, |me, c, before, _| {
             let (kind, certain) = named(&c[1])?;
             let whole = &c[3];
             // "device: chat" of a sentence, "user:password@host", and the colon that ends a clause.
@@ -605,7 +609,27 @@ impl Pseudonyms {
                 &c[2],
                 &whole[value.len()..]
             ))
-        });
+        })
+    }
+
+    /// Replaces every identifier in "text". Doing it again changes nothing.
+    pub fn scrub(&mut self, text: &str) -> String {
+        self.note_named(text);
+        let listed = self.scrub_lists(text);
+        // Field by field, because the value of one reads on over the next: "state=5&deviceId=001E".
+        let mut out = String::with_capacity(listed.len());
+        let mut at = 0;
+        for found in NEXT_FIELD.captures_iter(&listed) {
+            let Some(start) = found.get(0).map(|field| field.start()) else {
+                continue;
+            };
+            let name = found[2].rsplit('.').next().unwrap_or("");
+            if found.get(3).is_none() || &found[1] == "&" || named(name).is_some() {
+                out.push_str(&self.scrub_labelled(&listed[at..start]));
+                at = start;
+            }
+        }
+        out.push_str(&self.scrub_labelled(&listed[at..]));
         out = self.each(&COUNTED, &out, |me, c, _, after| {
             let (kind, _) = named(&c[1])?;
             ends(after).then(|| format!("{}{}{}", &c[1], &c[2], me.marker(kind, &c[3])))

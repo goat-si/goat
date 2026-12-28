@@ -581,6 +581,8 @@ fn ids_in_a_list_inside_a_text_never_leave_in_any_file() {
         r#"{"channelIds":["98765","eng-private"]}"#,
         r#"{\"channelIds\":[\"ops-hidden\",\"98765\"]}"#,
         "deviceIds=[QX98, Q01E] counts=[123456789, 5]",
+        r#"devices=2, deviceIds=["Q01E", "Q0AF"]"#,
+        r#"{devices:2,channelIds:["ops-hidden"]}"#,
     ];
     for list in lists {
         // The check of a share finds each of them by itself.
@@ -616,6 +618,28 @@ fn ids_in_a_list_inside_a_text_never_leave_in_any_file() {
     for (name, text) in &texts {
         for id in IDS {
             assert!(!text.contains(id), "{id} is left in {name}: {text}");
+        }
+    }
+}
+
+#[test]
+fn a_report_scrubbed_twice_keeps_the_fields_beside_an_id() {
+    let line = "deviceId=ABC123, counts=[123456789, 5], commit=a483e7129b0c";
+    let bundle = report_of(
+        line.into(),
+        json!({ "recentLogs": [{ "level": "warn", "message": format!("devices=2, {line}") }] }),
+    );
+    let kept = "counts=[123456789, 5], commit=a483e7129b0c";
+    assert_eq!(bundle.summary, format!("deviceId=[DEVICE_1], {kept}"));
+    for (name, text) in every_text(&bundle) {
+        if matches!(
+            name.as_str(),
+            "README.md" | "diagnostics.json" | "report" | "preview"
+        ) {
+            assert!(
+                text.contains(&format!("devices=2, deviceId=[DEVICE_1], {kept}")),
+                "{name}: {text}"
+            );
         }
     }
 }
