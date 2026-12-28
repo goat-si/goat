@@ -2,6 +2,7 @@
 
 use goat2_client_core::domains::cloud_agents::{
     CloudAgentsError, CloudStepOutcome, cloud_start_form, cloud_start_request, cloud_start_retry,
+    cloud_step_outcome,
 };
 use serde_json::{Value, json};
 
@@ -33,6 +34,12 @@ fn every_shared_case_holds() {
     for case in cases(&fixture, "forms") {
         let form = cloud_start_form(&overview(case), &case["input"].to_string());
         let form = outcome(form.map(|form| json!(form)));
+        // An app reads the accounts again with the choice it got. Nothing may change by that.
+        let input = json!({ "choice": form["data"]["choice"] }).to_string();
+        let again = outcome(cloud_start_form(&overview(case), &input).map(|form| json!(form)));
+        if again != form {
+            wrong.push(format!("{} is not the same again\n  is   {again}", case["name"]));
+        }
         if form != case["expect"] {
             wrong.push(format!(
                 "{}\n  is   {form}\n  want {}",
@@ -48,6 +55,13 @@ fn every_shared_case_holds() {
                 "{}\n  is   {request}\n  want {}",
                 case["name"], case["expect"]
             ));
+        }
+    }
+    for case in cases(&fixture, "outcomes") {
+        let held = case["held"].as_str().map(CloudStepOutcome::from_code);
+        let outcome = cloud_step_outcome(None, case["code"].as_str(), held);
+        if json!(outcome) != case["expect"] {
+            wrong.push(format!("{case} is {}", outcome.as_str()));
         }
     }
     for case in cases(&fixture, "retries") {

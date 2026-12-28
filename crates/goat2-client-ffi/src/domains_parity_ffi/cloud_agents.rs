@@ -226,6 +226,11 @@ mod tests {
                 case["name"]
             );
         }
+        for case in cases("outcomes") {
+            let text = |key: &str| case[key].as_str().map(str::to_owned);
+            let outcome = cloud_agents_step_outcome("start".to_owned(), text("code"), text("held"));
+            assert_eq!(json!(outcome), case["expect"], "{case}");
+        }
         for case in cases("retries") {
             let held = case["held"].as_str().map(str::to_owned);
             let retry = cloud_agents_start_retry(held, case["isSame"].as_bool().expect("isSame"));
