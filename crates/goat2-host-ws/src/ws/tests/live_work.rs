@@ -99,7 +99,7 @@ async fn a_peer_never_gets_the_frame() {
             every: options.coalesce,
             bytes: options.coalesce_bytes,
         },
-        false,
+        super::super::prompt_suggestion::Reader::Peer { suggestions: true },
     ));
     let mut kinds = Vec::new();
     let mut take = async |until: &str| {

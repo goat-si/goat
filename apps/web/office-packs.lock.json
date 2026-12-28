@@ -14,6 +14,13 @@
         "NotoSansTC-Regular.otf.zst",
         "NotoSerifSC-Regular.otf.zst"
       ]
+    },
+    "hangul": {
+      "files": [
+        "rhwp_bg.wasm",
+        "NanumMyeongjo_400Regular.ttf",
+        "NotoSansKR-Regular.otf.zst"
+      ]
     }
   },
   "files": {
@@ -96,6 +103,22 @@
       "bytes": 8743526,
       "downloadBytes": 8743526,
       "encoding": "identity"
+    },
+    "rhwp_bg.wasm": {
+      "package": "@rhwp/core",
+      "path": "rhwp_bg.wasm",
+      "sha256": "f4540b6d5de9fbcf47174ff0ff80dd104e671848c1f71ed32dd2a10c3d22f003",
+      "bytes": 30321619,
+      "downloadBytes": 11574981,
+      "encoding": "gzip"
+    },
+    "NanumMyeongjo_400Regular.ttf": {
+      "package": "@expo-google-fonts/nanum-myeongjo",
+      "path": "400Regular/NanumMyeongjo_400Regular.ttf",
+      "sha256": "f529803189c52cb64a8f7a4b66f955cce3e8dc44044041eca0af191a3b7f82ff",
+      "bytes": 3056932,
+      "downloadBytes": 1048864,
+      "encoding": "gzip"
     }
   }
 }

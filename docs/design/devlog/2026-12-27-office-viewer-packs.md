@@ -58,7 +58,9 @@ Conditions from the coordinator (2026-12-27), all binding:
 | `mldsa65-publish-guard.ts:23` | `extractChannelReleaseVersion`, prefix `goat2-v` | ignored, tested |
 | `goat2-release-live.ts:169` | tags matching `goat2-*` | prefix never matches, tested |
 
-## PR C, as text only
+## PR C, the plan
+
+Built as #7551, with the publishing as two steps of the existing `publish` job, which already has the token and the lock.
 
 Not to be applied before the coordinator says `goat2-release.yml` may be edited. A job `office-packs` after `prepare`, on
 `ubuntu-latest`, with the releases app token, that the publishing job `needs`:
@@ -105,11 +107,43 @@ Proposal, not added yet: **Nanum Myeongjo Regular**, SIL Open Font License 1.1, 
 Reason: smallest, a plain book serif close in use to Batang and Myeongjo body text, and already named in rhwp's own font notices.
 To check in PR B: its licence file in the notices, its coverage of rare syllables and Hanja, and whether Bold is worth 3 MB.
 
+### PR B as built
+
+- rhwp's normal opener, not `openForViewport`: the latter refuses password files. Both draw the same page in a worker.
+- `hangul.worker.ts` answers the Word viewer's calls, so pages, fit to width, text selection and pictures are shared code.
+- `hangulFile.ts` checks the bytes before any download. `hangulEngine.ts` gives rhwp's WebAssembly a 1 GiB memory ceiling after the
+  hash check, because the module declares none. A call that takes 30 seconds ends the worker, also when its caller gave up. At most
+  1,000 pages are shown.
+- `hangulPictures.ts` bounds what the memory ceiling does not cover: 64 million pixels in all, 128 pictures and 64 MB per page. SVGs
+  are drawn one at a time. A page that leaves pictures out says that the preview is limited.
+- Pictures rhwp cannot decode come back as bytes. SVG goes through the existing sanitiser, other formats through the bounded decoder.
+- Linked pictures are never fetched, and the viewer says so. DRM, distribution HWPX and old encryption get their own message.
+- Pack: `rhwp_bg.wasm`, Noto Sans KR (shared with the Office pack) and Nanum Myeongjo Regular from
+  `@expo-google-fonts/nanum-myeongjo` 0.4.1, OFL-1.1, 3,056,932 bytes (the google/fonts file named above has 3,058,408).
+  15.3 MB to download as the app shows it.
+
+Reference comparison against PDFs that Hancom Office made from the same files:
+
+| File | Source and licence | Pages here / PDF | Line ends |
+|---|---|---|---|
+| Press release, National Pension Fund, 2026-12-24 | Ministry of Health and Welfare, korea.kr, KOGL type 1 | 3 / 3 | 67 of 67 long lines |
+| Notice on remote treatment, 2026-12-27 | Ministry of Health and Welfare, korea.kr, KOGL type 1 | 14 / 14 | 291 of 294, the rest are table cells side by side |
+| Equation catalogue | rhwp's own generated file, MIT | 66 / 66 | not measured |
+
+Pages looked at side by side: 1 of the press release, 1 and 2 of the notice, 2 of the catalogue. What does not match: letter shapes of
+headings and Latin text, wider gaps around dates, slightly different letters in formulas, one middle dot drawn low like a full stop, and text up to about
+3 pixels higher. Bold
+headings look right and break where Hancom breaks them, so Bold stays out. This is three files. It is no claim of full
+compatibility with Hancom Office. The files stay outside the repository.
+
 ## Active Branches/SHAs
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| `goat2_office_pack_hwp` | this lane | PR A, on-demand pack for docx, xlsx, pptx | `1ab0801858` plus this commit |
+| `goat2_hwp_viewer` | this lane | PR B (#7550), Hangul documents | `2c7df66849` plus this commit |
+| `goat2_office_pack_release` | landed | PR C (#7551), publishes the packs | `b6e921ec90` on `goat2` |
+| `goat2_office_pack_hwp` | landed | PR A (#7545), on-demand pack for docx, xlsx, pptx | `1f3037478a` on `goat2` |
+| `goat2_office_pack_stall` | landed | #7662, frozen first download | `da23612faa` on `goat2` |
 
 ## Verification Proofs
 
@@ -185,6 +219,111 @@ packaged size and the first-page times were measured on `1271237165` and not rep
 After release, on the first signed Nightly that carries this: open a Word, Excel and PowerPoint file in the installed app, which
 covers the packaged app, the macOS keychain and the published pack together.
 
+### PR B on `98e32dc98c`
+
+- Office unit tests 29 passed, client and shared file type tests 86 and 97 passed, Office and Hangul browser tests 15 passed twice.
+  The Hangul ones cover both formats: table, equation, bitmap and SVG pictures, password, half a file, a damaged file, renamed files,
+  and no request for linked pictures, SVG references or scripts.
+- The exfiltration trap was one per test run, so two files running side by side could clear each other's catches. It is now one per
+  file, and the Hangul test first proves that the trap catches a request.
+- Web typecheck exit 0, `pnpm check:i18n` 0 missing keys.
+- Desktop flow 13 of 13. A Hangul file downloads 3 files. A Word file opened later downloads 9 more, because the Korean font is shared.
+- File on another machine 5 of 5 and hosted build 8 of 8, each with a `.hwpx` file.
+- Web build 1,457 files and 83,401,446 bytes. `app.asar` 85,807,496 bytes, 593,326 more than PR A: the PR A package with these web
+  files, not a second full build. No rhwp WebAssembly and no Nanum Myeongjo in the app.
+- Notices: 290 entries, two new. rhwp's entry carries its full third-party texts with PDFium, Nanum Myeongjo's the OFL.
+
+NOT RUN for PR B: a real DRM or distribution file, HWP 3 files, a document of more than 1,000 pages, Windows and Linux.
+
+### PR B review and re-run on `ece5021c2c`, after merging `goat2` at `b647ab1ddf`
+
+Independent review of `3fba527e4e` (gpt-6.1-terra, xhigh): two P1 and four P2, all fixed.
+
+1. P1: pictures outside the engine's memory had no common limit. They now share one budget, claimed before decoding.
+2. P1: "Load anyway" had no limit. Hangul files keep 256 MB and end when nothing arrives for 30 seconds. Word, Excel and PowerPoint
+   keep their older behaviour without a limit.
+3. P2: pages drawn together could take each other's pictures. P2: an aborted call lost its time limit. P2: words anywhere in a file
+   counted as Hangul. P2: the network test could pass without the hostile picture being handled.
+
+Found while fixing: rhwp opens an HWPX file with a damaged body as blank pages and reports nothing. Such a file is now refused before
+the download. The type check was compared with rhwp on 226 files of its test corpus and the references: all 185 that rhwp opens pass.
+
+Results: web unit tests 258 passed before the last fix and the Office ones 39 passed after it, Office and Hangul browser tests 17
+passed, file type tests 86 and 97 passed, release and notice tests 19 passed, web typecheck exit 0, discipline check 0 findings.
+Desktop 11 of 11 and 13 of 13 for Hangul, other machine 5 of 5. Web build 1,461 files and 83,475,318 bytes, `app.asar` 85,882,444
+bytes with these web files, other changes of `goat2` included.
+
+Hosted: since `b647ab1ddf` a hosted page never honours `?host=`, so the earlier check without sign-in no longer works. The re-run
+served the ordinary web build with the pack files and headers of the hosted build, 8 of 8. NOT RUN: the hosted build itself after the
+merge, which needs a sign-in.
+
+### PR B review, second round, on `1c9545ab49`
+
+Same reviewer: one new P1 and leftovers of the first round. The repository allows two rounds, so the fixes below are covered by tests
+and have not been reviewed again.
+
+1. P1, fixed: the check for damaged sections trusted the size an archive declares. A 200 KB file that declared 100 bytes unpacked
+   200 MB. Entries are now read in pieces and the whole check stops after 50 MB of real output.
+2. P2, fixed: a server that never answers kept "Load anyway" waiting. The 30 seconds now cover the answer too.
+3. P2, fixed: the word "encryption-data" anywhere in the manifest skipped the section check. Only entries listed as encrypted are
+   skipped now. A package file counts as Hangul only when it uses Hancom's namespace, no longer when it mentions it.
+4. Not changed: rhwp's first list of pictures is built inside its own memory, so the 1 GB ceiling covers it. A picture's key is made
+   from its bytes, place, crop and size, so one key cannot mean two places. A download that trickles has no total limit, only 256 MB.
+   An archive that declares the Hangul type and holds nothing else still reaches the engine, which refuses it.
+
+Results: the four new tests fail on `1c9545ab49` and pass now. Office, Hangul and pack tests 59 passed, 17 of them in a browser.
+251 real Hangul files get the same answer before and after, in at most 6 ms each. Typecheck and ratchets exit 0.
+
+### Damaged Hangul files and stalled downloads
+
+rhwp puts an empty section in place of one it cannot read, and reports nothing (`src/parser/mod.rs`, `parse_sections_strict`). A sound
+document has at least one section, and every section has a paragraph, also when the document is empty. The viewer now checks both:
+
+- A section without a paragraph: the pages open, with a notice that the file may be damaged and a button to save it.
+- No section at all: rhwp fails when it is asked for a page. Before this, the person saw the word "unreachable". Now the same message
+  and button take the place of the pages. Any other failure inside the engine gets the usual "could not be read" message.
+
+Measured with rhwp alone in a browser: 12 real `.hwp` files, 652 damaged places. 125 were refused, 441 opened whole. All 60 that opened
+without any text are caught, 38 by the first check and 22 by the second. None of the 185 sound files that open is flagged, and 13 of
+those have no text. Not caught: 17 that lost more than a tenth of their text and 9 that differ slightly, because every section still
+has paragraphs.
+
+"Load anyway" now stops for every format when nothing arrives for 30 seconds. It goes on as long as data arrives.
+
+Results on `d02d6d002a`: Office, pack and file viewer tests 162 passed, typecheck, ratchets and discipline check pass. Desktop: Hangul 13
+of 13, Office 11 of 11, damaged files 7 of 7 with "Save file" giving back the original bytes. Web build 1,461 files, 83,479,559 bytes.
+NOT RUN on this commit: the file on another machine and the pages served with the hosted headers.
+
+### After v0.1.0: merge of `goat2` at `a681684f78` and the review of the two unseen commits
+
+The merges had no conflicts. PR A needed one change: `main.ts` had 1,001 lines after the merge, one above the limit, so the pack
+address is now resolved inside `ElectronProtocol.ts`.
+
+Independent review of `d9d696c9a3` and `7bf404f20a` (gpt-6.1-terra, xhigh, new reviewer): one P1 and five P2. Fixed in `08b356bf29`,
+which no reviewer has seen. Its four new tests fail without the fixes.
+
+1. P1: the XML check kept every open element, so a small archive with millions of nested elements could fill the memory. It now stops at
+   256 levels and 1,024 attributes for each element. The deepest of 91 real HWPX files has 22 levels, and none has more than 18
+   attributes on an element.
+2. P2: an "encryption-data" element outside its file entry, or in a broken manifest, could skip the check of a section. P2: a sound
+   encrypted file with another namespace prefix was refused.
+3. P2: after a WebAssembly trap the engine could be called again. Now it never is.
+4. P2: a stalled download waited for the stream to confirm its cancellation.
+5. Not changed, P2: sections in UTF-16 are refused. rhwp reads its XML as UTF-8 only.
+
+Results on `08b356bf29`: web unit tests 269 passed, browser tests 71, desktop tests 16, file type tests 86 and 97, release and notice
+tests 19, web and desktop typecheck, ratchets, web and hosted builds pass. Desktop flows: Hangul 13 of 13, damaged files 7 of 7, Office
+11 of 11, other machine 6 of 6 with "Save file" giving back the original bytes. Pages with the hosted headers 8 of 8. Web build 1,482
+files, 83,619,761 bytes. On PR A alone: 247 unit and 62 browser tests before the change in `main.ts`, which was followed by the desktop
+tests, its typecheck and the ratchets. NOT RUN: a new package and its size.
+
+CI then found that the desktop startup code was 200,337 bytes, over its budget of 200,000. The pack relay is now loaded with the first
+document (199,092 bytes), and `bootBundle.test.ts` keeps it out of the startup code.
+
+Correction: until then the desktop flows of this entry ran a main process built on 2026-12-27 at 11:05, so they did not cover later
+changes under `apps/desktop`. After a new build of it on `e577630658`: Office 11 of 11, Hangul 13 of 13, damaged files 7 of 7, other
+machine 6 of 6. The host is still the one built for PR A before the merge.
+
 ## Frozen first download (2026-12-28, branch `goat2_office_pack_stall`)
 
 Reported by another lane: 3 of 48 first downloads stood still in Chromium on one machine. The server had sent everything, the worker
@@ -236,11 +375,30 @@ NOT RUN: anything in the window of the packaged app, so the download screen, ope
 GOAT's computer use refuses to control GOAT's own apps, and nobody works around that guard. **The owner's check in the installed Nightly
 is open.** Also NOT RUN: Electron's own network code against the real release (Node's was used), Windows and Linux.
 
+## PR B on `2c7df66849`, with `goat2` at `8c16219bb7` merged (2026-12-29)
+
+`goat2` held PR A as a squash, so git saw most shared files as added twice. Each was merged against `8e2de7fd97`, the last commit of
+PR A in this branch. The difference to `goat2` is the Hangul work and two backlog entries.
+
+New: a crashed engine can no longer be marked as sound again (`trapped` in `hangul-document.ts`). A browser test in which the Hangul
+pack worker blocks in every write: the page ends it, and Try again opens the `.hwp` file from memory. With the rule of #7662 switched
+off, that test fails.
+
+Observed on macOS arm64: 280 web unit tests, 22 Office, Hangul and pack browser tests and 27 desktop tests passed. Web and desktop
+typecheck, web, hosted and main process build and `pnpm check:ratchets` exit 0. Desktop app: Office packs 11 of 11, Hangul 13 of 13,
+damaged files 7 of 7, file on another machine 6 of 6. Hosted build 8 of 8. The desktop runs used stock Electron with this commit's
+main process and web files, a stand-in release and the host built for PR A.
+
+NOT RUN: the installed app, a download from the published packs, hosted sign-in, Windows and Linux, a new measurement of the package size.
+
 ## Open Gaps
 
-1. Done: the packs are published by the release job since `goat2-v0.1.1-nightly.20261228.2`.
+1. The Office pack is published since `goat2-v0.1.1-nightly.20261228.2`. The Hangul pack is published by the first release that contains
+   PR B. The installed app has not been checked with either of them.
 2. The five @betteroffice entries of `third-party-licenses.config.json` named older versions and no longer applied. They are removed
    instead of corrected: the packages now ship their own texts, and the generator reads every file in a `LICENSES` folder.
 3. In GOAT's built-in browser (host `goat2-v0.1.0-nightly.20261223.1`), the Office viewer ends with "took too long to preview". The
    base build does the same, and both builds work in Chromium at the same address. Filed in `docs/backlog/P1.md`. The page fetches the document and
    `officePreview.worker` completely, then the worker never answers. The cause is not known. Outside PR A.
+4. A damaged `.hwp` file that still has paragraphs in every section opens with less text and no warning: 26 of 652 damaged places.
+5. "Load anyway" for Word, Excel and PowerPoint has a stall limit and no size limit. Older than this work.

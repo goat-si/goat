@@ -23,9 +23,16 @@ class AndroidUiNode(val info: AccessibilityNodeInfo) : UiNode {
 
     override fun children(deadline: PassDeadline): List<UiNode> = (0 until info.childCount).mapNotNull {
         deadline.check()
-        info.getChild(it)?.let(::AndroidUiNode)
+        val child = info.getChild(it)
+        deadline.check()
+        child?.let(::AndroidUiNode)
     }
 
-    override fun refreshed(): UiNode? = if (info.refresh()) AndroidUiNode(info) else null
+    override fun refreshed(deadline: PassDeadline): UiNode? {
+        deadline.check()
+        val isThere = info.refresh()
+        deadline.check()
+        return if (isThere) AndroidUiNode(info) else null
+    }
 }
 

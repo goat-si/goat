@@ -13,6 +13,7 @@ import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.util.DisplayMetrics
 import android.view.Display
 import android.view.KeyEvent
@@ -59,6 +60,8 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
             scope,
             covered = runtime.isScreenCovered,
             onCovered = { runtime.isScreenCovered = it },
+            held = runtime.isCoverHeld,
+            onHeld = { runtime.isCoverHeld = it },
             screenSize = ::screenSize,
         )
         this.overlay = overlay
@@ -107,27 +110,49 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
 
     override fun isLocked(): Boolean = getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
+    override fun isDisplayOff(): Boolean = !getSystemService(PowerManager::class.java).isInteractive
+
     override suspend fun readScreen(checkSecure: Boolean, deadline: PassDeadline): ScreenRead {
         val size = screenSize()
-        val infos = windows
-        val list = infos.mapNotNull { info ->
-            // Each window is asked for its root, and for a protected one Android even takes a picture.
-            deadline.check()
-            if (info.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) return@mapNotNull null
-            val root = info.root
-            val kind = when (info.type) {
-                AccessibilityWindowInfo.TYPE_APPLICATION -> WindowKind.APPLICATION
-                AccessibilityWindowInfo.TYPE_SYSTEM -> WindowKind.SYSTEM
-                AccessibilityWindowInfo.TYPE_INPUT_METHOD -> WindowKind.INPUT_METHOD
-                else -> WindowKind.OTHER
-            }
-            val bounds = Rect().also(info::getBoundsInScreen).let { Bounds(it.left, it.top, it.right, it.bottom) }
-            val secure = checkSecure && kind == WindowKind.APPLICATION && isSecure(info.id)
-            UiWindow(info.id, kind, bounds, info.isActive, root?.packageName?.toString(), secure, root?.let(::AndroidUiNode))
-        }
+        val list = windowsNow(deadline).filter { it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY }
+            .map { uiWindow(it, checkSecure, deadline) }
         val read = ScreenRead(size, list, null)
         val name = activity?.takeIf { it.first == read.active?.packageName }?.second
         return ScreenRead(size, list, name)
+    }
+
+    /** The list of one pass. Asked for once, so all that a pass decides is about the same windows. */
+    private fun windowsNow(deadline: PassDeadline): List<AccessibilityWindowInfo> {
+        deadline.check()
+        return windows.also { deadline.check() }
+    }
+
+    /** The window is asked for its root, and for a protected one Android even takes a picture. */
+    private suspend fun uiWindow(info: AccessibilityWindowInfo, checkSecure: Boolean, deadline: PassDeadline): UiWindow {
+        deadline.check()
+        val root = info.root
+        deadline.check()
+        val kind = when (info.type) {
+            AccessibilityWindowInfo.TYPE_APPLICATION -> WindowKind.APPLICATION
+            AccessibilityWindowInfo.TYPE_SYSTEM -> WindowKind.SYSTEM
+            AccessibilityWindowInfo.TYPE_INPUT_METHOD -> WindowKind.INPUT_METHOD
+            else -> WindowKind.OTHER
+        }
+        val bounds = Rect().also(info::getBoundsInScreen).let { Bounds(it.left, it.top, it.right, it.bottom) }
+        val secure = checkSecure && kind == WindowKind.APPLICATION && isSecure(info.id, deadline)
+        return UiWindow(info.id, kind, bounds, info.isActive, root?.packageName?.toString(), secure, root?.let(::AndroidUiNode))
+    }
+
+    override suspend fun isHomeInFront(deadline: PassDeadline): Boolean {
+        // With the overlays of accessibility services: one of another app can lie above the home screen.
+        val list = windowsNow(deadline).map { uiWindow(it, checkSecure = false, deadline) }
+        return HomeScreen.isInFront(ScreenRead(screenSize(), list, null), homePackage(), packageName)
+    }
+
+    /** Null while the person has not chosen one of several home screens. */
+    private fun homePackage(): String? {
+        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        return packageManager.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName?.takeIf { it != "android" }
     }
 
     private fun screenSize(): ScreenSize {
@@ -144,12 +169,13 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
     }
 
     /** Android 14 refuses to capture a protected window on its own. Older versions cannot be asked. */
-    private suspend fun isSecure(windowId: Int): Boolean {
+    private suspend fun isSecure(windowId: Int, deadline: PassDeadline): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
         var answer = tryWindow(windowId)
         if (answer == ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
             // An app can turn protection on at any time, so an earlier answer is not good enough.
             delay(CAPTURE_INTERVAL_MS)
+            deadline.check()
             answer = tryWindow(windowId)
         }
         return answer != CAPTURED
@@ -248,22 +274,34 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
         return touch.runHeld(start, holdMs.toLong(), path, durationMs.toLong(), fence)
     }
 
-    override fun focusedInput(): UiNode? = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let(::AndroidUiNode)
+    override fun focusedInput(deadline: PassDeadline): UiNode? {
+        deadline.check()
+        val focused = findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        deadline.check()
+        return focused?.let(::AndroidUiNode)
+    }
 
     override suspend fun enterText(
         node: UiNode,
         text: String,
         submit: Boolean,
         allowPassword: Boolean,
+        deadline: PassDeadline,
         beforeCommit: () -> Unit,
     ): TextResult {
         val info = (node as AndroidUiNode).info
-        beforeCommit()
-        if (!info.isFocused && !info.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) {
-            info.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        deadline.check()
+        if (!info.isFocused) {
+            beforeCommit()
+            if (!info.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) {
+                deadline.check()
+                // The app may have taken its time to refuse, and control can have ended meanwhile.
+                beforeCommit()
+                info.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            typeWithInputMethod(info, text, submit, allowPassword, beforeCommit)?.let { return it }
+            typeWithInputMethod(info, text, submit, allowPassword, deadline, beforeCommit)?.let { return it }
         }
         if (!info.refresh()) throw BridgeException(ErrorCode.STALE_SNAPSHOT, "The text field is gone. Observe again.")
         requirePlainOrAllowed(info, allowPassword)
@@ -273,6 +311,7 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
         val arguments = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, full)
         }
+        deadline.check()
         beforeCommit()
         if (!info.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) {
             throw BridgeException(ErrorCode.INPUT_FAILED, "The text field did not take the text.")
@@ -290,6 +329,7 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
         text: String,
         submit: Boolean,
         allowPassword: Boolean,
+        deadline: PassDeadline,
         beforeCommit: () -> Unit,
     ): TextResult? {
         val method = inputMethod ?: return null
@@ -312,6 +352,7 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
         }
         if (editorIsPassword != PasswordFields.isPassword(AndroidUiNode(info))) return null
         requirePlainOrAllowed(info, allowPassword)
+        deadline.check()
         beforeCommit()
         connection.commitText(text, 1, null)
         if (!submit) return TextResult(IME_COMMIT, false)
@@ -336,12 +377,12 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
     private fun imeEnter(info: AccessibilityNodeInfo): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
         info.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
 
-    override fun press(key: DeviceKey): Boolean = when (key) {
+    override fun press(key: DeviceKey, field: UiNode?): Boolean = when (key) {
         DeviceKey.BACK -> performGlobalAction(GLOBAL_ACTION_BACK)
         DeviceKey.HOME -> performGlobalAction(GLOBAL_ACTION_HOME)
         DeviceKey.RECENTS -> performGlobalAction(GLOBAL_ACTION_RECENTS)
         DeviceKey.NOTIFICATIONS -> performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
-        DeviceKey.ENTER -> findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.let(::imeEnter) ?: false
+        DeviceKey.ENTER -> (field as? AndroidUiNode)?.info?.let(::imeEnter) ?: false
     }
 
     override fun open(packageName: String, url: String?): Boolean {
@@ -362,6 +403,13 @@ class DeviceControlAccessibilityService : AccessibilityService(), DevicePort {
                 it.activityInfo.packageName == chosen.packageName && it.activityInfo.name == chosen.name
             }
         }
+    }
+
+    /** Without a category and with all matches: an app that leaves BROWSABLE out could take the link as well. */
+    override fun appsFor(url: String): List<String> {
+        val view = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        return packageManager.queryIntentActivities(view, PackageManager.MATCH_DEFAULT_ONLY or PackageManager.MATCH_ALL)
+            .map { it.activityInfo.packageName }.distinct()
     }
 
     private companion object {

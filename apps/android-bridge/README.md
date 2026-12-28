@@ -25,10 +25,20 @@ and limit, and one handshake with its proofs. `WireFixtureTest` runs them throug
 - Every dial has a new nonce. Phone and host prove that they know the token, which is never sent.
 - An answer of 401 ends dialing until the person pairs again.
 - The app has no Pen library yet. `BridgeTransport` is the interface a Pen 2 adapter implements, with the service `goat2`.
-- A pass over the screen has a deadline: 4 seconds for the windows, 2 for the elements, 1.5 for one element and for health. An
-  app that does not answer gives `deadline_exceeded`, never a part of the screen. Nothing was touched then, so the host may retry.
+- A pass over the screen has a deadline: 5 seconds for windows with their elements, 4 for the windows alone, 1.5 for one element and
+  for health. All passes of a touch or a picture together get 10 seconds. An app that does not answer, or answers late, gives
+  `deadline_exceeded`, never a part of the screen. No touch and no text went out then, so the host may retry. When typing had already
+  begun, the answer is `input_failed` and the host has to look first.
+- The title of a window is never sent. A window whose owner Android does not name gives no elements at all.
 - `swipe` takes an optional `holdMs` (3 seconds at most): the finger rests at the start for that time and then drags. A pause, a
   revoke or a lost connection takes the finger away, during the hold as well as during the move.
+- `resolve_url` and `open_app` also take links of the GOAT apps (`goat2`, `goat2-dev`, `goat2-native`, `goat2-native-dev`,
+  `goat2-preview`). The answer has `packageNames` with every app that takes the link, and in `packageName` the one to open. When
+  any other app registered the scheme too, the answer is `app_not_found`. The link is never logged or repeated.
+- `notifications_list` gives each notification its plain buttons in `actions`, each with an `actionKey`. `notification_action`
+  takes that key. A key works once, for this connection and for exactly this content, and a pause ends it. Status `ambiguous` means that
+  the app did not react, so nobody knows whether it did it. A button that may have been pressed is not offered again until the app
+  posts the notification again. No host sends this operation yet (`fixtures/goat2-android-bridge-v1/notification-actions.json`).
 - `health`, `control_state` and the pause events carry `pauseEpoch`, which grows with every pause and revoke. A request that acts may name
   the one it was made under. One from before a pause answers `stale_snapshot`, also after the person resumed.
 - When the app in front does not answer, `health` still does and says so in `screenError`.
@@ -43,6 +53,17 @@ and limit, and one handshake with its proofs. `WireFixtureTest` runs them throug
   them.
 - Computer to phone: the file arrives in parts and waits in the private folder until its size and SHA-256 are right. Then it is
   saved to `Download/GOAT`. A pause, a revoke or a lost connection drops an unfinished file.
+
+## When the computer stops
+
+Five minutes after the last operation of a computer that touched the screen, the phone goes back to its home screen, so that nothing the
+computer opened stays on the display. A black cover hides the way there. It goes away once the default home screen was seen in front twice
+in a row, with nothing above it but thin system bars and the bar of this app. If that does not happen within 8 seconds, or the display
+never confirms the cover, the cover stays, also after a restart of the service, until the person taps Show screen or Pause. While the
+phone is on its way, the computer gets `busy`.
+
+Any touch of the person, a pause, this app in front or a lost connection ends the countdown. A touch counts until the home key is pressed.
+A phone that is locked or dark waits.
 
 ## What the person can turn on
 
@@ -76,6 +97,11 @@ and limit, and one handshake with its proofs. `WireFixtureTest` runs them throug
   The part that already happened stays, so the answer is `gesture_failed` and the host has to observe again.
 - When a connection drops without a pause, a swipe that already started runs to its end. One with a hold is taken back.
 - A call that another app does not answer keeps its thread until Android gives up on it. Four threads at most wait like that.
+- The countdown to the home screen sees touches, not keys: a person who only types on a hardware keyboard for five minutes is sent home.
+- Android does not tell a service about windows that take no touches. Such a window of another app above the home screen is not noticed.
+- Before Android 12 an app cannot ask whether a button of a notification opens a screen, so no buttons are offered there. Later the filter
+  removes buttons that open one directly. An app can still open a screen of its own after another button.
+- When 500 pressed buttons still belong to notifications that are there, no further one is pressed.
 - Android 15 and later replace the text of notifications they consider sensitive before any app sees them. Such a notification takes
   a reply only when the app names the chat in another way.
 - Vault text is remembered in memory only, so it is no longer hidden after the app process restarts.
