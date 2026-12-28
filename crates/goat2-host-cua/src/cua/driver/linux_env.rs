@@ -101,16 +101,23 @@ pub(crate) fn should_inject_wayland_opt_in(
     true
 }
 
-/// Conditionally injects `CUA_DRIVER_RS_ENABLE_WAYLAND=1` on pure Wayland sessions (`WL-204`).
+/// Tells the driver which backend goat2 chose for a Wayland session: native (`1`) where
+/// [should_inject_wayland_opt_in] says so, else X11 (`0`). An unset variable means X11 up to cua-driver 0.86 and native
+/// Wayland on most compositors after it, while the preflight looks for the X11 display whenever `DISPLAY` is set.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn apply_linux_wayland_env(
     env: &mut Vec<(String, String)>,
     gnome_shell_major: Option<u32>,
     winrects_present: Option<bool>,
 ) {
-    if should_inject_wayland_opt_in(env, gnome_shell_major, winrects_present) {
-        env.push(("CUA_DRIVER_RS_ENABLE_WAYLAND".into(), "1".into()));
+    const SWITCH: &str = "CUA_DRIVER_RS_ENABLE_WAYLAND";
+    let is_set = |name: &str| env.iter().any(|(k, v)| k == name && !v.trim().is_empty());
+    if is_set(SWITCH) || !is_set("WAYLAND_DISPLAY") {
+        return;
     }
+    let native = should_inject_wayland_opt_in(env, gnome_shell_major, winrects_present);
+    env.retain(|(k, _)| k != SWITCH);
+    env.push((SWITCH.into(), if native { "1" } else { "0" }.into()));
 }
 
 /// Blocking bounded (<= 500 ms) `systemctl --user show-environment` hydration shared with

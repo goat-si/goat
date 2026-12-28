@@ -3015,66 +3015,45 @@ async fn windows_driver_exiting_with_code_259_reads_as_exited() {
     assert!(!lifecycle.is_alive());
 }
 
+/// Drivers up to 0.86 leave native Wayland off when the variable is unset, later ones turn it on for most compositors.
+/// So a Wayland session always gets goat2's own choice, the one the preflight checks the display socket for.
 #[test]
-fn wayland_opt_in_injects_only_on_pure_wayland_non_gnome50() {
-    // Pure Wayland (no DISPLAY) on KDE/Sway/GNOME 49 injects CUA_DRIVER_RS_ENABLE_WAYLAND=1.
-    let mut pure_wayland = vec![
-        ("WAYLAND_DISPLAY".to_owned(), "wayland-0".to_owned()),
-        ("XDG_CURRENT_DESKTOP".to_owned(), "GNOME".to_owned()),
-    ];
-    apply_linux_wayland_env(&mut pure_wayland, Some(49), None);
-    assert!(
-        pure_wayland
+fn a_wayland_session_always_names_the_backend_goat2_chose() {
+    let wayland = ("WAYLAND_DISPLAY", "wayland-0");
+    let x11 = ("DISPLAY", ":0");
+    let gnome = ("XDG_CURRENT_DESKTOP", "ubuntu:GNOME");
+    let switch = |value| ("CUA_DRIVER_RS_ENABLE_WAYLAND", value);
+    for (session, gnome_shell, winrects, chosen) in [
+        // Pure Wayland is native.
+        (&[wayland][..], None, None, &["1"][..]),
+        (&[wayland, gnome], Some(49), None, &["1"]),
+        (&[wayland, switch(" ")], None, None, &["1"]),
+        // GNOME 50+ is native only when winrects@cua is known to be absent.
+        (&[wayland, gnome], Some(50), Some(false), &["1"]),
+        (&[wayland, gnome], Some(50), Some(true), &["0"]),
+        (&[wayland, gnome], Some(50), None, &["0"]),
+        // With an X server beside it, goat2 uses that.
+        (&[wayland, x11], None, None, &["0"]),
+        (&[wayland, x11, gnome], Some(49), Some(true), &["0"]),
+        // What the person set stays.
+        (&[wayland, switch("0")], None, None, &["0"]),
+        (&[wayland, x11, switch("1")], None, None, &["1"]),
+        // No Wayland session, nothing to choose.
+        (&[x11], None, None, &[]),
+        (&[], None, None, &[]),
+    ] {
+        let mut env: Vec<(String, String)> = session
             .iter()
-            .any(|(k, v)| k == "CUA_DRIVER_RS_ENABLE_WAYLAND" && v == "1")
-    );
-
-    // GNOME 50+ on pure Wayland gets it only when winrects@cua is known to be absent.
-    for (winrects, on) in [(Some(false), true), (Some(true), false), (None, false)] {
-        let mut env = vec![
-            ("WAYLAND_DISPLAY".to_owned(), "wayland-0".to_owned()),
-            ("XDG_CURRENT_DESKTOP".to_owned(), "GNOME".to_owned()),
-        ];
-        apply_linux_wayland_env(&mut env, Some(50), winrects);
-        let opted_in = env.iter().any(|(k, _)| k == "CUA_DRIVER_RS_ENABLE_WAYLAND");
-        assert_eq!(opted_in, on, "{winrects:?}");
-    }
-    let mut gnome_50 = vec![
-        ("WAYLAND_DISPLAY".to_owned(), "wayland-0".to_owned()),
-        ("XDG_CURRENT_DESKTOP".to_owned(), "ubuntu:GNOME".to_owned()),
-    ];
-    apply_linux_wayland_env(&mut gnome_50, Some(50), None);
-    assert!(
-        !gnome_50
-            .iter()
-            .any(|(k, _)| k == "CUA_DRIVER_RS_ENABLE_WAYLAND")
-    );
-
-    // XWayland (both DISPLAY and WAYLAND_DISPLAY) does not force experimental Wayland opt-in.
-    let mut xwayland = vec![
-        ("DISPLAY".to_owned(), ":0".to_owned()),
-        ("WAYLAND_DISPLAY".to_owned(), "wayland-0".to_owned()),
-    ];
-    apply_linux_wayland_env(&mut xwayland, None, None);
-    assert!(
-        !xwayland
-            .iter()
-            .any(|(k, _)| k == "CUA_DRIVER_RS_ENABLE_WAYLAND")
-    );
-
-    // Explicit CUA_DRIVER_RS_ENABLE_WAYLAND=0 is respected.
-    let mut explicit_off = vec![
-        ("WAYLAND_DISPLAY".to_owned(), "wayland-0".to_owned()),
-        ("CUA_DRIVER_RS_ENABLE_WAYLAND".to_owned(), "0".to_owned()),
-    ];
-    apply_linux_wayland_env(&mut explicit_off, None, None);
-    assert_eq!(
-        explicit_off
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        apply_linux_wayland_env(&mut env, gnome_shell, winrects);
+        let named: Vec<&str> = env
             .iter()
             .filter(|(k, _)| k == "CUA_DRIVER_RS_ENABLE_WAYLAND")
-            .count(),
-        1
-    );
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(named, chosen, "{session:?} {gnome_shell:?} {winrects:?}");
+    }
 }
 
 #[test]

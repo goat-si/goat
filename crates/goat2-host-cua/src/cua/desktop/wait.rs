@@ -1,5 +1,8 @@
-//! Port of DesktopWait.ts, DesktopWaitGone.ts and their wait helpers at v1 916b5ccc1b2.
+//! Port of DesktopWait.ts, DesktopWaitGone.ts and their wait helpers at v1 916b5ccc1b2. The host reads the window
+//! itself (window_check.rs says what a read proves).
 use super::driver_replies::{driver_error, driver_value};
+use super::observe_read::READ_BOUNDS;
+use super::window_check::{Check, Expected, ExpectedElement, element_in, window_listed};
 use super::window_closure::window_closure;
 use super::windows::hidden_window_status;
 use crate::cua::screen_error::{ScreenRunError, fail};
@@ -55,21 +58,6 @@ fn validate_wait_keys(args: &Map<String, Value>) -> Result<(), Box<ScreenRunErro
     Ok(())
 }
 
-fn verify_state_payload(pid: u64, window_id: u64, expected: Value, timeout_ms: u64) -> Value {
-    let mut payload = json!({
-        "pid": pid,
-        "window_id": window_id,
-        "expect": [expected],
-        "timeout_ms": timeout_ms,
-    });
-    if timeout_ms == 0
-        && let Some(map) = payload.as_object_mut()
-    {
-        map.insert("stable_samples".into(), json!(1u64));
-    }
-    payload
-}
-
 fn is_dead_pid_or_gone_error(error: &ScreenRunError) -> bool {
     error.code == "target_missing"
         || error.detail.as_deref() == Some("window_gone")
@@ -79,7 +67,7 @@ fn is_dead_pid_or_gone_error(error: &ScreenRunError) -> bool {
         || error.next_step.contains("outside the capability manifest")
 }
 
-fn expectation(args: &Map<String, Value>) -> Result<Value, Box<ScreenRunError>> {
+fn expectation(args: &Map<String, Value>) -> Result<Expected, Box<ScreenRunError>> {
     validate_wait_keys(args)?;
     let window = args
         .get("window")
@@ -112,29 +100,134 @@ fn expectation(args: &Map<String, Value>) -> Result<Value, Box<ScreenRunError>> 
         return Err(Box::new(err));
     }
     if let Some(window) = window {
-        return Ok(json!({"window":{"exists":window == "exists"}}));
+        return Ok(Expected::Window {
+            exists: window == "exists",
+        });
     }
-    let mut selector = Map::new();
-    if let Some(v) = role {
-        selector.insert("role".into(), json!(v));
-    }
-    if let Some(v) = name {
-        selector.insert("label_contains".into(), json!(v));
-    }
-    let mut element = Map::new();
-    element.insert("selector".into(), json!(selector));
-    element.insert("exists".into(), json!(true));
-    if let Some(v) = value {
-        element.insert("value_equals".into(), json!(v));
-    }
-    if let Some(v) = enabled {
-        element.insert("enabled".into(), json!(v));
-    }
-    if let Some(v) = selected {
-        element.insert("selected".into(), json!(v));
-    }
-    Ok(json!({"element":element}))
+    Ok(Expected::Element(ExpectedElement {
+        role: role.map(str::to_owned),
+        label_contains: name.map(str::to_owned),
+        value: value.map(str::to_owned),
+        enabled,
+        selected,
+    }))
 }
+
+/// The error code of a read that might look at pixels while screen capture is off.
+pub const SCREEN_CAPTURE_DISABLED: &str = "screen_capture_disabled";
+
+/// Errors that end a wait: a person took over or turned screen capture off, the driver is gone or stuck, or the time is
+/// up. Any other failed read only proves nothing.
+fn ends_the_wait(error: &ScreenRunError) -> bool {
+    matches!(
+        error.code,
+        "stopped_by_person"
+            | "screen_locked"
+            | "screen_paused"
+            | "user_in_control"
+            | "unavailable"
+            | "deadline"
+            | SCREEN_CAPTURE_DISABLED
+            | crate::cua::window_liveness::NOT_RESPONDING
+    )
+}
+
+/// One read of the window, judged. None when it took longer than "ms".
+async fn check(
+    driver: &dyn WaitDriver,
+    pid: u64,
+    window_id: u64,
+    expected: &Expected,
+    ms: i64,
+) -> Option<Result<Check, Box<ScreenRunError>>> {
+    let (tool, args) = match expected {
+        Expected::Window { .. } => ("list_windows", json!({ "pid": pid })),
+        Expected::Element(_) => (
+            "get_window_state",
+            json!({
+                "pid": pid,
+                "window_id": window_id,
+                "include_accessibility_tree": true,
+                "include_screenshot": false,
+                "tree_format": "elements",
+                "max_elements": READ_BOUNDS[0],
+            }),
+        ),
+    };
+    let reply = match timed(driver, tool, args.clone(), ms).await? {
+        Ok(reply) => match driver_error(&reply, Some(tool), Some(&args)) {
+            Some(error) => Err(Box::new(error)),
+            None => Ok(reply),
+        },
+        Err(error) => Err(error),
+    };
+    Some(match reply {
+        Ok(reply) => Ok(match expected {
+            Expected::Window { exists } => {
+                window_listed(driver_value(&reply), pid, window_id, *exists)
+            }
+            Expected::Element(element) => element_in(driver_value(&reply), element),
+        }),
+        Err(error) if ends_the_wait(&error) => Err(error),
+        // The driver knows nothing of the process any more. wait_for_outcome then proves the window closed.
+        Err(error)
+            if *expected == (Expected::Window { exists: false })
+                && is_dead_pid_or_gone_error(&error) =>
+        {
+            Ok(Check::Satisfied)
+        }
+        Err(_) => Ok(Check::Unknown),
+    })
+}
+
+/// How long to wait between two reads.
+const POLL_MS: i64 = 100;
+/// The least time between a read that met the condition and the one that confirms it.
+const CONFIRM_MS: i64 = 20;
+/// What a wait leaves of the cell's time.
+const RESERVE_MS: i64 = 1750;
+
+/// Reads until the condition holds in two reads in a row, or "timeout" is over. With no timeout one read decides. The
+/// confirming read is made even when the time is up meanwhile, because app.verify gives the window only 60 ms.
+async fn until_met(
+    driver: &dyn WaitDriver,
+    pid: u64,
+    window_id: u64,
+    expected: &Expected,
+    timeout: i64,
+    deadline: i64,
+) -> Result<Check, Box<ScreenRunError>> {
+    let end = driver.now_ms() + timeout;
+    let mut met_before = false;
+    loop {
+        let left = (deadline - driver.now_ms() - RESERVE_MS).max(250);
+        let Some(read) = check(driver, pid, window_id, expected, left).await else {
+            return Ok(Check::Unknown);
+        };
+        let found = read?;
+        let met = found == Check::Satisfied;
+        if timeout == 0 || (met && met_before) {
+            return Ok(found);
+        }
+        let now = driver.now_ms();
+        if met {
+            if now >= deadline - RESERVE_MS {
+                // Seen once only.
+                return Ok(Check::Unknown);
+            }
+            driver
+                .sleep_ms((end - now).clamp(CONFIRM_MS, POLL_MS))
+                .await;
+        } else {
+            if now >= end {
+                return Ok(found);
+            }
+            driver.sleep_ms(POLL_MS.min(end - now)).await;
+        }
+        met_before = met;
+    }
+}
+
 async fn timed(
     driver: &dyn WaitDriver,
     tool: &str,
@@ -264,7 +357,7 @@ async fn poll(
     pid: u64,
     window_id: u64,
     deadline: i64,
-    expected: Option<Value>,
+    expected: Option<Expected>,
 ) -> Result<WaitOutcome, Box<ScreenRunError>> {
     let start = driver.now_ms();
     let requested = args
@@ -272,7 +365,10 @@ async fn poll(
         .and_then(Value::as_f64)
         .unwrap_or(10000.0)
         .max(0.0) as i64;
-    let cap = requested.min(10000).min(deadline - start - 1750).max(0);
+    let cap = requested
+        .min(10000)
+        .min(deadline - start - RESERVE_MS)
+        .max(0);
     let end = start + cap;
     let mut result = if expected.is_some() {
         json!({"met":false,"reason":"incomplete_read"})
@@ -285,42 +381,41 @@ async fn poll(
         if sample > 0 && now >= end {
             break;
         }
-        let (tool, params) = if let Some(ref exp) = expected {
-            (
-                "verify_state",
-                verify_state_payload(pid, window_id, exp.clone(), 0),
-            )
-        } else {
-            ("list_windows", json!({"pid":pid}))
+        let ms = if cap == 0 { 250 } else { (end - now).max(1) };
+        let read = match &expected {
+            Some(expected) => check(driver, pid, window_id, expected, ms)
+                .await
+                .map(|found| {
+                    found.map(|found| match found {
+                        Check::Unsatisfied => json!({"met":true}),
+                        Check::Satisfied => json!({"met":false,"reason":"still_present"}),
+                        Check::Unknown => json!({"met":false,"reason":"incomplete_read"}),
+                    })
+                }),
+            None => timed(driver, "list_windows", json!({"pid":pid}), ms)
+                .await
+                .map(|list| {
+                    list.map(|list| {
+                        let hidden = hidden_window_status(driver_value(&list), pid, window_id);
+                        let status = if hidden.met {
+                            "satisfied"
+                        } else {
+                            "unsatisfied"
+                        };
+                        let mut found = json!({"met":hidden.met,"status":status});
+                        if let Some(space) = hidden.on_current_space {
+                            found["on_current_space"] = json!(space);
+                        }
+                        found
+                    })
+                }),
         };
-        let reply = match timed(
-            driver,
-            tool,
-            params,
-            if cap == 0 { 250 } else { (end - now).max(1) },
-        )
-        .await
-        {
+        result = match read {
             None => break,
             Some(Err(e)) if e.code == "deadline" && (sample > 0 || requested < 250) => break,
             Some(Err(e)) => return Err(e),
-            Some(Ok(v)) => v,
+            Some(Ok(found)) => found,
         };
-        let val = driver_value(&reply);
-        if expected.is_some() {
-            result = match val.and_then(|v| v.get("status")).and_then(Value::as_str) {
-                Some("unsatisfied") => json!({"met":true}),
-                Some("satisfied") => json!({"met":false,"reason":"still_present"}),
-                _ => json!({"met":false,"reason":"incomplete_read"}),
-            };
-        } else {
-            let hidden = hidden_window_status(val, pid, window_id);
-            result =
-                json!({"met":hidden.met,"status":if hidden.met {"satisfied"} else {"unsatisfied"}});
-            if let Some(space) = hidden.on_current_space {
-                result["on_current_space"] = json!(space);
-            }
-        }
         if result["met"] == true || cap == 0 {
             break;
         }
@@ -328,7 +423,7 @@ async fn poll(
         if after >= end {
             break;
         }
-        driver.sleep_ms(100.min(end - after)).await;
+        driver.sleep_ms(POLL_MS.min(end - after)).await;
         sample += 1;
     }
     let met = result["met"] == true;
@@ -366,247 +461,16 @@ pub async fn run_desktop_wait(
         .get("timeoutMs")
         .and_then(Value::as_f64)
         .unwrap_or(10000.0);
-    let timeout: u64 = requested
+    let timeout = requested
         .min(10000.0)
         .min((deadline - driver.now_ms() - 3500) as f64)
         .max(0.0)
-        .round() as u64;
-    let is_window_gone = args.get("window").and_then(Value::as_str) == Some("gone");
-    let reply = match driver
-        .request(
-            "verify_state",
-            verify_state_payload(pid, window_id, expected, timeout),
-        )
-        .await
-    {
-        Ok(reply) => reply,
-        Err(err) if is_window_gone && is_dead_pid_or_gone_error(&err) => {
-            return wait_for_outcome(driver, "satisfied", true, pid, window_id, deadline).await;
-        }
-        Err(err) => return Err(err),
-    };
-    let status = driver_value(&reply)
-        .and_then(|v| v.get("status"))
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("unknown");
-    wait_for_outcome(driver, status, is_window_gone, pid, window_id, deadline).await
+        .round() as i64;
+    let gone = expected == (Expected::Window { exists: false });
+    let found = until_met(driver, pid, window_id, &expected, timeout, deadline).await?;
+    wait_for_outcome(driver, found.as_str(), gone, pid, window_id, deadline).await
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicI64, Ordering};
-    struct Fake {
-        now: AtomicI64,
-        reply: Value,
-        error: Option<&'static str>,
-        never: bool,
-    }
-    #[async_trait]
-    impl WaitDriver for Fake {
-        async fn request(&self, _: &str, _: Value) -> Result<Value, Box<ScreenRunError>> {
-            if self.never {
-                std::future::pending::<()>().await;
-            }
-            if let Some(code) = self.error {
-                return Err(Box::new(fail(code, "")));
-            }
-            Ok(self.reply.clone())
-        }
-        fn now_ms(&self) -> i64 {
-            self.now.load(Ordering::Relaxed)
-        }
-        async fn sleep_ms(&self, ms: i64) {
-            self.now.fetch_add(ms, Ordering::Relaxed);
-        }
-    }
-    fn fake(value: Value) -> Fake {
-        Fake {
-            now: AtomicI64::new(0),
-            reply: json!({"result":{"structuredContent":value}}),
-            error: None,
-            never: false,
-        }
-    }
-    // DesktopWindowClosure.test.ts:9
-    #[tokio::test]
-    async fn terminal_window_closure_failure() {
-        for code in ["stopped_by_person", "screen_locked"] {
-            let d = Fake {
-                error: Some(code),
-                ..fake(json!({}))
-            };
-            assert_eq!(
-                wait_for_outcome(&d, "satisfied", true, 42, 7, 3000)
-                    .await
-                    .unwrap_err()
-                    .code,
-                code
-            );
-        }
-    }
-    // DesktopWindowClosure.test.ts:79: exhausted cell reserve leaves closure unproven.
-    #[tokio::test]
-    async fn closure_without_time_is_unproven() {
-        let d = Fake {
-            never: true,
-            ..fake(json!({}))
-        };
-        let out = wait_for_outcome(&d, "satisfied", true, 42, 7, 3000)
-            .await
-            .unwrap();
-        assert_eq!(
-            out.value,
-            json!({"met":false,"status":"satisfied","closure":"unproven"})
-        );
-        assert_eq!(out.category, "unverifiable");
-        assert_eq!(
-            out.evidence,
-            vec!["verify_state:satisfied", "window_closure:unproven"]
-        );
-    }
-    #[tokio::test]
-    async fn gone_requires_complete_unsatisfied_read() {
-        let args = json!({"gone":true,"name":"Save","timeoutMs":0})
-            .as_object()
-            .unwrap()
-            .clone();
-        for (status, met) in [
-            ("unsatisfied", true),
-            ("satisfied", false),
-            ("unknown", false),
-        ] {
-            let out = wait_for_gone(&fake(json!({"status":status})), &args, 42, 7, 3000)
-                .await
-                .unwrap();
-            assert_eq!(out.value["met"], met);
-        }
-    }
-
-    #[tokio::test]
-    async fn wait_for_serializes_integer_timeout_ms_and_deserializes_into_driver_contract() {
-        struct Capture {
-            seen: std::sync::Mutex<Vec<(String, Value)>>,
-        }
-        #[async_trait]
-        impl WaitDriver for Capture {
-            async fn request(&self, tool: &str, args: Value) -> Result<Value, Box<ScreenRunError>> {
-                self.seen.lock().unwrap().push((tool.to_owned(), args));
-                Ok(json!({"result": {"structuredContent": {"status": "satisfied"}}}))
-            }
-            fn now_ms(&self) -> i64 {
-                0
-            }
-            async fn sleep_ms(&self, _ms: i64) {}
-        }
-
-        // Standard timeout (integer u64, NEVER float 10000.0)
-        let cap = Capture {
-            seen: std::sync::Mutex::new(Vec::new()),
-        };
-        let args = json!({"role": "AXStaticText", "value": "12", "timeoutMs": 5000})
-            .as_object()
-            .unwrap()
-            .clone();
-        let out = run_desktop_wait(&cap, &args, 42, 7, 20_000)
-            .await
-            .expect("wait ok");
-        assert_eq!(out.value["met"], true);
-        {
-            let calls = cap.seen.lock().unwrap();
-            assert_eq!(calls[0].0, "verify_state");
-            let raw_timeout = &calls[0].1["timeout_ms"];
-            assert!(
-                raw_timeout.is_u64(),
-                "timeout_ms must serialize as integer u64, got: {raw_timeout:?}"
-            );
-            let parsed: cua_driver_contract::VerifyStateInput =
-                serde_json::from_value(calls[0].1.clone())
-                    .expect("payload must deserialize into cua_driver_contract::VerifyStateInput");
-            assert_eq!(parsed.timeout_ms, Some(5000));
-            assert_eq!(parsed.stable_samples, None);
-        }
-
-        // timeout_ms == 0 must also include stable_samples: 1 and deserialize cleanly
-        let cap_zero = Capture {
-            seen: std::sync::Mutex::new(Vec::new()),
-        };
-        let args_zero = json!({"role": "AXStaticText", "timeoutMs": 0})
-            .as_object()
-            .unwrap()
-            .clone();
-        run_desktop_wait(&cap_zero, &args_zero, 42, 7, 20_000)
-            .await
-            .expect("zero timeout wait ok");
-        let calls_zero = cap_zero.seen.lock().unwrap();
-        let parsed_zero: cua_driver_contract::VerifyStateInput =
-            serde_json::from_value(calls_zero[0].1.clone())
-                .expect("zero timeout payload must deserialize into VerifyStateInput");
-        assert_eq!(parsed_zero.timeout_ms, Some(0));
-        assert_eq!(parsed_zero.stable_samples, Some(1));
-    }
-
-    #[tokio::test]
-    async fn window_gone_handles_dead_pid_manifest_refusal_via_unfiltered_listing() {
-        struct DeadPidDriver;
-        #[async_trait]
-        impl WaitDriver for DeadPidDriver {
-            async fn request(&self, tool: &str, args: Value) -> Result<Value, Box<ScreenRunError>> {
-                if tool == "verify_state" {
-                    let mut err = fail("unsupported", "pid 42 is outside the capability manifest");
-                    err.evidence
-                        .push("driver:code=bounded_resource_outside_manifest".into());
-                    return Err(Box::new(err));
-                }
-                if tool == "list_windows" && args.get("pid").is_some() {
-                    return Ok(json!({
-                        "result": {
-                            "isError": true,
-                            "structuredContent": {
-                                "status": "refused",
-                                "refusal": {"code": "bounded_resource_outside_manifest"}
-                            }
-                        }
-                    }));
-                }
-                // Unfiltered list_windows returns windows of other apps, proving pid 42's window 7 is closed.
-                Ok(json!({
-                    "result": {
-                        "structuredContent": {
-                            "enumeration_complete": true,
-                            "authoritative_window_ids": [99],
-                            "windows": [{"window_id": 99, "pid": 100}]
-                        }
-                    }
-                }))
-            }
-            fn now_ms(&self) -> i64 {
-                0
-            }
-            async fn sleep_ms(&self, _ms: i64) {}
-        }
-
-        let args = json!({"window": "gone"}).as_object().unwrap().clone();
-        let out = run_desktop_wait(&DeadPidDriver, &args, 42, 7, 20_000)
-            .await
-            .expect("dead pid window:gone must confirm closure");
-        assert_eq!(out.value["met"], true);
-        assert_eq!(out.value["closure"], "closed");
-        assert_eq!(out.category, "confirmed");
-    }
-
-    #[tokio::test]
-    async fn wait_for_rejects_unsupported_condition_keys() {
-        let args = json!({"role": "AXStaticText", "text": "Ready"})
-            .as_object()
-            .unwrap()
-            .clone();
-        let err = run_desktop_wait(&fake(json!({"status": "satisfied"})), &args, 42, 7, 20_000)
-            .await
-            .unwrap_err();
-        assert_eq!(err.code, "invalid_argument");
-        assert_eq!(err.detail.as_deref(), Some("wait_unsupported_key"));
-        assert!(err.public_message.is_some());
-    }
-}
+#[path = "wait_tests.rs"]
+mod tests;

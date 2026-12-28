@@ -5,11 +5,10 @@
 use serde_json::Value;
 
 /// Tools that only read. One the driver already had when a pause or Stop cut it off changed
-/// nothing on the screen; any other tool, a script or batch included, may have acted.
+/// nothing on the screen; any other tool, a batch included, may have acted.
 const READ_ONLY_TOOLS: &[&str] = &[
     "check_permissions",
     "health_report",
-    "get_guide",
     "list_apps",
     "list_windows",
     "list_menu_bar_extras",
@@ -18,25 +17,11 @@ const READ_ONLY_TOOLS: &[&str] = &[
     "wait_for_window_settle",
     "get_screen_size",
     "get_cursor_position",
-    "verify_state",
     "zoom",
     "get_session",
     "list_sessions",
     "get_agent_cursor_state",
     "get_config",
-];
-
-/// Reads allowed while the lease stream reconnects. None shows window content or pixels.
-pub const TRANSPORT_SAFE_TOOLS: &[&str] = &[
-    "check_permissions",
-    "health_report",
-    "get_guide",
-    "get_config",
-    "get_screen_size",
-    "get_cursor_position",
-    "get_agent_cursor_state",
-    "get_session",
-    "list_sessions",
 ];
 
 /// menu_bar_extras shares one tool between reads and presses: system finds SystemUIServer and

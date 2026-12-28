@@ -68,7 +68,6 @@ impl McpSessionFlags {
                 | "list_apps"
                 | "list_windows"
                 | "get_window_state"
-                | "verify_state"
                 | "zoom"
                 | "wait_for_window_settle"
                 | "read_structured_text"
@@ -80,6 +79,35 @@ impl McpSessionFlags {
         }
         tool == "menu_bar_extras" && super::is_menu_bar_extras_read_only(args)
     }
+}
+
+#[cfg(all(test, unix))]
+fn test_versions() -> std::sync::MutexGuard<'static, std::collections::HashMap<PathBuf, String>> {
+    static VERSIONS: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, String>>,
+    > = std::sync::LazyLock::new(Default::default);
+    VERSIONS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Runs the driver of "state_dir" as if "version" were the pinned release, for tests of a later one.
+#[cfg(all(test, unix))]
+pub(crate) fn expect_driver_version_for_test(state_dir: &Path, version: &str) {
+    test_versions().insert(state_dir.to_owned(), version.to_owned());
+}
+
+/// Arguments of a driver on this process's stdio. --embedded also keeps the whole tool list: without it (or with
+/// --socket alone, trycua/cua#10593) mcp serves three packed tools the host does not speak.
+pub(super) const STDIO_ARGS: [&str; 3] = ["mcp", "--direct", "--embedded"];
+
+/// Arguments of a driver daemon at "endpoint". serve speaks the daemon protocol and has no packed surface.
+pub(super) fn daemon_args(endpoint: &str) -> [&str; 5] {
+    [
+        "serve",
+        "--embedded",
+        "--socket",
+        endpoint,
+        "--parent-liveness-stdio",
+    ]
 }
 
 /// Where the driver is and where its private state goes.
@@ -189,6 +217,25 @@ impl DriverLaunch {
     pub fn from_helper_env(state_dir: impl Into<PathBuf>) -> Option<Self> {
         let app = std::env::var_os(HELPER_ENV).filter(|v| !v.is_empty())?;
         Some(Self::through(HelperApp::at(Path::new(&app))?, state_dir))
+    }
+
+    /// The one driver version this launch may run: the pinned release.
+    pub(crate) fn expected_version(&self) -> String {
+        #[cfg(all(test, unix))]
+        if let Some(version) = test_versions().get(&self.state_dir) {
+            return version.clone();
+        }
+        pin::DRIVER_VERSION.to_owned()
+    }
+
+    /// The capability manifest for "applications" that the driver of this launch is started with.
+    pub fn capability_manifest(
+        &self,
+        applications: &[manifest::AdmittedApp],
+        read_only: bool,
+    ) -> String {
+        let tools = manifest::ToolSet::of_version(&self.expected_version());
+        manifest::capability_manifest(applications, Some(&tools.startup_tools(read_only)))
     }
 
     pub fn manifest_path(&self) -> PathBuf {
