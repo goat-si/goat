@@ -278,7 +278,6 @@ struct ThreadPendingApprovalCard: View {
     var body: some View {
         let presentation = ThreadApprovalPresentation.resolve(approval)
         let options = approval.offeredOptions(fallback: presentation.fallbackOptions)
-        let generatedOptions = approval.options.isEmpty || (approval.singleCallOnly && !approval.options.contains { [.accept, .decline, .cancel].contains($0.decision) })
         let warning = options.compactMap(\.warning).first
         let disabled = isResponding || isClosed
         VStack(alignment: .leading, spacing: 12) {
@@ -327,7 +326,7 @@ struct ThreadPendingApprovalCard: View {
                 VStack(alignment: .leading, spacing: 10) {
                     ThreadWrappingButtons {
                         ForEach(options, id: \.decision) { option in
-                            decision(option, disabled: disabled, generated: generatedOptions)
+                            decision(option, disabled: disabled)
                         }
                     }
                     if isResponding, !isUnconfirmed {
@@ -382,7 +381,7 @@ struct ThreadPendingApprovalCard: View {
         }
     }
 
-    private func decision(_ option: ThreadApprovalOption, disabled: Bool, generated: Bool) -> some View {
+    private func decision(_ option: ThreadApprovalOption, disabled: Bool) -> some View {
         let primary = option.decision == .accept
         let colors = primary
             ? ThreadMessageCardView.primaryActionColors(palette: palette, isDisabled: disabled)

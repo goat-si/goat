@@ -503,19 +503,18 @@ extension LiveGoatCoreClientFeedProjection {
         case "todo_list":
             // Codex sends each update of a turn's plan as a new line with the same id, so the last one wins.
             let isUpdate = !seenEntryIDs.insert(id).inserted
-            let steps = (item["steps"] as? [[String: Any]]) ?? []
-            let completedCount = steps.filter { (($0["status"] as? String)?.lowercased()) == "completed" }.count
-            let anyRunning = steps.contains { (($0["status"] as? String)?.lowercased()) == "running" }
-            let formattedSteps: [String] = steps.compactMap { step in
-                guard let text = (step["text"] as? String)?.feedTrimmedNonEmpty else { return nil }
-                let status = ((step["status"] as? String) ?? "pending").lowercased()
-                let marker = status == "completed" ? "[x]" : (status == "running" ? "[~]" : "[ ]")
-                return "\(marker) \(text)"
+            let parsedList = ThreadFeedTaskList(item: item) ?? ThreadProjectedTodoListCache.shared.taskList(forItemID: id)
+            let normalizedSteps = parsedList?.steps ?? []
+            let completedCount = normalizedSteps.filter { $0.status == .completed }.count
+            let anyRunning = normalizedSteps.contains { $0.status == .running }
+            let formattedSteps: [String] = normalizedSteps.map { step in
+                let marker = step.status == .completed ? "[x]" : (step.status == .running ? "[~]" : "[ ]")
+                return "\(marker) \(step.text)"
             }
-            let explanation = (item["explanation"] as? String)?.feedTrimmedNonEmpty
+            let explanation = parsedList?.explanation ?? (item["explanation"] as? String)?.feedTrimmedNonEmpty
             let detail = formattedSteps.isEmpty ? explanation : formattedSteps.joined(separator: "\n")
-            let ownLabel = steps.isEmpty
-                ? GoatL10n.sourceTextInContext("steps", "Plan") : GoatL10n.sourceText("Plan (\(completedCount)/\(steps.count))")
+            let ownLabel = normalizedSteps.isEmpty
+                ? GoatL10n.sourceTextInContext("steps", "Plan") : GoatL10n.sourceText("Plan (\(completedCount)/\(normalizedSteps.count))")
             let label = hostTitle.isEmpty ? ownLabel : hostTitle
             func list(createdAt: Date) -> ThreadFeedSourceEntry {
                 .activity(ThreadFeedActivity(
@@ -523,7 +522,7 @@ extension LiveGoatCoreClientFeedProjection {
                     kind: .proposedPlan, lifecycle: anyRunning ? .inProgress : .completed, action: .update,
                     label: label,
                     detail: detail,
-                    taskList: ThreadFeedTaskList(item: item)
+                    taskList: parsedList
                 ))
             }
             guard isUpdate else {

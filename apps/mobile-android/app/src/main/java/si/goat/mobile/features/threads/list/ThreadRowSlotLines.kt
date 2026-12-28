@@ -23,9 +23,11 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.designsystem.l10n.appCopy
 import si.goat.mobile.designsystem.theme.GoatColorTokens
 import si.goat.mobile.designsystem.theme.GoatTokens
 import si.goat.mobile.features.threads.ThreadChildKindBadge
+import si.goat.mobile.features.threads.detail.ThreadAutoReviewBadge
 import si.goat.mobile.navigation.GoatRoute
 
 /** The lines of a card row in the computer's arrangement (iOS ThreadRowView+Slots.swift). A line with nothing to show takes no space. */
@@ -76,9 +78,10 @@ internal fun SlottedThreadRowLines(
             }
         }
     }
-    // Why a thread failed and what a search found have no slot, so no arrangement can take them away.
-    if (entry.lastError != null || entry.searchExcerpt != null || entry.historyArchive != null || entry.childKind != null) {
+    // Why a thread failed, auto-review state and what a search found have no slot, so no arrangement can take them away.
+    if (entry.autoReviewActive || entry.lastError != null || entry.searchExcerpt != null || entry.historyArchive != null || entry.childKind != null) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            if (entry.autoReviewActive) ThreadAutoReviewBadge(active = true, colors = colors)
             entry.childKind?.let { ThreadChildKindBadge(kind = it, colors = colors) }
             ThreadRowDetail(entry, colors)
         }
@@ -168,6 +171,7 @@ internal fun Modifier.describeHiddenSlots(
 ): Modifier {
     if (slots == null) return this
     val facts = listOfNotNull(
+        if (entry.autoReviewActive) appCopy().phrase("Auto review") else null,
         entry.folderAndOriginLabel.takeIf { !slots.draws(ThreadRowSlots.Item.PROJECT_NAME) },
         entry.machineLabel.takeIf { !slots.draws(ThreadRowSlots.Item.ENVIRONMENT) },
         entry.timeLabel.takeIf { !slots.draws(ThreadRowSlots.Item.TIME) && entry.statusWord == null && !entry.isWoke },

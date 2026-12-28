@@ -179,8 +179,9 @@ internal fun ThreadPendingApprovalCard(
             } else {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     presentation.options.forEach { option ->
+                        val canonicalLabel = if (option.label == "Allow always") "Always allow" else option.label
                         PendingActionButton(
-                            label = tr.phrase(option.label),
+                            label = tr.phrase(canonicalLabel),
                             primary = option.decision == ProviderApprovalDecision.ACCEPT,
                             enabled = !disabled,
                             onClick = { onRespond(option.decision) },

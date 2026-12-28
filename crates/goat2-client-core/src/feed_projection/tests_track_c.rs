@@ -1,12 +1,10 @@
 use crate::feed_projection::approval_options::{
     normalize_approval_decision, project_thread_approval_options, supports_accept_always,
 };
-use crate::feed_projection::todo_list::{
-    ProjectedTodoListSnapshot, project_latest_todo_list,
-};
+use crate::feed_projection::todo_list::{ProjectedTodoListSnapshot, project_latest_todo_list};
 use crate::feed_projection::{
-    ProjectedApprovalOption, ProjectedAutoReviewDecision, ProjectedLogEvent, ProjectedPlanStepStatus,
-    ProjectedTurnItem, classify_log_line,
+    ProjectedApprovalOption, ProjectedAutoReviewDecision, ProjectedLogEvent,
+    ProjectedPlanStepStatus, ProjectedTurnItem, classify_log_line,
 };
 use crate::ingest::parser_cards::parse_card_metadata_json;
 use serde_json::json;
@@ -31,21 +29,36 @@ fn approval_options_preserve_accept_always_only_when_offered_and_not_single_call
         },
     ];
 
-    assert_eq!(normalize_approval_decision("acceptAlways"), Some("acceptAlways"));
-    assert_eq!(normalize_approval_decision("accept_always"), Some("acceptAlways"));
-    assert_eq!(normalize_approval_decision("accept_for_session"), Some("acceptForSession"));
+    assert_eq!(
+        normalize_approval_decision("acceptAlways"),
+        Some("acceptAlways")
+    );
+    assert_eq!(
+        normalize_approval_decision("accept_always"),
+        Some("acceptAlways")
+    );
+    assert_eq!(
+        normalize_approval_decision("accept_for_session"),
+        Some("acceptForSession")
+    );
     assert_eq!(normalize_approval_decision("bogus"), None);
 
     let normal = project_thread_approval_options(&offered, false);
     assert_eq!(
-        normal.iter().map(|o| o.decision.as_str()).collect::<Vec<_>>(),
+        normal
+            .iter()
+            .map(|o| o.decision.as_str())
+            .collect::<Vec<_>>(),
         vec!["accept", "acceptAlways", "decline"]
     );
     assert!(supports_accept_always(&normal, false));
 
     let single_call = project_thread_approval_options(&offered, true);
     assert_eq!(
-        single_call.iter().map(|o| o.decision.as_str()).collect::<Vec<_>>(),
+        single_call
+            .iter()
+            .map(|o| o.decision.as_str())
+            .collect::<Vec<_>>(),
         vec!["accept", "decline"]
     );
     assert!(!supports_accept_always(&offered, true));
@@ -146,10 +159,33 @@ fn card_metadata_auto_review_active_is_silent_by_default() {
 
     let auto_mode_card = json!({
         "id": "thr-2",
-        "runtimeMode": "auto"
+        "runtimeMode": "auto",
+        "engine": { "providerInstanceId": "codex" }
     });
     assert!(
         parse_card_metadata_json(&auto_mode_card.to_string())
+            .expect("valid card")
+            .auto_review_active
+    );
+
+    let muse_auto_card = json!({
+        "id": "thr-2b",
+        "runtimeMode": "auto",
+        "engine": { "providerInstanceId": "muse" }
+    });
+    assert!(
+        !parse_card_metadata_json(&muse_auto_card.to_string())
+            .expect("valid card")
+            .auto_review_active
+    );
+
+    let pi_auto_card = json!({
+        "id": "thr-2c",
+        "runtimeMode": "auto",
+        "engine": { "providerInstanceId": "pi" }
+    });
+    assert!(
+        !parse_card_metadata_json(&pi_auto_card.to_string())
             .expect("valid card")
             .auto_review_active
     );
@@ -214,7 +250,13 @@ fn todo_list_item_preserves_steps_and_snapshot_projection_persists_across_reload
 
     match &line1.event {
         ProjectedLogEvent::ItemCompleted {
-            item: ProjectedTurnItem::TodoList { steps, step_count, completed_count, .. },
+            item:
+                ProjectedTurnItem::TodoList {
+                    steps,
+                    step_count,
+                    completed_count,
+                    ..
+                },
             ..
         } => {
             assert_eq!(*step_count, 3);
@@ -248,9 +290,13 @@ fn todo_list_item_preserves_steps_and_snapshot_projection_persists_across_reload
     .expect("line2");
 
     // Even if older seq appears after newer seq in an out-of-order merge, newer seq wins.
-    let snap: ProjectedTodoListSnapshot =
-        project_latest_todo_list(&[line1.clone(), line2_older_seq_reload], Some("run-1"), false, false)
-            .expect("unfinished todo persists on reload");
+    let snap: ProjectedTodoListSnapshot = project_latest_todo_list(
+        &[line1.clone(), line2_older_seq_reload],
+        Some("run-1"),
+        false,
+        false,
+    )
+    .expect("unfinished todo persists on reload");
     assert_eq!(snap.item_id, "todo-1");
     assert_eq!(snap.completed_count, 1);
     assert_eq!(snap.total_count, 3);

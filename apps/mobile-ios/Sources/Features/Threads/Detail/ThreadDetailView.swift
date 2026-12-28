@@ -641,6 +641,13 @@ public struct ThreadDetailView: View {
                     autoReviewActive: snapshot.autoReviewActive)
             }
             .sharedBackgroundVisibility(.hidden)
+        } else if snapshot.autoReviewActive {
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 6) {
+                    Text(navigationTitle).font(.headline.bold()).lineLimit(1)
+                    ThreadAutoReviewBadgeView(active: true)
+                }
+            }
         }
         #endif
         ThreadHeaderToolbar(

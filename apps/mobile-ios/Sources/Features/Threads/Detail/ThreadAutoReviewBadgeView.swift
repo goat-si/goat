@@ -52,8 +52,66 @@ public enum ThreadAutoReviewCardDetector {
         }
         if let mode = (engine?["runtimeMode"] ?? card["runtimeMode"] ?? card["runtime_mode"]) as? String {
             return mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "auto"
+                && providerSupportsAutoModeReviewer(card: card, engine: engine)
         }
         return false
+    }
+
+    private static func providerSupportsAutoModeReviewer(card: [String: Any], engine: [String: Any]?) -> Bool {
+        let raw = (engine?["providerInstanceId"] as? String)
+            ?? (engine?["driver"] as? String)
+            ?? (engine?["provider"] as? String)
+            ?? (card["providerInstanceId"] as? String)
+            ?? (card["providerDriver"] as? String)
+            ?? (card["provider"] as? String)
+            ?? (card["driver"] as? String)
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return true
+        }
+        let lower = trimmed.lowercased()
+        return lower.contains("codex") || lower.contains("antigravity")
+    }
+}
+
+/// Thread-safe bridge holding the latest Rust `metadata.todoList` projection emitted by `wireProjectThreadPageJson`
+/// so iOS hydrates `todo_list` checklists directly from shared `goat2-client-core` output when FFI is active.
+final class ThreadProjectedTodoListCache: @unchecked Sendable {
+    static let shared = ThreadProjectedTodoListCache()
+    private let lock = NSLock()
+    private var byItemID: [String: (seq: UInt64?, list: ThreadFeedTaskList)] = [:]
+    private var order: [String] = []
+    private static let maxEntries = 256
+
+    func record(projectedTodoJSON raw: [String: Any]) {
+        guard let itemID = (raw["itemId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !itemID.isEmpty,
+              let list = ThreadFeedTaskList(item: raw) else { return }
+        let seq: UInt64? = (raw["seq"] as? UInt64)
+            ?? (raw["seq"] as? Int).flatMap { $0 >= 0 ? UInt64($0) : nil }
+            ?? (raw["seq"] as? NSNumber).flatMap { $0.int64Value >= 0 ? UInt64($0.int64Value) : nil }
+        lock.withLock {
+            if let existing = byItemID[itemID], let existingSeq = existing.seq, let incomingSeq = seq, incomingSeq < existingSeq {
+                return
+            }
+            byItemID[itemID] = (seq, list)
+            order.removeAll { $0 == itemID }
+            order.append(itemID)
+            while order.count > Self.maxEntries {
+                let evicted = order.removeFirst()
+                byItemID.removeValue(forKey: evicted)
+            }
+        }
+    }
+
+    func taskList(forItemID itemID: String) -> ThreadFeedTaskList? {
+        lock.withLock { byItemID[itemID]?.list }
+    }
+
+    func clearForTests() {
+        lock.withLock {
+            byItemID.removeAll()
+            order.removeAll()
+        }
     }
 }
 

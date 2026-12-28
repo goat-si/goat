@@ -73,7 +73,21 @@ internal fun isCardAutoReviewActive(card: JSONObject): Boolean {
     val mode = engine?.nonNullString("runtimeMode")
         ?: card.nonNullString("runtimeMode")
         ?: card.nonNullString("runtime_mode")
-    return mode?.trim()?.equals("auto", ignoreCase = true) == true
+    return mode?.trim()?.equals("auto", ignoreCase = true) == true &&
+        providerSupportsAutoModeReviewer(card, engine)
+}
+
+private fun providerSupportsAutoModeReviewer(card: JSONObject, engine: JSONObject?): Boolean {
+    val raw = engine?.nonNullString("providerInstanceId")
+        ?: engine?.nonNullString("driver")
+        ?: engine?.nonNullString("provider")
+        ?: card.nonNullString("providerInstanceId")
+        ?: card.nonNullString("providerDriver")
+        ?: card.nonNullString("provider")
+        ?: card.nonNullString("driver")
+        ?: return true
+    val lower = raw.trim().lowercase(Locale.ROOT)
+    return "codex" in lower || "antigravity" in lower
 }
 
 private val ACTIVE_TOKENS = setOf("true", "active", "enabled", "on", "auto_review", "autoreview")

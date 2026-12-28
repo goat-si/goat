@@ -70,6 +70,7 @@ struct ThreadPageProjectOptions {
     order: Option<String>,
     inherited_input_roles: Option<Map<String, Value>>,
     suppress_placeholders: Option<bool>,
+    keeps_list_across_runs: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -451,7 +452,10 @@ pub fn wire_project_thread_page_json(
                 ..
             } => {
                 if !from_inherited
-                    && matches!(item, goat2_client_core::feed_projection::ProjectedTurnItem::TodoList { .. })
+                    && matches!(
+                        item,
+                        goat2_client_core::feed_projection::ProjectedTurnItem::TodoList { .. }
+                    )
                 {
                     own_todo_lines.push(projected_line.clone());
                 }
@@ -587,7 +591,7 @@ pub fn wire_project_thread_page_json(
             .as_deref()
             .or(latest_started_run_id.as_deref()),
         has_open_run,
-        false,
+        options.keeps_list_across_runs.unwrap_or(false),
     );
 
     let output = ProjectedThreadPageOutput {

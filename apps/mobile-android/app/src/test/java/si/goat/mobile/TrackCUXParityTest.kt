@@ -22,8 +22,11 @@ import si.goat.mobile.features.threads.ProviderApprovalOption
 import si.goat.mobile.features.threads.ProviderRequestKind
 import si.goat.mobile.features.threads.approvalDetails
 import si.goat.mobile.features.threads.detail.ThreadAutoReviewDecision
+import si.goat.mobile.features.threads.detail.ThreadTaskStatus
+import si.goat.mobile.features.threads.detail.hydrateTasksFromFacts
 import si.goat.mobile.features.threads.detail.isCardAutoReviewActive
 import si.goat.mobile.features.threads.detail.parseAutoReviewDecision
+import si.goat.mobile.features.threads.detail.selectLatestTodoItem
 import si.goat.mobile.features.threads.resolveApprovalPresentation
 
 @RunWith(RobolectricTestRunner::class)
@@ -107,7 +110,9 @@ class TrackCUXParityTest {
 
         assertFalse(isCardAutoReviewActive(JSONObject().put("runtimeMode", "full-access")))
         assertFalse(isCardAutoReviewActive(JSONObject().put("autoReview", false)))
-        assertTrue(isCardAutoReviewActive(JSONObject().put("runtimeMode", "auto")))
+        assertFalse(isCardAutoReviewActive(JSONObject().put("runtimeMode", "auto").put("engine", JSONObject().put("providerInstanceId", "muse"))))
+        assertFalse(isCardAutoReviewActive(JSONObject().put("runtimeMode", "auto").put("engine", JSONObject().put("providerInstanceId", "pi"))))
+        assertTrue(isCardAutoReviewActive(JSONObject().put("runtimeMode", "auto").put("engine", JSONObject().put("providerInstanceId", "codex"))))
         assertTrue(isCardAutoReviewActive(JSONObject().put("autoReview", true)))
         assertTrue(isCardAutoReviewActive(JSONObject().put("approvalsReviewer", "auto_review")))
     }
@@ -166,5 +171,74 @@ class TrackCUXParityTest {
         assertEquals("Updated plan", items.single().toolCall?.summary)
         // FactsStore also keeps the newer steps (seq 10 > seq 4)
         assertEquals(2, FeedRowFactsStore.of("todo-1")?.planSteps?.size)
+
+        // Two distinct todo_list items in newest-first snapshot order: controller must pick the newest (firstOrNull)
+        val secondTodoLine = JSONObject()
+            .put("seq", 14L)
+            .put("type", "item.completed")
+            .put("runId", "run-1")
+            .put(
+                "item",
+                JSONObject()
+                    .put("id", "todo-2")
+                    .put("type", "todo_list")
+                    .put(
+                        "steps",
+                        JSONArray().put(JSONObject().put("id", "s3").put("text", "Newest checklist step").put("status", "running")),
+                    ),
+            )
+        val newestItem = LiveGoatCoreClientFeedParser.parseLogLine(secondTodoLine, 0)!!
+        val newestFirstSnapshot = listOf(newestItem, newerItem)
+        val picked = selectLatestTodoItem(newestFirstSnapshot)
+        assertEquals("todo-2", picked?.id)
+        val hydrated = hydrateTasksFromFacts(picked!!.id, picked.runId)
+        assertEquals(listOf("Newest checklist step"), hydrated?.steps?.map { it.text })
+        assertEquals(listOf(ThreadTaskStatus.RUNNING), hydrated?.steps?.map { it.status })
+    }
+
+    @Test
+    fun feedRowFactsClearsRetryingAndEmptyWhilePreservingAutoReview() {
+        FeedRowFactsStore.clearForTests()
+        FeedRowFactsStore.record(FeedRowFacts("err-1", isRetrying = true))
+        assertTrue(FeedRowFactsStore.of("err-1")?.isRetrying == true)
+        FeedRowFactsStore.record(FeedRowFacts("err-1", isRetrying = false))
+        assertNull("Empty replacement clears item record", FeedRowFactsStore.of("err-1"))
+
+        FeedRowFactsStore.recordAutoReview("cmd-1", ThreadAutoReviewDecision.APPROVED)
+        assertEquals(ThreadAutoReviewDecision.APPROVED, FeedRowFactsStore.of("cmd-1")?.autoReview)
+    }
+
+    @Test
+    fun parseThreadPageHydratesTodoListFromRustMetadata() {
+        FeedRowFactsStore.clearForTests()
+        val previous = LiveGoatCoreClientFeedParser.projectThreadPageOverride
+        try {
+            LiveGoatCoreClientFeedParser.projectThreadPageOverride = { _, _ ->
+                JSONObject()
+                    .put(
+                        "metadata",
+                        JSONObject().put(
+                            "todoList",
+                            JSONObject()
+                                .put("itemId", "todo-rust-1")
+                                .put("seq", 30L)
+                                .put("explanation", "Projected by Rust core")
+                                .put(
+                                    "steps",
+                                    JSONArray().put(JSONObject().put("id", "s1").put("text", "Rust step").put("status", "completed")),
+                                ),
+                        ),
+                    )
+                    .put("cursors", JSONObject().put("maxSeq", 30L).put("minSeq", 1L))
+                    .put("hasMore", false)
+                    .toString()
+            }
+            LiveGoatCoreClientFeedParser.parseThreadPage(JSONObject().put("lines", JSONArray()).toString())
+            val facts = FeedRowFactsStore.of("todo-rust-1")
+            assertEquals(listOf(FeedPlanStep("Rust step", FeedPlanStepStatus.COMPLETED)), facts?.planSteps)
+            assertEquals("Projected by Rust core", facts?.planExplanation)
+        } finally {
+            LiveGoatCoreClientFeedParser.projectThreadPageOverride = previous
+        }
     }
 }

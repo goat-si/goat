@@ -125,7 +125,9 @@ final class TrackCUXParityTests: XCTestCase, ThreadFeedEvidenceRendering {
     func testAutoReviewCardDetectorIsSilentAtDefaultFullAccess() {
         XCTAssertFalse(ThreadAutoReviewCardDetector.isActive(card: ["id": "t1", "runtimeMode": "full-access"]))
         XCTAssertFalse(ThreadAutoReviewCardDetector.isActive(card: ["id": "t2", "autoReview": false]))
-        XCTAssertTrue(ThreadAutoReviewCardDetector.isActive(card: ["id": "t3", "runtimeMode": "auto"]))
+        XCTAssertFalse(ThreadAutoReviewCardDetector.isActive(card: ["id": "t2b", "runtimeMode": "auto", "engine": ["providerInstanceId": "muse"]]))
+        XCTAssertFalse(ThreadAutoReviewCardDetector.isActive(card: ["id": "t2c", "runtimeMode": "auto", "engine": ["providerInstanceId": "pi"]]))
+        XCTAssertTrue(ThreadAutoReviewCardDetector.isActive(card: ["id": "t3", "runtimeMode": "auto", "engine": ["providerInstanceId": "codex"]]))
         XCTAssertTrue(ThreadAutoReviewCardDetector.isActive(card: ["id": "t4", "autoReview": true]))
         XCTAssertTrue(ThreadAutoReviewCardDetector.isActive(card: ["id": "t5", "approvalsReviewer": "auto_review"]))
     }
@@ -182,11 +184,29 @@ final class TrackCUXParityTests: XCTestCase, ThreadFeedEvidenceRendering {
         )
         XCTAssertEqual(entries.count, 1)
         if case .activity(let act) = entries.first {
+            XCTAssertEqual(act.label, "Plan (1/2)")
             XCTAssertEqual(act.taskList?.steps.count, 2)
             XCTAssertEqual(act.taskList?.steps.map(\.status), [.completed, .running])
         } else {
             XCTFail("Expected todo_list activity entry")
         }
+
+        // Verify shared Rust `metadata.todoList` cache hydration + seq guard
+        ThreadProjectedTodoListCache.shared.clearForTests()
+        ThreadProjectedTodoListCache.shared.record(projectedTodoJSON: [
+            "itemId": "todo-rust",
+            "seq": 20,
+            "explanation": "From Rust core",
+            "steps": [["id": "s1", "text": "Hydrated step", "status": "done"]],
+        ])
+        ThreadProjectedTodoListCache.shared.record(projectedTodoJSON: [
+            "itemId": "todo-rust",
+            "seq": 5,
+            "steps": [["id": "s1", "text": "Stale older page", "status": "pending"]],
+        ])
+        let cached = ThreadProjectedTodoListCache.shared.taskList(forItemID: "todo-rust")
+        XCTAssertEqual(cached?.steps.first?.text, "Hydrated step")
+        XCTAssertEqual(cached?.steps.first?.status, .completed)
     }
 
     func testRenderTrackCSurfacesLightAndDark() throws {

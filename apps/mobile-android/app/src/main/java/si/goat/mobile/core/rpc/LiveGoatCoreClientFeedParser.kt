@@ -51,6 +51,15 @@ internal object LiveGoatCoreClientFeedParser {
         Beta18TurnItemHelpers.recordFoldedTurns(root, pageObj)
         val rustCursors = rustProjected?.optJSONObject("cursors")
         val rustMeta = rustProjected?.optJSONObject("metadata")
+        rustMeta?.optJSONObject("todoList")?.let { todoObj ->
+            val todoId = todoObj.optNonNullString("itemId").trim()
+            val todoSteps = FeedRowFactsParser.planSteps(todoObj.optJSONArray("steps"))
+            if (todoId.isNotEmpty() && todoSteps.isNotEmpty()) {
+                val todoSeq = todoObj.optLong("seq", -1L).takeIf { it > 0L }
+                val todoExplanation = todoObj.optNonNullString("explanation").trim().ifEmpty { null }
+                FeedRowFactsStore.recordPlanSteps(todoId, todoSteps, todoExplanation, todoSeq)
+            }
+        }
         val explicitHasMore: Boolean? = when {
             pageObj != null && pageObj.has("hasMore") && !pageObj.isNull("hasMore") -> pageObj.optBoolean("hasMore", false)
             root.has("hasMore") && !root.isNull("hasMore") -> root.optBoolean("hasMore", false)

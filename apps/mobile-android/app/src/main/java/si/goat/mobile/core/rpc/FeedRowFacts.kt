@@ -45,7 +45,6 @@ internal data class FeedRowFacts(
     val toolLabel: String? = null,
     val planSteps: List<FeedPlanStep> = emptyList(),
     val planExplanation: String? = null,
-    val planSeq: Long? = null,
     val autoReview: ThreadAutoReviewDecision? = null,
     val innerCalls: FeedInnerCalls? = null,
     val preparation: FeedPreparationFailure? = null,
@@ -53,6 +52,12 @@ internal data class FeedRowFacts(
     val isRetrying: Boolean = false,
     /** Set on the input of a turn that the end of background work started. */
     val wake: ThreadWakeTrigger? = null,
+)
+
+private data class SequencedPlanFacts(
+    val seq: Long?,
+    val steps: List<FeedPlanStep>,
+    val explanation: String?,
 )
 
 /** The facts of the items in memory, newest kept, beside [TurnItemRichMetadataStore]. */
@@ -63,51 +68,52 @@ internal object FeedRowFactsStore {
     private val _revisionFlow = MutableStateFlow(0L)
     val revisionFlow: StateFlow<Long> = _revisionFlow.asStateFlow()
     private val byItemId = LinkedHashMap<String, FeedRowFacts>()
+    private val planByItemId = LinkedHashMap<String, SequencedPlanFacts>()
+    private val autoReviewByItemId = LinkedHashMap<String, ThreadAutoReviewDecision>()
     private val subagentById = LinkedHashMap<String, FeedSubagentFacts>()
 
     fun record(facts: FeedRowFacts) = synchronized(lock) {
-        val prev = byItemId[facts.itemId]
-        // Merge non-null metadata (e.g., autoReview) and prevent older paginated todo_list seq from regressing newer steps.
-        val mergedSteps = if (facts.planSteps.isNotEmpty()) {
-            val prevSeq = prev?.planSeq
-            val incomingSeq = facts.planSeq
-            if (prev != null && prev.planSteps.isNotEmpty() && prevSeq != null && incomingSeq != null && incomingSeq < prevSeq) {
-                prev.planSteps
-            } else {
-                facts.planSteps
-            }
+        // Most items say nothing extra, and they take no place; replacing with empty clears prior state (e.g., retry recovery).
+        if (facts == FeedRowFacts(facts.itemId)) {
+            if (byItemId.remove(facts.itemId) != null) _revisionFlow.value += 1L
         } else {
-            prev?.planSteps.orEmpty()
+            put(byItemId, facts.itemId, facts)
         }
-        val mergedSeq = when {
-            facts.planSteps.isEmpty() -> prev?.planSeq
-            prev?.planSeq != null && facts.planSeq != null -> maxOf(prev.planSeq, facts.planSeq)
-            else -> facts.planSeq ?: prev?.planSeq
-        }
-        val mergedExplanation = if (mergedSteps === prev?.planSteps) prev?.planExplanation else (facts.planExplanation ?: prev?.planExplanation)
-        val merged = facts.copy(
-            toolLabel = facts.toolLabel ?: prev?.toolLabel,
-            planSteps = mergedSteps,
-            planExplanation = mergedExplanation,
-            planSeq = mergedSeq,
-            autoReview = facts.autoReview ?: prev?.autoReview,
-            innerCalls = facts.innerCalls ?: prev?.innerCalls,
-            preparation = facts.preparation ?: prev?.preparation,
-            runEnd = facts.runEnd ?: prev?.runEnd,
-            isRetrying = facts.isRetrying || (prev?.isRetrying == true),
-        )
-        // Most items say nothing extra, and they take no place.
-        if (merged == FeedRowFacts(merged.itemId)) { if (byItemId.remove(merged.itemId) != null) _revisionFlow.value += 1L } else put(byItemId, merged.itemId, merged)
+    }
+
+    fun recordAutoReview(itemId: String, decision: ThreadAutoReviewDecision) = synchronized(lock) {
+        put(autoReviewByItemId, itemId, decision)
+    }
+
+    fun recordPlanSteps(itemId: String, steps: List<FeedPlanStep>, explanation: String?, seq: Long?) = synchronized(lock) {
+        if (steps.isEmpty()) return@synchronized
+        val prev = planByItemId[itemId]
+        if (prev != null && prev.seq != null && seq != null && seq < prev.seq) return@synchronized
+        put(planByItemId, itemId, SequencedPlanFacts(seq = seq ?: prev?.seq, steps = steps, explanation = explanation ?: prev?.explanation))
     }
 
     fun recordSubagent(subagentId: String, facts: FeedSubagentFacts) = synchronized(lock) { put(subagentById, subagentId, facts) }
 
-    fun of(rowId: String): FeedRowFacts? = synchronized(lock) { byItemId[rowId] ?: byItemId[itemIdOf(rowId)] }
+    fun of(rowId: String): FeedRowFacts? = synchronized(lock) {
+        val canonical = itemIdOf(rowId)
+        val base = byItemId[rowId] ?: byItemId[canonical]
+        val plan = planByItemId[rowId] ?: planByItemId[canonical]
+        val autoReview = autoReviewByItemId[rowId] ?: autoReviewByItemId[canonical]
+        if (base == null && plan == null && autoReview == null) return@synchronized null
+        val resolved = base ?: FeedRowFacts(canonical)
+        resolved.copy(
+            planSteps = if (plan != null) plan.steps else resolved.planSteps,
+            planExplanation = plan?.explanation ?: resolved.planExplanation,
+            autoReview = autoReview ?: resolved.autoReview,
+        )
+    }
 
     fun subagent(subagentId: String): FeedSubagentFacts? = synchronized(lock) { subagentById[subagentId] }
 
     fun clearForTests() = synchronized(lock) {
         byItemId.clear()
+        planByItemId.clear()
+        autoReviewByItemId.clear()
         subagentById.clear()
         _revisionFlow.value += 1L
     }

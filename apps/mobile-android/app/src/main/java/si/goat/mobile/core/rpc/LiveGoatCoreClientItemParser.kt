@@ -234,7 +234,7 @@ internal object LiveGoatCoreClientItemParser {
             else -> null
         }
         parseAutoReviewDecision(item)?.let { decision ->
-            FeedRowFactsStore.record(FeedRowFacts(id, autoReview = decision))
+            FeedRowFactsStore.recordAutoReview(id, decision)
         }
         val interrupted = item.optNonNullString("status").trim().lowercase() in setOf("interrupted", "cancelled")
         return parsed?.copy(seq = itemSeq, wasInterrupted = interrupted, hostMessageId = if (parsed.isMessage) item.hostId("messageId", "id") else null)
@@ -320,7 +320,7 @@ internal object LiveGoatCoreClientItemParser {
     ): ThreadFeedItem {
         val steps = FeedRowFactsParser.planSteps(item.optJSONArray("steps"))
         val explanation = item.optNonNullString("explanation").trim().ifEmpty { null }
-        FeedRowFactsStore.record(FeedRowFacts(id, planSteps = steps, planExplanation = explanation, planSeq = seq))
+        FeedRowFactsStore.recordPlanSteps(id, steps = steps, explanation = explanation, seq = seq)
         return ThreadFeedItem(
             id = id,
             revision = item.optNonNullString("revision").takeIf(String::isNotEmpty),

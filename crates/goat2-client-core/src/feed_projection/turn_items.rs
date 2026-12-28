@@ -628,14 +628,13 @@ pub(crate) fn project_turn_item(
                     .and_then(Value::as_str)
                     .unwrap_or("unknown"),
             );
-            let single_call_only = o.get("codeCellApproval").is_some_and(|v| !v.is_null());
             let raw_options = parse_approval_options(o.get("options"));
-            let options = project_thread_approval_options(&raw_options, single_call_only);
+            let options = project_thread_approval_options(&raw_options, false);
             ProjectedTurnItem::ApprovalRequest {
                 request_id: req_str_or_empty(o, "requestId"),
                 approvable: rk.is_approvable(),
                 request_kind: rk,
-                supports_accept_always: supports_accept_always(&options, single_call_only),
+                supports_accept_always: supports_accept_always(&options, false),
                 prompt: opt_str(o, "prompt"),
                 reason: opt_str(o, "reason"),
                 options,
