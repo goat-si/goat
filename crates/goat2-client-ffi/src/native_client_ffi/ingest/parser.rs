@@ -68,6 +68,7 @@ raw_last_key_wins_struct! {
         pub(crate) line: "line",
         pub(crate) lines: "lines",
         pub(crate) epoch: "epoch",
+        pub(crate) reason: "reason",
         pub(crate) fold: "fold",
         pub(crate) card: "card",
         pub(crate) cards: "cards",
@@ -533,9 +534,11 @@ impl<'a> FrameEnvelope<'a> {
                     .and_then(|r| serde_json::from_str::<Vec<&RawValue>>(r.get()).ok())
                     .map(|arr| arr.into_iter().filter_map(parse_thread_card_raw).collect())
                     .unwrap_or_default();
+                let has_left = raw_non_empty_str(self.reason).as_deref() == Some("thread_missing");
                 ParsedPipelineFrame::CardsReset {
                     machine_id,
                     epoch,
+                    has_left,
                     cards,
                 }
             }

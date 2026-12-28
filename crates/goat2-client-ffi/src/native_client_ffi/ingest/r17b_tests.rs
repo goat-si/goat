@@ -454,15 +454,17 @@ fn r17b_single_pass_raw_value_parser_matches_core_parser_across_all_frame_types(
                 ParsedPipelineFrame::CardsReset {
                     machine_id: m1,
                     epoch: e1,
+                    has_left: l1,
                     cards: c1,
                 },
                 ParsedPipelineFrame::CardsReset {
                     machine_id: m2,
                     epoch: e2,
+                    has_left: l2,
                     cards: c2,
                 },
             ) => {
-                assert_eq!((m1, e1), (m2, e2));
+                assert_eq!((m1, e1, l1), (m2, e2, l2));
                 assert_eq!(
                     c1.into_iter().map(normalize_card).collect::<Vec<_>>(),
                     c2.into_iter().map(normalize_card).collect::<Vec<_>>(),

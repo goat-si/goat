@@ -1,6 +1,7 @@
 //! Bidirectional `/bayside/sessions/:id` WebSocket streaming and non-blocking suspension handling.
 
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,12 +17,57 @@ use crate::errors::{AsideError, sanitize_error_text};
 use crate::prompt::remote_content;
 use crate::remote::{RemoteControlClient, RemoteTurnRequest, SuspensionRequest};
 use crate::remote_media::{MEDIA_WAIT, TurnMedia, running_update};
+use crate::steer::{CANCELLED, END_TURN, raised};
 
 /// Largest frame and message read. A tool result with images is one frame.
 const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 /// Longest wait for a stop request to be written before the interrupt call, which does the same, and
 /// for the last frames of a socket that takes no more.
 const WRITE_WAIT: Duration = Duration::from_secs(1);
+/// Longest wait, once the turn ended, for Aside to say whether it took a steer sent just before.
+const ACK_WAIT: Duration = Duration::from_secs(5);
+/// Time a steer gets to start its work after an end that may be that of the interrupted step, and between
+/// two questions whether Aside works on it.
+const START_WAIT: Duration = Duration::from_secs(2);
+
+/// A steer that was sent and not acknowledged yet.
+struct SentSteer {
+    request_id: String,
+    said: String,
+}
+
+/// Time for the last frames to arrive once Aside says that it is idle.
+const SETTLE_WAIT: Duration = Duration::from_millis(200);
+/// Questions in a row Aside may leave unanswered.
+const MAX_UNANSWERED: u32 = 3;
+
+/// An end that need not be the last one: Aside took a steer, and may work on it after the end of what it
+/// interrupted.
+struct EarlyEnd {
+    /// When to ask Aside whether it works on, or when to end once it is idle.
+    due: Instant,
+    end: Result<String, AsideError>,
+    idle: bool,
+    unanswered: u32,
+}
+
+impl EarlyEnd {
+    fn new(end: Result<String, AsideError>, wait: Duration) -> Self {
+        Self {
+            due: Instant::now() + wait,
+            end,
+            idle: false,
+            unanswered: 0,
+        }
+    }
+
+    /// Something of the answer arrived. It may have an end of its own, or this was all.
+    fn answered(&mut self) {
+        *self = Self::new(Ok(END_TURN.to_owned()), START_WAIT);
+    }
+}
+
+type Asking<'a> = Pin<Box<dyn Future<Output = Option<bool>> + Send + 'a>>;
 
 impl RemoteControlClient {
     /// Stream one turn over `/bayside/sessions/:sessionId` with structured text/thinking/tool deltas
@@ -31,22 +77,22 @@ impl RemoteControlClient {
         mut req: RemoteTurnRequest<'_>,
     ) -> Result<(String, String), AsideError> {
         if *req.cancel_rx.borrow() {
-            return Ok((String::new(), "cancelled".to_owned()));
+            return Ok((String::new(), CANCELLED.to_owned()));
         }
         let ws_url = self.bayside_ws_url(req.host_id, req.aside_session_id)?;
         let limits = WebSocketConfig::default()
             .max_message_size(Some(MAX_MESSAGE_BYTES))
             .max_frame_size(Some(MAX_MESSAGE_BYTES));
         let (ws_stream, _) = tokio::select! {
-            _ = wait_cancel(&mut req.cancel_rx) => {
-                return Ok((String::new(), "cancelled".to_owned()));
+            _ = raised(&mut req.cancel_rx) => {
+                return Ok((String::new(), CANCELLED.to_owned()));
             }
             res = tokio_tungstenite::connect_async_with_config(&ws_url, Some(limits), false) => {
                 res.map_err(|e| AsideError::offline(sanitize_error_text(&e.to_string())))?
             }
         };
         if *req.cancel_rx.borrow() {
-            return Ok((String::new(), "cancelled".to_owned()));
+            return Ok((String::new(), CANCELLED.to_owned()));
         }
         let (sink, stream) = ws_stream.split();
         self.follow_turn(req, sink, stream).await
@@ -68,6 +114,7 @@ impl RemoteControlClient {
             mut cancel_rx,
             updates_tx,
             suspensions_tx,
+            mut steers,
         } = req;
         // Writes have a task of their own, so a slow peer holds up neither reading nor a cancel. The set
         // ends the task when this turn is over.
@@ -94,8 +141,19 @@ impl RemoteControlClient {
                 "timestamp": ts
             }
         }));
+        let mut sent: Option<SentSteer> = None;
+        let mut ack_by: Option<Instant> = None;
+        let mut early: Option<EarlyEnd> = None;
+        let mut asking: Option<Asking<'_>> = None;
+        // Why the connection is over, and whether it is: nothing is read from it any more.
+        let mut lost: Option<AsideError> = None;
+        let mut closed = false;
+        // Set once Aside took a steer. True when something arrived since that or since the last end.
+        let mut steered: Option<bool> = None;
 
         let mut assistant_text = String::new();
+        // Drafts carried the text of the run.
+        let mut drafted = false;
         let mut tool_calls: HashMap<String, (String, String)> = HashMap::new();
         let active_suspension_key = Arc::new(tokio::sync::Mutex::new(None::<String>));
         let mut suspension_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
@@ -104,7 +162,26 @@ impl RemoteControlClient {
         let mut ended: Option<Result<String, AsideError>> = None;
 
         loop {
+            if !closed && let Some(err) = lost.take() {
+                closed = true;
+                for task in suspension_tasks.drain(..) {
+                    task.abort();
+                }
+                media.flush();
+                // No answer comes to what was sent.
+                ack_by = Some(Instant::now());
+                if ended.is_none() && early.is_none() {
+                    ended = Some(Err(err));
+                } else {
+                    // After an early end, Aside says whether something is missing.
+                    lost = Some(err);
+                }
+            }
+            if (ended.is_some() || early.is_some()) && sent.is_some() && ack_by.is_none() {
+                ack_by = Some(Instant::now() + ACK_WAIT);
+            }
             if media.is_idle()
+                && sent.is_none()
                 && let Some(end) = ended.take()
             {
                 return end.map(|stop_reason| (assistant_text, stop_reason));
@@ -118,19 +195,67 @@ impl RemoteControlClient {
                         unwritable = Some((Instant::now() + WRITE_WAIT, error));
                     }
                 }
-                Some(err) = write_error(&unwritable) => {
-                    for task in suspension_tasks.drain(..) {
-                        task.abort();
-                    }
-                    media.flush();
-                    ended.get_or_insert(Err(err));
+                Some(err) = write_error(&unwritable), if !closed => lost = Some(err),
+                Some(steer) = steers.ready.recv(), if sent.is_none() && ended.is_none() && !closed => {
+                    let request_id = uuid::Uuid::new_v4().to_string();
+                    let _ = outgoing.send(json!({
+                        "op": "submit",
+                        "requestId": request_id,
+                        "mode": "steer",
+                        "message": {
+                            "role": "user",
+                            "content": remote_content(&steer.text, &steer.images),
+                            "timestamp": crate::state::now_epoch_ms(),
+                            "metadata": { "steer": true }
+                        }
+                    }));
+                    sent = Some(SentSteer { request_id, said: steer.summary() });
                 }
-                _ = wait_cancel(&mut cancel_rx) => {
+                () = at(ack_by), if sent.is_some() => {
+                    // Aside may have it all the same: the session is interrupted before it runs again.
+                    sent = None;
+                    ack_by = None;
+                    steers.prompts.leave_unconfirmed();
+                    if ended.is_none() {
+                        ended = early.take().map(|early| early.end);
+                    }
+                }
+                () = at(early.as_ref().map(|early| early.due)),
+                    if ended.is_none() && sent.is_none() && asking.is_none() =>
+                {
+                    if early.as_ref().is_some_and(|early| early.idle) {
+                        ended = early.take().map(|early| early.end);
+                    } else {
+                        asking = Some(Box::pin(self.is_working(host_id, aside_session_id)));
+                    }
+                }
+                working = answer(&mut asking) => {
+                    asking = None;
+                    if let Some(open) = early.as_mut() {
+                        open.unanswered = if working.is_none() { open.unanswered + 1 } else { 0 };
+                        open.idle = working == Some(false);
+                        open.due = Instant::now() + if open.idle { SETTLE_WAIT } else { START_WAIT };
+                        // The caller interrupts the session after an error.
+                        if closed && working == Some(true) {
+                            early = None;
+                            ended = Some(Err(lost.take().unwrap_or_else(|| {
+                                AsideError::offline("The connection to Aside was lost.")
+                            })));
+                        } else if open.unanswered >= MAX_UNANSWERED {
+                            early = None;
+                            ended = Some(Err(AsideError::offline(
+                                "Aside did not say whether it still works on the message.",
+                            )));
+                        }
+                    }
+                }
+                () = raised(&mut cancel_rx) => {
                     for task in suspension_tasks.drain(..) {
                         task.abort();
                     }
                     media.flush();
-                    if ended.is_some() {
+                    // Aside may still run a steer it has not acknowledged.
+                    if ended.is_some() && sent.is_none() {
                         continue;
                     }
                     let _ = outgoing.send(json!({
@@ -142,24 +267,37 @@ impl RemoteControlClient {
                     // A message still on its way must not reach Aside after the interrupt.
                     writer.shutdown().await;
                     self.interrupt_session(host_id, aside_session_id).await?;
-                    return Ok((assistant_text, "cancelled".to_owned()));
+                    return Ok((assistant_text, CANCELLED.to_owned()));
                 }
-                next_msg = stream.next() => {
+                next_msg = stream.next(), if !closed => {
                     let frame = match read_frame(next_msg) {
                         Ok(Some(frame)) => frame,
                         Ok(None) => continue,
                         Err(err) => {
-                            for task in suspension_tasks.drain(..) {
-                                task.abort();
-                            }
-                            media.flush();
-                            ended.get_or_insert(Err(err));
+                            lost = Some(err);
                             continue;
                         }
                     };
                     let frame_type = frame.get("t").and_then(Value::as_str).unwrap_or_default();
                     match frame_type {
                         "media" => media.reply(&frame),
+                        "ack" if sent.as_ref().is_some_and(|sent| {
+                            frame.get("requestId").and_then(Value::as_str) == Some(sent.request_id.as_str())
+                        }) => {
+                            let said = sent.take().map(|sent| sent.said);
+                            ack_by = None;
+                            if let Some(err) = frame.get("error").and_then(Value::as_str) {
+                                steers.prompts.refused(&AsideError::classify(err));
+                                continue;
+                            }
+                            steers.prompts.taken(said);
+                            if let Some(end) = ended.take().or_else(|| early.take().map(|early| early.end)) {
+                                early = Some(EarlyEnd::new(end, START_WAIT));
+                                asking = None;
+                                drafted = false;
+                            }
+                            steered = Some(false);
+                        }
                         // What follows the end belongs to another turn.
                         _ if ended.is_some() => {}
                         "ack" => {
@@ -170,16 +308,36 @@ impl RemoteControlClient {
                             }
                         }
                         "draft" => {
-                            handle_draft_frame(&frame, &mut assistant_text, &mut tool_calls, &updates_tx);
+                            if let Some(early) = early.as_mut() {
+                                early.answered();
+                            }
+                            asking = None;
+                            ack_by = None;
+                            steered = steered.map(|_| true);
+                            drafted |= handle_draft_frame(
+                                &frame,
+                                &mut assistant_text,
+                                &mut tool_calls,
+                                &updates_tx,
+                            );
                         }
                         "event" => {
                             if let Some(ev) = frame.get("event") {
                                 let kind = ev.get("kind").and_then(Value::as_str).unwrap_or_default();
                                 match kind {
                                     "message" => {
+                                        if ev.pointer("/message/role").and_then(Value::as_str) != Some("user") {
+                                            if let Some(early) = early.as_mut() {
+                                                early.answered();
+                                            }
+                                            asking = None;
+                                            ack_by = None;
+                                            steered = steered.map(|_| true);
+                                        }
                                         let names = handle_committed_message(
                                             ev,
                                             &mut assistant_text,
+                                            &mut drafted,
                                             &updates_tx,
                                             &mut media,
                                         );
@@ -212,9 +370,19 @@ impl RemoteControlClient {
                                                 .unwrap_or("Aside turn failed");
                                             ended = Some(Err(AsideError::classify(reason)));
                                         } else if status == "stopped" {
-                                            ended = Some(Ok("cancelled".to_owned()));
+                                            ended = Some(Ok(CANCELLED.to_owned()));
                                         } else {
-                                            ended = Some(Ok("end_turn".to_owned()));
+                                            ended = Some(Ok(END_TURN.to_owned()));
+                                        }
+                                        if let Some(answered) = steered.as_mut()
+                                            && let Some(end) = ended.take_if(|end| end.is_ok())
+                                        {
+                                            // A steer interrupts a step, and this may be the end of that.
+                                            let whole = std::mem::take(answered) && status != "stopped";
+                                            let wait = if whole { Duration::ZERO } else { START_WAIT };
+                                            early = Some(EarlyEnd::new(end, wait));
+                                            asking = None;
+                                            drafted = false;
                                         }
                                     }
                                     _ => {}
@@ -239,6 +407,13 @@ impl RemoteControlClient {
                 }
             }
         }
+    }
+
+    /// Whether Aside works in the session. None when it does not answer.
+    async fn is_working(&self, host_id: &str, session_id: &str) -> Option<bool> {
+        let session = self.get_session(host_id, session_id).await.ok()?;
+        let status = session.get("status").and_then(Value::as_str);
+        Some(matches!(status, Some("running" | "suspended")))
     }
 
     fn spawn_suspension_handler(
@@ -337,7 +512,7 @@ impl RemoteControlClient {
                     return;
                 }
                 let answer = tokio::select! {
-                    _ = wait_cancel(&mut cancel_rx) => None,
+                    _ = raised(&mut cancel_rx) => None,
                     res = reply_rx => res.ok().flatten(),
                 };
                 if let Some(answers) = answer {
@@ -385,7 +560,7 @@ impl RemoteControlClient {
                     return;
                 }
                 let decision = tokio::select! {
-                    _ = wait_cancel(&mut cancel_rx) => None,
+                    _ = raised(&mut cancel_rx) => None,
                     res = reply_rx => res.ok().flatten(),
                 };
                 let confirmed = decision
@@ -424,7 +599,7 @@ impl RemoteControlClient {
                     return;
                 }
                 let decision = tokio::select! {
-                    _ = wait_cancel(&mut cancel_rx) => None,
+                    _ = raised(&mut cancel_rx) => None,
                     res = reply_rx => res.ok().flatten(),
                 };
                 let (verdict, always) = match decision.as_deref() {
@@ -448,12 +623,13 @@ impl RemoteControlClient {
     }
 }
 
+/// Reports a draft. True when it was text of the answer.
 fn handle_draft_frame(
     frame: &Value,
     assistant_text: &mut String,
     tool_calls: &mut HashMap<String, (String, String)>,
     updates_tx: &mpsc::UnboundedSender<Value>,
-) {
+) -> bool {
     let channel = frame
         .get("channel")
         .and_then(Value::as_str)
@@ -466,6 +642,7 @@ fn handle_draft_frame(
                 "sessionUpdate": "agent_message_chunk",
                 "content": { "type": "text", "text": chunk }
             }));
+            return !chunk.is_empty();
         }
     } else if channel.ends_with(":thinking") && op == "append" {
         if let Some(chunk) = frame.get("chunk").and_then(Value::as_str) {
@@ -499,12 +676,14 @@ fn handle_draft_frame(
     {
         let _ = updates_tx.send(update);
     }
+    false
 }
 
 /// Reports a finished message, and returns the names of the images to ask for.
 fn handle_committed_message(
     ev: &Value,
     assistant_text: &mut String,
+    drafted: &mut bool,
     updates_tx: &mpsc::UnboundedSender<Value>,
     media: &mut TurnMedia,
 ) -> Vec<String> {
@@ -523,18 +702,21 @@ fn handle_committed_message(
         "assistant" => {
             let blocks = msg.get("content").and_then(Value::as_array);
             // Drafts already carried the text, unless there were none.
-            if assistant_text.is_empty() {
+            if !*drafted {
+                let mut said = false;
                 for block in blocks.into_iter().flatten() {
                     if block.get("type").and_then(Value::as_str) == Some("text")
                         && let Some(t) = block.get("text").and_then(Value::as_str)
                     {
                         assistant_text.push_str(t);
+                        said |= !t.is_empty();
                         let _ = updates_tx.send(json!({
                             "sessionUpdate": "agent_message_chunk",
                             "content": { "type": "text", "text": t }
                         }));
                     }
                 }
+                *drafted = said;
             }
             media.assistant_message(msg)
         }
@@ -588,16 +770,20 @@ fn extract_tool_content_text(value: &Value) -> String {
         .unwrap_or_default()
 }
 
-async fn wait_cancel(rx: &mut watch::Receiver<bool>) {
-    if *rx.borrow() {
-        return;
+/// What Aside says. Never returns when it was not asked.
+async fn answer(asking: &mut Option<Asking<'_>>) -> Option<bool> {
+    match asking {
+        Some(asking) => asking.await,
+        None => std::future::pending().await,
     }
-    while rx.changed().await.is_ok() {
-        if *rx.borrow() {
-            return;
-        }
+}
+
+/// Waits until that time. Never returns without one.
+async fn at(time: Option<Instant>) {
+    match time {
+        Some(time) => tokio::time::sleep_until(time).await,
+        None => std::future::pending().await,
     }
-    std::future::pending::<()>().await;
 }
 
 #[cfg(test)]
@@ -606,6 +792,7 @@ mod tests {
 
     use super::*;
     use crate::config::{AsideAcpConfig, DEFAULT_ASIDE_API_URL};
+    use crate::steer::{SteerIntake, TurnPrompts};
 
     fn client(api_url: String) -> RemoteControlClient {
         RemoteControlClient::from_config(&AsideAcpConfig {
@@ -633,6 +820,10 @@ mod tests {
             cancel_rx,
             updates_tx: mpsc::unbounded_channel().0,
             suspensions_tx: mpsc::unbounded_channel().0,
+            steers: SteerIntake {
+                ready: mpsc::channel(1).1,
+                prompts: TurnPrompts::new(None, mpsc::unbounded_channel().0),
+            },
         }
     }
 

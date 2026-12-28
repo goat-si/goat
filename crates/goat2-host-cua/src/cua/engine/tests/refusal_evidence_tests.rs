@@ -13,7 +13,7 @@ async fn unknown_driver_refusal_passes_through_while_tier1_hard_blocks_and_batch
                 "pid":42,"window_id":7,"window_title":"Doc",
                 "window_bounds":{"x":0,"y":0,"width":400,"height":300},
                 "tree_markdown":"- [0] AXWindow \"Doc\"\n  - [1] AXButton \"Pass\"\n  - [2] AXButton \"Hard\"\n  - [3] AXButton \"Partial\"\n  - [4] AXButton \"RpcErr\"\n  - [5] AXButton \"Busy\"",
-                "elements_complete":True,"snapshot_id":"snap-w1a",
+                "elements_complete":True,"snapshot_id":"snap-w1a","observations":[{"role":"AXStaticText","depth":1,"value":"12"}],
                 "elements":[
                     {"element_index":0,"element_token":"t0","role":"AXWindow","label":"Doc","frame":{"x":0,"y":0,"w":400,"h":300}},
                     {"element_index":1,"element_token":"t1","parent_index":0,"role":"AXButton","label":"Pass","actions":["AXPress"],"frame":{"x":10,"y":10,"w":50,"h":20}},
@@ -60,9 +60,6 @@ async fn unknown_driver_refusal_passes_through_while_tier1_hard_blocks_and_batch
         elif name == "bring_to_front":
             assert "target" not in args, f"bring_to_front must not include target: {args}"
             send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"effect":"confirmed","activated":True})})
-            handled = True
-        elif name == "verify_state":
-            send({"jsonrpc":"2.0","id":req_id,"result":ok_result({"status":"satisfied"})})
             handled = True
 "#;
     let script = fake_mcp_driver_script(super::super::pin::DRIVER_VERSION, None, &log, extra);
@@ -229,7 +226,7 @@ async fn unknown_driver_refusal_passes_through_while_tier1_hard_blocks_and_batch
         .expect_err("bring_to_front without foreground approval must be refused");
     assert_eq!(front_err.code(), "foreground_not_approved");
 
-    // 4. `AppMethod::VerifyState` with condition routes to `verify_state` (`DF-607`).
+    // 4. `AppMethod::VerifyState` with a condition checks it (`DF-607`).
     let verified = engine
         .call(
             bound_ctx(),

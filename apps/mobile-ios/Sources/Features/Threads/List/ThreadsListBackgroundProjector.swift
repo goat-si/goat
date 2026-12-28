@@ -23,6 +23,7 @@ struct ThreadsBackgroundProjectionKey: Equatable, Sendable {
     let jobRows: JobThreadRows
     let explicitLauncherRollups: [String: ThreadLauncherCountRollup]
     let projectRepositoryCatalog: ThreadProjectRepositoryCatalog
+    let projectView: ThreadProjectView?
     let clockTick: UInt64
     let lifecycleRevision: UInt64
 }
@@ -54,6 +55,7 @@ final class ThreadsListBackgroundProjector: @unchecked Sendable {
         let launchPages: [String: ThreadLaunchPageTarget]
         let explicitLauncherRollups: [String: ThreadLauncherCountRollup]
         let projectRepositoryCatalog: ThreadProjectRepositoryCatalog
+        let projectSectionsRule: ProjectSectionsRule?
         let now: Date
     }
 
@@ -143,6 +145,7 @@ final class ThreadsListBackgroundProjector: @unchecked Sendable {
                     input.jobRows = request.key.jobRows
                     input.launcherRollups = mergedRollups
                     input.projectRepositoryCatalog = request.projectRepositoryCatalog
+                    (input.projectView, input.projectSectionsRule) = (request.key.projectView, request.projectSectionsRule)
                     input.now = request.now
                     let layout = ThreadListPartition.build(input)
 
@@ -427,6 +430,7 @@ extension ThreadsViewModel {
             jobRows: jobRows(selectedThreadID: selectedThreadID),
             explicitLauncherRollups: explicitLauncherRollups,
             projectRepositoryCatalog: projectRepositoryCatalog,
+            projectView: projectView,
             clockTick: clockTick,
             lifecycleRevision: lifecycleRevision
         )
@@ -465,6 +469,7 @@ extension ThreadsViewModel {
             launchPages: launchPages,
             explicitLauncherRollups: explicitLauncherRollups,
             projectRepositoryCatalog: projectRepositoryCatalog,
+            projectSectionsRule: projectSectionsRule,
             now: now()
         )
     }

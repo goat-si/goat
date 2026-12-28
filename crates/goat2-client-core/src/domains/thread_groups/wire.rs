@@ -12,7 +12,7 @@ use crate::domains::conversation_find::parse_iso8601_timestamp_ms;
 /// Cards the phone asks for first. The host may send more when more threads are active.
 pub const INITIAL_CARD_BUDGET: u32 = 35;
 
-const ZERO_IDLE_CAPABILITY: &str = "zero_idle_bootstrap/1";
+pub(crate) const ZERO_IDLE_CAPABILITY: &str = "zero_idle_bootstrap/1";
 const LAUNCH_PAGES_CAPABILITY: &str = "launch_pages/1";
 const CROSS_MACHINE_LAUNCH_PAGES_CAPABILITY: &str = "launch_pages/2";
 

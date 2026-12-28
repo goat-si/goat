@@ -18,6 +18,11 @@ public struct ThreadListPreferences: Codable, Equatable, Sendable {
     public var threadListSnoozedShelfExpanded: Bool?
     public var threadListSettledShelfExpanded: Bool?
     public var threadListWorkingShelfExpanded: Bool?
+    /// Nil is Last activity.
+    public var threadListSort: ThreadListSort?
+    /// The list by project, and the projects that are closed in it. Nil until one was.
+    public var threadListByProject: Bool?
+    public var threadListClosedProjects: Set<String>?
     /// Settings › Thread behavior owns this toggle; the list only reads it (default on).
     public var workingShelfEnabled: Bool?
     public init() {}
@@ -44,12 +49,14 @@ public final class ThreadListPreferencesStore {
     }
 
     public var shelves: ThreadListShelfPreferences {
-        ThreadListShelfPreferences(
+        var shelves = ThreadListShelfPreferences(
             workingShelfEnabled: preferences.workingShelfEnabled != false,
             workingShelfExpanded: preferences.threadListWorkingShelfExpanded == true,
             snoozedShelfExpanded: preferences.threadListSnoozedShelfExpanded == true,
             settledShelfExpanded: preferences.threadListSettledShelfExpanded == true
         )
+        shelves.sort = sort
+        return shelves
     }
 
     public var environmentId: String? {
@@ -60,6 +67,33 @@ public final class ThreadListPreferencesStore {
     public var projectKey: String? {
         get { preferences.threadListFilters?.projectKey }
         set { updateFilters { $0.projectKey = newValue } }
+    }
+
+    public var sort: ThreadListSort {
+        get { preferences.threadListSort ?? .lastActivity }
+        set {
+            guard newValue != sort else { return }
+            preferences.threadListSort = newValue
+            save()
+        }
+    }
+
+    var byProject: Bool {
+        get { preferences.threadListByProject == true }
+        set {
+            guard newValue != byProject else { return }
+            preferences.threadListByProject = newValue
+            save()
+        }
+    }
+
+    var closedProjects: Set<String>? {
+        get { preferences.threadListClosedProjects }
+        set {
+            guard newValue != closedProjects else { return }
+            preferences.threadListClosedProjects = newValue
+            save()
+        }
     }
 
     public func toggle(_ shelf: ThreadListShelf) {

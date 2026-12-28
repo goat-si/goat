@@ -35,7 +35,7 @@ final class ThreadsListPinnedOrderKeyTests: XCTestCase {
             F.thread("plain"),
             F.thread("a", pinned: true),
         ]
-        let result = layout(threads, keyed(["c": ThreadListLifecycle(settled: true)], keys: ["a": "a", "b": "b", "c": "c"]))
+        let result = layout(threads, keyed(["c": ThreadListLifecycle(settled: true), "plain": F.kept], keys: ["a": "a", "b": "b", "c": "c"]))
         XCTAssertEqual(result.items.map(\.id), [
             "pinned-header", "row:a", "row:b", "row:c", "row:loose",
             "threads-divider", "row:plain",

@@ -34,6 +34,8 @@ struct LiveThreadCardLifecycleRecord: Sendable {
     /// The card names an active run, also while that run waits for the person.
     var hasActiveRun = false
     var activeRunID: String? = nil
+    /// The person brought the thread back from Settled.
+    var isKeptActive = false
 }
 
 struct LiveHostStatusCapabilities: Sendable, Equatable {
@@ -294,6 +296,7 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         )
         lifecycle.wokeAt = rec.wokeAt
         lifecycle.isMarkedUnread = isMarkedUnread
+        lifecycle.isKeptActive = rec.isKeptActive
         return lifecycle
     }
 
@@ -389,7 +392,7 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
             autoSettleDisabled: nonEmpty(obj["autoSettleDisabledAt"]) != nil,
             providerInstanceID: providerInstanceID, queueRevision: queueRevision, heldNativeTurnID: heldNativeTurnID,
             contextUsage: ThreadCardUsage(card: obj), hasActiveRun: nonEmpty(obj["activeRunId"]) != nil,
-            activeRunID: fenced ? nil : nonEmpty(obj["activeRunId"])
+            activeRunID: fenced ? nil : nonEmpty(obj["activeRunId"]), isKeptActive: settledOverride == "active"
         )
     }
 

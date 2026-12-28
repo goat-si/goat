@@ -1096,7 +1096,7 @@ fn foreground_lease_escalation_predicate_enforces_safety_invariants() {
                 &empty_args,
                 true,
                 true,
-                &bg_refused,
+                true,                &bg_refused,
             ),
             "{tool} should escalate on pre-dispatch background_unavailable under active lease"
         );
@@ -1109,7 +1109,7 @@ fn foreground_lease_escalation_predicate_enforces_safety_invariants() {
         &empty_args,
         true,
         false,
-        &bg_refused,
+        true,        &bg_refused,
     ));
     assert!(!should_escalate_background_unavailable_to_foreground(
         "click",
@@ -1117,7 +1117,7 @@ fn foreground_lease_escalation_predicate_enforces_safety_invariants() {
         &empty_args,
         false,
         true,
-        &bg_refused,
+        true,        &bg_refused,
     ));
 
     // Never escalates when `send: true` is set.
@@ -1129,7 +1129,7 @@ fn foreground_lease_escalation_predicate_enforces_safety_invariants() {
         &send_args,
         true,
         true,
-        &bg_refused,
+        true,        &bg_refused,
     ));
 
     // Never escalates when already foreground.
@@ -1141,29 +1141,32 @@ fn foreground_lease_escalation_predicate_enforces_safety_invariants() {
         &empty_args,
         true,
         true,
-        &bg_refused,
+        true,        &bg_refused,
     ));
 
-    // Never escalates on unsupported methods (`move_cursor`, macOS `set_value`).
+    // Never escalates on methods without delivery_mode (`move_cursor`, and `set_value` where the driver lists none).
     assert!(!should_escalate_background_unavailable_to_foreground(
         "move_cursor",
         &bg_forwarded,
         &empty_args,
         true,
         true,
-        &bg_refused,
+        true,        &bg_refused,
     ));
-    assert_eq!(
-        should_escalate_background_unavailable_to_foreground(
-            "set_value",
-            &serde_json::Map::new(),
-            &empty_args,
-            true,
-            true,
-            &bg_refused,
-        ),
-        !cfg!(target_os = "macos")
-    );
+    for listed in [true, false] {
+        assert_eq!(
+            should_escalate_background_unavailable_to_foreground(
+                "set_value",
+                &serde_json::Map::new(),
+                &empty_args,
+                true,
+                true,
+                listed,
+                &bg_refused,
+            ),
+            listed
+        );
+    }
 
     // Never escalates when effect_started == true or nothingSent != true or Effect != NotSent.
     let started_reply = AppReply {
@@ -1186,7 +1189,7 @@ fn foreground_lease_escalation_predicate_enforces_safety_invariants() {
         &empty_args,
         true,
         true,
-        &started_reply,
+        true,        &started_reply,
     ));
     let effect_started_reply = AppReply {
         effect: Effect::Started,
@@ -1198,7 +1201,7 @@ fn foreground_lease_escalation_predicate_enforces_safety_invariants() {
         &empty_args,
         true,
         true,
-        &effect_started_reply,
+        true,        &effect_started_reply,
     ));
 
     // Never escalates for other refusal codes (e.g. `window_not_key`, `not_editable`).
@@ -1222,7 +1225,7 @@ fn foreground_lease_escalation_predicate_enforces_safety_invariants() {
         &empty_args,
         true,
         true,
-        &other_code,
+        true,        &other_code,
     ));
 }
 

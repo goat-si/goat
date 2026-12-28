@@ -267,30 +267,13 @@ impl CuaAppEngine {
             if !bad_ocr_type {
                 m.remove("include_ocr");
                 m.remove("includeOcr");
-                match driver
-                    .tool_param_support("get_window_state", "include_ocr")
-                    .await
-                {
-                    crate::cua::driver::ToolParamSupport::Supported => {
+                match driver.tree_read_without_ocr().await {
+                    crate::cua::driver::TreeReadOcr::TurnOff => {
                         m.insert("include_ocr".into(), json!(false));
                     }
-                    // Omitting `include_ocr` is safe only on Linux with the audited pinned
-                    // `cua-driver` release (zero OCR in `platform-linux`) whose verified schema
-                    // declares `include_screenshot` (always `false` on tree reads). macOS/Windows
-                    // require `include_ocr` in the schema so `"include_ocr": false` is sent.
-                    crate::cua::driver::ToolParamSupport::Unsupported
-                        if crate::cua::driver::driver_version_confirms_no_implicit_ocr(
-                            driver.version(),
-                        ) && driver
-                            .tool_param_support("get_window_state", "include_screenshot")
-                            .await
-                            == crate::cua::driver::ToolParamSupport::Supported => {}
-                    crate::cua::driver::ToolParamSupport::Unsupported
-                    | crate::cua::driver::ToolParamSupport::Unverifiable => {
-                        let token = SafeRefusalCode::parse_or_unknown("driver_schema_unverifiable");
-                        return Err(Self::screen_capture_disabled_error()
-                            .with_raw_code(token.clone())
-                            .with_detail(token));
+                    crate::cua::driver::TreeReadOcr::HasNone => {}
+                    crate::cua::driver::TreeReadOcr::Unproven => {
+                        return Err(Self::unproven_text_only_read_error());
                     }
                 }
             }

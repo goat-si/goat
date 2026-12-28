@@ -176,9 +176,13 @@ impl MegazordInner {
         };
 
         let default_include_schema_binary = config.include_schema_binary;
+        let mut runtime = RuntimeState::new();
+        runtime
+            .runtime
+            .set_keeps_saved_cards_on_reset(config.keep_saved_cards_on_reset);
         let shell_store_path_for_inner = resolved_shell_store_path.clone();
 
-        let inner = Arc::new_cyclic(|weak| Self {
+        let inner = Arc::new_cyclic(move |weak| Self {
             lifecycle: Mutex::new(()),
             lifecycle_epoch: AtomicU64::new(0),
             shutdown_started: AtomicBool::new(false),
@@ -209,7 +213,7 @@ impl MegazordInner {
             preferences: PreferencesStoreHandle::new(),
             diagnostics: DiagnosticsCollectorHandle::new(),
             notifications: NotificationCoordinatorHandle::new(),
-            runtime: Mutex::new(RuntimeState::new()),
+            runtime: Mutex::new(runtime),
             active_markdown: Mutex::new(ActiveMarkdownMap::new()),
             stream_epoch_counter: AtomicU64::new(0),
             metrics: AtomicBoundaryMetrics::default(),

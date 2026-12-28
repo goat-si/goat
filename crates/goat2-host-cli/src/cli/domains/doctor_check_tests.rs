@@ -350,3 +350,126 @@ async fn a_stopped_goats_data_folder_is_checked_without_changing_it() {
     assert!(!format!("{checks:?}").contains("host-token-3f9a"));
     assert_eq!(files(), before);
 }
+
+#[test]
+fn doctor_version_mismatch_names_bundled_path_and_fix_command() {
+    let mismatch = versions("2.0.0", "1.0.0").expect("mismatch produces warning");
+    assert_eq!(mismatch.status, Status::Warn);
+    let fix = mismatch.fix.as_deref().unwrap_or("");
+    assert!(
+        fix.contains("ln -sfn") || fix.contains("Copy-Item"),
+        "expected actionable fix command for stale CLI, got fix={fix:?}"
+    );
+
+    let invoked = Path::new("/tmp/stale-bin/goat2");
+    let bundled = Path::new("/Applications/GOAT 2.app/Contents/Resources/bin/goat2");
+    let check = versions_with_paths("0.2.0", "0.1.0", Some(invoked), Some(bundled))
+        .expect("CLI != host version must warn");
+    assert_eq!(check.id, "host.version");
+    assert_eq!(check.status, Status::Warn);
+    assert!(check.summary.contains("0.1.0"), "{check:?}");
+    assert!(check.summary.contains("0.2.0"), "{check:?}");
+    assert!(check.summary.contains("/tmp/stale-bin/goat2"), "{check:?}");
+    assert!(
+        check
+            .summary
+            .contains("/Applications/GOAT 2.app/Contents/Resources/bin/goat2"),
+        "{check:?}"
+    );
+    let fix = check.fix.as_deref().unwrap_or("");
+    if cfg!(windows) {
+        assert!(fix.contains("Copy-Item -Force"), "{fix}");
+    } else {
+        assert!(
+            fix.contains(
+                "ln -sfn '/Applications/GOAT 2.app/Contents/Resources/bin/goat2' /tmp/stale-bin/goat2"
+            ),
+            "{fix}"
+        );
+    }
+
+    // Matching versions produce a clean pass (no host.version warning).
+    assert_eq!(
+        versions_with_paths("0.2.0", "0.2.0", Some(invoked), Some(bundled)),
+        None
+    );
+    // Empty host version produces no spurious warning.
+    assert_eq!(
+        versions_with_paths("", "0.2.0", Some(invoked), Some(bundled)),
+        None
+    );
+}
+
+#[test]
+fn discover_bundled_cli_prefers_host_sibling_then_server_dir_and_skips_invoked_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin_name = cli_bin_filename();
+
+    let stale_dir = dir.path().join("stale-bin");
+    let app_bin_dir = dir.path().join("app/Contents/Resources/bin");
+    let server_ver_dir = dir
+        .path()
+        .join("home/.local/share/goat2-host/versions/0.2.0");
+    std::fs::create_dir_all(&stale_dir).unwrap();
+    std::fs::create_dir_all(&app_bin_dir).unwrap();
+    std::fs::create_dir_all(&server_ver_dir).unwrap();
+
+    let stale_cli = stale_dir.join(bin_name);
+    let host_exe = app_bin_dir.join(if cfg!(windows) {
+        "goat2-host.exe"
+    } else {
+        "goat2-host"
+    });
+    let sibling_cli = app_bin_dir.join(bin_name);
+    let server_cli = server_ver_dir.join(bin_name);
+    std::fs::write(&stale_cli, b"stale").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&stale_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(&host_exe, b"host").unwrap();
+    std::fs::write(&sibling_cli, b"bundled").unwrap();
+    std::fs::write(&server_cli, b"server").unwrap();
+
+    // 1. Sibling of running goat2-host wins first.
+    let found = discover_bundled_cli(
+        "0.2.0",
+        Some(&host_exe),
+        Some(&dir.path().join("home")),
+        None,
+        Some(&stale_cli),
+    );
+    assert_eq!(found.as_deref(), Some(sibling_cli.as_path()));
+
+    // 2. When host_exe is unavailable, falls back to server install versions/<ver>/goat2 on Unix.
+    #[cfg(not(windows))]
+    {
+        let found_server = discover_bundled_cli(
+            "0.2.0",
+            None,
+            Some(&dir.path().join("home")),
+            None,
+            Some(&stale_cli),
+        );
+        assert_eq!(found_server.as_deref(), Some(server_cli.as_path()));
+    }
+
+    // 3. Never suggests the stale invoked binary itself as the bundled replacement.
+    let self_only = discover_bundled_cli(
+        "0.2.0",
+        Some(&stale_dir.join("goat2-host")),
+        None,
+        None,
+        Some(&stale_cli),
+    );
+    assert_eq!(self_only, None);
+
+    // 4. invoked_cli_path_from resolves bare command name on PATH.
+    let resolved = invoked_cli_path_from(
+        Some(std::ffi::OsStr::new(bin_name)),
+        Some(stale_dir.as_os_str()),
+        None,
+    );
+    assert_eq!(resolved.as_deref(), Some(stale_cli.as_path()));
+}
