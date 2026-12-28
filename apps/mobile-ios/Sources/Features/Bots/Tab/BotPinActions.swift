@@ -62,7 +62,7 @@ struct BotRowActionsModifier: ViewModifier {
 }
 
 /// A pinned face: a tap opens the bot, a long press opens its own menu. The faces share one row of the List, where iOS
-/// joins every `contextMenu` into one for the whole row, the main bot included. A Menu stays with its face.
+/// joined every `contextMenu` into one for the whole row, the main bot included (seen on iOS 27.3). A Menu stays with its face.
 struct BotFaceButton<Face: View>: View {
     /// Titles the menu, which opens over the face.
     let name: String
@@ -79,6 +79,8 @@ struct BotFaceButton<Face: View>: View {
             let items = BotRowActionItems(actions: actions, onPinChange: onPinChange, onHide: onHide)
             #if os(iOS)
             Menu { Section(name) { items } } label: { face } primaryAction: { onOpen() }
+                // Both styles, so that a tap in the row reaches only the face under it.
+                .menuStyle(.button)
                 .buttonStyle(.plain)
                 .accessibilityActions { items }
             #else

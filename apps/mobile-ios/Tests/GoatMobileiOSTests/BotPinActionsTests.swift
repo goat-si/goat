@@ -72,14 +72,20 @@ final class BotPinActionsTests: XCTestCase {
 
     // MARK: - The strip
 
-    /// On an iPhone every contextMenu in one row of a List opens the same menu, so a long press on GOAT unpinned another
-    /// bot. Only a device shows it (the host of these tests is a Mac), so this keeps the modifier off the faces.
+    /// On an iPhone (seen on iOS 27.3) every contextMenu in one row of a List opened the same menu, so a long press on GOAT
+    /// could unpin another bot. Only a device shows it (the host of these tests is a Mac), so this keeps the modifier off the faces.
     func testTheFacesShareNoContextMenu() throws {
         let tab = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Bots/Tab/PinnedBotsStrip.swift")
-        let source = try String(contentsOf: tab, encoding: .utf8)
-        XCTAssertFalse(source.contains("contextMenu") || source.contains(".botRowActions("))
-        XCTAssertTrue(source.contains("BotFaceButton("))
+            .appendingPathComponent("Sources/Features/Bots/Tab")
+        func source(_ file: String) throws -> String { try String(contentsOf: tab.appendingPathComponent(file), encoding: .utf8) }
+        let strip = try source("PinnedBotsStrip.swift")
+        XCTAssertFalse(strip.contains(".contextMenu") || strip.contains(".botRowActions("))
+        XCTAssertTrue(strip.contains("BotFaceButton("))
+        let actions = try source("BotPinActions.swift")
+        let start = try XCTUnwrap(actions.range(of: "struct BotFaceButton")), end = try XCTUnwrap(actions.range(of: "\nextension View {"))
+        let face = actions[start.lowerBound..<end.lowerBound]
+        XCTAssertFalse(face.contains(".contextMenu"))
+        XCTAssertTrue(face.contains("primaryAction:"))
     }
 
     func testPinnedBotsFillBalancedRows() {
@@ -188,6 +194,17 @@ final class BotPinActionsTests: XCTestCase {
         defer { screen.close() }
         // The faces, the heading, then the three bots of the list.
         XCTAssertEqual(screen.leadingSwipes, [[], [], ["Pin"], ["Pin"], ["Pin"]])
+    }
+
+    /// Without a swipe action iOS took the swipe for a tap and opened the chat (seen on iOS 27.3).
+    func testAFullStripKeepsTheSwipeButPinsNothing() async {
+        let bots = roster(7)
+        let (workspace, screen) = await tab(bots)
+        defer { screen.close() }
+        for bot in bots[1...5] { workspace.botsTabModel.setPinned(true, bot: chatBot(bot), in: workspace) }
+        _ = screen.settled()
+        XCTAssertEqual(screen.leadingSwipes, [[], [], ["Pin"], ["Pin"]])
+        XCTAssertFalse(screen.customActions("Open Bot 6").contains("Pin"))
     }
 
     func testTheListShowsNoPinButtons() async {

@@ -70,9 +70,12 @@ struct BotsRosterColumn: View {
                     .equatable()
                     .botRowActions(actions, onPinChange: { change(entry, onPin) }, onHide: { if let onHide { change(entry, onHide) } })
                     .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                        if let pin = actions.pin {
+                        // With no room left the button stays, disabled. Without one, iOS took the swipe for a tap and opened the chat.
+                        if entry.kind == .member {
+                            let pin = BotRowActions.Pin.pin
                             Button { change(entry, onPin) } label: { Label(pin.label(effectiveLocale), systemImage: pin.systemImage) }
-                                .tint(ThreadRowView.swipeTint(palette, primary: true))
+                                .tint(ThreadRowView.swipeTint(palette, primary: actions.pin != nil))
+                                .disabled(actions.pin == nil)
                         }
                     }
                     .botsListRow()
