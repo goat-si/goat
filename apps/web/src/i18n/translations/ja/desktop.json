@@ -41,6 +41,7 @@
   "desktop.dataDirFailedHelp": "フォルダーが存在し GOAT が書き込めることを確認してから、もう一度 GOAT を開いてください。GOAT を終了します。",
   "desktop.dataDirFull": "GOAT のデータフォルダーがあるディスクがいっぱいです",
   "desktop.dataDirFullHelp": "このディスクの空き容量を増やしてから、もう一度 GOAT を開いてください。GOAT を終了します。",
+  "desktop.dataDirRefusedHelp": "フォルダーのパスに認証情報ファイルの名前または見えない文字が含まれています。別のフォルダーを GOAT2_DATA_DIR に指定して GOAT を起動してください。GOAT を終了します。",
   "desktop.dataDirUnwritable": "GOAT がデータフォルダーに書き込めません",
   "desktop.dataDirUnwritableHelp": "フォルダーのアクセス権を修正するか、書き込み可能なフォルダーを GOAT2_DATA_DIR に指定して GOAT を起動してください。GOAT を終了します。",
   "desktop.diagnosticsCopied": "診断情報をコピーしました",

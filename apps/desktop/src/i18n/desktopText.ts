@@ -358,6 +358,7 @@ export const DESKTOP_TEXT_EN = {
   dataDirFullHelp: "Free up space on this disk, then open GOAT again. GOAT quits now.",
   dataDirFailed: "GOAT can't use its data folder",
   dataDirFailedHelp: "Check that the folder exists and GOAT can write to it, then open GOAT again. GOAT quits now.",
+  dataDirRefusedHelp: "The folder's path contains a credential file name or an invisible character. Start GOAT with GOAT2_DATA_DIR set to another folder. GOAT quits now.",
   startupFailed: "GOAT couldn't start",
   startupFailedHelp: "Part of the app failed to load. Reinstalling GOAT usually fixes this. GOAT quits now.",
 } as const;

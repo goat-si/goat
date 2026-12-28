@@ -41,6 +41,7 @@
   "desktop.dataDirFailedHelp": "请确认该文件夹存在且 GOAT 可以写入，然后重新打开 GOAT。GOAT 现在将退出。",
   "desktop.dataDirFull": "GOAT 数据文件夹所在的磁盘已满",
   "desktop.dataDirFullHelp": "请释放此磁盘上的空间，然后重新打开 GOAT。GOAT 现在将退出。",
+  "desktop.dataDirRefusedHelp": "该文件夹的路径包含凭据文件名或不可见字符。请将 GOAT2_DATA_DIR 设为其他文件夹后启动 GOAT。GOAT 现在将退出。",
   "desktop.dataDirUnwritable": "GOAT 无法写入其数据文件夹",
   "desktop.dataDirUnwritableHelp": "请修复该文件夹的权限，或将 GOAT2_DATA_DIR 设为可写入的文件夹后启动 GOAT。GOAT 现在将退出。",
   "desktop.diagnosticsCopied": "诊断信息已复制",

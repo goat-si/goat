@@ -7,7 +7,8 @@ import { homedir, release } from "node:os";
 import { join } from "node:path";
 import type { App, BrowserWindow, Clipboard, CrashReporter, Dialog, Shell } from "electron";
 import { desktopText, type DesktopTextId } from "../i18n/desktopText.ts";
-import { DATA_DIR_EXIT_CODE, dataDirProblemLine, prepareDesktopDataDir, type DataDirProblem } from "./dataDirBootstrap.ts";
+import { checkDataDirWritable, DATA_DIR_EXIT_CODE, dataDirProblemLine, type DataDirProblem } from "./dataDirBootstrap.ts";
+import { prepareDesktopDataDir } from "./desktopDataDir.ts";
 import type { DesktopDiagnosticsInput } from "./desktopDiagnostics.ts";
 import { showFatalStartupError, type FatalStartupDialogDeps } from "./fatalStartupDialog.ts";
 import { crashDumpsDir, startLocalCrashDumps } from "./localCrashDumps.ts";
@@ -35,6 +36,7 @@ const PROBLEM_TEXT: Readonly<Record<DataDirProblem["kind"], readonly [DesktopTex
   unwritable: ["dataDirUnwritable", "dataDirUnwritableHelp"],
   full: ["dataDirFull", "dataDirFullHelp"],
   failed: ["dataDirFailed", "dataDirFailedHelp"],
+  refused: ["dataDirFailed", "dataDirRefusedHelp"],
 };
 
 /** A run whose data folder cannot be used (#5639): one stderr line now, the dialog once Electron is ready, then exit 78
@@ -49,7 +51,8 @@ export function failStartupOnDataDir(problem: DataDirProblem, electron: StartupE
       showFatalStartupError(fatalDialogDeps(electron), {
         title: displayName,
         message: desktopText(title),
-        detail: [problem.path, desktopText(help), problem.message].join("\n\n"),
+        // A refused path is not named, and its message is the help.
+        detail: problem.path === null ? problem.message : [problem.path, desktopText(help), problem.message].join("\n\n"),
         quitLabel: desktopText("residencyQuit"),
         copyLabel: desktopText("copyDetails"),
         exitCode: DATA_DIR_EXIT_CODE,
@@ -59,11 +62,21 @@ export function failStartupOnDataDir(problem: DataDirProblem, electron: StartupE
   );
 }
 
-/** The data folder check main.ts runs before anything writes there (#5639); a problem starts failStartupOnDataDir. */
-export function checkDataDir(dataDir: string, logsDir: string, electron: StartupElectron, displayName: string): DataDirProblem | null {
-  const problem = prepareDesktopDataDir({ dataDir, logsDir, pid: process.pid });
+/**
+ * The data folder check main.ts runs before anything writes there (#5639); a problem starts failStartupOnDataDir.
+ * main.ts is evaluated to its end after a problem too, and Chromium makes its profile folder before the dialog shows. So
+ * dataDir, the one folder main.ts uses from here on, is never a refused path. That run gets a path below the app's own
+ * executable file instead, where no folder can be made: it writes nothing, as with a data folder that cannot be created.
+ */
+export function checkDataDir(
+  configured: string,
+  electron: StartupElectron,
+  displayName: string,
+): { readonly dataDir: string; readonly problem: DataDirProblem | null } {
+  const problem = prepareDesktopDataDir(configured)
+    ?? checkDataDirWritable({ dataDir: configured, logsDir: join(configured, "logs"), pid: process.pid });
   if (problem !== null) failStartupOnDataDir(problem, electron, displayName);
-  return problem;
+  return { dataDir: problem?.kind === "refused" ? join(process.execPath, "refused-data-dir") : configured, problem };
 }
 
 /** Part of the app failed to load before any window (#5631): a short reason first, the stack second, Copy Details. */
