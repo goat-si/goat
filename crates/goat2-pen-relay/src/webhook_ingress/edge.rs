@@ -436,7 +436,7 @@ impl WebhookIngress {
             UplinkState::Offline if keeps => Way::Keep,
             UplinkState::Offline | UplinkState::Refused => Way::Offline,
             UplinkState::Online => {
-                if !offline.has_waiting(token_hash) || !self.uplink.takes_kept(route) {
+                if !offline.has_earlier(token_hash) || !self.uplink.takes_kept(route) {
                     Way::Live
                 } else if keeps {
                     Way::Keep
@@ -587,6 +587,7 @@ impl WebhookIngress {
         }
         // So may the Hub's connection and what waits for it.
         let way = self.way(&route, &token_hash);
+        let arriving = matches!(way, Way::Keep).then(|| self.table.offline().arriving(&token_hash));
         if let Some(refused) = refusal(&way) {
             return refused;
         }
@@ -605,6 +606,7 @@ impl WebhookIngress {
         if matches!(way, Way::Keep) {
             let table = self.table.clone();
             let kept = tokio::task::spawn_blocking(move || {
+                let _arriving = arriving;
                 table
                     .offline()
                     .keep(&token_hash, &route, &delivery, received_at_ms, || {

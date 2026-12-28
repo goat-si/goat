@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use goat2_pen_proto::webhook::{Delivery, MAX_OFFLINE_TTL_SECS, OfflineOffer};
 use goat2_pen_proto::wire::MAX_RELAY_MESSAGE;
@@ -183,6 +183,8 @@ pub(crate) struct OfflineBuffer {
     /// Files that are out of the index and could not be deleted. Tried again with every sweep.
     leftover: Mutex<Vec<PathBuf>>,
     damaged: Damaged,
+    /// How many deliveries of a token are on their way to the disk.
+    arriving: Mutex<HashMap<String, usize>>,
     wake: Notify,
     /// Counts the times a Hub became ready, which ends every wait between two tries.
     hubs_ready: AtomicU64,
@@ -207,6 +209,7 @@ impl OfflineBuffer {
             files: Mutex::new(next),
             leftover: Mutex::default(),
             damaged: Damaged::default(),
+            arriving: Mutex::default(),
             wake: Notify::new(),
             hubs_ready: AtomicU64::new(0),
         }
@@ -313,6 +316,17 @@ impl OfflineBuffer {
         self.config.accepted_status
     }
 
+    /// Say that a delivery is about to be kept, so that one that comes now goes behind it.
+    pub(super) fn arriving(self: &Arc<Self>, token: &str) -> Arriving {
+        *lock(&self.arriving).entry(token.to_owned()).or_default() += 1;
+        Arriving(Arc::clone(self), token.to_owned())
+    }
+
+    /// Whether a new delivery has others ahead of it.
+    pub(super) fn has_earlier(&self, token: &str) -> bool {
+        lock(&self.arriving).contains_key(token) || self.has_waiting(token)
+    }
+
     pub(super) fn has_waiting(&self, token: &str) -> bool {
         lock(&self.index).routes.contains_key(token)
     }
@@ -406,7 +420,7 @@ impl OfflineBuffer {
         self.room(token, &route.account_id, bytes)?;
         let file = self
             .dir
-            .join(format!("{number:020}-{}{RECORD_SUFFIX}", header.id));
+            .join(format!("{number:020}-{token}-{}{RECORD_SUFFIX}", header.id));
         *number += 1;
         if let Err(e) = durable::replace(&file, &record) {
             tracing::warn!(error = %e.kind(), "a webhook delivery could not be kept");
@@ -526,6 +540,20 @@ impl OfflineBuffer {
         }
         for dir in dirs {
             let _ = durable::sync_dir(&dir);
+        }
+    }
+}
+
+pub(super) struct Arriving(Arc<OfflineBuffer>, String);
+
+impl Drop for Arriving {
+    fn drop(&mut self) {
+        let mut arriving = lock(&self.0.arriving);
+        if let Some(n) = arriving.get_mut(&self.1) {
+            *n -= 1;
+            if *n == 0 {
+                arriving.remove(&self.1);
+            }
         }
     }
 }

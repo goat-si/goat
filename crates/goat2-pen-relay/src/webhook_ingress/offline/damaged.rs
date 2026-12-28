@@ -15,7 +15,7 @@ const DAMAGED_SUFFIX: &str = ".damaged";
 
 struct Record {
     file: PathBuf,
-    /// None when not even the header can be read.
+    /// From its header, or from its name when that can not be read.
     token: Option<String>,
     expires_at_ms: u64,
 }
@@ -26,6 +26,13 @@ pub(super) struct Damaged(Mutex<Vec<Record>>);
 pub(super) fn is_damaged(file: &Path) -> bool {
     let name = file.file_name().and_then(|name| name.to_str());
     name.is_some_and(|name| name.ends_with(DAMAGED_SUFFIX))
+}
+
+/// The token hash in a record's name (number, hash, id), which is left when the record itself is garbage.
+fn token_in_name(file: &Path) -> Option<String> {
+    let hash = file.file_name()?.to_str()?.split('-').nth(1)?;
+    let is_hash = hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit());
+    is_hash.then(|| hash.to_owned())
 }
 
 /// When a file without a readable header has to go: 72 hours after it was written.
@@ -57,7 +64,7 @@ impl Damaged {
     fn remember(&self, file: PathBuf, header: Option<Header>) -> io::Result<()> {
         let (token, expires_at_ms) = match header {
             Some(header) => (Some(header.token_sha256), header.expires_at_ms),
-            None => (None, u64::MAX),
+            None => (token_in_name(&file), u64::MAX),
         };
         // A damaged header may claim any time.
         let expires_at_ms = expires_at_ms.min(latest_expiry(&file)?);
@@ -72,7 +79,11 @@ impl Damaged {
     /// Finds one again after a restart. False when its address is gone and it has to go too.
     pub(super) fn found(&self, file: &Path, known: impl Fn(&str) -> bool) -> io::Result<bool> {
         let header = read_header(file)?;
-        if header.as_ref().is_some_and(|h| !known(&h.token_sha256)) {
+        let token = match &header {
+            Some(header) => Some(header.token_sha256.clone()),
+            None => token_in_name(file),
+        };
+        if token.is_some_and(|token| !known(&token)) {
             return Ok(false);
         }
         self.remember(file.to_owned(), header)?;

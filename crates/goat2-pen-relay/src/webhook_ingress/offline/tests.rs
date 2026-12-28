@@ -282,10 +282,9 @@ async fn a_kept_delivery_is_sealed_on_disk_and_arrives_after_a_restart() {
     let mut relay = Relay::new(config());
     relay.register(&keeping(&token('A'), DAY_SECS));
     let (status, _, body) = relay.post(&token('A'), BODY).await;
-    assert_eq!(
-        (status, body.as_str()),
-        (OK, r#"{"buffered":true,"stored":true}"#)
-    );
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let expected = serde_json::json!({"stored": true, "buffered": true});
+    assert_eq!((status, body), (OK, expected));
     assert!(lock(&relay.hub.seen).is_empty());
 
     let files = relay.records();
@@ -606,6 +605,15 @@ async fn damaged_records_are_deleted_with_their_address_and_at_their_time() {
     }
     relay.restart();
     assert_eq!((relay.records().len(), relay.damaged()), (0, 2));
+    // Nothing in this one can be read any more.
+    let hash = super::super::registry::token_hash(&token('B'));
+    for entry in std::fs::read_dir(relay.dir.path().join("routes.json.offline")).unwrap() {
+        let file = entry.unwrap().path();
+        if file.to_str().unwrap().contains(&hash) {
+            std::fs::write(file, b"garbage").unwrap();
+        }
+    }
+    relay.restart();
     let epoch = other.hub_epoch;
     relay.table().revoke(&hub(), "hook-2", epoch).unwrap();
     assert_eq!(relay.damaged(), 1);
@@ -873,4 +881,21 @@ async fn how_long_deliveries_are_kept_changes_without_a_new_epoch() {
     );
     let foreign = caller("node-a", "acct-2", 1);
     assert_eq!(relay.table().waiting(&foreign, ID), None);
+}
+
+/// The first request is on its way to the disk when the Hub comes back and the second one arrives.
+#[tokio::test(start_paused = true)]
+async fn a_request_waits_behind_one_that_is_being_written() {
+    let relay = Relay::new(config());
+    relay.register(&keeping(&token('A'), DAY_SECS));
+    relay.online();
+    let hash = super::super::registry::token_hash(&token('A'));
+    let writing = relay.table().offline().arriving(&hash);
+    let (_, _, body) = relay.post(&token('A'), "second").await;
+    assert!(body.contains("buffered"), "{body}");
+    drop(writing);
+    let _drain = relay.drain();
+    until("the second", || relay.waiting(&token('A')) == 0).await;
+    let (_, _, body) = relay.post(&token('A'), "third").await;
+    assert_eq!(body, r#"{"stored":true}"#);
 }
