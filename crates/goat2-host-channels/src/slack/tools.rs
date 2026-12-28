@@ -24,7 +24,7 @@ use goat2_contracts::{SlackChannelScope, SlackToolGate, SlackToolOptIns};
 use goat2_host_kit::fenced_files::FencedCaller;
 use serde_json::{Value, json};
 
-pub use super::tools_exec::run;
+pub use super::tools_exec::{own_read_tools, run};
 use crate::slack::SlackChannelManager;
 use crate::slack_agent::{AgentState, Target};
 use crate::slack_bridge::TransportSlot;
@@ -499,6 +499,19 @@ impl<'a> SlackToolRuntime<'a> {
         self.manager.tool_gate(id, true)
     }
 
+    /// The read tools [Self::run_bound] accepts for the conversation of `target`. `owner` is the
+    /// caller's own part of the owner check.
+    pub fn read_tools(&self, target: &Target, owner: bool) -> Vec<&'static str> {
+        let id = &target.connection_id;
+        if !self.gate_for(target).connected
+            || self.manager.tool_team(id).as_ref() != Some(&target.team_id)
+        {
+            return Vec::new();
+        }
+        let facts = self.manager.tool_connection(id);
+        own_read_tools(target, &facts.opt_ins, owner)
+    }
+
     /// The default connection when its bridge runs (the connection the proactive sweep reads).
     pub fn default_running(&self) -> Option<&RunningConnection> {
         let id = crate::slack_oauth::DEFAULT_SLACK_CONNECTION_ID;
@@ -619,6 +632,7 @@ impl<'a> SlackToolRuntime<'a> {
                 fenced: caller.fenced.as_ref(),
             };
             let out = run(self.slot, &call, path, args.clone()).await?;
+            self.manager.record_names_from_tool_output(id, &out);
             if chosen.len() == 1 {
                 return Ok(out);
             }
@@ -709,6 +723,7 @@ pub fn accepted_target(source: &goat2_contracts::InputSource) -> Option<Target> 
         message_ts,
         thread_ts,
         reply_address,
+        ..
     } = source
     else {
         return None;

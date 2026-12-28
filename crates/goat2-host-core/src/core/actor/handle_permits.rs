@@ -260,6 +260,7 @@ impl Actor {
                                     text: notice,
                                     source: Some(goat2_contracts::NotificationSource::Fixed),
                                     stall: None,
+                                    webhook: None,
                                 },
                             )]);
                         }

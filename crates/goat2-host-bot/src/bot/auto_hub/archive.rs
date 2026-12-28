@@ -446,6 +446,25 @@ pub(crate) fn unfinished_bots(host: &Host) -> BTreeSet<BotId> {
         .collect()
 }
 
+pub(super) fn portable_webhooks(
+    host: &Host,
+    gateway: &goat2_host_core::gateway::store::GatewayStore,
+) -> ResultOf<Vec<(String, ThreadId)>> {
+    routines::portable_webhooks(host, gateway)
+}
+
+/// The chats an activated operation installed, by the ids they had in its archive.
+pub(super) fn installed_chats(
+    host: &Host,
+    operation: &str,
+) -> ResultOf<BTreeMap<ThreadId, ThreadId>> {
+    let dir = operation_dir(host, operation, false)?;
+    let active = read(&dir.join("active"), MAX_BYTES)?.ok_or("Hub not installed here")?;
+    let (_, map): (String, Mapping) =
+        serde_json::from_slice(&active).map_err(|_| "invalid activation receipt")?;
+    Ok(map.threads)
+}
+
 fn decode(bytes: &[u8]) -> ResultOf<Manifest> {
     if bytes.is_empty() || bytes.len() > MAX_BYTES {
         return Err("invalid Hub manifest size".into());

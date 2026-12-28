@@ -339,6 +339,9 @@ async fn a_strict_mcp_thread_never_trusts_the_project() {
     let params = fake.request("thread/start")["params"].clone();
     assert_eq!(params["disableImplicitProjectTrust"], true, "{params}");
     assert_eq!(params["sandbox"], "read-only", "{params}");
+    // It gets no skills from GOAT, so it names none of Codex's either.
+    let skills = handle.session.native_skill_snapshot().await.unwrap();
+    assert!(skills.is_none());
     handle.session.shutdown().await;
 }
 

@@ -918,6 +918,7 @@ async fn persisted_live_events_ring_but_replay_does_not() {
             text: "test".into(),
             source: None,
             stall: None,
+            webhook: None,
         })
     };
     host.append(
@@ -1997,6 +1998,7 @@ fn filler(host: &Host, thread: &ThreadId, n: usize) {
             LogEvent::UserNotified(goat2_contracts::UserNotified {
                 work: None,
                 stall: None,
+                webhook: None,
                 run_id: None,
                 kind: goat2_contracts::NotifyKind::Ack,
                 text: format!("working {i}"),

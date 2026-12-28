@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   ensureOfficePack,
   verifiedPackBytes,
@@ -189,6 +189,95 @@ describe("ensureOfficePack", () => {
     expect(await contents(result.files, "font.otf.zst")).toEqual(font.raw);
     expect([...files.keys()]).toEqual([font.spec.sha256]);
   });
+
+  it("goes on from memory when the storage stops answering at any step", async () => {
+    const { storage: whole } = memoryStorage();
+    let steps = 0;
+    const counted = (hangAt: number): OfficePackStorage => {
+      const { storage } = memoryStorage();
+      const step = <T>(run: () => Promise<T>) => (++steps >= hangAt ? new Promise<T>(() => undefined) : run());
+      return {
+        names: () => step(storage.names),
+        read: (name) => step(() => storage.read(name)),
+        write: (name, offset, bytes) => step(() => storage.write(name, offset, bytes)),
+        remove: (name) => step(() => storage.remove(name)),
+      };
+    };
+    const run = (storage: OfficePackStorage) =>
+      ensureOfficePack(specs, keep, { storage, fetch: server([wasm, font]).fetch, storageMs: 20 }, live(), quiet);
+    expect((await run(whole)).saved).toBe(true);
+    expect((await run(counted(Infinity))).saved).toBe(true);
+    const all = steps;
+    for (let hangAt = 1; hangAt <= all; hangAt++) {
+      steps = 0;
+      const result = await run(counted(hangAt));
+      expect(await contents(result.files, "engine.wasm"), "step " + hangAt).toEqual(wasm.raw);
+      expect(await contents(result.files, "font.otf.zst"), "step " + hangAt).toEqual(font.raw);
+      // The step that hung is the last one asked for.
+      expect(steps, "step " + hangAt).toBe(hangAt);
+    }
+  }, 5_000);
+
+  it("downloads a file again when its stored part cannot be read back", async () => {
+    const { storage, files } = memoryStorage();
+    files.set(wasm.spec.sha256 + ".part", new Uint8Array([1, 2, 3]));
+    const read: OfficePackStorage["read"] = async (name) => {
+      const blob = await storage.read(name);
+      return blob && name.endsWith(".part") ? Object.assign(blob, { arrayBuffer: () => new Promise<ArrayBuffer>(() => undefined) }) : blob;
+    };
+    const deps = { storage: { ...storage, read }, fetch: server([wasm, font]).fetch, storageMs: 20 };
+    const result = await ensureOfficePack(specs, keep, deps, live(), quiet);
+    expect(result.saved).toBe(true);
+    expect(await contents(result.files, "engine.wasm")).toEqual(wasm.raw);
+  }, 2_000);
+
+  it("reports a step between reading a stored part back and asking the server, which each have a limit of their own", async () => {
+    const { storage, files } = memoryStorage();
+    files.set(wasm.spec.sha256 + ".part", wasm.packed.slice(0, 1_000));
+    const events: string[] = [];
+    const read: OfficePackStorage["read"] = async (name) => {
+      const blob = await storage.read(name);
+      if (!blob || !name.endsWith(".part")) return blob;
+      const bytes = await blob.arrayBuffer();
+      return Object.assign(blob, { arrayBuffer: async () => (events.push("read back"), bytes) });
+    };
+    const { fetch } = server([wasm, font]);
+    const deps: OfficePackDeps = {
+      storage: { ...storage, read },
+      fetch: (...request) => (events.push("ask"), fetch(...request)),
+      onStep: () => events.push("step"),
+    };
+    await ensureOfficePack(specs, keep, deps, live(), quiet);
+    expect(events.slice(events.indexOf("read back"), events.indexOf("ask") + 1)).toEqual(["read back", "step", "ask"]);
+  });
+
+  it("reports a step after every storage call and unpacked chunk", async () => {
+    const { storage } = memoryStorage();
+    let calls = 0;
+    const count = <A extends unknown[], T>(run: (...args: A) => Promise<T>) => (...args: A) => (calls++, run(...args));
+    const counted: OfficePackStorage = {
+      names: count(storage.names),
+      read: count(storage.read),
+      write: count(storage.write),
+      remove: count(storage.remove),
+    };
+    const onStep = vi.fn();
+    await ensureOfficePack(specs, keep, { storage: counted, fetch: server([wasm, font]).fetch, onStep }, live(), quiet);
+    expect(calls).toBeGreaterThan(8);
+    // At least one more for the packed file.
+    expect(onStep.mock.calls.length).toBeGreaterThan(calls);
+  });
+
+  it("goes on from memory when only the final write never answers", async () => {
+    const { storage, files } = memoryStorage();
+    const write: OfficePackStorage["write"] = (name, offset, bytes) =>
+      name === wasm.spec.sha256 ? new Promise(() => undefined) : storage.write(name, offset, bytes);
+    const deps = { storage: { ...storage, write }, fetch: server([wasm, font]).fetch, storageMs: 20 };
+    const result = await ensureOfficePack(specs, keep, deps, live(), quiet);
+    expect(result.saved).toBe(false);
+    expect(await contents(result.files, "engine.wasm")).toEqual(wasm.raw);
+    expect([...files.keys()]).toEqual([]);
+  }, 2_000);
 
   it("works from memory in a browser without private storage", async () => {
     const result = await ensureOfficePack(specs, keep, { storage: undefined, fetch: server([wasm, font]).fetch }, live(), quiet);

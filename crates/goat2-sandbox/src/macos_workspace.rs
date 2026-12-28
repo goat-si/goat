@@ -9,22 +9,40 @@ use crate::policy::SandboxPolicy;
 use crate::unix_paths::normalize_lexical_unix;
 use crate::workspace_protect::{ProtectedKind, ProtectedState, resolve_workspace_protection};
 
-/// A Seatbelt regex matching any of `names` and, for a folder, everything in it, without regard to ASCII
-/// case. macOS file systems usually ignore case, so a missing `.goat2` could otherwise be made as
-/// `.GOAT2`. One regex holds every name of a path, because a policy can have hundreds of paths.
-fn sbpl_caseless_regex(names: &[String], kind: ProtectedKind) -> Result<String, SandboxError> {
-    let names = names
-        .iter()
-        .map(|name| caseless(name))
-        .collect::<Result<Vec<_>, _>>()?;
+/// The profile reader takes no string of this many bytes.
+const SBPL_STRING_LIMIT: usize = 1024;
+
+/// Seatbelt regexes matching any of `names` and, for a folder, everything in it, without regard to ASCII case.
+/// macOS file systems usually ignore case, so a missing `.goat2` could otherwise be made as `.GOAT2`. One regex
+/// holds as many names of a path as fit, because a policy can have hundreds of paths.
+fn sbpl_caseless_regexes(
+    names: &[String],
+    kind: ProtectedKind,
+) -> Result<Vec<String>, SandboxError> {
     let end = match kind {
         ProtectedKind::File => "$",
         ProtectedKind::Directory => "(/|$)",
     };
-    Ok(format!("^({}){end}", names.join("|")))
+    let room = SBPL_STRING_LIMIT - "^()".len() - end.len();
+    let mut groups: Vec<String> = Vec::new();
+    for name in names {
+        let name = regex_text(name, true)?;
+        match groups.last_mut() {
+            Some(group) if group.len() + 1 + name.len() < room => {
+                group.push('|');
+                group.push_str(&name);
+            }
+            _ => groups.push(name),
+        }
+    }
+    Ok(groups
+        .into_iter()
+        .map(|group| format!("^({group}){end}"))
+        .collect())
 }
 
-fn caseless(name: &str) -> Result<String, SandboxError> {
+/// `name` as text in a Seatbelt regex, in any letter case when `ignores_case` says so.
+pub(super) fn regex_text(name: &str, ignores_case: bool) -> Result<String, SandboxError> {
     let mut out = String::new();
     for ch in name.chars() {
         if ch.is_control() {
@@ -34,13 +52,13 @@ fn caseless(name: &str) -> Result<String, SandboxError> {
             )));
         }
         match ch {
-            'a'..='z' | 'A'..='Z' => {
+            'a'..='z' | 'A'..='Z' if ignores_case => {
                 let (lower, upper) = (ch.to_ascii_lowercase(), ch.to_ascii_uppercase());
                 out.push_str(&format!("[{lower}{upper}]"));
             }
             // A quote would end the literal, so any character matches in its place.
             '"' => out.push('.'),
-            '0'..='9' | '/' | '-' | '_' | ' ' => out.push(ch),
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '/' | '-' | '_' | ' ' => out.push(ch),
             ch if ch.is_ascii() => {
                 out.push('\\');
                 out.push(ch);
@@ -96,9 +114,10 @@ pub(super) fn workspace_protection_rules(policy: &SandboxPolicy) -> Result<Strin
                 .components()
                 .any(|part| part == Component::Normal("worktrees".as_ref()));
         if !numbered {
-            let regex = sbpl_caseless_regex(&names, entry.kind)?;
-            for operation in ["file-write*", "file-link", "file-clone"] {
-                out.push_str(&format!("(deny {operation} (regex #\"{regex}\"))\n"));
+            for regex in sbpl_caseless_regexes(&names, entry.kind)? {
+                for operation in ["file-write*", "file-link", "file-clone"] {
+                    out.push_str(&format!("(deny {operation} (regex #\"{regex}\"))\n"));
+                }
             }
         }
     }

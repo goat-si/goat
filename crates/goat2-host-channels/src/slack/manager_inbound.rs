@@ -250,6 +250,24 @@ impl SlackChannelManager {
         // 4. Emit validated InputSource::Slack + AcceptedSlackInput.
         let (_, mut reply_address) = crate::slack_bridge::conversation_of(&event);
         reply_address.reply_broadcast = event.reply_broadcast;
+        if let Some(name) = event.channel_name.as_deref() {
+            self.record_channel_name(&event.connection_id, &event.channel_id, name);
+        }
+        if let Some(name) = event.user_name.as_deref() {
+            self.record_user_name(&event.connection_id, &event.user_id, name);
+        }
+        let team_name = event
+            .team_name
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| self.cached_team_name(&event.connection_id, &event.team_id));
+        let channel_name = event
+            .channel_name
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| self.cached_channel_name(&event.connection_id, &event.channel_id));
+        let user_name = event
+            .user_name
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| self.cached_user_name(&event.connection_id, &event.user_id));
         let dedup_keys = SlackDedupKeys {
             connection_id: event.connection_id.clone(),
             event_id: event.event_id.clone(),
@@ -259,8 +277,12 @@ impl SlackChannelManager {
         let input_source = InputSource::Slack {
             connection_id: event.connection_id.clone(),
             team_id: event.team_id,
+            team_name,
             channel_id: event.channel_id,
+            channel_name,
             user_id: event.user_id,
+            user_name,
+            is_direct_message: Some(event.is_direct_message),
             thread_ts: event.thread_ts,
             message_ts: event.message_ts,
             reply_address,

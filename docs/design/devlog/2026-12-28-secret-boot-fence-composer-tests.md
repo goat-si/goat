@@ -67,6 +67,6 @@ On the branch rebased onto `1f3037478afa`, Linux, Node 26.12.1:
 NOT RUN: the packaged desktop app, macOS and Windows, the web browser project, any Rust test (no Rust file changed).
 
 ## Open Gaps
-- P2 (inferred from reading code): `prepareDesktopDataDir` throws while `main.ts` is evaluated, both for a refused path (#7616)
+- Closed by [2026-12-28-desktop-data-dir-startup-dialog.md](2026-12-28-desktop-data-dir-startup-dialog.md): P2 (inferred from reading code): `prepareDesktopDataDir` throws while `main.ts` is evaluated, both for a refused path (#7616)
   and for a folder it cannot create (#5723). That is before `checkDataDir`, which shows the #5639 dialog. Next step: pass both
   cases to `failStartupOnDataDir`.

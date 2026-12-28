@@ -12,6 +12,7 @@ pub mod manifest;
 pub mod messages;
 mod ops;
 mod ops_agent;
+pub(crate) mod outbound_text;
 pub mod params;
 pub mod rate_limit;
 pub mod redact;

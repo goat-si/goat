@@ -1176,6 +1176,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     LogEvent::UserNotified(UserNotified {
                         work: None,
                         stall: None,
+                        webhook: None,
                         run_id: Some(RunId::new(format!("option-run-{index}"))),
                         kind: NotifyKind::Ack,
                         text: format!("{text} {}", "x".repeat(50)),

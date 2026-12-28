@@ -7,6 +7,8 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::app_links::app_links_to_titles;
+
 /// Discord's maximum message length in Unicode scalar values (code points).
 pub const DISCORD_MAX_MESSAGE_CHARS: usize = 2_000;
 
@@ -467,10 +469,10 @@ pub fn chunk_discord_message(text: &str, max_chars: usize) -> Vec<String> {
     chunks
 }
 
-/// Full Discord outbound formatting pipeline: CJK-safe table-to-bullets -> mention neutralization
+/// Full Discord outbound formatting pipeline: GOAT links to titles -> CJK-safe table-to-bullets -> mention neutralization
 /// -> 2,000-codepoint fence-aware chunking.
 pub fn format_and_chunk_discord_message(raw: &str, max_chars: usize) -> Vec<String> {
-    let bullets = convert_markdown_tables_to_bullets(raw);
+    let bullets = convert_markdown_tables_to_bullets(&app_links_to_titles(raw));
     let safe = sanitize_discord_mentions(&bullets);
     chunk_discord_message(&safe, max_chars)
 }

@@ -2,13 +2,15 @@
 import JSZip from "jszip";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import "../app.css";
 import "../index.css";
 import { OfficeFilePreview } from "../components/files/OfficeFilePreview.tsx";
 import { V1I18n } from "../i18n.tsx";
+import { BLOCKED_WRITE, faultyOfficePackWorker } from "../test/faultyOfficePackWorker.ts";
 import { officePackFile, officePackFiles } from "./officePacks.ts";
-import { officePackSession } from "./officePackSession.ts";
+import { createOfficePackSession, officePackSession } from "./officePackSession.ts";
+import { verifiedPackBytes } from "./officePackStore.ts";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -58,6 +60,8 @@ function open(src: string, name = "note.docx"): HTMLElement {
   };
   return container;
 }
+
+const realWorker = () => new Worker(new URL("./officePack.worker.ts", import.meta.url), { type: "module" });
 
 const packFolder = async () => (await navigator.storage.getDirectory()).getDirectoryHandle("office-packs", { create: true });
 const text = (container: HTMLElement) => container.textContent ?? "";
@@ -142,4 +146,90 @@ describe("Office viewer pack in the browser", () => {
     press("Download");
     await expect.poll(() => text(container), { timeout: 60_000 }).toContain("Second window");
   }, 120_000);
+
+  it("ends a worker that is blocked while it writes, and frees its lock and its file for the others", async () => {
+    const files = officePackFiles("office");
+    const [file] = files;
+    const folder = await packFolder();
+    await folder.removeEntry(file!.sha256).catch(() => undefined);
+    // The real worker, in a write that leaves wrong bytes and never returns: it holds the lock and an open part file, and no timer of
+    // its own can run any more.
+    const blocked = faultyOfficePackWorker(BLOCKED_WRITE);
+    let starts = 0;
+    const first = createOfficePackSession("office", () => (starts++ === 0 ? blocked() : realWorker()), { working: 3_000, waiting: 5_000 });
+    first.subscribe(() => undefined);
+    await expect.poll(() => first.snapshot().status, { timeout: 5_000 }).toBe("downloading");
+    const second = createOfficePackSession("office", realWorker);
+    second.subscribe(() => undefined);
+    await expect.poll(() => first.snapshot(), { timeout: 10_000 }).toEqual({ status: "error", code: "office-pack-interrupted" });
+
+    // The waiting window takes over, and the wrong part is found by its hash.
+    await expect.poll(() => second.snapshot(), { timeout: 30_000 }).toEqual({ status: "error", code: "office-pack-damaged" });
+    second.retry();
+    first.retry();
+    for (const session of [first, second]) {
+      await expect.poll(() => session.snapshot().status, { timeout: 60_000 }).toBe("ready");
+      const snapshot = session.snapshot();
+      if (snapshot.status !== "ready") throw new Error("not ready");
+      expect(await verifiedPackBytes(file!, snapshot.files[file!.name]!)).toBeDefined();
+      // The window that froze does without the folder although the lock is free again.
+      expect(snapshot.saved).toBe(session === second);
+    }
+  }, 120_000);
+
+  it("opens from memory when the lock of an ended worker is still held", async () => {
+    let release = () => {};
+    await new Promise<void>((started) => {
+      void navigator.locks.request("goat-office-packs", () => {
+        started();
+        return new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      });
+    });
+    const others = new BroadcastChannel("goat-office-packs");
+    try {
+      let starts = 0;
+      const silent = URL.createObjectURL(new Blob([""], { type: "text/javascript" }));
+      const session = createOfficePackSession("office", () => (starts++ === 0 ? new Worker(silent) : realWorker()), { working: 2_000, waiting: 3_000 });
+      session.subscribe(() => undefined);
+      await expect.poll(() => session.snapshot().status, { timeout: 10_000 }).toBe("error");
+      const told = vi.fn();
+      others.addEventListener("message", told);
+      session.retry();
+      await expect.poll(() => session.snapshot(), { timeout: 60_000 }).toMatchObject({ status: "ready", saved: false });
+      // It does not have the lock, so it must not keep the windows waiting that wait for the one who has it.
+      expect(told).not.toHaveBeenCalled();
+    } finally {
+      others.close();
+      release();
+    }
+  }, 90_000);
+
+  it("does not cut off a window that waits for a slow download", async () => {
+    let release = () => {};
+    await new Promise<void>((started) => {
+      void navigator.locks.request("goat-office-packs", () => {
+        started();
+        return new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      });
+    });
+    const moves = new BroadcastChannel("goat-office-packs");
+    const moving = setInterval(() => moves.postMessage(null), 2_500);
+    const session = createOfficePackSession("office", realWorker, { working: 1_500, waiting: 4_000 });
+    const seen: string[] = [];
+    const start = performance.now();
+    session.subscribe(() => seen.push(session.snapshot().status));
+    try {
+      await expect.poll(() => performance.now() - start, { timeout: 10_000 }).toBeGreaterThan(6_000);
+      expect(seen).not.toContain("error");
+    } finally {
+      clearInterval(moving);
+      moves.close();
+      release();
+    }
+    await expect.poll(() => session.snapshot().status, { timeout: 60_000 }).toBe("ready");
+  }, 90_000);
 });

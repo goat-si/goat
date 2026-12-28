@@ -11,6 +11,7 @@ pub mod bot_reset_fence;
 pub mod branch;
 /// Live cards forwarder from the store to `cards_tx` in cardSeq order (moved from goat2-host-core, host free).
 pub mod card_forward;
+pub mod channel_provenance;
 pub mod chat_approval;
 pub mod child_preparation;
 pub mod codex_import;
@@ -105,6 +106,8 @@ pub mod thread_list;
 pub mod tool_images;
 /// Pure turn-item lookup, blob hydration, and transport detail bounds (moved from goat2-host-core, host free).
 pub mod turn_item;
+/// Pure turn input classification and plan-mode messaging helpers (moved from goat2-host-core, host free).
+pub mod turn_prep;
 pub mod usage_limit;
 /// The Files tab's writes in a thread's workspace and Add project's New folder (moved from goat2-host-core).
 pub mod workspace_files;

@@ -12,6 +12,7 @@ import android.service.notification.StatusBarNotification
 import ai.trygoat.bridge.BridgeApplication
 import ai.trygoat.bridge.BridgeRuntime
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -75,29 +76,81 @@ class NotificationBridgeService : NotificationListenerService(), NotificationPor
         val filled = Intent().addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
         RemoteInput.addResultsToIntent(action.remoteInputs, filled, Bundle().apply { putCharSequence(input.resultKey, text) })
         RemoteInput.setResultsSource(filled, RemoteInput.SOURCE_FREE_FORM_INPUT)
-        return coroutineScope {
-            // Listening starts before the send, because some apps update the notification at once.
-            val ack = async(start = CoroutineStart.UNDISPATCHED) {
-                withTimeoutOrNull(ACK_TIMEOUT_MS) { changes.first { it.first == key }.second } ?: ReplyAck.NONE
-            }
+        return listening(key) { ack ->
             try {
                 reserve()
                 // Writing the reservation took a moment, and the app may have reused the notification for another chat.
-                val now = live(key) ?: return@coroutineScope ReplyResult.NotFound
+                val now = live(key) ?: return@listening ReplyResult.NotFound
                 val same = reader.identity(now) == identityHash && reader.replyAction(now.notification)?.actionIntent == intent
-                if (!same) return@coroutineScope ReplyResult.ConversationChanged
+                if (!same) return@listening ReplyResult.ConversationChanged
                 check()
                 intent.send(this@NotificationBridgeService, 0, filled)
                 ReplyResult.Sent(ack.await())
             } catch (_: PendingIntent.CanceledException) {
                 ReplyResult.Failed
-            } finally {
-                ack.cancel()
             }
         }
     }
 
+    override suspend fun act(target: ActionTarget, reserve: () -> Unit, check: () -> Unit): ActionResult {
+        val intent = when (val found = button(target)) {
+            is Button.Usable -> found.intent
+            is Button.Refused -> return found.why
+        }
+        return listening(target.notificationKey) { ack ->
+            reserve()
+            // Writing the mark took a moment. In that time the app may have changed the notification, or the person protected the app.
+            val now = button(target)
+            if (now is Button.Refused) return@listening now.why
+            if ((now as Button.Usable).intent != intent) return@listening ActionResult.Changed
+            check()
+            try {
+                intent.send()
+            } catch (_: PendingIntent.CanceledException) {
+                return@listening ActionResult.Failed
+            } catch (_: RuntimeException) {
+                return@listening ActionResult.Unknown
+            }
+            ActionResult.Sent(ack.await())
+        }
+    }
+
+    private sealed interface Button {
+        class Usable(val intent: PendingIntent) : Button
+        class Refused(val why: ActionResult) : Button
+    }
+
+    /** The button of [target] as it is right now. */
+    private fun button(target: ActionTarget): Button {
+        val reader = runtime.notificationReader
+        if (runtime.guard.isBlocked(target.packageName)) return Button.Refused(ActionResult.Blocked)
+        val posted = live(target.notificationKey) ?: return Button.Refused(ActionResult.Changed)
+        // Android can fail to unpack the content of a notification, and then it is not the one that was listed.
+        val same = posted.packageName == target.packageName && runCatching { reader.contentHash(posted) }.getOrNull() == target.contentHash
+        val action = posted.notification.actions.orEmpty().getOrNull(target.index)
+        val intent = action?.let(reader::pressIntent)
+        if (!same || intent == null) return Button.Refused(ActionResult.Changed)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && action.isAuthenticationRequired) {
+            if (getSystemService(KeyguardManager::class.java).isDeviceLocked) return Button.Refused(ActionResult.NeedsUnlock)
+        }
+        return Button.Usable(intent)
+    }
+
+    /** Listens for the reaction of the app from before the send, because some apps update the notification at once. */
+    private suspend fun <T> listening(key: String, send: suspend (Deferred<ReplyAck>) -> T): T = coroutineScope {
+        val ack = async(start = CoroutineStart.UNDISPATCHED) {
+            withTimeoutOrNull(ACK_TIMEOUT_MS) { changes.first { it.first == key }.second } ?: ReplyAck.NONE
+        }
+        try {
+            send(ack)
+        } finally {
+            ack.cancel()
+        }
+    }
+
     private fun live(key: String): StatusBarNotification? = current().firstOrNull { it.key == key }
+
+    override fun liveKeys(): Set<String> = current().mapTo(HashSet()) { it.key }
 
     private fun current(): List<StatusBarNotification> =
         runCatching { activeNotifications?.toList() }.getOrNull().orEmpty()

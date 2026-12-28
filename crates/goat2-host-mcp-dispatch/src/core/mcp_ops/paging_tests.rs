@@ -133,6 +133,7 @@ fn thread_read_page_byte_cap_trims_front_preserving_seamless_before_paging() {
         event: LogEvent::UserNotified(UserNotified {
             work: None,
             stall: None,
+            webhook: None,
             run_id: None,
             kind: goat2_contracts::NotifyKind::Ack,
             text: "x".repeat(payload_len),

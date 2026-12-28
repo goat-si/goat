@@ -472,9 +472,13 @@ mod tests {
         let discord = InputSource::Discord {
             connection_id: "connection".into(),
             guild_id: None,
+            guild_name: None,
             channel_id: "channel".into(),
+            channel_name: None,
             thread_id: None,
             user_id: "sender".into(),
+            user_name: None,
+            is_direct_message: Some(true),
             message_id: "message".into(),
         };
         host.append(
@@ -502,8 +506,13 @@ mod tests {
         // refused.
         let sidecar = |id: &str| InputSource::Sidecar {
             slot_id: "slot".into(),
+            slot_name: None,
+            platform_name: None,
             sender_id: id.into(),
+            sender_name: None,
             conversation_id: None,
+            room_name: None,
+            is_direct_message: None,
             event_key: id.into(),
         };
         let sidecar_thread = |title: &str| {

@@ -179,8 +179,11 @@ async fn adopting_steer_refuses_when_settings_differ_from_previous_turn() {
         ),
         "turn-60"
     );
-    until(&mut h, is_finished).await;
-    until_marker(&mut h).await;
+    // Read before the start's answer, the marker overtakes the turn's own frames.
+    let ended = until(&mut h, is_finished).await;
+    if !ended.iter().any(is_marker) {
+        until_marker(&mut h).await;
+    }
 
     for changed in [
         turn_settings_with(

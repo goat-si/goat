@@ -111,25 +111,12 @@ pub(super) async fn process_telegram_inbound(
                 (mapped.thread_id != candidate).then(|| mapped.thread_id.clone());
             let suggested_thread_id = mapped.thread_id.clone();
             let (attachments, text) = resolve_telegram_attachments(deps, &cid, &acc).await;
-            let config = deps.telegram.store().get_connection(&cid).ok().flatten();
-            let title = chat_title.as_deref().or_else(|| {
-                config
-                    .as_ref()
-                    .filter(|c| c.chat_id.as_ref() == Some(&chat_id))
-                    .and_then(|c| c.chat_title.as_deref())
-            });
-            let identity = serde_json::json!({
-                "platform":"telegram","connectionId":cid,"chatId":chat_id,
-                "chatTitle":title.map(|s|goat2_contracts::text::clamp_chars(s,128)),
-                "messageThreadId":acc.normalized_message_thread_id,
-                "botHandle":config.as_ref().and_then(|c|c.bot_username.as_deref()).map(|s|goat2_contracts::text::clamp_chars(s,128)),
-            });
             // Telegram download URLs contain the bot token. Route the caption with a
             // stable notice so Hub retries never depend on the outcome of getFile.
             let hub_text = if acc.byob_attachments.is_empty() {
-                &text
+                text.clone()
             } else {
-                &format!(
+                format!(
                     "{}\n\n[Attachment unavailable: Telegram files cannot be forwarded to the Hub.]",
                     acc.text
                 )
@@ -143,7 +130,7 @@ pub(super) async fn process_telegram_inbound(
                 input_source: acc.input_source.clone(),
                 sender_id: sender_id.clone(),
                 linked: acc.linked,
-                text: crate::channel_tools::with_identity(hub_text, identity.clone()),
+                text: hub_text,
                 effective_runtime_mode: acc.effective_runtime_mode.clone(),
                 target_bot_id: acc.bound_bot_id.clone(),
                 client_request_id: format!("telegram:{cid}:{msg_key}"),
@@ -174,7 +161,7 @@ pub(super) async fn process_telegram_inbound(
                 None => {
                     msg.attachments = attachments;
                     if !acc.byob_attachments.is_empty() {
-                        msg.text = crate::channel_tools::with_identity(&text, identity);
+                        msg.text = text;
                     }
                     sink.deliver_inbound(msg, &on_accepted).await?
                 }

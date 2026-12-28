@@ -39,6 +39,8 @@ type UiSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 mod branching;
 #[path = "remote_thread_view/phone_answers.rs"]
 mod phone_answers;
+#[path = "remote_thread_view/prompt_suggestions.rs"]
+mod prompt_suggestions;
 #[path = "remote_thread_view/remote_vault.rs"]
 mod remote_vault;
 #[path = "remote_thread_view/sealed_answers.rs"]
@@ -133,6 +135,9 @@ impl WsHost for BoundHost {
     }
     fn item_is_running(&self, id: &ThreadId, item: &Arc<TurnItem>) -> bool {
         self.host.item_is_running(id, item)
+    }
+    fn prompt_suggestion(&self, id: &ThreadId) -> Option<goat2_contracts::PromptSuggestion> {
+        WsHost::prompt_suggestion(&self.host, id)
     }
     async fn command(&self, command: Command) -> CommandReply {
         self.host.command(command).await
@@ -629,6 +634,10 @@ async fn remote_replay_live_page_and_unsubscribe() {
     assert_eq!(caught["type"], "thread_caught_up");
     assert_eq!(caught["cursor"]["seq"], base + 3);
     assert_eq!(caught["machine"]["nodeId"], "device-b");
+    // Resumed after a cursor: the view may still show a suggestion from before, and there is none now.
+    let gone = receive(&mut ws).await;
+    assert_eq!(gone["type"], "prompt_suggestion", "{gone}");
+    assert_eq!(gone["suggestion"], Value::Null);
 
     rename(&mesh.b.host, &id, "Live rename", "rename-1").await;
     let live = receive(&mut ws).await;

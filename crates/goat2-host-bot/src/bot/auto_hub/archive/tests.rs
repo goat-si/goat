@@ -92,6 +92,7 @@ async fn complete_history_stages_inert_and_activates_once() {
                             },
                             source: None,
                             stall: None,
+                            webhook: None,
                         })
                     })
                     .collect(),
@@ -582,6 +583,7 @@ async fn incidental_notifications_cannot_win_a_fleet_election() {
                     text: "Service notice".into(),
                     source: Some(source),
                     stall: None,
+                    webhook: None,
                 })],
             )
             .unwrap();
@@ -600,6 +602,7 @@ async fn incidental_notifications_cannot_win_a_fleet_election() {
                 text: "Session answer".into(),
                 source: Some(NotificationSource::Session),
                 stall: None,
+                webhook: None,
             })],
         )
         .unwrap();
@@ -620,6 +623,7 @@ async fn cleared_session_keeps_its_boundary_on_the_destination() {
             text: text.into(),
             source: Some(goat2_contracts::NotificationSource::Session),
             stall: None,
+            webhook: None,
         })
     };
     a.store()

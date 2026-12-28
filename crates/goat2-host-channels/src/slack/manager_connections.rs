@@ -303,6 +303,9 @@ impl SlackChannelManager {
             entry.bot_user_id = non_empty_trimmed(bot_user_id);
         }
         if let Some(identity) = verified_identity {
+            if let Some(name) = &identity.team_name {
+                self.record_team_name(&entry.connection_id, &identity.team_id, name);
+            }
             entry.team_id = Some(identity.team_id);
             if identity.team_name.is_some() {
                 entry.team_name = identity.team_name;
@@ -335,6 +338,10 @@ impl SlackChannelManager {
             store.upsert_settings(&entry.to_persisted(), tool_opt_ins.as_ref())?;
         }
         if let Some(opt_ins) = tool_opt_ins {
+            self.names
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .set_member_lookup(connection_id, opt_ins.members);
             entry.tool_opt_ins = opt_ins;
         }
         map.insert(connection_id.to_owned(), entry.clone());
@@ -608,6 +615,10 @@ impl SlackChannelManager {
             store.delete(connection_id)?;
         }
         map.remove(connection_id);
+        self.names
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .forget_connection(connection_id);
         Ok(team_id)
     }
 
@@ -840,6 +851,9 @@ impl SlackChannelManager {
                     if let Some(conn) = map.get_mut(connection_id) {
                         if conn.team_id.is_some() {
                             conn.check_team(&identity.team_id)?;
+                        }
+                        if let Some(name) = &identity.team_name {
+                            self.record_team_name(connection_id, &identity.team_id, name);
                         }
                         conn.team_id = Some(identity.team_id);
                         if identity.team_name.is_some() {

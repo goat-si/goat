@@ -41,6 +41,7 @@
   "desktop.dataDirFailedHelp": "Prüfe, ob der Ordner existiert und GOAT hineinschreiben kann, und öffne GOAT dann erneut. GOAT wird jetzt beendet.",
   "desktop.dataDirFull": "Der Datenträger mit dem GOAT-Datenordner ist voll",
   "desktop.dataDirFullHelp": "Gib Speicherplatz auf diesem Datenträger frei und öffne GOAT dann erneut. GOAT wird jetzt beendet.",
+  "desktop.dataDirRefusedHelp": "Der Pfad des Ordners enthält den Namen einer Datei mit Zugangsdaten oder ein unsichtbares Zeichen. Starte GOAT mit GOAT2_DATA_DIR auf einem anderen Ordner. GOAT wird jetzt beendet.",
   "desktop.dataDirUnwritable": "GOAT kann nicht in seinen Datenordner schreiben",
   "desktop.dataDirUnwritableHelp": "Korrigiere die Berechtigungen des Ordners oder starte GOAT mit GOAT2_DATA_DIR auf einem beschreibbaren Ordner. GOAT wird jetzt beendet.",
   "desktop.diagnosticsCopied": "Diagnose kopiert",

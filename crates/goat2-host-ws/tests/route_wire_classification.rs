@@ -1085,10 +1085,6 @@ const WRITES_WITHOUT_NO_STORE: &[(&str, &str)] = &[
     ("/api/fleet/voters", MACHINE_IDS),
     ("/debug/mesh/remove", "test hosts only: names a machine"),
     ("/debug/overflow", "test hosts only: no body"),
-    (
-        "/diagnostics/problem-report",
-        "a report that is redacted before it is answered",
-    ),
 ];
 const MACHINE_IDS: &str = "machine ids and flags in, their state out";
 

@@ -25,8 +25,9 @@ impl Fixture {
             format!(
                 r#"#!/bin/sh
 root="{}"
-printf '%s ' "$*" | tr '\n' ' ' >> "$root/argv.log"
-echo >> "$root/argv.log"
+# One write per call: the bridge asks for usage and skills at the same time.
+call=$(printf '%s' "$*" | tr '\n' ' ')
+printf '%s \n' "$call" >> "$root/argv.log"
 case "$1" in
   usage) echo '{{"plan":{{"slug":"free","name":"Free"}},"weekly":{{"remainingPercent":92}}}}' ;;
   skills) if [ -f "$root/skills.json" ]; then cat "$root/skills.json"; else echo "unknown command" >&2; exit 1; fi ;;

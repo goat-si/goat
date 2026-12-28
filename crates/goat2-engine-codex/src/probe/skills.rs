@@ -9,6 +9,8 @@ use super::*;
 
 const SKILLS_LIST: &str = "skills/list";
 const PLUGIN_LIST: &str = "plugin/list";
+/// SkillScope of a skill found in the workspace.
+const WORKSPACE_SCOPE: &str = "repo";
 /// The names are a detail: the skills do not wait longer for them.
 const PLUGIN_LIST_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -179,18 +181,26 @@ async fn read_skills(
     conn: &Connection,
     cwd: &str,
     deadline: Instant,
+    plugins: Plugins,
 ) -> Result<Vec<ServerProviderSkill>, ReadError> {
     let params = json!({"cwds": [cwd], "forceReload": true});
     let listed = timeout_at(deadline, conn.request_value(SKILLS_LIST, &params))
         .await
         .map_err(|_| ReadError::TimedOut)?
         .map_err(|_| ReadError::Failed)?;
-    let plugins = if names_a_plugin(&listed) {
+    let plugins = if plugins == Plugins::Named && names_a_plugin(&listed) {
         read_plugin_names(conn, cwd, deadline).await
     } else {
         PluginNames::new()
     };
     parse_skills(&listed, cwd, &plugins).map_err(|_| ReadError::Invalid)
+}
+
+/// Whether the plugins that ship skills are asked for their names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Plugins {
+    Named,
+    Unnamed,
 }
 
 enum ReadError {
@@ -226,7 +236,7 @@ pub(super) async fn machine_skills(
     deadline: Instant,
     redact: &Redactor,
 ) -> (Option<Vec<ServerProviderSkill>>, bool) {
-    let read = read_skills(conn, &cwd.to_string_lossy(), deadline).await;
+    let read = read_skills(conn, &cwd.to_string_lossy(), deadline, Plugins::Named).await;
     let skills = read.ok().and_then(|mut skills| {
         sanitize_skill_paths(&mut skills, redact).ok()?;
         Some(skills)
@@ -241,22 +251,92 @@ pub async fn probe_workspace(
     target: &ProviderTarget,
     cwd: &str,
 ) -> Result<goat2_engine_api::WorkspaceProbeResult, goat2_engine_api::EngineError> {
+    let (mut skills, redactor) = list_skills(own, Some(target), cwd, Plugins::Named).await?;
+    sanitize_skill_paths(&mut skills, &redactor)?;
+    Ok(goat2_engine_api::WorkspaceProbeResult {
+        slash_commands: None,
+        slash_commands_pending: false,
+        skills: Some(skills),
+        checked_at: rfc3339_now(),
+    })
+}
+
+/// The skills [probe_workspace] lists, with the paths Codex knows them by. Those can name the
+/// instance's private home, so they go back to Codex only.
+pub(crate) async fn own_skills(
+    own: &CodexEngineOptions,
+    target: Option<&ProviderTarget>,
+    cwd: &str,
+) -> Result<Vec<ServerProviderSkill>, goat2_engine_api::EngineError> {
+    let (skills, _) = list_skills(own, target, cwd, Plugins::Unnamed).await?;
+    Ok(skills)
+}
+
+/// Leaves out the skills of a workspace the host does not trust, also where a skill of the person links
+/// into one. Codex 0.180.0 lists them whatever its own trust setting says.
+fn drop_untrusted(
+    skills: &mut Vec<ServerProviderSkill>,
+    trust: Option<&crate::WorkspaceTrust>,
+    cwd: &str,
+) {
+    // The path as written, and where it leads.
+    let both = |path: &Path| {
+        let real = std::fs::canonicalize(path).ok();
+        let real = real.map(|real| goat2_engine_api::verbatim::plain_path(&real).into_owned());
+        std::iter::once(path.to_path_buf())
+            .chain(real)
+            .collect::<Vec<_>>()
+    };
+    let Some(trust) = trust else {
+        // Nobody said, so nothing of the session's own project counts.
+        let project = both(project_of(Path::new(cwd)));
+        skills.retain(|skill| {
+            let paths = both(Path::new(&skill.path));
+            let inside = |path: &PathBuf| project.iter().any(|root| path.starts_with(root));
+            !is_of_workspace(skill) && !paths.iter().any(inside)
+        });
+        return;
+    };
+    let trusts = |path: &Path| both(path).iter().all(|path| trust.is_trusted(path));
+    let workspace = trusts(Path::new(cwd));
+    skills.retain(|skill| (workspace || !is_of_workspace(skill)) && trusts(Path::new(&skill.path)));
+}
+
+fn is_of_workspace(skill: &ServerProviderSkill) -> bool {
+    skill.scope.as_deref() == Some(WORKSPACE_SCOPE)
+}
+
+/// The repository `cwd` is in, or `cwd` itself.
+fn project_of(cwd: &Path) -> &Path {
+    let repository = cwd.ancestors().find(|folder| folder.join(".git").exists());
+    repository.unwrap_or(cwd)
+}
+
+async fn list_skills(
+    own: &CodexEngineOptions,
+    target: Option<&ProviderTarget>,
+    cwd: &str,
+    plugins: Plugins,
+) -> Result<(Vec<ServerProviderSkill>, Redactor), goat2_engine_api::EngineError> {
     use goat2_engine_api::EngineError;
-    let layout = instance_layout(own, Some(target));
-    if let Some(layout) = layout.as_ref() {
-        materialize(layout)
-            .map_err(|_| EngineError::Unavailable("Could not prepare provider home.".into()))?;
-    }
-    let options = instance_options(own, target.launch.as_ref());
-    let redactor = Redactor::for_layout(layout.as_ref());
-    let mut launch = base_launch(
-        &options,
-        &options.program,
-        PathBuf::from(cwd),
-        layout.as_ref(),
-    );
+    // The home can be on a disk that does not answer, and the caller has a deadline.
+    let (host, instance, folder) = (own.clone(), target.cloned(), PathBuf::from(cwd));
+    let prepared = tokio::task::spawn_blocking(move || {
+        let layout = instance_layout(&host, instance.as_ref());
+        if let Some(layout) = layout.as_ref() {
+            materialize(layout)?;
+        }
+        let launch = instance.as_ref().and_then(|target| target.launch.as_ref());
+        let options = instance_options(&host, launch);
+        let redactor = Redactor::for_layout(layout.as_ref());
+        let launch = base_launch(&options, &options.program, folder, layout.as_ref());
+        Ok::<_, String>((options, redactor, launch))
+    });
+    let (options, redactor, mut launch) = (prepared.await.ok())
+        .and_then(Result::ok)
+        .ok_or_else(|| EngineError::Unavailable("Could not prepare provider home.".into()))?;
     launch.kill_grace = FORCE_KILL_AFTER;
-    fence::set(&mut launch, own, Some(target), Purpose::Helper)
+    fence::set(&mut launch, own, target, Purpose::Helper)
         .map_err(|reason| EngineError::Unavailable(redactor.diagnostic(&reason)))?;
     let mut attempts = crate::program_fallback::ProgramAttempts::new(&launch);
     let deadline = Instant::now() + PROBE_TIMEOUT;
@@ -294,7 +374,7 @@ pub async fn probe_workspace(
             attempts.started();
             conn.notify(methods::INITIALIZED, &Value::Null)
                 .map_err(|_| ReadError::Failed)?;
-            read_skills(&conn, cwd, deadline).await
+            read_skills(&conn, cwd, deadline, plugins).await
         };
         let answer = timeout_at(deadline, exchange).await;
         conn.close_input();
@@ -321,11 +401,12 @@ pub async fn probe_workspace(
         };
         EngineError::Unavailable(reason.into())
     })?;
-    sanitize_skill_paths(&mut skills, &redactor)?;
-    Ok(goat2_engine_api::WorkspaceProbeResult {
-        slash_commands: None,
-        slash_commands_pending: false,
-        skills: Some(skills),
-        checked_at: rfc3339_now(),
+    let (trust, folder) = (own.workspace_trust.clone(), cwd.to_owned());
+    let skills = tokio::task::spawn_blocking(move || {
+        drop_untrusted(&mut skills, trust.as_ref(), &folder);
+        skills
     })
+    .await
+    .map_err(|_| EngineError::Unavailable("Codex workspace discovery failed.".into()))?;
+    Ok((skills, redactor))
 }

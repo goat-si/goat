@@ -125,6 +125,8 @@ data class ThreadSummary(
     val canOpenTerminal: Boolean = false,
     val lastMessagePreview: String = "",
     val updatedEpochMs: Long = 0L,
+    /** When the card last changed, as its computer says. [updatedEpochMs] is the time of the last activity. Null for a card from this phone's cache. */
+    val cardUpdatedAtMs: Long? = null,
     val activeRunStartedAtMs: Long? = null,
     val parentThreadId: String? = null,
     val parentEnvironmentId: String? = null,
@@ -135,6 +137,8 @@ data class ThreadSummary(
     val threadStatus: ThreadListStatus? = null,
     val workingDurationLabel: String? = null,
     val isSettled: Boolean = false,
+    /** Nobody decided whether the thread is done. It stands on the Threads shelf while nothing goes on in it, and [isSettled] says nothing of that. */
+    val restsWhenIdle: Boolean = false,
     val snoozedUntilEpochMs: Long? = null,
     val providerId: String? = null,
     /** The session of the Codex app this thread runs on, in lower case. A `codex://threads` link names it. */
@@ -224,4 +228,6 @@ data class WorkspaceSnapshot(
     val isLoading: Boolean = false,
     /** A connected computer has not sent its thread list yet, so an empty [threads] says nothing. */
     val awaitsThreads: Boolean = false,
+    /** The paired computers, and whether each one has sent its thread list since the app started. */
+    val hostAnswers: Map<String, Boolean> = emptyMap(),
 )

@@ -111,6 +111,12 @@ const MOVES: &[&str] = &[
     "XDG_CONFIG_HOME",
 ];
 
+/// Whether a variable of this name moves a harness' folder.
+pub fn moves_home(name: &str) -> bool {
+    let mut names = MOVES.iter();
+    names.any(|moves| goat2_engine_api::process::env_name_matches(name, moves))
+}
+
 /// Where harnesses keep their files for one home folder.
 pub(crate) struct Places {
     pub(crate) home: PathBuf,

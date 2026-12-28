@@ -18,6 +18,7 @@ pub mod live_voice;
 pub mod media_studio;
 pub mod memory;
 pub mod notes;
+pub mod project_sections;
 pub mod prs;
 pub mod settings_suite;
 pub mod terminal;

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="threads_show_more">%1$d개 더 보기</string>
+    <string name="threads_left">%1$s개 남음</string>
+    <string name="threads_shelf_label">스레드 %1$s개</string>
+    <string name="threads_shelf_open">스레드 펼치기</string>
+    <string name="threads_shelf_close">스레드 접기</string>
+    <string name="threads_view_menu">보기 및 정렬</string>
+    <string name="threads_group_by">그룹화</string>
+    <string name="threads_group_default">GOAT 기본</string>
+    <string name="threads_group_project">프로젝트</string>
+    <string name="threads_sort_by">정렬</string>
+    <string name="threads_sort_activity">최근 활동</string>
+    <string name="threads_sort_created">생성일</string>
+</resources>

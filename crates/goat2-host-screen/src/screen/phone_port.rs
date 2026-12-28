@@ -752,6 +752,10 @@ mod ios_field_tests;
 #[path = "phone_build31_tests.rs"]
 mod build31_tests;
 
+#[cfg(all(test, unix))]
+#[path = "phone_long_text_tests.rs"]
+mod long_text_tests;
+
 #[cfg(test)]
 #[path = "phone_frontier_tests.rs"]
 mod frontier_tests;

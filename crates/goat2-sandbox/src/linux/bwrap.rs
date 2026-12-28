@@ -479,6 +479,7 @@ pub fn build_bwrap_plan_for_homes_with_options(
             found
         };
 
+        let granted = [policy.read_paths.as_slice(), &policy.write_paths].concat();
         for home in homes {
             if !is_unix_absolute(home) {
                 continue;
@@ -491,7 +492,7 @@ pub fn build_bwrap_plan_for_homes_with_options(
             }
 
             for home_variant in &home_variants {
-                for target in unix_credential_targets_for_home_os(home_variant, false) {
+                for target in unix_credential_targets_for_home_os(home_variant, false, &granted) {
                     let target_path = target.path;
                     let target_canon = canonical_unix_or_lexical_os(&target_path);
                     let bound_destinations = destinations(&target_path, &target_canon);

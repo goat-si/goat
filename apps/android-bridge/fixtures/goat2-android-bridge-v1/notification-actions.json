@@ -1,0 +1,21 @@
+{
+  "note": "Not in operations.json, because the host reads every case there and does not send this operation yet. $actionKey is the key of the list before it.",
+  "actionKeys": ["index", "title", "actionKey"],
+  "cases": [
+    {
+      "name": "notification_action",
+      "request": { "id": "a1", "op": "notification_action", "params": { "actionKey": "$actionKey" } },
+      "result": { "status": "sent", "ack": "updated" }
+    },
+    {
+      "name": "notification_action with a used key",
+      "request": { "id": "a2", "op": "notification_action", "params": { "actionKey": "$actionKey" } },
+      "error": { "code": "stale_snapshot", "retryable": false }
+    },
+    {
+      "name": "notification_action from before a pause",
+      "request": { "id": "a3", "op": "notification_action", "params": { "actionKey": "$actionKey" }, "pauseEpoch": 7 },
+      "error": { "code": "stale_snapshot", "retryable": true }
+    }
+  ]
+}

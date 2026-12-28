@@ -41,6 +41,7 @@
   "desktop.dataDirFailedHelp": "폴더가 있고 GOAT가 쓸 수 있는지 확인한 뒤 GOAT를 다시 여세요. GOAT를 지금 종료해요.",
   "desktop.dataDirFull": "GOAT 데이터 폴더가 있는 디스크가 가득 찼어요",
   "desktop.dataDirFullHelp": "이 디스크의 공간을 확보한 뒤 GOAT를 다시 여세요. GOAT를 지금 종료해요.",
+  "desktop.dataDirRefusedHelp": "폴더 경로에 인증 정보 파일 이름이나 보이지 않는 문자가 들어 있어요. 다른 폴더를 GOAT2_DATA_DIR로 지정해 GOAT를 시작하세요. GOAT를 지금 종료해요.",
   "desktop.dataDirUnwritable": "GOAT가 데이터 폴더에 쓸 수 없어요",
   "desktop.dataDirUnwritableHelp": "폴더 권한을 고치거나, 쓸 수 있는 폴더를 GOAT2_DATA_DIR로 지정해 GOAT를 시작하세요. GOAT를 지금 종료해요.",
   "desktop.diagnosticsCopied": "진단 정보를 복사했어요",

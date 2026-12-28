@@ -17,8 +17,8 @@ export const OFFICE_PACK_PATH = "office-packs/";
 /** Set by src/office-pack/officePackFiles.ts in each engine worker. */
 const RESOLVER = "globalThis.__goatOfficePackUrl";
 
-const ENGINE_MODULE = /[/\\]@betteroffice[/\\](?:docx|xlsx|pptx|fonts-cjk)[/\\]dist[/\\].+\.m?js$/;
-const ENGINE_ASSET = /new URL\(\s*"\.{1,2}\/(?:generated|assets)\/(?:[^"\n]*\/)?([^"\n/]+\.(?:wasm|zst|json))"\s*,\s*import\.meta\.url\s*\)/g;
+const ENGINE_MODULE = /[/\\]@betteroffice[/\\](?:docx|xlsx|pptx|fonts-cjk)[/\\]dist[/\\].+\.m?js$|[/\\]@rhwp[/\\]core[/\\]rhwp\.js$/;
+const ENGINE_ASSET = /new URL\(\s*["'](?:\.{1,2}\/(?:generated|assets)\/(?:[^"'\n]*\/)?)?([^"'\n/]+\.(?:wasm|zst|json))["']\s*,\s*import\.meta\.url\s*\)/g;
 
 /** Runs in the page build, the worker build and dependency pre-bundling, so no mode loads an engine around the pack. */
 export function officePackEnginePlugin() {

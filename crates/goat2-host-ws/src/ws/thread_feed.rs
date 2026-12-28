@@ -1,6 +1,7 @@
 //! The thread feed, its started frames, tab owners and drawn agent cursors.
 
 use super::*;
+use crate::ws::prompt_suggestion::{Feed as SuggestionFeed, Reader};
 
 /// Why a thread subscription answers again.
 pub(super) enum Again {
@@ -60,8 +61,10 @@ pub(super) async fn thread(
     include_inherited: bool,
     mut resync: mpsc::UnboundedReceiver<ItemId>,
     coalesce: Coalesce,
-    local_ui: bool,
+    reader: Reader,
 ) {
+    let local_ui = reader == Reader::Client;
+    let mut suggestions = SuggestionFeed::new(reader, after.is_some());
     let full = tx.unbounded();
     // While this subscription lives the thread is open: its remote children's machines stay linked.
     let _view = host.open_thread_view(&id);
@@ -96,11 +99,7 @@ pub(super) async fn thread(
     let (cursors, mut cursor_rx) = host.watch_cursor(&id);
     let mut drawn = Drawn::default();
     drawn.replay(&full, &sub, &id, cursors);
-    // The thread's next-prompt suggestion, for the person's own UI only: a peer relaying this
-    // thread would take an unknown frame for a lost one (remote_thread.rs).
-    if local_ui && let Some(suggestion) = host.prompt_suggestion(&id) {
-        send_suggestion(&full, &sub, &id, Some(suggestion));
-    }
+    suggestions.replay(host.as_ref(), &full, &sub, &id);
     // The revision this subscription showed last, once it showed any running work.
     let mut shown_work = None;
     if local_ui {
@@ -282,10 +281,8 @@ pub(super) async fn thread(
                         });
                     }
                     Ok(ThreadLive::PromptSuggestion(suggestion)) => {
-                        if local_ui {
-                            streams.flush(host.as_ref(), &tx, &full, &sub, &id);
-                            send_suggestion(&tx, &sub, &id, suggestion.map(|s| *s));
-                        }
+                        streams.flush(host.as_ref(), &tx, &full, &sub, &id);
+                        suggestions.changed(&tx, &sub, &id, suggestion.map(|s| *s));
                     }
                     // A change the last snapshot already held is not sent again.
                     Ok(ThreadLive::LiveWork(work)) => {
@@ -364,9 +361,7 @@ pub(super) async fn thread(
             cursor_rx = new_cursor_rx;
             cursor_open = true;
             drawn.replay(&full, &sub, &id, cursors);
-            if local_ui && let Some(suggestion) = host.prompt_suggestion(&id) {
-                send_suggestion(&full, &sub, &id, Some(suggestion));
-            }
+            suggestions.replay(host.as_ref(), &full, &sub, &id);
             if local_ui {
                 replay_live_work(host.as_ref(), &full, &sub, &id, &mut shown_work);
             }
@@ -382,24 +377,6 @@ pub(super) async fn thread(
             tx.burst_done();
         }
     }
-}
-
-/// The thread's next-prompt suggestion frame (None clears it).
-pub(super) fn send_suggestion(
-    tx: &Tx,
-    sub: &str,
-    thread: &ThreadId,
-    suggestion: Option<goat2_contracts::PromptSuggestion>,
-) {
-    send(
-        tx,
-        HostFrame::PromptSuggestion {
-            machine: None,
-            sub_id: sub.to_owned(),
-            thread_id: thread.clone(),
-            suggestion,
-        },
-    );
 }
 
 /// The running native work of the thread as it is now, after a replay. Nothing is sent when none runs

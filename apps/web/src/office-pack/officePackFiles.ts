@@ -36,12 +36,18 @@ export function assertOfficePackIntact(): void {
   if (damaged) throw damaged;
 }
 
-async function prepare(name: string): Promise<void> {
+/** One file's bytes, checked against the lock. */
+export async function officePackBytes(name: string): Promise<Uint8Array<ArrayBuffer>> {
   const blob = blobs[name];
   if (!blob) throw damage();
   // Hash the very bytes the engine gets: the stored file could change between a check and a second read.
   const bytes = await verifiedPackBytes(officePackFile(name), blob).catch(() => undefined);
   if (!bytes) throw damage();
+  return bytes;
+}
+
+async function prepare(name: string): Promise<void> {
+  const bytes = await officePackBytes(name);
   const type = name.endsWith(".wasm") ? "application/wasm" : "application/octet-stream";
   urls.set(name, URL.createObjectURL(new Blob([bytes], { type })));
 }

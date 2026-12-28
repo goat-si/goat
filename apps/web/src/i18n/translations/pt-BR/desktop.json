@@ -41,6 +41,7 @@
   "desktop.dataDirFailedHelp": "Verifique se a pasta existe e se o GOAT pode gravar nela, depois abra o GOAT novamente. O GOAT será fechado agora.",
   "desktop.dataDirFull": "O disco com a pasta de dados do GOAT está cheio",
   "desktop.dataDirFullHelp": "Libere espaço neste disco e abra o GOAT novamente. O GOAT será fechado agora.",
+  "desktop.dataDirRefusedHelp": "O caminho da pasta contém o nome de um arquivo de credenciais ou um caractere invisível. Inicie o GOAT com GOAT2_DATA_DIR definido para outra pasta. O GOAT será fechado agora.",
   "desktop.dataDirUnwritable": "O GOAT não consegue gravar na pasta de dados",
   "desktop.dataDirUnwritableHelp": "Corrija as permissões da pasta ou inicie o GOAT com GOAT2_DATA_DIR definido para uma pasta gravável. O GOAT será fechado agora.",
   "desktop.diagnosticsCopied": "Diagnóstico copiado",

@@ -542,6 +542,24 @@ pub struct UserNotified {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub work: Option<NotifiedWork>,
+    /// The webhook delivery whose content this line posts. Its text is data from outside GOAT,
+    /// never the bot's own words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub webhook: Option<NotifiedWebhook>,
+}
+
+/// [UserNotified::webhook].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NotifiedWebhook {
+    /// The webhook routine, which is also the id of its endpoint.
+    pub webhook_id: String,
+    pub delivery_id: String,
+    /// The service whose signature was verified on the delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub verified_service: Option<String>,
 }
 
 crate::open_enum! {

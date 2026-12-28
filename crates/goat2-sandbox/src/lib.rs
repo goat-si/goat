@@ -6,6 +6,7 @@ pub mod broker;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub mod confinement;
 pub mod container_mounts;
+mod credential_scan;
 pub mod credentials;
 pub mod egress_fence;
 pub mod egress_proxy;

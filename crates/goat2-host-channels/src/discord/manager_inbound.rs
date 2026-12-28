@@ -41,7 +41,9 @@ pub struct DiscordInboundEvent {
     pub message_id: Option<String>,
     pub interaction_id: Option<String>,
     pub guild_id: Option<String>,
+    pub guild_name: Option<String>,
     pub channel_id: String,
+    pub channel_name: Option<String>,
     pub discord_thread_id: Option<String>,
     pub is_direct_message: bool,
     pub user_id: String,
@@ -358,28 +360,31 @@ impl DiscordChannelManager {
             .requested_runtime_mode
             .clone()
             .unwrap_or(RuntimeMode::FullAccess);
-        let (goat_account_id, linked, effective_runtime_mode) = match (record.auth_mode, link) {
-            (_, Some(linked_user)) => (
-                Some(linked_user.account_id),
-                true,
-                cap_runtime_mode(&requested_mode, &linked_user.runtime_mode_ceiling),
-            ),
-            (_, None) if event.is_direct_message => {
-                return Ok(DiscordIngestOutcome::Denied {
-                    reason: DiscordAuthDenyReason::AccountNotLinked,
-                });
-            }
-            (ChannelAuthMode::Linked, None) => {
-                return Ok(DiscordIngestOutcome::Denied {
-                    reason: DiscordAuthDenyReason::AccountNotLinked,
-                });
-            }
-            (ChannelAuthMode::Workspace, None) => (
-                None,
-                false,
-                cap_runtime_mode(&requested_mode, &record.unlinked_runtime_mode_ceiling),
-            ),
-        };
+        let (goat_account_id, linked, linked_display_name, effective_runtime_mode) =
+            match (record.auth_mode, link) {
+                (_, Some(linked_user)) => (
+                    Some(linked_user.account_id),
+                    true,
+                    linked_user.display_name,
+                    cap_runtime_mode(&requested_mode, &linked_user.runtime_mode_ceiling),
+                ),
+                (_, None) if event.is_direct_message => {
+                    return Ok(DiscordIngestOutcome::Denied {
+                        reason: DiscordAuthDenyReason::AccountNotLinked,
+                    });
+                }
+                (ChannelAuthMode::Linked, None) => {
+                    return Ok(DiscordIngestOutcome::Denied {
+                        reason: DiscordAuthDenyReason::AccountNotLinked,
+                    });
+                }
+                (ChannelAuthMode::Workspace, None) => (
+                    None,
+                    false,
+                    None,
+                    cap_runtime_mode(&requested_mode, &record.unlinked_runtime_mode_ceiling),
+                ),
+            };
 
         // 6. Read-only dedup check (committed only via `commit_admitted`).
         if let Some(kind) = self.check_event_duplicate(&event, now_ms)? {
@@ -496,12 +501,31 @@ impl DiscordChannelManager {
             .clone()
             .or_else(|| event.interaction_id.clone())
             .unwrap_or_default();
+        let guild_name = event
+            .guild_name
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                if event.guild_id.is_some() && record.guild_id == event.guild_id {
+                    record.guild_name.clone().filter(|s| !s.trim().is_empty())
+                } else {
+                    None
+                }
+            });
+        let channel_name = event.channel_name.filter(|s| !s.trim().is_empty());
+        let user_name = event
+            .username
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| linked_display_name.filter(|s| !s.trim().is_empty()));
         let input_source = InputSource::Discord {
             connection_id: event.connection_id.clone(),
             guild_id: event.guild_id,
+            guild_name,
             channel_id: event.channel_id,
+            channel_name,
             thread_id: event.discord_thread_id,
             user_id: event.user_id,
+            user_name,
+            is_direct_message: Some(event.is_direct_message),
             message_id: message_id_str,
         };
 

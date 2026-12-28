@@ -40,7 +40,9 @@ fn a_message_update_is_used_by_the_next_quoted_message() {
         event: Box::new(GatewayDispatch::MessageCreate(DiscordGatewayMessage {
             message_id: "reply-1".into(),
             guild_id: Some("guild-1".into()),
+            guild_name: None,
             channel_id: "channel-1".into(),
+            channel_name: None,
             thread_id: None,
             author_id: "person-1".into(),
             author_username: "person".into(),
@@ -95,7 +97,9 @@ fn quote_cache_is_bounded_and_ignores_unknown_updates() {
             event: Box::new(GatewayDispatch::MessageCreate(DiscordGatewayMessage {
                 message_id: format!("reply-{index}"),
                 guild_id: None,
+                guild_name: None,
                 channel_id: "channel-1".into(),
+                channel_name: None,
                 thread_id: None,
                 author_id: "person-1".into(),
                 author_username: "person".into(),
@@ -883,4 +887,30 @@ fn a_large_backlog_of_expired_dedup_keys_is_removed_in_parts() {
     assert_eq!(expired(), 500, "one clean-up deletes at most its limit");
     write(1_000);
     assert_eq!(expired(), 0, "the next one finishes the backlog");
+}
+
+#[test]
+fn gateway_caches_guild_and_channel_names_without_api_calls() {
+    let mut state = GatewaySessionState::default();
+    let token = SecretToken::new("token".into());
+    let guild_create = parse_gateway_frame(
+        r#"{"op":0,"t":"GUILD_CREATE","s":1,"d":{"id":"g-1","name":"GOAT HQ","channels":[{"id":"c-1","name":"eng-ops"}],"threads":[{"id":"th-1","name":"release-cut"}]}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        state.on_frame(guild_create, &token, DISCORD_DEFAULT_INTENTS, 0.5),
+        GatewayAction::None
+    );
+    let msg_frame = parse_gateway_frame(
+        r#"{"op":0,"t":"MESSAGE_CREATE","s":2,"d":{"id":"m-1","guild_id":"g-1","channel_id":"c-1","content":"hello","author":{"id":"u-1","username":"alice","global_name":"Alice Lin"}}}"#,
+    )
+    .unwrap();
+    let GatewayAction::InboundMessage(msg) =
+        state.on_frame(msg_frame, &token, DISCORD_DEFAULT_INTENTS, 0.5)
+    else {
+        panic!("expected inbound message");
+    };
+    assert_eq!(msg.guild_name.as_deref(), Some("GOAT HQ"));
+    assert_eq!(msg.channel_name.as_deref(), Some("eng-ops"));
+    assert_eq!(msg.author_username, "Alice Lin");
 }

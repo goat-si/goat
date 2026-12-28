@@ -79,6 +79,7 @@ impl TelegramChannelManager {
             message_thread_id,
             user_id,
             message_id,
+            ..
         } = &acc.input_source
         else {
             return;

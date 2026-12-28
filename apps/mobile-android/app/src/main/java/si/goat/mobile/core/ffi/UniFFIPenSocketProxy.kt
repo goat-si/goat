@@ -97,6 +97,8 @@ internal object UniFFIPenSocketProxy {
         "card_removed",
         "cards_caught_up",
         "card_page",
+        // The counts of a machine that starts over come after its cards_reset, which clears them.
+        "group_rollups",
     )
 
     private val BOT_PRIORITY_FRAME_TYPES: Set<String> = setOf(
@@ -119,6 +121,7 @@ internal object UniFFIPenSocketProxy {
         "card_removed",
         "cards_caught_up",
         "card_page",
+        "group_rollups",
         "inbox",
         "fleet",
         "fleet_summary",

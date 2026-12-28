@@ -337,6 +337,7 @@ export function AttachmentFilePreview(props: {
         kind={officeKind}
         sizeBytes={props.sizeBytes}
         threadRef={props.threadRef}
+        onSave={save}
       />
     </Suspense>
   ) : kind === "pdf" || kind === "html" ? (

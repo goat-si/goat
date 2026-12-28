@@ -779,9 +779,20 @@ class ApprovalFullTextTest {
         page(line(9, "checkpoint").put("fold", JSONObject().put("openRequests", JSONArray().put(open))))
         val client = client()
         val said = line(3, "input.accepted").put("inputId", "in-3").put("mode", "followup").put("from", JSONObject().put("kind", "user")).put("text", "Missed")
+        // The shared core takes only lines that the phone asked for.
         bridge.emitInboundFrame(
             "env-1", "sock-1",
-            JSONObject().put("type", "history_backfill").put("reqId", "x").put("threadId", "thr-1").put("hasMore", false).put("lines", JSONArray(older.toList() + said)).toString(),
+            JSONObject().put("type", "thread_caught_up").put("threadId", "thr-1").put("cursor", JSONObject().put("epoch", "e").put("seq", 9))
+                .put(
+                    "replayGap",
+                    JSONObject().put("fromSeq", 1).put("toSeq", 5).put("omittedCount", 5).put("cursor", JSONObject().put("epoch", "e").put("seq", 5)),
+                ).toString(),
+        )
+        idle()
+        val asked = client.runtime.frames.replayGapState("env-1", "thr-1")?.inFlightReqId ?: "without the shared core"
+        bridge.emitInboundFrame(
+            "env-1", "sock-1",
+            JSONObject().put("type", "history_backfill").put("reqId", asked).put("threadId", "thr-1").put("hasMore", false).put("lines", JSONArray(older.toList() + said)).toString(),
         )
         idle()
         assertTrue("the lines were taken", client.observeThread(thread).value!!.items.any { it.body == "Missed" })

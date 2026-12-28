@@ -47,18 +47,23 @@ GOAT v1 Nightly is a separate app with its own data (`~/.goat/desktop-nightly`);
 The app looks at `<dataDir>/host.json` before it starts a host. Ownership proof is v1's: the host records the app
 that started it (one id per data dir, kept in the app's settings `userData/host-owner-id`; `GOAT2_APP_OWNER_ID` →
 `host.json` `ownerId`, `/health` `ownerId`, and its start in the
-owner log `<dataDir>/server-owner.log`, appended under the store lock). "Proven ours" = `host.json` owner `app` and
+owner log `<dataDir>/server-owner.log`, appended under the store lock). "Proven ours" = `host.json`
 ownerId = this app's id, the recorded pid alive with its recorded identity (start time + executable), the owner
 log's last line names that start (owner `app:<ownerId>`, instance, generation,
-pid, startedAt), and `/health` reports the same pid, instance, ownerId, startedAt, data dir and process group
-(pgid = pid; not provable on Windows yet). "Idle" = the host reports no busy thread, decided by the host itself
+pid, startedAt), and `/health` reports the same pid, instance, owner, ownerId, startedAt, data dir and process group
+(pgid = pid; not provable on Windows yet). "Idle" = the host reports no busy thread and installs no runtime, decided by the host itself
 (`POST /lifecycle/stop-if-idle`, under the lifecycle lock that also decides a detach).
+
+"Keep running in the background" (`POST /lifecycle/detach`) changes only `owner`, to `service`. The ownerId and the owner
+log line stay, so the app that started the host still proves it and replaces it like any host of its own (#7655), with
+`x-goat-explicit-stop: 1` because a detached host refuses the plain idle stop. A host started with owner `service` (an
+installed service, `goat2-host serve`, `goat2 host restart`) records no ownerId and logs `service`, so no app replaces it.
 
 | Running host (from `host.json` + `/health`) | App start (slice 1) | "Restart GOAT Host…" (slice 1) | App start (slice 2, planned) |
 |---|---|---|---|
 | none, dead pid, or not answering as itself | start own host | (own host) restart it | same |
 | same version, any owner | attach | owned by this run: restart; attached: as the rows below | attach |
-| other version, service (`owner: service`, or detached) | attach, title "host update needed" | refused, says it runs as the background host | same as slice 1 |
+| other version, service (`owner: service` without an ownerId) | attach, title "host update needed" | refused, says it runs as the background host | same as slice 1 |
 | other version, app-owned, not proven ours (another app's id, no owner record, pid/identity, owner log or `/health` mismatch, Windows) | attach, "host update needed" | refused, says why (`goat2-host stop --data-dir …`) | same as slice 1 |
 | other version, proven ours, idle | attach, "host update needed" | replace: host stops itself, its proven group is cleaned, app starts its own | replace automatically (v1, PRD /lifecycle) |
 | other version, proven ours, runs in flight | attach, "host update needed" | offers "Restart After They Finish" (title says so; cancellable); replaced once idle | attach; replace once idle |

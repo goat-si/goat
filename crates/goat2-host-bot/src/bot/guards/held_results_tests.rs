@@ -28,6 +28,7 @@ fn said(run: &str, kind: NotifyKind) -> LogEvent {
     LogEvent::UserNotified(UserNotified {
         work: None,
         stall: None,
+        webhook: None,
         run_id: Some(RunId::new(run)),
         kind,
         text: "words".into(),
@@ -108,6 +109,7 @@ fn a_line_written_just_before_a_restart_is_not_written_twice() {
             task_id: None,
         }),
         stall: None,
+        webhook: None,
         run_id: None,
         kind: NotifyKind::Result,
         text: "a finished.".into(),

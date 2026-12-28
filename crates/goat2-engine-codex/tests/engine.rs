@@ -7080,7 +7080,8 @@ fn steer_taken(rpc: u64, turn: &str) -> Entry {
 }
 
 /// A frame that reaches the host as its own event (ProviderUsage), so a test knows Codex's
-/// earlier frames were handled (frames are handled in order) without sleeping.
+/// earlier frames were handled (frames are handled in order) without sleeping. While a start is
+/// unanswered its turn's frames wait for the answer and the marker, which names no turn, does not.
 fn marker(percent: u32) -> Entry {
     emit(
         json!({"method": "account/rateLimits/updated", "params": {"rateLimits": {
@@ -7089,8 +7090,12 @@ fn marker(percent: u32) -> Entry {
     )
 }
 
+fn is_marker(e: &EngineEvent) -> bool {
+    matches!(e, EngineEvent::ProviderUsage { .. })
+}
+
 async fn until_marker(h: &mut EngineHandle) -> Vec<EngineEvent> {
-    until(h, |e| matches!(e, EngineEvent::ProviderUsage { .. })).await
+    until(h, is_marker).await
 }
 
 /// A start the driver sends into the running foreign turn and that adopts it.
@@ -9627,3 +9632,7 @@ exit 1
 
 #[path = "engine/session_fidelity.rs"]
 mod session_fidelity;
+
+#[cfg(unix)]
+#[path = "engine/native_skills.rs"]
+mod native_skills;

@@ -10,12 +10,16 @@ import { selectRenderedContentOnSelectAll } from "~/components/files/selectRende
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { isImeComposingEvent } from "~/ui-state/ime";
 import { OfficePages } from "./OfficePages";
-import { layerFont, lineHeight, type WordLink } from "./word-protocol";
+import { layerFont, lineHeight, type WordLink, type WordOpened } from "./word-protocol";
 import { createWordSession, type WordPageTextStore } from "./wordSession";
 
 export default function WordDocument(props: {
   readonly bytes: ArrayBuffer;
   readonly pack: OfficePackBlobs;
+  readonly password?: string | undefined;
+  readonly createWorker?: (() => Worker) | undefined;
+  readonly onOpened?: ((result: WordOpened) => void) | undefined;
+  readonly onLimited?: (() => void) | undefined;
   readonly threadRef?: ScopedThreadRef | undefined;
   readonly onDetails: (text: string) => void;
   readonly onError: (cause: unknown) => void;
@@ -24,6 +28,10 @@ export default function WordDocument(props: {
     createWordSession({
       bytes: props.bytes,
       pack: props.pack,
+      password: props.password,
+      createWorker: props.createWorker,
+      onOpened: props.onOpened,
+      onLimited: props.onLimited,
       onDetails: props.onDetails,
       onError: props.onError,
     }),

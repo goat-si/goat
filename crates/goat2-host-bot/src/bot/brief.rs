@@ -149,7 +149,23 @@ fn default_work_machine_section(host: &Host, id: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Said {
     Person(String),
+    /// Text from outside GOAT with the shared provenance note: a person's message from an
+    /// external channel, or (`person: false`) what a webhook posted.
+    Outside {
+        person: bool,
+        note: String,
+        text: String,
+    },
     Bot(String),
+}
+
+impl Said {
+    fn units(&self) -> usize {
+        match self {
+            Self::Person(text) | Self::Bot(text) => units(text),
+            Self::Outside { note, text, .. } => units(note) + units(text),
+        }
+    }
 }
 
 /// What a frozen prefix is made of (v1 SessionPrefixParts).
@@ -178,6 +194,11 @@ pub fn frozen_prefix_with_message_range(parts: &Parts) -> (String, std::ops::Ran
     }
     tail_lines.extend(parts.tail.iter().map(|s| match s {
         Said::Person(t) => format!("Person: {}", super::untrusted::neutralize_channel_text(t)),
+        Said::Outside { person, note, text } => format!(
+            "{}: {note} {}",
+            if *person { "Person" } else { "External" },
+            super::untrusted::neutralize_channel_text(text)
+        ),
         Said::Bot(t) => format!("GOAT Bot: {}", super::untrusted::neutralize_channel_text(t)),
     }));
     let tail = tail_lines.join("\n");
@@ -590,7 +611,15 @@ pub fn tail(host: &Host, thread: &ThreadId, exclude: &[goat2_contracts::InputId]
         let said = match event {
             LogEvent::InputAccepted(i) if i.from.is_human() && !exclude.contains(&i.input_id) => {
                 let quote = i.quoted_message.as_deref();
-                Said::Person(goat2_contracts::transcript_text(quote, &i.text))
+                let text = goat2_contracts::transcript_text(quote, &i.text);
+                match goat2_host_ports::core::instructions_framing::earlier_external_note(&i.from) {
+                    Some(note) => Said::Outside {
+                        person: true,
+                        note,
+                        text,
+                    },
+                    None => Said::Person(text),
+                }
             }
             // The watchdog's stall notice is the host's, not the bot's words.
             LogEvent::UserNotified(n)
@@ -598,12 +627,19 @@ pub fn tail(host: &Host, thread: &ThreadId, exclude: &[goat2_contracts::InputId]
             {
                 return true;
             }
-            LogEvent::UserNotified(n) => Said::Bot(n.text),
+            LogEvent::UserNotified(n) => {
+                match goat2_host_ports::core::instructions_framing::external_notice_note(&n) {
+                    Some(note) => Said::Outside {
+                        person: false,
+                        note,
+                        text: n.text,
+                    },
+                    None => Said::Bot(n.text),
+                }
+            }
             _ => return true,
         };
-        let len = match &said {
-            Said::Person(t) | Said::Bot(t) => units(t),
-        };
+        let len = said.units();
         if newest_first.len() == TAIL_MESSAGES || *used + len > TAIL_UNITS {
             return false;
         }
@@ -661,9 +697,7 @@ pub(crate) fn within_tail_budget(said: Vec<Said>) -> Vec<Said> {
     let mut newest_first = Vec::new();
     let mut used = 0;
     for entry in said.into_iter().rev() {
-        let len = match &entry {
-            Said::Person(t) | Said::Bot(t) => units(t),
-        };
+        let len = entry.units();
         if newest_first.len() == TAIL_MESSAGES || used + len > TAIL_UNITS {
             break;
         }

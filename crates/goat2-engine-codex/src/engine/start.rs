@@ -350,6 +350,8 @@ pub(super) async fn start_launched_codex(
     let answered_secrets = AnsweredSecrets::default();
     let (settings_answers, settings_answers_rx) = mpsc::unbounded_channel();
     let terminal_recheck = options.terminal_recheck;
+    let native_skills = (strict_mcp_only_tools.is_none() && !bot_api_confined)
+        .then(|| native_skills::NativeSkills::new(&options, &spec));
     let (goal_knowledge, goal_ready) = tokio::sync::watch::channel(GoalKnowledge::Pending);
     let actor = Actor {
         audio: Default::default(),
@@ -484,6 +486,7 @@ pub(super) async fn start_launched_codex(
             force_stop,
             child,
             answered_secrets,
+            native_skills,
         },
         event_rx,
         EngineRef {

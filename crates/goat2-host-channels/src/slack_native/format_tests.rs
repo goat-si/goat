@@ -6,6 +6,8 @@ fn regexes_compile() {
         &*FENCE_ANY,
         &*LINK,
         &*CODE,
+        &*WHOLE,
+        &*MENTION,
         &*BOLDITALIC,
         &*BOLD,
         &*UNDER,
@@ -144,4 +146,93 @@ fn tiny_chunk_does_not_split_unicode_scalar() {
     };
     let chunks = chunk_and_format_slack_message("😀x", &options);
     assert!(chunks.iter().all(|s| utf16_len(s) <= 1));
+}
+
+#[test]
+fn mentions_outside_code_survive_escaping() {
+    for (text, slack) in [
+        (
+            "**<@U0PERSON001>** <#C0123|dev> <@W1>",
+            "*<@U0PERSON001>* <#C0123|dev> <@W1>",
+        ),
+        ("`<@U0123>`", "`&lt;@U0123&gt;`"),
+        (
+            "<!channel> <!subteam^S01> <@here> a<b>",
+            "&lt;!channel&gt; &lt;!subteam^S01&gt; &lt;@here&gt; a&lt;b&gt;",
+        ),
+        (
+            "[ask <@U0123>](https://x.test)",
+            "<https://x.test|ask &lt;@U0123&gt;>",
+        ),
+    ] {
+        assert_eq!(format_slack_mrkdwn(text), slack);
+    }
+}
+
+#[test]
+fn a_cut_goes_around_links_and_mentions() {
+    let whole = [
+        "[the build thread](goat-thread://v1/thr_1)",
+        "<@U0123|Kim Min>",
+        "[a b](https://x.test/1)",
+    ];
+    let text = whole.join(" word ").repeat(12);
+    for cap in 60..90 {
+        for chunks in [
+            chunk_slack_message(&text, cap),
+            chunk_and_format_slack_message(
+                &text,
+                &ChunkOptions {
+                    max_chars: cap,
+                    max_chunks: 100,
+                    format_mrkdwn: false,
+                    ..Default::default()
+                },
+            ),
+        ] {
+            assert_eq!(chunks.concat(), text);
+            let kept = |token: &str| {
+                chunks
+                    .iter()
+                    .map(|c| c.matches(token).count())
+                    .sum::<usize>()
+            };
+            assert!(
+                whole.iter().all(|token| kept(token) == 12),
+                "{cap}: {chunks:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_rest_of_a_reply_opens_its_code_block_again() {
+    let text = "Intro\n```rust\n  let a = 1;\n  let b = 2;\n```\n\nOutro";
+    for (shown, rest) in [
+        ("Intro", "```rust\n  let a = 1;\n  let b = 2;\n```\n\nOutro"),
+        (
+            "Intro\n```ru",
+            "```rust\n  let a = 1;\n  let b = 2;\n```\n\nOutro",
+        ),
+        (
+            "Intro\n```rust\n  let a = 1;",
+            "```rust\n  let b = 2;\n```\n\nOutro",
+        ),
+        ("Intro\n```rust\n  let a = 1;\n  let b = 2;", "Outro"),
+        ("Intro\n```rust\n  let a = 1;\n  let b = 2;\n```", "Outro"),
+        (text, ""),
+    ] {
+        assert!(text.starts_with(shown));
+        assert_eq!(
+            continued(text, shown.len()).trim_start(),
+            rest,
+            "after {shown:?}"
+        );
+    }
+    // Fence marks in the middle of a line are code.
+    let text = "```rust\nfoo```\nsecret\n```";
+    assert_eq!(
+        continued(text, "```rust\nfoo".len()),
+        "```rust\n\u{200b}```\nsecret\n```"
+    );
 }

@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads.list
 
 import si.goat.mobile.core.ffi.DirectThreadGroupsUniFfi
+import si.goat.mobile.core.ffi.RustThreadOrder
 import si.goat.mobile.features.threads.PendingThreadDraft
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
@@ -52,6 +53,11 @@ data class ThreadListV2Input(
     /** Bot threads whose run ended a moment ago and that the bots fold still counts ([ThreadsBotsFoldHold]). */
     val heldBotThreadIds: Set<String> = emptySet(),
     val launchPages: LaunchPagesIndex = LaunchPagesIndex(),
+    val fill: MainListFill = MainListFill(),
+    /** Orders the Threads shelf. The other sections keep their own order. */
+    val threadOrder: RustThreadOrder = RustThreadOrder.LAST_ACTIVITY,
+    /** Lists the threads by project. Null for the view with Priority and the Threads shelf. */
+    val projectView: ProjectViewInput? = null,
 )
 
 /**
@@ -358,6 +364,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             heldRank != null -> priority += heldRank to thread
             isSettled -> settled += thread
             input.workingShelfEnabled && meta?.isWorkingShelfCandidate == true -> working += thread
+            thread.restsWhenIdle && meta?.settlementSupported != false && !isNeedsYouOrRunning(thread, meta) -> settled += thread
             else -> active += thread
         }
     }
@@ -369,7 +376,6 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             }
             .thenBy { (_, thread) -> threadScopeKey(thread) },
     )
-    val priorityRows = withJobs(orderedRanked, input, metaMap)
     val orderedPriority = orderedRanked.map { it.second }
     val orderedPinned = pinned.sortedWith(pinnedThreadOrder(metaMap))
     val orderedActive = active.sortedWith(
@@ -382,14 +388,32 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
     val orderedSnoozed = snoozed.sortedWith(
         compareBy<ThreadSummary> { metaMap[it.id]?.snoozedUntilEpochMs ?: it.snoozedUntilEpochMs ?: Long.MAX_VALUE }.thenBy { it.id },
     )
-    val orderedSettled = settled.sortedWith(
-        compareByDescending<ThreadSummary> { metaMap[it.id]?.settledEpochMs ?: it.updatedEpochMs }.thenBy { it.id },
-    )
-
-    val pagedSettled = orderedSettled.take(input.settledLimit.coerceAtLeast(0))
-    val hiddenSettledCount = (orderedSettled.size - pagedSettled.size).coerceAtLeast(0)
+    val orderedSettled = orderedForShelf(settled, metaMap, input.threadOrder)
+    val limit = if (input.settledShelfExpanded) input.settledLimit.coerceAtLeast(0) else 0
+    // The open thread keeps its row, also on a closed shelf.
+    val pagedSettled = orderedSettled.filterIndexed { index, thread -> index < limit || thread.id in input.launched.onScreen }
+    val hiddenSettledCount = (orderedSettled.size - input.settledLimit.coerceAtLeast(0)).coerceAtLeast(0)
     val settledTotal = orderedSettled.size
+    val projects = input.projectView?.let { view ->
+        val quiet = settled.mapTo(HashSet()) { it.id }
+        val byProject = orderedForShelf(orderedPriority + active + working + settled, metaMap, input.threadOrder).map { thread ->
+            val meta = metaMap[thread.id]
+            val lift = liftByThreadId[thread.id]
+            val isUnread = isThreadUnread(thread, meta)
+            val status = liftStatus(resolveRawStatus(thread, meta), lift)
+            val needsYou = status == ThreadListStatus.APPROVAL || status == ThreadListStatus.INPUT || status == ThreadListStatus.REQUEST
+            val isRunning = status == ThreadListStatus.WORKING || status == ThreadListStatus.WAITING
+            ProjectThread(
+                thread = thread,
+                isBusy = needsYou || isRunning || thread.id !in quiet && !isUnread && meta?.settlementSupported != false,
+                counts = projectCounts(isUnread || lift == ThreadListV2LaunchLift.UNSEEN, needsYou, isRunning),
+            )
+        }
+        input.projectBlocks(view, byProject, orderedPinned, orderedSnoozed)
+    }
+    val priorityRows = withJobs(if (projects == null) orderedRanked else emptyList(), input, metaMap)
     val scopedDrafts = input.pendingDrafts.filter { draft -> pendingDraftInScope(draft, input) }
+    val fill = fillScopeOf(input)
 
     val markAllPlan = buildMarkAllReadPlan(orderedPriority, childrenByParentId, metaMap, input.launched.groupCounts)
     val clearReadPlan = buildClearReadPlan(orderedPriority, childrenByParentId, liftByThreadId, metaMap, input.launched.groupCounts)
@@ -487,7 +511,9 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         }
     }
 
-    if (priorityRows.isNotEmpty()) {
+    if (projects != null) {
+        for ((_, job) in priorityRows) job?.let(entries::add)
+    } else if (priorityRows.isNotEmpty()) {
         entries += ThreadListV2Entry.PriorityHeader(
             count = priorityRows.size,
             rowThreadIds = orderedPriority.map { it.id },
@@ -502,13 +528,21 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
     }
 
     val hasActiveBlock = scopedDrafts.isNotEmpty() || orderedActive.isNotEmpty()
-    if ((orderedPinned.isNotEmpty() || priorityRows.isNotEmpty()) && hasActiveBlock) {
+    if (projects == null && (orderedPinned.isNotEmpty() || priorityRows.isNotEmpty()) && hasActiveBlock) {
         entries += ThreadListV2Entry.ThreadsDivider()
     }
     scopedDrafts.forEachIndexed { index, draft ->
         entries += ThreadListV2Entry.PendingRow(draft = draft, showPendingDivider = index == 0, showTrailingDivider = false)
     }
-    orderedActive.forEachIndexed { index, thread ->
+    for (block in projects?.blocks.orEmpty()) {
+        entries += block.header
+        for (row in block.rows) {
+            val variant = if (row.isBusy || row.counts.unread > 0L) ThreadListV2RowVariant.CARD else ThreadListV2RowVariant.SLIM
+            appendWithLaunches(row.thread, variant, snoozedRow = false, pinnedRow = false, depth = 0)
+        }
+        block.more?.let(entries::add)
+    }
+    if (projects == null) orderedActive.forEachIndexed { index, thread ->
         appendWithLaunches(
             thread = thread,
             variant = ThreadListV2RowVariant.CARD,
@@ -521,7 +555,7 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
     }
 
     val shelfDisabled = !input.shelfPreferencesLoaded
-    if (orderedWorking.isNotEmpty()) {
+    if (projects == null && orderedWorking.isNotEmpty()) {
         entries += ThreadListV2Entry.ShelfHeader(
             kind = ThreadListV2ShelfKind.WORKING,
             count = orderedWorking.size,
@@ -532,6 +566,18 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             for (thread in orderedWorking) {
                 appendWithLaunches(thread, ThreadListV2RowVariant.CARD, snoozedRow = false, pinnedRow = false, depth = 0)
             }
+        }
+    }
+    if (projects == null && settledTotal > 0) {
+        entries += ThreadListV2Entry.ShelfHeader(
+            kind = ThreadListV2ShelfKind.SETTLED,
+            count = settledTotal,
+            isAtLeast = !fill.isComplete,
+            expanded = input.settledShelfExpanded,
+            disabled = shelfDisabled,
+        )
+        for (thread in pagedSettled) {
+            appendWithLaunches(thread, ThreadListV2RowVariant.SLIM, snoozedRow = false, pinnedRow = false, depth = 0)
         }
     }
     if (orderedSnoozed.isNotEmpty()) {
@@ -547,25 +593,20 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
             }
         }
     }
-    if (settledTotal > 0) {
-        entries += ThreadListV2Entry.ShelfHeader(
-            kind = ThreadListV2ShelfKind.SETTLED,
-            count = settledTotal,
-            expanded = input.settledShelfExpanded,
-            disabled = shelfDisabled,
-        )
-        if (input.settledShelfExpanded) {
-            for (thread in pagedSettled) {
-                appendWithLaunches(thread, ThreadListV2RowVariant.SLIM, snoozedRow = false, pinnedRow = false, depth = 0)
-            }
-        }
-    }
 
     pastJobsRow(input)?.let(entries::add)
-    val hiddenBrowse = (if (input.settledShelfExpanded) hiddenSettledCount else 0) + input.unloadedMoreCount.coerceAtLeast(0)
-    val canPageBrowse = input.settledShelfExpanded || input.hasUnloadedMorePages || settledTotal == 0
-    val canLoadMore = canPageBrowse && (hiddenBrowse > 0 || input.isLoadingMore || input.isLoadMoreFailed)
-    val canShowLess = input.settledShelfExpanded && input.settledLimit > THREAD_LIST_V2_SETTLED_INITIAL_COUNT
+    val shelfHidden = if (input.settledShelfExpanded && projects == null) hiddenSettledCount else 0
+    val hiddenBrowse = shelfHidden + input.unloadedMoreCount.coerceAtLeast(0)
+    val canPageBrowse = projects != null || input.settledShelfExpanded || input.hasUnloadedMorePages || settledTotal == 0
+    // What a computer still sends or holds back stands behind the threads that are here.
+    val waitsForFill = hiddenBrowse == 0 && when (projects) {
+        null -> input.settledShelfExpanded || settledTotal == 0
+        // Each project has its own last row. This one is for a failure that none of them shows.
+        else -> !fill.isLoading && (fill.hasFailed && !projects.showsFailure || projects.hasMoreOutside)
+    }
+    val canLoadMore = canPageBrowse && (hiddenBrowse > 0 || input.isLoadingMore || input.isLoadMoreFailed) ||
+        waitsForFill && (fill.isLoading || fill.hasFailed || fill.canLoadMore)
+    val canShowLess = projects == null && input.settledShelfExpanded && input.settledLimit > THREAD_LIST_V2_SETTLED_INITIAL_COUNT
 
     return ThreadListV2PartitionResult(
         entries = applyTrailingDividers(entries),
@@ -577,14 +618,18 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         settledTotalCount = settledTotal,
         paging = ThreadListV2PagingState(
             hiddenCount = hiddenBrowse,
-            isLoading = input.isLoadingMore,
-            isFailed = input.isLoadMoreFailed,
+            isLoading = input.isLoadingMore || waitsForFill && fill.isLoading,
+            isFailed = input.isLoadMoreFailed || waitsForFill && fill.hasFailed,
             canLoadMore = canLoadMore,
             canShowLess = canShowLess,
             isSearchScope = false,
+            isAtLeast = !fill.isComplete,
+            canFillMore = fill.canLoadMore,
         ),
+        fill = fill,
         unsentDraftCount = scopedDrafts.size,
         groups = groups,
+        closedProjects = projects?.closedKeys,
     )
 }
 

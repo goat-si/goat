@@ -205,7 +205,7 @@ impl Relay {
         let webhooks = match &config.webhook_ingress {
             None => None,
             Some(w) => Some(Arc::new(WebhookRelay {
-                table: RouteTable::open(&w.state_file)
+                table: RouteTable::open(&w.state_file, &w.offline)
                     .map_err(|e| Error::Config(format!("--webhook-state: {e}")))?,
                 public_host: w.public_host.clone(),
             })),
@@ -287,7 +287,7 @@ impl Relay {
         )
         .with_proxies(self.core.env.policy.config().clone());
         Ok(Some(BuiltWebhookListener {
-            service: Arc::new(WebhookService(Arc::new(ingress))),
+            service: Arc::new(WebhookService::start(ingress)),
             admission: Arc::new(CapAdmission::new(&config.caps())),
         }))
     }

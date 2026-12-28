@@ -9865,6 +9865,17 @@
                 }
               ]
             },
+            "deliveryMode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ScheduledTaskWebhookDeliveryMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`run` or `post` (to the bound thread). On update: omitted keeps the stored one, null means `run`.\nRead from the view's `deliveryMode`."
+            },
             "filters": {
               "items": {
                 "$ref": "#/$defs/ScheduledTaskWebhookFilter"
@@ -9883,6 +9894,26 @@
                 "integer",
                 "null"
               ]
+            },
+            "postTemplate": {
+              "description": "What `post` renders instead of the prompt. On update: omitted keeps the stored one, null goes back to\nthe prompt. Read from the view's `postTemplate`.",
+              "maxLength": 120000,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "semanticFilter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ScheduledTaskSemanticFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Checked by a model after `filters`. On update: omitted keeps the stored one, null removes it. Written\nhere and read from the view's `semanticFilter`: older clients refuse a schedule field they do not know."
             },
             "signature": {
               "anyOf": [
@@ -10038,6 +10069,36 @@
         }
       ]
     },
+    "ScheduledTaskSemanticFilter": {
+      "additionalProperties": false,
+      "description": "A plain-language condition a model checks for each event, after the JSON-path filters pass.",
+      "properties": {
+        "instruction": {
+          "description": "What the event must be about, such as \"a failed deploy of the api service\".",
+          "maxLength": 2000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "minConfidence": {
+          "description": "How sure the model must be (0 to 1). Omitted: 0.7.",
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "model": {
+          "description": "The model that checks events. Omitted: the host's background text model.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "instruction"
+      ],
+      "type": "object"
+    },
     "ScheduledTaskThreadEventFilter": {
       "additionalProperties": false,
       "description": "Optional narrowing of a thread event trigger: predicates over its safe_generic payload.",
@@ -10085,6 +10146,21 @@
         }
       ]
     },
+    "ScheduledTaskWebhookCoalesceMode": {
+      "description": "What a coalescing window hands to its run.",
+      "oneOf": [
+        {
+          "const": "latest",
+          "description": "The newest event of the window.",
+          "type": "string"
+        },
+        {
+          "const": "batch",
+          "description": "Every event of the window, together.",
+          "type": "string"
+        }
+      ]
+    },
     "ScheduledTaskWebhookDedupe": {
       "additionalProperties": false,
       "description": "Deduplication and coalescing rules for webhook triggers.",
@@ -10096,6 +10172,10 @@
             "string",
             "null"
           ]
+        },
+        "coalesceMode": {
+          "$ref": "#/$defs/ScheduledTaskWebhookCoalesceMode",
+          "description": "Omitted: `latest`. Views leave `latest` out, because older clients refuse a field they do not know here."
         },
         "coalesceWindowSeconds": {
           "format": "uint32",
@@ -10117,8 +10197,66 @@
       },
       "type": "object"
     },
+    "ScheduledTaskWebhookDeliveryMode": {
+      "description": "What an admitted webhook event does.",
+      "oneOf": [
+        {
+          "const": "run",
+          "description": "Start an agent turn with the rendered prompt.",
+          "type": "string"
+        },
+        {
+          "const": "post",
+          "description": "Post the rendered template to the routine's bound thread without a model call.",
+          "type": "string"
+        }
+      ]
+    },
     "ScheduledTaskWebhookFilter": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "contains",
+                  "notContains",
+                  "containsIgnoreCase",
+                  "regex"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "value"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "regex"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "maxLength": 256
+              }
+            }
+          }
+        }
+      ],
       "description": "Single JSON-path filter predicate for webhook triggers.",
       "properties": {
         "op": {
@@ -10139,17 +10277,41 @@
     },
     "ScheduledTaskWebhookFilterOp": {
       "description": "Predicate operators supported by webhook payload filters.",
-      "enum": [
-        "equals",
-        "notEquals",
-        "startsWith",
-        "in",
-        "exists"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "equals",
+            "notEquals",
+            "startsWith",
+            "in",
+            "exists"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "contains",
+          "description": "The text contains `value`.",
+          "type": "string"
+        },
+        {
+          "const": "notContains",
+          "description": "The text does not contain `value`; for a `[]` path, no item does.",
+          "type": "string"
+        },
+        {
+          "const": "containsIgnoreCase",
+          "description": "[Self::Contains] without regard to letter case.",
+          "type": "string"
+        },
+        {
+          "const": "regex",
+          "description": "The text matches `value`, a pattern in Rust `regex` syntax (linear time, no lookaround or backreferences).",
+          "type": "string"
+        }
+      ]
     },
     "ScheduledTaskWebhookScheme": {
-      "description": "How a signed webhook proves its sender: the HMAC flavour a routine verifies.",
+      "description": "How a signed webhook proves its sender: the signature or token a routine verifies.",
       "oneOf": [
         {
           "const": "hmac",
@@ -10169,6 +10331,26 @@
         {
           "const": "standard_webhooks",
           "description": "Standard Webhooks / Svix: `webhook-id`, `webhook-timestamp`, `webhook-signature`\n(or the `svix-*` names) and a `whsec_` base64 secret.",
+          "type": "string"
+        },
+        {
+          "const": "stripe",
+          "description": "Stripe `Stripe-Signature: t=<unix seconds>,v1=<hex>`: HMAC-SHA256 over `<t>.<raw body>`.",
+          "type": "string"
+        },
+        {
+          "const": "linear",
+          "description": "Linear `Linear-Signature: <hex>`: HMAC-SHA256 over the raw body.",
+          "type": "string"
+        },
+        {
+          "const": "gitlab_token",
+          "description": "GitLab `X-Gitlab-Token`: the secret itself, compared in constant time.",
+          "type": "string"
+        },
+        {
+          "const": "vercel_sha1",
+          "description": "Vercel `x-vercel-signature: <hex>`: HMAC-SHA1 over the raw body.",
           "type": "string"
         }
       ]
@@ -10210,8 +10392,7 @@
               "type": "null"
             }
           ],
-          "description": "Write-only. Omitted: `hmac`.",
-          "writeOnly": true
+          "description": "Write-only: a view leaves it out (older clients refuse it there) and carries `webhookAuth`. Omitted: `hmac`."
         },
         "secret": {
           "description": "Write-only signing secret (`whsec_...` for `standard_webhooks`). Omitted: keep the stored one.",
@@ -24910,6 +25091,11 @@
             "null"
           ]
         },
+        "expiresAt": {
+          "description": "When the routine ends: an RFC 3339 time with an offset. It then turns itself off.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": "string"
+        },
         "freshSession": {
           "type": [
             "boolean",
@@ -25004,6 +25190,14 @@
         "enabled": {
           "type": [
             "boolean",
+            "null"
+          ]
+        },
+        "expiresAt": {
+          "description": "A new end (RFC 3339 with an offset); null removes the end.",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$",
+          "type": [
+            "string",
             "null"
           ]
         },
@@ -25159,6 +25353,13 @@
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "gracePeriodSeconds": {
+          "description": "How long the previous one keeps working, in seconds. Omitted or 0: it stops at once. Clients\nthat offer a grace period suggest one day (86400).",
+          "format": "uint32",
+          "maximum": 604800,
+          "minimum": 0,
+          "type": "integer"
         },
         "reqId": {
           "maxLength": 256,
@@ -25343,7 +25544,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "Send a recorded request of a webhook routine again as a new request.",
+      "description": "Send a recorded request of a webhook routine again as a new request. With\n`payloadOverride` the new request carries that body instead of the recorded one.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
@@ -25353,6 +25554,11 @@
         "deliveryId": {
           "maxLength": 256,
           "minLength": 1,
+          "type": "string"
+        },
+        "payloadOverride": {
+          "description": "At most 65536 bytes of UTF-8 (the schema below can only count characters).",
+          "maxLength": 65536,
           "type": "string"
         },
         "reqId": {
@@ -25381,12 +25587,19 @@
     },
     {
       "additionalProperties": false,
-      "description": "Give a webhook routine a new URL token; the old URL stops working at once.",
+      "description": "Give a webhook routine a new URL token; the old URL stops working at once, or after\n`gracePeriodSeconds`.",
       "properties": {
         "clientRequestId": {
           "maxLength": 256,
           "minLength": 1,
           "type": "string"
+        },
+        "gracePeriodSeconds": {
+          "description": "How long the previous one keeps working, in seconds. Omitted or 0: it stops at once. Clients\nthat offer a grace period suggest one day (86400).",
+          "format": "uint32",
+          "maximum": 604800,
+          "minimum": 0,
+          "type": "integer"
         },
         "reqId": {
           "maxLength": 256,

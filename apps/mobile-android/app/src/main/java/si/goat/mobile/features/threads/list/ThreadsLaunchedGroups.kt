@@ -27,6 +27,8 @@ data class LaunchedSlice(
     val jobs: ExternalJobLists = ExternalJobLists(),
     /** Threads on screen that keep the row they have. */
     val openRows: Set<String> = emptySet(),
+    /** Every thread on screen. */
+    val onScreen: Set<String> = openRows,
 ) {
     /** A thread on screen keeps its row in the list, and does not get one because it is open. */
     internal fun keepingRowsOf(list: ThreadListV2PartitionResult): LaunchedSlice =
@@ -35,7 +37,7 @@ data class LaunchedSlice(
 
 @OptIn(ExperimentalCoroutinesApi::class)
 internal fun Flow<LaunchedThreadsClient?>.launchedSlices(): Flow<LaunchedSlice> = flatMapLatest { client ->
-    if (client == null) flowOf(LaunchedSlice()) else combine(client.groupCounts, client.externalJobs, client.threadsOnScreen, ::LaunchedSlice)
+    if (client == null) flowOf(LaunchedSlice()) else combine(client.groupCounts, client.externalJobs, client.threadsOnScreen) { counts, jobs, open -> LaunchedSlice(counts, jobs, open) }
 }.distinctUntilChanged()
 
 internal fun ThreadsHeavyProjection.listedThreads() =

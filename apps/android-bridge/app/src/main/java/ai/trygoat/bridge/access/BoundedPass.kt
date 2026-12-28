@@ -1,5 +1,6 @@
 package ai.trygoat.bridge.access
 
+import android.os.SystemClock
 import ai.trygoat.bridge.rpc.BridgeException
 import ai.trygoat.bridge.rpc.ErrorCode
 import kotlinx.coroutines.CoroutineDispatcher
@@ -9,10 +10,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** When one pass over the screen has to end. The pass asks before each call that another app has to answer. */
-class PassDeadline(private val endsAtMs: Long, private val nowMs: () -> Long) {
+/** When a pass over the screen has to end. The pass asks before and after each call that another app has to answer. */
+class PassDeadline(val deadlineElapsedMs: Long, private val nowMs: () -> Long) {
+    val remainingMs: Long get() = deadlineElapsedMs - nowMs()
+
     fun check() {
-        if (nowMs() >= endsAtMs) throw exceeded()
+        if (remainingMs <= 0) throw exceeded()
     }
 
     companion object {
@@ -28,20 +31,27 @@ class PassDeadline(private val endsAtMs: Long, private val nowMs: () -> Long) {
  */
 class BoundedPass(
     dispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(MAX_THREADS),
-    private val nowMs: () -> Long = { System.nanoTime() / 1_000_000 },
+    /** Also counts the time the phone sleeps, so a pass that slept does not act on an old screen. */
+    private val nowMs: () -> Long = SystemClock::elapsedRealtime,
 ) {
     private class Done<T>(val value: T)
 
     private val workers = CoroutineScope(SupervisorJob() + dispatcher)
 
-    suspend fun <T> run(budgetMs: Long, pass: suspend (PassDeadline) -> T): T {
-        val deadline = PassDeadline(nowMs() + budgetMs, nowMs)
+    fun deadline(budgetMs: Long) = PassDeadline(nowMs() + budgetMs, nowMs)
+
+    /** [within] is the end of the operation this pass belongs to. The pass never gets more time than that leaves. */
+    suspend fun <T> run(budgetMs: Long, within: PassDeadline? = null, pass: suspend (PassDeadline) -> T): T {
+        within?.check()
+        val allowedMs = minOf(budgetMs, within?.remainingMs ?: budgetMs)
+        val deadline = deadline(allowedMs)
         val work = workers.async {
             deadline.check()
-            Done(pass(deadline))
+            // What comes in late describes a screen that may be gone.
+            Done(pass(deadline)).also { deadline.check() }
         }
         try {
-            val done = withTimeoutOrNull(budgetMs) { work.await() } ?: throw PassDeadline.exceeded()
+            val done = withTimeoutOrNull(allowedMs) { work.await() } ?: throw PassDeadline.exceeded()
             return done.value
         } finally {
             work.cancel()

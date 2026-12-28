@@ -3,6 +3,7 @@
 
 pub mod agent_rule;
 pub mod app_event_sink;
+mod app_links;
 pub mod attachments;
 pub mod bot_address;
 pub mod bridge_client;
@@ -13,6 +14,7 @@ pub mod discord_passive;
 pub mod email_trigger;
 mod fenced_upload;
 mod live_progress;
+pub mod provenance;
 pub mod sidecar;
 pub mod sidecar_bridge;
 pub mod slack;

@@ -54,10 +54,10 @@ NOT RUN: Windows and macOS builds and runtime checks, a packaged app, a live ses
 
 ## Open Gaps
 
-1. `commands::list_static_commands` has no production caller. The provider rows are built in
-   `goat2-host-engines` and `goat2-host-core`, outside this change.
-2. The host passes `acpRegistry` without the agent id, so Devin, Copilot, OMP and Kimi threads do not put
-   their own folders first yet. `acpRegistry:<agentId>` is understood when it is passed.
+1. Closed in [2026-12-28-static-commands-and-agent-skill-folders.md](./2026-12-28-static-commands-and-agent-skill-folders.md):
+   `commands::list_static_commands` had no production caller.
+2. Closed there too: the host passed `acpRegistry` without the agent id, so Devin, Copilot, OMP and Kimi
+   threads did not put their own folders first.
 3. A skill left out by `skills.json` or by Aside's own flags is not listed or loaded by GOAT, but its file
    stays readable in the folder a session gets.
 4. A harness home set for one provider instance is not followed, only the host process' variables.

@@ -44,7 +44,7 @@ interface UiNode {
     fun children(deadline: PassDeadline): List<UiNode>
 
     /** The element as it is now, or null when it is gone. */
-    fun refreshed(): UiNode?
+    fun refreshed(deadline: PassDeadline): UiNode?
 }
 
 enum class WindowKind { APPLICATION, SYSTEM, INPUT_METHOD, OTHER }
