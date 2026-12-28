@@ -8,7 +8,9 @@ mod support;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
-use remote::{LOSES_ANSWERS, NO_PLAN, Remote, answers, config, new_session, open_session, prompt};
+#[cfg(unix)]
+use remote::NO_PLAN;
+use remote::{LOSES_ANSWERS, Remote, answers, config, new_session, open_session, prompt};
 use serde_json::{Value, json};
 use support::TestClient;
 
@@ -498,6 +500,7 @@ fn guard_text(entries: &Value, key: &str) -> String {
     guard["description"].as_str().expect("text").to_owned()
 }
 
+#[cfg(unix)]
 #[track_caller]
 fn assert_denies(text: &str) {
     assert!(text.contains("denied without asking"), "{text}");

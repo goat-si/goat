@@ -6,9 +6,12 @@ mod support;
 
 use std::path::Path;
 use std::sync::atomic::Ordering;
+#[cfg(unix)]
 use std::time::Duration;
 
-use remote::{Remote, UNKNOWN, answers, config, new_session, open_session, prompt};
+#[cfg(unix)]
+use remote::new_session;
+use remote::{Remote, UNKNOWN, answers, config, open_session, prompt};
 use serde_json::{Value, json};
 use support::TestClient;
 
