@@ -101,6 +101,7 @@
   "cloudAgents.option.defaultModel": "{provider} 的默认模型",
   "cloudAgents.option.disk": "{gb} GB 磁盘",
   "cloudAgents.option.effort": "推理强度",
+  "cloudAgents.option.choiceGone": "{provider} 不再为此账户提供你选择的模型或推理强度，因此未启动任何任务。请重新选择，或按当前设置发送。",
   "cloudAgents.option.effortNeedsModel": "请先选择模型",
   "cloudAgents.option.machine": "设备",
   "cloudAgents.option.model": "模型",

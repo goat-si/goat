@@ -7,11 +7,11 @@ import { toastManager } from "../components/ui/toast";
 import { isAnotherStart, startCloudSession, type CloudAnswer } from "./cloudAgentClient.ts";
 import { runCloudCheck, startDecision } from "./cloudCheck.ts";
 import { openCloudDialog } from "./cloudDialogs.ts";
-import { changeCloudDraft, readCloudDraft, resetCloudDraft } from "./cloudDraftStore.ts";
+import { changeCloudChoices, changeCloudDraft, readCloudDraft, resetCloudDraft } from "./cloudDraftStore.ts";
 import { loadCloudAccounts, readCloudAccounts } from "./cloudOverviews.ts";
 import { cloudProviderMeta } from "./cloudProviders.ts";
 import { keepCloudSession, refreshCloudSessions, rememberHolder } from "./cloudSessions.ts";
-import { CLOUD_PROMPT_MAX, limitCents, limitLost, spawnInput, type CloudChoices } from "./cloudSpawn.ts";
+import { choiceGone, CLOUD_PROMPT_MAX, currentChoices, limitCents, limitLost, spawnInput, type CloudChoices } from "./cloudSpawn.ts";
 import { capabilitiesOf, type CloudTarget } from "./cloudTargets.ts";
 import { draftCheckout } from "./draftCheckout.ts";
 import "../i18n/groups/cloudAgents.ts";
@@ -44,6 +44,8 @@ export function startRequest(client: HostClient, input: { readonly target: Cloud
 
 export const limitMessage = (target: CloudTarget): string => webT("cloudAgents.limit.unsupported", { provider: cloudProviderMeta(target.providerId).label });
 
+export const choiceGoneMessage = (target: CloudTarget): string => webT("cloudAgents.option.choiceGone", { provider: cloudProviderMeta(target.providerId).label });
+
 /** Starts the session and shows it. Every way to start one ends here. */
 export async function startAndShow(client: HostClient, input: Parameters<typeof startRequest>[1]): Promise<CloudAnswer<CloudAgentSessionState>> {
   if (limitLost(input.choices, capabilitiesOf(readCloudAccounts(client), input.target))) {
@@ -74,16 +76,25 @@ export async function startCloudFromComposer(client: HostClient, input: Composer
   if (input.attachments > 0 || input.references > 0) return held(webT("cloudAgents.start.textOnly"));
   const refused = promptBlock(input.text);
   if (refused) return held(refused);
-  // The account may have changed since the panel was open: a stale choice of machine or model never goes out (spawnInput).
+  // The account may have changed since the panel was open: a stale choice of machine never goes out (spawnInput), and one of model or
+  // effort stops the start.
   await loadCloudAccounts(client, target.machine);
   const { choices } = readCloudDraft();
   if (limitLost(choices, capabilitiesOf(readCloudAccounts(client), target))) return inPanel(limitMessage(target));
   if (limitCents(choices.limit) === "invalid") return inPanel(webT("cloudAgents.limit.invalid"));
+  const can = capabilitiesOf(readCloudAccounts(client), target);
+  if (choiceGone(choices, can)) {
+    // The composer names what is left, so the next Send is a choice. The open panel would cover the message.
+    const { model, effort } = currentChoices(choices, can);
+    changeCloudChoices({ model, effort });
+    changeCloudDraft({ panelOpen: false });
+    return held(choiceGoneMessage(target));
+  }
   const checkout = draftCheckout(readNewThreadDraft());
   const check = checkout && !readCloudDraft().withoutRepository ? await runCloudCheck(client, target, checkout) : null;
   const draft = readCloudDraft();
   // While the check ran, the person may have picked something else. Nothing goes out for a choice they left.
-  if (draft.target !== target) return held(null);
+  if (draft.target !== target || draft.choices !== choices) return held(null);
   const decision = startDecision(checkout, check, draft);
   if (decision.kind === "panel") return inPanel(null);
   if (decision.kind === "handoff" && checkout) {

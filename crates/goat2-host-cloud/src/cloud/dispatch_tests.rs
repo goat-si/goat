@@ -38,6 +38,8 @@ struct Accounts {
     models: Vec<(&'static str, Vec<CloudAgentModel>)>,
     /// Every account was signed in once more.
     signed_in_again: AtomicBool,
+    /// The accounts are signed in once more right after their next target was read.
+    signs_in_after_target: AtomicBool,
 }
 
 fn refusal(reason: &'static str) -> AccountRefusal {
@@ -102,6 +104,9 @@ impl CloudAccounts for Accounts {
         Ok("one".into())
     }
     fn target(&self, id: &str) -> Result<ProviderTarget, String> {
+        if self.signs_in_after_target.load(Ordering::SeqCst) {
+            self.signed_in_again.store(true, Ordering::SeqCst);
+        }
         Ok(ProviderTarget {
             instance_id: ProviderInstanceId::new(id.to_owned()),
             launch: (id == "two").then(|| goat2_engine_api::LaunchSpec {
@@ -160,8 +165,20 @@ impl Scripted {
     fn calls(&self) -> Vec<(&'static str, String, CloudWakePolicy)> {
         std::mem::take(&mut *self.calls.lock().unwrap())
     }
+    fn name_models(&self, call: &DriverCall<'_>) {
+        if self.names_models {
+            call.keep_secret(READ_BY_DRIVER);
+            let mut named = model(&format!("cloud-of-{}", call.account_id), &["low", "high"]);
+            named.label = Some(format!("Model {READ_BY_DRIVER}"));
+            // What nobody can choose, or choose twice, is left out.
+            named.efforts.extend(["", " ", "low"].map(str::to_owned));
+            let again = model(&named.id, &["max"]);
+            call.learn_models(vec![named, model("", &["low"]), again]);
+        }
+    }
     async fn say(&self, what: &'static str, call: &DriverCall<'_>) -> Said {
         call.keep_secret(READ_BY_DRIVER);
+        self.name_models(call);
         let note = (what, call.account_id.clone(), call.wake);
         self.calls.lock().unwrap().push(note);
         let takes = *self.takes.lock().unwrap();
@@ -238,15 +255,10 @@ impl CloudAgentDriver for Scripted {
     ) -> Result<Vec<ProbedRepo>, DriverError> {
         let note = ("probe", call.account_id.clone(), call.wake);
         self.calls.lock().unwrap().push(note);
-        if self.names_models {
-            call.keep_secret(READ_BY_DRIVER);
-            let mut named = model(&format!("cloud-of-{}", call.account_id), &["low", "high"]);
-            named.label = Some(format!("Model {READ_BY_DRIVER}"));
-            // What nobody can choose, or choose twice, is left out.
-            named.efforts.extend(["", " ", "low"].map(str::to_owned));
-            let again = model(&named.id, &["max"]);
-            call.learn_models(vec![named, model("", &["low"]), again]);
-        }
+        self.name_models(call);
+        let takes = *self.takes.lock().unwrap();
+        // discipline-allow: test-fixed-sleep paused test clock, no real wait
+        tokio::time::sleep(takes).await;
         let reached = |repo: &Repository| {
             repo.name() != "private" || self.reach.contains(&call.account_id.as_str())
         };
@@ -1064,4 +1076,49 @@ async fn models_the_cloud_named_are_offered_until_the_account_is_signed_in_again
 
     lab.accounts.signed_in_again.store(true, Ordering::SeqCst);
     assert_eq!(own_models(&lab.overview().await), []);
+}
+
+/// A person signs in again while a check, and a start, still run with the sign-in before.
+#[tokio::test(start_paused = true)]
+async fn models_named_for_an_earlier_sign_in_are_never_offered() {
+    let names = || Scripted {
+        names_models: true,
+        reach: vec!["one"],
+        ..Scripted::default()
+    };
+    let lab = lab_with(names());
+    *lab.driver.takes.lock().unwrap() = Duration::from_secs(5);
+    let check = json!({ "kind": "preflight", "input": { "providerId": "devinCloud", "providerInstanceId": "one",
+        "repos": [{ "remoteUrl": "https://github.com/acme/private" }] } });
+    // The app says so while the provider is asked. The host counts no other sign-in, as for a program that signed in by itself.
+    let signed_in = async {
+        // discipline-allow: test-fixed-sleep paused test clock, no real wait
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        lab.run(json!({ "kind": "invalidatePreflight", "reason": "signed_in" }))
+            .await
+    };
+    let (checked, forgotten) = tokio::join!(lab.run(check), signed_in);
+    checked.unwrap();
+    forgotten.unwrap();
+    assert_eq!(own_models(&lab.overview().await), []);
+
+    let lab = lab_with(names());
+    lab.accounts
+        .signs_in_after_target
+        .store(true, Ordering::SeqCst);
+    lab.driver.will(Ok(named()));
+    lab.session(spawn()).await.unwrap();
+    assert_eq!(own_models(&lab.overview().await), []);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_start_also_tells_the_models() {
+    let lab = lab_with(Scripted {
+        names_models: true,
+        ..Scripted::default()
+    });
+    lab.driver.will(Ok(named()));
+    lab.session(spawn()).await.unwrap();
+    let expected = [("one", vec!["cloud-of-one low,high".to_owned()])];
+    assert_eq!(own_models(&lab.overview().await), expected);
 }

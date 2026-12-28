@@ -101,6 +101,7 @@
   "cloudAgents.option.defaultModel": "{provider}'s default model",
   "cloudAgents.option.disk": "{gb} GB disk",
   "cloudAgents.option.effort": "Effort",
+  "cloudAgents.option.choiceGone": "{provider} no longer offers this account the model or effort you chose, so nothing was started. Choose again, or send it as it is now.",
   "cloudAgents.option.effortNeedsModel": "Choose a model first",
   "cloudAgents.option.machine": "Machine",
   "cloudAgents.option.model": "Model",

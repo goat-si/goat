@@ -42,19 +42,26 @@ Every program ran signed out in an empty home, so no session was started and not
 
    The local lists of Devin and Antigravity name models of this machine, so they are never offered for the cloud.
 2. **An overview still asks no provider.** The cloud's list is kept in memory with the account's repository answers and goes when the account signs in again. The web panel reads the overview again after a check, so the list shows as soon as the
-   provider named it.
+   provider named it. What a call learned is kept only when no one signed in again since before its credential was read. Grok's list of models gets half a second after the repositories are there, so it cannot hold up or lose their answer.
 3. **Codex takes `--effort=<level>`.** The brief named `-c model_reasoning_effort`, which this version turns down for a cloud session. An older Codex without the option refuses the start and is told to update.
 4. **An effort is one of a closed list of levels** for Claude and Codex. Anything else is refused before a program runs. Claude's effort goes through the catalog's map for the model, as for a thread, so Opus 4.7 gets `max` for Extra High.
    Ultrathink and Ultracode are no levels of the option and are not offered.
 5. **Variants of one Devin group are one model.** Its efforts are the labels `with_effort` reads. Its id is the variant the account uses now, or the first one, which is what a start without an effort gets.
 6. **Antigravity stays on the API key and has no effort.** Decided with the requester after the checks above. A Google sign-in stays `credential_missing`: every start would fail, and `agy --remote-agent acp` runs the turn on this
    machine (devlog of the Grok sign-in). When a release of agy supports `--remote-agent --print`, this can be looked at again.
-7. **`goat2-host-core` gets no line**, and the wire contract does not change.
+7. **A chosen model or effort that is gone stops the start.** The list can change between the choice and Send now, and a start on the provider's default would cost money on a model nobody chose. The composer says so and names what is left, so sending again is a
+   choice. The same holds for a choice that a person changes while the repository is checked.
+8. **`goat2-host-core` gets no line**, and the wire contract does not change.
 
 ## Clients
 
 - Web read `capabilities.models` and `efforts` of the account already, and another model already dropped an effort it does not have. An effort needs a model there, which stays. The only gap was decision 2.
 - `crates/goat2-client-core` reads an account's capabilities for the steps of a session only. iOS and Android have no choice of model or effort for a cloud session. That needs a mobile lane of its own.
+
+## Code review
+
+Round 1 (independent, `gpt-6.1-terra` at xhigh, on `52b5c266f2`): FAIL, no P0, three P1. All three are fixed, each with a test that failed on the reviewed code: a choice that was gone started on the default model (decision 7), a hung list of Grok models lost the repository
+answer, and a check or start that ran while the account signed in again kept the earlier account's models (both decision 2).
 
 ## Open Gaps
 

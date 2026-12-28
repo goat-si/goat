@@ -170,7 +170,7 @@ export class FakeCloudAgents {
     } });
   }
 
-  private learn(account: string): void {
+  learn(account: string): void {
     const models = this.named[account];
     if (!models) return;
     this.providers = this.providers.map((provider) => ({ ...provider, accounts: provider.accounts.map((entry) =>

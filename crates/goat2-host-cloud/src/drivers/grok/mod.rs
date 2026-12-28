@@ -16,6 +16,7 @@ mod stream;
 mod tests;
 
 use std::collections::HashSet;
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -50,8 +51,8 @@ const ASK: Duration = Duration::from_secs(8);
 const SETTLE: Duration = Duration::from_secs(5);
 const STREAM_TIME: Duration = Duration::from_secs(2);
 const STOPS: usize = 3;
-/// The list of models is read next to the repositories and never holds them up for longer.
-const MODELS_TIME: Duration = Duration::from_secs(3);
+/// The list of models is read next to the repositories. Once those are there it gets this much longer, however it hangs.
+const MODELS_GRACE: Duration = Duration::from_millis(500);
 const PAUSE: Duration = Duration::from_secs(1);
 const INTEGRATIONS: &str = "https://grok.com/dashboard/integrations";
 const INSTEAD: &str = "With a Grok sign-in GOAT can start and read this agent, and cannot send it a message or stop it. Do that on the session's page, or add a CURSOR_API_KEY to the account's variables.";
@@ -67,6 +68,22 @@ impl Default for GrokCloud {
             api: Arc::new(Https),
             program: Program::default(),
         }
+    }
+}
+
+/// The answer of asked. The other request runs beside it and is dropped when it is not done within grace after that.
+async fn first_of<T>(
+    asked: impl Future<Output = T>,
+    beside: impl Future<Output = ()>,
+    grace: Duration,
+) -> T {
+    let (mut asked, mut beside) = (pin!(asked), pin!(beside));
+    tokio::select! {
+        answer = &mut asked => {
+            let _ = tokio::time::timeout(grace, beside).await;
+            answer
+        }
+        () = &mut beside => asked.await,
     }
 }
 
@@ -338,13 +355,14 @@ impl CloudAgentDriver for GrokCloud {
                 .probe(repos, false, Some(INTEGRATIONS))
                 .await;
         }
-        let list = self.api.ask(call, "/repositories", None, call.left());
-        let models = self.api.ask(call, "/models", None, MODELS_TIME);
-        let (list, models) = tokio::join!(list, models);
-        // Without it the account goes on offering what was known.
-        if let Ok(models) = models {
-            call.learn_models(start::models(&models));
-        }
+        // Without the list of models the account goes on offering what was known.
+        let models = async {
+            if let Ok(models) = self.api.ask(call, "/models", None, ASK).await {
+                call.learn_models(start::models(&models));
+            }
+        };
+        let repositories = (self.api).ask(call, "/repositories", None, call.left());
+        let list = first_of(repositories, models, MODELS_GRACE).await;
         let list = list.map_err(|failed| failed.error)?;
         let reached: HashSet<String> = (list["items"].as_array().into_iter().flatten())
             .filter_map(|item| repository(item["url"].as_str()?))

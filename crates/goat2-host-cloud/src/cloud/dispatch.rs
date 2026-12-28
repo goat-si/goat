@@ -25,7 +25,7 @@ use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
 use super::lifecycle::settle_run;
-use super::preflight::{Checked, PreflightCache, SlotKey};
+use super::preflight::{Checked, Mark, PreflightCache, SlotKey};
 use super::record::{MAX_TEXT, SessionRecord, apply, plain_id, time};
 use super::redact::Redactor;
 use super::repos::{self, Repository, Target};
@@ -456,23 +456,26 @@ impl CloudRuntimeDispatch {
             .and_then(|row| row.health.credential_generation)
     }
 
-    /// Keeps the models the provider named during a call that began with the sign-in of generation. Another sign-in may have others.
+    /// To be taken before the account's target, which holds its credential.
+    fn mark(&self, call: &CloudCall<'_>, driver: &Driver, account: &str) -> Mark {
+        let generation = Self::generation(call, driver, account);
+        self.preflight
+            .mark(&Self::slot(call, driver, account), generation)
+    }
+
+    /// Keeps the models the provider named during a call that began at mark. Another sign-in may have others.
     fn learn(
         &self,
         call: &CloudCall<'_>,
         driver: &Driver,
         driver_call: &DriverCall<'_>,
-        generation: Option<u64>,
+        mark: Mark,
         redactor: &Redactor,
     ) {
-        let account = &driver_call.account_id;
-        if Self::generation(call, driver, account) != generation {
-            return;
-        }
         let models = redactor.value(&driver_call.learned_models());
-        let slot = Self::slot(call, driver, account);
+        let slot = Self::slot(call, driver, &driver_call.account_id);
         self.preflight
-            .learn(&slot, generation, models.unwrap_or_default());
+            .learn(&slot, mark, models.unwrap_or_default());
     }
 
     /// What one account reaches, from the cache or its provider. Never fails: what is not known is unverified.
@@ -488,11 +491,11 @@ impl CloudRuntimeDispatch {
         let generation = || Self::generation(call, driver, account);
         let probe = |asked: Vec<Repository>| async move {
             let wake = CloudWakePolicy::ReadOnlyCached;
-            let signed_in = generation();
+            let mark = self.mark(call, driver, account);
             let driver_call = Self::driver_call(call, driver, account, wake, deadline)?;
             let step = driver.probe_repos(&driver_call, &asked);
             let (result, redactor) = driven(&driver_call, call, step).await;
-            self.learn(call, driver, &driver_call, signed_in, &redactor);
+            self.learn(call, driver, &driver_call, mark, &redactor);
             if let Err(error) = &result {
                 tracing::warn!(
                     provider = wire(driver.provider()),
@@ -670,6 +673,7 @@ impl CloudRuntimeDispatch {
         }
         let account = self.account(call, driver, input.provider_instance_id.as_ref())?;
         let wake = CloudWakePolicy::AllowWake;
+        let mark = self.mark(call, driver, &account);
         let mut driver_call = Self::driver_call(call, driver, &account, wake, deadline)
             .map_err(|error| driver_error(error, None))?;
         let book = self.book().await?;
@@ -717,10 +721,9 @@ impl CloudRuntimeDispatch {
             redactor: Arc::new(stored),
             turn,
         });
-        let signed_in = Self::generation(call, driver, &account);
         let step = driver.spawn(&driver_call, input, &wanted);
         let (result, redactor) = driven(&driver_call, call, step).await;
-        self.learn(call, driver, &driver_call, signed_in, &redactor);
+        self.learn(call, driver, &driver_call, mark, &redactor);
         let result = result.and_then(|update| {
             let named = update.session_id.as_deref().is_some_and(plain_id);
             // Without its id the session can never be read or stopped from here.

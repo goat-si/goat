@@ -101,6 +101,7 @@
   "cloudAgents.option.defaultModel": "{provider} の既定のモデル",
   "cloudAgents.option.disk": "ディスク {gb} GB",
   "cloudAgents.option.effort": "強度",
+  "cloudAgents.option.choiceGone": "選択したモデルまたは強度は、このアカウントでは {provider} から提供されなくなったため、何も開始していません。選び直すか、現在の設定のまま送信してください。",
   "cloudAgents.option.effortNeedsModel": "先にモデルを選択してください",
   "cloudAgents.option.machine": "マシン",
   "cloudAgents.option.model": "モデル",

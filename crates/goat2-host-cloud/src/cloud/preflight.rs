@@ -35,6 +35,13 @@ pub struct SlotKey {
     pub account: String,
 }
 
+/// The sign-in and the epoch of a slot when a call to its provider began.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mark {
+    generation: Option<u64>,
+    epoch: u64,
+}
+
 struct Answer {
     probed: ProbedRepo,
     /// The slot's count of finished checks when this one was stored.
@@ -172,10 +179,23 @@ impl PreflightCache {
         f(slot)
     }
 
-    /// Keeps the models a provider named for the sign-in of generation. An empty list says nothing.
-    pub fn learn(&self, key: &SlotKey, generation: Option<u64>, models: Vec<CloudAgentModel>) {
-        if !models.is_empty() {
-            self.with(key, generation, |slot| slot.models = models);
+    /// Taken before the account's credential is read for a call, so that what the call learns is kept only for that sign-in.
+    pub fn mark(&self, key: &SlotKey, generation: Option<u64>) -> Mark {
+        let epoch = self.with(key, generation, |slot| slot.epoch);
+        Mark { generation, epoch }
+    }
+
+    /// Keeps the models a provider named during a call that began at mark, unless the sign-in or the answers changed meanwhile. An
+    /// empty list says nothing.
+    pub fn learn(&self, key: &SlotKey, mark: Mark, models: Vec<CloudAgentModel>) {
+        let mut slots = self.slots();
+        let slot = slots.get_mut(key);
+        let same =
+            |slot: &&mut Slot| (slot.generation, slot.epoch) == (mark.generation, mark.epoch);
+        if let Some(slot) = slot.filter(same)
+            && !models.is_empty()
+        {
+            slot.models = models;
         }
     }
 

@@ -38,6 +38,8 @@ struct World {
     stream_from: Vec<Option<String>>,
     /// The list of models cannot be read.
     models_fail: bool,
+    /// The list of models is never answered, whatever time limit the request has.
+    models_hang: bool,
 }
 
 impl World {
@@ -104,6 +106,9 @@ impl Api for Grok {
         body: Option<Value>,
         _: Duration,
     ) -> Result<Value, Failure> {
+        if path == "/models" && self.world().models_hang {
+            std::future::pending::<()>().await;
+        }
         let mut world = self.world();
         world.log.push((path.to_owned(), body.clone()));
         let parts: Vec<&str> = path.trim_start_matches('/').split(['/', '?']).collect();
@@ -679,15 +684,21 @@ async fn an_account_with_a_key_offers_the_models_and_efforts_the_api_named() {
 
 #[tokio::test(start_paused = true)]
 async fn a_list_of_models_that_fails_leaves_the_repository_check_alone() {
-    let lab = lab(World {
-        models_fail: true,
-        repositories: vec!["https://github.com/acme/app"],
-        ..World::default()
-    });
-    let CloudAgentResult::Preflight { preflight } = lab.check().await else {
-        panic!("not a preflight")
-    };
-    let access = &preflight.repo_results[0].access;
-    assert_eq!(*access, goat2_contracts::CloudAgentRepoAccess::Accessible);
-    assert_eq!(lab.own_models().await, None);
+    for models_hang in [false, true] {
+        let lab = lab(World {
+            models_fail: !models_hang,
+            models_hang,
+            repositories: vec!["https://github.com/acme/app"],
+            ..World::default()
+        });
+        let began = tokio::time::Instant::now();
+        let CloudAgentResult::Preflight { preflight } = lab.check().await else {
+            panic!("not a preflight")
+        };
+        let took = began.elapsed();
+        let access = &preflight.repo_results[0].access;
+        assert_eq!(*access, goat2_contracts::CloudAgentRepoAccess::Accessible);
+        assert!(took <= Duration::from_secs(1), "{took:?}");
+        assert_eq!(lab.own_models().await, None);
+    }
 }

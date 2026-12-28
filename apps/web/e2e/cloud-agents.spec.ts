@@ -107,6 +107,33 @@ for (const scheme of ["light", "dark"] as const) {
     await done();
   });
 
+  test("a model the account lost stops the start " + scheme, async ({ browser }) => {
+    const { page, done } = await open(browser, scheme);
+    await patch(page, { files: [] });
+    await pick(page, "devin-work");
+    await expect(page.locator('[data-cloud-gate="start"]')).toBeVisible();
+    await page.locator('[data-cloud-option="model"]').click();
+    await page.getByRole("option", { name: "SWE-2", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => {
+      const scene = (window as unknown as { __goat2FakeHost: { cloudAgents: { named: Record<string, unknown[]>; learn(account: string): void } } }).__goat2FakeHost.cloudAgents;
+      scene.named = { "devin-work": [{ id: "devin-auto", label: "Fusion", efforts: [] }] };
+      scene.learn("devin-work");
+    });
+    await page.getByLabel("Message", { exact: true }).fill("Tidy the readme");
+    await page.keyboard.press("Enter");
+    // Nothing starts on a model nobody chose. The composer says so, names what is left and keeps the text. Nothing covers the message.
+    const message = page.getByText("Devin no longer offers this account the model or effort you chose");
+    await expect(message).toBeVisible();
+    await expect(page.locator("[data-cloud-panel]")).toHaveCount(0);
+    expect(await message.evaluate((el) => { const box = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)); })).toBe(true);
+    await expect(page.locator("[data-cloud-phrase]")).toHaveText("Devin's default model");
+    await expect(page.getByLabel("Message", { exact: true })).toHaveText("Tidy the readme");
+    expect(kinds(await seen(page))).not.toContain("spawn");
+    await shoot(page, "11-choice-gone");
+    await done();
+  });
+
   test("lifecycle " + scheme, async ({ browser }) => {
     const { page, done } = await open(browser, scheme);
     const section = page.locator("[data-cloud-sessions]");

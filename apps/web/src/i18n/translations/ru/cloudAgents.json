@@ -101,6 +101,7 @@
   "cloudAgents.option.defaultModel": "Модель {provider} по умолчанию",
   "cloudAgents.option.disk": "Диск {gb} ГБ",
   "cloudAgents.option.effort": "Рассуждения",
+  "cloudAgents.option.choiceGone": "{provider} больше не предлагает этому аккаунту выбранную модель или уровень рассуждений, поэтому ничего не запущено. Выберите снова или отправьте с текущими настройками.",
   "cloudAgents.option.effortNeedsModel": "Сначала выберите модель",
   "cloudAgents.option.machine": "Машина",
   "cloudAgents.option.model": "Модель",

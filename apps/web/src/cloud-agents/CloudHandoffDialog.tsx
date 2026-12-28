@@ -19,11 +19,11 @@ import { loadCloudAccounts, readCloudAccounts, useCloudAccounts } from "./cloudO
 import { useCloudRead } from "./cloudReads.ts";
 import { cloudProviderMeta } from "./cloudProviders.ts";
 import { forgetOpenStarts } from "./cloudStartKeys.ts";
-import { limitLost } from "./cloudSpawn.ts";
-import { accountRows, canPickAccount, capabilitiesOf, cloudTargetKey, defaultCloudTarget, findAccount, type CloudTarget } from "./cloudTargets.ts";
+import { choiceGone, limitLost } from "./cloudSpawn.ts";
+import { accountRows, canPickAccount, capabilitiesOf, cloudTargetKey, defaultCloudTarget, findAccount, sameCloudTarget, type CloudTarget } from "./cloudTargets.ts";
 import { handoffPort } from "./handoffPort.ts";
 import { oneAtATime } from "./oneAtATime.ts";
-import { limitMessage, promptBlock, startAndShow, startRequest } from "./startCloudAgent.ts";
+import { choiceGoneMessage, limitMessage, promptBlock, startAndShow, startRequest } from "./startCloudAgent.ts";
 import { keptPlace, useKeptText } from "../ui-state/keptText.ts";
 import "../i18n/groups/cloudAgents.ts";
 
@@ -103,7 +103,9 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
   const block = resume ? null : preview ? handoffBlock(preview, selected, { secrets, commits }) : "commits";
   const wrongPrompt = prompt.trim() === "" ? null : promptBlock(prompt);
   const overLimit = target !== null && limitLost(request.choices, capabilitiesOf(accounts, target));
-  const ready = target !== null && !overLimit && prompt.trim() !== "" && wrongPrompt === null && !busy && !switching;
+  // Another account never had the choice. The one it was made for may have lost it since.
+  const gone = target !== null && sameCloudTarget(target, request.target) && choiceGone(request.choices, capabilitiesOf(accounts, target));
+  const ready = target !== null && !overLimit && !gone && prompt.trim() !== "" && wrongPrompt === null && !busy && !switching;
   const close = () => { if (!busy && !switching) openCloudDialog(null); };
 
   const start = async (repo: CloudAgentRepoTarget, another: boolean) => {
@@ -245,6 +247,7 @@ export function CloudHandoffDialog({ client, request }: { readonly client: HostC
             </> : null}
           </dl>
           {overLimit && target ? <p role="alert" data-cloud-limit-lost="" className="text-(--signal-danger) text-xs">{limitMessage(target)}</p> : null}
+          {gone && target ? <p role="alert" data-cloud-choice-gone="" className="text-(--signal-danger) text-xs">{choiceGoneMessage(target)}</p> : null}
           {known && !reaches ? (
             <div className="flex items-center gap-2">
               <p role="alert" data-cloud-handoff-access="" className="text-(--signal-danger) text-xs">{known.gate ? t(known.gate.title, { provider }) : known.message}</p>

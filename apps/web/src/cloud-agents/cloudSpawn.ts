@@ -45,6 +45,12 @@ export function currentChoices(choices: CloudChoices, can: CloudAgentCapabilitie
   };
 }
 
+/** The chosen model or effort is no longer offered. Without a word the start would run, and cost, on the provider's default. */
+export function choiceGone(choices: CloudChoices, can: CloudAgentCapabilities | null): boolean {
+  const now = currentChoices(choices, can);
+  return now.model !== choices.model || now.effort !== choices.effort;
+}
+
 const SYSTEMS: Readonly<Record<string, string>> = { linux: "Linux", macos: "macOS", windows: "Windows" };
 export const systemLabel = (id: string): string => (Object.hasOwn(SYSTEMS, id) ? SYSTEMS[id] ?? id : id);
 
