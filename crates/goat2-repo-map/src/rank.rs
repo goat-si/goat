@@ -118,8 +118,8 @@ pub(crate) fn is_test_path(rel: &str) -> bool {
 /// A file's vote for a name reaches every other file defining it with the same weight, so the
 /// iteration runs over names: each round sums the votes per name, then hands each defining file the
 /// sum minus its own vote. That costs the number of uses plus definitions per round, not their product.
-pub(crate) fn rank(
-    files: &[RankFile<'_>],
+pub(crate) fn rank<'a>(
+    files: &[RankFile<'a>],
     focus_idents: &[String],
     exclude_unranked: bool,
 ) -> Vec<Item> {
@@ -180,7 +180,7 @@ pub(crate) fn rank(
         .enumerate()
         .map(|(r, file)| {
             let tags = file.tags;
-            let word = |name: &str| words.get(&(langs[r], name));
+            let word = |name: &'a str| words.get(&(langs[r], name));
             let plain = tags.refs.iter().map(|x| (x, false));
             let refs: Vec<_> = plain
                 .chain(tags.member_refs.iter().map(|x| (x, true)))
