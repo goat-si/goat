@@ -99,4 +99,34 @@ Requests:
 
 ## Verification Proofs
 
-Recorded at the end of the branch.
+Observed on `eee38c12af42a8653f0516d5550ec4a33e48e0d1` with Node 26.12.1. The commit after it changes this file only.
+
+- `pnpm test` in `infra/pen-relay`: 89 passed in 7 files, the 37 copied tests among them. The relay, traffic and standby
+  suites run in `wrangler dev` with a real KV binding, cron handler, static assets and sockets.
+- `pnpm run typecheck` in `infra/pen-relay`: exit 0.
+- `pnpm check:ratchets`: exit 0.
+- Failing before the change that fixed them: both 4404 tests, the gate, cron and budget tests, and a test for each
+  review finding that changed behavior.
+
+NOT RUN: a deployed Worker, KV propagation between locations, real hibernation, a real primary outage, and CI. The tests
+use a KV that is consistent at once.
+
+## Review
+
+Independent and read-only, two rounds, no P0.
+
+Round 1, on `5df0fc48b14b`, had three P1 findings. Two are fixed: a half-configured Worker relayed, and sockets stayed
+without limit while the gate state was unreadable. The third, the budget count in KV, is reduced: a closed state read
+late now charges the minutes it may hide. Its P2 findings on traffic totals, reads during a refresh and this text are
+fixed. The one on `scripts/check-public.ts` is under Limits.
+
+Round 2, on `877a8fca3a87`, kept the P1 on the budget count, listed below. Its three P2 findings are fixed with tests
+or in this text. Two rounds are the limit, so these last fixes had no third independent review.
+
+## Open Gaps
+
+- **P1, accepted or changed before standby mode is deployed**: the budget count lives in eventually consistent KV, so
+  the trip is not guaranteed to hold for the whole month. A guarantee needs a serialized count, for example one Durable Object
+  that the cron calls only while the primary is down. Normal operation would still call none.
+- Run the tests of this folder in CI.
+- Align `scripts/check-public.ts` with `pen/scripts/build.sh` before the first deployment from this branch.
