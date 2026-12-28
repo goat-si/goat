@@ -1,5 +1,6 @@
 //! Ranking: a PageRank over the files, where a file that references a name links to the files
-//! defining what it can mean, then each file's rank spread over the definitions it uses.
+//! defining what it can mean, then each file's rank spread over the definitions it uses; its best
+//! definition ranks with the whole file.
 //!
 //! A name resolves within one language family (Rust; TypeScript, TSX and JavaScript; Swift; Kotlin;
 //! Go; Python). A plain reference can mean the name's top-level and module definitions, and a member
@@ -419,6 +420,7 @@ pub(crate) fn rank<'a>(
             bare.push(i);
             continue;
         }
+        let first = scored.len();
         for (k, def) in file.tags.defs.iter().enumerate() {
             let mut score: f64 =
                 reached_by[i][k].map_or(0.0, |(_, ids)| ids.iter().map(|&id| flow(i, id)).sum());
@@ -441,6 +443,14 @@ pub(crate) fn rank<'a>(
             } else {
                 rest.push((i, k));
             }
+        }
+        // A file's best definition ranks with the whole file, so a file used through many
+        // definitions shows even when no one of them is used enough by itself.
+        if let Some(best) = scored[first..]
+            .iter_mut()
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+        {
+            best.0 = best.0.max(order_rank[i]);
         }
     }
     let by_file = |a: usize, b: usize| {

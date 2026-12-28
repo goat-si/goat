@@ -11,9 +11,9 @@
 //!    TypeScript/TSX (JavaScript through the TSX grammar), Swift, Kotlin, Go and Python; Markdown
 //!    headings and a keyword outline cover other text sources. Signatures never carry a value.
 //! 3. **Rank** files with a bounded PageRank over the cross-file reference graph, personalised by
-//!    `focus_files` and `focus_idents`, and spread each file's rank over the definitions it uses. A
-//!    name resolves within its language family, a member only from files that name its container,
-//!    and a name with several definers splits its weight between them.
+//!    `focus_files` and `focus_idents`, and spread each file's rank over the definitions it uses (its
+//!    best one ranks with the whole file). A name resolves within its language family, a member only
+//!    from files that name its container, and a name with several definers splits its weight.
 //! 4. **Pack** the best definitions into `budget_tokens` (a binary search over a monotone render, so the
 //!    estimate of the returned text never exceeds the budget).
 //!

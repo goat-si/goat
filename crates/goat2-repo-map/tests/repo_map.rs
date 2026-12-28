@@ -849,6 +849,39 @@ fn kotlin_reaches_java_and_swift_reaches_objective_c() {
     }
 }
 
+#[test]
+fn a_file_used_through_many_definitions_ranks_by_all_of_that_use() {
+    let dir = tempfile::tempdir().unwrap();
+    let parts = ["zero", "one", "two", "three"];
+    let wide: String = parts
+        .iter()
+        .map(|p| format!("pub fn wide_part_{p}() {{}}\n"))
+        .collect();
+    write(dir.path(), "src/wide.rs", &wide);
+    write(
+        dir.path(),
+        "src/narrow.rs",
+        "pub fn narrow_only_name() {}\n",
+    );
+    // Four files use one part each, two use the narrow function: no part beats it alone.
+    for p in parts {
+        write(
+            dir.path(),
+            &format!("src/w_{p}.rs"),
+            &format!("pub fn w_{p}() {{\n    wide_part_{p}();\n}}\n"),
+        );
+    }
+    for i in 0..2 {
+        write(
+            dir.path(),
+            &format!("src/n_{i}.rs"),
+            &format!("pub fn n_{i}() {{\n    narrow_only_name();\n}}\n"),
+        );
+    }
+    let map = mapper().map(&request(dir.path()), &allow()).unwrap();
+    assert_eq!(file_order(&map.map)[0], "src/wide.rs", "{}", map.map);
+}
+
 fn big_repo(root: &Path, files: usize, fns: usize) {
     for f in 0..files {
         let mut src = format!("pub struct Widget{f} {{\n    pub id: u64,\n}}\n\n");

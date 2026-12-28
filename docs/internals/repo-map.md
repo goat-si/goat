@@ -107,9 +107,9 @@ The work is split across three layers:
 The steps:
 
 1. **Walk** with the `ignore` crate in name order, applying the skips and refusals above. Past
-   20,000 source files the map keeps code before tests and tests before Markdown, and within each
-   takes the first file of every folder before any folder's second, so no folder is left out for
-   sorting last.
+   20,000 source files the map keeps the focus files first, then code, tests and Markdown, and within
+   each takes the first file of every folder before any folder's second, so no folder is left out
+   for sorting last.
 2. **Extract** definitions and references per file. A definition carries a kind, line range,
    signature and parent container. A function body is searched for references but not for
    definitions, so closures and local helpers stay out. Member accesses (`x.name`) are kept apart
@@ -118,10 +118,12 @@ The steps:
    defining what the name can mean there:
    - only definitions of the same language family: Rust; TypeScript, TSX and JavaScript; Swift;
      Kotlin; Go; Python. Keyword-outline languages reference nothing, so nothing links to them;
-   - never `null`, `true` or `false`, which are literals even where a grammar reads them as names;
+   - never `null`, `true` or `false`, which are literals even where a grammar reads them as names.
+     Java resolves with Kotlin, and Objective-C and C headers with Swift;
    - for a plain reference, top-level and module definitions, plus the members (of an impl, class,
-     trait, protocol, ...) of the containers the file names or declares;
-   - for a member access (`x.name`), whose receiver is unknown, every definition.
+     trait, protocol, ...) of the containers the file names or declares; a companion's members
+     belong to the class around it;
+   - for a member access (`x.name`, `.name`), whose receiver is unknown, every definition.
 
    A vote is weighted by:
    - `sqrt(uses)` split over the definers it can mean, with member accesses at a tenth;
@@ -134,7 +136,8 @@ The steps:
    Names defined in more than 50 files (`new`, `default`) link nothing. Both counts include every
    language, so a common word stays common in a language that rarely declares it. The teleport
    vector favours focus files and files that define, or are named after, a focus identifier. Each
-   file's rank is then spread over the definitions it uses. Test files rank at a tenth. Each thing a
+   file's rank is then spread over the definitions it uses, and its best definition ranks with the
+   whole file, so a file used through many definitions still shows. Test files rank at a tenth. Each thing a
    name can mean (its top-level definitions, one container's member, or any of them for `x.name`) is
    a symbol, and a voter weighs all files defining a symbol equally, so each iteration runs over
    symbols: the cost is uses plus definitions, not their product.
