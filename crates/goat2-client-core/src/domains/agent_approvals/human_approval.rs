@@ -55,8 +55,11 @@ pub fn project_human_approval_card(
         .map(sanitize_display_value)
         .filter(|s| !s.is_empty());
 
-    let risk_class = pick_str(card_obj, &["riskClass", "risk_class", "riskTier", "risk_tier"])
-        .and_then(ApprovalRiskClass::parse_loose);
+    let risk_class = pick_str(
+        card_obj,
+        &["riskClass", "risk_class", "riskTier", "risk_tier"],
+    )
+    .and_then(ApprovalRiskClass::parse_loose);
 
     let lease_ttl_seconds = pick_lease_ttl_seconds(card_obj);
     let lease_ttl_label = lease_ttl_seconds.map(format_lease_ttl);

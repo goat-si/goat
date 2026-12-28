@@ -156,8 +156,14 @@ fn combines_standing_grants_and_bot_allows_and_enforces_remote_readonly() {
     assert!(!local.is_remote_read_only);
     assert_eq!(local.standing.len(), 2);
     assert_eq!(local.standing[0].app, "Gmail");
-    assert_eq!(local.standing[0].target.as_deref(), Some("team@example.com"));
-    assert_eq!(local.standing[0].revoke_kind, StandingRevokeKind::StandingGrant);
+    assert_eq!(
+        local.standing[0].target.as_deref(),
+        Some("team@example.com")
+    );
+    assert_eq!(
+        local.standing[0].revoke_kind,
+        StandingRevokeKind::StandingGrant
+    );
     assert!(local.standing[0].can_revoke);
     assert_eq!(local.standing[1].bot.as_deref(), Some("Reviewer"));
     assert_eq!(
@@ -227,7 +233,10 @@ fn human_approval_card_projects_safe_origin_and_redacts_secrets() {
     assert_eq!(card.safe_origin.as_deref(), Some("https://hub.trygoat.ai"));
     assert_eq!(card.signed_display_fields[0].value, "mac-studio");
     assert_eq!(card.signed_display_fields[1].value, "[redacted]");
-    assert_eq!(card.signed_display_fields[2].value, "https://api.example.com");
+    assert_eq!(
+        card.signed_display_fields[2].value,
+        "https://api.example.com"
+    );
     assert!(!card.signed_display_fields[1].value.contains("super-secret"));
     assert_eq!(
         card.unverified_agent_reason.as_deref(),

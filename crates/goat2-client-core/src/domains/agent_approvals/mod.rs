@@ -17,9 +17,9 @@ pub use human_approval::{
 };
 pub use project::{compact_time_left, project_agent_approvals};
 pub use types::{
-    AGENT_APPROVALS_SCHEMA_VERSION, ApprovalReceiptStatus, ApprovalReceiptUndoState,
-    ApprovalReceiptView, ApprovalRiskClass, AgentApprovalsError, AgentApprovalsInput,
-    AgentApprovalsProjection, BotNameEntry, BotReadOnlyAllowTarget, HumanApprovalCardProjection,
+    AGENT_APPROVALS_SCHEMA_VERSION, AgentApprovalsError, AgentApprovalsInput,
+    AgentApprovalsProjection, ApprovalReceiptStatus, ApprovalReceiptUndoState, ApprovalReceiptView,
+    ApprovalRiskClass, BotNameEntry, BotReadOnlyAllowTarget, HumanApprovalCardProjection,
     ProjectedLease, ProjectedReceipt, ScopedTaskLeaseView, SignedDisplayField,
     StandingPermissionView, StandingRevokeKind,
 };

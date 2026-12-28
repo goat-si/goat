@@ -11,8 +11,7 @@ fn agent_approvals_golden_cases() {
 
     for case in fixture["approvals"].as_array().expect("approvals array") {
         let name = case["name"].as_str().expect("name");
-        let projected =
-            project_agent_approvals(&case["input"].to_string()).expect("projection ok");
+        let projected = project_agent_approvals(&case["input"].to_string()).expect("projection ok");
         assert_eq!(to_value(projected).expect("json"), case["expect"], "{name}");
     }
 

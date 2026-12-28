@@ -74,11 +74,8 @@ pub fn project_agent_approvals(
         })
         .collect();
 
-    let standing = project_standing_permissions(
-        input.connectors_snapshot.as_ref(),
-        &input.bots,
-        !is_remote,
-    );
+    let standing =
+        project_standing_permissions(input.connectors_snapshot.as_ref(), &input.bots, !is_remote);
 
     let mut receipts: Vec<ProjectedReceipt> = input
         .receipts

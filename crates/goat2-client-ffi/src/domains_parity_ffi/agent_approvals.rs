@@ -80,10 +80,9 @@ mod tests {
             .as_array()
             .expect("humanApprovalCards")
         {
-            let out: Value = serde_json::from_str(&project_human_approval_card_json(
-                case["wire"].to_string(),
-            ))
-            .expect("envelope");
+            let out: Value =
+                serde_json::from_str(&project_human_approval_card_json(case["wire"].to_string()))
+                    .expect("envelope");
             assert_eq!(out["schemaVersion"], 1);
             assert_eq!(out["ok"], true);
             assert_eq!(out["kind"], "human_approval_card_projection");
@@ -93,16 +92,16 @@ mod tests {
 
     #[test]
     fn invalid_json_becomes_error_envelope() {
-        let out: Value = serde_json::from_str(&project_agent_approvals_json("{".to_owned()))
-            .expect("envelope");
+        let out: Value =
+            serde_json::from_str(&project_agent_approvals_json("{".to_owned())).expect("envelope");
         assert_eq!(out["ok"], false);
         assert_eq!(out["error"]["code"], "invalid_json");
     }
 
     #[test]
     fn panic_becomes_internal_error() {
-        let out: Value = serde_json::from_str(&envelope::<Value>("test", || panic!("boom")))
-            .expect("envelope");
+        let out: Value =
+            serde_json::from_str(&envelope::<Value>("test", || panic!("boom"))).expect("envelope");
         assert_eq!(out["ok"], false);
         assert_eq!(out["error"]["code"], "internal");
         assert!(!out.to_string().contains("boom"));
