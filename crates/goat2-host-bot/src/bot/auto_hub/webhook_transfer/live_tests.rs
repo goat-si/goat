@@ -892,7 +892,10 @@ async fn deliveries_past_the_queue_are_refused_at_once() {
     eventually("the old connection's end", || relay.state().hubs.is_empty()).await;
     hub.attached = Hub::attach(&hub.control, ingress, &world.old, &relay);
     eventually("the relay's welcome", || hub.control.welcomed_relays() == 1).await;
-    let refused = relay.post(&route.token, &request).await.unwrap();
+    // One that got a place would wait for the store, and hear 503 only then.
+    let refused = relay.post(&route.token, &request);
+    let refused = tokio::time::timeout(Duration::from_secs(4), refused).await;
+    let refused = refused.expect("refused without a wait").unwrap();
     assert_eq!(refused, Sent::Hub(EdgeAck::Rejected(503), None));
     drop(stuck);
 }
