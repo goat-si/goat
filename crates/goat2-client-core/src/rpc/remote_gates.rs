@@ -24,7 +24,7 @@ pub use crate::rpc::remote_gates_tables::{
     CLIENT_FRAME_REQUIRED_MACHINE_REF, CLIENT_FRAME_SCREEN_RELAY_MACHINE,
     CLIENT_FRAME_SUBSCRIPTION_HEADERS, REMOTE_BOT_COMMAND_TYPES, REMOTE_PANEL_COMMAND_TYPES,
     REMOTE_PROVIDER_FLOW_COMMAND_TYPES, REMOTE_PROVIDER_SETUP_COMMAND_TYPES,
-    REMOTE_SETTINGS_COMMAND_TYPES, REMOTE_SKILLS_MCP_COMMAND_TYPES,
+    REMOTE_ROUTINE_COMMAND_TYPES, REMOTE_SETTINGS_COMMAND_TYPES, REMOTE_SKILLS_MCP_COMMAND_TYPES,
 };
 
 /// The `host_status` flags that the remote command gates inspect; `None` means no status yet.
@@ -62,6 +62,8 @@ pub struct RemoteCommandGateFlags {
     #[serde(default)]
     pub remote_bots: bool,
     #[serde(default)]
+    pub remote_routines: bool,
+    #[serde(default)]
     pub remote_skills_mcp: bool,
     /// Rewind, branch switch and checkpoint restore of a thread on another machine.
     #[serde(default)]
@@ -89,6 +91,7 @@ impl RemoteCommandGateFlags {
             remote_fleet_routing: false,
             cloud_agents: false,
             remote_bots: false,
+            remote_routines: false,
             remote_skills_mcp: false,
             remote_conversation_branching: false,
             multi_account_settings_supported: None,
@@ -112,6 +115,7 @@ impl RemoteCommandGateFlags {
             remote_fleet_routing: true,
             cloud_agents: true,
             remote_bots: true,
+            remote_routines: true,
             remote_skills_mcp: true,
             remote_conversation_branching: true,
             multi_account_settings_supported: Some(true),
@@ -140,6 +144,7 @@ impl RemoteCommandGateFlags {
             remote_fleet_routing: flag("remoteFleetRouting"),
             cloud_agents: flag("cloudAgents"),
             remote_bots: flag("remoteBots"),
+            remote_routines: flag("remoteRoutines"),
             remote_skills_mcp: flag("remoteSkillsMcp"),
             remote_conversation_branching: flag("remoteConversationBranching"),
             multi_account_settings_supported: Some(flag("multiAccountSettings")),
@@ -313,6 +318,10 @@ pub fn is_remote_provider_flow_command(method: &str) -> bool {
 
 pub fn is_remote_bot_command(method: &str) -> bool {
     contains_sorted(REMOTE_BOT_COMMAND_TYPES, method)
+}
+
+pub fn is_remote_routine_command(method: &str) -> bool {
+    contains_sorted(REMOTE_ROUTINE_COMMAND_TYPES, method)
 }
 
 pub fn is_remote_skills_mcp_command(method: &str) -> bool {
@@ -569,6 +578,9 @@ pub fn remote_settings_capability_block(
     }
     if is_remote_bot_command(method) {
         return gate(flags.remote_bots);
+    }
+    if is_remote_routine_command(method) {
+        return gate(flags.remote_routines);
     }
     if is_remote_skills_mcp_command(method) && !has_thread_id {
         return gate(flags.remote_skills_mcp);

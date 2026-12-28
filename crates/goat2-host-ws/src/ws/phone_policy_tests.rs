@@ -480,6 +480,7 @@ fn routine_writes_need_an_owner_phone_with_operate_and_settings_write() {
             fresh_session: None,
             gate_script,
             gate_timeout_ms,
+            machine: None,
         }
     };
     let update = |title: Option<String>,
@@ -499,6 +500,7 @@ fn routine_writes_need_an_owner_phone_with_operate_and_settings_write() {
             fresh_session: None,
             gate_script,
             gate_timeout_ms: None,
+            machine: None,
         }
     };
     let writes = [
@@ -508,6 +510,7 @@ fn routine_writes_need_an_owner_phone_with_operate_and_settings_write() {
             req_id: "r".into(),
             client_request_id: "c".into(),
             scheduled_task_id: id(),
+            machine: None,
         },
         ClientFrame::RotateScheduledTaskWebhookToken {
             req_id: "r".into(),
@@ -592,6 +595,7 @@ fn phone_routine_writes_never_carry_team_routines_and_rotation_replies_are_redac
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            machine: None,
         };
         let update = ClientFrame::UpdateScheduledTask {
             req_id: "r".into(),
@@ -606,6 +610,7 @@ fn phone_routine_writes_never_carry_team_routines_and_rotation_replies_are_redac
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            machine: None,
         };
         for frame in [create, update] {
             assert_eq!(
@@ -694,6 +699,7 @@ fn phone_routine_binding_changes_stay_local_ui() {
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            machine: None,
         };
         assert_eq!(
             phone_frame_policy(&frame),
@@ -964,5 +970,43 @@ fn a_phone_cannot_change_where_captures_hide_secrets() {
         assert_eq!(phone_frame_policy(&update), PhoneFramePolicy::LocalUiOnly);
         assert!(!phone_frame_allowed(&update));
         assert!(!temporary_web_frame_allowed(&update));
+    }
+}
+
+/// A phone reaches every computer itself: no routine frame of a phone goes through this host to another one.
+#[test]
+fn routine_frames_for_another_computer_stay_local_ui() {
+    use goat2_contracts::PhoneTrustLevel::Owner;
+    let schedule = serde_json::json!({"type": "interval", "everyMs": 3_600_000});
+    for fields in [
+        serde_json::json!({"type": "list_scheduled_tasks"}),
+        serde_json::json!({"type": "create_scheduled_task", "prompt": "x", "schedule": schedule}),
+        serde_json::json!({"type": "update_scheduled_task", "scheduledTaskId": "s", "enabled": false}),
+        serde_json::json!({"type": "delete_scheduled_task", "scheduledTaskId": "s"}),
+        serde_json::json!({"type": "run_scheduled_task", "scheduledTaskId": "s"}),
+        serde_json::json!({"type": "test_gate_script", "scheduledTaskId": "s"}),
+        serde_json::json!({"type": "list_webhook_deliveries", "scheduledTaskId": "s"}),
+        serde_json::json!({"type": "test_webhook_task", "scheduledTaskId": "s"}),
+        serde_json::json!({"type": "replay_webhook_delivery", "scheduledTaskId": "s", "deliveryId": "d"}),
+    ] {
+        let mut frame = fields;
+        frame["reqId"] = "r".into();
+        frame["clientRequestId"] = "c".into();
+        frame["machine"] = serde_json::json!({"nodeId": "node-b", "name": "Computer B"});
+        let frame: ClientFrame = serde_json::from_value(frame).unwrap();
+        assert_eq!(
+            phone_frame_policy(&frame),
+            PhoneFramePolicy::LocalUiOnly,
+            "{frame:?}"
+        );
+        assert!(!phone_frame_allowed_for_grant(
+            &frame,
+            Owner,
+            &[
+                "orchestration:read",
+                "orchestration:operate",
+                "settings:write"
+            ]
+        ));
     }
 }

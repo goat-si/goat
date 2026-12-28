@@ -43,6 +43,23 @@ pub use bot_channel::bot_channel_policy;
 /// scope-gated operations while preserving Verdict 49 and explicit local-UI-only boundaries.
 pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
     match frame {
+        // Routines on another computer: desktop-only. A phone reaches every machine itself (1-hop) and
+        // never pivots through a host to another. Before the arms that admit these frames for this machine.
+        ClientFrame::ListScheduledTasks {
+            machine: Some(_), ..
+        }
+        | ClientFrame::RunScheduledTask {
+            machine: Some(_), ..
+        }
+        | ClientFrame::CreateScheduledTask {
+            machine: Some(_), ..
+        }
+        | ClientFrame::UpdateScheduledTask {
+            machine: Some(_), ..
+        }
+        | ClientFrame::DeleteScheduledTask {
+            machine: Some(_), ..
+        } => PhoneFramePolicy::LocalUiOnly,
         // Fleet checks on phones may never pivot through this host to a peer.
         ClientFrame::FleetUpdateCheck { hosts, .. } => {
             if matches!(hosts.as_deref(), Some([host]) if host == "local") {

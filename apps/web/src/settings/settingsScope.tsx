@@ -18,6 +18,7 @@ import { Chevron, FAINT, INK, LINE, MUTED, text } from "../providers/ui.tsx";
 import { consumeEscape } from "../ui-state/escapeStack.ts";
 import { isImeComposingEvent } from "../ui-state/ime.ts";
 import { SettingsFleetSvg, SettingsMachinesSvg } from "./settingsNavIcons.tsx";
+import "./settingsChrome.css";
 import {
   SettingsMachineScopeContext,
   useSettingsMachineScope,
@@ -47,7 +48,6 @@ export const SETTINGS_DEVICE_ONLY_PATHS: ReadonlySet<string> = new Set([
   "/settings/channels",
   "/settings/archived",
   "/settings/projects",
-  "/settings/routines",
   "/settings/permissions",
   "/settings/goat-bot",
 ]);
@@ -456,8 +456,11 @@ export function SettingsScopeProvider({
 /** GOAT 1 SettingsScopeSentence (@916b5ccc1b2): "Applying settings on [Mac B]" / "Applying settings across [All environments]". */
 export function SettingsScopeSentence({
   compact = false,
+  words,
 }: {
   readonly compact?: boolean;
+  /** Another page's own words around the same picker: its sentence with {machine}, every machine, and this one. */
+  readonly words?: { readonly sentence: string; readonly all: string; readonly local: string };
 } = {}) {
   const ctx = useSettingsMachineScope();
   const webT = useWebT();
@@ -513,11 +516,13 @@ export function SettingsScopeSentence({
   const { scope, machines, singleEnvironment, selectMachine } = ctx;
   // Another machine says so in the picker itself; this machine carries the same tag as its menu row.
   const remoteSelected = scope.kind === "environment" && !scope.isLocal;
-  const localTag = scope.kind === "environment" && scope.isLocal && scope.machine !== null ? webT("settings.scope.thisMachine") : null;
-  const triggerLabel = remoteSelected ? webT("settings.scope.remoteMachine", { machine: scope.label }) : scope.label;
+  const thisMachine = words?.local ?? webT("settings.scope.thisMachine");
+  const allMachines = words?.all ?? webT("settings.scope.allEnvironments");
+  const localTag = scope.kind === "environment" && scope.isLocal && scope.machine !== null ? thisMachine : null;
+  const triggerLabel = scope.kind === "all" ? allMachines : remoteSelected && !words ? webT("settings.scope.remoteMachine", { machine: scope.label }) : scope.label;
   const TriggerGlyph = scope.kind === "all" ? SettingsFleetSvg : SettingsMachinesSvg;
   // The sentence template holds the machine picker at {machine}, so each language orders the words itself.
-  const sentence = webT(scope.kind === "all" ? "settings.scope.applyingAcross" : "settings.scope.applyingOn");
+  const sentence = words?.sentence ?? webT(scope.kind === "all" ? "settings.scope.applyingAcross" : "settings.scope.applyingOn");
   const machineAt = sentence.indexOf("{machine}");
   const beforePicker = (machineAt >= 0 ? sentence.slice(0, machineAt) : sentence).trim();
   const afterPicker = machineAt >= 0 ? sentence.slice(machineAt + "{machine}".length).trim() : "";
@@ -611,7 +616,7 @@ export function SettingsScopeSentence({
                 ...text(13, INK, scope.kind === "all" ? 500 : undefined),
               }}
             >
-              <span>{webT("settings.scope.allEnvironments")}</span>
+              <span>{allMachines}</span>
             </button>
           ) : null}
           {machines.map((machine) => {
@@ -653,7 +658,7 @@ export function SettingsScopeSentence({
                 {!machine.online ? (
                   <span style={{ flexShrink: 0, ...text(12, FAINT) }}>{unreachableLabel(machine.state)}</span>
                 ) : machine.isLocal ? (
-                  <span style={{ flexShrink: 0, ...text(12, FAINT) }}>{webT("settings.scope.thisMachine")}</span>
+                  <span style={{ flexShrink: 0, ...text(12, FAINT) }}>{thisMachine}</span>
                 ) : null}
               </button>
             );

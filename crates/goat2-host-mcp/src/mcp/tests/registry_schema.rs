@@ -441,7 +441,8 @@ fn registry_schema_fields_match_structs() {
                 let mut full = e.clone();
                 full["examples"][0]["args"] = json!({
                     "taskId": "sched-1",
-                    "clientRequestId": "k1"
+                    "clientRequestId": "k1",
+                    "host": "m-b"
                 });
                 fields::<schedule::ScheduleRunArgs>(&full);
             }

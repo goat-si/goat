@@ -12,9 +12,9 @@ use crate::rpc::remote_gates::{
     CLIENT_FRAME_REQUIRED_MACHINE_REF, CLIENT_FRAME_SCREEN_RELAY_MACHINE,
     CLIENT_FRAME_SUBSCRIPTION_HEADERS, ClientFrameMachineSupport, ClientFrameWireHeaderKind,
     REMOTE_BOT_COMMAND_TYPES, REMOTE_PANEL_COMMAND_TYPES, REMOTE_PROVIDER_FLOW_COMMAND_TYPES,
-    REMOTE_PROVIDER_SETUP_COMMAND_TYPES, REMOTE_SETTINGS_COMMAND_TYPES,
-    REMOTE_SKILLS_MCP_COMMAND_TYPES, RemoteCommandGateFlags, RemoteGateCategory,
-    classify_client_frame_machine_support, classify_client_frame_wire_header,
+    REMOTE_PROVIDER_SETUP_COMMAND_TYPES, REMOTE_ROUTINE_COMMAND_TYPES,
+    REMOTE_SETTINGS_COMMAND_TYPES, REMOTE_SKILLS_MCP_COMMAND_TYPES, RemoteCommandGateFlags,
+    RemoteGateCategory, classify_client_frame_machine_support, classify_client_frame_wire_header,
     method_supports_remote_machine, remote_command_capability_block,
     remote_command_capability_block_for_params, remote_machine_label,
 };
@@ -223,6 +223,7 @@ fn static_tables_are_strictly_sorted_disjoint_and_match_ts_source_1_to_1() {
             REMOTE_PROVIDER_FLOW_COMMAND_TYPES,
         ),
         ("REMOTE_BOT_COMMAND_TYPES", REMOTE_BOT_COMMAND_TYPES),
+        ("REMOTE_ROUTINE_COMMAND_TYPES", REMOTE_ROUTINE_COMMAND_TYPES),
         (
             "REMOTE_SKILLS_MCP_COMMAND_TYPES",
             REMOTE_SKILLS_MCP_COMMAND_TYPES,
@@ -260,7 +261,7 @@ fn static_tables_are_strictly_sorted_disjoint_and_match_ts_source_1_to_1() {
     // 1:1 parity against packages/goat2-client/src/remoteCommandGates.ts.
     let ts_path = workspace_root().join("packages/goat2-client/src/remoteCommandGates.ts");
     let ts_src = std::fs::read_to_string(&ts_path).expect("read remoteCommandGates.ts");
-    let pairs: [(&str, &[&str]); 6] = [
+    let pairs: [(&str, &[&str]); 7] = [
         ("REMOTE_PANEL_COMMAND_TYPES", REMOTE_PANEL_COMMAND_TYPES),
         (
             "REMOTE_SETTINGS_COMMAND_TYPES",
@@ -275,6 +276,7 @@ fn static_tables_are_strictly_sorted_disjoint_and_match_ts_source_1_to_1() {
             REMOTE_PROVIDER_FLOW_COMMAND_TYPES,
         ),
         ("REMOTE_BOT_COMMAND_TYPES", REMOTE_BOT_COMMAND_TYPES),
+        ("REMOTE_ROUTINE_COMMAND_TYPES", REMOTE_ROUTINE_COMMAND_TYPES),
         (
             "REMOTE_SKILLS_MCP_COMMAND_TYPES",
             REMOTE_SKILLS_MCP_COMMAND_TYPES,
@@ -532,6 +534,16 @@ fn remote_command_capability_block_matches_ts_test_suite_1_to_1() {
         (
             "slack_channel",
             |f| f.remote_bots = true,
+            RemoteGateCategory::Settings,
+        ),
+        (
+            "list_scheduled_tasks",
+            |f| f.remote_routines = true,
+            RemoteGateCategory::Settings,
+        ),
+        (
+            "run_scheduled_task",
+            |f| f.remote_routines = true,
             RemoteGateCategory::Settings,
         ),
         (

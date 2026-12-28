@@ -384,6 +384,7 @@ fn remote_command_types(input: &Value) -> Value {
         "providerSetup" => tables::REMOTE_PROVIDER_SETUP_COMMAND_TYPES,
         "providerFlow" => tables::REMOTE_PROVIDER_FLOW_COMMAND_TYPES,
         "bot" => tables::REMOTE_BOT_COMMAND_TYPES,
+        "routine" => tables::REMOTE_ROUTINE_COMMAND_TYPES,
         "skillsMcp" => tables::REMOTE_SKILLS_MCP_COMMAND_TYPES,
         other => panic!("unknown table {other}"),
     };

@@ -1,0 +1,6 @@
+{
+  "type": "list_scheduled_tasks",
+  "reqId": "req-sched-list-2",
+  "clientRequestId": "creq-sched-list-2",
+  "machine": { "nodeId": "device-b", "name": "Computer B" }
+}

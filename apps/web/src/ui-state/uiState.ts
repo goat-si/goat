@@ -63,6 +63,8 @@ export interface UiState {
   hiddenBotSuggestions?: string[];
   /** The bot whose New routine opened Routines: its new-routine form opens bound to that bot's chat. Routines only. */
   routineDraftBotId?: string | null;
+  /** The computer whose routines Routines shows (its node id); null or absent shows every computer's. */
+  routinesMachineId?: string | null;
 }
 
 /** ':' cannot be part of a local thread id (goat2-client threadIdentity), so a job's key never names a thread. */

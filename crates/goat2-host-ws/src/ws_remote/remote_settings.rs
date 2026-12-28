@@ -709,6 +709,33 @@ pub(crate) async fn execute_peer_settings_frame(
     | ClientFrame::ImportCodexThreads {
         client_request_id, ..
     }
+    | ClientFrame::ListScheduledTasks {
+        client_request_id, ..
+    }
+    | ClientFrame::CreateScheduledTask {
+        client_request_id, ..
+    }
+    | ClientFrame::UpdateScheduledTask {
+        client_request_id, ..
+    }
+    | ClientFrame::DeleteScheduledTask {
+        client_request_id, ..
+    }
+    | ClientFrame::RunScheduledTask {
+        client_request_id, ..
+    }
+    | ClientFrame::ListWebhookDeliveries {
+        client_request_id, ..
+    }
+    | ClientFrame::TestWebhookTask {
+        client_request_id, ..
+    }
+    | ClientFrame::TestGateScript {
+        client_request_id, ..
+    }
+    | ClientFrame::ReplayWebhookDelivery {
+        client_request_id, ..
+    }
     | ClientFrame::SecretProviders {
         client_request_id, ..
     }
@@ -896,6 +923,17 @@ pub(crate) async fn execute_peer_settings_frame(
             // Import from Codex (MESH_CAP_UI_REMOTE_CODEX_IMPORT): this machine reads its own Codex home.
             own @ (ClientFrame::ListCodexThreads { .. }
             | ClientFrame::ImportCodexThreads { .. }) => run_filtered(host, &filter, own).await,
+            // Routines (MESH_CAP_UI_REMOTE_ROUTINES): this computer's scheduled tasks as the person's own commands.
+            own if goat2_host_peer::remote_settings::is_routines_frame(&own) => {
+                if let Some(refusal) = goat2_host_peer::remote_settings::routine_trigger_refusal(&own)
+                {
+                    return Err(command_error(Reason::InvalidRequest, refusal));
+                }
+                refuse_hidden_routine_overwrite(host, &filter, &own).map_err(|e| *e)?;
+                let mut value = boxed_command(host, own).await?;
+                goat2_host_ports::scheduled_tasks::edit::strip_webhook_addresses(&mut value);
+                filtered_value(host, &filter, value)
+            }
             // On/off, dropped keys and removal of an MCP server: no command, argument, URL or secret
             // text in either direction (the answer is empty; the settings feed shows the result,
             // sanitized). Deduped by request key like any command here.
@@ -1463,6 +1501,56 @@ async fn refuse_hidden_memory_overwrite(
     ))
 }
 
+/// True when another machine sees `now` with something taken out.
+fn hidden_from_peer(host: &Host, filter: &PeerSecretFilter<'_>, now: &str) -> bool {
+    let mut seen = Value::String(now.to_owned());
+    crate::control::redact_host_value(host, &mut seen);
+    filter.redact_value_strings(&mut seen);
+    seen.as_str() != Some(now)
+}
+
+/// Refuses a routine edit from another computer whose stored text holds a secret that computer only saw redacted:
+/// saving it would replace the secret with the placeholder. Its other fields stay editable.
+fn refuse_hidden_routine_overwrite(
+    host: &Host,
+    filter: &PeerSecretFilter<'_>,
+    frame: &ClientFrame,
+) -> Result<(), Box<CommandError>> {
+    let ClientFrame::UpdateScheduledTask {
+        scheduled_task_id,
+        title,
+        prompt,
+        gate_script,
+        ..
+    } = frame
+    else {
+        return Ok(());
+    };
+    let Ok(Some(current)) = host.scheduled_tasks().get_task(scheduled_task_id) else {
+        return Ok(());
+    };
+    let fields = [
+        (title.as_deref(), Some(current.title.as_str())),
+        (prompt.as_deref(), Some(current.prompt.as_str())),
+        (
+            gate_script.as_ref().and_then(|script| script.as_deref()),
+            current.gate_script.as_deref(),
+        ),
+    ];
+    for (next, now) in fields {
+        if let (Some(next), Some(now)) = (next, now)
+            && next != now
+            && hidden_from_peer(host, filter, now)
+        {
+            return Err(Box::new(command_error(
+                Reason::NotAllowed,
+                "this text holds a secret that stays on its computer: edit it there",
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Another machine sees this machine's bots through the filter, so a value kept from it shows
 /// there as `[REDACTED]` in a bot's name, purpose or instructions; saving that field from there
 /// would write the mark over the value. A remote edit of such a field is refused unless it repeats
@@ -1492,12 +1580,6 @@ fn refuse_hidden_bot_overwrite(
     else {
         return Ok(());
     };
-    let hidden = |now: &str| {
-        let mut seen = Value::String(now.to_owned());
-        crate::control::redact_host_value(host, &mut seen);
-        filter.redact_value_strings(&mut seen);
-        seen.as_str() != Some(now)
-    };
     let fields = [
         (name.as_deref(), Some(current.name.as_str())),
         (purpose.as_deref(), Some(current.purpose.as_str())),
@@ -1506,7 +1588,7 @@ fn refuse_hidden_bot_overwrite(
     for (next, now) in fields {
         if let (Some(next), Some(now)) = (next, now)
             && next != now
-            && hidden(now)
+            && hidden_from_peer(host, filter, now)
         {
             return Err(Box::new(command_error(
                 Reason::NotAllowed,
@@ -1668,6 +1750,15 @@ async fn run_filtered(
     frame: ClientFrame,
 ) -> Result<Value, CommandError> {
     let value = boxed_command(host, frame).await?;
+    filtered_value(host, filter, value)
+}
+
+/// A command's answer as another machine may see it.
+fn filtered_value(
+    host: &Host,
+    filter: &PeerSecretFilter<'_>,
+    value: goat2_contracts::CommandValue,
+) -> Result<Value, CommandError> {
     let mut value_json =
         serde_json::to_value(value).map_err(|e| command_error(Reason::Internal, e.to_string()))?;
     crate::control::redact_host_value(host, &mut value_json);

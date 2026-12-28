@@ -414,6 +414,8 @@ pub(super) async fn host_status(
                         remote_board: true,
                         // Settings > Bots & Channels for another machine (its bots and Slack channel).
                         remote_bots: true,
+                        // Routines on another computer (its scheduled tasks).
+                        remote_routines: true,
                         execution_machine_defaults: true,
                         // Settings > Security & System > Secrets for another machine (its vault).
                         remote_secrets: true,

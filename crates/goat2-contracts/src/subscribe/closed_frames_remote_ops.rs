@@ -3,11 +3,12 @@
 use super::closed_frames::*;
 use super::*;
 
-closed_frame!(closed_list_scheduled_tasks, (String, String, Option<String>), {
+closed_frame!(closed_list_scheduled_tasks, (String, String, Option<String>, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
-    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] project_id: Option<String>
-}, |r: Raw| (r.req_id, r.client_request_id, r.project_id));
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] project_id: Option<String>,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
+}, |r: Raw| (r.req_id, r.client_request_id, r.project_id, r.machine));
 pub(super) type CreateScheduledTaskFields = (
     String,
     String,
@@ -21,6 +22,7 @@ pub(super) type CreateScheduledTaskFields = (
     Option<bool>,
     Option<String>,
     Option<u32>,
+    Option<crate::MachineRef>,
 );
 closed_frame!(
     closed_create_scheduled_task,
@@ -38,6 +40,7 @@ closed_frame!(
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] fresh_session: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] gate_script: Option<String>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] gate_timeout_ms: Option<u32>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
     },
     |r: Raw| (
         r.req_id,
@@ -52,6 +55,7 @@ closed_frame!(
         r.fresh_session,
         r.gate_script,
         r.gate_timeout_ms,
+        r.machine,
     )
 );
 pub(super) type UpdateScheduledTaskFields = (
@@ -67,6 +71,7 @@ pub(super) type UpdateScheduledTaskFields = (
     Option<bool>,
     Option<Option<String>>,
     Option<Option<u32>>,
+    Option<crate::MachineRef>,
 );
 closed_frame!(
     closed_update_scheduled_task,
@@ -84,6 +89,7 @@ closed_frame!(
         #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] fresh_session: Option<bool>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nullable")] gate_script: Option<Option<String>>,
         #[serde(default, deserialize_with = "crate::serde_util::present_nullable")] gate_timeout_ms: Option<Option<u32>>,
+        #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
     },
     |r: Raw| (
         r.req_id,
@@ -98,53 +104,60 @@ closed_frame!(
         r.fresh_session,
         r.gate_script,
         r.gate_timeout_ms,
+        r.machine,
     )
 );
-closed_frame!(closed_delete_scheduled_task, (String, String, String), {
+closed_frame!(closed_delete_scheduled_task, (String, String, String, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
-    scheduled_task_id: String
-}, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id));
-closed_frame!(closed_run_scheduled_task, (String, String, String), {
+    scheduled_task_id: String,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
+}, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id, r.machine));
+closed_frame!(closed_run_scheduled_task, (String, String, String, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
-    scheduled_task_id: String
-}, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id));
+    scheduled_task_id: String,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
+}, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id, r.machine));
 closed_frame!(closed_rotate_scheduled_task_webhook_token, (String, String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     scheduled_task_id: String
 }, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id));
-closed_frame!(closed_list_webhook_deliveries, (String, String, String, Option<String>), {
+closed_frame!(closed_list_webhook_deliveries, (String, String, String, Option<String>, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     scheduled_task_id: String,
-    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] delivery_id: Option<String>
-}, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id, r.delivery_id));
-closed_frame!(closed_test_webhook_task, (String, String, String, Option<String>), {
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] delivery_id: Option<String>,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
+}, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id, r.delivery_id, r.machine));
+closed_frame!(closed_test_webhook_task, (String, String, String, Option<String>, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     scheduled_task_id: String,
-    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] body: Option<String>
-}, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id, r.body));
-closed_frame!(closed_test_gate_script, (String, String, String, Option<String>, Option<u32>), {
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] body: Option<String>,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
+}, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id, r.body, r.machine));
+closed_frame!(closed_test_gate_script, (String, String, String, Option<String>, Option<u32>, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     scheduled_task_id: String,
     #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] gate_script: Option<String>,
-    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] gate_timeout_ms: Option<u32>
-}, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id, r.gate_script, r.gate_timeout_ms));
+    #[serde(default, deserialize_with = "crate::serde_util::present_nonnull")] gate_timeout_ms: Option<u32>,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
+}, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id, r.gate_script, r.gate_timeout_ms, r.machine));
 closed_frame!(closed_pause_thread_automations, (String, String, ThreadId), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     #[serde(deserialize_with = "client_frame_id")] thread_id: String
 }, |r: Raw| (r.req_id, r.client_request_id, ThreadId(r.thread_id)));
-closed_frame!(closed_replay_webhook_delivery, (String, String, String, String), {
+closed_frame!(closed_replay_webhook_delivery, (String, String, String, String, Option<crate::MachineRef>), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,
     scheduled_task_id: String,
-    delivery_id: String
-}, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id, r.delivery_id));
+    delivery_id: String,
+    #[serde(default, deserialize_with = "closed_optional_machine_ref")] machine: Option<crate::MachineRef>,
+}, |r: Raw| (r.req_id, r.client_request_id, r.scheduled_task_id, r.delivery_id, r.machine));
 closed_frame!(closed_rotate_webhook_token, (String, String, String), {
     #[serde(deserialize_with = "client_frame_id")] req_id: String,
     #[serde(deserialize_with = "client_frame_id")] client_request_id: String,

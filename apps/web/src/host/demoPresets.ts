@@ -68,6 +68,8 @@ const PRESETS = {
       });
     },
   },
+  // Routines on five computers: two and four routines, none, one offline and one that runs an older GOAT 2.
+  routines: { group: "fleet", apply: (fake: FakeHost) => { fake.serveRoutines(); } },
   "project-servers": { group: "servers", apply: (fake: FakeHost) => { fake.serveProjectServers(); } },
   models: { group: "models", apply: (fake: FakeHost) => fake.serveRichModelCatalog() },
 } as const satisfies Record<string, { readonly group: "phones" | "lan" | "fleet" | "models" | "secrets" | "cloud" | "jobs" | "servers"; readonly apply: (fake: FakeHost) => void }>;

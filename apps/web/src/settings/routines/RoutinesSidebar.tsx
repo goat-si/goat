@@ -10,6 +10,8 @@ import {
   type RoutineStatusFilter,
   type RoutineSummaryCounts,
 } from "./types.ts";
+import { routinesEmptyTitle } from "./RoutinesComputersView.tsx";
+import type { RoutinesScope } from "./useRoutinesComputers.tsx";
 import "./routines.css";
 
 const STATUS_FILTERS: readonly RoutineStatusFilter[] = ["active", "paused", "all", "failed"];
@@ -30,6 +32,7 @@ export interface RoutinesSidebarProps {
   readonly onNewRoutine: () => void;
   readonly onClearFilters: () => void;
   readonly onRetry: () => void;
+  readonly scope?: RoutinesScope | null;
 }
 
 function SearchIcon() {
@@ -173,6 +176,7 @@ export function RoutinesSidebar({
   onNewRoutine,
   onClearFilters,
   onRetry,
+  scope = null,
 }: RoutinesSidebarProps) {
   const locale = useWebLocale();
   const webT = useWebT();
@@ -334,7 +338,7 @@ export function RoutinesSidebar({
             </div>
           ) : routines.length === 0 ? (
             <div data-routines-sidebar-empty="" className="rt-sb-state-box">
-              <p className="rt-sb-state-text">{webT("routines.sidebar.emptyTitle")}</p>
+              <p className="rt-sb-state-text">{routinesEmptyTitle(scope, webT) ?? webT("routines.sidebar.emptyTitle")}</p>
               {!createOpen ? (
                 <button
                   type="button"
@@ -397,6 +401,9 @@ export function RoutinesSidebar({
                       <span className="rt-sb-item-meta">
                         <ScheduleIcon type={routine.schedule.type} />
                         <span className="rt-sb-item-cadence">{cadence}</span>
+                        {scope !== null && scope.computer === null && routine.computer ? (
+                          <span className="rt-sb-item-computer" data-routine-sidebar-computer={routine.computer.nodeId}>{routine.computer.name}</span>
+                        ) : null}
                       </span>
                     </button>
                   </li>

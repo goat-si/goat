@@ -101,6 +101,18 @@ const ALLOWED_SETTINGS_TYPES: &[&str] = &[
     // Import from Codex on the target (MESH_CAP_UI_REMOTE_CODEX_IMPORT), with ManageThreads there.
     "list_codex_threads",
     "import_codex_threads",
+    // Routines on the target (MESH_CAP_UI_REMOTE_ROUTINES), with thread-control trust: a routine runs agents there.
+    // rotate_scheduled_task_webhook_token and rotate_webhook_token stay off this list: their answer is the new
+    // secret or URL token, and a credential never crosses Pen 2.
+    "list_scheduled_tasks",
+    "create_scheduled_task",
+    "update_scheduled_task",
+    "delete_scheduled_task",
+    "run_scheduled_task",
+    "test_gate_script",
+    "list_webhook_deliveries",
+    "test_webhook_task",
+    "replay_webhook_delivery",
 ];
 
 /// Closed deserializer for `PeerRpcBody::UiSettings`: accepts only the allowlisted settings and
@@ -254,6 +266,15 @@ pub fn settings_machine(frame: &ClientFrame) -> Option<&MachineRef> {
         | ClientFrame::SecretProviders { machine, .. }
         | ClientFrame::ListCodexThreads { machine, .. }
         | ClientFrame::ImportCodexThreads { machine, .. }
+        | ClientFrame::ListScheduledTasks { machine, .. }
+        | ClientFrame::CreateScheduledTask { machine, .. }
+        | ClientFrame::UpdateScheduledTask { machine, .. }
+        | ClientFrame::DeleteScheduledTask { machine, .. }
+        | ClientFrame::RunScheduledTask { machine, .. }
+        | ClientFrame::ListWebhookDeliveries { machine, .. }
+        | ClientFrame::TestWebhookTask { machine, .. }
+        | ClientFrame::TestGateScript { machine, .. }
+        | ClientFrame::ReplayWebhookDelivery { machine, .. }
         | ClientFrame::CodexHooks {
             machine,
             request:
@@ -346,6 +367,15 @@ pub fn clear_settings_machine(frame: &mut ClientFrame) -> bool {
         | ClientFrame::SecretProviders { machine, .. }
         | ClientFrame::ListCodexThreads { machine, .. }
         | ClientFrame::ImportCodexThreads { machine, .. }
+        | ClientFrame::ListScheduledTasks { machine, .. }
+        | ClientFrame::CreateScheduledTask { machine, .. }
+        | ClientFrame::UpdateScheduledTask { machine, .. }
+        | ClientFrame::DeleteScheduledTask { machine, .. }
+        | ClientFrame::RunScheduledTask { machine, .. }
+        | ClientFrame::ListWebhookDeliveries { machine, .. }
+        | ClientFrame::TestWebhookTask { machine, .. }
+        | ClientFrame::TestGateScript { machine, .. }
+        | ClientFrame::ReplayWebhookDelivery { machine, .. }
         | ClientFrame::CodexHooks {
             machine,
             request:
@@ -418,6 +448,39 @@ pub fn is_codex_import_frame(frame: &ClientFrame) -> bool {
         frame,
         ClientFrame::ListCodexThreads { .. } | ClientFrame::ImportCodexThreads { .. }
     )
+}
+
+/// True for the Routines frames, which only a peer advertising
+/// [crate::peer::MESH_CAP_UI_REMOTE_ROUTINES] accepts (older peers decode the allowlist closed).
+pub fn is_routines_frame(frame: &ClientFrame) -> bool {
+    matches!(
+        frame,
+        ClientFrame::ListScheduledTasks { .. }
+            | ClientFrame::CreateScheduledTask { .. }
+            | ClientFrame::UpdateScheduledTask { .. }
+            | ClientFrame::DeleteScheduledTask { .. }
+            | ClientFrame::RunScheduledTask { .. }
+            | ClientFrame::ListWebhookDeliveries { .. }
+            | ClientFrame::TestWebhookTask { .. }
+            | ClientFrame::TestGateScript { .. }
+            | ClientFrame::ReplayWebhookDelivery { .. }
+    )
+}
+
+/// Why a routine frame may not cross to another computer, if it may not: a trigger other than a time needs that
+/// computer's own webhook secret, app connection, MCP server or threads, so it is set up there (as the
+/// `schedule.create` and `schedule.update` MCP paths refuse with `host`). Checked before relaying and again when a
+/// peer admits the frame.
+pub fn routine_trigger_refusal(frame: &ClientFrame) -> Option<&'static str> {
+    use goat2_contracts::ScheduledTaskSchedule::{FixedTime, Interval};
+    let schedule = match frame {
+        ClientFrame::CreateScheduledTask { schedule, .. } => Some(schedule),
+        ClientFrame::UpdateScheduledTask { schedule, .. } => schedule.as_ref(),
+        _ => None,
+    };
+    schedule
+        .is_some_and(|s| !matches!(s, Interval { .. } | FixedTime { .. }))
+        .then_some("A webhook or event routine is set up on the computer that receives its events")
 }
 
 /// A change of the owner's remote live access needs a peer advertising
@@ -526,7 +589,12 @@ pub fn needs_thread_control(frame: &ClientFrame) -> bool {
         ClientFrame::SecretProviders { .. } => true,
         // A start runs an agent on an account there, and every answer names its accounts and repositories.
         ClientFrame::CloudAgent { .. } => true,
-        _ => is_memory_frame(frame) || is_bots_frame(frame) || is_secrets_frame(frame),
+        _ => {
+            is_memory_frame(frame)
+                || is_bots_frame(frame)
+                || is_secrets_frame(frame)
+                || is_routines_frame(frame)
+        }
     }
 }
 
@@ -639,37 +707,47 @@ pub fn is_mutating_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::RestoreBot { .. }
             | ClientFrame::DeleteBot { .. }
             | ClientFrame::ResetBotMemory { .. }
-    ) || matches!(
-        frame,
-        ClientFrame::SlackChannel { request, .. }
-            if !matches!(
-                request,
-                goat2_contracts::SlackChannelOp::GetSettings
-                    | goat2_contracts::SlackChannelOp::ListChannels { .. }
-            )
-    ) || matches!(
-        frame,
-        ClientFrame::BotChannel { request, .. }
-            if !matches!(
-                request,
-                goat2_contracts::BotChannelOp::ListConnections { .. }
-                    | goat2_contracts::BotChannelOp::GetConnection { .. }
-                    | goat2_contracts::BotChannelOp::ListScopes { .. }
-                    | goat2_contracts::BotChannelOp::ListSidecarSlots
-            )
-    ) || matches!(
-        frame,
-        ClientFrame::DeviceSettings { request, .. } if request.changes_setup()
-    ) || matches!(
-        frame,
-        ClientFrame::CloudAgent { request, .. } if request.is_write()
-    ) || matches!(
-        frame,
-        ClientFrame::CodexHooks {
-            request: goat2_contracts::CodexHooksRequest::Update { .. },
-            ..
-        }
-    ) || matches!(frame, ClientFrame::ImportCodexThreads { .. })
+    ) || (is_routines_frame(frame)
+        && !matches!(
+            frame,
+            ClientFrame::ListScheduledTasks { .. } | ClientFrame::ListWebhookDeliveries { .. }
+        ))
+        || matches!(
+            frame,
+            ClientFrame::SlackChannel { request, .. }
+                if !matches!(
+                    request,
+                    goat2_contracts::SlackChannelOp::GetSettings
+                        | goat2_contracts::SlackChannelOp::ListChannels { .. }
+                )
+        )
+        || matches!(
+            frame,
+            ClientFrame::BotChannel { request, .. }
+                if !matches!(
+                    request,
+                    goat2_contracts::BotChannelOp::ListConnections { .. }
+                        | goat2_contracts::BotChannelOp::GetConnection { .. }
+                        | goat2_contracts::BotChannelOp::ListScopes { .. }
+                        | goat2_contracts::BotChannelOp::ListSidecarSlots
+                )
+        )
+        || matches!(
+            frame,
+            ClientFrame::DeviceSettings { request, .. } if request.changes_setup()
+        )
+        || matches!(
+            frame,
+            ClientFrame::CloudAgent { request, .. } if request.is_write()
+        )
+        || matches!(
+            frame,
+            ClientFrame::CodexHooks {
+                request: goat2_contracts::CodexHooksRequest::Update { .. },
+                ..
+            }
+        )
+        || matches!(frame, ClientFrame::ImportCodexThreads { .. })
         || matches!(
             frame,
             ClientFrame::FleetRouting { request, .. } if request.changes_setup()

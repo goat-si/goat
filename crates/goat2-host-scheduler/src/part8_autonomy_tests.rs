@@ -694,6 +694,7 @@ async fn a_gate_test_runs_the_script_and_nothing_else() {
             scheduled_task_id: id.to_owned(),
             gate_script: script.map(str::to_owned),
             gate_timeout_ms: Some(10_000),
+            machine: None,
         };
         host.command(frame).await
     };
@@ -752,6 +753,7 @@ async fn a_running_gate_test_blocks_a_second_one_but_not_a_stop() {
         scheduled_task_id: task.clone(),
         gate_script: None,
         gate_timeout_ms: None,
+        machine: None,
     };
     let running = tokio::spawn({
         let (host, frame) = (host.clone(), frame("first"));

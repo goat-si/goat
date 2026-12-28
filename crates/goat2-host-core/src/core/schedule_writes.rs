@@ -133,7 +133,8 @@ impl Host {
     /// parity Slice 2). `schedule.create` needs a project of this machine: each run is a fresh
     /// thread in its folder with its default model, at `ceiling` (what a `thread.launch` with
     /// `host` runs under). `schedule.update` keeps the local privilege rule with `ceiling` as the
-    /// caller's mode; `schedule.delete` reaches any project, as a full peer reads them all.
+    /// caller's mode; `schedule.delete` and `schedule.run` (full access only) reach any project, as a full peer
+    /// reads them all.
     pub async fn peer_schedule_write(
         &self,
         path: &str,
@@ -201,6 +202,23 @@ impl Host {
                         })
                         .await
                     }
+                    Err(msg) => err(ErrorCode::InvalidRequest, "invalid_params", msg),
+                },
+                Err(e) => invalid(e),
+            },
+            // As `schedule.run` here: full access only, any project (a full peer reads them all). The run itself
+            // keeps the mode the task was made with.
+            "schedule.run" => match serde_json::from_value::<s::ScheduleRunArgs>(args) {
+                Ok(a) => match s::validate_run(&a) {
+                    Ok(()) if ceiling != goat2_contracts::RuntimeMode::FullAccess => err(
+                        ErrorCode::PermissionDenied,
+                        "not_allowed",
+                        "schedule.run requires full-access runtime mode",
+                    ),
+                    Ok(()) => match self.run_scheduled_task_now(&a.task_id, None).await {
+                        Ok(outcome) => SurfaceResult::ok(outcome.to_mcp_json()),
+                        Err(e) => schedule_error_to_surface(e),
+                    },
                     Err(msg) => err(ErrorCode::InvalidRequest, "invalid_params", msg),
                 },
                 Err(e) => invalid(e),

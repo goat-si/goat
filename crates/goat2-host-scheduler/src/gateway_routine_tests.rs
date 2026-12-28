@@ -619,6 +619,7 @@ mod tests {
                 fresh_session: None,
                 gate_script: None,
                 gate_timeout_ms: None,
+                machine: None,
             })
             .await
             .unwrap()
@@ -656,6 +657,7 @@ mod tests {
                 client_request_id: "ws-wh-test".into(),
                 scheduled_task_id: id.clone(),
                 body: Some(r#"{"action":"probe"}"#.into()),
+                machine: None,
             })
             .await
             .unwrap()
@@ -673,6 +675,7 @@ mod tests {
                 client_request_id: "ws-wh-list".into(),
                 scheduled_task_id: id.clone(),
                 delivery_id: Some(delivery_id.clone()),
+                machine: None,
             })
             .await
             .unwrap()
@@ -730,6 +733,7 @@ mod tests {
                     fresh_session: None,
                     gate_script: None,
                     gate_timeout_ms: None,
+                    machine: None,
                 }
             };
         rig.host.command(update("ws-keep", None)).await.unwrap();

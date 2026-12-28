@@ -7,7 +7,7 @@ const machine: MachineRef = { nodeId: "n1", name: "Studio" };
 const none: RemoteCommandGateFlags = {
   remotePanels: false, remoteSettings: false, remoteStorageSupported: null, remoteProviderSetup: false, remoteProviderFlowsSupported: null,
   remoteMcpEdit: false, remoteSourceControl: false, remoteComputerUse: false, remoteDevices: false, remoteSecrets: false,
-  remoteMemory: false, remoteFleetRouting: false, cloudAgents: false, remoteBots: false, remoteSkillsMcp: false,
+  remoteMemory: false, remoteFleetRouting: false, cloudAgents: false, remoteBots: false, remoteRoutines: false, remoteSkillsMcp: false,
   multiAccountSettingsSupported: null,
 };
 const all: RemoteCommandGateFlags = Object.fromEntries(Object.keys(none).map((key) => [key, true])) as unknown as RemoteCommandGateFlags;
@@ -48,6 +48,10 @@ describe("remoteCommandCapabilityBlock", () => {
       ["bot_channel", "remoteBots", "settings"],
       ["reset_bot_memory", "remoteBots", "settings"],
       ["slack_channel", "remoteBots", "settings"],
+      ["list_scheduled_tasks", "remoteRoutines", "settings"],
+      ["update_scheduled_task", "remoteRoutines", "settings"],
+      ["run_scheduled_task", "remoteRoutines", "settings"],
+      ["test_gate_script", "remoteRoutines", "settings"],
       ["remove_mcp_server", "remoteSkillsMcp", "settings"],
       ["subscribe_storage_cleanup", "remoteStorageSupported", "storage"],
       ["search_acp_registry", "remoteProviderFlowsSupported", "flows"],

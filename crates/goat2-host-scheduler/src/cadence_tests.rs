@@ -441,6 +441,7 @@ async fn a_task_deleted_after_the_ticker_claimed_it_never_fires() {
         req_id: "req-delete-claimed".into(),
         client_request_id: "cid-delete-claimed".into(),
         scheduled_task_id: created.scheduled_task_id.clone(),
+        machine: None,
     })
     .await
     .unwrap();
@@ -542,6 +543,7 @@ async fn deleting_a_schedule_cancels_its_wake_still_waiting_in_the_queue() {
         req_id: "req-delete".into(),
         client_request_id: "cid-delete".into(),
         scheduled_task_id: created.scheduled_task_id.clone(),
+        machine: None,
     })
     .await
     .unwrap();
@@ -1767,6 +1769,7 @@ timeoutMs = 1000
         req_id: "delete-team".into(),
         client_request_id: "delete-team".into(),
         scheduled_task_id: deleted,
+        machine: None,
     })
     .await
     .unwrap();

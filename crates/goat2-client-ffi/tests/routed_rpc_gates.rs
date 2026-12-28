@@ -225,7 +225,7 @@ fn ffi_routed_rpc_fails_closed_on_local_only_pen_id_and_outdated_host_gates() {
     );
     assert_eq!(
         wire_classify_client_frame_machine_support("list_scheduled_tasks".into()).as_deref(),
-        Some("local_only")
+        Some("optional_machine_ref")
     );
     assert_eq!(
         wire_classify_client_frame_machine_support("nonexistent".into()),

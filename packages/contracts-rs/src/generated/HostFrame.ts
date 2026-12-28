@@ -342,6 +342,12 @@ remoteMemory?: boolean,
  */
 remoteBots?: boolean,
 /**
+ * This host also routes the routine frames (list, create, update, delete, run, the pre-check test and
+ * a webhook routine's requests, test and replay) with `machine` to the named Pen peer (Routines on
+ * another computer). Clients send `machine` on them only when this is true.
+ */
+remoteRoutines?: boolean,
+/**
  * This host stores `settings.defaultExecutionMachine` and `BotProfile.defaultWorkMachineId`
  * (#6216): `update_settings` and `update_bot` apply those fields. Clients show those
  * controls only for a host that says so; an older host ignores the fields.

@@ -661,7 +661,7 @@
     "aliases": ["run_scheduled_task_now"],
     "effect": "destructive",
     "requires": "either",
-    "hostRoutable": false,
+    "hostRoutable": true,
     "capability": "threads.launch",
     "idempotency": "key",
     "reconcile": "schedule.list",
@@ -672,10 +672,11 @@
     },
     "summary": "Run a scheduled task now through the existing scheduler.",
     "description": "Dispatch a manual run of a scheduled task immediately without waiting for the turn to complete. Retry with the same clientRequestId to reuse the first firing.",
-    "guide": "Requires a full-access caller. Webhook tasks refuse manual runs (the owner's app and goat2 schedule run send them a test request instead). Pass taskId from schedule.list. Returns taskId, threadId, link, lastRunStatus, lastRun, lastRunError, runCount, and nextRunAt. Reconcile with schedule.list.",
+    "guide": "Requires a full-access caller. Webhook tasks refuse manual runs (the owner's app and goat2 schedule run send them a test request instead). Pass taskId from schedule.list. Returns taskId, threadId, link, lastRunStatus, lastRun, lastRunError, runCount, and nextRunAt. Reconcile with schedule.list. With host, a full peer runs a task on that machine (a worker member is refused, not_authorized). A machine running an older GOAT 2 answers remote_outdated and runs nothing; if the answer is lost, the outcome is unknown_outcome: read schedule.list with host before trying again.",
     "inputSchema": {
       "type": "object",
       "properties": {
+        "host": { "type": "string" },
         "taskId": {
           "type": "string",
           "minLength": 1,

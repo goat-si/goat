@@ -820,6 +820,7 @@ mod mcp_event_tests {
                 fresh_session: None,
                 gate_script: None,
                 gate_timeout_ms: None,
+                machine: None,
             }
         };
         let event = host
@@ -870,6 +871,7 @@ mod mcp_event_tests {
                 req_id: "list".into(),
                 client_request_id: "list".into(),
                 project_id: None,
+                machine: None,
             })
             .await
             .unwrap()

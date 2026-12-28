@@ -3314,6 +3314,16 @@ export const client_frame__list_scheduled_tasks = {
   "type": "list_scheduled_tasks"
 } satisfies ClientFrame;
 
+export const client_frame__list_scheduled_tasks_machine = {
+  "clientRequestId": "creq-sched-list-2",
+  "machine": {
+    "name": "Computer B",
+    "nodeId": "device-b"
+  },
+  "reqId": "req-sched-list-2",
+  "type": "list_scheduled_tasks"
+} satisfies ClientFrame;
+
 export const client_frame__list_secrets = {
   "clientRequestId": "c",
   "reqId": "r",

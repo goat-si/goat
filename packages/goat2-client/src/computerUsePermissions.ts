@@ -190,6 +190,7 @@ export type HostCapabilityField =
   | "remoteDevices"
   | "remoteMemory"
   | "remoteBots"
+  | "remoteRoutines"
   | "remoteSecrets"
   | "remoteFleetRouting"
   | "remoteUsageLedger"
@@ -235,6 +236,7 @@ const EMPTY_CAPABILITIES: Record<HostCapabilityField, boolean | null> = {
   remoteDevices: null,
   remoteMemory: null,
   remoteBots: null,
+  remoteRoutines: null,
   remoteSecrets: null,
   remoteFleetRouting: null,
   remoteUsageLedger: null,
@@ -373,6 +375,8 @@ export class HostCapabilityFeed {
       remoteMemory: remote === null ? (errored ? false : null) : remote.remoteMemory,
       // Settings > Bots & Channels for another machine (its bots and Slack channel).
       remoteBots: remote === null ? (errored ? false : null) : remote.remoteBots,
+      // Routines on another computer (its scheduled tasks).
+      remoteRoutines: remote === null ? (errored ? false : null) : remote.remoteRoutines,
       // Settings > Security & System > Secrets for another machine (its vault).
       remoteSecrets: remote === null ? (errored ? false : null) : remote.remoteSecrets,
       // Fleet > Routing's Remote MCP Connect for another machine.

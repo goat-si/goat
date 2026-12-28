@@ -519,6 +519,9 @@ pub struct ScheduleRunArgs {
     pub task_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_request_id: Option<String>,
+    /// The machine whose scheduled tasks these are (a peer's node id or name); omit for this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
 }
 
 /// `schedule.delivery_list` (`goat_schedule_delivery_list`) MCP arguments.

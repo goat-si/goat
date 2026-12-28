@@ -48058,6 +48058,10 @@
           "description": "This host forwards thread-targeted worktree removal to its owning machine.",
           "type": "boolean"
         },
+        "remoteRoutines": {
+          "description": "This host also routes the routine frames (list, create, update, delete, run, the pre-check test and\na webhook routine's requests, test and replay) with `machine` to the named Pen peer (Routines on\nanother computer). Clients send `machine` on them only when this is true.",
+          "type": "boolean"
+        },
         "remoteSecretAnswers": {
           "description": "This host sends a person's answer to a secret request of a thread on another machine\n(`answer_secret_request` with `machine`) to that machine, over the direct peer link and never into\na cache or log. Clients send `machine` on it only when this is true. Omitted when false.",
           "type": "boolean"

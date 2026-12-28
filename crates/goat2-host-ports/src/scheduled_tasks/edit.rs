@@ -621,6 +621,24 @@ pub fn is_local_ui_only_prompt(prompt: &str) -> bool {
     is_team_routine_prompt(prompt) || prompt.trim() == TEAM_ROUTINE_REDACTED_PROMPT
 }
 
+/// Takes every webhook address out of a [goat2_contracts::CommandValue] that answers another computer: the path and
+/// the public address carry the routine's URL token, and a credential never crosses Pen 2.
+pub fn strip_webhook_addresses(value: &mut goat2_contracts::CommandValue) {
+    let tasks = (value.scheduled_tasks.iter_mut().flatten())
+        .chain(value.scheduled_task.as_deref_mut())
+        .chain(
+            value
+                .scheduled_task_run
+                .as_deref_mut()
+                .map(|run| &mut run.task),
+        );
+    for task in tasks {
+        task.webhook_path = None;
+        task.webhook_url = None;
+        task.webhook_url_unavailable_reason = None;
+    }
+}
+
 /// Strips desktop-only `gate_script`, `gate_timeout_ms`, and inline team-routine bodies (which
 /// may contain routine- or step-level gate commands) from any scheduled task views in a
 /// [goat2_contracts::CommandValue] before sending to a phone or temporary-web socket.

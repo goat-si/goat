@@ -1389,6 +1389,7 @@ async fn ws_scheduled_task_rpcs_list_create_update_delete_run_and_validation() {
             req_id: "ws-list-0".into(),
             client_request_id: "ws-list-0".into(),
             project_id: None,
+            machine: None,
         })
         .await
         .unwrap();
@@ -1410,6 +1411,7 @@ async fn ws_scheduled_task_rpcs_list_create_update_delete_run_and_validation() {
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            machine: None,
         })
         .await
         .unwrap_err();
@@ -1434,6 +1436,7 @@ async fn ws_scheduled_task_rpcs_list_create_update_delete_run_and_validation() {
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            machine: None,
         })
         .await
         .unwrap();
@@ -1450,6 +1453,7 @@ async fn ws_scheduled_task_rpcs_list_create_update_delete_run_and_validation() {
             req_id: "ws-list-1".into(),
             client_request_id: "ws-list-1".into(),
             project_id: Some("proj-ws".into()),
+            machine: None,
         })
         .await
         .unwrap();
@@ -1473,6 +1477,7 @@ async fn ws_scheduled_task_rpcs_list_create_update_delete_run_and_validation() {
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            machine: None,
         })
         .await
         .unwrap();
@@ -1487,6 +1492,7 @@ async fn ws_scheduled_task_rpcs_list_create_update_delete_run_and_validation() {
             req_id: "ws-run-1".into(),
             client_request_id: "ws-run-1".into(),
             scheduled_task_id: task_id.clone(),
+            machine: None,
         })
         .await
         .unwrap();
@@ -1509,6 +1515,7 @@ async fn ws_scheduled_task_rpcs_list_create_update_delete_run_and_validation() {
             req_id: "ws-del-1".into(),
             client_request_id: "ws-del-1".into(),
             scheduled_task_id: task_id.clone(),
+            machine: None,
         })
         .await
         .unwrap();
@@ -1520,6 +1527,7 @@ async fn ws_scheduled_task_rpcs_list_create_update_delete_run_and_validation() {
             req_id: "ws-del-2".into(),
             client_request_id: "ws-del-2".into(),
             scheduled_task_id: task_id,
+            machine: None,
         })
         .await
         .unwrap_err();
@@ -1778,6 +1786,7 @@ async fn ws_scheduled_task_frames_are_closed_bounded_and_validate_bound_thread()
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            machine: None,
         })
         .await
         .unwrap_err();
@@ -1802,6 +1811,7 @@ async fn ws_scheduled_task_frames_are_closed_bounded_and_validate_bound_thread()
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            machine: None,
         })
         .await
         .unwrap_err();
@@ -1878,6 +1888,7 @@ async fn ws_scheduled_task_frames_are_closed_bounded_and_validate_bound_thread()
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            machine: None,
         })
         .await
         .unwrap_err();
@@ -1902,6 +1913,7 @@ async fn ws_scheduled_task_frames_are_closed_bounded_and_validate_bound_thread()
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            machine: None,
         })
         .await
         .unwrap();
@@ -2245,6 +2257,7 @@ fn fresh_ws_create(key: &str, prompt: &str) -> ClientFrame {
         fresh_session: Some(true),
         gate_script: None,
         gate_timeout_ms: None,
+        machine: None,
     }
 }
 
@@ -2253,6 +2266,7 @@ async fn run_scheduled(host: &Host, task_id: &str, key: &str) -> Result<ThreadId
         req_id: key.into(),
         client_request_id: key.into(),
         scheduled_task_id: task_id.to_owned(),
+        machine: None,
     })
     .await
     .map(|v| ThreadId::new(v.scheduled_task_run.expect("run result").thread_id))
@@ -2359,6 +2373,7 @@ async fn fresh_session_task_keeps_one_thread_and_starts_each_run_in_a_new_sessio
             fresh_session: Some(true),
             gate_script: None,
             gate_timeout_ms: None,
+            machine: None,
         })
         .await
         .expect("WS update takes freshSession");

@@ -388,6 +388,8 @@ pub fn prepare_settings(
         RemoteMachineSurface::CodexHooks
     } else if remote_settings::is_codex_import_frame(frame) {
         RemoteMachineSurface::CodexImport
+    } else if remote_settings::is_routines_frame(frame) {
+        RemoteMachineSurface::Routines
     } else if remote_settings::is_mcp_edit_frame(frame) {
         RemoteMachineSurface::McpEdit
     } else if remote_settings::is_skills_mcp_frame(frame) {
@@ -395,7 +397,9 @@ pub fn prepare_settings(
     } else {
         RemoteMachineSurface::Settings
     };
-    if let Some(refusal) = remote_settings::credential_refusal(frame) {
+    if let Some(refusal) = remote_settings::credential_refusal(frame)
+        .or_else(|| remote_settings::routine_trigger_refusal(frame))
+    {
         return Err(command_error(Reason::InvalidRequest, refusal));
     }
     // A rescan for another machine names only that machine's own roots: refused before dialing.

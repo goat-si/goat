@@ -244,6 +244,7 @@ async fn execute_delete(data_dir: &Path, id: &str) -> CliOutcome {
             req_id: req_id.clone(),
             client_request_id: req_id.clone(),
             scheduled_task_id: id.to_owned(),
+            machine: None,
         };
         let result = client
             .send_command(&req_id, &frame, std::time::Duration::from_secs(30))

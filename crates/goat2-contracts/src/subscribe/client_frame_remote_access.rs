@@ -5,7 +5,7 @@ macro_rules! client_frame_remote_access {
     ($($variants:tt)*) => {
         client_frame_pull_request_writes! {
             $($variants)*
-            /// List scheduled tasks on this host, optionally filtered by `projectId`.
+            /// List scheduled tasks on this host (or on `machine`), optionally filtered by `projectId`.
             #[serde(deserialize_with = "closed_list_scheduled_tasks")]
             #[schemars(extend("additionalProperties" = false))]
             ListScheduledTasks {
@@ -19,8 +19,13 @@ macro_rules! client_frame_remote_access {
                 #[ts(optional)]
                 #[schemars(length(min = 1, max = 256))]
                 project_id: Option<String>,
+                /// Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
-            /// Create a persistent scheduled task on this host.
+            /// Create a persistent scheduled task on this host, or on `machine` (interval and fixed time only there).
             #[serde(deserialize_with = "closed_create_scheduled_task")]
             #[schemars(extend("additionalProperties" = false))]
             CreateScheduledTask {
@@ -62,8 +67,13 @@ macro_rules! client_frame_remote_access {
                 #[ts(optional)]
                 #[schemars(range(min = 100, max = 120_000))]
                 gate_timeout_ms: Option<u32>,
+                /// Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
-            /// Partially update an existing scheduled task on this host.
+            /// Partially update an existing scheduled task on this host, or on `machine`.
             #[serde(deserialize_with = "closed_update_scheduled_task")]
             #[schemars(extend("additionalProperties" = false))]
             UpdateScheduledTask {
@@ -119,8 +129,13 @@ macro_rules! client_frame_remote_access {
                 #[ts(optional)]
                 #[schemars(with = "crate::serde_util::Nullable<u32>")]
                 gate_timeout_ms: Option<Option<u32>>,
+                /// Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
-            /// Permanently delete a scheduled task on this host.
+            /// Permanently delete a scheduled task on this host, or on `machine`.
             #[serde(deserialize_with = "closed_delete_scheduled_task")]
             #[schemars(extend("additionalProperties" = false))]
             DeleteScheduledTask {
@@ -132,8 +147,13 @@ macro_rules! client_frame_remote_access {
                 client_request_id: String,
                 #[schemars(length(min = 1, max = 256))]
                 scheduled_task_id: String,
+                /// Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
-            /// Trigger an immediate manual run of a scheduled task on this host.
+            /// Trigger an immediate manual run of a scheduled task on this host, or on `machine`.
             #[serde(deserialize_with = "closed_run_scheduled_task")]
             #[schemars(extend("additionalProperties" = false))]
             RunScheduledTask {
@@ -145,6 +165,11 @@ macro_rules! client_frame_remote_access {
                 client_request_id: String,
                 #[schemars(length(min = 1, max = 256))]
                 scheduled_task_id: String,
+                /// Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Mint a new signing secret for a signed webhook scheduled task on this host (capability
             /// `HostStatus.mobileRoutineCrud`; the URL token rotates with `rotate_webhook_token`). The
@@ -180,6 +205,11 @@ macro_rules! client_frame_remote_access {
                 #[ts(optional)]
                 #[schemars(length(min = 1, max = 256))]
                 delivery_id: Option<String>,
+                /// Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Send a test request to a webhook routine through the same intake as a real one (the
             /// sender's credential check is skipped). `body` defaults to `{}`.
@@ -198,6 +228,11 @@ macro_rules! client_frame_remote_access {
                 #[ts(optional)]
                 #[schemars(length(max = 65536))]
                 body: Option<String>,
+                /// Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Run a routine's gate script once, in the folder and mode of a real run, without running the
             /// routine: no record, no thread, no model. `gateScript` and `gateTimeoutMs` replace the stored ones.
@@ -220,6 +255,11 @@ macro_rules! client_frame_remote_access {
                 #[ts(optional)]
                 #[schemars(range(min = 100, max = 120_000))]
                 gate_timeout_ms: Option<u32>,
+                /// Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Pause every enabled routine bound to one thread at once.
             #[serde(deserialize_with = "closed_pause_thread_automations")]
@@ -247,6 +287,11 @@ macro_rules! client_frame_remote_access {
                 scheduled_task_id: String,
                 #[schemars(length(min = 1, max = 256))]
                 delivery_id: String,
+                /// Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "ClosedMachineRef")]
+                machine: Option<crate::MachineRef>,
             },
             /// Give a webhook routine a new URL token; the old URL stops working at once.
             #[serde(deserialize_with = "closed_rotate_webhook_token")]

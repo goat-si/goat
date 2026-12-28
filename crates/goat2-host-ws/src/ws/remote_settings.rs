@@ -260,6 +260,15 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
             | ClientFrame::BotChannel { .. }
             | ClientFrame::ListCodexThreads { .. }
             | ClientFrame::ImportCodexThreads { .. }
+            | ClientFrame::ListScheduledTasks { .. }
+            | ClientFrame::CreateScheduledTask { .. }
+            | ClientFrame::UpdateScheduledTask { .. }
+            | ClientFrame::DeleteScheduledTask { .. }
+            | ClientFrame::RunScheduledTask { .. }
+            | ClientFrame::ListWebhookDeliveries { .. }
+            | ClientFrame::TestWebhookTask { .. }
+            | ClientFrame::TestGateScript { .. }
+            | ClientFrame::ReplayWebhookDelivery { .. }
             | ClientFrame::CodexHooks {
                 request: goat2_contracts::CodexHooksRequest::List {
                     thread_id: None,
@@ -685,6 +694,15 @@ pub(in crate::ws) fn handle_ui_frame(
                 | ClientFrame::RemoveMcpServer { req_id, .. }
                 | ClientFrame::ListCodexThreads { req_id, .. }
                 | ClientFrame::ImportCodexThreads { req_id, .. }
+                | ClientFrame::ListScheduledTasks { req_id, .. }
+                | ClientFrame::CreateScheduledTask { req_id, .. }
+                | ClientFrame::UpdateScheduledTask { req_id, .. }
+                | ClientFrame::DeleteScheduledTask { req_id, .. }
+                | ClientFrame::RunScheduledTask { req_id, .. }
+                | ClientFrame::ListWebhookDeliveries { req_id, .. }
+                | ClientFrame::TestWebhookTask { req_id, .. }
+                | ClientFrame::TestGateScript { req_id, .. }
+                | ClientFrame::ReplayWebhookDelivery { req_id, .. }
                 | ClientFrame::CodexHooks { req_id, .. } => req_id.clone(),
                 _ => return Some(other),
             };

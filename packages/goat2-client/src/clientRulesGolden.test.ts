@@ -20,6 +20,7 @@ import { parsePrWatchWake } from "./prWatchWake.ts";
 import { applyQueueFoldLine, emptyFold } from "./queueFold.ts";
 import {
   REMOTE_BOT_COMMAND_TYPES,
+  REMOTE_ROUTINE_COMMAND_TYPES,
   REMOTE_PANEL_COMMAND_TYPES,
   REMOTE_PROVIDER_FLOW_COMMAND_TYPES,
   REMOTE_PROVIDER_SETUP_COMMAND_TYPES,
@@ -58,6 +59,7 @@ const COMMAND_TABLES: Readonly<Record<string, ReadonlySet<string>>> = {
   providerSetup: REMOTE_PROVIDER_SETUP_COMMAND_TYPES,
   providerFlow: REMOTE_PROVIDER_FLOW_COMMAND_TYPES,
   bot: REMOTE_BOT_COMMAND_TYPES,
+  routine: REMOTE_ROUTINE_COMMAND_TYPES,
   skillsMcp: REMOTE_SKILLS_MCP_COMMAND_TYPES,
 };
 
