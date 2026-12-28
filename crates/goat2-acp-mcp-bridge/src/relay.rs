@@ -6,8 +6,8 @@ use super::{
     MAX_SSE_EVENT_SIZE, REQUEST_TIMEOUT_ENV, handoff_wait_timeout, is_subscriptions_listen,
     parse_env_ms,
     session_recovery::{self, RecoveryBreaker},
-    tool_preflight::ToolIndex,
-    transport_error,
+    tool_preflight::{self, ToolIndex},
+    transport_error, unknown_outcome,
 };
 use serde_json::{Value, json};
 use std::{
@@ -35,7 +35,8 @@ pub struct HttpRelay {
     state: Arc<Mutex<State>>,
     /// Held while a new session is opened, so calls that lost the same one wait for it.
     recovery: Arc<tokio::sync::Mutex<RecoveryBreaker>>,
-    /// The tools the endpoint listed. It checks their arguments itself.
+    /// The tools the endpoint listed. GOAT's own endpoint checks their arguments itself: it also takes older names that
+    /// its schemas do not list, which a check here would refuse.
     tools: Arc<Mutex<ToolIndex>>,
 }
 impl HttpRelay {
@@ -265,11 +266,11 @@ impl HttpRelay {
         Fut: Future<Output = Result<(), BridgeError>>,
     {
         let mut message: Value = serde_json::from_str(line).unwrap_or(Value::Null);
+        // The gateway checks calls and lists itself: it knows the schemas whole, and this bridge the short ones.
+        let by_gateway = self.endpoint.contains(GATEWAY_PATH);
         let (stripped, changes) = {
             let tools = self.tools();
-            // The gateway takes them out itself: it knows the schemas whole, and this bridge the short ones.
-            let stripped =
-                !self.endpoint.contains(GATEWAY_PATH) && tools.strip_internal(&mut message);
+            let stripped = !by_gateway && tools.strip_internal(&mut message);
             (stripped, tools.changes_something(&message))
         };
         let line = if stripped {
@@ -314,13 +315,27 @@ impl HttpRelay {
         let mut emit = emit;
         let first_page = message.pointer("/params/cursor").is_none_or(Value::is_null);
         let lists_tools = method == Some("tools/list");
-        self.read(response, changes, |payload| {
-            if lists_tools && let Some(result) = payload.get("result") {
-                self.tools().note_page(result, first_page);
+        // The bridge does not take up an ended stream, so a call it leaves open stays without an answer.
+        let mut unanswered = changes;
+        self.read(response, changes, |mut payload| {
+            self.observe(&payload);
+            unanswered = unanswered && !answers(&payload, &message);
+            if lists_tools && let Some(result) = payload.get_mut("result") {
+                if by_gateway {
+                    self.tools().note_page(result, first_page);
+                } else {
+                    for tool in tool_preflight::ingest_page(&mut self.tools(), result, first_page) {
+                        eprintln!("acp-mcp-bridge: {}", tool.details());
+                    }
+                }
             }
             emit(payload)
         })
-        .await
+        .await?;
+        if unanswered {
+            return Err(unknown_outcome("The answer ended before the result"));
+        }
+        Ok(())
     }
     /// Hands each payload of an answer to `emit` as it arrives.
     async fn read<F, Fut>(
@@ -383,7 +398,6 @@ impl HttpRelay {
                             let value = serde_json::from_str(&joined).map_err(|e| {
                                 BridgeError::new(ErrorKind::Transport, e.to_string())
                             })?;
-                            self.observe(&value);
                             emit(value).await?;
                         }
                     } else if let Some(value) = line.strip_prefix("data:") {
@@ -404,7 +418,6 @@ impl HttpRelay {
         if !sse && !String::from_utf8_lossy(&bytes).trim().is_empty() {
             let value = serde_json::from_slice(&bytes)
                 .map_err(|e| BridgeError::new(ErrorKind::Transport, e.to_string()))?;
-            self.observe(&value);
             emit(value).await?;
         }
         Ok(())
@@ -469,6 +482,21 @@ const GATEWAY_PATH: &str = "/mcp/gateway/";
 fn session_header(response: &reqwest::Response) -> Option<String> {
     let id = response.headers().get("mcp-session-id")?;
     id.to_str().ok().map(str::to_owned)
+}
+
+/// Whether payload answers a request in message.
+fn answers(payload: &Value, message: &Value) -> bool {
+    let items = |value: &Value| match value {
+        Value::Array(items) => items.clone(),
+        item => vec![item.clone()],
+    };
+    let asked = items(message);
+    items(payload).iter().any(|answer| {
+        answer.get("method").is_none()
+            && answer
+                .get("id")
+                .is_some_and(|id| asked.iter().any(|m| m.get("id") == Some(id)))
+    })
 }
 
 /// One line on stderr, which the engine keeps with the session's log.

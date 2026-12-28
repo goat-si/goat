@@ -149,7 +149,7 @@ fn parse_env_ms(var: &str) -> Option<u64> {
 fn transport_error(e: reqwest::Error, changes: bool) -> BridgeError {
     let may_have_arrived = !e.is_connect() && !e.is_builder();
     let e = e.without_url();
-    let mut message = if e.is_timeout() {
+    let message = if e.is_timeout() {
         format!("request timed out: {e}")
     } else {
         e.to_string()
@@ -157,7 +157,13 @@ fn transport_error(e: reqwest::Error, changes: bool) -> BridgeError {
     if !(changes && may_have_arrived) {
         return BridgeError::new(ErrorKind::Transport, message);
     }
-    message.push_str(". The call may have run and was not sent again. Check its effect first.");
+    unknown_outcome(&message)
+}
+
+/// The error of a tool call that left and got no answer.
+fn unknown_outcome(why: &str) -> BridgeError {
+    let message =
+        format!("{why}. The call may have run and was not sent again. Check its effect first.");
     let mut out = BridgeError::new(ErrorKind::UnknownOutcome, message);
     out.rpc_may_have_started = true;
     out

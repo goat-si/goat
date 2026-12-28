@@ -28,7 +28,17 @@ Baseline `a36883c2ef` (2026-12-28). Observed by reading the code and by tests th
   version than the engine holds is not used.
 - After 3 failed recoveries in a row a server is left alone for 60 s, across all threads.
 - The stdio bridge does not check arguments for GOAT's own endpoint: that endpoint checks them, and it accepts spellings
-  its schema does not list. The gateway checks external servers, and so does lazy-stdio.
+  its schema does not list (goat_call takes {name, arguments} and {tool, input} beside {path, args}). The gateway checks
+  external servers, and so does lazy-stdio. The bridge does leave tools with an impossible schema out of a direct list, and
+  a test keeps every tool of GOAT clear of that rule.
+- A request is checked again right before it is sent a second time, after a new session or a token refresh: the bot's policy
+  version, server, account and tools, the approval rules of the called tools, standing approvals, and transfer consent.
+- A call that sends a stored email draft is never sent again. The person approved the content, and the draft can change at
+  the server while a new session opens.
+- A write whose answer ends early (a broken or finished event stream, an empty body, a peer's proxied call) is answered with
+  unknown_outcome. Answers of the same batch that arrived are kept. A stream with event ids is left to the engine, which can
+  take it up again.
+- When the engine ends its session while a new one opens, the gateway ends the new one too and sends nothing again.
 - Quarantine looks at the top level of an input schema only. A nested mistake stays the server's business.
 - Configured headers whose name or value looks like a credential, and values from a password manager, never go along with
   OAuth requests, not even to the server's own origin.
@@ -46,8 +56,9 @@ Baseline `a36883c2ef` (2026-12-28). Observed by reading the code and by tests th
 
 The commands, counts and the list of tests that failed on the baseline are in the pull request text.
 
+The first independent review found three P1 and three P2 problems in the session recovery and the bridge. Each fix has a
+test that failed on the reviewed commit.
+
 ## Open Gaps
 
 - `goat2 doctor` could run the health check for every configured HTTP server. That needs `goat2-host-cli`.
-- An event stream that breaks off in the middle of a tool call still reaches the engine as a broken stream, without the
-  `unknown_outcome` error.

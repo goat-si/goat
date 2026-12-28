@@ -486,7 +486,7 @@ async fn fake() -> S {
     s.dcr.store(true, Ordering::SeqCst);
     *s.expires_in.lock().unwrap() = 3600;
     let router = Router::new()
-        .route("/mcp", post(mcp).get(mcp))
+        .route("/mcp", post(mcp).get(mcp).delete(mcp))
         .route("/.well-known/oauth-protected-resource/mcp", get(prm))
         .route("/.well-known/oauth-authorization-server", get(as_meta))
         .route("/register", post(register))

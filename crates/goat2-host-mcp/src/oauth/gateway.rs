@@ -27,6 +27,7 @@ use super::host_call::HostCall;
 use super::message_filter::{EventReader, MessageFilter, event_data, requests_in};
 use super::refresh::TokenFailure;
 use super::refusal_text::{self, server_label};
+use super::replay_gate::{ApprovalRules, ReplayGate, StandingUse};
 use super::server_requests::{self, PromptReach, ServerSession, SignInNeed};
 use super::session_loss::SecondChance;
 use super::tool_lists::{ListOf, LostCall, may_have_arrived};
@@ -103,6 +104,32 @@ pub(super) fn drain_utf8_for_redaction(pending: &mut Vec<u8>) -> String {
     }
     out
 }
+/// The whole answer without secrets, at most [MAX_GATEWAY_RESPONSE_BYTES].
+async fn redacted_whole(resp: &mut reqwest::Response) -> Result<String, String> {
+    let mut out = String::new();
+    let mut utf8_carry = Vec::new();
+    let mut redactor = goat2_secret_redaction::StreamingRedactor::new(256);
+    let mut add = |text: &str| {
+        if out.len().saturating_add(text.len()) > MAX_GATEWAY_RESPONSE_BYTES {
+            return Err("Upstream response exceeded 16 MiB cap.".to_owned());
+        }
+        out.push_str(text);
+        Ok(())
+    };
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|_| "Failed reading upstream peer proxy stream.".to_owned())?
+    {
+        utf8_carry.extend_from_slice(&chunk);
+        let decoded = drain_utf8_for_redaction(&mut utf8_carry);
+        add(&redactor.push(&decoded))?;
+    }
+    add(&redactor.push(&String::from_utf8_lossy(&utf8_carry)))?;
+    add(&redactor.finish())?;
+    Ok(out)
+}
+
 /// Request headers passed upstream (everything else, including the gateway bearer and any
 /// cookie, stays here).
 const FORWARD_REQUEST_HEADERS: [&str; 5] = [
@@ -534,38 +561,14 @@ impl McpOAuthBroker {
             (Err(_), _) => return Err(format!("Could not reach upstream MCP server '{server}'.")),
         };
         let status = resp.status().as_u16();
-        let mut out = Vec::new();
-        let mut utf8_carry = Vec::new();
-        let mut redactor = goat2_secret_redaction::StreamingRedactor::new(256);
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|_| "Failed reading upstream peer proxy stream.".to_owned())?
-        {
-            utf8_carry.extend_from_slice(&chunk);
-            let decoded = drain_utf8_for_redaction(&mut utf8_carry);
-            if !decoded.is_empty() {
-                let redacted = redactor.push(&decoded);
-                if out.len().saturating_add(redacted.len()) > MAX_GATEWAY_RESPONSE_BYTES {
-                    return Err("Upstream response exceeded 16 MiB cap.".to_owned());
-                }
-                out.extend_from_slice(redacted.as_bytes());
-            }
+        let read = redacted_whole(&mut resp).await;
+        let Some(lost) = lost.filter(|_| (200..300).contains(&status)) else {
+            return Ok((status, read?.into_bytes()));
+        };
+        match read {
+            Ok(text) if lost.is_answered_in(&text) => Ok((status, text.into_bytes())),
+            _ => Ok((200, lost.body()?.to_string().into_bytes())),
         }
-        if !utf8_carry.is_empty() {
-            let lossy = String::from_utf8_lossy(&utf8_carry);
-            let redacted = redactor.push(&lossy);
-            if out.len().saturating_add(redacted.len()) > MAX_GATEWAY_RESPONSE_BYTES {
-                return Err("Upstream response exceeded 16 MiB cap.".to_owned());
-            }
-            out.extend_from_slice(redacted.as_bytes());
-        }
-        let tail = redactor.finish();
-        if out.len().saturating_add(tail.len()) > MAX_GATEWAY_RESPONSE_BYTES {
-            return Err("Upstream response exceeded 16 MiB cap.".to_owned());
-        }
-        out.extend_from_slice(tail.as_bytes());
-        Ok((status, out))
     }
 
     /// Dispatches a human-approved Draft-to-Send envelope ONCE directly to the configured upstream
@@ -1166,7 +1169,12 @@ async fn handle_gateway(
     };
     let session = grant.session.clone();
     // From here on the headers name the server's session, which may be a newer one than the engine's.
-    let engine_session = session.upstream.route(&mut headers);
+    let engine_session = if method == Method::DELETE {
+        session.upstream.end(&mut headers);
+        None
+    } else {
+        session.upstream.route(&mut headers)
+    };
     // What the engine answers to a request of the server. Only one the gateway handed on has an answer.
     let answers = match &parsed_json {
         Some(Value::Array(items)) => items.iter().any(server_requests::is_answer),
@@ -1353,6 +1361,13 @@ async fn handle_gateway(
     let mut dispatch_receipts: Vec<super::gateway_tiers::DispatchReceipt> = Vec::new();
 
     let mut held_changes = Vec::new();
+    let mut standing = Vec::new();
+    let rules = broker
+        .connectors_service()
+        .zip(parsed_json.as_ref())
+        .map(|(svc, payload)| ApprovalRules::now(&svc, &server, payload));
+    // Sends an email draft the server keeps. A person approved its content, which can change at the server.
+    let mut sends_stored_draft = false;
 
     // The checks below read methods and tools, which an answer has none of.
     if let Some(ref payload) = parsed_json
@@ -1596,7 +1611,15 @@ async fn handle_gateway(
                     D5Peek::ConsentRequired {
                         standing_grant_matches: true,
                         ..
-                    } => false,
+                    } => {
+                        standing.push(StandingUse {
+                            tool_name: tool_name.to_owned(),
+                            target: target.map(str::to_owned),
+                            payload_hash: payload_hash.clone(),
+                            spends: credit_spend_marked,
+                        });
+                        false
+                    }
                     D5Peek::ConsentRequired {
                         has_valid_receipt: true,
                         ..
@@ -1695,6 +1718,7 @@ async fn handle_gateway(
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty());
+                sends_stored_draft |= draft_id.is_some();
                 let resolved_draft = if let Some(did) = draft_id {
                     resolve_upstream_draft_for_url(
                         broker,
@@ -1945,13 +1969,25 @@ async fn handle_gateway(
     };
     let repeatable = method == Method::POST
         && declarative.is_none()
+        && !sends_stored_draft
         && parsed_json
             .as_ref()
             .is_some_and(session_recovery::may_repeat);
-    let mut chance = SecondChance {
-        engine: engine_session.clone().filter(|_| repeatable),
-        headers: &headers,
+    let gate = ReplayGate {
+        broker,
+        grant: &grant,
+        account_id: active_account.as_deref(),
+        preset: catalog_preset_id.as_deref(),
         workspace: workspace.as_ref(),
+        payload: parsed_json.as_ref().filter(|_| !answers),
+        policy_version,
+        rules,
+        standing,
+    };
+    let mut chance = SecondChance {
+        engine: engine_session.filter(|_| repeatable),
+        headers: &headers,
+        gate: &gate,
     };
     let returns_data = parsed_json.as_ref().is_some_and(|payload| {
         let item_returns_data = |item: &Value| {
@@ -2135,9 +2171,7 @@ async fn handle_gateway(
             );
         }
         // The refresh took time, and the person may have answered differently meanwhile.
-        if let Some(call) = &workspace
-            && let Err(denied) = call.check()
-        {
+        if let Err(denied) = gate.check() {
             return denied;
         }
         let fresh_authorization = format!("Bearer {fresh}");
@@ -2261,11 +2295,6 @@ async fn handle_gateway(
         _ => false,
     });
     let blocked = if lists_tools { blocked } else { Vec::new() };
-    if method == Method::DELETE
-        && let Some(engine) = &engine_session
-    {
-        session.upstream.forget(engine);
-    }
     if resp.status().is_success()
         && let Some(message) = parsed_json
             .as_ref()
@@ -2298,6 +2327,7 @@ async fn handle_gateway(
         blocked,
         lists_tools.then_some(first_page),
         short_list,
+        lost.clone(),
     );
     let event_stream = is_event_stream(&resp);
     match workspace {
@@ -2401,6 +2431,12 @@ async fn whole_back(
         None if !status.is_success() => ("text/plain; charset=utf-8", raw),
         // The engine sent no request, so it needs the status only.
         None if !awaited => ("text/plain; charset=utf-8", String::new()),
+        // It ended without a word. The call may have run all the same.
+        None if raw.trim().is_empty()
+            && let Some(lost) = lost =>
+        {
+            return lost.response();
+        }
         None => {
             return refusal(
                 StatusCode::BAD_GATEWAY,
@@ -2743,6 +2779,22 @@ impl<'a> Upstream<'a> {
     }
 }
 
+/// The last events of a stream that broke off, None when the engine gets it broken.
+fn last_words(
+    filter: Option<&mut MessageFilter>,
+    redactor: Option<goat2_secret_redaction::StreamingRedactor>,
+) -> Option<String> {
+    let last = filter
+        .map(MessageFilter::broken)
+        .filter(|text| !text.is_empty())?;
+    let Some(mut redactor) = redactor else {
+        return Some(last);
+    };
+    let mut out = redactor.push(&last);
+    out.push_str(&redactor.finish());
+    Some(out)
+}
+
 /// Streams an event stream back, redacted, after filter read it event by event.
 fn stream_back(resp: reqwest::Response, filter: MessageFilter) -> Response {
     let (status, mut headers) = answer_head(&resp);
@@ -2798,8 +2850,11 @@ fn stream_back(resp: reqwest::Response, filter: MessageFilter) -> Response {
                 Ok(Some(chunk)) => {
                     total_bytes = total_bytes.saturating_add(chunk.len());
                     if total_bytes > MAX_GATEWAY_RESPONSE_BYTES {
-                        if let Some(f) = filter.as_mut() {
-                            f.detach();
+                        if let Some(last) = last_words(filter.as_mut(), redactor.take()) {
+                            return Some((
+                                Ok(Bytes::from(last)),
+                                (None, total_bytes, Vec::new(), None, None),
+                            ));
                         }
                         return Some((
                             Err(std::io::Error::other(
@@ -2863,8 +2918,11 @@ fn stream_back(resp: reqwest::Response, filter: MessageFilter) -> Response {
                     }
                 }
                 Err(_) => {
-                    if let Some(f) = filter.as_mut() {
-                        f.detach();
+                    if let Some(last) = last_words(filter.as_mut(), redactor.take()) {
+                        return Some((
+                            Ok(Bytes::from(last)),
+                            (None, total_bytes, Vec::new(), None, None),
+                        ));
                     }
                     Some((
                         Err(std::io::Error::other("upstream stream ended")),

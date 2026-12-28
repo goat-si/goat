@@ -270,6 +270,23 @@ async fn a_client_the_authorization_page_refused_is_not_used_again() {
 }
 
 #[tokio::test]
+async fn a_refresh_after_a_dropped_client_never_registers_without_a_redirect_address() {
+    let e = numbered().await;
+    signed_in(&e).await;
+    let current = e.broker.access_token("fake").await.unwrap();
+    let started = e.broker.begin_login(login("fake"), REDIRECT).await.unwrap();
+    let mut cb = browser(&started.authorization_url).await;
+    cb.error = Some("invalid_client".into());
+    e.broker.complete_login(cb).await.unwrap_err();
+    // The old sign-in still works until its token has to be renewed.
+    assert_eq!(e.broker.access_token("fake").await.unwrap(), current);
+    forget(&e, "dyn-client-1");
+    assert!(e.broker.refresh("fake", &current).await.is_err());
+    assert_eq!(e.fake.registrations.load(Ordering::SeqCst), 1);
+    assert_eq!(state_of(&e), McpOAuthState::NeedsSignIn);
+}
+
+#[tokio::test]
 async fn a_client_id_a_person_entered_is_never_replaced() {
     let e = numbered().await;
     let mut request = login("fake");

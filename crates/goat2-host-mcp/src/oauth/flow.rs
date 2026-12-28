@@ -330,6 +330,10 @@ impl McpOAuthBroker {
     /// Registers GOAT again for a sign-in whose client the server forgot, and puts the new client into rec. Only at
     /// the issuer and token endpoint of that sign-in. False when there is no new client.
     pub(super) async fn register_again(&self, rec: &mut McpOAuthRecord) -> bool {
+        // Dropped before ([Self::forget_registration]): only a sign-in has an address to register.
+        if rec.redirect_uri.is_empty() {
+            return false;
+        }
         let Ok(d) = self
             .discover_sign_in_fresh(&rec.server, &rec.server_url, None)
             .await

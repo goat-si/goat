@@ -15,6 +15,8 @@ pub(super) struct Sessions {
     pub(super) version: Option<&'static str>,
     /// Hangs up on a tools/call after it arrived.
     pub(super) hang_up: bool,
+    /// A second session waits for this before it opens.
+    pub(super) gate: Option<Arc<tokio::sync::Notify>>,
     /// Method, session id and body, in the order of arrival.
     pub(super) seen: Vec<(String, Option<String>, Value)>,
 }
@@ -26,6 +28,11 @@ pub(super) async fn answer(s: &S, headers: &HeaderMap, message: &Value) -> Optio
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
     let method = message["method"].as_str().unwrap_or("").to_owned();
+    if message["params"]["name"] == "get_draft" {
+        // GOAT reads a draft without a session.
+        return None;
+    }
+    let mut gate = None;
     let (id, version) = {
         let mut sessions = s.mcp_sessions.lock().unwrap();
         let sessions = sessions.as_mut()?;
@@ -33,6 +40,7 @@ pub(super) async fn answer(s: &S, headers: &HeaderMap, message: &Value) -> Optio
         sessions.seen.push(seen);
         if method == "initialize" {
             sessions.opened += 1;
+            gate = sessions.gate.clone().filter(|_| sessions.opened > 1);
             let id = format!("up-{}", sessions.opened);
             sessions.live = (!sessions.amnesia).then(|| id.clone());
             (id, sessions.version.unwrap_or("2025-06-18"))
@@ -52,6 +60,9 @@ pub(super) async fn answer(s: &S, headers: &HeaderMap, message: &Value) -> Optio
         "initialize" => {
             // discipline-allow: test-fixed-sleep the handshake takes this long, so that concurrent calls overlap
             tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            if let Some(gate) = gate {
+                gate.notified().await;
+            }
             let result = json!({"protocolVersion": version, "capabilities": {"tools": {}}});
             let body = json!({"jsonrpc": "2.0", "id": message["id"], "result": result});
             (head, axum::Json(body)).into_response()
@@ -96,16 +107,46 @@ pub(super) fn tool_call(id: i64, name: &str, arguments: Value) -> Value {
 async fn start() -> (Env, Gateway) {
     let e = env().await;
     signed_in(&e).await;
-    *e.fake.mcp_sessions.lock().unwrap() = Some(Sessions::default());
     let g = session(&e, "codex", "thr-1").await.unwrap();
+    open(&e, &g).await;
+    (e, g)
+}
+
+/// Gives the server sessions and opens up-1.
+async fn open(e: &Env, g: &Gateway) {
+    *e.fake.mcp_sessions.lock().unwrap() = Some(Sessions::default());
     let init = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
         "protocolVersion": "2025-06-18", "capabilities": {"roots": {}}, "clientInfo": {"name": "engine", "version": "3"}}});
-    let (status, headers, body) = talk(&g, None, init).await;
+    let (status, headers, body) = talk(g, None, init).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(headers["mcp-session-id"], "up-1");
     let ready = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
-    assert_eq!(talk(&g, Some("up-1"), ready).await.0, 202);
-    (e, g)
+    assert_eq!(talk(g, Some("up-1"), ready).await.0, 202);
+}
+
+/// Sends body in a session the server forgot, and runs meanwhile while the new one opens.
+async fn talk_and_change(
+    e: &Env,
+    g: &Gateway,
+    body: Value,
+    meanwhile: impl AsyncFnOnce(),
+) -> (u16, Value) {
+    let gate = Arc::new(tokio::sync::Notify::new());
+    sessions(e, |s| (s.live, s.gate) = (None, Some(gate.clone())));
+    let change = async {
+        let waiting = async {
+            while sessions(e, |s| s.opened) < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), waiting)
+            .await
+            .expect("a new session is opened");
+        meanwhile().await;
+        gate.notify_one();
+    };
+    let ((status, _, body), ()) = tokio::join!(talk(g, Some("up-1"), body), change);
+    (status, body)
 }
 
 fn sessions<T>(e: &Env, read: impl FnOnce(&mut Sessions) -> T) -> T {
@@ -279,4 +320,215 @@ async fn a_call_the_server_took_and_never_answered_has_an_unknown_outcome() {
     let (status, _, body) = talk(&g, Some("up-1"), tool_call(10, "look", json!({}))).await;
     assert_eq!(status, 502);
     assert_eq!(body["error"], "mcp_gateway_upstream_unreachable");
+}
+
+#[tokio::test]
+async fn a_tool_taken_from_the_bot_meanwhile_is_not_called_again() {
+    use goat2_contracts::ConnectorAccessLevel::ReadWrite;
+    let limits = |tools: &[&str]| {
+        Some(hardening::bindings(
+            ReadWrite,
+            "fake",
+            ReadWrite,
+            Some(tools),
+        ))
+    };
+    let (e, g) = start().await;
+    let scope = Arc::new(hardening::Bound(Mutex::new(limits(&["add"]))));
+    e.broker.set_scope(scope.clone());
+    let add = || tool_call(1, "add", json!({}));
+    let (status, body) = talk_and_change(&e, &g, add(), async || {
+        // The same policy version: what the policy says counts.
+        *scope.0.lock().unwrap() = limits(&["other"]);
+    })
+    .await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["error"], "connector_tool_denied");
+    assert_eq!(seen(&e, "initialize").len(), 2);
+    assert_eq!(seen(&e, "tools/call").len(), 1);
+}
+
+#[tokio::test]
+async fn an_approval_taken_back_meanwhile_does_not_carry_the_second_send() {
+    use goat2_contracts::{ApprovalDecisionScope, ToolApprovalTier};
+    let r = tiers::rig(None).await;
+    r.e.broker.set_scope(Arc::new(tiers::BotScope));
+    let ask = Some(ToolApprovalTier::NeedsApproval);
+    r.svc.set_tool_tier("fake", "list_messages", ask).unwrap();
+    let list = || tool_call(1, "list_messages", json!({"q": "a"}));
+    let (_, held) = tiers::post(&r, &list()).await;
+    tiers::approve(&r, &held, ApprovalDecisionScope::AlwaysForThisBotReadOnly);
+    let g = Gateway {
+        url: r.url.clone(),
+        token: r.token.clone(),
+    };
+    open(&r.e, &g).await;
+    let (status, _, body) = talk(&g, Some("up-1"), list()).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = talk_and_change(&r.e, &g, list(), async || {
+        let tier = Some(ToolApprovalTier::Blocked);
+        r.svc.set_tool_tier("fake", "list_messages", tier).unwrap();
+    })
+    .await;
+    assert_eq!(status, 403, "{body}");
+    // The answered call and the one the server refused.
+    assert_eq!(seen(&r.e, "tools/call").len(), 2);
+}
+
+#[tokio::test]
+async fn a_session_the_engine_ends_while_it_is_opened_again_stays_ended() {
+    let (e, g) = start().await;
+    let (status, body) = talk_and_change(&e, &g, tool_call(1, "add", json!({})), async || {
+        let ended = reqwest::Client::new()
+            .delete(&g.url)
+            .header("authorization", format!("Bearer {}", g.token))
+            .header("mcp-session-id", "up-1")
+            .send();
+        ended.await.unwrap();
+    })
+    .await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(seen(&e, "tools/call").len(), 1);
+    // The gateway ends the session it opened, which nobody knows.
+    let ended: Vec<_> = seen(&e, "").into_iter().map(|(id, _)| id).collect();
+    assert_eq!(ended, [Some("up-1".to_owned()), Some("up-2".to_owned())]);
+}
+
+#[tokio::test]
+async fn an_approved_draft_is_not_sent_again_after_the_session_was_lost() {
+    use goat2_contracts::ConnectorPlacement;
+    use goat2_host_ports::connectors::ConnectorService;
+    use goat2_host_ports::connectors::provenance::ApprovalActor;
+    struct Consented;
+    impl McpOAuthScope for Consented {
+        fn allows(&self, _: &str, _: &str) -> bool {
+            true
+        }
+        fn workspace_transfer(
+            &self,
+            _: &str,
+            _: &std::collections::BTreeSet<String>,
+            _: bool,
+        ) -> Result<(), super::super::TransferDenial> {
+            Ok(())
+        }
+    }
+    let e = env().await;
+    let url = format!("{}/mcp", base(&e.fake));
+    let config = McpServerConfig::Http {
+        enabled: true,
+        url: url.clone(),
+        headers: BTreeMap::new(),
+    };
+    e.settings
+        .update(|s| {
+            s.mcp_servers.insert("gmail".into(), config);
+        })
+        .unwrap();
+    let svc = ConnectorService::open(e.dir.path()).unwrap();
+    svc.install_from_catalog_human("gmail", ConnectorPlacement::RemoteUrl)
+        .unwrap();
+    e.broker.set_scope(Arc::new(Consented));
+    e.broker.set_connectors_service(svc.clone());
+    let started = e
+        .broker
+        .begin_login(login("gmail"), REDIRECT)
+        .await
+        .unwrap();
+    let cb = browser(&started.authorization_url).await;
+    e.broker.complete_login(cb).await.unwrap();
+    let hash = svc.registry.get("gmail").unwrap().surface_hash;
+    svc.registry.record_human_reconsent("gmail", &hash).unwrap();
+    svc.mark_cached_tools_consented("gmail", &hash);
+    let draft = |body: &str| json!({"sender": "me@example.com", "toRecipients": ["you@example.com"], "subject": "S", "plaintextBody": body});
+    e.fake
+        .drafts
+        .lock()
+        .unwrap()
+        .insert("d-1".into(), draft("approved"));
+    let addr = serve(gateway_router(e.broker.clone())).await;
+    let g = Gateway {
+        url: format!("http://{addr}/mcp/gateway/gmail"),
+        token: e
+            .broker
+            .mint_gateway_token("thr-1", "gmail", &url, &Default::default()),
+    };
+    open(&e, &g).await;
+    let send = || tool_call(1, "send_draft", json!({"draftId": "d-1"}));
+    let (status, _, held) = talk(&g, Some("up-1"), send()).await;
+    assert_eq!(status, 403, "{held}");
+    let (id, hash) = (held["approvalId"].as_str(), held["approvalHash"].as_str());
+    let now = ConnectorService::now_ms();
+    // Without the stored dispatch the approval is for the engine's own retry.
+    svc.take_pending_draft_dispatch(id.unwrap(), now).unwrap();
+    let person = ApprovalActor::AuthenticatedHuman;
+    svc.decide_approval(person, id.unwrap(), hash.unwrap(), true, now)
+        .unwrap();
+
+    sessions(&e, |s| s.live = None);
+    let (status, _, body) = talk(&g, Some("up-1"), send()).await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(seen(&e, "tools/call").len(), 1, "sent once");
+    assert_eq!(seen(&e, "initialize").len(), 1);
+}
+
+#[tokio::test]
+async fn a_stream_that_ends_before_the_result_of_a_call_has_an_unknown_outcome() {
+    let e = env().await;
+    signed_in(&e).await;
+    let g = session(&e, "codex", "thr-1").await.unwrap();
+    let progress = r#"data: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}"#;
+    let done = r#"data: {"jsonrpc":"2.0","id":1,"result":{"paid":1}}"#;
+    let two = || {
+        json!([
+            tool_call(1, "pay", json!({})),
+            tool_call(2, "pay", json!({}))
+        ])
+    };
+    let lost = |body: &Value| body.as_str().unwrap().matches("unknown_outcome").count();
+    for breaks in [false, true] {
+        e.fake.mcp_breaks.store(breaks, Ordering::SeqCst);
+        let events = |text: String| *e.fake.mcp_events.lock().unwrap() = Some((text, false));
+        events(format!("{progress}\n\n"));
+        let (status, _, body) = talk(&g, None, tool_call(1, "pay", json!({}))).await;
+        assert_eq!((status, lost(&body)), (200, 1), "{body}");
+        // The answered call of a batch keeps its answer.
+        events(format!("{done}\n\n"));
+        let (_, _, body) = talk(&g, None, two()).await;
+        assert_eq!(lost(&body), 1, "{body}");
+        assert!(body.as_str().unwrap().contains(r#""paid":1"#), "{body}");
+    }
+
+    e.fake.mcp_breaks.store(false, Ordering::SeqCst);
+    let (_, _, body) = talk(&g, None, tool_call(1, "pay", json!({}))).await;
+    assert_eq!(lost(&body), 0, "{body}");
+
+    // Another machine's call reads the stream whole.
+    let url = format!("{}/mcp", base(&e.fake));
+    for (text, unknown) in [(progress, true), (done, false)] {
+        *e.fake.mcp_events.lock().unwrap() = Some((format!("{text}\n\n"), false));
+        let call = tool_call(1, "pay", json!({}));
+        let sent = e
+            .broker
+            .forward_peer_mcp_call("fake", None, true, true, &url, &call);
+        let (status, body) = sent.await.unwrap();
+        let body = String::from_utf8(body).unwrap();
+        assert_eq!(
+            (status, body.contains("unknown_outcome")),
+            (200, unknown),
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_broken_stream_the_engine_can_take_up_again_is_left_to_it() {
+    let e = env().await;
+    signed_in(&e).await;
+    let g = session(&e, "codex", "thr-1").await.unwrap();
+    let events = r#"{"jsonrpc":"2.0","method":"notifications/progress"}"#;
+    let events = format!("id: ev-1\ndata: {events}\n\n");
+    *e.fake.mcp_events.lock().unwrap() = Some((events, false));
+    let (_, _, body) = talk(&g, None, tool_call(1, "pay", json!({}))).await;
+    assert!(!body.to_string().contains("unknown_outcome"), "{body}");
 }

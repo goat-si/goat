@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::http::{HeaderMap, HeaderName, header};
+use axum::http::{HeaderMap, HeaderName, Method, header};
 use goat2_contracts::{McpServerConfig, SessionScope};
 use serde_json::Value;
 
@@ -108,12 +108,17 @@ impl HostCall {
 
     /// Sends one message to the server. None when it may not be sent or did not arrive.
     pub(super) async fn post(&self, message: &Value) -> Option<reqwest::Response> {
-        tokio::time::timeout(SEND_TIME, self.send(message))
+        tokio::time::timeout(SEND_TIME, self.send(Method::POST, Some(message)))
             .await
             .ok()?
     }
 
-    async fn send(&self, message: &Value) -> Option<reqwest::Response> {
+    /// Ends the session the headers name. A server that does not hear it drops the session by itself.
+    pub(super) async fn end_session(&self) {
+        let _ = tokio::time::timeout(SEND_TIME, self.send(Method::DELETE, None)).await;
+    }
+
+    async fn send(&self, method: Method, message: Option<&Value>) -> Option<reqwest::Response> {
         if !self.still_allowed() {
             return None;
         }
@@ -144,7 +149,7 @@ impl HostCall {
         if !self.still_allowed() {
             return None;
         }
-        let mut request = client.post(checked.url.clone());
+        let mut request = client.request(method, checked.url.clone());
         for (name, value) in &self.grant.headers {
             request = request.header(name.as_str(), value.as_str());
         }
@@ -155,6 +160,9 @@ impl HostCall {
         if let Some(authorization) = authorization {
             request = request.header(header::AUTHORIZATION, authorization);
         }
-        request.json(message).send().await.ok()
+        if let Some(message) = message {
+            request = request.json(message);
+        }
+        request.send().await.ok()
     }
 }

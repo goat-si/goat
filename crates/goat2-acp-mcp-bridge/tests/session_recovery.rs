@@ -16,6 +16,7 @@ use std::{
 struct Seen {
     http: String,
     session: Option<String>,
+    version: Option<String>,
     body: Value,
 }
 
@@ -86,6 +87,7 @@ fn serve(mut stream: TcpStream, log: &Mutex<Vec<Seen>>, answer: &dyn Fn(&Seen) -
     let seen = Seen {
         http: head.split(' ').next().unwrap_or("").to_owned(),
         session: header("mcp-session-id"),
+        version: header("mcp-protocol-version"),
         body: serde_json::from_slice(&body).unwrap_or(Value::Null),
     };
     log.lock().unwrap().push(seen.clone());
@@ -303,6 +305,67 @@ fn a_new_session_with_another_protocol_version_is_not_used() {
     let answer = bridge.request(2, "tools/list", json!({}));
     assert_eq!(answer["error"]["code"], -32603, "{answer}");
     assert_eq!(server.count("tools/list"), 1);
+    // The old session keeps the version it was opened with.
+    bridge.request(3, "resources/list", json!({}));
+    let seen = server.seen.lock().unwrap();
+    let last = seen.iter().rfind(|s| s.method() == "resources/list");
+    assert_eq!(last.unwrap().version.as_deref(), Some("2025-06-18"));
+}
+
+#[test]
+fn an_answer_that_ends_before_the_result_of_a_call_has_an_unknown_outcome() {
+    let server = Server::start(|seen| {
+        let progress = json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {}});
+        let sse = "Content-Type: text/event-stream\r\n".to_owned();
+        match seen.body["params"]["name"].as_str() {
+            Some("half") => Answer::Reply("200 OK", sse, format!("data: {progress}\n\n")),
+            Some("nothing") => Answer::Reply("200 OK", JSON.into(), String::new()),
+            _ => {
+                let done = json!({"jsonrpc": "2.0", "id": seen.body["id"], "result": {}});
+                let events = format!("data: {progress}\n\ndata: {done}\n\n");
+                Answer::Reply("200 OK", sse, events)
+            }
+        }
+    });
+    let mut bridge = Bridge::start(&server.url, &[]);
+    for (id, name) in [(2, "half"), (3, "nothing"), (4, "whole")] {
+        bridge.send(
+            json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name}}),
+        );
+        let answer = loop {
+            let answer = bridge.next();
+            if answer["id"] == id {
+                break answer;
+            }
+        };
+        if name == "whole" {
+            assert_eq!(answer["result"], json!({}));
+        } else {
+            assert_eq!(
+                answer["error"]["data"]["reason"], "unknown_outcome",
+                "{answer}"
+            );
+        }
+    }
+    assert_eq!(server.count("tools/call"), 3);
+}
+
+#[test]
+fn a_tool_with_an_impossible_schema_is_left_out_of_a_direct_list() {
+    let server = Server::start(|seen| {
+        let broken = json!({"type": "object", "properties": {"a": {}}, "required": ["b"]});
+        let tools = json!([{"name": "broken", "inputSchema": broken}, {"name": "good", "inputSchema": {"type": "object"}}]);
+        result(seen, json!({"tools": tools}))
+    });
+    let mut bridge = Bridge::start(&server.url, &[]);
+    let answer = bridge.request(1, "tools/list", json!({}));
+    let names: Vec<&Value> = answer["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| &t["name"])
+        .collect();
+    assert_eq!(names, ["good"]);
 }
 
 #[test]

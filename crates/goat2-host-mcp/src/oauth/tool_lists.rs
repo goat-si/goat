@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::McpOAuthBroker;
 use super::gateway::refusal;
+use super::message_filter::{EventReader, event_data};
 use super::refusal_text::server_label;
 
 /// Accounts whose lists are kept. Past them all are forgotten, and a call is unchecked until the next list.
@@ -169,6 +170,7 @@ impl Refused {
 }
 
 /// A call that left and may have run. GOAT never sends it again by itself.
+#[derive(Clone)]
 pub(super) struct LostCall {
     server: String,
     ids: Vec<Value>,
@@ -178,24 +180,48 @@ pub(super) struct LostCall {
 impl LostCall {
     pub(super) fn message(&self) -> String {
         format!(
-            "The connection to the MCP server '{}' ended before it answered. The call may have run and was not sent again. Check its effect first.",
+            "No whole answer came from the MCP server '{}'. The call may have run and was not sent again. Check its effect first.",
             self.server
         )
     }
 
     /// The JSON-RPC answer, or in words when nobody waits for one.
     pub(super) fn body(&self) -> Result<Value, String> {
-        let answers = self
-            .ids
-            .iter()
-            .map(|id| {
-                json!({"jsonrpc": "2.0", "id": id, "error": {
-                    "code": -32603,
-                    "message": self.message(),
-                    "data": {"reason": "unknown_outcome", "server": self.server, "mayHaveStarted": true}}})
-            })
-            .collect();
+        let answers = self.ids.iter().map(|id| self.answer(id)).collect();
         as_body(answers, self.batch).ok_or_else(|| self.message())
+    }
+
+    /// The answer to one request of the call.
+    pub(super) fn answer(&self, id: &Value) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "error": {
+            "code": -32603,
+            "message": self.message(),
+            "data": {"reason": "unknown_outcome", "server": self.server, "mayHaveStarted": true}}})
+    }
+
+    /// Whether text, JSON or an event stream, answers any request of the call.
+    pub(super) fn is_answered_in(&self, text: &str) -> bool {
+        let answers = |message: &Value| {
+            let items = match message {
+                Value::Array(items) => items.as_slice(),
+                item => std::slice::from_ref(item),
+            };
+            items.iter().any(|item| {
+                item.get("method").is_none()
+                    && item.get("id").is_some_and(|id| self.ids.contains(id))
+            })
+        };
+        if let Ok(message) = serde_json::from_str::<Value>(text) {
+            return answers(&message);
+        }
+        let mut events = EventReader::default();
+        events.push(text);
+        let whole = std::iter::from_fn(|| events.next_event()).collect::<Vec<_>>();
+        whole
+            .into_iter()
+            .chain([events.rest()])
+            .filter_map(|event| serde_json::from_str(&event_data(&event)?).ok())
+            .any(|message| answers(&message))
     }
 
     pub(super) fn response(&self) -> Response {

@@ -33,6 +33,7 @@ mod record_lock;
 mod records;
 mod refresh;
 mod refusal_text;
+mod replay_gate;
 mod server_headers;
 mod server_requests;
 mod session_loss;

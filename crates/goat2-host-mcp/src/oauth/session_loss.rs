@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderValue};
 use axum::response::Response;
 use goat2_acp_mcp_bridge::session_recovery::{
     HANDSHAKE_TIMEOUT, RECOVERY_ID, RecoveryBreaker, initialize_again, initialized, same_version,
@@ -14,10 +14,10 @@ use goat2_acp_mcp_bridge::session_recovery::{
 use serde_json::{Value, json};
 
 use super::McpOAuthBroker;
-use super::gateway::{Upstream, access_not_recorded, read_answer, refusal};
-use super::gateway_transfer::WorkspaceCall;
+use super::gateway::{Upstream, read_answer};
 use super::host_call::HostCall;
 use super::refusal_text::server_label;
+use super::replay_gate::ReplayGate;
 use crate::mcp::events::{McpEventInput, McpEventKind, global_mcp_event_bus};
 
 const SESSION_ID: &str = "mcp-session-id";
@@ -94,15 +94,27 @@ impl UpstreamSessions {
         }
     }
 
-    /// The engine ended the session.
-    pub(super) fn forget(&self, engine: &HeaderValue) {
-        self.open().retain(|s| s.engine != engine);
+    /// The engine ends the session it names in headers, which then name the server's. From here on the gateway does
+    /// not know it, so no new one is opened for it.
+    pub(super) fn end(&self, headers: &mut HeaderMap) {
+        let mut open = self.open();
+        let Some(at) = headers
+            .get(SESSION_ID)
+            .and_then(|engine| open.iter().position(|s| s.engine == engine))
+        else {
+            return;
+        };
+        headers.remove(SESSION_ID);
+        if let Some(server) = open.remove(at).and_then(|session| session.server) {
+            headers.insert(SESSION_ID, server);
+        }
     }
 
-    fn reopened(&self, engine: &HeaderValue, server: Option<HeaderValue>) {
-        if let Some(session) = self.open().iter_mut().find(|s| s.engine == engine) {
-            session.server = server;
-        }
+    /// Puts a new session of the server in the place of the lost one. False when the engine ended it meanwhile.
+    fn reopened(&self, engine: &HeaderValue, server: Option<HeaderValue>) -> bool {
+        let mut open = self.open();
+        let session = open.iter_mut().find(|s| s.engine == engine);
+        session.map(|session| session.server = server).is_some()
     }
 }
 
@@ -144,7 +156,7 @@ pub(super) struct SecondChance<'a> {
     /// The session id the engine sent. None when the request must not be repeated or was repeated already.
     pub(super) engine: Option<HeaderValue>,
     pub(super) headers: &'a HeaderMap,
-    pub(super) workspace: Option<&'a WorkspaceCall>,
+    pub(super) gate: &'a ReplayGate<'a>,
 }
 
 impl SecondChance<'_> {
@@ -171,25 +183,10 @@ impl SecondChance<'_> {
         if !reopen(call, &engine, since).await {
             return Ok(resp);
         }
-        // Opening it took time, and a person may have taken the access away meanwhile.
+        self.gate.check()?;
+        // The token, the address or the registration of the server changed.
         if !call.still_allowed() {
-            return Err(refusal(
-                StatusCode::FORBIDDEN,
-                "mcp_oauth_scope_denied",
-                format!(
-                    "This thread may not use the MCP server '{}'.",
-                    server_label(&server)
-                ),
-            ));
-        }
-        if broker.disconnect_unfinished(&server) {
-            return Err(access_not_recorded(
-                &server,
-                "this connector is being disconnected",
-            ));
-        }
-        if let Some(workspace) = self.workspace {
-            workspace.check()?;
+            return Ok(resp);
         }
         let mut headers = self.headers.clone();
         headers.insert(SESSION_ID, engine);
@@ -235,7 +232,15 @@ async fn reopen(call: &HostCall, engine: &HeaderValue, since: Instant) -> bool {
         }
         return false;
     };
-    sessions.reopened(engine, id);
+    if !sessions.reopened(engine, id.clone()) {
+        // The engine ended the session while its new one was opened: nobody would end that.
+        if let Some(id) = id {
+            let mut left = call.clone();
+            left.headers.insert(SESSION_ID, id);
+            left.end_session().await;
+        }
+        return false;
+    }
     call.session().forget_requests();
     true
 }

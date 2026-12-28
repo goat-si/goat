@@ -10,6 +10,7 @@ use tokio::task::AbortHandle;
 
 use super::host_call::HostCall;
 use super::server_requests::{self, EngineRequest, SignInNeed};
+use super::tool_lists::LostCall;
 
 /// Splits a server-sent-event stream into whole events. A line ends with \r\n, \n or \r, as the format says, and an empty
 /// line ends an event.
@@ -161,6 +162,10 @@ pub(super) struct MessageFilter {
     asked: Vec<Value>,
     /// A message was left out because GOAT cannot read it.
     lost: bool,
+    /// Set when the engine's call may change something: what it is told when the stream ends without its answer.
+    lost_call: Option<LostCall>,
+    /// The server numbered an event, so the engine can take up the rest of the stream on a new one.
+    resumable: bool,
     /// The host's answers that end with this stream when the engine goes away.
     answers: Vec<AbortHandle>,
 }
@@ -185,10 +190,13 @@ impl MessageFilter {
         blocked: Vec<String>,
         lists_tools: Option<bool>,
         short_list: Option<bool>,
+        lost_call: Option<LostCall>,
     ) -> Self {
         Self {
             asked,
             lost: false,
+            lost_call,
+            resumable: false,
             call,
             events: EventReader::default(),
             blocked,
@@ -227,7 +235,20 @@ impl MessageFilter {
                 out.push_str(&format!("\n\ndata: {error}\n\n"));
             }
         }
+        out.push_str(&self.unanswered());
         self.answers.clear();
+        out
+    }
+
+    /// Tells the engine that calls without an answer may have run. Empty when it can still fetch the answers.
+    fn unanswered(&mut self) -> String {
+        let Some(lost) = self.lost_call.take().filter(|_| !self.resumable) else {
+            return String::new();
+        };
+        let mut out = String::new();
+        for id in std::mem::take(&mut self.asked) {
+            out.push_str(&format!("\n\ndata: {}\n\n", lost.answer(&id)));
+        }
         out
     }
 
@@ -236,9 +257,11 @@ impl MessageFilter {
         !self.asked.is_empty()
     }
 
-    /// The server's side broke off. The call may go on there, so its open requests stay, as after finish.
-    pub(super) fn detach(&mut self) {
+    /// The server's side broke off. The call may go on there, so its open requests stay, as after finish. Returns the
+    /// last events for the engine, or nothing when it gets the broken stream.
+    pub(super) fn broken(&mut self) -> String {
         self.answers.clear();
+        self.unanswered()
     }
 
     /// A whole JSON answer. None when it is not JSON.
@@ -259,6 +282,7 @@ impl MessageFilter {
 
     /// What the engine gets of one whole event.
     pub(super) fn event(&mut self, event: String) -> String {
+        self.resumable |= field_values(&event, "id").any(|id| !id.is_empty());
         let odd = event.contains(ODD_LINE_ENDS);
         let Some(data) = event_data(&event) else {
             return if odd { String::new() } else { event };
