@@ -123,6 +123,19 @@ fn stripe_replays_are_found_without_the_first_signature_and_after_a_retry() {
     }
 }
 
+/// The same without an event id in the body, so only the signed content can show the replay.
+#[test]
+fn a_stripe_replay_is_found_by_its_signed_content_alone() {
+    let gateway = sender_gateway(WebhookSender::Stripe, STRIPE_SECRET);
+    let good = stripe_v1(NOW_MS / 1000, b"{}");
+    let both = format!("t=1700000000,v1={},v1={good}", "0".repeat(64));
+    let cut = format!("t=1700000000,v1={good}");
+    let sent = [("stripe-signature", both.as_str())];
+    assert_eq!(deliver(&gateway, &sent, b"{}"), Verdict::Accepted);
+    let sent = [("stripe-signature", cut.as_str())];
+    assert_eq!(deliver(&gateway, &sent, b"{}"), Verdict::RejectedReplay);
+}
+
 fn linear(gateway: &WebhookIngressGateway, body: &[u8]) -> Verdict {
     let hex = WebhookSignatureEncoding::Hex;
     let signature = compute_webhook_signature(&secret(LINEAR_SECRET), None, body, hex, None);

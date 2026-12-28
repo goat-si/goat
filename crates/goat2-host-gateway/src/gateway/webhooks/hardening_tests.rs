@@ -60,6 +60,31 @@ fn two_gateways_over_one_store_share_the_rate_budget() {
 }
 
 #[test]
+fn a_delivery_that_was_not_stored_takes_no_place_in_the_rate_budget() {
+    let (_dir, store) = store();
+    let gateway = gateway(&store);
+    let mut endpoint = WebhookEndpoint::github("wh", secret());
+    endpoint.config.rate_limit_per_minute = 1;
+    gateway.register_endpoint(endpoint).unwrap();
+    let request = github("wh", "a", b"1");
+    store.fence_webhook_for_export("wh", "transfer").unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            gateway.verify_delivery(&request),
+            Err(WebhookGatewayError::Storage("webhook_migrating"))
+        );
+    }
+    store
+        .release_webhook_export_fence("wh", "transfer")
+        .unwrap();
+    assert_eq!(verdict(&gateway, &request), Verdict::Accepted);
+    assert_eq!(
+        verdict(&gateway, &github("wh", "b", b"2")),
+        Verdict::RejectedRateLimited
+    );
+}
+
+#[test]
 fn two_gateways_over_one_store_share_the_failed_sender_window() {
     let (_dir, store) = store();
     let main = gateway(&store).with_unauth_ip_rate_limit(2);
