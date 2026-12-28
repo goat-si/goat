@@ -36,16 +36,16 @@ impl McpSurface {
             .is_some_and(|card| card.execution_fence.is_confined())
     }
 
-    /// Checked at every use of a grant that came from [Self::running_aside_grant], because a code cell or a
+    /// Why a grant that came from [Self::running_aside_grant] no longer counts. Asked at every use, because a code cell or a
     /// subscription keeps its grant for longer than one request: the same turn still runs, the client token still
-    /// counts and the setting is still on.
-    pub(super) fn check_aside_turn(
+    /// counts and the setting is still on, or this answers why not.
+    pub(super) fn aside_turn_refusal(
         &self,
         grant: &McpGrant,
         turn: &AsideTurnRef,
         active_run: &RunId,
-    ) -> Result<(), SurfaceError> {
-        let refuse = |code, reason, message| Err(SurfaceError::new(code, reason, message, false));
+    ) -> Option<SurfaceError> {
+        let refuse = |code, reason, message| Some(SurfaceError::new(code, reason, message, false));
         if turn.run_id != *active_run || !self.mcp_state().aside_turns().is_running(turn) {
             return refuse(
                 ErrorCode::FailedPrecondition,
@@ -69,6 +69,6 @@ impl McpSurface {
                 "The person turned off sharing the active GOAT thread with Aside.",
             );
         }
-        Ok(())
+        None
     }
 }

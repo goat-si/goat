@@ -764,7 +764,7 @@ impl Actor {
                 let wait = self.new_wait(&run_id);
                 let accepted_run_id = run_id.clone();
                 let accepted_turn_id = turn_id.clone();
-                self.phase = Phase::Running(ActiveRun {
+                self.phase = Phase::Running(Box::new(ActiveRun {
                     started_ms: goat2_engine_api::now_ms(),
                     wait,
                     run_id,
@@ -790,7 +790,7 @@ impl Actor {
                     retry_recovery: Box::default(),
                     held_reply: None,
                     aside_turn,
-                });
+                }));
                 if let Some(stop) = &start_stop {
                     if stop.holds_once_accepted() {
                         self.set_held(true);
@@ -910,7 +910,7 @@ impl Actor {
             TurnStartResult::Unknown { reason } => {
                 let dropped_continuation = continuation.is_some().then(|| run_id.clone());
                 let wait = self.new_wait(&run_id);
-                self.phase = Phase::Running(ActiveRun {
+                self.phase = Phase::Running(Box::new(ActiveRun {
                     started_ms: goat2_engine_api::now_ms(),
                     wait,
                     run_id,
@@ -933,7 +933,7 @@ impl Actor {
                     retry_recovery: Box::default(),
                     held_reply: None,
                     aside_turn: None,
-                });
+                }));
                 // Keep finish_run's large state out of the reused-session start future: this
                 // path is nested inside the actor handler on the worker's stack.
                 Box::pin(self.finish_run(RunOutcome::KnownUnknown, Some(reason))).await;

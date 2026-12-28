@@ -185,7 +185,7 @@ enum Phase {
     Idle,
     WaitingPermit,
     Starting(RunPermit),
-    Running(ActiveRun),
+    Running(Box<ActiveRun>),
 }
 
 /// The one run a Stop is about (`expectedRunId`).

@@ -565,7 +565,7 @@ impl Actor {
                                 self.forget_settled_turn();
                                 self.turn_runs.push_back((turn_id.clone(), run_id.clone()));
                                 let wait = self.new_wait(&run_id);
-                                self.phase = Phase::Running(ActiveRun {
+                                self.phase = Phase::Running(Box::new(ActiveRun {
                                     started_ms: goat2_engine_api::now_ms(),
                                     persistent: false,
                                     pause_requested: false,
@@ -588,7 +588,7 @@ impl Actor {
                                     retry_recovery: Box::default(),
                                     held_reply: None,
                                     aside_turn,
-                                });
+                                }));
                             } else {
                                 self.host.refuse_start_gate(&self.id, &run_id);
                                 self.phase = Phase::Idle;
