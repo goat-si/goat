@@ -21,10 +21,7 @@ use goat2_host_channels::email_trigger::{
 };
 
 use super::store::QueuedAppEvent;
-use super::{
-    ScheduleError, ScheduledTaskService, StoredSchedule, StoredWebhookFilter,
-    StoredWebhookFilterOp, TaskRecord,
-};
+use super::{ScheduleError, ScheduledTaskService, StoredSchedule, StoredWebhookFilter, TaskRecord};
 
 /// A queued batch closes at this many events.
 pub const MAX_COALESCED_EVENTS: usize = 20;

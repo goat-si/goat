@@ -820,6 +820,7 @@ mod mcp_event_tests {
                 fresh_session: None,
                 gate_script: None,
                 gate_timeout_ms: None,
+                expires_at: None,
             }
         };
         let event = host
