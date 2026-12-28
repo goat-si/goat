@@ -75,7 +75,7 @@ function engine<T>(call: () => T): T {
   try {
     return call();
   } catch (cause) {
-    trapped = cause instanceof WebAssembly.RuntimeError;
+    trapped ||= cause instanceof WebAssembly.RuntimeError;
     throw hangulFailure(cause);
   }
 }
