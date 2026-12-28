@@ -127,6 +127,16 @@ non-item event over 64 KB are refused (`PayloadTooLarge`; the host stores large 
    history (C5-8, up to 256 entries), which only card.json and checkpoints carry. A line larger than
    the 1 MiB page or replay budget is still returned whole: a history page then holds just that line
    (`has_more` set), and a reader whose replay would include it gets a snapshot instead.
+4b. A cancellation that is not written is not forgotten. When a batch that only cancels queued inputs
+   (`input.changed {cancelled: true}`) fails for any reason but its own content, the thread is out of
+   use, for reads too, also after an index or identity error that wrote nothing. The caller gets the
+   original error, and every later error of the thread says that the message may still run.
+   `recover_thread` writes the cancellation before the thread takes anything else and returns it in
+   `settled`. An error on the way keeps the thread out of use. A thread whose tail was not checked yet
+   stays unchecked instead, and its next use writes the cancellation. Two things are not repeated: a
+   Stop (`startsRun: false`), because the settlement withdraws every open start anyway and keeps the
+   message, and cancellations in a batch with another change, because that command failed as a whole.
+   The list is in memory: if the process ends first, a restart goes by what reached the disk.
 5. Create: row {dirty=1, creating=1} (FULL) -> mkdir -> goat.jsonl header + `thread.created` (sync) ->
    directory syncs -> card.json + row (creating cleared); the card is announced, with its cardSeq, only
    after that and with the thread lock held. Delete: row dirty=1 -> rename the folder to
@@ -173,7 +183,10 @@ map is never held while a thread lock is taken.
    removed deletes, corrupt and unsupported threads, per-phase timings.
 
 Every other thread is checked on first touch (append, read, card): tail verified and lines after
-`appliedSeq` folded.
+`appliedSeq` folded. When the start could not settle a thread (its log's identity could not be read),
+that touch settles it first, before it returns or writes anything. If it cannot, it returns the error
+and the next touch tries again, so no reader has a cursor from before the settlement. These lines are not
+in `StartupReport.settled`.
 
 Tail repair touches only a demonstrably incomplete tail: trailing bytes made only of NUL (zero-filled
 growth) and an unterminated last line whose JSON ends early (a torn write). They are copied to

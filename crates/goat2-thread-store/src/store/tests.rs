@@ -408,3 +408,38 @@ fn restore_syncs_log_and_keeps_intent_until_durable_index_commit_succeeds() {
             .is_file()
     );
 }
+
+/// A recovery that fails after it reopened the log keeps the thread out of use while a
+/// cancellation is not written: otherwise the next input would be taken first.
+#[test]
+fn a_recovery_that_fails_late_keeps_the_lock_and_the_cancellation() {
+    use crate::test_common::{input, withdrawn};
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = Store::open(dir.path(), StoreOptions::default()).unwrap();
+    let id = ThreadId::new("t");
+    store
+        .create_thread(Some(id.clone()), test_created("t"))
+        .unwrap();
+    store.append(&id, vec![input("i1", "x")]).unwrap();
+    let LogEvent::InputChanged(mut cancel) = withdrawn("i1") else {
+        unreachable!()
+    };
+    cancel.starts_run = None;
+    cancel.cancelled = Some(true);
+    lock(&store.faults).fail_log_syncs = true;
+    let failed = store.append(&id, vec![LogEvent::InputChanged(cancel)]);
+    assert!(failed.is_err());
+    lock(&store.faults).fail_log_syncs = false;
+
+    // The settlement itself is refused: it would withdraw a start that is not in the queue.
+    let slot = store.slot(&id).unwrap();
+    lock(&slot).fold.starting_input_ids = vec![InputId::new("gone")];
+    let refused = store.recover_thread(&id).unwrap_err();
+    assert!(refused.is_refused_write(), "{refused}");
+    let refused = store.append(&id, vec![input("i2", "y")]).unwrap_err();
+    assert!(refused.to_string().contains("may still run"), "{refused}");
+
+    lock(&slot).fold.starting_input_ids.clear();
+    store.recover_thread(&id).unwrap().settled.unwrap();
+    assert!(store.fold(&id).unwrap().unwrap().queued_inputs.is_empty());
+}
