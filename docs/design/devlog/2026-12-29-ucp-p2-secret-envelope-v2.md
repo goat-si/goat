@@ -34,7 +34,7 @@ This change holds the wire types, the cryptography, the host's intake with its r
 ## Independent review
 The plan had two read-only research lanes and an audit before the build. The audit found one blocker (a version 2 row could block its scope for good), fixed in decision 10.
 
-Both code reviews used Claude Opus 5.6. A Neon review was tried and not possible: the provider refuses requests from subagents.
+Reviews A to C used Claude Opus 5.6. Neon refuses requests from subagents, so the coordinating lane ran that review (D).
 
 **Review A**, round 1 on `739b28e10b`: GO-WITH-FIXES, one blocker. Round 2 on `9a0308e605`: PASS.
 
@@ -56,16 +56,29 @@ Both code reviews used Claude Opus 5.6. A Neon review was tried and not possible
 | P3 an older copy written into the open file is not noticed | Open Gap 9. |
 | P3 a machine is remembered only when a secret is about to be sent | Decision 9 corrected, Open Gap 1. |
 
-The fixes after round 2 were tested, and not reviewed again.
+**Review C**, a fresh Opus 5.6 reviewer, on the small fixes between `9a0308e605` and `9c9ed1cb13`: PASS.
+
+| Finding | Result |
+|---|---|
+| P2 a clock that was set back before a loss can turn a stored answer into `rejected`, and the approval can be offered again | Open, to be fixed with the first sink (Open Gap 8). |
+| P2 no test covers how far back `why_not_open` looks for a loss | Open, same change. |
+| P3 a damaged record without a marker, and a crash before the new one is made | Open, same change. |
+| P3 Open Gap 9 was too broad | Corrected. |
+
+**Review D**, Neon, run by the coordinating lane on `9c9ed1cb13` (reported): one blocker.
+
+| Finding | Result |
+|---|---|
+| P1 a replaced record without any answer kept its id, so a second older copy could pass for the current one and forget a machine with version 2 | Fixed: such a record gets a new id. `a_second_older_copy_is_noticed_after_a_first_one` failed before with `Ok(V1)`. |
 
 ## Verification Proofs
-Observed on Linux, 2026-12-28. The full run was on `dd286652ed`. The last commit changes only type names in two test files and this entry, and the two crates it touches were tested again.
+Observed on Linux, 2026-12-28. The full run was on `dd286652ed`. After that, `goat2-pen-proto` changed one type name in a test, and `goat2-host-mesh` got the fix for the blocker of review D. Both were tested again.
 
 | Command | Result |
 |---|---|
 | `cargo test --locked -p goat2-contracts -p goat2-pen-proto -p goat2-host-mesh -p goat2-host-secrets` | 188 suites, 2130 passed, 0 failed, 1 ignored (an existing test that needs a built `goat2-pen-rust`) |
-| `cargo test --locked -p goat2-host-mesh`, again on the last commit | 510 passed, 0 failed, the same 1 ignored |
-| `cargo test --locked -p goat2-pen-proto`, again on the last commit | 148 passed, 0 failed |
+| `cargo test --locked -p goat2-host-mesh`, again with the fix for review D | 511 passed, 0 failed, the same 1 ignored |
+| `cargo test --locked -p goat2-pen-proto`, again on `9c9ed1cb13` | 148 passed, 0 failed |
 | `cargo test --locked -p goat2-client-ffi secret_seal` (uses the shared sealing code) | 8 passed, 0 failed |
 | `cargo clippy --locked --all-targets` for the four crates with `-D warnings` | clean |
 | `cargo fmt --all -- --check` | clean |
@@ -75,6 +88,7 @@ Observed on Linux, 2026-12-28. The full run was on `dd286652ed`. The last commit
 | `vector_v1.json` after a run that writes the vectors | byte-identical |
 | 19 guards removed one at a time | all noticed by a test. One was not at first (two hosts on one folder), so that test was added. |
 
+- One of four full `goat2-host-mesh` runs failed, on `9c9ed1cb13` while other lanes were building: `three_voter_cluster_enforces_switch_takeover_confirmation_and_step_down` got `not_current_home` where it expects `hub_not_online`. This change does not touch the control plane. The test passed in the other three runs and 10 of 10 times alone, so it looks intermittent. The cause was not looked for.
 - `scripts/disk-preflight.sh`: exit 1. Disk space was fine (148 GB free), but the machine has no kache and no OpenSSL headers. The four crates need neither, so only targeted builds ran.
 - NOT RUN: `pnpm check:ratchets` (Node packages are not installed on this machine), macOS and Windows, `cargo test --workspace`, a packaged app (nothing in it uses this yet).
 
@@ -86,5 +100,5 @@ Observed on Linux, 2026-12-28. The full run was on `dd286652ed`. The last commit
 5. **First contact**: a machine that never advertised version 2 to this host cannot be recognized as downgraded.
 6. **A phone behind another machine** is known only through that machine, which names its key, as in version 1. Pen Lock limits which machines can do that.
 7. **A crash after a removal**: the phone is revoked and `bound_value_removed` runs while the sink is storing, the sink then stores, and the host crashes before the end is recorded. The scope is not blocked. A sink avoids this by not calling `bound_value_removed` while it stores.
-8. **The clock**: approvals and losses are compared by time. A clock that ran ahead during a loss blocks new approvals until that time, and one that was set back can hide a loss.
-9. **Write access to the data folder**: a process that writes an older copy into the open ledger file, or deletes the ledger together with its marker, is not noticed. It still cannot open an envelope, because the keys are only in memory.
+8. **The clock**: approvals and losses are compared by time. A clock that ran ahead during a loss blocks new approvals until that time, and one that was set back can hide a loss. Then a repeat of a stored answer can be called `rejected`, and an approval that was used can be offered again. Decisions 5 and 6 do not hold in that case. The fix is to date a loss no earlier than the last answer in the marker.
+9. **Write access to the data folder**: a process that writes an older copy into the open ledger file is noticed at the next start only when nothing was written after it. One that deletes the ledger together with its marker is not noticed. It still cannot open an envelope, because the keys are only in memory.

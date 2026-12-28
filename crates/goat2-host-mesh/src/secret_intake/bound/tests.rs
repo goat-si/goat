@@ -940,6 +940,56 @@ fn a_record_without_its_marker_is_not_trusted() {
     }
 }
 
+/// Two older copies, put back one after the other. The first one moves the marker, and must not make the second one look
+/// like the record that belongs to it.
+#[test]
+fn a_second_older_copy_is_noticed_after_a_first_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let new = |cap: &str| cap == SECRET_ENVELOPES_V2;
+    let old = |cap: &str| cap == MESH_CAP_UI_SECRET_ENVELOPES;
+    let path = crate::secret_intake::BurnLedger::path(dir.path());
+    let state = |host: &SecretIntake| -> (String, i64) {
+        let burn = host.ledger().unwrap();
+        burn.read(|conn| {
+            conn.query_row("SELECT id, changes FROM ledger", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+        })
+        .unwrap()
+    };
+    let copy = |host: &SecretIntake, name: &str| {
+        let to = dir.path().join(name);
+        let burn = host.ledger().unwrap();
+        burn.lock()
+            .execute("VACUUM INTO ?1", [to.to_str().unwrap()])
+            .unwrap();
+        to
+    };
+    let host = intake(dir.path());
+    let (id, first) = state(&host);
+    let copy_a = copy(&host, "a");
+    for peer in ["one", "two"] {
+        host.choose_envelope_version(peer, new, NOW).unwrap();
+    }
+    let copy_b = copy(&host, "b");
+    host.choose_envelope_version("three", new, NOW).unwrap();
+    assert_eq!(state(&host), (id.clone(), first + 3));
+    drop(host);
+
+    let (mut ids, mut versions) = (vec![id], Vec::new());
+    for older in [copy_a, copy_b] {
+        remove_ledger(dir.path());
+        std::fs::copy(older, &path).unwrap();
+        let host = intake(dir.path());
+        versions.push(host.choose_envelope_version("three", old, NOW));
+        ids.push(state(&host).0);
+    }
+    assert_eq!(versions, [Err(IntakeError::PeerDowngraded); 2]);
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 3, "each has an id of its own");
+}
+
 #[test]
 fn a_new_record_has_lost_nothing() {
     let dir = tempfile::tempdir().unwrap();
