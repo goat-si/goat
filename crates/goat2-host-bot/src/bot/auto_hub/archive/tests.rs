@@ -218,8 +218,25 @@ async fn work_that_never_started_does_not_block_a_move_for_good() {
     work_ledger::admit(&a, request, 100).unwrap();
     assert!(export(&a, &roster()).await.is_err());
     watchdog::tick(&a, 100 + DEFAULT_STALL_MS);
-    export(&a, &roster()).await.unwrap();
+    let bytes = export(&a, &roster()).await.unwrap();
+    // Its undelivered notice moves with the task, and a repeated activation still matches.
+    let (_dst, b) = desk().await;
+    stage(&b, "move", &bytes).await.unwrap();
+    activate(&b, "move").await.unwrap();
+    let receipt = operation_dir(&b, "move", false).unwrap().join("active");
+    std::fs::remove_file(receipt).unwrap();
+    activate(&b, "move").await.unwrap();
+    let told: Vec<_> = work_ledger::with(&b, |l| {
+        (l.outbox.iter())
+            .filter_map(|o| watchdog::bot_text(&o.notice))
+            .collect()
+    });
+    assert!(
+        matches!(&told[..], [t] if t.ends_with("Task: do compare")),
+        "{told:?}"
+    );
     a.shutdown().await;
+    b.shutdown().await;
 }
 
 #[tokio::test]

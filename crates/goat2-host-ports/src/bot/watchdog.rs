@@ -3,13 +3,14 @@
 //! [Outgoing] are the persisted outbox the host delivers; [bot_text] words a notice for the bot.
 //! The supervisor that follows the cards and delivers the outbox is goat2-host-core's
 //! `bot::watchdog`, which re-exports every item here at its old path.
+//! [expire_unstarted] gives up work that never got a worker (NEVER_STARTED).
 
 use std::time::Duration;
 
 use goat2_contracts::{BotId, ThreadId};
 use serde::{Deserialize, Serialize};
 
-use super::work_ledger::{Promotion, WorkLedger, WorkState};
+use super::work_ledger::{Promotion, WorkEntry, WorkLedger, WorkState};
 
 /// The switch: on unless set to "0", "false", "off" or "no" (any case) ([switch_on]).
 pub const SWITCH_ENV: &str = "GOAT2_BOT_WATCHDOG";
@@ -154,27 +155,24 @@ fn unannounced(l: &WorkLedger) -> Vec<u64> {
 
 /// Work on this machine that got no worker within `stall_ms` leaves the ledger, and a notice gives
 /// the bot its task back: released work the bot never started, and a start whose call died before
-/// it made the worker ([WorkLedger::request] presumes it lost from then on too). A start whose call
-/// is still `in_flight` in this process may yet make its worker, and released work the bot was not
-/// told about cannot start: both stay.
+/// it made the worker ([WorkLedger::request] presumes it lost from then on too). Work that
+/// `may_start` yet stays (the host knows which calls still run and what the bot has not read), and
+/// so does released work the bot was not told about.
 pub fn expire_unstarted(
     l: &mut WorkLedger,
     now_ms: i64,
-    in_flight: impl Fn(&str) -> bool,
+    may_start: impl Fn(&WorkEntry) -> bool,
 ) -> Vec<WatchdogAlert> {
     let unannounced = unannounced(l);
     let stall_ms = l.config.stall_ms;
     let mut out = Vec::new();
     l.entries.retain(|e| {
-        let waits = match &e.request_id {
-            Some(id) => in_flight(id),
-            None => unannounced.contains(&e.seq),
-        };
         if e.state != WorkState::Running
             || e.thread_id.is_some()
             || e.remote.is_some()
-            || waits
             || now_ms - e.last_progress_at_ms < stall_ms
+            || (e.request_id.is_none() && unannounced.contains(&e.seq))
+            || may_start(e)
         {
             return true;
         }
@@ -459,6 +457,26 @@ pub fn still_running(l: &WorkLedger, p: &Promotion) -> bool {
     l.entries
         .iter()
         .any(|e| e.seq == p.seq && e.bot_id == p.bot_id && e.state == WorkState::Running)
+}
+
+/// Whether a notice that asks the bot to start work is out of date: the released piece ended, or
+/// the work given up ([expire_unstarted]) was started again.
+pub fn start_is_moot(l: &WorkLedger, notice: &Notice) -> bool {
+    match notice {
+        Notice::Promoted { promotion } => !still_running(l, promotion),
+        Notice::Alert {
+            alert:
+                WatchdogAlert::Stalled {
+                    bot_id,
+                    work_key,
+                    unstarted: Some(_),
+                    ..
+                },
+        } => l.entries.iter().any(|e| {
+            &e.bot_id == bot_id && &e.work_key == work_key && e.state == WorkState::Running
+        }),
+        _ => false,
+    }
 }
 
 pub fn mark_sent(l: &mut WorkLedger, id: String) {

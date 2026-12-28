@@ -2,8 +2,9 @@
 
 use std::sync::Arc;
 
-use goat2_contracts::{BotId, ThreadId};
+use goat2_contracts::{BotId, LogEvent, RunFinished, RunId, RunOutcome, RunStarted, ThreadId};
 
+use crate::bot::HostBots as _;
 use crate::bot::watchdog;
 use crate::bot::work_ledger::{self, Admission, WorkOrigin, WorkRequest, WorkState};
 use crate::core::{Host, HostOptions};
@@ -128,14 +129,91 @@ async fn released_work_waits_for_its_undelivered_notice() {
     close(host, dir.path()).await;
 }
 
-/// A start whose process died before it made a worker. The bot heard "no progress" about it from an
-/// earlier version already: it still gets the task back.
+/// The bot is in a long turn when the notice reaches it. Its work is not given up before the bot
+/// read the notice and ended the run that read it.
+#[tokio::test]
+async fn released_work_waits_for_a_bot_that_has_not_read_its_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, bot, thread) = open_host(dir.path()).await;
+    let now = watchdog::now_ms();
+    let log = |event| host.append(&thread, vec![event]).unwrap();
+    let run = |id: &str, inputs: &[&str]| {
+        LogEvent::RunStarted(RunStarted {
+            run_id: RunId::new(id),
+            input_ids: inputs
+                .iter()
+                .map(|i| goat2_contracts::InputId::new(*i))
+                .collect(),
+            generation: 1,
+            engine_ref: None,
+        })
+    };
+    let end = |id: &str| {
+        LogEvent::RunFinished(RunFinished {
+            run_id: RunId::new(id),
+            outcome: RunOutcome::Completed,
+            stopped_by: None,
+            reason: None,
+            token_usage: None,
+            model_unavailable: None,
+        })
+    };
+    release(&host, &bot, "docs", now);
+    log(run("long", &[]));
+    let notice = serde_json::from_value(serde_json::json!({
+        "inputId": "notice", "from": { "kind": "system" }, "mode": "followup",
+        "text": told(&host)[0], "clientRequestId": "notice",
+    }))
+    .unwrap();
+    log(LogEvent::InputAccepted(notice));
+    deliver_all(&host);
+    watchdog::tick(&host, now + 25 * MIN);
+    assert!(tracked(&host, "docs"), "the bot's run goes on");
+    log(end("long"));
+    watchdog::tick(&host, now + 26 * MIN);
+    assert!(tracked(&host, "docs"), "the notice waits in its queue");
+    log(run("reads", &["notice"]));
+    // The engine took the run: its messages count as read.
+    log(LogEvent::RunAccepted(goat2_contracts::RunAccepted {
+        run_id: RunId::new("reads"),
+        engine_turn_ref: None,
+        actual_execution: None,
+    }));
+    watchdog::tick(&host, now + 27 * MIN);
+    assert!(tracked(&host, "docs"), "the bot may start it in this run");
+    log(end("reads"));
+    watchdog::tick(&host, now + 28 * MIN);
+    assert!(!tracked(&host, "docs"), "it read the notice and went on");
+    close(host, dir.path()).await;
+}
+
+/// The bot started the work again before the notice about it went out: the notice is dropped.
+#[tokio::test]
+async fn a_late_notice_about_work_started_again_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let (host, bot, thread) = open_host(dir.path()).await;
+    let now = watchdog::now_ms();
+    work_ledger::admit(&host, ask(&bot, "build"), now).unwrap();
+    watchdog::tick(&host, now + 20 * MIN);
+    assert_eq!(told(&host).len(), 1);
+    work_ledger::admit(&host, ask(&bot, "build"), now + 21 * MIN).unwrap();
+    watchdog::flush(&host, now + 21 * MIN).await;
+    assert!(told(&host).is_empty(), "handled");
+    let inputs = host.store().fold(&thread).map_or(0, |f| f.counters.inputs);
+    assert_eq!(inputs, 0, "the bot is not asked to start it twice");
+    close(host, dir.path()).await;
+}
+
+/// A start whose process died before it made a worker, read back from disk. The bot heard "no
+/// progress" about it from an earlier version already: it still gets the task back.
 #[tokio::test]
 async fn a_start_that_died_with_its_process_leaves_the_ledger() {
     let dir = tempfile::tempdir().unwrap();
     let (host, bot, _) = open_host(dir.path()).await;
     let now = watchdog::now_ms();
     work_ledger::admit(&host, ask(&bot, "build"), now).unwrap();
+    close(host, dir.path()).await;
+    let (host, _, _) = open_host(dir.path()).await;
     work_ledger::with(&host, |l| {
         l.entries[0].stall_alerted = true;
         let seq = l.entries[0].seq;
@@ -159,8 +237,9 @@ async fn a_start_that_died_with_its_process_leaves_the_ledger() {
     close(host, dir.path()).await;
 }
 
-/// A call still making its worker past the stall window (a slow worktree) keeps its entry, so the
-/// worker is tracked once it exists. Its failure frees the entry at once.
+/// A call still making its worker past the stall window (the machine slept meanwhile) keeps its
+/// entry, so the worker is tracked once it exists. Its failure frees the entry at once, and no
+/// ended call is counted as running.
 #[tokio::test]
 async fn a_slow_start_is_kept_while_its_call_runs() {
     let dir = tempfile::tempdir().unwrap();
@@ -181,6 +260,15 @@ async fn a_slow_start_is_kept_while_its_call_runs() {
     assert!(tracked(&host, "lost"));
     lost.failed();
     assert!(!tracked(&host, "lost"));
-    slow.failed();
+    drop(start("dropped"));
+    slow.started();
+    let counted = host
+        .bot_services()
+        .work
+        .lock()
+        .unwrap()
+        .local_starting
+        .len();
+    assert_eq!(counted, 0);
     close(host, dir.path()).await;
 }

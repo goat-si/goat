@@ -53,7 +53,7 @@ pub struct Book {
     pub starting: BTreeMap<ThreadId, u32>,
     /// Local starts under way in this process, by request ([LaneHold]); not stored. The supervisor
     /// never gives up work whose call may still make its worker ([expire_unstarted]).
-    local_starting: BTreeMap<String, u32>,
+    pub(crate) local_starting: BTreeMap<String, u32>,
     /// Remote starts under way in this process, by request ([RemoteLaneHold]); not stored.
     pub(crate) remote_starting: BTreeMap<String, u32>,
     /// Starts the switch-off safety gate let through, under way in this process ([safety]);
@@ -936,15 +936,38 @@ pub fn admit_replayed_child(
 }
 
 /// Work on this machine that never got a worker leaves the ledger
-/// ([super::watchdog::expire_unstarted]); a start whose call still runs here is kept.
+/// ([super::watchdog::expire_unstarted]). Kept: a start whose call still runs here, and released
+/// work while its bot is in a run or has messages it has not read, which may ask for the start.
 pub(super) fn expire_unstarted(host: &Host, now_ms: i64) -> Vec<super::watchdog::WatchdogAlert> {
+    let unclaimed: std::collections::BTreeSet<BotId> = with(host, |l| {
+        l.entries
+            .iter()
+            .filter(|e| {
+                e.state == WorkState::Running && e.thread_id.is_none() && e.request_id.is_none()
+            })
+            .map(|e| e.bot_id.clone())
+            .collect()
+    });
+    // Read before the ledger's lock: the bots and their threads have locks of their own.
+    let busy: std::collections::BTreeSet<BotId> = unclaimed
+        .into_iter()
+        .filter(|id| {
+            host.bot(id)
+                .filter(|b| b.archived_at.is_none())
+                .and_then(|b| host.store().fold(&b.session_thread_id))
+                .is_some_and(|f| f.active_run_id.is_some() || !f.queued_inputs.is_empty())
+        })
+        .collect();
     let mut book = book(host);
     let Book {
         ledger,
         local_starting,
         ..
     } = &mut *book;
-    super::watchdog::expire_unstarted(ledger, now_ms, |id| local_starting.contains_key(id))
+    super::watchdog::expire_unstarted(ledger, now_ms, |e| match &e.request_id {
+        Some(id) => local_starting.contains_key(id),
+        None => busy.contains(&e.bot_id),
+    })
 }
 
 /// The supervisor's release of an admitted worker that never got its task: under one lock, the
