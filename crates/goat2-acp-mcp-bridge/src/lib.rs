@@ -278,6 +278,20 @@ fn error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
+/// The answer to a request that failed with e.
+fn failed_answer(id: Value, e: &BridgeError) -> Value {
+    let message = if e.kind == ErrorKind::Http {
+        e.message.clone()
+    } else {
+        format!("GOAT MCP bridge request failed: {e}")
+    };
+    let mut answer = error(id, -32603, &message);
+    if e.kind == ErrorKind::UnknownOutcome {
+        answer["error"]["data"] = json!({"reason": "unknown_outcome", "mayHaveStarted": true});
+    }
+    answer
+}
+
 /// The bridge's work in flight: forwarded requests and notifications, and forwarded replies.
 #[derive(Default)]
 struct InFlight {
@@ -526,17 +540,7 @@ async fn dispatch(
             })
             .await;
         if let (Err(e), Some(id)) = (result, id) {
-            let message = if e.kind == ErrorKind::Http {
-                e.message
-            } else {
-                format!("GOAT MCP bridge request failed: {e}")
-            };
-            let mut answer = error(id, -32603, &message);
-            if e.kind == ErrorKind::UnknownOutcome {
-                answer["error"]["data"] =
-                    json!({"reason": "unknown_outcome", "mayHaveStarted": true});
-            }
-            let _ = output.send(answer).await;
+            let _ = output.send(failed_answer(id, &e)).await;
         }
         if let Some(tx) = finish {
             let _ = tx.send(true);

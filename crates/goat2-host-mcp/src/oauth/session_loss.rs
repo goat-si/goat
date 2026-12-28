@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use axum::http::{HeaderMap, HeaderValue};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use goat2_acp_mcp_bridge::session_recovery::{
     HANDSHAKE_TIMEOUT, RECOVERY_ID, RecoveryBreaker, initialize_again, initialized, same_version,
@@ -14,7 +14,7 @@ use goat2_acp_mcp_bridge::session_recovery::{
 use serde_json::{Value, json};
 
 use super::McpOAuthBroker;
-use super::gateway::{Upstream, read_answer};
+use super::gateway::{Upstream, read_answer, refusal};
 use super::host_call::HostCall;
 use super::refusal_text::server_label;
 use super::replay_gate::ReplayGate;
@@ -183,16 +183,25 @@ impl SecondChance<'_> {
         if !reopen(call, &engine, since).await {
             return Ok(resp);
         }
-        self.gate.check()?;
-        // The token, the address or the registration of the server changed.
-        if !call.still_allowed() {
-            return Ok(resp);
-        }
         let mut headers = self.headers.clone();
         headers.insert(SESSION_ID, engine);
         call.session().upstream.route(&mut headers);
         call.headers = HostCall::session_headers(&headers);
-        let resp = up.with_headers(&headers).send(authorization).await?;
+        // discipline-allow: suppression-reason the error is the HTTP answer, as elsewhere in the gateway
+        #[allow(clippy::result_large_err)]
+        let allowed = || {
+            self.gate.check()?;
+            if call.still_allowed() {
+                return Ok(());
+            }
+            // The sign-in, the address or the registration of the server changed.
+            let shown = server_label(&server);
+            let message = format!("This thread may not use the MCP server '{shown}' any more.");
+            let code = "mcp_oauth_scope_denied";
+            Err(refusal(StatusCode::FORBIDDEN, code, message))
+        };
+        let up = up.with_headers(&headers);
+        let resp = up.send_again(authorization, allowed).await?;
         let lost = resp.status() == reqwest::StatusCode::NOT_FOUND;
         let state = broker.breaker(&server, |breaker| {
             if lost {

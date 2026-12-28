@@ -225,6 +225,7 @@ impl MessageFilter {
         } else {
             self.event(rest)
         };
+        out.push_str(&self.unanswered());
         if self.lost {
             // Without an answer the engine would wait until its own time is up.
             for id in std::mem::take(&mut self.asked) {
@@ -235,14 +236,18 @@ impl MessageFilter {
                 out.push_str(&format!("\n\ndata: {error}\n\n"));
             }
         }
-        out.push_str(&self.unanswered());
         self.answers.clear();
         out
     }
 
-    /// Tells the engine that calls without an answer may have run. Empty when it can still fetch the answers.
+    /// Tells the engine that calls without an answer may have run. Empty when it can still fetch the answers: not after
+    /// an unreadable message, which may have been one of them.
     fn unanswered(&mut self) -> String {
-        let Some(lost) = self.lost_call.take().filter(|_| !self.resumable) else {
+        let Some(lost) = self
+            .lost_call
+            .take()
+            .filter(|_| self.lost || !self.resumable)
+        else {
             return String::new();
         };
         let mut out = String::new();
@@ -404,6 +409,10 @@ impl MessageFilter {
                     self.asked.retain(|asked| asked != id);
                 }
                 if let Some(error) = fields.get("error") {
+                    if id.is_none() {
+                        // The server refused the request as a whole and says so itself.
+                        self.lost_call = None;
+                    }
                     self.note_sign_in(error);
                 }
                 if let Some(first_page) = self.lists_tools

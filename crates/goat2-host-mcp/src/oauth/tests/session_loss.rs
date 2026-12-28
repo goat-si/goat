@@ -136,6 +136,7 @@ async fn talk_and_change(
     let change = async {
         let waiting = async {
             while sessions(e, |s| s.opened) < 2 {
+                // discipline-allow: test-fixed-sleep polls for the new session, at most 10 s
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
         };
@@ -505,19 +506,24 @@ async fn a_stream_that_ends_before_the_result_of_a_call_has_an_unknown_outcome()
 
     // Another machine's call reads the stream whole.
     let url = format!("{}/mcp", base(&e.fake));
-    for (text, unknown) in [(progress, true), (done, false)] {
+    let one = || tool_call(1, "pay", json!({}));
+    for (text, call, unknown) in [
+        (progress, one(), 1),
+        (done, one(), 0),
+        (done, two(), 1),
+        ("data: no JSON", two(), 2),
+    ] {
         *e.fake.mcp_events.lock().unwrap() = Some((format!("{text}\n\n"), false));
-        let call = tool_call(1, "pay", json!({}));
+        let paid = text == done;
         let sent = e
             .broker
             .forward_peer_mcp_call("fake", None, true, true, &url, &call);
         let (status, body) = sent.await.unwrap();
-        let body = String::from_utf8(body).unwrap();
-        assert_eq!(
-            (status, body.contains("unknown_outcome")),
-            (200, unknown),
-            "{body}"
-        );
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(status, 200, "{body}");
+        let text = body.to_string();
+        assert_eq!(text.matches("unknown_outcome").count(), unknown, "{body}");
+        assert_eq!(text.contains(r#""paid":1"#), paid, "{body}");
     }
 }
 
@@ -531,4 +537,78 @@ async fn a_broken_stream_the_engine_can_take_up_again_is_left_to_it() {
     *e.fake.mcp_events.lock().unwrap() = Some((events, false));
     let (_, _, body) = talk(&g, None, tool_call(1, "pay", json!({}))).await;
     assert!(!body.to_string().contains("unknown_outcome"), "{body}");
+}
+
+#[tokio::test]
+async fn a_whole_body_that_answers_no_or_another_request_has_an_unknown_outcome() {
+    let e = env().await;
+    signed_in(&e).await;
+    let g = session(&e, "codex", "thr-1").await.unwrap();
+    let says = |text: &str| {
+        *e.fake.mcp_body_override.lock().unwrap() = Some((StatusCode::OK, text.to_owned()));
+    };
+    let one = || tool_call(1, "pay", json!({}));
+    let done = r#"{"jsonrpc":"2.0","id":1,"result":{"paid":1}}"#;
+    for text in ["", "{}", "OK", &done.replace("1,", "7,")] {
+        says(text);
+        let (status, _, body) = talk(&g, None, one()).await;
+        assert_eq!((status, &body["id"]), (200, &json!(1)), "{text}: {body}");
+        assert_eq!(body["error"]["data"]["reason"], "unknown_outcome", "{text}");
+    }
+    says(&format!("[{done}]"));
+    let (_, _, body) = talk(&g, None, json!([one(), tool_call(2, "pay", json!({}))])).await;
+    assert_eq!(body[0]["result"]["paid"], 1, "{body}");
+    assert_eq!(
+        (&body[1]["id"], &body[1]["error"]["data"]["reason"]),
+        (&json!(2), &json!("unknown_outcome"))
+    );
+    // A server that refuses the whole request without its id did not run it.
+    let refused = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"no"}}"#;
+    says(refused);
+    let (_, _, body) = talk(&g, None, one()).await;
+    assert_eq!(
+        (&body["id"], &body["error"]["code"]),
+        (&json!(1), &json!(-32600)),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn a_tool_taken_away_during_the_last_name_lookup_is_not_called_again() {
+    use goat2_contracts::ConnectorAccessLevel::ReadWrite;
+    let limits = |tools: &[&str]| {
+        Some(hardening::bindings(
+            ReadWrite,
+            "fake",
+            ReadWrite,
+            Some(tools),
+        ))
+    };
+    let (e, resolver) = named_env().await;
+    let g = session(&e, "codex", "thr-1").await.unwrap();
+    open(&e, &g).await;
+    let scope = Arc::new(hardening::Bound(Mutex::new(limits(&["add"]))));
+    e.broker.set_scope(scope.clone());
+    sessions(&e, |s| s.live = None);
+    let (fake, none) = (e.fake.clone(), limits(&["other"]));
+    *resolver.1.lock().unwrap() = Some(Box::new(move || {
+        let sessions = fake.mcp_sessions.lock().unwrap();
+        let of = |s: &(String, Option<String>, Value)| s.0 == "notifications/initialized";
+        // The new session is open: what follows is the lookup for the call itself.
+        if sessions
+            .as_ref()
+            .unwrap()
+            .seen
+            .iter()
+            .filter(|s| of(s))
+            .count()
+            == 2
+        {
+            *scope.0.lock().unwrap() = none.clone();
+        }
+    }));
+    let (status, _, body) = talk(&g, Some("up-1"), tool_call(1, "add", json!({}))).await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(seen(&e, "initialize").len(), 2);
+    assert_eq!(seen(&e, "tools/call").len(), 1);
 }

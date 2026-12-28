@@ -199,29 +199,62 @@ impl LostCall {
             "data": {"reason": "unknown_outcome", "server": self.server, "mayHaveStarted": true}}})
     }
 
-    /// Whether text, JSON or an event stream, answers any request of the call.
-    pub(super) fn is_answered_in(&self, text: &str) -> bool {
-        let answers = |message: &Value| {
-            let items = match message {
-                Value::Array(items) => items.as_slice(),
-                item => std::slice::from_ref(item),
-            };
-            items.iter().any(|item| {
-                item.get("method").is_none()
-                    && item.get("id").is_some_and(|id| self.ids.contains(id))
-            })
-        };
-        if let Ok(message) = serde_json::from_str::<Value>(text) {
-            return answers(&message);
+    /// The body of an answer, JSON or an event stream, with an answer to every request of the call: those in text, and
+    /// the unknown outcome for the others. None when text has them all as JSON already.
+    pub(super) fn complete(&self, text: &str) -> Result<Option<Value>, String> {
+        if self.ids.is_empty() {
+            return Ok(None);
         }
-        let mut events = EventReader::default();
-        events.push(text);
-        let whole = std::iter::from_fn(|| events.next_event()).collect::<Vec<_>>();
-        whole
+        let json = serde_json::from_str::<Value>(text).ok();
+        let whole = json.is_some();
+        let messages = match json {
+            Some(message) => vec![message],
+            None => {
+                let mut events = EventReader::default();
+                events.push(text);
+                let mut found: Vec<String> = std::iter::from_fn(|| events.next_event()).collect();
+                found.push(events.rest());
+                let read = |event: &String| serde_json::from_str(&event_data(event)?).ok();
+                found.iter().filter_map(read).collect()
+            }
+        };
+        let items: Vec<Value> = messages
             .into_iter()
-            .chain([events.rest()])
-            .filter_map(|event| serde_json::from_str(&event_data(&event)?).ok())
-            .any(|message| answers(&message))
+            .flat_map(|message| match message {
+                Value::Array(items) => items,
+                item => vec![item],
+            })
+            .collect();
+        // The server refused the request as a whole and could not name it.
+        let refused = items.iter().find_map(|item| {
+            let unnamed = item.get("id").is_none_or(Value::is_null) && item.get("method").is_none();
+            item.get("error").filter(|_| unnamed).cloned()
+        });
+        let answers =
+            |item: &Value, id: &Value| item.get("method").is_none() && item.get("id") == Some(id);
+        let missing: Vec<Value> = self
+            .ids
+            .iter()
+            .filter(|id| !items.iter().any(|item| answers(item, id)))
+            .map(|id| match &refused {
+                Some(error) => json!({"jsonrpc": "2.0", "id": id, "error": error}),
+                None => self.answer(id),
+            })
+            .collect();
+        if whole && missing.is_empty() {
+            return Ok(None);
+        }
+        let mut out: Vec<Value> = items
+            .into_iter()
+            .filter(|item| {
+                // Of a stream only the answers are left, since nobody can answer its requests any more.
+                let asks = whole && item.get("method").is_some();
+                asks || self.ids.iter().any(|id| answers(item, id))
+            })
+            .collect();
+        out.extend(missing);
+        let batch = self.batch || out.len() > 1;
+        as_body(out, batch).map(Some).ok_or_else(|| self.message())
     }
 
     pub(super) fn response(&self) -> Response {

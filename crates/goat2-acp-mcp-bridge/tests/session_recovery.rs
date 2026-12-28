@@ -29,6 +29,8 @@ impl Seen {
 enum Answer {
     /// Status line, extra headers, body.
     Reply(&'static str, String, String),
+    /// Headers and body as they are, then the connection closes.
+    Broken(String, String),
     /// Closes the connection without a word, after the whole request arrived.
     HangUp,
     /// Keeps the connection open and says nothing.
@@ -97,6 +99,12 @@ fn serve(mut stream: TcpStream, log: &Mutex<Vec<Seen>>, answer: &dyn Fn(&Seen) -
                 stream,
                 "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
                 body.len()
+            );
+        }
+        Answer::Broken(headers, body) => {
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\n{headers}\r\n{body}"
             );
         }
         Answer::HangUp => {}
@@ -320,6 +328,7 @@ fn an_answer_that_ends_before_the_result_of_a_call_has_an_unknown_outcome() {
         match seen.body["params"]["name"].as_str() {
             Some("half") => Answer::Reply("200 OK", sse, format!("data: {progress}\n\n")),
             Some("nothing") => Answer::Reply("200 OK", JSON.into(), String::new()),
+            Some("words") => Answer::Reply("200 OK", JSON.into(), "done".into()),
             _ => {
                 let done = json!({"jsonrpc": "2.0", "id": seen.body["id"], "result": {}});
                 let events = format!("data: {progress}\n\ndata: {done}\n\n");
@@ -328,7 +337,7 @@ fn an_answer_that_ends_before_the_result_of_a_call_has_an_unknown_outcome() {
         }
     });
     let mut bridge = Bridge::start(&server.url, &[]);
-    for (id, name) in [(2, "half"), (3, "nothing"), (4, "whole")] {
+    for (id, name) in [(2, "half"), (3, "nothing"), (4, "words"), (5, "whole")] {
         bridge.send(
             json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name}}),
         );
@@ -347,7 +356,120 @@ fn an_answer_that_ends_before_the_result_of_a_call_has_an_unknown_outcome() {
             );
         }
     }
-    assert_eq!(server.count("tools/call"), 3);
+    assert_eq!(server.count("tools/call"), 4);
+}
+
+#[test]
+fn every_request_gets_exactly_one_answer_when_a_stream_breaks() {
+    let server = Server::start(|seen| {
+        let first = seen.body.get(0).unwrap_or(&seen.body);
+        let done = json!({"jsonrpc": "2.0", "id": first["id"], "result": {}});
+        // Shorter than announced: the connection breaks after the event.
+        let head = "Content-Type: text/event-stream\r\nContent-Length: 9999\r\n".to_owned();
+        Answer::Broken(head, format!("data: {done}\n\n"))
+    });
+    let mut bridge = Bridge::start(&server.url, &[]);
+    let call = |id: i64| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "pay"}});
+    bridge.send(call(1));
+    assert_eq!(bridge.next()["result"], json!({}));
+    bridge.send(json!([call(2), call(3)]));
+    let (answered, open) = (bridge.next(), bridge.next());
+    assert_eq!(
+        (&answered["id"], &answered["result"]),
+        (&json!(2), &json!({}))
+    );
+    assert_eq!(open["id"], 3, "{open}");
+    assert_eq!(open["error"]["data"]["reason"], "unknown_outcome");
+    // No second answer to 1 or 2 came in between.
+    bridge.send(call(4));
+    assert_eq!(bridge.next()["id"], 4);
+}
+
+#[test]
+fn only_the_endpoint_of_goat_checks_arguments_itself() {
+    let server = Server::start(|seen| {
+        let schema = json!({"type": "object", "properties": {"path": {}}, "required": ["path"], "additionalProperties": false});
+        match seen.method() {
+            "tools/list" => result(
+                seen,
+                json!({"tools": [{"name": "open", "inputSchema": schema}]}),
+            ),
+            _ => result(seen, json!({})),
+        }
+    });
+    let other = server.url.replace("/mcp", "/tools");
+    for (url, refused) in [(&server.url, false), (&other, true)] {
+        let mut bridge = Bridge::start(url, &[]);
+        bridge.request(1, "tools/list", json!({}));
+        let call = json!({"name": "open", "arguments": {"Path_": 1}});
+        let answer = bridge.request(2, "tools/call", call);
+        assert_eq!(answer["error"]["code"] == -32602, refused, "{answer}");
+        if refused {
+            let message = answer["error"]["message"].as_str().unwrap();
+            assert!(
+                message.contains("Missing: 'path'") && message.contains("did you mean 'path'"),
+                "{message}"
+            );
+        }
+    }
+    assert_eq!(server.count("tools/call"), 1);
+}
+
+#[tokio::test]
+async fn a_client_that_ends_its_session_during_a_recovery_leaves_none_behind() {
+    use goat2_acp_mcp_bridge::HttpRelay;
+    let gate = Arc::new(std::sync::Barrier::new(2));
+    let (arrived, mut arrival) = tokio::sync::mpsc::unbounded_channel();
+    let (held, opened_before) = (gate.clone(), Mutex::new(0));
+    let server = Server::start(move |seen| {
+        if seen.http == "DELETE" {
+            return status("204 No Content");
+        }
+        match seen.method() {
+            "initialize" => {
+                let count = {
+                    let mut count = opened_before.lock().unwrap();
+                    *count += 1;
+                    *count
+                };
+                if count == 1 {
+                    return opened(seen, "s-1", "2025-06-18");
+                }
+                arrived.send(()).unwrap();
+                held.wait();
+                opened(seen, "s-2", "2025-06-18")
+            }
+            "notifications/initialized" => status("202 Accepted"),
+            _ => status("404 Not Found"),
+        }
+    });
+    let relay = HttpRelay::new(server.url.clone(), "Bearer x");
+    let line = |id: i64, method: &str| {
+        json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {}}).to_string()
+    };
+    relay
+        .send_raw(&line(1, "initialize"), |_| {})
+        .await
+        .unwrap();
+    let list = line(2, "tools/list");
+    let call = relay.send_raw(&list, |_| {});
+    let end = async {
+        arrival.recv().await.unwrap();
+        relay.terminate_checked().await.unwrap();
+        tokio::task::spawn_blocking(move || gate.wait())
+            .await
+            .unwrap();
+    };
+    let (called, ()) = tokio::join!(call, end);
+    assert_eq!(called.unwrap_err().status, Some(404));
+    assert_eq!(server.count("tools/list"), 1);
+    let seen = server.seen.lock().unwrap();
+    let ended: Vec<_> = seen
+        .iter()
+        .filter(|s| s.http == "DELETE")
+        .map(|s| s.session.as_deref().unwrap())
+        .collect();
+    assert_eq!(ended, ["s-1", "s-2"]);
 }
 
 #[test]
@@ -366,6 +488,14 @@ fn a_tool_with_an_impossible_schema_is_left_out_of_a_direct_list() {
         .map(|t| &t["name"])
         .collect();
     assert_eq!(names, ["good"]);
+    // Nor does a call by its name leave.
+    let answer = bridge.request(
+        2,
+        "tools/call",
+        json!({"name": "broken", "arguments": {"b": 1}}),
+    );
+    assert_eq!(answer["error"]["code"], -32602, "{answer}");
+    assert_eq!(server.count("tools/call"), 0);
 }
 
 #[test]

@@ -3,10 +3,10 @@
 
 use super::{
     BridgeError, ErrorKind, HttpTimeouts, LISTEN_REQUEST_TIMEOUT, MAX_RESPONSE_BYTES,
-    MAX_SSE_EVENT_SIZE, REQUEST_TIMEOUT_ENV, handoff_wait_timeout, is_subscriptions_listen,
-    parse_env_ms,
+    MAX_SSE_EVENT_SIZE, REQUEST_TIMEOUT_ENV, failed_answer, handoff_wait_timeout,
+    is_subscriptions_listen, parse_env_ms,
     session_recovery::{self, RecoveryBreaker},
-    tool_preflight::{self, ToolIndex},
+    tool_preflight::{self, Refusal, ToolIndex},
     transport_error, unknown_outcome,
 };
 use serde_json::{Value, json};
@@ -23,6 +23,8 @@ struct State {
     version: Option<String>,
     /// What the client sent in its `initialize`, for a session the server ended.
     init: Option<Value>,
+    /// The client ends the session, so none is opened in its place.
+    closed: bool,
 }
 /// Authenticated session relay. v1 AcpMcpStdioBridge.ts:126-207.
 #[derive(Clone)]
@@ -35,9 +37,9 @@ pub struct HttpRelay {
     state: Arc<Mutex<State>>,
     /// Held while a new session is opened, so calls that lost the same one wait for it.
     recovery: Arc<tokio::sync::Mutex<RecoveryBreaker>>,
-    /// The tools the endpoint listed. GOAT's own endpoint checks their arguments itself: it also takes older names that
-    /// its schemas do not list, which a check here would refuse.
+    /// The tools the endpoint listed.
     tools: Arc<Mutex<ToolIndex>>,
+    checks: Checks,
 }
 impl HttpRelay {
     fn state(&self) -> MutexGuard<'_, State> {
@@ -70,9 +72,11 @@ impl HttpRelay {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("build reqwest client");
+        let endpoint = endpoint.into();
         Self {
             client,
-            endpoint: endpoint.into(),
+            checks: Checks::of(&endpoint),
+            endpoint,
             authorization: authorization.into(),
             request_timeout: timeouts.request,
             explicit_request_timeout,
@@ -159,6 +163,9 @@ impl HttpRelay {
                 }
             }
         }
+        if self.state().closed {
+            return None;
+        }
         let again = self.post(line).await;
         if let Ok((response, _)) = &again {
             let mut breaker = self.recovery.lock().await;
@@ -209,10 +216,21 @@ impl HttpRelay {
         .await
         .ok()
         .filter(|response| response.status().is_success())?;
-        let mut state = self.state();
-        state.session = session;
-        state.version = Some(version);
-        Some(())
+        {
+            let mut state = self.state();
+            if !state.closed {
+                state.session = session;
+                state.version = Some(version);
+                return Some(());
+            }
+        }
+        // The client ended its session meanwhile, so nobody would end this one.
+        if session.is_some() {
+            let request = self.client.delete(&self.endpoint);
+            let request = self.headers_of(request, session.as_deref(), Some(&version));
+            let _ = request.send().await;
+        }
+        None
     }
     /// Send a raw JSON line, delivering SSE events as they arrive.
     pub async fn send_raw<F: FnMut(Value)>(
@@ -259,18 +277,27 @@ impl HttpRelay {
         .await?;
         Ok(payloads)
     }
-    /// [Self::send_raw] waiting on `emit` for each payload, so a slow consumer slows the read.
-    pub async fn send_raw_with<F, Fut>(&self, line: &str, emit: F) -> Result<(), BridgeError>
+    /// [Self::send_raw] waiting on emit for each payload, so a slow consumer slows the read. A request gets one answer:
+    /// the server's, or the error returned here. In a batch the requests without an answer get theirs through emit.
+    pub async fn send_raw_with<F, Fut>(&self, line: &str, mut emit: F) -> Result<(), BridgeError>
     where
         F: FnMut(Value) -> Fut,
         Fut: Future<Output = Result<(), BridgeError>>,
     {
         let mut message: Value = serde_json::from_str(line).unwrap_or(Value::Null);
-        // The gateway checks calls and lists itself: it knows the schemas whole, and this bridge the short ones.
-        let by_gateway = self.endpoint.contains(GATEWAY_PATH);
+        let mut open = requests_in(&message);
+        if let Some(refusal) = self.refusal(&message) {
+            if open.is_empty() {
+                return Err(BridgeError::new(ErrorKind::Protocol, refusal.message()));
+            }
+            for id in open {
+                emit(refusal.answer(id)).await?;
+            }
+            return Ok(());
+        }
         let (stripped, changes) = {
             let tools = self.tools();
-            let stripped = !by_gateway && tools.strip_internal(&mut message);
+            let stripped = self.checks != Checks::Gateway && tools.strip_internal(&mut message);
             (stripped, tools.changes_something(&message))
         };
         let line = if stripped {
@@ -278,12 +305,61 @@ impl HttpRelay {
         } else {
             Cow::Borrowed(line)
         };
-        let failed = |e| transport_error(e, changes);
-        let (mut response, mut session) = self.post(&line).await.map_err(failed)?;
+        let expects_answers = !open.is_empty();
+        let end = self
+            .exchange(&message, &line, changes, &mut open, &mut emit)
+            .await;
+        let failure = match end {
+            Err(End::Consumer(e)) => return Err(e),
+            // Everything was answered before the stream broke.
+            Err(End::Source(_)) if expects_answers && open.is_empty() => return Ok(()),
+            Err(End::Source(e)) => e,
+            // The bridge does not take up an ended stream, so a call it leaves open stays without an answer.
+            Ok(()) if changes && !open.is_empty() => {
+                unknown_outcome("The answer ended before the result")
+            }
+            Ok(()) => return Ok(()),
+        };
+        if !message.is_array() {
+            return Err(failure);
+        }
+        for id in open {
+            emit(failed_answer(id, &failure)).await?;
+        }
+        Ok(())
+    }
+    /// Why message does not leave.
+    fn refusal(&self, message: &Value) -> Option<Refusal> {
+        if self.checks == Checks::Gateway {
+            return None;
+        }
+        let tools = self.tools();
+        items(message)
+            .iter()
+            .filter_map(|item| tools.check(item).err())
+            .find(|refusal| {
+                self.checks == Checks::Bridge || matches!(refusal, Refusal::Quarantined { .. })
+            })
+    }
+    /// Sends message and hands its answers to emit. What is left in open got none.
+    async fn exchange<F, Fut>(
+        &self,
+        message: &Value,
+        line: &str,
+        changes: bool,
+        open: &mut Vec<Value>,
+        emit: &mut F,
+    ) -> Result<(), End>
+    where
+        F: FnMut(Value) -> Fut,
+        Fut: Future<Output = Result<(), BridgeError>>,
+    {
+        let failed = |e| End::Source(transport_error(e, changes));
+        let (mut response, mut session) = self.post(line).await.map_err(failed)?;
         if response.status().as_u16() == 404
             && let Some(ended) = &session
-            && session_recovery::may_repeat(&message)
-            && let Some(again) = self.repeat_in_new_session(&line, ended).await
+            && session_recovery::may_repeat(message)
+            && let Some(again) = self.repeat_in_new_session(line, ended).await
         {
             (response, session) = again.map_err(failed)?;
         }
@@ -298,6 +374,7 @@ impl HttpRelay {
             }
             if method == Some("initialize") && response.status().is_success() {
                 state.init = message.get("params").cloned();
+                state.closed = false;
             }
         }
         let status = response.status();
@@ -307,21 +384,22 @@ impl HttpRelay {
                 format!("GOAT MCP endpoint responded with HTTP {}.", status.as_u16()),
             );
             e.status = Some(status.as_u16());
-            return Err(e);
+            return Err(End::Source(e));
         }
         if status.as_u16() == 202 || status.as_u16() == 204 {
             return Ok(());
         }
-        let mut emit = emit;
         let first_page = message.pointer("/params/cursor").is_none_or(Value::is_null);
         let lists_tools = method == Some("tools/list");
-        // The bridge does not take up an ended stream, so a call it leaves open stays without an answer.
-        let mut unanswered = changes;
-        self.read(response, changes, |mut payload| {
+        let read = self.read(response, changes, |mut payload| {
             self.observe(&payload);
-            unanswered = unanswered && !answers(&payload, &message);
+            for item in items(&payload) {
+                if item.get("method").is_none() {
+                    open.retain(|id| item.get("id") != Some(id));
+                }
+            }
             if lists_tools && let Some(result) = payload.get_mut("result") {
-                if by_gateway {
+                if self.checks == Checks::Gateway {
                     self.tools().note_page(result, first_page);
                 } else {
                     for tool in tool_preflight::ingest_page(&mut self.tools(), result, first_page) {
@@ -330,12 +408,14 @@ impl HttpRelay {
                 }
             }
             emit(payload)
+        });
+        read.await.map_err(|end| match end {
+            // The server took the call: whatever is wrong with its answer, the call may have run.
+            End::Source(e) if changes && e.kind != ErrorKind::UnknownOutcome => {
+                End::Source(unknown_outcome(&e.message))
+            }
+            end => end,
         })
-        .await?;
-        if unanswered {
-            return Err(unknown_outcome("The answer ended before the result"));
-        }
-        Ok(())
     }
     /// Hands each payload of an answer to `emit` as it arrives.
     async fn read<F, Fut>(
@@ -343,7 +423,7 @@ impl HttpRelay {
         mut response: reqwest::Response,
         changes: bool,
         mut emit: F,
-    ) -> Result<(), BridgeError>
+    ) -> Result<(), End>
     where
         F: FnMut(Value) -> Fut,
         Fut: Future<Output = Result<(), BridgeError>>,
@@ -365,14 +445,14 @@ impl HttpRelay {
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|e| transport_error(e, changes))?
+            .map_err(|e| End::Source(transport_error(e, changes)))?
         {
             if !sse {
                 if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
-                    return Err(BridgeError::new(
+                    return Err(End::Source(BridgeError::new(
                         ErrorKind::Transport,
                         "GOAT MCP endpoint response exceeds the maximum size",
-                    ));
+                    )));
                 }
                 bytes.extend_from_slice(&chunk);
                 continue;
@@ -396,9 +476,9 @@ impl HttpRelay {
                         event_size = 0;
                         if !joined.is_empty() {
                             let value = serde_json::from_str(&joined).map_err(|e| {
-                                BridgeError::new(ErrorKind::Transport, e.to_string())
+                                End::Source(BridgeError::new(ErrorKind::Transport, e.to_string()))
                             })?;
-                            emit(value).await?;
+                            emit(value).await.map_err(End::Consumer)?;
                         }
                     } else if let Some(value) = line.strip_prefix("data:") {
                         data.push(value.trim_start().to_owned());
@@ -407,18 +487,18 @@ impl HttpRelay {
                     bytes.push(byte);
                     event_size += 1;
                     if event_size > MAX_SSE_EVENT_SIZE {
-                        return Err(BridgeError::new(
+                        return Err(End::Source(BridgeError::new(
                             ErrorKind::Transport,
                             "SSE event exceeds the maximum size",
-                        ));
+                        )));
                     }
                 }
             }
         }
         if !sse && !String::from_utf8_lossy(&bytes).trim().is_empty() {
             let value = serde_json::from_slice(&bytes)
-                .map_err(|e| BridgeError::new(ErrorKind::Transport, e.to_string()))?;
-            emit(value).await?;
+                .map_err(|e| End::Source(BridgeError::new(ErrorKind::Transport, e.to_string())))?;
+            emit(value).await.map_err(End::Consumer)?;
         }
         Ok(())
     }
@@ -439,6 +519,7 @@ impl HttpRelay {
     }
     /// Best-effort DELETE of the session. v1 AcpMcpStdioBridge.ts:195-205.
     pub async fn terminate(&self) {
+        self.state().closed = true;
         if self.state().session.is_none() {
             return;
         }
@@ -452,7 +533,9 @@ impl HttpRelay {
     /// failure or a status other than 2xx/404 is an error, so the caller can keep the session and
     /// retry. Without a session there is nothing to end.
     pub async fn terminate_checked(&self) -> Result<(), BridgeError> {
+        let mut closing = Closing::start(self);
         if self.state().session.is_none() {
+            closing.ended = true;
             return Ok(());
         }
         let response = self
@@ -463,6 +546,7 @@ impl HttpRelay {
             .map_err(|e| transport_error(e, false))?;
         let status = response.status();
         if status.is_success() || status.as_u16() == 404 {
+            closing.ended = true;
             return Ok(());
         }
         let mut error = BridgeError::new(
@@ -484,19 +568,83 @@ fn session_header(response: &reqwest::Response) -> Option<String> {
     id.to_str().ok().map(str::to_owned)
 }
 
-/// Whether payload answers a request in message.
-fn answers(payload: &Value, message: &Value) -> bool {
-    let items = |value: &Value| match value {
-        Value::Array(items) => items.clone(),
-        item => vec![item.clone()],
-    };
-    let asked = items(message);
-    items(payload).iter().any(|answer| {
-        answer.get("method").is_none()
-            && answer
-                .get("id")
-                .is_some_and(|id| asked.iter().any(|m| m.get("id") == Some(id)))
-    })
+/// Why an exchange ended early.
+enum End {
+    /// The endpoint, or the way to it.
+    Source(BridgeError),
+    /// Whoever takes the answers.
+    Consumer(BridgeError),
+}
+
+/// Who holds a call against the schema of its tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Checks {
+    /// The host's gateway, for every rule: it knows the schemas whole, and this bridge the short ones.
+    Gateway,
+    /// GOAT's own endpoint. It also takes older names that its schemas do not list, which a check here would refuse.
+    Goat,
+    /// This bridge, for any other server.
+    Bridge,
+}
+
+impl Checks {
+    fn of(endpoint: &str) -> Self {
+        let Ok(url) = reqwest::Url::parse(endpoint) else {
+            return Self::Bridge;
+        };
+        let host = url.host_str().unwrap_or("");
+        let address = host.trim_start_matches('[').trim_end_matches(']');
+        let local = host == "localhost"
+            || address
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        match url.path() {
+            path if local && path.starts_with(GATEWAY_PATH) => Self::Gateway,
+            "/mcp" if local => Self::Goat,
+            _ => Self::Bridge,
+        }
+    }
+}
+
+/// The messages of a body.
+fn items(message: &Value) -> &[Value] {
+    match message {
+        Value::Array(items) => items,
+        item => std::slice::from_ref(item),
+    }
+}
+
+/// The ids of the requests in message.
+fn requests_in(message: &Value) -> Vec<Value> {
+    items(message)
+        .iter()
+        .filter(|item| item.get("method").is_some())
+        .filter_map(|item| item.get("id").filter(|id| !id.is_null()).cloned())
+        .collect()
+}
+
+/// Marks the relay as closed. A session that could not be ended stays usable.
+struct Closing<'a> {
+    relay: &'a HttpRelay,
+    ended: bool,
+}
+
+impl<'a> Closing<'a> {
+    fn start(relay: &'a HttpRelay) -> Self {
+        relay.state().closed = true;
+        Self {
+            relay,
+            ended: false,
+        }
+    }
+}
+
+impl Drop for Closing<'_> {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.relay.state().closed = false;
+        }
+    }
 }
 
 /// One line on stderr, which the engine keeps with the session's log.

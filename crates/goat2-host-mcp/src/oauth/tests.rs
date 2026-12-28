@@ -1221,11 +1221,20 @@ fn no_token_code_or_state_reaches_the_logs() {
 }
 
 /// Resolver whose answers a test can change (DNS rebinding).
-struct SwitchResolver(Mutex<HashMap<String, std::net::IpAddr>>);
+struct SwitchResolver(
+    Mutex<HashMap<String, std::net::IpAddr>>,
+    Mutex<Option<OnLookup>>,
+);
+
+/// Runs at every name lookup.
+type OnLookup = Box<dyn Fn() + Send>;
 
 #[async_trait::async_trait]
 impl super::net_guard::Resolve for SwitchResolver {
     async fn resolve(&self, host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+        if let Some(run) = self.1.lock().unwrap().as_ref() {
+            run();
+        }
         Ok(self
             .0
             .lock()
@@ -1236,16 +1245,17 @@ impl super::net_guard::Resolve for SwitchResolver {
     }
 }
 
-#[tokio::test]
-async fn a_server_that_rebinds_after_sign_in_never_receives_the_bearer() {
+/// Signed in to the fake under a name, and the resolver of that name.
+async fn named_env() -> (Env, Arc<SwitchResolver>) {
     let e = env().await;
     // Serve the fake under a name that first resolves to loopback.
     let port = url::Url::parse(&base(&e.fake)).unwrap().port().unwrap();
     let named = format!("http://localhost:{port}");
     *e.fake.base.lock().unwrap() = named.clone();
-    let resolver = Arc::new(SwitchResolver(Mutex::new(
-        [("localhost".to_owned(), "127.0.0.1".parse().unwrap())].into(),
-    )));
+    let resolver = Arc::new(SwitchResolver(
+        Mutex::new([("localhost".to_owned(), "127.0.0.1".parse().unwrap())].into()),
+        Mutex::new(None),
+    ));
     let broker = Arc::new(McpOAuthBroker::new(
         McpOAuthTokenStore::open(e.dir.path()).unwrap(),
         e.settings.clone(),
@@ -1291,6 +1301,12 @@ async fn a_server_that_rebinds_after_sign_in_never_receives_the_bearer() {
         })
         .await
         .unwrap();
+    (e, resolver)
+}
+
+#[tokio::test]
+async fn a_server_that_rebinds_after_sign_in_never_receives_the_bearer() {
+    let (e, resolver) = named_env().await;
     let g = session(&e, "codex", "thr-1").await.unwrap();
     assert_eq!(
         call(&g, &g.token, &[]).await.0,

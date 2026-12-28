@@ -104,30 +104,30 @@ pub(super) fn drain_utf8_for_redaction(pending: &mut Vec<u8>) -> String {
     }
     out
 }
-/// The whole answer without secrets, at most [MAX_GATEWAY_RESPONSE_BYTES].
-async fn redacted_whole(resp: &mut reqwest::Response) -> Result<String, String> {
+/// The answer without secrets, at most [MAX_GATEWAY_RESPONSE_BYTES], and why it ends early when it does.
+async fn redacted_whole(resp: &mut reqwest::Response) -> (String, Option<String>) {
     let mut out = String::new();
     let mut utf8_carry = Vec::new();
     let mut redactor = goat2_secret_redaction::StreamingRedactor::new(256);
-    let mut add = |text: &str| {
-        if out.len().saturating_add(text.len()) > MAX_GATEWAY_RESPONSE_BYTES {
-            return Err("Upstream response exceeded 16 MiB cap.".to_owned());
+    let mut total = 0usize;
+    let broken = loop {
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                total = total.saturating_add(chunk.len());
+                if total > MAX_GATEWAY_RESPONSE_BYTES {
+                    break Some("Upstream response exceeded 16 MiB cap.".to_owned());
+                }
+                utf8_carry.extend_from_slice(&chunk);
+                let decoded = drain_utf8_for_redaction(&mut utf8_carry);
+                out.push_str(&redactor.push(&decoded));
+            }
+            Ok(None) => break None,
+            Err(_) => break Some("Failed reading upstream peer proxy stream.".to_owned()),
         }
-        out.push_str(text);
-        Ok(())
     };
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|_| "Failed reading upstream peer proxy stream.".to_owned())?
-    {
-        utf8_carry.extend_from_slice(&chunk);
-        let decoded = drain_utf8_for_redaction(&mut utf8_carry);
-        add(&redactor.push(&decoded))?;
-    }
-    add(&redactor.push(&String::from_utf8_lossy(&utf8_carry)))?;
-    add(&redactor.finish())?;
-    Ok(out)
+    out.push_str(&redactor.push(&String::from_utf8_lossy(&utf8_carry)));
+    out.push_str(&redactor.finish());
+    (out, broken)
 }
 
 /// Request headers passed upstream (everything else, including the gateway bearer and any
@@ -561,13 +561,15 @@ impl McpOAuthBroker {
             (Err(_), _) => return Err(format!("Could not reach upstream MCP server '{server}'.")),
         };
         let status = resp.status().as_u16();
-        let read = redacted_whole(&mut resp).await;
-        let Some(lost) = lost.filter(|_| (200..300).contains(&status)) else {
-            return Ok((status, read?.into_bytes()));
-        };
-        match read {
-            Ok(text) if lost.is_answered_in(&text) => Ok((status, text.into_bytes())),
-            _ => Ok((200, lost.body()?.to_string().into_bytes())),
+        let (text, broken) = redacted_whole(&mut resp).await;
+        if let Some(lost) = lost.filter(|_| (200..300).contains(&status))
+            && let Some(body) = lost.complete(&text)?
+        {
+            return Ok((200, body.to_string().into_bytes()));
+        }
+        match broken {
+            Some(why) => Err(why),
+            None => Ok((status, text.into_bytes())),
         }
     }
 
@@ -2170,12 +2172,11 @@ async fn handle_gateway(
                 ),
             );
         }
-        // The refresh took time, and the person may have answered differently meanwhile.
-        if let Err(denied) = gate.check() {
-            return denied;
-        }
         let fresh_authorization = format!("Bearer {fresh}");
-        let again = match up.send(Some(&fresh_authorization)).await {
+        // discipline-allow: suppression-reason the error is the HTTP answer, as elsewhere in the gateway
+        #[allow(clippy::result_large_err)]
+        let allowed = || gate.check();
+        let again = match up.send_again(Some(&fresh_authorization), allowed).await {
             Ok(resp) => {
                 chance
                     .take(&up, &mut call, Some(&fresh_authorization), resp)
@@ -2431,12 +2432,8 @@ async fn whole_back(
         None if !status.is_success() => ("text/plain; charset=utf-8", raw),
         // The engine sent no request, so it needs the status only.
         None if !awaited => ("text/plain; charset=utf-8", String::new()),
-        // It ended without a word. The call may have run all the same.
-        None if raw.trim().is_empty()
-            && let Some(lost) = lost =>
-        {
-            return lost.response();
-        }
+        // The call may have run all the same.
+        None if let Some(lost) = lost => return lost.response(),
         None => {
             return refusal(
                 StatusCode::BAD_GATEWAY,
@@ -2444,6 +2441,13 @@ async fn whole_back(
                 "The MCP server's answer is neither JSON nor an event stream.".to_owned(),
             );
         }
+    };
+    let text = match lost
+        .filter(|_| status.is_success())
+        .map(|lost| lost.complete(&text))
+    {
+        Some(Ok(Some(body))) => body.to_string(),
+        _ => text,
     };
     if !text.is_empty() {
         headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
@@ -2694,11 +2698,16 @@ impl<'a> Upstream<'a> {
     /// The server's address is checked against the policy fixed at sign-in on every call and
     /// the request is pinned to the checked address, so a name that later resolves to a
     /// private, loopback or metadata address never receives the bearer.
-    pub(super) async fn send(
+    ///
+    /// For a request that was sent before. allowed looks once more at what the person allows, after the last wait
+    /// before the sending: a refresh, a new session and the name lookup take time.
+    pub(super) async fn send_again(
         &self,
         authorization: Option<&str>,
+        allowed: impl FnOnce() -> Result<(), Response>,
     ) -> Result<reqwest::Response, Response> {
         let req = self.prepare(authorization).await?;
+        allowed()?;
         self.dispatch(req).await
     }
 
