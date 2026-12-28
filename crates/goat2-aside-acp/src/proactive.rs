@@ -94,7 +94,7 @@ pub(crate) async fn run_command(
     if let Request::Task(task) = request {
         return Ok(Some(prompt.with_text(task)));
     }
-    ctx.push_selection(&session).await;
+    ctx.push_selection(session_id).await;
     let answer = if session.selection.effort == EFFORT_ULTRABROWSE {
         "Proactive mode (Ultrabrowse) is on for this chat. Send /proactive off to end it."
             .to_owned()

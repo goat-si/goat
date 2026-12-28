@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{Mutex, OnceCell, mpsc, oneshot, watch};
+use tokio::sync::{Mutex, MutexGuard, OnceCell, mpsc, oneshot, watch};
 
 use crate::catalog::{
     AsideCatalog, EFFORT_ULTRABROWSE, MODE_FULL_ACCESS, MODE_GUARD, SessionSelection, TransportMode,
@@ -61,6 +61,8 @@ pub(crate) struct ServerContext {
     pub(crate) remote: Option<RemoteControlClient>,
     pub(crate) catalog: Mutex<Option<(Option<String>, AsideCatalog)>>,
     pub(crate) skills: Arc<OnceCell<Vec<AsideSkill>>>,
+    /// One option update of a running Aside session at a time, so the last one sent is the last applied.
+    pub(crate) option_updates: Mutex<()>,
     pub(crate) sessions: Mutex<HashMap<String, LiveSession>>,
     pub(crate) active_turns: Mutex<HashMap<String, ActiveTurnHandle>>,
     pub(crate) deleting_sessions: Mutex<HashSet<String>>,
@@ -235,32 +237,39 @@ impl ServerContext {
 
     /// Applies the session's options to its running Aside session over Remote Control. A refused change
     /// goes out again with the next turn.
-    pub(crate) async fn push_selection(&self, session: &LiveSession) {
-        if session.transport == TransportMode::RemoteControl
+    pub(crate) async fn push_selection(&self, session_id: &str) {
+        let updating = self.option_updates.lock().await;
+        // Read under the lock: a newer choice may have come in while this one waited.
+        let session = self.sessions.lock().await.get(session_id).cloned();
+        if let Some(session) = session
+            && session.transport == TransportMode::RemoteControl
             && let (Some(remote), Some(host_id), Some(aside_sid)) = (
                 &self.remote,
                 session.remote_host_id.as_deref(),
                 session.aside_session_id.as_deref(),
             )
         {
-            let accepted = remote
-                .update_session(
-                    host_id,
-                    aside_sid,
-                    &session.selection,
-                    Some(&session.working_dirs),
-                )
-                .await;
-            if accepted.is_err() {
-                return;
+            let (selection, dirs) = (&session.selection, &session.working_dirs);
+            let sent = remote.update_session(host_id, aside_sid, selection, Some(dirs));
+            if sent.await.is_ok() {
+                self.selection_applied(session_id, selection, &updating)
+                    .await;
+                let _ = self.persist_session(session_id).await;
             }
-            // The next turn compares with what Aside has now, not with what its last turn ran on.
-            if let Some(live) = self.sessions.lock().await.get_mut(&session.acp_session_id)
-                && let Some(committed) = live.committed_selection.as_mut()
-            {
-                committed.clone_from(&session.selection);
-            }
-            let _ = self.persist_session(&session.acp_session_id).await;
+        }
+    }
+
+    /// Aside took these options: the next turn compares with them, not with what the last turn ran on.
+    pub(crate) async fn selection_applied(
+        &self,
+        session_id: &str,
+        selection: &SessionSelection,
+        _updating: &MutexGuard<'_, ()>,
+    ) {
+        if let Some(live) = self.sessions.lock().await.get_mut(session_id)
+            && let Some(committed) = live.committed_selection.as_mut()
+        {
+            committed.clone_from(selection);
         }
     }
 
@@ -338,6 +347,7 @@ where
         remote,
         catalog: Mutex::new(None),
         skills: Arc::default(),
+        option_updates: Mutex::new(()),
         sessions: Mutex::new(HashMap::new()),
         active_turns: Mutex::new(HashMap::new()),
         deleting_sessions: Mutex::new(HashSet::new()),
@@ -807,7 +817,7 @@ async fn handle_set_config_option(ctx: &Arc<ServerContext>, id: Option<Value>, p
         return;
     }
 
-    ctx.push_selection(&updated_sess).await;
+    ctx.push_selection(session_id).await;
 
     let config_options = catalog.build_config_options(&updated_sess.selection);
     ctx.send_session_update(

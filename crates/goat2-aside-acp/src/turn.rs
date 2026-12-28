@@ -285,6 +285,7 @@ async fn run_remote_turn(
 ) -> Result<(String, String), AsideError> {
     let aside_sid = if let Some(existing_id) = snap.aside_session_id.clone() {
         if snap.committed_selection.as_ref() != Some(&snap.selection) {
+            let updating = ctx.option_updates.lock().await;
             remote
                 .update_session(
                     host_id,
@@ -293,6 +294,8 @@ async fn run_remote_turn(
                     Some(&snap.working_dirs),
                 )
                 .await?;
+            ctx.selection_applied(&snap.acp_session_id, &snap.selection, &updating)
+                .await;
         }
         existing_id
     } else {
