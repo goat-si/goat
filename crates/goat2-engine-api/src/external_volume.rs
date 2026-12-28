@@ -174,7 +174,7 @@ fn system_mounts() -> Vec<Volume> {
 const MNT_REMOVABLE: u32 = 0x200;
 
 /// The kind of volume mounted at `mount`; None for the system's own.
-#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 fn external(mount: &Path, local: bool, removable: bool) -> Option<VolumeKind> {
     const SYSTEM: [&str; 4] = [
         "/System",
