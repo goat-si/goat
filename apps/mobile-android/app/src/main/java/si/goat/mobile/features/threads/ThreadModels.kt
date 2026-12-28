@@ -177,6 +177,8 @@ data class ComposerModelOption(
     val canHide: Boolean = true,
     val isUnavailable: Boolean = false,
     val subtitle: String? = null,
+    val subProvider: String? = null,
+    val providerSources: List<ComposerProviderModelSource> = emptyList(),
     val defaultEffort: String? = null,
     val details: ComposerModelDetails = ComposerModelDetails(),
     /** What runs this account ("codex"), whatever the account is called. It decides the provider mark. */

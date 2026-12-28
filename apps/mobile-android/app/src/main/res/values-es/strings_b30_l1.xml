@@ -87,5 +87,8 @@
         <item>Limpiar búsqueda de modelos</item>
         <item>Filtrar modelos</item>
         <item>Es posible que la ejecución {0} no haya llegado al motor. Reenvíala o descártala.</item>
+        <item>Fuentes de modelos de {0}</item>
+        <item>Fuente de {0}: {1}</item>
+        <item>{0}% restante</item>
     </string-array>
 </resources>
