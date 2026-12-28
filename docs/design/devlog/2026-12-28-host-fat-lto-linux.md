@@ -47,7 +47,7 @@ Both steps run with `CARGO_PROFILE_RELEASE_LTO=thin`. Only `goat2-host` is compi
 
 - Both second steps at the same time: 18.7 and 18.5 GiB, 35.4 GiB together, 1,249 and 1,304 s without a pause of 370 s for CI.
   The sizes were those of the single builds. At least 61 GiB stayed available, and up to 12 runner jobs used at most 21.3 GiB.
-- Inferred: 14 runner jobs at that rate use about 25 GiB, and both first steps 44 GiB. The slice of the runners allows 96 GiB
+- Inferred: 14 runner jobs at that rate use about 25 GiB. Both first steps add 45 GiB (measured below). The slice of the runners allows 96 GiB
   before it slows them down. So no leg waits for the other.
 - Inferred: the host build step of a Nightly grows from 13 to 14 minutes to about 31 on x64 and from 20 to 23 to about 40 on arm64.
   The measured release times were scaled by the ratio of the first step here, plus the second step, which runs mostly on one core.
@@ -84,13 +84,38 @@ Reported by another lane on 2026-12-28, Ubuntu 24.04 arm64 virtual machine, glib
 - Start, `/health`, clean stop and the ONNX errors: the same as the Nightly form. Embedding vectors match.
 - Embedding 32 texts took 109.1 to 112.6 ms instead of 108.2 to 108.4, so fat was about 1 to 4% slower in each of three rounds.
 - Start, search, cold and warm map in two sets of 7 rounds: all ranges overlap. No regression found, and too noisy to claim a gain.
-- Panics and thread stacks: PENDING.
+- Panics, with the same hook and unstripped hosts of both forms: the host keeps serving after each one and exits with 0. Frames, Nightly
+  form -> fat: task 46 -> 35, blocking task 36 -> 31, thread 29 -> 29, caught 75 -> 51, handler 73 -> 49. Our functions are the same
+  (7, 6, 6, 8, 6), and every trace ends in the thread's first function.
+- The 18 thread stacks of both idle hosts are complete, 255 -> 189 frames, with 6 -> 1 of our functions named.
+- Without the machine's `libc6-dbg` package, every trace of both hosts ended in 2 unknown frames, both inside the stripped libc. With
+  it they have names. Installing it also moved `libc6` from 2.39-0ubuntu8.9 to 2.39-0ubuntu8.14.
+- The script that counted the stacks printed "1 complete of 18" for both hosts. Its list lacked `thread_start`, the name of a thread's
+  first function on arm64. The raw debugger output shows 17 threads that end there and the main thread in `main`.
 
 ## Decision
 
 `scripts/release/build-linux-host.sh` builds both steps for Nightly and Stable. It needs 48 GiB available, counting the limits of the
 runners' slice, and waits up to 10 minutes. Then Nightly builds as before and says so, and Stable fails, as on macOS. `FAT_LTO_HOST`
 in the script is the off switch.
+
+## Real run of the script
+
+Observed on 2026-12-28 at `ad62bdf2774c`, both targets started together in fresh checkouts, Nightly settings, 8 cores each, never paused:
+
+| | linux-x64 | linux-arm64 |
+|---|---:|---:|
+| goat2-host | 204,282,376 | 178,639,688 |
+| as tar.gz | 85,820,690 | 80,153,374 |
+| First step + second step, seconds | 869 + 1,112 | 872 + 1,171 |
+| Peak of each step, GiB | 22.6, 19.1 | 22.3, 18.1 |
+
+- Both together peaked at 44.9 GiB in the first step and 35.7 in the second. At least 66 GiB stayed available.
+- The size check read the recorded form and passed, all six binaries were there, none needs a glibc newer than 2.28, and none holds a
+  path of the build folder. The x64 host answered `/health`, stopped cleanly and passed the ONNX checks.
+- The wrapper's own 44 GiB limit was hidden from the memory check, which rightly refused to start with it (43 GiB available). Read
+  through the same function, the slice of the runners had 92 GiB left.
+- A commit that only changed this entry followed.
 
 ## Known gap, for every form
 
@@ -99,6 +124,7 @@ would also name inlined functions. It is a possible later change.
 
 ## NOT RUN
 
-- NOT RUN: Stable form on arm64, both first steps at the same time, a release job with this change.
+- NOT RUN: Stable form on arm64, a release job with this change, a real fallback for lack of memory.
+- NOT RUN: panics on the stripped hosts as shipped, and any start of the arm64 host of the real run.
 - NOT RUN: arm64 hardware that runs Linux directly, other distributions, glibc older than 2.39 at run time.
 - NOT RUN: the speed of the thin Stable form, and speed on an idle x64 machine.
