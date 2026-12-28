@@ -376,6 +376,16 @@ describe("standby gate: outage budget", () => {
     await expectServed(relay);
   });
 
+  it("cron runs that are missed while the primary is healthy use no budget", async () => {
+    const relay = await isolate(STANDBY);
+    await minutes(relay, 1);
+    for (let i = 0; i < 30; i++) {
+      vi.setSystemTime(Date.now() + 5 * MINUTE);
+      await relay.tick();
+    }
+    expect(relay.state()).toMatchObject({ estimatedGbSecondsUsed: 0, budgetTripped: false });
+  });
+
   it("takes the room estimate and the cap from the environment, and the defaults for values that are not usable", async () => {
     const small = await outage({ STANDBY_ESTIMATED_ROOMS: "100", STANDBY_MONTHLY_GB_S_CAP: 1536 });
     await minutes(small, 1);

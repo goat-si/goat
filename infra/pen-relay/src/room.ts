@@ -283,9 +283,9 @@ export class Room extends DurableObject<Env> {
       if (now - stored >= GATE_SEEN_EVERY_MS) this.ctx.storage.kv.put("gateSeenAt", now);
       return false;
     }
-    // A socket was accepted through an open gate, so its age counts too.
-    const accepted = this.ctx.getWebSockets().map((ws) => read(ws)?.at ?? 0);
-    return now - Math.max(stored, ...accepted) >= UNKNOWN_GATE_MS;
+    // The oldest socket came through an open gate as well. Newer ones must not extend the time.
+    const accepted = this.ctx.getWebSockets().map((ws) => read(ws)?.at ?? now);
+    return now - Math.max(stored, Math.min(now, ...accepted)) >= UNKNOWN_GATE_MS;
   }
 
   private nextOrder(): number {

@@ -194,7 +194,9 @@ function nextState(previous: StateRead, healthy: boolean, env: Env, now: number)
     // From a closed state, the runs that can have opened the gate since then count as well.
     const toOpen = Math.max(0, FAILURES_TO_OPEN - state.consecutiveFailures);
     if (state.gateOpen) minutes = Math.max(1, elapsed);
-    else if (!state.budgetTripped) minutes = Math.min(HIDDEN_MINUTES_MAX, Math.max(0, elapsed - toOpen));
+    else if (!state.budgetTripped && !(state.primaryHealthy && healthy)) {
+      minutes = Math.min(HIDDEN_MINUTES_MAX, Math.max(0, elapsed - toOpen));
+    }
   }
   // What a malformed state had counted is unknown, so the month counts as used up.
   const before = previous === "state_malformed" ? cap : (month?.estimatedGbSecondsUsed ?? 0);

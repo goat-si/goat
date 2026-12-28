@@ -275,6 +275,16 @@ describe("Room sockets that outlive the standby gate", () => {
     expect(trafficRows.at(-1)?.slice(0, 4)).toEqual([15, 26, 2, 0]);
   });
 
+  it("a new client does not extend those 15 minutes", async () => {
+    const { room, fire, uplink, client } = await roomWithSession(async () => null);
+    vi.setSystemTime(NOW + 14 * 60_000);
+    await dial(room, "client");
+    vi.setSystemTime(NOW + 15 * 60_000);
+    keepAwake(uplink, client);
+    await fire();
+    expect(pairs.map((ws) => ws.closedWith)).toEqual([1013, 1013, 1013]);
+  });
+
   it("stay open in standalone mode whatever the state says", async () => {
     const { fire, uplink } = await roomWithSession(async () => JSON.stringify(closedState), {
       STANDBY_GATE_ENABLED: "false",

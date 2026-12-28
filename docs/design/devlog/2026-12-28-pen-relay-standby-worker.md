@@ -25,18 +25,21 @@ Baseline `e6ee0462fe0b5d30cb42c20ec727e1a06b6f32e2`. `infra/pen-relay` was copie
 - **Closed unless proven open** (`src/standbyGate.ts`). The relay routes answer 503 before the Worker touches the `ROOM`
   binding. Only a well-formed state under three minutes old, with the primary down twice in a row and budget left,
   opens them. Missing, malformed, stale or unreadable state refuses.
-- **Any standby setting means standby unless `STANDBY_GATE_ENABLED` is `false`**, so a typo or a forgotten KV binding
-  refuses connections and does not open the relay. With nothing configured the Worker is the direct relay it was.
+- **`PRIMARY_HEALTHZ_URL` or the `STANDBY_STATE` binding alone means standby unless `STANDBY_GATE_ENABLED` is `false`**, so a
+  typo or a forgotten binding refuses connections and does not open the relay. With neither and no flag the Worker is
+  the direct relay it was.
 - **`/v2/*` answers 503 with the gate closed and 404 with it open**, and never reaches a `Room`. Forwarding it would make
   nodes believe in a tunnel and lose their sessions. The 404 makes them use `/v1`.
 - **4404 goes through `ctx.acceptWebSocket`** like every other socket of a `Room`.
 - **The budget is charged by the clock.** A cron run adds the minutes since the state it read while the gate was open. In
   steady operation that is one minute a run. From a closed state it also adds the minutes, three at most, in which a
-  later run may have opened the gate, so an older read does not lose them.
+  later run may have opened the gate, so an older read does not lose them. Runs missed between two healthy probes add
+  nothing.
 - **The budget stays in KV, which is eventually consistent.** A strongly consistent count would need a Durable Object call
-  in normal operation, which this design rules out. KV gives no upper bound for a stale read. The cron reads
-  with the shortest cache time, half its own interval, and the reserve above the cap covers what a rare older read
-  still loses. The count is an estimate that stops a long outage, not an exact meter.
+  or after the trip, which this design rules out. KV gives no upper bound for a stale read. The cron reads with the
+  shortest cache time, half its own interval, so it normally sees its last write. If it ever read a state from before
+  most of the month's outage minutes, or a missing key, it would write that lower count back, and a tripped budget could
+  open again in the same month. The cap holds in practice and is not guaranteed (Open Gaps below).
 - **A malformed state counts as a used-up month.** What it had counted is unknown. Deleting the key resets it.
 - **Rooms close sockets that outlive the gate.** A closed gate refuses new connections only, and rooms already open
   would go on using duration that nothing counts. On its next alarm a `Room` closes its sockets with 1013 when the budget
