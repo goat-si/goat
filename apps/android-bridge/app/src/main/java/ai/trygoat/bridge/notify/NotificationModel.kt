@@ -2,6 +2,9 @@ package ai.trygoat.bridge.notify
 
 import org.json.JSONObject
 
+/** A button of a notification that takes no text. [index] counts all buttons of the notification. */
+class NotificationAction(val index: Int, val title: String)
+
 class NotificationItem(
     val key: String,
     val identityHash: String,
@@ -11,6 +14,9 @@ class NotificationItem(
     val conversationTitle: String?,
     val canReply: Boolean,
     val postedAtMs: Long,
+    val actions: List<NotificationAction> = emptyList(),
+    /** Covers everything the person would see, so another content is another hash. */
+    val contentHash: String = "",
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("key", key)
@@ -38,6 +44,26 @@ interface NotificationPort {
      * send. Both throw to stop it.
      */
     suspend fun reply(key: String, identityHash: String, text: String, reserve: () -> Unit, check: () -> Unit): ReplyResult
+
+    /** The keys of all notifications that are there, or nothing when Android does not say. */
+    fun liveKeys(): Set<String>
+
+    /** Presses the button [target] if the notification still has the same content. [reserve] and [check] work as in [reply]. */
+    suspend fun act(target: ActionTarget, reserve: () -> Unit, check: () -> Unit): ActionResult
+}
+
+sealed interface ActionResult {
+    /** Android took it. [ack] says whether the app reacted. */
+    class Sent(val ack: ReplyAck) : ActionResult
+
+    /** Android failed while it took it, so nobody can tell. */
+    data object Unknown : ActionResult
+
+    /** Nothing was sent. */
+    data object Changed : ActionResult
+    data object Blocked : ActionResult
+    data object NeedsUnlock : ActionResult
+    data object Failed : ActionResult
 }
 
 sealed interface ReplyResult {

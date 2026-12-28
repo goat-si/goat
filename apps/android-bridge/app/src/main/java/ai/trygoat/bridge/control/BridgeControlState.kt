@@ -1,8 +1,12 @@
 package ai.trygoat.bridge.control
 
 import android.content.SharedPreferences
+import android.os.SystemClock
 import ai.trygoat.bridge.rpc.BridgeException
 import ai.trygoat.bridge.rpc.ErrorCode
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import java.util.concurrent.CopyOnWriteArrayList
 
 enum class Origin { HOST, PERSON }
@@ -48,13 +52,15 @@ class PreferencesControlStore(private val preferences: SharedPreferences) : Cont
  * Whether a host may use this phone. Reading is lock free and a change is visible before [pause] or [revoke] returns, so the
  * Pause button never waits for another app. Every operation reads the state again directly before it acts or answers.
  */
-class BridgeControlState(private val store: ControlStore) {
+class BridgeControlState(private val store: ControlStore, nowMs: () -> Long = SystemClock::elapsedRealtime) {
     fun interface Listener {
         fun onChanged(before: ControlSnapshot, after: ControlSnapshot, origin: Origin)
     }
 
     private val listeners = CopyOnWriteArrayList<Listener>()
     private val touches = CopyOnWriteArrayList<() -> Unit>()
+
+    val use = RemoteUse(nowMs)
 
     @Volatile
     private var current: ControlSnapshot = store.load().let { ControlSnapshot(it.first, it.second, 0) }
@@ -129,7 +135,99 @@ class BridgeControlState(private val store: ControlStore) {
             if (lost) touches.forEach { runCatching(it) }
             store.save(after.pausedBy, after.revoked)
         }
+        if (origin == Origin.PERSON) {
+            use.personActs()
+            if (after.paused) use.cancelReturn()
+        }
         listeners.forEach { it.onChanged(before, after, origin) }
+    }
+}
+
+/**
+ * Knows whether a host left this phone alone after it used the screen. The countdown starts when an operation of the host ends, runs
+ * only after the host touched something, and ends with any sign of the person: from then on the screen is theirs. While a return to the
+ * home screen runs, no operation starts. Pausing never waits for any of this. Times are those of a clock that also counts sleep.
+ */
+class RemoteUse(private val nowMs: () -> Long) {
+    class HomeReturn {
+        @Volatile
+        var isCancelled = false
+            internal set
+    }
+
+    private val turn = MutableStateFlow(0L)
+
+    /** Moves whenever [msUntilIdle] may have another answer. */
+    val changes: StateFlow<Long> = turn
+
+    private var running = 0
+    private var isUsed = false
+    private var endedAtMs = 0L
+    private var homeReturn: HomeReturn? = null
+
+    /** Runs one operation of a host. Refuses it while the phone goes back to its home screen, so no touch lands on the way. */
+    suspend fun <T> work(block: suspend () -> T): T {
+        synchronized(this) {
+            if (homeReturn != null) throw BridgeException(ErrorCode.BUSY, "The phone is going back to its home screen. Try again.")
+            running++
+        }
+        try {
+            return block()
+        } finally {
+            synchronized(this) {
+                running--
+                endedAtMs = nowMs()
+            }
+            turn.update { it + 1 }
+        }
+    }
+
+    /** The host is about to change what the screen shows. Called inside [work]. */
+    @Synchronized
+    fun touches() {
+        isUsed = true
+    }
+
+    /** The person did something at [atMs]. Android also reports the touches of the host, and those lie inside its operations. */
+    fun personActs(atMs: Long = nowMs()) {
+        synchronized(this) {
+            if (running > 0 || atMs <= endedAtMs) return
+            isUsed = false
+        }
+        turn.update { it + 1 }
+    }
+
+    /** There is no host any more, or no way to tell what the person does. */
+    fun forget() {
+        synchronized(this) { isUsed = false }
+        turn.update { it + 1 }
+    }
+
+    /** How long until the phone counts as left alone, or null while it does not. */
+    @Synchronized
+    fun msUntilIdle(): Long? = if (!isUsed || running > 0 || homeReturn != null) null else maxOf(0, endedAtMs + IDLE_MS - nowMs())
+
+    /** Null when the host or the person did something in the last moment. */
+    @Synchronized
+    fun beginReturn(): HomeReturn? {
+        if (msUntilIdle() != 0L) return null
+        isUsed = false
+        return HomeReturn().also { homeReturn = it }
+    }
+
+    /** The person wants the screen now. */
+    @Synchronized
+    fun cancelReturn() {
+        homeReturn?.isCancelled = true
+    }
+
+    @Synchronized
+    fun endReturn(ended: HomeReturn) {
+        if (homeReturn === ended) homeReturn = null
+    }
+
+    companion object {
+        const val IDLE_MS = 5 * 60_000L
     }
 }
 

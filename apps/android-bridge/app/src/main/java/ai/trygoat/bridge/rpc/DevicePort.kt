@@ -58,27 +58,35 @@ interface DevicePort {
 
     /** See [tap]. The finger stays at the start for [holdMs] first, and then moves for [durationMs]. */
     suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, holdMs: Int, fence: TouchFence): Boolean
-    fun focusedInput(): UiNode?
+    fun focusedInput(deadline: PassDeadline): UiNode?
 
     /**
      * Types into [node]. [allowPassword] is false unless the text came from the vault. [beforeCommit] runs directly before the
-     * text is handed over and throws to stop it.
+     * text is handed over and throws to stop it. After [deadline] no text is handed over any more.
      */
     suspend fun enterText(
         node: UiNode,
         text: String,
         submit: Boolean,
         allowPassword: Boolean,
+        deadline: PassDeadline,
         beforeCommit: () -> Unit,
     ): TextResult
 
-    fun press(key: DeviceKey): Boolean
+    /** Enter goes to [field], the one that has the focus. The other keys need none. */
+    fun press(key: DeviceKey, field: UiNode? = null): Boolean
+
+    /** Whether the home screen is in front and nothing but thin bars lies above it. Runs in a [BoundedPass]. */
+    suspend fun isHomeInFront(deadline: PassDeadline): Boolean
 
     /** False when the app is not installed or cannot open [url]. */
     fun open(packageName: String, url: String?): Boolean
 
     /** The one app Android opens [url] with, or null when there is none or the person would be asked. */
     fun handlerOf(url: String): String?
+
+    /** Every app that could take [url], also without being the default. */
+    fun appsFor(url: String): List<String>
 }
 
 /** The visible sign that a host is at work. */
@@ -92,6 +100,9 @@ interface PresencePort {
     /** Moves the control pill out of the way of [path], or throws when there is no free place for it. */
     suspend fun keepClear(path: TouchPath)
     suspend fun suppressForScreenshot(suppressed: Boolean)
+
+    /** Covers the display while the phone goes back to its home screen. Returns when the cover was handed to the display. */
+    suspend fun holdCover(held: Boolean)
 }
 
 class HealthInfo(

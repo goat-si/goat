@@ -7,8 +7,10 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.SystemClock
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.LinearLayout
@@ -39,6 +41,8 @@ class AgentPresenceOverlay(
     private val scope: CoroutineScope,
     covered: Boolean = false,
     private val onCovered: (Boolean) -> Unit = {},
+    held: Boolean = false,
+    private val onHeld: (Boolean) -> Unit = {},
     private val screenSize: () -> ScreenSize,
 ) : PresencePort {
     private val windows = service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -67,6 +71,10 @@ class AgentPresenceOverlay(
     private var attached = false
     private var coverWanted = covered && COVER_SUPPORTED
 
+    /** The cover of a return to the home screen, beside the one the person may want. Works on every version: nothing is touched below it. */
+    private var held = held
+    private val coverNeeded: Boolean get() = coverWanted || held
+
     @Volatile
     private var coverAttached = false
     private var connected = false
@@ -89,14 +97,23 @@ class AgentPresenceOverlay(
         }
         revoke.setText(R.string.revoke_all)
         revoke.setOnClickListener { control.revoke(Origin.PERSON) }
+        pill.setOnTouchListener { _, event ->
+            // Android tells this window about every touch elsewhere, without saying where it was.
+            if (event.actionMasked == MotionEvent.ACTION_OUTSIDE || event.actionMasked == MotionEvent.ACTION_DOWN) {
+                val ageMs = SystemClock.uptimeMillis() - event.eventTime
+                control.use.personActs(SystemClock.elapsedRealtime() - ageMs)
+            }
+            false
+        }
         control.addListener(listener)
         // After a restart of the service the cover is back before the host can do anything here.
-        if (coverWanted) render()
+        if (coverNeeded) render()
     }
 
     /**
      * Turns the display black for people nearby. Only the person calls this. A lost connection, a revoke or this app in front leave
-     * the cover where it is, because each of them could show the screen without the person knowing.
+     * the cover where it is, because each of them could show the screen without the person knowing. Lifting it also lifts the cover of a
+     * return to the home screen, and ends that return.
      */
     fun setCovered(value: Boolean) {
         val wanted = value && COVER_SUPPORTED
@@ -104,7 +121,17 @@ class AgentPresenceOverlay(
             coverWanted = wanted
             onCovered(wanted)
         }
+        if (!value) {
+            control.use.cancelReturn()
+            setHeld(false)
+        }
         render()
+    }
+
+    private fun setHeld(value: Boolean) {
+        if (held == value) return
+        held = value
+        onHeld(value)
     }
 
     fun setConnected(value: Boolean) {
@@ -112,9 +139,17 @@ class AgentPresenceOverlay(
         render()
     }
 
+    override suspend fun holdCover(held: Boolean) = withContext(Dispatchers.Main.immediate) {
+        setHeld(held)
+        render()
+        if (held) withTimeoutOrNull(FRAME_TIMEOUT_MS) { nextFrame(cover).await() }
+        Unit
+    }
+
     /** The app has its own Pause and Revoke all buttons, and a host cannot use its screens. The bar would only cover them. */
     fun setOwnScreenVisible(value: Boolean) {
         ownScreenVisible = value
+        if (value) control.use.personActs()
         render()
     }
 
@@ -134,16 +169,17 @@ class AgentPresenceOverlay(
         connected = false
         // The windows end with the service. The choice stays, for the next start of it.
         coverWanted = false
+        held = false
         render()
     }
 
     private fun render() {
         val state = control.snapshot()
-        val wanted = coverWanted || (connected && !state.revoked && !ownScreenVisible)
+        val wanted = coverNeeded || (connected && !state.revoked && !ownScreenVisible)
         // Windows of one kind lie in the order they were added, so the bar goes on again above a new cover.
-        if (attached && coverWanted != coverAttached) removeWindows()
+        if (attached && coverNeeded != coverAttached) removeWindows()
         if (wanted && !attached) {
-            if (coverWanted) {
+            if (coverNeeded) {
                 windows.addView(cover, coverParams())
                 coverAttached = true
             }
@@ -260,7 +296,7 @@ class AgentPresenceOverlay(
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
             // Windows of a service are drawn in software without this, and then neither the shader nor frame callbacks work.
             WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
-            if (touchable) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            if (touchable) WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
         PixelFormat.TRANSLUCENT,
     ).apply {
         layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

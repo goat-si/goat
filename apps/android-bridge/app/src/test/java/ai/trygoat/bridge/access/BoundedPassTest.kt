@@ -38,7 +38,7 @@ class BoundedPassTest {
         val ended = CountDownLatch(1)
         val error = withTimeout(PATIENCE_MS) {
             runCatching {
-                BoundedPass().run(200) { deadline ->
+                BoundedPass(nowMs = { System.nanoTime() / 1_000_000 }).run(200) { deadline ->
                     hang()
                     try {
                         deadline.check()
