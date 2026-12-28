@@ -54,5 +54,20 @@ Linux x86_64, rustc 1.95. `scripts/disk-preflight.sh`: 206 GB free, refused only
 
 Red first, tests on the old code: 3 of 5 `goat_links_tests` through the sidecar and 8 of 9 `long_text_tests` failed. The other three guard what already held (web links without a handler, no link in error texts, one fill for everything else).
 
+The checks added after review round 2 for `snapshotId` and for pieces that end in white space also failed before their fix.
+
+Green at `967ad20007`, each with `--locked`:
+
+| Command | Result |
+|---|---|
+| `cargo test -p goat2-phone` | 400 passed |
+| `cargo test -p goat2-host-device` | 558 passed, 1 ignored |
+| `cargo test -p goat2-host-skills` | 168 passed, 1 ignored |
+| `cargo test -p goat2-host-ports` | 775 passed |
+| `cargo test -p goat2-host-screen --lib` | 1421 passed, 1 failed, 1 ignored |
+| `cargo clippy --all-targets` for these five crates, `-D warnings` | clean |
+
+The one failure is `a_real_headless_page_draws_webgl_and_webgl2`. It fails on the base commit on this machine too. `cargo fmt --check`, `pnpm check:ratchets`, `pnpm check:parity`, `scripts/check-discipline.ts` and `git diff --check` are clean.
+
 NOT RUN: anything on an iOS Simulator, an iPad, a physical phone or an Android emulator. To repeat there: type a 237-character link, open a pairing link with `phone.openUrl`, and both again with the keyboard closed.
 NOT RUN: the whole workspace, macOS and Windows builds, CI.
