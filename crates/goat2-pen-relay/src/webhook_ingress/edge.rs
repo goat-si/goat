@@ -316,6 +316,15 @@ fn not_kept_response(why: NotKept) -> Response<Body> {
     }
 }
 
+enum Way {
+    /// To the Hub, while the sender waits.
+    Live,
+    Keep,
+    Offline,
+    /// Earlier ones are on their way to the Hub. The sender tries again.
+    Backlog,
+}
+
 enum Route<'a> {
     Health,
     Hook {
@@ -418,18 +427,24 @@ impl WebhookIngress {
         now.map_or(0, |d| d.as_millis() as u64)
     }
 
-    /// Whether a delivery is kept instead of handed over: its Hub is offline, or the Hub is back and earlier ones
-    /// still wait, which this one must not overtake.
-    fn keeps(&self, route: &Binding, token_hash: &str, state: UplinkState) -> bool {
+    /// Where a delivery goes now. Earlier ones that still wait go first, also when nothing new is kept any more. Only a
+    /// Hub too old to take those gets new ones ahead of them.
+    fn way(&self, route: &Binding, token_hash: &str) -> Way {
         let offline = self.table.offline();
-        offline.ttl(route) > 0
-            && match state {
-                UplinkState::Offline => true,
-                UplinkState::Online => {
-                    offline.has_waiting(token_hash) && self.uplink.takes_kept(route)
+        let keeps = offline.ttl(route) > 0;
+        match self.uplink.state(route) {
+            UplinkState::Offline if keeps => Way::Keep,
+            UplinkState::Offline | UplinkState::Refused => Way::Offline,
+            UplinkState::Online => {
+                if !offline.has_waiting(token_hash) || !self.uplink.takes_kept(route) {
+                    Way::Live
+                } else if keeps {
+                    Way::Keep
+                } else {
+                    Way::Backlog
                 }
-                UplinkState::Refused => false,
             }
+        }
     }
 
     /// Serve one request. `peer` is the accepted TCP connection. The Hub sees its address, or the one a trusted proxy
@@ -527,24 +542,24 @@ impl WebhookIngress {
         if route.state != RouteState::Active {
             return ack_response(EdgeAck::HubOffline, Some("migrating"));
         }
-        let offline = || {
-            let code = if route.portable {
-                "hub_offline"
-            } else {
-                "hub_webhook_pinned_offline"
+        let refusal = |way: &Way| {
+            let code = match way {
+                Way::Live | Way::Keep => return None,
+                Way::Backlog => "offline_backlog",
+                Way::Offline if route.portable => "hub_offline",
+                Way::Offline => "hub_webhook_pinned_offline",
             };
-            ack_response(EdgeAck::HubOffline, Some(code))
+            Some(ack_response(EdgeAck::HubOffline, Some(code)))
         };
-        let state = self.uplink.state(&route);
-        let keep = self.keeps(&route, &token_hash, state);
-        if keep {
-            // Refused before the body is read when there is no room anyway.
-            let room = self.table.offline().room(&token_hash, &route.account_id, 1);
-            if let Err(why) = room {
-                return not_kept_response(why);
-            }
-        } else if state != UplinkState::Online {
-            return offline();
+        // Refused before the body is read when there is no way or no room.
+        let way = self.way(&route, &token_hash);
+        if let Some(refused) = refusal(&way) {
+            return refused;
+        }
+        if matches!(way, Way::Keep)
+            && let Err(why) = self.table.offline().room(&token_hash, &route.account_id, 1)
+        {
+            return not_kept_response(why);
         }
         let Some(_memory) = self.load.body(expected) else {
             return busy();
@@ -570,6 +585,11 @@ impl WebhookIngress {
         if now.as_ref() != Some(&route) {
             return ack_response(EdgeAck::HubOffline, Some("migrating"));
         }
+        // So may the Hub's connection and what waits for it.
+        let way = self.way(&route, &token_hash);
+        if let Some(refused) = refusal(&way) {
+            return refused;
+        }
         let delivery = Delivery {
             webhook_id: route.webhook_id.clone(),
             hub_epoch: route.hub_epoch,
@@ -582,7 +602,7 @@ impl WebhookIngress {
             peer_ip: sender.ip.to_string(),
             received_at_ms,
         };
-        if keep {
+        if matches!(way, Way::Keep) {
             let table = self.table.clone();
             let kept = tokio::task::spawn_blocking(move || {
                 table

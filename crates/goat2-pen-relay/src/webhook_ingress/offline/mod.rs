@@ -5,10 +5,12 @@
 //!   One account can fill a quarter of the relay's total at most.
 //! - It is sealed ([seal]) and synced to disk before its sender gets a success, and each has an id that stays the same
 //!   however often it is sent to the Hub ([drain]).
-//! - It is deleted once the Hub settled it, once it is too old (72 hours at most), or once its token is gone.
+//! - It is deleted once the Hub settled it, once it is too old (72 hours at most), or once its token is gone. One that
+//!   does not open any more is set aside until then ([damaged]).
 //!
 //! The files are the truth. The index in memory is rebuilt from their headers at start.
 
+mod damaged;
 mod drain;
 mod seal;
 
@@ -25,6 +27,7 @@ use zeroize::Zeroizing;
 
 use super::durable;
 use super::registry::Route;
+use damaged::{Damaged, is_damaged};
 pub(super) use drain::run;
 use seal::{Header, Key, invalid, read_header};
 
@@ -179,6 +182,7 @@ pub(crate) struct OfflineBuffer {
     files: Mutex<u64>,
     /// Files that are out of the index and could not be deleted. Tried again with every sweep.
     leftover: Mutex<Vec<PathBuf>>,
+    damaged: Damaged,
     wake: Notify,
     /// Counts the times a Hub became ready, which ends every wait between two tries.
     hubs_ready: AtomicU64,
@@ -202,6 +206,7 @@ impl OfflineBuffer {
             index: Mutex::default(),
             files: Mutex::new(next),
             leftover: Mutex::default(),
+            damaged: Damaged::default(),
             wake: Notify::new(),
             hubs_ready: AtomicU64::new(0),
         }
@@ -223,12 +228,19 @@ impl OfflineBuffer {
         let dir = durable::sibling(state_file, ".offline");
         let mut found: Vec<(u64, PathBuf)> = Vec::new();
         let mut useless = Vec::new();
+        let damaged = Damaged::default();
         match std::fs::read_dir(&dir) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
             Ok(entries) => {
                 for entry in entries {
                     let file = entry?.path();
+                    if is_damaged(&file) {
+                        if !damaged.found(&file, &known)? {
+                            useless.push(file);
+                        }
+                        continue;
+                    }
                     match record_number(&file) {
                         Some(number) => found.push((number, file)),
                         // A write that never finished: its sender got no success.
@@ -260,8 +272,7 @@ impl OfflineBuffer {
         let mut index = Index::default();
         for (_, file) in found {
             let Some(header) = read_header(&file)? else {
-                tracing::warn!("a kept webhook delivery is damaged and was deleted");
-                useless.push(file);
+                damaged.set_aside(file, None)?;
                 continue;
             };
             if header.key_id != key_id {
@@ -278,7 +289,8 @@ impl OfflineBuffer {
                 useless.push(file);
             }
         }
-        let buffer = Self::with(config.clone(), dir, key, next);
+        let mut buffer = Self::with(config.clone(), dir, key, next);
+        buffer.damaged = damaged;
         *lock(&buffer.index) = index;
         buffer.erase(useless);
         Ok(buffer)
@@ -427,7 +439,11 @@ impl OfflineBuffer {
                     tracing::warn!(error = %e.kind(), "a kept webhook delivery could not be read");
                     return None;
                 }
-                Err(_) => Vec::new(),
+                Err(_) => {
+                    tracing::error!(file = %kept.file.display(), "a kept webhook delivery is gone from the disk");
+                    self.drop_where(token, |k| k.header.id == kept.header.id);
+                    continue;
+                }
             };
             let opened = self
                 .key
@@ -440,8 +456,13 @@ impl OfflineBuffer {
                     delivery,
                 });
             }
-            tracing::warn!("a kept webhook delivery is damaged and was deleted");
-            self.drop_where(token, |k| k.header.id == kept.header.id);
+            let taken = lock(&self.index).take(token, |k| k.header.id == kept.header.id);
+            for damaged in taken {
+                let set_aside = self.damaged.set_aside(damaged.file, Some(damaged.header));
+                if let Err(e) = set_aside {
+                    tracing::error!(error = %e.kind(), "a damaged webhook delivery is not tracked");
+                }
+            }
         }
     }
 
@@ -455,6 +476,7 @@ impl OfflineBuffer {
     pub(super) fn purge(&self, token: &str) {
         let _files = lock(&self.files);
         self.drop_where(token, |_| true);
+        self.erase(self.damaged.of_token(token));
     }
 
     /// Deletes every delivery past its time, and what could not be deleted before. Blocking.
@@ -463,6 +485,7 @@ impl OfflineBuffer {
         for token in self.waiting_routes() {
             self.expire(&token, now_ms);
         }
+        self.erase(self.damaged.expired(now_ms));
         let again = std::mem::take(&mut *lock(&self.leftover));
         self.erase(again);
     }

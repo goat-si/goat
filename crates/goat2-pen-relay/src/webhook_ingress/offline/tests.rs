@@ -140,6 +140,34 @@ fn keeping(tok: &str, ttl_secs: u32) -> Registration {
     }
 }
 
+/// A body whose sender takes its time.
+struct SlowBody(tokio::sync::oneshot::Receiver<Bytes>);
+
+impl SlowBody {
+    fn new() -> (tokio::sync::oneshot::Sender<Bytes>, Self) {
+        let (send, rest) = tokio::sync::oneshot::channel();
+        (send, SlowBody(rest))
+    }
+}
+
+impl hyper::body::Body for SlowBody {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, Self::Error>>> {
+        use std::future::Future as _;
+        if self.0.is_terminated() {
+            return std::task::Poll::Ready(None);
+        }
+        std::pin::Pin::new(&mut self.0)
+            .poll(cx)
+            .map(|bytes| bytes.ok().map(|bytes| Ok(hyper::body::Frame::data(bytes))))
+    }
+}
+
 impl Relay {
     fn new(config: OfflineConfig) -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -192,9 +220,24 @@ impl Relay {
             std::fs::read_dir(self.dir.path().join("routes.json.offline"))
                 .unwrap()
                 .map(|e| e.unwrap().path())
+                .filter(|file| file.extension().is_some_and(|e| e == "hook"))
                 .collect();
         files.sort();
         files
+    }
+
+    /// Records that were set aside.
+    fn damaged(&self) -> usize {
+        std::fs::read_dir(self.dir.path().join("routes.json.offline"))
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|e| e == "damaged")
+            })
+            .count()
     }
 
     async fn post(&self, tok: &str, body: &str) -> (StatusCode, Option<String>, String) {
@@ -492,6 +535,84 @@ async fn a_new_delivery_does_not_overtake_the_ones_that_wait() {
     assert_eq!(body, r#"{"stored":true}"#);
 }
 
+/// Off means nothing new is kept. What is kept still goes first, also after a restart.
+#[tokio::test(start_paused = true)]
+async fn a_backlog_keeps_its_place_when_keeping_is_turned_off() {
+    let mut relay = Relay::new(config());
+    relay.register(&keeping(&token('A'), DAY_SECS));
+    assert_eq!(relay.post(&token('A'), "first").await.0, OK);
+    relay.register(&keeping(&token('A'), 0));
+    relay.config = OfflineConfig::default();
+    relay.restart();
+    relay.online();
+    let (status, retry_after, body) = relay.post(&token('A'), "second").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(retry_after.is_some());
+    assert!(body.contains("offline_backlog"), "{body}");
+    assert!(relay.hub.ran().is_empty());
+    let _drain = relay.drain();
+    until("the backlog", || relay.waiting(&token('A')) == 0).await;
+    assert_eq!(relay.post(&token('A'), "second").await.0, OK);
+    assert_eq!(relay.hub.ran(), ["first", "second"]);
+}
+
+/// Where a delivery goes is decided once its body is there, not when it starts.
+#[tokio::test(start_paused = true)]
+async fn a_slow_request_does_not_overtake_what_was_kept_meanwhile() {
+    let relay = Relay::new(config());
+    relay.register(&keeping(&token('A'), DAY_SECS));
+    relay.online();
+    let (send, body) = SlowBody::new();
+    let request = Request::post(format!("/v1/hooks/{}/{URL_SECRET}", token('A')))
+        .header("host", HOST)
+        .body(body)
+        .unwrap();
+    let edge = Arc::clone(&relay.edge);
+    let slow = tokio::spawn(async move { read(edge.handle(request, peer()).await).await });
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await; // discipline-allow: test-fixed-sleep lets the request start on the paused clock
+    *lock(&relay.hub.state) = UplinkState::Offline;
+    assert_eq!(relay.post(&token('A'), "first").await.0, OK);
+    relay.online();
+    send.send(Bytes::from("second")).unwrap();
+    let (_, _, body) = slow.await.unwrap();
+    assert!(body.contains("buffered"), "{body}");
+    let _drain = relay.drain();
+    until("both", || relay.waiting(&token('A')) == 0).await;
+    assert_eq!(relay.hub.ran(), ["first", "second"]);
+}
+
+/// A record that was set aside is still its sender's data: it goes with its address and with its time.
+#[tokio::test]
+async fn damaged_records_are_deleted_with_their_address_and_at_their_time() {
+    let mut relay = Relay::new(config());
+    let other = Registration {
+        webhook_id: "hook-2".into(),
+        ..keeping(&token('B'), 3600)
+    };
+    relay.register(&keeping(&token('A'), 3600));
+    relay.register(&other);
+    for tok in ['A', 'B'] {
+        assert_eq!(relay.post(&token(tok), BODY).await.0, OK);
+    }
+    for file in relay.records() {
+        let mut record = std::fs::read(&file).unwrap();
+        *record.last_mut().unwrap() ^= 1;
+        std::fs::write(&file, record).unwrap();
+    }
+    for tok in ['A', 'B'] {
+        let hash = super::super::registry::token_hash(&token(tok));
+        assert!(relay.table().offline().next(&hash, START_MS).is_none());
+        assert_eq!(relay.waiting(&token(tok)), 0);
+    }
+    relay.restart();
+    assert_eq!((relay.records().len(), relay.damaged()), (0, 2));
+    let epoch = other.hub_epoch;
+    relay.table().revoke(&hub(), "hook-2", epoch).unwrap();
+    assert_eq!(relay.damaged(), 1);
+    relay.table().sweep(START_MS + HOUR);
+    assert_eq!(relay.damaged(), 0);
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_hub_that_does_not_know_kept_deliveries_gets_none() {
     let relay = Relay::new(config());
@@ -679,6 +800,8 @@ async fn a_record_opens_only_unchanged_and_only_with_its_key() {
     let body = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("three");
     assert_eq!(left.delivery.body_b64, body);
     assert_eq!(relay.records().len(), 1);
+    // Their senders have a success, so they are not thrown away.
+    assert_eq!(relay.damaged(), 2);
 
     // Another key, or none, stops the relay and deletes nothing.
     let state = relay.dir.path().join("routes.json");
