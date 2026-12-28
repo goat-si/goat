@@ -10,7 +10,7 @@ import {
   type RoutineStatusFilter,
   type RoutineSummaryCounts,
 } from "./types.ts";
-import { routinesEmptyTitle } from "./RoutinesComputersView.tsx";
+import { routineCountText, routinesEmptyTitle } from "./RoutinesComputersView.tsx";
 import type { RoutinesScope } from "./useRoutinesComputers.tsx";
 import "./routines.css";
 
@@ -290,7 +290,7 @@ export function RoutinesSidebar({
                   }
                 >
                   {/* Only an answered list has counts. */}
-                  {loadState.kind === "ready" ? count : null}
+                  {loadState.kind === "ready" ? routineCountText(count, loadState.computers) : null}
                 </span>
               </button>
             );

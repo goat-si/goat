@@ -83,6 +83,7 @@
   "settings.routines.computers.emptyAnswered": "На ответивших компьютерах нет рутин",
   "settings.routines.computers.emptyBody": "Создайте рутину с интервалом или фиксированным временем, чтобы запускать там повторяющуюся работу агентов.",
   "settings.routines.computers.field": "Компьютер",
+  "settings.routines.computers.formGone": "Сейчас нельзя создать рутину на {machine}. Выберите компьютер.",
   "settings.routines.computers.homeOutdated": "На этом компьютере более старая версия GOAT 2. Обновите её, чтобы увидеть рутины на {machine}.",
   "settings.routines.computers.noAnswer": "{machine} не отвечает",
   "settings.routines.computers.offline": "{machine} не в сети",

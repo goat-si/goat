@@ -83,6 +83,7 @@
   "settings.routines.computers.emptyAnswered": "Keine Routinen auf den Computern, die geantwortet haben",
   "settings.routines.computers.emptyBody": "Erstelle eine Routine mit Intervall oder fester Uhrzeit, um dort wiederholbare Agentenarbeit auszuführen.",
   "settings.routines.computers.field": "Computer",
+  "settings.routines.computers.formGone": "Auf {machine} lässt sich gerade keine neue Routine anlegen. Wähle einen Computer.",
   "settings.routines.computers.homeOutdated": "Auf diesem Computer läuft ein älteres GOAT 2. Aktualisiere es, um die Routinen auf {machine} zu sehen.",
   "settings.routines.computers.noAnswer": "{machine} hat nicht geantwortet",
   "settings.routines.computers.offline": "{machine} ist offline",

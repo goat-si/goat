@@ -83,6 +83,7 @@
   "settings.routines.computers.emptyAnswered": "応答したコンピューターにはルーティンがありません",
   "settings.routines.computers.emptyBody": "間隔または固定時刻のルーティンを作成すると、そのコンピューターで繰り返しの作業が自動的に実行されます。",
   "settings.routines.computers.field": "コンピューター",
+  "settings.routines.computers.formGone": "現在 {machine} には新しいルーティンを作成できません。コンピューターを選んでください。",
   "settings.routines.computers.homeOutdated": "このコンピューターの GOAT 2 は古いバージョンです。更新すると {machine} のルーティンを表示できます。",
   "settings.routines.computers.noAnswer": "{machine} から応答がありません",
   "settings.routines.computers.offline": "{machine} はオフラインです",

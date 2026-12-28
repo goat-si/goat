@@ -21,7 +21,7 @@ import {
 } from "./routines/RoutinesGlobalSettingsMain.tsx";
 import { PublicWebhookBaseContext } from "./routines/publicWebhookBase.ts";
 import { RoutineRowCard } from "./routines/RoutineRowCard.tsx";
-import { ComputerHeading, ComputerProblems, ElsewhereList, RemoteRoutineClient, UnreachableComputer, routineComputerGroups, routinesEmptyTitle } from "./routines/RoutinesComputersView.tsx";
+import { ComputerHeading, ComputerProblems, ElsewhereList, RemoteRoutineClient, UnreachableComputer, routineComputerGroups, routineCountText, routinesEmptyTitle } from "./routines/RoutinesComputersView.tsx";
 import { RoutinesComputerPicker, type RoutinesElsewhere, type RoutinesScope } from "./routines/useRoutinesComputers.tsx";
 import { threadKey } from "../host/threadIdentity.ts";
 import { TeamRoutinesPanel } from "./routines/TeamRoutinesPanel.tsx";
@@ -536,7 +536,7 @@ function RoutinesSettingsView({
                       >
                         {copy.statusFilters[filterItem]}{" "}
                         <span style={text(12, MUTED)}>
-                          ({filterCounts[filterItem]})
+                          ({routineCountText(filterCounts[filterItem], computers)})
                         </span>
                       </button>
                     );

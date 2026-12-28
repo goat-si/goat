@@ -24,6 +24,11 @@ export function routinesEmptyTitle(
   return webT(computers.some((item) => item.problem !== null) ? "settings.routines.computers.emptyAnswered" : "settings.routines.computers.emptyAll");
 }
 
+/** A count over the computers that answered: "5+" while one of them did not, because it may have more. */
+export function routineCountText(count: number, computers: readonly RoutineComputerStatus[] | undefined): string {
+  return computers?.some((item) => item.problem !== null) ? count + "+" : String(count);
+}
+
 /** Routines by computer, in the order the computers first appear (this one first). */
 export function routineComputerGroups(
   routines: readonly RoutineEntry[],

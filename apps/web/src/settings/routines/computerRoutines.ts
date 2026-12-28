@@ -114,9 +114,11 @@ export function createComputersRoutinesStore(client: HostClient, computers: read
       };
     },
     async createRoutine({ computerId, ...input }) {
-      const computer = computers.find((item) => item.nodeId === computerId) ?? local ?? computers[0];
+      // A named computer that is not here is refused: another one would run the routine where nobody asked for it.
+      const computer = computerId === undefined ? local ?? computers[0] : computers.find((item) => item.nodeId === computerId);
       const store = computer && stores.get(computer.nodeId);
-      return computer && store ? tagged(computer, await store.createRoutine(input)) : gone();
+      if (!computer || !store) return { ok: false, code: "not_found", message: webT("settings.routines.error.createFailed") };
+      return tagged(computer, await store.createRoutine(input));
     },
     async updateRoutine(id, input) {
       const on = owner(id);

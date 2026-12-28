@@ -134,7 +134,7 @@ function watchElsewhere(client: HostClient | undefined, others: readonly Routine
 /** The other connected computers that have routines, asked only while `scope` shows one computer without any. */
 export function useRoutinesElsewhere(scope: RoutinesScope | null, empty: boolean): readonly RoutinesElsewhere[] {
   const others = empty && scope?.computer ? scope.computers.filter((item) => item.online && item.nodeId !== scope.computer?.nodeId) : [];
-  const key = others.map((item) => item.nodeId).join(" ");
+  const key = others.map((item) => item.nodeId + " " + item.name).join("|");
   const client = scope?.client;
   const [bound, setBound] = useState(() => ({ client, key, watch: watchElsewhere(client, others) }));
   let active = bound;

@@ -83,6 +83,7 @@
   "settings.routines.computers.emptyAnswered": "Aucune routine sur les ordinateurs qui ont répondu",
   "settings.routines.computers.emptyBody": "Créez une routine à intervalle ou à heure fixe pour y exécuter un travail d’agent récurrent.",
   "settings.routines.computers.field": "Ordinateur",
+  "settings.routines.computers.formGone": "Impossible de créer une routine sur {machine} pour le moment. Choisissez un ordinateur.",
   "settings.routines.computers.homeOutdated": "Cet ordinateur utilise une ancienne version de GOAT 2. Mettez-la à jour pour voir les routines de {machine}.",
   "settings.routines.computers.noAnswer": "{machine} n’a pas répondu",
   "settings.routines.computers.offline": "{machine} est hors ligne",

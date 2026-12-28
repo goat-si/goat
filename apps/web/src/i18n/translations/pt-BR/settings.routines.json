@@ -83,6 +83,7 @@
   "settings.routines.computers.emptyAnswered": "Nenhuma rotina nos computadores que responderam",
   "settings.routines.computers.emptyBody": "Crie uma rotina por intervalo ou horário fixo para executar trabalho repetível de agentes nele.",
   "settings.routines.computers.field": "Computador",
+  "settings.routines.computers.formGone": "Não é possível criar uma rotina em {machine} agora. Escolha um computador.",
   "settings.routines.computers.homeOutdated": "Este computador usa uma versão mais antiga do GOAT 2. Atualize-a para ver as rotinas de {machine}.",
   "settings.routines.computers.noAnswer": "{machine} não respondeu",
   "settings.routines.computers.offline": "{machine} está offline",

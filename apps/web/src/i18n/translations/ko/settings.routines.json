@@ -83,6 +83,7 @@
   "settings.routines.computers.emptyAnswered": "응답한 컴퓨터에는 루틴이 없어요",
   "settings.routines.computers.emptyBody": "간격이나 고정 시각으로 루틴을 만들면 그 컴퓨터에서 반복 작업이 자동으로 실행돼요.",
   "settings.routines.computers.field": "컴퓨터",
+  "settings.routines.computers.formGone": "지금은 {machine}에 새 루틴을 만들 수 없어요. 컴퓨터를 선택하세요.",
   "settings.routines.computers.homeOutdated": "이 컴퓨터의 GOAT 2 버전이 오래됐어요. 업데이트하면 {machine}의 루틴을 볼 수 있어요.",
   "settings.routines.computers.noAnswer": "{machine}에서 응답이 없어요",
   "settings.routines.computers.offline": "{machine} 오프라인",

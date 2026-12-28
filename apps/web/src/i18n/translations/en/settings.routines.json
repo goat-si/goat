@@ -83,6 +83,7 @@
   "settings.routines.computers.emptyAnswered": "No routines on the computers that answered",
   "settings.routines.computers.emptyBody": "Create a routine on an interval or at a fixed time to run repeatable agent work there.",
   "settings.routines.computers.field": "Computer",
+  "settings.routines.computers.formGone": "{machine} can't take a new routine right now. Choose a computer.",
   "settings.routines.computers.homeOutdated": "This computer runs an older GOAT 2. Update it to see the routines on {machine}.",
   "settings.routines.computers.noAnswer": "{machine} didn't answer",
   "settings.routines.computers.offline": "{machine} is offline",
