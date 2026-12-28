@@ -189,6 +189,47 @@ const FIELD_NAMES: &[&str] = &[
     "version",
     "zone",
 ];
+/// Those of them that hold a count or a version, which can look like an id.
+const NUMBER_FIELDS: &[&str] = &[
+    "at",
+    "attempt",
+    "attempts",
+    "build",
+    "bytes",
+    "code",
+    "count",
+    "counts",
+    "createdat",
+    "delay",
+    "duration",
+    "durationms",
+    "elapsed",
+    "elapsedms",
+    "errorcode",
+    "expiresat",
+    "index",
+    "lastseen",
+    "latency",
+    "level",
+    "limit",
+    "ms",
+    "os",
+    "port",
+    "retries",
+    "retry",
+    "retrycount",
+    "size",
+    "sizes",
+    "startedat",
+    "statuscode",
+    "time",
+    "timeout",
+    "timestamp",
+    "total",
+    "totalcount",
+    "updatedat",
+    "version",
+];
 /// Last words of longer names of fields: "queue_size", "elapsedMs".
 const FIELD_ENDS: &[&str] = &[
     "at", "bytes", "code", "count", "ms", "name", "size", "state", "status", "time", "total",
@@ -230,6 +271,10 @@ fn is_field_name(name: &str) -> bool {
     FIELD_NAMES.contains(&joined(name).as_str())
 }
 
+fn holds_number(name: &str) -> bool {
+    NUMBER_FIELDS.contains(&joined(name).as_str())
+}
+
 /// Whether the last word of this name is one of [FIELD_ENDS]. A "-" is more often part of the name of a chat or phone.
 fn ends_like_field(name: &str) -> bool {
     let last = name.rsplit('_').next().unwrap_or(name);
@@ -244,6 +289,11 @@ fn is_state(text: &str) -> bool {
     let first = text.split(' ').next().unwrap_or("");
     let code = text.len() == 3 && is_number(&text) && matches!(text.as_bytes()[0], b'1'..=b'5');
     code || STATES.contains(&text.as_str()) || STATES.contains(&first)
+}
+
+/// A count or version, or nothing. A longer number can be the id of a chat, whatever the field in front of it says.
+fn is_count(text: &str) -> bool {
+    text.bytes().all(|b| b.is_ascii_digit() || b == b'.') && (text.len() < 8 || text.contains('.'))
 }
 
 fn is_number(word: &str) -> bool {
@@ -315,7 +365,7 @@ struct Walk<'a> {
     index: usize,
     /// The same, when its sign was read as well.
     behind: usize,
-    /// Whether the name of a field stands before the next value, so that a number there is no id.
+    /// Whether the name of a field of numbers stands before the next value, so that a number there is no id.
     field: bool,
     /// Whether the name of the list makes an id of this text.
     is_id: &'a dyn Fn(&str) -> bool,
@@ -377,7 +427,8 @@ impl<'a> Walk<'a> {
         }
         let sign = sign_behind(after);
         // "alice,bob => failed": the note can be one on all of them.
-        let same = sign == self.style || self.style.is_none() && matches!(sign, Some('>' | '['));
+        let same = sign == self.style
+            || matches!(self.style, None | Some('=')) && matches!(sign, Some('>' | '['));
         sign.is_some() && same && !ends_like_field(name)
     }
 
@@ -391,7 +442,7 @@ impl<'a> Walk<'a> {
 
     /// Whether this is the number or version that a field between brackets holds.
     fn is_field_value(&self, text: &str) -> bool {
-        self.field && text.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        self.field && is_count(text)
     }
 
     fn push(&mut self, range: Range<usize>, guess: bool) {
@@ -484,6 +535,8 @@ impl<'a> Walk<'a> {
                     }
                     self.fresh = false;
                     self.first = false;
+                    self.index = 0;
+                    self.skip_state();
                     self.skip_note();
                 } else if bare && !self.first {
                     return false;
@@ -491,6 +544,8 @@ impl<'a> Walk<'a> {
                     self.at += 1;
                     self.depth += 1;
                     self.fresh = true;
+                    // The values of an array: "\"error\": [987654321]".
+                    self.field = false;
                 }
             }
             '{' if self.at == self.start => {
@@ -578,7 +633,7 @@ impl<'a> Walk<'a> {
             if !index && !field && !value && !state {
                 self.push(start..end, false);
             }
-            self.field = field && !item.eq_ignore_ascii_case("value");
+            self.field = field && holds_number(item);
             self.index = if is_number(item) { item.len() } else { 0 };
             self.behind = 0;
             self.at = close + 1;
@@ -597,6 +652,28 @@ impl<'a> Walk<'a> {
         true
     }
 
+    /// Up to the end of the word, or to a field behind another sign than a comma: "2|deviceIds=", "2&deviceIds=".
+    fn whole_word(&self) -> &'a str {
+        let mut before = 'a';
+        let end = self.rest().char_indices().find(|(at, c)| {
+            let begins = !in_name(before) && c.is_ascii_alphabetic();
+            before = *c;
+            ends_word(*c) || begins && self.is_field(self.at + at, true)
+        });
+        &self.rest()[..end.map_or(self.rest().len(), |(at, _)| at)]
+    }
+
+    /// In a list without brackets, goes behind the state of a marker ("[PERSON_1]=online"), as [Self::word] did with the id.
+    fn skip_state(&mut self) {
+        if self.depth > 0 || !self.rest().starts_with('=') {
+            return;
+        }
+        self.at += 1;
+        let length = marker_len(self.rest()).unwrap_or_else(|| self.whole_word().len());
+        self.at += length;
+        self.at += note_len(self.rest(), false).unwrap_or(0);
+    }
+
     fn word(&mut self) -> bool {
         let bare = self.depth == 0;
         if bare && !self.fresh {
@@ -608,7 +685,7 @@ impl<'a> Walk<'a> {
             let passes = !bare && self.many && is_field_name(name) && !speaks_of_ids(name);
             if passes {
                 self.at += name.len();
-                self.field = !name.eq_ignore_ascii_case("value");
+                self.field = holds_number(name);
                 self.index = 0;
                 self.fresh = false;
                 self.first = false;
@@ -627,14 +704,7 @@ impl<'a> Walk<'a> {
             return wraps;
         }
         let from = self.at;
-        // Up to the end of the word, or to a field behind another sign than a comma: "2|deviceIds=", "2&deviceIds=".
-        let mut before = 'a';
-        let end = self.rest().char_indices().find(|(at, c)| {
-            let begins = !in_name(before) && c.is_ascii_alphabetic();
-            before = *c;
-            ends_word(*c) || begins && self.is_field(from + at, true)
-        });
-        let whole = &self.rest()[..end.map_or(self.rest().len(), |(at, _)| at)];
+        let whole = self.whole_word();
         let end = from + whole.len();
         let next = self.text[end..].chars().next();
         if matches!(next, Some('(' | '['))
@@ -653,9 +723,11 @@ impl<'a> Walk<'a> {
             self.bracket_note(end).filter(|_| self.fresh)
         };
         // "alice=online" is an item and its state. An id with a line in it can have the sign too: "auth0|a=b".
+        // Under the name of one id all of it is the id, unless a part of it looks like one.
         let pair = word.trim_end_matches('=').find('=').filter(|at| {
             let state = &word[at + 1..];
-            !word.contains('|') || is_state(state) || is_number(state)
+            let parts = self.many || is_id_like(&word[..*at]) || is_id_like(state);
+            parts && (!word.contains('|') || is_state(state) || is_number(state))
         });
         let (item, state) = word.split_at(pair.unwrap_or(word.len()));
         let behind = &self.text[from + item.len()..];
@@ -669,11 +741,12 @@ impl<'a> Walk<'a> {
             None | Some(',' | ';' | ']' | ')' | '}' | '\\')
         );
         let alone = if bare {
-            // "a,b" and the last one of "a, b". Where the first one has a state, all have.
+            // "a,b" and the last one of "a, b". Where the first one has a state, all have, but "0=a, b" is not that clear.
             self.first
                 || self.text[..from].ends_with(',')
                 || self.style.is_some() && style == self.style
-                || self.style.is_none()
+                || self.style == Some('=') && style == Some('[')
+                || matches!(self.style, None | Some('='))
                     && matches!(next, None | Some(',' | '"' | '\'' | '\\' | '\n'))
         } else if self.fresh {
             self.many && (signed || pair.is_some() || note.is_some() || last)
@@ -682,18 +755,23 @@ impl<'a> Walk<'a> {
             let named = item.contains(char::is_alphabetic) && !is_state(item);
             self.many && matches!(self.behind, 1..=3) && named && last
         };
-        let taken = item.contains(char::is_alphanumeric) && (alone || is_id_like(item));
-        if taken && !field && !self.is_field_value(item) {
+        let taken = item.contains(char::is_alphanumeric) && (alone || is_id_like(word));
+        let whole = self.many || pair.is_none();
+        if taken && !field && !self.is_field_value(item) && (whole || is_id_like(item)) {
             // Behind a comma "bob: here" could be a field as well, unless a state or a note in brackets follows.
             let sure = is_id_like(item) || !bare || self.first;
             let sure = sure
                 || state_behind(behind).is_none_or(|(sign, text)| sign == '[' || is_state(text));
             self.push(from..from + item.len(), !sure);
         }
+        // Behind "=" can also be the id: "0=alice", "name=alice". Only a state or a count is none.
         let state = state.trim_start_matches('=');
-        let number = field && state.bytes().all(|b| b.is_ascii_digit() || b == b'.');
-        if taken && is_id_like(state) && !number {
-            self.push(from + word.len() - state.len()..from + word.len(), false);
+        let count = is_count(state) && (!is_id_like(state) || whole && holds_number(item));
+        let known = state_behind(behind).is_some_and(|(_, text)| is_state(text));
+        if taken && !count && !known && (whole || is_id_like(item) || is_id_like(state)) {
+            let sure = is_id_like(state) || is_number(item) && item.len() <= 3;
+            let end = from + word.len();
+            self.push(end - state.len()..end, !sure);
         }
         if !taken && bare {
             return false;

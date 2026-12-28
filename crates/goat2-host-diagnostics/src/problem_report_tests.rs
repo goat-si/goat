@@ -593,6 +593,8 @@ fn ids_in_a_list_inside_a_text_never_leave_in_any_file() {
         "channelIds={build-status: sent, eng-private: failed}",
         "userIds: ops-hidden: timed out, eng-private: error 500",
         r#"deviceIds={"Q01E-host": 3, "Q0AF-host": 4}"#,
+        "channelIds=[slack=eng-private, discord=ops-hidden]",
+        "deviceId=(name=Q7ZT98)",
     ];
     for list in lists {
         // The check of a share finds each of them by itself.

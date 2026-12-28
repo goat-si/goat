@@ -1206,7 +1206,19 @@ fn a_state_with_or_without_a_number_makes_no_difference() {
             "userIds=[PERSON_1]=3,[PERSON_2]=ok",
         ),
         // The second pass has to see the state of the first one too.
-        ("userIds=alice=3, bob", "userIds=[PERSON_1]=3, bob"),
+        ("userIds=alice=3, bob", "userIds=[PERSON_1]=3, [PERSON_2]"),
+        (
+            "userIds: 1001=alice, bob",
+            "userIds: [PERSON_1]=[PERSON_2], [PERSON_3]",
+        ),
+        (
+            "userIds=alice=ok [usb], bob",
+            "userIds=[PERSON_1]=ok [usb], [PERSON_2]",
+        ),
+        (
+            "userIds=alice=ok,bob [usb]",
+            "userIds=[PERSON_1]=ok,[PERSON_2] [usb]",
+        ),
         (
             "deviceIds=[Q01E=R5CT10Q]",
             "deviceIds=[[DEVICE_1]=[DEVICE_2]]",
@@ -1284,5 +1296,109 @@ fn an_id_that_ends_like_a_field_is_an_id() {
         let once = scrub_fresh(text);
         assert_eq!(once, want, "{text}");
         assert_eq!(scrub_fresh(&once), once, "a second pass changed {text}");
+    }
+}
+
+#[test]
+fn an_id_behind_an_equals_sign_is_no_state() {
+    for (text, want) in [
+        (
+            "userIds=[0=alice, 1=bobby]",
+            "userIds=[[PERSON_1]=[PERSON_2], [PERSON_3]=[PERSON_4]]",
+        ),
+        (
+            "userIds=0=alice,1=bobby",
+            "userIds=[PERSON_1]=[PERSON_2],[PERSON_3]=[PERSON_4]",
+        ),
+        (
+            "channelIds=[slack=eng-private, discord=ops-hidden]",
+            "channelIds=[[CHAT_1]=[CHAT_2], [CHAT_3]=[CHAT_4]]",
+        ),
+        (
+            "userIds=[name=alice, name=bobby]",
+            "userIds=[name=[PERSON_1], name=[PERSON_2]]",
+        ),
+        ("deviceIds=[name=98765432]", "deviceIds=[name=[DEVICE_1]]"),
+        ("deviceId=[usb=R5CT10Q]", "deviceId=[usb=[DEVICE_1]]"),
+        ("chatId=[Q01E7=3]", "chatId=[[CHAT_1]=3]"),
+        ("userId=(1001=alice)", "userId=([PERSON_1]=[PERSON_2])"),
+        ("chatIds=[total=98765432]", "chatIds=[total=[CHAT_1]]"),
+        ("userId=[alice=3]", "userId=[[PERSON_1]]"),
+        ("deviceId=(name=R5CT10Q)", "deviceId=(name=[DEVICE_1])"),
+        (
+            "deviceIds=[Pixel 9 serial=R5CT10Q]",
+            "deviceIds=[Pixel 9 [DEVICE_1]=[DEVICE_2]]",
+        ),
+        // A state, a count and what a field of numbers holds stay.
+        (
+            "userIds=[alice=timed out, bobby=3, count=40000, version=1.2.3, status=ok]",
+            "userIds=[[PERSON_1]=timed out, [PERSON_2]=3, count=40000, version=1.2.3, status=ok]",
+        ),
+    ] {
+        let once = scrub_fresh(text);
+        assert_eq!(once, want, "{text}");
+        assert_eq!(scrub_fresh(&once), once, "a second pass changed {text}");
+    }
+}
+
+#[test]
+fn a_number_behind_a_field_stays_only_if_the_field_holds_numbers() {
+    for (text, want) in [
+        (
+            r#"{"userIds":{"error":[987654321,987654322],"ok":[123456789]}}"#,
+            r#"{"userIds":{"error":[[PERSON_1],[PERSON_2]],"[PERSON_3]":[[PERSON_4]]}}"#,
+        ),
+        (
+            r#"{"deviceIds":{"name":"98765432"}}"#,
+            r#"{"deviceIds":{"name":"[DEVICE_1]"}}"#,
+        ),
+        (
+            r#"{"chatIds":{"status":"ok","source":987654321}}"#,
+            r#"{"chatIds":{"status":"ok","source":[CHAT_1]}}"#,
+        ),
+        (
+            r#"{"chatIds":{"total":[987654321]}}"#,
+            r#"{"chatIds":{"total":[[CHAT_1]]}}"#,
+        ),
+        (
+            "userIds={total: 40000, version: 1.2.3, name: 98765432}",
+            "userIds={total: 40000, version: 1.2.3, name: [PERSON_1]}",
+        ),
+    ] {
+        let once = scrub_fresh(text);
+        assert_eq!(once, want, "{text}");
+        assert_eq!(scrub_fresh(&once), once, "a second pass changed {text}");
+    }
+}
+
+#[test]
+fn an_id_behind_a_field_or_an_index_is_replaced_in_later_lines() {
+    for (text, want) in [
+        ("chatId=[Q01E7=3]", "Q01E7 is gone"),
+        (
+            "deviceId=(name=R5CT10Q)
+R5CT10Q is gone",
+            "R5CT10Q is gone",
+        ),
+        (
+            "userIds=[0=alice, 1=bobby]
+bobby",
+            "bobby",
+        ),
+        (
+            r#"{"userIds":{"error":[987654321,987654322]}}"#,
+            "retry 987654321",
+        ),
+    ] {
+        let text = format!(
+            "{text}
+{want}"
+        );
+        let mut names = Pseudonyms::new();
+        names.learn(&text);
+        let clean = names.scrub(&text);
+        for id in ["R5CT10Q", "Q01E7", "alice", "bobby", "987654321"] {
+            assert!(!clean.contains(id), "{clean}");
+        }
     }
 }
