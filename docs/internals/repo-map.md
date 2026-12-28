@@ -118,6 +118,7 @@ The steps:
    defining what the name can mean there:
    - only definitions of the same language family: Rust; TypeScript, TSX and JavaScript; Swift;
      Kotlin; Go; Python. Keyword-outline languages reference nothing, so nothing links to them;
+   - never `null`, `true` or `false`, which are literals even where a grammar reads them as names;
    - for a plain reference, top-level and module definitions, plus the members (of an impl, class,
      trait, protocol, ...) of the containers the file names or declares;
    - for a member access (`x.name`), whose receiver is unknown, every definition.

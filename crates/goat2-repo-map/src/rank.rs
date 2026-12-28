@@ -157,10 +157,11 @@ pub(crate) fn rank<'a>(
     for (i, file) in files.iter().enumerate() {
         let (lang, defs) = (langs[i], &file.tags.defs);
         let symbols = defs.iter().map(|def| {
-            if !def.graph {
+            let name = def.name.as_str();
+            // Literals are never names, even where a grammar reads them as identifiers.
+            if !def.graph || matches!(name, "null" | "true" | "false") {
                 return None;
             }
-            let name = def.name.as_str();
             let mut intern = |text| {
                 *index.entry((lang, text)).or_insert_with(|| {
                     words.push(Word::default());
@@ -618,6 +619,27 @@ mod tests {
         ];
         let order = rank(&files, &[], true);
         assert_eq!(order[0].file, 1, "{order:?}");
+    }
+
+    #[test]
+    fn a_literal_keyword_is_never_a_linkable_name() {
+        // The Kotlin grammar reads `null`, `true` and `false` as identifiers, and a misparsed
+        // declaration can end up named after one.
+        let misparsed = tags(&["null", "true", "false"], &[]);
+        let user = tags(&[], &[("false", 1), ("null", 6), ("true", 2)]);
+        let files = [
+            RankFile {
+                rel: "a.kt",
+                tags: &misparsed,
+                focus: false,
+            },
+            RankFile {
+                rel: "b.kt",
+                tags: &user,
+                focus: false,
+            },
+        ];
+        assert_eq!(rank(&files, &[], true), Vec::new());
     }
 
     #[test]
