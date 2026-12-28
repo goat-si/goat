@@ -1,6 +1,7 @@
 package si.goat.mobile.features.settings.machines.cloudagents
 
 import java.util.Locale
+import kotlinx.coroutines.CompletableDeferred
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -113,6 +114,20 @@ class CloudStartTest {
         assertEquals("claude-1", input.getString("providerInstanceId"))
         assertEquals("claude-opus-5-6", input.getString("model"))
         assertEquals("xhigh", input.getString("effort"))
+    }
+
+    /** A page that was opened again reads the accounts twice, and the older answer can come last. */
+    @Test
+    fun anOlderAnswerAboutTheAccountsIsDropped() {
+        val computer = CloudStartComputer()
+        val model = opened(computer)
+        val late = CompletableDeferred<Unit>()
+        computer.whileReading = { late.await() }
+        model.load()
+        computer.accounts = "learned"
+        model.load()
+        late.complete(Unit)
+        assertEquals(listOf("SWE-3", "Fusion"), model.form.models.map { it.label })
     }
 
     /** The accounts are read right before the start. Nothing goes out for a model or an effort that is gone, and its name is on the page. */

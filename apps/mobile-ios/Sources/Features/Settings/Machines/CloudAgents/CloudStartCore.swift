@@ -159,9 +159,20 @@ struct CloudRepositoryCheck: Decodable, Equatable, Sendable {
     var deciding: Repository? { repos.first { $0.state == state } ?? repos.first }
 }
 
+/// What a check said, with what was asked. The core counts it for no other account, repository or branch.
+struct CloudStartChecked: Equatable, Sendable {
+    let account: CloudStartChoice.Account
+    let place: CloudStartPlace
+    let state: String
+
+    fileprivate var object: [String: Any] {
+        ["account": ["providerId": account.providerId, "providerInstanceId": account.providerInstanceId], "place": place.object, "state": state]
+    }
+}
+
 enum CloudStartStep {
     case check(CloudStartChoice, CloudStartPlace, refresh: Bool)
-    case start(CloudStartChoice, message: String, CloudStartPlace?, check: String?, isAgreed: Bool)
+    case start(CloudStartChoice, message: String, CloudStartPlace?, check: CloudStartChecked?, isAgreed: Bool)
 
     fileprivate var object: [String: Any] {
         switch self {
@@ -170,7 +181,7 @@ enum CloudStartStep {
         case .start(let choice, let message, let place, let check, let isAgreed):
             var step: [String: Any] = ["kind": "start", "choice": choice.object, "message": message, "isAgreed": isAgreed]
             if let place { step["place"] = place.object }
-            if let check { step["check"] = check }
+            if let check { step["check"] = check.object }
             return step
         }
     }

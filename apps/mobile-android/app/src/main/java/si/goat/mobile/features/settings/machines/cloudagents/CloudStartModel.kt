@@ -65,7 +65,10 @@ internal class CloudStartModel(
     val uiState: StateFlow<CloudStartUiState> = _uiState.asStateFlow()
 
     private var overview = ""
+    private var readTurn = 0
+    private var overviewTurn = 0
     private var checkTurn = 0
+    private var checked: CloudStartChecked? = null
 
     fun load() {
         if (_uiState.value.isStarting) return
@@ -126,14 +129,17 @@ internal class CloudStartModel(
      */
     private suspend fun checkRepository(refresh: Boolean) {
         val turn = ++checkTurn
+        checked = null
         val state = _uiState.value
         val choice = state.form?.choice
-        val request = if (state.place == null || choice?.account == null) {
+        val account = choice?.account
+        val place = state.place
+        val request = if (place == null || account == null) {
             null
         } else {
-            rules.request(overview, CloudStartStep.Check(choice, state.place, refresh)) as? CloudStartRequest.Built
+            rules.request(overview, CloudStartStep.Check(choice, place, refresh)) as? CloudStartRequest.Built
         }
-        if (request == null) {
+        if (place == null || account == null || request == null) {
             _uiState.update { it.copy(check = CloudStartCheck.None) }
             return
         }
@@ -146,6 +152,7 @@ internal class CloudStartModel(
                 ?: CloudStartCheck.Failed(CloudAgentsProblem.Unreadable)
         }
         _uiState.update { it.copy(check = result) }
+        if (result is CloudStartCheck.Done) checked = CloudStartChecked(account, place, result.check.state)
         // Without an answer the accounts stay as they were. A start reads them once more.
         if (result is CloudStartCheck.Done) readAccounts()
     }
@@ -158,7 +165,7 @@ internal class CloudStartModel(
         }
         val state = _uiState.value
         val form = state.form ?: return null
-        val step = CloudStartStep.Start(form.choice, state.message, state.place, state.check.state, state.isAgreed)
+        val step = CloudStartStep.Start(form.choice, state.message, state.place, checked, state.isAgreed)
         return when (val request = rules.request(overview, step)) {
             // The page names a choice that is gone next to where it is changed.
             is CloudStartRequest.Refused -> {
@@ -208,13 +215,17 @@ internal class CloudStartModel(
     /** Null when the accounts were read. */
     private suspend fun readAccounts(): CloudAgentsProblem? {
         val request = sessionRules.requestFor(CloudAgentStep.Overview) ?: return CloudAgentsProblem.NotSent
+        val turn = ++readTurn
         val answer = when (val answer = send.ask(request, makeId())) {
             is CloudAgentsAnswer.Failed -> return answer.problem
             is CloudAgentsAnswer.Done -> answer.json
         }
+        // An answer that was asked for later is already here, and it knows more.
+        if (turn < overviewTurn) return null
         // The choice is read after the wait, because the person can have changed it.
         val next = rules.form(answer, _uiState.value.form?.choice ?: CloudStartChoice()) ?: return CloudAgentsProblem.Unreadable
         overview = answer
+        overviewTurn = turn
         _uiState.update { it.copy(form = next) }
         return null
     }

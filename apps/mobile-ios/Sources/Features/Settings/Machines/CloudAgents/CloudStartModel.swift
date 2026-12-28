@@ -37,7 +37,10 @@ final class CloudStartModel: Identifiable {
     @ObservationIgnored private let now: () -> UInt64
     @ObservationIgnored private let makeID: () -> String
     @ObservationIgnored private var overview = ""
+    @ObservationIgnored private var readTurn = 0
+    @ObservationIgnored private var overviewTurn = 0
     @ObservationIgnored private var checkTurn = 0
+    @ObservationIgnored private var checked: CloudStartChecked?
 
     init(
         environmentID: String, client: any GoatCloudAgentsClientProtocol, handoff: CloudStartPlace?, sessionRules: CloudAgentsRules,
@@ -97,7 +100,8 @@ final class CloudStartModel: Identifiable {
     func checkRepository(refresh: Bool = false) async {
         checkTurn += 1
         let turn = checkTurn
-        guard let place, let choice = form?.choice, choice.account != nil else {
+        checked = nil
+        guard let place, let choice = form?.choice, let account = choice.account else {
             check = .none
             return
         }
@@ -111,6 +115,7 @@ final class CloudStartModel: Identifiable {
             guard turn == checkTurn else { return }
             guard let result = rules.check(answer: answer) else { throw CloudAgentsFailure(message: CloudAgentsText.unreadable()) }
             check = .done(result)
+            checked = CloudStartChecked(account: account, place: place, state: result.state)
             // Without an answer the accounts stay as they were. A start reads them once more.
             try? await readAccounts()
         } catch {
@@ -131,7 +136,7 @@ final class CloudStartModel: Identifiable {
             // The account can have lost the model since it was chosen, so the accounts are read right before the request is built.
             try await readAccounts()
             guard let choice = form?.choice else { return nil }
-            let step = CloudStartStep.start(choice, message: message, place, check: check.state, isAgreed: isAgreed)
+            let step = CloudStartStep.start(choice, message: message, place, check: checked, isAgreed: isAgreed)
             switch rules.request(overview: overview, step: step) {
             case .failure(let refusal):
                 // The page names a choice that is gone next to where it is changed.
@@ -182,12 +187,17 @@ final class CloudStartModel: Identifiable {
     private func readAccounts() async throws {
         let request = CloudAgentStep.overview
         guard let json = sessionRules.requestJSON(request) else { throw CloudAgentsFailure(message: CloudAgentsText.notSent()) }
+        readTurn += 1
+        let turn = readTurn
         let answer = try await send(json)
+        // An answer that was asked for later is already here, and it knows more.
+        guard turn > overviewTurn else { return }
         // The choice is read after the wait, because the person can have changed it.
         guard let next = rules.form(overview: answer, choice: form?.choice ?? CloudStartChoice()) else {
             throw CloudAgentsFailure(message: CloudAgentsText.unreadable())
         }
         overview = answer
+        overviewTurn = turn
         form = next
     }
 

@@ -171,15 +171,21 @@ internal sealed interface CloudStartStep {
         val choice: CloudStartChoice,
         val message: String,
         val place: CloudStartPlace?,
-        val check: String?,
+        val check: CloudStartChecked?,
         val isAgreed: Boolean,
     ) : CloudStartStep {
         override val json
             get() = JSONObject().put("kind", "start").put("choice", choice.json).put("message", message).put("isAgreed", isAgreed).apply {
                 place?.let { put("place", it.json) }
-                check?.let { put("check", it) }
+                check?.let { put("check", it.json) }
             }
     }
+}
+
+/** What a check said, with what was asked. The core counts it for no other account, repository or branch. */
+internal data class CloudStartChecked(val account: CloudAccountRef, val place: CloudStartPlace, val state: String) {
+    val json: JSONObject
+        get() = JSONObject().put("account", CloudStartChoice(account).json.getJSONObject("account")).put("place", place.json).put("state", state)
 }
 
 /** What the machine said to one cloud_agent request. */

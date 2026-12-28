@@ -82,6 +82,9 @@ internal class CloudStartComputer {
 
     /** Runs while the computer asks the provider about a repository. */
     var whileChecking: (() -> Unit)? = null
+
+    /** Holds one answer about the accounts back until this returns. */
+    var whileReading: (suspend () -> Unit)? = null
     val spawns = ArrayDeque<CoreValueResult<String>>()
     val sent = mutableListOf<Pair<JSONObject, String>>()
     val starts get() = sent.filter { it.first.getString("kind") == "spawn" }
@@ -93,7 +96,7 @@ internal class CloudStartComputer {
         val request = params.getJSONObject("request")
         sent += request to id
         when (request.getString("kind")) {
-            "overview" -> accountsFailure ?: done(CloudStartGolden.overview(accounts))
+            "overview" -> accountsFailure ?: done(CloudStartGolden.overview(accounts)).also { whileReading.also { whileReading = null }?.invoke() }
             "preflight" -> {
                 val index = if (checks.size > 1) checks.removeFirst() else checks.first()
                 whileChecking.also { whileChecking = null }?.invoke()

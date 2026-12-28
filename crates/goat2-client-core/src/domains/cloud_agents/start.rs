@@ -17,12 +17,21 @@ use super::{CloudAgentsError, read, request};
 const MAX_TITLE: usize = 200;
 
 /// The repository a session works in, as `github.com/owner/name`. Without a branch the provider takes the default one.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Place {
     repository: String,
     #[serde(default)]
     branch: Option<String>,
+}
+
+/// What a check said, with what was asked. It counts for no other account, repository or branch.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Checked {
+    account: CloudAccountRef,
+    place: Place,
+    state: CloudPreflightState,
 }
 
 #[derive(Debug, Deserialize)]
@@ -47,9 +56,8 @@ enum Step {
         /// Absent: the agent gets an empty folder.
         #[serde(default)]
         place: Option<Place>,
-        /// What the check of this account and place said.
         #[serde(default)]
-        check: Option<CloudPreflightState>,
+        check: Option<Checked>,
         /// A person agreed to start although the access could not be verified.
         #[serde(default)]
         is_agreed: bool,
@@ -159,6 +167,8 @@ pub(super) fn start(
             is_agreed,
         } => {
             let (account, choice) = allowed(providers, choice, |_| true)?;
+            let check = check
+                .filter(|check| check.account == account && Some(&check.place) == place.as_ref());
             let refusal = if message.trim().is_empty() {
                 Some(CloudStartRefusal::NoMessage)
             } else if message.contains("[secret:") {
@@ -168,7 +178,7 @@ pub(super) fn start(
             } else if place.is_none() {
                 None
             } else {
-                match check {
+                match check.map(|check| check.state) {
                     None => Some(CloudStartRefusal::NotChecked),
                     Some(CloudPreflightState::Blocked) => {
                         Some(CloudStartRefusal::RepositoryBlocked)

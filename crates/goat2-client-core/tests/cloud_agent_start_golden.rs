@@ -38,7 +38,10 @@ fn every_shared_case_holds() {
         let input = json!({ "choice": form["data"]["choice"] }).to_string();
         let again = outcome(cloud_start_form(&overview(case), &input).map(|form| json!(form)));
         if again != form {
-            wrong.push(format!("{} is not the same again\n  is   {again}", case["name"]));
+            wrong.push(format!(
+                "{} is not the same again\n  is   {again}",
+                case["name"]
+            ));
         }
         if form != case["expect"] {
             wrong.push(format!(

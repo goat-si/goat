@@ -90,6 +90,8 @@ final class CloudStartComputer: GoatCloudAgentsClientProtocol {
     var checks = [CloudStartComputer.ready]
     /// Runs while the computer asks the provider about a repository.
     var whileChecking: (() async -> Void)?
+    /// Runs while the answer about the accounts is on its way.
+    var whileReading: (() async -> Void)?
     var spawns: [Result<String, CloudAgentsFailure>] = []
     var sent: [(request: [String: Any], id: String)] = []
 
@@ -109,7 +111,10 @@ final class CloudStartComputer: GoatCloudAgentsClientProtocol {
         switch request["kind"] as? String {
         case "overview":
             if let accountsFailure { throw accountsFailure }
-            return CloudStartGolden.overview(accounts)
+            let answer = CloudStartGolden.overview(accounts), work = whileReading
+            whileReading = nil
+            await work?()
+            return answer
         case "preflight":
             let index = checks.count > 1 ? checks.removeFirst() : checks[0]
             let work = whileChecking
@@ -216,6 +221,17 @@ final class CloudStartTests: XCTestCase {
     }
 
     // MARK: - Starting
+
+    /// A page that was opened again reads the accounts twice, and the older answer can come last.
+    func testAnOlderAnswerAboutTheAccountsIsDropped() async {
+        let computer = CloudStartComputer(), model = await opened(computer)
+        computer.whileReading = {
+            computer.accounts = "learned"
+            await model.load()
+        }
+        await model.load()
+        XCTAssertEqual(model.form?.models.map(\.label), ["SWE-3", "Fusion"])
+    }
 
     func testAStartSendsTheChosenModelAndEffort() async throws {
         let computer = CloudStartComputer(), model = await chosen(computer)
