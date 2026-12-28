@@ -12,6 +12,7 @@ struct GoatBotWorkResultsView: View {
 
     static func disclosureKey(_ rowID: String) -> String { "work:" + rowID }
     static func groupKey(_ rowID: String) -> String { "works:" + rowID }
+    static func closedQuestionKey(_ rowID: String) -> String { "work-closed:" + rowID }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -206,6 +207,10 @@ extension GoatBotFullViewModel {
         switch chatListItems[place] {
         case .workResults(let rows, _):
             if rows.count > 1, !isWorkGroupOpen(rows) { toggleWorkGroup(rows) }
+            if let question = openQuestion(rows) {
+                if isActivityLineOpen(question) { toggleActivityLine(question) }
+                return
+            }
             let key = GoatBotWorkResultsView.disclosureKey(rowID)
             if !isActivityLineOpen(key) { toggleActivityLine(key) }
         case .row(let row, _):
@@ -220,9 +225,18 @@ extension GoatBotFullViewModel {
     func isWorkGroupOpen(_ rows: [GoatBotChatRow]) -> Bool { !openWorkKeys(rows).isEmpty }
 
     /// A piece of work is open under any of its results, so its next one keeps the report open.
-    func isWorkOpen(_ rows: [GoatBotChatRow]) -> Bool { rows.contains { isActivityLineOpen(GoatBotWorkResultsView.disclosureKey($0.id)) } }
+    func isWorkOpen(_ rows: [GoatBotChatRow]) -> Bool {
+        if let question = openQuestion(rows) { return !isActivityLineOpen(question) }
+        return rows.contains { isActivityLineOpen(GoatBotWorkResultsView.disclosureKey($0.id)) }
+    }
+
+    /// Work that asks the person something is open until they close it: the key that says they did.
+    private func openQuestion(_ rows: [GoatBotChatRow]) -> String? {
+        rows.last.flatMap { $0.workResult?.needsAnswer == true ? GoatBotWorkResultsView.closedQuestionKey($0.id) : nil }
+    }
 
     func toggleWork(_ rows: [GoatBotChatRow]) {
+        if let question = openQuestion(rows) { return toggleActivityLine(question) }
         let keys = rows.map { GoatBotWorkResultsView.disclosureKey($0.id) }, open = keys.filter(isActivityLineOpen)
         for key in open.isEmpty ? Array(keys.suffix(1)) : open { toggleActivityLine(key) }
     }

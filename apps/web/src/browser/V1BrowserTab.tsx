@@ -9,8 +9,7 @@ import {
   INCOGNITO_BROWSER_PROFILE_ID,
   type ScopedThreadRef,
 } from "@goat2/contracts";
-import { resolveAddressBarInput } from "@goat2/shared/preview";
-import { resolveSearchUrlTemplate } from "./searchUrlTemplate";
+import { resolveAddressBarInput, resolveSearchUrlTemplate } from "@goat2/client/runtime/shared/preview";
 import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { BrowserSurfaceSlot } from "./BrowserSurfaceSlot";
@@ -24,6 +23,7 @@ import { commitBrowserViewportChange } from "./browserViewportActions";
 import { resolveResponsiveBrowserViewportSize } from "./browserViewportLayout";
 import { openEnvironmentUrlExternally } from "./openEnvironmentUrl";
 import { useBrowserLayoutZoomFactor } from "./useBrowserLayoutZoomFactor";
+import { browserTabOf } from "../lib/previewFocus";
 import { PreviewChromeRow } from "../components/preview/PreviewChromeRow";
 import {
   desktopPreviewAction,
@@ -65,6 +65,7 @@ import { PreviewMoreMenu, type PreviewMoreMenuActions } from "./PreviewMoreMenu"
 import { PreviewUnreachable, SANDBOX_OFF_ERROR } from "./PreviewUnreachable";
 import { resetPreviewAutoRetry } from "./previewAutoRetry.ts";
 import { ZoomIndicator } from "./ZoomIndicator";
+import { PanelZoomControl } from "../rightPanel/PanelZoomControl";
 import { handlePreviewCapture } from "./previewCapture";
 import { addThreadPreviewAnnotation } from "./threadPreviewAnnotations";
 import { useAgentBrowserSessions } from "../preview-sessions/agentBrowserSessions";
@@ -113,6 +114,12 @@ function resolveDesktopMenuPreviewAction(action: string): PreviewAction | undefi
     default:
       return undefined;
   }
+}
+
+/** A zoom chord forwarded out of a page is for that page's tab, which holds the focus. */
+function zoomedPage(action: PreviewAction): string | undefined {
+  const zooms = action === "zoom-in" || action === "zoom-out" || action === "reset-zoom";
+  return zooms ? browserTabOf(document.activeElement) : undefined;
 }
 
 interface V1BrowserTabProps {
@@ -428,7 +435,9 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
     }
   }, [annotationBridge, canSendAnnotation, isUnreachable, pickActive, runtimeTabId, visible]);
 
-  const onPreviewAction = useEffectEvent((action: PreviewAction) => {
+  // With two Browser tabs on screen an action may be for one of them.
+  const onPreviewAction = useEffectEvent((action: PreviewAction, forTab?: string) => {
+    if (forTab !== undefined && forTab !== runtimeTabId) return;
     switch (action) {
       case "refresh":
         handleRefresh();
@@ -464,14 +473,14 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
   // ratchet-allow react-effect-hooks -- subscribes to preview action bus and desktop menu-action IPC while this browser tab is visible
   useEffect(() => {
     if (!visible) return;
-    const unsubscribeAction = subscribePreviewAction((action) => onPreviewAction(action));
+    const unsubscribeAction = subscribePreviewAction((action, tab) => onPreviewAction(action, tab));
     const unsubscribeGoat2Menu = window.goat2Desktop?.onMenuAction?.((action) => {
       const previewAction = resolveDesktopMenuPreviewAction(action);
-      if (previewAction) onPreviewAction(previewAction);
+      if (previewAction) onPreviewAction(previewAction, zoomedPage(previewAction));
     });
     const unsubscribeDesktopMenu = window.desktopBridge?.onMenuAction?.((action) => {
       const previewAction = resolveDesktopMenuPreviewAction(action);
-      if (previewAction) onPreviewAction(previewAction);
+      if (previewAction) onPreviewAction(previewAction, zoomedPage(previewAction));
     });
     return () => {
       unsubscribeAction();
@@ -547,9 +556,16 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
     </Button>
   ) : null;
   const downloadsPill = previewBridge?.downloads ? <BrowserDownloadPill /> : null;
+  const zoomControl = moreMenu && desktopOverlay ? (
+    <PanelZoomControl
+      level={desktopOverlay.zoomFactor}
+      onZoom={(direction) => (direction === "in" ? handleZoomIn() : direction === "out" ? handleZoomOut() : handleResetZoom())}
+    />
+  ) : null;
   const trailingActions = downloadsPill || moreMenu || ask ? (
     <>
       {downloadsPill}
+      {zoomControl}
       {moreMenu}
       {ask}
     </>
@@ -564,6 +580,7 @@ function V1BrowserTabBody(props: V1BrowserTabProps) {
     <div
       className="@container/browser-tab flex min-h-0 flex-1 flex-col bg-background"
       data-preview-view
+      data-browser-runtime-tab={runtimeTabId ?? undefined}
       data-goat2-browser-tab={tabId ?? "new"}
       onKeyDown={handleContainerKeyDown}
     >

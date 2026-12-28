@@ -558,3 +558,69 @@ fn a_slot_that_leads_elsewhere_brings_no_sign_in() {
     std::os::unix::fs::symlink(elsewhere.path(), slot).unwrap();
     assert_eq!(f.grok_env("grok").get(GROK_HOME_ENV), None);
 }
+
+fn listed(
+    id: &str,
+    driver: &str,
+    models: serde_json::Value,
+) -> goat2_contracts::ServerProviderEntry {
+    let mut entry = model_elsewhere_tests::entry(id, driver, None, &[]);
+    entry.probe.models = serde_json::from_value(models).unwrap();
+    entry
+}
+
+fn choices(ids: &[&str]) -> serde_json::Value {
+    ids.iter()
+        .map(|id| json!({ "id": id, "label": id }))
+        .collect()
+}
+
+/// Two accounts of one provider can be allowed different models, so each brings its own list.
+#[test]
+fn every_account_brings_the_models_and_effort_levels_its_own_program_lists() {
+    let f = fixture();
+    let model = |slug: &str, name: &str, options: serde_json::Value| {
+        json!({ "slug": slug, "name": name, "isCustom": false,
+            "capabilities": { "optionDescriptors": options } })
+    };
+    let effort = json!({ "type": "select", "id": "effort", "label": "Reasoning",
+        "options": choices(&["low", "max", "ultrathink"]), "promptInjectedValues": ["ultrathink"] });
+    let window = json!({ "type": "select", "id": "contextWindow", "label": "Context", "options": choices(&["200k"]) });
+    let reasoning = json!({ "type": "select", "id": "reasoningEffort", "label": "Reasoning", "options": choices(&["high", "low"]) });
+    let fast = json!({ "type": "boolean", "id": "fastMode", "label": "Fast" });
+    f.providers.list.send_replace(Some(vec![
+        listed(
+            "claude-a",
+            "claudeAgent",
+            json!([
+                model("opus", "Opus", json!([window, effort])),
+                model("haiku", "Haiku", json!([fast])),
+                model("opus", "Opus again", json!([])),
+                { "slug": "own", "name": "own", "isCustom": true, "capabilities": null },
+            ]),
+        ),
+        listed(
+            "codex-b",
+            "codex",
+            json!([model("luna", "Luna", json!([reasoning]))]),
+        ),
+    ]));
+    let shown = |id: &str| -> Vec<(String, String, Vec<String>)> {
+        (f.providers.cloud_models(id).into_iter())
+            .map(|model| (model.id, model.label.unwrap(), model.efforts))
+            .collect()
+    };
+    let row = |id: &str, label: &str, efforts: &[&str]| {
+        let efforts = efforts.iter().map(|effort| (*effort).to_owned()).collect();
+        (id.to_owned(), label.to_owned(), efforts)
+    };
+    // The word that goes into the prompt is no level of the program. The order is the provider's.
+    let expected = [
+        row("opus", "Opus", &["low", "max"]),
+        row("haiku", "Haiku", &[]),
+        row("own", "own", &[]),
+    ];
+    assert_eq!(shown("claude-a"), expected);
+    assert_eq!(shown("codex-b"), [row("luna", "Luna", &["high", "low"])]);
+    assert_eq!(shown("nobody"), []);
+}

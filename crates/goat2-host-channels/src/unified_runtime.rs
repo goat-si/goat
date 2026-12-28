@@ -4,7 +4,6 @@
 //! and host inbound/outbound glue (`UnifiedChannelInboundSink`).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -89,12 +88,14 @@ mod runtime_bridge;
 #[cfg(test)]
 use runtime_bridge::handle_bridge_frame;
 use runtime_bridge::{resolve_managed_slack_cid, resolve_runtime_creds, spawn_bridge_ws_worker};
+#[path = "unified_flusher.rs"]
+mod flusher;
+use flusher::{FlushCadence, run_periodic_flusher};
 #[path = "unified_runtime_managed_slack.rs"]
 mod runtime_managed_slack;
 use runtime_managed_slack::{ensure_slack_lease, process_managed_slack_frame};
 
 const DEFAULT_OUTBOX_FLUSH_INTERVAL: Duration = Duration::from_millis(250);
-const LEASE_RENEW_INTERVAL: Duration = Duration::from_secs(5);
 const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_millis(250);
 const OUTBOX_BATCH_LIMIT: usize = 16;
 
@@ -387,6 +388,8 @@ struct RuntimeDeps {
     /// What Slack confirmed of streamed one-click answers. None: they are not streamed.
     slack_streams: Option<Arc<SlackConversationStore>>,
     slack_open_streams: Arc<Mutex<StreamRegistry>>,
+    /// Lookups of room and sender names, beside the messages that asked for them.
+    slack_name_lookups: Arc<Mutex<tokio::task::JoinSet<()>>>,
     /// One read of one-click replies at a time: from the cursor to the outbox and back.
     slack_scan: Arc<tokio::sync::Mutex<()>>,
     slack_http: Arc<OnceLock<Arc<SlackHttp>>>,
@@ -480,6 +483,7 @@ impl UnifiedChannelSupervisor {
                 live,
                 slack_streams,
                 slack_open_streams: Arc::default(),
+                slack_name_lookups: Arc::default(),
                 slack_scan: Arc::default(),
                 slack_http: Arc::default(),
                 supervisor_state: Arc::downgrade(&state),
@@ -544,37 +548,7 @@ impl UnifiedChannelSupervisor {
         self.sync_bridge_runner();
     }
     pub fn has_managed_connections(&self) -> bool {
-        let m = |x| x == ChannelConnectionMode::OAuthManaged;
-        self.deps
-            .discord
-            .list_connections()
-            .unwrap_or_default()
-            .iter()
-            .any(|c| c.enabled && m(c.mode))
-            || self
-                .deps
-                .telegram
-                .list_connections()
-                .unwrap_or_default()
-                .iter()
-                .any(|c| c.enabled && m(c.mode))
-            || self
-                .deps
-                .slack
-                .list_connections(now_ms())
-                .unwrap_or_default()
-                .iter()
-                .any(|c| {
-                    c.enabled
-                        && !c.has_app_token
-                        && self
-                            .deps
-                            .slack_oauth
-                            .load(&c.connection_id)
-                            .ok()
-                            .flatten()
-                            .is_some()
-                })
+        self.deps.has_managed_connections()
     }
     pub fn sync_connection(&self, platform: ChannelPlatform, cid: &str) {
         let Some(sink) = ({
@@ -645,6 +619,19 @@ impl UnifiedChannelSupervisor {
                 self.deps.live.forget_failures(cid);
                 self.deps.slack_agent.forget_refusals(cid);
             }
+        }
+        // The managed worker may rest. The manager itself wakes it for a connection whose sign-in still waits
+        // for its acknowledgement: until then the worker would send the same acknowledgement beside it.
+        let signing_in =
+            |(_, _, ack): &(_, _, crate::bridge_client::PendingOAuthAck)| ack.connection_id == cid;
+        if !self
+            .deps
+            .pending_oauth
+            .pending_acks()
+            .iter()
+            .any(signing_in)
+        {
+            self.deps.managed_outbox_notify.notify_one();
         }
         self.sync_bridge_runner();
     }
@@ -749,6 +736,14 @@ impl UnifiedChannelSupervisor {
         for t in tasks {
             t.stop_gracefully().await;
         }
+        let mut lookups = std::mem::take(
+            &mut *self
+                .deps
+                .slack_name_lookups
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()),
+        );
+        lookups.shutdown().await;
         let now = now_ms();
         let (d, t, s) = {
             let mut l = self.deps.leases.lock().unwrap_or_else(|p| p.into_inner());
@@ -789,6 +784,11 @@ impl Drop for UnifiedChannelSupervisor {
         (st.started, st.sink) = (false, None);
         // The tasks end on their own; each still holds the runtime until then.
         drop(self.deps.live.cancel_all());
+        self.deps
+            .slack_name_lookups
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .abort_all();
         for t in std::mem::take(&mut st.discord_workers)
             .into_values()
             .chain(std::mem::take(&mut st.telegram_workers).into_values())
@@ -800,103 +800,43 @@ impl Drop for UnifiedChannelSupervisor {
     }
 }
 
+impl RuntimeDeps {
+    fn has_managed_connections(&self) -> bool {
+        let m = |x| x == ChannelConnectionMode::OAuthManaged;
+        self.discord
+            .list_connections()
+            .unwrap_or_default()
+            .iter()
+            .any(|c| c.enabled && m(c.mode))
+            || self
+                .telegram
+                .list_connections()
+                .unwrap_or_default()
+                .iter()
+                .any(|c| c.enabled && m(c.mode))
+            || self
+                .slack
+                .list_connections(now_ms())
+                .unwrap_or_default()
+                .iter()
+                .any(|c| {
+                    c.enabled
+                        && !c.has_app_token
+                        && self
+                            .slack_oauth
+                            .load(&c.connection_id)
+                            .ok()
+                            .flatten()
+                            .is_some()
+                })
+    }
+}
+
 async fn wait_backoff(backoff: &mut Duration, rx: &watch::Receiver<bool>) -> bool {
     let mut wait_rx = rx.clone();
     tokio::select! {
         () = tokio::time::sleep(*backoff) => { *backoff = (*backoff * 2).min(Duration::from_secs(30)); true }
         _ = wait_rx.changed() => !*wait_rx.borrow(),
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum FlushCadence {
-    /// Outbox had rows or pending acks/retries; keep responsive base cadence.
-    ActiveOrPending,
-    /// Outbox and pending acks are completely empty; back off adaptively.
-    Idle,
-}
-
-/// Adaptive flush delay: stays at `base` while work or retryable rows exist, and doubles up to
-/// `min(base * 8, 30s)` while completely idle (cutting idle wakeups ~85% without starving
-/// retryable 429 rows or short test windows).
-pub(super) fn next_flush_delay(
-    base: Duration,
-    current: Duration,
-    cadence: FlushCadence,
-) -> Duration {
-    let min_base = base.max(Duration::from_millis(10));
-    match cadence {
-        FlushCadence::ActiveOrPending => min_base,
-        FlushCadence::Idle => {
-            let max_idle = min_base
-                .saturating_mul(8)
-                .min(Duration::from_secs(30))
-                .max(min_base);
-            current.saturating_mul(2).clamp(min_base, max_idle)
-        }
-    }
-}
-
-async fn run_periodic_flusher<R, F, Fut>(
-    flush_every: Duration,
-    notify: Arc<Notify>,
-    mut shutdown_rx: watch::Receiver<bool>,
-    mut on_renew: R,
-    mut on_flush: F,
-) where
-    R: FnMut(),
-    F: FnMut() -> Fut,
-    Fut: Future<Output = FlushCadence>,
-{
-    let base = flush_every.max(Duration::from_millis(10));
-    let mut current_delay = base;
-    let mut next_flush_at = tokio::time::Instant::now();
-    let mut renew_tick = tokio::time::interval(LEASE_RENEW_INTERVAL);
-    renew_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    // Keep one pinned `notified` armed across `renew_tick` AND across `on_flush().await` so
-    // `notify_waiters()` can never be dropped in any select/poll gap.
-    let mut notified = Box::pin(notify.notified());
-    notified.as_mut().enable();
-    loop {
-        tokio::select! {
-            biased;
-            _ = shutdown_rx.changed() => if *shutdown_rx.borrow() { break; },
-            _ = renew_tick.tick() => on_renew(),
-            _ = tokio::time::sleep_until(next_flush_at) => {
-                let cadence = on_flush().await;
-                let woken_during_flush = std::future::poll_fn(|cx| {
-                    std::task::Poll::Ready(notified.as_mut().poll(cx).is_ready())
-                })
-                .await;
-                if woken_during_flush {
-                    notified = Box::pin(notify.notified());
-                    notified.as_mut().enable();
-                    current_delay = base;
-                    next_flush_at = tokio::time::Instant::now();
-                } else {
-                    current_delay = next_flush_delay(base, current_delay, cadence);
-                    next_flush_at = tokio::time::Instant::now() + current_delay;
-                }
-            }
-            () = &mut notified => {
-                notified = Box::pin(notify.notified());
-                notified.as_mut().enable();
-                current_delay = base;
-                let cadence = on_flush().await;
-                let woken_during_flush = std::future::poll_fn(|cx| {
-                    std::task::Poll::Ready(notified.as_mut().poll(cx).is_ready())
-                })
-                .await;
-                if woken_during_flush {
-                    notified = Box::pin(notify.notified());
-                    notified.as_mut().enable();
-                    next_flush_at = tokio::time::Instant::now();
-                } else {
-                    current_delay = next_flush_delay(base, current_delay, cadence);
-                    next_flush_at = tokio::time::Instant::now() + current_delay;
-                }
-            }
-        }
     }
 }
 
@@ -909,82 +849,6 @@ fn redact_err(raw: &str, secrets: &[&str]) -> String {
 
 fn id_str(v: &Value, k: &str) -> Option<String> {
     jstr(v, k).or_else(|| v.get(k).and_then(Value::as_i64).map(|n| n.to_string()))
-}
-
-#[cfg(test)]
-mod flusher_adaptive_tests {
-    use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    #[test]
-    fn adaptive_flush_delay_backs_off_when_idle_and_resets_when_pending() {
-        let base = Duration::from_secs(1);
-        let d1 = next_flush_delay(base, base, FlushCadence::Idle);
-        assert_eq!(d1, Duration::from_secs(2));
-        let d2 = next_flush_delay(base, d1, FlushCadence::Idle);
-        assert_eq!(d2, Duration::from_secs(4));
-        let d3 = next_flush_delay(base, d2, FlushCadence::Idle);
-        assert_eq!(d3, Duration::from_secs(8));
-        let d4 = next_flush_delay(base, d3, FlushCadence::Idle);
-        assert_eq!(d4, Duration::from_secs(8));
-        assert_eq!(
-            next_flush_delay(base, d4, FlushCadence::ActiveOrPending),
-            base
-        );
-        // base > 30s must never panic in clamp().
-        let large = Duration::from_secs(45);
-        assert_eq!(next_flush_delay(large, large, FlushCadence::Idle), large);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn adaptive_flusher_cuts_idle_wakeups_and_never_loses_notify_waiters() {
-        let notify = Arc::new(Notify::new());
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let flushes = Arc::new(AtomicUsize::new(0));
-        let flushes_bg = Arc::clone(&flushes);
-        let notify_bg = Arc::clone(&notify);
-        let task = tokio::spawn(run_periodic_flusher(
-            Duration::from_secs(1),
-            notify_bg,
-            shutdown_rx,
-            || {},
-            move || {
-                let count = flushes_bg.fetch_add(1, Ordering::SeqCst);
-                let notify_inner = Arc::clone(&notify);
-                async move {
-                    if count == 0 {
-                        // Fire notify_waiters() MID-FLUSH; pinned enable() must capture it!
-                        tokio::task::yield_now().await;
-                        notify_inner.notify_waiters();
-                    }
-                    FlushCadence::Idle
-                }
-            },
-        ));
-
-        // First flush + captured mid-flush notify_waiters() run immediately at t=0.
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-        }
-        assert!(
-            flushes.load(Ordering::SeqCst) >= 2,
-            "mid-flush notify_waiters() must not be lost"
-        );
-
-        // Over 64s of idle time: fixed 1s loop would wake 64 times; adaptive (8s cap) <= 12 times!
-        let before = flushes.load(Ordering::SeqCst);
-        for _ in 0..64 {
-            tokio::time::advance(Duration::from_secs(1)).await;
-            tokio::task::yield_now().await;
-        }
-        let delta = flushes.load(Ordering::SeqCst) - before;
-        assert!(
-            delta <= 14,
-            "expected adaptive idle backoff (<= 14 flushes in 64s vs 64 fixed), got {delta}"
-        );
-        let _ = shutdown_tx.send(true);
-        let _ = task.await;
-    }
 }
 
 #[cfg(test)]

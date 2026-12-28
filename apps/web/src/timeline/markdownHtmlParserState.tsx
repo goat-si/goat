@@ -1,11 +1,11 @@
-// Markdown that needs the HTML parser before its chunk arrived (@goat2/shared/markdownHtmlParser).
+// Markdown that needs the HTML parser before its chunk arrived (lib/markdown/markdownHtmlParser.ts).
 import { useSyncExternalStore, type ReactElement } from "react";
 import {
   loadMarkdownHtmlParser,
   markdownHtmlParserState,
   subscribeMarkdownHtmlParser,
   type MarkdownHtmlParserState,
-} from "@goat2/shared/markdownHtmlParser";
+} from "../lib/markdown/markdownHtmlParser.ts";
 import { webT } from "../i18n/index.ts";
 import { Button } from "../components/ui/button";
 import { isProvisionalMarkdown, provisionalMarkdown } from "../components/chat/markdownRenderer";

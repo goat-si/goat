@@ -1,0 +1,143 @@
+{
+  "fixedPhoneNoisePub": "sweuhmDvrtTWpl9mQIlokupKHwB1VVxInRMSouFnfCg",
+  "results": [
+    {
+      "asked": {
+        "kind": 1,
+        "payload": {
+          "assertion": "<assertion>",
+          "name": "goat2",
+          "refusal": 1,
+          "stream": "service",
+          "v": 1
+        },
+        "pq": "prefer",
+        "psk": "",
+        "records": 0
+      },
+      "answer": {
+        "handshakeHash": "<handshake hash>",
+        "hybrid": true,
+        "ok": true
+      }
+    },
+    {
+      "asked": {
+        "kind": 3,
+        "payload": {
+          "invite": "CQkJCQkJCQkJCQkJ",
+          "name": "goat2",
+          "stream": "service-pair",
+          "v": 1
+        },
+        "pq": "prefer",
+        "psk": "<random>",
+        "records": 0
+      },
+      "answer": {
+        "handshakeHash": "<handshake hash>",
+        "hybrid": true,
+        "ok": true
+      }
+    },
+    {
+      "asked": {
+        "kind": 1,
+        "payload": {
+          "name": "goat2",
+          "refusal": 1,
+          "stream": "service",
+          "v": 1
+        },
+        "pq": "prefer",
+        "psk": "",
+        "records": 0
+      },
+      "answer": {
+        "code": 4401,
+        "error": "session: the node refused this key (4401): unlisted",
+        "ok": false,
+        "refused": "unlisted"
+      }
+    },
+    {
+      "asked": {
+        "kind": 1,
+        "payload": {
+          "name": "goat2",
+          "refusal": 1,
+          "stream": "service",
+          "v": 1
+        },
+        "pq": "prefer",
+        "psk": "",
+        "records": 0
+      },
+      "answer": {
+        "handshakeHash": "<handshake hash>",
+        "hybrid": true,
+        "ok": true
+      }
+    },
+    {
+      "asked": {
+        "kind": 1,
+        "payload": {
+          "assertion": "<assertion>",
+          "name": "goat2",
+          "refusal": 1,
+          "stream": "service",
+          "tempWebGrant": {
+            "v": 1
+          },
+          "v": 1
+        },
+        "pq": "prefer",
+        "psk": "",
+        "records": 0
+      },
+      "answer": {
+        "code": 4401,
+        "error": "closed 4401",
+        "ok": false
+      }
+    },
+    {
+      "asked": {
+        "P2H_LABEL": " Go Phone ",
+        "P2H_PLATFORM": "iOS",
+        "kind": 4,
+        "payload": {},
+        "pq": "prefer",
+        "psk": "",
+        "records": 0
+      },
+      "answer": {
+        "expiresAt": "<expiresAt>",
+        "handshakeHash": "<handshake hash>",
+        "machineName": "node-a",
+        "nodeId": "<nodeId>",
+        "noisePub": "<noisePub>",
+        "ok": true,
+        "pairCode": "<pairCode>",
+        "requestId": "<requestId>"
+      }
+    },
+    {
+      "asked": {
+        "P2H_LABEL": " Go Phone ",
+        "P2H_PLATFORM": "iOS",
+        "kind": 4,
+        "payload": {},
+        "pq": "prefer",
+        "psk": "",
+        "records": 0
+      },
+      "answer": {
+        "code": 4401,
+        "error": "mobile: read phone-admit reply: closed 4401",
+        "handshakeHash": "<handshake hash>"
+      }
+    }
+  ]
+}

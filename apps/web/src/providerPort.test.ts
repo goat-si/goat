@@ -2,7 +2,7 @@
 // ServerProvider, registry/auth/install values decode as v1 results, and host instances fold into v1 settings rows.
 import { describe, expect, it } from "vitest";
 import * as Schema from "effect/Schema";
-import { AcpRegistrySearchResult, DEFAULT_SERVER_SETTINGS, ProviderAuthState, ProviderInstallState } from "@goat2/contracts";
+import { AcpRegistrySearchResult, DEFAULT_SERVER_SETTINGS, ServerSettings, ProviderAuthState, ProviderInstallState } from "@goat2/contracts";
 import { DEMO_REGISTRY, FakeProviders, demoProviderEntries } from "./host/fakeProviders.ts";
 import { toServerProvider, unservedPlaceholders, withHostInstances, type Goat2ProviderEntry } from "./providerPort";
 import { providerWorkspaceRefreshKey } from "@goat2/client/runtime/providerWorkspaceRefreshKey";
@@ -12,6 +12,11 @@ const AT = "2026-11-29T00:00:00.000Z";
 const plainDemo = () => demoProviderEntries(AT).map((e) => { if (e.instanceId !== "codex") return e; const { displayName: _name, ...rest } = e; return rest; }) as unknown as Goat2ProviderEntry[];
 
 describe("provider seam: fake host data through v1 schemas", () => {
+  it("keeps the automatic name on the provider but never writes it into settings", () => {
+    const entry = { ...plainDemo()[0]!, accountName: "a•••@example.com" };
+    expect(toServerProvider(entry).accountName).toBe("a•••@example.com");
+    expect(withHostInstances(DEFAULT_SERVER_SETTINGS, [entry]).providerInstances["codex" as never]).toBeUndefined();
+  });
   it("passes advertised slash commands and clears them when withdrawn", () => {
     const entry = plainDemo()[0]!;
     const advertised = { ...entry, probe: { ...entry.probe, slashCommands: [{ name: "compact", input: { hint: "notes" } }] } };
@@ -55,6 +60,17 @@ describe("provider seam: fake host data through v1 schemas", () => {
     expect(s.providerInstances["codex" as never]).toBeUndefined();
     expect(withHostInstances(s, plainDemo())).toBe(s);
   });
+  it("keeps retired provider settings when a newer host stops listing them", () => {
+    const old = Schema.decodeUnknownSync(ServerSettings)({ providerInstances: {
+      cursor: { driver: "cursor", enabled: false },
+      cursorCloud: { driver: "cursorCloud", enabled: false },
+      gemini: { driver: "acpRegistry", enabled: false, config: { agentId: "gemini" } },
+    } });
+    const after = withHostInstances(old, plainDemo());
+    expect(after.providerInstances["cursor" as never]).toEqual(old.providerInstances["cursor" as never]);
+    expect(after.providerInstances["cursorCloud" as never]).toEqual(old.providerInstances["cursorCloud" as never]);
+    expect(after.providerInstances["gemini" as never]).toEqual(old.providerInstances["gemini" as never]);
+  });
   it("each host list replaces the instances: removed ones go, a cleared name clears, a plain default turns implicit again", () => {
     const entries = plainDemo();
     const named = entries.map((e) => (e.instanceId === "codex" ? { ...e, displayName: "Work Codex" } : e));
@@ -83,11 +99,11 @@ describe("provider seam: fake host data through v1 schemas", () => {
   it("drivers the host does not report show switched off with the reason; host entries win", () => {
     const codexOnly = demoProviderEntries(AT).filter((e) => e.instanceId === "codex") as unknown as Goat2ProviderEntry[];
     const placeholders = unservedPlaceholders(codexOnly, AT);
-    expect(placeholders.map((p) => p.driver).sort()).toEqual(["antigravity", "claudeAgent", "claudeCloud", "cursor", "cursorCloud", "devinCloud", "fx", "grok", "mhc", "muse", "omo", "opencode", "pi"]);
+    expect(placeholders.map((p) => p.driver).sort()).toEqual(["antigravity", "claudeAgent", "claudeCloud", "devinCloud", "fx", "grok", "mhc", "muse", "omo", "opencode", "pi"]);
     const claude = toServerProvider(placeholders.find((p) => p.driver === "claudeAgent")!);
     expect(claude).toMatchObject({ enabled: false, installed: false, status: "disabled", message: "This GOAT build does not include the Claude driver yet." });
     // The demo fakes no mhc entry (a default-off driver), so demo mode lists it like an unserved one.
-    expect(unservedPlaceholders(demoProviderEntries(AT) as unknown as Goat2ProviderEntry[], AT).map((p) => p.driver)).toEqual(["mhc", "claudeCloud", "cursorCloud", "devinCloud"]);
+    expect(unservedPlaceholders(demoProviderEntries(AT) as unknown as Goat2ProviderEntry[], AT).map((p) => p.driver)).toEqual(["mhc", "claudeCloud", "devinCloud"]);
   });
 
   it("drops blank optional fields with one console.warn naming instanceId and field, and skips unrecoverable entries per item", async () => {

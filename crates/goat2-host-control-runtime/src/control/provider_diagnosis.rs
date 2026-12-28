@@ -246,7 +246,6 @@ fn project_addable_drivers(
             let display_name = match driver.as_str() {
                 "codex" => "Codex",
                 "claudeAgent" => "Claude",
-                "cursor" => "Cursor",
                 "antigravity" => "Antigravity",
                 "acpRegistry" => "ACP Registry",
                 "grok" => "Grok",
@@ -256,6 +255,7 @@ fn project_addable_drivers(
                 "omo" => "OmO",
                 "mhc" => "mhc",
                 "fx" => "fx",
+                "aside" => "Aside",
                 _ => &driver,
             };
             let own: Vec<_> = entries.iter().filter(|e| e.driver == driver).collect();
@@ -268,7 +268,7 @@ fn project_addable_drivers(
                     .iter()
                     .any(|e| e.setup.as_ref().is_some_and(|s| s.can_authenticate));
             let kind = match driver.as_str() {
-                "codex" | "cursor" | "antigravity" => "browser",
+                "codex" | "antigravity" => "browser",
                 "claudeAgent" | "omo" | "mhc" => "terminal",
                 "acpRegistry" => "agent",
                 "grok" => "credentials",

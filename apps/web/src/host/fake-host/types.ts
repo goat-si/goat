@@ -39,6 +39,8 @@ export interface FakeThread {
   /** Running tool items sent after the replay, as goat2-host resends them (item_started), each with its live output so
    * far and a later chunk (text_append command_output, P3-R live output scene). */
   running?: { item: TurnItem; output: string; later?: string }[];
+  /** Native work that runs on after its turn, sent after the replay and until it is stopped (thread_live_work). */
+  liveWork?: import("@goat2/contracts-rs").ThreadLiveWork;
   /** Files the thread keeps for its frames (the host's asset service), served by create_asset_url as data: URLs. */
   assets?: Record<string, { mime: string; body: string }>;
 }

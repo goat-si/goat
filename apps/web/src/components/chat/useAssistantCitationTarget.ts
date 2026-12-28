@@ -2,13 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import type { AssistantCitationRequest, AssistantCitationTarget } from "./AssistantCitationSource";
 import type { CitationPhase } from "./citationProcedure";
 
-export interface CitationHistoryPage {
-  readonly loading: boolean;
-  readonly cursor?: string | null;
-  readonly error?: string | null;
-  readonly onLoadEarlier: () => void;
-}
-
 const CITATION_SCROLL_KEYS = new Set([
   "ArrowUp",
   "ArrowDown",

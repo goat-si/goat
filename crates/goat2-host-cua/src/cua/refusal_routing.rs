@@ -382,6 +382,13 @@ pub fn pass_through_guidance(code: &str) -> PassThroughGuidance {
             playbook: None,
             recovery_action: RecoveryAction::UseDifferentTool,
         },
+        "window_not_responding" => PassThroughGuidance {
+            reason: "The app is not responding (its window takes no messages); nothing was sent.",
+            next_step: "Wait a few seconds, then observe and retry the step once. If the app still does not respond, tell the person that it hangs, or work in another app; never end it without being asked.",
+            next_call: Some("await app.observe()"),
+            playbook: None,
+            recovery_action: RecoveryAction::Retry,
+        },
         "no_compositor" | "x11_window_unredirected" => PassThroughGuidance {
             reason: "Window capture is unavailable without a compositor; nothing was sent.",
             next_step: "Continue via app.observe() accessibility elements, shortcuts, and menus.",
@@ -538,6 +545,7 @@ pub fn recovery_action_for_refusal_code(code: Option<&str>) -> RecoveryAction {
             | "lock_timeout"
             | "ax_timeout"
             | "uia_timeout"
+            | "window_not_responding"
             | "lane_busy"
             | "primary_target_busy",
         ) => RecoveryAction::Retry,
@@ -783,6 +791,10 @@ pub fn static_app_error_text(code: &str) -> Option<(&'static str, &'static str)>
         "input_swallowed" => Some((
             "Windows swallowed the input",
             "Windows is swallowing synthesized input right now (a secure desktop, a lock screen or an elevated window in front); nothing was delivered. Ask the person to clear it, then observe again.",
+        )),
+        "window_not_responding" => Some((
+            "The app is not responding",
+            "Its window takes no messages, so it cannot be read or used right now; nothing was sent. Wait a few seconds, then observe again. If it still does not respond, tell the person that the app hangs.",
         )),
         "portal_consent_required" => Some((
             "Desktop portal consent required",

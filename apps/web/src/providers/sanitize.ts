@@ -14,6 +14,7 @@ import {
   sanitizeProviderCli,
   sanitizeProviderList,
   sanitizeProviderModel,
+  sanitizeProviderModelSource,
   sanitizeProviderSetup,
   sanitizeProviderSkill,
   sanitizeProviderSlashCommand,
@@ -107,11 +108,18 @@ export function sanitizeProviderEntry(raw: unknown): ServerProviderEntry | null 
   const models = Array.isArray(rawProbe.models)
     ? sanitizeProviderList(rawProbe.models, sanitizeProviderModel, dropped)
     : (dropped.push("models"), []);
+  const providerSources = optionalList(
+    rawProbe.providerSources,
+    "providerSources",
+    sanitizeProviderModelSource,
+    dropped,
+  );
   const slashCommands = optionalList(rawProbe.slashCommands, "slashCommands", sanitizeProviderSlashCommand, dropped);
   const skills = optionalList(rawProbe.skills, "skills", sanitizeProviderSkill, dropped);
   const catalogFreshness = sanitizeCatalogFreshness(rawProbe.catalogFreshness, dropped);
   const catalogFetchedAt = sanitizeOptionalString(rawProbe.catalogFetchedAt, "catalogFetchedAt", dropped);
   const displayName = sanitizeOptionalString(raw.displayName, "displayName", dropped);
+  const accountName = sanitizeOptionalString(raw.accountName, "accountName", dropped);
   const acpAgentId = sanitizeOptionalString(raw.acpAgentId, "acpAgentId", dropped);
   const catalogDigest = sanitizeOptionalString(raw.catalogDigest, "catalogDigest", dropped);
   const setup = sanitizeProviderSetup(raw.setup, dropped);
@@ -129,6 +137,7 @@ export function sanitizeProviderEntry(raw: unknown): ServerProviderEntry | null 
   const entry = raw as unknown as ServerProviderEntry;
   const {
     displayName: _dn,
+    accountName: _an,
     acpAgentId: _aid,
     catalogDigest: _cd,
     setup: _st,
@@ -144,6 +153,7 @@ export function sanitizeProviderEntry(raw: unknown): ServerProviderEntry | null 
     driver,
     enabled: raw.enabled,
     ...(displayName !== undefined ? { displayName } : {}),
+    ...(accountName !== undefined ? { accountName } : {}),
     ...(acpAgentId !== undefined ? { acpAgentId } : {}),
     ...(catalogDigest !== undefined ? { catalogDigest } : {}),
     ...(setup !== undefined ? { setup } : {}),
@@ -158,6 +168,7 @@ export function sanitizeProviderEntry(raw: unknown): ServerProviderEntry | null 
       status: rawProbe.status as ServerProviderEntry["probe"]["status"],
       auth,
       models,
+      ...(providerSources !== undefined ? { providerSources } : {}),
       ...(catalogFreshness !== undefined ? { catalogFreshness } : {}),
       ...(catalogFetchedAt !== undefined ? { catalogFetchedAt } : {}),
       ...(slashCommands !== undefined ? { slashCommands } : {}),

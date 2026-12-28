@@ -1,4 +1,4 @@
-import { parseDelimitedPreview } from "@goat2/shared/delimitedPreview";
+import { parseDelimitedPreview } from "@goat2/client/delimited-preview";
 import {
   LARGE_TEXT_MAX_BYTES,
   LARGE_TEXT_MAX_ROWS,

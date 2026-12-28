@@ -8,7 +8,8 @@ const B: &str = "slack-beta";
 const TEAM_A: &str = "T000ALPHA";
 const TEAM_B: &str = "T0000BETA";
 
-fn manager(dir: &Path) -> UnifiedBotChannelsManager {
+/// A manager with no connection of any kind.
+fn unused_manager(dir: &Path) -> UnifiedBotChannelsManager {
     let sd = dir.join("channels/slack");
     let slack = SlackChannelManager::open_at(
         &sd,
@@ -16,7 +17,11 @@ fn manager(dir: &Path) -> UnifiedBotChannelsManager {
         Arc::new(InMemoryControlLeaseBackend::new()),
     )
     .unwrap();
-    let mgr = UnifiedBotChannelsManager::open(dir.to_owned(), Arc::new(slack)).unwrap();
+    UnifiedBotChannelsManager::open(dir.to_owned(), Arc::new(slack)).unwrap()
+}
+
+fn manager(dir: &Path) -> UnifiedBotChannelsManager {
+    let mgr = unused_manager(dir);
     for (cid, team) in [(A, TEAM_A), (B, TEAM_B)] {
         mgr.slack()
             .upsert_oauth_connection(cid, team, Some("U00000BOT"), None, now_ms())
@@ -121,8 +126,12 @@ async fn managed_slack_revocation_does_not_follow_conflicting_or_invalid_hints()
 
 #[path = "managed_slack_live_tests.rs"]
 mod live;
+#[path = "managed_slack_names_tests.rs"]
+mod names;
 #[path = "managed_slack_read_tests.rs"]
 mod reads;
+#[path = "managed_slack_reply_tests.rs"]
+mod replies;
 
 #[tokio::test]
 async fn managed_slack_supervisor_makes_owner_connections_available_before_inbound() {
@@ -218,8 +227,12 @@ fn oauth_identity_and_granted_scopes_are_specific_to_the_requested_team() {
     let source = InputSource::Slack {
         connection_id: A.into(),
         team_id: TEAM_A.into(),
+        team_name: None,
         channel_id: "C000ALPHA".into(),
+        channel_name: None,
         user_id: "U000ALICE".into(),
+        user_name: None,
+        is_direct_message: Some(false),
         message_ts: "1.000001".into(),
         thread_ts: None,
         reply_address: ReplyAddress {
@@ -229,7 +242,21 @@ fn oauth_identity_and_granted_scopes_are_specific_to_the_requested_team() {
             reply_broadcast: false,
         },
     };
-    let rule = crate::agent_rule::session_rule(None, Some(&mgr), Some(&source)).unwrap();
+    let rule = || {
+        crate::agent_rule::conversation_session_rule(
+            &source,
+            &[mgr.slack()],
+            crate::provenance::ReadTools::NotChecked,
+            crate::provenance::ReplyDelivery::Automatic,
+        )
+        .unwrap()
+    };
+    // Naming a message never opens the grant: until something else read it, the id stands alone.
+    assert!(!rule().contains("Studio Demo") && rule().contains(TEAM_A));
+    // The first step of every inbound frame reads the grant, and the name is remembered.
+    let deps = &mgr.supervisor().deps;
+    assert!(resolve_managed_slack_cid(deps, Some(A.into()), TEAM_A, false).is_some());
+    let rule = rule();
     for needle in [
         "Studio Demo",
         A,
@@ -300,4 +327,91 @@ async fn unreadable_grant_keeps_revocation_unacknowledged_for_retry() {
         .unwrap();
     assert!(mgr.slack_oauth().load(A).unwrap().is_none());
     assert!(mgr.slack_oauth().load(B).unwrap().is_some());
+}
+
+/// Moves the paused clock in steps shorter than any interval of the worker.
+async fn pass_time(time: Duration) {
+    let end = tokio::time::Instant::now() + time;
+    while tokio::time::Instant::now() < end {
+        tokio::time::advance(Duration::from_millis(100)).await;
+    }
+}
+
+/// Outbox passes the managed worker of `mgr` makes in `time`.
+async fn outbox_passes(mgr: &UnifiedBotChannelsManager, time: Duration) -> u64 {
+    let ticks = mgr.supervisor().subscribe_managed_flush_ticks();
+    let before = *ticks.borrow();
+    pass_time(time).await;
+    let after = *ticks.borrow();
+    after - before
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_host_without_managed_connections_rests_and_a_wake_up_is_answered_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = unused_manager(dir.path());
+    mgr.start(Arc::new(UnexpectedInbound));
+    pass_time(Duration::from_secs(120)).await;
+    let passes = outbox_passes(&mgr, Duration::from_secs(3_600)).await;
+    assert!(passes <= 121, "{passes} outbox passes in an idle hour");
+
+    let mut ticks = mgr.supervisor().subscribe_managed_flush_ticks();
+    ticks.borrow_and_update();
+    let asked = tokio::time::Instant::now();
+    mgr.supervisor().notify_outbox();
+    ticks.changed().await.unwrap();
+    assert!(asked.elapsed() < Duration::from_millis(50));
+    mgr.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn managed_connections_keep_the_short_outbox_interval() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = manager(dir.path());
+    mgr.start(Arc::new(UnexpectedInbound));
+    pass_time(Duration::from_secs(120)).await;
+    let passes = outbox_passes(&mgr, Duration::from_secs(60)).await;
+    assert!(passes >= 25, "{passes} outbox passes in a minute");
+    mgr.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_changed_connection_wakes_the_worker_unless_its_own_sign_in_is_unfinished() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = unused_manager(dir.path());
+    mgr.start(Arc::new(UnexpectedInbound));
+    pass_time(Duration::from_secs(120)).await;
+    let mut ticks = mgr.supervisor().subscribe_managed_flush_ticks();
+    ticks.borrow_and_update();
+    mgr.supervisor().notify_outbox();
+    ticks.changed().await.unwrap();
+    ticks.borrow_and_update();
+
+    let sign_in = mgr
+        .pending_oauth()
+        .issue(
+            ChannelPlatform::Discord,
+            "signing-in",
+            None,
+            "settings",
+            false,
+        )
+        .unwrap();
+    mgr.pending_oauth()
+        .mark_committed_ack(
+            &sign_in.state,
+            crate::bridge_client::PendingOAuthAck {
+                connection_id: "signing-in".into(),
+                handoff_code: "code".into(),
+                ack_state: "state".into(),
+            },
+        )
+        .unwrap();
+    let wait = Duration::from_millis(100);
+    let supervisor = mgr.supervisor();
+    supervisor.sync_connection(ChannelPlatform::Discord, "signing-in");
+    assert!(tokio::time::timeout(wait, ticks.changed()).await.is_err());
+    supervisor.sync_connection(ChannelPlatform::Discord, "other");
+    assert!(tokio::time::timeout(wait, ticks.changed()).await.is_ok());
+    mgr.shutdown().await;
 }

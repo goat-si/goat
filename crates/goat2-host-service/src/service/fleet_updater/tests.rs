@@ -181,7 +181,7 @@ async fn fleet_check_scans_local_and_remotes_in_parallel_with_bounded_concurrenc
                 "1.0.0",
                 "1.1.0",
             )]),
-            runtimes: Ok(vec![mk_cli("cursor", "0.1.0", "0.2.0")]),
+            runtimes: Ok(vec![mk_cli("opencode", "0.1.0", "0.2.0")]),
             probe_delay: Some(Duration::from_millis(25)),
             hang_probe: false,
         },
@@ -2943,60 +2943,6 @@ async fn child_servers_skipped_for_a_hub_restart_are_applied_once_the_hub_is_bac
     }
     assert_eq!(retrying.resume_rollout().await, RolloutStep::Finished);
     assert!(!journal.exists());
-}
-
-#[test]
-fn grok_agent_never_appears_as_cursor_update() {
-    for real in [
-        "/home/u/.grok/bin/grok",
-        "/opt/homebrew/Caskroom/grok-build/1.0.13/grok-1.0.13-macos-aarch64",
-    ] {
-        let output = format!("CAND\tcursor\tpath\t/home/u/bin/agent\t{real}\t2.0.21\n");
-        let facts = runtime_install::parse_probe(&output);
-        // Grok's `agent` is skipped during Cursor selection so machines without Cursor Agent
-        // omit the Cursor row rather than showing a spurious warning.
-        assert!(
-            runtime_install::installs(&facts)
-                .into_iter()
-                .all(|r| r.runtime != "cursor"),
-            "Grok-only probe must omit cursor row for {real}"
-        );
-        // Direct classify() defense-in-depth still marks Grok as OtherProgram, and
-        // install_snapshot suppresses current/available versions for any OtherProgram row.
-        let cand = facts
-            .candidates
-            .iter()
-            .find(|c| c.runtime == "cursor")
-            .unwrap();
-        let kind = runtime_install::classify("cursor", cand);
-        assert!(matches!(
-            kind,
-            runtime_install::InstallKind::OtherProgram(_)
-        ));
-        let install = runtime_install::RuntimeInstall {
-            row: "cursor".into(),
-            runtime: "cursor".into(),
-            command: cand.command.clone(),
-            real: cand.real.clone(),
-            version_text: cand.version_text.clone(),
-            empty_version_exit_zero: false,
-            kind,
-            shadowed: Vec::new(),
-            first_on_path: true,
-        };
-        let snap = install_snapshot(
-            &install,
-            Some("2.0.21".into()),
-            Ok("2026.12.15-99da7c2".into()),
-            true,
-            &RoleRead::Standalone,
-        );
-        let row = build_runtime_entry(&mk_target("local", "local", "local", true, &[]), snap);
-        assert_eq!(row.current_version, None);
-        assert_eq!(row.available_version, None);
-        assert!(!row.update_available);
-        assert!(row.reason.as_deref().unwrap().contains("Grok"));
-    }
 }
 
 #[test]

@@ -110,6 +110,36 @@ pub(super) async fn handshake(
     Ok(capabilities)
 }
 
+/// What an engine lists when it can tell the limits of its subscription accounts.
+const LIMITS: &str = "subscription_limits";
+
+/// Read the limits known before the session, which are not reported again until they change.
+pub(super) fn read_limits(
+    capabilities: &HashSet<String>,
+    shared: Arc<StateLock>,
+    client: Arc<Client>,
+    events: mpsc::UnboundedSender<EngineEvent>,
+) {
+    if !capabilities.contains(LIMITS) {
+        return;
+    }
+    tokio::spawn(async move {
+        let request = json!({"type":"get_subscription_limits"});
+        let Ok(answer) = client.call(request).await else {
+            return;
+        };
+        let mut state = shared.lock().await;
+        if state.exited {
+            return;
+        }
+        for account in answer["accounts"].as_array().into_iter().flatten() {
+            if let Some(event) = state.translator.omo_limits(account) {
+                let _ = events.send(event);
+            }
+        }
+    });
+}
+
 /// The service tier a session runs with, and what carries it.
 #[derive(Default)]
 pub(super) struct AppliedTier {
@@ -119,6 +149,37 @@ pub(super) struct AppliedTier {
 }
 
 impl PiSession {
+    /// Cancel one task of the engine. A task graph has no such request: it starts the next tasks
+    /// itself, so only its single tasks can be stopped.
+    pub(super) async fn cancel_task(&self, id: &str) -> Result<(), EngineError> {
+        let not_running = || EngineError::Unavailable(self.says("task is not running"));
+        match self.shared.lock().await.translator.running_omo_work(id) {
+            Some(true) => {}
+            Some(false) => {
+                return Err(EngineError::Unsupported(
+                    self.says("stops a task graph only task by task"),
+                ));
+            }
+            None => return Err(not_running()),
+        }
+        let request = json!({
+            "type": "extension_request",
+            "name": "omo.task.cancel",
+            "data": {"task_id": id, "reason": "Stopped by the user"},
+        });
+        match self.client.call(request).await {
+            // cancel_pending: the task's own process is out of reach; it ends before it does more.
+            Ok(answer) => match answer["kind"].as_str() {
+                Some("cancelled" | "cancel_pending" | "released") => Ok(()),
+                Some("noop" | "not_found") => Err(not_running()),
+                _ => Err(EngineError::Transport(self.says("did not stop the task"))),
+            },
+            Err(CallError::Remote(_)) => Err(EngineError::Unsupported(
+                self.says("cannot stop one task in this version"),
+            )),
+            Err(error) => Err(self.err(error)),
+        }
+    }
     /// Unscoped, OmO also remembers the level for the model. A host too old to know the scope is
     /// asked once more without it. A model switch has no such second try: unscoped it changes the
     /// person's default model ([MODEL_SCOPE]).

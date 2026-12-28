@@ -1,17 +1,18 @@
 import type { AssistantCitation } from "@goat2/contracts";
-import { collectAssistantCitations } from "@goat2/shared/assistantCitations";
+import { collectAssistantCitations } from "@goat2/client/runtime/shared/assistantCitations";
 import {
   collectComposerContextReferences,
   isAttachmentOnlyBootstrapPrompt,
-} from "@goat2/shared/composerContextReferences";
+} from "../../lib/composerContext/composerContextReferences.ts";
 import type { Nodes } from "mdast";
-import { remarkCjkEmphasis } from "@goat2/shared/markdownCjkEmphasis";
+import { remarkCjkEmphasis } from "../../lib/markdown/markdownCjkEmphasis.ts";
 import { stripInlineMarks } from "@goat2/client/inline-mark-text";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
+import { splitsSurrogatePair } from "@goat2/client/linear-text";
 
 export interface TimelineMinimapItem {
   readonly id: string;
@@ -109,13 +110,6 @@ export function markdownPlainText(markdown: string): string {
 }
 
 const MINIMAP_PREFIX_LENGTH = 1_500;
-
-export function splitsSurrogatePair(text: string, index: number): boolean {
-  if (index <= 0 || index >= text.length) return false;
-  const high = text.charCodeAt(index - 1);
-  const low = text.charCodeAt(index);
-  return high >= 0xd800 && high <= 0xdbff && low >= 0xdc00 && low <= 0xdfff;
-}
 
 function markdownMinimapPreview(markdown: string | null) {
   // The tooltip only shows a few lines, including while assistant text is streaming.

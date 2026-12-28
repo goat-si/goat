@@ -106,7 +106,7 @@ mod tests {
     #[test]
     fn a_runtime_is_held_only_when_every_provider_for_it_is_off_or_signed_out() {
         let holds = automatic_update_holds(&[
-            usage("cursor", true, true),
+            usage("opencode", true, true),
             usage("codex", false, false),
             usage("claudeAgent", true, false),
             usage("pi", false, false),
@@ -118,8 +118,8 @@ mod tests {
             holds.into_iter().collect::<Vec<_>>(),
             vec![
                 ("codex", "its GOAT providers are turned off"),
-                ("cursor", "no GOAT provider that runs it is signed in"),
                 ("grok", "its GOAT providers are turned off"),
+                ("opencode", "no GOAT provider that runs it is signed in"),
             ]
         );
         assert!(automatic_update_holds(&[]).is_empty());

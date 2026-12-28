@@ -23,6 +23,8 @@ const INIT_ID: &str = "goat-host-verify-init";
 enum Failure {
     /// The server refused the request in a way that a missing session explains.
     NeedsSession(u16),
+    /// The server ended the session it had opened.
+    SessionEnded,
     /// No answer came at all.
     Unreachable,
     Other(String),
@@ -46,19 +48,35 @@ pub(super) async fn fetch(
         Ok(value) => Ok(value),
         Err(Failure::Unreachable) => Err(unreachable()),
         Err(Failure::Other(message)) => Err(message),
-        Err(Failure::NeedsSession(_)) => {
-            let session = initialize(client, url, authorization).await?;
-            let listed = list_all(client, url, authorization, Some(&session)).await;
-            end_session(client, url, authorization, &session).await;
+        Err(Failure::NeedsSession(_) | Failure::SessionEnded) => {
+            let mut listed = list_in_session(client, url, authorization).await?;
+            if matches!(listed, Err(Failure::SessionEnded)) {
+                // From the first page on, in one new session.
+                listed = list_in_session(client, url, authorization).await?;
+            }
             listed.map_err(|failure| match failure {
                 Failure::Unreachable => unreachable(),
                 Failure::Other(message) => message,
+                Failure::SessionEnded => "Upstream tools/list returned HTTP 404.".to_owned(),
                 Failure::NeedsSession(status) => {
                     format!("Upstream tools/list returned HTTP {status}.")
                 }
             })
         }
     }
+}
+
+async fn list_in_session(
+    client: &reqwest::Client,
+    url: &url::Url,
+    authorization: &str,
+) -> Result<Result<Value, Failure>, String> {
+    let session = initialize(client, url, authorization).await?;
+    let listed = list_all(client, url, authorization, Some(&session)).await;
+    if !matches!(listed, Err(Failure::SessionEnded)) {
+        end_session(client, url, authorization, &session).await;
+    }
+    Ok(listed)
 }
 
 async fn list_all(
@@ -83,6 +101,7 @@ async fn list_all(
         if !resp.status().is_success() {
             return Err(match status {
                 400 | 404 | 406 | 409 if session.is_none() => Failure::NeedsSession(status),
+                404 if session.is_some_and(|s| s.id.is_some()) => Failure::SessionEnded,
                 _ => Failure::Other(format!("Upstream tools/list returned HTTP {status}.")),
             });
         }
@@ -175,14 +194,15 @@ async fn end_session(
     session: &Session,
 ) {
     if let Some(id) = &session.id {
-        let _ = client
+        let mut req = client
             .delete(url.clone())
-            .header(header::AUTHORIZATION, authorization)
             .header("mcp-session-id", id)
             .header("mcp-protocol-version", &session.version)
-            .timeout(Duration::from_secs(5))
-            .send()
-            .await;
+            .timeout(Duration::from_secs(5));
+        if !authorization.is_empty() {
+            req = req.header(header::AUTHORIZATION, authorization);
+        }
+        let _ = req.send().await;
     }
 }
 
@@ -196,8 +216,10 @@ async fn post(
     let mut request = client
         .post(url.clone())
         .header(header::ACCEPT, "application/json, text/event-stream")
-        .header(header::AUTHORIZATION, authorization)
         .json(body);
+    if !authorization.is_empty() {
+        request = request.header(header::AUTHORIZATION, authorization);
+    }
     if let Some(session) = session {
         request = request.header("mcp-protocol-version", &session.version);
         if let Some(id) = &session.id {
@@ -305,6 +327,8 @@ mod tests {
         Json,
         /// Every page points to another one.
         Endless,
+        /// Ends the first session after one page.
+        Forgetful,
     }
 
     #[derive(Clone)]
@@ -347,11 +371,20 @@ mod tests {
             }
             return ([("mcp-session-id", "s-1")], axum::Json(answer)).into_response();
         }
-        if matches!(fake.kind, Kind::Session | Kind::SessionStream)
-            && (headers.get("mcp-session-id").is_none_or(|v| v != "s-1")
-                || headers
-                    .get("mcp-protocol-version")
-                    .is_none_or(|v| v != "2025-06-18"))
+        let opened = {
+            let methods = fake.methods.lock().unwrap();
+            methods.iter().filter(|m| *m == "initialize").count()
+        };
+        if fake.kind == Kind::Forgetful && opened == 1 && req.pointer("/params/cursor").is_some() {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        if matches!(
+            fake.kind,
+            Kind::Session | Kind::SessionStream | Kind::Forgetful
+        ) && (headers.get("mcp-session-id").is_none_or(|v| v != "s-1")
+            || headers
+                .get("mcp-protocol-version")
+                .is_none_or(|v| v != "2025-06-18"))
         {
             return StatusCode::BAD_REQUEST.into_response();
         }
@@ -446,6 +479,14 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_session_that_ends_between_two_pages_is_opened_again_once() {
+        let (tools, methods) = run(Kind::Forgetful).await;
+        assert_eq!(tools.unwrap(), ["a", "b"], "no tool twice");
+        let opened = methods.iter().filter(|m| *m == "initialize").count();
+        assert_eq!(opened, 2);
     }
 
     #[tokio::test]

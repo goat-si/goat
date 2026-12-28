@@ -19,7 +19,7 @@
 //! methods do blocking file I/O; async callers run them on a blocking thread.
 
 mod diff;
-mod fs_ops;
+pub(super) mod fs_ops;
 #[cfg(test)]
 mod tests;
 

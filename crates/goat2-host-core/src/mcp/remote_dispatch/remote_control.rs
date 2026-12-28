@@ -180,3 +180,39 @@ pub(crate) fn start_cancel_retries(host: &Host) {
     });
     host.track(&task);
 }
+
+/// Threads on this machine that `root` started (local children) or launched here, and theirs,
+/// breadth first (at most 16 levels deep).
+pub fn descendants_here(host: &Host, root: &ThreadId) -> Vec<ThreadId> {
+    let cards = host.inner.store.cards();
+    let mut out: Vec<ThreadId> = Vec::new();
+    let mut seen: std::collections::HashSet<ThreadId> = std::collections::HashSet::new();
+    seen.insert(root.clone());
+    let mut frontier = vec![root.clone()];
+    for _ in 0..16 {
+        let mut next = Vec::new();
+        for card in &cards {
+            if seen.contains(&card.id) {
+                continue;
+            }
+            let from_parent = card
+                .parent
+                .as_ref()
+                .is_some_and(|p| frontier.contains(&p.thread_id));
+            let launched = card
+                .launched_by
+                .as_ref()
+                .is_some_and(|l| frontier.iter().any(|f| f.as_str() == l.thread_id.as_str()));
+            if from_parent || launched {
+                seen.insert(card.id.clone());
+                next.push(card.id.clone());
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        out.extend(next.iter().cloned());
+        frontier = next;
+    }
+    out
+}

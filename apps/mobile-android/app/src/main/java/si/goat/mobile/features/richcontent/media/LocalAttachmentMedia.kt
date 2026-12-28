@@ -17,7 +17,20 @@ private const val MAX_LOCAL_BYTES = 50 * 1024 * 1024
 /** Reads [attachment] from this phone while its message waits here, and from its computer after that. */
 internal suspend fun RichContentScope.loadAttachment(context: Context, attachment: MessageAttachmentRef): HostCallResult<HostMediaPayload> =
     attachment.localUri?.let { readLocalAttachment(context, it, attachment) }?.let { HostCallResult.Success(it) }
-        ?: host.loadThreadAttachment(environmentId, threadId, attachment.attachmentId)
+        ?: host.loadThreadAttachment(environmentId, threadId, attachment.attachmentId).named(attachment.name, attachment.mimeType)
+
+/** The computer serves a file under its id. The message knows the name and type to show, save and open it by. */
+internal fun HostCallResult<HostMediaPayload>.named(name: String?, mimeType: String? = null): HostCallResult<HostMediaPayload> {
+    val sent = (this as? HostCallResult.Success)?.value ?: return this
+    return HostCallResult.Success(
+        HostMediaPayload(
+            name = name?.takeIf { it.isNotBlank() } ?: sent.name,
+            mimeType = mimeType?.takeIf { it.isNotBlank() } ?: sent.mimeType,
+            bytes = sent.bytes,
+            sourceUrl = sent.sourceUrl,
+        ),
+    )
+}
 
 /** Null when the file is gone, empty or too large. */
 private suspend fun readLocalAttachment(context: Context, address: String, attachment: MessageAttachmentRef): HostMediaPayload? = withContext(Dispatchers.IO) {

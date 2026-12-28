@@ -1,4 +1,4 @@
-//! P1-D gate against a real Go `goat2-pen relay serve --plain` child: uplink authentication and 4403, replacement
+//! P1-D gate against a real `goat2-pen-rust relay serve --plain` child: uplink authentication and 4403, replacement
 //! 4409 (strict and with the 4409 backoff on the injected clock), acks over 10 MiB each way with no 4402, the 1 MiB
 //! cap (1009), the pending first-message limit, v2 tunnels on and off with the socket fallback, and the dial race past
 //! an offline relay.
@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::{GoRelay, Node, eventually, first_message, identity, recv};
+use common::{Node, PenRelay, eventually, first_message, identity, recv};
 use goat2_pen_net::clock::{ManualClock, fixed_jitter};
 use goat2_pen_net::conn::{BoxConn, LinkError, close_code};
 use goat2_pen_net::limits::{MAX_MESSAGE, MAX_QUEUED};
@@ -46,7 +46,7 @@ async fn answered(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_uplink_authenticates_and_sessions_carry_messages_and_close_codes_both_ways() {
-    let relay = GoRelay::spawn(&[]);
+    let relay = PenRelay::spawn(&[]);
     let env = NetEnv::system();
     let mut node = Node::start(
         &relay.url(),
@@ -86,7 +86,7 @@ async fn an_uplink_authenticates_and_sessions_carry_messages_and_close_codes_bot
 async fn a_relay_that_refuses_the_answer_closes_the_uplink_4403_and_the_node_asks_for_a_fresh_entitlement()
  {
     // The relay expects uplinks to sign another origin: the Rust uplink's answer is refused with 4403.
-    let relay = GoRelay::spawn(&["--public-origin", "wss://other.example"]);
+    let relay = PenRelay::spawn(&["--public-origin", "wss://other.example"]);
     let rejected = Arc::new(Mutex::new(Vec::new()));
     let logs = Arc::new(Mutex::new(Vec::<String>::new()));
     let (r2, l2) = (rejected.clone(), logs.clone());
@@ -118,7 +118,7 @@ async fn a_relay_that_refuses_the_answer_closes_the_uplink_4403_and_the_node_ask
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_newer_uplink_replaces_the_older_one_4409_and_the_strict_one_stops() {
-    let relay = GoRelay::spawn(&[]);
+    let relay = PenRelay::spawn(&[]);
     let env = NetEnv::system();
     let mut old = Node::start(
         &relay.url(),
@@ -142,7 +142,7 @@ async fn a_newer_uplink_replaces_the_older_one_4409_and_the_strict_one_stops() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_replaced_uplink_waits_its_4409_step_on_the_clock_and_takes_over_again() {
-    let relay = GoRelay::spawn(&[]);
+    let relay = PenRelay::spawn(&[]);
     let clock = ManualClock::new();
     // The top of the jitter window: the first wait is the whole 10 s step.
     let env = NetEnv::system()
@@ -189,7 +189,7 @@ async fn a_replaced_uplink_waits_its_4409_step_on_the_clock_and_takes_over_again
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ten_mib_cross_the_relay_each_way_with_acks_and_no_4402() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let relay = GoRelay::spawn(&[]);
+    let relay = PenRelay::spawn(&[]);
     let env = NetEnv::system();
     let mut node = Node::start(
         &relay.url(),
@@ -246,7 +246,7 @@ async fn ten_mib_cross_the_relay_each_way_with_acks_and_no_4402() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_client_message_over_one_mib_is_closed_1009() {
-    let relay = GoRelay::spawn(&[]);
+    let relay = PenRelay::spawn(&[]);
     let env = NetEnv::system();
     let mut node = Node::start(
         &relay.url(),
@@ -274,7 +274,7 @@ async fn a_client_message_over_one_mib_is_closed_1009() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn before_the_node_answers_a_client_may_send_one_message_of_at_most_4096_bytes() {
-    let relay = GoRelay::spawn(&[]);
+    let relay = PenRelay::spawn(&[]);
     let env = NetEnv::system();
     let mut node = Node::start(
         &relay.url(),
@@ -320,9 +320,9 @@ async fn before_the_node_answers_a_client_may_send_one_message_of_at_most_4096_b
 async fn v2_tunnels_carry_sessions_on_one_socket_once_probed_and_fall_back_to_sockets_where_off() {
     for v2 in [true, false] {
         let relay = if v2 {
-            GoRelay::spawn(&["--enable-v2-tunnel"])
+            PenRelay::spawn(&["--enable-v2-tunnel"])
         } else {
-            GoRelay::spawn(&[])
+            PenRelay::spawn(&[])
         };
         let env = NetEnv::system();
         let mut node = Node::start(
@@ -392,8 +392,8 @@ async fn v2_tunnels_carry_sessions_on_one_socket_once_probed_and_fall_back_to_so
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_dial_race_wins_on_the_relay_that_answers_and_closes_the_offline_one_4404() {
-    let up = GoRelay::spawn(&[]);
-    let empty = GoRelay::spawn(&[]);
+    let up = PenRelay::spawn(&[]);
+    let empty = PenRelay::spawn(&[]);
     let env = NetEnv::system();
     let mut node = Node::start(
         &up.url(),
@@ -442,7 +442,7 @@ async fn the_dial_race_wins_on_the_relay_that_answers_and_closes_the_offline_one
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn dropping_a_running_uplink_fails_its_sessions_4404_and_reports_it_down() {
-    let relay = GoRelay::spawn(&[]);
+    let relay = PenRelay::spawn(&[]);
     let env = NetEnv::system();
     let mut node = Node::start(
         &relay.url(),
@@ -466,8 +466,8 @@ async fn dropping_a_running_uplink_fails_its_sessions_4404_and_reports_it_down()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_dial_race_closes_a_connected_loser_1000_and_settles_with_it() {
-    let a = GoRelay::spawn(&[]);
-    let b = GoRelay::spawn(&[]);
+    let a = PenRelay::spawn(&[]);
+    let b = PenRelay::spawn(&[]);
     let env = NetEnv::system();
     // The node is up on both relays.
     let mut on_a = Node::start(

@@ -333,6 +333,17 @@ pub(crate) fn prompt_account_signal(
     now_ms: i64,
 ) -> Option<goat2_engine_api::AccountSignal> {
     use goat2_engine_api::{AccountErrorCode, AccountSignal};
+    // A refused or full model comes with the status of a used-up quota or a refused sign-in, and can repeat a
+    // request that names any other condition. Only what the error says itself counts then.
+    let own_words = (driver == "antigravity")
+        .then(|| crate::agents::antigravity_recovery::service_failures::own_text(error))
+        .flatten()
+        .map(|message| PromptError {
+            code: error.code,
+            message,
+            data: None,
+        });
+    let error = own_words.as_ref().unwrap_or(error);
     let status = u16::try_from(error.code)
         .ok()
         .filter(|s| (400..600).contains(s));
@@ -351,6 +362,17 @@ pub(crate) fn prompt_account_signal(
             .is_none_or(|s| s.code.is_none_or(|c| c as u8 > code as u8))
     {
         read.get_or_insert_default().code = Some(code);
+    }
+    // The host would pause the account for these, or move the thread to another one.
+    if own_words.is_some()
+        && read.as_ref().is_none_or(|s| {
+            matches!(
+                s.code,
+                None | Some(AccountErrorCode::UsageLimit | AccountErrorCode::RateLimit)
+            )
+        })
+    {
+        return None;
     }
     let auth = auth && (error.code == AUTH_REQUIRED_CODE || states_refused_sign_in(&error.message));
     if driver == "grok"
@@ -528,6 +550,63 @@ mod tests {
             None,
             "the words are Antigravity's"
         );
+    }
+
+    /// Beside a full model only the error's own fields can still close the account, not a request it repeats.
+    #[test]
+    fn a_full_models_error_closes_the_account_only_by_its_own_words() {
+        use goat2_engine_api::AccountErrorCode as C;
+        let code = |message: &str, asked: &str| {
+            let error = PromptError {
+                code: -32603,
+                message: message.into(),
+                data: Some(json!({
+                    "error": {"code": 429, "details": [{"reason": "MODEL_CAPACITY_EXHAUSTED"}]},
+                    "request": {"text": asked}
+                })),
+            };
+            prompt_account_signal("antigravity", &error, false, None, 0).map(|signal| signal.code)
+        };
+        for asked in [
+            "why does invalid_grant occur?",
+            "please sign in",
+            "account_deactivated",
+            "HTTP 403 tos_violation",
+        ] {
+            assert_eq!(code("RESOURCE_EXHAUSTED", asked), None, "{asked}");
+        }
+        assert_eq!(
+            code("oauth2: invalid_grant", ""),
+            Some(Some(C::CredentialsRevoked))
+        );
+        // Its causes and details are the error's own words too.
+        for data in [
+            json!({"error": {"cause": {"message": "oauth2: invalid_grant"}}}),
+            json!({"error": {"cause": "oauth2: invalid_grant"}}),
+            json!({"cause": {"message": "oauth2: invalid_grant"}}),
+            json!({"details": [{"message": "oauth2: invalid_grant"}]}),
+        ] {
+            let error = PromptError {
+                code: -32603,
+                message: "RESOURCE_EXHAUSTED: no capacity available".into(),
+                data: Some(data),
+            };
+            let signal = prompt_account_signal("antigravity", &error, false, None, 0);
+            assert_eq!(
+                signal.and_then(|signal| signal.code),
+                Some(C::CredentialsRevoked),
+                "{:?}",
+                error.data
+            );
+        }
+        // A required sign-in comes before any other reading of the error.
+        let signed_out = PromptError {
+            code: AUTH_REQUIRED_CODE,
+            message: "Authentication required".into(),
+            data: Some(json!({"error": {"details": [{"reason": "MODEL_CAPACITY_EXHAUSTED"}]}})),
+        };
+        let signal = prompt_account_signal("antigravity", &signed_out, true, None, 0);
+        assert_eq!(signal.and_then(|signal| signal.http_status), Some(401));
     }
 
     /// A prompt error can carry a tool's own refusal. Grok and Cursor also look for such words anywhere in the

@@ -38,7 +38,7 @@ const CREDENTIAL_ENV: [(&str, &[&str]); 14] = [
 ];
 
 /// Drivers that talk to one vendor, which is not Google.
-const SINGLE_VENDOR: [&str; 5] = ["codex", "claudeAgent", "cursor", "grok", "muse"];
+const SINGLE_VENDOR: [&str; 4] = ["codex", "claudeAgent", "grok", "muse"];
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum GeminiKey {

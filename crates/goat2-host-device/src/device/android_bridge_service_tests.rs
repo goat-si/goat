@@ -898,6 +898,130 @@ async fn a_point_tap_is_one_whole_tap_and_a_cancelled_touch_is_none() {
 }
 
 #[tokio::test]
+async fn a_finger_that_went_down_before_a_pause_does_nothing_after_the_resume() {
+    let host = host_with(Vec::new()).await;
+    let (paired, epoch) = host.driven().await;
+    let (x, y) = (150.0, 220.0);
+    let id = paired.id.as_str();
+    let begin = LiveInputEvent::TouchBegin {
+        contact_id: 1,
+        x,
+        y,
+        edge: Default::default(),
+    };
+    let down = host.engine.send_live_input(id, epoch, begin).await;
+    assert_eq!(down, Ok(ActionEffect::Done));
+    // The phone paused and was resumed before the rest of this host heard of it, so the lease is still the same.
+    let session = host.svc.android_bridges.session(id).unwrap();
+    session.raise_pause();
+    assert!(session.finish_resume(session.pauses()));
+    session.set_live_epoch(Some(epoch));
+    let end = LiveInputEvent::TouchEnd {
+        contact_id: 1,
+        x,
+        y,
+    };
+    let up = host.engine.send_live_input(id, epoch, end).await;
+    assert_ne!(up, Ok(ActionEffect::Done));
+    assert!(paired.phone.sent("tap").is_empty());
+}
+
+fn diagnosed(receipt: &CommandReceipt, code: &str, subcode: &str) {
+    refused(receipt);
+    assert_eq!(receipt.error_code.as_deref(), Some(code), "{receipt:?}");
+    let diagnostics = &receipt.detail["disconnectDiagnostics"];
+    assert_eq!(diagnostics["subcode"], subcode, "{receipt:?}");
+    assert!(
+        diagnostics["nextStep"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+}
+
+#[tokio::test]
+async fn a_phone_that_left_says_why_and_what_to_do() {
+    let host = host_with(Vec::new()).await;
+    let (paired, epoch) = host.driven().await;
+    let id = &paired.id;
+    paired.phone.cut();
+    host.offline(id).await;
+    diagnosed(
+        &host.act(id, epoch, tap("@e1")).await,
+        "device_not_found",
+        "link_dropped",
+    );
+    diagnosed(&host.look(id).await, "device_not_found", "link_dropped");
+    let away = host
+        .svc
+        .android_bridge_notifications(THREAD, None, id)
+        .await;
+    let away = away.unwrap_err();
+    assert_eq!(
+        (away.reason.as_str(), away.retryable),
+        ("link_dropped", true)
+    );
+
+    // Back again, and then taken away by the person.
+    let mut phone = FakeBridgePhone::connect(&paired.uri, "install-a")
+        .await
+        .unwrap();
+    host.online(id).await;
+    assert_eq!(host.look(id).await.verdict, CommandVerdict::Confirmed);
+    phone.event("revoked", json!({}));
+    phone.ended().await;
+    host.offline(id).await;
+    diagnosed(
+        &host.act(id, epoch, tap("@e1")).await,
+        "device_not_found",
+        "revoked_on_phone",
+    );
+
+    let host = host_with(Vec::new()).await;
+    let (paired, epoch) = host.driven().await;
+    host.svc.unpair_android_bridge(&paired.id).await.unwrap();
+    diagnosed(
+        &host.act(&paired.id, epoch, tap("@e1")).await,
+        "device_not_found",
+        "unpaired",
+    );
+}
+
+#[tokio::test]
+async fn a_service_the_person_switched_off_is_named_before_an_input_and_a_look() {
+    let host = host_with(Vec::new()).await;
+    let (paired, epoch) = host.driven().await;
+    let id = &paired.id;
+    {
+        let mut script = paired.phone.script();
+        script.refuse.insert("observe", "accessibility_unavailable");
+        script.disconnect_reason = Some("turned_off");
+    }
+    for receipt in [host.act(id, epoch, tap("@e1")).await, host.look(id).await] {
+        diagnosed(
+            &receipt,
+            "accessibility_unavailable",
+            "accessibility_turned_off",
+        );
+    }
+    assert!(paired.phone.sent("tap").is_empty());
+}
+
+#[tokio::test]
+async fn a_screen_that_took_too_long_is_a_refusal_and_not_an_unknown_effect() {
+    let host = host_with(Vec::new()).await;
+    let (paired, epoch) = host.driven().await;
+    paired
+        .phone
+        .script()
+        .refuse
+        .insert("tap", "deadline_exceeded");
+    let receipt = host.act(&paired.id, epoch, tap("@e1")).await;
+    refused(&receipt);
+    assert_eq!(receipt.error_code.as_deref(), Some("ax_timeout"));
+    assert!(!host.engine.is_tainted(&paired.id).await.unwrap());
+}
+
+#[tokio::test]
 async fn a_replayed_or_foreign_dial_gets_a_plain_401() {
     let host = host_with(Vec::new()).await;
     let invite = host.svc.pair_android_bridge(None).unwrap();
@@ -970,6 +1094,29 @@ async fn a_revoke_before_the_first_answer_ends_the_pairing() {
     tokio::time::timeout(Duration::from_secs(5), forgotten)
         .await
         .expect("the pairing outlived the revoke");
+}
+
+/// Such a phone could not refuse an input that was on its way while the person paused and resumed.
+#[tokio::test]
+async fn a_phone_that_tells_no_pause_epoch_is_not_connected() {
+    let host = host_with(Vec::new()).await;
+    let invite = host.svc.pair_android_bridge(None).unwrap();
+    let mut phone =
+        FakeBridgePhone::connect_with(&invite.uri, "install-a", &fresh_nonce(), |script| {
+            script.pause_epoch = None;
+        })
+        .await
+        .unwrap();
+    phone.asked("health", 1).await;
+    tokio::time::timeout(Duration::from_secs(5), phone.ended())
+        .await
+        .expect("the host kept a phone it cannot fence");
+    assert!(
+        host.engine
+            .claim_control(&invite.device_id, OWNER)
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]
@@ -1195,6 +1342,7 @@ async fn only_what_the_app_accepts_is_sent() {
         .swipe(
             (500.0, 1_200.0),
             (500.0, 900.0),
+            Duration::ZERO,
             Duration::from_secs(9),
             epoch,
         )
@@ -1430,7 +1578,7 @@ async fn a_protected_app_added_in_settings_closes_a_companion_phone_at_once() {
 fn a_missing_service_is_named_without_repeating_the_phone() {
     let health = |extra: Value| {
         let mut all = json!({
-            "protocol": "goat2-android-bridge/v1", "paused": false, "revoked": false,
+            "protocol": "goat2-android-bridge/v1", "pauseEpoch": 0, "paused": false, "revoked": false,
         });
         if let (Some(all), Some(extra)) = (all.as_object_mut(), extra.as_object()) {
             all.extend(extra.clone());
@@ -1444,8 +1592,19 @@ fn a_missing_service_is_named_without_repeating_the_phone() {
         "accessibilityDisconnectReason": "service_unbound",
         "notificationDisconnectReason": "notification_listener_unbound",
     }));
-    assert_eq!(away.accessibility, Some("service_unbound"));
-    assert_eq!(away.notifications, Some("notification_listener_unbound"));
-    let odd = health(json!({ "accessibilityDisconnectReason": "text of a screen" }));
-    assert_eq!(odd.accessibility, Some("other"));
+    assert_eq!(
+        away.accessibility,
+        Some(DisconnectCause::AccessibilityUnbound)
+    );
+    assert_eq!(
+        away.notifications,
+        Some(DisconnectCause::NotificationListenerUnbound)
+    );
+    let odd = health(json!({
+        "accessibilityDisconnectReason": "text of a screen", "screenError": "text of a screen",
+    }));
+    assert_eq!(odd.screen, Some("phone_refused"));
+    let hung = health(json!({ "screenError": "deadline_exceeded" }));
+    assert_eq!(hung.screen, Some("deadline_exceeded"));
+    assert_eq!(odd.accessibility, Some(DisconnectCause::Other));
 }

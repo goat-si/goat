@@ -777,6 +777,10 @@ impl Goat2PhoneEngine {
             }
             _ => {}
         }
+        if let Some(pieces) = self.long_text_pieces(&binding.device_id, &text) {
+            let typed = self.type_long_text(binding, &ref_id, snapshot_id, &text, &pieces);
+            return Box::pin(typed).await;
+        }
         self.fill_ref(binding, &ref_id, snapshot_id, &text).await
     }
 

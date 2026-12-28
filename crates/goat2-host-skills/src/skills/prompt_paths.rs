@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use super::disk::skill_file;
+
 pub(super) fn env_home_dir() -> Option<PathBuf> {
     goat2_engine_api::home::host_home()
 }
@@ -161,7 +163,7 @@ pub fn compress_skill_paths(
     let skill_files: Vec<(usize, PathBuf)> = items
         .iter()
         .enumerate()
-        .filter_map(|(idx, (_, dir))| dir.as_ref().map(|d| (idx, d.join("SKILL.md"))))
+        .filter_map(|(idx, (_, dir))| dir.as_ref().map(|d| (idx, skill_file(d))))
         .collect();
     let file_refs: Vec<(&str, &Path)> = skill_files
         .iter()

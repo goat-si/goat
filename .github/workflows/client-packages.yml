@@ -5,7 +5,7 @@ name: client packages
 # 24 suites failed at setup unnoticed until 87467264f37. A workflow of its own so it is not a release gate yet: the
 # release gate (scripts/goat2-release.ts, goat2-release.yml) needs a green run of the whole ci.yml workflow on the SHA,
 # so a job inside ci.yml would gate releases even without a REQUIRED_CI_JOBS entry. packages/goat2-client is watched too:
-# packages/shared's one-line forwarders and the tests beside them reach the code that moved there (P13-M2).
+# the modules and tests of packages/shared import the code that moved there (P13-M2).
 
 on:
   push:

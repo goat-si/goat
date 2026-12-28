@@ -28,8 +28,6 @@ export {
   type FleetFeed,
   type HostSnapshot,
   type InboxFeed,
-  type ListRefsAnswer,
-  type LiveViewControlListener,
   type MachineOpenState,
   type ProjectClonesFeed,
   type ProjectsFeed,

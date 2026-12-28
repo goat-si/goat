@@ -172,6 +172,7 @@ pub(super) async fn execute_6(
             display_name,
             config,
             environment,
+            create_only,
             ..
         } => {
             let id = instance_id.to_string();
@@ -190,6 +191,7 @@ pub(super) async fn execute_6(
                     },
                     &config,
                     &environment,
+                    create_only,
                 )
                 .await
                 .map_err(provider_refusal)?;

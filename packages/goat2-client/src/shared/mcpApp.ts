@@ -1,5 +1,5 @@
 // Moved from packages/v1 shared (Cut 2B): MCP App references, their sandbox policy and frame helpers, shared by the
-// web and the phone. The tool-output key stays in @goat2/shared with the contract table that names it.
+// web and the phone.
 import { ARTIFACT_IFRAME_PERMISSIONS_POLICY } from "../sandboxHardening.ts";
 
 /** A non-null, non-array object, read key by key (effect's Predicate.isObject). */
@@ -9,8 +9,6 @@ function isObject(value: unknown): value is { [key: PropertyKey]: unknown } {
 
 export const MCP_APP_PROTOCOL_VERSION = "2026-01-26";
 export const MCP_APP_RESOURCE_SCHEME = "ui://";
-/** Frame URL query parameter carrying the host's color scheme before `ui/initialize`. */
-export const MCP_APP_COLOR_SCHEME_PARAM = "goat-color-scheme";
 
 const MCP_APP_MIN_HEIGHT = 80;
 export const MCP_APP_DEFAULT_HEIGHT = 320;

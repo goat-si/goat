@@ -425,6 +425,10 @@ export const ClientSettingsSchema = Schema.Struct({
   sidebarThreadPreviewCount: SidebarThreadPreviewCount.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_THREAD_PREVIEW_COUNT)),
   ),
+  /** Threads an open top-level sidebar section lists before "Show more"; null shows them all. */
+  sidebarSectionThreadPreviewCount: Schema.NullOr(SidebarThreadPreviewCount).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
   timestampFormat: TimestampFormat.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_TIMESTAMP_FORMAT)),
   ),
@@ -981,6 +985,10 @@ export interface BranchNamingOptions {
 
 /** How much one machine's artifacts may use, in GiB (goat2-contracts ARTIFACT_MAX_STORAGE_LIMIT_GIB). */
 const ArtifactStorageLimitGiB = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1024 }));
+const ProjectServerIdleMinutes = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1440 }));
+const ProjectServerMaxPerProject = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 6 }));
+const ProjectServerMaxGlobal = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 16 }));
+const ProjectServerMemoryCapMiB = Schema.Int.check(Schema.isBetween({ minimum: 256, maximum: 6144 }));
 export const ResponseStreamingMode = Schema.Literals(["turn", "paragraph"]);
 export type ResponseStreamingMode = typeof ResponseStreamingMode.Type;
 
@@ -1225,6 +1233,18 @@ export const ServerSettings = Schema.Struct({
   artifactStorageLimitGiB: ArtifactStorageLimitGiB.pipe(
     Schema.withDecodingDefault(Effect.succeed(10)),
   ),
+  projectServerIdleMinutes: ProjectServerIdleMinutes.pipe(
+    Schema.withDecodingDefault(Effect.succeed(30)),
+  ),
+  projectServerMaxPerProject: ProjectServerMaxPerProject.pipe(
+    Schema.withDecodingDefault(Effect.succeed(3)),
+  ),
+  projectServerMaxGlobal: ProjectServerMaxGlobal.pipe(
+    Schema.withDecodingDefault(Effect.succeed(8)),
+  ),
+  projectServerMemoryCapMiB: ProjectServerMemoryCapMiB.pipe(
+    Schema.withDecodingDefault(Effect.succeed(2048)),
+  ),
   hubStandbyReplication: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   hubStandbyMachines: Schema.Array(Schema.String).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
@@ -1457,7 +1477,6 @@ export const resolveProviderInstanceEnabled = (
 
 /** The local provider whose login makes each cloud default usable. */
 export const CLOUD_SIBLING_DRIVERS = {
-  cursorCloud: "cursor",
   claudeCloud: "claudeAgent",
   devinCloud: "acpRegistry",
 } as const;
@@ -1704,6 +1723,10 @@ const ServerSettingsPatchFields = Schema.Struct({
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
   keepAwakeDisplay: Schema.optionalKey(Schema.Boolean),
   artifactStorageLimitGiB: Schema.optionalKey(ArtifactStorageLimitGiB),
+  projectServerIdleMinutes: Schema.optionalKey(ProjectServerIdleMinutes),
+  projectServerMaxPerProject: Schema.optionalKey(ProjectServerMaxPerProject),
+  projectServerMaxGlobal: Schema.optionalKey(ProjectServerMaxGlobal),
+  projectServerMemoryCapMiB: Schema.optionalKey(ProjectServerMemoryCapMiB),
   hubStandbyReplication: Schema.optionalKey(Schema.Boolean),
   hubStandbyMachines: Schema.optionalKey(Schema.Array(Schema.String)),
   ...Restart.RestartSettingsPatchFields,
@@ -1976,6 +1999,7 @@ export const ClientSettingsPatch = Schema.Struct({
   sidebarProjectSortOrder: Schema.optionalKey(SidebarProjectSortOrder),
   sidebarThreadSortOrder: Schema.optionalKey(SidebarThreadSortOrder),
   sidebarThreadPreviewCount: Schema.optionalKey(SidebarThreadPreviewCount),
+  sidebarSectionThreadPreviewCount: Schema.optionalKey(Schema.NullOr(SidebarThreadPreviewCount)),
   timestampFormat: Schema.optionalKey(TimestampFormat),
   language: Schema.optionalKey(Schema.String),
   snapShotEnabled: Schema.optionalKey(Schema.Boolean),

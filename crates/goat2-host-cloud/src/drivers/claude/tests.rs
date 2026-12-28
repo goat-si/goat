@@ -1,6 +1,9 @@
-use goat2_contracts::{CloudAgentLifecycle as L, CloudAgentProviderIdKnown as Provider};
+use goat2_contracts::{
+    CloudAgentLifecycle as L, CloudAgentModel, CloudAgentProviderIdKnown as Provider,
+};
 use serde_json::{Value, json};
 
+use super::super::KnownModels;
 use super::super::codex::testkit::{Kit, PUBLIC, SLOW, input, repo, row};
 use super::*;
 
@@ -134,6 +137,73 @@ async fn a_start_trusts_goats_empty_folder_and_answers_with_the_session() {
     let folders = std::fs::read_dir(lab.base.path()).unwrap();
     let folders = folders.filter(|entry| entry.as_ref().unwrap().path().is_dir());
     assert_eq!(folders.count(), 1);
+}
+
+fn model(id: &str, efforts: &[&str]) -> CloudAgentModel {
+    CloudAgentModel {
+        id: id.into(),
+        label: None,
+        efforts: efforts.iter().map(|effort| (*effort).to_owned()).collect(),
+    }
+}
+
+#[test]
+fn models_and_their_effort_levels_are_offered_before_and_after_the_account_is_known() {
+    let models = ClaudeCloud.capabilities().unwrap().models;
+    let efforts = |id: &str| {
+        let found = models.iter().find(|model| model.id == id);
+        found
+            .unwrap_or_else(|| panic!("{id} is missing"))
+            .efforts
+            .clone()
+    };
+    assert_eq!(
+        efforts("claude-opus-5-6"),
+        ["low", "medium", "high", "xhigh", "max"]
+    );
+    assert_eq!(efforts("claude-opus-4-6"), ["low", "medium", "high", "max"]);
+    assert_eq!(efforts("claude-haiku-4-5"), [""; 0]);
+
+    // The account's own list wins. What the flag does not take is left out, also from there.
+    let known = KnownModels {
+        cloud: Vec::new(),
+        program: vec![model(
+            "claude-next",
+            &["default", "low", "ultracode", "max"],
+        )],
+    };
+    let own = ClaudeCloud.models_of(None, known);
+    assert_eq!(own, [model("claude-next", &["low", "max"])]);
+    assert_eq!(ClaudeCloud.models_of(None, KnownModels::default()), []);
+}
+
+#[tokio::test]
+async fn an_effort_is_sent_as_the_program_takes_it_for_the_model() {
+    let lab = lab(&format!("terminal; {}", page()));
+    let sent = async |extra: Value| {
+        lab.spawn(extra).await.unwrap();
+        let args = lab.kit.log("args");
+        args.lines().skip(2).map(str::to_owned).collect::<Vec<_>>()
+    };
+    // The bundled catalog knows that Opus 4.7 runs Extra High as max.
+    let mapped = sent(json!({ "model": "claude-opus-4-7", "effort": "xhigh" })).await;
+    assert_eq!(mapped, ["--model=claude-opus-4-7", "--effort=max"]);
+    let alone = sent(json!({ "effort": " high " })).await;
+    assert_eq!(alone, ["--effort=high"]);
+
+    let runs = lab.runs();
+    for effort in [
+        "a b",
+        "--print",
+        "HIGH",
+        "ultrathink",
+        "ultracode",
+        "default",
+    ] {
+        let why = refused(lab.spawn(json!({ "effort": effort })).await);
+        assert!(why.contains("low, medium, high, xhigh, max"), "{why}");
+    }
+    assert_eq!(lab.runs(), runs);
 }
 
 #[tokio::test]

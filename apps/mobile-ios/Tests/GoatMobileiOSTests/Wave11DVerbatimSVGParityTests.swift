@@ -347,10 +347,10 @@ final class Wave11DVerbatimSVGParityTests: XCTestCase {
             ("opencodeIcon", .opencode),
             ("grokIcon", .grok),
             ("museIcon", .muse),
-            ("cursorIcon", .cursor),
             ("fxIcon", .fx),
             ("omoIcon", .omo),
             ("mhcIcon", .mhc),
+            ("asideIcon", .aside),
             ("devinCloudIcon", .devin),
         ]
         for (constName, kind) in defChecks {
@@ -456,12 +456,16 @@ final class Wave11DVerbatimSVGParityTests: XCTestCase {
             .adaptive(lightHex: 0x000000, darkHex: 0xFFFFFF)
         )
 
-        // 1e. apps/web/src/components/chat/ProviderInstanceIcon.tsx (GeminiGlyph & hollow CpuSvgGlyph)
-        let providerIconTsx = try readRepoFile("apps/web/src/components/chat/ProviderInstanceIcon.tsx")
-        let geminiBlock = try firstRegexCapture(#"function GeminiGlyph[\s\S]*?return \(([\s\S]*?)\);"#, in: providerIconTsx)
-        let geminiD = try firstRegexCapture(#"\bd="([^"]+)""#, in: geminiBlock)
+        // 1e. Gemini: only the phones draw it, so both must draw the same path.
+        let androidGlyphs = try readRepoFile(
+            "apps/mobile-android/app/src/main/java/si/goat/mobile/designsystem/components/GoatProviderGlyph.kt"
+        )
+        let geminiBlock = try firstRegexCapture(#"private val gemini = GoatSvgVectorAsset\(([\s\S]*?)\n    \)"#, in: androidGlyphs)
+        let geminiD = try firstRegexCapture(#"\bd = "([^"]+)""#, in: geminiBlock)
         XCTAssertEqual(GoatProviderKind.gemini.vectorAsset.layers.compactMap(\.rawPathData), [geminiD])
 
+        // 1f. apps/web/src/components/chat/ProviderInstanceIcon.tsx (hollow CpuSvgGlyph)
+        let providerIconTsx = try readRepoFile("apps/web/src/components/chat/ProviderInstanceIcon.tsx")
         let cpuBlock = try firstRegexCapture(#"function CpuSvgGlyph[\s\S]*?return \(([\s\S]*?)\);"#, in: providerIconTsx)
         let cpuElements = try parseSVGElements(in: cpuBlock)
         XCTAssertEqual(cpuElements.map(\.tag), ["rect", "path"], "CpuSvgGlyph must match <rect> + <path>")
@@ -480,6 +484,36 @@ final class Wave11DVerbatimSVGParityTests: XCTestCase {
         let cpuPath24 = GoatProviderGlyphShape(provider: .generic).path(in: CGRect(x: 0, y: 0, width: 24, height: 24))
         XCTAssertFalse(cpuPath24.contains(CGPoint(x: 12, y: 12)), "CpuSvgGlyph interior must remain hollow")
         XCTAssertTrue(cpuPath24.contains(CGPoint(x: 9, y: 4)), "CpuSvgGlyph top-left pin must be stroked")
+    }
+
+    func testAsideProviderAndBrowserGlyphMatchOfficialAsideIconVerbatim() throws {
+        XCTAssertEqual(GoatProviderKind.resolve("aside"), .aside)
+        XCTAssertEqual(GoatProviderKind.resolve("Aside"), .aside)
+        XCTAssertEqual(GoatProviderKind.resolve("Aside Browser"), .aside)
+        XCTAssertEqual(GoatProviderKind.aside.displayName, "Aside")
+
+        let defs = try readRepoFile("packages/provider-icons/src/providerIconDefs.ts")
+        let asideBlock = try firstRegexCapture(
+            #"export const asideIcon: ProviderIcon = \{([\s\S]*?)\n\s*\};"#,
+            in: defs
+        )
+        let expectedVB = try parseViewBoxString(try firstRegexCapture(#"viewBox:\s*"([^"]+)""#, in: asideBlock))
+        let expectedPaths = try allRegexCaptures(#"\bd:\s*"([^"]+)""#, in: asideBlock)
+        XCTAssertEqual(expectedPaths.count, 1)
+        assertCGRectEqual(expectedVB, CGRect(x: 0, y: 0, width: 138, height: 138), "asideIcon viewBox")
+
+        let providerAsset = GoatProviderKind.aside.vectorAsset
+        assertCGRectEqual(providerAsset.viewBox, expectedVB, "GoatProviderKind.aside viewBox")
+        XCTAssertEqual(providerAsset.layers.compactMap(\.rawPathData), expectedPaths, "GoatProviderKind.aside verbatim path drift")
+        XCTAssertTrue(providerAsset.parseIssues.isEmpty, "GoatProviderKind.aside parse issues: \(providerAsset.parseIssues)")
+        let providerLayer = try XCTUnwrap(providerAsset.layers.first)
+        XCTAssertEqual(providerLayer.brandFill, .monochromeInk)
+        XCTAssertEqual(providerLayer.fillOpacity, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(providerLayer.monochromeOpacity, 1.0, accuracy: 0.0001)
+        XCTAssertNil(providerLayer.stroke)
+        XCTAssertNil(providerLayer.brandStroke)
+
+        XCTAssertEqual(GoatBrowserAppKind.aside.vectorAsset, providerAsset, "GoatBrowserAppKind.aside must match official asideIcon")
     }
 
     func testChannelsAndAll23MobileBotSvgChipsMatchVerbatimSSOT() throws {
@@ -562,21 +596,27 @@ final class Wave11DVerbatimSVGParityTests: XCTestCase {
             try assertJSXElementsMatchAsset(webElements, asset: kind.vectorAsset, label: fnName)
         }
 
-        // 2b. BrowserEnginePill.tsx (aside <path> & ego <circle> + <path>, strokeWidth 2 round/round, fill none)
+        // 2b. BrowserEnginePill.tsx (aside renders official asideIcon filled monochrome; ego <circle> + <path>, strokeWidth 2 round/round, fill none)
         let enginePill = try readRepoFile("apps/web/src/browser/BrowserEnginePill.tsx")
         let asideBlock = try firstRegexCapture(#"if \(engine === "aside"\)[\s\S]*?(<svg[\s\S]*?</svg>)"#, in: enginePill)
         let asideHeader = try parseAttributes(in: try firstRegexCapture(#"<svg([\s\S]*?)>"#, in: asideBlock))
-        let asideElements = try parseSVGElements(in: asideBlock)
-        XCTAssertEqual(asideElements.map(\.tag), ["path"])
-        try assertJSXElementsMatchAsset(
-            asideElements,
-            asset: GoatBrowserAppKind.aside.vectorAsset,
-            inheritedStroke: asideHeader["stroke"],
-            inheritedStrokeWidth: asideHeader["strokeWidth"],
-            inheritedLineCap: asideHeader["strokeLinecap"],
-            inheritedLineJoin: asideHeader["strokeLinejoin"],
-            label: "BrowserEngineIcon(aside)"
+        XCTAssertEqual(asideHeader["viewBox"], "asideIcon.viewBox")
+        XCTAssertEqual(asideHeader["fill"], "currentColor")
+        XCTAssertTrue(asideBlock.contains("asideIcon.paths"))
+
+        let providerDefs = try readRepoFile("packages/provider-icons/src/providerIconDefs.ts")
+        let asideDefBlock = try firstRegexCapture(
+            #"export const asideIcon: ProviderIcon = \{([\s\S]*?)\n\s*\};"#,
+            in: providerDefs
         )
+        let asideVB = try parseViewBoxString(try firstRegexCapture(#"viewBox:\s*"([^"]+)""#, in: asideDefBlock))
+        let asidePaths = try allRegexCaptures(#"\bd:\s*"([^"]+)""#, in: asideDefBlock)
+        let asideBrowserAsset = GoatBrowserAppKind.aside.vectorAsset
+        assertCGRectEqual(asideBrowserAsset.viewBox, asideVB, "BrowserEngineIcon(aside) viewBox")
+        XCTAssertEqual(asideBrowserAsset.layers.compactMap(\.rawPathData), asidePaths, "BrowserEngineIcon(aside) verbatim path drift")
+        XCTAssertEqual(asideBrowserAsset.layers.first?.brandFill, .monochromeInk)
+        XCTAssertNil(asideBrowserAsset.layers.first?.stroke)
+        XCTAssertNil(asideBrowserAsset.layers.first?.brandStroke)
 
         let egoBlock = try firstRegexCapture(#"if \(engine === "ego"\)[\s\S]*?(<svg[\s\S]*?</svg>)"#, in: enginePill)
         let egoHeader = try parseAttributes(in: try firstRegexCapture(#"<svg([\s\S]*?)>"#, in: egoBlock))
@@ -1001,7 +1041,7 @@ final class Wave11DVerbatimSVGParityTests: XCTestCase {
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(palette.foreground.color)
 
-            Self.sectionHeader("Providers (15 — Mono + Brand)", palette: palette)
+            Self.sectionHeader("Providers (16 — Mono + Brand)", palette: palette)
             LazyVGrid(columns: gridColumns, spacing: 8) {
                 ForEach(GoatProviderKind.allCases, id: \.self) { kind in
                     Self.cell(label: kind.displayName, palette: palette) {

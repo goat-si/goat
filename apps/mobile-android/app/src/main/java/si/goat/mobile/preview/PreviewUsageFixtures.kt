@@ -5,7 +5,6 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import kotlin.math.roundToLong
-import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.usage.ScopedLedgerResultStatus
 import si.goat.mobile.features.usage.ScopedUsageLedgerData
@@ -55,7 +54,6 @@ internal class PreviewUsageStore(
     private val isOfflineProvider: () -> Boolean,
 ) {
     private var studioCreditsRemaining = 2
-    private var cursorKeychainEnabled = false
 
     fun loadUsageSummary(
         window: UsageWindowRequest,
@@ -160,16 +158,6 @@ internal class PreviewUsageStore(
                 warning = creditId?.let { null },
             ),
         )
-    }
-
-    fun enableCursorKeychainUsage(environmentId: String): CoreActionResult {
-        if (isOfflineProvider()) {
-            return CoreActionResult.Unavailable("Offline: cannot update host settings.")
-        }
-        if (environmentId == "host-studio") {
-            cursorKeychainEnabled = true
-        }
-        return CoreActionResult.Accepted
     }
 
     fun loadFleetUsageSnapshot(): CoreValueResult<UsageFleetOverview> {
@@ -298,8 +286,6 @@ internal class PreviewUsageStore(
             models = models,
             limitGroups = buildStudioLimits(),
             configuredWidgetProviders = setOf(UsageProviderKind.CODEX, UsageProviderKind.CLAUDE),
-            needsCursorKeychainEnable = !cursorKeychainEnabled,
-            hasCursorAccount = cursorKeychainEnabled,
             externalUsageLinks = listOf(
                 UsageExternalLink(
                     url = "https://chatgpt.com/#settings/Usage",

@@ -18,7 +18,7 @@ export function sceneUi(scene: string): Partial<UiState> {
     // Lane F verification scenes (not boards): v1 plan card and compaction row; an interrupted run.
     case "v1-rows": case "v1-interrupted": return { ...base, mode: "threads", threadId: "t-billing" };
     // P3-R verification scenes (not boards): Explored reads in the billing turn; Settings > General (tool calls in chat).
-    case "v1-toolcalls": case "v1-minimap": case "v1-inspector": case "v1-live-output": case "v1-html-render": case "v1-html-lost": case "v1-3use-chips": return { ...base, mode: "threads", threadId: "t-billing" };
+    case "v1-workflow": case "v1-workflow-finished": case "v1-workflow-interrupted": case "v1-toolcalls": case "v1-minimap": case "v1-inspector": case "v1-live-output": case "v1-html-render": case "v1-html-lost": case "v1-3use-chips": return { ...base, mode: "threads", threadId: "t-billing" };
     // Rich block alignment (not boards): a reply with tables, a chart, a live-html visual and Mermaid in the billing
     // thread and in the Reviewer bot's chat, sidebar and side panels closed so the chat has spare width
     // (e2e/chat-rich-block-alignment.spec.ts).
@@ -55,8 +55,8 @@ export function sceneUi(scene: string): Partial<UiState> {
     case "2LET-2": return { ...base, mode: "settings", settingsPath: "/settings/providers", settingsSearch: { instanceId: "claudeAgent" } };
     case "2LEU-2": return { ...base, mode: "settings", settingsPath: "/settings/providers", settingsSearch: { instanceId: "omo" } };
     case "2LEV-2": return { ...base, mode: "settings", settingsPath: "/settings/providers", settingsSearch: {} };
-    // Issue 4258 verification scene (not a board): a newly joined machine's providers; opens on Cursor, not installed.
-    case "new-machine": return { ...base, mode: "settings", settingsPath: "/settings/providers", settingsSearch: { instanceId: "cursor" } };
+    // Issue 4258 verification scene: a newly joined machine's providers.
+    case "new-machine": return { ...base, mode: "settings", settingsPath: "/settings/providers", settingsSearch: { instanceId: "claudeAgent" } };
     case "1QM8-2": return { ...base, botId: "main" };
     case "1QYE-2": return { ...base, botId: "main", mode: "settings", settingsPath: "/settings/goat-bot", settingsSearch: { botId: "main" } };
     // #4245 verification scene (not a board): a member bot's settings, whose Lifecycle card can archive and delete it.

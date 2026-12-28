@@ -15,7 +15,8 @@ import type { JsonValue } from "./serde_json/JsonValue.ts";
  * - `conflict` / `idempotency_conflict` (same `clientRequestId`, different arguments), `not_queued` (the
  *   input left the queue, or `reorder_queued` did not list exactly the queued inputs), `stale_run` (the
  *   thread received another run before settlement, v1 Orchestrator.ts:2801-2806), and `notes_changed`
- *   (stale notes revision; planned, not sent yet);
+ *   (stale notes revision; planned, not sent yet), `instance_exists` (`set_provider_instance` with
+ *   `createOnly` and an id that is taken);
  * - `resource_exhausted` / `child_budget`;
  * - `invalid_request` / `invalid_request`, `invalid_params` (an argument outside the values this
  *   build takes, e.g. a `send_input` `mode` it does not know: answered on the frame's `reqId`,

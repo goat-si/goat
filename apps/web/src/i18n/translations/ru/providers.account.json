@@ -2,6 +2,8 @@
   "providers.account.creditsAvailable": "Доступны",
   "providers.account.creditsUnlimited": "Без ограничений",
   "providers.account.default": "По умолчанию",
+  "providers.account.delete": "Удалить",
+  "providers.account.deleteAria": "Удалить {account}",
   "providers.account.deleteNote": "Удаление уберёт аккаунт и личную папку, которую GOAT создал для него на этой машине.",
   "providers.account.extraCredits": "Дополнительные кредиты: {amount}",
   "providers.account.hereOnly": "Только здесь: {account}",

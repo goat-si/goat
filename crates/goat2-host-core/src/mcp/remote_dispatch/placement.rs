@@ -49,3 +49,12 @@ pub fn check_target_placement_admission(
     }
     Ok(())
 }
+
+pub fn projects_unavailable(reason: &str) -> SurfaceResult {
+    SurfaceResult::err(
+        ErrorCode::Unavailable,
+        "projects_unavailable",
+        format!("Projects service unavailable: {reason}"),
+        false,
+    )
+}

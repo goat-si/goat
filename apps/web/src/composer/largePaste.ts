@@ -3,7 +3,6 @@ import {
   canUnwrapPastedTextInline,
   classifyComposerPaste,
   COMPOSER_PASTE_MAX_INPUT_CHARS,
-  countPastedTextLines,
   formatComposerByteSize,
   unwrapPastedTextInline,
   utf8Length,
@@ -35,10 +34,6 @@ export interface LargePasteChip {
 
 export function utf8ByteLength(text: string): number {
   return utf8Length(text);
-}
-
-export function countLines(text: string): number {
-  return countPastedTextLines(text);
 }
 
 export function formatPasteByteSize(bytes: number): string {

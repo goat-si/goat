@@ -1,21 +1,12 @@
-//! T3 (blueprint "Differential conformance"): one home served by the Go oracle and then by the Rust daemon, compared
-//! reply by reply. The Rust home is a copy of the Go one, so ids, keys, the mesh and every deterministic value are
-//! equal; pids and times are masked. The only allowed differences are the Rust-only additions: `impl` first in
-//! `status` and `watch.snapshot`, and `features` absent while Rust serves none of Go's (D9). The CLIs' `identity
-//! --json`, `ls`, `ls --json` (daemon and offline) and `down` are compared byte for byte. Then the rollback (`yield`,
-//! then Go on the same home) and, through the real binary, a home holding account state (D7a lifted: both serve it).
-//!
-//! Daemons are children with a scratch `HOME` and a cleared environment, started with a ready pipe (fd 3,
-//! `GOAT2_PEN_READY_FD`) whose `ready` line is awaited before any deadline (AGENTS.md fake-child rule), and killed by
-//! their guard if a test fails.
+//! Control and CLI parity against Go pen/ recordings at 2b747c0bf5.
+//! Daemons use isolated scratch homes and a readiness pipe, and are killed and reaped on drop.
 #![cfg(unix)]
 
 use std::io::{BufRead, BufReader, Write as _};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::OnceLock;
 use std::time::Duration;
 
 const READY_WAIT: Duration = Duration::from_secs(30);
@@ -23,24 +14,44 @@ const READY_WAIT: Duration = Duration::from_secs(30);
 const HOST_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDvFVxVXYPWzo/Ew8rzgbupTS+OFWE6v+l5BeRchtf06 t3\n";
 
-fn go() -> &'static Path {
-    static GO: OnceLock<PathBuf> = OnceLock::new();
-    GO.get_or_init(|| {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("pen-oracle-t3/release");
-        let mut cmd = Command::new("go");
-        goat2_engine_api::process::scrub_host_runtime_env(&mut cmd);
-        let ok = cmd
-            .current_dir(root.join("pen"))
-            .args(["build", "-o"])
-            .arg(&out)
-            .arg(".")
-            .status()
-            .expect("go is required")
-            .success();
-        assert!(ok, "Go release build failed");
-        out
+fn recording() -> serde_json::Value {
+    serde_json::from_str(include_str!("go_recorded/t3_control.json")).unwrap()
+}
+
+fn output_value(out: &Output) -> serde_json::Value {
+    serde_json::json!({
+        "code": out.status.code(),
+        "stdout": String::from_utf8(out.stdout.clone()).unwrap(),
+        "stderr": String::from_utf8(out.stderr.clone()).unwrap(),
     })
+}
+
+fn all_home_files(home: &Home) -> serde_json::Value {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::read_dir(home.pen())
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.file_type().unwrap().is_file())
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let value = serde_json::json!({
+                "mode": entry.metadata().unwrap().permissions().mode() & 0o777,
+                "bytes": std::fs::read(entry.path()).unwrap(),
+            });
+            (name, value)
+        })
+        .collect::<serde_json::Map<String, serde_json::Value>>()
+        .into()
+}
+
+fn load_node(home: &Home, files: &serde_json::Value) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::create_dir_all(home.pen()).unwrap();
+    for (name, file) in files.as_object().unwrap() {
+        let path = home.pen().join(name);
+        std::fs::write(&path, file.as_str().unwrap()).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
 }
 
 fn rust() -> &'static Path {
@@ -93,13 +104,6 @@ impl Home {
     }
     fn cli(&self, bin: &Path, args: &[&str]) -> Output {
         self.cmd(bin).args(args).output().unwrap()
-    }
-    /// The Go home's node state, for a second home that serves the same node.
-    fn copy_node_to(&self, to: &Home) {
-        std::fs::create_dir_all(to.pen()).unwrap();
-        for f in ["channel", "identity.json", "config.json", "mesh.json"] {
-            std::fs::copy(self.pen().join(f), to.pen().join(f)).unwrap();
-        }
     }
 }
 
@@ -186,7 +190,18 @@ impl Daemon {
 
 /// Request lines on one connection; one complete answer line each.
 fn ask(sock: &Path, lines: &[&[u8]]) -> Vec<Vec<u8>> {
-    let out = ask_until_closed(sock, lines);
+    let mut s = UnixStream::connect(sock).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut reader = BufReader::new(s.try_clone().unwrap());
+    let out: Vec<Vec<u8>> = lines
+        .iter()
+        .map(|line| {
+            s.write_all(line).unwrap();
+            let mut answer = Vec::new();
+            reader.read_until(b'\n', &mut answer).unwrap();
+            answer
+        })
+        .collect();
     for (l, a) in lines.iter().zip(&out) {
         assert!(
             a.ends_with(b"\n"),
@@ -195,23 +210,6 @@ fn ask(sock: &Path, lines: &[&[u8]]) -> Vec<Vec<u8>> {
         );
     }
     out
-}
-
-/// As [`ask`], but a daemon that closes (Go after a `status`, whatever `continue` says) answers the rest empty.
-fn ask_until_closed(sock: &Path, lines: &[&[u8]]) -> Vec<Vec<u8>> {
-    let mut s = UnixStream::connect(sock).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    let mut r = BufReader::new(s.try_clone().unwrap());
-    lines
-        .iter()
-        .map(|l| {
-            let mut out = Vec::new();
-            if s.write_all(l).is_ok() {
-                let _ = r.read_until(b'\n', &mut out);
-            }
-            out
-        })
-        .collect()
 }
 
 /// Replaces the digits after each `"<key>":` with 0.
@@ -281,25 +279,20 @@ struct Transcript {
     ls_text: Output,
 }
 
-fn transcript(home: &Home, cli: &Path, verified: bool) -> Transcript {
+fn transcript(home: &Home) -> Transcript {
     let one = |l: &[u8]| ask(&home.sock(), &[l]).remove(0);
-    let unknown = if verified {
-        ask(
-            &home.sock(),
-            &[
-                b"{\"op\":\"status\",\"continue\":true}\n",
-                b"{\"op\":\"dashboard-x\"}\n",
-            ],
-        )
-        .remove(1)
-    } else {
-        one(b"{\"op\":\"dashboard-x\"}\n")
-    };
+    let unknown = ask(
+        &home.sock(),
+        &[
+            b"{\"op\":\"status\",\"continue\":true}\n",
+            b"{\"op\":\"dashboard-x\"}\n",
+        ],
+    )
+    .remove(1);
     Transcript {
         status: mask(&one(b"{\"op\":\"status\"}\n"), "pid"),
-        // Go closes after any status, so only its transcript may come back short
         status_verified: mask(
-            &(if verified { ask } else { ask_until_closed })(
+            &ask(
                 &home.sock(),
                 &[
                     b"{\"op\":\"status\",\"continue\":true}\n",
@@ -314,189 +307,154 @@ fn transcript(home: &Home, cli: &Path, verified: bool) -> Transcript {
         snapshot: one(b"{\"op\":\"watch.snapshot\"}\n"),
         unknown,
         bad: one(b"{\"op\":\n"),
-        ls_json: home.cli(cli, &["ls", "--json"]),
-        ls_text: home.cli(cli, &["ls"]),
+        ls_json: home.cli(rust(), &["ls", "--json"]),
+        ls_text: home.cli(rust(), &["ls"]),
     }
 }
 
-fn same(a: &Output, b: &Output, what: &str) {
-    assert_eq!(
-        (
-            a.status.code(),
-            String::from_utf8_lossy(&a.stdout),
-            String::from_utf8_lossy(&a.stderr)
-        ),
-        (
-            b.status.code(),
-            String::from_utf8_lossy(&b.stdout),
-            String::from_utf8_lossy(&b.stderr)
-        ),
-        "{what}"
-    );
+fn expected_bytes<'a>(case: &'a serde_json::Value, key: &str) -> &'a [u8] {
+    case[key].as_str().unwrap().as_bytes()
+}
+
+fn assert_output(out: &Output, expected: &serde_json::Value, what: &str) {
+    assert_eq!(&output_value(out), expected, "{what}");
 }
 
 #[test]
-fn t3_go_and_rust_serve_the_same_home_alike() {
+fn recorded_control_and_cli_answers() {
+    let all = recording();
+    let expected = &all["control"];
+    let home = Home::with_keys();
+    load_node(&home, &expected["home"]);
     let args = ["--name", "t3node", "--relay", "https://relay.example"];
-    let (a, b) = (Home::with_keys(), Home::with_keys());
-    // the node: founded by Go with an owner record, then Go's hostkeys record (host key and login user)
-    let mut seed = Daemon::start(&a, go(), &[&args[..], &["--owner", "T3 Owner"]].concat());
-    let deadline = std::time::Instant::now() + READY_WAIT;
-    while !String::from_utf8_lossy(&ask(&a.sock(), &[b"{\"op\":\"ls\"}\n"])[0])
-        .contains("\"hostKeys\"")
-    {
-        // discipline-allow: test-wall-clock bound of this poll for Go's own hostkeys record, after ready
-        assert!(
-            std::time::Instant::now() < deadline,
-            "Go published no hostkeys record"
-        );
-        // discipline-allow: test-fixed-sleep bounded poll of a condition after ready, never a sleep then read
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(a.cli(go(), &["down"]).status.code(), Some(0));
-    assert_eq!(seed.wait(), Some(0));
-    let mut godaemon = Daemon::start(&a, go(), &args);
-    let g = transcript(&a, go(), false);
-    assert!(String::from_utf8_lossy(&g.status).contains("\"owner\":{\"ownerName\":\"T3 Owner\""));
-    assert!(String::from_utf8_lossy(&g.ls).contains("\"user\":\"t3user\""));
-    // the Rust CLI drives no Go daemon
-    let refused = a.cli(rust(), &["ls"]);
-    assert_eq!(refused.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("is Go goat2-pen"));
-    let go_down = a.cli(go(), &["down"]);
-    assert_eq!(godaemon.wait(), Some(0));
-    a.copy_node_to(&b);
-    let mut rdaemon = Daemon::start(&b, rust(), &args);
-    let r = transcript(&b, rust(), true);
-    let rust_down = b.cli(rust(), &["down"]);
-    assert_eq!(rdaemon.wait(), Some(0));
-
+    let mut daemon = Daemon::start(&home, rust(), &args);
+    let got = transcript(&home);
     assert_eq!(
-        String::from_utf8_lossy(&strip_features(&strip_impl(&r.status))),
-        String::from_utf8_lossy(&strip_features(&g.status))
+        strip_features(&strip_impl(&got.status)),
+        strip_features(expected_bytes(expected, "status"))
     );
-    // D9: every feature Rust advertises is one Go advertises, in Go's order (the lanes installed by `up` serve them)
-    let (rf, gf) = (features_of(&r.status), features_of(&g.status));
-    assert!(!rf.is_empty());
-    let mut at = gf.iter();
-    assert!(
-        rf.iter().all(|f| at.any(|g| g == f)),
-        "rust {rf:?} is not an ordered part of go {gf:?}"
+    let (actual_features, recorded_features) = (
+        features_of(&got.status),
+        features_of(expected_bytes(expected, "status")),
     );
+    assert!(!actual_features.is_empty());
+    let mut remaining = recorded_features.iter();
+    assert!(actual_features.iter().all(|f| remaining.any(|g| g == f)));
     assert_eq!(
-        r.status_verified, r.status,
+        got.status_verified, got.status,
         "a verified connection gets the same status"
     );
+    assert_eq!(got.ls, expected_bytes(expected, "ls"));
+    assert_eq!(got.watch, expected_bytes(expected, "watch"));
     assert_eq!(
-        String::from_utf8_lossy(&r.ls),
-        String::from_utf8_lossy(&g.ls)
+        mask_gen(&strip_impl(&got.snapshot)),
+        expected["snapshot"].as_str().unwrap()
     );
-    assert_eq!(
-        String::from_utf8_lossy(&r.watch),
-        String::from_utf8_lossy(&g.watch)
-    );
-    assert_eq!(mask_gen(&strip_impl(&r.snapshot)), mask_gen(&g.snapshot));
-    assert_eq!(r.unknown, g.unknown);
-    assert_eq!(r.bad, g.bad);
-    same(&g.ls_json, &r.ls_json, "ls --json");
-    same(&g.ls_text, &r.ls_text, "ls");
-    same(&go_down, &rust_down, "down");
-    assert_eq!(rust_down.stdout, b"stopped pen\n");
-    assert!(a.pen().join("down").exists() && b.pen().join("down").exists());
-    same(
-        &a.cli(go(), &["identity", "--json"]),
-        &b.cli(rust(), &["identity", "--json"]),
-        "identity --json",
-    );
-    same(
-        &a.cli(go(), &["identity"]),
-        &b.cli(rust(), &["identity"]),
-        "identity",
-    );
-    same(
-        &a.cli(go(), &["ls", "--json"]),
-        &b.cli(rust(), &["ls", "--json"]),
-        "offline ls --json",
-    );
-    same(&a.cli(go(), &["ls"]), &b.cli(rust(), &["ls"]), "offline ls");
-    same(
-        &a.cli(go(), &["down"]),
-        &b.cli(rust(), &["down"]),
-        "down with no daemon",
-    );
+    assert_eq!(got.unknown, expected_bytes(expected, "unknown"));
+    assert_eq!(got.bad, expected_bytes(expected, "bad"));
+    assert_output(&got.ls_json, &expected["ls_json"], "ls --json");
+    assert_output(&got.ls_text, &expected["ls_text"], "ls");
+    let down = home.cli(rust(), &["down"]);
+    assert_output(&down, &expected["down"], "down");
+    assert_eq!(down.stdout, b"stopped pen\n");
+    assert_eq!(daemon.wait(), Some(0));
+    assert!(home.pen().join("down").exists());
+    for (args, key) in [
+        (&["identity", "--json"][..], "identity_json"),
+        (&["identity"][..], "identity"),
+        (&["ls", "--json"][..], "offline_json"),
+        (&["ls"][..], "offline_text"),
+        (&["down"][..], "offline_down"),
+    ] {
+        assert_output(&home.cli(rust(), args), &expected[key], key);
+    }
+
+    // A recorded Go status still exercises the CLI's cross-implementation refusal.
+    let listener = UnixListener::bind(home.sock()).unwrap();
+    let status = expected_bytes(expected, "status").to_vec();
+    let peer = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(stream.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert!(line.contains("status"));
+        stream.write_all(&status).unwrap();
+    });
+    let refused = home.cli(rust(), &["ls"]);
+    peer.join().unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("is Go goat2-pen"));
 }
 
 #[test]
-fn rollback_yield_then_go_on_the_same_home() {
-    let (a, b) = (Home::new(), Home::new());
-    let mut godaemon = Daemon::start(&a, go(), &["--name", "t3node"]);
-    assert_eq!(a.cli(go(), &["down"]).status.code(), Some(0));
-    assert_eq!(godaemon.wait(), Some(0));
-    a.copy_node_to(&b);
-    let mut rdaemon = Daemon::start(&b, rust(), &["--name", "t3node"]);
-    let y = b.cli(rust(), &["yield"]);
+fn yield_then_continue_on_the_same_home() {
+    let all = recording();
+    let expected = &all["rollback"];
+    let home = Home::new();
+    load_node(&home, &expected["home"]);
+    let mut first = Daemon::start(&home, rust(), &["--name", "t3node"]);
+    let y = home.cli(rust(), &["yield"]);
     assert_eq!(
         y.status.code(),
         Some(0),
         "{}",
         String::from_utf8_lossy(&y.stderr)
     );
-    assert_eq!(rdaemon.wait(), Some(0));
+    assert_eq!(first.wait(), Some(0));
     assert!(
-        !b.pen().join("down").exists(),
+        !home.pen().join("down").exists(),
         "yield writes no down marker"
     );
-    // Go takes the home back as it is
-    let mut back = Daemon::start(&b, go(), &["--name", "t3node"]);
-    let st = ask(&b.sock(), &[b"{\"op\":\"status\"}\n"]).remove(0);
-    assert!(
-        st.starts_with(b"{\"nodeId\":"),
-        "{}",
-        String::from_utf8_lossy(&st)
+    assert_eq!(
+        all_home_files(&home),
+        expected["rust_yielded"],
+        "home accepted by Go"
     );
-    assert_eq!(b.cli(go(), &["down"]).status.code(), Some(0));
-    assert_eq!(back.wait(), Some(0));
+    let mut second = Daemon::start(&home, rust(), &["--name", "t3node"]);
+    let status = mask(
+        &ask(&home.sock(), &[b"{\"op\":\"status\"}\n"]).remove(0),
+        "pid",
+    );
+    assert_eq!(
+        strip_features(&strip_impl(&status)),
+        strip_features(expected_bytes(expected, "go_status"))
+    );
+    assert_output(&home.cli(rust(), &["down"]), &expected["go_down"], "down");
+    assert_eq!(second.wait(), Some(0));
+    assert_eq!(all_home_files(&home), expected["go_after"]);
 }
 
 #[test]
 fn account_state_and_the_uplink_gate_through_the_binary() {
-    let a = Home::new();
-    let mut godaemon = Daemon::start(&a, go(), &["--name", "t3node"]);
-    assert_eq!(a.cli(go(), &["down"]).status.code(), Some(0));
-    assert_eq!(godaemon.wait(), Some(0));
-    // a home holding account state (here an entitlement token) starts in both implementations, with and without
-    // --require-pq, and both serve the same answers on copies of it (the D7a start refusal is lifted now that the
-    // account lane honours that state)
-    std::fs::write(a.pen().join("entitlement.token"), b"x").unwrap();
-    for extra in [&[][..], &["--require-pq"][..]] {
+    let all = recording();
+    let expected = &all["account"];
+    let cases = expected["cases"].as_array().unwrap();
+    let modes: Vec<_> = cases.iter().map(|c| c["require_pq"].as_bool()).collect();
+    assert_eq!(modes, [Some(false), Some(true)]);
+    for case in cases {
+        let home = Home::new();
+        load_node(&home, &expected["home"]);
+        std::fs::write(home.pen().join("entitlement.token"), b"x").unwrap();
         let mut args = vec!["--name", "t3node"];
-        args.extend_from_slice(extra);
-        let mut seen = Vec::new();
-        for bin in [go(), rust()] {
-            let c = Home::new();
-            a.copy_node_to(&c);
-            std::fs::copy(
-                a.pen().join("entitlement.token"),
-                c.pen().join("entitlement.token"),
-            )
-            .unwrap();
-            let mut d = Daemon::start(&c, bin, &args);
-            let ls = ask(&c.sock(), &[b"{\"op\":\"ls\"}\n"]).remove(0);
-            let ls_json = c.cli(bin, &["ls", "--json"]);
-            assert_eq!(c.cli(bin, &["down"]).status.code(), Some(0));
-            assert_eq!(d.wait(), Some(0), "{}", bin.display());
-            assert!(
-                c.pen().join("entitlement.token").exists(),
-                "{}: the token is kept",
-                bin.display()
-            );
-            seen.push((String::from_utf8_lossy(&ls).into_owned(), ls_json));
+        if case["require_pq"].as_bool().unwrap() {
+            args.push("--require-pq");
         }
-        assert_eq!(seen[0].0, seen[1].0, "ls with {extra:?}");
-        same(&seen[0].1, &seen[1].1, "ls --json");
+        let mut daemon = Daemon::start(&home, rust(), &args);
+        let ls = ask(&home.sock(), &[b"{\"op\":\"ls\"}\n"]).remove(0);
+        assert_eq!(ls, expected_bytes(case, "ls"));
+        assert_output(
+            &home.cli(rust(), &["ls", "--json"]),
+            &case["ls_json"],
+            "ls --json",
+        );
+        assert_eq!(home.cli(rust(), &["down"]).status.code(), Some(0));
+        assert_eq!(daemon.wait(), Some(0));
+        assert_eq!(
+            std::fs::read_to_string(home.pen().join("entitlement.token")).unwrap(),
+            case["entitlement"].as_str().unwrap()
+        );
     }
-    // a start that needs relay uplinks runs them (lane P2-C is installed): a relay nobody serves is "connecting" in
-    // both implementations' status, never refused and never "up"
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -510,14 +468,12 @@ fn account_state_and_the_uplink_gate_through_the_binary() {
         url.as_str(),
         "--zero-relay-anonymous=false",
     ];
-    for bin in [go(), rust()] {
-        let c = Home::new();
-        let mut d = Daemon::start(&c, bin, &args);
-        let st: serde_json::Value =
-            serde_json::from_slice(&ask(&c.sock(), &[b"{\"op\":\"status\"}\n"])[0]).unwrap();
-        assert_eq!(st["relays"][0]["url"], url.as_str(), "{}", bin.display());
-        assert_eq!(st["relays"][0]["uplink"], "connecting", "{}", bin.display());
-        assert_eq!(c.cli(bin, &["down"]).status.code(), Some(0));
-        assert_eq!(d.wait(), Some(0));
-    }
+    let home = Home::new();
+    let mut daemon = Daemon::start(&home, rust(), &args);
+    let status: serde_json::Value =
+        serde_json::from_slice(&ask(&home.sock(), &[b"{\"op\":\"status\"}\n"])[0]).unwrap();
+    assert_eq!(status["relays"][0]["url"], url);
+    assert_eq!(status["relays"][0]["uplink"], expected["uplink"]["uplink"]);
+    assert_eq!(home.cli(rust(), &["down"]).status.code(), Some(0));
+    assert_eq!(daemon.wait(), Some(0));
 }

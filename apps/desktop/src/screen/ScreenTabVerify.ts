@@ -9,8 +9,9 @@ import type {
   CdpLease,
   CdpProjected,
 } from "../preview/automation/AutomationPort.ts";
-import type { Observation, ObservedElement } from "../preview/automation/Observation.ts";
+import type { Observation, ObservedElement, ScrollOffset } from "../preview/automation/Observation.ts";
 import { witnessMutationEvidence, type PageActionWitness } from "@goat2/secret-redaction";
+import type { LocatorError, SubmissionDiagnostics } from "@goat2/browser-core";
 
 export type ScreenTabOutcome =
   | {
@@ -18,9 +19,17 @@ export type ScreenTabOutcome =
       readonly tabRef?: AgentTabRef;
       readonly value?: unknown;
       readonly receipt?: { readonly kind: "dispatched"; readonly requestId: string };
+      readonly locator_error?: LocatorError;
+      readonly submission_diagnostics?: SubmissionDiagnostics;
     }
-  | { readonly kind: "refused"; readonly reason: string; readonly diagnostic?: AutomationRefusal["diagnostic"] }
-  | { readonly kind: "unknown"; readonly reason: string };
+  | {
+      readonly kind: "refused";
+      readonly reason: string;
+      readonly diagnostic?: AutomationRefusal["diagnostic"];
+      readonly locator_error?: LocatorError;
+      readonly submission_diagnostics?: SubmissionDiagnostics;
+    }
+  | { readonly kind: "unknown"; readonly reason: string; readonly submission_diagnostics?: SubmissionDiagnostics };
 
 export type ScreenTabTarget =
   | { readonly kind: "ref"; readonly elementRef: { readonly frameId?: string; readonly backendNodeId: number } }
@@ -426,7 +435,10 @@ export function findElementForTarget(
   }
   const point = toLayoutCssPoint(port, tabRef, target.point);
   if (!point) return null;
-  const { x, y } = point;
+  // The point is in the viewport and the boxes are in the document: they differ by the scroll offset the observation tells.
+  const { scroll } = obs as Observation & { readonly scroll?: ScrollOffset };
+  const x = point.x + (scroll?.x ?? 0);
+  const y = point.y + (scroll?.y ?? 0);
   return (
     obs.elements.find(
       (el) =>

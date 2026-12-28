@@ -17,6 +17,8 @@ mod child_model_inherit_tests;
 #[cfg(test)]
 mod context_screen_tests;
 #[cfg(test)]
+mod continue_round_report_tests;
+#[cfg(test)]
 mod external_mailbox_tests;
 #[cfg(test)]
 mod host_tokens_tests;

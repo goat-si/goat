@@ -12,12 +12,13 @@ use goat2_contracts::limits::{
     TOOL_OUTPUT_BLOB_MAX_BYTES, TOOL_OUTPUT_TRUNCATED_MARKER,
 };
 use goat2_contracts::{
-    ChatAttachmentType, ProviderCapabilities, SubagentActivity, SubagentStep, ThreadId,
+    ChatAttachmentType, GoalControlAction, ProviderCapabilities, RunId, SubagentActivity,
+    SubagentStep, ThreadId,
 };
 use goat2_engine_api::{
-    EngineError, EngineInput, EngineSession, Instructions, ProgramStatus, RequestAnswer,
-    RunningProgram, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SendPermit, SteerResult,
-    SubagentDetail, TurnSettings, TurnStartResult,
+    EngineError, EngineGoalControlResult, EngineInput, EngineSession, Instructions, ProgramStatus,
+    RequestAnswer, RunningProgram, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SendPermit,
+    SteerResult, SubagentDetail, TurnSettings, TurnStartResult,
 };
 use goat2_engine_sdk::attachments::AttachmentResolver;
 
@@ -458,6 +459,34 @@ impl EngineSession for NativeSession {
             )
             .await?;
         Ok(detail.map(|detail| bounded_detail(detail, &|text| self.sink.scrub(text))))
+    }
+
+    async fn stop_subagent(&self, target_id: &str) -> Result<(), EngineError> {
+        self.bounded(
+            CALL_TIMEOUT,
+            "the subagent stop",
+            self.backend.stop_subagent(target_id),
+        )
+        .await
+    }
+
+    async fn goal_control(
+        &self,
+        action: GoalControlAction,
+        _run_id: Option<RunId>,
+    ) -> Result<EngineGoalControlResult, EngineError> {
+        let mut result = self
+            .bounded(
+                CALL_TIMEOUT,
+                "the goal change",
+                self.backend.goal_control(action),
+            )
+            .await?;
+        if let Some(goal) = &mut result.goal {
+            goal.objective = self.sink.scrub(&goal.objective);
+            goal.last_check = goal.last_check.take().map(|text| self.sink.scrub(&text));
+        }
+        Ok(result)
     }
 
     fn running_program(&self) -> Option<RunningProgram> {

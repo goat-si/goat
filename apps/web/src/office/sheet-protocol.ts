@@ -1,6 +1,7 @@
 // Adapted from opencode (MIT). Copyright (c) 2025 opencode. See LICENSE.opencode.
 import type { SheetInfo } from "@betteroffice/xlsx";
 import type { CellAddr, CellRange, GridMeta, HyperlinkRegion } from "@betteroffice/xlsx/headless";
+import type { OfficePackBlobs } from "../office-pack/officePackFiles";
 import type { WorkbookView } from "./officePreviewProtocol";
 import type { Span } from "./sheet-cells";
 import type { Method } from "./worker-rpc";
@@ -45,7 +46,7 @@ export type SheetFrame = {
 
 export type SheetMethods = {
   readonly open: Method<
-    { readonly bytes: ArrayBuffer; readonly view: WorkbookView },
+    { readonly bytes: ArrayBuffer; readonly view: WorkbookView; readonly pack: OfficePackBlobs },
     { readonly tabs: readonly SheetTab[]; readonly layout: SheetLayout } | undefined
   >;
   readonly show: Method<{ readonly sheet: number }, SheetLayout>;

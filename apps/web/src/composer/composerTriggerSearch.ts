@@ -3,8 +3,8 @@
 // `providerSkillSearch.ts` (`scoreProviderSkill`), plus prompt-position slash filtering
 // (`composerSlashCommandSearch.ts` @916b5ccc1b2).
 import type { ServerProviderSkill } from "@goat2/contracts";
-import { formatProviderSkillDisplayName } from "./inlineSkills.ts";
-import { normalizeSearchQuery, scoreQueryMatch } from "../searchRanking";
+import { formatProviderSkillDisplayName } from "@goat2/client/inline-skills";
+import { normalizeSearchQuery, scoreQueryMatch } from "@goat2/client/search-ranking";
 import { scoreProviderSkill } from "../providerSkillSearch.ts";
 import { foldSearchText } from "./mentionText.ts";
 
@@ -160,38 +160,4 @@ export function slashCommandItemsForPromptPosition<T extends { readonly kind: st
     return [...items];
   }
   return items.filter((item) => item.kind !== "provider-slash-command");
-}
-
-/**
- * Backward-compatible higher-is-better trigger scorer (`-1` when unmatched) backed by `scoreWeightedFields`.
- */
-export function scoreTriggerMatch(queryRaw: string, primaryRaw: string, secondaryRaw = ""): number {
-  const normalizedQuery = normalizeTriggerQuery(queryRaw);
-  if (!normalizedQuery) return 1;
-  const rank = scoreWeightedFields(normalizedQuery, [
-    {
-      value: primaryRaw,
-      exactBase: 0,
-      prefixBase: 2,
-      boundaryBase: 4,
-      includesBase: 6,
-      fuzzyBase: 100,
-      boundaryMarkers: ["/", "\\", ".", "_", "-", " ", ":"],
-    },
-    ...(secondaryRaw
-      ? [
-          {
-            value: secondaryRaw,
-            exactBase: 20,
-            prefixBase: 22,
-            boundaryBase: 24,
-            includesBase: 26,
-            fuzzyBase: 120,
-            boundaryMarkers: ["/", "\\", ".", "_", "-", " ", ":"],
-          },
-        ]
-      : []),
-  ]);
-  if (rank === null) return -1;
-  return Math.max(1, 1000 - rank);
 }

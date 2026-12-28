@@ -205,7 +205,7 @@ impl Part {
             dialer: opts
                 .dialer
                 .clone()
-                .unwrap_or_else(|| Arc::new(NetAccountDialer::default())),
+                .unwrap_or_else(|| Arc::new(NetAccountDialer::new(core.standby().clone()))),
             flights: flights::Flights::load(Some(core.home().clone()), core.now_ms(), &log),
             fleet: fleet_reset::FleetState::load(core.home()),
             join: Mutex::new(status::JoinCtl::default()),

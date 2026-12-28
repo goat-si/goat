@@ -151,7 +151,10 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
     // key is reserved or the caller is resolved.
     if matches!(
         path,
-        "attachment.prepare_upload" | "attachment.discard" | "thread.send_attachments"
+        "attachment.deliver"
+            | "attachment.prepare_upload"
+            | "attachment.discard"
+            | "thread.send_attachments"
     ) {
         let valid_id = |v: &Value| {
             v.as_str()
@@ -165,6 +168,19 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
                 e,
                 "attachmentId must be 1 to 256 characters".into(),
             ));
+        }
+        if path == "attachment.deliver" {
+            let a: api::AttachmentDeliverArgs = decode_or_invalid!(args.clone(), e, Some);
+            if !(1..=8).contains(&a.paths.len())
+                || a.paths
+                    .iter()
+                    .any(|p| p.trim().is_empty() || p.encode_utf16().count() > 4096)
+            {
+                return Some(invalid(
+                    e,
+                    "paths must hold 1 to 8 absolute file paths".into(),
+                ));
+            }
         }
         if path == "thread.send_attachments" {
             let a: api::ThreadSendAttachmentsArgs = decode_or_invalid!(args.clone(), e, Some);
@@ -450,7 +466,11 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
             if !valid_control_key(&decoded.client_request_id) {
                 return Some(invalid(e, "clientRequestId is required".into()));
             }
-            if !crate::control::provider::validate_instance_id(&decoded.instance_id) {
+            if decoded
+                .instance_id
+                .as_deref()
+                .is_some_and(|id| !crate::control::provider::validate_instance_id(id))
+            {
                 return Some(invalid(e, "invalid instanceId".into()));
             }
             if !crate::control::provider::validate_instance_id(&decoded.driver) {
@@ -465,6 +485,13 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
                 return Some(invalid(
                     e,
                     "acpAgentId is required for driver acpRegistry".into(),
+                ));
+            }
+            // Every registry agent is its own program, so there is no next account to number.
+            if decoded.driver == "acpRegistry" && decoded.instance_id.is_none() {
+                return Some(invalid(
+                    e,
+                    "instanceId is required for driver acpRegistry".into(),
                 ));
             }
         }

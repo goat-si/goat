@@ -608,7 +608,7 @@ pub enum ProviderCodeMode {
 }
 
 /// v1 provider skill metadata.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerProviderSkill {
     pub name: String,
@@ -632,6 +632,30 @@ pub struct ServerProviderSkill {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub user_invocable: Option<bool>,
+    /// Origin root category, as in `GlobalSkillEntry.source`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source: Option<crate::SkillSource>,
+    /// Canonical harness identifier, as in `GlobalSkillEntry.harness_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub harness_id: Option<String>,
+    /// Other sources that provided the same skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub also_in: Option<Vec<crate::SkillSource>>,
+    /// Other harness identifiers that provided the same skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub also_in_harnesses: Option<Vec<String>>,
+    /// Name of the plugin that ships the skill.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub plugin_name: Option<String>,
+    /// Additional searchable identifiers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub aliases: Option<Vec<String>>,
 }
 
 /// Inventories observed for a provider instance in a working directory.
@@ -678,6 +702,13 @@ pub struct ServerProviderEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub display_name: Option<String>,
+    /// What to call the account while the person gave it no name (`displayName` always wins): its masked
+    /// address (`b•••@example.com`), else its organization or plan. The host reads it from the account's own
+    /// sign-in and never stores it, so a client must not send it back as `displayName`. Absent while the
+    /// account is signed out, when its provider has only one account, for registry agents and on older hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub account_name: Option<String>,
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -715,8 +746,8 @@ pub struct ServerProviderEntry {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "crate::serde_util::present_nonnull"
     )]
-    #[ts(optional)]
-    #[schemars(with = "crate::usage::ProviderWireUsage")]
+    #[ts(optional, as = "Option<crate::usage_schema::ProviderWireUsage>")]
+    #[schemars(with = "crate::usage_schema::ProviderWireUsage")]
     pub usage: Option<crate::usage::ProviderWireUsage>,
     /// Names of the config keys set on this instance (see `ProviderConfigPatch`), never values.
     #[serde(

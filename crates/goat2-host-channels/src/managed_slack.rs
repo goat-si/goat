@@ -9,6 +9,7 @@ use goat2_contracts::{SlackChannelScope, SlackConnectionConfig, SlackToolGate};
 use serde_json::Value;
 
 use super::{RuntimeDeps, now_ms};
+use crate::slack::SlackInboundEvent;
 use crate::slack::tools::{
     self, RunningConnection, SlackCaller, SlackToolCall, SlackToolError, SlackToolIo,
     take_connection, workspace_mismatch,
@@ -55,6 +56,10 @@ pub(super) fn installation(
         || bundle.bot_token.trim().is_empty()
     {
         return None;
+    }
+    // The grant is open anyway: keep the workspace name, so naming a message never reads it.
+    if let Some(name) = &bundle.team_name {
+        deps.slack.record_team_name(id, &bundle.team_id, name);
     }
     Some((cfg, bundle))
 }
@@ -124,6 +129,26 @@ impl UnifiedBotChannelsManager {
             .filter(|w| self.slack().authorizes_tool_target(&w.cfg, target))
             .map(|w| SlackToolGate::new(true, &w.cfg.tool_opt_ins, w.cfg.has_user_token))
             .unwrap_or_default()
+    }
+
+    /// The read tools [Self::managed_slack_run] accepts for the conversation of `target`; None
+    /// when this host does not serve it as a managed workspace. `owner` is the caller's own part.
+    pub fn managed_slack_read_tools(
+        &self,
+        target: &Target,
+        owner: bool,
+    ) -> Option<Vec<&'static str>> {
+        let deps = &self.supervisor().deps;
+        let id = &target.connection_id;
+        let ActiveWorkspace { cfg, grant, .. } = active(deps, id)?;
+        if grant.team_id != target.team_id || !deps.slack.authorizes_tool_target(&cfg, target) {
+            return None;
+        }
+        let owner = owner
+            && deps
+                .slack
+                .is_owner_linked(id, &target.team_id, &target.user_id);
+        Some(tools::own_read_tools(target, &cfg.tool_opt_ins, owner))
     }
 
     pub async fn managed_slack_run(
@@ -225,7 +250,9 @@ impl UnifiedBotChannelsManager {
             user_token.clone(),
             target.cloned().map(|t| (t, owner)),
         );
-        tools::run(&io, &call, path, args).await
+        let out = tools::run(&io, &call, path, args).await?;
+        deps.slack.record_names_from_tool_output(id, &out);
+        Ok(out)
     }
 }
 
@@ -246,6 +273,20 @@ pub(super) fn live_io(
     let ActiveWorkspace { cfg, grant, seq } = active(deps, connection_id)?;
     let io = ManagedIo::new(deps, http(deps)?, cfg, seq, grant.bot_token, None, None);
     Some((Arc::new(io), seq))
+}
+
+/// Learns the names an accepted event leaves out, in a task of its own: the message does not wait.
+pub(super) fn learn_names(deps: &RuntimeDeps, event: &SlackInboundEvent) {
+    let (id, open_deps) = (event.connection_id.clone(), deps.clone());
+    let lookup = crate::slack::learn_names(deps.slack.clone(), event.clone(), move || {
+        live_io(&open_deps, &id)
+    });
+    let mut lookups = deps
+        .slack_name_lookups
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    while lookups.try_join_next().is_some() {}
+    lookups.spawn(lookup);
 }
 
 struct ManagedIo {

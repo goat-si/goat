@@ -1,5 +1,5 @@
 // Settings > Providers reorder by pointer drag in a real browser (goat-si/goat#4257): dragging OmO's grip onto
-// Cursor's row moves OmO there, keeps it there, and saves the new order on the host.
+// OpenCode's row moves OmO there, keeps it there, and saves the new order on the host.
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
@@ -88,14 +88,14 @@ it("drags a provider to a new place in the list and saves the order", async () =
   root = r;
   act(() => r.render(<Harness />));
 
-  expect(rowIds()).toEqual(["codex", "claudeAgent", "cursor", "opencode", "antigravity", "pi", "omo", "acp-kimi-code", "acp-kilo"]);
+  expect(rowIds()).toEqual(["codex", "claudeAgent", "opencode", "antigravity", "pi", "omo", "acp-kimi-code", "acp-kilo"]);
   const grip = document.querySelector<HTMLElement>('[data-provider-grip="omo"]')!;
   const start = center(grip);
-  const target = center(document.querySelector('[data-provider-row="cursor"]')!);
+  const target = center(document.querySelector('[data-provider-row="opencode"]')!);
   await act(async () => {
     pointer(grip, "pointerdown", start.x, start.y);
   });
-  // Past the 6px activation distance, then onto Cursor's row in steps, then drop.
+  // Past the 6px activation distance, then onto OpenCode's row in steps, then drop.
   for (let i = 1; i <= 10; i++) {
     await act(async () => {
       pointer(document, "pointermove", start.x, start.y + ((target.y - start.y) * i) / 10);
@@ -105,8 +105,8 @@ it("drags a provider to a new place in the list and saves the order", async () =
   await act(async () => {
     pointer(document, "pointerup", start.x, target.y);
   });
-  const moved = ["codex", "codex-2", "claudeAgent", "omo", "cursor", "opencode", "antigravity", "pi", "acp-kimi-code", "acp-kilo"];
+  const moved = ["codex", "codex-2", "claudeAgent", "omo", "opencode", "antigravity", "pi", "acp-kimi-code", "acp-kilo"];
   await vi.waitFor(() => expect(updateSettings).toHaveBeenCalledWith({ providerOrder: moved }));
   expect(rowIds()).toEqual(moved.filter((id) => id !== "codex-2"));
-  expect(document.querySelector("[data-providers-order-status]")?.textContent).toBe("OmO moved to position 3 of 9.");
+  expect(document.querySelector("[data-providers-order-status]")?.textContent).toBe("OmO moved to position 3 of 8.");
 });

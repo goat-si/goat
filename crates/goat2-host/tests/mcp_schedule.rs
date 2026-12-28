@@ -1410,6 +1410,7 @@ async fn ws_scheduled_task_rpcs_list_create_update_delete_run_and_validation() {
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            expires_at: None,
         })
         .await
         .unwrap_err();
@@ -1434,6 +1435,7 @@ async fn ws_scheduled_task_rpcs_list_create_update_delete_run_and_validation() {
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            expires_at: None,
         })
         .await
         .unwrap();
@@ -1473,6 +1475,7 @@ async fn ws_scheduled_task_rpcs_list_create_update_delete_run_and_validation() {
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            expires_at: None,
         })
         .await
         .unwrap();
@@ -1778,6 +1781,7 @@ async fn ws_scheduled_task_frames_are_closed_bounded_and_validate_bound_thread()
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            expires_at: None,
         })
         .await
         .unwrap_err();
@@ -1802,6 +1806,7 @@ async fn ws_scheduled_task_frames_are_closed_bounded_and_validate_bound_thread()
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            expires_at: None,
         })
         .await
         .unwrap_err();
@@ -1878,6 +1883,7 @@ async fn ws_scheduled_task_frames_are_closed_bounded_and_validate_bound_thread()
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            expires_at: None,
         })
         .await
         .unwrap_err();
@@ -1902,6 +1908,7 @@ async fn ws_scheduled_task_frames_are_closed_bounded_and_validate_bound_thread()
             fresh_session: None,
             gate_script: None,
             gate_timeout_ms: None,
+            expires_at: None,
         })
         .await
         .unwrap();
@@ -2072,6 +2079,7 @@ async fn ws_webhook_token_rotation_reveals_the_secret_once_and_replays_scrubbed(
         req_id: format!("req-{crid}"),
         client_request_id: crid.to_owned(),
         scheduled_task_id: task_id.clone(),
+        grace_period_seconds: None,
     };
 
     let first = env.host.command(rotate("rot-1")).await.unwrap();
@@ -2092,6 +2100,21 @@ async fn ws_webhook_token_rotation_reveals_the_secret_once_and_replays_scrubbed(
             .is_empty(),
         "the journal entry is cleared once the scrubbed receipt is stored"
     );
+
+    // A grace period this host cannot keep is refused before anything rotates: the current secret stays.
+    let mut graced = rotate("rot-grace");
+    if let ClientFrame::RotateScheduledTaskWebhookToken {
+        grace_period_seconds,
+        ..
+    } = &mut graced
+    {
+        *grace_period_seconds = Some(3_600);
+    }
+    let refused = env.host.command(graced).await.unwrap_err();
+    assert_eq!(refused.reason, "invalid_request");
+    assert!(refused.message.contains("gracePeriodSeconds"));
+    let kept = env.host.scheduled_tasks().get_task(&task_id).unwrap();
+    assert_eq!(kept.unwrap().webhook_secret_digest, digest);
 
     // Case C: the same request again answers without the secret and rotates nothing.
     let again = env.host.command(rotate("rot-1")).await.unwrap();
@@ -2192,6 +2215,7 @@ async fn ws_webhook_rotation_conflict_on_another_routine_is_never_recorded() {
         req_id: format!("req-{task}"),
         client_request_id: "rot-x".into(),
         scheduled_task_id: task.to_owned(),
+        grace_period_seconds: None,
     };
 
     let err = env.host.command(rotate(&b)).await.unwrap_err();
@@ -2245,6 +2269,7 @@ fn fresh_ws_create(key: &str, prompt: &str) -> ClientFrame {
         fresh_session: Some(true),
         gate_script: None,
         gate_timeout_ms: None,
+        expires_at: None,
     }
 }
 
@@ -2359,6 +2384,7 @@ async fn fresh_session_task_keeps_one_thread_and_starts_each_run_in_a_new_sessio
             fresh_session: Some(true),
             gate_script: None,
             gate_timeout_ms: None,
+            expires_at: None,
         })
         .await
         .expect("WS update takes freshSession");

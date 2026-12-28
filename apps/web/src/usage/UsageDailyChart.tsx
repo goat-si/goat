@@ -7,7 +7,8 @@ import { useWebT } from "../i18n/index.ts";
 import { PROVIDER_ORDER, PROVIDER_PRESENTATION } from "../components/usage/usageProviders";
 import { Button } from "../components/ui/button";
 import { cn } from "../lib/utils";
-import { formatTokens, formatUsd } from "./usageNumberFormat";
+import { formatUsd } from "./usageNumberFormat";
+import { formatTokens } from "@goat2/client/runtime/shared/formatTokens";
 
 export type DailyChartMetric = "tokens" | "cost";
 /** Stacked bars or vertically stacked lines, one per provider. */

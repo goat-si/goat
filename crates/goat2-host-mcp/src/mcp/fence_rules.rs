@@ -32,6 +32,9 @@ fn rule(path: &str) -> Option<Rule> {
     Some(match (group, name) {
         ("terminal", "clear" | "close") => Allow,
         ("terminal", _) => Refuse(TERMINAL),
+        // They run in terminals.
+        ("server", "stop" | "stop_all") => Allow,
+        ("server", _) => Refuse(TERMINAL),
         ("provider", _) => Refuse(ACCOUNTS),
         ("connector", "ask_owner_share") => Allow,
         ("connector", _) => Refuse(ACCOUNTS),

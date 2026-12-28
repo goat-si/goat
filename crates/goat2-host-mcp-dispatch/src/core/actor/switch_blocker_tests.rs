@@ -123,6 +123,7 @@ async fn rapid_same_instance_switch_race_preserves_latest_model_selection() {
         display_name: Some("Account 2".into()),
         config: Default::default(),
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     })
     .await
@@ -289,6 +290,7 @@ async fn non_engine_runless_request_refuses_switch_without_interrupting_active_r
         display_name: Some("Account 2".into()),
         config: Default::default(),
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     })
     .await
@@ -451,6 +453,7 @@ async fn goal_control_clears_pending_state_on_cancel_switch_and_allows_held_cold
         display_name: Some("Account 2".into()),
         config: Default::default(),
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     })
     .await
@@ -732,17 +735,17 @@ async fn deferred_bot_switch_interaction_mode_survives_provider_disable() {
     });
     codex.set_supports_plan_mode(true);
     codex.set_probe(Ok(probe("gpt-6.1-terra")));
-    let cursor = FakeEngine::new(FakeScript::default());
-    cursor.set_supports_plan_mode(false);
-    cursor.set_probe(Ok(probe("cursor-model")));
+    let opencode = FakeEngine::new(FakeScript::default());
+    opencode.set_supports_plan_mode(false);
+    opencode.set_probe(Ok(probe("opencode-model")));
     let factories: BTreeMap<String, Arc<dyn EngineFactory>> = [
         (
             "codex".to_owned(),
             Arc::new(codex.clone()) as Arc<dyn EngineFactory>,
         ),
         (
-            "cursor".to_owned(),
-            Arc::new(cursor) as Arc<dyn EngineFactory>,
+            "opencode".to_owned(),
+            Arc::new(opencode) as Arc<dyn EngineFactory>,
         ),
     ]
     .into_iter()
@@ -818,7 +821,7 @@ async fn deferred_bot_switch_interaction_mode_survives_provider_disable() {
     .await
     .unwrap();
 
-    // Defer a switch to cursor while codex is running.
+    // Defer a switch to opencode while codex is running.
     host.command(ClientFrame::UpdateBot {
         default_work_machine_id: None,
         fast_routing: None,
@@ -834,8 +837,8 @@ async fn deferred_bot_switch_interaction_mode_survives_provider_disable() {
         purpose: None,
         face: None,
         default_model_selection: Some(ModelSelection {
-            instance_id: ProviderInstanceId::new("cursor"),
-            model: "cursor-model".into(),
+            instance_id: ProviderInstanceId::new("opencode"),
+            model: "opencode-model".into(),
             options: None,
         }),
         instructions: None,
@@ -855,8 +858,8 @@ async fn deferred_bot_switch_interaction_mode_survives_provider_disable() {
             client_request_id: "deferred-plan-change".into(),
             thread_id: tid.clone(),
             model_selection: Some(ModelSelection {
-                instance_id: ProviderInstanceId::new("cursor"),
-                model: "cursor-model".into(),
+                instance_id: ProviderInstanceId::new("opencode"),
+                model: "opencode-model".into(),
                 options: None,
             }),
             runtime_mode: None,
@@ -871,28 +874,29 @@ async fn deferred_bot_switch_interaction_mode_survives_provider_disable() {
         Some(goat2_contracts::ProviderInteractionMode::Plan)
     );
 
-    // Disable cursor before the active turn finishes.
+    // Disable opencode before the active turn finishes.
     host.command(ClientFrame::SetProviderInstance {
         req_id: "r".into(),
-        client_request_id: "drop-disable-cursor".into(),
-        instance_id: "cursor".into(),
-        driver: "cursor".into(),
+        client_request_id: "drop-disable-opencode".into(),
+        instance_id: "opencode".into(),
+        driver: "opencode".into(),
         acp_agent_id: None,
         enabled: false,
         display_name: None,
         config: Default::default(),
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     })
     .await
     .unwrap();
 
-    // Finish the turn: the thread stays on codex in Plan, while the person's cursor pick
-    // stays the bot's default and its switch stays pending until cursor is back (no silent
+    // Finish the turn: the thread stays on codex in Plan, while the person's opencode pick
+    // stays the bot's default and its switch stays pending until opencode is back (no silent
     // downgrade, PRD v3 invariant 1: bot/registry.rs sync_bot_after_deferred_switch).
     let cursor_pick = ModelSelection {
-        instance_id: ProviderInstanceId::new("cursor"),
-        model: "cursor-model".into(),
+        instance_id: ProviderInstanceId::new("opencode"),
+        model: "opencode-model".into(),
         options: None,
     };
     assert!(codex.finish_turn(&tid, "done on codex"));

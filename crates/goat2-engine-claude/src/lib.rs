@@ -26,6 +26,7 @@ pub mod usage;
 pub mod util;
 mod windows_cwd;
 pub mod windows_program;
+mod workspace_trust;
 
 pub use capabilities::claude_capabilities;
 pub use engine::{
@@ -35,6 +36,7 @@ pub use engine::{
 };
 pub use launch::{LaunchOptions, PermissionMode};
 pub use protocol::ContextUsageDetail;
+pub use workspace_trust::WorkspaceTrust;
 
 #[cfg(all(test, unix))]
 #[path = "../../goat2-engine-acp/tests/support/script.rs"]

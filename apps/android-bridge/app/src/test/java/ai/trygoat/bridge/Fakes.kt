@@ -3,7 +3,9 @@ package ai.trygoat.bridge
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.test.core.app.ApplicationProvider
+import ai.trygoat.bridge.access.BoundedPass
 import ai.trygoat.bridge.access.Bounds
+import ai.trygoat.bridge.access.PassDeadline
 import ai.trygoat.bridge.access.ScreenRead
 import ai.trygoat.bridge.access.ScreenSize
 import ai.trygoat.bridge.access.SensitivePackageGuard
@@ -38,6 +40,7 @@ import ai.trygoat.bridge.rpc.ErrorCode
 import ai.trygoat.bridge.rpc.HealthInfo
 import ai.trygoat.bridge.rpc.PresencePort
 import ai.trygoat.bridge.rpc.TextResult
+import kotlinx.coroutines.Dispatchers
 import org.json.JSONObject
 
 val SCREEN = ScreenSize(1080, 2400, 3f)
@@ -61,7 +64,7 @@ class FakeNode(
 ) : UiNode {
     var gone = false
 
-    override fun children(): List<UiNode> = kids
+    override fun children(deadline: PassDeadline): List<UiNode> = kids
     override fun refreshed(): UiNode? = if (gone) null else this
 }
 
@@ -110,7 +113,13 @@ class FakeDevice(var windows: List<UiWindow>) : DevicePort {
     var onTouch: () -> Unit = {}
 
     override fun isLocked() = locked
-    override suspend fun readScreen(checkSecure: Boolean) = ScreenRead(SCREEN, windows, "com.example.notes.Main")
+    /** Runs in each read, on the thread of the pass. */
+    var onRead: (PassDeadline) -> Unit = {}
+
+    override suspend fun readScreen(checkSecure: Boolean, deadline: PassDeadline): ScreenRead {
+        onRead(deadline)
+        return ScreenRead(SCREEN, windows, "com.example.notes.Main")
+    }
 
     override suspend fun capture(): CapturedImage {
         log += "capture"
@@ -124,8 +133,8 @@ class FakeDevice(var windows: List<UiWindow>) : DevicePort {
         return !fence.isLost
     }
 
-    override suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, fence: TouchFence): Boolean {
-        log += "swipe"
+    override suspend fun swipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int, holdMs: Int, fence: TouchFence): Boolean {
+        log += if (holdMs == 0) "swipe" else "hold $holdMs swipe"
         onTouch()
         return !fence.isLost
     }
@@ -235,7 +244,11 @@ class ReversingBox : SecretBox {
 fun preferences(name: String): SharedPreferences =
     ApplicationProvider.getApplicationContext<Context>().getSharedPreferences(name, Context.MODE_PRIVATE)
 
-class Rig(windows: List<UiWindow> = listOf(window("com.example.notes"))) {
+class Rig(
+    windows: List<UiWindow> = listOf(window("com.example.notes")),
+    /** Without a thread of its own, so that the tests keep their order. */
+    passes: BoundedPass = BoundedPass(Dispatchers.Unconfined),
+) {
     var nowMs = 1_000_000L
     var allowed = emptySet<String>()
     val control = BridgeControlState(MemoryControlStore())
@@ -270,6 +283,7 @@ class Rig(windows: List<UiWindow> = listOf(window("com.example.notes"))) {
             )
         },
         files = FileOperations(inbox, incoming),
+        passes = passes,
     )
 
     suspend fun call(op: String, vararg params: Pair<String, Any>, operationId: String? = null): JSONObject {
@@ -279,7 +293,7 @@ class Rig(windows: List<UiWindow> = listOf(window("com.example.notes"))) {
     }
 
     /** The gestures and key presses that reached another app. */
-    val touches: List<String> get() = device.log.filter { it.startsWith("tap") || it == "swipe" || it == "type" || it.startsWith("press") }
+    val touches: List<String> get() = device.log.filter { it.startsWith("tap") || it.endsWith("swipe") || it == "type" || it.startsWith("press") }
 }
 
 val JSONObject.code: String? get() = optJSONObject("error")?.getString("code")

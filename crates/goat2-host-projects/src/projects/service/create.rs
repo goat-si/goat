@@ -184,6 +184,9 @@ impl Projects {
             return Ok(replayed);
         }
         let target_path = stage_op(None)?;
+        if let Err(error) = self.check_registration(&input.project_id, &target_path) {
+            return Ok(Err(error));
+        }
         let target_str = target_path.to_string_lossy();
         let raw = match ProjectText::parse(&target_str) {
             Ok(raw) => raw,
@@ -265,6 +268,10 @@ impl Projects {
                 project_id: input.project_id.clone(),
                 detail: "Workspace roots must not be empty.".to_owned(),
             })?;
+        if input.create_workspace_root_if_missing {
+            let target = paths::prospective_root(raw.as_str(), self.options.home.as_deref())?;
+            self.check_registration(&input.project_id, &target)?;
+        }
         let workspace_root =
             self.normalize_for(raw.as_str(), input.create_workspace_root_if_missing, fenced)?;
         self.commit(

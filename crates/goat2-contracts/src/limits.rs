@@ -101,10 +101,7 @@ pub const CARD_FILE_GOAL_VERSION: u32 = 3;
 /// fenced log (`BRANCH_LINE_VERSION`). Takes precedence over goal and pending-handoff versions.
 pub const CARD_FILE_BRANCH_VERSION: u32 = 4;
 
-/// u64 counters on the wire (seq, cardSeq, generation, sizes, offsets, durations, token counts)
-/// stay at or below this so JavaScript numbers are exact. Generated JSON Schemas carry it as
-/// `maximum` on every `uint64`.
-pub const MAX_SAFE_WIRE_INTEGER: u64 = (1 << 53) - 1;
+pub use goat2_usage::limits::MAX_SAFE_WIRE_INTEGER;
 
 /// `ThreadCard.title`, in characters (Unicode scalar values).
 pub const CARD_TITLE_MAX_CHARS: usize = 200;

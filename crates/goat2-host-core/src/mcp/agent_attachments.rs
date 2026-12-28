@@ -8,6 +8,7 @@ use goat2_contracts::{ChatAttachment, ThreadId};
 use goat2_host_ports::mcp::agent_attachments::{self as staging, AttachmentHost};
 pub use staging::KeyGuard;
 pub use staging::admit_in_thread;
+pub use staging::reply_reaches_home;
 pub(crate) use staging::{hold_roots, thread_root_candidates};
 
 use crate::api::{Caller, SurfaceResult};
@@ -28,6 +29,11 @@ impl AttachmentHost for Host {
         self.inner.files.uploads()
     }
 
+    fn run_runtime_mode(&self, caller: &Caller) -> Option<goat2_contracts::RuntimeMode> {
+        let (run, mode) = self.runtime_of(&caller.thread_id)?.run_mode?;
+        (run == caller.run_id).then_some(mode)
+    }
+
     fn thread_scratch_dir(
         workspace: Option<&goat2_contracts::ThreadWorkspace>,
         cwd: &str,
@@ -45,6 +51,14 @@ pub async fn admit_for_caller(
     paths: Option<&[String]>,
 ) -> Result<Vec<AdmittedFile>, SurfaceResult> {
     staging::admit_for_caller(host, caller, paths).await
+}
+
+pub async fn admit_for_reply(
+    host: &Host,
+    caller: &Caller,
+    paths: &[String],
+) -> Result<Vec<AdmittedFile>, SurfaceResult> {
+    staging::admit_for_reply(host, caller, paths).await
 }
 
 #[allow(clippy::result_large_err)] // reason: the existing unboxed MCP refusal type

@@ -8,6 +8,7 @@
   "shortcuts.help.builtin.focusPane": "옆 창으로 이동",
   "shortcuts.help.builtin.forceReload": "강제 새로고침",
   "shortcuts.help.builtin.newLine": "줄바꿈 입력",
+  "shortcuts.help.builtin.panelZoom": "선택한 브라우저·아티팩트 탭 확대/축소",
   "shortcuts.help.builtin.reload": "새로고침",
   "shortcuts.help.builtin.resetZoom": "실제 크기",
   "shortcuts.help.builtin.sendPrompt": "프롬프트 전송",

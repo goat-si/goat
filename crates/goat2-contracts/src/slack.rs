@@ -567,8 +567,12 @@ mod tests {
         let src = InputSource::Slack {
             connection_id: "slack-1".into(),
             team_id: "T123".into(),
+            team_name: Some("Lidge Studio".into()),
             channel_id: "C456".into(),
+            channel_name: Some("eng".into()),
             user_id: "U789".into(),
+            user_name: Some("Jun".into()),
+            is_direct_message: Some(false),
             thread_ts: Some("1700000000.000100".into()),
             message_ts: "1700000001.000200".into(),
             reply_address: ReplyAddress {
@@ -585,7 +589,33 @@ mod tests {
         let encoded = serde_json::to_value(&src).unwrap();
         assert_eq!(encoded["kind"], json!("slack"));
         assert_eq!(encoded["connectionId"], json!("slack-1"));
+        assert_eq!(encoded["teamName"], json!("Lidge Studio"));
+        assert_eq!(encoded["channelName"], json!("eng"));
+        assert_eq!(encoded["userName"], json!("Jun"));
+        assert_eq!(encoded["isDirectMessage"], json!(false));
         assert_eq!(encoded["replyAddress"]["channelId"], json!("C456"));
         assert_eq!(serde_json::from_value::<InputSource>(encoded).unwrap(), src);
+
+        // Old-log format without optional provenance fields still decodes cleanly.
+        let legacy: InputSource = serde_json::from_value(json!({
+            "kind": "slack",
+            "connectionId": "slack-1",
+            "teamId": "T123",
+            "channelId": "C456",
+            "userId": "U789",
+            "messageTs": "1700000001.000200",
+            "replyAddress": { "channelId": "C456" }
+        }))
+        .unwrap();
+        assert!(matches!(
+            legacy,
+            InputSource::Slack {
+                team_name: None,
+                channel_name: None,
+                user_name: None,
+                is_direct_message: None,
+                ..
+            }
+        ));
     }
 }

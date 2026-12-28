@@ -1609,6 +1609,11 @@ macro_rules! client_frame_providers_bots {
                 #[ts(optional, as = "Option<Vec<ProviderEnvironmentPatch>>")]
                 #[schemars(with = "Vec<ProviderEnvironmentPatch>", length(max = 32))]
                 environment: Vec<ProviderEnvironmentPatch>,
+                /// Only add a new instance: refused with `conflict` / `instance_exists` when the id is taken in any letter
+                /// case, where the frame would otherwise change that instance. A host without this field changes it.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(optional, as = "Option<bool>")]
+                create_only: bool,
                 /// Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
                 #[serde(
                     default,

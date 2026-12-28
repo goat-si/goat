@@ -10,7 +10,6 @@ use crate::providers::install_recipes::{RecipeInstalls, recipe_for};
 const DRIVERS: &[&str] = &[
     "codex",
     "claudeAgent",
-    "cursor",
     "opencode",
     "antigravity",
     "grok",

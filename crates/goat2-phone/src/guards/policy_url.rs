@@ -2,10 +2,12 @@
 
 use std::collections::BTreeSet;
 
+use super::super::{GOAT_APP_LINKS, goat_link_apps, is_goat_link_rest};
+
 /// Maximum UTF-8 byte length permitted for a `phone.openUrl` target URL.
 pub const MAX_OPEN_URL_BYTES: usize = 2048;
 
-/// Default allowlisted URL schemes permitted by `phone.openUrl`.
+/// Web schemes `phone.openUrl` permits by default, beside the [`GOAT_APP_LINKS`].
 pub const DEFAULT_ALLOWED_URL_SCHEMES: &[&str] = &["https", "http"];
 
 /// Schemes that are ALWAYS rejected fail-closed regardless of host configuration:
@@ -65,8 +67,9 @@ pub const HARD_BLOCKED_URL_SCHEMES: &[&str] = &[
 
 /// Host-configurable allowlist policy for `phone.openUrl`.
 ///
-/// Defaults strictly to `https:` and `http:`. Additional explicitly vetted schemes may be added
-/// via [`Self::with_vetted_scheme`], but [`HARD_BLOCKED_URL_SCHEMES`] can never be admitted.
+/// Defaults strictly to `https:`, `http:` and the schemes of GOAT's own apps ([`GOAT_APP_LINKS`]).
+/// Additional explicitly vetted schemes may be added via [`Self::with_vetted_scheme`], but
+/// [`HARD_BLOCKED_URL_SCHEMES`] can never be admitted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UrlOpenPolicy {
     allowed_schemes: BTreeSet<String>,
@@ -79,11 +82,12 @@ impl Default for UrlOpenPolicy {
 }
 
 impl UrlOpenPolicy {
-    /// Creates the default strict policy allowing only `https:` and `http:`.
+    /// Creates the default strict policy: `https:`, `http:` and [`GOAT_APP_LINKS`].
     pub fn new() -> Self {
         Self {
             allowed_schemes: DEFAULT_ALLOWED_URL_SCHEMES
                 .iter()
+                .chain(GOAT_APP_LINKS.iter().map(|(scheme, _)| scheme))
                 .map(|s| (*s).to_owned())
                 .collect(),
         }
@@ -238,6 +242,7 @@ fn validate_authority(authority: &str) -> Result<String, UrlValidationError> {
 /// - Valid RFC 3986 scheme present in `policy` and never in [`HARD_BLOCKED_URL_SCHEMES`].
 /// - For `http:` / `https:`: requires `://`, non-empty host (strict IPv6 `[...]` and numeric
 ///   `1..=65535` port validation) without backslashes, and forbids embedded `user:pass@` userinfo.
+/// - For [`GOAT_APP_LINKS`]: requires `scheme://name` with a plain name, and URL characters only.
 pub fn validate_open_url(
     raw: &str,
     policy: &UrlOpenPolicy,
@@ -272,6 +277,11 @@ pub fn validate_open_url(
             .unwrap_or(after_slashes.len());
         let authority = &after_slashes[..authority_end];
         Some(validate_authority(authority)?)
+    } else if goat_link_apps(&scheme).is_some() {
+        if !is_goat_link_rest(rest) {
+            return Err(UrlValidationError::MissingHost);
+        }
+        None
     } else {
         if rest.is_empty() || rest.contains('\\') {
             return Err(UrlValidationError::MissingHost);

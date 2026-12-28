@@ -771,12 +771,14 @@ impl LiveVoiceManager {
             let sid = session_id.clone();
             let tx = events_tx.clone();
             let gate = Arc::clone(&gate);
+            let locale = req.locale.clone();
             tokio::spawn(async move {
+                use RealtimeNotification as N;
                 while let Some(notif) = rx.recv().await {
                     let current_turn = gate.active_turn_id();
                     let event = match notif {
-                        RealtimeNotification::TranscriptDelta { role, delta, .. }
-                        | RealtimeNotification::ItemTranscript {
+                        N::TranscriptDelta { role, delta, .. }
+                        | N::ItemTranscript {
                             role,
                             text: delta,
                             done: false,
@@ -787,8 +789,8 @@ impl LiveVoiceManager {
                             role,
                             delta,
                         },
-                        RealtimeNotification::TranscriptDone { role, text, .. }
-                        | RealtimeNotification::ItemTranscript {
+                        N::TranscriptDone { role, text, .. }
+                        | N::ItemTranscript {
                             role,
                             text,
                             done: true,
@@ -799,7 +801,7 @@ impl LiveVoiceManager {
                             role,
                             text,
                         },
-                        RealtimeNotification::OutputAudioDelta { audio, .. } => {
+                        N::OutputAudioDelta { audio, .. } => {
                             if !gate.should_accept_output(current_turn) {
                                 continue;
                             }
@@ -810,25 +812,24 @@ impl LiveVoiceManager {
                                 sample_rate_hz: audio.sample_rate,
                             }
                         }
-                        RealtimeNotification::Error { message, .. } => {
-                            LiveVoiceServerEvent::Error {
-                                session_id: sid.clone(),
-                                code: "codex_realtime_error".into(),
-                                message,
-                            }
+                        N::Error { message, .. } => LiveVoiceServerEvent::Error {
+                            session_id: sid.clone(),
+                            code: "codex_realtime_error".into(),
+                            message,
+                        },
+                        N::Turn { state, .. } => {
+                            v2::turns::v1_caption(&sid, current_turn, state, locale.as_deref())
                         }
-                        RealtimeNotification::Closed { reason, .. } => {
-                            LiveVoiceServerEvent::Closed {
-                                session_id: sid.clone(),
-                                reason: reason.unwrap_or_else(|| "codex_closed".into()),
-                            }
-                        }
-                        RealtimeNotification::Sdp { sdp, .. } => LiveVoiceServerEvent::SdpAnswer {
+                        N::Closed { reason, .. } => LiveVoiceServerEvent::Closed {
+                            session_id: sid.clone(),
+                            reason: reason.unwrap_or_else(|| "codex_closed".into()),
+                        },
+                        N::Sdp { sdp, .. } => LiveVoiceServerEvent::SdpAnswer {
                             session_id: sid.clone(),
                             turn_id: current_turn,
                             sdp,
                         },
-                        RealtimeNotification::Started { .. } => continue,
+                        N::Started { .. } => continue,
                     };
                     let _ = tx.send(event);
                 }

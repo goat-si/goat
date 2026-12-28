@@ -127,6 +127,62 @@ fn is_wrapper(base: &str) -> bool {
     lists(WRAPPERS, base) || base.starts_with("ld-linux") || base.starts_with("ld-musl")
 }
 
+fn dangerous_git_config_argument(args: &[Word]) -> Option<&'static str> {
+    const DANGEROUS_KEYS: &[&str] = &[
+        "core.fsmonitor",
+        "core.sshcommand",
+        "core.hookspath",
+        "credential.helper",
+        "include.path",
+        "includeif.",
+        "filter.",
+        "diff.external",
+        "core.gitproxy",
+        "alias.",
+    ];
+    let mut index = 0;
+    while index < args.len() {
+        let word = &args[index];
+        let text = args[index].text.as_str();
+        if !word.fixed && (text == "-c" || text.starts_with("-c") || text == "--config-env") {
+            return Some("git configuration is not statically known");
+        }
+        let value = if text == "-c" || text == "--config-env" {
+            index += 1;
+            let Some(word) = args.get(index) else {
+                return Some("git -c has no configuration value");
+            };
+            Some(word.text.as_str())
+        } else {
+            if !word.fixed && (text.starts_with("-c") || text.starts_with("--config-env=")) {
+                return Some("git configuration is not statically known");
+            }
+            text.strip_prefix("-c")
+                .filter(|value| !value.is_empty())
+                .or_else(|| {
+                    text.strip_prefix("--config-env=")
+                        .map(|value| value.split_once('=').map_or(value, |(key, _)| key))
+                })
+        };
+        if let Some(value) = value {
+            let key = value
+                .split_once('=')
+                .map_or(value, |(key, _)| key)
+                .to_ascii_lowercase();
+            if DANGEROUS_KEYS
+                .iter()
+                .any(|dangerous| key == *dangerous || key.starts_with(dangerous))
+            {
+                return Some(
+                    "git config injection can execute hooks, monitors, helpers, or external programs",
+                );
+            }
+        }
+        index += 1;
+    }
+    None
+}
+
 /// How sure a rule is.
 #[derive(PartialEq)]
 enum Match {
@@ -263,6 +319,17 @@ impl<'a> Judge<'a> {
         let Some(program) = words.first() else {
             return;
         };
+        if program.fixed
+            && program_name(&program.text) == "git"
+            && words
+                .windows(2)
+                .any(|pair| pair[0].text == "-c" && !pair[1].fixed)
+        {
+            self.raise(
+                ShellDecision::Deny,
+                "git configuration is not statically known",
+            );
+        }
         if words.len() > MAX_COMMAND_WORDS {
             return self.unresolved("a command has too many words");
         }
@@ -374,6 +441,11 @@ impl<'a> Judge<'a> {
     fn program(&mut self, name: &str, args: &[Word], more: bool, builtins: bool) {
         let policy = self.policy;
         let base = program_name(name);
+        if base == "git"
+            && let Some(reason) = dangerous_git_config_argument(args)
+        {
+            self.raise(ShellDecision::Deny, reason);
+        }
         // On Linux /proc/self/exe is the shell itself.
         if in_process_folder(name)
             || base == "exe"

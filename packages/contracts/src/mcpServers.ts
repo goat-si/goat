@@ -80,7 +80,6 @@ export const GOAT_MCP_SERVER_SUPPORT: Readonly<
 > = {
   codex: ["stdio", "http"],
   claudeAgent: ["stdio", "http"],
-  cursor: ["stdio", "http"],
   grok: ["stdio"],
   antigravity: ["stdio"],
   acpRegistry: ["stdio"],

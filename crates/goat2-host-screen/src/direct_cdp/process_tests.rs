@@ -2,13 +2,39 @@ use super::*;
 #[cfg(any(target_os = "linux", windows))]
 use serde_json::json;
 
+#[cfg(windows)]
+#[path = "startup_windows_tests.rs"]
+mod startup_windows;
+
 fn spec(executable: PathBuf) -> LaunchSpec {
     LaunchSpec {
         executable,
         proxy_url: "socks5://127.0.0.1:9".to_owned(),
         by_pipe: false,
         sandbox: true,
+        language: None,
     }
+}
+
+#[test]
+fn the_language_reaches_the_command_line_only_when_one_is_known() {
+    let langs = |language: Option<&str>| -> Vec<String> {
+        let spec = LaunchSpec {
+            language: language.map(str::to_owned),
+            ..spec("chrome".into())
+        };
+        launch_args(&spec, Path::new("/p"))
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .filter(|a| a.contains("lang"))
+            .collect()
+    };
+    assert_eq!(
+        langs(Some("ko-KR")),
+        ["--lang=ko-KR", "--accept-lang=ko-KR,ko"]
+    );
+    assert_eq!(langs(Some("de")), ["--lang=de", "--accept-lang=de"]);
+    assert!(langs(None).is_empty());
 }
 
 #[test]
@@ -73,14 +99,18 @@ const DRAW_WEBGL: &str = "JSON.stringify(['webgl', 'webgl2'].map((kind) => { \
     gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel); \
     return [...pixel]; }))";
 
-#[tokio::test]
-async fn a_real_headless_page_draws_webgl_and_webgl2() {
+/// Starts the installed browser and evaluates `expression` in its first page; None without a browser.
+async fn evaluate_in_a_real_page(
+    expression: &str,
+    language: Option<&str>,
+) -> Option<serde_json::Value> {
     let Some(executable) = resolve_browser(None, None) else {
         eprintln!("NOT RUN: no Chromium on this machine");
-        return;
+        return None;
     };
     let spec = LaunchSpec {
         sandbox: !sandbox_disabled(&|key| std::env::var_os(key)),
+        language: language.map(str::to_owned),
         ..spec(executable)
     };
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -106,10 +136,27 @@ async fn a_real_headless_page_draws_webgl_and_webgl2() {
     let attach = serde_json::json!({"targetId": page["targetId"], "flatten": true});
     let attached = call(None, "Target.attachToTarget", attach).await.unwrap();
     let session = attached["sessionId"].as_str().map(str::to_owned);
-    let draw = serde_json::json!({"expression": DRAW_WEBGL});
-    let drawn = call(session, "Runtime.evaluate", draw).await.unwrap();
-    let pixels: serde_json::Value =
-        serde_json::from_str(drawn["result"]["value"].as_str().unwrap()).unwrap();
+    let evaluate = serde_json::json!({"expression": expression});
+    let answer = call(session, "Runtime.evaluate", evaluate).await.unwrap();
+    process.shutdown().await;
+    Some(answer["result"]["value"].clone())
+}
+
+#[tokio::test]
+async fn a_real_headless_page_has_the_language_it_was_started_with() {
+    for (language, accepted) in [("ko-KR", "ko-KR,ko"), ("de", "de")] {
+        let shown = evaluate_in_a_real_page("navigator.languages.join()", Some(language)).await;
+        let Some(shown) = shown else { return };
+        assert_eq!(shown, accepted);
+    }
+}
+
+#[tokio::test]
+async fn a_real_headless_page_draws_webgl_and_webgl2() {
+    let Some(drawn) = evaluate_in_a_real_page(DRAW_WEBGL, None).await else {
+        return;
+    };
+    let pixels: serde_json::Value = serde_json::from_str(drawn.as_str().unwrap()).unwrap();
     for (kind, pixel) in ["webgl", "webgl2"].iter().zip(pixels.as_array().unwrap()) {
         let pixel: Vec<i64> = pixel
             .as_array()
@@ -124,7 +171,6 @@ async fn a_real_headless_page_draws_webgl_and_webgl2() {
         );
         assert!((127..=128).contains(&pixel[1]), "{kind}: {pixel:?}");
     }
-    process.shutdown().await;
 }
 
 /// An agent behind the Vault fence can connect to every port of this computer but GOAT's own.

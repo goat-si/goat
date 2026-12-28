@@ -35,6 +35,7 @@ pub struct FilesState {
     /// its page (html_render/recover.rs; v1 recordHtmlRender / takeHtmlRender).
     html_renders: crate::html_render::recover::Recorded,
     archive_teardown: Arc<ArchiveTeardown>,
+    pub(super) project_servers: Arc<crate::projects::project_servers::ProjectServers>,
 }
 
 impl FilesState {
@@ -45,6 +46,7 @@ impl FilesState {
         assets: Arc<crate::assets::AssetService>,
         uploads: Arc<crate::assets::uploads::AttachmentUploads>,
         archive_teardown_grace: Duration,
+        project_servers: Arc<crate::projects::project_servers::ProjectServers>,
     ) -> Self {
         Self {
             artifact_render: artifacts.as_ref().map(|store| {
@@ -66,6 +68,7 @@ impl FilesState {
             uploads,
             html_renders: Default::default(),
             archive_teardown: ArchiveTeardown::new_arc(archive_teardown_grace),
+            project_servers,
         }
     }
 

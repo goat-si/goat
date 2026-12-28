@@ -1,5 +1,6 @@
 // Adapted from opencode (MIT). Copyright (c) 2025 opencode. See LICENSE.opencode.
 import type { VectorBitmap, VectorRequest } from "./vector-pictures";
+import type { OfficePackBlobs } from "../office-pack/officePackFiles";
 import type { Method } from "./worker-rpc";
 
 export type WordLink =
@@ -37,7 +38,7 @@ export type WordLayoutStep =
 
 export type WordMethods = {
   readonly open: Method<
-    { readonly bytes: ArrayBuffer },
+    { readonly bytes: ArrayBuffer; readonly pack: OfficePackBlobs },
     { readonly pages: readonly WordPageSize[]; readonly loading: boolean }
   >;
   readonly layout: Method<undefined, WordLayoutStep>;

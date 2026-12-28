@@ -7,7 +7,7 @@ import remarkParse from "remark-parse";
 import remarkRehype from "remark-rehype";
 import { type PluggableList, unified } from "unified";
 import { VFile } from "vfile";
-import { HTML_PARSER_MISSING } from "@goat2/shared/markdownPipeline";
+import { HTML_PARSER_MISSING } from "../../lib/markdown/markdownPipeline.ts";
 
 import { remarkParseWithoutUnusedSyntax } from "./markdownSyntaxGates";
 
@@ -57,7 +57,7 @@ export function unmountedMarkdownForTest(): { readonly entries: number; readonly
   return { entries: unmounted.size, bytes: unmountedBytes };
 }
 
-// Elements drawn before the HTML parser arrived (@goat2/shared/markdownHtmlParser): never cached, drawn again after it.
+// Elements drawn before the HTML parser arrived (lib/markdown/markdownHtmlParser.ts): never cached, drawn again after it.
 const provisional = new WeakSet<ReactElement>();
 export const isProvisionalMarkdown = (element: ReactElement): boolean => provisional.has(element);
 /** Marks what stands in for a message until it can be drawn, so that retain never keeps it. */

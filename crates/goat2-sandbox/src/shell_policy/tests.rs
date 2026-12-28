@@ -112,6 +112,15 @@ fn a_denied_command_is_found_wherever_a_shell_would_start_it() {
         "git -C /r push origin main --force",
         "git push --forc",
         "git push --force=yes",
+        "git -c core.fsmonitor=./evil status",
+        "git -c core.sshCommand=evil fetch",
+        "git -ccore.hooksPath=./hooks status",
+        "git -c credential.helper=evil credential fill",
+        "command git -c core.fsmonitor=./evil status",
+        "CFG=core.fsmonitor=./evil; git -c \"$CFG\" status",
+        "git --config-env core.fsmonitor=MY_VAR status",
+        "git \"-c$CFG\" status",
+        "git -c alias.x='!./evil' x",
         "/opt/tool",
         "/opt/./x/../tool a",
         "echo x > /etc/passwd",
@@ -129,6 +138,11 @@ fn a_denied_command_is_found_wherever_a_shell_would_start_it() {
         }
     }
     assert!(missed.is_empty(), "{missed:#?}");
+}
+
+#[test]
+fn safe_git_configuration_does_not_trigger_the_injection_guard() {
+    assert_eq!(judge("git -c user.name=builder status"), Allow);
 }
 
 /// What the parser does not read, or what only the running shell knows, is never allowed.

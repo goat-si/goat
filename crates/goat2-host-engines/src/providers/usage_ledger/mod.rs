@@ -1,7 +1,7 @@
 //! Host-internal incremental Usage Ledger (P6-U / P6-U2, PERF-P1-02).
 //!
-//! Incrementally scans CLI session logs across Codex, Claude, Gemini CLI, Antigravity,
-//! OpenCode (legacy JSON + SQLite), and Cursor, persists byte-offset cursors, file identity
+//! Incrementally scans CLI session logs across Codex, Claude, Antigravity,
+//! OpenCode (legacy JSON + SQLite) and Grok, persists byte-offset cursors, file identity
 //! state and parsed events in `<data_dir>/usage-ledger-cursor.sqlite3` (imported once from any
 //! legacy `usage-ledger-cursor.json`, which is unlinked once migrated unless legacy export is
 //! opted in), collapses `>90d` raw events into durable rollup buckets, calculates per-model

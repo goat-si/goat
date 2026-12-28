@@ -6,7 +6,8 @@ import type { RuntimeMode } from "@goat2/contracts";
 import type { ServerProviderEntry, ThreadCard } from "@goat2/contracts-rs";
 import type { UsageSelection } from "../agents/usageSelection.ts";
 import { HostProvider } from "../host/HostProvider.tsx";
-import type { HostClient, HostSnapshot } from "../host/client.ts";
+import type { HostClient } from "../host/client.ts";
+import type { HostSnapshot } from "@goat2/client";
 import { ComposerPromptEditor, type ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
 import { ComposerStashBadge } from "./ComposerStashControls.tsx";
 import { V1ThreadComposer } from "./V1ThreadComposer.tsx";
@@ -16,10 +17,7 @@ import type { ComposerUploadItem, ComposerUploads } from "../useComposerAttachme
 import { __resetComposerDraftStoreForTests } from "./composerDraftStore.ts";
 import { __resetPromptHistoryForTests } from "./composerPromptHistory.ts";
 import { __resetPromptStashForTests } from "./promptStashStore.ts";
-import {
-  __resetComposerStatusSheetForTests,
-  openComposerStatusSheet,
-} from "./composerStatusSheet.ts";
+import { __resetComposerStatusSheetForTests, openComposerStatusSheet } from "./composerStatusSheet.ts";
 import { resolveProviderSupportedRuntimeModes } from "./providerExecutionModes.ts";
 import { toastManager } from "../components/ui/toast";
 
@@ -541,9 +539,6 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
       "auto-accept-edits",
       "full-access",
     ]);
-    expect(resolveProviderSupportedRuntimeModes({ providerDriver: "cursorCloud" })).toEqual([
-      "full-access",
-    ]);
     expect(resolveProviderSupportedRuntimeModes({ providerDriver: "claudeCloud" })).toEqual([
       "approval-required",
     ]);
@@ -620,14 +615,6 @@ describe("V1ThreadComposer v1 two-row layout with 1-line auto-growing editor & v
     expect(pi.optionLabels).toEqual(["Supervised", "Auto-accept edits", "Full access"]);
     const omo = renderModeDropdown({ runtimeMode: "auto-accept-edits", providerDriver: "omo" });
     expect(omo.optionLabels).toEqual(["Supervised", "Auto-accept edits", "Auto", "Full access"]);
-
-    // cursorCloud in "full-access" -> only Full access
-    const cursorCloud = renderModeDropdown({
-      runtimeMode: "full-access",
-      providerDriver: "cursorCloud",
-    });
-    expect(cursorCloud.triggerText).toBe("Full access");
-    expect(cursorCloud.optionLabels).toEqual(["Full access"]);
 
     // P1 regression guard: when a thread is ALREADY running in "full-access" (or another mode outside
     // the provider's supported list, e.g. forked thread), NEVER disguise it as "Supervised" — display

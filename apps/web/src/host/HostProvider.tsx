@@ -8,8 +8,15 @@ import { askAccountAgain } from "../auth/askAccountAgain.ts";
 import { useInitialAccountPending } from "../auth/cloudAccountClient.ts";
 import { BootScreen } from "../shell/BootScreen.tsx";
 import { desktopWakeups, type DesktopWakeup } from "./desktopWakeups.ts";
-import { HostClient, localStorageCache, newId, type HostSnapshot } from "./client.ts";
-import type { HostClientActions, MachineOpenState } from "@goat2/client";
+import { HostClient } from "./client.ts";
+import { localStorageCache } from "./client/cache.ts";
+import {
+  newId,
+  type HostSnapshot,
+  type HostClientActions,
+  type MachineOpenState,
+  IDLE_MACHINE_OPEN_STATE,
+} from "@goat2/client";
 import { captureLocationAuthToken } from "./hostHttpBase.ts";
 import { desktopHostEndpoint, subscribeDesktopHostEndpoint, type DesktopHostEndpoint } from "./desktopHostEndpoint.ts";
 import { ownerStores, snapshotStorage } from "./secureSnapshot.ts";
@@ -283,7 +290,6 @@ export function useMachineInterest(
   }, [client, nodeId, name, level, open]);
 }
 
-const IDLE_MACHINE_OPEN: MachineOpenState = Object.freeze({ status: "idle" });
 const NOOP_SUBSCRIBE = () => () => {};
 
 /**
@@ -297,8 +303,8 @@ export function useMachineOpenState(nodeId: string | null): MachineOpenState {
     client && nodeId !== null
       ? (cb: () => void) => client.watchMachineOpenState(nodeId, cb)
       : NOOP_SUBSCRIBE;
-  const read = () => (client && nodeId !== null ? client.getMachineOpenState(nodeId) : IDLE_MACHINE_OPEN);
-  return useSyncExternalStore(subscribe, read, () => IDLE_MACHINE_OPEN);
+  const read = () => (client && nodeId !== null ? client.getMachineOpenState(nodeId) : IDLE_MACHINE_OPEN_STATE);
+  return useSyncExternalStore(subscribe, read, () => IDLE_MACHINE_OPEN_STATE);
 }
 
 /** The host client when a HostProvider is mounted, else null (v1 surfaces rendered alone, as in their browser tests). */

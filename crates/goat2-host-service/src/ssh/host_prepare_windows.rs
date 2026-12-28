@@ -34,6 +34,19 @@ const MAX_COMMAND_CHARS: usize = 8000;
 /// v1 runtimeWindows.ts:78: the installer and GOAT need .NET calls a constrained PowerShell denies.
 const CONSTRAINED: &str = "PowerShell on this Windows host runs in Constrained Language Mode; GOAT needs Full Language mode for this account.";
 
+/// Refuses every language mode but FullLanguage, and names Constrained Language Mode only when PowerShell reported it. A
+/// probe answer without a mode is a failed probe, not a restriction of the host (goat2-releases#3).
+fn check_language_mode(reported: Option<&str>) -> Result<(), String> {
+    match reported {
+        Some("FullLanguage") => Ok(()),
+        Some("ConstrainedLanguage") => Err(CONSTRAINED.into()),
+        Some(mode @ ("RestrictedLanguage" | "NoLanguage")) => Err(format!(
+            "PowerShell on this Windows host runs in {mode} mode; GOAT needs Full Language mode for this account."
+        )),
+        _ => Err("GOAT could not read the PowerShell language mode of this Windows host: its probe gave an unexpected answer. Try again.".into()),
+    }
+}
+
 /// Every script starts here: no progress records (Windows PowerShell writes them to stderr as CLIXML when its
 /// output is a pipe) and UTF-8 output without a byte order mark where the console allows it (a BOM would precede
 /// the first line; [super::exec_on] drops one anyway).
@@ -43,10 +56,13 @@ const PROLOGUE: &str = "$ProgressPreference='SilentlyContinue'\ntry{[Console]::O
 /// goat2-host.exe on PATH, else empty) and $why (why a shim that is there was not used, else empty). The exe runs
 /// directly: through the .cmd shim cmd.exe would split an & in an argument such as C:\Users\R&D (#4763). A shim
 /// without the installer marker or with another command is reported, never bypassed for PATH.
+///
+/// Scripts embed this and [FIND_PEN] and share their variables ($p, $s, $b, $why, $l, $launcher, $x, $c, $pen, $g): a
+/// script must not keep a value of its own in one of them across the lookup.
 const FIND_HOST: &str = r#"$p=Join-Path $env:LOCALAPPDATA 'goat2-host'
 $s=Join-Path $p 'bin\goat2-host.cmd';$b='';$why=''
-if(Test-Path -LiteralPath $s -PathType Leaf){$l=@(Get-Content -LiteralPath $s);$m=$null;if($l.Count -ge 3 -and $l[0] -ceq '@rem GOAT2-HOST INSTALLER SHIM v1'){$m=[regex]::Match($l[2],'^"%~dp0\.\.\\versions\\([A-Za-z0-9_+.-]+)\\goat2-host\.exe" %\*$')}
-if($m -and $m.Success -and $m.Groups[1].Value -notin @('.','..')){$x=Join-Path $p ('versions\'+$m.Groups[1].Value+'\goat2-host.exe');if(Test-Path -LiteralPath $x -PathType Leaf){$b=$x}else{$why="$s names a missing $x"}}else{$why="$s is not a GOAT 2 launcher"}}
+if(Test-Path -LiteralPath $s -PathType Leaf){$l=@(Get-Content -LiteralPath $s);$launcher=$null;if($l.Count -ge 3 -and $l[0] -ceq '@rem GOAT2-HOST INSTALLER SHIM v1'){$launcher=[regex]::Match($l[2],'^"%~dp0\.\.\\versions\\([A-Za-z0-9_+.-]+)\\goat2-host\.exe" %\*$')}
+if($launcher -and $launcher.Success -and $launcher.Groups[1].Value -notin @('.','..')){$x=Join-Path $p ('versions\'+$launcher.Groups[1].Value+'\goat2-host.exe');if(Test-Path -LiteralPath $x -PathType Leaf){$b=$x}else{$why="$s names a missing $x"}}else{$why="$s is not a GOAT 2 launcher"}}
 else{$c=Get-Command goat2-host.exe -CommandType Application -ErrorAction SilentlyContinue|Select-Object -First 1;if($c){$b=$c.Source}}
 "#;
 
@@ -54,7 +70,7 @@ else{$c=Get-Command goat2-host.exe -CommandType Application -ErrorAction Silentl
 /// Pen 2 node there), else goat2-pen.exe on PATH, else $null. Mirrors install-goat2-server.ps1's own lookup.
 const FIND_PEN: &str = r"$p=Join-Path $env:LOCALAPPDATA 'goat2-host'
 $pen=$null;$s=Join-Path $p 'bin\goat2-host.cmd'
-if(Test-Path -LiteralPath $s -PathType Leaf){$m=[regex]::Match((Get-Content -LiteralPath $s -Raw),'versions\\([A-Za-z0-9_+.-]+)\\goat2-host\.exe');if($m.Success){$x=Join-Path $p ('versions\'+$m.Groups[1].Value+'\goat2-pen.exe');if(Test-Path -LiteralPath $x -PathType Leaf){$pen=$x}}}
+if(Test-Path -LiteralPath $s -PathType Leaf){$launcher=[regex]::Match((Get-Content -LiteralPath $s -Raw),'versions\\([A-Za-z0-9_+.-]+)\\goat2-host\.exe');if($launcher.Success){$x=Join-Path $p ('versions\'+$launcher.Groups[1].Value+'\goat2-pen.exe');if(Test-Path -LiteralPath $x -PathType Leaf){$pen=$x}}}
 if(-not $pen){$g=Get-Command goat2-pen.exe -CommandType Application -ErrorAction SilentlyContinue|Select-Object -First 1;if($g){$pen=$g.Source}}
 ";
 
@@ -138,12 +154,12 @@ fn build_probe_command(port: u16) -> Result<String, String> {
     let script = format!(
         r#"$ErrorActionPreference='SilentlyContinue'
 if($env:OS -ne 'Windows_NT'){{exit 2}}
-$m=$ExecutionContext.SessionState.LanguageMode
+$langMode=$ExecutionContext.SessionState.LanguageMode
 $a=if($env:PROCESSOR_ARCHITEW6432){{$env:PROCESSOR_ARCHITEW6432}}else{{$env:PROCESSOR_ARCHITECTURE}}
 {FIND_HOST}$v='';if($b){{$v=[string](@(& $b version 2>$null)|Select-Object -First 1)}}
 $h='no';try{{if((Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 -Uri 'http://127.0.0.1:{port}/health').StatusCode -eq 200){{$h='yes'}}}}catch{{}}
 $w='no';try{{New-Item -ItemType Directory -Force -Path $p -ErrorAction Stop|Out-Null;$t=Join-Path $p '.goat2-write-probe';Set-Content -LiteralPath $t -Value '' -ErrorAction Stop;Remove-Item -LiteralPath $t -Force;$w='yes'}}catch{{}}
-"OS=windows`nARCH=$a`nBIN=$b`nVERSION=$v`nHEALTHY=$h`nWRITABLE=$w`nLANGUAGE=$m""#
+"OS=windows`nARCH=$a`nBIN=$b`nVERSION=$v`nHEALTHY=$h`nWRITABLE=$w`nLANGUAGE=$langMode""#
     );
     powershell_command(&script)
 }
@@ -151,9 +167,7 @@ $w='no';try{{New-Item -ItemType Directory -Force -Path $p -ErrorAction Stop|Out-
 /// The Windows probe's answer: native Windows in Full Language mode on x64 or arm64, else a refusal.
 fn parse_probe_output(stdout: &str, join_code: Option<&str>) -> Result<ProbeInfo, String> {
     let kv = probe_fields(stdout);
-    if kv.get("LANGUAGE").copied() != Some("FullLanguage") {
-        return Err(CONSTRAINED.into());
-    }
+    check_language_mode(kv.get("LANGUAGE").copied())?;
     let raw_arch = kv.get("ARCH").copied().unwrap_or_default();
     let arch = match raw_arch.to_ascii_uppercase().as_str() {
         "AMD64" | "X64" | "X86_64" => "x64",
@@ -354,7 +368,7 @@ fn activation_result_command(run_id: &str, wait_secs: u64) -> Result<String, Str
 
 fn health_command(port: u16) -> Result<String, String> {
     powershell_command(&format!(
-        "$c=0;$h='';try{{$r=Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 -Uri 'http://127.0.0.1:{port}/health';$c=[int]$r.StatusCode;$h=[string]$r.Content}}catch{{}}\n\"HTTP_STATUS=$c\"\nif($c -eq 200){{\n'HEALTH_BODY='+($h -replace \"[`r`n]\",'')\n{FIND_HOST}if($b){{'VERSION='+[string](@(& $b version 2>$null)|Select-Object -First 1)}}}}"
+        "$status=0;$h='';try{{$r=Invoke-WebRequest -UseBasicParsing -TimeoutSec 3 -Uri 'http://127.0.0.1:{port}/health';$status=[int]$r.StatusCode;$h=[string]$r.Content}}catch{{}}\n\"HTTP_STATUS=$status\"\nif($status -eq 200){{\n'HEALTH_BODY='+($h -replace \"[`r`n]\",'')\n{FIND_HOST}if($b){{'VERSION='+[string](@(& $b version 2>$null)|Select-Object -First 1)}}}}"
     ))
 }
 
@@ -388,6 +402,10 @@ pub(crate) fn pen_identity_command(data_dir: &str) -> Result<String, String> {
 }
 
 /// The same PROVIDER lines as the POSIX diagnosis (tab separated: name, installed, path, healthy, version or why).
+/// Only a file Windows itself starts counts: npm puts opencode (for sh) beside opencode.cmd, and Get-Command lists the
+/// first as an application too, ahead of the .cmd when it is in an earlier PATH folder, and alone when the session has no
+/// PATHEXT (goat2-releases#3). An unset PATHEXT is Windows' default, as goat2-host reads it. Windows PowerShell adds .CPL
+/// to PATHEXT when it starts, so an unset one reads as .CPL alone.
 fn provider_diagnosis_command() -> Result<String, String> {
     let clis = PROVIDER_CLIS
         .iter()
@@ -396,8 +414,9 @@ fn provider_diagnosis_command() -> Result<String, String> {
         .join(",");
     powershell_command(&format!(
         r#"$env:Path=(Join-Path $env:LOCALAPPDATA 'goat2-host\bin')+';'+$env:Path
+if($env:PATHEXT -in $null,'','.CPL'){{$env:PATHEXT='.COM;.EXE;.BAT;.CMD'}}
 foreach($n in @({clis})){{
-$c=Get-Command $n -CommandType Application -ErrorAction SilentlyContinue|Select-Object -First 1
+$c=Get-Command $n -CommandType Application -All -ErrorAction SilentlyContinue|Where-Object{{$_.Extension -in '.com','.exe','.bat','.cmd'}}|Select-Object -First 1
 if(-not $c){{"PROVIDER`t$n`t0`t`t0`tnot installed";continue}}
 $q=$c.Source -replace "[`t`r`n]",' '
 $global:LASTEXITCODE=0

@@ -7,7 +7,7 @@
 // Listed in docs/PROVENANCE.md (v1 bridge table).
 import { useContext, useState } from "react";
 import type { AssetResource } from "@goat2/contracts";
-import { videoMimeType } from "../../composer/videoMime";
+import { videoMimeType } from "@goat2/client/video-mime";
 import { RotateCwIcon, TriangleAlertIcon } from "~/components/solar";
 import { useWebT } from "../../i18n/index.ts";
 import { MediaActions } from "../media/MediaActions.tsx";

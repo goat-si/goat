@@ -9,7 +9,9 @@
 
 use std::path::Path;
 
-use goat2_sandbox::{SandboxPolicy, query_windows_job_limits, spawn_isolated_windows_process};
+use goat2_sandbox::{
+    SandboxError, SandboxPolicy, query_windows_job_limits, spawn_isolated_windows_process,
+};
 use windows_sys::Win32::System::JobObjects::{
     JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION,
     JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_UILIMIT_DESKTOP,
@@ -18,6 +20,33 @@ use windows_sys::Win32::System::JobObjects::{
 
 fn cmd_exe() -> String {
     std::env::var("COMSPEC").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".to_string())
+}
+
+#[test]
+fn programs_and_folders_on_a_share_or_a_git_bash_drive_never_start() {
+    let policy = SandboxPolicy::default();
+    let start = |line: &str, folder: Option<&Path>| match spawn_isolated_windows_process(
+        &policy,
+        line,
+        folder,
+        &[],
+    ) {
+        Err(SandboxError::InvalidPath { field, .. }) => field,
+        Err(other) => panic!("{line}: {other}"),
+        Ok(_) => panic!("{line} started"),
+    };
+    for line in [
+        r"\\127.0.0.1\goat2-no-share\tool.exe --version",
+        r#""\\127.0.0.1\goat2-no-share\a tool.exe" --version"#,
+        "//127.0.0.1/goat2-no-share/tool.exe",
+        "  /proc/cygdrive/c/Windows/System32/cmd.exe /c exit",
+    ] {
+        assert_eq!(start(line, None), "program", "{line}");
+    }
+    let shell = format!("\"{}\" /c exit", cmd_exe());
+    for folder in ["//127.0.0.1/goat2-no-share", "/proc/cygdrive/c"] {
+        assert_eq!(start(&shell, Some(Path::new(folder))), "working_dir");
+    }
 }
 
 #[test]

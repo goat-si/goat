@@ -258,8 +258,8 @@ impl CloudAgentDriver for DevinCloud {
         }
     }
 
-    /// Models are the ones Devin lists without an end date. Any other one it offers an account can be named too. The machine sizes of
-    /// an account are only known when a session starts.
+    /// Models are the ones Devin lists without an end date, until Devin was asked about the account. Any other one it offers an account
+    /// can be named too. The machine sizes of an account are only known when a session starts.
     fn capabilities(&self) -> Option<CloudAgentCapabilities> {
         let model = |(id, label): (&str, &str)| CloudAgentModel {
             id: id.into(),
@@ -296,6 +296,7 @@ impl CloudAgentDriver for DevinCloud {
     ) -> Result<Vec<ProbedRepo>, DriverError> {
         let mut acp = self.open(call).await?;
         let (_, options) = start::pending(&mut acp, call.deadline).await?;
+        call.learn_models(start::models(&options));
         // The organization a start would use.
         let organization = (options.current("org_id"))
             .ok_or_else(|| DriverError::Unconfirmed("Devin named no organization.".into()))?;

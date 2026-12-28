@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { classifyMarkdownImageSource } from "./markdownImages.ts";
 import { trimEndChars, trimStartChars } from "./linearText.ts";
-import { seededTextCases } from "./linearTextTestUtils.ts";
+import { seededTextCases } from "./__tests__/seededTextCases.ts";
 
 const ORIGINAL_TRAILING_SEPARATORS = /[\\/]+$/;
 const ORIGINAL_LEADING_SEPARATORS = /^[\\/]+/;

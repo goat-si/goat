@@ -82,46 +82,6 @@ pub async fn thread_list_remote(
     }
 }
 
-pub(super) async fn handle_remote_list(
-    host: &Host,
-    peer: &Peer,
-    caller_thread_id: ThreadId,
-    mut args: ThreadListArgs,
-    access: Option<&PeerAccess>,
-) -> SurfaceResult {
-    if let Err(e) = authorize_bound_peer(host, peer, &caller_thread_id) {
-        return e;
-    }
-    if !access.is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::RemoteThreads)) {
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
-            "not_authorized",
-            "Peer caller is not authorized to list threads",
-            false,
-        );
-    }
-    if args.host.is_some() || args.all_hosts == Some(true) {
-        return SurfaceResult::err(
-            ErrorCode::InvalidRequest,
-            "invalid_params",
-            "peer lists cannot target another host",
-            false,
-        );
-    }
-    // The remote caller is not a local thread; default to browsing all projects.
-    if args.project_id.is_none() && args.all_projects.is_none() {
-        args.all_projects = Some(true);
-    }
-    let caller = Caller {
-        thread_id: caller_thread_id,
-        run_id: RunId::new("peer-list"),
-        process_generation: 0,
-        kind: ThreadKind::Bot,
-    };
-    host.thread_list_with_peer_scope(None, &caller, Some(&peer.node_id), args)
-        .await
-}
-
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct FleetListCursor {

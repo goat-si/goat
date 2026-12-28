@@ -366,6 +366,59 @@ fn rejects_dangerous_cross_os_windows_file_link_targets() {
 }
 
 #[test]
+fn link_targets_on_shares_and_git_bash_drives_are_refused() {
+    let reason = |target: &str| match validate_windows_file_link_target("link_target", target) {
+        Err(SandboxError::InvalidPath { reason, .. }) => reason,
+        other => panic!("{target}: {other:?}"),
+    };
+    for share in [
+        r"\\server",
+        r"\\server\share",
+        r"\\server@SSL@443\DavWWWRoot\x",
+        r"\\10.0.0.1\c$\Users",
+        "//server/share/file.txt",
+        "///server/share",
+        r"\/server/share",
+        r"/\server\share",
+        r"\\?\UNC\server\share\file.txt",
+        "//?/unc/server/share",
+    ] {
+        assert!(reason(share).contains("network share"), "{share}");
+    }
+    for drive in [
+        "/proc/cygdrive",
+        "/proc/cygdrive/c",
+        "/proc/cygdrive/c/Users/me",
+        "/proc/cygdrive/c/..",
+        "/PROC/CygDrive/D/",
+        "/proc/./cygdrive//c",
+        "/tmp/../proc/cygdrive/c",
+        "/proc/self/../cygdrive/c",
+        "/proc/self/root/proc/cygdrive/c",
+        r"\proc\cygdrive\c",
+        "../../proc/cygdrive/c",
+        "docs/../../proc/cygdrive/c",
+        "/cygdrive/c",
+    ] {
+        assert!(reason(drive).contains("Git Bash"), "{drive}");
+    }
+    for safe in [
+        "/",
+        "/proc/self/status",
+        "/proc/cygdrives/c",
+        "/home/me/cygdrive/c",
+        "docs/proc/cygdrive/c",
+        r"C:\proc\cygdrive\c",
+        r"\\?\C:\work\file.txt",
+    ] {
+        assert!(
+            validate_windows_file_link_target("link_target", safe).is_ok(),
+            "{safe}"
+        );
+    }
+}
+
+#[test]
 fn windows_wfp_egress_plan_scopes_all_rules_to_app_container_sid_and_preserves_loopback_ipc() {
     let valid_sid = "S-1-15-2-100-200-300-400-500-600-700";
     assert!(validate_app_container_sid(valid_sid).is_ok());

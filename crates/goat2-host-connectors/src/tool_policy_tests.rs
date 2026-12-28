@@ -683,3 +683,72 @@ fn privilege_elevation_is_never_auto_allowed() {
         assert_eq!(evaluate_tool_call(&c), held, "inherited {tool}");
     }
 }
+
+#[test]
+fn credit_spend_confirmation_cannot_be_bypassed_by_auto_review_or_always_allow() {
+    let (_dir, tiers, allows, _grants) = stores();
+    let provenance = TurnProvenance::default();
+    let allow = AutoReviewOutcome::Allow;
+
+    // AlwaysAllow cannot be stored for a credit-spending tool.
+    assert!(matches!(
+        tiers.set_tier(
+            "acme",
+            "spend_credits",
+            Some(ToolApprovalTier::AlwaysAllow),
+            None,
+            None,
+            1,
+        ),
+        Err(ToolPolicyError::AlwaysAllowReadOnly)
+    ));
+
+    // Even when AutoReview says Allow (or no tier is set, simulating FullAccess), CreditSpendConfirmation
+    // requires a valid single-use human receipt.
+    tiers
+        .set_tier(
+            "acme",
+            "spend_credits",
+            Some(ToolApprovalTier::AutoReview),
+            None,
+            None,
+            1,
+        )
+        .unwrap();
+    let peek_no_receipt = D5Peek::HumanReceiptRequired {
+        class: ExternalSendClassification::CreditSpendConfirmation,
+        has_valid_receipt: false,
+    };
+    let c = ctx(
+        &tiers,
+        &allows,
+        &peek_no_receipt,
+        "spend_credits",
+        None,
+        false,
+        Some(&allow),
+        &provenance,
+    );
+    assert_eq!(
+        evaluate_tool_call(&c),
+        ToolCallDecision::NeedsApproval {
+            reason: "credit_spend_confirmation"
+        }
+    );
+
+    // With a matching one-shot receipt, it is allowed via AllowWithReceipt.
+    let c_with_receipt = ctx(
+        &tiers,
+        &allows,
+        &peek_no_receipt,
+        "spend_credits",
+        None,
+        true,
+        Some(&allow),
+        &provenance,
+    );
+    assert_eq!(
+        evaluate_tool_call(&c_with_receipt),
+        ToolCallDecision::AllowWithReceipt
+    );
+}

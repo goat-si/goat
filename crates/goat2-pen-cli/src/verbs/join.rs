@@ -13,7 +13,7 @@ use std::time::Duration;
 use goat2_pen_net::socket::NetEnv;
 use goat2_pen_node::account::LEFT_MARKER;
 use goat2_pen_node::membership::already_in_mesh;
-use goat2_pen_node::wiring::join_by_token;
+use goat2_pen_node::wiring::{JoinFrom, join_by_token};
 use goat2_pen_proto::identity::PenIdentity;
 use goat2_pen_proto::tokens::invite::InviteToken;
 use goat2_pen_store::Home;
@@ -145,15 +145,13 @@ fn join_offline(
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    let joined = rt.block_on(join_by_token(
-        home.channel(),
-        &NetEnv::system(),
-        id,
-        process_pq(inv),
-        tok,
-        name,
-        JOIN_TIMEOUT,
-    ));
+    let from = JoinFrom {
+        channel: home.channel(),
+        env: &NetEnv::system(),
+        pq: process_pq(inv),
+        standby: &super::pipe::home_standby(home),
+    };
+    let joined = rt.block_on(join_by_token(&from, id, tok, name, JOIN_TIMEOUT));
     rt.shutdown_background();
     let mut mesh = MeshFile::new(joined?);
     mesh.adopt();

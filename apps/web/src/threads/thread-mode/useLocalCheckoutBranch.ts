@@ -2,7 +2,8 @@
 import { effectiveThreadCwd } from "../../host/threadCwd.ts";
 import { useEffect, useState } from "react";
 import type { ThreadCard } from "../../host/wire.ts";
-import type { HostClient, HostSnapshot } from "../../host/client.ts";
+import type { HostClient } from "../../host/client.ts";
+import type { HostSnapshot } from "@goat2/client";
 import "../../i18n/groups/threadView.ts";
 import { webT } from "../../i18n/index.ts";
 

@@ -24,6 +24,8 @@ use crate::registry::settings::{CustomModelSetting as CustomModel, RegistrySetti
 
 #[path = "probe_antigravity.rs"]
 pub mod antigravity;
+#[path = "probe_aside.rs"]
+pub mod aside;
 #[path = "probe_fx.rs"]
 pub mod fx;
 #[path = "probe_grok.rs"]
@@ -155,14 +157,16 @@ pub struct AcpProbeSession {
 
 impl AcpProbeSession {
     /// v1 probe.ts:493-498: delete the probe's session (agents that persist sessions would keep one
-    /// per probe), then stop the agent.
+    /// per probe), then stop the agent within bounded teardown timeouts.
     pub async fn close(self) {
         use goat2_engine_api::EngineSession;
-        let _ = self
-            .session
-            .delete_session(PROBE_SESSION_DELETE_TIMEOUT)
-            .await;
-        self.session.shutdown().await;
+        let _ = tokio::time::timeout(
+            PROBE_SESSION_DELETE_TIMEOUT + std::time::Duration::from_secs(2),
+            self.session.delete_session(PROBE_SESSION_DELETE_TIMEOUT),
+        )
+        .await;
+        let _ =
+            tokio::time::timeout(std::time::Duration::from_secs(5), self.session.shutdown()).await;
     }
 }
 
@@ -279,6 +283,7 @@ pub async fn probe_provider(factory: &crate::engine::AcpEngineFactory) -> Provid
     match factory.flavor().driver() {
         "grok" => grok::check_grok_provider_status(factory, &config).await,
         "fx" => fx::check_fx_provider_status(factory, &config).await,
+        "aside" => aside::check_aside_provider_status(factory, &config).await,
         "antigravity" => {
             let mut config = config;
             match antigravity::prepare_probe(factory, &mut config).await {
@@ -446,15 +451,6 @@ pub async fn probe_instance_full(
     }
 }
 
-/// [probe_instance] for a registry agent, with everything the check found (the advertised
-/// sign-in methods, the inspection) beside the row.
-pub async fn probe_registry_instance(
-    factory: &crate::engine::AcpEngineFactory,
-    target: &goat2_engine_api::ProviderTarget,
-) -> Result<registry::RegistryStatus, goat2_engine_api::EngineError> {
-    probe_registry_instance_with_quota(factory, target, None).await
-}
-
 /// [probe_registry_instance] with an optional MiniMax Code quota reader so `RegistryStatus::usage`
 /// is populated when MiniMax quota enrichment is enabled.
 pub async fn probe_registry_instance_with_quota(
@@ -552,6 +548,32 @@ pub(crate) fn probe_spec(
         vault_fence: None,
         skills: Default::default(),
     }
+}
+
+/// The skills the instance offers in every folder: what its flavor lists for the home folder, without the
+/// ones of a project kept there. None when it cannot tell, so the host keeps the list it has.
+pub(crate) async fn machine_skills(
+    factory: &crate::engine::AcpEngineFactory,
+    config: &ProbeConfig,
+    program: &std::path::Path,
+) -> Option<Vec<goat2_contracts::ServerProviderSkill>> {
+    let flavor = Arc::clone(factory.flavor());
+    let mut launch = config.launch.clone().unwrap_or_default();
+    launch.binary = Some(program.to_owned());
+    let home = PathBuf::from(crate::agents::skill_access::launch_home(&launch.env)?);
+    let instance = config.instance_id.as_deref().unwrap_or(flavor.driver());
+    let target = goat2_engine_api::ProviderTarget {
+        instance_id: goat2_contracts::ProviderInstanceId::new(instance),
+        launch: Some(launch),
+        home: None,
+        shared_home: None,
+        server_url: None,
+        server_password: None,
+    };
+    let listed = tokio::task::spawn_blocking(move || flavor.workspace_skills(&target, &home));
+    let mut skills = listed.await.ok()??;
+    skills.retain(|skill| skill.scope.as_deref() != Some("project"));
+    Some(skills)
 }
 
 /// The flavor's command with the instance launch applied, as the driver's `launch_for` does.

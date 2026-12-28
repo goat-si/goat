@@ -25,8 +25,8 @@ const signedOut = (list: ServerProviderEntry[], id: string): Change => ({ probe:
 describe("provider rows", () => {
   it("puts the accounts of a provider in one row and keeps every registry agent in its own", () => {
     const groups = groupsOf(demo());
-    expect(groups.map((g) => g.key)).toEqual(["codex", "claudeAgent", "cursor", "opencode", "antigravity", "pi", "omo", "acp-kimi-code", "acp-kilo"]);
-    expect(groups.map((g) => g.name)).toEqual(["Codex", "Claude", "Cursor", "OpenCode", "Antigravity", "Pi", "OmO", "Kimi Code", "Kilo"]);
+    expect(groups.map((g) => g.key)).toEqual(["codex", "claudeAgent", "opencode", "antigravity", "pi", "omo", "acp-kimi-code", "acp-kilo"]);
+    expect(groups.map((g) => g.name)).toEqual(["Codex", "Claude", "OpenCode", "Antigravity", "Pi", "OmO", "Kimi Code", "Kilo"]);
     for (const g of groups) if (!g.key.startsWith("acp-")) expect(g.members).toEqual(accountsOf(demo(), g.members[0]!, BY_ORDER, { withBuiltIn: true }));
   });
 
@@ -85,19 +85,19 @@ describe("a row's state", () => {
 describe("moving a row", () => {
   it("moves every account as one block and keeps their saved order, so an older host's numbers stay", () => {
     const entries = demo();
-    const order = ["codex-2", "claudeAgent", "codex", "cursor"];
+    const order = ["codex-2", "claudeAgent", "codex", "opencode"];
     const view = { order };
     const moved = moveGroup(groupsOf(entries, view), entries, order, "codex", 1);
-    expect(moved?.order.slice(0, 4)).toEqual(["claudeAgent", "codex-2", "codex", "cursor"]);
+    expect(moved?.order.slice(0, 4)).toEqual(["claudeAgent", "codex-2", "codex", "opencode"]);
     expect(moved?.position).toBe(2);
     for (const id of ["codex", "codex-2"]) expect(accountIndexOf(entries, id, { order: moved!.order })).toBe(accountIndexOf(entries, id, view));
   });
 
   it("gathers split accounts when another row moves, and keeps the place of one that is off and removed", () => {
     const entries = changed(demo(), { codex: { enabled: false } });
-    const order = ["codex", "claudeAgent", "codex-2", "cursor"];
-    const moved = moveGroup(groupsOf(entries, { order }, ["codex"]), entries, order, "cursor", 0);
-    expect(moved?.order.slice(0, 4)).toEqual(["cursor", "claudeAgent", "codex", "codex-2"]);
+    const order = ["codex", "claudeAgent", "codex-2", "opencode"];
+    const moved = moveGroup(groupsOf(entries, { order }, ["codex"]), entries, order, "opencode", 0);
+    expect(moved?.order.slice(0, 4)).toEqual(["opencode", "claudeAgent", "codex", "codex-2"]);
   });
 
   it("answers null when the row stays in its place", () => {

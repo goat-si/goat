@@ -34,7 +34,7 @@ import { useDiffViewControls } from "./diffs/useDiffViewControls";
 import { useOpenInPreferredEditor } from "../editorPreferences";
 import { useFileContextMenuHandler } from "../fileContextMenu";
 import { type DraftId } from "../composerDraftStore";
-import { diffRepositoryRoot, openDiffFilePrimaryAction } from "../diffFileActions";
+import { openDiffFilePrimaryAction } from "../diffFileActions";
 import { usePanelThreadRef } from "../rightPanel/panelThreadContext";
 import { revisionedQuery } from "~/state/revisionedQuery";
 import { cn } from "~/lib/utils";
@@ -46,7 +46,7 @@ import {
   useDiffPanelStore,
 } from "../diffPanelStore";
 import { useLocalStorage } from "../hooks/useLocalStorage";
-import { isTestChangedFile } from "@goat2/shared/changedFileKind";
+import { isTestChangedFile } from "@goat2/client/changed-file-kind";
 import { useHideTestFiles } from "./diffs/useHideTestFiles";
 import { useRenderedAppearance } from "../hooks/useTheme";
 import { useStableCallback } from "../hooks/useStableCallback";

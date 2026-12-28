@@ -1176,6 +1176,7 @@ async fn remote_send_read_status_enforce_thread_scope_authorization() {
                     LogEvent::UserNotified(UserNotified {
                         work: None,
                         stall: None,
+                        webhook: None,
                         run_id: Some(RunId::new(format!("option-run-{index}"))),
                         kind: NotifyKind::Ack,
                         text: format!("{text} {}", "x".repeat(50)),
@@ -4806,6 +4807,7 @@ async fn remote_plan_is_enforced_on_capable_peer() {
         binary_path: None,
         status: ServerProviderState::Ready,
         auth: ServerProviderAuth::with_status(ServerProviderAuthStatus::Authenticated),
+        provider_sources: None,
         models: vec![],
         catalog_freshness: None,
         catalog_fetched_at: None,

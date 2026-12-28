@@ -3,7 +3,8 @@
 use super::*;
 use crate::api::CardUpdate;
 use goat2_host_kit::idle_reclaim::{
-    IdleEngine, IdleTtl, IdleVerdict, idle_verdict_for_driver, memory_pressure_active,
+    IdleEngine, IdleTtl, IdleVerdict, dropped_work_line, idle_verdict_for_driver,
+    memory_pressure_active,
 };
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -194,19 +195,74 @@ impl Actor {
 
     /// Whether the live session's driver takes another model, and another runtime mode, between turns.
     fn switches_in_session(&self) -> (bool, bool) {
-        let Some(live) = &self.session else {
-            return (false, false);
-        };
-        let caps = live.session.live_capabilities().or_else(|| {
-            let providers = &self.host.inner.providers;
-            providers.capabilities_of(&live.provider_instance_id)
-        });
+        self.session.as_ref().map_or((false, false), |live| {
+            self.switches_of(live.session.as_ref(), &live.provider_instance_id)
+        })
+    }
+
+    /// [Self::switches_in_session] of one session, also before it is the live one.
+    pub(super) fn switches_of(&self, session: &dyn EngineSession, instance: &str) -> (bool, bool) {
+        let caps = (session.live_capabilities())
+            .or_else(|| self.host.inner.providers.capabilities_of(instance));
         caps.map_or((false, false), |caps| {
             (
                 caps.sessions.supports_model_switch_in_session,
                 caps.sessions.supports_runtime_mode_switch_in_session,
             )
         })
+    }
+
+    /// The access mode the thread asks for now, and whether that is Plan mode.
+    pub(super) fn wanted_modes(&self) -> Option<(goat2_contracts::RuntimeMode, bool)> {
+        let card = self.host.inner.store.card(&self.id)?;
+        let plan = self.host.supplied_card_in_plan_mode(&card);
+        Some((card.engine.runtime_mode, plan))
+    }
+
+    /// Whether the live engine fixed another access mode at its launch than the thread asks for now:
+    /// only a new process, resuming the conversation, has the right one.
+    pub(super) fn modes_outdated(&self) -> bool {
+        self.session.as_ref().is_some_and(|live| {
+            live.modes != self.wanted_modes()
+                && !self.switches_in_session().1
+                && live.session.is_resumable()
+        })
+    }
+
+    /// The live session took these settings. An engine that fixed its mode at launch still runs in that one.
+    pub(super) fn note_modes(&mut self, settings: &TurnSettings) {
+        let plan = settings.interaction_mode == goat2_contracts::ProviderInteractionMode::Plan;
+        if self.switches_in_session().1
+            && let Some(live) = &mut self.session
+        {
+            live.modes = Some((settings.runtime_mode.clone(), plan));
+        }
+    }
+
+    /// The settings of `card` for a run, or (without one) for the idle session.
+    pub(super) fn settings_of(&self, card: &ThreadCard, run_id: Option<RunId>) -> TurnSettings {
+        TurnSettings {
+            run_id,
+            model_selection: card.engine.model_selection.clone(),
+            runtime_mode: card.engine.runtime_mode.clone(),
+            interaction_mode: match self.host.is_thread_in_plan_mode(&self.id) {
+                true => goat2_contracts::ProviderInteractionMode::Plan,
+                false => goat2_contracts::ProviderInteractionMode::Default,
+            },
+        }
+    }
+
+    /// Gives the live session a changed access mode before work that carries no settings of its own.
+    pub(super) async fn set_changed_modes(&mut self, to: &TurnSettings) -> Result<(), EngineError> {
+        let live = self.session.as_ref();
+        let Some(live) = live.filter(|live| live.modes != self.wanted_modes()) else {
+            return Ok(());
+        };
+        let session = live.session.clone();
+        let set = tokio::time::timeout(IDLE_SETTINGS_BOUND, session.set_config(to)).await;
+        set.map_err(|_| EngineError::Unavailable("no answer to a mode change".into()))??;
+        self.note_modes(to);
+        Ok(())
     }
 
     fn watch_settings(&self) -> Option<SettingsWatch> {
@@ -280,18 +336,9 @@ impl Actor {
             return;
         }
         let session = live.session.clone();
-        let settings = TurnSettings {
-            run_id: None,
-            model_selection: card.engine.model_selection.clone(),
-            runtime_mode: card.engine.runtime_mode.clone(),
-            interaction_mode: if self.host.is_thread_in_plan_mode(&self.id) {
-                goat2_contracts::ProviderInteractionMode::Plan
-            } else {
-                goat2_contracts::ProviderInteractionMode::Default
-            },
-        };
+        let settings = self.settings_of(&card, None);
         match tokio::time::timeout(IDLE_SETTINGS_BOUND, session.set_config(&settings)).await {
-            Ok(Ok(())) => {}
+            Ok(Ok(())) => self.note_modes(&settings),
             // Claude's effort, for one: the next turn starts a new process with it.
             Ok(Err(EngineError::Unsupported(why))) => {
                 tracing::debug!(thread = %self.id, why, "settings change left to the next turn");
@@ -337,6 +384,7 @@ impl Actor {
                 text,
                 source: Some(goat2_contracts::NotificationSource::Fixed),
                 stall: None,
+                webhook: None,
             },
         )])
         .await;
@@ -350,7 +398,7 @@ impl Actor {
     /// Part 4 P4-D: the idle timer fired with no run, no runless request and no live engine
     /// subagent. The engine stops only when its next turn resumes it (the card holds this
     /// session's engine reference and the driver can resume it) and nothing still needs this
-    /// process ([goat2_host_kit::idle_reclaim]): the driver's own background work, or work only
+    /// process ([goat2_host_kit::idle_reclaim]): the driver's own background work, asked now, or work only
     /// this session can finish ([Self::session_holds_work]: an open sign-in the person may still
     /// complete, a queued continuation). The thread holding the warm slot keeps it longer. After
     /// the stop the timer is armed for [Self::evict]. An engine that stays is handed the settings changed
@@ -367,7 +415,7 @@ impl Actor {
         let engine = IdleEngine {
             resumable: session.session.is_resumable()
                 && card_ref.is_some_and(|r| !r.id.is_empty() && r == session.engine_ref),
-            background_work: holds_work || session.session.has_pending_background_work(),
+            background_work: holds_work || session.session.background_work_now().await,
             focused: self.host.holds_warm_slot(&self.id),
         };
         let verdict = idle_verdict_for_driver(
@@ -550,6 +598,9 @@ impl Actor {
         let signins = std::mem::take(&mut self.session_signins);
         let mut closed = self.close_signins(&signins, "the engine stopped");
         closed.extend(cut_rows);
+        // Only a person's thread shows such a line (projectThread.ts).
+        let live = self.session.as_ref().filter(|_| !self.bot_conversation);
+        closed.extend(live.and_then(|s| dropped_work_line(&*s.session)));
         let preserved = std::mem::take(&mut self.preserved_signins);
         closed.extend(self.close_signins(&preserved, "the engine stopped"));
         // Runless requests live only as long as the session that raised them.

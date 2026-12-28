@@ -89,10 +89,12 @@ impl Links {
         let _writer = commit_guard(core)?;
         let off = list.is_empty();
         let held = core.config();
-        let changed = held.relay_list() != list;
+        let relisted = held.relay_list() != list;
+        // `relay add` records a role before it sends the list: the same list with another role is a change too.
+        let changed = relisted || core.standby().reload(core.home(), &|m| core.log(m));
         let marked = held.relays_off != off;
-        if !changed && !marked {
-            return Ok(Attempt::Done(false));
+        if !relisted && !marked {
+            return Ok(Attempt::Done(changed));
         }
         let mut next = held;
         next.set_relays(list);
@@ -117,7 +119,8 @@ impl Links {
             c.set_relays(list);
             c.relays_off = off;
         });
-        if changed {
+        if relisted {
+            core.standby().reload(core.home(), &|m| core.log(m));
             self.forget_learned_relays(core);
         }
         Ok(Attempt::Done(changed))
@@ -128,6 +131,7 @@ impl Links {
     /// list changed or any uplink is `replaced` (4409). Ok(true) when the list changed. The file is read under the
     /// relay-change lock, so it is never older than a relay change that finished before.
     pub fn reload_relays(&self, core: &Arc<Core>) -> Result<bool, String> {
+        let roles_changed = core.standby().reload(core.home(), &|m| core.log(m));
         let changed = {
             let _relays = lock(&self.relays_mu);
             let (cfg, found) = core.home().load_config_found().map_err(|e| e.to_string())?;
@@ -155,7 +159,7 @@ impl Links {
             .states(&core.config().relay_list())
             .iter()
             .any(|r| r.uplink == "replaced");
-        if changed || replaced {
+        if changed || roles_changed || replaced {
             core.start_uplinks();
         }
         Ok(changed)

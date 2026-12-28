@@ -1,0 +1,22 @@
+{
+  "metering_over_cap": {
+    "given": {
+      "flags": [
+        "--metered-cap-mib",
+        "1",
+        "--entitlement-key",
+        "k1=Ivwpd5Lwtv_Av8_bftsMCqFOAlo2XsDjQuhuOCnLdLY",
+        "--require-entitlement"
+      ],
+      "code": "2cb0a8ce2d8e00751f45ae88980ea38c4d82655a97e82e082350ca5ab4346a26"
+    },
+    "go": [
+      "chunk1-len:614400",
+      "metered-over-cap-close:Some(4430)",
+      "sibling-over-cap-close:Some(4430)",
+      "metered2-close:Some(4430)",
+      "ctrl-alive:ctrl-still-alive",
+      "other-alive:other-unaffected"
+    ]
+  }
+}

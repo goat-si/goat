@@ -178,6 +178,7 @@ jobs:
           INPUT_PUBLISH: ${{ inputs.publish }}
           INPUT_HOTFIX_OVERRIDE: ${{ inputs.hotfix_override }}
           GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          GOAT_STABLE_HOLD: ${{ vars.GOAT_STABLE_HOLD }}
           GOAT2_RELEASES_PUBLISH: ${{ vars.GOAT2_RELEASES_PUBLISH }}
         run: bash scripts/release/release-input-preflight.sh
 
@@ -221,6 +222,7 @@ jobs:
           INPUT_PUBLISH: ${{ inputs.publish }}
           INPUT_HOTFIX_OVERRIDE: ${{ inputs.hotfix_override }}
           GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          GOAT_STABLE_HOLD: ${{ vars.GOAT_STABLE_HOLD }}
           EXPLICIT_PROMOTED_SHA: ${{ steps.promoted.outputs.sha }}
         run: |
           set -euo pipefail
@@ -402,12 +404,12 @@ jobs:
           fi
 
           verified_ci_run_id=""
-          last_missing_jobs="Rust, Cross-platform, Pen (Go), Web & Desktop, Web browser, Repo Hygiene"
+          last_missing_jobs="Rust, Cross-platform, Web & Desktop, Web browser, Repo Hygiene"
           for run_id in "${green_run_ids[@]}"; do
             missing_jobs="$(
               gh api --paginate --slurp "repos/goat-si/goat/actions/runs/${run_id}/jobs?per_page=100" | jq -r '
                 ([.[].jobs[]] | map(select(.status == "completed" and .conclusion == "success") | .name)) as $passed
-                | ["Rust", "Cross-platform", "Pen (Go)", "Web & Desktop", "Web browser", "Repo Hygiene"]
+                | ["Rust", "Cross-platform", "Web & Desktop", "Web browser", "Repo Hygiene"]
                 | map(select(. as $req | ($passed | index($req)) | not))
                 | join(", ")
               '
@@ -497,11 +499,7 @@ jobs:
             fi
 
             if [ "$dry_run" = "false" ]; then
-              hold_norm="$(printf '%s' "${GOAT2_STABLE_HOLD:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
-              if [ -n "$hold_norm" ] && [ "$hold_norm" != "false" ] && [ "$hold_norm" != "0" ] && [ "$hold_norm" != "off" ]; then
-                echo "::error::Stable release blocked: GOAT2_STABLE_HOLD is active ('$GOAT2_STABLE_HOLD')"
-                exit 1
-              fi
+              node scripts/release/stable-hold.ts
 
               blockers="$(gh api --paginate 'repos/goat-si/goat/issues?labels=release-blocker&state=open&per_page=100' \
                 --jq '[.[] | select(.pull_request | not)] | length' | awk '{s+=$1} END {print s+0}')"
@@ -641,6 +639,7 @@ jobs:
         shell: bash
         env:
           GOAT2_SIGNPATH_ENABLED: ${{ vars.GOAT2_SIGNPATH_ENABLED }}
+          GOAT2_WINDOWS_HOSTED_XBUILD: ${{ vars.GOAT2_WINDOWS_HOSTED_XBUILD }}
           DESKTOP_OTHER_LEGS: >-
             [
             {"platform": "linux", "arch": "x64", "key": "linux-x64", "rust_target": "x86_64-unknown-linux-gnu", "runner_default": "ubuntu-24.04", "xbuild": false},
@@ -664,10 +663,17 @@ jobs:
             route=windows-run
             keep='map(select(.platform != "windows"))'
           fi
+          desktop_keep="$keep"
+          xbuild_keep="$keep"
+          # Off: Windows hosts compile on their own runner, here as in goat2-windows-release.yml.
+          if [ "${GOAT2_WINDOWS_HOSTED_XBUILD:-}" = "off" ]; then
+            desktop_keep="$keep | map(if .platform == \"windows\" then .xbuild = false | del(.xbuild_parts) else . end)"
+            xbuild_keep="$keep | map(select(.platform != \"windows\"))"
+          fi
           {
             echo "windows_route=$route"
-            echo "desktop_other_legs=$(jq -c "$keep" <<< "$DESKTOP_OTHER_LEGS")"
-            echo "host_xbuild_legs=$(jq -c "$keep" <<< "$HOST_XBUILD_LEGS")"
+            echo "desktop_other_legs=$(jq -c "$desktop_keep" <<< "$DESKTOP_OTHER_LEGS")"
+            echo "host_xbuild_legs=$(jq -c "$xbuild_keep" <<< "$HOST_XBUILD_LEGS")"
           } >> "$GITHUB_OUTPUT"
           echo "Windows legs built by: $route"
 
@@ -703,12 +709,6 @@ jobs:
         with:
           node-version: "26.12.1"
 
-      - name: Setup Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: pen/go.mod
-          cache: false
-
       - name: Generate the notices
         id: generate
         env:
@@ -732,13 +732,71 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+  # The document viewer's engines and fonts, which the app downloads when a person first opens such a document. The app is built
+  # with their SHA-256 hashes, so publish puts them out before the app. This job has no secrets and publishes nothing.
+  office_packs:
+    name: Office viewer packs
+    needs: [prepare]
+    if: needs.prepare.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      generated: ${{ steps.lock.outputs.found }}
+    steps:
+      - name: Checkout tagged commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          persist-credentials: false
+
+      - name: Look for the pack lock
+        id: lock
+        run: |
+          if [ -f apps/web/office-packs.lock.json ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::This commit has no office pack lock: its app carries the document viewer itself"
+          fi
+
+      - name: Setup pnpm
+        if: steps.lock.outputs.found == 'true'
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+
+      - name: Setup Node.js
+        if: steps.lock.outputs.found == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.12.1"
+
+      - name: Write the packs
+        if: steps.lock.outputs.found == 'true'
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          node scripts/release/office-packs.ts assets "$RUNNER_TEMP/office-packs"
+
+      - name: Upload the packs
+        if: steps.lock.outputs.found == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: office-packs
+          path: ${{ runner.temp }}/office-packs
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
   desktop_mac:
     name: Desktop macOS arm64
     needs: [prepare, third_party_notices]
     if: needs.prepare.result == 'success'
     runs-on: [self-hosted, macOS, ARM64, goat, mac-studio]
     environment: goat2-release-mac
-    timeout-minutes: 120
+    # JOB_LIMIT_MINUTES in scripts/release/build-mac-host.sh is the same number.
+    timeout-minutes: 200
     permissions:
       contents: read
     concurrency:
@@ -817,26 +875,9 @@ jobs:
           flags="$flags --remap-path-prefix=${GITHUB_WORKSPACE}=/goat2-build"
           echo "RUSTFLAGS=$flags" >> "$GITHUB_ENV"
 
-      # Pen 2: the Release Pen node goat2-pen ships in Contents/Resources/bin beside goat2-host, where goat2-host
-      # looks for it first. build-dev-app.sh copies GOAT2_PEN_BIN there before the app is signed and notarized.
-      - name: Set up Go for the Pen 2 node
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: pen/go.mod
-          cache: false
-
-      - name: Build Pen 2 node (goat2-pen darwin arm64)
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p target/release
-          bash scripts/release/build-pen.sh --goos darwin --goarch arm64 --version "$VERSION" --out target/release/goat2-pen
-          echo "GOAT2_PEN_BIN=$GITHUB_WORKSPACE/target/release/goat2-pen" >> "$GITHUB_ENV"
-
-      # Pen 2, Rust (Phase 4a-2): goat2-pen-rust ships beside goat2-pen in Contents/Resources/bin, signed with the app's
-      # Developer ID and hardened runtime, sealed and notarized with it. goat2-host runs it by default (Phase 4b); Go is the
-      # opt-out and the automatic fallback. build-dev-app.sh installs GOAT2_PEN_RUST_BIN and checks its
-      # signature and `pen <version>`.
+      # The Pen 2 node goat2-pen-rust ships beside goat2-host in Contents/Resources/bin, signed with the app's Developer ID and
+      # hardened runtime, sealed and notarized with it. build-dev-app.sh installs GOAT2_PEN_RUST_BIN there, also as goat2-pen,
+      # and checks its signature and `pen <version>`.
       - name: Build Rust Pen 2 node (goat2-pen-rust darwin arm64)
         shell: bash
         env:
@@ -1213,11 +1254,11 @@ jobs:
           # XBUILD_PART all builds every host binary in one job. A split target builds them in two parallel jobs, host
           # (goat2-host) and aux (goat2, goat2-acp-mcp-bridge, goat2-screen-cell), with the same features.
           case "${XBUILD_PART:-}" in
-            all) packages=(-p goat2-host --features goat2-host/semantic-onnx-dynamic -p goat2-acp-mcp-bridge -p goat2-screen-cell) ;;
+            all) packages=(-p goat2-host --features goat2-host/semantic-onnx-dynamic -p goat2-acp-mcp-bridge -p goat2-aside-acp -p goat2-screen-cell) ;;
             host) packages=(-p goat2-host --bin goat2-host --features goat2-host/semantic-onnx-dynamic) ;;
             aux)
               packages=(-p goat2-host --bin goat2 --features goat2-host/semantic-onnx-dynamic
-                -p goat2-acp-mcp-bridge --bin goat2-acp-mcp-bridge -p goat2-screen-cell --bin goat2-screen-cell) ;;
+                -p goat2-acp-mcp-bridge --bin goat2-acp-mcp-bridge -p goat2-aside-acp --bin aside-acp -p goat2-screen-cell --bin goat2-screen-cell) ;;
             *) echo "::error::unknown XBUILD_PART '${XBUILD_PART:-}'"; exit 1 ;;
           esac
           # The sandbox launcher goes with aux or all. Linux only: Windows has no Vault fence.
@@ -1230,7 +1271,10 @@ jobs:
           # cc-rs reads CC_<target-with-dashes> before the CC_<target_with_underscores> that cargo-xwin sets.
           cc_env=()
           [ -z "${XBUILD_C_DRIVER:-}" ] || cc_env=("CC_${RUST_TARGET}=$XBUILD_C_DRIVER")
-          if [ "$PLATFORM" = "linux" ]; then
+          if [ "$PLATFORM-$XBUILD_PART" = linux-all ] && [ -f scripts/release/build-linux-host.sh ]; then
+            # goat2-host with fat LTO in a second step. Stable may build a commit that does not have the script yet.
+            GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" bash scripts/release/build-linux-host.sh --target "$RUST_TARGET" --channel "$CHANNEL" --timings
+          elif [ "$PLATFORM" = "linux" ]; then
             GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo zigbuild --release --locked --timings \
               --target "${RUST_TARGET}.2.28" "${packages[@]}"
           else
@@ -1270,9 +1314,9 @@ jobs:
           suffix=""
           [ "$PLATFORM" != "windows" ] || suffix=".exe"
           case "${XBUILD_PART:-}" in
-            all) bins=(goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen-rust) ;;
+            all) bins=(goat2-host goat2 goat2-acp-mcp-bridge aside-acp goat2-screen-cell goat2-pen-rust) ;;
             host) bins=(goat2-host) ;;
-            aux) bins=(goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen-rust) ;;
+            aux) bins=(goat2 goat2-acp-mcp-bridge aside-acp goat2-screen-cell goat2-pen-rust) ;;
             *) echo "::error::unknown XBUILD_PART '${XBUILD_PART:-}'"; exit 1 ;;
           esac
           case "$PLATFORM-$XBUILD_PART" in linux-all | linux-aux) bins+=(goat2-sandbox-exec) ;; esac
@@ -1311,6 +1355,8 @@ jobs:
           out="$RUNNER_TEMP/host-bin"
           rm -rf "$out"
           mkdir -p "$out"
+          # Which form goat2-host has (build-linux-host.sh), for the size check of the desktop leg.
+          [ ! -f "$bin_dir/goat2-host.form" ] || names+=(goat2-host.form)
           # tar keeps the Linux executable bits that the artifact zip would drop.
           tar -cf "$out/host-bin.tar" -C "$bin_dir" "${names[@]}"
           (cd "$bin_dir" && sha256sum "${names[@]}") > "$out/SHA256SUMS"
@@ -1332,7 +1378,8 @@ jobs:
     # Exact v1 goat-ci.yml:117 lidge fallback rule (linux/x64 opts into lidge only when LIDGE_RUNNERS == 'on').
     runs-on: ${{ matrix.platform == 'linux' && matrix.arch == 'x64' && vars.LIDGE_RUNNERS == 'on' && fromJSON('["self-hosted","linux","x64","lidge"]') || matrix.runner_default }}
     # A leg that waits for a cross-build (up to XBUILD_WAIT_MINUTES) still has to package it afterwards.
-    timeout-minutes: ${{ matrix.xbuild && 150 || 120 }}
+    # A Windows leg that compiles the host itself takes over two hours.
+    timeout-minutes: ${{ matrix.xbuild && 150 || matrix.platform == 'windows' && 240 || 120 }}
     permissions:
       contents: read
       # Reads this run's job list while waiting for host_xbuild (step "Wait for the cross-built host binaries").
@@ -1463,14 +1510,6 @@ jobs:
           # Hosted goat2 runs only: a tag's cache cannot be reused by later releases, a persistent runner has its own store.
           cache: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/goat2' && 'pnpm' || '' }}
 
-      # The Pen 2 node (goat2-pen) ships beside goat2-host in the desktop bundle and the server archive.
-      - name: Setup Go (Pen 2)
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: pen/go.mod
-          cache: ${{ runner.environment == 'github-hosted' && github.ref == 'refs/heads/goat2' }}
-          cache-dependency-path: pen/go.sum
-
       - name: Ensure NSIS makensis on Windows
         if: matrix.platform == 'windows'
         run: |
@@ -1545,12 +1584,16 @@ jobs:
         if: env.HOST_PREBUILT != 'true'
         run: |
           set -euo pipefail
-          if [ "$PLATFORM" = "linux" ]; then
+          if [ "$PLATFORM" = "linux" ] && [ -f scripts/release/build-linux-host.sh ]; then
+            # goat2-host with fat LTO in a second step. Stable may build a commit that does not have the script yet.
+            GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" bash scripts/release/build-linux-host.sh --target "$RUST_TARGET" --channel "$CHANNEL"
+          elif [ "$PLATFORM" = "linux" ]; then
             GOAT2_BUILD_VERSION="$TAG" GOAT2_BUILD_COMMIT="$SHA" cargo zigbuild --release --locked \
               --target "${RUST_TARGET}.2.28" \
               -p goat2-host \
               --features goat2-host/semantic-onnx-dynamic \
               -p goat2-acp-mcp-bridge \
+              -p goat2-aside-acp \
               -p goat2-screen-cell \
               -p goat2-sandbox
           else
@@ -1559,6 +1602,7 @@ jobs:
               -p goat2-host \
               --features goat2-host/semantic-onnx-dynamic \
               -p goat2-acp-mcp-bridge \
+              -p goat2-aside-acp \
               -p goat2-screen-cell
           fi
 
@@ -1566,18 +1610,8 @@ jobs:
         if: matrix.key == 'linux-x64'
         run: node apps/web/scripts/check-release-upgrade.mjs "target/$RUST_TARGET/release/goat2-host" "$TAG"
 
-      # Release channel, static; beside the Rust binaries so the packager puts it next to goat2-host
-      # (scripts/release/build-pen.sh, release-types.ts GOAT2_PEN_BINARY).
-      - name: Build Pen 2 node (goat2-pen)
-        run: |
-          set -euo pipefail
-          case "$ARCH" in x64) goarch=amd64 ;; arm64) goarch=arm64 ;; *) echo "::error::unknown ARCH $ARCH" >&2; exit 1 ;; esac
-          pen_out="target/${RUST_TARGET}/release/goat2-pen"
-          [ "$PLATFORM" != "windows" ] || pen_out="${pen_out}.exe"
-          bash scripts/release/build-pen.sh --goos "$PLATFORM" --goarch "$goarch" --version "$VERSION" --out "$pen_out"
-
-      # The Rust Pen 2 node (Phase 4a-2, scripts/release/build-pen-rust.sh), stamped with the release version, beside
-      # goat2-pen; host_xbuild builds it for a prebuilt leg. Linux builds against glibc 2.28 like the host binaries.
+      # The Pen 2 node (scripts/release/build-pen-rust.sh), stamped with the release version; the packager also writes it as
+      # goat2-pen. host_xbuild builds it for a prebuilt leg. Linux builds against glibc 2.28 like the host binaries.
       - name: Build Rust Pen 2 node (goat2-pen-rust)
         if: env.HOST_PREBUILT != 'true'
         run: |
@@ -1707,7 +1741,7 @@ jobs:
           # Together the parts hold the packaged set (GOAT2_CLI_BINARIES and goat2-pen-rust, scripts/release/release-types.ts).
           suffix=""
           [ "$PLATFORM" != "windows" ] || suffix=".exe"
-          for b in goat2-host goat2 goat2-acp-mcp-bridge goat2-screen-cell goat2-pen-rust; do
+          for b in goat2-host goat2 goat2-acp-mcp-bridge aside-acp goat2-screen-cell goat2-pen-rust; do
             [ -f "$bin_dir/$b$suffix" ] || { echo "::error::no cross-built $b$suffix for $MATRIX_KEY"; exit 1; }
           done
           if [ "$PLATFORM" = "linux" ] && [ ! -f "$bin_dir/goat2-sandbox-exec" ]; then
@@ -1721,6 +1755,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # build-linux-host.sh always records the form. Without the record nobody knows which goat2-host this leg ships.
+          if [ "$PLATFORM" = "linux" ] && [ -f scripts/release/build-linux-host.sh ] && [ ! -f "target/${RUST_TARGET}/release/goat2-host.form" ]; then
+            echo "::error::goat2-host.form is missing, so the form of goat2-host is unknown"
+            exit 1
+          fi
           args=(check --target "$MATRIX_KEY" --bin-dir "target/${RUST_TARGET}/release")
           [ "$CHANNEL" = nightly ] || args+=(--report-only)
           node scripts/release/host-size.ts "${args[@]}"
@@ -1737,6 +1776,28 @@ jobs:
             echo "::error::the staged speech engine did not load through goat2-host --speech-worker"
             exit 1
           fi
+
+      # A dispatch may build an older commit (a Stable from its Nightly's commit). The check of goat2-host's version then
+      # comes from THIS workflow's commit, so that a fault in the check does not need a new product commit.
+      - name: Checkout this workflow's host version check
+        if: github.workflow_sha != needs.prepare.outputs.sha
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-check
+          persist-credentials: false
+          sparse-checkout: apps/desktop/scripts
+
+      - name: Use this workflow's host version check
+        if: github.workflow_sha != needs.prepare.outputs.sha
+        run: |
+          set -euo pipefail
+          check=apps/desktop/scripts/write-build-info.ts
+          # Commits before the check existed, or before it wrote desktopHostCompatibility, keep their own packager.
+          if [ -f "$check" ] && grep -q desktopHostCompatibility "$check"; then
+            cp "release-check/$check" "$check"
+          fi
+          rm -rf release-check
 
       - name: Package platform desktop and server release
         run: |
@@ -1837,7 +1898,7 @@ jobs:
               echo "::error::setup did not add exactly its goat2 folder to the end of the user PATH"
               exit 1
             fi
-            # Both Pen 2 nodes of the installed app run and carry this release's version (Phase 4a-2).
+            # The Pen 2 node of the installed app runs under both its names and carries this release's version.
             for pen in goat2-pen goat2-pen-rust; do
               pen_ver="$("$install_dir/resources/bin/$pen.exe" version | tr -d '\r')"
               if [ "$pen_ver" != "pen $VERSION" ]; then
@@ -2309,9 +2370,8 @@ jobs:
               "${desk_bin}/goat2" --version
               "${desk_bin}/hc" --version
 
-              # Both Pen 2 nodes run here and print this release, in the server archive and the desktop bundle; the Rust
-              # one (Phase 4a-2) is dynamically linked, so the newest GLIBC_ version it references must be at most 2.28,
-              # the release floor (Go goat2-pen is static and references none).
+              # The Pen 2 node runs here under both its names and prints this release, in the server archive and the desktop
+              # bundle; the newest GLIBC_ version it references must be at most 2.28, the release floor.
               glibc_floor() {
                 need="$({ grep -aoE "GLIBC_2\.[0-9]+(\.[0-9]+)?" "$1" || true; } | sort -uV | tail -n 1)"
                 echo "$1 needs ${need:-no versioned glibc symbol}"
@@ -2559,10 +2619,11 @@ jobs:
 
   publish:
     name: Publish to goat-si/goat2-releases
-    needs: [prepare, assemble]
+    needs: [prepare, assemble, office_packs]
     if: >-
       !cancelled() && needs.prepare.result == 'success' &&
       needs.assemble.result == 'success' &&
+      needs.office_packs.result == 'success' &&
       needs.prepare.outputs.dry_run == 'false' &&
       vars.GOAT2_RELEASES_PUBLISH == 'true' &&
       (github.event_name != 'workflow_dispatch' || inputs.publish == true)
@@ -2600,23 +2661,31 @@ jobs:
           name: goat2-release-bundle
           path: release
 
+      # R4-PQ-1: the ML-DSA-65 continuity gate runs from THIS workflow's commit, never the candidate's scripts, so a
+      # dispatch that builds an older commit (without the key or the gate) cannot strand hosts that require ML-DSA-65.
+      - name: Checkout this workflow's release policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: trusted-policy
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release
+            crates/goat2-host-service/src/update
+
       - name: Recheck stable promotion gates
         if: needs.prepare.outputs.channel == 'stable'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GOAT2_STABLE_HOLD_READ_TOKEN: ${{ secrets.GOAT2_STABLE_HOLD_READ_TOKEN }}
           GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          GOAT_STABLE_HOLD: ${{ vars.GOAT_STABLE_HOLD }}
           SHORT_SHA: ${{ needs.prepare.outputs.short_sha }}
           PROMOTED_NIGHTLY_TAG: ${{ needs.prepare.outputs.promoted_nightly_tag }}
         run: |
           set -euo pipefail
-          if [ -n "${GOAT2_STABLE_HOLD:-}" ]; then
-            hold_norm="$(printf '%s' "$GOAT2_STABLE_HOLD" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
-            if [ -n "$hold_norm" ] && [ "$hold_norm" != "false" ] && [ "$hold_norm" != "0" ] && [ "$hold_norm" != "off" ]; then
-              echo "::error::Stable release blocked at publish: GOAT2_STABLE_HOLD is active ('$GOAT2_STABLE_HOLD')"
-              exit 1
-            fi
-          fi
+          node trusted-policy/scripts/release/stable-hold.ts --live
           nightly_tag_re='^goat2-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-nightly\.([0-9]{8}\.)?(0|[1-9][0-9]*)$'
           if [[ ! "${PROMOTED_NIGHTLY_TAG:-}" =~ $nightly_tag_re ]]; then
             echo "::error::Stable release blocked at publish: invalid promoted nightly tag '${PROMOTED_NIGHTLY_TAG:-}'"
@@ -2669,18 +2738,6 @@ jobs:
           owner: goat-si
           repositories: goat2-releases
 
-      # R4-PQ-1: the ML-DSA-65 continuity gate runs from THIS workflow's commit, never the candidate's scripts, so a
-      # dispatch that builds an older commit (without the key or the gate) cannot strand hosts that require ML-DSA-65.
-      - name: Checkout this workflow's release policy
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.workflow_sha }}
-          path: trusted-policy
-          persist-credentials: false
-          sparse-checkout: |
-            scripts/release
-            crates/goat2-host-service/src/update
-
       - name: ML-DSA-65 continuity gate
         shell: bash
         env:
@@ -2711,11 +2768,41 @@ jobs:
           fi
           node "${preflight_args[@]}"
 
+      - name: Download the Office viewer packs
+        if: needs.office_packs.outputs.generated == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: office-packs
+          path: office-packs
+
+      # Before the app: an app whose packs are missing cannot open the documents they are for.
+      - name: Publish the Office viewer packs
+        if: needs.office_packs.outputs.generated == 'true'
+        shell: bash
+        env:
+          GOAT_RELEASES_TOKEN: ${{ steps.app_token.outputs.token }}
+        run: |
+          set -euo pipefail
+          node trusted-policy/scripts/release/publish-office-packs.ts --repo goat-si/goat2-releases \
+            --lock apps/web/office-packs.lock.json --dir office-packs
+
+      - name: Recheck live Stable holds immediately before publication
+        if: needs.prepare.outputs.channel == 'stable'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GOAT2_STABLE_HOLD_READ_TOKEN: ${{ secrets.GOAT2_STABLE_HOLD_READ_TOKEN }}
+          GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          GOAT_STABLE_HOLD: ${{ vars.GOAT_STABLE_HOLD }}
+        run: node trusted-policy/scripts/release/stable-hold.ts --live
+
       - name: Publish release and sync feeds
         id: publish
         shell: bash
         env:
           GOAT_RELEASES_TOKEN: ${{ steps.app_token.outputs.token }}
+          GOAT2_STABLE_HOLD: ${{ vars.GOAT2_STABLE_HOLD }}
+          GOAT_STABLE_HOLD: ${{ vars.GOAT_STABLE_HOLD }}
           GOAT2_RELEASE_HIGHLIGHTS: ${{ github.event_name == 'push' && github.ref_name == 'goat2-v0.1.0-nightly.20261205.3' && 'Full CI waived by owner for Nightly .3. Last full-CI-green ancestor 7fd0eb2efe1 (run 47519942203). TestFlight (review pending) https://testflight.apple.com/join/zJ5YWq8h' || inputs.highlights }}
         run: |
           set -euo pipefail

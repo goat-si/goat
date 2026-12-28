@@ -5,6 +5,7 @@ pub mod agents;
 pub mod approval_identity;
 pub mod capabilities;
 pub mod client_terminals;
+pub mod computer_use;
 pub mod context_limits;
 pub mod disposable;
 pub mod elicitation;

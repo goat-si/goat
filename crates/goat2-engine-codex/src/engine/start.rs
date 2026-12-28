@@ -218,6 +218,8 @@ pub(super) async fn start_launched_codex(
             options.transport.clone(),
         );
         let init = initialize(&conn, &options).await;
+        // Codex opens its logs before it answers.
+        child.close_new_logs().await;
         let version = init
             .as_ref()
             .ok()
@@ -348,6 +350,8 @@ pub(super) async fn start_launched_codex(
     let answered_secrets = AnsweredSecrets::default();
     let (settings_answers, settings_answers_rx) = mpsc::unbounded_channel();
     let terminal_recheck = options.terminal_recheck;
+    let native_skills = (strict_mcp_only_tools.is_none() && !bot_api_confined)
+        .then(|| native_skills::NativeSkills::new(&options, &spec));
     let (goal_knowledge, goal_ready) = tokio::sync::watch::channel(GoalKnowledge::Pending);
     let actor = Actor {
         audio: Default::default(),
@@ -482,6 +486,7 @@ pub(super) async fn start_launched_codex(
             force_stop,
             child,
             answered_secrets,
+            native_skills,
         },
         event_rx,
         EngineRef {
@@ -580,7 +585,7 @@ pub(super) fn filter_external_mcp_servers(
 }
 
 /// Codex app-server v2 method that registers additional read-only skill root directories
-/// (`schema/codex-0.179.0/v2/SkillsExtraRootsSetParams.json`).
+/// (`schema/codex-0.180.0/v2/SkillsExtraRootsSetParams.json`).
 pub(super) const SKILLS_EXTRA_ROOTS_SET: &str = "skills/extraRoots/set";
 
 /// Bounded wait for `skills/extraRoots/set` during thread open so an older or stalled server can

@@ -1,0 +1,7 @@
+# Its own workspace root, so this folder adds nothing to the repository's pnpm-lock.yaml. The Worker
+# bundles no npm package: everything installed here is exact-pinned development tooling.
+lockfile: false
+allowBuilds:
+  esbuild: true
+  workerd: true
+  sharp: false

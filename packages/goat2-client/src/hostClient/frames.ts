@@ -1,6 +1,6 @@
 // HostClient layer 10: the host frame dispatcher (onFrame / applyFrame). The folds it runs on its maps live in
 // @goat2/client (frameRouter.ts, Part 3 Wave 6A); this layer owns the maps, the listeners and the effects.
-import { apply, cardsSettled, isToolOutputFrame } from "../hostStore.ts";
+import { apply, isToolOutputFrame } from "../hostStore.ts";
 import type { HostFrame, LogLine } from "@goat2/contracts-rs";
 import { receiveBrowserOwnerFrame } from "../threadCommands.ts";
 import { agentCursorEvent, cardFrameStep, previewUnsupported, foldThreadAgentCursor, isPreviewSubscribeRefusal, isThreadInputStreamFrame, recordCleanupRun, scopeFrameThread, takeRefusedWatch, terminalErrorNotice, vcsBranchEvent, vcsStatusEvent, watchRefusal } from "../frameRouter.ts";
@@ -11,7 +11,7 @@ import { foldInboxSnapshot } from "../inboxSnapshot.ts";
 import { orderFleetMachines } from "../fleetCounters.ts";
 import { parseUsageLedgerCommandValue, parseUsageLedgerSnapshot } from "../usageLedger.ts";
 import { unsupportedCommandResult } from "../unsupportedCommand.ts";
-import { NO_STORAGE_CLEANUP, THREAD_STREAM_FRAMES } from "../clientSharedTypes.ts";
+import { CARDS_REPLAY_HOLD_MS, NO_STORAGE_CLEANUP, THREAD_STREAM_FRAMES } from "../clientSharedTypes.ts";
 import { INITIAL_COMPUTER_USE_STATE } from "../computerUseState.ts";
 import { HostClientConnection } from "./connection.ts";
 import { threadKey, threadKeyParts } from "../threadIdentity.ts";
@@ -539,7 +539,12 @@ export abstract class HostClientFrames extends HostClientConnection {
       return;
     }
     if (frame.type === "cards_reset" && frame.subId === this.snapshot.state.cardsSubId) {
-      this.cardsDropped = true;
+      if (frame.machine) {
+        this.machinesDropped.set(frame.machine.nodeId, Date.now() + CARDS_REPLAY_HOLD_MS);
+      } else {
+        this.cardsDropped = true;
+        this.machinesDropped.clear();
+      }
       if (this.foldsDescendants) this.pageReads.dropMachine(frame.machine?.nodeId);
       else this.pageReads.cancel(true);
       this.projectPages.reset(frame.machine?.nodeId);
@@ -594,7 +599,8 @@ export abstract class HostClientFrames extends HostClientConnection {
       if (this.projectPages.partial && this.watched.size) void this.lookupProjectCards([...this.watched.keys()]);
       this.replayKnownUnfenced.clear();
       this.set({ fromCache: false });
-      if (cardsSettled(this.snapshot.state)) this.cardsDropped = false;
+      this.cardsDropped = false;
+      this.releaseCaughtUpMachines();
       const perf = this.platform.perfHook();
       if (perf) perf("cards_caught_up", { cards: Object.keys(this.getSnapshot().state.cards).length });
       // The first full sync of a subscription is kept at once; the pushes after it can wait.

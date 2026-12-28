@@ -1,7 +1,7 @@
 // Store local draft grants with the project they belonged to. A path selection must never
 // silently follow a different project when the host list is empty during reconnection.
 import { setUpdateDraftBlocker } from "./desktop/updateDraftGuard";
-import { isAbsolutePath } from "@goat2/shared/path";
+import { isAbsolutePath } from "@goat2/client/path";
 import type { NewThreadWorkspace } from "./newThreadDraft";
 
 import { isFolderWorkspace, type FolderWorkspace } from "./folderWorkspaces";

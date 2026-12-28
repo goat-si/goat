@@ -9,7 +9,7 @@
 //! - `modelDiscovery.ts` (`discoverAcpRegistryModelOptions`)
 //! - `agentVersion.ts` (`boundedAgentVersion`), `shellDisplayToken.ts`
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -148,164 +148,9 @@ pub fn snapshot_readiness(inspection: &Inspection) -> Readiness {
 mod auth;
 pub use auth::*;
 
-/// v1 `ServerProviderSlashCommand`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SlashCommand {
-    pub name: String,
-    pub description: Option<String>,
-    pub input_hint: Option<String>,
-}
-
-/// v1 `ServerProviderSkill` for a `$name` command.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AgentSkill {
-    pub name: String,
-    pub description: Option<String>,
-    pub path: String,
-}
-
-/// v1 `AcpRegistryAvailableCommands`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AvailableCommands {
-    pub slash_commands: Vec<SlashCommand>,
-    pub skills: Vec<AgentSkill>,
-}
-
-impl AvailableCommands {
-    /// Convert normalized ACP advertisements into the provider wire inventories.
-    pub fn to_wire(
-        &self,
-    ) -> (
-        Vec<goat2_contracts::ServerProviderSlashCommand>,
-        Vec<goat2_contracts::ServerProviderSkill>,
-    ) {
-        let commands = self
-            .slash_commands
-            .iter()
-            .map(|command| goat2_contracts::ServerProviderSlashCommand {
-                name: command.name.clone(),
-                description: command.description.clone(),
-                input: command
-                    .input_hint
-                    .clone()
-                    .map(|hint| goat2_contracts::ServerProviderSlashCommandInput { hint }),
-            })
-            .collect();
-        let skills = self
-            .skills
-            .iter()
-            .map(|skill| goat2_contracts::ServerProviderSkill {
-                name: skill.name.clone(),
-                description: skill.description.clone(),
-                path: skill.path.clone(),
-                scope: None,
-                enabled: true,
-                display_name: None,
-                short_description: None,
-                user_invocation_only: None,
-                user_invocable: None,
-            })
-            .collect();
-        (commands, skills)
-    }
-}
-
-/// JS `encodeURIComponent`.
-fn encode_uri_component(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
-
-/// The description of a command its agent tags as a skill: `<what it does> (project skill)`, or
-/// `user` / `builtin`. Without the tag; None when the command is not tagged.
-fn tagged_skill_description(description: &str) -> Option<&str> {
-    let description = description.trim();
-    let rest = ["(project skill)", "(user skill)", "(builtin skill)"]
-        .iter()
-        .find_map(|tag| description.strip_suffix(tag))?;
-    (rest.is_empty() || rest.ends_with(char::is_whitespace)).then(|| rest.trim_end())
-}
-
-/// Whether `commands` lists a skill `name` that the agent runs as the command `/name`, and none it
-/// spells `$name` itself. A picked skill is written `$name` in a message.
-pub(crate) fn is_tagged_skill(commands: &[Value], name: &str) -> bool {
-    let named = |wanted: &str| {
-        commands
-            .iter()
-            .filter(|command| command.get("name").and_then(Value::as_str) == Some(wanted))
-            .collect::<Vec<_>>()
-    };
-    named(&format!("${name}")).is_empty()
-        && named(name).iter().any(|command| {
-            command
-                .get("description")
-                .and_then(Value::as_str)
-                .is_some_and(|description| tagged_skill_description(description).is_some())
-        })
-}
-
-/// v1 `normalizeAcpRegistryCommands` (probe.ts:301-335), plus the commands an agent tags as skills
-/// in their description. A skill listed both ways is listed once.
-pub fn normalize_registry_commands(commands: &[Value]) -> AvailableCommands {
-    let mut seen = HashSet::new();
-    let mut skills = HashSet::new();
-    let mut out = AvailableCommands::default();
-    for command in commands {
-        if seen.len() >= MAX_COMMANDS {
-            break;
-        }
-        let Some(name) = command
-            .get("name")
-            .and_then(Value::as_str)
-            .and_then(|n| bounded_opaque_value(n, MAX_ID_LENGTH))
-        else {
-            continue;
-        };
-        if !seen.insert(name.to_lowercase()) {
-            continue;
-        }
-        let description = command
-            .get("description")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let tagged = tagged_skill_description(description);
-        let description = bounded_text(tagged.unwrap_or(description), MAX_DESCRIPTION_LENGTH);
-        let description = (!description.is_empty()).then_some(description);
-        let hint = command
-            .get("input")
-            .and_then(|input| input.get("hint"))
-            .and_then(Value::as_str)
-            .map(|h| bounded_text(h, MAX_DESCRIPTION_LENGTH))
-            .filter(|h| !h.is_empty());
-        if let Some(skill) = name.strip_prefix('$').or(tagged.map(|_| name.as_str())) {
-            let Some(skill) = bounded_opaque_value(skill, MAX_ID_LENGTH) else {
-                continue;
-            };
-            if !skills.insert(skill.to_lowercase()) {
-                continue;
-            }
-            out.skills.push(AgentSkill {
-                path: format!("acp://skill/{}", encode_uri_component(&skill)),
-                name: skill,
-                description,
-            });
-        } else {
-            out.slash_commands.push(SlashCommand {
-                name,
-                description,
-                input_hint: hint,
-            });
-        }
-    }
-    out
-}
+#[path = "probe_registry_commands.rs"]
+mod commands;
+pub use commands::*;
 
 /// v1 `boundedAgentVersion` (agentVersion.ts).
 pub fn bounded_agent_version(value: Option<&str>) -> Option<String> {
@@ -640,6 +485,9 @@ fn base_snapshot(
             ServerProviderState::Disabled
         },
         auth,
+        provider_sources: probe
+            .map(|p| p.live.provider_sources.clone())
+            .filter(|s| !s.is_empty()),
         models,
         catalog_freshness: None,
         catalog_fetched_at: None,

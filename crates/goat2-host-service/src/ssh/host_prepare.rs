@@ -41,7 +41,7 @@ pub const DEFAULT_INSTALL_SCRIPT: &str =
     include_str!("../../../../scripts/install-goat2-server.sh");
 
 /// Provider CLIs probed in [`SshHostPrepareStage::ProviderDiagnosis`].
-pub const PROVIDER_CLIS: [&str; 7] = ["codex", "claude", "agy", "cursor", "opencode", "pi", "ocx"];
+pub const PROVIDER_CLIS: [&str; 6] = ["codex", "claude", "agy", "opencode", "pi", "ocx"];
 
 const MAX_HOST_ALIAS_BYTES: usize = 256;
 const MAX_JOIN_CODE_BYTES: usize = 512;
@@ -186,6 +186,24 @@ pub struct SshExecOutput {
     pub stderr: String,
 }
 
+/// What the host-key probe and the sign-in check run on the host: nothing, successfully. sh, cmd.exe and PowerShell (the
+/// default shells of OpenSSH hosts) all know `exit 0`. `true` is no command in cmd.exe or PowerShell, so a Windows host
+/// that accepted the key answered 1 and read as unreachable (goat2-releases#3).
+pub(super) const NOOP_COMMAND: &str = "exit 0";
+
+/// How every [SshTransportError::TimedOut] starts, and so the error of a run that one ended ([ended_in_timeout]).
+const SSH_TIMED_OUT: &str = "SSH operation timed out: ";
+
+/// Whether a run failed only because GOAT stopped waiting for an ssh command, so what the host did is still open: the
+/// host may have finished meanwhile (goat2-releases#3). A command's own failure is labelled and never starts this way.
+pub(super) fn ended_in_timeout(result: &SshHostPrepareResult) -> bool {
+    result.status == SshHostPrepareStatus::Failed
+        && result
+            .error
+            .as_deref()
+            .is_some_and(|error| error.starts_with(SSH_TIMED_OUT))
+}
+
 /// Transport-level failure while running SSH or SCP.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SshTransportError {
@@ -193,7 +211,7 @@ pub enum SshTransportError {
     AuthFailed(String),
     #[error("SSH host unreachable: {0}")]
     Unreachable(String),
-    #[error("SSH operation timed out: {0}")]
+    #[error("{prefix}{0}", prefix = SSH_TIMED_OUT)]
     TimedOut(String),
     #[error("SSH transport I/O error: {0}")]
     Io(String),

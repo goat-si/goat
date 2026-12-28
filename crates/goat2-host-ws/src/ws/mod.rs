@@ -1,7 +1,6 @@
 //! Authenticated WebSocket subscriptions for the UI.
 
 mod board;
-pub mod client_compression;
 mod codec;
 mod codex_hooks;
 mod conn_support;
@@ -101,12 +100,12 @@ use crate::{
 use axum::{
     Router,
     extract::{
-        ConnectInfo, DefaultBodyLimit, Json, Query, State, WebSocketUpgrade,
+        ConnectInfo, Query, State, WebSocketUpgrade,
         ws::{Message, WebSocket},
     },
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::get,
 };
 use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::{
@@ -166,7 +165,8 @@ pub struct WsOptions {
     pub schema_binary: bool,
     /// Grant `client_ws.zstd/1` per-frame zstd compression on Browser/Phone <-> Host JSON frames
     /// (Part 14 P14-3). On by default; `GOAT2_CLIENT_WS_ZSTD=0` turns it off
-    /// ([client_ws_zstd_from_env]). Clients that never negotiate stay on plain text.
+    /// ([client_ws_zstd_from_env]). Clients that never negotiate stay on plain text, and so does this
+    /// computer's own window ([from_this_computer]).
     pub client_ws_zstd: bool,
     /// Size the S2 credit window to the path. On by default; `GOAT2_TERMINAL_ADAPTIVE_WINDOW=0` keeps it at
     /// 256 KiB. Only matters with [Self::schema_binary].
@@ -543,16 +543,6 @@ fn router_inner(
             "/diagnostics",
             get(get_diagnostics).layer(axum::middleware::from_fn(crate::http_wire::snapshot)),
         )
-        .route(
-            "/diagnostics/problem-report",
-            post(post_problem_report).layer(DefaultBodyLimit::max(
-                crate::diagnostics::MAX_PROBLEM_REPORT_BODY_BYTES,
-            )),
-        )
-        .route(
-            "/help/docs",
-            get(get_help_docs).layer(axum::middleware::from_fn(crate::http_wire::snapshot)),
-        )
         .with_state(App {
             board: host.board().map(board::BoardHub::new),
             host,
@@ -602,46 +592,6 @@ async fn get_diagnostics(
     }
 }
 
-fn check_ui_bearer(headers: &HeaderMap, expected: &str) -> bool {
-    headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .is_some_and(|s| util::token_eq(s, expected))
-}
-
-async fn post_problem_report(
-    State(app): State<App>,
-    headers: HeaderMap,
-    Json(request): Json<crate::diagnostics::ProblemReportRequest>,
-) -> Response {
-    let expected = app.host.ui_token();
-    if !check_ui_bearer(&headers, &expected) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    if let Err(err) = request.validate() {
-        return (
-            StatusCode::BAD_REQUEST,
-            axum::Json(serde_json::json!({ "error": err.to_string() })),
-        )
-            .into_response();
-    }
-    match app.host.build_problem_report(request).await {
-        Some(bundle) => axum::Json(bundle).into_response(),
-        None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    }
-}
-
-async fn get_help_docs(State(app): State<App>, headers: HeaderMap) -> Response {
-    let expected = app.host.ui_token();
-    if !check_ui_bearer(&headers, &expected) {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-    axum::Json(serde_json::json!({
-        "docs": goat2_host_ports::mcp::docs::USER_GUIDE_DOCS,
-    }))
-    .into_response()
-}
 fn phone_app(
     host: Arc<dyn WsHost>,
     options: WsOptions,
@@ -765,6 +715,12 @@ fn only_a_direct_request_to_loopback_is_from_this_computer() {
 // `Tagged` lives in goat2-host-ports (PART_HOT Wave 2 W2-ports): the terminal and forge WebSocket handlers
 // moved there send it.
 pub(crate) use goat2_host_ports::ws::{Tagged, TerminalOutFrame};
+
+// Shared with the card links of other machines ([goat2_host_peer::cards_zstd]).
+pub use goat2_host_peer::client_compression;
+const _: () = assert!(
+    client_compression::ZSTD_WINDOW_LOG_MAX == goat2_mobile_transport::frame::ZSTD_WINDOW_LOG_MAX
+);
 
 // The per-host test-only overflow trigger lives in goat2-host-peer (PART_HOT Wave 0b).
 pub use goat2_host_peer::overflow::OverflowTrigger;

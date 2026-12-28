@@ -352,6 +352,32 @@ impl Git {
     ) -> Result<GitOutput, GitCommandError> {
         let mut args: Vec<String> = args.iter().map(|a| a.as_ref().to_string()).collect();
         let repack_args = args.clone();
+        if matches!(
+            operation,
+            "capture snapshot"
+                | "materialize snapshot"
+                | "worktree.snapshot"
+                | "pack handoff"
+                | "pack handoff hardening"
+        ) {
+            if args.first().is_some_and(|a| a == "apply") {
+                args.insert(1, "--whitespace=nowarn".into());
+            }
+            let fixed = [
+                "core.pager=cat",
+                "diff.external=",
+                "diff.noprefix=false",
+                "diff.mnemonicPrefix=false",
+                "diff.submodule=short",
+                "core.longpaths=true",
+            ];
+            args.splice(
+                ..0,
+                fixed
+                    .into_iter()
+                    .flat_map(|setting| ["-c".to_owned(), setting.to_owned()]),
+            );
+        }
         let _repack_flight = super::repack::Flight::enter();
         let command = format!("git {}", args.join(" "));
         if let Some(hardening) = &self.hardening {

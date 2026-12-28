@@ -24,7 +24,7 @@ use goat2_contracts::{SlackChannelScope, SlackToolGate, SlackToolOptIns};
 use goat2_host_kit::fenced_files::FencedCaller;
 use serde_json::{Value, json};
 
-pub use super::tools_exec::run;
+pub use super::tools_exec::{own_read_tools, run};
 use crate::slack::SlackChannelManager;
 use crate::slack_agent::{AgentState, Target};
 use crate::slack_bridge::TransportSlot;
@@ -78,6 +78,54 @@ pub struct SlackToolError {
     pub code: &'static str,
     pub message: String,
     pub retryable: bool,
+}
+
+#[cfg(test)]
+mod short_lookup_regression_tests {
+    use super::*;
+    use crate::slack_transport::SlackTransportError;
+
+    #[test]
+    fn transient_lookup_failures_are_retryable() {
+        let err = SlackToolError::transport(
+            "slack/channel_info",
+            SlackTransportError::Slack {
+                slack_error: "http_503".into(),
+                message: "conversations.info failed with HTTP 503".into(),
+            },
+        );
+        assert!(err.retryable);
+        assert_eq!(err.code, "slack_unavailable");
+    }
+
+    #[test]
+    fn not_in_channel_stays_permanent() {
+        let err = SlackToolError::transport(
+            "slack/channel_info",
+            SlackTransportError::Slack {
+                slack_error: "not_in_channel".into(),
+                message: "conversations.info failed: not_in_channel".into(),
+            },
+        );
+        assert!(!err.retryable);
+        assert_eq!(err.code, "slack_not_in_channel");
+    }
+
+    #[test]
+    fn ambiguous_write_transport_failures_stay_unknown() {
+        for error in [
+            SlackTransportError::Lost("socket closed".into()),
+            SlackTransportError::Timeout(Duration::from_secs(60)),
+            SlackTransportError::Slack {
+                slack_error: "http_503".into(),
+                message: "chat.postMessage failed with HTTP 503".into(),
+            },
+        ] {
+            let err = SlackToolError::transport("slack/send", error);
+            assert!(!err.retryable);
+            assert_eq!(err.code, "slack_outcome_unknown");
+        }
+    }
 }
 
 /// Bot scopes each tool uses, named when Slack refuses a call for a missing scope and its answer
@@ -142,18 +190,95 @@ impl SlackToolError {
             SlackTransportError::Slack {
                 slack_error,
                 message,
+            } if Self::is_transient_lookup_error(&slack_error)
+                && Self::is_read_only_lookup(path) =>
+            {
+                Self {
+                    retryable: true,
+                    ..Self::new(
+                        SlackToolErrorKind::Unavailable,
+                        "slack_unavailable",
+                        message,
+                    )
+                }
+            }
+            SlackTransportError::Slack {
+                slack_error,
+                message,
+            } if Self::is_transient_lookup_error(&slack_error) => Self {
+                retryable: false,
+                ..Self::new(
+                    SlackToolErrorKind::Failed,
+                    "slack_outcome_unknown",
+                    format!("{message}; it may or may not have reached Slack"),
+                )
+            },
+            SlackTransportError::Slack {
+                slack_error,
+                message,
             } => Self::slack_refusal(path, &slack_error, &message),
-            err @ (SlackTransportError::Lost(_) | SlackTransportError::Timeout(_)) => Self::new(
-                SlackToolErrorKind::Failed,
-                "slack_outcome_unknown",
-                format!("{err}; it may or may not have reached Slack"),
-            ),
+            SlackTransportError::Timeout(duration) if Self::is_read_only_lookup(path) => Self {
+                retryable: true,
+                ..Self::new(
+                    SlackToolErrorKind::Unavailable,
+                    "slack_unavailable",
+                    format!("Slack lookup timed out after {duration:?}"),
+                )
+            },
+            SlackTransportError::Lost(message) if Self::is_read_only_lookup(path) => Self {
+                retryable: true,
+                ..Self::new(
+                    SlackToolErrorKind::Unavailable,
+                    "slack_unavailable",
+                    message,
+                )
+            },
+            err @ (SlackTransportError::Lost(_) | SlackTransportError::Timeout(_)) => Self {
+                retryable: false,
+                ..Self::new(
+                    SlackToolErrorKind::Failed,
+                    "slack_outcome_unknown",
+                    format!("{err}; it may or may not have reached Slack"),
+                )
+            },
             other => Self::new(
                 SlackToolErrorKind::Failed,
                 "slack_failed",
                 other.to_string(),
             ),
         }
+    }
+
+    /// HTTP 5xx, network and timeout failures during a lookup are retryable. Slack's
+    /// authorization codes remain permanent refusals below.
+    fn is_transient_lookup_error(code: &str) -> bool {
+        code == "network_error"
+            || code
+                .strip_prefix("http_")
+                .and_then(|status| status.parse::<u16>().ok())
+                .is_some_and(|status| (500..=599).contains(&status))
+    }
+
+    fn is_read_only_lookup(path: &str) -> bool {
+        matches!(
+            path,
+            "slack/channels_list"
+                | "slack.channels_list"
+                | "slack/channel_info"
+                | "slack.channel_info"
+                | "slack/member_ids"
+                | "slack.member_ids"
+                | "slack/members_list"
+                | "slack.members_list"
+                | "slack/user_lookup"
+                | "slack.user_lookup"
+                | "slack/history"
+                | "slack.history"
+                | "slack/thread_read"
+                | "slack.thread_read"
+                | "slack/search"
+                | "slack.search"
+        )
     }
 
     fn slack_refusal(path: &str, slack_error: &str, message: &str) -> Self {
@@ -374,6 +499,19 @@ impl<'a> SlackToolRuntime<'a> {
         self.manager.tool_gate(id, true)
     }
 
+    /// The read tools [Self::run_bound] accepts for the conversation of `target`. `owner` is the
+    /// caller's own part of the owner check.
+    pub fn read_tools(&self, target: &Target, owner: bool) -> Vec<&'static str> {
+        let id = &target.connection_id;
+        if !self.gate_for(target).connected
+            || self.manager.tool_team(id).as_ref() != Some(&target.team_id)
+        {
+            return Vec::new();
+        }
+        let facts = self.manager.tool_connection(id);
+        own_read_tools(target, &facts.opt_ins, owner)
+    }
+
     /// The default connection when its bridge runs (the connection the proactive sweep reads).
     pub fn default_running(&self) -> Option<&RunningConnection> {
         let id = crate::slack_oauth::DEFAULT_SLACK_CONNECTION_ID;
@@ -494,6 +632,7 @@ impl<'a> SlackToolRuntime<'a> {
                 fenced: caller.fenced.as_ref(),
             };
             let out = run(self.slot, &call, path, args.clone()).await?;
+            self.manager.record_names_from_tool_output(id, &out);
             if chosen.len() == 1 {
                 return Ok(out);
             }
@@ -584,6 +723,7 @@ pub fn accepted_target(source: &goat2_contracts::InputSource) -> Option<Target> 
         message_ts,
         thread_ts,
         reply_address,
+        ..
     } = source
     else {
         return None;

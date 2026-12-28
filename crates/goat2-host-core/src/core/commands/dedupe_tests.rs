@@ -1921,6 +1921,7 @@ fn environment_values_are_kept_only_as_a_keyed_digest() {
             value: value.map(str::to_owned),
             sensitive: None,
         }],
+        create_only: false,
         machine: None,
     };
     let kept = dedupe_args(&frame(Some("tok-SECRET-1")));
@@ -1949,6 +1950,7 @@ fn antigravity_config_api_key_is_kept_only_as_a_keyed_digest() {
             .into(),
         ),
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     };
     let kept = dedupe_args(&frame(Some("AIza-SECRET-1")));
@@ -1983,6 +1985,7 @@ fn opencode_config_server_password_is_kept_only_as_a_keyed_digest() {
             .into(),
         ),
         environment: Vec::new(),
+        create_only: false,
         machine: None,
     };
     let kept = dedupe_args(&frame(Some("opencode-pw-SECRET-1")));
@@ -3536,7 +3539,7 @@ async fn additional_workspace_roots_need_a_driver_that_takes_them() {
         std::fs::create_dir(&path).unwrap();
         path
     });
-    let factories = ["codex", "claudeAgent", "antigravity", "grok"]
+    let factories = ["codex", "claudeAgent", "antigravity", "muse", "grok"]
         .map(|driver| {
             let engine: Arc<dyn EngineFactory> = Arc::new(FakeEngine::new(FakeScript::default()));
             (driver.to_owned(), engine)
@@ -3565,7 +3568,7 @@ async fn additional_workspace_roots_need_a_driver_that_takes_them() {
         .unwrap()
     };
     let mut started = None;
-    for driver in ["codex", "claudeAgent", "antigravity"] {
+    for driver in ["codex", "claudeAgent", "antigravity", "muse"] {
         let id = host
             .command(start(driver))
             .await
@@ -3600,10 +3603,17 @@ async fn additional_workspace_roots_need_a_driver_that_takes_them() {
 
 #[test]
 fn acp_agents_take_additional_folders_only_where_they_can_say_so() {
-    for driver in ["codex", "claudeAgent", "antigravity", "acpRegistry"] {
+    for driver in [
+        "codex",
+        "claudeAgent",
+        "antigravity",
+        "acpRegistry",
+        "muse",
+        "opencode",
+    ] {
         assert!(takes_additional_workspace_roots(driver), "{driver}");
     }
-    for driver in ["grok", "fx", "cursor", "opencode", "pi", "muse", ""] {
+    for driver in ["grok", "fx", "cursor", "pi", "omo", ""] {
         assert!(!takes_additional_workspace_roots(driver), "{driver}");
     }
 }

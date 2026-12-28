@@ -14,7 +14,9 @@ pub mod pi;
 pub mod process;
 mod terminal;
 mod translator;
+mod workspace_trust;
 
 pub use attachments::AttachmentResolver;
 pub use muse::MuseFactory;
 pub use pi::{PiFactory, PiProfile};
+pub use workspace_trust::WorkspaceTrust;

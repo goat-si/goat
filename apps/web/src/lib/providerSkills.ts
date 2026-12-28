@@ -4,23 +4,14 @@
 // Web only until the phone takes it: app/plugin skill scopes read as apps, and a provider refresh can retry without a catalog digest.
 // Part 13 P13-3 moved it to the web kit: web files import ~/lib/providerSkills.ts.
 import {
-  BUILTIN_SKILL_PROVIDER_DRIVERS,
   BUILTIN_SKILL_SCOPE,
-  BUILTIN_SKILLS,
-  COMPUTER_USE_PROVIDER_DRIVERS,
-  environmentDeliversBuiltInSkill,
   type EnvironmentId,
   GOAT_SKILL_SCOPE,
-  isGoatSkillName,
-  type ProjectId,
-  resolveProjectBuiltInSkillEnabled,
   isProviderWorkspaceSnapshotCurrent,
   isProviderWorkspaceSnapshotPending,
   PROVIDER_WORKSPACE_SNAPSHOT_TTL_MS,
   type ProviderInstanceId,
   type ServerProvider,
-  type ServerProviderWorkspaceSnapshot,
-  type ServerSettings,
   type ServerProviderSkill,
   type ServerProviderSlashCommand,
 } from "@goat2/contracts";
@@ -44,20 +35,6 @@ function normalizePathSeparators(pathValue: string): string {
   return pathValue.replaceAll("\\", "/");
 }
 
-export function dedupeProviderSkillsByName(
-  skills: ReadonlyArray<ServerProviderSkill>,
-): ServerProviderSkill[] {
-  const seenNames = new Set<string>();
-  return skills.filter((skill) => {
-    const normalizedName = skill.name.trim().toLowerCase();
-    if (seenNames.has(normalizedName)) {
-      return false;
-    }
-    seenNames.add(normalizedName);
-    return true;
-  });
-}
-
 /**
  * Exclude disabled and agent-only skills (Claude Code's `user-invocable: false`).
  * Skills the agent cannot start on its own can still be invoked by users in the provider's native form.
@@ -68,32 +45,50 @@ export function isProviderSkillUserInvocable(
   return skill.enabled && skill.userInvocable !== false;
 }
 
-export function getProviderSkillsForSlashMenu(
-  skills: ReadonlyArray<ServerProviderSkill>,
-  showSkillsInSlashMenu: boolean,
-): ServerProviderSkill[] {
-  return showSkillsInSlashMenu
-    ? dedupeProviderSkillsByName(skills.filter(isProviderSkillUserInvocable))
-    : [];
+interface NamedSkill {
+  readonly name: string;
+  readonly pluginName?: string | undefined;
 }
 
+/** A command name without what harnesses put before a skill's name: "/ship" and "skill:ship" both run "ship". */
+const commandKey = (name: string): string => name.trim().toLowerCase().replace(/^\//, "").replace(/^skill:/, "");
+
+/** The names a harness may list a skill under as a command; a plugin's skill also goes by "plugin:name". */
+function skillCommandKeys(skill: NamedSkill): string[] {
+  const key = commandKey(skill.name);
+  return skill.pluginName ? [key, `${skill.pluginName.trim().toLowerCase()}:${key}`] : [key];
+}
+
+/** The commands no visible skill already stands for. */
 export function getProviderSlashCommandsForSlashMenu(
   slashCommands: ReadonlyArray<ServerProviderSlashCommand>,
-  visibleSkills: ReadonlyArray<ServerProviderSkill>,
+  visibleSkills: ReadonlyArray<NamedSkill>,
 ): ServerProviderSlashCommand[] {
-  const skillNames = new Set(visibleSkills.map((skill) => skill.name.trim().toLowerCase()));
-  return slashCommands.filter((command) => !skillNames.has(command.name.trim().toLowerCase()));
+  const skillKeys = new Set(visibleSkills.flatMap(skillCommandKeys));
+  return slashCommands.filter((command) => !skillKeys.has(commandKey(command.name)));
+}
+
+/** The skills no command already stands for. */
+export function skillsWithoutCommand<Skill extends NamedSkill>(
+  skills: ReadonlyArray<Skill>,
+  slashCommands: ReadonlyArray<ServerProviderSlashCommand>,
+): Skill[] {
+  const commandKeys = new Set(slashCommands.map((command) => commandKey(command.name)));
+  return skills.filter((skill) => !skillCommandKeys(skill).some((key) => commandKeys.has(key)));
+}
+
+/** Whether a path lies in a harness's plugin folder ("~/.<harness>/plugins/..."). */
+function isHarnessPluginPath(path: string): boolean {
+  const parts = normalizePathSeparators(path).split("/");
+  return parts.some((part, at) => part === "plugins" && /^\.\w/.test(parts[at - 1] ?? ""));
 }
 
 export function resolveProviderSkillSourceKind(
-  skill: Pick<ServerProviderSkill, "path" | "scope">,
+  skill: Pick<ServerProviderSkill, "path" | "scope" | "pluginName">,
 ): ProviderSkillSourceKind {
   // GOAT's own skills live under the GOAT home, which a plugin path heuristic must not claim.
   if (skill.scope?.trim().toLowerCase() === GOAT_SKILL_SCOPE) return "goat";
-  const normalizedPath = normalizePathSeparators(skill.path);
-  if (normalizedPath.includes("/.codex/plugins/") || normalizedPath.includes("/.agents/plugins/")) {
-    return "app";
-  }
+  if (skill.pluginName?.trim() || isHarnessPluginPath(skill.path)) return "app";
 
   const normalizedScope = skill.scope?.trim().toLowerCase();
   switch (normalizedScope) {
@@ -158,136 +153,11 @@ export function resolveProviderSkillsForCwd(
   return resolveProviderWorkspaceSnapshot(provider, cwd)?.skills ?? provider.skills;
 }
 
-type BuiltInSkillSettings = Pick<ServerSettings, "enableCua" | "disabledBuiltInSkills"> &
-  Partial<Pick<ServerSettings, "projectSettingsOverrides">>;
-
-/** Where the skills are offered: the destination server's support and the thread's project. */
-export interface BuiltInSkillTarget {
-  /** Message-named skills delivered by the destination environment. */
-  readonly builtInSkills?: ReadonlyArray<string> | undefined;
-  /** Older servers advertise goat-discipline through this capability. */
-  readonly devDisciplineSkill?: boolean | undefined;
-  readonly projectId?: ProjectId | null | undefined;
-}
-
-/**
- * Appends GOAT's built-ins after provider skills, so a person's same-named skill wins.
- * Disabled skills stay listed but leave the menu. Message-named skills require server delivery.
- */
-export function withBuiltInProviderSkills(
-  skills: ReadonlyArray<ServerProviderSkill>,
-  provider: Pick<ServerProvider, "driver"> | null | undefined,
-  settings: BuiltInSkillSettings | null | undefined,
-  target?: BuiltInSkillTarget,
-): ReadonlyArray<ServerProviderSkill> {
-  // The goat: namespace belongs to GOAT; an older server may still pass a provider's own.
-  const owned = skills.filter(
-    (skill) => !isGoatSkillName(skill.name) || skill.scope === GOAT_SKILL_SCOPE,
-  );
-  if (!provider || !settings) return owned;
-  const offered = BUILTIN_SKILLS.filter((skill) =>
-    skill.anyOf?.includes("browser")
-      ? COMPUTER_USE_PROVIDER_DRIVERS.has(provider.driver)
-      : skill.anyOf?.includes("computer-use")
-        ? settings.enableCua && COMPUTER_USE_PROVIDER_DRIVERS.has(provider.driver)
-        : BUILTIN_SKILL_PROVIDER_DRIVERS.has(provider.driver) &&
-          environmentDeliversBuiltInSkill(target, skill.name),
-  );
-  if (offered.length === 0) return owned;
-  const resolved = { projectSettingsOverrides: {}, ...settings };
-  return [
-    ...owned,
-    ...offered.map((skill) => ({
-      name: skill.name,
-      displayName: skill.displayName,
-      description: skill.description,
-      path: `goat:builtin/${skill.name}`,
-      scope: BUILTIN_SKILL_SCOPE,
-      enabled: resolveProjectBuiltInSkillEnabled(resolved, target?.projectId ?? null, skill.name),
-    })),
-  ];
-}
-
-/** The skills a thread's provider offers in its workspace, GOAT's built-in ones included. */
-export function resolveThreadProviderSkills(
-  config:
-    | {
-        readonly providers: ReadonlyArray<ServerProvider>;
-        readonly settings?: BuiltInSkillSettings;
-        readonly environment?: {
-          readonly capabilities: {
-            readonly builtInSkills?: ReadonlyArray<string> | undefined;
-            readonly devDisciplineSkill?: boolean | undefined;
-          };
-        };
-      }
-    | null
-    | undefined,
-  instanceId: ServerProvider["instanceId"],
-  cwd: string | null | undefined,
-  projectId?: ProjectId | null,
-): ReadonlyArray<ServerProviderSkill> {
-  const provider = config?.providers.find((candidate) => candidate.instanceId === instanceId);
-  return provider
-    ? withBuiltInProviderSkills(
-        resolveProviderSkillsForCwd(provider, cwd),
-        provider,
-        config?.settings,
-        {
-          builtInSkills: config?.environment?.capabilities.builtInSkills,
-          devDisciplineSkill: config?.environment?.capabilities.devDisciplineSkill,
-          projectId,
-        },
-      )
-    : [];
-}
-
 export function resolveProviderSlashCommandsForCwd(
   provider: ServerProvider,
   cwd: string | null | undefined,
 ): ServerProvider["slashCommands"] {
   return resolveProviderWorkspaceSnapshot(provider, cwd)?.slashCommands ?? provider.slashCommands;
-}
-
-const workspaceCatalogs = new WeakMap<
-  ServerProviderWorkspaceSnapshot,
-  { readonly machine: ServerProvider["models"]; readonly models: ServerProvider["models"] }
->();
-
-/** A project's own provider config can add, change or hide models; its snapshot lists only those. */
-function resolveProviderModelsForCwd(
-  provider: ServerProvider,
-  cwd: string | null | undefined,
-): ServerProvider["models"] {
-  const snapshot = resolveProviderWorkspaceSnapshot(provider, cwd);
-  if (!snapshot || (snapshot.models === undefined && snapshot.removedModels === undefined)) {
-    return provider.models;
-  }
-  const cached = workspaceCatalogs.get(snapshot);
-  if (cached?.machine === provider.models) return cached.models;
-  const changed = new Map(snapshot.models?.map((model) => [model.slug, model]));
-  const removed = new Set(snapshot.removedModels);
-  const machine = new Set(provider.models.map((model) => model.slug));
-  const models = [
-    ...provider.models.flatMap((model) =>
-      removed.has(model.slug) ? [] : [changed.get(model.slug) ?? model],
-    ),
-    ...(snapshot.models ?? []).filter((model) => !machine.has(model.slug)),
-  ];
-  workspaceCatalogs.set(snapshot, { machine: provider.models, models });
-  return models;
-}
-
-/** Providers keep their identity unless the cwd has its own catalog. */
-export function resolveProvidersForCwd<P extends ServerProvider>(
-  providers: ReadonlyArray<P>,
-  cwd: string | null | undefined,
-): ReadonlyArray<P> {
-  const resolved = providers.map((provider) => {
-    const models = resolveProviderModelsForCwd(provider, cwd);
-    return models === provider.models ? provider : { ...provider, models };
-  });
-  return resolved.every((provider, index) => provider === providers[index]) ? providers : resolved;
 }
 
 const WORKSPACE_SNAPSHOT_RETRY_COOLDOWN_MS = 10_000;

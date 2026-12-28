@@ -1,6 +1,9 @@
 //! The accounts a provider's cloud agents may start on, and the data folder of an added Devin account.
 
-use goat2_contracts::{HostSettings, ProviderAccountHealth};
+use goat2_contracts::{
+    CloudAgentModel, HostSettings, ProviderAccountHealth, ProviderOptionDescriptor,
+    ServerProviderModel,
+};
 use goat2_engine_acp::agents::grok_slots::{
     GROK_AUTH_PATH_ENV, GROK_HOME_ENV, GrokAuthSlot, GrokSlotStore, scrub_and_pin_env_map,
 };
@@ -87,6 +90,33 @@ impl CloudAccountRow {
     }
 }
 
+/// A listed model with the effort levels of its option, in the provider's order. A level that goes into the prompt is none of
+/// the program's.
+pub fn cloud_model(model: &ServerProviderModel) -> CloudAgentModel {
+    let options = model.capabilities.as_ref();
+    let options = options.and_then(|can| can.option_descriptors.as_deref());
+    let efforts = options.unwrap_or_default().iter().find_map(|option| {
+        let ProviderOptionDescriptor::Select {
+            id,
+            options,
+            prompt_injected_values,
+            ..
+        } = option
+        else {
+            return None;
+        };
+        let in_prompt = prompt_injected_values.as_deref().unwrap_or_default();
+        let levels = options.iter().map(|choice| choice.id.clone());
+        matches!(id.as_str(), "effort" | "reasoningEffort")
+            .then(|| levels.filter(|level| !in_prompt.contains(level)).collect())
+    });
+    CloudAgentModel {
+        id: model.slug.clone(),
+        label: Some(model.name.clone()),
+        efforts: efforts.unwrap_or_default(),
+    }
+}
+
 fn refusal(reason: &'static str, message: String) -> AccountRefusal {
     AccountRefusal {
         reason,
@@ -152,6 +182,21 @@ impl Providers {
                 has_credential: rule.has_credential(i),
             })
             .collect()
+    }
+
+    /// The models an account's own program lists, as the model picker of a thread shows them. Empty: not known yet.
+    pub fn cloud_models(&self, instance_id: &str) -> Vec<CloudAgentModel> {
+        self.with_current(|list| {
+            let entry =
+                (list.into_iter().flatten()).find(|e| e.instance_id.as_str() == instance_id);
+            let mut models: Vec<CloudAgentModel> = Vec::new();
+            for model in entry.into_iter().flat_map(|entry| &entry.probe.models) {
+                if models.iter().all(|known| known.id != model.slug) {
+                    models.push(cloud_model(model));
+                }
+            }
+            models
+        })
     }
 
     /// Whether cloud work may start on the account a person named. A limit does not refuse it, as for a thread

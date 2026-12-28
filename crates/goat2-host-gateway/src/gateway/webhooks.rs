@@ -39,24 +39,41 @@ use super::share_links::ClockFn;
 use super::store::{GatewayStore, PendingWebhook};
 use crate::secrets::approval_values::{ApprovalValueRegistration, ApprovalValues};
 
+mod challenge;
 mod endpoint;
+mod rate_limits;
 mod registration;
+mod rejections;
+mod request_parts;
 mod signing;
 mod url_secret;
+mod verifiers;
 mod verify;
 
 #[cfg(test)]
+mod hardening_tests;
+#[cfg(test)]
+mod rotation_tests;
+#[cfg(test)]
+mod sender_tests;
+#[cfg(test)]
 mod tests;
 
+pub use challenge::{ChallengeReply, MAX_CHALLENGE_BYTES};
+pub(super) use endpoint::PreviousSecret;
 pub(crate) use endpoint::validate_endpoint;
-pub use endpoint::{WebhookEndpoint, WebhookEndpointSpec};
+pub use endpoint::{WebhookEndpoint, WebhookEndpointSpec, WebhookSender};
+pub use rate_limits::WebhookRateLimits;
 pub use registration::{RegistrationScheme, parse_registration};
+pub(super) use rejections::EarlyRefusal;
 pub use signing::{
     REDACTED_WEBHOOK_CREDENTIAL, compute_github_signature, compute_slack_signature,
     compute_webhook_signature, is_webhook_credential_name, scrub_webhook_headers,
     scrub_webhook_query,
 };
 pub use url_secret::WebhookUrlSecret;
+pub use verifiers::MatchedSecret;
+pub use verify::WebhookIngressReceipt;
 
 /// Minimum permitted replay window in seconds.
 pub const MIN_REPLAY_WINDOW_SECS: u32 = 10;
@@ -76,11 +93,6 @@ pub const MAX_REPLAY_ENTRIES: usize = 8192;
 pub const MAX_DELIVERY_ID_LEN: usize = 128;
 /// Default per-source-IP unauthenticated failure cap per 60-second window.
 pub const DEFAULT_UNAUTH_IP_RATE_LIMIT_PER_MINUTE: u32 = 120;
-/// Maximum distinct unauthenticated source IPs tracked simultaneously.
-const MAX_TRACKED_UNAUTH_IPS: usize = 4096;
-
-const RATE_LIMIT_WINDOW_MS: u64 = 60_000;
-const HMAC_SHA256_TAG_LEN: usize = 32;
 
 fn system_clock_ms() -> u64 {
     SystemTime::now()
@@ -157,6 +169,11 @@ impl WebhookSecret {
     /// Borrow the raw signing secret bytes.
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// Whether these are the secret's bytes, in constant time whatever their length.
+    pub fn matches(&self, sent: &[u8]) -> bool {
+        url_secret::same(sent, &self.bytes)
     }
 }
 
@@ -237,11 +254,32 @@ pub fn decode_standard_webhooks_secret(raw: &str) -> Result<WebhookSecret, Webho
 pub const UNKNOWN_HOOK_TOKEN: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
 
+/// Returns `true` iff every `%` in `input` is followed by two ASCII hex digits (RFC 3986).
+pub fn has_valid_percent_encoding(input: &str) -> bool {
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len()
+                || !bytes[i + 1].is_ascii_hexdigit()
+                || !bytes[i + 2].is_ascii_hexdigit()
+            {
+                return false;
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    true
+}
+
 /// Build the gateway request from an HTTP ingress (`/v1/hooks/{id}` or `/v1/hooks/{id}/{secret}`).
 /// `headers` yields each name with its value (`None`: not visible ASCII). `None` (HTTP 400) when
-/// a value is unreadable, a name repeats, or the sender set an `x-goat-internal-*` header. The
-/// stored path is always `/v1/hooks/{id}` (never the URL token, GOAT 1 parity); the path secret
-/// reaches verification only as `x-goat-internal-path-secret`, which storage drops.
+/// a value is unreadable, a name repeats, percent-encoding in the path/query is malformed, or the
+/// sender set an `x-goat-internal-*` header. The stored path is always `/v1/hooks/{id}` (never
+/// the URL token, GOAT 1 parity); the path secret reaches verification only as
+/// `x-goat-internal-path-secret`, which storage drops.
 pub fn inbound_request<'a>(
     id: String,
     path_secret: Option<String>,
@@ -249,6 +287,14 @@ pub fn inbound_request<'a>(
     query: Option<&str>,
     body: Vec<u8>,
 ) -> Option<InboundWebhookRequest> {
+    if !has_valid_percent_encoding(&id)
+        || path_secret
+            .as_deref()
+            .is_some_and(|s| !has_valid_percent_encoding(s))
+        || query.is_some_and(|q| !has_valid_percent_encoding(q))
+    {
+        return None;
+    }
     let mut values = BTreeMap::new();
     for (name, value) in headers {
         if name.starts_with("x-goat-internal-") {
@@ -304,6 +350,14 @@ impl InboundWebhookRequest {
         }
     }
 
+    /// The value of a header the ingress route set itself. A repeated one counts as missing.
+    fn internal_header(&self, name: &str) -> Option<&str> {
+        match request_parts::lookup_header_ci(&self.headers, name) {
+            request_parts::HeaderLookup::Single(value) => Some(value),
+            _ => None,
+        }
+    }
+
     /// Attach an optional delivery identifier.
     pub fn with_delivery_id(mut self, delivery_id: Option<String>) -> Self {
         self.delivery_id = delivery_id;
@@ -332,7 +386,6 @@ impl fmt::Debug for InboundWebhookRequest {
 
 struct EndpointState {
     endpoint: WebhookEndpoint,
-    rate_window: VecDeque<u64>,
     replay_cache: HashMap<String, u64>,
     replay_order: BTreeSet<(u64, String)>,
     max_replay_entries: usize,
@@ -342,7 +395,6 @@ impl EndpointState {
     fn new(endpoint: WebhookEndpoint) -> Self {
         Self {
             endpoint,
-            rate_window: VecDeque::new(),
             replay_cache: HashMap::new(),
             replay_order: BTreeSet::new(),
             max_replay_entries: MAX_REPLAY_ENTRIES,
@@ -379,59 +431,9 @@ impl EndpointState {
     }
 }
 
+#[derive(Default)]
 struct GatewayState {
     endpoints: HashMap<String, EndpointState>,
-    unauth_ip_windows: HashMap<String, VecDeque<u64>>,
-    unauth_ip_limit_per_minute: u32,
-}
-
-impl Default for GatewayState {
-    fn default() -> Self {
-        Self {
-            endpoints: HashMap::new(),
-            unauth_ip_windows: HashMap::new(),
-            unauth_ip_limit_per_minute: DEFAULT_UNAUTH_IP_RATE_LIMIT_PER_MINUTE,
-        }
-    }
-}
-
-impl GatewayState {
-    /// Record an unauthenticated failure for `ip` and return `Some(retry_after_secs)` when `ip`
-    /// has exceeded `unauth_ip_limit_per_minute` within the sliding 60-second window.
-    fn record_unauth_ip_failure_and_check_limit(&mut self, ip: &str, now_ms: u64) -> Option<u32> {
-        let limit = self.unauth_ip_limit_per_minute as usize;
-        if limit == 0 {
-            return None;
-        }
-        if !self.unauth_ip_windows.contains_key(ip)
-            && self.unauth_ip_windows.len() >= MAX_TRACKED_UNAUTH_IPS
-        {
-            self.unauth_ip_windows.retain(|_, window| {
-                prune_sliding_window(window, now_ms);
-                !window.is_empty()
-            });
-            if self.unauth_ip_windows.len() >= MAX_TRACKED_UNAUTH_IPS
-                && let Some(oldest_ip) = self
-                    .unauth_ip_windows
-                    .iter()
-                    .min_by_key(|(_, w)| w.back().copied().unwrap_or(0))
-                    .map(|(k, _)| k.clone())
-            {
-                self.unauth_ip_windows.remove(&oldest_ip);
-            }
-        }
-        let window = self.unauth_ip_windows.entry(ip.to_owned()).or_default();
-        prune_sliding_window(window, now_ms);
-        if window.len() >= limit {
-            let oldest_ms = window.front().copied().unwrap_or(now_ms);
-            let remaining_ms = oldest_ms
-                .saturating_add(RATE_LIMIT_WINDOW_MS)
-                .saturating_sub(now_ms);
-            return Some(remaining_ms.div_ceil(1000).clamp(1, u64::from(u32::MAX)) as u32);
-        }
-        window.push_back(now_ms);
-        None
-    }
 }
 
 /// Thread-safe inbound webhook verification gateway.
@@ -440,6 +442,8 @@ pub struct WebhookIngressGateway {
     endpoint_locks: [Mutex<()>; 64],
     clock: ClockFn,
     hmac_evaluations: AtomicU64,
+    limits: Arc<WebhookRateLimits>,
+    unauth_ip_limit_per_minute: u32,
     approval_values: Arc<ApprovalValues>,
     store: Option<Arc<GatewayStore>>,
     /// Declared URL secrets registered with approval_values, by webhook id.
@@ -479,6 +483,8 @@ impl WebhookIngressGateway {
             endpoint_locks: std::array::from_fn(|_| Mutex::new(())),
             clock,
             hmac_evaluations: AtomicU64::new(0),
+            limits: Arc::default(),
+            unauth_ip_limit_per_minute: DEFAULT_UNAUTH_IP_RATE_LIMIT_PER_MINUTE,
             approval_values: Arc::new(ApprovalValues::default()),
             url_secret_values: Mutex::default(),
             store: None,
@@ -508,6 +514,9 @@ impl WebhookIngressGateway {
         store: Arc<GatewayStore>,
     ) -> Result<Self, WebhookGatewayError> {
         let now_ms = clock();
+        store
+            .clear_expired_grace(now_ms)
+            .map_err(|err| WebhookGatewayError::Storage(err.kind()))?;
         let endpoints = store
             .load_webhook_endpoints()
             .map_err(|err| WebhookGatewayError::Storage(err.kind()))?;
@@ -531,23 +540,15 @@ impl WebhookIngressGateway {
 
         Ok(Self {
             state: Mutex::new(state),
-            endpoint_locks: std::array::from_fn(|_| Mutex::new(())),
-            clock,
-            hmac_evaluations: AtomicU64::new(0),
-            approval_values: Arc::new(ApprovalValues::default()),
-            url_secret_values: Mutex::default(),
+            limits: Arc::clone(store.rate_limits()),
             store: Some(store),
+            ..Self::with_clock(clock)
         })
     }
 
     /// Configure the per-source-IP unauthenticated failure cap per 60-second window.
-    pub fn with_unauth_ip_rate_limit(self, limit_per_minute: u32) -> Self {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.unauth_ip_limit_per_minute = limit_per_minute;
-        drop(state);
+    pub fn with_unauth_ip_rate_limit(mut self, limit_per_minute: u32) -> Self {
+        self.unauth_ip_limit_per_minute = limit_per_minute;
         self
     }
 
@@ -609,6 +610,16 @@ impl WebhookIngressGateway {
         }
     }
 
+    /// The HTTP status of a delivery the gateway could not decide. A missing stored secret or a store failure is a
+    /// retryable 503.
+    pub const fn http_status_for_error(error: &WebhookGatewayError) -> u16 {
+        match error {
+            WebhookGatewayError::UnknownEndpoint => 404,
+            WebhookGatewayError::EmptySecret | WebhookGatewayError::InvalidConfig(_) => 400,
+            WebhookGatewayError::Storage(_) | WebhookGatewayError::MissingSecret => 503,
+        }
+    }
+
     /// Redact free-form gateway text against live `ApprovalValues`, static redaction rules, and
     /// any registered UTF-8 webhook signing secrets.
     ///
@@ -623,12 +634,9 @@ impl WebhookIngressGateway {
             state
                 .endpoints
                 .values()
-                .filter_map(|entry| {
-                    std::str::from_utf8(entry.endpoint.secret.as_bytes())
-                        .ok()
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned)
-                })
+                .flat_map(|entry| entry.endpoint.kept_secrets())
+                .filter_map(|secret| std::str::from_utf8(secret.as_bytes()).ok())
+                .map(str::to_owned)
                 .collect()
         };
         let _publication = self.approval_values.publication();
@@ -681,10 +689,20 @@ impl WebhookIngressGateway {
         Ok(())
     }
 
-    /// Register or update an endpoint, optionally retaining its currently registered secret.
+    /// Register or update an endpoint, optionally retaining its currently registered secret. The endpoint then has no
+    /// sender rules: one of a [WebhookSender] goes through [Self::sync_sender_endpoint].
     pub fn sync_endpoint(
         &self,
         endpoint: WebhookEndpointSpec,
+        secret: Option<WebhookSecret>,
+    ) -> Result<(), WebhookGatewayError> {
+        self.sync_endpoint_as(endpoint, None, secret)
+    }
+
+    pub(super) fn sync_endpoint_as(
+        &self,
+        endpoint: WebhookEndpointSpec,
+        sender: Option<WebhookSender>,
         secret: Option<WebhookSecret>,
     ) -> Result<(), WebhookGatewayError> {
         let webhook_id = endpoint.config.webhook_id.clone();
@@ -718,7 +736,9 @@ impl WebhookIngressGateway {
                 secret,
                 timestamp_in_signed_payload: endpoint.timestamp_in_signed_payload,
                 scheme: endpoint.scheme,
+                sender,
                 url_secret: None,
+                previous: None,
             }
             .with_url_secret(url_secret),
         )
@@ -789,8 +809,13 @@ impl WebhookIngressGateway {
                 .map_err(|err| WebhookGatewayError::Storage(err.kind()))?;
         }
         self.publish_url_secret(webhook_id, None);
+        Ok(self.forget_endpoint(webhook_id))
+    }
+
+    fn forget_endpoint(&self, webhook_id: &str) -> bool {
+        self.limits.forget(webhook_id);
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        Ok(state.endpoints.remove(webhook_id).is_some())
+        state.endpoints.remove(webhook_id).is_some()
     }
 
     fn endpoint_guard(&self, webhook_id: &str) -> std::sync::MutexGuard<'_, ()> {
@@ -830,8 +855,7 @@ impl WebhookIngressGateway {
             loaded.as_ref().and_then(|e| e.url_secret.as_ref()),
         );
         let Some(endpoint) = loaded else {
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            state.endpoints.remove(webhook_id);
+            self.forget_endpoint(webhook_id);
             return Ok(false);
         };
         validate_endpoint(&endpoint)?;
@@ -885,25 +909,21 @@ impl WebhookIngressGateway {
             webhook_id,
             loaded.as_ref().and_then(|e| e.url_secret.as_ref()),
         );
+        let Some(endpoint) = loaded else {
+            self.forget_endpoint(webhook_id);
+            return Ok(false);
+        };
+        validate_endpoint(&endpoint)?;
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        match loaded {
+        match state.endpoints.get_mut(webhook_id) {
+            Some(entry) => entry.endpoint = endpoint,
             None => {
-                state.endpoints.remove(webhook_id);
-                Ok(false)
-            }
-            Some(endpoint) => {
-                validate_endpoint(&endpoint)?;
-                match state.endpoints.get_mut(webhook_id) {
-                    Some(entry) => entry.endpoint = endpoint,
-                    None => {
-                        state
-                            .endpoints
-                            .insert(webhook_id.to_owned(), EndpointState::new(endpoint));
-                    }
-                }
-                Ok(true)
+                state
+                    .endpoints
+                    .insert(webhook_id.to_owned(), EndpointState::new(endpoint));
             }
         }
+        Ok(true)
     }
 
     /// Re-read a store-backed endpoint before a lookup; a store that can not be read leaves the cache as it is
@@ -946,15 +966,5 @@ impl WebhookIngressGateway {
             .endpoints
             .get(webhook_id)
             .map(|entry| entry.endpoint.scheme)
-    }
-}
-
-fn prune_sliding_window(window: &mut VecDeque<u64>, now_ms: u64) {
-    while let Some(&oldest_ms) = window.front() {
-        if now_ms.saturating_sub(oldest_ms) >= RATE_LIMIT_WINDOW_MS {
-            window.pop_front();
-        } else {
-            break;
-        }
     }
 }

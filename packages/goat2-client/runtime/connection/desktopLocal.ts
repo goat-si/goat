@@ -11,9 +11,3 @@ export function isDesktopLocalConnectionTarget(
     target.connectionId.startsWith(DESKTOP_LOCAL_CONNECTION_ID_PREFIX)
   );
 }
-
-export function desktopLocalBackendId(target: ConnectionTarget): string | null {
-  return isDesktopLocalConnectionTarget(target)
-    ? target.connectionId.slice(DESKTOP_LOCAL_CONNECTION_ID_PREFIX.length)
-    : null;
-}

@@ -40,7 +40,8 @@
             "muse",
             "pi",
             "omo",
-            "mhc"
+            "mhc",
+            "aside"
           ],
           "type": "string"
         },

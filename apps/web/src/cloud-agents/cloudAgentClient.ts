@@ -4,7 +4,8 @@
 // the same place when it runs twice, so each press has its own key: a person can always stop a session that costs money.
 import type { CloudAgentControl, CloudAgentPreflightRequest, CloudAgentProviderOverview, CloudAgentRepoPreflight, CloudAgentRequest, CloudAgentResult, CloudAgentSessionState, CloudAgentSpawnRequest, CommandError, MachineRef } from "@goat2/contracts-rs";
 import { localizeHostError } from "../i18n/hostErrors.ts";
-import { newId, type HostClient } from "../host/client.ts";
+import { newId } from "@goat2/client";
+import type { HostClient } from "../host/client.ts";
 import { forgetStart, needsStartAnother, openStarts, rememberStart, requestPrint } from "./cloudStartKeys.ts";
 import { webT } from "../i18n/index.ts";
 

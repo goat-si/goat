@@ -19,7 +19,7 @@ import { inspectElfArch, inspectMachOArch, inspectPeMachine, readBundledPublicKe
 export async function checkServerPieces(params: {
   readonly rootDir: string; readonly cliName: string; readonly platform: ReleasePlatform; readonly arch: CrossArch;
   readonly runPrograms: boolean; readonly runner: CommandRunner; readonly problems: string[]; readonly checks: string[];
-  /** The release version both Pen 2 nodes must report (`pen <version>`, build-pen.sh and build-pen-rust.sh --version). */
+  /** The release version the Pen 2 node must report (`pen <version>`, build-pen-rust.sh --version). */
   readonly version: string;
   /** sha256 of each key the server key must equal, with where it came from. */
   readonly expectedKeys: ReadonlyArray<{ readonly sha256: string; readonly source: string }>;
@@ -89,11 +89,24 @@ export async function checkServerPieces(params: {
   hcArchOk = await checkBin(hcRel, platform === "windows" ? "x64" : arch, true);
   for (const penRel of penRels) penArchOk.set(penRel, await checkBin(penRel, arch, true));
   for (const rel of rt.serverSandboxRelPaths(platform)) await checkBin(rel, arch, true);
-  // goat2-pen-rust.exe is a Rust binary like goat2-host.exe: static CRT, the same forbidden hard imports.
+  const asideAcpRel = rt.serverAsideAcpRelPath(platform);
+  const asideAcpOk = await checkBin(asideAcpRel, arch, true);
+  // goat2-pen-rust.exe and aside-acp.exe are Rust binaries like goat2-host.exe: static CRT, the same forbidden hard imports.
   const penRustRel = rt.serverPenRustRelPath(platform);
+  const penRel = rt.serverPenRelPath(platform);
+  if (penArchOk.get(penRel) === true && penArchOk.get(penRustRel) === true) {
+    if ((await readFile(join(rootDir, penRel))).equals(await readFile(join(rootDir, penRustRel)))) checks.push(`${cliName}: ${penRel} is a copy of ${penRustRel}`);
+    else problems.push(`${cliName}: ${penRel} is not a copy of ${penRustRel}`);
+  }
   if (platform === "windows" && penArchOk.get(penRustRel) === true) {
     await auditWindowsPeForbiddenImports({
       filePath: join(rootDir, penRustRel), relLabel: `${cliName}: ${penRustRel}`, expectedMachine: arch,
+      forbiddenDlls: WINDOWS_RUST_FORBIDDEN_HARD_IMPORTS, problems, checks,
+    });
+  }
+  if (platform === "windows" && asideAcpOk) {
+    await auditWindowsPeForbiddenImports({
+      filePath: join(rootDir, asideAcpRel), relLabel: `${cliName}: ${asideAcpRel}`, expectedMachine: arch,
       forbiddenDlls: WINDOWS_RUST_FORBIDDEN_HARD_IMPORTS, problems, checks,
     });
   }

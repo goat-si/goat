@@ -3,19 +3,10 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { ProviderDriverKind } from "@goat2/contracts";
-import {
-  goatVizBootstrapHtml,
-  goatVizThemeMessage,
-  htmlRenderTheme,
-} from "@goat2/shared/htmlRender";
-import {
-  GOAT_DARK_THEME_COLORS,
-  GOAT_LIGHT_THEME_COLORS,
-} from "~/lib/themePalettes.ts";
-import {
-  GOAT_CONNECT_CLI_COMING_SOON_MESSAGE,
-  GOAT_CONNECT_COMING_SOON,
-} from "../../../../../packages/shared/src/goatConnect";
+import { goatVizBootstrapHtml } from "@goat2/client/runtime/shared/htmlRender";
+import { goatVizThemeMessage, htmlRenderTheme } from "@goat2/client/html-render";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "@goat2/client/theme-palettes";
+import { GOAT_CONNECT_COMING_SOON } from "@goat2/client/goat-connect";
 import { DIFF_SURFACE_THEME_UNSAFE_CSS, resolveDiffThemeName } from "../../lib/diffRendering";
 import { READABLE_LIGHT_THEME_NAME } from "../../lib/readableSyntaxTheme";
 import { ProjectIconBadge } from "../../settings/projects/ProjectIconBadge";
@@ -131,6 +122,5 @@ describe("§5 Content rendering polish & stub removal", () => {
 
   it("removes stale Coming soon text from goatConnect constants", () => {
     expect(GOAT_CONNECT_COMING_SOON.status).not.toMatch(/coming soon/i);
-    expect(GOAT_CONNECT_CLI_COMING_SOON_MESSAGE).not.toMatch(/coming soon/i);
   });
 });

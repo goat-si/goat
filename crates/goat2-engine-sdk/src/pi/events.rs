@@ -78,6 +78,7 @@ pub(super) struct Translator {
     compaction_generation: u64,
     message_usage: Option<Value>,
     compact_after: Option<u64>,
+    omo: omo_work::OmoWork,
 }
 
 fn number(v: &Value, key: &str) -> Option<u64> {
@@ -347,6 +348,7 @@ impl Translator {
             compaction_generation: 0,
             message_usage: None,
             compact_after: None,
+            omo: Default::default(),
         }
     }
     /// Attach longest-first secret needles to scrub from all emitted Pi events and streaming deltas.
@@ -393,6 +395,7 @@ impl Translator {
         self.compact_after = None;
     }
     pub(super) fn set_model(&mut self, model: &Value) {
+        self.set_omo_provider(model);
         self.context_window = number(model, "contextWindow").filter(|n| *n > 0);
         self.max_output_tokens = number(model, "maxTokens").filter(|n| *n > 0);
     }
@@ -583,6 +586,7 @@ mod dialogs;
 mod mhc_permission_tests;
 #[cfg(test)]
 mod no_raw_text_tests;
+mod omo_work;
 mod redact;
 mod requests;
 #[cfg(test)]

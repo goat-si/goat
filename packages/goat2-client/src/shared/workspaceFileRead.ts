@@ -6,10 +6,11 @@ import {
   type LinearScanMeter,
 } from "./linearText.ts";
 
-const RAW_TAG_PATTERN = /^[a-z0-9]+(?:_[a-z0-9]+)+$/;
-const GENERIC_READ_ERROR_PREFIX = "Failed to read workspace file ";
+export const RAW_TAG_PATTERN = /^[a-z0-9]+(?:_[a-z0-9]+)+$/;
+export const GENERIC_READ_ERROR_PREFIX = "Failed to read workspace file ";
 
-function readErrorMeta(error: unknown): {
+/** The failure fields a workspace or host file read error carries, from the error itself or its cause. */
+export function readWorkspaceFileErrorMeta(error: unknown): {
   readonly failure?: string | undefined;
   readonly operation?: string | undefined;
   readonly code?: string | undefined;
@@ -51,7 +52,7 @@ export function formatWorkspaceFileReadError(
   options?: { readonly readFileError?: boolean },
 ): string {
   const isReadFileError = options?.readFileError ?? false;
-  const meta = readErrorMeta(error);
+  const meta = readWorkspaceFileErrorMeta(error);
   const tag = meta.reason ?? meta.failure;
 
   if (tag === "remote_unsupported" || tag === "remote_outdated" || tag === "thread_not_found") {

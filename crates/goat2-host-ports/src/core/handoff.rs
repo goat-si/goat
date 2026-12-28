@@ -36,6 +36,8 @@ use goat2_engine_api::EngineInput;
 use goat2_host_secrets::approval_values::ApprovalValues;
 use goat2_host_store::ThreadStore;
 
+use super::stale_reasoning::without_reasoning;
+
 /// v1 `HANDOFF_BYTE_CAP` (`handoffBudget.ts:17`).
 pub const HANDOFF_PROMPT_MAX_BYTES: usize = 64_000;
 /// Cap on `TurnItemBody::Handoff.summary` stored directly in `goat.jsonl` (never blobbed).
@@ -598,10 +600,16 @@ fn extract_entries(
 
 fn format_user_input(source: &InputSource, text: &str) -> String {
     match source {
+        InputSource::User | InputSource::System => text.to_owned(),
         InputSource::Child { thread_id } => {
             format!("[Child thread {} report]\n{text}", thread_id.as_str())
         }
-        _ => text.to_owned(),
+        InputSource::Slack { .. }
+        | InputSource::Discord { .. }
+        | InputSource::Telegram { .. }
+        | InputSource::Sidecar { .. } => {
+            super::instructions_framing::with_earlier_external_note(source, text)
+        }
     }
 }
 
@@ -678,6 +686,10 @@ fn extract_item_entry(
                 text,
                 prompt_budget,
             )?;
+            let said = without_reasoning(&resolved);
+            if said.is_empty() && !resolved.is_empty() {
+                return Ok(None);
+            }
             Ok(Some(HistoricalEntry {
                 role: HistoricalRole::Assistant,
                 kind: "assistant_message",
@@ -685,7 +697,7 @@ fn extract_item_entry(
                 run_id,
                 status,
                 run_status,
-                text: redact_handoff_text(values, &resolved),
+                text: redact_handoff_text(values, &said),
                 oversized,
             }))
         }
@@ -759,7 +771,7 @@ fn extract_item_entry(
                 run_id,
                 status,
                 run_status,
-                text: redact_handoff_text(values, &resolved),
+                text: redact_handoff_text(values, &without_reasoning(&resolved)),
                 oversized,
             }))
         }
@@ -1240,6 +1252,57 @@ mod tests {
         ]));
     }
 
+    /// Reasoning a provider wrote into its reply text belongs to the turn that thought it.
+    #[test]
+    fn earlier_reasoning_stays_out_of_a_handoff() {
+        let (store, _dir) = test_store();
+        let id = ThreadId::new("thr-reasoning");
+        let card = test_card(&store, &id);
+        let values = ApprovalValues::default();
+        append_turn(
+            &store,
+            &id,
+            "in-1",
+            "run-1",
+            "What does <thinking>x</thinking> mean?",
+            "<thinking>\nPRIVATE-ONE\n</thinking>\n\nThe parser is fixed.",
+        );
+        append_turn(
+            &store,
+            &id,
+            "in-2",
+            "run-2",
+            "And now?",
+            r#"[{"type":"redacted_thinking","data":"PRIVATE-TWO"},{"type":"reasoning","text":"PRIVATE-THREE"},{"type":"text","text":"Tests pass."}]"#,
+        );
+        for strategy in [
+            HandoffStrategy::FullThreadSummary,
+            HandoffStrategy::CheckpointSummary,
+        ] {
+            let prepared = prepare_provider_handoff(
+                &store,
+                &id,
+                &card,
+                &PendingHandoff {
+                    strategy: strategy.clone(),
+                    ..pending_handoff()
+                },
+                &RunId::new("run-now"),
+                &[],
+                &values,
+            )
+            .unwrap();
+            let context = prepared.prompt_context.unwrap();
+            assert!(!context.contains("PRIVATE-"), "{strategy:?}: {context}");
+            assert!(context.contains("The parser is fixed."), "{context}");
+            assert!(context.contains("Tests pass."), "{context}");
+            assert!(
+                context.contains("What does <thinking>x</thinking> mean?"),
+                "the person's own words stay: {context}"
+            );
+        }
+    }
+
     #[test]
     fn prepares_redacted_history_covering_prior_runs_and_skips_current_run() {
         let (store, _dir) = test_store();
@@ -1555,5 +1618,33 @@ mod tests {
         .unwrap();
         let prompt = prepared.prompt_context.unwrap();
         assert_eq!(prompt.matches("hello once").count(), 1);
+    }
+
+    #[test]
+    fn handoff_format_user_input_preserves_external_channel_provenance() {
+        let slack = InputSource::Slack {
+            connection_id: "slack-main".into(),
+            team_id: "T01".into(),
+            team_name: Some("Lidge Studio".into()),
+            channel_id: "C01".into(),
+            channel_name: Some("eng".into()),
+            user_id: "U01".into(),
+            user_name: Some("Jun".into()),
+            is_direct_message: Some(false),
+            thread_ts: Some("1.1".into()),
+            message_ts: "1.2".into(),
+            reply_address: goat2_contracts::ReplyAddress {
+                channel_id: "C01".into(),
+                thread_ts: Some("1.1".into()),
+                team_id: Some("T01".into()),
+                reply_broadcast: false,
+            },
+        };
+        let rendered = format_user_input(&slack, "ship it");
+        assert!(rendered.contains("platform: Slack"), "{rendered}");
+        assert!(rendered.contains("Lidge Studio"), "{rendered}");
+        assert!(rendered.contains("eng"), "{rendered}");
+        assert!(rendered.contains("Jun"), "{rendered}");
+        assert!(rendered.ends_with("\n\nship it"), "{rendered}");
     }
 }

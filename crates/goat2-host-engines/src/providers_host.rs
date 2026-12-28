@@ -69,12 +69,16 @@ pub trait ProvidersHost: Send + Sync {
     /// Whether this host offers Plan interaction mode at all (`HostOptions::plan_mode_enabled`).
     fn plan_mode_enabled(&self) -> bool;
     /// The skills a thread on `driver` can name with `$` in `cwd` (the host's skill roots
-    /// and settings).
+    /// and settings). An ACP registry agent's driver is acpRegistry:<agentId>.
     async fn host_skills(
         &self,
         driver: &str,
         cwd: Option<&str>,
     ) -> Vec<goat2_contracts::ServerProviderSkill>;
+    /// The home folder whose harness folders are read. None: no person's files are.
+    fn skills_home_dir(&self) -> Option<std::path::PathBuf> {
+        None
+    }
     /// Apply an auth-transition action (`Hold`, `Release`, or `Recycle`) to sessions bound to
     /// `instance_id`.
     async fn auth_transition_sessions(

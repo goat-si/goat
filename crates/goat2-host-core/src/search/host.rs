@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use super::{Progress, SearchError, SearchIndex, SearchRequest, SearchResult, SearchResults};
+use super::{SearchIndex, SearchRequest, SearchResult, SearchResults};
 
 /// The host's search entry points (the MCP `thread.search` entry is to call [Self::search_threads]).
 impl crate::core::Host {
@@ -29,17 +29,5 @@ impl crate::core::Host {
         let index = self.search_index()?.clone();
         let peers = index.peer_search_client();
         Some(super::federated::search_with_peers(index, peers, req).await)
-    }
-
-    /// Rebuild the index from the thread folders (maintenance, on demand); None when search is
-    /// off.
-    pub async fn rebuild_search(&self) -> Option<SearchResult<Progress>> {
-        let index = self.search_index()?.clone();
-        let store = self.store().clone();
-        Some(
-            tokio::task::spawn_blocking(move || index.rebuild(&*store))
-                .await
-                .unwrap_or_else(|e| Err(SearchError::Store(e.to_string()))),
-        )
     }
 }

@@ -213,12 +213,74 @@ impl SlackConfigStore {
             .conn
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        conn.execute(
+            "DELETE FROM slack_room_names WHERE connection_id = ?1",
+            params![connection_id],
+        )?;
         let removed = conn.execute(
             "DELETE FROM slack_connections WHERE connection_id = ?1",
             params![connection_id],
         )?;
         self.maybe_maintain_locked(&conn);
         Ok(removed > 0)
+    }
+
+    /// Saves the name of a room of a saved connection, and keeps the newest `limit` of all. A removed
+    /// connection keeps none.
+    pub(super) fn keep_room_name(
+        &self,
+        connection_id: &str,
+        channel_id: &str,
+        name: &str,
+        learned_at_ms: u64,
+        limit: usize,
+    ) -> Result<(), SlackConfigStoreError> {
+        let conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        conn.execute(
+            "INSERT INTO slack_room_names (connection_id, channel_id, name, learned_at_ms)
+             SELECT ?1, ?2, ?3, ?4
+             WHERE EXISTS (SELECT 1 FROM slack_connections WHERE connection_id = ?1)
+             ON CONFLICT(connection_id, channel_id) DO UPDATE SET
+                name = excluded.name, learned_at_ms = excluded.learned_at_ms",
+            params![connection_id, channel_id, name, learned_at_ms as i64],
+        )?;
+        // A host that never restarts keeps no more than one that does.
+        conn.execute(
+            "DELETE FROM slack_room_names WHERE rowid IN
+                (SELECT rowid FROM slack_room_names ORDER BY learned_at_ms DESC LIMIT -1 OFFSET ?1)",
+            params![limit as i64],
+        )?;
+        self.maybe_maintain_locked(&conn);
+        Ok(())
+    }
+
+    /// The newest saved room names as (connection, channel, name, learned at). Drops those from
+    /// before `since_ms`.
+    pub(super) fn room_names(
+        &self,
+        since_ms: u64,
+        limit: usize,
+    ) -> Result<Vec<(String, String, String, u64)>, SlackConfigStoreError> {
+        let conn = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        conn.execute(
+            "DELETE FROM slack_room_names WHERE learned_at_ms < ?1",
+            params![since_ms as i64],
+        )?;
+        let mut stmt = conn.prepare(
+            "SELECT connection_id, channel_id, name, learned_at_ms FROM slack_room_names
+             ORDER BY learned_at_ms DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |row| {
+            let at: i64 = row.get(3)?;
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, at.max(0) as u64))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 }
 
@@ -237,6 +299,13 @@ fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             bot_bindings_json TEXT NOT NULL,
             last_error TEXT,
             last_delivery_error_json TEXT
+        );
+        CREATE TABLE IF NOT EXISTS slack_room_names (
+            connection_id TEXT NOT NULL,
+            channel_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            learned_at_ms INTEGER NOT NULL,
+            PRIMARY KEY (connection_id, channel_id)
         );",
     )?;
     if !conn

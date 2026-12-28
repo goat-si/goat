@@ -1,17 +1,21 @@
 //! One provider instance's inventories in one working directory (moved out of the goat2-host
 //! facade's `providers` module; it needs no `Host`).
 
-use goat2_contracts::{ProviderProbeResult, ServerProviderSkill, ServerProviderWorkspaceSnapshot};
+use goat2_contracts::{ProviderProbeResult, ServerProviderWorkspaceSnapshot};
 use goat2_engine_api::WorkspaceProbeResult;
 
+use super::host_skills::HostLists;
+
 /// A cwd's snapshot as the driver reported it, which of its lists follow the machine ones, and
-/// the skills the host resolves in that cwd (added to the snapshot when the row is published).
+/// what the host reads from files for that cwd (added to the snapshot when the row is published).
 #[derive(Clone)]
 pub struct WorkspaceInventory {
     pub snapshot: ServerProviderWorkspaceSnapshot,
     pub commands_inherited: bool,
     pub skills_inherited: bool,
-    pub host_skills: Vec<ServerProviderSkill>,
+    /// The skills are what a session reported, so a later report of the folder replaces them.
+    pub skills_from_session: bool,
+    pub host_lists: HostLists,
 }
 
 /// A cwd's new driver result over its previous inventory: an unreported list keeps the previous
@@ -40,6 +44,8 @@ pub fn merge_workspace(
             .map(|commands| (commands, false))
             .unwrap_or_else(fallback_commands)
     };
+    let skills_from_session =
+        result.skills.is_none() && previous.as_ref().is_some_and(|p| p.skills_from_session);
     let (skills, skills_inherited) =
         result
             .skills
@@ -60,14 +66,15 @@ pub fn merge_workspace(
         },
         commands_inherited,
         skills_inherited,
-        host_skills: Vec::new(),
+        skills_from_session,
+        host_lists: HostLists::default(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use goat2_contracts::ServerProviderSlashCommand;
+    use goat2_contracts::{ServerProviderSkill, ServerProviderSlashCommand};
 
     fn command(name: &str) -> ServerProviderSlashCommand {
         ServerProviderSlashCommand {
@@ -87,6 +94,7 @@ mod tests {
             short_description: None,
             user_invocation_only: None,
             user_invocable: None,
+            ..Default::default()
         }
     }
     fn result(

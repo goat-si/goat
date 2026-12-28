@@ -119,6 +119,15 @@ class Beta29MultiAccountTest {
     }
 
     @Test
+    fun theCatalogShowsTheTypedNameElseTheAutomaticOne() {
+        val automatic = provider("codex-2", "codex").put("accountName", "jun@example.com")
+        val option = catalog(provider("codex", "codex"), automatic).of("codex-2")
+        assertEquals("j•••@example.com", option.provider)
+        val typed = catalog(automatic.put("displayName", "Work")).single()
+        assertEquals("Work", typed.provider)
+    }
+
+    @Test
     fun theUsageLabelStandsInForAMissingSignInLabelAndAddressesStayMasked() {
         val labelled = provider("codex", "codex", "Codex").put("usage", JSONObject().put("accountLabel", "j•••@goat.si"))
         assertEquals("j•••@goat.si", catalog(labelled).single().providerAccountLabel)
@@ -153,8 +162,12 @@ class Beta29MultiAccountTest {
     fun namesAndColoursFollowTheDesktopRules() {
         assertEquals("Codex", providerInstanceDisplayName("codex", "codex", null))
         assertEquals("Codex 2", providerInstanceDisplayName("codex", "codex-2", "Codex"))
+        assertEquals("Max", providerInstanceDisplayName("codex", "codex-2", "Codex", "Max"))
         assertEquals("Work", providerInstanceDisplayName("codex", "codex-2", " Work "))
         assertEquals("Claude", providerInstanceDisplayName("claudeAgent", "claudeAgent", null))
+        assertEquals("j•••@example.com", providerInstanceDisplayName("codex", "codex-2", null, "jun@example.com"))
+        assertEquals("Work", providerInstanceDisplayName("codex", "codex-2", "Work", "jun@example.com"))
+        assertEquals("Codex 2", providerInstanceDisplayName("codex", "codex-2", null, null))
         assertEquals("#aB12cd", normalizeProviderAccent(" #aB12cd "))
         listOf(null, "", "red", "#fff", "#12345G").forEach { assertNull(normalizeProviderAccent(it)) }
     }
@@ -197,7 +210,7 @@ class Beta29MultiAccountTest {
     fun theDriverDecidesTheGlyph() {
         assertEquals(GoatProviderKind.CODEX, GoatProviderKind.resolveInstance("codex", "work", "work"))
         assertEquals(GoatProviderKind.CLAUDE, GoatProviderKind.resolveInstance("claudeAgent", "codex-like", "My Codex", "gpt-6"))
-        assertEquals("a registry agent is named by its name", GoatProviderKind.GEMINI, GoatProviderKind.resolveInstance("acpRegistry", "acpRegistry_1", "Gemini CLI"))
+        assertEquals("a registry agent is named by its name", GoatProviderKind.GENERIC, GoatProviderKind.resolveInstance("acpRegistry", "acpRegistry_1", "Gemini CLI"))
         assertEquals("but not by its model", GoatProviderKind.ACP, GoatProviderKind.resolveInstance("acpRegistry", "acpRegistry_kiro", "Kiro", "gpt-6"))
         assertEquals("a driver this app does not know", GoatProviderKind.CLAUDE, GoatProviderKind.resolveInstance("newDriver", "work", "Claude work"))
         assertEquals("without a driver the instance id counts", GoatProviderKind.GROK, GoatProviderKind.resolveInstance(null, "grok-2", "work"))

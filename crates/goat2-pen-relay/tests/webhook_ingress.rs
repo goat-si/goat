@@ -19,7 +19,7 @@ use goat2_pen_relay::policy::EntitlementVerifier;
 use goat2_pen_relay::policy::entitlement::{Entitlement, sign_entitlement};
 use goat2_pen_relay::service::{Peer, RelayService};
 use goat2_pen_relay::transport::Wiring;
-use goat2_pen_relay::webhook_ingress::WebhookListenerConfig;
+use goat2_pen_relay::webhook_ingress::{OfflineConfig, WebhookListenerConfig};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
@@ -37,10 +37,15 @@ struct Live {
 /// A relay with a webhook listener that trusts one entitlement key, in observe mode: uplinks without an entitlement
 /// connect too.
 async fn live() -> Live {
+    live_with(OfflineConfig::default()).await
+}
+
+async fn live_with(offline: OfflineConfig) -> Live {
     let dir = tempfile::tempdir().unwrap();
     let public = SigningKey::from_bytes(&[1; 32]).verifying_key().to_bytes();
     let webhook_ingress = Some(WebhookListenerConfig {
         store_deadline_ms: 2000,
+        offline,
         ..WebhookListenerConfig::new(String::new(), HOST.into(), dir.path().join("routes.json"))
     });
     let config = Config {
@@ -104,7 +109,10 @@ struct Hub {
 
 impl Hub {
     async fn connect(live: &Live, account: Option<&str>) -> Hub {
-        let id = PenIdentity::generate().unwrap();
+        Self::connect_as(live, account, &PenIdentity::generate().unwrap()).await
+    }
+
+    async fn connect_as(live: &Live, account: Option<&str>, id: &PenIdentity) -> Hub {
         let node_id = id.node_id();
         let bearer = account.map(|a| format!("Bearer {}", entitlement(a, &node_id)));
         let headers: Vec<_> = bearer
@@ -168,12 +176,27 @@ impl Hub {
             max_body_bytes: webhook::MAX_UPLINK_BODY_BYTES,
             portable: true,
             hosted_relay_bearer_opt_in: false,
+            offline_ttl_secs: 0,
+        }
+    }
+
+    /// A kept delivery: its frame, its lasting id and itself.
+    async fn kept(&mut self) -> (u32, String, Delivery) {
+        match self.hear().await {
+            (
+                frame,
+                ToNode::Deliver {
+                    delivery,
+                    relay_delivery_id: Some(id),
+                },
+            ) => (frame, id, delivery),
+            other => panic!("unexpected frame {other:?}"),
         }
     }
 
     async fn delivery(&mut self) -> (u32, Delivery) {
         match self.hear().await {
-            (id, ToNode::Deliver { delivery }) => (id, delivery),
+            (id, ToNode::Deliver { delivery, .. }) => (id, delivery),
             other => panic!("unexpected frame {other:?}"),
         }
     }
@@ -218,6 +241,7 @@ async fn registered(live: &Live) -> Hub {
             account_id: "acct-1".into(),
             public_host: HOST.into(),
             max_body_bytes: webhook::MAX_UPLINK_BODY_BYTES,
+            offline: None,
         }
     );
     let registration = hub.registration(&token());
@@ -370,4 +394,115 @@ async fn a_relay_without_the_listener_never_speaks_of_webhooks() {
     let ready = webhook::encode_frame(0, &ToRelay::Ready { ready: true }).unwrap();
     n.send(&ready).await;
     within("the uplink's end", n.code()).await;
+}
+
+/// The whole way over real sockets: kept while the Hub is away, delivered in order after it is back, once more with the
+/// same id when the connection ended before the answer, and gone with the address.
+#[tokio::test]
+async fn deliveries_kept_for_an_offline_hub_arrive_in_order_after_it_reconnects() {
+    let live = live_with(OfflineConfig {
+        max_ttl_secs: 3600,
+        ..OfflineConfig::default()
+    })
+    .await;
+    let id = PenIdentity::generate().unwrap();
+    let mut hub = Hub::connect_as(&live, Some("acct-1"), &id).await;
+    // A host from before kept deliveries gets the welcome it knows.
+    let ToNode::Welcome { offline: None, .. } = hub.ready().await else {
+        panic!("a field an older host refuses");
+    };
+    hub.say(webhook::PROTOCOL_OFFLINE, ToRelay::Ready { ready: true })
+        .await;
+    let (_, ToNode::Welcome { offline, .. }) = hub.hear().await else {
+        panic!("no welcome");
+    };
+    assert_eq!(offline.unwrap().max_ttl_secs, 3600);
+    let mut registration = hub.registration(&token());
+    registration.offline_ttl_secs = 7200;
+    let register = Request::Register {
+        registration: registration.clone(),
+    };
+    assert_eq!(hub.ask(1, register).await, Answer::Done);
+    let node_id = hub.node_id.clone();
+    assert!(live.relay.relay.drop_uplink(&node_id));
+
+    for body in ["one", "two"] {
+        let (status, body, _) = post(&live, body.into()).await.unwrap();
+        assert_eq!((status, body.contains("buffered")), (200, true));
+    }
+
+    let offline = Request::Offline {
+        webhook_id: "hook-1".into(),
+    };
+    let body_of = |d: &Delivery| {
+        use base64::Engine as _;
+        let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(&d.body_b64);
+        String::from_utf8(raw.unwrap()).unwrap()
+    };
+    // The host is there and has not said that it knows kept deliveries: it gets none.
+    let mut hub = Hub::connect_as(&live, Some("acct-1"), &id).await;
+    hub.ready().await;
+    let Answer::Offline {
+        ttl_secs, items, ..
+    } = hub.ask(2, offline.clone()).await
+    else {
+        panic!("no answer about the kept ones");
+    };
+    assert_eq!((ttl_secs, items), (3600, 2), "the relay's own limit counts");
+    hub.say(webhook::PROTOCOL_OFFLINE, ToRelay::Ready { ready: true })
+        .await;
+    hub.hear().await;
+    hub.ack_bytes().await;
+    let (_, first, delivery) = hub.kept().await;
+    assert_eq!(body_of(&delivery), "one");
+    // Cut off before the answer.
+    assert!(live.relay.relay.drop_uplink(&node_id));
+
+    let mut hub = Hub::connect_as(&live, Some("acct-1"), &id).await;
+    hub.say(webhook::PROTOCOL_OFFLINE, ToRelay::Ready { ready: true })
+        .await;
+    hub.hear().await;
+    hub.ack_bytes().await;
+    let (frame, again, delivery) = hub.kept().await;
+    assert_eq!((again, body_of(&delivery)), (first.clone(), "one".into()));
+    hub.ack_bytes().await;
+    let ack = EdgeAck::Duplicate;
+    hub.say(frame, ToRelay::Ack { ack, reason: None }).await;
+    let (frame, second, delivery) = hub.kept().await;
+    assert_ne!(second, first);
+    assert_eq!(body_of(&delivery), "two");
+    hub.ack_bytes().await;
+    hub.say(frame, stored()).await;
+    // Nothing is left, so the next one goes straight through.
+    for id in 3.. {
+        let answer = hub.ask(id, offline.clone()).await;
+        hub.ack_bytes().await;
+        if matches!(answer, Answer::Offline { items: 0, .. }) {
+            break;
+        }
+    }
+    let live_one = post(&live, b"three".to_vec());
+    let (
+        frame,
+        ToNode::Deliver {
+            relay_delivery_id, ..
+        },
+    ) = hub.hear().await
+    else {
+        panic!("no delivery");
+    };
+    assert_eq!(relay_delivery_id, None);
+    hub.ack_bytes().await;
+    hub.say(frame, stored()).await;
+    assert_eq!(live_one.await.unwrap().1, r#"{"stored":true}"#);
+
+    // Leaked: a new token in one step, and the old address is unknown.
+    registration.opaque_token = format!("whpub_{}", "Z".repeat(43));
+    registration.hub_epoch = 2;
+    let rotate = Request::Rotate {
+        registration,
+        grace_secs: 0,
+    };
+    assert_eq!(hub.ask(9000, rotate).await, Answer::Done);
+    assert_eq!(post(&live, b"leaked".to_vec()).await.unwrap().0, 404);
 }

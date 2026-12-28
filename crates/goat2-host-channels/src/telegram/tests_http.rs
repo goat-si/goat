@@ -102,11 +102,13 @@ async fn configure_byob_verifies_get_me_live_and_redacts_tokens_on_error() {
 async fn polling_loop_deletes_webhook_commits_offset_after_ingestion_and_handles_409() {
     let delete_calls = Arc::new(AtomicUsize::new(0));
     let poll_calls = Arc::new(AtomicUsize::new(0));
+    let reconnect_calls = Arc::new(AtomicUsize::new(0));
     let seen_offsets = Arc::new(Mutex::new(Vec::<i64>::new()));
     let seen_allowed = Arc::new(Mutex::new(Vec::<Value>::new()));
 
     let dc = delete_calls.clone();
     let pc = poll_calls.clone();
+    let rc = reconnect_calls.clone();
     let so = seen_offsets.clone();
     let sa = seen_allowed.clone();
 
@@ -191,7 +193,7 @@ async fn polling_loop_deletes_webhook_commits_offset_after_ingestion_and_handles
     let ingested = Arc::new(Mutex::new(Vec::<i64>::new()));
     let ing_clone = ingested.clone();
     let res = client
-        .run_polling_loop(
+        .run_polling_loop_with_reconnect(
             "123456:ABCdefToken",
             0,
             Some(1),
@@ -209,11 +211,19 @@ async fn polling_loop_deletes_webhook_commits_offset_after_ingestion_and_handles
                     .map(|_| ())
                     .map_err(|e| e.to_string())
             },
+            move || {
+                rc.fetch_add(1, Ordering::SeqCst);
+            },
         )
         .await;
 
     assert!(matches!(res, Err(TelegramApiError::PollingConflict { .. })));
     assert_eq!(delete_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        reconnect_calls.load(Ordering::SeqCst),
+        1,
+        "a confirmed polling transport wakes the outbox once"
+    );
     assert_eq!(*ingested.lock().unwrap(), vec![500, 501]);
     assert_eq!(*seen_offsets.lock().unwrap(), vec![0, 502]);
     assert_eq!(
@@ -634,4 +644,66 @@ async fn managed_bot_api_96_request_token_and_provision_flow() {
         Some("my_managed_goat_bot")
     );
     assert!(provisioned.connection_id.starts_with("telegram-"));
+}
+
+/// A GOAT link shows its title both as HTML and in the plain text Telegram gets when it refuses the HTML.
+#[tokio::test]
+async fn an_outbox_reply_shows_a_goat_link_by_its_title_in_html_and_plain_text() {
+    let sent = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen = sent.clone();
+    let app = Router::new()
+        .route(
+            "/bot{token}/getMe",
+            get(|| async {
+                Json(json!({ "ok": true, "result": { "id": 12345, "username": "b", "first_name": "B" } }))
+            }),
+        )
+        .route(
+            "/bot{token}/sendMessage",
+            post(move |Json(body): Json<Value>| {
+                let html = body.get("parse_mode").is_some();
+                seen.lock().unwrap().push(body);
+                async move {
+                    if html {
+                        let refusal = json!({ "ok": false, "error_code": 400, "description": "Bad Request: can't parse entities" });
+                        (StatusCode::BAD_REQUEST, Json(refusal))
+                    } else {
+                        (StatusCode::OK, Json(json!({ "ok": true, "result": { "message_id": 7 } })))
+                    }
+                }
+            }),
+        );
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = TelegramChannelManager::open_in_memory(
+        dir.path(),
+        TelegramBotApiClient::new(spawn_mock_telegram(app).await),
+        TelegramOutboxConfig::default(),
+    )
+    .unwrap();
+    mgr.configure_byob(byob_request("tg-link", "12345:ABCdefToken"))
+        .await
+        .unwrap();
+    let lease = mgr.leases().acquire("tg-link", "mac-1", 1_000).unwrap();
+    let reply = TelegramOutboxEnqueueRequest {
+        connection_id: "tg-link".into(),
+        idempotency_key: "reply-1".into(),
+        lease_seq: lease.lease_seq,
+        chat_id: "9001".into(),
+        message_thread_id: None,
+        reply_to_message_id: None,
+        target_external_user_id: Some("9001".into()),
+        text: "**끝** [빌드](goat-thread://v1/x) [PR](https://x.test/1)".into(),
+        parse_mode: Some("HTML".into()),
+        max_attempts: None,
+    };
+    mgr.enqueue_reply(reply, 1_000).unwrap();
+    mgr.flush_outbox("tg-link", "mac-1", lease.lease_seq, 2_000, 10)
+        .await
+        .unwrap();
+    let sent = sent.lock().unwrap();
+    assert_eq!(
+        sent[0]["text"],
+        "<b>끝</b> 빌드 <a href=\"https://x.test/1\">PR</a>"
+    );
+    assert_eq!(sent[1]["text"], "**끝** 빌드 [PR](https://x.test/1)");
 }

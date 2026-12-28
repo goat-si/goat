@@ -1,9 +1,12 @@
 //! What stops a starting run and what its agent's GOAT calls wait for: the stop's cause, the count of
-//! out-of-band interrupts on their way to an engine session, and the TurnStarted gate. Moved unchanged from
+//! out-of-band interrupts on their way to an engine session, the TurnStarted gate, the start in flight and the
+//! memory withdrawal a stop waits for. Moved unchanged from
 //! goat2-host-core `core/mod.rs`.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use goat2_contracts::RunId;
 
@@ -196,4 +199,87 @@ pub fn refuse(state: &mut GateState) -> bool {
     } else {
         false
     }
+}
+
+/// P0-01.8: the memory withdrawal a stop waits for before it sends an engine's shutdown
+/// (`Actor::withdrawal_before_stop`), shared by the actor's stop and the retirement of an
+/// unresponsive session.
+pub struct StopWithdrawal {
+    /// Turns true once the withdrawal call has answered (or failed, or reached its bound) and
+    /// its result is counted.
+    pub ended: tokio::sync::watch::Receiver<bool>,
+    /// Set when the stop gave up waiting: a failure of the call after that is the stop's doing
+    /// and is not counted.
+    pub host_stopped: Arc<AtomicBool>,
+    /// How long the stop waits: the call's own bound and a margin for a call task that never got
+    /// to run.
+    pub wait: Duration,
+}
+
+impl StopWithdrawal {
+    /// Waits for the withdrawal's verdict within [Self::wait]; a wait that ends there marks the
+    /// stop as the cause of any later failure.
+    pub async fn wait(mut self) {
+        if tokio::time::timeout(self.wait, self.ended.wait_for(|ended| *ended))
+            .await
+            .is_err()
+        {
+            self.host_stopped.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartDispatchPhase {
+    /// Registered before pre-start awaits (e.g. memory recall); `session.start_turn` has not
+    /// been called yet.
+    Preparing,
+    /// Actor has armed dispatch and is calling / awaiting `session.start_turn` or
+    /// `session.start_continuation`.
+    Dispatching,
+    /// Stop arrived while still `Preparing`; actor must skip `session.start_turn` completely.
+    CancelledBeforeStart,
+    /// Stop arrived while `Dispatching`.
+    StopRequested,
+}
+
+#[derive(Clone)]
+pub struct PendingStart {
+    pub run_id: RunId,
+    pub session: Arc<dyn goat2_engine_api::EngineSession>,
+    /// Set by any stop of this start (a person's Stop or task.cancel); [PendingStart::stop_cause]
+    /// says which.
+    pub stopped_by_person: Arc<AtomicBool>,
+    /// The first stop's cause, written before [PendingStart::stopped_by_person] is set.
+    pub stop_cause: Arc<Mutex<Option<StartStopCause>>>,
+    pub stop_notify: Arc<tokio::sync::Notify>,
+    pub phase: StartDispatchPhase,
+}
+
+impl std::fmt::Debug for PendingStart {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingStart")
+            .field("run_id", &self.run_id)
+            .field("phase", &self.phase)
+            .field(
+                "stopped_by_person",
+                &self.stopped_by_person.load(Ordering::SeqCst),
+            )
+            .finish()
+    }
+}
+
+/// What `Host::start_interrupts_state` answers.
+pub enum StartInterrupts {
+    Clear,
+    /// Within the stop grace: wait (recheck at its end).
+    Waiting {
+        fence: StartInterruptFence,
+        recheck_at: tokio::time::Instant,
+    },
+    /// Past the stop grace.
+    Overdue {
+        fence: StartInterruptFence,
+        recheck_at: tokio::time::Instant,
+    },
 }

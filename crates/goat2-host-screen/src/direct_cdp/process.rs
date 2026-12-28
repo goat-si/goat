@@ -19,6 +19,9 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::time::Instant;
 
+#[path = "process_locale.rs"]
+mod locale;
+
 /// What to launch.
 #[derive(Clone, Debug)]
 pub(crate) struct LaunchSpec {
@@ -29,6 +32,15 @@ pub(crate) struct LaunchSpec {
     pub(crate) by_pipe: bool,
     /// False only when the operator turned the renderer sandbox off (GOAT2_BROWSER_HELPER_SANDBOX=0).
     pub(crate) sandbox: bool,
+    /// The BCP-47 language of its pages ([LaunchSpec::host_language]); None leaves it to the browser.
+    pub(crate) language: Option<String>,
+}
+
+impl LaunchSpec {
+    /// The language of this computer's user.
+    pub(crate) fn host_language() -> Option<String> {
+        locale::browser_language()
+    }
 }
 
 /// Why a launch failed. Display carries no paths or browser output.
@@ -41,7 +53,16 @@ pub(crate) enum LaunchError {
     #[error("the browser exited before it was ready")]
     Exited,
     #[error("the browser DevTools connection failed")]
-    Connect(#[from] CdpError),
+    Connect(#[source] CdpError),
+}
+
+impl From<CdpError> for LaunchError {
+    fn from(error: CdpError) -> Self {
+        match error {
+            CdpError::Timeout => Self::Timeout,
+            error => Self::Connect(error),
+        }
+    }
 }
 
 /// Environment variables passed from the host to the browser process; everything else is cleared, so host
@@ -75,6 +96,15 @@ pub(crate) const ALLOWED_ENV_VARS: &[&str] = &[
     "COMSPEC",
     "PATHEXT",
 ];
+
+/// The longest a browser may take from its start until it takes commands, whatever its caller would wait.
+pub(crate) const STARTUP_TIMEOUT: Duration =
+    Duration::from_secs(if cfg!(windows) { 25 } else { 30 });
+
+/// The longest end of a start in which the port is also looked for in the profile folder.
+const PORT_FILE_WAIT: Duration = Duration::from_millis(2500);
+const PORT_FILE_TICK: Duration = Duration::from_millis(100);
+const PORT_FILE_PROBE: Duration = Duration::from_millis(500);
 
 /// Whether the operator turned the Chromium renderer sandbox off.
 ///
@@ -207,6 +237,11 @@ pub(crate) fn launch_args(spec: &LaunchSpec, profile_dir: &Path) -> Vec<std::ffi
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".into(),
         "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1".into(),
     ]);
+    if let Some(language) = &spec.language {
+        args.push(format!("--lang={language}").into());
+        // --lang is the language of the browser itself; pages and servers see this one.
+        args.push(format!("--accept-lang={}", locale::accept_languages(language)).into());
+    }
     args.extend(webgl_args(std::env::consts::OS).iter().map(Into::into));
     if !spec.sandbox {
         args.push("--no-sandbox".into());
@@ -309,12 +344,105 @@ impl BrowserProcess {
         Self::launch_guarded(spec, deadline, WsInstanceGuard::new()).await
     }
 
-    /// Starts the browser and opens its DevTools connection bound to a shared [`WsInstanceGuard`].
+    /// Starts the browser and opens its DevTools connection bound to a shared [`WsInstanceGuard`]. All of it is over by
+    /// "deadline", and a start that fails ends the whole process tree.
     pub(crate) async fn launch_guarded(
         spec: &LaunchSpec,
         deadline: Instant,
         ws_guard: WsInstanceGuard,
     ) -> Result<(Self, CdpConnection, CdpEvents), LaunchError> {
+        #[cfg(not(windows))]
+        let mut process = Self::start(spec)?;
+        #[cfg(windows)]
+        let mut process = {
+            let spec = spec.clone();
+            Self::started_by(deadline, move || Self::start(&spec)).await?
+        };
+        let stderr = process.child.stderr.take().ok_or(LaunchError::Spawn)?;
+        let mut lines = BufReader::new(stderr).lines();
+        #[cfg(unix)]
+        if spec.by_pipe {
+            let (Some(to), Some(from)) = (process.child.stdin.take(), process.child.stdout.take())
+            else {
+                return Err(LaunchError::Spawn);
+            };
+            tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+            let (connection, events) = CdpConnection::over_pipe_guarded(from, to, ws_guard);
+            let version =
+                connection.call(None, "Browser.getVersion", serde_json::json!({}), deadline);
+            return match version.await {
+                Ok(_) => {
+                    process.touch_profile_heartbeat();
+                    Ok((process, connection, events))
+                }
+                Err(CdpError::Closed) => Err(LaunchError::Exited),
+                Err(error) => Err(error.into()),
+            };
+        }
+        let found = tokio::time::timeout_at(deadline, async {
+            let port_file = || probe_devtools_active_port(process.profile_path(), PORT_FILE_PROBE);
+            let said = async {
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if let Some(url) = parse_devtools_ws_url(&line) {
+                        return Some(url);
+                    }
+                }
+                port_file().await
+            };
+            // A browser that says nothing may still have written its port down. Looking for it begins early enough
+            // to leave time to connect.
+            let left = deadline.saturating_duration_since(Instant::now());
+            let written = async {
+                tokio::time::sleep_until(deadline - PORT_FILE_WAIT.min(left / 4)).await;
+                loop {
+                    if let Some(url) = port_file().await {
+                        return Some(url);
+                    }
+                    tokio::time::sleep(PORT_FILE_TICK).await;
+                }
+            };
+            tokio::select! {
+                url = said => url,
+                url = written => url,
+            }
+        })
+        .await;
+        // On every error below, dropping `process` kills the tree and removes the profile.
+        let url = match found {
+            Ok(Some(url)) => url,
+            Ok(None) => return Err(LaunchError::Exited),
+            Err(_) => return Err(LaunchError::Timeout),
+        };
+        // Keep draining stderr (never logged) so the browser never blocks on a full pipe.
+        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
+        let (connection, events) =
+            CdpConnection::connect_ws_guarded(&url, deadline, ws_guard).await?;
+        process.touch_profile_heartbeat();
+        Ok((process, connection, events))
+    }
+
+    /// Windows can hold up the start of a program, a virus scanner for one, so that happens beside this task. A start whose
+    /// turn comes after "deadline" does not happen. One that ends after it has no taker, so the runtime drops the process it
+    /// brought up, and its tree and profile folder go with it.
+    #[cfg(windows)]
+    async fn started_by(
+        deadline: Instant,
+        start: impl FnOnce() -> Result<Self, LaunchError> + Send + 'static,
+    ) -> Result<Self, LaunchError> {
+        let started = tokio::task::spawn_blocking(move || {
+            if Instant::now() >= deadline {
+                return Err(LaunchError::Timeout);
+            }
+            start()
+        });
+        match tokio::time::timeout_at(deadline, started).await {
+            Ok(started) => started.map_err(|_| LaunchError::Spawn)?,
+            Err(_) => Err(LaunchError::Timeout),
+        }
+    }
+
+    /// Starts the browser in a new profile folder. It can block on Windows, see [Self::launch_guarded].
+    fn start(spec: &LaunchSpec) -> Result<Self, LaunchError> {
         let profile_dir = HostFolder::new("goat2-cdp-").map_err(|_| LaunchError::Spawn)?;
         let profile_lock = match ProfileLock::acquire(profile_dir.path(), Duration::from_secs(60)) {
             Ok(lock) => lock,
@@ -345,7 +473,7 @@ impl BrowserProcess {
             Ok(spawned) => spawned,
             Err(_) => return Err(LaunchError::Spawn),
         };
-        let mut process = Self {
+        let process = Self {
             pid: child.id(),
             child,
             tree,
@@ -362,73 +490,7 @@ impl BrowserProcess {
                 return Err(LaunchError::Spawn);
             }
         }
-        let stderr = process.child.stderr.take().ok_or(LaunchError::Spawn)?;
-        let mut lines = BufReader::new(stderr).lines();
-        #[cfg(unix)]
-        if spec.by_pipe {
-            let (Some(to), Some(from)) = (process.child.stdin.take(), process.child.stdout.take())
-            else {
-                return Err(LaunchError::Spawn);
-            };
-            tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-            let (connection, events) = CdpConnection::over_pipe_guarded(from, to, ws_guard);
-            let version =
-                connection.call(None, "Browser.getVersion", serde_json::json!({}), deadline);
-            return match version.await {
-                Ok(_) => {
-                    process.touch_profile_heartbeat();
-                    Ok((process, connection, events))
-                }
-                Err(CdpError::Timeout) => Err(LaunchError::Timeout),
-                Err(CdpError::Closed) => Err(LaunchError::Exited),
-                Err(error) => Err(error.into()),
-            };
-        }
-        let found = tokio::time::timeout_at(deadline, async {
-            while let Ok(Some(line)) = lines.next_line().await {
-                if let Some(url) = parse_devtools_ws_url(&line) {
-                    return Some(url);
-                }
-            }
-            None
-        })
-        .await;
-        // On every error below, dropping `process` kills the tree and removes the profile.
-        let (url, connect_deadline) = match found {
-            Ok(Some(url)) => (url, deadline),
-            Ok(None) => {
-                if let Some(active_url) =
-                    probe_devtools_active_port(process.profile_path(), Duration::from_millis(500))
-                        .await
-                {
-                    (
-                        active_url,
-                        deadline.max(Instant::now() + Duration::from_secs(2)),
-                    )
-                } else {
-                    return Err(LaunchError::Exited);
-                }
-            }
-            Err(_) => {
-                if let Some(active_url) =
-                    probe_devtools_active_port(process.profile_path(), Duration::from_millis(500))
-                        .await
-                {
-                    (
-                        active_url,
-                        deadline.max(Instant::now() + Duration::from_secs(2)),
-                    )
-                } else {
-                    return Err(LaunchError::Timeout);
-                }
-            }
-        };
-        // Keep draining stderr (never logged) so the browser never blocks on a full pipe.
-        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-        let (connection, events) =
-            CdpConnection::connect_ws_guarded(&url, connect_deadline, ws_guard).await?;
-        process.touch_profile_heartbeat();
-        Ok((process, connection, events))
+        Ok(process)
     }
 
     /// Refreshes the managed profile lockfile's heartbeat timestamp.

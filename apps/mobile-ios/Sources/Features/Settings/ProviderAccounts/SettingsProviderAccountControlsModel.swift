@@ -28,6 +28,7 @@ final class SettingsProviderAccountControlsModel {
     var instance: SettingsProviderJSONValue? { environment.providerInstances[instanceID] }
     var provider: SettingsProviderAccount? { environment.providers.first { $0.instanceID == instanceID } }
     var driver: String { Self.string("driver", in: instance) ?? provider?.driver ?? instanceID }
+    var accountName: String? { provider?.accountName }
     var hasConfigFolder: Bool { driver == "claudeAgent" }
     /// The computer keeps a folder for this account but never says which, so an empty field must not read as "none".
     var keepsHiddenFolder: Bool { directory.isEmpty && provider?.configuredKeys.contains("homePath") == true }
@@ -109,7 +110,10 @@ final class SettingsAddProviderAccountModel {
     private(set) var errorMessage: String?
     private(set) var pending = false
     /// The account asked for when the answer got lost. The computer may have added it all the same.
-    private var unconfirmed: (id: String, driver: String, name: String, folder: String)?
+    private var unconfirmed: (id: String, driver: String, name: String?, folder: String, requestID: String)?
+    /// Ids other devices took first that one add goes past.
+    private static let maxTakenIDs = 16
+    private static let openOutcomes: Set<String> = ["unknown_outcome", "outcome_unknown", "peer_unreachable", "remote_unreachable"]
     @ObservationIgnored private let source: any SettingsProviderConfigurationServing
     @ObservationIgnored private let onCreated: @MainActor (String) -> Void
     @ObservationIgnored private let onChange: @MainActor () async -> Void
@@ -131,21 +135,35 @@ final class SettingsAddProviderAccountModel {
             let latest = try await source.load(environmentID: environment.id)
             guard latest.id == environment.id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
             guard latest.canManageProviders, latest.canMutateProviderInstance, ProviderAccountIdentity.supportsSeparateAccounts(driver) else { return }
-            let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !label.isEmpty else { errorMessage = ProviderAccountL10n.text("Enter a name for this account.", "계정 이름을 입력하세요."); return }
+            let trimmedLabel = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = trimmedLabel.isEmpty ? nil : trimmedLabel
             let folder = hasConfigFolder ? directory.trimmingCharacters(in: .whitespacesAndNewlines) : ""
-            let id: String
-            if let earlier = unconfirmed, earlier.driver == driver, earlier.name == label, earlier.folder == folder,
-               latest.providers.contains(where: { $0.instanceID == earlier.id && $0.driver == driver && $0.displayName == label }) {
-                // The first try worked and only its answer was lost, so a second account would be a duplicate.
-                id = earlier.id
-            } else {
-                id = SettingsProviderAccountPlan.instanceID(driver: driver, name: label, existingIDs: SettingsProviderAccountPlan.occupiedIDs(in: latest))
-                var fields: [String: SettingsProviderJSONValue] = ["driver": .string(driver), "enabled": .bool(true), "displayName": .string(label)]
-                if !folder.isEmpty { fields["config"] = .object(["homePath": .string(folder)]) }
-                unconfirmed = (id, driver, label, folder)
-                let saved = try await source.mutate(environmentID: environment.id, mutation: .create(instanceID: id, instance: .object(fields)))
-                guard saved.id == environment.id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
+            var occupied = SettingsProviderAccountPlan.occupiedIDs(in: latest)
+            var request = unconfirmed.flatMap { earlier in
+                earlier.driver == driver && earlier.name == label && earlier.folder == folder ? earlier : nil
+            }
+            if request == nil, let earlier = unconfirmed { occupied.insert(earlier.id) }
+            var fields: [String: SettingsProviderJSONValue] = ["driver": .string(driver), "enabled": .bool(true)]
+            if let label { fields["displayName"] = .string(label) }
+            if !folder.isEmpty { fields["config"] = .object(["homePath": .string(folder)]) }
+            var id = ""
+            for attempt in 0..<Self.maxTakenIDs {
+                let current = request ?? (SettingsProviderAccountPlan.instanceID(driver: driver, existingIDs: occupied), driver, label, folder, UUID().uuidString)
+                unconfirmed = current
+                do {
+                    let saved = try await source.mutate(environmentID: environment.id,
+                        mutation: .create(instanceID: current.id, instance: .object(fields), clientRequestID: current.requestID))
+                    guard saved.id == environment.id else { throw GoatCoreError.rpcFailure(message: "Provider response did not match this machine.") }
+                    id = current.id
+                    break
+                } catch let refusal as LiveStructuredRPCError {
+                    // Not a refusal: whether the computer added it is not known, so the same request is asked again.
+                    if Self.openOutcomes.contains(refusal.reason) { throw refusal }
+                    unconfirmed = nil
+                    guard refusal.reason == "instance_exists", attempt < Self.maxTakenIDs - 1 else { throw refusal }
+                    occupied.insert(current.id)
+                    request = nil
+                }
             }
             unconfirmed = nil
             // The account exists now, so a colour that could not be kept must not look like a failed add.

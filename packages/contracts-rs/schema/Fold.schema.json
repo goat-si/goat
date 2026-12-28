@@ -1127,7 +1127,8 @@
             "muse",
             "pi",
             "omo",
-            "mhc"
+            "mhc",
+            "aside"
           ],
           "type": "string"
         },
@@ -1555,8 +1556,20 @@
             "channelId": {
               "type": "string"
             },
+            "channelName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "connectionId": {
               "type": "string"
+            },
+            "isDirectMessage": {
+              "type": [
+                "boolean",
+                "null"
+              ]
             },
             "kind": {
               "const": "slack",
@@ -1571,6 +1584,12 @@
             "teamId": {
               "type": "string"
             },
+            "teamName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "threadTs": {
               "type": [
                 "string",
@@ -1579,6 +1598,12 @@
             },
             "userId": {
               "type": "string"
+            },
+            "userName": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -1598,12 +1623,30 @@
             "channelId": {
               "type": "string"
             },
+            "channelName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "connectionId": {
               "type": "string"
             },
             "guildId": {
               "type": [
                 "string",
+                "null"
+              ]
+            },
+            "guildName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "isDirectMessage": {
+              "type": [
+                "boolean",
                 "null"
               ]
             },
@@ -1622,6 +1665,12 @@
             },
             "userId": {
               "type": "string"
+            },
+            "userName": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -1639,8 +1688,20 @@
             "chatId": {
               "type": "string"
             },
+            "chatTitle": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "connectionId": {
               "type": "string"
+            },
+            "isDirectMessage": {
+              "type": [
+                "boolean",
+                "null"
+              ]
             },
             "kind": {
               "const": "telegram",
@@ -1657,6 +1718,12 @@
             },
             "userId": {
               "type": "string"
+            },
+            "userName": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -1682,15 +1749,45 @@
               "description": "The host's restart-durable dedup key of the event.",
               "type": "string"
             },
+            "isDirectMessage": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "kind": {
               "const": "sidecar",
               "type": "string"
             },
+            "platformName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "roomName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "senderId": {
               "type": "string"
             },
+            "senderName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "slotId": {
               "type": "string"
+            },
+            "slotName": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [

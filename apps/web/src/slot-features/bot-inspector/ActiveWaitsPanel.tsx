@@ -435,26 +435,6 @@ function WakeRow({ wake, now, tr }: { readonly wake: BotPendingWakeItem; readonl
   );
 }
 
-function retainSet(prev: ReadonlySet<string>, ids: ReadonlySet<string>): ReadonlySet<string> {
-  let changed = false;
-  const next = new Set<string>();
-  for (const id of prev) {
-    if (ids.has(id)) next.add(id);
-    else changed = true;
-  }
-  return changed ? next : prev;
-}
-
-function retainMap(prev: ReadonlyMap<string, string>, ids: ReadonlySet<string>): ReadonlyMap<string, string> {
-  let changed = false;
-  const next = new Map<string, string>();
-  for (const [id, value] of prev) {
-    if (ids.has(id)) next.set(id, value);
-    else changed = true;
-  }
-  return changed ? next : prev;
-}
-
 export function ActiveWaitsPanel({
   store,
   botId,

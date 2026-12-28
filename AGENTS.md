@@ -259,6 +259,10 @@ none. At most two rounds; round 2 only after a P0/P1; only P0/P1 block, P2/P3 al
 does here that the slice doesn't (v1 `file:line`). Host changes get a post-merge run on the other OS. Features split across
 lanes ship behind a switch until the last piece lands. Details: `docs/lanes/PART1.md` "Fast merge" items 4-7.
 
+**Replacement check (owner 2026-12-27).** When a change replaces or unifies something, every review and the lane's own
+completion gate confirm, and the PR body states, that the replaced symbol or component has **0 production consumers and is
+deleted**. A shadow replacement (below) is a P1 and blocks the merge.
+
 ### Landing speed (owner 2026-12-04)
 
 The landing desk lands every READY branch in one batch train (`scripts/lane-merge.sh --batch`) with one CI run on
@@ -269,27 +273,20 @@ already known red for a recorded reason. Details: `docs/lanes/PART1.md` "Merge v
 
 ### Landing and review (owner 2026-12-07)
 
-- Squash-merge each PR as soon as fast CI and the opt-in jobs below are green on its exact head: `gh pr merge --squash --match-head-commit <head>`. No batch train branches.
+- Squash-merge each PR as soon as its fast CI (`PR Fast Gate` and `UI screenshot`) is green on its exact head: `gh pr merge --squash --match-head-commit <head>`. No batch train branches.
 - Never rebase or force-push a PR branch. On a conflict, merge `goat2` into the branch once, resolve, push, and let fast CI run again.
 - Review locally before the PR opens (Codex `gpt-6.1-terra` at xhigh, at most two rounds, only P0/P1 block). Open one final PR. On an open PR there are no review rounds and no review-fix pushes: CI is the merge gate, not the review. A review by another person is the exception.
-- **Opt-in CI for every touched area, before Ready and before merge (owner 2026-12-13).** `ci:full` 48986820367 found
-  a Clippy error, a catalog schema test, an engine race and a mobile test that the fast PR checks never ran. Before a
-  PR is marked Ready, its author adds the opt-in label for every area it touches and waits until those jobs are green
-  on the exact head: `ci:rust-test` (PR Rust tests: the changed crates), `ci:rust-full` (PR Rust clippy: workspace
-  check and Clippy), `ci:web` (PR Web & Desktop), `ci:mobile` (the full native iOS and Android jobs), `ci:pen` (PR Pen (Go)). A branch without
-  a PR runs the same slices with `gh workflow run ci.yml --ref <branch> -f lane=<rust|web|pen>`. A maintainer
-  who squash-merges by hand checks that those jobs, not only PR Fast Gate, are green on the exact head SHA first.
-  Details: `docs/operations/landing-speed.md` section 0.
-- **Only the labels the diff needs (owner 2026-12-13).** Add exactly the opt-in labels of the areas the PR changes (no
-  `ci:mobile` when `apps/mobile-ios` and `apps/mobile-android` are untouched, no `ci:full` as a shortcut): every extra job holds a shared lidge slot
-  another PR waits for. The jobs are sharded (#5582): `ci:rust-test` runs one job per affected `lane=full` Rust bucket
-  (`core`, `engines`, `host-crates`, `host-lib`, and a `host-it-<i>-of-3` only for changed `goat2-host` integration
-  tests) and `ci:web` four jobs, on lidge for same-repository PRs. The Rust opt-in jobs share their
-  `rust-cache` `shared-key` with `lane=full`: runs on lidge save it, hosted PR runs only read it.
+- **PRs merge on the GitHub-hosted fast checks; no `ci:*` labels (owner 2026-12-27, replaces the opt-in rule of 2026-12-13).**
+  Authors, lanes and reviewers do not add `ci:rust-test`, `ci:rust-full`, `ci:web`, `ci:mobile` or `ci:full` to a PR. They
+  start slow jobs, mostly on the self-hosted runners, which are kept for releases and the full run of a merge freeze. A label goes
+  on only during such a freeze or when the owner or a maintainer asks for it on that PR.
+- **What the fast checks do not run, the author runs locally.** They never run the Rust tests, Clippy, or the full web and desktop
+  suites. Before the PR opens, run the affected ones on its final head and list each command and result in the PR body, with a
+  `NOT RUN:` line for everything left out. A skipped CI job is not a pass. Details: `docs/operations/landing-speed.md` section 0.
 - Fixing a failing gate on an open PR (a red check, a conflict) is pushed to that PR; it is not a review round.
 - Opus lanes give their subagents Codex `gpt-6.1-terra` at xhigh unless Terra cannot do the job; say why when another model is used.
 - A lane whose machine cannot open PRs pushes its branch and sends READY with branch, head, title and body; the coordinator opens and lands it.
-- The full suite (`lane=full` via `scripts/ci-full.sh <sha>`) is a release-cut and base-recovery gate (owner 2026-12-13): it runs on the `goat2` tip before a release cut, or to find and fix a red base. It never runs per PR, and not continuously between releases while the sharded opt-in jobs cover each merge.
+- The full suite (`lane=full` via `scripts/ci-full.sh <sha>`) is a release-cut and base-recovery gate (owner 2026-12-13): it runs on the `goat2` tip before a release cut, or to find and fix a red base. It never runs per PR, and not continuously between releases.
 
 ### Remote machines (owner 2026-12-07)
 
@@ -343,8 +340,26 @@ can leave the app deleted. Rules for every lane, reviewer and subagent:
 New domain features start in pure-logic crates, with host and app integration at the boundary.
 Done means the capability is reachable through the packaged app and live host, with zero built-but-unwired stubs. Every capability flag has a host-handler test. Keep all three seam suites and `pnpm check:ratchets` green. Do not introduce new god files (multi-thousand-line monoliths); keep new modules cohesive, and do not mechanically split existing ~1,000-line files just to lower line-count ratchets. Default runtime mode stays **`full-access`** across every engine (`docs/DECISIONS.md`).
 
+- **Swap-and-Delete: a replacement means the wiring moves and the old code goes (owner 2026-12-27).** A new component,
+  hook, service or module that replaces or unifies an existing one lands together with both halves, in the same PR: every
+  call site on the real screens and production entry points moves to the new one, and the old implementation, its
+  duplicates and its tests are deleted. No parallel leftovers.
+  - A **shadow replacement** counts as not implemented and is a reason to reject the PR: the new part is called only by its
+    tests, an export exists only for tests, or the old code stays behind although nothing shipped calls it.
+  - Before deleting an unused part, check whether the shipped code lost something it did: a state nobody sets any more, or a
+    translated or safer version that was never wired in. Then wire it; do not delete it. Tests that also cover shipped code
+    move to the shipped module.
+  - Work split across PRs ships behind a switch, and the PR that removes the switch deletes the old path.
+  - Enforced for TypeScript by `ts-unreached-modules` in `scripts/audit-unwired-seams.ts` (part of `pnpm check:ratchets`): it
+    follows imports from the shipped entry points, so a use in a test does not count. Its baseline only goes down. For
+    Rust, Swift and Kotlin the review check above applies.
 - **Client parity pairs:** a file that starts with `// Parity-Pair: <path>` has a counterpart in the other client core (`packages/goat2-client` in TypeScript, `crates/goat2-client-core` in Rust). Change it only together with a review of that counterpart and their shared golden vector in the same PR.
 - The pairs, their vectors and every intended difference are in `scripts/client-parity-pairs.json`; `pnpm check:parity` checks the markers and that a test on each side reads the vectors. `pnpm --filter @goat2/client test` and `cargo test -p goat2-client-core` replay them; CI runs the Rust replay only with the `ci:rust-test` label.
+- **Provenance of everything from outside (owner 2026-12-28):** every external message (turn, steer, replay, session rule) and every external routine trigger says where it came from through the one shared model in [`provenance.rs`](./crates/goat2-host-channels/src/provenance.rs): `InputSource` and `TriggerSource` map into `ExternalMessageProvenance`, and its two renderers write the text. No per-platform note text, and no wildcard arm in a match over either enum. To add a messenger or trigger:
+  1. Add the `InputSource` variant (new fields optional, so old logs decode; regenerate with `GOAT2_CONTRACTS_BLESS=1 cargo test -p goat2-contracts --test generated`) or the `TriggerSource` variant, and its line in `external_platforms!`. Follow the compile errors.
+  2. Record names with the message when it arrives, from the event or from memory. A message never waits for a name; without one the note shows the id. A platform whose events leave names out learns them beside an accepted message, as [`slack/names.rs`](./crates/goat2-host-channels/src/slack/names.rs) does, through the connection's own limiter and lease and within its privacy settings. Test it from an event without names. A sidecar that declares no platform or room is shown as unknown.
+  3. Name a read tool only through the checks its executor runs (as `own_read_tools` does for Slack), inside `bounded_check`. Say `automatic` for the reply only on a live message in the thread that posts to that room.
+  4. Add its fixture to the conformance suite [`channel_provenance_conformance.rs`](./crates/goat2-host-ports/tests/channel_provenance_conformance.rs), which does not compile without one.
 
 ## Design philosophy & UI invariants
 
@@ -363,12 +378,12 @@ Every agent and reviewer editing `apps/web`, `apps/desktop`, `apps/mobile-ios`, 
 
 - Repo Hygiene and lane landing gates enforce `scripts/check-discipline.ts` on added lines of each change.
 
-- **Owner & contributor PRs = fast-only default -> batched squash:** both owner and contributor PRs run only (a `push` to `goat2`/`main` from a PR merge skips every job in 0s; force pushes and direct pushes/branch merges run the fast subset) the fast Linux subset in `.github/workflows/ci.yml`: `Repo Hygiene`, `Detect changed areas`, `PR Fast Gate`, path-filtered `Fast TypeScript checks` (`pnpm -r typecheck`, `pnpm check:ratchets`, `pnpm lint:oxlint` with the `@goat2/oxlint-plugin` tests, the `@goat2/client` suite and the web core parity gate), and changed-crate-scoped `Fast Rust check` (`cargo fmt --check`, `cargo check --locked --all-targets` on affected crates + reverse dependents via `scripts/ci-select-rust-crates.py`; fail-open `--workspace` on root manifests/lockfile/toolchain/CI changes). Docs/governance-only diffs skip code checks; Rust-free UI/mobile/v1 diffs skip Rust. PRs squash into `goat2` in batches; `.github/workflows/client-packages.yml` runs only on `packages/{contracts,shared,pen-protocol}/**`, `@goat2/contracts-rs`, `@goat2/usage-model`, `@goat2/client` (`packages/shared` forwards into it), and root manifests. The native apps have their own path-filtered workflows that run for pull requests on any base branch that contains them (native pull requests target trunk branches; drafts skip until Ready or a `ci:run`/`ci:full` label) and only on GitHub-hosted runners: `native-ios.yml` on `apps/mobile-ios/**` (the SwiftPM package, all but the `@main` shell in `Sources/AppEntry`; `xcode-27` with Xcode 27.2: `swift build --build-tests` with warnings as errors, `swift test`, and a generic iOS Simulator `xcodebuild` build for the UIKit code) and `native-android.yml` on `apps/mobile-android/**` (`ubuntu-latest`, JDK 17: `:app:assemblePreviewDebug` and the preview, dev and production debug unit tests; pull requests only restore its Gradle and Robolectric caches, which a `goat2` push saves).
+- **Owner & contributor PRs = fast-only default -> batched squash:** both owner and contributor PRs run only (a `push` to `goat2`/`main` from a PR merge skips every job in 0s; force pushes and direct pushes/branch merges run the fast subset) the fast Linux subset in `.github/workflows/ci.yml`: `Repo Hygiene`, `Detect changed areas`, `PR Fast Gate`, path-filtered `Fast TypeScript checks` (`pnpm -r typecheck`, `pnpm check:ratchets`, `pnpm lint:oxlint` with the `@goat2/oxlint-plugin` tests, the `@goat2/client` suite and the web core parity gate), and changed-crate-scoped `Fast Rust check` with its Windows twin `Fast Windows Rust check` (`cargo fmt --check`, and every target of the affected crates + reverse dependents via `scripts/ci-select-rust-crates.py`, split over parallel jobs that `scripts/ci-fast-check.sh` runs; fail-open to every crate on root manifests/lockfile/toolchain/CI changes). Docs/governance-only diffs skip code checks; Rust-free UI/mobile/v1 diffs skip Rust. PRs squash into `goat2` in batches; `.github/workflows/client-packages.yml` runs only on `packages/{contracts,shared,pen-protocol}/**`, `@goat2/contracts-rs`, `@goat2/usage-model`, `@goat2/client` (`packages/shared` forwards into it), and root manifests. The native apps have their own path-filtered workflows that run for pull requests on any base branch that contains them (native pull requests target trunk branches; drafts skip until Ready or a `ci:run`/`ci:full` label). Their builds run on our own machines, Android on `lidge` and iOS on `mac-studio` (owner 2026-12-27); fork and Dependabot pull requests always stay on GitHub-hosted runners: `native-ios.yml` on `apps/mobile-ios/**` (the SwiftPM package, all but the `@main` shell in `Sources/AppEntry`; Xcode 27.x on `mac-studio`, 27.2 on the hosted `xcode-27`: `swift build --build-tests` with warnings as errors, `swift test`, and a generic iOS Simulator `xcodebuild` build for the UIKit code) and `native-android.yml` on `apps/mobile-android/**` (JDK 17: `:app:assemblePreviewDebug` and the preview, dev and production debug unit tests; the SDK and Gradle home stay on the `lidge` slot's disk through `scripts/ci-lidge-android.sh`, never in the Actions cache).
 - **Pen and PR gate:** Ready PRs changing `pen/**` run Pen critical automatically. Activated PR jobs must succeed; inactive jobs may be skipped.
-- **Draft PRs, fork safety & selective small slices:** Draft PRs (owner or contributor) skip expensive TS/Rust compiles (running only `Repo Hygiene` + `changes` + `PR Fast Gate`) until marked Ready (`ready_for_review`) or opted in via maintainer labels: `ci:run` (run fast checks on draft), `ci:rust-test` (touched-crate `cargo test`), `ci:rust-full` (`--workspace` check + Clippy), `ci:web`, `ci:render`, `ci:mobile`, `ci:pen`, `ci:login`, `ci:mesh`, or `ci:full` (all PR slices; distinct job names never satisfy release gates). Contributor fork PRs **never** touch self-hosted `lidge` runners (`ubuntu-latest` only); `warm-hosted-rust-cache` refreshes the hosted `shared-key: fast-check` cache on `goat2` manifest/lockfile pushes. For a tiny manual Rust slice on any branch, dispatch `ci.yml` with `lane=rust-crates` + `crates=<csv>` (ignored on `lane=full`).
+- **Draft PRs, fork safety & selective small slices:** Draft PRs (owner or contributor) skip expensive TS/Rust compiles (running only `Repo Hygiene` + `changes` + `PR Fast Gate`) until marked Ready (`ready_for_review`) or opted in via maintainer labels: `ci:run` (run fast checks on draft), `ci:rust-test` (touched-crate `cargo test`), `ci:rust-full` (`--workspace` check + Clippy), `ci:web`, `ci:render`, `ci:mobile`, `ci:login`, `ci:mesh`, or `ci:full` (all PR slices; distinct job names never satisfy release gates). Contributor fork PRs **never** touch self-hosted `lidge` runners (`ubuntu-latest` only); PR checks only restore the hosted caches `fast-check` and `fast-check-windows`; `fast-check-cache-refresh.yml` starts the `goat2` jobs that save them (`lane=warm-fast-cache`) when one is missing or old. For a tiny manual Rust slice on any branch, dispatch `ci.yml` with `lane=rust-crates` + `crates=<csv>` (ignored on `lane=full`).
 - **Login and mesh slices:** ready PRs touching login paths run Login critical; `ci:login` and `ci:mesh` opt into broader slices, also dispatchable on an exact SHA.
 - **Dependabot (#5570):** Dependabot PRs skip every CI job in 0s until a maintainer adds `ci:run` or `ci:full`, and never run on self-hosted runners. Details: `docs/operations/dependabot.md`.
-- **Full suite is manual batch-only:** the heavy release-gated jobs (`Rust` lint + 7 test shards, `Pen (Go)`, `Web & Desktop`, `Web browser`) run **only** via `workflow_dispatch` on an exact `goat2` commit (`scripts/ci-full.sh <sha> [--lane full|rust|web|pen]`). Never dispatch full CI per PR: it runs on the integration tip before a release cut and to recover a red base ("Landing and review"). Never add macOS/Windows `pull_request` jobs or full-suite `push` triggers.
+- **Full suite is manual batch-only:** the heavy release-gated jobs (`Rust` lint + 7 test shards, `Web & Desktop`, `Web browser`) run **only** via `workflow_dispatch` on an exact `goat2` commit (`scripts/ci-full.sh <sha> [--lane full|rust|web]`). Never dispatch full CI per PR: it runs on the integration tip before a release cut and to recover a red base ("Landing and review"). Never add macOS/Windows `pull_request` jobs or full-suite `push` triggers.
 - **Concurrency & exact-head verification:** `pull_request` cancels superseded runs (`cancel-in-progress: true`); `goat2` pushes finish in-flight runs (`cancel-in-progress: false`); `workflow_dispatch` runs per-`run_id` so merges never cancel evidence (cancel superseded manual runs with `gh run cancel`). Missing, skipped, cancelled, timed-out, or older-head runs are not passing evidence; never rerun passing checks on unchanged code or leak `[skip ci]` into squash subjects. Releases require green `ci.yml` `lane=full` covering all 7 `REQUIRED_CI_JOBS` on the exact SHA (`docs/RELEASE.md`, `MAINTAINERS.md`).
 
 ## Contributor commit attribution & fix-carry policy

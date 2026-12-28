@@ -28,10 +28,15 @@ impl EngineSession for FakeSession {
     async fn native_skill_snapshot(
         &self,
     ) -> Result<Option<std::sync::Arc<goat2_engine_api::NativeSkillSnapshot>>, EngineError> {
-        if self.engine.lock_shared().stall_native_skills {
+        let (stalled, skills) = {
+            let mut shared = self.engine.lock_shared();
+            shared.native_skill_reads += 1;
+            (shared.stall_native_skills, shared.native_skills.clone())
+        };
+        if stalled {
             std::future::pending::<()>().await;
         }
-        Ok(None)
+        Ok(skills)
     }
     fn goal_recorded(&self, goal: Option<goat2_contracts::ProviderGoal>, recorded: bool) {
         self.engine
@@ -428,6 +433,24 @@ impl EngineSession for FakeSession {
             native_turn_id: native_turn_id.to_owned(),
         });
         Ok(goat2_contracts::StopHeldTurnOutcome::Stopping)
+    }
+
+    async fn set_config(
+        &self,
+        settings: &goat2_engine_api::TurnSettings,
+    ) -> Result<(), EngineError> {
+        let mut shared = self.engine.lock_shared();
+        let Some(takes) = shared.takes_settings else {
+            return Err(EngineError::Unsupported("set_config".into()));
+        };
+        if !takes {
+            return Err(EngineError::NotAllowed("this mode is refused".into()));
+        }
+        shared.calls.push(FakeCall::SetConfig {
+            thread_id: self.thread_id.clone(),
+            runtime_mode: settings.runtime_mode.clone(),
+        });
+        Ok(())
     }
 
     async fn goal_control(

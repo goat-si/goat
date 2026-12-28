@@ -16,7 +16,7 @@ fn forwarded(raw: &str) -> (Target, String, u64) {
 #[test]
 fn a_plain_request_is_rebuilt_for_the_checked_host() {
     let (target, head, body) = forwarded(
-        "POST http://Example.com/a?b=c HTTP/1.1\r\nHost: evil.test\r\nProxy-Authorization: Basic x\r\n\
+        "POST http://Example.com/a?b=c HTTP/1.1\r\nHost: example.com:80\r\nProxy-Authorization: Basic x\r\n\
          Proxy-Connection: keep-alive\r\nConnection: keep-alive, X-Drop\r\nX-Drop: 1\r\nX-Keep: 2\r\nContent-Length: 5\r\n\r\n",
     );
     assert_eq!((target.to_string().as_str(), body), ("example.com:80", 5));
@@ -30,7 +30,7 @@ fn a_plain_request_is_rebuilt_for_the_checked_host() {
             .starts_with("GET / HTTP/1.1\r\nHost: a.test:8080\r\n")
     );
     assert!(
-        forwarded("GET http://a.test?q HTTP/1.1\r\n\r\n")
+        forwarded("GET http://a.test?q HTTP/1.1\r\nHost: a.test\r\n\r\n")
             .1
             .starts_with("GET /?q HTTP/1.1\r\n")
     );
@@ -94,4 +94,13 @@ fn one_basic_credential_counts() {
         None
     );
     assert_eq!(credential("Authorization: Basic abc"), None);
+}
+
+#[test]
+fn rejects_conflicting_authorities_before_dial() {
+    for target in ["GET http://a.test/", "CONNECT a.test:80"] {
+        for host in ["other.test", "a.test:81", "a.test\r\nHost: a.test"] {
+            assert!(request(&format!("{target} HTTP/1.1\r\nHost: {host}\r\n\r\n")).is_none());
+        }
+    }
 }

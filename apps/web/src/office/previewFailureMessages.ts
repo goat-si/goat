@@ -59,6 +59,7 @@ const PREVIEW_FAILURE_KEYS = {
   "office-image-too-large": "office.error.imageTooLarge",
   "office-viewer-load-failed": "office.error.viewerLoadFailed",
   "office-viewer-unreadable": "office.error.viewerUnreadable",
+  "office-pack-damaged": "office.pack.error.damaged",
 } as const satisfies Record<PreviewFailureCode, Parameters<typeof webT>[0]>;
 
 export function previewFailureText(failure: PreviewFailure): string {

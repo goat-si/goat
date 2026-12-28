@@ -1,5 +1,5 @@
 //! What GOAT sends to Codex, and the responses it reads back. Field names follow
-//! `schema/codex-0.179.0` (camelCase). Responses ignore unknown fields.
+//! `schema/codex-0.180.0` (camelCase). Responses ignore unknown fields.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -126,7 +126,7 @@ pub struct ThreadResumeParams {
     pub exclude_turns: bool,
 }
 
-/// `thread/fork` params (pinned codex 0.179.0 `ThreadForkParams`; the fields GOAT sets).
+/// `thread/fork` params (pinned codex 0.180.0 `ThreadForkParams`; the fields GOAT sets).
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadForkParams {
@@ -305,6 +305,12 @@ pub enum UserInput {
     /// An image by URL.
     Image {
         url: String,
+    },
+    /// The one skill of this name to run. Several skills can share a name, and Codex runs none of them
+    /// for a plain `$name`.
+    Skill {
+        name: String,
+        path: PathBuf,
     },
 }
 

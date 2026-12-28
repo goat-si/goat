@@ -151,6 +151,26 @@ pub(super) fn spawn_discord_byob_worker(
                             .evict_edited_for_thread(&conv.thread_id);
                     }
                     let has_attachments = !atts.is_empty();
+                    let text = msg.quoted_reference.as_ref().map_or_else(
+                        || msg.content.clone(),
+                        |quote| {
+                            let quote_text = quote
+                                .content
+                                .chars()
+                                .take(goat2_contracts::QUOTE_EXCERPT_MAX_CHARS)
+                                .collect::<String>();
+                            let quoted = quote_text
+                                .lines()
+                                .map(|line| format!("> {line}"))
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            if msg.content.is_empty() {
+                                quoted
+                            } else {
+                                format!("{quoted}\n\n{}", msg.content)
+                            }
+                        },
+                    );
                     let inbound = DiscordInboundEvent {
                         connection_id: c_in.clone(),
                         holder_machine_id: d_in.holder_id.clone(),
@@ -159,12 +179,14 @@ pub(super) fn spawn_discord_byob_worker(
                         interaction_id: None,
                         is_direct_message: msg.guild_id.is_none(),
                         guild_id: msg.guild_id,
+                        guild_name: msg.guild_name,
                         channel_id: msg.channel_id,
+                        channel_name: msg.channel_name,
                         discord_thread_id: msg.thread_id,
                         user_id: msg.author_id,
                         username: Some(msg.author_username),
                         author_is_bot: msg.author_is_bot,
-                        text: msg.content,
+                        text,
                         has_attachments,
                         requested_runtime_mode: None,
                     };
@@ -247,7 +269,9 @@ pub(super) fn spawn_discord_byob_worker(
                         interaction_id: Some(i.interaction_id),
                         is_direct_message: is_dm,
                         guild_id: i.guild_id,
+                        guild_name: i.guild_name,
                         channel_id: i.channel_id.unwrap_or_default(),
+                        channel_name: i.channel_name,
                         discord_thread_id: None,
                         user_id: i.user_id,
                         username: Some(i.username),
@@ -452,13 +476,6 @@ pub(super) async fn process_discord_inbound(
                 false
             };
 
-            let config = deps.discord.store().get_connection(&cid).ok().flatten();
-            let identity = serde_json::json!({
-                "platform":"discord","connectionId":cid,"guildId":guild_id,
-                "channelId":channel_id,"threadId":d_tid,
-                "guildName":config.as_ref().filter(|c|guild_id.is_some() && c.guild_id==guild_id).and_then(|c|c.guild_name.as_deref()).map(|s|goat2_contracts::text::clamp_chars(s,128)),
-                "botHandle":config.as_ref().and_then(|c|c.bot_handle.as_deref()).map(|s|goat2_contracts::text::clamp_chars(s,128)),
-            });
             let msg = UnifiedInboundMessage {
                 platform: ChannelPlatform::Discord,
                 connection_id: acc.connection_id.clone(),
@@ -468,7 +485,7 @@ pub(super) async fn process_discord_inbound(
                 input_source: acc.input_source.clone(),
                 sender_id: sender_id.clone(),
                 linked: acc.linked,
-                text: crate::channel_tools::with_identity(&acc.text, identity),
+                text: acc.text.clone(),
                 effective_runtime_mode: acc.effective_runtime_mode.clone(),
                 target_bot_id: acc.target_bot_id.clone(),
                 client_request_id: request_id.clone(),

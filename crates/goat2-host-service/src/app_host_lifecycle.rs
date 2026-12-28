@@ -12,7 +12,8 @@ enum Ownership {
     Owned,
     // The old UI no longer owns stdin. A verified successor may still retire this host when idle.
     ReleasedForUpdate,
-    /// Kept running without the app: only an explicit stop (CLI) ends it.
+    /// Kept running without the app: only an explicit stop ends it, from the CLI or from the app that proves it started
+    /// this host (`ownerId` stays in `host.json`).
     Detached,
     /// A stop was accepted.
     Stopping,

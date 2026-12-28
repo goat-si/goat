@@ -11,12 +11,17 @@ pub(super) fn in_scope(c: &ChannelConnectionConfig, channel: &Value) -> bool {
     } else {
         None
     };
+    listed(c, id, parent)
+}
+
+/// Whether a server channel is in the connection's scope; a thread also through its `other` id.
+pub(super) fn listed(c: &ChannelConnectionConfig, id: &str, other: Option<&str>) -> bool {
     crate::channel_scope::channel_in_scope(
         c.channel_scope == ChannelScope::Listed,
         &c.allowed_scope_ids,
         false,
         id,
-        parent,
+        other,
     )
 }
 

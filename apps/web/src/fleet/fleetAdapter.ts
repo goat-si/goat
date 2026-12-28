@@ -21,10 +21,9 @@ import {
   type HostDrainState,
   type HostRelayMetadata,
 } from "./fleetControlMeta.ts";
-import { fleetMachineState } from "./machineState.ts";
+import { fleetMachineState } from "@goat2/client";
 import { recordHostSamples, type HostHistory } from "../components/fleet/fleetTelemetry";
 
-export { fleetMachineState, type FleetMachineState } from "./machineState.ts";
 
 export interface Goat2FleetView {
   readonly snapshot: FleetSnapshot;
@@ -142,7 +141,7 @@ function providerLookup(providers: ReadonlyArray<ServerProviderEntry> | null): R
     const driver = ProviderDriverKind.make(provider.driver);
     const instanceId = ProviderInstanceId.make(provider.instanceId);
     byId.set(provider.instanceId, {
-      label: resolveProviderInstanceDisplayName({ instanceId, driver, displayName: provider.displayName }),
+      label: resolveProviderInstanceDisplayName({ instanceId, driver, displayName: provider.displayName, accountName: provider.accountName }),
       driver,
     });
   }

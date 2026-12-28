@@ -57,6 +57,10 @@ impl From<goat2_contracts::ScheduledTaskSchedule> for StoredSchedule {
                 filters,
                 allow_checks_without_pull_request,
                 capture_mode,
+                // [ws_support::accept] refuses these: the stored schedule has no place for them.
+                semantic_filter: _,
+                delivery_mode: _,
+                post_template: _,
             } => Self::Webhook {
                 signature: signature.map(|s| StoredWebhookSignature {
                     header: s.header,
@@ -73,6 +77,14 @@ impl From<goat2_contracts::ScheduledTaskSchedule> for StoredSchedule {
                             goat2_contracts::ScheduledTaskWebhookScheme::StandardWebhooks => {
                                 "standard_webhooks"
                             }
+                            goat2_contracts::ScheduledTaskWebhookScheme::Stripe => "stripe",
+                            goat2_contracts::ScheduledTaskWebhookScheme::Linear => "linear",
+                            goat2_contracts::ScheduledTaskWebhookScheme::GitlabToken => {
+                                "gitlab_token"
+                            }
+                            goat2_contracts::ScheduledTaskWebhookScheme::VercelSha1 => {
+                                "vercel_sha1"
+                            }
                         }
                         .to_owned()
                     }),
@@ -83,31 +95,8 @@ impl From<goat2_contracts::ScheduledTaskSchedule> for StoredSchedule {
                     coalesce_key: d.coalesce_key,
                     coalesce_window_seconds: d.coalesce_window_seconds,
                 }),
-                filters: filters.map(|list| {
-                    list.into_iter()
-                        .map(|f| StoredWebhookFilter {
-                            path: f.path,
-                            op: match f.op {
-                                goat2_contracts::ScheduledTaskWebhookFilterOp::Equals => {
-                                    StoredWebhookFilterOp::Equals
-                                }
-                                goat2_contracts::ScheduledTaskWebhookFilterOp::NotEquals => {
-                                    StoredWebhookFilterOp::NotEquals
-                                }
-                                goat2_contracts::ScheduledTaskWebhookFilterOp::StartsWith => {
-                                    StoredWebhookFilterOp::StartsWith
-                                }
-                                goat2_contracts::ScheduledTaskWebhookFilterOp::In => {
-                                    StoredWebhookFilterOp::In
-                                }
-                                goat2_contracts::ScheduledTaskWebhookFilterOp::Exists => {
-                                    StoredWebhookFilterOp::Exists
-                                }
-                            },
-                            value: f.value,
-                        })
-                        .collect()
-                }),
+                filters: filters
+                    .map(|list| list.into_iter().map(StoredWebhookFilter::from).collect()),
                 allow_checks_without_pull_request,
                 capture_mode,
             },
@@ -162,8 +151,8 @@ impl From<StoredSchedule> for goat2_contracts::ScheduledTaskSchedule {
                 allow_checks_without_pull_request,
                 capture_mode: _,
             } => Self::Webhook {
-                // `scheme`, `secret` and `captureMode` are write-only on the wire (older decoders
-                // deny unknown fields); the view carries `webhookAuth` and `captureMode`.
+                // `scheme`, `secret`, `captureMode` and the routing fields are write-only on the wire
+                // (older decoders deny unknown fields); the view carries them at its top level.
                 signature: signature.map(|s| goat2_contracts::ScheduledTaskWebhookSignature {
                     header: s.header,
                     prefix: s.prefix,
@@ -179,34 +168,18 @@ impl From<StoredSchedule> for goat2_contracts::ScheduledTaskSchedule {
                     replay_key: d.replay_key,
                     coalesce_key: d.coalesce_key,
                     coalesce_window_seconds: d.coalesce_window_seconds,
+                    coalesce_mode: None,
                 }),
                 filters: filters.map(|list| {
                     list.into_iter()
-                        .map(|f| goat2_contracts::ScheduledTaskWebhookFilter {
-                            path: f.path,
-                            op: match f.op {
-                                StoredWebhookFilterOp::Equals => {
-                                    goat2_contracts::ScheduledTaskWebhookFilterOp::Equals
-                                }
-                                StoredWebhookFilterOp::NotEquals => {
-                                    goat2_contracts::ScheduledTaskWebhookFilterOp::NotEquals
-                                }
-                                StoredWebhookFilterOp::StartsWith => {
-                                    goat2_contracts::ScheduledTaskWebhookFilterOp::StartsWith
-                                }
-                                StoredWebhookFilterOp::In => {
-                                    goat2_contracts::ScheduledTaskWebhookFilterOp::In
-                                }
-                                StoredWebhookFilterOp::Exists => {
-                                    goat2_contracts::ScheduledTaskWebhookFilterOp::Exists
-                                }
-                            },
-                            value: f.value,
-                        })
+                        .map(goat2_contracts::ScheduledTaskWebhookFilter::from)
                         .collect()
                 }),
                 allow_checks_without_pull_request,
                 capture_mode: None,
+                semantic_filter: None,
+                delivery_mode: None,
+                post_template: None,
             },
             s @ StoredSchedule::AppEvent { .. } => app_events::contract_from_stored(s),
             StoredSchedule::McpEvent {
@@ -273,13 +246,27 @@ impl From<StoredMcpEventKind> for goat2_contracts::ScheduledTaskMcpEventKind {
 impl From<goat2_contracts::ScheduledTaskWebhookFilter> for StoredWebhookFilter {
     fn from(f: goat2_contracts::ScheduledTaskWebhookFilter) -> Self {
         use goat2_contracts::ScheduledTaskWebhookFilterOp as Op;
+        // [ws_support::accept] refuses these operators; an empty `in` list matches nothing, so one that came
+        // another way holds events back instead of letting all of them through.
+        if matches!(
+            f.op,
+            Op::Contains | Op::NotContains | Op::ContainsIgnoreCase | Op::Regex
+        ) {
+            return Self {
+                path: f.path,
+                op: StoredWebhookFilterOp::In,
+                value: Some(serde_json::Value::Array(Vec::new())),
+            };
+        }
         Self {
             path: f.path,
             op: match f.op {
                 Op::Equals => StoredWebhookFilterOp::Equals,
                 Op::NotEquals => StoredWebhookFilterOp::NotEquals,
                 Op::StartsWith => StoredWebhookFilterOp::StartsWith,
-                Op::In => StoredWebhookFilterOp::In,
+                Op::In | Op::Contains | Op::NotContains | Op::ContainsIgnoreCase | Op::Regex => {
+                    StoredWebhookFilterOp::In
+                }
                 Op::Exists => StoredWebhookFilterOp::Exists,
             },
             value: f.value,

@@ -35,6 +35,7 @@ use goat2_pen_relay::serve::{LogSink, TrafficWriter};
 use goat2_pen_relay::transport::{
     DEFAULT_MAX_PER_IP, DEFAULT_MAX_SOCKETS, DEFAULT_MAX_UNAUTH_PER_NODE,
 };
+use goat2_pen_relay::webhook_ingress::OfflineConfig;
 use goat2_pen_relay::{Config, CoreRelayFactory, NoHooks};
 
 use super::Io;
@@ -310,6 +311,34 @@ pub(super) fn parse_serve(args: &[String], err: &mut dyn Write) -> Result<ServeO
     );
     fs.string("webhook-cert", "", "TLS certificate file of the webhook listener; without one it listens on loopback only, for a TLS proxy");
     fs.string("webhook-key", "", "TLS key file of the webhook listener");
+    let offline = OfflineConfig::default();
+    fs.int("webhook-offline-ttl-secs", 0, "how long at most a webhook for an offline host is kept, encrypted, next to --webhook-state, up to 259200 (72 hours); 0 keeps none");
+    fs.int(
+        "webhook-offline-route-items",
+        offline.route_items as i64,
+        "most webhooks one address may have waiting for its host",
+    );
+    fs.int(
+        "webhook-offline-route-mib",
+        (offline.route_bytes >> 20) as i64,
+        "most MiB one address may have waiting for its host",
+    );
+    fs.int(
+        "webhook-offline-items",
+        offline.total_items as i64,
+        "most webhooks waiting for offline hosts in all; one account may use a quarter",
+    );
+    fs.int(
+        "webhook-offline-mib",
+        (offline.total_bytes >> 20) as i64,
+        "most MiB waiting for offline hosts in all; one account may use a quarter",
+    );
+    fs.string("webhook-offline-key", "", "file of the 32-byte key that waiting webhooks are encrypted with; made when missing (default: --webhook-state with .offline-key added)");
+    fs.int(
+        "webhook-offline-status",
+        i64::from(offline.accepted_status),
+        "HTTP status a sender gets for a webhook that waits for its host, 200 or 202",
+    );
     let rest = match fs.parse(args, err) {
         Parse::Ok(rest) => rest,
         Parse::Help => return Err(Failure::Help),
@@ -506,7 +535,7 @@ pub(super) fn parse_serve(args: &[String], err: &mut dyn Write) -> Result<ServeO
     } else {
         TlsMode::Plain
     };
-    let webhook_ingress = parse_webhook_flags(
+    let mut webhook_ingress = parse_webhook_flags(
         WebhookFlags {
             listen: fs.str("webhook-listen"),
             host: fs.str("webhook-host"),
@@ -518,6 +547,14 @@ pub(super) fn parse_serve(args: &[String], err: &mut dyn Write) -> Result<ServeO
         !keys.is_empty() || keys_path.is_some(),
     )
     .map_err(bad)?;
+    let offline = offline_config(&fs)?;
+    match &mut webhook_ingress {
+        Some(webhooks) => webhooks.offline = offline,
+        None if offline != OfflineConfig::default() => {
+            return Err(bad("the --webhook-offline flags need --webhook-listen"));
+        }
+        None => {}
+    }
     let mut config = Config {
         webhook_ingress,
         ..Config::default()
@@ -557,6 +594,32 @@ pub(super) fn parse_serve(args: &[String], err: &mut dyn Write) -> Result<ServeO
         room: entitlement_room,
     });
     Ok(opts)
+}
+
+/// The `--webhook-offline-*` flags.
+fn offline_config(fs: &FlagSet) -> Result<OfflineConfig, Failure> {
+    // A negative or huge value ends up outside what validate accepts.
+    let count = |name: &str| usize::try_from(fs.num(name)).unwrap_or(0);
+    let mib = |name: &str| {
+        let bytes = u64::try_from(fs.num(name))
+            .ok()
+            .and_then(|n| n.checked_mul(1 << 20));
+        bytes.unwrap_or(0)
+    };
+    let key_file = fs.str("webhook-offline-key");
+    let config = OfflineConfig {
+        max_ttl_secs: u32::try_from(fs.num("webhook-offline-ttl-secs")).unwrap_or(u32::MAX),
+        route_items: count("webhook-offline-route-items"),
+        route_bytes: mib("webhook-offline-route-mib"),
+        total_items: count("webhook-offline-items"),
+        total_bytes: mib("webhook-offline-mib"),
+        key_file: (!key_file.is_empty()).then(|| PathBuf::from(key_file)),
+        accepted_status: u16::try_from(fs.num("webhook-offline-status")).unwrap_or(0),
+    };
+    config
+        .validate()
+        .map_err(|e| bad(format!("--webhook-offline flags: {e}")))?;
+    Ok(config)
 }
 
 fn q(s: &str) -> String {

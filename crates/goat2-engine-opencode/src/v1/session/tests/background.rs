@@ -844,3 +844,39 @@ async fn a_held_wake_keeps_a_detached_childs_terminal_when_a_user_turn_takes_it(
     assert_eq!(h.task_item(&turn, "late-task").len(), 1);
     h.shutdown().await;
 }
+
+/// Stopping one background subagent stops it and what it started, not its sibling or the turn.
+#[tokio::test]
+async fn one_subagent_is_stopped_with_what_it_started_and_nothing_else() {
+    let h = start().await;
+    let turn = h.start_turn("hold").await;
+    assert!(matches!(turn, TurnStartResult::Accepted { .. }), "{turn:?}");
+    for child in ["one", "two"] {
+        h.child_created(child).await;
+        h.fake.set_status(child, "busy");
+        h.task(&format!("task-{child}"), child, "started").await;
+    }
+    h.fake.set_children("one", &["nested"]);
+    h.session.stop_subagent("task-one").await.unwrap();
+    let stopped: Vec<Value> = (h.fake.calls_of("abort").iter())
+        .map(|call| call["sessionID"].clone())
+        .collect();
+    assert_eq!(stopped, ["one", "nested"]);
+    h.settle().await;
+    assert!(h.sink.outcomes().is_empty(), "the turn goes on");
+    let ended = h.session.stop_subagent("task-one").await;
+    let unknown = h.session.stop_subagent("nobody").await;
+    for answer in [ended, unknown] {
+        assert!(
+            matches!(answer, Err(goat2_engine_api::EngineError::Unavailable(_))),
+            "{answer:?}"
+        );
+    }
+    h.fake.fail_abort("two");
+    let failed = h.session.stop_subagent("task-two").await;
+    assert!(
+        matches!(failed, Err(goat2_engine_api::EngineError::Transport(_))),
+        "{failed:?}"
+    );
+    h.shutdown().await;
+}

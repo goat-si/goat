@@ -503,7 +503,8 @@ async fn an_idle_connection_ends_and_lets_the_next_guest_in() {
     let f = fixture();
     let tcp = listener::bind(loopback(0)).unwrap();
     let addr = tcp.local_addr().unwrap();
-    let one = listener::GuestConnections::new(tcp, 1, Duration::from_millis(300));
+    let one =
+        crate::gateway::connections::BoundedConnections::new(tcp, 1, Duration::from_millis(300));
     let router = listener::router(f.shares.clone());
     let task = tokio::spawn(async move { axum::serve(one, router).await.unwrap() });
     lock(&f.tasks).push(task);

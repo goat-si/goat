@@ -47,6 +47,8 @@ export interface CollectedFrame {
   readonly overflow: boolean;
   /** window.origin of the document this was read from. */
   readonly origin?: string;
+  /** A srcdoc frame can share an opaque origin with the top document. */
+  readonly sharesOpaqueOrigin?: boolean;
 }
 
 export interface FrameDecision {
@@ -145,5 +147,8 @@ export interface MaskGeometry {
   readonly viewportWidth: number;
   readonly viewportHeight: number;
   readonly dpr: number;
+  /** Full-page screenshots: how far the viewport was from the start of the picture. Else 0. */
+  readonly scrollX: number;
+  readonly scrollY: number;
   readonly pinch?: PinchZoom;
 }

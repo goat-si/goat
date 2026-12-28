@@ -79,6 +79,7 @@
   "workLabels.goat.device_open": "在设备面板中打开设备",
   "workLabels.goat.device_screenshot": "截取设备屏幕",
   "workLabels.goat.goat_acp_session_list": "查看 ACP 会话列表",
+  "workLabels.goat.goat_attachment_deliver": "将文件附加到回复",
   "workLabels.goat.goat_attachment_discard": "丢弃待处理附件",
   "workLabels.goat.goat_attachment_pending_list": "查看待上传附件列表",
   "workLabels.goat.goat_attachment_prepare_upload": "准备上传附件",

@@ -1,12 +1,12 @@
 import type { EnvironmentId, ScopedThreadRef } from "@goat2/contracts";
+import { HTML_RENDER_COLUMN_WIDTH } from "@goat2/contracts/agentSurface/html";
 import {
-  HTML_RENDER_COLUMN_WIDTH,
   HTML_RENDER_WIDE_WIDTH,
   htmlRenderFileName,
-  htmlRenderFrameHeight,
   type GoatVizErrorMessage,
   type HtmlRenderReference,
-} from "@goat2/shared/htmlRender";
+} from "@goat2/client/html-render";
+import { htmlRenderFrameHeight } from "@goat2/client/runtime/shared/htmlRender";
 import {
   MaximizeIcon as Maximize2Icon,
   TriangleAlertIcon,

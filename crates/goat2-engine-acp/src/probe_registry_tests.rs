@@ -282,6 +282,83 @@ fn agent_versions_are_bounded() {
     assert_eq!(blank_snapshot.version, None);
 }
 
+#[test]
+fn grok_commands_with_a_skill_file_are_grok_skills() {
+    let commands = normalize_registry_commands(&[
+        json!({"name": "compact", "description": "Compact the chat", "_meta": {"scope": "builtin"}}),
+        json!({"name": "deploy", "description": "Ship it", "_meta": {
+            "scope": "project", "path": "/work/.grok/skills/deploy/SKILL.md",
+            "bareName": "deploy", "qualifiedName": "project:deploy"}}),
+        json!({"name": "/tools:review", "description": "Review (plugin skill)", "_meta": {
+            "scope": "Plugin", "path": "/p/review/SKILL.md", "bareName": "review",
+            "qualifiedName": "tools:review", "pluginName": "tools"}}),
+    ]);
+    let (slash, skills) = commands.to_wire();
+    assert_eq!(
+        slash.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        ["compact"]
+    );
+    let deploy = &skills[0];
+    assert_eq!(deploy.name, "deploy");
+    assert_eq!(deploy.path, "/work/.grok/skills/deploy/SKILL.md");
+    assert_eq!(deploy.description.as_deref(), Some("Ship it"));
+    assert_eq!(deploy.scope.as_deref(), Some("project"));
+    assert_eq!(deploy.source, Some(goat2_contracts::SkillSource::Agents));
+    assert_eq!(deploy.harness_id.as_deref(), Some("grok"));
+    assert_eq!(deploy.plugin_name, None);
+    assert_eq!(
+        deploy.aliases.as_deref(),
+        Some(&["project:deploy".to_owned()][..])
+    );
+    let review = &skills[1];
+    assert_eq!(review.name, "tools:review");
+    assert_eq!(review.description.as_deref(), Some("Review"));
+    assert_eq!(review.scope.as_deref(), Some("plugin"));
+    assert_eq!(review.plugin_name.as_deref(), Some("tools"));
+    assert_eq!(review.aliases.as_deref(), Some(&["review".to_owned()][..]));
+    assert_eq!(skills.len(), 2);
+}
+
+#[test]
+fn skill_commands_lose_their_prefix_and_other_commands_their_slash() {
+    let commands = normalize_registry_commands(&[
+        json!({"name": "skill:docs", "description": "Write docs (user skill)"}),
+        json!({"name": "/skill:Docs", "description": "again"}),
+        json!({"name": "skill:", "description": "no name"}),
+        json!({"name": "/help", "description": "Help"}),
+        json!({"name": "help", "description": "again"}),
+        json!({"name": "/", "description": "no name"}),
+        json!({"name": "$slides", "description": "Make slides", "_meta": {"scope": "builtin"}}),
+        json!({"name": "a", "description": "A (plugin skill)"}),
+        json!({"name": "b", "description": "B (custom skill)"}),
+    ]);
+    let (slash, skills) = commands.to_wire();
+    assert_eq!(
+        slash.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+        ["help"]
+    );
+    let listed: Vec<_> = skills
+        .iter()
+        .map(|s| {
+            (
+                s.name.as_str(),
+                s.description.as_deref(),
+                s.scope.as_deref(),
+                s.harness_id.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("docs", Some("Write docs"), Some("user"), None),
+            ("slides", Some("Make slides"), Some("builtin"), None),
+            ("a", Some("A"), Some("plugin"), None),
+            ("b", Some("B"), Some("custom"), None),
+        ]
+    );
+}
+
 /// A command an agent tags as a skill in its description is a skill, listed once.
 #[test]
 fn commands_tagged_as_skills_are_listed_as_skills() {

@@ -6430,6 +6430,16 @@
         "platform": {
           "$ref": "#/$defs/ChannelPlatform"
         },
+        "reconnectAttempts": {
+          "description": "Number of reconnect attempts observed for this connection.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "remoteRevokeWarning": {
           "description": "Non-fatal warning when local removal succeeded but upstream/bridge unbind failed.",
           "type": [
@@ -7733,8 +7743,7 @@
             "grokCloud",
             "codexCloud",
             "claudeCloud",
-            "antigravityCloud",
-            "cursorCloud"
+            "antigravityCloud"
           ],
           "type": "string"
         },
@@ -9212,7 +9221,7 @@
       ]
     },
     "CommandError": {
-      "description": "`command_result.error`, the v1 `AgentSurfaceError` shape.\n\nReasons the host uses (code / reason), as `goat2-host` `api/commands.rs` `Reason::code` maps them:\n- `not_found` / `thread_not_found`, `request_not_found`, `bot_not_found`, `attachment_not_found`\n  (`create_asset_url`), `attachment_not_uploaded` (an attachment id with no finished upload,\n  C5-36), `provider_not_found`;\n- `permission_denied` / `not_allowed`;\n- `failed_precondition` / `steer_refused` (a steer refused at admission, nothing sent),\n  `restart_required`, `driver_unavailable`;\n- `conflict` / `idempotency_conflict` (same `clientRequestId`, different arguments), `not_queued` (the\n  input left the queue, or `reorder_queued` did not list exactly the queued inputs), `stale_run` (the\n  thread received another run before settlement, v1 Orchestrator.ts:2801-2806), and `notes_changed`\n  (stale notes revision; planned, not sent yet);\n- `resource_exhausted` / `child_budget`;\n- `invalid_request` / `invalid_request`, `invalid_params` (an argument outside the values this\n  build takes, e.g. a `send_input` `mode` it does not know: answered on the frame's `reqId`,\n  nothing written), `payload_too_large`;\n- `resource_exhausted` / `payload_too_large`: the answer would have been over\n  [crate::limits::HOST_FRAME_MAX_BYTES] (C5-28), so it was not sent; the same request gets\n  the same answer, so narrow it;\n- `unavailable` / `not_available` (the command's host module has not landed yet);\n- `unknown_outcome` / `unknown_outcome`;\n- `internal` / `internal`.\n\n`workspace_read_file` and `workspace_write_file` refuse with a v1\n`ProjectFileFailure` tag as `reason` (project.ts:482-491 @ 916b5ccc1b2; an open domain, so a\nnewer host may add tags), as `goat2-host` `files/file_io.rs` `FileFailure` maps them:\n`permission_denied` / `workspace_path_outside_root`, `resolved_path_outside_root`;\n`failed_precondition` / `path_not_file`, `binary_file`, `unsupported_text_format`;\n`conflict` / `changed_on_disk`; `not_found` / `deleted_on_disk`; `internal` / `operation_failed`.\nMessages never include the path or contents.\n`workspace_asset_url` is not served yet: once its `clientRequestId` is reserved it is answered\n`unavailable` / `not_available`; a reservation that fails (for example `conflict` /\n`idempotency_conflict`) is answered with that reservation error instead.\n\n`workspace_list_entries` refuses with the listing's own reasons (`files/paths.rs` `FilesError`):\n`invalid_request` / `invalid_request` (root not absolute); `not_found` / `workspace_root_not_found`;\n`failed_precondition` / `workspace_root_not_directory`; `internal` / `workspace_root_stat_failed`;\n`not_found` / `directory_list_failed` (the folder is gone) or `failed_precondition` /\n`directory_list_failed` (a path outside the workspace or inside `.git`, not a folder, or a folder\nthat could not be read).\n\nThe project frames (`create_project`, `update_project`, `delete_project`,\n`open_project_folder`) refuse with the reasons listed on `create_project`: `project_not_found`,\n`project_conflict`, `project_not_empty`, `project_invalid` and `project_operation`. A workspace\nroot that does not exist answers `not_found` / `workspace_root_not_found` (the same reason as\n`workspace_list_entries`), so a caller can offer to create the folder.",
+      "description": "`command_result.error`, the v1 `AgentSurfaceError` shape.\n\nReasons the host uses (code / reason), as `goat2-host` `api/commands.rs` `Reason::code` maps them:\n- `not_found` / `thread_not_found`, `request_not_found`, `bot_not_found`, `attachment_not_found`\n  (`create_asset_url`), `attachment_not_uploaded` (an attachment id with no finished upload,\n  C5-36), `provider_not_found`;\n- `permission_denied` / `not_allowed`;\n- `failed_precondition` / `steer_refused` (a steer refused at admission, nothing sent),\n  `restart_required`, `driver_unavailable`;\n- `conflict` / `idempotency_conflict` (same `clientRequestId`, different arguments), `not_queued` (the\n  input left the queue, or `reorder_queued` did not list exactly the queued inputs), `stale_run` (the\n  thread received another run before settlement, v1 Orchestrator.ts:2801-2806), and `notes_changed`\n  (stale notes revision; planned, not sent yet), `instance_exists` (`set_provider_instance` with\n  `createOnly` and an id that is taken);\n- `resource_exhausted` / `child_budget`;\n- `invalid_request` / `invalid_request`, `invalid_params` (an argument outside the values this\n  build takes, e.g. a `send_input` `mode` it does not know: answered on the frame's `reqId`,\n  nothing written), `payload_too_large`;\n- `resource_exhausted` / `payload_too_large`: the answer would have been over\n  [crate::limits::HOST_FRAME_MAX_BYTES] (C5-28), so it was not sent; the same request gets\n  the same answer, so narrow it;\n- `unavailable` / `not_available` (the command's host module has not landed yet);\n- `unknown_outcome` / `unknown_outcome`;\n- `internal` / `internal`.\n\n`workspace_read_file` and `workspace_write_file` refuse with a v1\n`ProjectFileFailure` tag as `reason` (project.ts:482-491 @ 916b5ccc1b2; an open domain, so a\nnewer host may add tags), as `goat2-host` `files/file_io.rs` `FileFailure` maps them:\n`permission_denied` / `workspace_path_outside_root`, `resolved_path_outside_root`;\n`failed_precondition` / `path_not_file`, `binary_file`, `unsupported_text_format`;\n`conflict` / `changed_on_disk`; `not_found` / `deleted_on_disk`; `internal` / `operation_failed`.\nMessages never include the path or contents.\n`workspace_asset_url` is not served yet: once its `clientRequestId` is reserved it is answered\n`unavailable` / `not_available`; a reservation that fails (for example `conflict` /\n`idempotency_conflict`) is answered with that reservation error instead.\n\n`workspace_list_entries` refuses with the listing's own reasons (`files/paths.rs` `FilesError`):\n`invalid_request` / `invalid_request` (root not absolute); `not_found` / `workspace_root_not_found`;\n`failed_precondition` / `workspace_root_not_directory`; `internal` / `workspace_root_stat_failed`;\n`not_found` / `directory_list_failed` (the folder is gone) or `failed_precondition` /\n`directory_list_failed` (a path outside the workspace or inside `.git`, not a folder, or a folder\nthat could not be read).\n\nThe project frames (`create_project`, `update_project`, `delete_project`,\n`open_project_folder`) refuse with the reasons listed on `create_project`: `project_not_found`,\n`project_conflict`, `project_not_empty`, `project_invalid` and `project_operation`. A workspace\nroot that does not exist answers `not_found` / `workspace_root_not_found` (the same reason as\n`workspace_list_entries`), so a caller can offer to create the folder.",
       "properties": {
         "code": {
           "$ref": "#/$defs/AgentSurfaceErrorCode"
@@ -10105,6 +10114,17 @@
         "projectOpened": {
           "$ref": "#/$defs/ProjectOpened",
           "description": "`open_project_folder`: the folder's project and whether this command created it."
+        },
+        "projectServers": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProjectServersReply"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Result of every `project_server_*` command."
         },
         "providerAccounts": {
           "$ref": "#/$defs/ProviderAccounts",
@@ -12811,7 +12831,8 @@
             "muse",
             "pi",
             "omo",
-            "mhc"
+            "mhc",
+            "aside"
           ],
           "type": "string"
         },
@@ -13837,7 +13858,7 @@
           ]
         },
         "needsPerson": {
-          "description": "Updates left to the person because no retry can fix them (a runtime that needs a sign-in there,\na folder this user cannot write), with what to do (`Cursor: sign in there first`). They are\nnot failures of the round: [Self::outcome] comes from the other updates.",
+          "description": "Updates left to the person because no retry can fix them (a runtime that needs a sign-in there,\na folder this user cannot write), with what to do (`OpenCode: sign in there first`). They are\nnot failures of the round: [Self::outcome] comes from the other updates.",
           "type": [
             "string",
             "null"
@@ -16120,6 +16141,16 @@
           },
           "type": "array"
         },
+        "alsoInHarnesses": {
+          "description": "Other harness identifiers whose skill collapsed onto the same `realpath` or identical\n`(slug, content_hash)`.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "contentHash": {
           "description": "Fast deterministic SHA-256 hex prefix (first 16 lowercase hex chars) of `SKILL.md` bytes\n(bounded to `MAX_FILE`).",
           "type": "string"
@@ -16139,6 +16170,13 @@
         "enabled": {
           "description": "`true` unless disabled in `HostSettings.disabled_global_skills` (or\n`disabled_built_in_skills` for built-in skills), matching `read_for_turn_with_roots`.",
           "type": "boolean"
+        },
+        "harnessId": {
+          "description": "Canonical harness identifier (e.g. `\"codex\"`, `\"grok\"`). A harness without its own\n`SkillSource` sends `source: \"agents\"` plus this, so older readers still decode the entry.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "name": {
           "description": "Skill identifier (`goat:<folder>` for host-managed `<dataDir>/skills`, `<folder>` for\nworkspace / user-global / built-in skills).",
@@ -17642,10 +17680,6 @@
           "description": "Per driver, the accounts a person paused: never chosen for a session that names no account.",
           "type": "object"
         },
-        "penImpl": {
-          "$ref": "#/$defs/PenImplChoice",
-          "description": "Labs: which Pen implementation this host runs (Phase 4a-1, docs/design/devlog/\n2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Rust goat2-pen-rust (the default since Phase 4b, not\nwritten) or, opted out, Go goat2-pen. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a\nchange takes effect at the next start (`host_status.penImpl` says what runs). A person's setting, changed only\nby the local UI's `update_settings`; no agent surface and no phone sets it."
-        },
         "proactiveBot": {
           "$ref": "#/$defs/ProactiveBotSettings",
           "default": {
@@ -17677,6 +17711,34 @@
             }
           },
           "description": "Host-owned Proactive Bot activity memory, morning briefing, and contextual nudge settings."
+        },
+        "projectServerIdleMinutes": {
+          "description": "Minutes without use after which a project server is stopped, unless a person keeps it running (1 to 1440, default 30). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 1440,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMaxGlobal": {
+          "description": "How many project servers this machine may run at once (1 to 16, default 8). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 16,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMaxPerProject": {
+          "description": "How many servers one project may run at once (1 to 6, default 3). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 6,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "projectServerMemoryCapMiB": {
+          "description": "Memory one project server may use, in MiB (256 to 6144, default 2048). A person's setting: only the local UI's `update_settings` changes it.",
+          "format": "uint32",
+          "maximum": 6144,
+          "minimum": 256,
+          "type": "integer"
         },
         "promptSuggestions": {
           "default": true,
@@ -18606,8 +18668,20 @@
             "channelId": {
               "type": "string"
             },
+            "channelName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "connectionId": {
               "type": "string"
+            },
+            "isDirectMessage": {
+              "type": [
+                "boolean",
+                "null"
+              ]
             },
             "kind": {
               "const": "slack",
@@ -18622,6 +18696,12 @@
             "teamId": {
               "type": "string"
             },
+            "teamName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "threadTs": {
               "type": [
                 "string",
@@ -18630,6 +18710,12 @@
             },
             "userId": {
               "type": "string"
+            },
+            "userName": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -18649,12 +18735,30 @@
             "channelId": {
               "type": "string"
             },
+            "channelName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "connectionId": {
               "type": "string"
             },
             "guildId": {
               "type": [
                 "string",
+                "null"
+              ]
+            },
+            "guildName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "isDirectMessage": {
+              "type": [
+                "boolean",
                 "null"
               ]
             },
@@ -18673,6 +18777,12 @@
             },
             "userId": {
               "type": "string"
+            },
+            "userName": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -18690,8 +18800,20 @@
             "chatId": {
               "type": "string"
             },
+            "chatTitle": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "connectionId": {
               "type": "string"
+            },
+            "isDirectMessage": {
+              "type": [
+                "boolean",
+                "null"
+              ]
             },
             "kind": {
               "const": "telegram",
@@ -18708,6 +18830,12 @@
             },
             "userId": {
               "type": "string"
+            },
+            "userName": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -18733,15 +18861,45 @@
               "description": "The host's restart-durable dedup key of the event.",
               "type": "string"
             },
+            "isDirectMessage": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "kind": {
               "const": "sidecar",
               "type": "string"
             },
+            "platformName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "roomName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "senderId": {
               "type": "string"
             },
+            "senderName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "slotId": {
               "type": "string"
+            },
+            "slotName": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -23937,6 +24095,30 @@
         }
       ]
     },
+    "NotifiedWebhook": {
+      "description": "[UserNotified::webhook].",
+      "properties": {
+        "deliveryId": {
+          "type": "string"
+        },
+        "verifiedService": {
+          "description": "The service whose signature was verified on the delivery.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "webhookId": {
+          "description": "The webhook routine, which is also the id of its endpoint.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "webhookId",
+        "deliveryId"
+      ],
+      "type": "object"
+    },
     "NotifiedWork": {
       "description": "[UserNotified::work]. The whole report of a worker is in its `child.reported` line and its thread.",
       "properties": {
@@ -24326,114 +24508,6 @@
           "type": "string"
         }
       ]
-    },
-    "PenImplBlocked": {
-      "description": "Why the selected Rust implementation is not running (`host_status.penImpl.blocked`, Phase 4a-2). The host's\ndiagnostics name the precise reason.",
-      "oneOf": [
-        {
-          "const": "binaryMissing",
-          "description": "This machine has no `goat2-pen-rust` (beside the host, on PATH or in `~/.local/bin`): Pen stays off.",
-          "type": "string"
-        },
-        {
-          "const": "notRunning",
-          "description": "No Rust daemon has passed the health check yet: it is starting, it failed, or the host waits because another\nPen node holds this machine (a Go daemon or service, or a stopped node).",
-          "type": "string"
-        }
-      ]
-    },
-    "PenImplChoice": {
-      "description": "Which Pen 2 implementation a host runs: Rust `goat2-pen-rust` (the default) or, opted out, Go `goat2-pen` (kept only\nuntil Phase 4c removes it).",
-      "enum": [
-        "go",
-        "rust"
-      ],
-      "type": "string"
-    },
-    "PenImplFallbackReason": {
-      "description": "Why a host that selected Rust by default runs Go instead (`host_status.penImpl.fallbackReason`, Phase 4b). The host's\ndiagnostics and log carry the full text.",
-      "oneOf": [
-        {
-          "const": "binaryMissing",
-          "description": "This machine has no `goat2-pen-rust` the host can run.",
-          "type": "string"
-        },
-        {
-          "const": "startFailed",
-          "description": "`goat2-pen-rust` did not start, kept exiting or did not pass its health check within the bounded attempts.",
-          "type": "string"
-        },
-        {
-          "const": "swapFailed",
-          "description": "The Go daemon or Pen service already on this machine could not be moved to Rust: the move failed and was undone,\nor the service is not the host's to change.",
-          "type": "string"
-        }
-      ]
-    },
-    "PenImplSource": {
-      "description": "What decided the implementation a host runs.",
-      "oneOf": [
-        {
-          "const": "env",
-          "description": "`GOAT_PEN_IMPL` in the host's environment (it wins over the setting).",
-          "type": "string"
-        },
-        {
-          "const": "setting",
-          "description": "The Labs setting chose Go.",
-          "type": "string"
-        },
-        {
-          "const": "default",
-          "description": "Neither: Rust, the default.",
-          "type": "string"
-        }
-      ]
-    },
-    "PenImplStatus": {
-      "description": "The implementation this host process runs and why (`host_status.penImpl`). It changes at most once in the life of the\nprocess: from Rust to Go, when the default Rust cannot run (`fallback_reason`).",
-      "properties": {
-        "active": {
-          "$ref": "#/$defs/PenImplChoice"
-        },
-        "blocked": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PenImplBlocked"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Set only while Rust is selected and not running, so the UI never reports Rust as running when it is not;\nomitted otherwise (Go selected, or a healthy Rust daemon)."
-        },
-        "fallbackDetail": {
-          "description": "The host's own words for `fallback_reason` (as in its diagnostics), for the person who looks into it.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "fallbackReason": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PenImplFallbackReason"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Set only when the host fell back to Go because the Rust it selected could not run; `active` is then Go and\n`source` still says what selected Rust. The next start tries Rust again."
-        },
-        "source": {
-          "$ref": "#/$defs/PenImplSource"
-        }
-      },
-      "required": [
-        "active",
-        "source"
-      ],
-      "type": "object"
     },
     "PendingBranchCarryover": {
       "description": "Durable Track B carryover intent stored inside [BranchFoldState].\n\nCleared only when an ordinary turn delivery confirms the carryover reached the engine, or when\nsuperseded by `session.cleared`, `provider.switched`, or a newer `branch.switched`.",
@@ -25132,6 +25206,44 @@
         }
       ]
     },
+    "PreviewFrameCap": {
+      "description": "What a viewer of a browser live view can show and take. Sending it lets frames be wider than 960 px, up to\n[PREVIEW_FRAME_CAP_MAX_WIDTH], within its byte and frame-rate limits (the host clamps every number). An older\nhost ignores it and stays at 960 px.",
+      "properties": {
+        "cssWidth": {
+          "description": "Width (CSS px) the viewer draws the page at; multiplied by the dpr.",
+          "format": "uint32",
+          "maximum": 1920,
+          "minimum": 16,
+          "type": "integer"
+        },
+        "dpr": {
+          "$ref": "#/$defs/PreviewFrameDpr",
+          "description": "Absent means 1."
+        },
+        "maxBytes": {
+          "description": "Largest JPEG (bytes) per frame.",
+          "format": "uint32",
+          "maximum": 262144,
+          "minimum": 1024,
+          "type": "integer"
+        },
+        "maxFps": {
+          "description": "Most frames per second.",
+          "format": "uint32",
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "maxWidth": {
+          "description": "Widest frame (px) wanted.",
+          "format": "uint32",
+          "maximum": 1920,
+          "minimum": 16,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "PreviewFrameCursor": {
       "description": "Legacy cursor position paired with a live preview frame at `captured_at`\n(v1 `PreviewSessionLegacyCursor`, `packages/contracts/src/previewSession.ts:20-24`).",
       "properties": {
@@ -25162,6 +25274,13 @@
         "resting"
       ],
       "type": "string"
+    },
+    "PreviewFrameDpr": {
+      "description": "Device pixels per CSS pixel a viewer's display shows: finite and in 1..=3 (so equality is total).",
+      "format": "double",
+      "maximum": 3.0,
+      "minimum": 1.0,
+      "type": "number"
     },
     "PreviewFrameEvent": {
       "description": "One live preview update on a `subscribe_preview_frames` subscription.\nMatches v1 `PreviewSessionFrameEvent` (`packages/contracts/src/previewSession.ts:159-186`).",
@@ -25230,8 +25349,9 @@
               "type": "integer"
             },
             "width": {
+              "description": "More than 960 only for a viewer that sent a [PreviewFrameCap].",
               "format": "uint32",
-              "maximum": 960,
+              "maximum": 1920,
               "minimum": 1,
               "type": "integer"
             },
@@ -27225,6 +27345,148 @@
       },
       "type": "object"
     },
+    "ProjectServer": {
+      "description": "What a link to a server needs.",
+      "properties": {
+        "command": {
+          "description": "Redacted.",
+          "type": "string"
+        },
+        "creatorThreadId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ThreadId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "exitCode": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "exitReason": {
+          "description": "Why it ended, as a code such as idle_timeout, loopback_violation or memory_limit_exceeded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exitSignal": {
+          "format": "int32",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "keepRunning": {
+          "description": "Only a person sets it. The idle limit and an agent's stop of all servers then leave the server alone.",
+          "type": "boolean"
+        },
+        "lastUsedAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "port": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "projectId": {
+          "$ref": "#/$defs/ProjectId"
+        },
+        "rssBytes": {
+          "description": "The memory of all its processes at the last look.",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "serverId": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/ProjectServerStatus"
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "serverId",
+        "projectId",
+        "name",
+        "url",
+        "status",
+        "command",
+        "cwd",
+        "port",
+        "keepRunning",
+        "lastUsedAtMs"
+      ],
+      "type": "object"
+    },
+    "ProjectServerStatus": {
+      "oneOf": [
+        {
+          "enum": [
+            "running"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "starting",
+          "description": "Started, and nothing listens yet.",
+          "type": "string"
+        },
+        {
+          "const": "stopped",
+          "description": "Ended on purpose: a stop, the idle limit, or its own successful exit.",
+          "type": "string"
+        },
+        {
+          "const": "crashed",
+          "description": "Ended by itself or for breaking a rule. It stays listed until it is removed or started again.",
+          "type": "string"
+        }
+      ]
+    },
+    "ProjectServersReply": {
+      "description": "Answer of every project_server_* command.",
+      "properties": {
+        "logs": {
+          "description": "Redacted output of the server, its end. Only for project_server_logs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "servers": {
+          "description": "The servers the command names, as they are now. Empty after a remove.",
+          "items": {
+            "$ref": "#/$defs/ProjectServer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "servers"
+      ],
+      "type": "object"
+    },
     "PromptSuggestion": {
       "description": "The predicted next prompt for a thread whose last run completed.",
       "properties": {
@@ -28356,6 +28618,41 @@
         }
       ]
     },
+    "ProviderModelSource": {
+      "description": "Connected upstream provider/account source advertised by a multi-provider runtime (e.g. Aside).",
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "remainingPercent": {
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "available"
+      ],
+      "type": "object"
+    },
     "ProviderOptionChoice": {
       "description": "v1 `ProviderOptionChoice`.",
       "properties": {
@@ -28597,6 +28894,16 @@
             "$ref": "#/$defs/ServerProviderModel"
           },
           "type": "array"
+        },
+        "providerSources": {
+          "description": "Connected upstream model sources grouping `models` within a single instance (e.g. Aside).",
+          "items": {
+            "$ref": "#/$defs/ProviderModelSource"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
         },
         "skills": {
           "items": {
@@ -32555,6 +32862,13 @@
     "RotateWebhookTokenResult": {
       "description": "Outcome of `rotate_scheduled_task_webhook_token`: the signed webhook routine with its new signing\nsecret in place (its URL token unchanged).\n\n`webhook_secret_once` carries the new plaintext signing secret only in the live reply to the\nrequest that minted it. The host never stores it: the routine keeps a digest, and the\nclientRequestId receipt keeps this result with `webhook_secret_once: None` and\n`secret_already_revealed: true`, so a retry, a duplicate request or a crash recovery answers\nwithout the secret and never mints a second one.",
       "properties": {
+        "graceUntil": {
+          "description": "Until when (RFC 3339) the previous secret still works; absent when it stopped at once.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "secretAlreadyRevealed": {
           "type": "boolean"
         },
@@ -33084,6 +33398,17 @@
                 }
               ]
             },
+            "deliveryMode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ScheduledTaskWebhookDeliveryMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`run` or `post` (to the bound thread). On update: omitted keeps the stored one, null means `run`.\nRead from the view's `deliveryMode`."
+            },
             "filters": {
               "items": {
                 "$ref": "#/$defs/ScheduledTaskWebhookFilter"
@@ -33102,6 +33427,26 @@
                 "integer",
                 "null"
               ]
+            },
+            "postTemplate": {
+              "description": "What `post` renders instead of the prompt. On update: omitted keeps the stored one, null goes back to\nthe prompt. Read from the view's `postTemplate`.",
+              "maxLength": 120000,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "semanticFilter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ScheduledTaskSemanticFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Checked by a model after `filters`. On update: omitted keeps the stored one, null removes it. Written\nhere and read from the view's `semanticFilter`: older clients refuse a schedule field they do not know."
             },
             "signature": {
               "anyOf": [
@@ -33257,6 +33602,36 @@
         }
       ]
     },
+    "ScheduledTaskSemanticFilter": {
+      "additionalProperties": false,
+      "description": "A plain-language condition a model checks for each event, after the JSON-path filters pass.",
+      "properties": {
+        "instruction": {
+          "description": "What the event must be about, such as \"a failed deploy of the api service\".",
+          "maxLength": 2000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "minConfidence": {
+          "description": "How sure the model must be (0 to 1). Omitted: 0.7.",
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "model": {
+          "description": "The model that checks events. Omitted: the host's background text model.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "instruction"
+      ],
+      "type": "object"
+    },
     "ScheduledTaskThreadEventFilter": {
       "additionalProperties": false,
       "description": "Optional narrowing of a thread event trigger: predicates over its safe_generic payload.",
@@ -33320,6 +33695,17 @@
             "null"
           ]
         },
+        "deliveryMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScheduledTaskWebhookDeliveryMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Webhook routines: absent means `run`."
+        },
         "enabled": {
           "type": "boolean"
         },
@@ -33382,11 +33768,39 @@
         "notificationPolicy": {
           "$ref": "#/$defs/ScheduledTaskNotificationPolicy"
         },
+        "postTemplate": {
+          "description": "Webhook routines: what `post` renders instead of the prompt.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "previousSecretGraceUntil": {
+          "description": "Webhook routines: until when (RFC 3339) the signing secret or URL token before the last rotation still\nworks; absent when only the current one does.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "projectId": {
           "type": "string"
         },
         "prompt": {
           "type": "string"
+        },
+        "publicRouteActive": {
+          "description": "Webhook routines: whether a relay takes requests for this routine from the internet now.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "publicRouteStatus": {
+          "description": "Webhook routines: the state of the public route, `closed`, `active`, `held` (the serving machine is moving)\nor `offline` (no relay connection). Open set. Never an address or a token.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "recentRuns": {
           "items": {
@@ -33414,6 +33828,17 @@
         },
         "scheduledTaskId": {
           "type": "string"
+        },
+        "semanticFilter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScheduledTaskSemanticFilter"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Webhook routines: the semantic filter in effect."
         },
         "title": {
           "type": "string"
@@ -33473,6 +33898,21 @@
       ],
       "type": "object"
     },
+    "ScheduledTaskWebhookCoalesceMode": {
+      "description": "What a coalescing window hands to its run.",
+      "oneOf": [
+        {
+          "const": "latest",
+          "description": "The newest event of the window.",
+          "type": "string"
+        },
+        {
+          "const": "batch",
+          "description": "Every event of the window, together.",
+          "type": "string"
+        }
+      ]
+    },
     "ScheduledTaskWebhookDedupe": {
       "additionalProperties": false,
       "description": "Deduplication and coalescing rules for webhook triggers.",
@@ -33484,6 +33924,10 @@
             "string",
             "null"
           ]
+        },
+        "coalesceMode": {
+          "$ref": "#/$defs/ScheduledTaskWebhookCoalesceMode",
+          "description": "Omitted: `latest`. Views leave `latest` out, because older clients refuse a field they do not know here."
         },
         "coalesceWindowSeconds": {
           "format": "uint32",
@@ -33538,6 +33982,13 @@
             "null"
           ]
         },
+        "filterReason": {
+          "description": "Why a filter held the request back. Never quotes the request.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "firingAccepted": {
           "type": [
             "boolean",
@@ -33553,8 +34004,25 @@
             "null"
           ]
         },
+        "httpStatus": {
+          "description": "The HTTP status the sender got.",
+          "format": "uint16",
+          "maximum": 599,
+          "minimum": 100,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
+        },
+        "ingressRejected": {
+          "description": "The ingress refused the request (signature, age, size, rate) before the routine saw it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "method": {
           "type": "string"
@@ -33590,6 +34058,13 @@
             "null"
           ]
         },
+        "replayOfDeliveryId": {
+          "description": "The recorded request this one replays.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "signatureVerified": {
           "type": "boolean"
         },
@@ -33609,8 +34084,66 @@
       ],
       "type": "object"
     },
+    "ScheduledTaskWebhookDeliveryMode": {
+      "description": "What an admitted webhook event does.",
+      "oneOf": [
+        {
+          "const": "run",
+          "description": "Start an agent turn with the rendered prompt.",
+          "type": "string"
+        },
+        {
+          "const": "post",
+          "description": "Post the rendered template to the routine's bound thread without a model call.",
+          "type": "string"
+        }
+      ]
+    },
     "ScheduledTaskWebhookFilter": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "contains",
+                  "notContains",
+                  "containsIgnoreCase",
+                  "regex"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "value"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "regex"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "maxLength": 256
+              }
+            }
+          }
+        }
+      ],
       "description": "Single JSON-path filter predicate for webhook triggers.",
       "properties": {
         "op": {
@@ -33631,17 +34164,41 @@
     },
     "ScheduledTaskWebhookFilterOp": {
       "description": "Predicate operators supported by webhook payload filters.",
-      "enum": [
-        "equals",
-        "notEquals",
-        "startsWith",
-        "in",
-        "exists"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "equals",
+            "notEquals",
+            "startsWith",
+            "in",
+            "exists"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "contains",
+          "description": "The text contains `value`.",
+          "type": "string"
+        },
+        {
+          "const": "notContains",
+          "description": "The text does not contain `value`; for a `[]` path, no item does.",
+          "type": "string"
+        },
+        {
+          "const": "containsIgnoreCase",
+          "description": "[Self::Contains] without regard to letter case.",
+          "type": "string"
+        },
+        {
+          "const": "regex",
+          "description": "The text matches `value`, a pattern in Rust `regex` syntax (linear time, no lookaround or backreferences).",
+          "type": "string"
+        }
+      ]
     },
     "ScheduledTaskWebhookScheme": {
-      "description": "How a signed webhook proves its sender: the HMAC flavour a routine verifies.",
+      "description": "How a signed webhook proves its sender: the signature or token a routine verifies.",
       "oneOf": [
         {
           "const": "hmac",
@@ -33661,6 +34218,26 @@
         {
           "const": "standard_webhooks",
           "description": "Standard Webhooks / Svix: `webhook-id`, `webhook-timestamp`, `webhook-signature`\n(or the `svix-*` names) and a `whsec_` base64 secret.",
+          "type": "string"
+        },
+        {
+          "const": "stripe",
+          "description": "Stripe `Stripe-Signature: t=<unix seconds>,v1=<hex>`: HMAC-SHA256 over `<t>.<raw body>`.",
+          "type": "string"
+        },
+        {
+          "const": "linear",
+          "description": "Linear `Linear-Signature: <hex>`: HMAC-SHA256 over the raw body.",
+          "type": "string"
+        },
+        {
+          "const": "gitlab_token",
+          "description": "GitLab `X-Gitlab-Token`: the secret itself, compared in constant time.",
+          "type": "string"
+        },
+        {
+          "const": "vercel_sha1",
+          "description": "Vercel `x-vercel-signature: <hex>`: HMAC-SHA1 over the raw body.",
           "type": "string"
         }
       ]
@@ -33702,8 +34279,7 @@
               "type": "null"
             }
           ],
-          "description": "Write-only. Omitted: `hmac`.",
-          "writeOnly": true
+          "description": "Write-only: a view leaves it out (older clients refuse it there) and carries `webhookAuth`. Omitted: `hmac`."
         },
         "secret": {
           "description": "Write-only signing secret (`whsec_...` for `standard_webhooks`). Omitted: keep the stored one.",
@@ -35450,6 +36026,10 @@
               "description": "When true, permits capturing a redacted frame while `controller == \"human\"` because a\npaired operator holds an active live-view takeover lease on this tab.",
               "type": "boolean"
             },
+            "frameCap": {
+              "$ref": "#/$defs/PreviewFrameCap",
+              "description": "Lets the frame be wider than 960 px, up to its own `maxWidth`. The host then leaves out a `maxWidth`\nabove 960, which a desktop before this field refuses."
+            },
             "maxWidth": {
               "format": "uint32",
               "maximum": 960,
@@ -36993,6 +37573,13 @@
           ],
           "description": "Whether this account can take work and, if not, why and until when. Absent while the account is open\nwith nothing to say, on an older host, and before the first check."
         },
+        "accountName": {
+          "description": "What to call the account while the person gave it no name (`displayName` always wins): its masked\naddress (`b•••@example.com`), else its organization or plan. The host reads it from the account's own\nsign-in and never stores it, so a client must not send it back as `displayName`. Absent while the\naccount is signed out, when its provider has only one account, for registry agents and on older hosts.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "acpAgentId": {
           "type": [
             "string",
@@ -37230,6 +37817,36 @@
     "ServerProviderSkill": {
       "description": "v1 provider skill metadata.",
       "properties": {
+        "aliases": {
+          "description": "Additional searchable identifiers.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "alsoIn": {
+          "description": "Other sources that provided the same skill.",
+          "items": {
+            "$ref": "#/$defs/SkillSource"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "alsoInHarnesses": {
+          "description": "Other harness identifiers that provided the same skill.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "description": {
           "type": [
             "string",
@@ -37245,11 +37862,25 @@
         "enabled": {
           "type": "boolean"
         },
+        "harnessId": {
+          "description": "Canonical harness identifier, as in `GlobalSkillEntry.harness_id`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "name": {
           "type": "string"
         },
         "path": {
           "type": "string"
+        },
+        "pluginName": {
+          "description": "Name of the plugin that ships the skill.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "scope": {
           "type": [
@@ -37262,6 +37893,17 @@
             "string",
             "null"
           ]
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SkillSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Origin root category, as in `GlobalSkillEntry.source`."
         },
         "userInvocable": {
           "type": [
@@ -44978,6 +45620,17 @@
         "text": {
           "type": "string"
         },
+        "webhook": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotifiedWebhook"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The webhook delivery whose content this line posts. Its text is data from outside GOAT,\nnever the bot's own words."
+        },
         "work": {
           "anyOf": [
             {
@@ -47660,17 +48313,6 @@
           "description": "Local chats can include additional workspace folders for Codex and Claude.",
           "type": "boolean"
         },
-        "penImpl": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PenImplStatus"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "The Pen implementation this host process runs and what decided it (Labs, Phase 4a-1): sent to a\nlocal UI only. Omitted by a host before this field and to phones."
-        },
         "phones": {
           "$ref": "#/$defs/PhoneCapacity",
           "description": "Present when this host serves phones (R-D): R-E's pairing controls stay Planned without it. Absent-only."
@@ -47689,6 +48331,10 @@
         },
         "pressure": {
           "$ref": "#/$defs/HostPressure"
+        },
+        "projectServers": {
+          "description": "This host keeps local servers for projects and takes the `project_server_*` commands.",
+          "type": "boolean"
         },
         "providerRoutes": {
           "description": "Route health of this host's provider instances: whether each reaches the model endpoint it routes\nthrough (P1 backlog 2026-12-03). At most 64, one per instance, never empty: omitted when the host has\nnothing to say, which is also what a host before this field sends.",

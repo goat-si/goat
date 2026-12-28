@@ -17,6 +17,8 @@ pub(super) fn deferred_work(state: &State, turn: &ActiveTurn) -> bool {
         || awaits_background_command_report(turn)
         || if turn.background_only_deferral {
             state.subagents.batch_blocks_turn(&turn.turn_id)
+                || (state.solo_child_hold.as_deref() == Some(&turn.turn_id)
+                    && state.subagents.bound_child_blocks_turn(&turn.turn_id))
         } else {
             state.subagents.blocks_turn(&turn.turn_id)
         }

@@ -12,6 +12,7 @@ import { assertManifestSerialMonotonic } from "../../apps/desktop/src/updates/fe
 import { buildMockReleaseBundle, generateReleaseKeypairs } from "./promotion-test-fixtures.ts";
 import {
   computeMonotonicFeedSerial,
+  createLivePromotionPorts,
   executePromotion,
   isStableHoldActive,
   parseElectronBuilderYamlFeed,
@@ -397,10 +398,10 @@ NodeTest.test("monotonic updater feed serial verification bumps past live serial
 });
 
 NodeTest.test("ci:full gate rejects fast-only or incomplete CI runs on exact SHA", async () => {
-  const missingPen = makeCanaryToStableFixture({
-    ciJobs: REQUIRED_CI_JOBS.filter((j) => j !== "Pen (Go)"),
+  const missingWeb = makeCanaryToStableFixture({
+    ciJobs: REQUIRED_CI_JOBS.filter((j) => j !== "Web & Desktop"),
   });
-  await NodeAssert.rejects(() => planPromotion(missingPen.input, missingPen.ports), /missing passing required job.*Pen \(Go\)/i);
+  await NodeAssert.rejects(() => planPromotion(missingWeb.input, missingWeb.ports), /missing passing required job.*Web & Desktop/i);
 });
 
 NodeTest.test("parsePromotionCliArgs defaults to dry-run and parses explicit hotfix override", () => {
@@ -548,4 +549,75 @@ NodeTest.test("a promotion to stable starts its own rollout window, and a pre-si
   const resigned = { ...fields, rollout: { from: "2026-12-14T11:00:00.000Z", until: NOW_AFTER_25H } };
   const manifestSignature = sign(null, createCanonicalManifestPayload(resigned), KEYS.ed25519PrivatePem).toString("base64");
   await NodeAssert.rejects(() => accept(JSON.stringify({ ...resigned, manifestSignature, manifestSignatureAlgorithm: "ed25519" })), /rollout window/iu);
+});
+
+NodeTest.test("a legacy hold blocks a hotfix and a hold applied after planning stops all writes", async () => {
+  for (const activeOnRead of [1, 2]) {
+    const fixture = makeCanaryToStableFixture();
+    let reads = 0;
+    await NodeAssert.rejects(
+      executePromotion({ ...fixture.input, execute: true, hotfixOverride: "INC-123 urgent fix" }, {
+        ...fixture.ports,
+        getRepoVariable: async (name) => name === "GOAT_STABLE_HOLD" && ++reads >= activeOnRead ? "unknown" : "0",
+      }),
+      /GOAT_STABLE_HOLD/,
+    );
+    NodeAssert.equal(reads, activeOnRead);
+    NodeAssert.deepEqual(fixture.releasePatches, []);
+    NodeAssert.deepEqual(fixture.syncedFiles, []);
+  }
+});
+
+NodeTest.test("each forward workflow gate binds both repository holds and rechecks before token creation", () => {
+  for (const name of ["release", "promote"]) {
+    const yml = NodeFS.readFileSync(new URL(`../../.github/workflows/goat2-${name}.yml`, import.meta.url), "utf8");
+    const steps = yml.split("\n      - name: ").filter((step) => step.includes("GOAT2_STABLE_HOLD:"));
+    NodeAssert.equal(steps.length, name === "release" ? 5 : 4, name);
+    for (const step of steps) {
+      for (const key of ["GOAT2_STABLE_HOLD", "GOAT_STABLE_HOLD"]) {
+        NodeAssert.ok(step.includes(key + ": ${{ vars." + key + " }}"), step.split("\n")[0]);
+      }
+    }
+    const gate = name === "release" ? "node trusted-policy/scripts/release/stable-hold.ts" : "node scripts/release/stable-hold.ts";
+    const live = gate + " --live";
+    const mint = yml.indexOf("uses: actions/create-github-app-token@");
+    NodeAssert.ok(yml.indexOf(live) >= 0 && yml.indexOf(live) < mint);
+    if (name === "release") {
+      NodeAssert.ok(yml.lastIndexOf(live) > mint && yml.lastIndexOf(live) < yml.indexOf("scripts/release/publish-release.ts"));
+    }
+  }
+});
+
+NodeTest.test("the Actions write boundary refuses a hold activated after the job started or an unreadable response", async (t) => {
+  const env = { GITHUB_ACTIONS: "true", GOAT2_STABLE_HOLD: "off", GOAT_STABLE_HOLD: "", GOAT2_STABLE_HOLD_READ_TOKEN: "fixture" };
+  const saved = Object.entries(env).map(([key]) => [key, process.env[key]] as const);
+  t.after(() => {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  Object.assign(process.env, env);
+  const live = createLivePromotionPorts({ repo: "goat-si/goat", releasesRepo: "goat-si/goat2-releases" });
+  const write = () => live.patchRelease({ tag: "goat2-v1.0.0", prerelease: false, makeLatest: "true" });
+  const replies = [
+    Response.json({ total_count: 2, variables: [{ name: "GOAT2_STABLE_HOLD", value: "false" }] }),
+    Response.json({ total_count: 2, variables: [{ name: "GOAT_STABLE_HOLD", value: "true" }] }),
+    Response.json({ total_count: 1, variables: [{ name: "GOAT2_STABLE_HOLD", value: "yes" }] }),
+    new Response(null, { status: 403 }),
+    Response.json({ total_count: 1, variables: [] }),
+    Response.json({ total_count: 0, variables: [] }),
+  ];
+  const calls = t.mock.method(globalThis, "fetch", async (url: string) => {
+    NodeAssert.match(url, /\/repos\/goat-si\/goat\/actions\/variables\?/);
+    const reply = replies.shift();
+    NodeAssert.ok(reply);
+    return reply;
+  });
+  await NodeAssert.rejects(write(), /GOAT_STABLE_HOLD is active/);
+  await NodeAssert.rejects(write(), /GOAT2_STABLE_HOLD is active/);
+  await NodeAssert.rejects(write(), /403/);
+  await NodeAssert.rejects(write(), /incomplete/i);
+  await NodeAssert.rejects(write(), /GOAT_RELEASES_TOKEN is required/);
+  NodeAssert.equal(calls.mock.callCount(), 6);
 });

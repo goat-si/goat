@@ -188,6 +188,7 @@ fn registry_schema_fields_match_structs() {
             "worktree.list" => fields::<api::WorktreeListArgs>(e),
             "thread.send_attachments" => fields::<api::ThreadSendAttachmentsArgs>(e),
             "attachment.prepare_upload" => fields::<api::AttachmentPrepareUploadArgs>(e),
+            "attachment.deliver" => fields::<api::AttachmentDeliverArgs>(e),
             "attachment.pending_list" => fields::<api::AttachmentPendingListArgs>(e),
             "attachment.discard" => fields::<api::AttachmentDiscardArgs>(e),
             "worktree.inventory" => fields::<api::WorktreeInventoryArgs>(e),
@@ -726,6 +727,12 @@ fn registry_schema_fields_match_structs() {
                 fields_of::<extra_dispatch::ProcessListArgs>(e, json!({ "includeEnded": true }));
             }
             "process.stop" => fields::<extra_dispatch::ProcessStopArgs>(e),
+            "server.start" => fields::<extra_dispatch::ServerStartArgs>(e),
+            "server.list" => fields::<extra_dispatch::ServerListArgs>(e),
+            "server.open" => fields::<extra_dispatch::ServerOpenArgs>(e),
+            "server.logs" => fields::<extra_dispatch::ServerLogsArgs>(e),
+            "server.restart" | "server.stop" => fields::<extra_dispatch::ServerWriteArgs>(e),
+            "server.stop_all" => fields::<extra_dispatch::ServerStopAllArgs>(e),
             "thread_group.create" => contract_fields(
                 e,
                 goat2_contracts::codegen::schema_value::<goat2_contracts::ThreadGroupCreateInput>(),

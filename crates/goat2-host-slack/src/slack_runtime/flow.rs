@@ -7,6 +7,7 @@ use crate::core::actor::InputAck;
 use crate::core::commands::{AgentSendError as SendErr, ask_answered, send_with_agent_attachments};
 use goat2_contracts::{AppEventProvider, ChatAttachment, limits::BLOB_THRESHOLD_BYTES as CAP};
 use goat2_host_channels::app_event_sink::AppEventEnvelope;
+use goat2_host_channels::slack::tools::SlackToolIo;
 use goat2_host_channels::slack_agent::live::SlackMessage;
 pub(crate) use goat2_host_channels::slack_bridge::conversation_of;
 use goat2_host_channels::slack_bridge::inbound_event;
@@ -112,6 +113,13 @@ pub(crate) async fn handle_inbound(h: &Host, rt: &Rt, cid: &str, env: &Value) ->
     let f = blocking(move || m.admit_event(adm, now_ms()));
     let out = f.await.map_err(|e| red(rt, cid, e))?;
     if let SlackIngestOutcome::Accepted(acc) = out {
+        // Beside the message, which does not wait: a later one can show the names this learns.
+        let (slot, lease_seq) = (rt.slot.clone(), ev.lease_seq);
+        rt.spawn_owned(goat2_host_channels::slack::learn_names(
+            rt.manager.clone(),
+            ev.clone(),
+            move || Some((slot as Arc<dyn SlackToolIo>, lease_seq)),
+        ));
         // Auth-before-download: extract attachment metadata ONLY after sender admission passes.
         let a = ext::extract_slack_attachments(env);
         return deliver(h, rt, cid, (&ev, env), *acc, &key, a).await;

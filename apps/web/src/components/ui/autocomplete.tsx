@@ -134,27 +134,7 @@ function AutocompleteItem({ className, children, ...props }: AutocompletePrimiti
   );
 }
 
-function AutocompleteGroup({ className, ...props }: AutocompletePrimitive.Group.Props) {
-  return (
-    <AutocompletePrimitive.Group
-      className={cn("[[role=group]+&]:mt-1.5", className)}
-      data-slot="autocomplete-group"
-      {...props}
-    />
-  );
-}
-
 const GROUP_LABEL_CLASS_NAME = "px-2 py-1.5 font-medium text-muted-foreground text-xs";
-
-function AutocompleteGroupLabel({ className, ...props }: AutocompletePrimitive.GroupLabel.Props) {
-  return (
-    <AutocompletePrimitive.GroupLabel
-      className={cn(GROUP_LABEL_CLASS_NAME, className)}
-      data-slot="autocomplete-group-label"
-      {...props}
-    />
-  );
-}
 
 function AutocompleteListHeading({ className, ...props }: React.ComponentProps<"div">) {
   return (
@@ -172,19 +152,6 @@ function AutocompleteListVirtualized({ className, ...props }: AutocompletePrimit
     <AutocompletePrimitive.List
       className={cn("size-full min-w-0", className)}
       data-slot="autocomplete-list"
-      {...props}
-    />
-  );
-}
-
-function AutocompleteEmpty({ className, ...props }: AutocompletePrimitive.Empty.Props) {
-  return (
-    <AutocompletePrimitive.Empty
-      className={cn(
-        "not-empty:p-2 text-center text-base text-muted-foreground sm:text-sm",
-        className,
-      )}
-      data-slot="autocomplete-empty"
       {...props}
     />
   );
@@ -230,10 +197,6 @@ function AutocompleteClear({ className, ...props }: AutocompletePrimitive.Clear.
   );
 }
 
-function AutocompleteCollection({ ...props }: AutocompletePrimitive.Collection.Props) {
-  return <AutocompletePrimitive.Collection data-slot="autocomplete-collection" {...props} />;
-}
-
 function AutocompleteTrigger({
   className,
   children,
@@ -256,12 +219,8 @@ export {
   AutocompleteTrigger,
   AutocompletePopup,
   AutocompleteItem,
-  AutocompleteGroup,
-  AutocompleteGroupLabel,
-  AutocompleteEmpty,
   AutocompleteList,
   AutocompleteListHeading,
   AutocompleteListVirtualized,
   AutocompleteClear,
-  AutocompleteCollection,
 };

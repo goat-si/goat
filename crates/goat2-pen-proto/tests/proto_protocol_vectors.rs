@@ -5,7 +5,9 @@
 //! \`tests/proto_tokens.rs\`.
 
 use goat2_pen_proto::challenge;
-use goat2_pen_proto::identity::{PenIdentity, decode_key_32, encode_b64url, verify_ed25519};
+use goat2_pen_proto::identity::{
+    PenIdentity, decode_key_32, encode_b64url, valid_node_id, verify_ed25519,
+};
 use goat2_pen_proto::login::{
     Assertion, LoginBinding, LoginError, LoginKey, forget_message, login_kid, poll_message,
     register_message, start_message,
@@ -450,5 +452,23 @@ fn login_json() {
             ),
             _ => {}
         }
+    }
+}
+
+#[test]
+fn golden_pen_node_id_vectors_match_valid_node_id() {
+    let golden: Value = serde_json::from_str(include_str!(
+        "../../../packages/goat2-client/fixtures/golden/pen-node-id.json"
+    ))
+    .unwrap();
+    let vectors = golden["vectors"].as_array().unwrap();
+    assert!(vectors.len() > 10);
+    for v in vectors {
+        assert_eq!(
+            valid_node_id(v["value"].as_str().unwrap()),
+            v["valid"].as_bool().unwrap(),
+            "{}",
+            v["name"]
+        );
     }
 }

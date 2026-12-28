@@ -41,7 +41,6 @@ fun UsageTokensPane(
     onSelectFleetScope: () -> Unit,
     onSelectMachineScope: (nodeId: String, name: String) -> Unit,
     onRetry: () -> Unit,
-    onEnableCursorKeychain: (environmentId: String) -> Unit,
     onOpenExternalUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -186,14 +185,11 @@ fun UsageTokensPane(
                             )
                         }
                     }
-                    if (series.providers.isNotEmpty() || series.cursorKeychainEnvs.isNotEmpty()) {
+                    if (series.providers.isNotEmpty()) {
                         item(key = "providers") {
                             ProvidersBreakdownSection(
                                 series = series,
                                 metric = state.metric,
-                                showCursorEnvLabel = series.cursorKeychainEnvs.size > 1 || state.environments.size > 1,
-                                enablingCursorEnvId = state.enablingCursorEnvId,
-                                onEnableCursorKeychain = onEnableCursorKeychain,
                             )
                         }
                     }
@@ -247,33 +243,12 @@ private fun ChatGptSharedUsageCard(accounts: List<String>, onManageUsage: () -> 
 private fun ProvidersBreakdownSection(
     series: MergedUsageSeries,
     metric: UsageMetric,
-    showCursorEnvLabel: Boolean,
-    enablingCursorEnvId: String?,
-    onEnableCursorKeychain: (environmentId: String) -> Unit,
 ) {
     val colors = GoatTheme.colors
-    val insertAt = (maxOf(
-        series.providers.indexOfFirst { it.provider == UsageProviderKind.CODEX },
-        series.providers.indexOfFirst { it.provider == UsageProviderKind.CLAUDE },
-    ) + 1).coerceIn(0, series.providers.size)
-    val rows: List<Any> = buildList {
-        addAll(series.providers.take(insertAt))
-        addAll(series.cursorKeychainEnvs)
-        addAll(series.providers.drop(insertAt))
-    }
-
     UsageTitledCard(stringResource(R.string.settings_suite_providers)) {
-        rows.forEachIndexed { index, row ->
+        series.providers.forEachIndexed { index, row ->
             if (index > 0) HorizontalDivider(color = colors.divider)
-            when (row) {
-                is UsageProviderSlice -> ProviderRow(series, row, metric)
-                is UsageEnvironmentSummary -> CursorEnableRow(
-                    env = row,
-                    showEnvLabel = showCursorEnvLabel,
-                    isEnabling = enablingCursorEnvId == row.environmentId,
-                    onEnable = { onEnableCursorKeychain(row.environmentId) },
-                )
-            }
+            ProviderRow(series, row, metric)
         }
     }
 }
@@ -315,23 +290,6 @@ private fun ProviderRow(series: MergedUsageSeries, slice: UsageProviderSlice, me
             style = MaterialTheme.typography.bodySmall.tabular(),
             color = colors.foregroundMuted,
         )
-    }
-}
-
-@Composable
-private fun CursorEnableRow(env: UsageEnvironmentSummary, showEnvLabel: Boolean, isEnabling: Boolean, onEnable: () -> Unit) {
-    val tr = appCopy()
-    val colors = GoatTheme.colors
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            UsageColorDot(usageProviderInk(UsageProviderKind.CURSOR, colors), size = 10.dp)
-            Text(if (showEnvLabel) "Cursor · ${env.label}" else "Cursor", style = MaterialTheme.typography.bodyLarge, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        UsageTonalButton(label = if (isEnabling) tr("Enabling…") else tr("Enable"), onClick = onEnable, primary = true, enabled = !isEnabling)
     }
 }
 

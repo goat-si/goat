@@ -385,7 +385,7 @@ impl WorkflowChild {
         self.status == "running"
     }
 
-    fn subagent_id(&self, workflow: &Value) -> String {
+    pub(crate) fn subagent_id(&self, workflow: &Value) -> String {
         let run = agent_id(workflow).as_str().unwrap_or("workflow");
         format!("{run}:{}", self.key)
     }

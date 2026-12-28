@@ -2865,6 +2865,7 @@ async fn settled_then_snoozed_wakes_active_pin_clears_wake_and_expired_mark_read
             vec![LogEvent::UserNotified(goat2_contracts::UserNotified {
                 work: None,
                 stall: None,
+                webhook: None,
                 run_id: None,
                 kind: goat2_contracts::NotifyKind::Result,
                 text: "ready".into(),

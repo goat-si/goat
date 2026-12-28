@@ -115,6 +115,9 @@ impl RegistryAgentEngine {
         if let Some(sink) = source.tool_output_sink.get() {
             built.factory = built.factory.with_tool_output_sink(Arc::clone(sink));
         }
+        if let Some(probe) = source.desktop_control.get() {
+            built.factory = built.factory.with_desktop_control_probe(Arc::clone(probe));
+        }
         let built = Arc::new(built);
         resolved.insert(key, Arc::clone(&built));
         Ok(built)

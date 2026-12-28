@@ -315,6 +315,9 @@ pub(crate) fn read_messages(
     let Some(last) = store.last_seq(thread) else {
         return (Vec::new(), 0);
     };
+    use goat2_host_ports::core::instructions_framing::{
+        external_notice_note, with_earlier_external_note,
+    };
     let values = host.approval_values();
     let mut newest_first = Vec::new();
     let mut used = 0usize;
@@ -335,7 +338,9 @@ pub(crate) fn read_messages(
                 LogEvent::InputAccepted(i)
                     if i.from.is_human() && !exclude.contains(&i.input_id) =>
                 {
-                    (PoolReplicaRole::Person, i.text)
+                    // A replica line has only a role and text, so outside text carries its note.
+                    let text = with_earlier_external_note(&i.from, &i.text);
+                    (PoolReplicaRole::Person, text)
                 }
                 // The watchdog's stall notice is the host's, not the bot's words.
                 LogEvent::UserNotified(n)
@@ -343,7 +348,10 @@ pub(crate) fn read_messages(
                 {
                     continue;
                 }
-                LogEvent::UserNotified(n) => (PoolReplicaRole::Bot, n.text),
+                LogEvent::UserNotified(n) => match external_notice_note(&n) {
+                    Some(note) => (PoolReplicaRole::Person, format!("{note}\n\n{}", n.text)),
+                    None => (PoolReplicaRole::Bot, n.text),
+                },
                 _ => continue,
             };
             if newest_first.len() >= max_messages || used >= max_bytes {

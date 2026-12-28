@@ -256,6 +256,9 @@ struct ActiveRun {
     usage_limited: bool,
     /// In-turn assistant stream reconciliation across provider retries.
     retry_recovery: Box<goat2_host_kit::stream_retry_recovery::StreamRetryRecovery>,
+    /// The latest message that may be the answer, held back while files wait for it
+    /// ([goat2_host_kit::reply_files]).
+    held_reply: Option<Box<ItemCompleted>>,
 }
 
 /// Captured structured digest fields for an active run (zero raw tool dumps).
@@ -361,6 +364,8 @@ pub struct StartedSessionCapabilities {
     screen_capable: bool,
     provider_instance_id: String,
     initial_caps: crate::skills::builtin::SessionCapabilityMask,
+    /// The access mode it starts in ([Session::modes]).
+    modes: Option<(goat2_contracts::RuntimeMode, bool)>,
     /// The servers this session was given, for MCP telemetry; published once it registers.
     mcp_config: Option<crate::diagnostics::McpSessionConfig>,
     policy: Option<(u64, goat2_contracts::bot::BotSessionCapabilities)>,
@@ -438,6 +443,8 @@ struct Session {
     session: Arc<dyn EngineSession>,
     /// The effective workspace cwd this engine session was launched in.
     cwd: String,
+    /// The access mode the engine runs in, and whether that is Plan mode ([Actor::modes_outdated]).
+    modes: Option<(goat2_contracts::RuntimeMode, bool)>,
     /// The engine reference this session runs (used for session-memory sidecar persistence).
     engine_ref: goat2_contracts::EngineRef,
     /// The engine driver this session runs (from its EngineRef at start): recorded on each
@@ -918,6 +925,10 @@ mod external_mcp_session_tests;
 mod stream_retry_recovery_tests;
 
 #[cfg(test)]
+#[path = "actor/reply_files_order_tests.rs"]
+mod reply_files_order_tests;
+
+#[cfg(test)]
 mod bot_write_idle_tests;
 
 #[cfg(test)]
@@ -935,22 +946,34 @@ mod channel_priority_tests {
         let discord = InputSource::Discord {
             connection_id: "d1".into(),
             guild_id: Some("g1".into()),
+            guild_name: None,
             channel_id: "c1".into(),
+            channel_name: None,
             thread_id: None,
             user_id: "u1".into(),
+            user_name: None,
+            is_direct_message: Some(false),
             message_id: "m1".into(),
         };
         let telegram = InputSource::Telegram {
             connection_id: "t1".into(),
             chat_id: "c1".into(),
+            chat_title: None,
             message_thread_id: None,
             user_id: "u1".into(),
+            user_name: None,
+            is_direct_message: None,
             message_id: "m1".into(),
         };
         let sidecar = InputSource::Sidecar {
             slot_id: "relay-1".into(),
+            slot_name: None,
+            platform_name: None,
             sender_id: "sender-1".into(),
+            sender_name: None,
             conversation_id: None,
+            room_name: None,
+            is_direct_message: None,
             event_key: "event-1".into(),
         };
         assert!(discord.is_human());

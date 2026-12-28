@@ -182,6 +182,7 @@ fn closed_ids_and_revisions_never_change_while_tokens_arrive() {
 
 /// Small documents around every construct whose meaning depends on the next line.
 const CORPUS: &[&str] = &[
+    "완료 **[https://github.com/goat-si/goat/pull/7600](#7600)** 확인\n",
     "foo\n---\nx\n",
     "foo\n***x\n",
     "foo\n-x\n",

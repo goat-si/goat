@@ -11,10 +11,10 @@ import {
 } from "@goat2/contracts";
 import {
   DEFAULT_RESOLVED_KEYBINDINGS,
-  parseKeybindingShortcut,
   parseKeybindingWhenExpression,
   US_SHIFTED_TO_UNSHIFTED_KEYS,
-} from "@goat2/shared/keybindings";
+} from "@goat2/client/runtime/shared/keybindings";
+import { parseKeybindingShortcut } from "@goat2/client/keybinding-shortcut";
 
 import {
   formatShortcutLabel,

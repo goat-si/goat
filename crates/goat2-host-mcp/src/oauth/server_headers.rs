@@ -1,0 +1,193 @@
+//! The headers a person configured for an MCP server, as far as they go with the broker's own OAuth requests.
+//!
+//! Some servers sit behind a proxy that wants a tenant or a user agent on every request, the metadata and token
+//! requests included. Those headers go to the origin of the configured server and to no other: an authorization server
+//! elsewhere is somebody else. Whatever could be a credential, or belongs to HTTP itself, never goes along.
+
+use goat2_contracts::{McpSecretSource, McpServerConfig};
+use goat2_host_gateway::mcp_servers::{McpSecretKind, StoredMcpSecret};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use url::{Origin, Url};
+
+use super::McpOAuthBroker;
+
+const MAX_VALUE_BYTES: usize = 4096;
+const MAX_HEADERS: usize = 32;
+
+/// Names that authenticate, frame the message, or that the broker sets itself.
+const RESERVED: [&str; 21] = [
+    "accept",
+    "accept-encoding",
+    "authorization",
+    "connection",
+    "content-encoding",
+    "content-length",
+    "content-type",
+    "cookie",
+    "cookie2",
+    "expect",
+    "forwarded",
+    "host",
+    "http2-settings",
+    "keep-alive",
+    "origin",
+    "referer",
+    "set-cookie",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+const RESERVED_PREFIXES: [&str; 3] = ["mcp-", "proxy-", "sec-"];
+
+/// The configured headers fit for OAuth requests, and the one origin that gets them.
+#[derive(Default)]
+pub(super) struct ServerHeaders {
+    origin: Option<Origin>,
+    headers: HeaderMap,
+}
+
+impl ServerHeaders {
+    fn new(server_url: &str, configured: impl IntoIterator<Item = (String, String)>) -> Self {
+        let mut headers = HeaderMap::new();
+        for (name, value) in configured {
+            if headers.len() >= MAX_HEADERS {
+                break;
+            }
+            if let Some((name, value)) = harmless(&name, &value) {
+                headers.insert(name, value);
+            }
+        }
+        Self {
+            origin: Url::parse(server_url).ok().map(|url| url.origin()),
+            headers,
+        }
+    }
+
+    /// What a request to target carries: everything at the server's own scheme, host and port, else nothing.
+    pub(super) fn for_target(&self, target: &Url) -> HeaderMap {
+        if self.origin.as_ref() == Some(&target.origin()) {
+            self.headers.clone()
+        } else {
+            HeaderMap::new()
+        }
+    }
+}
+
+fn may_go_along(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    !RESERVED.contains(&name.as_str())
+        && !RESERVED_PREFIXES.iter().any(|p| name.starts_with(p))
+        && !goat2_secret_redaction::is_secret_name(&name)
+}
+
+/// The header when it may go along. What is left out is named in the log and its value is not.
+fn harmless(name: &str, value: &str) -> Option<(HeaderName, HeaderValue)> {
+    if !may_go_along(name) {
+        return None;
+    }
+    let plain =
+        value.len() <= MAX_VALUE_BYTES && goat2_secret_redaction::redact_text(value) == value;
+    let header = HeaderName::from_bytes(name.as_bytes())
+        .ok()
+        .zip(HeaderValue::from_str(value).ok())
+        .filter(|_| plain);
+    if header.is_none() {
+        tracing::warn!(
+            header = %super::refusal_text::plain(name, 64),
+            "a configured MCP header is too long, invalid or looks like a secret; it is left out of OAuth requests"
+        );
+    }
+    header
+}
+
+impl McpOAuthBroker {
+    /// The configured headers of server that go with its OAuth requests. A value from a password manager is a secret.
+    pub(super) fn server_headers(&self, server: &str) -> ServerHeaders {
+        let settings = self.settings.get();
+        let (Some(McpServerConfig::Http { url, headers, .. }), Some(store)) =
+            (settings.mcp_servers.get(server), &self.header_values)
+        else {
+            return ServerHeaders::default();
+        };
+        let configured = headers
+            .iter()
+            .filter(|(name, slot)| slot.source == McpSecretSource::Stored && may_go_along(name))
+            .filter_map(
+                |(name, _)| match store.read_secret(server, McpSecretKind::Header, name) {
+                    Ok(Some(StoredMcpSecret::Value { value })) => Some((name.clone(), value)),
+                    _ => None,
+                },
+            );
+        ServerHeaders::new(url, configured)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(name: &str, value: &str) -> usize {
+        let configured = [(name.to_owned(), value.to_owned())];
+        ServerHeaders::new("https://mcp.example/mcp", configured)
+            .headers
+            .len()
+    }
+
+    #[test]
+    fn credentials_framing_and_what_the_broker_sets_stay_behind() {
+        for name in [
+            "Authorization",
+            "PROXY-Authorization",
+            "Cookie",
+            "Host",
+            "content-length",
+            "Transfer-Encoding",
+            "Connection",
+            "TE",
+            "Upgrade",
+            "Keep-Alive",
+            "Trailer",
+            "Accept",
+            "Mcp-Session-Id",
+            "X-Api-Key",
+            "X-Auth-Token",
+            "X-Client-Secret",
+            "bad name",
+        ] {
+            assert_eq!(names(name, "v"), 0, "{name}");
+        }
+        for name in ["User-Agent", "X-Tenant", "x-region"] {
+            assert_eq!(names(name, "v"), 1, "{name}");
+        }
+        for value in [
+            "a\r\nHost: evil".to_owned(),
+            "v".repeat(MAX_VALUE_BYTES + 1),
+            format!("ghp_{}", "a1B2".repeat(9)),
+        ] {
+            assert_eq!(names("X-Tenant", &value), 0);
+        }
+    }
+
+    #[test]
+    fn only_the_same_scheme_host_and_port_gets_them() {
+        let configured = [("X-Tenant".to_owned(), "blue".to_owned())];
+        let headers = ServerHeaders::new("https://mcp.example/mcp", configured);
+        for (target, sent) in [
+            ("https://mcp.example/token", true),
+            ("https://MCP.example:443/other", true),
+            ("http://mcp.example/token", false),
+            ("https://mcp.example:8443/token", false),
+            ("https://auth.mcp.example/token", false),
+            ("https://mcp.example.evil/token", false),
+        ] {
+            let found = headers.for_target(&target.parse().unwrap());
+            assert_eq!(!found.is_empty(), sent, "{target}");
+        }
+        let none = ServerHeaders::default();
+        assert!(
+            none.for_target(&"https://mcp.example/".parse().unwrap())
+                .is_empty()
+        );
+    }
+}

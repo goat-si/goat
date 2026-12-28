@@ -10,9 +10,6 @@ import * as Schema from "effect/Schema";
 export const AcpRegistryDistributionPreference = Schema.Literals(["auto", "binary", "npx", "uvx"]);
 export type AcpRegistryDistributionPreference = typeof AcpRegistryDistributionPreference.Type;
 
-/** Recognize the direct preset launch, not an arbitrary ACP launcher or wrapper. */
-export { isMiniMaxCode } from "@goat2/client/provider-meta";
-
 export const AcpRegistrySettings = makeProviderSettingsSchema(
   {
     source: Schema.Literals(["registry", "local"]).pipe(

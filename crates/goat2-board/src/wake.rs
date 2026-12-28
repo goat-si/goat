@@ -56,24 +56,12 @@ impl BoardEffectiveWakePolicy {
     /// results stay on the board. An `escalation_only` parent link of the thread that creates it
     /// keeps `escalation_only`. Pins ([crate::store::FileBoardStore::pin_wake]) still wake. A board a
     /// sidebar-placed thread creates by `board.join` has no such link and is `board_only`; the `board.post`
-    /// guide tells agents what still wakes its owner ([Self::queues_addressed_owner], [Self::wakes_owner]).
+    /// guide tells agents what still wakes its owner ([Self::wakes_owner]).
     pub fn for_new_board(parent: Option<&ParentWakePolicy>) -> Self {
         match parent {
             Some(ParentWakePolicy::EscalationOnly) => Self::EscalationOnly,
             _ => Self::BoardOnly,
         }
-    }
-    /// Whether a post naming the owner in `to` (or a broadcast) is queued to wake it: always,
-    /// except a routine one on a `board_only` board, which the owner reads from the board.
-    /// Escalations (`emergency`, `blocked`, `urgent: true`) and direct owner doorbells (`ask`,
-    /// `done`) still wake it (non-fast-path wakes queue as follow-ups without interrupting a
-    /// working owner).
-    pub fn queues_addressed_owner(&self, event: &BoardEvent) -> bool {
-        *self != Self::BoardOnly
-            || fast_path(event)
-            || event.kind == BoardEventKind::Blocked
-            || event.urgent
-            || matches!(event.kind, BoardEventKind::Ask | BoardEventKind::Done)
     }
     pub fn wakes_owner(&self, event: &BoardEvent, owner_member: &BoardMemberId) -> bool {
         let direct_owner = event.to.contains(owner_member);

@@ -173,7 +173,7 @@ impl Sessions {
         &self.winners
     }
 
-    /// Shared 4404 offline memory for `service.dial` (`Mode::Any`).
+    /// The relays that just answered 4404 for a member, shared by every dial of this node.
     pub fn offline_memory(&self) -> &OfflineMemory {
         &self.offline
     }
@@ -195,30 +195,8 @@ impl Sessions {
         paths: &Paths,
         owner: &Cancel,
     ) -> Result<Opened, RaceError> {
-        self.open_member_as(core, target, payload, paths, owner, true, false)
+        self.open_member_as(core, target, payload, paths, owner, true)
             .await
-    }
-
-    /// [`Self::open_member`] with optional `OfflineMemory` fast-fail (`service.dial` `Mode::Any`).
-    pub async fn open_member_with_offline(
-        &self,
-        core: &Arc<Core>,
-        target: &Target,
-        payload: SessionPayload,
-        paths: &Paths,
-        owner: &Cancel,
-        use_offline_memory: bool,
-    ) -> Result<Opened, RaceError> {
-        self.open_member_as(
-            core,
-            target,
-            payload,
-            paths,
-            owner,
-            true,
-            use_offline_memory,
-        )
-        .await
     }
 
     /// [`Self::open_member`] for a mesh push: held only while the member is one, never on this node's own
@@ -232,11 +210,10 @@ impl Sessions {
         paths: &Paths,
         owner: &Cancel,
     ) -> Result<Opened, RaceError> {
-        self.open_member_as(core, target, payload, paths, owner, false, false)
+        self.open_member_as(core, target, payload, paths, owner, false)
             .await
     }
 
-    #[allow(clippy::too_many_arguments)] // reason: internal open_member helper carrying target, payload, paths, cancel, and offline-memory mode flags
     async fn open_member_as(
         &self,
         core: &Arc<Core>,
@@ -245,7 +222,6 @@ impl Sessions {
         paths: &Paths,
         owner: &Cancel,
         need_self: bool,
-        use_offline_memory: bool,
     ) -> Result<Opened, RaceError> {
         let Some(identity) = self.identity() else {
             return Err(RaceError::Start(StartError::Other(
@@ -270,7 +246,7 @@ impl Sessions {
                 },
             })
         });
-        let seen_before = if need_self && use_offline_memory {
+        let seen_before = if need_self {
             core.view()
                 .member_by_noise(&peer)
                 .and_then(|m| core.seen(&m.sign_pub))
@@ -278,22 +254,19 @@ impl Sessions {
         } else {
             0
         };
-        let offline_dial = if need_self && use_offline_memory && payload.stream == "service" {
-            let max_wait = if payload.name.as_deref() == Some(RAFT_SERVICE) {
-                RAFT_OFFLINE_WAIT
-            } else {
-                OFFLINE_MAX_WAIT
-            };
-            let basis = format!(
-                "{}\0{}\0{}",
-                core.records(),
-                paths.relays.join("\n"),
-                paths.fallback.join("\n")
-            );
-            Some(self.offline.dial(&target.node_id, &peer, max_wait, &basis))
+        let max_wait = if payload.name.as_deref() == Some(RAFT_SERVICE) {
+            RAFT_OFFLINE_WAIT
         } else {
-            None
+            OFFLINE_MAX_WAIT
         };
+        // What the whole node dials with, never one dial's own paths: a push, a service dial and a primary-only dial race
+        // different lists, and each would otherwise forget what the others learned.
+        let basis = format!(
+            "{}\0{}",
+            core.records(),
+            core.config().relay_list().join("\n")
+        );
+        let offline_dial = self.offline.dial(&target.node_id, &peer, max_wait, &basis);
         let initiator = Initiator {
             channel: core.channel(),
             identity,
@@ -301,7 +274,9 @@ impl Sessions {
             cancel: race_cancel.clone(),
         };
         let mut race = Race::new(self.env.clock.clone(), self.winners.clone());
-        race.offline = offline_dial.clone();
+        race.offline = Some(Arc::clone(&offline_dial));
+        race.roles = core.standby().roles();
+        race.standby = Some(core.standby().dial(&peer));
         let opened_race = race
             .open(
                 dialer,
@@ -315,22 +290,22 @@ impl Sessions {
             .await;
         let RaceWin { secure, label, url } = match opened_race {
             Ok(win) => {
-                if let Some(off) = &offline_dial {
-                    off.end();
-                }
+                offline_dial.end();
                 win
             }
             Err(err) => {
-                if let Some(off) = &offline_dial {
-                    let is_offline_err = matches!(
-                        &err,
-                        RaceError::Start(s) if s.code() == close_code::OFFLINE
-                    );
-                    if is_offline_err && !race_cancel.is_cancelled() && off.all_relays_offline() {
-                        core.mark_seen_offline_if_unchanged(&peer, seen_before);
-                    }
-                    off.end();
+                let is_offline_err = matches!(
+                    &err,
+                    RaceError::Start(s) if s.code() == close_code::OFFLINE
+                );
+                if need_self
+                    && is_offline_err
+                    && !race_cancel.is_cancelled()
+                    && offline_dial.all_relays_offline()
+                {
+                    core.mark_seen_offline_if_unchanged(&peer, seen_before);
                 }
+                offline_dial.end();
                 return Err(err);
             }
         };
@@ -341,8 +316,8 @@ impl Sessions {
         drop(gate);
         match held {
             Ok(()) => {
+                self.offline.forget_peer(&peer);
                 if need_self {
-                    self.offline.forget_peer(&peer);
                     let via = if label == goat2_pen_net::direct::DIRECT_LABEL {
                         ""
                     } else {

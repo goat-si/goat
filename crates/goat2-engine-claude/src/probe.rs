@@ -197,6 +197,7 @@ pub(crate) fn skill_discovery_options(
     discovery.private_config = config_override.is_some();
     discovery.cwd = cwd.map(std::path::Path::to_path_buf);
     discovery.launch_args = options.launch_args.clone();
+    discovery.workspace_trust = options.workspace_trust.clone();
     for key in [
         "CLAUDE_CODE_PLUGIN_DIRS",
         "CLAUDE_CODE_PLUGIN_CACHE_DIR",
@@ -283,6 +284,10 @@ async fn discover_skills(
                     short_description: None,
                     user_invocation_only: skill.user_invocation_only.then_some(true),
                     user_invocable: (!skill.user_invocable).then_some(false),
+                    source: Some(goat2_contracts::SkillSource::Claude),
+                    harness_id: Some("claude".into()),
+                    plugin_name: skill.plugin_name,
+                    ..Default::default()
                 })
             })
             .collect()
@@ -317,6 +322,7 @@ fn version_error_probe(
         binary_path: binary_path_display(options),
         status: ServerProviderState::Error,
         auth: auth(ServerProviderAuthStatus::Unknown),
+        provider_sources: None,
         models: Vec::new(),
         catalog_freshness: None,
         catalog_fetched_at: None,
@@ -379,6 +385,7 @@ fn build_probe_after_version(
             slash_commands: Some(parse_initialization_commands(&Value::Null)),
             skills,
             installed: true,
+            provider_sources: None,
             models: manifest_models(version.as_deref()),
             catalog_freshness: Some(goat2_contracts::CatalogFreshness::CuratedFallback),
             catalog_fetched_at: None,

@@ -78,6 +78,8 @@ impl Actor {
         // taken the steer, the store holds it for resend or drop when the run settles, so it is
         // never delivered a second time by itself.
         self.host.note_run_inputs(std::slice::from_ref(q));
+        // An answer from before the steer is stored before it.
+        self.release_held_reply(&turn_id).await;
         self.write_durable_async(vec![LogEvent::InputSteering(InputSteering {
             input_id: q.input_id.clone(),
             run_id: run_id.clone(),
@@ -460,6 +462,16 @@ impl Actor {
         if !events.is_empty() {
             self.append(events);
         }
+    }
+
+    /// Cancels this bot thread's queued wakes for results the person has heard about meanwhile.
+    pub(super) fn withdraw_held_wakes(&self) {
+        if !self.bot_conversation || self.is_fenced() {
+            return;
+        }
+        let bots = self.host.bot_runtime();
+        let stale = bots.withdrawn_held_wakes(&self.host, &self.id, &self.pending());
+        self.cancel_queued(&stale);
     }
 
     /// Cancels this thread's queued pull request watch wakes (all of them, or the named ones) and

@@ -176,16 +176,20 @@ type ServerState = {
 
 /**
  * The worker's end: runs calls one at a time, in order, letting messages through between them.
+ * `intact` runs after each call and fails it by throwing, whatever the call itself answered.
  */
-export function serveWorker<M extends Methods>(handlers: {
-  readonly [K in keyof M]: (
-    input: M[K]["input"],
-    signal: AbortSignal,
-  ) =>
-    | M[K]["output"]
-    | Transfer<M[K]["output"]>
-    | Promise<M[K]["output"] | Transfer<M[K]["output"]>>;
-}) {
+export function serveWorker<M extends Methods>(
+  handlers: {
+    readonly [K in keyof M]: (
+      input: M[K]["input"],
+      signal: AbortSignal,
+    ) =>
+      | M[K]["output"]
+      | Transfer<M[K]["output"]>
+      | Promise<M[K]["output"] | Transfer<M[K]["output"]>>;
+  },
+  intact: () => void,
+) {
   const queue: Request[] = [];
   const state: ServerState = { running: false, current: undefined };
 
@@ -221,6 +225,21 @@ export function serveWorker<M extends Methods>(handlers: {
 
       await Promise.resolve()
         .then(() => handler(input, controller.signal))
+        .then(
+          (result) => {
+            try {
+              intact();
+            } catch (cause) {
+              if (result instanceof Transfer) closeBitmaps(result.transfer);
+              throw cause;
+            }
+            return result;
+          },
+          (cause: unknown) => {
+            intact();
+            throw cause;
+          },
+        )
         .then(
           (result) => {
             const transfer = result instanceof Transfer ? result.transfer : [];

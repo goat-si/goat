@@ -10041,6 +10041,7 @@ mod browser_tab_list;
 mod fold_settled;
 mod last_settled;
 mod live_view_close_tab;
+mod live_view_frame_cap;
 mod live_view_remote;
 mod live_work;
 mod page_budget;

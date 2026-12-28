@@ -4,7 +4,7 @@
 import "../i18n/groups/botChatTools.ts";
 import { crossThreadBody } from "@goat2/client/bot-input-notice";
 import { resolveUserMessagePresentation } from "@goat2/client/runtime/userMessage";
-import { replaceComposerContextReferences } from "@goat2/shared/composerContextReferences";
+import { replaceComposerContextReferences } from "../lib/composerContext/composerContextReferences.ts";
 import { stripInlineMarks } from "@goat2/client/inline-mark-text";
 import type { MachineRef } from "@goat2/contracts-rs";
 import { botIdentityOfThread } from "../host/botIdentity.ts";

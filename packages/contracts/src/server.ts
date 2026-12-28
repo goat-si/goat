@@ -140,6 +140,8 @@ export const ServerProviderSlashCommand = Schema.Struct({
 });
 export type ServerProviderSlashCommand = typeof ServerProviderSlashCommand.Type;
 
+const SkillSource = Schema.Literals(["workspace", "goat", "antigravity", "codex", "claude", "agents", "builtin"]);
+
 export const ServerProviderSkill = Schema.Struct({
   name: TrimmedNonEmptyString,
   description: Schema.optional(TrimmedNonEmptyString),
@@ -152,6 +154,13 @@ export const ServerProviderSkill = Schema.Struct({
   userInvocationOnly: Schema.optional(Schema.Boolean),
   /** Claude user-invocable:false: only agents can invoke; composers must hide the slash command. */
   userInvocable: Schema.optional(Schema.Boolean),
+  source: Schema.optional(SkillSource),
+  /** Canonical harness identifier. A harness without its own source sends `agents` plus this. */
+  harnessId: Schema.optional(TrimmedNonEmptyString),
+  alsoIn: Schema.optional(Schema.Array(SkillSource)),
+  alsoInHarnesses: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  pluginName: Schema.optional(TrimmedNonEmptyString),
+  aliases: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
 });
 export type ServerProviderSkill = typeof ServerProviderSkill.Type;
 
@@ -256,6 +265,7 @@ export const ServerProvider = Schema.Struct({
   authSourceInstanceId: Schema.optionalKey(ProviderInstanceId),
   driver: ProviderDriverKind,
   displayName: Schema.optional(TrimmedNonEmptyString),
+  accountName: Schema.optional(TrimmedNonEmptyString),
   accentColor: Schema.optional(TrimmedNonEmptyString),
   // Validate driver-supplied remote icons against the driver's trusted origin.
   iconUrl: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(2_048))),

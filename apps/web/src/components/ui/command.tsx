@@ -3,39 +3,16 @@ import type * as React from "react";
 import { cn } from "~/lib/utils";
 import {
   Autocomplete,
-  AutocompleteCollection,
-  AutocompleteGroup,
-  AutocompleteGroupLabel,
   AutocompleteInput,
   AutocompleteItem,
-  AutocompleteList,
   AutocompleteListHeading,
   AutocompleteListVirtualized,
 } from "~/components/ui/autocomplete";
 import { Button } from "~/components/ui/button";
 
-import {
-  CommandDialog,
-  CommandDialogPopup as BaseCommandDialogPopup,
-  CommandDialogTrigger,
-} from "../../palette/CommandDialog";
+import { CommandDialog } from "../../palette/CommandDialog";
 
-function CommandDialogPopup({
-  className,
-  ...props
-}: React.ComponentProps<typeof BaseCommandDialogPopup>) {
-  return (
-    <BaseCommandDialogPopup
-      className={cn(
-        "rounded-(--radius-card) bg-[var(--surface-popover)] backdrop-blur-none",
-        className,
-      )}
-      {...props}
-    />
-  );
-}
-
-export { CommandDialog, CommandDialogPopup, CommandDialogTrigger };
+export { CommandDialog };
 
 function Command({
   autoHighlight = "always",
@@ -75,16 +52,6 @@ function CommandInput({
   );
 }
 
-function CommandList({ className, ...props }: React.ComponentProps<typeof AutocompleteList>) {
-  return (
-    <AutocompleteList
-      className={cn("not-empty:scroll-py-2 not-empty:p-2", className)}
-      data-slot="command-list"
-      {...props}
-    />
-  );
-}
-
 function CommandListVirtualized({
   className,
   ...props
@@ -117,23 +84,6 @@ function CommandPanel({ className, ...props }: React.ComponentProps<"div">) {
       {...props}
     />
   );
-}
-
-function CommandGroup({ className, ...props }: React.ComponentProps<typeof AutocompleteGroup>) {
-  return <AutocompleteGroup className={className} data-slot="command-group" {...props} />;
-}
-
-function CommandGroupLabel({
-  className,
-  ...props
-}: React.ComponentProps<typeof AutocompleteGroupLabel>) {
-  return (
-    <AutocompleteGroupLabel className={className} data-slot="command-group-label" {...props} />
-  );
-}
-
-function CommandCollection({ ...props }: React.ComponentProps<typeof AutocompleteCollection>) {
-  return <AutocompleteCollection data-slot="command-collection" {...props} />;
 }
 
 // Pass active to override primitive hover/keyboard highlights when the palette tracks its own row.
@@ -200,14 +150,10 @@ function CommandFooterAction({
 
 export {
   Command,
-  CommandCollection,
   CommandFooter,
   CommandFooterAction,
-  CommandGroup,
-  CommandGroupLabel,
   CommandInput,
   CommandItem,
-  CommandList,
   CommandListHeading,
   CommandListVirtualized,
   CommandPanel,

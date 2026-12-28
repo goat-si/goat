@@ -32,7 +32,6 @@ export const DEFAULT_RELEASES_REPO = "goat-si/goat2-releases";
 export const REQUIRED_CI_JOBS = [
   "Rust",
   "Cross-platform",
-  "Pen (Go)",
   "Web & Desktop",
   "Web browser",
   "Repo Hygiene",
@@ -121,17 +120,6 @@ export interface ParsedElectronBuilderYaml {
   readonly path?: string;
   readonly sha512?: string;
   readonly files: readonly ElectronBuilderYamlFileEntry[];
-}
-
-const INACTIVE_HOLD_VALUES = new Set(["", "false", "0", "off"]);
-
-/**
- * Fail-closed check for `GOAT2_STABLE_HOLD`: only unset/empty/`false`/`0`/`off` allow promotion.
- * Any `"true"`, `"TRUE"`, `"1"`, `"yes"`, or unrecognized non-empty value blocks Stable promotion.
- */
-export function isStableHoldActive(raw: string | null | undefined): boolean {
-  if (raw === null || raw === undefined) return false;
-  return !INACTIVE_HOLD_VALUES.has(raw.trim().toLowerCase());
 }
 
 export function validateHotfixOverrideReason(raw: string | undefined): string | undefined {

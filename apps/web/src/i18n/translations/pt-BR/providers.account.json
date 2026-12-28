@@ -2,6 +2,8 @@
   "providers.account.creditsAvailable": "Disponíveis",
   "providers.account.creditsUnlimited": "Ilimitados",
   "providers.account.default": "Padrão",
+  "providers.account.delete": "Excluir",
+  "providers.account.deleteAria": "Excluir {account}",
   "providers.account.deleteNote": "Excluir remove a conta e a pasta privada que o GOAT criou para ela nesta máquina.",
   "providers.account.extraCredits": "Créditos extras: {amount}",
   "providers.account.hereOnly": "Só aqui: {account}",

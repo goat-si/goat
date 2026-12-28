@@ -29,6 +29,7 @@ export interface ProviderPortEntry {
   readonly instanceId: string;
   readonly driver: string;
   readonly displayName?: string;
+  readonly accountName?: string;
   readonly enabled: boolean;
   readonly acpAgentId?: string;
   readonly setup?: { readonly canAuthenticate: boolean; readonly canInstall: boolean; readonly documentationUrl?: string };

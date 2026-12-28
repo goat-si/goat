@@ -505,7 +505,7 @@ impl Translator {
                         out.push(EngineEvent::UsageLimited {
                             turn_id: Some(turn_id.into()),
                             message: reason.clone(),
-                            reset_at: None,
+                            reset_at: self.omo_reset_at(),
                         });
                     }
                     let id = format!("error:{turn_id}:{}", self.ordinal);

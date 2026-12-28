@@ -1,8 +1,5 @@
-import { HTML_RENDER_MAX_FIT_HEIGHT } from "@goat2/contracts/agentSurface/html";
 import {
   GOAT_VIZ_CSP,
-  LIVE_VISUAL_HEIGHT_STEP_PX,
-  LIVE_VISUAL_READY_MIN_HEIGHT_PX,
   htmlRenderThemeFragment,
   type HtmlRenderTheme,
   type WidgetDisplayMode,
@@ -23,31 +20,6 @@ export function goatVizVisibilityMessage(visible: boolean): GoatVizVisibilityMes
     type: GOAT_VIZ_VISIBILITY_TYPE,
     visible,
   };
-}
-
-/**
- * Monotonic height stepping for streaming live visuals (prevents vertical jitter during streaming,
- * expands cleanly up to `HTML_RENDER_MAX_FIT_HEIGHT`, and snaps to exact content height on `isFinal`).
- */
-export function stepLiveVisualHeight(
-  currentHeight: number,
-  reportedHeight: number,
-  isFinal: boolean,
-  stepPx: number = LIVE_VISUAL_HEIGHT_STEP_PX,
-): number {
-  if (!Number.isFinite(reportedHeight) || reportedHeight <= 0) {
-    return currentHeight;
-  }
-  const bounded = Math.min(
-    HTML_RENDER_MAX_FIT_HEIGHT,
-    Math.max(LIVE_VISUAL_READY_MIN_HEIGHT_PX, Math.ceil(reportedHeight)),
-  );
-  if (isFinal) {
-    return bounded;
-  }
-  const quantum = Math.max(64, Math.min(80, Math.round(stepPx)));
-  const stepped = Math.ceil(bounded / quantum) * quantum;
-  return Math.max(currentHeight, stepped);
 }
 
 export interface ParsedLiveHtmlFenceMeta {

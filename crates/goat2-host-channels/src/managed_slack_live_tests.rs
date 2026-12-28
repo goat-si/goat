@@ -616,3 +616,68 @@ async fn a_message_the_bot_did_not_take_leaves_no_progress_and_no_thread() {
     assert_eq!(run.accepted.lock().unwrap().len(), 1);
     mgr.shutdown().await;
 }
+
+/// A GOAT link cut by the stream shows its title, and the outbox still knows the answer was shown.
+#[tokio::test]
+async fn a_streamed_goat_link_shows_its_title_and_is_not_posted_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut api = Api::start(&[]).await;
+    let mgr = manager(dir.path()).with_slack_api_base(api.base.clone());
+    let deps = &mgr.supervisor().deps;
+    let (run, sink) = run();
+    let root = "1700000100.000100";
+    run.streaming.lock().unwrap().insert(1);
+    process_managed_slack_frame(deps, &sink, &mention(root))
+        .await
+        .unwrap();
+    let thread = thread_of(deps, root);
+    api.until("chat.startStream").await;
+    let mut offset = 20;
+    let parts = [
+        "See [the build](goat-th",
+        "read://v1/thr_1). <!chan",
+        "nel>",
+    ];
+    for text in parts {
+        run.live
+            .send(ThreadLive::Text {
+                item_id: item_id(),
+                stream: 1,
+                offset,
+                stream_kind: goat2_contracts::ContentStreamKind::AssistantText,
+                text: text.into(),
+            })
+            .unwrap();
+        offset += text.len() as u64;
+        if text == parts[0] {
+            assert_eq!(
+                api.until("chat.appendStream").await["markdown_text"],
+                "See "
+            );
+        }
+    }
+    let answer = format!("Checking the tests. {}", parts.concat());
+    run.replies.lock().unwrap().push(reply(6, &answer));
+    run.streaming.lock().unwrap().clear();
+    run.live
+        .send(ThreadLive::TextDone { item_id: item_id() })
+        .unwrap();
+    let mut appended = String::new();
+    loop {
+        let (method, body) = tokio::time::timeout(WAIT, api.calls.recv())
+            .await
+            .expect("the stream stops")
+            .unwrap();
+        match method.as_str() {
+            "chat.appendStream" => appended += body["markdown_text"].as_str().unwrap(),
+            "chat.stopStream" => break,
+            _ => {}
+        }
+    }
+    assert_eq!(appended, "the build. <!\u{200b}channel>");
+    let conv = || deps.managed_slack_convs.get(thread.as_str()).unwrap();
+    eventually(|| conv().notified_seq == 6).await;
+    let rows = deps.slack.outbox().list_by_connection(A).unwrap();
+    assert!(rows.is_empty(), "{rows:?}");
+    mgr.shutdown().await;
+}

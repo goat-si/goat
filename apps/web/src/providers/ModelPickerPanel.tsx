@@ -29,6 +29,13 @@ import { ModelCapabilityPills, ProviderLoginBadge, translateTrait } from "./Mode
 import { localizeHostError } from "../i18n/hostErrors";
 import { accountGroupKey, accountsOf, isPaused, refusesWork, usesApiKey } from "./accounts.ts";
 import { AccountMenu, AccountOverrideBar, AccountSwitcherPill, useAccountName, type AccountScope } from "./AccountSwitcher.tsx";
+import {
+  ProviderSourceMenu,
+  ProviderSourceSwitcherPill,
+  modelMatchesProviderSource,
+  resolveActiveProviderSource,
+  sourceForModel,
+} from "./ProviderSourceSwitcher.tsx";
 import { NoProvidersPanel } from "./ModelPickerNoProviders.tsx";
 import type { PersistenceChoice } from "./PersistenceToggle.tsx";
 import { applyOption, applySpeed, persisted, remainingOptions, resolveEffortTrack, resolveSpeed } from "./effortModel.ts";
@@ -91,6 +98,9 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
   const [viewed, setViewed] = useState<Readonly<Record<string, string>>>({});
   const [accountMenu, setAccountMenu] = useState(false);
   const accountPill = useRef<HTMLButtonElement>(null);
+  const [selectedSourceByInstance, setSelectedSourceByInstance] = useState<Readonly<Record<string, string>>>({});
+  const [sourceMenu, setSourceMenu] = useState(false);
+  const sourcePill = useRef<HTMLButtonElement>(null);
   const groups = [...new Set(providers.map(accountGroupKey))].flatMap((key) => {
     const first = providers.find((p) => accountGroupKey(p) === key);
     if (!first) return [];
@@ -119,9 +129,18 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
   const selectTab = (key: string) => {
     if (query) setQuery("");
     setAccountMenu(false);
+    setSourceMenu(false);
     setSelectedTab(key);
     if (scroller.current) scroller.current.scrollTop = 0;
   };
+  const activeGroup = !q && active !== "favorites" ? groups.find((g) => g.key === active) : undefined;
+  const activeProviderSource = activeGroup
+    ? resolveActiveProviderSource(
+        activeGroup.shown,
+        selection.instanceId === activeGroup.shown.instanceId ? selection.model : null,
+        selectedSourceByInstance[activeGroup.shown.instanceId] ?? null,
+      )
+    : null;
 
   // Settings > Providers opens on the machine this picker belongs to, never on the one Settings showed last.
   const leaveFor = (target: { view?: "add"; instanceId?: string }) => {
@@ -150,7 +169,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
     // Non-empty search: search across all unlocked providers, grouped cleanly by provider.
     for (const p of providers) {
       if (!matchesProviderLock(p, locked)) continue;
-      const matched = p.probe.models.filter((m) => `${m.name} ${m.slug} ${title(p)}`.toLowerCase().includes(q));
+      const matched = p.probe.models.filter((m) => `${m.name} ${m.slug} ${m.subProvider ?? ""} ${title(p)}`.toLowerCase().includes(q));
       const need = needsYou(p);
       // A provider that needs a step may list no models yet: searching its name still finds the step.
       const awaitsSetup = need !== null && p.probe.models.length === 0 && title(p).toLowerCase().includes(q);
@@ -173,10 +192,19 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
     sections.push({ key: "favorites", title: t("providers.modelChip.favorites"), entry: null, handoffHint: false, blocks });
   } else {
     // Per-provider single-tab view: render ONLY the selected provider (never concatenate other providers below it).
-    const group = groups.find((g) => g.key === active);
+    const group = activeGroup;
     const p = group?.shown;
     if (group && p) {
-      sections.push({ key: p.instanceId, title: group.accounts.length > 1 ? titleParts(p).name : title(p), entry: p, handoffHint: switchesProviderWithHandoff(p), blocks: [{ entry: p, need: needsYou(p), rows: sortStarredFirst(p, p.probe.models) }] });
+      const sources = p.probe.providerSources;
+      let visibleModels = p.probe.models;
+      if (activeProviderSource && sources && sources.length > 0) {
+        const filtered = p.probe.models.filter((m) => modelMatchesProviderSource(m, activeProviderSource));
+        const hasSourceMetadata = p.probe.models.some(
+          (m) => Boolean(m.subProvider?.trim()) || sources.some((src) => modelMatchesProviderSource(m, src)),
+        );
+        visibleModels = filtered.length > 0 || !activeProviderSource.available || hasSourceMetadata ? filtered : p.probe.models;
+      }
+      sections.push({ key: p.instanceId, title: group.accounts.length > 1 ? titleParts(p).name : title(p), entry: p, handoffHint: switchesProviderWithHandoff(p), blocks: [{ entry: p, need: needsYou(p), rows: sortStarredFirst(p, visibleModels) }] });
     }
   }
 
@@ -201,6 +229,11 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
   };
   const current = findCatalogModel(entries.find((e) => e.instanceId === selection.instanceId)?.probe.models, selection.model);
   const pick = (entry: ServerProviderEntry, model: ServerProviderModel) => {
+    const matchedSource = sourceForModel(entry, model);
+    if (matchedSource) {
+      if (!matchedSource.available) return;
+      setSelectedSourceByInstance((prev) => ({ ...prev, [entry.instanceId]: matchedSource.id }));
+    }
     if (entry.instanceId === selection.instanceId && (current ? current.slug === model.slug : model.slug === selection.model)) return;
     // A model with a Fast switch goes out with Fast stated, as the chip shows it (v1 withImplicitFastModeDefault).
     onPick(persisted({ instanceId: entry.instanceId, model: model.slug }, model));
@@ -212,7 +245,6 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
     if (!model || needsYou(entry) !== null || refusesWork(entry, accountView)) return null;
     return persisted({ instanceId: entry.instanceId, model: model.slug, ...(same && selection.options?.length ? { options: selection.options } : {}) }, model);
   };
-  const activeGroup = !q && active !== "favorites" ? groups.find((g) => g.key === active) : undefined;
   const switchAccount = (key: string, entry: ServerProviderEntry) => {
     setViewed((v) => ({ ...v, [key]: entry.instanceId }));
     setAccountMenu(false);
@@ -266,7 +298,7 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
         <label data-model-search="">
           <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7.2" cy="7.2" r="4.8" fill="none" stroke="currentColor" strokeWidth="1.5" /><path d="m11 11 3 3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" /></svg>
           <input ref={searchInput} aria-label={t("providers.modelChip.searchModels")} placeholder={t("providers.modelChip.searchModels")} value={query}
-            onChange={(e) => { setQuery(e.target.value); if (scroller.current) scroller.current.scrollTop = 0; }} />
+            onChange={(e) => { setQuery(e.target.value); setAccountMenu(false); setSourceMenu(false); if (scroller.current) scroller.current.scrollTop = 0; }} />
         </label>
         <div ref={scroller} data-model-list="">
           {sections.map((s) => (
@@ -275,9 +307,14 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
               <div style={{ paddingBottom: 3, paddingInline: 8, paddingTop: 7 }}>
                 <div style={{ alignItems: "center", display: "flex", gap: 6, justifyContent: "space-between" }}>
                   <div style={headerStyle}>{s.title}</div>
-                  {activeGroup && activeGroup.accounts.length > 1 && s.entry ? (
-                    <AccountSwitcherPill account={s.entry} view={accountView} position={activeGroup.accounts.indexOf(s.entry) + 1} open={accountMenu} now={now} buttonRef={accountPill} onToggle={() => setAccountMenu((o) => !o)} />
-                  ) : s.entry && needsYou(s.entry) === null ? <ProviderLoginBadge entry={s.entry} /> : null}
+                  <div style={{ alignItems: "center", display: "flex", gap: 4 }}>
+                    {activeGroup && activeGroup.accounts.length > 1 && s.entry ? (
+                      <AccountSwitcherPill account={s.entry} view={accountView} position={activeGroup.accounts.indexOf(s.entry) + 1} open={accountMenu} now={now} buttonRef={accountPill} onToggle={() => { setSourceMenu(false); setAccountMenu((o) => !o); }} />
+                    ) : null}
+                    {activeGroup && activeProviderSource && s.entry && (s.entry.probe.providerSources?.length ?? 0) > 0 ? (
+                      <ProviderSourceSwitcherPill provider={s.title} source={activeProviderSource} open={sourceMenu} buttonRef={sourcePill} onToggle={() => { setAccountMenu(false); setSourceMenu((o) => !o); }} />
+                    ) : !(activeGroup && activeGroup.accounts.length > 1) && s.entry && needsYou(s.entry) === null ? <ProviderLoginBadge entry={s.entry} /> : null}
+                  </div>
                 </div>
                 {s.handoffHint ? (
                   <div data-handoff-hint="" style={{ ...text(12, FAINT), marginTop: 2 }}>
@@ -298,18 +335,30 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
                         const selected = entry.instanceId === selection.instanceId && (current ? current.slug === model.slug : model.slug === selection.model);
                         const fav = favoriteSet.has(favoriteKey(entry.instanceId, model.slug));
                         const lockedOut = !matchesProviderLock(entry, locked);
-                        const blocked = lockedOut || needsYou(entry) !== null;
+                        const modelSource = sourceForModel(entry, model);
+                        const sourceUnavailable = modelSource !== null && !modelSource.available;
+                        const blocked = lockedOut || needsYou(entry) !== null || sourceUnavailable;
                         const rowHandoffHint = !blocked && entry.instanceId !== runningSelection.instanceId && (locked?.handoff === true || switchingStopsTurn);
+                        const showSearchSource = Boolean(q) && Boolean(model.subProvider) && (entry.probe.providerSources?.length ?? 0) > 0;
+                        const blockedHint = lockedOut
+                          ? lockedProviderReason(entry, locked)
+                          : sourceUnavailable
+                            ? `${modelSource.label}: ${modelSource.status ?? t("providers.source.unavailable")}`
+                            : blocked
+                              ? setupFirstLabel(t, needsYou(entry), title(entry), machine?.name.trim() || null)
+                              : rowHandoffHint
+                                ? handoffHintText
+                                : undefined;
                         // Selection reads as a tonal fill and a heavier name (no check mark), as in the v23 picker.
                         return (
                           <div key={entry.instanceId + "/" + model.slug} role="listitem" data-model-row-item="" data-selected={selected ? "true" : undefined}
                             style={{ opacity: blocked ? 0.5 : 1 }}>
-                            <HintTooltip label={lockedOut ? lockedProviderReason(entry, locked) : blocked ? setupFirstLabel(t, needsYou(entry), title(entry), machine?.name.trim() || null) : rowHandoffHint ? handoffHintText : undefined} describe>
+                            <HintTooltip label={blockedHint} describe>
                               <button type="button" data-model-row="" aria-pressed={selected} disabled={blocked} onClick={() => pick(entry, model)}
                                 style={{ all: "unset", alignItems: "center", display: "flex", flex: "1 1 0%", gap: 6, minWidth: 0, cursor: blocked ? "default" : "pointer", ...text(13, INK, selected ? 600 : undefined) }}>
                                 {s.key === "favorites" ? <Logo icon={iconOf(entry)} size={13} /> : null}
                                 <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                                  {model.name}{s.key === "favorites" ? <span style={{ color: selected ? MUTED : FAINT }}> · {title(entry)}</span> : null}
+                                  {model.name}{s.key === "favorites" ? <span style={{ color: selected ? MUTED : FAINT }}> · {title(entry)}</span> : showSearchSource ? <span style={{ color: selected ? MUTED : FAINT }}> · {model.subProvider}</span> : null}
                                 </span>
                               </button>
                             </HintTooltip>
@@ -369,6 +418,24 @@ export function ModelPicker({ entries, loaded = true, selection, activeSelection
           <AccountMenu accounts={activeGroup.accounts} view={accountView} active={activeGroup.shown.instanceId} now={now} buttonRef={accountPill}
             onPick={(entry) => switchAccount(activeGroup.key, entry)} onSetDefault={setDefault}
             onClose={(refocus) => { setAccountMenu(false); if (refocus) accountPill.current?.focus(); }} />
+        ) : null}
+        {sourceMenu && activeGroup && activeProviderSource && (activeGroup.shown.probe.providerSources?.length ?? 0) > 0 ? (
+          <ProviderSourceMenu
+            provider={title(activeGroup.shown)}
+            sources={activeGroup.shown.probe.providerSources ?? []}
+            activeId={activeProviderSource.id}
+            buttonRef={sourcePill}
+            onPick={(source) => {
+              setSelectedSourceByInstance((prev) => ({ ...prev, [activeGroup.shown.instanceId]: source.id }));
+              setSourceMenu(false);
+              if (scroller.current) scroller.current.scrollTop = 0;
+              sourcePill.current?.focus();
+            }}
+            onClose={(refocus) => {
+              setSourceMenu(false);
+              if (refocus) sourcePill.current?.focus();
+            }}
+          />
         ) : null}
       </div>
       <EffortFaderColumn selection={selection} model={current} persistence={persistence} onPick={onPick} />

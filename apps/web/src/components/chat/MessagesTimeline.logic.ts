@@ -37,10 +37,7 @@ export {
 } from "../../timeline/messages-timeline/workEntryLabels";
 export { computeMessageDurationStart } from "../../timeline/messages-timeline/timing";
 export { deriveMessagesTimelineRows } from "../../timeline/messages-timeline/deriveRows";
-export {
-  timelineEntryTurnFoldRunId,
-  timelineTurnFoldRunIdsByEntryId,
-} from "../../timeline/messages-timeline/turnFoldLookup";
+export { timelineTurnFoldRunIdsByEntryId } from "../../timeline/messages-timeline/turnFoldLookup";
 export {
   computeStableMessagesTimelineRows,
   handoffRunsSignature,

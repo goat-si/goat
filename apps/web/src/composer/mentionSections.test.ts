@@ -9,7 +9,7 @@ import {
   shouldFetchComputerUseTargets,
   skillEntryToCandidate,
 } from "./mentionSections.ts";
-import type { ComposerSkillEntry, CuApp } from "./composerCatalogTypes.ts";
+import type { ComposerSkillEntry, CuApp } from "@goat2/client";
 import type { RankingCandidate } from "./mentionRanking.ts";
 
 const NOW = Date.parse("2026-12-01T12:00:00Z");
@@ -235,6 +235,13 @@ describe("mentionSections — bare @, type prefixes, caps, dedup/nesting, and fi
       { includePath: true },
     );
     expect(candWithPath.secondary?.some((s) => s.kind === "path")).toBe(true);
+  });
+
+  it("collapses same-named skills by source, harness and name, never across two harnesses that both send agents", () => {
+    const skill = (harnessId: string | undefined, name: string): ComposerSkillEntry => ({ name, source: "agents", harnessId, path: `/${harnessId}/${name}` });
+    const deduped = dedupeComposerSkills([skill("grok", "review"), skill("aside", "review"), skill(undefined, "review"), skill("GROK", "Review")]);
+    expect(deduped.map((entry) => entry.harnessId)).toEqual(["grok", "aside", undefined]);
+    expect(new Set(deduped.map((entry) => skillEntryToCandidate(entry).id)).size).toBe(3);
   });
 
   it("surfaces unavailable CUA notice row on @app: when CUA is unavailable", () => {

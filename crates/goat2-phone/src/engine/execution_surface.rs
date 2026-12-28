@@ -1,7 +1,7 @@
 //! Fail-closed `phone.openUrl` and `phone.clipboard` execution on [`CommandEngine`].
 
 use super::*;
-use crate::guards::validate_open_url;
+use crate::guards::{goat_link_apps, takes_goat_link, validate_open_url};
 use crate::protocol::{ClipboardAction, ClipboardCapabilityScope, MAX_CLIPBOARD_BYTES};
 
 impl CommandEngine {
@@ -67,9 +67,17 @@ impl CommandEngine {
             {
                 return refused(None, "emergency_stopped", json!({ "method": method }));
             }
+            if let Some(err) = state.away(device_id) {
+                return refused_by(None, method, &err);
+            }
             let Some(lock) = state.locks.get(device_id).cloned() else {
                 return refused(None, "device_not_found", json!({ "method": method }));
             };
+            if !lock.paused
+                && let Err(err) = target.check_pause()
+            {
+                return refused_by(None, method, &err);
+            }
             let active_epoch = if let Some(expected) = target.control_epoch {
                 if let Err(denied) = state.locks.validate_epoch_detailed(device_id, expected) {
                     return refused(
@@ -110,6 +118,9 @@ impl CommandEngine {
         // Fail closed when device is locked or lock state is unknown.
         match driver.lock_state(device_id).await {
             Ok(LockStateReport::Unlocked) => {}
+            Err(err @ PhoneError::Disconnected { .. }) => {
+                return refused_by(active_snapshot, method, &err);
+            }
             Ok(LockStateReport::Locked | LockStateReport::Unknown) | Err(_) => {
                 return refused(
                     active_snapshot,
@@ -174,6 +185,20 @@ impl CommandEngine {
                 );
             }
         };
+        // A GOAT link goes to a GOAT app that registers it, or nowhere.
+        if let Some(apps) = goat_link_apps(&validated.scheme) {
+            let given =
+                |app: &Option<String>| app.as_deref().is_some_and(|app| !app.trim().is_empty());
+            let fits =
+                |app: &Option<String>| app.as_deref().is_some_and(|app| takes_goat_link(apps, app));
+            if !fits(&resolved_handler) || (given(&target_bundle_id) && !fits(&target_bundle_id)) {
+                return refused(
+                    active_snapshot,
+                    "url_handler_blocked",
+                    json!({ "method": method, "code": "url_handler_blocked" }),
+                );
+            }
+        }
         if let Some(handler_bundle) = resolved_handler
             .as_deref()
             .map(str::trim)
@@ -193,13 +218,7 @@ impl CommandEngine {
         // app switches or lock transitions between observations never slip past `phone.openUrl`.
         let live_obs = match driver.peek_observation(device_id).await {
             Ok(obs) => obs,
-            Err(_) => {
-                return refused(
-                    active_snapshot,
-                    "foreground_app_unknown",
-                    json!({ "method": method, "code": "foreground_app_unknown" }),
-                );
-            }
+            Err(err) => return screen_unknown(active_snapshot, method, &err),
         };
         if live_obs.locked != Some(false) {
             return refused(
@@ -346,9 +365,17 @@ impl CommandEngine {
             {
                 return refused(None, "emergency_stopped", json!({ "method": method }));
             }
+            if let Some(err) = state.away(device_id) {
+                return refused_by(None, method, &err);
+            }
             let Some(lock) = state.locks.get(device_id).cloned() else {
                 return refused(None, "device_not_found", json!({ "method": method }));
             };
+            if !lock.paused
+                && let Err(err) = target.check_pause()
+            {
+                return refused_by(None, method, &err);
+            }
             let active_epoch = if matches!(action, ClipboardAction::Write) {
                 if let Some(expected) = target.control_epoch {
                     if let Err(denied) = state.locks.validate_epoch_detailed(device_id, expected) {
@@ -396,6 +423,9 @@ impl CommandEngine {
         // Must be explicitly unlocked (fail-closed on Locked or Unknown).
         match driver.lock_state(device_id).await {
             Ok(LockStateReport::Unlocked) => {}
+            Err(err @ PhoneError::Disconnected { .. }) => {
+                return refused_by(active_snapshot, method, &err);
+            }
             Ok(LockStateReport::Locked | LockStateReport::Unknown) | Err(_) => {
                 return refused(
                     active_snapshot,
@@ -409,13 +439,7 @@ impl CommandEngine {
         // app so app switches or password prompts after an earlier observe never leak clipboard data.
         let live_obs = match driver.peek_observation(device_id).await {
             Ok(obs) => obs,
-            Err(_) => {
-                return refused(
-                    active_snapshot,
-                    "foreground_app_unknown",
-                    json!({ "method": method, "code": "foreground_app_unknown" }),
-                );
-            }
+            Err(err) => return screen_unknown(active_snapshot, method, &err),
         };
         if live_obs.locked != Some(false) {
             return refused(

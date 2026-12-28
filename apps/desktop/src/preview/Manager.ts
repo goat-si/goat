@@ -303,7 +303,7 @@ export const createPreviewManager = (
     detachFindListener(tabId);
     await tabs.registerWebview(tabId, webContentsId);
     options?.onGuestRegistered?.(webContentsId);
-    if (automation.isAgentTab(tabId)) idleThrottle.guestRegistered(tabId);
+    if (automation.isAgentTab(tabId)) idleThrottle.guestRegistered(tabId, webContentsId);
     if (store.get().get(tabId)?.webContentsId !== webContentsId) return;
     const wc = port.fromId(webContentsId);
     if (wc && !wc.isDestroyed()) attachFindListener(tabId, wc);
@@ -364,9 +364,9 @@ export const createPreviewManager = (
     const flattened = found.session.debugger as unknown as FlattenedDebugger;
     const whileHeld = <T>(send: () => Promise<T>): Promise<T> => (held() ? send() : Promise.reject(new Error("The agent no longer holds this tab.")));
     return {
-      isDestroyed: () => found.wc.isDestroyed(),
-      isDevToolsOpened: () => found.wc.isDevToolsOpened(),
+      isDestroyed: () => found.wc.isDestroyed(), isDevToolsOpened: () => found.wc.isDevToolsOpened(),
       send: (method, params) => whileHeld(() => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId)),
+      chooserSessionId: () => frameId && oopifRouter.sessionForFrame(tabId, frameId),
       sendMain: (method, params) => whileHeld(() => found.session.debugger.sendCommand(method, params)),
       letGo: {
         send: (method, params) => oopifRouter.sendForFrame(tabId, flattened, method, params, frameId),
@@ -503,8 +503,8 @@ export const createPreviewManager = (
           await scrollAtPointViaCdp(
             (cdpMethod, cdpParams) => oopifRouter.sendForFrame(tabId, flattened, cdpMethod, cdpParams, scrollInput.frameId),
             {
-              x: scrollInput.x - offset.x,
-              y: scrollInput.y - offset.y,
+              x: (scrollInput.x - offset.x) / offset.scaleX,
+              y: (scrollInput.y - offset.y) / offset.scaleY,
               deltaX: scrollInput.deltaX,
               deltaY: scrollInput.deltaY,
             },
@@ -522,7 +522,7 @@ export const createPreviewManager = (
           const offset = await oopifRouter.frameOffset(tabId, flattened, point.frameId);
           const offsets = await scrollOffsetsAtPointViaCdp(
             (cdpMethod, cdpParams) => oopifRouter.sendForFrame(tabId, flattened, cdpMethod, cdpParams, point.frameId),
-            { x: point.x - offset.x, y: point.y - offset.y },
+            { x: (point.x - offset.x) / offset.scaleX, y: (point.y - offset.y) / offset.scaleY },
           );
           return offsets ?? "unavailable";
         } catch {

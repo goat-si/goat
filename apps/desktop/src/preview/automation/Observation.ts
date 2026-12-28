@@ -23,6 +23,7 @@
 import type { AgentTabRef } from "./AutomationPort.ts";
 import { MIN_SECRET_LENGTH } from "./cookieValues.ts";
 import { elementSubtree, frameOfNode } from "./observationSubtree.ts";
+import { isOutsideViewport } from "./ObservationElementMeta.ts";
 import { dottedPattern, maskSecrets, type Cookies } from "./pageSecrets.ts";
 import { isSensitiveOriginHost } from "../sensitiveOriginHosts.ts";
 
@@ -97,6 +98,8 @@ export interface Observation {
   /** An open JavaScript dialog: its type, sequence number and masked message (v1 status.dialog). */
   readonly dialog?: ObservedDialog; readonly recentAlerts?: ReadonlyArray<string>;
   readonly frames: ReadonlyArray<ObservedFrame>;
+  /** The page's scroll offset, which the document-relative element bounds include; absent when it is not known. */
+  readonly scroll?: ScrollOffset;
   /** DOM order (frames in tree order, each frame's elements in document order). */
   readonly elements: ReadonlyArray<ObservedElement>;
   readonly truncated: boolean;
@@ -139,6 +142,7 @@ export interface ObservationDraft {
   readonly url: string; readonly title: string; readonly contentType?: "application/pdf";
   readonly dialog?: ObservedDialog; readonly recentAlerts?: ReadonlyArray<string>;
   readonly frames: ReadonlyArray<ObservedFrame>;
+  readonly scroll?: ScrollOffset;
   readonly elements: ReadonlyArray<ObservedElement & { readonly sensitive?: boolean }>;
   /** Elements the producer did not emit (its own budget): counted as cap, and the observation is truncated. */
   readonly omittedCap?: number;
@@ -394,6 +398,7 @@ export function finalizeObservation(
     ...(draft.contentType === "application/pdf" ? { contentType: "application/pdf" as const } : {}),
     ...(out.dialog ? { dialog: out.dialog } : {}), ...(out.recentAlerts && out.recentAlerts.length > 0 ? { recentAlerts: out.recentAlerts } : {}),
     frames,
+    ...(draft.scroll && Number.isFinite(draft.scroll.x) && Number.isFinite(draft.scroll.y) ? { scroll: { x: draft.scroll.x, y: draft.scroll.y } } : {}),
     elements: kept,
     truncated,
     omitted: { total, byReason },
@@ -755,6 +760,8 @@ export interface OopifTargetDescriptor {
   readonly id?: string;
   /** Its content box in the viewport of the tab (DOM.getBoxModel). */
   readonly bounds?: Rect;
+  /** Tab CSS pixels per CSS pixel inside the frame: CSS transforms on the iframes around it. */
+  readonly scale?: { readonly x: number; readonly y: number };
 }
 
 export interface ScrollOffset {
@@ -765,7 +772,7 @@ export interface ScrollOffset {
 /**
  * Reads the safe cross-origin frames into the draft. Element bounds are DOMSnapshot's: relative to the document, not
  * to what is scrolled into view. A frame's box is in the tab's viewport, so an element of the frame lands in the tab's
- * document at box + the tab's scroll + element - the frame's own scroll.
+ * document at box + the tab's scroll + (element - the frame's own scroll) * the frame's scale.
  */
 export async function collectSafeOopifObservations(input: {
   readonly baseDraft: ObservationDraft;
@@ -778,6 +785,8 @@ export async function collectSafeOopifObservations(input: {
   readonly isFencedOrigin?: (origin: string) => boolean;
   readonly keepAutoAttach?: boolean;
   readonly rootScroll?: ScrollOffset;
+  /** The tab's viewport: elements outside it are marked offscreen. */
+  readonly viewport?: { readonly width: number; readonly height: number };
 }): Promise<ObservationDraft> {
   await input.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
   try {
@@ -847,14 +856,18 @@ export async function collectSafeOopifObservations(input: {
             if (sub.omitted === undefined) nestedSafeFrames.add(sub.frameId);
           }
         }
-        const offsetX = (bounds?.x ?? 0) - (scroll?.x ?? 0);
-        const offsetY = (bounds?.y ?? 0) - (scroll?.y ?? 0);
-        const translate = (rect: Rect): Rect => ({ ...rect, x: rect.x + offsetX, y: rect.y + offsetY });
+        const { x: scaleX, y: scaleY } = target.scale ?? { x: 1, y: 1 };
+        const offsetX = (bounds?.x ?? 0) - (scroll?.x ?? 0) * scaleX;
+        const offsetY = (bounds?.y ?? 0) - (scroll?.y ?? 0) * scaleY;
+        const translate = (rect: Rect): Rect => ({ x: rect.x * scaleX + offsetX, y: rect.y * scaleY + offsetY, width: rect.width * scaleX, height: rect.height * scaleY });
+        const inTab = input.viewport && bounds ? { ...input.viewport, scrollX: input.rootScroll?.x ?? 0, scrollY: input.rootScroll?.y ?? 0 } : undefined;
         for (const child of childElements) {
           const preservedFrameId = nestedSafeFrames.has(child.frameId) ? child.frameId : target.frameId;
+          const box = child.bounds ? translate(child.bounds) : undefined;
+          const leftView = isOutsideViewport(box, inTab) && !child.states?.includes("offscreen");
           elements.push({
             ...child, frameId: preservedFrameId,
-            ...(child.bounds ? { bounds: translate(child.bounds) } : {}), ...(child.clip ? { clip: translate(child.clip) } : {}),
+            ...(box ? { bounds: box } : {}), ...(child.clip ? { clip: translate(child.clip) } : {}), ...(leftView ? { states: [...(child.states ?? []), "offscreen" as const] } : {}),
             ...(child.backendNodeId > 0 ? { stitchedRef: formatStitchedRef(frameIndex, child.backendNodeId) } : {}),
           });
         }

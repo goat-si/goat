@@ -378,9 +378,17 @@ fn create_file(parent: &OwnedFd, name: &CStr, content: &[u8]) -> io::Result<()> 
 
 /// Appears complete or not at all: git fails on a `commondir` without content.
 fn create_common_dir_file(parent: &OwnedFd, name: &CStr) -> io::Result<()> {
-    let temporary = CString::new(format!(".goat2-commondir-{}", std::process::id()))?;
+    // The final mount point persists across launches. Only the unpublished
+    // staging file belongs to this call, even for siblings in the same process.
+    let mut nonce = [0; 16];
+    crate::egress_proxy::fill_random(&mut nonce)?;
+    let temporary = CString::new(format!(
+        ".goat2-commondir-{:032x}",
+        u128::from_le_bytes(nonce)
+    ))?;
     let dir = parent.as_raw_fd();
-    let moved = create_file(parent, &temporary, SELF_COMMON_DIR).and_then(|()| {
+    create_file(parent, &temporary, SELF_COMMON_DIR)?;
+    let moved = {
         // SAFETY: `dir` is open and both names are NUL-terminated.
         check(unsafe {
             libc::renameat2(
@@ -391,7 +399,7 @@ fn create_common_dir_file(parent: &OwnedFd, name: &CStr) -> io::Result<()> {
                 libc::RENAME_NOREPLACE,
             )
         })
-    });
+    };
     if moved.is_err() {
         // SAFETY: as above. Best effort: the name is this process's own.
         unsafe { libc::unlinkat(dir, temporary.as_ptr(), 0) };
@@ -475,4 +483,33 @@ fn drop_capabilities(dropped: &[libc::c_ulong]) -> Result<(), SandboxError> {
         return Err(os_failed("cannot set capabilities of", Path::new("self")));
     }
     Ok(())
+}
+
+#[test]
+fn concurrent_placeholder_publication_preserves_sibling_staging_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let sibling = dir
+        .path()
+        .join(format!(".goat2-commondir-{}", std::process::id()));
+    std::fs::write(&sibling, b"busy").unwrap();
+    let parent: OwnedFd = std::fs::File::open(dir.path()).unwrap().into();
+    let name = c"commondir";
+    std::thread::scope(|scope| {
+        let attempts: Vec<_> = (0..4)
+            .map(|_| scope.spawn(|| create_common_dir_file(&parent, name)))
+            .collect();
+        let results: Vec<_> = attempts.into_iter().map(|a| a.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+        assert!(
+            results
+                .iter()
+                .filter_map(|r| r.as_ref().err())
+                .all(|e| e.kind() == io::ErrorKind::AlreadyExists)
+        );
+    });
+    assert_eq!(std::fs::read(sibling).unwrap(), b"busy");
+    assert_eq!(
+        std::fs::read(dir.path().join("commondir")).unwrap(),
+        SELF_COMMON_DIR
+    );
 }

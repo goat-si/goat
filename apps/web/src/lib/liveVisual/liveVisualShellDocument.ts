@@ -2,6 +2,9 @@
 // built copy (public/live-visual-shell.html) by URL, so this text belongs only to what loads on demand: the dialogs, "Save as
 // artifact", and the tests that keep the built copy identical. Never import it from a module of the first frame.
 import {
+  GOAT_KEY_DOWN_METHOD,
+  GOAT_OPEN_IMAGE_METHOD,
+  GOAT_SHORTCUTS_METHOD,
   GOAT_VIZ_CSP,
   GOAT_VIZ_ERROR_TYPE,
   GOAT_VIZ_HANDSHAKE_TYPE,
@@ -9,23 +12,19 @@ import {
   GOAT_VIZ_READY_TYPE,
   GOAT_VIZ_SIZE_TYPE,
   GOAT_VIZ_THEME_TYPE,
+  HOST_CONTEXT_CHANGED_METHOD,
   HTML_RENDER_LINK_GUARD_SNIPPET,
   LIVE_VISUAL_READY_MIN_HEIGHT_PX,
+  SIZE_CHANGED_METHOD,
+  THEME_FRAGMENT_KEY,
   WIDGET_STREAM_MAX_BYTES,
   htmlRenderTheme,
   type HtmlRenderTheme,
 } from "@goat2/client/html-render";
 import { EVENT_CODE_SHORTCUT_KEYS } from "@goat2/client/keybinding-shortcut";
 import { SANDBOX_EGRESS_LOCKDOWN_SNIPPET } from "@goat2/client/sandbox-lockdown";
-import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "../themePaletteColors.ts";
+import { GOAT_DARK_THEME_COLORS, GOAT_LIGHT_THEME_COLORS } from "@goat2/client/theme-palettes";
 import { GOAT_VIZ_VISIBILITY_TYPE, type LiveVisualShellOptions } from "./liveVisualShell.ts";
-
-const HOST_CONTEXT_CHANGED_METHOD = "ui/notifications/host-context-changed";
-const SIZE_CHANGED_METHOD = "ui/notifications/size-changed";
-const GOAT_SHORTCUTS_METHOD = "goat/notifications/shortcuts";
-const GOAT_KEY_DOWN_METHOD = "goat/notifications/keydown";
-const GOAT_OPEN_IMAGE_METHOD = "goat/notifications/open-image";
-const THEME_FRAGMENT_KEY = "goat-theme";
 
 function rootRule(theme: HtmlRenderTheme): string {
   const declarations = Object.entries(theme.variables)

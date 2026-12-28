@@ -3,8 +3,8 @@ import {
   getBuiltInSpriteSheet,
   type FileTreeIcons,
 } from "@pierre/trees";
-import { VIDEO_FILE_EXTENSIONS } from "@goat2/shared/video";
-import { fileIconPathForMimeType } from "@goat2/shared/mediaPreview";
+import { VIDEO_FILE_EXTENSIONS } from "@goat2/client/video-mime";
+import { fileIconPathForMimeType } from "@goat2/client/media-preview";
 
 export interface PierreIconResolution {
   name: string;

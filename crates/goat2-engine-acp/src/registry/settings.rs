@@ -9,6 +9,8 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
+use crate::computer_use::ComputerUseArbitration;
+
 use super::contracts::{Contract, ModelCapabilities};
 use super::schema::{Checked, SchemaError, field, trim_in_place, trimmed_non_empty, type_error};
 
@@ -137,6 +139,39 @@ pub struct RegistrySettings {
     pub custom_models: Vec<CustomModelSetting>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_model_details: Option<Vec<CustomModelEntry>>,
+    /// Models Devin goes on with when a provider's policy refuses a request, in order
+    /// ([usable_fallback_models]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub refusal_fallback_models: Vec<String>,
+    /// The agent's own computer use while GOAT controls the desktop.
+    #[serde(skip_serializing_if = "ComputerUseArbitration::is_default")]
+    pub computer_use_arbitration: ComputerUseArbitration,
+}
+
+pub const MAX_FALLBACK_MODELS: usize = 5;
+const MAX_MODEL_ID_CHARS: usize = 128;
+
+/// A model id that can stand in a comma-separated environment variable.
+pub fn is_model_id(model: &str) -> bool {
+    (1..=MAX_MODEL_ID_CHARS).contains(&model.len())
+        && model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.:/@+[]".contains(&b))
+}
+
+/// The first [MAX_FALLBACK_MODELS] different model ids of `models`. A name with any other character is left
+/// out: without that character it would be another model.
+pub fn usable_fallback_models<'a>(models: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut usable: Vec<String> = Vec::new();
+    for model in models.into_iter().map(str::trim) {
+        if usable.len() == MAX_FALLBACK_MODELS {
+            break;
+        }
+        if is_model_id(model) && !usable.iter().any(|known| known == model) {
+            usable.push(model.to_owned());
+        }
+    }
+    usable
 }
 
 impl Default for RegistrySettings {
@@ -153,18 +188,11 @@ impl Default for RegistrySettings {
             distribution: DistributionPreference::Auto,
             custom_models: Vec::new(),
             custom_model_details: None,
+            refusal_fallback_models: Vec::new(),
+            computer_use_arbitration: ComputerUseArbitration::default(),
         }
     }
 }
-
-/// v1 `settings.ts:98` form order.
-pub const SETTINGS_FORM_ORDER: [&str; 5] = [
-    "source",
-    "agentId",
-    "commandPath",
-    "readMiniMaxCodeQuota",
-    "authMethodId",
-];
 
 fn trimmed_string(object: &Map<String, Value>, key: &str) -> Checked<String> {
     field(key, || match object.get(key) {
@@ -245,6 +273,24 @@ impl RegistrySettings {
                 indexed(items, CustomModelEntry::decode)
             })?),
         };
+        let refusal_fallback_models = match array(object, "refusalFallbackModels")? {
+            None => Vec::new(),
+            Some(items) => field("refusalFallbackModels", || {
+                indexed(items, |v| match v {
+                    Value::String(s) => Ok(s.clone()),
+                    other => Err(type_error("string", other)),
+                })
+            })?,
+        };
+        let computer_use_arbitration = field("computerUseArbitration", || {
+            match object.get("computerUseArbitration") {
+                None => Ok(ComputerUseArbitration::default()),
+                Some(v) => v
+                    .as_str()
+                    .and_then(ComputerUseArbitration::parse)
+                    .ok_or_else(|| type_error("\"warn\" | \"deny\" | \"off\"", v)),
+            }
+        })?;
         let settings = Self {
             source,
             enabled,
@@ -256,6 +302,10 @@ impl RegistrySettings {
             distribution,
             custom_models,
             custom_model_details,
+            refusal_fallback_models: usable_fallback_models(
+                refusal_fallback_models.iter().map(String::as_str),
+            ),
+            computer_use_arbitration,
         };
         if !settings.model_details_match() {
             return Err(SchemaError::new("Expected a valid value"));
@@ -341,6 +391,22 @@ mod tests {
                    "commandArgs": [], "readMiniMaxCodeQuota": false, "authMethodId": "",
                    "distribution": "auto", "customModels": []})
         );
+    }
+
+    #[test]
+    fn fallback_models_are_a_short_list_of_plain_ids() {
+        let s = RegistrySettings::decode(&json!({
+            "refusalFallbackModels": [" a/b-1 ", "bad,id", "x\ny", "", "a/b-1", "é", "m[1m]",
+                "c", "d", "e", "f"],
+            "computerUseArbitration": "deny"
+        }))
+        .unwrap();
+        assert_eq!(s.refusal_fallback_models, ["a/b-1", "m[1m]", "c", "d", "e"]);
+        assert_eq!(s.computer_use_arbitration, ComputerUseArbitration::Deny);
+        let back = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+        assert_eq!(s, back);
+        assert!(RegistrySettings::decode(&json!({"computerUseArbitration": "maybe"})).is_err());
+        assert!(RegistrySettings::decode(&json!({"refusalFallbackModels": "a"})).is_err());
     }
 
     #[test]

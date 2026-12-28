@@ -79,6 +79,9 @@ pub(super) fn test_shared_with(
         strict_mcp_only_tools: None,
         fork_points: Arc::default(),
         idle_reclaimed: Arc::default(),
+        held_requests: Arc::default(),
+        read_interjects: Mutex::default(),
+        desktop_control: None,
     });
     (shared, rx)
 }

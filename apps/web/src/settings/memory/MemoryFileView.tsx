@@ -1,4 +1,4 @@
-import { remarkCjkEmphasis } from "@goat2/shared/markdownCjkEmphasis";
+import { remarkCjkEmphasis } from "../../lib/markdown/markdownCjkEmphasis.ts";
 import { HostErrorText } from "../../i18n/HostErrorText";
 import { useState, type CSSProperties } from "react";
 import Markdown, { type Components } from "react-markdown";

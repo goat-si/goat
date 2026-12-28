@@ -3,38 +3,14 @@
 // corner of the window (ApprovalCorner.tsx) with the code its own screen shows; Allow admits it once its person confirmed the match too, Deny
 // ends its join (code_join_answer). Nothing shows on a host without host_status.codeJoin or with nobody waiting.
 import { useState, useSyncExternalStore } from "react";
-import type { CodeJoinRequest } from "@goat2/contracts-rs";
-import type { HostClient } from "../host/client";
 import { useOptionalHostClient } from "../host/HostProvider";
+import { codeJoinRequestsStore } from "./codeJoinRequests.ts";
 import { ApprovalCorner } from "./ApprovalCorner.tsx";
 import { HomeAdmissionCard } from "./HomeAdmissionCard.tsx";
 
-const NO_REQUESTS: ReadonlyArray<CodeJoinRequest> = [];
-type WaitingStore = { readonly subscribe: (cb: () => void) => () => void; readonly get: () => ReadonlyArray<CodeJoinRequest> };
-const stores = new WeakMap<HostClient, WaitingStore>();
-const NONE: WaitingStore = { subscribe: () => () => {}, get: () => NO_REQUESTS };
-
-function waitingStore(client: HostClient): WaitingStore {
-  let store = stores.get(client);
-  if (!store) {
-    let requests: ReadonlyArray<CodeJoinRequest> = NO_REQUESTS;
-    store = {
-      subscribe: (cb) =>
-        client.watchHostStatus((status) => {
-          const next = status?.codeJoins ?? NO_REQUESTS;
-          if (JSON.stringify(next) !== JSON.stringify(requests)) requests = next.length === 0 ? NO_REQUESTS : next;
-          cb();
-        }),
-      get: () => requests,
-    };
-    stores.set(client, store);
-  }
-  return store;
-}
-
 export function CodeJoinDock() {
   const client = useOptionalHostClient();
-  const store = client ? waitingStore(client) : NONE;
+  const store = codeJoinRequestsStore(client);
   const requests = useSyncExternalStore(store.subscribe, store.get, store.get);
   // An answered request stays listed until its machine confirms or leaves; its card keeps the answer it got.
   const [answered, setAnswered] = useState<Readonly<Record<string, "allow" | "deny">>>({});

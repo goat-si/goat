@@ -4,7 +4,7 @@ import type { FleetMachine } from "@goat2/contracts-rs";
  * The state a client shows for a fleet machine. A machine switched Off here (`enabled === false`) still arrives as
  * `online` while Pen sees it (the host's state is presence, pen_links/fleet_rows.rs), but this host keeps no link to it
  * and probes nothing (#4778): it reads as switched off, and its work and live heads are from before the switch. A host
- * without the switch (`enabled` absent) keeps its state. The web's apps/web/src/fleet/machineState.ts reads the same way.
+ * without the switch (`enabled` absent) keeps its state.
  */
 export type FleetMachineState = FleetMachine["status"]["state"] | "switched_off";
 export function fleetMachineState(status: FleetMachine["status"]): FleetMachineState;

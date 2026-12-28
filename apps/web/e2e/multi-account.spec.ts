@@ -127,8 +127,8 @@ for (const scheme of ["light", "dark"] as const) {
 
     await main.getByRole("button", { name: "Add another account" }).click();
     const add = page.getByRole("dialog", { name: "Add a Codex account" });
-    await expect(add.getByLabel("Account name")).toBeFocused();
-    await add.getByLabel("Account name").fill("Side");
+    await expect(add.getByLabel("Account name (optional)")).toBeFocused();
+    await add.getByLabel("Account name (optional)").fill("Side");
     await page.screenshot({ path: SHOTS + "/add-name-" + scheme + ".png" });
     await page.keyboard.press("Enter");
     const signIn = page.getByRole("dialog", { name: "Sign in to Side" });
@@ -171,6 +171,46 @@ for (const scheme of ["light", "dark"] as const) {
     await expect(chip.locator("[data-provider-account-index]")).toHaveAttribute("data-provider-account-index", "2");
     await expect(bar).toHaveCount(0);
     expect(await sent(page, "update_settings")).toEqual([]);
+  });
+}
+
+for (const scheme of ["light", "dark"] as const) for (const width of [1440, 390]) {
+  test(`unnamed account sign-in and rename (${scheme}, ${width})`, async ({ page }) => {
+    await open(page, "1PBB-2", scheme);
+    await page.setViewportSize({ width, height: 900 });
+    await page.evaluate(() => { window.open = () => null; });
+    const main = page.locator("[data-providers-main]");
+    await main.getByRole("button", { name: "Add another account" }).click();
+    const add = page.getByRole("dialog", { name: "Add a Codex account" });
+    await add.screenshot({ path: `${SHOTS}/add-dialog-${scheme}-${width}.png` });
+    await add.getByLabel("Account name (optional)").press("Enter");
+    await expect(page.getByRole("dialog", { name: "Sign in to Codex" })).toBeVisible();
+    expect((await sent(page, "set_provider_instance")).at(-1)).not.toHaveProperty("displayName");
+    await page.evaluate(() => (window as unknown as Win).__goat2FakeProviders.completeAuth("codex-3", "alice@example.com"));
+    await page.getByRole("dialog", { name: "a•••@example.com is ready" }).getByRole("button", { name: "Done" }).click();
+    const card = main.locator('[data-account-card="codex-3"]');
+    await expect(card.locator("[data-account-name]")).toHaveText("a•••@example.com");
+    await card.getByRole("button", { name: "Rename a•••@example.com" }).click();
+    await expect(card.locator("input")).toHaveValue("");
+    await card.locator("input").fill("Work 2");
+    await card.getByRole("button", { name: "Save" }).click();
+    await expect(card.locator("[data-account-name]")).toHaveText("Work 2");
+    await card.getByRole("button", { name: "Rename Work 2" }).click();
+    await card.locator("input").fill("");
+    await card.getByRole("button", { name: "Save" }).click();
+    await expect(card.locator("[data-account-name]")).toHaveText("a•••@example.com");
+    await main.screenshot({ path: `${SHOTS}/account-cards-${scheme}-${width}.png` });
+    await page.getByRole("button", { name: "Threads", exact: true }).click();
+    await page.mouse.move(5, 5);
+    const chip = page.getByRole("button", { name: /^New thread model:/ });
+    await chip.click();
+    const picker = page.locator("[data-model-chip-popup]");
+    await picker.locator('[data-rail-provider="codex"]').click();
+    await picker.locator("[data-account-pill]").click();
+    await expect(picker.locator('[data-account-menu-row="codex-3"]')).toContainText("a•••@example.com");
+    await picker.screenshot({ path: `${SHOTS}/picker-dropdown-${scheme}-${width}.png` });
+    await picker.locator('[data-account-menu-row="codex-3"] [data-choice-row]').click();
+    await expect(chip).toHaveAccessibleName(/a•••@example.com/);
   });
 }
 
@@ -219,6 +259,69 @@ for (const [scheme, lang] of [["light", "en"], ["dark", "en"], ["light", "ko"]] 
     expect(edits).toEqual([{ kind: "set_default", instanceId: "codex-2" }, { kind: "move_threads", instanceId: "codex-2" }]);
   });
 }
+
+for (const scheme of ["light", "dark"] as const) for (const width of [1440, 390]) {
+  test(`a card deletes its own account and keeps the keyboard focus (${scheme}, ${width})`, async ({ page }) => {
+    await open(page, "1PBB-2", scheme);
+    await page.setViewportSize({ width, height: 900 });
+    const main = page.locator("[data-providers-main]");
+    const card = main.locator('[data-account-card="codex-2"]');
+    const ask = page.getByRole("alertdialog");
+    await card.locator("[data-account-name]").click();
+    await expect(page.locator('[data-provider-detail="codex-2"]')).toBeVisible();
+    // Off, the account counts as signed out: before, its card held Resume alone.
+    await main.locator('[data-provider-detail] [role="switch"]').first().click();
+    await expect(card.locator("[data-account-actions] button")).toHaveText(["Resume", "Delete"]);
+    await expect(main.locator('[data-account-card="codex"]').getByRole("button", { name: /^Delete/ })).toHaveCount(0);
+    expect(await main.locator("[data-account-cards]").evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    await page.mouse.move(5, 5);
+    await main.locator("[data-account-cards]").screenshot({ path: `${SHOTS}/card-delete-${scheme}-${width}.png` });
+
+    const remove = card.getByRole("button", { name: "Delete Work" });
+    await remove.press("Enter");
+    await expect(ask).toContainText("Delete Codex · Work?");
+    await expect(ask.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await page.screenshot({ path: `${SHOTS}/card-delete-ask-${scheme}-${width}.png` });
+    await page.keyboard.press("Escape");
+    await expect(ask).toHaveCount(0);
+    await expect(remove).toBeFocused();
+    expect(await sent(page, "delete_provider_instance")).toEqual([]);
+
+    // The account on the page: the provider's next account takes over, and its heading says so.
+    await remove.click();
+    await ask.getByRole("button", { name: "Confirm" }).click();
+    await expect(page.locator('[data-provider-detail="codex"]')).toBeVisible();
+    await expect(ask).toHaveCount(0);
+    await expect(main.getByRole("heading", { level: 1 })).toBeFocused();
+    expect(await sent(page, "delete_provider_instance")).toEqual([expect.objectContaining({ instanceId: "codex-2" })]);
+  });
+}
+
+test("deleting another account's card keeps the page and moves the focus to the nearest card", async ({ page }) => {
+  await open(page, "1PBB-2", "light");
+  const main = page.locator("[data-providers-main]");
+  const ask = page.getByRole("alertdialog");
+  await page.evaluate(() => { window.open = () => null; });
+  await main.getByRole("button", { name: "Add another account" }).click();
+  await page.getByLabel("Account name (optional)").fill("Side");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog", { name: "Sign in to Side" })).toBeVisible();
+  await page.evaluate(() => (window as unknown as Win).__goat2FakeProviders.completeAuth("codex-3", "side@example.com"));
+  await page.getByRole("button", { name: "Done" }).click();
+  await main.locator('[data-account-card="codex"] [data-account-name]').click();
+  await main.getByRole("button", { name: "Delete Side" }).click();
+  await ask.getByRole("button", { name: "Confirm" }).click();
+  await expect(main.locator("[data-account-card]")).toHaveCount(2);
+  await expect(ask).toHaveCount(0);
+  await expect(page.locator('[data-provider-detail="codex"]')).toBeVisible();
+  await expect(main.locator('[data-account-card="codex-2"] [data-account-name]')).toBeFocused();
+  // The sign-out dialog's own Delete account ends the same way.
+  await main.getByRole("button", { name: "Sign out of Work only" }).click();
+  await ask.getByRole("button", { name: "Delete account" }).click();
+  await expect(ask).toHaveCount(0);
+  await expect(main.locator("[data-account-card]")).toHaveCount(0);
+  await expect(main.getByRole("heading", { level: 1 })).toBeFocused();
+});
 
 test("the account cards and dialogs hold Korean text in a narrow window", async ({ page }) => {
   await open(page, "1PBB-2", "light");

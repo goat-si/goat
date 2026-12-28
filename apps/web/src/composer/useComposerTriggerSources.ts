@@ -51,7 +51,7 @@ import { reachableBots } from "../host/botIdentity.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import type { HostState } from "../host/store.ts";
 import { threadKeyParts } from "../host/threadIdentity.ts";
-import { resolveModelShortName } from "./modelShortName";
+import { resolveModelShortName } from "@goat2/client/model-short-name";
 import type { ProviderSkillSourceKind } from "../lib/providerSkills.ts";
 import type {
   ServerProviderSkill,
@@ -68,11 +68,8 @@ import {
   ensureComputerUseTargetsLoaded,
   useComputerUseTargetsFeed,
 } from "../computerUseTargetsFeed.ts";
-import type {
-  ComposerSkillEntry,
-  ComputerUseTargets,
-  SkillSourceKind,
-} from "./composerCatalogTypes.ts";
+import type { ComposerSkillEntry, ComputerUseTargets } from "@goat2/client";
+import { useActiveSkillHarness } from "./useActiveSkillHarness.ts";
 import {
   parseMentionQuery,
   shouldFetchComputerUseTargets,
@@ -111,6 +108,7 @@ import {
   isTriggerAtPromptStart,
   MESSAGE_INVOCABLE_BUILTIN_SKILLS,
   type BuildSkillTriggerItemsInput,
+  type ExpandedHarnesses,
   type ComposerProviderSlashCommandTriggerItem,
   type ComposerSkillCategory,
   type ComposerSkillHarnessGroupItem,
@@ -118,9 +116,16 @@ import {
   type ComposerSlashCommandTriggerItem,
 } from "./composerSkillSlashSources.ts";
 import type { ComposerTrigger, ComposerTriggerKind } from "./composerTriggerEngine.ts";
-import { normalizeTriggerQuery, scoreTriggerMatch, scoreWeightedFields, slashCommandItemsForPromptPosition } from "./composerTriggerSearch.ts";
+import { normalizeTriggerQuery, scoreWeightedFields, slashCommandItemsForPromptPosition } from "./composerTriggerSearch.ts";
 
-export { buildProviderSlashCommandItems, buildSkillTriggerItems, buildSlashCommandItems, buildSlashMenuItems, MESSAGE_INVOCABLE_BUILTIN_SKILLS, scoreTriggerMatch, slashCommandItemsForPromptPosition };
+export {
+  buildProviderSlashCommandItems,
+  buildSkillTriggerItems,
+  buildSlashCommandItems,
+  buildSlashMenuItems,
+  MESSAGE_INVOCABLE_BUILTIN_SKILLS,
+  slashCommandItemsForPromptPosition,
+};
 export type { BuildSkillTriggerItemsInput, ComposerSkillCategory, ComposerSkillHarnessGroupItem, ComposerSlashCommandName, ProviderSkillSourceKind };
 
 export { buildPullRequestItems } from "./useComposerPullRequestSource.ts";
@@ -140,10 +145,6 @@ export type ComposerTriggerItem =
 
 export { WORKSPACE_CACHE_TTL_MS };
 
-const MAX_FILE_RESULTS = 20;
-const MAX_TAB_RESULTS = 6;
-const MAX_THREAD_RESULTS = 6;
-const MAX_MODEL_RESULTS = 8;
 
 export const PULL_REQUESTS_UNCONNECTED_MESSAGE =
   "Pull request search isn't available for this repository.";
@@ -183,7 +184,6 @@ function useOptionalHostCards(
   return override ?? live;
 }
 
-const EVERY_HARNESS: ReadonlySet<SkillSourceKind> = new Set(["workspace", "goat", "antigravity", "codex", "claude", "agents", "builtIn"]);
 const EMPTY_BOTS: HostState["bots"] = {};
 const GET_EMPTY_BOTS = () => EMPTY_BOTS;
 
@@ -233,7 +233,7 @@ export interface UseComposerTriggerSourcesInput {
   readonly disabledGlobalSkillsOverride?: ReadonlyArray<string> | undefined;
   readonly disabledBuiltInSkillsOverride?: ReadonlyArray<string> | undefined;
   readonly showSkillsInSlashMenuOverride?: boolean | undefined;
-  readonly expandedOtherHarnesses?: ReadonlySet<SkillSourceKind> | undefined;
+  readonly expandedOtherHarnesses?: ExpandedHarnesses | undefined;
 }
 
 export interface ComposerTriggerSourcesResult {
@@ -456,6 +456,7 @@ export function useComposerTriggerSources(
     trigger?.kind === "path" ||
     (trigger?.kind === "slash-command" && showSkillsInSlashMenu);
   const pins = usePinnedSkills();
+  const activeHarness = useActiveSkillHarness({ threadId, providerDriver, providers, providerSkills, cardsOverride });
   const needsComputerUseTargets =
     !machine && isPathTrigger && shouldFetchComputerUseTargets(trigger.query);
 
@@ -519,6 +520,7 @@ export function useComposerTriggerSources(
           disabledGlobalSkills,
           disabledBuiltInSkills,
           providerDriver,
+          activeHarness,
           providerSkills,
           deliveredBuiltInSkills,
           computerUseTargets: effectiveComputerUseTargets,
@@ -532,6 +534,7 @@ export function useComposerTriggerSources(
           disabledGlobalSkills,
           disabledBuiltInSkills,
           providerDriver,
+          activeHarness,
           providerSkills,
           deliveredBuiltInSkills,
           expandedOtherHarnesses,
@@ -556,6 +559,7 @@ export function useComposerTriggerSources(
           disabledGlobalSkills,
           disabledBuiltInSkills,
           providerDriver,
+          activeHarness,
           providerSkills,
           providerSlashCommands,
           compactSlashCommandAvailable,
@@ -573,7 +577,7 @@ export function useComposerTriggerSources(
   const skillsUnread = remoteSkillsMachine === null && effectiveCatalogSkills === null && effectiveGlobalSkills.length === 0;
   const pinnedSkills = pins.length === 0 ? pins : pinnedSkillsFor(pins, skillsUnread ? null : buildSkillTriggerItems({
     catalogSkills: effectiveCatalogSkills, globalSkills: effectiveGlobalSkills, disabledGlobalSkills, disabledBuiltInSkills,
-    providerDriver, providerSkills, deliveredBuiltInSkills, query: "", expandedOtherHarnesses: EVERY_HARNESS,
+    providerDriver, activeHarness, providerSkills, deliveredBuiltInSkills, query: "", expandedOtherHarnesses: "all",
   }));
   const items = keepRows(trigger?.kind === "slash-command" || trigger?.kind === "skill" ? promotePinnedSkills(builtItems, pins, trigger.query) : builtItems);
 

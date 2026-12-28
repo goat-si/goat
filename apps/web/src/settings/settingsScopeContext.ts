@@ -4,7 +4,7 @@
 // SettingsScopeSentence, or settingsNavIcons.tsx into the first-frame bundle.
 import { createContext, useContext } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
-import type { FleetMachineState } from "../fleet/machineState.ts";
+import type { FleetMachineState } from "@goat2/client";
 
 export interface SettingsScopeMachine {
   readonly nodeId: string;

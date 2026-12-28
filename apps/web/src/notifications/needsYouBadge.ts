@@ -8,8 +8,7 @@
 // threads and bots on this machine (crates/goat2-host-core/src/push/doorbell.rs badge_hint). Two differences: the host
 // says 0 until its inbox has settled and skips a thread it could not read, this counts the owned cards in both cases.
 // Whose thread it is depends on other cards and on the bots, so it is asked for the few waiting threads at each publish.
-import { ownedAlertLineage, type AgentAlertScope, type InboxFeed } from "@goat2/client";
-import type { CardChanges } from "../host/client.ts";
+import { ownedAlertLineage, type AgentAlertScope, type InboxFeed, type CardChanges } from "@goat2/client";
 import type { BotProfile, ThreadCard } from "../host/wire.ts";
 import { cardTotalShare, inboxTally, type InboxTally } from "../requests/needsYouCount.ts";
 import { inboxCountReaderFor } from "../requests/inboxCountFeed.ts";

@@ -289,6 +289,8 @@ struct Subagent {
     /// item was written as interrupted, and later reports update its status without writing it
     /// again (v1 carryover with `projectsLateTerminals: false`, adapter.ts:4640-4670, 6544-6556).
     quiet: bool,
+    /// Its session was cancelled for the person: the end that follows is a stop.
+    stop_requested: bool,
 }
 
 /// The running turn, as the tracker needs it.
@@ -705,6 +707,7 @@ impl SubagentTracker {
                     written: None,
                     last_live: None,
                     quiet: false,
+                    stop_requested: false,
                 });
                 self.subagents.len() - 1
             }
@@ -810,6 +813,20 @@ impl SubagentTracker {
             "{}:subagent:{}",
             subagent.owner_turn_id, subagent.native_task_id
         )
+    }
+
+    /// The item and child session of the running subagent `id`, for stopping it alone.
+    pub fn stop_target(&self, id: &str) -> Option<(String, Option<String>)> {
+        self.subagents
+            .iter()
+            .find(|s| s.native_task_id == id && !is_terminal(s.status.clone()))
+            .map(|s| (Self::item_id_of(s), s.child_session_id.clone()))
+    }
+
+    pub fn note_stop_requested(&mut self, id: &str) {
+        for subagent in &mut self.subagents {
+            subagent.stop_requested |= subagent.native_task_id == id;
+        }
     }
 
     /// The child session of the subagent item `item_id` (running or finished), as this session saw

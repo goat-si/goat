@@ -8,6 +8,7 @@ import { defineConfig, type Plugin } from "vite";
 import pdfjsPkg from "pdfjs-dist/package.json" with { type: "json" };
 import { chunkCycleGuardPlugin } from "./vite-plugin-chunk-cycle-guard.ts";
 import { entryIsolationPlugin } from "./vite-plugin-entry-isolation.ts";
+import { officePackAssetsPlugin, officePackEnginePlugin } from "./vite-plugin-office-packs.ts";
 import { pureContractsPlugin } from "./vite-plugin-pure-contracts.ts";
 import { LIFTED_OPTIMIZE_DEPS, webAlias } from "./vite-resolve.ts";
 import {
@@ -286,6 +287,8 @@ export default defineConfig({
     pureContractsPlugin(),
     dropUnreferencedAssetsPlugin(),
     wholeCjkFontsOnlyPlugin(),
+    officePackEnginePlugin(),
+    officePackAssetsPlugin({ hosted: process.env.VITE_GOAT2_HOSTED === "1" }),
     react({ compiler: true }),
     devCspInlineScriptHashesPlugin(),
     liveVisualShellHeadersPlugin(),
@@ -293,13 +296,13 @@ export default defineConfig({
     thirdPartyLicenses(),
   ],
   resolve: { alias: webAlias },
-  optimizeDeps: { include: LIFTED_OPTIMIZE_DEPS },
+  optimizeDeps: { include: LIFTED_OPTIMIZE_DEPS, rolldownOptions: { plugins: [officePackEnginePlugin()] } },
   worker: {
     format: "es",
     // The diff pool sends pre-resolved grammars to workers. Specialize the library's worker
     // guard so the bundler can discard its unreachable second language catalog.
     rolldownOptions: { output: { charset: "ascii" }, transform: { define: { __DIFFS_WORKER__: "true" } } },
-    plugins: () => [wholeCjkFontsOnlyPlugin(), spreadsheetWasmPlugin()],
+    plugins: () => [wholeCjkFontsOnlyPlugin(), spreadsheetWasmPlugin(), officePackEnginePlugin()],
   },
   assetsInclude: ["**/*.wasm", "**/*.glb"],
   build: {

@@ -382,13 +382,12 @@ async fn an_automatic_voter_that_is_off_is_paced_and_policy_still_decides() {
     connect().await;
 }
 
-/// Audit #6 P1-3 + P0-1 liveness proof: a `PeerDirectory`-gated dialer (matching `PenRaftDialer`'s
-/// `resolve_dial_target` + non-`LocalRefusal` `OfflineFastFail` contract) suppresses rapid Pen
-/// dials while `!member.online`, arms `Gate` backoff, wakes immediately on `came_online`, and
-/// still lets an unannounced returning Learner (`Signal::Nothing`) catch up within 20 s.
+/// Audit #6 P1-3 + P0-1 liveness proof: a dialer that resolves its targets as `PenRaftDialer` does
+/// makes few Pen dials while `!member.online` and dials at once on `came_online`. A learner that returns
+/// unannounced catches up within 20 s, whenever in the probe interval it returns.
 #[tokio::test(start_paused = true)]
-async fn offline_snapshot_fast_fails_arms_gate_and_preserves_unannounced_learner_recovery() {
-    use super::transport::DialTarget;
+async fn offline_snapshot_bounds_probes_and_preserves_unannounced_learner_recovery() {
+    use super::transport::OFFLINE_PROBE_INTERVAL;
 
     struct DirectoryGatedDialer {
         peers: Arc<PeerDirectory>,
@@ -399,31 +398,24 @@ async fn offline_snapshot_fast_fails_arms_gate_and_preserves_unannounced_learner
 
     impl RaftDialer for DirectoryGatedDialer {
         fn dial(&self, target: NodeId, addr: &str) -> RaftDialFuture {
-            match self
+            let resolved = self
                 .peers
                 .resolve_dial_target(target, addr, Some(&self.bindings))
-            {
-                DialTarget::Ready(_) => {
+                .ready(target, addr);
+            match resolved {
+                Ok(_) => {
                     self.pen_dials.fetch_add(1, Ordering::SeqCst);
                     self.inner.dial(target, addr)
                 }
-                DialTarget::NoRoute => Box::pin(async move {
-                    Err(goat2_control::wire::LocalRefusal::error(
-                        io::ErrorKind::NotConnected,
-                        "no route",
-                    ))
-                }),
-                DialTarget::OfflineFastFail { pen_node_id } => Box::pin(async move {
-                    Err(io::Error::new(
-                        io::ErrorKind::NotConnected,
-                        format!("Pen snapshot marks peer {pen_node_id} offline"),
-                    ))
-                }),
+                Err(refused) => Box::pin(async move { Err(refused) }),
             }
         }
     }
 
-    for announce in [false, true] {
+    // Unannounced at every second of a probe interval, then announced.
+    let interval = OFFLINE_PROBE_INTERVAL.as_secs();
+    let returns = (0..=interval).map(|second| (120 + second, false));
+    for (away, announce) in returns.chain([(120, true)]) {
         let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
         let router = Arc::new(InProcClusterRouter::default());
         let pen_dials = Arc::new(AtomicUsize::new(0));
@@ -472,15 +464,15 @@ async fn offline_snapshot_fast_fails_arms_gate_and_preserves_unannounced_learner
         let joining = lead.clone();
         let mut joined = tokio::spawn(async move { joining.add_learner(2, "m2").await });
         assert!(
-            tokio::time::timeout(Duration::from_secs(120), &mut joined)
+            tokio::time::timeout(Duration::from_secs(away), &mut joined)
                 .await
                 .is_err(),
             "offline learner must not join"
         );
-        let dials_in_2m = pen_dials.load(Ordering::SeqCst);
+        let dials_away = pen_dials.load(Ordering::SeqCst);
         assert!(
-            (1..=10).contains(&dials_in_2m),
-            "expected bounded <=10 Pen probes in 120 s (1 per 15 s), got {dials_in_2m}"
+            (1..=10).contains(&dials_away),
+            "expected bounded <=10 Pen probes in {away} s (1 per 15 s), got {dials_away}"
         );
 
         // Learner comes back online either unannounced (Signal::Nothing) or announced (came_online).
@@ -499,7 +491,7 @@ async fn offline_snapshot_fast_fails_arms_gate_and_preserves_unannounced_learner
         } else {
             assert!(
                 took < Duration::from_secs(20),
-                "unannounced returning learner must recover within 20 s, took {took:?}"
+                "a learner back unannounced after {away} s must recover within 20 s, took {took:?}"
             );
         }
         for cp in cps {

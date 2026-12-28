@@ -84,7 +84,7 @@ export function FastRepliesCacheCard({ bot, editable }: { bot: BotProfile; edita
   const provider = entries?.find((entry) => entry.instanceId === bot.defaultModelSelection.instanceId) ?? null;
   // Same-instance siblings only; the bot's own model is never its fast model.
   const models = (provider?.probe.models ?? []).filter((model) => model.slug !== bot.defaultModelSelection.model);
-  const providerName = provider?.displayName?.trim() || bot.defaultModelSelection.instanceId;
+  const providerName = provider?.displayName?.trim() || provider?.accountName?.trim() || bot.defaultModelSelection.instanceId;
 
   if (supported !== true || remote) return null;
 

@@ -7,28 +7,14 @@
 #[must_use]
 pub fn needs_person(error: &str) -> Option<String> {
     let lower = error.to_ascii_lowercase();
-    // Cursor Agent's `agent update` strictly requires a signed-in session on that machine.
-    // Cursor publishes no auth-free self-update flag, and piping an unsigned remote shell script
-    // (`curl https://cursor.com/install | bash`) during unattended fleet/background updates is
-    // intentionally rejected. Returning `Some(...)` latches the row as `needs_person`
-    // (`Held::GaveUp`) after one attempt without blocking other runtime or server updates or
-    // spamming retries.
-    let is_cursor_context = lower.contains("agent update")
-        || lower.contains("cursor-agent")
-        || lower.contains("cursor");
     if lower.contains("[unauthenticated]")
         || lower.contains("not authenticated")
         || lower.contains("not logged in")
         || lower.contains("authentication required")
         || lower.contains("please sign in")
-        || (is_cursor_context
-            && (lower.contains("unauthenticated")
-                || lower.contains("please log in")
-                || lower.contains("login required")
-                || lower.contains("sign in required")))
     {
         return Some(
-            "Not signed in on that machine: sign in there first (Cursor Agent: agent login), then update it again".to_owned(),
+            "Not signed in on that machine: sign in there first, then update it again".to_owned(),
         );
     }
     // npm's own codes when this user may not write the install folder (lidge, 2026-12-16).
@@ -100,8 +86,12 @@ mod tests {
 
     #[test]
     fn failures_a_retry_cannot_fix_say_what_to_do_and_others_do_not() {
-        let unauth = "agent update on this machine exited with code 1: Checking for updates...\nError: Update failed: [unauthenticated] Error";
-        assert!(needs_person(unauth).unwrap().contains("agent login"));
+        let unauth = "claude update on this machine exited with code 1: Checking for updates...\nError: Update failed: [unauthenticated] Error";
+        assert!(
+            needs_person(unauth)
+                .unwrap()
+                .contains("sign in there first")
+        );
         let eacces = "exited with code 243: npm error code EACCES\nnpm error syscall rename\nnpm error path /usr/lib/node_modules/@openai/codex\nnpm error errno -13";
         assert!(
             needs_person(eacces)
@@ -128,42 +118,19 @@ mod tests {
     }
 
     #[test]
-    fn cursor_auth_variants_need_person_and_windows_file_lock_eperm_is_not_eacces() {
+    fn auth_variants_need_person_and_windows_file_lock_eperm_is_not_eacces() {
         for auth in [
-            "agent update exited with code 1: Error: Update failed: [UNAUTHENTICATED]",
-            "agent update exited with code 1: Not authenticated. Please run agent login.",
-            "agent update exited with code 1: User is not logged in",
+            "claude update exited with code 1: Error: Update failed: [UNAUTHENTICATED]",
+            "claude update exited with code 1: Not authenticated. Please sign in.",
+            "claude update exited with code 1: User is not logged in",
         ] {
             assert!(
-                needs_person(auth).is_some_and(|m| m.contains("agent login")),
+                needs_person(auth).is_some_and(|m| m.contains("sign in there first")),
                 "{auth}"
             );
         }
         // Windows EPERM when a running .exe / Desktop binary is locked is NOT a folder ownership error.
         let win_lock = "ocx update --desktop --json on this machine exited with code 1: Error: EPERM: operation not permitted, unlink 'C:\\Users\\super\\AppData\\Local\\OpenCodex\\ocx.exe'";
         assert_eq!(needs_person(win_lock), None);
-    }
-
-    #[test]
-    fn cursor_scoped_login_phrases_require_cursor_context() {
-        for cursor_auth in [
-            "agent update on this machine exited with code 1: Please log in first",
-            "cursor-agent update exited with code 1: Login required to check updates",
-            "cursor update exited with code 1: Sign in required",
-        ] {
-            assert!(
-                needs_person(cursor_auth).is_some_and(|m| m.contains("agent login")),
-                "{cursor_auth}"
-            );
-        }
-        // Generic login phrases from unrelated runtimes (e.g. private npm registry / proxy)
-        // must never be mislabeled as Cursor Agent login or latch permanent GaveUp.
-        for non_cursor in [
-            "npm install -g @openai/codex exited with code 1: Please log in to your private registry",
-            "grok update exited with code 1: Login required",
-            "agy update exited with code 1: Sign in required",
-        ] {
-            assert_eq!(needs_person(non_cursor), None, "{non_cursor}");
-        }
     }
 }

@@ -13,6 +13,7 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::slack::conversations::SlackConversationStore;
 use crate::slack_agent::live::SlackLive;
 use crate::slack_agent::{GOAT_ICON, LiveText, STREAMED_KEEP_MS, Target, WATCH_IDLE};
+use crate::slack_native::outbound_text::stream_piece;
 use crate::slack_transport::SlackTransportError;
 use crate::unified_manager::now_ms;
 
@@ -181,9 +182,12 @@ async fn flush(live: &SlackLive, thread: &ThreadId, item: &mut LiveText) {
         (item.broken, item.skip) = (item.ts.is_some(), item.ts.is_none());
         return;
     }
+    let Some(piece) = stream_piece(&item.text, item.sent, item.ended) else {
+        return;
+    };
     match item.ts.clone() {
-        Some(ts) => append(live, store, &target, item, &ts).await,
-        None => start(live, store, thread, &target, item).await,
+        Some(ts) => append(live, store, &target, item, &ts, piece).await,
+        None => start(live, store, thread, &target, item, piece).await,
     }
 }
 
@@ -193,17 +197,18 @@ async fn append(
     target: &Target,
     item: &mut LiveText,
     ts: &str,
+    (piece, end): (String, usize),
 ) {
     // What is about to be sent is saved first, what Slack confirmed right after.
     save_progress(store, item).await;
     let params = json!({
         "channelId": item.channel_id,
         "ts": ts,
-        "markdownText": item.text[item.sent..],
+        "markdownText": piece,
     });
     match call(live, target, "slack/stream_append", params).await {
         Ok(_) => {
-            item.sent = item.text.len();
+            item.sent = end;
             save_progress(store, item).await;
         }
         Err(err) => {
@@ -220,6 +225,7 @@ async fn start(
     thread: &ThreadId,
     target: &Target,
     item: &mut LiveText,
+    (piece, end): (String, usize),
 ) {
     // Whatever goes wrong below, this item gets no stream and the outbox delivers it.
     item.skip = true;
@@ -247,7 +253,7 @@ async fn start(
     // A stream needs its durable record (run and progress) first; without one the outbox has it.
     item.record = begin_record(store, thread, item).await;
     if item.record.is_some() {
-        match open_stream(live, thread, target, thread_ts, &item.text[item.sent..]).await {
+        match open_stream(live, thread, target, thread_ts, &piece).await {
             Ok(answer) => {
                 if let Some(ts) = answer["ts"].as_str() {
                     item.ts = Some(ts.to_owned());
@@ -255,7 +261,7 @@ async fn start(
                         .as_str()
                         .unwrap_or(&target.channel_id)
                         .to_owned();
-                    item.sent = item.text.len();
+                    item.sent = end;
                     item.skip = false;
                     save_progress(store, item).await;
                     return;

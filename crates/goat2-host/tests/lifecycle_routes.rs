@@ -231,13 +231,23 @@ async fn an_unattended_stop_waits_for_a_provider_install_and_admits_no_new_one()
     };
     install("first").await.unwrap();
     assert!(!providers.close_installs(|| true));
+    // #7655: nor does an idle stop cut it off, which the app sends by itself after an update.
+    let port = running.ready.port;
+    let idle_stop = async || {
+        let version = goat2_host::server::version();
+        let route = "/lifecycle/stop-if-idle";
+        lifecycle_request(port, route, Some("ui-secret"), &running.instance, &version).await
+    };
+    let busy = serde_json::json!({ "refused": "busy", "busyThreads": 1 });
+    assert_eq!(idle_stop().await, (409, busy));
+    assert!(!running.lifecycle.stopping());
 
     fake.install_updates()
         .unwrap()
         .send(installing("succeeded"))
         .unwrap();
     let end = Instant::now() + Duration::from_secs(10);
-    while !providers.close_installs(|| true) {
+    while idle_stop().await.0 != 200 {
         // discipline-allow: test-wall-clock bounds the poll below at 10 s, no timing is asserted
         assert!(Instant::now() < end, "the install never ended");
         // discipline-allow: test-fixed-sleep bounded poll of host state (10 s cap), no child output read
@@ -322,6 +332,27 @@ async fn an_unattended_stop_waits_for_an_installer() {
         (409, serde_json::json!({"refused": "installing"}))
     );
     installs.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    // The idle stop of a host its app kept running in the background waits for it too (#7655).
+    assert_eq!(
+        post(port, "/lifecycle/detach", Some("ui-secret")).await.0,
+        200
+    );
+    let idle_stop = async || {
+        let response = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{port}/lifecycle/stop-if-idle"))
+            .bearer_auth("ui-secret")
+            .header("x-goat-explicit-stop", "1")
+            .header("x-goat-host-instance", &running.instance)
+            .send()
+            .await
+            .unwrap();
+        response.status().as_u16()
+    };
+    installs.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(idle_stop().await, 409);
+    assert!(!running.lifecycle.stopping());
+    installs.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(idle_stop().await, 200);
     assert_eq!(stop(true).await.0, 200);
     installs.0.store(false, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(stop(false).await.0, 200);

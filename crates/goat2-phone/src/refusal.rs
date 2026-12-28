@@ -206,6 +206,23 @@ pub(crate) fn normalize_policy_denied_receipt(receipt: &mut crate::protocol::Com
     }
 }
 
+/// What a receipt says about the error that stopped a call.
+pub(crate) fn error_detail(method: &str, err: &crate::PhoneError) -> serde_json::Value {
+    let mut detail = serde_json::json!({ "method": method, "reason": err.to_string() });
+    match err {
+        crate::PhoneError::Disconnected { cause } => {
+            detail[crate::DISCONNECT_DIAGNOSTICS_FIELD] = cause.diagnostics();
+        }
+        crate::PhoneError::StalePauseEpoch { given_at, current } => {
+            detail["code"] = "stale_pause_epoch".into();
+            detail["givenPauseEpoch"] = (*given_at).into();
+            detail["currentPauseEpoch"] = (*current).into();
+        }
+        _ => {}
+    }
+    detail
+}
+
 /// The receipt code of a [`crate::PhoneError::PolicyDenied`] with this inner code.
 pub(crate) fn policy_denied_code(code: &str) -> &'static str {
     match code {
@@ -443,13 +460,13 @@ pub fn recovery_next_step(code: &str) -> Option<&'static str> {
             "Android UiAutomation could not connect; nothing was sent. Verify the emulator or device is unlocked and ADB shell accessibility is available, then retry phone.observe().",
         ),
         "blocked_url_scheme" => Some(
-            "This URL scheme is blocked by Phone Use security policy; nothing was sent. Use an allowed https:// or http:// URL.",
+            "This URL scheme is blocked by Phone Use security policy; nothing was sent. Use an https:// or http:// URL, or a link of a GOAT app (goat2://, goat2-dev://).",
         ),
         "invalid_url" => Some(
-            "The URL is malformed or contains disallowed characters; nothing was sent. Provide a valid https:// or http:// URL.",
+            "The URL is malformed or contains disallowed characters; nothing was sent. Provide a valid https:// or http:// URL, or a link of a GOAT app such as goat2://pair?pen=...",
         ),
         "url_handler_blocked" => Some(
-            "The URL handler resolves to a protected app or could not be verified; nothing was sent. Ask the person to open it on the phone.",
+            "The URL handler resolves to a protected app or could not be verified; nothing was sent. For a GOAT app link, install the GOAT build that registers its scheme, and remove any other app that does. Otherwise ask the person to open it on the phone.",
         ),
         "clipboard_scope_denied" => Some(
             "Phone clipboard access is not granted for this action; nothing was sent. Use phone.type() or request explicit clipboard capability scope.",
