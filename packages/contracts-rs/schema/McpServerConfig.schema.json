@@ -35,6 +35,11 @@
           "const": "reference",
           "description": "Backed by a P3-V `SecretReference` (e.g. 1Password `op://...`) persisted in `FileSecretStore`.",
           "type": "string"
+        },
+        {
+          "const": "secret_ref",
+          "description": "Backed by a host-managed opaque `secretRef` (e.g. a `secret_envelopes/2` bound MCP env\nsecret) resolved strictly at subprocess spawn time.",
+          "type": "string"
         }
       ]
     }

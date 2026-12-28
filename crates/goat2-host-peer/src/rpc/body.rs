@@ -120,6 +120,22 @@ pub enum PeerRpcBody {
         #[serde(deserialize_with = "crate::ws::remote_settings::deserialize_ui_provider_flow")]
         frame: Box<goat2_contracts::ClientFrame>,
     },
+    /// Open a v2 bound sealed secret intake offer on this host for an active provider credential
+    /// prompt or stdio MCP env secret (`ui_thread_control.secret_envelopes/2` +
+    /// `ui_remote_panels.provider_secret_envelope/1`). Requires [crate::peer::PeerCapability::ControlThreads]
+    /// and verified Pen Lock on both peers.
+    OpenProviderSecret {
+        request: Box<ProviderSecretOpenRequest>,
+        device: Box<EnvelopeDevice>,
+    },
+    /// Deliver a v2 bound sealed secret envelope for an open offer on this host. Plaintext travels
+    /// strictly inside the AEAD ciphertext and is wiped immediately after commit.
+    AnswerProviderSecret {
+        client_request_id: String,
+        request: Box<ProviderSecretOpenRequest>,
+        envelope: Box<goat2_contracts::SealedSecretEnvelopeV2>,
+        device: Box<EnvelopeDevice>,
+    },
     /// The Home asks this machine, an OpenCodex Child, for a fenced sync bound to the Home's link to it
     /// ([crate::peer::MESH_CAP_OPENCODEX_CHILD_SYNC], P1-03.1). Needs [crate::peer::PeerCapability::RemoteUpdate] (full
     /// peers only). The answer is a [goat2_contracts::OpenCodexChildSyncOutcome].

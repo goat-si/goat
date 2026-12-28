@@ -24,31 +24,32 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use goat2_contracts::{
-    EngineDriver, HostSettings, McpSecretInput, McpSecretSlot, McpSecretSource, McpServerConfig,
-    McpServerInput, RESERVED_MCP_SERVER_NAME, RESERVED_MCP_SERVER_NAME_ERROR, SECRET_REDACTED,
-    SecretReference, has_control_or_outer_whitespace, is_loopback_hostname,
-    is_reserved_mcp_server_name, is_valid_env_key, is_valid_header_name, is_valid_mcp_server_name,
-    url_has_raw_userinfo_at, validate_mcp_server_name,
+    EngineDriver, McpSecretInput, McpSecretSlot, McpSecretSource, McpServerConfig, McpServerInput,
+    RESERVED_MCP_SERVER_NAME_ERROR, SECRET_REDACTED, has_control_or_outer_whitespace,
+    is_loopback_hostname, is_valid_env_key, is_valid_header_name, url_has_raw_userinfo_at,
+    validate_mcp_server_name,
 };
-use goat2_engine_api::{ExternalMcpTransport, ResolvedExternalMcpServer};
+use goat2_engine_api::ResolvedExternalMcpServer;
+use goat2_host_secrets::mcp_env_ref::McpEnvSecretResolver;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use crate::secrets::approval_values::{ApprovalValueRegistration, ApprovalValues};
-use crate::secrets::{
-    FileSecretStore, ReferenceReader, SecretStore, StoreError, read_reference, redact,
-};
+use crate::secrets::approval_values::ApprovalValueRegistration;
+use crate::secrets::{FileSecretStore, SecretStore, StoreError, redact};
 use crate::settings::SettingsStore;
 
 pub mod lazy;
+mod resolve;
+
+pub use resolve::ResolveCallerContext;
 
 /// Entry keys longer than this switch to SHA-256 hex in the secret filename so
 /// `FileSecretStore::temp_path` (`<name>.bin.<uuid>.tmp`) never hits `NAME_MAX` (255).
@@ -121,6 +122,7 @@ pub enum SkipReason {
     UnsupportedTransport,
     MissingSecret,
     ReferenceUnavailable,
+    SecretRefUnavailable,
 }
 
 impl SkipReason {
@@ -136,6 +138,9 @@ impl SkipReason {
             Self::MissingSecret => "One or more secrets for this external MCP server are missing.",
             Self::ReferenceUnavailable => {
                 "A secret reference for this external MCP server could not be resolved."
+            }
+            Self::SecretRefUnavailable => {
+                "A bound secretRef for this external MCP server is missing, revoked, or not permitted for this caller."
             }
         }
     }
@@ -188,6 +193,7 @@ impl McpSecretKind {
 pub enum StoredMcpSecret {
     Value { value: String },
     Reference { provider: String, reference: String },
+    SecretRef { secret_ref: String },
 }
 
 impl std::fmt::Debug for StoredMcpSecret {
@@ -197,6 +203,7 @@ impl std::fmt::Debug for StoredMcpSecret {
             Self::Reference { provider, .. } => {
                 write!(f, "StoredMcpSecret::Reference({provider}, <redacted>)")
             }
+            Self::SecretRef { .. } => f.write_str("StoredMcpSecret::SecretRef(<redacted>)"),
         }
     }
 }
@@ -375,6 +382,7 @@ fn rollback_secrets(secrets: &Arc<dyn SecretStore>, rollback: Vec<(String, Optio
 pub struct McpServerStore {
     secrets: Arc<dyn SecretStore>,
     mutation_epoch: AtomicU64,
+    bound_resolver: OnceLock<Arc<dyn McpEnvSecretResolver>>,
 }
 
 impl std::fmt::Debug for McpServerStore {
@@ -391,6 +399,7 @@ impl McpServerStore {
         Ok(Self {
             secrets: Arc::new(store),
             mutation_epoch: AtomicU64::new(0),
+            bound_resolver: OnceLock::new(),
         })
     }
 
@@ -398,7 +407,17 @@ impl McpServerStore {
         Self {
             secrets,
             mutation_epoch: AtomicU64::new(0),
+            bound_resolver: OnceLock::new(),
         }
+    }
+
+    /// Attaches the spawn-time bound `secretRef` resolver (installed once by host wiring or tests).
+    pub fn set_bound_resolver(&self, resolver: Arc<dyn McpEnvSecretResolver>) -> bool {
+        self.bound_resolver.set(resolver).is_ok()
+    }
+
+    pub fn bound_resolver(&self) -> Option<&Arc<dyn McpEnvSecretResolver>> {
+        self.bound_resolver.get()
     }
 
     /// Host-local epoch of successful MCP server configuration writes. Engine sessions capture it
@@ -433,301 +452,6 @@ impl McpServerStore {
         let parsed: StoredMcpSecret = serde_json::from_slice(&bytes)
             .map_err(|_| StoreError::Read(std::io::Error::other("corrupt stored MCP secret")))?;
         Ok(Some(parsed))
-    }
-
-    /// Resolves enabled, valid, driver-supported external MCP servers for one engine session.
-    ///
-    /// Defense-in-depth against hand-edited `settings.json`:
-    /// 1. Rejects reserved built-in `"goat"` (case-insensitive) or colliding `provider_name`.
-    /// 2. Rejects invalid server names.
-    /// 3. Skips disabled servers.
-    /// 4. Skips transports unsupported by `driver.driver_kind()`.
-    /// 5. Re-validates `command` / `url` and every `env` / `headers` key name.
-    /// 6. Resolves stored values and P3-V `SecretReference`s without ever aborting session start;
-    ///    if any key on a server fails resolution, that server alone is skipped and none of its
-    ///    partially resolved secrets are registered in `approval_values`.
-    /// 7. Registers values on accepted servers that satisfy [should_register_approval_secret] in
-    ///    `approval_values` and returns their lifetime guards alongside the resolved servers.
-    pub async fn resolve_for_session(
-        &self,
-        driver: &EngineDriver,
-        settings: &HostSettings,
-        secret_reader: Option<&dyn ReferenceReader>,
-        approval_values: &Arc<ApprovalValues>,
-    ) -> ResolvedExternalMcpBundle {
-        self.resolve_for_driver_kind(
-            driver.driver_kind(),
-            settings,
-            secret_reader,
-            approval_values,
-        )
-        .await
-    }
-
-    /// Like [Self::resolve_for_session], keyed directly by `EngineDriver::driver_kind()` slug.
-    pub async fn resolve_for_driver_kind(
-        &self,
-        driver_kind: &str,
-        settings: &HostSettings,
-        secret_reader: Option<&dyn ReferenceReader>,
-        approval_values: &Arc<ApprovalValues>,
-    ) -> ResolvedExternalMcpBundle {
-        self.resolve_for_driver_kind_with_timeout(
-            driver_kind,
-            settings,
-            secret_reader,
-            approval_values,
-            MCP_SECRET_REFERENCE_TIMEOUT,
-            &BTreeSet::new(),
-        )
-        .await
-    }
-
-    /// Like [Self::resolve_for_driver_kind], but the HTTP servers named in `gateway` (those signed
-    /// in through the host's MCP OAuth gateway) are resolved even for a driver without HTTP MCP:
-    /// the gateway reaches them for it (W4-5).
-    pub async fn resolve_for_driver_kind_with_gateway(
-        &self,
-        driver_kind: &str,
-        settings: &HostSettings,
-        secret_reader: Option<&dyn ReferenceReader>,
-        approval_values: &Arc<ApprovalValues>,
-        gateway: &BTreeSet<String>,
-    ) -> ResolvedExternalMcpBundle {
-        self.resolve_for_driver_kind_with_timeout(
-            driver_kind,
-            settings,
-            secret_reader,
-            approval_values,
-            MCP_SECRET_REFERENCE_TIMEOUT,
-            gateway,
-        )
-        .await
-    }
-
-    async fn resolve_for_driver_kind_with_timeout(
-        &self,
-        driver_kind: &str,
-        settings: &HostSettings,
-        secret_reader: Option<&dyn ReferenceReader>,
-        approval_values: &Arc<ApprovalValues>,
-        reference_timeout: Duration,
-        gateway: &BTreeSet<String>,
-    ) -> ResolvedExternalMcpBundle {
-        let supported = supported_transports_for_driver_kind(driver_kind);
-        let mut servers = Vec::new();
-        let mut approval_guards = Vec::new();
-        let mut skipped = Vec::new();
-
-        for (name, config) in &settings.mcp_servers {
-            let provider_name = goat_mcp_provider_name(name);
-            if is_reserved_mcp_server_name(name)
-                || provider_name.eq_ignore_ascii_case(RESERVED_MCP_SERVER_NAME)
-            {
-                skipped.push(SkippedExternalMcpServer {
-                    name: name.clone(),
-                    reason: SkipReason::ReservedName,
-                    detail: SkipReason::ReservedName.message().to_owned(),
-                });
-                continue;
-            }
-            if !is_valid_mcp_server_name(name) {
-                skipped.push(SkippedExternalMcpServer {
-                    name: name.clone(),
-                    reason: SkipReason::InvalidConfig,
-                    detail: SkipReason::InvalidConfig.message().to_owned(),
-                });
-                continue;
-            }
-
-            let (enabled, transport_kind) = match config {
-                McpServerConfig::Stdio { enabled, .. } => (*enabled, McpTransportKind::Stdio),
-                McpServerConfig::Http { enabled, .. } => (*enabled, McpTransportKind::Http),
-            };
-            if !enabled {
-                skipped.push(SkippedExternalMcpServer {
-                    name: name.clone(),
-                    reason: SkipReason::Disabled,
-                    detail: SkipReason::Disabled.message().to_owned(),
-                });
-                continue;
-            }
-            let via_gateway = transport_kind == McpTransportKind::Http && gateway.contains(name);
-            if !supported.contains(&transport_kind) && !via_gateway {
-                skipped.push(SkippedExternalMcpServer {
-                    name: name.clone(),
-                    reason: SkipReason::UnsupportedTransport,
-                    detail: SkipReason::UnsupportedTransport.message().to_owned(),
-                });
-                continue;
-            }
-
-            let (transport, approval_candidates) = match config {
-                McpServerConfig::Stdio {
-                    command, args, env, ..
-                } => {
-                    if command.trim().is_empty()
-                        || has_control_or_outer_whitespace(command)
-                        || args.iter().any(|arg| arg.contains('\0'))
-                        || !env.keys().all(|k| is_valid_env_key(k))
-                    {
-                        skipped.push(SkippedExternalMcpServer {
-                            name: name.clone(),
-                            reason: SkipReason::InvalidConfig,
-                            detail: SkipReason::InvalidConfig.message().to_owned(),
-                        });
-                        continue;
-                    }
-                    match self
-                        .resolve_secret_entries(
-                            name,
-                            McpSecretKind::Env,
-                            env,
-                            secret_reader,
-                            reference_timeout,
-                        )
-                        .await
-                    {
-                        Ok((resolved_env, candidates)) => (
-                            ExternalMcpTransport::Stdio {
-                                command: command.clone(),
-                                args: args.clone(),
-                                env: resolved_env,
-                            },
-                            candidates,
-                        ),
-                        Err(reason) => {
-                            skipped.push(SkippedExternalMcpServer {
-                                name: name.clone(),
-                                reason,
-                                detail: reason.message().to_owned(),
-                            });
-                            continue;
-                        }
-                    }
-                }
-                McpServerConfig::Http { url, headers, .. } => {
-                    if validate_mcp_server_url(url).is_err()
-                        || !headers.keys().all(|k| is_valid_header_name(k))
-                        || has_duplicate_http_header_names(headers.keys())
-                    {
-                        skipped.push(SkippedExternalMcpServer {
-                            name: name.clone(),
-                            reason: SkipReason::InvalidConfig,
-                            detail: SkipReason::InvalidConfig.message().to_owned(),
-                        });
-                        continue;
-                    }
-                    match self
-                        .resolve_secret_entries(
-                            name,
-                            McpSecretKind::Header,
-                            headers,
-                            secret_reader,
-                            reference_timeout,
-                        )
-                        .await
-                    {
-                        Ok((resolved_headers, candidates)) => (
-                            ExternalMcpTransport::Http {
-                                url: url.clone(),
-                                headers: resolved_headers,
-                            },
-                            candidates,
-                        ),
-                        Err(reason) => {
-                            skipped.push(SkippedExternalMcpServer {
-                                name: name.clone(),
-                                reason,
-                                detail: reason.message().to_owned(),
-                            });
-                            continue;
-                        }
-                    }
-                }
-            };
-
-            let resolved = ResolvedExternalMcpServer {
-                name: name.clone(),
-                provider_name,
-                transport,
-            };
-            for secret in &approval_candidates {
-                if let Some(guard) = approval_values.register(secret) {
-                    approval_guards.push(guard);
-                }
-            }
-            servers.push(resolved);
-        }
-
-        ResolvedExternalMcpBundle {
-            servers,
-            approval_guards,
-            skipped,
-        }
-    }
-
-    async fn resolve_secret_entries(
-        &self,
-        server_name: &str,
-        kind: McpSecretKind,
-        slots: &BTreeMap<String, McpSecretSlot>,
-        secret_reader: Option<&dyn ReferenceReader>,
-        reference_timeout: Duration,
-    ) -> Result<(BTreeMap<String, String>, Vec<String>), SkipReason> {
-        let mut resolved = BTreeMap::new();
-        let mut approval_candidates = Vec::new();
-        for (key, slot) in slots {
-            if !slot.has_value {
-                return Err(SkipReason::MissingSecret);
-            }
-            let stored = match self.read_secret(server_name, kind, key) {
-                Ok(Some(secret)) => secret,
-                Ok(None) | Err(_) => return Err(SkipReason::MissingSecret),
-            };
-            let (value, is_reference) = match stored {
-                StoredMcpSecret::Value { value } => (value, false),
-                StoredMcpSecret::Reference {
-                    provider,
-                    reference,
-                } => {
-                    let Some(reader) = secret_reader else {
-                        return Err(SkipReason::ReferenceUnavailable);
-                    };
-                    let secret_ref = SecretReference {
-                        provider,
-                        reference,
-                    };
-                    match tokio::time::timeout(
-                        reference_timeout,
-                        read_reference(reader, &secret_ref),
-                    )
-                    .await
-                    {
-                        Ok(Ok(secret_value)) => {
-                            let val = secret_value.into_inner();
-                            if val.trim().is_empty() {
-                                return Err(SkipReason::ReferenceUnavailable);
-                            }
-                            (val, true)
-                        }
-                        Ok(Err(())) | Err(_) => return Err(SkipReason::ReferenceUnavailable),
-                    }
-                }
-            };
-            let invalid_value = match kind {
-                McpSecretKind::Env => value.contains('\0'),
-                McpSecretKind::Header => value.contains(['\r', '\n', '\0']),
-            };
-            if invalid_value {
-                return Err(SkipReason::InvalidConfig);
-            }
-            if should_register_approval_secret(kind, key, is_reference, &value) {
-                approval_candidates.push(value.clone());
-            }
-            resolved.insert(key.clone(), value);
-        }
-        Ok((resolved, approval_candidates))
     }
 
     /// Creates or updates an external MCP server, persisting secret values exclusively in
@@ -897,7 +621,7 @@ impl McpServerStore {
             let is_keep = match &input {
                 McpSecretInput::Keep => true,
                 McpSecretInput::Value { value } => value == SECRET_REDACTED,
-                McpSecretInput::Reference { .. } => false,
+                McpSecretInput::Reference { .. } | McpSecretInput::SecretRef { .. } => false,
             };
             let slot = if is_keep {
                 let Some(slot) = existing_slots.and_then(|slots| slots.get(&entry_key)) else {
@@ -932,6 +656,30 @@ impl McpServerStore {
                                 has_value: true,
                                 source: McpSecretSource::Reference,
                                 reference_provider: Some(provider),
+                            },
+                        )
+                    }
+                    McpSecretInput::SecretRef { secret_ref } => {
+                        if kind != McpSecretKind::Env {
+                            return Err(McpServerError::InvalidInput(
+                                "secretRef is only supported for stdio MCP server environment variables."
+                                    .to_owned(),
+                            ));
+                        }
+                        if secret_ref.trim().is_empty()
+                            || has_control_or_outer_whitespace(&secret_ref)
+                        {
+                            return Err(McpServerError::InvalidInput(
+                                "secretRef must be non-empty without control characters or outer whitespace."
+                                    .to_owned(),
+                            ));
+                        }
+                        (
+                            StoredMcpSecret::SecretRef { secret_ref },
+                            McpSecretSlot {
+                                has_value: true,
+                                source: McpSecretSource::SecretRef,
+                                reference_provider: None,
                             },
                         )
                     }
@@ -983,7 +731,16 @@ impl McpServerStore {
                 }
             }
         }
+        let now_ms = i64::try_from(std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis()))
+            .unwrap_or(i64::MAX);
         for key in stale {
+            if let Some(resolver) = self.bound_resolver.get()
+                && let Ok(Some(bytes)) = self.secrets.get(&key)
+                && let Ok(StoredMcpSecret::SecretRef { secret_ref }) =
+                    serde_json::from_slice::<StoredMcpSecret>(&bytes)
+            {
+                resolver.on_secret_ref_removed(&secret_ref, now_ms);
+            }
             self.secrets.remove(&key)?;
         }
         Ok(())

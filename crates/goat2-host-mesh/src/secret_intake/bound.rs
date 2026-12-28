@@ -7,14 +7,18 @@
 //! No frame carries version 2 yet, and this machine does not advertise [goat2_contracts::SECRET_ENVELOPES_V2]. The change
 //! that adds the frame does both.
 
+pub mod client;
 mod ledger;
 mod route;
-mod wire;
+pub mod wire;
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::MutexGuard;
 use std::time::Instant;
+
+use futures_util::FutureExt as _;
 
 use goat2_contracts::{
     SECRET_ENVELOPES_V2, SealedSecretEnvelopeV2, SecretEnvelopeReceipt, SecretIntakeOfferV2,
@@ -191,6 +195,59 @@ impl SecretIntake {
             tracing::warn!(%error, "the end of a bound secret answer was not recorded");
         }
         receipt
+    }
+
+    /// Async counterpart to [Self::submit_bound]: burns the offer BEFORE decrypting, lends the
+    /// `Zeroizing` plaintext slice to an async commit closure, wipes plaintext on return, panic,
+    /// or cancellation, and records the final outcome. Cancelled or panicked commits leave
+    /// `stored = NULL` so a retry observes `UnknownOutcome`.
+    pub async fn submit_bound_async<F, Fut, T>(
+        &self,
+        submission: &BoundSubmission<'_>,
+        sender: &BoundSender<'_>,
+        now_ms: i64,
+        commit: F,
+    ) -> (SecretEnvelopeReceipt, Option<T>)
+    where
+        F: FnOnce(Binding, zeroize::Zeroizing<Vec<u8>>) -> Fut,
+        Fut: Future<Output = (Commit, Option<T>)>,
+    {
+        let (key, envelope) = match self.use_up(submission, sender, now_ms) {
+            Ok(used) => used,
+            Err(IntakeError::OutcomeUnknown) => {
+                return (SecretEnvelopeReceipt::UnknownOutcome, None);
+            }
+            Err(error) => {
+                tracing::info!(%error, "a bound secret answer was refused");
+                return (SecretEnvelopeReceipt::Rejected, None);
+            }
+        };
+        let meta = envelope.envelope().meta.clone();
+        let (done, payload) = match v2::open(key, &envelope) {
+            Ok(value) => {
+                let binding = meta.binding.clone();
+                match AssertUnwindSafe(commit(binding, value))
+                    .catch_unwind()
+                    .await
+                {
+                    Ok((commit_res, out)) => (commit_res, out),
+                    Err(_) => (Commit::Unknown, None),
+                }
+            }
+            Err(_) => (Commit::Refused, None),
+        };
+        let (receipt, stored) = match done {
+            Commit::Stored => (SecretEnvelopeReceipt::Accepted, Some(true)),
+            Commit::Refused => (SecretEnvelopeReceipt::Rejected, Some(false)),
+            Commit::Unknown => (SecretEnvelopeReceipt::UnknownOutcome, None),
+        };
+        let finished = self
+            .ledger()
+            .and_then(|burn| burn.finish_use(&meta, stored));
+        if let Err(error) = finished {
+            tracing::warn!(%error, "the end of a bound secret answer was not recorded");
+        }
+        (receipt, payload)
     }
 
     /// The sink deleted or replaced the value of this offer, so its sender no longer matters. Writes the disk.

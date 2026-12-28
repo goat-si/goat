@@ -334,17 +334,16 @@ pub(super) async fn handle_auth_respond(
 ) -> SurfaceResult {
     const PATH: &str = "provider.auth_respond";
 
-    // Strict Pen 2 credential boundary: static API keys / terminal secrets NEVER cross Pen 2.
+    // Strict Pen 2 credential boundary: static API keys / terminal secrets NEVER cross in plaintext.
+    // Permitted strictly via secret_envelopes/2 + provider_secret_envelope/1 + Pen Lock;
+    // otherwise refused with remote_api_key_local_only or downgrade_refused (checked before
+    // any remote provider fetch so Pen-Lock-off hosts fail closed with zero network traffic).
     if matches!(
         args.response_kind.as_str(),
         "secret_ref" | "terminal_secret_ref"
     ) {
-        return SurfaceResult::err(
-            ErrorCode::PermissionDenied,
-            "remote_api_key_local_only",
-            "Static API keys and terminal secrets cannot cross Pen 2. Enter API keys directly on the owning machine, or use OAuth with callback_secret_ref.",
-            false,
-        );
+        return super::auth_remote_secret::handle_sealed_remote_secret(host, caller, args, remote)
+            .await;
     }
 
     let (entries, actual_machine) =

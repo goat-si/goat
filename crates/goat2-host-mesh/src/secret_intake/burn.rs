@@ -562,7 +562,7 @@ fn lost_since(
         Marked::As(marker) if is_own(marker, known) => None,
         Marked::As(marker) => marker.last_answer,
         Marked::Unreadable => Some(real_now_ms()),
-        Marked::Never => last_answer.map(|_| real_now_ms()),
+        Marked::Never => last_answer.map(|last| real_now_ms().max(last)),
     }
 }
 
@@ -636,7 +636,8 @@ fn open_connection(
             Ok((row.get(0)?, row.get(1)?))
         })
         .optional()?;
-    let lost = lost_since(&marked, known.as_ref(), last_answer(&tx)?);
+    let tx_last_answer = last_answer(&tx)?;
+    let lost = lost_since(&marked, known.as_ref(), tx_last_answer);
     let other_ledger = match &marked {
         Marked::As(marker) => !is_own(marker, known.as_ref()),
         Marked::Unreadable => true,
@@ -644,11 +645,19 @@ fn open_connection(
         Marked::Never => known.is_some(),
     };
     if other_ledger || was_damaged {
+        // Date the loss no earlier than any known last_answer timestamp so a clock rollback
+        // before ledger loss cannot hide prior approvals or v2 peer memories.
+        let mut loss_at = real_now_ms();
+        if let Marked::As(marker) = &marked
+            && let Some(last) = marker.last_answer
+        {
+            loss_at = loss_at.max(last);
+        }
+        if let Some(last) = tx_last_answer {
+            loss_at = loss_at.max(last);
+        }
         // Its used offers and its machines with version 2 are not known here, whether or not it ever had an answer.
-        tx.execute(
-            "INSERT INTO replaced(at) VALUES(?1)",
-            params![real_now_ms()],
-        )?;
+        tx.execute("INSERT INTO replaced(at) VALUES(?1)", params![loss_at])?;
     }
     // A new id for a record that is not the one of the marker. With the old id, its lower count of changes would go into
     // the marker, and a second older copy could then pass for the current one.

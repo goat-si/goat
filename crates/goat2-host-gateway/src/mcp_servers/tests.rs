@@ -1,5 +1,10 @@
 use super::*;
-use goat2_contracts::{MCP_ENV_KEY_MAX_LEN, RESERVED_MCP_SERVER_NAME_ERROR, SecretReference};
+use goat2_contracts::{
+    HostSettings, MCP_ENV_KEY_MAX_LEN, RESERVED_MCP_SERVER_NAME_ERROR, SecretReference,
+};
+use goat2_engine_api::ExternalMcpTransport;
+use goat2_host_secrets::ReferenceReader;
+use goat2_host_secrets::approval_values::ApprovalValues;
 
 #[test]
 fn rejects_reserved_goat_name_and_invalid_urls() {
@@ -1776,4 +1781,151 @@ async fn external_disabled_survives_reload_and_blocks_session_delivery_until_ree
             assert_eq!(bundle.servers.len(), 2);
         }
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_server_store_resolves_secret_ref_at_spawn_with_zero_plaintext_in_settings_and_fails_closed()
+ {
+    use goat2_host_secrets::mcp_env_ref::{
+        McpEnvSecretError, McpEnvSecretResolver, McpEnvSpawnContext, McpSpawnCaller,
+    };
+    use goat2_host_secrets::requests::ZeroizingString;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const CANARY: &str = "mcp-store-secret-ref-canary-8842";
+    const REF_ID: &str = "mcp-bound:abcdef0123456789abcdef0123456789";
+
+    struct FakeBoundResolver {
+        revoked: AtomicBool,
+        removed: Mutex<Vec<String>>,
+    }
+
+    impl McpEnvSecretResolver for FakeBoundResolver {
+        fn resolve_env_secret(
+            &self,
+            secret_ref: &str,
+            ctx: &McpEnvSpawnContext,
+            _now_ms: i64,
+        ) -> Result<ZeroizingString, McpEnvSecretError> {
+            if secret_ref != REF_ID {
+                return Err(McpEnvSecretError::Missing);
+            }
+            if self.revoked.load(Ordering::SeqCst) {
+                return Err(McpEnvSecretError::Revoked);
+            }
+            if ctx.caller != McpSpawnCaller::PersonStarted {
+                return Err(McpEnvSecretError::CallerNotAllowed);
+            }
+            Ok(ZeroizingString::new(CANARY))
+        }
+
+        fn on_secret_ref_removed(&self, secret_ref: &str, _now_ms: i64) {
+            self.removed.lock().unwrap().push(secret_ref.to_owned());
+        }
+    }
+
+    let tmp = tempfile::tempdir().unwrap();
+    let settings = SettingsStore::open(tmp.path());
+    let store = McpServerStore::open(tmp.path()).unwrap();
+    let resolver = Arc::new(FakeBoundResolver {
+        revoked: AtomicBool::new(false),
+        removed: Mutex::new(Vec::new()),
+    });
+    assert!(store.set_bound_resolver(Arc::clone(&resolver) as Arc<dyn McpEnvSecretResolver>));
+
+    let cfg = store
+        .upsert(
+            &settings,
+            "bound-srv",
+            McpServerInput::Stdio {
+                enabled: true,
+                command: "/bin/sh".into(),
+                args: vec!["-c".into(), "true".into()],
+                env: BTreeMap::from([(
+                    "API_TOKEN".into(),
+                    McpSecretInput::SecretRef {
+                        secret_ref: REF_ID.into(),
+                    },
+                )]),
+            },
+        )
+        .unwrap();
+
+    // settings.json MUST hold neither plaintext nor the raw secretRef token.
+    let raw_settings = std::fs::read_to_string(tmp.path().join("settings.json")).unwrap();
+    assert!(!raw_settings.contains(CANARY));
+    assert!(!raw_settings.contains(REF_ID));
+    assert_eq!(
+        cfg,
+        McpServerConfig::Stdio {
+            enabled: true,
+            command: "/bin/sh".into(),
+            args: vec!["-c".into(), "true".into()],
+            env: BTreeMap::from([(
+                "API_TOKEN".into(),
+                McpSecretSlot {
+                    has_value: true,
+                    source: McpSecretSource::SecretRef,
+                    reference_provider: None,
+                },
+            )]),
+        }
+    );
+
+    let host_settings = settings.get();
+    let approvals = Arc::new(ApprovalValues::default());
+
+    // Default (Unknown) caller fails closed.
+    let denied = store
+        .resolve_for_session(&EngineDriver::ClaudeAgent, &host_settings, None, &approvals)
+        .await;
+    assert!(denied.servers.is_empty());
+    assert_eq!(denied.skipped.len(), 1);
+    assert_eq!(denied.skipped[0].reason, SkipReason::SecretRefUnavailable);
+
+    // Authorized PersonStarted caller resolves env secret & registers in ApprovalValues.
+    let ok_ctx = ResolveCallerContext {
+        caller: McpSpawnCaller::PersonStarted,
+        run_id: None,
+        now_ms: 1_700_000_000_000,
+    };
+    let ok = store
+        .resolve_for_session_with_caller(
+            &EngineDriver::ClaudeAgent,
+            &host_settings,
+            None,
+            &approvals,
+            &ok_ctx,
+        )
+        .await;
+    assert_eq!(ok.servers.len(), 1);
+    assert!(ok.skipped.is_empty());
+    match &ok.servers[0].transport {
+        ExternalMcpTransport::Stdio { env, .. } => {
+            assert_eq!(env.get("API_TOKEN").map(String::as_str), Some(CANARY));
+        }
+        other => panic!("expected stdio transport, got {other:?}"),
+    }
+    assert_eq!(approvals.redact(CANARY), "[REDACTED]");
+    drop(ok);
+
+    // Revoked ref fails closed.
+    resolver.revoked.store(true, Ordering::SeqCst);
+    let revoked = store
+        .resolve_for_session_with_caller(
+            &EngineDriver::ClaudeAgent,
+            &host_settings,
+            None,
+            &approvals,
+            &ok_ctx,
+        )
+        .await;
+    assert!(revoked.servers.is_empty());
+    assert_eq!(revoked.skipped[0].reason, SkipReason::SecretRefUnavailable);
+
+    // Removing server notifies resolver to delete & unblock scope.
+    store.remove(&settings, "bound-srv").unwrap();
+    assert_eq!(*resolver.removed.lock().unwrap(), vec![REF_ID.to_owned()]);
 }

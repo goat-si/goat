@@ -11,6 +11,7 @@ mod burn;
 pub mod command;
 mod gate;
 mod keys;
+pub mod mcp_env_sink;
 pub mod plain;
 mod retry;
 pub(crate) mod wire;
