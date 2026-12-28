@@ -64,6 +64,8 @@ bridge refused a second `session/prompt`, so GOAT stopped the turn and started i
 - `cargo test --locked -p goat2-aside-acp -p goat2-engine-acp`: 1482 passed, 0 failed, 2 ignored.
 - `cargo clippy --locked --all-targets -p goat2-aside-acp -p goat2-engine-acp -- -D warnings`: exit 0.
 - `cargo fmt --all -- --check`: exit 0. `node scripts/check-discipline.ts origin/goat2 HEAD`: 0 findings.
+- `node scripts/check-ratchets.ts`: exit 0. The first push failed it in CI, as `server.rs` had grown past 1000 lines. Deleting a session
+  moved to `session_delete.rs` for that, without a change in behaviour.
 - `python3 scripts/check-layers.py --manifests`: 0 layer violations. `.dSYM` bundles in `target/debug/deps`: 0.
 - `tests/steer.rs` 50 times, 8 at once, with a busy loop on every core: 50 of 50 passed.
 - NOT RUN: the built bridge against a real Aside, over the CLI or Remote Control. Aside is not installed on this machine. The CLI
