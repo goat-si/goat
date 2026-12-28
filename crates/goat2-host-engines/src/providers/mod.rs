@@ -188,6 +188,7 @@ pub mod fence_choices;
 mod fence_install;
 #[cfg(all(test, unix))]
 mod fence_support_tests;
+mod grant_facts;
 mod host_skills;
 pub mod install_recipes;
 mod installer_output;

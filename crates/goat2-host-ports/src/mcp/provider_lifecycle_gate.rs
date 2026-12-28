@@ -73,6 +73,14 @@ pub fn pre_key_gate_target(path: &str, args: &Value) -> Option<Option<String>> {
     }
 }
 
+const ASIDE_THREAD_MCP_ON: &str = "aside_thread_mcp_on:";
+
+/// The gate target of a provider.update that turns on shareActiveThreadMcp. It gives other programs the identity of a
+/// running thread, so a person approves each such call, in full access too and whatever they allowed before.
+pub fn aside_thread_mcp_gate_target(instance_id: &str) -> String {
+    format!("{ASIDE_THREAD_MCP_ON}{instance_id}")
+}
+
 /// Policy fields for provider lifecycle write-gate approvals (used by `goat2-host-control-runtime`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderGateSpec {
@@ -295,6 +303,22 @@ pub fn gate_policy_spec(
                     "The agent wants to open a provider sign-in tab in Aside Browser ({rest}) via provider.login (handoff: aside). Approve only if you want to complete this sign-in in Aside."
                 ),
                 handoff_title: "Opening provider sign-in in Aside Browser needs a person's explicit single-call approval. GOAT asked them on the needs-you card; call again once they answer.".to_owned(),
+            })
+        }
+        "provider.update" if target.is_some_and(|t| t.starts_with(ASIDE_THREAD_MCP_ON)) => {
+            let target = target.unwrap_or_default();
+            let instance = &target[ASIDE_THREAD_MCP_ON.len()..];
+            Ok(ProviderGateSpec {
+                scope: format!("{settings_write_scope}:{target}"),
+                full_access_bypass: false,
+                allow_session: false,
+                summary: "Let Aside act as the active GOAT thread?".to_owned(),
+                detail: format!(
+                    "The agent wants to turn on \"Share active GOAT thread\" for the Aside account '{instance}'. While an Aside turn runs, every program on this computer with a full-access GOAT MCP token can then act as that thread. Approve only if you asked for this."
+                ),
+                handoff_title: format!(
+                    "Sharing the active GOAT thread with the Aside account '{instance}' needs a person's explicit approval. GOAT asked them on the needs-you card; call again with the same arguments once they answer."
+                ),
             })
         }
         "machine.hide" | "machine.unhide" => Ok(ProviderGateSpec {

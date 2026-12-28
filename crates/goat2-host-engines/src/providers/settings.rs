@@ -64,6 +64,9 @@ pub const ASIDE_API_URL: &str = "apiUrl";
 pub const ASIDE_ACCOUNT: &str = "asideAccount";
 pub const ASIDE_PROFILE: &str = "asideProfile";
 pub const ASIDE_HOST: &str = "asideHost";
+/// Lets Aside's one registered goat2 MCP server act as the running Aside thread. Off unless it is "true". While the
+/// Vault fence is on only the person's own device changes it (it is not among the settings open to all).
+pub const ASIDE_SHARE_ACTIVE_THREAD_MCP: &str = "shareActiveThreadMcp";
 /// Namespace prefix inside `provider-secrets.json` (0600) for secret config values so they are
 /// never stored in `provider-instances.json` and never passed to child process environments.
 pub const SECRET_CONFIG_PREFIX: &str = "__config__:";
@@ -151,6 +154,7 @@ fn allowed_keys(driver: &str) -> &'static [&'static str] {
             ASIDE_ACCOUNT,
             ASIDE_PROFILE,
             ASIDE_HOST,
+            ASIDE_SHARE_ACTIVE_THREAD_MCP,
             CODE_MODE,
         ],
         "acpRegistry" => &[
@@ -192,6 +196,14 @@ pub fn auto_compact_window_of(driver: &str, config: &BTreeMap<String, String>) -
         .map(|value| value.trim())
         .filter(|value| is_valid_auto_compact_window(value))
         .and_then(|value| value.parse().ok())
+}
+
+/// Whether an account lets Aside's goat2 MCP server act as its running thread. Only Aside has the setting.
+pub fn shares_active_thread_mcp(driver: &str, config: &BTreeMap<String, String>) -> bool {
+    driver == "aside"
+        && config
+            .get(ASIDE_SHARE_ACTIVE_THREAD_MCP)
+            .is_some_and(|value| value == "true")
 }
 
 fn is_path_key(key: &str) -> bool {
@@ -367,7 +379,8 @@ fn validate_value(driver: &str, key: &str, value: &str) -> Result<String, String
                 Err(format!("config key {key}: must be true or false"))
             }
         }
-        ("grok", GROK_LEGACY_SUB | GROK_PRIVATE_INFERENCE | GROK_OCX_PASSTHROUGH) => {
+        ("grok", GROK_LEGACY_SUB | GROK_PRIVATE_INFERENCE | GROK_OCX_PASSTHROUGH)
+        | ("aside", ASIDE_SHARE_ACTIVE_THREAD_MCP) => {
             if value.eq_ignore_ascii_case("true") {
                 Ok("true".to_owned())
             } else if value.eq_ignore_ascii_case("false") {

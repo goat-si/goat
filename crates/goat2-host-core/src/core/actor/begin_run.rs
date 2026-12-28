@@ -724,6 +724,8 @@ impl Actor {
                 // point (EffectOutbox.ts:215-219 with RunExecutionService.ts:1900-1906
                 // @916b5ccc1b2, see RunSlot::turn_accepted). The run keeps its run slot.
                 permit.turn_accepted();
+                let mcp = &self.host.inner.mcp;
+                let aside_turn = mcp.begin_aside_turn(&self.id, &run_id, &driver);
                 let mut events = vec![LogEvent::RunAccepted(RunAccepted {
                     run_id: run_id.clone(),
                     engine_turn_ref: Some(EngineTurnRef {
@@ -787,6 +789,7 @@ impl Actor {
                     usage_limited: false,
                     retry_recovery: Box::default(),
                     held_reply: None,
+                    aside_turn,
                 });
                 if let Some(stop) = &start_stop {
                     if stop.holds_once_accepted() {
@@ -929,6 +932,7 @@ impl Actor {
                     usage_limited: false,
                     retry_recovery: Box::default(),
                     held_reply: None,
+                    aside_turn: None,
                 });
                 // Keep finish_run's large state out of the reused-session start future: this
                 // path is nested inside the actor handler on the worker's stack.

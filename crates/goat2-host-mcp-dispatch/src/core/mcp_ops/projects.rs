@@ -445,6 +445,9 @@ impl McpSurface {
                 false,
             ));
         };
+        if let Some(turn) = &grant.aside_turn {
+            self.check_aside_turn(grant, turn, &run_id)?;
+        }
         Ok(Caller {
             thread_id: grant.thread_id.clone(),
             run_id,
