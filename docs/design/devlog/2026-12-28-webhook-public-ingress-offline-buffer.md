@@ -49,11 +49,12 @@ Observed in source:
 | W16 | After a Hub move is installed, the old Hub hands over each portable webhook. It asks which chats arrived before it holds anything, and the relay's binding decides who has it | A computer from before this answers with an error, and nothing changed |
 | W17 | A webhook that did not get through in two minutes, or that the new Hub refuses, goes back to the old one and rests for 30 minutes | Its senders get `503` while it is on its way |
 
-| W18 | The relay's id, the signed content and the sender's id of every delivery a relay brings are remembered for 74 hours, in the transaction that stores the delivery (`webhook_relay_seen`). They travel with a webhook that moves | A crash between two commits ran a delivery twice. Replay keys of timestamped schemes end minutes after the signature, too early to stop a late repeat |
-| W19 | These rows are apart from the 8,192 replay keys an endpoint may hold, 50,000 per webhook at most. When old ones go for space, late deliveries with a timestamped signature from before that point are refused | With the replay keys they would turn busy webhooks into `429`. The delivery that is refused may have run |
+| W18 | The relay's id, the signed content (whatever secret signed it) and the sender's id of every delivery a relay brings are remembered for 74 hours, in the transaction that stores the delivery (`webhook_relay_seen`). They travel with a webhook that moves | A crash between two commits ran a delivery twice. Replay keys of timestamped schemes end minutes after the signature, too early to stop a late repeat |
+| W19 | These rows are apart from the 8,192 replay keys an endpoint may hold, 50,000 per webhook at most. The relays' ids go last, there and in a move. When a row goes for space, late deliveries it could have stopped are refused: those with a timestamped signature for signed content, all of them for an id | With the replay keys they would turn busy webhooks into `429`. The delivery that is refused may have run |
 | W20 | A record that does not open any more is renamed to `.damaged` and not sent. It is deleted with its address or at its time | Its sender has a success, and a backup may have a good copy |
-| W21 | A revocation or rotation tells its caller whether the relay confirmed it. If not, the Hub asks again after 2 to 60 seconds and after a restart | Until then the relay still takes requests for the old address, although this Hub runs none of them |
-| W22 | A Hub holds 64 deliveries in memory at most and answers `503` for the ones past that | A store that hangs must not fill the memory |
+| W21 | A revocation or rotation tells its caller whether the relay confirmed it. If not, the Hub asks again after 2 to 60 seconds and after a restart. A new address stays on the relay of the old one when that is connected. Otherwise the old relay is still told (`webhook_public_routes_left`), and the change counts as confirmed when both answered | Until then the relay still takes requests for the old address, although this Hub runs none of them |
+| W22 | A Hub holds 64 deliveries in memory at most, over all its connections, and answers `503` for the ones past that | A store that hangs must not fill the memory |
+| W23 | Deliveries of the same millisecond run in the order they were stored | Their ids are hashes and say nothing about order |
 
 ### What encryption covers
 
@@ -159,7 +160,11 @@ The commands and results on the final commit are in the pull request body. What 
 | Stored and remembered together, or neither | `a_delivery_and_its_relay_id_are_stored_together_or_not_at_all` |
 | Live, then late, and late, then again under another id | `a_signed_request_that_ran_live_does_not_run_again_as_a_kept_one`, `a_signed_request_that_ran_late_does_not_run_again` |
 | No `429` from what is remembered, and a limit for it | `what_relays_delivered_never_blocks_an_endpoint_and_stays_bounded` |
-| Remembered across a move | `a_webhook_that_moves_takes_along_what_relays_delivered` |
+| Remembered across a move | `a_webhook_that_moves_takes_along_what_relays_delivered`, `a_relay_id_moves_first_when_not_everything_fits` |
+| Relay ids past the limit | `a_relay_id_outlives_everything_else_and_is_never_dropped_silently` |
+| The same request under a new secret | `a_request_signed_again_after_a_new_secret_is_the_same_request` |
+| A new address on another relay | `a_relay_that_loses_an_address_to_another_is_told_too` |
+| Order inside a millisecond, and behind a write under way | `deliveries_of_the_same_millisecond_run_in_the_order_they_came`, `a_request_waits_behind_one_that_is_being_written` |
 | Order when keeping is turned off, and for slow requests | `a_backlog_keeps_its_place_when_keeping_is_turned_off`, `a_slow_request_does_not_overtake_what_was_kept_meanwhile` |
 | Damaged records | `damaged_records_are_deleted_with_their_address_and_at_their_time` |
 | A revocation the relay could not save | `a_revocation_the_relay_could_not_save_is_asked_for_again` |
@@ -189,3 +194,9 @@ this change against a new host (the shapes are compared, the old binaries were n
    does not export endpoints with sender rules yet (#7647).
 7. The grace of a planned rotation is kept in memory. A Hub that restarts before the relay confirmed stops the old address
    at once instead.
+8. During the grace of a planned rotation the old and the new address have a queue each. Order holds within an address and
+   not between the two.
+9. When a kept file can not be deleted, for example on a read-only disk, a revocation is confirmed anyway. The record is out
+   of the queue and never delivered, and the deletion is tried again every minute and at the next start.
+10. The listener's limit on open requests, in all and per sender address, comes before the look at the token. Past it even an
+    unknown address gets `503` and not `404`.
