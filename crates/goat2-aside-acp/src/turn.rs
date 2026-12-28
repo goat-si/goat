@@ -22,6 +22,7 @@ struct TurnSnapshot {
     cwd: String,
     project_id: Option<String>,
     working_dirs: Vec<String>,
+    committed_dirs: Option<Vec<String>>,
     selection: SessionSelection,
     committed_selection: Option<SessionSelection>,
     transport: TransportMode,
@@ -109,7 +110,12 @@ async fn run_prompt(
     if *cancel_rx.borrow() {
         return Ok(CANCELLED.to_owned());
     }
-    let Some(prompt) = crate::proactive::run_command(ctx, session_id, prompt).await? else {
+    // The command waits for Aside when it changes an option.
+    let left = tokio::select! {
+        () = raised(&mut cancel_rx) => return Ok(CANCELLED.to_owned()),
+        left = crate::proactive::run_command(ctx, session_id, prompt) => left?,
+    };
+    let Some(prompt) = left else {
         return Ok(END_TURN.to_owned());
     };
 
@@ -159,11 +165,22 @@ async fn run_prompt(
         .await
         {
             Err(err) if err.should_fallback_to_cli() && snap.aside_session_id.is_none() => {
-                let _ = ctx.fallback_catalog_to_cli().await;
+                let catalog = ctx.fallback_catalog_to_cli().await;
                 snap.transport = TransportMode::CliFallback;
                 snap.remote_host_id = None;
                 let _ = update_session_transport(ctx, session_id, TransportMode::CliFallback, None)
                     .await;
+                // Guard does not ask over the CLI, which the client has to say from now on.
+                let live = ctx.sessions.lock().await.get(session_id).cloned();
+                if let Some(live) = live {
+                    ctx.send_session_update(
+                        session_id,
+                        json!({
+                            "sessionUpdate": "config_option_update",
+                            "configOptions": catalog.build_config_options(&live.selection, live.transport)
+                        }),
+                    );
+                }
                 run_cli_turn(ctx, &mut snap, &prompt, prompts, cancel_rx).await
             }
             result => result,
@@ -182,6 +199,10 @@ async fn run_prompt(
             // Over Remote Control an option changed meanwhile is applied already.
             if snap.transport == TransportMode::CliFallback || live.committed_selection.is_none() {
                 live.committed_selection = Some(snap.selection.clone());
+            }
+            // The CLI reads about new folders in the prompt, so it knows them once a turn ran.
+            if snap.transport == TransportMode::CliFallback && stop_reason == END_TURN {
+                live.committed_dirs = Some(snap.working_dirs.clone());
             }
         }
         let mut said = prompt.summary();
@@ -204,6 +225,7 @@ async fn snapshot_session(ctx: &Arc<ServerContext>, session_id: &str) -> Option<
         cwd: sess.cwd.clone(),
         project_id: sess.project_id.clone(),
         working_dirs: sess.working_dirs.clone(),
+        committed_dirs: sess.committed_dirs.clone(),
         selection: sess.selection.clone(),
         committed_selection: sess.committed_selection.clone(),
         transport: sess.transport,
@@ -230,6 +252,39 @@ async fn update_session_transport(
     ctx.persist_session(session_id).await
 }
 
+/// Sends the Aside session the options and folders it does not have yet.
+async fn apply_options(
+    ctx: &Arc<ServerContext>,
+    remote: &RemoteControlClient,
+    host_id: &str,
+    aside_session_id: &str,
+    snap: &mut TurnSnapshot,
+) -> Result<(), AsideError> {
+    let Some(updates) = ctx.option_updates(&snap.acp_session_id).await else {
+        return Err(AsideError::invalid_selection("Session was deleted"));
+    };
+    let updating = updates.lock().await;
+    // The newest choice: one made after the snapshot may be with Aside already.
+    if let Some(live) = ctx.sessions.lock().await.get(&snap.acp_session_id) {
+        snap.selection.clone_from(&live.selection);
+        snap.committed_selection
+            .clone_from(&live.committed_selection);
+        snap.working_dirs.clone_from(&live.working_dirs);
+        snap.committed_dirs.clone_from(&live.committed_dirs);
+    }
+    let (selection, dirs) = (&snap.selection, &snap.working_dirs);
+    if snap.committed_selection.as_ref() != Some(selection)
+        || snap.committed_dirs.as_ref() != Some(dirs)
+    {
+        remote
+            .update_session(host_id, aside_session_id, selection, Some(dirs))
+            .await?;
+        ctx.selection_applied(&snap.acp_session_id, selection, dirs, &updating)
+            .await;
+    }
+    Ok(())
+}
+
 async fn run_remote_turn(
     ctx: &Arc<ServerContext>,
     remote: &RemoteControlClient,
@@ -237,28 +292,19 @@ async fn run_remote_turn(
     snap: &mut TurnSnapshot,
     prompt: &ExtractedPrompt,
     prompts: &Arc<TurnPrompts>,
-    cancel_rx: watch::Receiver<bool>,
+    mut cancel_rx: watch::Receiver<bool>,
 ) -> Result<(String, String), AsideError> {
     let aside_sid = if let Some(existing_id) = snap.aside_session_id.clone() {
-        let updating = ctx.option_updates.lock().await;
-        // The newest choice: one made after the snapshot may be with Aside already.
-        if let Some(live) = ctx.sessions.lock().await.get(&snap.acp_session_id) {
-            snap.selection.clone_from(&live.selection);
-            snap.committed_selection
-                .clone_from(&live.committed_selection);
-        }
-        if snap.committed_selection.as_ref() != Some(&snap.selection) {
-            remote
-                .update_session(
-                    host_id,
-                    &existing_id,
-                    &snap.selection,
-                    Some(&snap.working_dirs),
-                )
-                .await?;
-            ctx.selection_applied(&snap.acp_session_id, &snap.selection, &updating)
-                .await;
-        }
+        let applied = tokio::select! {
+            () = raised(&mut cancel_rx) => None,
+            applied = apply_options(ctx, remote, host_id, &existing_id, snap) => Some(applied),
+        };
+        let Some(applied) = applied else {
+            // Aside may not have the options of this turn, so they are not recorded as the session's.
+            snap.aside_session_id = None;
+            return Ok((String::new(), CANCELLED.to_owned()));
+        };
+        applied?;
         existing_id
     } else {
         let created = remote
@@ -270,7 +316,8 @@ async fn run_remote_turn(
             )
             .await?;
         snap.aside_session_id = Some(created.clone());
-        ctx.record_observed_aside_session_id(&snap.acp_session_id, &created, None)
+        let dirs = Some(snap.working_dirs.as_slice());
+        ctx.record_observed_aside_session_id(&snap.acp_session_id, &created, None, dirs)
             .await?;
         created
     };
@@ -299,6 +346,13 @@ async fn run_remote_turn(
     } else {
         prompt.text.clone()
     };
+
+    // Only Aside itself knows the windows of its models. The CLI's catalog has built-in numbers.
+    let (_, catalog) = ctx.resolve_catalog(false).await;
+    let context_window = catalog
+        .find_model(&snap.selection.model)
+        .filter(|_| catalog.transport_mode == TransportMode::RemoteControl)
+        .and_then(|model| model.context_window_tokens);
 
     let (updates_tx, mut updates_rx) = mpsc::unbounded_channel::<Value>();
     let (susp_tx, mut susp_rx) = mpsc::unbounded_channel::<SuspensionRequest>();
@@ -348,6 +402,7 @@ async fn run_remote_turn(
                 aside_session_id: &aside_sid,
                 prompt: &effective_prompt,
                 images: &prompt.images,
+                context_window,
                 cancel_rx,
                 updates_tx,
                 suspensions_tx: susp_tx,
@@ -473,16 +528,17 @@ async fn run_cli_turn(
             prompt_text,
         );
         (None, handoff)
-    } else if let Some(existing) = snap.aside_session_id.clone() {
-        (Some(existing), prompt_text.to_owned())
     } else {
+        let resume_id = snap.aside_session_id.clone();
+        // A resumed session knows its folders, unless some were added since.
+        let told = resume_id.is_some() && snap.committed_dirs.as_ref() == Some(&snap.working_dirs);
         let workspace_ctx = format_workspace_context(&snap.cwd, &snap.working_dirs);
-        let with_cwd = if !workspace_ctx.is_empty() {
+        let with_cwd = if !told && !workspace_ctx.is_empty() {
             format!("{workspace_ctx}\n\n{prompt_text}")
         } else {
             prompt_text.to_owned()
         };
-        (None, with_cwd)
+        (resume_id, with_cwd)
     };
 
     if let Some(ref existing) = resume_id {
@@ -507,6 +563,8 @@ async fn run_cli_turn(
     let profile_owned = snap.profile_key.clone();
     let created_with = resume_id.is_none().then(|| snap.selection.clone());
     let forward_created_with = created_with.clone();
+    let told_dirs = created_with.as_ref().map(|_| snap.working_dirs.clone());
+    let forward_told_dirs = told_dirs.clone();
     let (reached, reachable) = watch::channel(false);
     let forward_task = tokio::spawn(async move {
         let mut recorded_sid: Option<String> = None;
@@ -525,7 +583,12 @@ async fn run_cli_turn(
                         started_at_ms: now_epoch_ms(),
                     });
                 let _ = fwd_ctx
-                    .record_observed_aside_session_id(&acp_sid, sid, forward_created_with.as_ref())
+                    .record_observed_aside_session_id(
+                        &acp_sid,
+                        sid,
+                        forward_created_with.as_ref(),
+                        forward_told_dirs.as_deref(),
+                    )
                     .await;
                 reached.send_replace(true);
             }
@@ -587,7 +650,12 @@ async fn run_cli_turn(
     if let Some(sid) = final_sid {
         snap.aside_session_id = Some(sid.clone());
         let _ = ctx
-            .record_observed_aside_session_id(&snap.acp_session_id, &sid, created_with.as_ref())
+            .record_observed_aside_session_id(
+                &snap.acp_session_id,
+                &sid,
+                created_with.as_ref(),
+                told_dirs.as_deref(),
+            )
             .await;
         if result.as_ref().is_ok_and(|r| r.stop_confirmed) {
             let _ = ctx.state.clear_active_session(&sid);

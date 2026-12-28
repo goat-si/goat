@@ -1,6 +1,5 @@
 //! Bidirectional `/bayside/sessions/:id` WebSocket streaming and non-blocking suspension handling.
 
-use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,11 +11,12 @@ use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 
-use crate::cli::tool_kind_for_name;
 use crate::errors::{AsideError, sanitize_error_text};
 use crate::prompt::remote_content;
 use crate::remote::{RemoteControlClient, RemoteTurnRequest, SuspensionRequest};
 use crate::remote_media::{MEDIA_WAIT, TurnMedia, running_update};
+use crate::remote_tools::ToolCalls;
+use crate::remote_usage::ContextGauge;
 use crate::steer::{CANCELLED, END_TURN, raised};
 
 /// Largest frame and message read. A tool result with images is one frame.
@@ -111,6 +111,7 @@ impl RemoteControlClient {
             aside_session_id,
             prompt,
             images,
+            context_window,
             mut cancel_rx,
             updates_tx,
             suspensions_tx,
@@ -154,7 +155,8 @@ impl RemoteControlClient {
         let mut assistant_text = String::new();
         // Drafts carried the text of the run.
         let mut drafted = false;
-        let mut tool_calls: HashMap<String, (String, String)> = HashMap::new();
+        let mut tool_calls = ToolCalls::new(updates_tx.clone());
+        let mut gauge = ContextGauge::new(updates_tx.clone(), context_window);
         let active_suspension_key = Arc::new(tokio::sync::Mutex::new(None::<String>));
         let mut suspension_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
         let mut media = TurnMedia::new(updates_tx.clone(), MEDIA_WAIT);
@@ -167,6 +169,7 @@ impl RemoteControlClient {
                 for task in suspension_tasks.drain(..) {
                     task.abort();
                 }
+                tool_calls.report_held();
                 media.flush();
                 // No answer comes to what was sent.
                 ack_by = Some(Instant::now());
@@ -188,6 +191,7 @@ impl RemoteControlClient {
             }
             tokio::select! {
                 _ = media.overdue() => media.give_up_overdue(),
+                () = tool_calls.overdue() => tool_calls.report_overdue(),
                 Some(written) = writer.join_next() => {
                     if let Ok(Err(e)) = written {
                         // What the peer sent before may still be read, its reason for closing too.
@@ -253,6 +257,7 @@ impl RemoteControlClient {
                     for task in suspension_tasks.drain(..) {
                         task.abort();
                     }
+                    tool_calls.report_held();
                     media.flush();
                     // Aside may still run a steer it has not acknowledged.
                     if ended.is_some() && sent.is_none() {
@@ -339,6 +344,8 @@ impl RemoteControlClient {
                                             &mut assistant_text,
                                             &mut drafted,
                                             &updates_tx,
+                                            &mut tool_calls,
+                                            &mut gauge,
                                             &mut media,
                                         );
                                         for name in names {
@@ -346,6 +353,7 @@ impl RemoteControlClient {
                                         }
                                     }
                                     "park" => {
+                                        tool_calls.suspended();
                                         suspension_tasks.push(self.spawn_suspension_handler(
                                             host_id.to_owned(),
                                             acp_session_id.to_owned(),
@@ -362,6 +370,8 @@ impl RemoteControlClient {
                                         for task in suspension_tasks.drain(..) {
                                             task.abort();
                                         }
+                                        tool_calls.report_held();
+                                        gauge.turn_end(ev);
                                         let status = ev.get("status").and_then(Value::as_str).unwrap_or("completed");
                                         if status == "failed" {
                                             let reason = ev
@@ -393,6 +403,7 @@ impl RemoteControlClient {
                             if frame.pointer("/session/status").and_then(Value::as_str)
                                 == Some("suspended") =>
                         {
+                            tool_calls.suspended();
                             suspension_tasks.push(self.spawn_suspension_handler(
                                 host_id.to_owned(),
                                 acp_session_id.to_owned(),
@@ -627,7 +638,7 @@ impl RemoteControlClient {
 fn handle_draft_frame(
     frame: &Value,
     assistant_text: &mut String,
-    tool_calls: &mut HashMap<String, (String, String)>,
+    tool_calls: &mut ToolCalls,
     updates_tx: &mpsc::UnboundedSender<Value>,
 ) -> bool {
     let channel = frame
@@ -637,6 +648,7 @@ fn handle_draft_frame(
     let op = frame.get("op").and_then(Value::as_str).unwrap_or_default();
     if channel.ends_with(":text") && op == "append" {
         if let Some(chunk) = frame.get("chunk").and_then(Value::as_str) {
+            tool_calls.report_held();
             assistant_text.push_str(chunk);
             let _ = updates_tx.send(json!({
                 "sessionUpdate": "agent_message_chunk",
@@ -646,34 +658,22 @@ fn handle_draft_frame(
         }
     } else if channel.ends_with(":thinking") && op == "append" {
         if let Some(chunk) = frame.get("chunk").and_then(Value::as_str) {
+            tool_calls.report_held();
             let _ = updates_tx.send(json!({
                 "sessionUpdate": "agent_thought_chunk",
                 "content": { "type": "text", "text": chunk }
             }));
         }
     } else if channel.ends_with(":toolCall") && op == "replace" {
-        if let Some(val) = frame.get("value")
-            && let Some(id) = val.get("id").and_then(Value::as_str)
-        {
-            let name = val
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or("tool")
-                .to_owned();
-            tool_calls.insert(channel.to_owned(), (id.to_owned(), name.clone()));
-            let _ = updates_tx.send(json!({
-                "sessionUpdate": "tool_call",
-                "toolCallId": id,
-                "title": name,
-                "kind": tool_kind_for_name(&name),
-                "status": "in_progress"
-            }));
+        if let Some(value) = frame.get("value") {
+            tool_calls.draft(value);
         }
     } else if let Some(key) = frame.get("key").and_then(Value::as_str)
         && let Some(tool_id) = key.strip_prefix("call:")
         && let Some(val) = frame.get("value")
         && let Some(update) = running_update(tool_id, &extract_tool_content_text(val), val)
     {
+        tool_calls.started(tool_id);
         let _ = updates_tx.send(update);
     }
     false
@@ -685,6 +685,8 @@ fn handle_committed_message(
     assistant_text: &mut String,
     drafted: &mut bool,
     updates_tx: &mpsc::UnboundedSender<Value>,
+    tool_calls: &mut ToolCalls,
+    gauge: &mut ContextGauge,
     media: &mut TurnMedia,
 ) -> Vec<String> {
     let Some(msg) = ev.get("message") else {
@@ -696,6 +698,7 @@ fn handle_committed_message(
             let Some(id) = msg.get("toolCallId").and_then(Value::as_str) else {
                 return Vec::new();
             };
+            tool_calls.finished(id);
             let is_err = msg.get("isError").and_then(Value::as_bool).unwrap_or(false);
             media.tool_result(id, is_err, extract_tool_content_text(msg), msg)
         }
@@ -718,6 +721,8 @@ fn handle_committed_message(
                 }
                 *drafted = said;
             }
+            tool_calls.committed(msg);
+            gauge.message(msg);
             media.assistant_message(msg)
         }
         _ => Vec::new(),
@@ -817,6 +822,7 @@ mod tests {
             aside_session_id: "ses",
             prompt: "go",
             images: &[],
+            context_window: None,
             cancel_rx,
             updates_tx: mpsc::unbounded_channel().0,
             suspensions_tx: mpsc::unbounded_channel().0,

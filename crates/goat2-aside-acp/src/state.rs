@@ -19,6 +19,9 @@ pub struct StoredSessionRecord {
     pub cwd: String,
     #[serde(default)]
     pub working_dirs: Vec<String>,
+    /// The folders the Aside session was told about. Records written before the field existed have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub committed_dirs: Option<Vec<String>>,
     pub project_id: Option<String>,
     pub transport: String,
     #[serde(default)]
