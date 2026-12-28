@@ -155,7 +155,7 @@ pub(super) fn turn(account: &str, session: &str) -> Option<Arc<Turn>> {
 }
 
 /// As in a host that started again.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn forget(account: &str, session: &str) {
     table().turns.remove(&key(account, session));
 }

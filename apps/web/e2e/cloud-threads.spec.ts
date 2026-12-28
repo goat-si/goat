@@ -178,10 +178,11 @@ test("a name given to the row is the title of the open session", async ({ page }
 });
 
 for (const scheme of ["light", "dark"] as const) {
-  test("shots " + scheme, async ({ page }) => {
-    test.skip(!process.env["CLOUD_SHOTS"], "pictures for a person");
+  test("every provider's session opens in the pane, beside threads of this machine, " + scheme, async ({ page }) => {
     await open(page, scheme);
+    // CLOUD_SHOTS names a folder for pictures that a person compares.
     const shot = async (name: string) => {
+      if (!process.env["CLOUD_SHOTS"]) return;
       await page.mouse.move(700, 640);
       await page.waitForTimeout(900);
       await page.screenshot({ path: process.env["CLOUD_SHOTS"] + "/after-" + name + "-" + scheme + ".png" });
@@ -189,18 +190,22 @@ for (const scheme of ["light", "dark"] as const) {
     // Threads of this machine in the same window, to compare with.
     for (const [name, title] of [["native-working", "Refactor billing webhooks"], ["native-asks", "Add CSV export"]] as const) {
       await page.locator("[data-goat2-thread-list] [data-sidebar-row]").filter({ hasText: title }).first().click();
+      await expect(page.locator("[data-chat-header]")).toContainText(title);
+      await expect(pane(page)).toHaveCount(0);
       await shot(name);
     }
-    for (const id of ["s-run", "s-pr", "s-wait", "s-limit", "s-sleep", "s-grok-build"]) {
+    const opens = async (id: string, state: string) => {
       await row(page, id).click();
-      await expect(pane(page)).toBeVisible();
+      await expect(row(page, id)).toHaveAttribute("aria-current", "page");
+      await expect(pane(page)).toHaveAttribute("data-cloud-thread", state);
       await shot(id);
+    };
+    for (const [id, state] of [["s-run", "running"], ["s-pr", "pr_ready"], ["s-wait", "waiting_input"], ["s-limit", "budget_paused"], ["s-sleep", "sleeping"], ["s-grok-build", "sleeping"]] as const) {
+      await opens(id, state);
     }
     await addQuietProviders(page);
-    for (const id of ["s-codex", "s-claude", "s-gemini"]) {
-      await row(page, id).click();
-      await shot(id);
-    }
+    for (const [id, state] of [["s-codex", "sleeping"], ["s-claude", "not_reported"], ["s-gemini", "unknown"]] as const) await opens(id, state);
+    expect(await controls(page)).toEqual([]);
     // New chat, with the model picker of a cloud account open.
     await page.locator("[data-thread-sidebar-header]").getByRole("button", { name: "New chat" }).click();
     await page.locator("[data-cloud-control]").click();
@@ -209,6 +214,8 @@ for (const scheme of ["light", "dark"] as const) {
     await page.locator("[data-cloud-model] [data-model-chip-trigger]").click();
     await page.locator("[data-model-chip-popup] button[data-model-row]").filter({ hasText: /^SWE-2(?! Fast)/ }).click();
     if ((await page.locator("[data-model-chip-popup]").count()) === 0) await page.locator("[data-cloud-model] [data-model-chip-trigger]").click();
+    await expect(page.locator("[data-model-chip-popup]")).toBeVisible();
+    await expect(page.locator("[data-cloud-model]")).toContainText("SWE-2");
     await shot("model-picker");
   });
 }
