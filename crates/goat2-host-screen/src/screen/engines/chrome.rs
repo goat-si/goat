@@ -48,6 +48,9 @@ use crate::screen::engines::port::ExternalTabEngine;
 use crate::screen::headless_browser::request_tab_owned;
 use crate::screen::relay::TabSend;
 
+#[path = "chrome_handoff.rs"]
+mod handoff;
+
 const MAX_TABS_PER_THREAD: usize = 8;
 const MAX_TABS_TOTAL: usize = 32;
 
@@ -590,61 +593,6 @@ impl ChromeExtensionEngine {
             .and_then(|g| g.get(tab_id).cloned())?;
         let guard = self.runtimes.lock().await;
         guard.get(&profile_key).cloned()
-    }
-
-    /// Live origin grant table shared across the Chrome bridge broker and every profile runtime.
-    pub fn origin_grants(&self) -> Option<&crate::direct_cdp::origin_grants::OriginGrantTable> {
-        self.broker.as_ref().map(|b| b.origin_grants())
-    }
-
-    /// Trusted host-owned registry of browser state handoff consents shared with the broker.
-    pub fn state_consents(
-        &self,
-    ) -> Option<&crate::direct_cdp::state_handoff::StateHandoffConsentRegistry> {
-        self.broker.as_ref().map(|b| b.state_consents())
-    }
-
-    /// Consent-gated AEAD browser state export (`browser.export_state`) on a Chrome tab.
-    pub async fn export_browser_state(
-        &self,
-        thread_key: &ScreenRelayThreadKey,
-        tab_ref: ScreenTabRef,
-        consent_id: &str,
-        deadline: Instant,
-    ) -> TabSend {
-        let Some(runtime) = self.runtime_for_tab(tab_ref.tab_id.as_str()).await else {
-            return refused_reason(ScreenTabRefusalReason::TabClosed);
-        };
-        runtime
-            .port
-            .export_browser_state(thread_key, tab_ref, consent_id, deadline)
-            .await
-    }
-
-    /// Consent-gated AEAD browser state import (`browser.import_state`) on a Chrome tab.
-    pub async fn import_browser_state(
-        &self,
-        thread_key: &ScreenRelayThreadKey,
-        tab_ref: ScreenTabRef,
-        consent_id: &str,
-        sealed_state: goat2_host_secrets::state_seal::SealedBrowserStateEnvelope,
-        navigate_url: Option<&str>,
-        deadline: Instant,
-    ) -> TabSend {
-        let Some(runtime) = self.runtime_for_tab(tab_ref.tab_id.as_str()).await else {
-            return refused_reason(ScreenTabRefusalReason::TabClosed);
-        };
-        runtime
-            .port
-            .import_browser_state(
-                thread_key,
-                tab_ref,
-                consent_id,
-                sealed_state,
-                navigate_url,
-                deadline,
-            )
-            .await
     }
 }
 
