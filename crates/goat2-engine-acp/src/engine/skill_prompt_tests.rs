@@ -163,3 +163,46 @@ fn aside_prompt_blocks_defuse_untrusted_proactive_and_keep_authored_proactive() 
         other => panic!("text expected: {other:?}"),
     }
 }
+
+#[test]
+fn aside_reads_account_failures_blocks_shared_fallback_promotion() {
+    use crate::usage_limit::ASIDE_AUTH_REQUIRED_CODE;
+
+    let (mut shared, _events) = test_shared();
+    Arc::get_mut(&mut shared).unwrap().flavor = Arc::new(crate::agents::aside::Aside::default());
+    assert!(shared.flavor.reads_account_failures());
+
+    for non_account in [
+        PromptError {
+            code: ASIDE_AUTH_REQUIRED_CODE,
+            message: "prompt is too long: 240123 tokens > 200000 maximum".into(),
+            data: Some(json!({"kind": "auth_required"})),
+        },
+        PromptError {
+            code: ASIDE_AUTH_REQUIRED_CODE,
+            message: "browser_navigate: HTTP 401 Unauthorized".into(),
+            data: Some(json!({"kind": "auth_required"})),
+        },
+        PromptError {
+            code: -32603,
+            message: "Server stripe returned insufficient credits".into(),
+            data: None,
+        },
+        PromptError {
+            code: -32603,
+            message: "ENOSPC: disk quota exceeded, write".into(),
+            data: None,
+        },
+    ] {
+        let failure = shared.read_account_failure(&non_account);
+        assert_eq!(
+            failure.sign_in_request(),
+            None,
+            "shared fallback must not promote Aside-rejected auth error: {non_account:?}"
+        );
+        assert_eq!(
+            failure.usage_limit, None,
+            "shared fallback must not promote Aside-rejected usage error: {non_account:?}"
+        );
+    }
+}

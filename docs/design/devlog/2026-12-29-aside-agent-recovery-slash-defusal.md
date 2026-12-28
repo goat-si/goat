@@ -37,7 +37,7 @@ Complete Track A Wave 2 parity and security hardening for the Aside ACP flavor (
    - Restored shared `is_rate_limit_or_quota` to its pre-PR #7685 marker set; guarded shared `classify_prompt_usage_limit` only against explicit MCP/tool/connector/plugin failure prefixes on `error.message` (never `error.data` and never generic `<subject> failed:`), preserving Grok tool-use and request-failed rate limits.
    - Selected the final substantive error line (`effective_aside_segment`, walking back past trailing `resets ...` / `upgrade to ...` / `request id` detail lines), stripped URI/path/scoped-package/`file.rs:line:col` tokens (`strip_paths_and_uris`), scoped `extract_reset_at` strictly to `&raw_tail` (preventing earlier leaked lines from poisoning cooldown duration), prioritized `CreditsDepleted` over `Upgrade to Pro` billing upsells, tightened auth confirmation (`is_confirmed_aside_auth_line`) against unlucky `401`/`token`/`auth` substrings, and preserved connected-provider names (e.g. `openai-codex`, `OpenAI Codex`) in `AuthRequired` without emitting an account-wide 401 `AccountSignal`.
 4. **Track C-3 coordination (`reads_account_failures`)**:
-   - `AcpFlavor::reads_account_failures(&self) -> bool` from PR #7716 (`feat/track-c-shared-acp-engine-parity`) is not on `origin/goat2` (`ff7b36c2c2`) yet; kept this PR diff clean and deferred adding `fn reads_account_failures(&self) -> bool { true }` on `Aside` to a 1-line merge follow-up once #7716 lands.
+   - After PR #7716 (`feat/track-c-shared-acp-engine-parity`, merge commit `23df1ac3a148`) merged into `origin/goat2`, merged `origin/goat2` into this branch and wired `fn reads_account_failures(&self) -> bool { true }` on `Aside` (`crates/goat2-engine-acp/src/agents/aside.rs`) with a regression test proving Aside-rejected non-account errors are never re-promoted by `Shared::read_account_failure`'s shared ACP fallback reader.
 
 ## Active Branches/SHAs
 
@@ -67,7 +67,7 @@ NOT RUN:
 
 ## Open Gaps
 
-1. **P2 — Wire `Aside::reads_account_failures(&self) -> bool { true }` after PR #7716 lands**: Once `feat/track-c-shared-acp-engine-parity` (#7716) merges into `goat2`, add the 1-line `reads_account_failures` override on `Aside` so Track C-3's shared prompt-failure reader does not run after Aside's own `is_prompt_auth_error` / `prompt_usage_limit` hooks.
+1. **CLOSED (2026-12-29, same PR #7726) — Wire `Aside::reads_account_failures(&self) -> bool { true }` after PR #7716 merged**: Merged `origin/goat2` (containing `23df1ac3a148`) and wired `Aside::reads_account_failures(&self) -> bool { true }` + regression test in `engine/skill_prompt_tests.rs`.
 2. **P2 — `goat2-aside-acp` bridge error-line & classifier hardening (out of scope for this wave)**: `crates/goat2-aside-acp/src/cli.rs:407-415` joins all stderr `Error:` lines with `\n` and `crates/goat2-aside-acp/src/errors.rs:85-123` uses unguarded substring checks (`"401"`, `"429"`, `"quota"`, `"unauthorized"`). Harden `cli.rs` to classify the terminal exit error and tighten `AsideError::classify` in a dedicated `goat2-aside-acp` follow-up.
 3. **P2 — Minor fix-forward items from Opus 5.6 Round 3**:
    - Run anchored `401 Unauthorized` confirmation on `raw_line` before URL stripping so a line beginning with a URL (`https://api.github.com/user: 401 Unauthorized`) cannot reduce to bare `401 unauthorized`.

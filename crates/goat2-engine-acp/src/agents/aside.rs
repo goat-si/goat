@@ -137,6 +137,10 @@ impl AcpFlavor for Aside {
         crate::usage_limit::classify_aside_prompt_usage_limit(error, extra_secrets)
     }
 
+    fn reads_account_failures(&self) -> bool {
+        true
+    }
+
     /// `aside-acp` executes `/proactive` in `session/prompt` text blocks to toggle Ultrabrowse
     /// mode. Defuse matching slash commands outside `EngineInput::verified_authored_range()` so
     /// untrusted host-composed wrappers cannot trigger `/proactive` while preserving user-authored
