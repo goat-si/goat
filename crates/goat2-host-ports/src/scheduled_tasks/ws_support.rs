@@ -275,4 +275,56 @@ mod tests {
             .is_ok()
         );
     }
+
+    fn dedupe(kind: &str, extra: Value) -> Value {
+        let mut frame = json!({"type": kind, "reqId": "r", "clientRequestId": "c"});
+        frame
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        crate::core::dedupe_cache::dedupe_args(&serde_json::from_value(frame).unwrap())
+    }
+
+    /// A repeat of a clientRequestId answers from the cache before [accept] runs, so a changed scheme must read
+    /// as a different request, never as the earlier success.
+    #[test]
+    fn a_retry_with_another_scheme_is_a_different_request() {
+        let update = |scheme: &str| {
+            let signature = json!({"header": "x-sig", "scheme": scheme});
+            let schedule = json!({"type": "webhook", "signature": signature});
+            dedupe(
+                "update_scheduled_task",
+                json!({"scheduledTaskId": "s", "schedule": schedule}),
+            )
+        };
+        assert_eq!(update("hmac"), update("hmac"));
+        assert_ne!(update("hmac"), update("stripe"));
+    }
+
+    /// The scheme stays out of the view's closed signature, where older clients refuse a field they do not know.
+    #[test]
+    fn a_view_never_carries_the_scheme_in_its_signature() {
+        let wire: ScheduledTaskSchedule = serde_json::from_value(
+            json!({"type": "webhook", "signature": {"header": "x-sig", "scheme": "github"}}),
+        )
+        .unwrap();
+        let shown = ScheduledTaskSchedule::from(StoredSchedule::from(wire));
+        let shown = serde_json::to_value(shown).unwrap();
+        assert_eq!(
+            shown["signature"],
+            json!({"header": "x-sig", "secretSet": false})
+        );
+    }
+
+    #[test]
+    fn an_edited_replay_body_is_kept_only_as_a_digest() {
+        let replay = |body: &str| {
+            let extra = json!({"scheduledTaskId": "s", "deliveryId": "d", "payloadOverride": body});
+            dedupe("replay_webhook_delivery", extra)
+        };
+        let kept = replay("BODY-CANARY-1");
+        assert!(!kept.to_string().contains("BODY-CANARY"));
+        assert_eq!(kept, replay("BODY-CANARY-1"));
+        assert_ne!(kept, replay("BODY-CANARY-2"));
+    }
 }

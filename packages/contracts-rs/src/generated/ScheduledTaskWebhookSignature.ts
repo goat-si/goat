@@ -7,7 +7,7 @@ import type { ScheduledTaskWebhookScheme } from "./ScheduledTaskWebhookScheme.ts
  */
 export type ScheduledTaskWebhookSignature = { header: string, prefix?: string, encoding?: string, required?: boolean, secretSet: boolean, secretRef?: string,
 /**
- * Write-only. Omitted: `hmac`.
+ * Write-only: a view leaves it out (older clients refuse it there) and carries `webhookAuth`. Omitted: `hmac`.
  */
 scheme?: ScheduledTaskWebhookScheme,
 /**

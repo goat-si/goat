@@ -34159,8 +34159,7 @@
               "type": "null"
             }
           ],
-          "description": "Write-only. Omitted: `hmac`.",
-          "writeOnly": true
+          "description": "Write-only: a view leaves it out (older clients refuse it there) and carries `webhookAuth`. Omitted: `hmac`."
         },
         "secret": {
           "description": "Write-only signing secret (`whsec_...` for `standard_webhooks`). Omitted: keep the stored one.",

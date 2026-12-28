@@ -76,19 +76,12 @@ fn provider_presets_are_accepted_as_signature_schemes() {
         "gitlab_token",
         "vercel_sha1",
     ] {
-        let raw =
-            create(json!({"type": "webhook", "signature": {"header": "x-sig", "scheme": scheme}}));
-        let decoded =
-            serde_json::from_value::<ClientFrame>(raw).unwrap_or_else(|e| panic!("{scheme}: {e}"));
-        let ClientFrame::CreateScheduledTask {
-            schedule: ScheduledTaskSchedule::Webhook { signature, .. },
-            ..
-        } = decoded
-        else {
-            panic!("a webhook schedule");
-        };
-        let stored = signature.unwrap().scheme.unwrap();
-        assert_eq!(serde_json::to_value(stored).unwrap(), scheme);
+        // The whole frame round trips: a sender or a duplicate check that lost the scheme would act on `hmac`.
+        let signature = json!({"header": "x-sig", "secretSet": false, "scheme": scheme});
+        assert!(
+            accepts(&create(json!({"type": "webhook", "signature": signature}))),
+            "{scheme}"
+        );
     }
     let unknown = create(json!({"type": "webhook", "signature": {"header": "x", "scheme": "md5"}}));
     assert!(serde_json::from_value::<ClientFrame>(unknown).is_err());

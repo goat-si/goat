@@ -72,8 +72,8 @@ pub struct ScheduledTaskWebhookSignature {
     #[ts(optional)]
     #[schemars(length(min = 1, max = 256))]
     pub secret_ref: Option<String>,
-    /// Write-only. Omitted: `hmac`.
-    #[serde(default, skip_serializing)]
+    /// Write-only: a view leaves it out (older clients refuse it there) and carries `webhookAuth`. Omitted: `hmac`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub scheme: Option<ScheduledTaskWebhookScheme>,
     /// Write-only signing secret (`whsec_...` for `standard_webhooks`). Omitted: keep the stored one.
