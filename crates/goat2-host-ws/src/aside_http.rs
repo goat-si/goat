@@ -43,6 +43,7 @@ use crate::peer_http_proxy::{
 const MAX_BODY_BYTES: usize = 16 * 1024;
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 const PEER_PROXY_TIMEOUT: Duration = Duration::from_secs(20);
+const LOCAL_REVOKE_BUDGET: Duration = Duration::from_secs(15);
 
 const PATH_DIAGNOSTICS: &str = "/api/providers/aside/diagnostics";
 const PATH_REVOKE_GRANT: &str = "/api/providers/aside/folder-grants/revoke";
@@ -192,10 +193,17 @@ fn translate_peer_response(
             "This machine does not have permission to manage Aside settings on that host.",
         );
     }
-    if matches!(
-        peer_resp.status,
-        StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED
-    ) {
+    let peer_has_structured_not_found = peer_resp.status == StatusCode::NOT_FOUND
+        && serde_json::from_slice::<serde_json::Value>(&peer_resp.body)
+            .ok()
+            .and_then(|v| v.pointer("/error/code").and_then(serde_json::Value::as_str).map(str::to_owned))
+            .is_some();
+    if !peer_has_structured_not_found
+        && matches!(
+            peer_resp.status,
+            StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_IMPLEMENTED
+        )
+    {
         return err_resp(
             state,
             headers,
@@ -433,22 +441,39 @@ async fn post_revoke_grant(
     };
     let cfg = to_aside_config(&resolved);
 
-    let _guard = REVOKE_LOCK.lock().await;
     let revoke_req = RevokeFolderGrantRequest {
         path: req.path,
         grant_id: req.grant_id,
         host_id: req.host_id,
     };
-    match ext::revoke_folder_grant(&cfg, &revoke_req).await {
-        Ok(res) => finish(
+    let outcome = tokio::time::timeout(LOCAL_REVOKE_BUDGET, async {
+        let _guard = REVOKE_LOCK.lock().await;
+        ext::revoke_folder_grant(&cfg, &revoke_req).await
+    })
+    .await;
+    match outcome {
+        Ok(Ok(res)) => finish(
             &state,
             &headers,
             json_response(StatusCode::OK, json!(res)),
         ),
-        Err(err) => {
+        Ok(Err(err)) => {
             let (status, code) = map_aside_err(&err);
-            err_resp(&state, &headers, status, code, &cfg.without_token(&err.to_string()))
+            err_resp(
+                &state,
+                &headers,
+                status,
+                code,
+                &cfg.without_token(&err.to_string()),
+            )
         }
+        Err(_) => err_resp(
+            &state,
+            &headers,
+            StatusCode::GATEWAY_TIMEOUT,
+            "revoke_timeout",
+            "Folder grant revocation timed out before completing.",
+        ),
     }
 }
 

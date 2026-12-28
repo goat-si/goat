@@ -290,6 +290,20 @@ pub(crate) async fn list_skills(cfg: &AsideAcpConfig) -> Result<Value, AsideErro
 
 async fn run_discovery_json(cfg: &AsideAcpConfig, args: &[String]) -> Result<Value, AsideError> {
     let mut cmd = build_aside_command(cfg, None)?;
+    // Scrub ambient Aside credentials/routing so discovery strictly reflects `cfg` alone.
+    for key in [
+        "ASIDE_API_TOKEN",
+        "ASIDE_API_URL",
+        "ASIDE_ACCOUNT",
+        "ASIDE_PROFILE",
+        "ASIDE_HOST",
+    ] {
+        cmd.env_remove(key);
+    }
+    if let Some(token) = cfg.active_token() {
+        cmd.env("ASIDE_API_TOKEN", token);
+    }
+    cmd.env("ASIDE_API_URL", &cfg.api_url);
     cmd.args(args).kill_on_drop(true);
     let output = finish_short_command(cfg, cmd, DISCOVERY_TIMEOUT_SECS).await?;
     serde_json::from_str(output.trim())

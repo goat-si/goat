@@ -1,12 +1,11 @@
 //! Unified non-secret diagnostics, read-only CLI discovery, and Remote Control folder grant
 //! management (`settings.listFolderGrants` / `settings.revokeFolderGrant`) for Aside.
 //!
-//! Shared directly by `goat2-host-ws` HTTP routes and ready for ACP JSON-RPC extension dispatch.
+//! Called directly by `goat2-host-ws::aside_http`.
 
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 use crate::cli::{self, DiscoveredAccount, DiscoveredHost, DiscoveredProfile};
 use crate::config::{AsideAcpConfig, DEFAULT_ASIDE_API_URL};
@@ -16,12 +15,10 @@ use crate::remote::{
     validate_path_segment,
 };
 
-/// JSON-RPC extension method constants for Aside diagnostics and folder grants.
-pub const METHOD_DIAGNOSTICS_GET: &str = "aside/diagnostics/get";
-pub const METHOD_FOLDER_GRANTS_LIST: &str = "aside/folderGrants/list";
-pub const METHOD_FOLDER_GRANTS_REVOKE: &str = "aside/folderGrants/revoke";
-
-const REMOTE_OP_TIMEOUT: Duration = Duration::from_secs(12);
+/// Single bounded deadline for the combined Remote Control host-list + folder-grants probe,
+/// strictly under the 20s Pen 2 peer proxy timeout so local/CLI results are never lost.
+const REMOTE_DIAGNOSTICS_BUDGET: Duration = Duration::from_secs(15);
+const REMOTE_REVOKE_TIMEOUT: Duration = Duration::from_secs(12);
 
 /// Non-secret effective Aside configuration diagnostics. Never includes `apiToken`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,7 +59,8 @@ impl AsideConfigDiagnostics {
     }
 }
 
-/// Non-secret redacted error reported by one bounded discovery probe.
+/// Non-secret fixed-message error reported by one bounded discovery probe.
+/// Never echoes raw CLI stderr (which could contain emails, paths, or opaque tokens).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AsideDiscoveryError {
@@ -80,6 +78,8 @@ pub struct AsideDiagnosticsReport {
     pub hosts: Vec<DiscoveredHost>,
     pub profiles: Vec<DiscoveredProfile>,
     pub folder_grants: Vec<FolderGrant>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub folder_grants_omitted: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_host_id: Option<String>,
     pub grants_available: bool,
@@ -89,12 +89,8 @@ pub struct AsideDiagnosticsReport {
     pub discovery_errors: Vec<AsideDiscoveryError>,
 }
 
-/// Response payload for `settings.listFolderGrants`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FolderGrantsResponse {
-    pub host_id: String,
-    pub grants: Vec<FolderGrant>,
+fn is_zero(v: &usize) -> bool {
+    *v == 0
 }
 
 /// Request payload for `settings.revokeFolderGrant`.
@@ -121,53 +117,25 @@ fn sanitize_for_cfg(cfg: &AsideAcpConfig, raw: &str) -> String {
     sanitize_error_text(&cfg.without_token(raw))
 }
 
-fn discovery_error(cfg: &AsideAcpConfig, scope: &str, err: &AsideError) -> AsideDiscoveryError {
-    let diag = err.diagnostic();
+fn fixed_discovery_message(kind: &str) -> &'static str {
+    match kind {
+        "browser_closed" => "Aside browser is not running.",
+        "signed_out" => "Aside CLI is signed out.",
+        "auth_required" => "Aside authentication is required.",
+        "invalid_selection" => "Aside account or host selector is invalid.",
+        "aside_offline" => "Aside host is offline.",
+        "rate_limited" => "Aside rate limit reached.",
+        _ => "Aside CLI discovery is unavailable.",
+    }
+}
+
+fn discovery_error(scope: &str, err: &AsideError) -> AsideDiscoveryError {
+    let kind = err.diagnostic().kind;
     AsideDiscoveryError {
         scope: scope.to_owned(),
-        kind: diag.kind.to_owned(),
-        message: sanitize_for_cfg(cfg, &diag.message),
+        kind: kind.to_owned(),
+        message: fixed_discovery_message(kind).to_owned(),
     }
-}
-
-async fn resolve_remote_host(
-    remote: &RemoteControlClient,
-    host_id_override: Option<&str>,
-) -> Result<String, AsideError> {
-    if let Some(explicit) = host_id_override.map(str::trim).filter(|s| !s.is_empty()) {
-        return Ok(validate_path_segment("host_id", explicit)?.to_owned());
-    }
-    tokio::time::timeout(REMOTE_OP_TIMEOUT, remote.discover_host_id())
-        .await
-        .unwrap_or_else(|_| {
-            Err(AsideError::remote_unavailable(
-                "NETWORK",
-                "Aside Remote Control did not answer in time.",
-            ))
-        })
-}
-
-/// List folder grants via allowlisted `settings.listFolderGrants` over Remote Control.
-pub async fn list_folder_grants(
-    cfg: &AsideAcpConfig,
-    host_id_override: Option<&str>,
-) -> Result<FolderGrantsResponse, AsideError> {
-    let Some(remote) = RemoteControlClient::from_config(cfg) else {
-        return Err(AsideError::remote_unavailable(
-            "NO_API_TOKEN",
-            "Remote Control API token is required to list Aside folder grants.",
-        ));
-    };
-    let host_id = resolve_remote_host(&remote, host_id_override).await?;
-    let grants = tokio::time::timeout(REMOTE_OP_TIMEOUT, remote.list_folder_grants(&host_id))
-        .await
-        .unwrap_or_else(|_| {
-            Err(AsideError::remote_unavailable(
-                "NETWORK",
-                "Aside Remote Control did not answer in time.",
-            ))
-        })?;
-    Ok(FolderGrantsResponse { host_id, grants })
 }
 
 /// Explicitly revoke a folder grant via allowlisted `settings.revokeFolderGrant` with strict
@@ -201,22 +169,26 @@ pub async fn revoke_folder_grant(
             "Remote Control API token is required to revoke Aside folder grants.",
         ));
     };
-    let host_id = resolve_remote_host(&remote, checked_host_override.as_deref()).await?;
-    tokio::time::timeout(
-        REMOTE_OP_TIMEOUT,
-        remote.revoke_folder_grant(&host_id, &checked_path, checked_grant_id.as_deref()),
-    )
+    tokio::time::timeout(REMOTE_REVOKE_TIMEOUT, async {
+        let host_id = match checked_host_override {
+            Some(explicit) => explicit,
+            None => remote.discover_host_id().await?,
+        };
+        remote
+            .revoke_folder_grant(&host_id, &checked_path, checked_grant_id.as_deref())
+            .await?;
+        Ok(RevokeFolderGrantResponse {
+            host_id,
+            path: checked_path,
+            revoked: true,
+        })
+    })
     .await
     .unwrap_or_else(|_| {
         Err(AsideError::remote_unavailable(
             "NETWORK",
             "Aside Remote Control did not answer in time.",
         ))
-    })?;
-    Ok(RevokeFolderGrantResponse {
-        host_id,
-        path: checked_path,
-        revoked: true,
     })
 }
 
@@ -228,41 +200,52 @@ pub async fn collect_diagnostics(cfg: &AsideAcpConfig) -> AsideDiagnosticsReport
 
     let remote_future = async {
         let Some(ref client) = remote else {
-            return (None, Vec::new(), None, Vec::new());
+            return (None, Vec::new(), 0usize, None, Vec::new());
         };
-        let remote_hosts = tokio::time::timeout(REMOTE_OP_TIMEOUT, client.list_hosts())
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default();
-        match resolve_remote_host(client, None).await {
-            Ok(host_id) => match tokio::time::timeout(
-                REMOTE_OP_TIMEOUT,
-                client.list_folder_grants(&host_id),
-            )
-            .await
-            {
-                Ok(Ok(grants)) => (Some(host_id), grants, None, remote_hosts),
-                Ok(Err(err)) => (
-                    Some(host_id),
+        let work = async {
+            let remote_hosts = match client.list_hosts().await {
+                Ok(hosts) => hosts,
+                Err(err) => {
+                    return (
+                        None,
+                        Vec::new(),
+                        0usize,
+                        Some(sanitize_for_cfg(cfg, &err.to_string())),
+                        Vec::new(),
+                    );
+                }
+            };
+            match client.resolve_host_id_from(&remote_hosts) {
+                Ok(host_id) => match client.list_folder_grants(&host_id).await {
+                    Ok((grants, omitted)) => (Some(host_id), grants, omitted, None, remote_hosts),
+                    Err(err) => (
+                        Some(host_id),
+                        Vec::new(),
+                        0usize,
+                        Some(sanitize_for_cfg(cfg, &err.to_string())),
+                        remote_hosts,
+                    ),
+                },
+                Err(err) => (
+                    None,
                     Vec::new(),
+                    0usize,
                     Some(sanitize_for_cfg(cfg, &err.to_string())),
                     remote_hosts,
                 ),
-                Err(_) => (
-                    Some(host_id),
+            }
+        };
+        tokio::time::timeout(REMOTE_DIAGNOSTICS_BUDGET, work)
+            .await
+            .unwrap_or_else(|_| {
+                (
+                    None,
                     Vec::new(),
+                    0usize,
                     Some("Aside Remote Control did not answer in time.".to_owned()),
-                    remote_hosts,
-                ),
-            },
-            Err(err) => (
-                None,
-                Vec::new(),
-                Some(sanitize_for_cfg(cfg, &err.to_string())),
-                remote_hosts,
-            ),
-        }
+                    Vec::new(),
+                )
+            })
     };
 
     let (accounts_res, hosts_res, profiles_res, remote_res) = tokio::join!(
@@ -276,26 +259,27 @@ pub async fn collect_diagnostics(cfg: &AsideAcpConfig) -> AsideDiagnosticsReport
     let accounts = match accounts_res {
         Ok(list) => list,
         Err(err) => {
-            discovery_errors.push(discovery_error(cfg, "accounts", &err));
+            discovery_errors.push(discovery_error("accounts", &err));
             Vec::new()
         }
     };
     let mut hosts = match hosts_res {
         Ok(list) => list,
         Err(err) => {
-            discovery_errors.push(discovery_error(cfg, "hosts", &err));
+            discovery_errors.push(discovery_error("hosts", &err));
             Vec::new()
         }
     };
     let profiles = match profiles_res {
         Ok(list) => list,
         Err(err) => {
-            discovery_errors.push(discovery_error(cfg, "profiles", &err));
+            discovery_errors.push(discovery_error("profiles", &err));
             Vec::new()
         }
     };
 
-    let (remote_host_id, folder_grants, grants_error, remote_hosts) = remote_res;
+    let (remote_host_id, folder_grants, folder_grants_omitted, grants_error, remote_hosts) =
+        remote_res;
     for rh in remote_hosts {
         if !hosts.iter().any(|existing| existing.id == rh.id) {
             hosts.push(DiscoveredHost {
@@ -317,44 +301,10 @@ pub async fn collect_diagnostics(cfg: &AsideAcpConfig) -> AsideDiagnosticsReport
         hosts,
         profiles,
         folder_grants,
+        folder_grants_omitted,
         remote_host_id,
         grants_available,
         grants_error,
         discovery_errors,
-    }
-}
-
-/// Pure JSON-RPC/ACP extension method dispatcher (`aside/diagnostics/get`,
-/// `aside/folderGrants/list`, `aside/folderGrants/revoke`).
-pub async fn dispatch_ext_method(
-    cfg: &AsideAcpConfig,
-    method: &str,
-    params: Value,
-) -> Result<Value, AsideError> {
-    match method {
-        METHOD_DIAGNOSTICS_GET => {
-            let report = collect_diagnostics(cfg).await;
-            serde_json::to_value(report)
-                .map_err(|e| AsideError::internal(format!("failed serializing diagnostics: {e}")))
-        }
-        METHOD_FOLDER_GRANTS_LIST => {
-            let host_id = params.get("hostId").and_then(Value::as_str);
-            let res = list_folder_grants(cfg, host_id).await?;
-            serde_json::to_value(res).map_err(|e| {
-                AsideError::internal(format!("failed serializing folder grants: {e}"))
-            })
-        }
-        METHOD_FOLDER_GRANTS_REVOKE => {
-            let req: RevokeFolderGrantRequest = serde_json::from_value(params)
-                .map_err(|_| AsideError::invalid_selection("Invalid revokeFolderGrant params."))?;
-            let res = revoke_folder_grant(cfg, &req).await?;
-            serde_json::to_value(res).map_err(|e| {
-                AsideError::internal(format!("failed serializing revoke response: {e}"))
-            })
-        }
-        _ => Err(AsideError::invalid_selection(format!(
-            "Unknown Aside extension method: {}",
-            json!(method)
-        ))),
     }
 }

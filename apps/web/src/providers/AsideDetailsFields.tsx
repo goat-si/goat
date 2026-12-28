@@ -3,6 +3,7 @@ import "../i18n/groups/providers.ts";
 import { useId, useState, type ReactNode } from "react";
 import { useWebT, type WebTranslationKey } from "../i18n/index.ts";
 import { AsideDiagnosticsPanel } from "./AsideDiagnosticsPanel.tsx";
+import { invalidateAsideDiagnostics } from "./asideDiagnosticsStore.ts";
 import { Button, ErrorLine, FAINT, Row, text } from "./ui.tsx";
 
 const MIN_ASIDE_API_TOKEN_LENGTH = 6;
@@ -60,6 +61,15 @@ export function AsideDetailsFields({ instanceId, config, busy, patch, field, val
   const setLabel = tr("providers.action.set");
   const clearLabel = tr("providers.action.clear");
 
+  const savePatch = async (
+    key: string,
+    body: { config?: Record<string, string | null> },
+  ): Promise<boolean> => {
+    const ok = await patch(key, body);
+    if (ok) invalidateAsideDiagnostics(instanceId);
+    return ok;
+  };
+
   const saveToken = () => {
     const trimmed = apiToken.trim();
     if (trimmed.length < MIN_ASIDE_API_TOKEN_LENGTH) {
@@ -68,7 +78,7 @@ export function AsideDetailsFields({ instanceId, config, busy, patch, field, val
     }
     setApiTokenError(null);
     setApiToken("");
-    void patch("aside-api-token", { config: { apiToken: trimmed } });
+    void savePatch("aside-api-token", { config: { apiToken: trimmed } });
   };
 
   const saveApiUrl = () => {
@@ -79,7 +89,7 @@ export function AsideDetailsFields({ instanceId, config, busy, patch, field, val
       return;
     }
     setApiUrlError(null);
-    void patch("aside-api-url", { config: { apiUrl: trimmed } }).then((ok) => {
+    void savePatch("aside-api-url", { config: { apiUrl: trimmed } }).then((ok) => {
       if (ok) setApiUrl("");
     });
   };
@@ -89,7 +99,7 @@ export function AsideDetailsFields({ instanceId, config, busy, patch, field, val
       <Row
         label={tr("providers.aside.apiToken")}
         actions={hasToken
-          ? <Button onClick={() => { setApiTokenError(null); void patch("aside-api-token-clear", { config: { apiToken: null } }); }} disabled={busy}>{clearLabel}</Button>
+          ? <Button onClick={() => { setApiTokenError(null); void savePatch("aside-api-token-clear", { config: { apiToken: null } }); }} disabled={busy}>{clearLabel}</Button>
           : <Button onClick={saveToken} disabled={busy || !apiToken.trim()}>{setLabel}</Button>}
       >
         <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -116,7 +126,7 @@ export function AsideDetailsFields({ instanceId, config, busy, patch, field, val
       <Row
         label={tr("providers.aside.apiUrl")}
         actions={hasApiUrl
-          ? <Button onClick={() => { setApiUrlError(null); void patch("aside-api-url-clear", { config: { apiUrl: null } }); }} disabled={busy}>{clearLabel}</Button>
+          ? <Button onClick={() => { setApiUrlError(null); void savePatch("aside-api-url-clear", { config: { apiUrl: null } }); }} disabled={busy}>{clearLabel}</Button>
           : <Button onClick={saveApiUrl} disabled={busy || !apiUrl.trim()}>{setLabel}</Button>}
       >
         <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -147,11 +157,11 @@ export function AsideDetailsFields({ instanceId, config, busy, patch, field, val
             key={key}
             label={label}
             actions={configured
-              ? <Button onClick={() => void patch(`aside-${key}-clear`, { config: { [key]: null } })} disabled={busy}>{clearLabel}</Button>
+              ? <Button onClick={() => void savePatch(`aside-${key}-clear`, { config: { [key]: null } })} disabled={busy}>{clearLabel}</Button>
               : (
                   <Button
                     onClick={() =>
-                      void patch(`aside-${key}`, { config: { [key]: value.trim() } }).then((ok) => {
+                      void savePatch(`aside-${key}`, { config: { [key]: value.trim() } }).then((ok) => {
                         if (ok) setOverrides((prev) => ({ ...prev, [key]: "" }));
                       })
                     }
@@ -172,7 +182,7 @@ export function AsideDetailsFields({ instanceId, config, busy, patch, field, val
         instanceId={instanceId}
         config={config}
         busy={busy}
-        patch={patch}
+        patch={savePatch}
       />
     </>
   );

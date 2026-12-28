@@ -62,10 +62,47 @@ pub(crate) fn validate_cli_selector<'a>(label: &str, raw: &'a str) -> Result<&'a
     Ok(trimmed)
 }
 
+fn looks_like_email(s: &str) -> bool {
+    let Some((local, domain)) = s.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !local.chars().any(char::is_whitespace)
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !domain.chars().any(char::is_whitespace)
+}
+
+fn looks_like_filesystem_path(s: &str) -> bool {
+    s.starts_with('/')
+        || s.starts_with("~/")
+        || s.contains('\\')
+        || (s.len() >= 3 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':')
+}
+
 fn clean_label(val: Option<&Value>, max_len: usize) -> Option<String> {
     val.and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= max_len && !s.chars().any(char::is_control))
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= max_len
+                && !s.chars().any(char::is_control)
+                && !looks_like_email(s)
+                && !looks_like_filesystem_path(s)
+        })
+        .map(str::to_owned)
+}
+
+fn clean_id(val: Option<&Value>, max_len: usize) -> Option<String> {
+    val.and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= max_len
+                && !s.chars().any(char::is_control)
+                && !looks_like_email(s)
+        })
         .map(str::to_owned)
 }
 
@@ -84,20 +121,20 @@ pub(crate) fn parse_accounts_json(raw: &Value) -> Vec<DiscoveredAccount> {
         .cloned()
         .unwrap_or_default();
     let mut out = Vec::new();
-    for item in items.iter().take(MAX_DISCOVERY_ITEMS) {
+    for (idx, item) in items.iter().take(MAX_DISCOVERY_ITEMS).enumerate() {
         let Some(obj) = item.as_object() else {
             continue;
         };
         let (selector, id_matches) = if let Some(num) = obj.get("id").and_then(Value::as_i64) {
             (format!("u{num}"), current_id == Some(num))
-        } else if let Some(sel) = clean_label(
+        } else if let Some(sel) = clean_id(
             obj.get("selector").or_else(|| obj.get("id")),
             MAX_SELECTOR_LEN,
         ) {
             let matches = current_str.as_deref() == Some(sel.as_str());
             (sel, matches)
         } else {
-            continue;
+            (format!("u{idx}"), current_id == Some(idx as i64))
         };
         let label = clean_label(obj.get("name").or_else(|| obj.get("label")), 128)
             .unwrap_or_else(|| selector.clone());

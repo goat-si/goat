@@ -96,38 +96,35 @@ pub fn validate_path_segment<'a>(label: &str, raw: &'a str) -> Result<&'a str, A
 }
 
 /// Strictly validate a folder grant path before sending it to `settings.revokeFolderGrant`.
+/// Preserves the exact path string (including a meaningful trailing space in a directory name).
 pub fn validate_folder_grant_path(raw: &str) -> Result<String, AsideError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_FOLDER_GRANT_PATH_BYTES {
+    if raw.is_empty() || raw.trim().is_empty() || raw.len() > MAX_FOLDER_GRANT_PATH_BYTES {
         return Err(AsideError::invalid_selection(
             "Invalid folder grant path: must be non-empty and within 4096 bytes.",
         ));
     }
-    if trimmed.contains('\0') || trimmed.chars().any(char::is_control) {
+    if raw.contains('\0') || raw.chars().any(char::is_control) {
         return Err(AsideError::invalid_selection(
             "Invalid folder grant path: must not contain control characters.",
         ));
     }
-    let is_windows_abs = trimmed.len() >= 3
-        && trimmed.as_bytes()[0].is_ascii_alphabetic()
-        && trimmed.as_bytes()[1] == b':'
-        && matches!(trimmed.as_bytes()[2], b'\\' | b'/');
-    let is_home_rel = trimmed == "~" || trimmed.starts_with("~/");
-    let is_unix_abs = trimmed.starts_with('/');
+    let is_windows_abs = raw.len() >= 3
+        && raw.as_bytes()[0].is_ascii_alphabetic()
+        && raw.as_bytes()[1] == b':'
+        && matches!(raw.as_bytes()[2], b'\\' | b'/');
+    let is_home_rel = raw == "~" || raw.starts_with("~/");
+    let is_unix_abs = raw.starts_with('/');
     if !is_unix_abs && !is_home_rel && !is_windows_abs {
         return Err(AsideError::invalid_selection(
             "Invalid folder grant path: must be an absolute path or start with ~/.",
         ));
     }
-    if trimmed
-        .split(['/', '\\'])
-        .any(|segment| segment == "..")
-    {
+    if raw.split(['/', '\\']).any(|segment| segment == "..") {
         return Err(AsideError::invalid_selection(
             "Invalid folder grant path: must not contain parent-directory traversal.",
         ));
     }
-    Ok(trimmed.to_owned())
+    Ok(raw.to_owned())
 }
 
 /// Strictly validate an optional folder grant identifier before forwarding to Remote Control.
@@ -287,10 +284,8 @@ impl RemoteControlClient {
         Ok(hosts)
     }
 
-    /// Discover the target online Remote Control host ID.
-    pub async fn discover_host_id(&self) -> Result<String, AsideError> {
-        let hosts = self.list_hosts().await?;
-
+    /// Select the target online Remote Control host ID from a previously fetched host list.
+    pub fn resolve_host_id_from(&self, hosts: &[RemoteHostInfo]) -> Result<String, AsideError> {
         if let Some(pref) = self.preferred_host.as_deref()
             && pref != "local"
             && pref != "remote"
@@ -334,6 +329,12 @@ impl RemoteControlClient {
             "NO_ONLINE_HOST",
             "No online Aside host with Remote Control enabled was found.",
         ))
+    }
+
+    /// Discover the target online Remote Control host ID.
+    pub async fn discover_host_id(&self) -> Result<String, AsideError> {
+        let hosts = self.list_hosts().await?;
+        self.resolve_host_id_from(&hosts)
     }
 
     /// Invoke an allowlisted Remote Control tRPC procedure ([ALLOWED_PROCEDURES]).
@@ -390,11 +391,15 @@ impl RemoteControlClient {
     }
 
     /// Read-only list of Aside folder grants via allowlisted `settings.listFolderGrants`.
-    pub async fn list_folder_grants(&self, host_id: &str) -> Result<Vec<FolderGrant>, AsideError> {
+    /// Returns `(grants, omitted_count)` and fails closed on unreadable/unexpected payload shapes.
+    pub async fn list_folder_grants(
+        &self,
+        host_id: &str,
+    ) -> Result<(Vec<FolderGrant>, usize), AsideError> {
         let raw = self
             .trpc_call(host_id, "settings.listFolderGrants", json!({}))
             .await?;
-        Ok(parse_folder_grants(&raw))
+        parse_folder_grants(&raw)
     }
 
     /// Explicitly revoke one Aside folder grant via allowlisted `settings.revokeFolderGrant`.
@@ -411,9 +416,10 @@ impl RemoteControlClient {
             let checked_id = validate_folder_grant_id(id)?;
             body.insert("id".to_owned(), json!(checked_id));
         }
-        self.trpc_call(host_id, "settings.revokeFolderGrant", Value::Object(body))
-            .await
-            .map(|_| ())
+        let reply = self
+            .trpc_call(host_id, "settings.revokeFolderGrant", Value::Object(body))
+            .await?;
+        check_revoke_reply(&reply, &|text| self.scrub_token(text))
     }
 
     /// Probe live dynamic models and billing usage over official Remote Control.
@@ -678,16 +684,53 @@ fn clean_opt_str(val: Option<&Value>, max_len: usize) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn parse_folder_grants(raw: &Value) -> Vec<FolderGrant> {
+fn check_revoke_reply(reply: &Value, scrub: &dyn Fn(&str) -> String) -> Result<(), AsideError> {
+    if reply.is_null() {
+        return Err(AsideError::remote_unavailable(
+            "INVALID_REVOKE_RESPONSE",
+            "Aside Remote Control returned an unreadable folder grant revocation response.",
+        ));
+    }
+    if reply.as_bool() == Some(false) {
+        return Err(AsideError::remote_unavailable(
+            "REVOKE_REFUSED",
+            "Aside Remote Control did not revoke the folder grant.",
+        ));
+    }
+    if let Some(obj) = reply.as_object() {
+        if let Some(err_val) = obj.get("error").filter(|v| !v.is_null()) {
+            let msg = err_val
+                .as_str()
+                .or_else(|| err_val.get("message").and_then(Value::as_str))
+                .unwrap_or("Aside Remote Control refused folder grant revocation.");
+            return Err(AsideError::classify(&scrub(msg)));
+        }
+        for flag in ["revoked", "ok", "success"] {
+            if obj.get(flag).and_then(Value::as_bool) == Some(false) {
+                return Err(AsideError::remote_unavailable(
+                    "REVOKE_REFUSED",
+                    "Aside Remote Control did not revoke the folder grant.",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn parse_folder_grants(raw: &Value) -> Result<(Vec<FolderGrant>, usize), AsideError> {
     let items = raw
         .as_array()
         .or_else(|| raw.get("grants").and_then(Value::as_array))
         .or_else(|| raw.get("folders").and_then(Value::as_array))
         .or_else(|| raw.get("items").and_then(Value::as_array));
     let Some(items) = items else {
-        return Vec::new();
+        return Err(AsideError::remote_unavailable(
+            "INVALID_FOLDER_GRANTS",
+            "Aside Remote Control returned an unexpected folder grants payload.",
+        ));
     };
     let mut out = Vec::new();
+    let mut omitted = items.len().saturating_sub(MAX_FOLDER_GRANTS);
     for entry in items.iter().take(MAX_FOLDER_GRANTS) {
         if let Some(path_str) = entry.as_str() {
             if let Ok(path) = validate_folder_grant_path(path_str) {
@@ -698,10 +741,13 @@ fn parse_folder_grants(raw: &Value) -> Vec<FolderGrant> {
                     scope: None,
                     granted_at: None,
                 });
+            } else {
+                omitted += 1;
             }
             continue;
         }
         let Some(obj) = entry.as_object() else {
+            omitted += 1;
             continue;
         };
         let raw_path = obj
@@ -710,6 +756,7 @@ fn parse_folder_grants(raw: &Value) -> Vec<FolderGrant> {
             .or_else(|| obj.get("directory"))
             .and_then(Value::as_str);
         let Some(Ok(path)) = raw_path.map(validate_folder_grant_path) else {
+            omitted += 1;
             continue;
         };
         let grant_id = obj
@@ -736,7 +783,7 @@ fn parse_folder_grants(raw: &Value) -> Vec<FolderGrant> {
             granted_at,
         });
     }
-    out
+    Ok((out, omitted))
 }
 
 pub fn build_remote_model_selection(selection: &SessionSelection) -> Option<Value> {

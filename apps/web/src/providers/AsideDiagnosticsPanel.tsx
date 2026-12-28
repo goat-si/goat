@@ -272,37 +272,57 @@ export function AsideDiagnosticsPanel({ instanceId, config, busy, patch }: Aside
                     ) : data.folderGrants.length === 0 ? (
                       <span style={text(12, FAINT)}>{tr("providers.aside.folderGrants.empty")}</span>
                     ) : (
-                      data.folderGrants.map((grant) => {
-                        const isRevoking = snapshot.revokingPath === grant.path;
-                        return (
-                          <div
-                            key={grant.grantId ?? grant.path}
-                            data-aside-folder-grant={grant.path}
-                            style={{ alignItems: "center", display: "flex", gap: 8, justifyContent: "space-between" }}
-                          >
-                            <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-                              <span style={{ ...MONO_VALUE, color: INK }}>{grant.path}</span>
-                              {grant.scope ? <span style={text(12, FAINT)}>{grant.scope}</span> : null}
-                            </div>
-                            <Button
-                              danger
-                              actionId="aside-revoke-folder-grant"
-                              disabled={disabled}
-                              label={tr("providers.aside.folderGrants.revokeAria", { path: grant.path })}
-                              onClick={() => void onRevoke(grant)}
+                      <>
+                        {data.folderGrants.map((grant) => {
+                          const isRevoking = snapshot.revokingPath === grant.path;
+                          return (
+                            <div
+                              key={grant.grantId ?? grant.path}
+                              data-aside-folder-grant={grant.path}
+                              style={{ alignItems: "center", display: "flex", gap: 8, justifyContent: "space-between" }}
                             >
-                              {isRevoking
-                                ? tr("providers.aside.folderGrants.revoking")
-                                : tr("providers.aside.folderGrants.revoke")}
-                            </Button>
-                          </div>
-                        );
-                      })
+                              <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
+                                <span style={{ ...MONO_VALUE, color: INK }}>{grant.path}</span>
+                                {grant.scope ? <span style={text(12, FAINT)}>{grant.scope}</span> : null}
+                              </div>
+                              <Button
+                                danger
+                                actionId="aside-revoke-folder-grant"
+                                disabled={disabled}
+                                label={tr("providers.aside.folderGrants.revokeAria", { path: grant.path })}
+                                onClick={() => void onRevoke(grant)}
+                              >
+                                {isRevoking
+                                  ? tr("providers.aside.folderGrants.revoking")
+                                  : tr("providers.aside.folderGrants.revoke")}
+                              </Button>
+                            </div>
+                          );
+                        })}
+                        {data.folderGrantsOmitted && data.folderGrantsOmitted > 0 ? (
+                          <span data-aside-folder-grants-omitted="" style={text(12, FAINT)}>
+                            {tr("providers.aside.folderGrants.omitted", { count: data.folderGrantsOmitted })}
+                          </span>
+                        ) : null}
+                      </>
                     )}
                     <ErrorLine error={snapshot.revokeError} />
                   </div>
                 </Row>
               </div>
+
+              {data.discoveryErrors && data.discoveryErrors.length > 0 ? (
+                <div data-aside-discovery-errors="" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  {data.discoveryErrors.map((err) => (
+                    <span key={err.scope} style={text(12, FAINT)}>
+                      {tr("providers.aside.diagnostics.discoveryWarning", {
+                        scope: err.scope,
+                        message: err.message,
+                      })}
+                    </span>
+                  ))}
+                </div>
+              ) : null}
             </>
           ) : null}
         </div>
