@@ -36,6 +36,14 @@ pub struct BoundSender<'a> {
     pub route: &'a SecretRouteTrust,
 }
 
+/// An approval as this host stored it. Both times are Unix milliseconds on this host's clock.
+#[derive(Debug, Clone, Copy)]
+pub struct Approval<'a> {
+    pub binding: &'a Binding,
+    pub approved_at: i64,
+    pub expires_at: Option<i64>,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct BoundSubmission<'a> {
     pub envelope: &'a SealedSecretEnvelopeV2,
@@ -92,15 +100,18 @@ impl OpenOffer {
 pub(super) type OpenOffers = HashMap<String, HashMap<DeviceSlot, OpenOffer>>;
 
 impl SecretIntake {
-    /// The offer for this device. Asking again gives the same offer while it is open and nothing changed. expires_at is
-    /// when the approval ends, in Unix milliseconds. Reads the disk.
+    /// The offer for this device. Asking again gives the same offer while it is open and nothing changed. Reads the disk.
     pub fn open_bound(
         &self,
-        binding: &Binding,
-        expires_at: Option<i64>,
+        approval: &Approval<'_>,
         sender: &BoundSender<'_>,
         now_ms: i64,
     ) -> Result<SecretIntakeOfferV2, IntakeError> {
+        let Approval {
+            binding,
+            approved_at,
+            expires_at,
+        } = *approval;
         route::check(sender)?;
         if !wire::is_valid(binding) {
             return Err(IntakeError::InvalidBinding);
@@ -112,6 +123,10 @@ impl SecretIntake {
         if burn.is_offer_used(&binding.offer_id)? {
             return Err(IntakeError::AlreadyUsed);
         }
+        // The record that was here may have had this approval as used. The person approves again.
+        if burn.was_replaced_since(approved_at)? {
+            return Err(IntakeError::OutcomeUnknown);
+        }
         let (ttl_ms, ttl) = lifetime(expires_at, now_ms)?;
 
         for slots in offers.values_mut() {
@@ -121,6 +136,7 @@ impl SecretIntake {
         if let Some(open) = offers.get(&binding.offer_id).and_then(|s| s.get(&slot))
             && open.offer.meta.binding == *binding
             && open.offer.meta.host_id == host.node_id()
+            && open.offer.meta.expires_at_ms <= now_ms.saturating_add(ttl_ms)
         {
             return Ok(wire::offer(&open.offer));
         }
@@ -152,27 +168,25 @@ impl SecretIntake {
                 return SecretEnvelopeReceipt::Rejected;
             }
         };
-        let binding = &envelope.envelope().meta.binding;
+        let meta = &envelope.envelope().meta;
         let done = match v2::open(key, &envelope) {
             // The buffer is wiped when this arm ends, also when commit panics.
             Ok(value) => catch_unwind(AssertUnwindSafe(|| {
                 commit(&BoundValue {
-                    binding,
+                    binding: &meta.binding,
                     value: &value,
                 })
             }))
             .unwrap_or(Commit::Unknown),
             Err(_) => Commit::Refused,
         };
-        let receipt = match done {
-            Commit::Stored => SecretEnvelopeReceipt::Accepted,
-            Commit::Refused => SecretEnvelopeReceipt::Rejected,
-            Commit::Unknown => return SecretEnvelopeReceipt::UnknownOutcome,
+        let (receipt, stored) = match done {
+            Commit::Stored => (SecretEnvelopeReceipt::Accepted, Some(true)),
+            Commit::Refused => (SecretEnvelopeReceipt::Rejected, Some(false)),
+            Commit::Unknown => (SecretEnvelopeReceipt::UnknownOutcome, None),
         };
-        // Without this row a repeat is told that the outcome is unknown, which is safe.
-        let finished = self
-            .ledger()
-            .and_then(|burn| burn.finish_use(&binding.offer_id, done == Commit::Stored));
+        // When this fails, a repeat is told that the outcome is unknown, which is safe.
+        let finished = self.ledger().and_then(|burn| burn.finish_use(meta, stored));
         if let Err(error) = finished {
             tracing::warn!(%error, "the end of a bound secret answer was not recorded");
         }
@@ -184,15 +198,15 @@ impl SecretIntake {
         self.ledger()?.discard_bound(offer_id, now_ms)
     }
 
-    /// Every check, then the row on disk. From the row on, the offer is used whatever happens.
+    /// Every check, then the row on disk. From the row on, the offer is used whatever happens. An envelope that was used
+    /// before must not be called refused when that is not certain, so a sender that proved who it is gets that answer
+    /// first, also over a route that takes nothing.
     fn use_up(
         &self,
         submission: &BoundSubmission<'_>,
         sender: &BoundSender<'_>,
         now_ms: i64,
     ) -> Result<(IntakeKey, VerifiedEnvelope), IntakeError> {
-        route::check(sender)?;
-        let burn = self.ledger()?;
         let mut offers = self.lock_bound();
         let (slot, sign_pub) = self.bound_sender(sender)?;
         let envelope = wire::envelope(submission.envelope)?;
@@ -203,8 +217,12 @@ impl SecretIntake {
         let meta = &verified.envelope().meta;
         let offer_id = &meta.binding.offer_id;
         let Some(open) = offers.get(offer_id).and_then(|slots| slots.get(&slot)) else {
-            return Err(burn.why_not_open(meta, &slot)?);
+            let known = self
+                .ledger()
+                .and_then(|burn| burn.why_not_open(meta, &slot, &self.boot_id));
+            return Err(known.unwrap_or(IntakeError::OutcomeUnknown));
         };
+        route::check(sender)?;
         if open.is_expired(now_ms) {
             return Err(IntakeError::Expired);
         }
@@ -212,6 +230,7 @@ impl SecretIntake {
             return Err(SealError::WrongRequest.into());
         }
 
+        let burn = self.ledger()?;
         let recorded = burn.use_offer(meta, submission.scope, &slot, now_ms);
         // The offer is now used, or its state is unknown. Either way no key for it survives, on any device.
         let key = offers
@@ -221,7 +240,11 @@ impl SecretIntake {
         match recorded {
             Ok(true) => {}
             Ok(false) => return Err(IntakeError::AlreadyUsed),
-            Err(_) => return Err(IntakeError::BurnUncertain),
+            Err(_) => {
+                // The row may be on disk although the write failed. Nothing is stored, so say so if that works now.
+                let _ = burn.finish_use(meta, Some(false));
+                return Err(IntakeError::BurnUncertain);
+            }
         }
         Ok((key.ok_or(IntakeError::Unreadable)?, verified))
     }

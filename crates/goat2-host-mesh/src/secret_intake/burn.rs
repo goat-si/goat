@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS consumed(
   PRIMARY KEY(offer_id, nonce, boot_id));
 CREATE INDEX IF NOT EXISTS consumed_scope ON consumed(scope) WHERE discarded_at IS NULL;
 CREATE TABLE IF NOT EXISTS envelope_peers(node_id TEXT PRIMARY KEY, seen_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS peers_lost(at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS replaced(at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS ledger(id TEXT NOT NULL, changes INTEGER NOT NULL);
 ";
 
@@ -638,9 +638,9 @@ fn open_connection(data_dir: &Path, path: &Path) -> Result<(Connection, FileId),
         Marked::Never => false,
     };
     if other_ledger {
-        // Its machines with version 2 are not known here, whether or not it ever had an answer.
+        // Its used offers and its machines with version 2 are not known here, whether or not it ever had an answer.
         tx.execute(
-            "INSERT INTO peers_lost(at) VALUES(?1)",
+            "INSERT INTO replaced(at) VALUES(?1)",
             params![real_now_ms()],
         )?;
     }

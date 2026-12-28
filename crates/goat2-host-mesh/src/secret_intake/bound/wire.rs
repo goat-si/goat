@@ -6,7 +6,7 @@ use goat2_contracts::{
     SealedSecretEnvelopeV2, SecretAllowedCallers, SecretDurability, SecretEnvelopeMetaV2,
     SecretIntakeOfferV2, SecretSink, is_loopback_callback_uri,
 };
-use goat2_host_secrets::requests::normalize_secret_origin;
+use goat2_host_secrets::requests::{is_exact_https_url, normalize_secret_origin};
 use goat2_pen_proto::secret_seal::SealError;
 use goat2_pen_proto::secret_seal::v2::{
     AllowedCallers, Binding, Durability, Envelope, Meta, Offer, Sink,
@@ -32,7 +32,10 @@ pub(super) fn is_valid(binding: &Binding) -> bool {
             flow_id,
             redirect_uri,
             ..
-        } => named(&[flow_id]) && is_redirect(redirect_uri),
+        } => {
+            named(&[flow_id])
+                && (is_exact_https_url(redirect_uri) || is_loopback_callback_uri(redirect_uri))
+        }
         Sink::ConnectorSecret {
             connector_id,
             field,
@@ -59,17 +62,7 @@ fn is_env_key(key: &str) -> bool {
         && key.bytes().next().is_some_and(|b| !b.is_ascii_digit())
 }
 
-/// The address starts with its own origin, so it has no user name in it.
-fn is_redirect(uri: &str) -> bool {
-    let https = uri.starts_with("https://")
-        && !uri.contains('#')
-        && normalize_secret_origin(uri)
-            .and_then(|origin| uri.strip_prefix(&origin).map(str::to_owned))
-            .is_some_and(|path| path.starts_with('/'));
-    https || is_loopback_callback_uri(uri)
-}
-
-fn text(bytes: impl AsRef<[u8]>) -> String {
+pub(super) fn text(bytes: impl AsRef<[u8]>) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
@@ -91,7 +84,7 @@ pub(super) fn offer(offer: &Offer) -> SecretIntakeOfferV2 {
                 Durability::Keep => SecretDurability::Keep,
             },
             allowed_callers: match &binding.allowed_callers {
-                AllowedCallers::PersonStarted => SecretAllowedCallers::PersonStarted,
+                AllowedCallers::PersonStarted => SecretAllowedCallers::PersonStarted {},
                 AllowedCallers::NamedBots(bots) => SecretAllowedCallers::NamedBots {
                     bot_ids: bots.clone(),
                 },
@@ -136,7 +129,7 @@ pub(super) fn plain_meta(meta: &SecretEnvelopeMetaV2) -> Result<Meta, SealError>
                 SecretDurability::Keep => Durability::Keep,
             },
             allowed_callers: match &meta.allowed_callers {
-                SecretAllowedCallers::PersonStarted => AllowedCallers::PersonStarted,
+                SecretAllowedCallers::PersonStarted {} => AllowedCallers::PersonStarted,
                 SecretAllowedCallers::NamedBots { bot_ids } => {
                     AllowedCallers::NamedBots(bot_ids.clone())
                 }

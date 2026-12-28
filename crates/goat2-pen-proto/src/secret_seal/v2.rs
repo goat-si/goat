@@ -17,7 +17,7 @@ use crate::pen::identity::{
     PenIdentity, fill_random, node_id, valid_x25519_public, verify_ed25519, x25519_dh,
     x25519_public_from_private,
 };
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 pub const VERSION: u16 = 2;
 
@@ -243,16 +243,11 @@ impl std::fmt::Debug for Envelope {
     }
 }
 
-/// The private key of one offer. [open] takes it by value, so it opens at most one envelope. Wiped on drop.
+/// The private key of one offer. [open] takes it by value, so it opens at most one envelope. Wiped on drop. It lies in
+/// a box, so moving this leaves no copy behind.
 pub struct IntakeKey {
-    secret: [u8; 32],
+    secret: Box<Zeroizing<[u8; 32]>>,
     meta: Meta,
-}
-
-impl Drop for IntakeKey {
-    fn drop(&mut self) {
-        self.secret.zeroize();
-    }
 }
 
 impl std::fmt::Debug for IntakeKey {
@@ -367,8 +362,10 @@ fn issue_offer_with(
         intake_pub: x25519_public_from_private(secret),
     };
     let host_sig = host.sign_ed25519(offer_bytes(&meta)?.bytes())?;
+    let mut kept = Box::new(Zeroizing::new([0u8; 32]));
+    kept.copy_from_slice(secret);
     let key = IntakeKey {
-        secret: *secret,
+        secret: kept,
         meta: meta.clone(),
     };
     let offer = Offer {

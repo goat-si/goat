@@ -303,8 +303,8 @@ pub enum SecretDurability {
     deny_unknown_fields
 )]
 pub enum SecretAllowedCallers {
-    /// Only work that a person started.
-    PersonStarted,
+    /// Only work that a person started. The braces make serde refuse unknown fields here too.
+    PersonStarted {},
     NamedBots {
         bot_ids: Vec<String>,
     },
@@ -391,7 +391,7 @@ fixed_error_text!(SecretEnvelopeMetaV2 SecretIntakeOfferV2 SealedSecretEnvelopeV
 pub enum SecretEnvelopeReceipt {
     /// The value reached its destination.
     Accepted,
-    /// This envelope stored nothing.
+    /// This submission stored nothing. It says nothing about an earlier one with the same envelope that ended.
     Rejected,
     /// The value may have reached its destination. Never send it again without asking the person.
     UnknownOutcome,
@@ -710,6 +710,9 @@ mod tests {
             value.pointer_mut(path).unwrap()[CANARY] = json!(CANARY);
             cases.push(value);
         }
+        let mut value = envelope_v2();
+        value["meta"]["allowedCallers"] = json!({"type": "person_started", "botIds": ["bot_1"]});
+        cases.push(value);
         for path in ["approvalOfferHash", "sink", "allowedCallers", "bootId"] {
             let mut value = envelope_v2();
             value["meta"].as_object_mut().unwrap().remove(path);

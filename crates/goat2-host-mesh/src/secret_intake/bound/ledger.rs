@@ -39,12 +39,15 @@ impl BurnLedger {
         .map(|inserted| inserted == 1)
     }
 
-    /// Records how a use ended. A row without this belongs to a commit that is running, failed halfway or was cut off.
-    pub(super) fn finish_use(&self, offer_id: &str, stored: bool) -> Result<(), IntakeError> {
+    /// Records how a use ended. stored is None when nobody knows. It stays NULL then, as for a commit that is running or
+    /// was cut off. A value that may be stored now was not removed before, so an earlier [Self::discard_bound] is undone.
+    pub(super) fn finish_use(&self, meta: &Meta, stored: Option<bool>) -> Result<(), IntakeError> {
         self.write(|tx| {
             tx.execute(
-                "UPDATE consumed SET stored = ?1 WHERE offer_id = ?2 AND stored IS NULL",
-                params![stored, offer_id],
+                "UPDATE consumed SET stored = ?1,
+                   discarded_at = CASE WHEN ?1 IS 0 THEN discarded_at END
+                 WHERE offer_id = ?2 AND nonce = ?3 AND boot_id = ?4 AND stored IS NULL",
+                params![stored, meta.binding.offer_id, meta.nonce, meta.boot_id],
             )
         })
         .map(|_| ())
@@ -70,12 +73,24 @@ impl BurnLedger {
         })
     }
 
-    /// The refusal for an envelope without an open offer. Only the sender whose envelope was used hears that its outcome
-    /// is unknown.
+    /// Whether another record was here at or after that time. What was used in it is not known.
+    pub(super) fn was_replaced_since(&self, at_ms: i64) -> Result<bool, IntakeError> {
+        self.read(|conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM replaced WHERE at >= ?1)",
+                params![at_ms],
+                |row| row.get(0),
+            )
+        })
+    }
+
+    /// The refusal for a verified envelope without an open offer. Only the sender whose envelope was used hears that its
+    /// outcome is unknown. An envelope for an earlier start may have been used in a record that is gone.
     pub(super) fn why_not_open(
         &self,
         meta: &Meta,
         from: &DeviceSlot,
+        boot_id: &[u8; 16],
     ) -> Result<IntakeError, IntakeError> {
         let used: Option<(Option<bool>, bool)> = self.read(|conn| {
             conn.query_row(
@@ -93,6 +108,9 @@ impl BurnLedger {
             .optional()
         })?;
         Ok(match used {
+            None if meta.boot_id != *boot_id && self.was_replaced_since(i64::MIN)? => {
+                IntakeError::OutcomeUnknown
+            }
             None => IntakeError::NotOpen,
             Some((None, true)) => IntakeError::OutcomeUnknown,
             Some(_) => IntakeError::AlreadyUsed,
@@ -117,14 +135,7 @@ impl BurnLedger {
     pub(super) fn may_be_v2_peer(&self, node_id: &str, now_ms: i64) -> Result<bool, IntakeError> {
         // A loss in the future also counts: the clock was set back.
         let recent = now_ms.saturating_sub(RELEARN_PEERS_MS);
-        let lost: bool = self.read(|conn| {
-            conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM peers_lost WHERE at > ?1)",
-                params![recent],
-                |row| row.get(0),
-            )
-        })?;
-        Ok(lost || self.is_v2_peer(node_id)?)
+        Ok(self.was_replaced_since(recent)? || self.is_v2_peer(node_id)?)
     }
 
     fn is_v2_peer(&self, node_id: &str) -> Result<bool, IntakeError> {

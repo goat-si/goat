@@ -31,6 +31,15 @@ fn binding(offer_id: &str) -> Binding {
     }
 }
 
+/// Approved now, without an end of its own.
+fn approve(binding: &Binding) -> Approval<'_> {
+    Approval {
+        binding,
+        approved_at: NOW,
+        expires_at: None,
+    }
+}
+
 fn with_sink(offer_id: &str, sink: Sink) -> Binding {
     Binding {
         sink,
@@ -127,7 +136,7 @@ fn answered(host: &SecretIntake, binding: &Binding) -> SealedSecretEnvelopeV2 {
         ingress: phone("phone_3"),
         route: &route,
     };
-    let offer = host.open_bound(binding, None, &sender, NOW).unwrap();
+    let offer = host.open_bound(&approve(binding), &sender, NOW).unwrap();
     sealed(&offer, binding, "phone_3", &person(3))
 }
 
@@ -185,7 +194,7 @@ fn every_kind_of_destination_gets_its_value_once_also_after_a_restart() {
         for (binding, envelope) in &sent {
             let receipt = submit(host, envelope, binding, &commits);
             assert_eq!(receipt, SecretEnvelopeReceipt::Rejected);
-            let again = host.open_bound(binding, None, &sender, NOW);
+            let again = host.open_bound(&approve(binding), &sender, NOW);
             assert_eq!(again.unwrap_err(), IntakeError::AlreadyUsed);
         }
     }
@@ -194,7 +203,9 @@ fn every_kind_of_destination_gets_its_value_once_also_after_a_restart() {
 
 #[test]
 fn a_changed_envelope_is_refused_before_the_offer_is_used() {
-    let other_key = "B".repeat(43);
+    // Valid base64url: the last character has no spare bits.
+    let other = |chars: usize| "B".repeat(chars - 1) + "A";
+    let other_key = other(43);
     let cases: [(Binding, &str, Value); 13] = [
         (binding("a"), "/meta/approvalOfferHash", json!(other_key)),
         (
@@ -213,8 +224,8 @@ fn a_changed_envelope_is_refused_before_the_offer_is_used() {
             "/meta/allowedCallers",
             json!({"type": "named_bots", "botIds": ["bot_1"]}),
         ),
-        (binding("a"), "/meta/nonce", json!("B".repeat(22))),
-        (binding("a"), "/meta/bootId", json!("B".repeat(22))),
+        (binding("a"), "/meta/nonce", json!(other(22))),
+        (binding("a"), "/meta/bootId", json!(other(22))),
         (binding("a"), "/meta/expiresAtMs", json!(NOW + 1)),
         (binding("a"), "/meta/offerId", json!("b")),
     ];
@@ -236,6 +247,47 @@ fn a_changed_envelope_is_refused_before_the_offer_is_used() {
         assert_eq!(commits.load(Ordering::SeqCst), 0, "{path}");
         let receipt = submit(&host, &envelope, &binding, &commits);
         assert_eq!(receipt, SecretEnvelopeReceipt::Accepted, "{path}");
+    }
+}
+
+/// The device signs these correctly, so only the comparison with the open offer can refuse them.
+#[test]
+fn an_answer_for_another_binding_of_the_same_offer_is_refused_before_it_is_used() {
+    let approved = binding("offer_1");
+    let changes: [fn(&mut Binding); 7] = [
+        |_| {},
+        |b| b.approval_offer_hash[0] ^= 1,
+        |b| b.config_revision ^= 1,
+        |b| b.durability = Durability::Keep,
+        |b| b.allowed_callers = AllowedCallers::NamedBots(vec!["bot_1".into()]),
+        |b| b.sink = mcp("offer_1").sink,
+        |b| {
+            let Sink::ProviderCredential {
+                destination_origin, ..
+            } = &mut b.sink
+            else {
+                unreachable!()
+            };
+            *destination_origin = "https://api.example.col".into();
+        },
+    ];
+    for change in changes {
+        let (dir, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let host = intake(dir.path());
+        let good = answered(&host, &approved);
+        // The same machine with another start: the first case differs only in nonce, boot id and key.
+        let mut changed = approved.clone();
+        change(&mut changed);
+        let foreign = answered(&intake(elsewhere.path()), &changed);
+        let commits = AtomicUsize::new(0);
+        for current in [&approved, &changed] {
+            let receipt = submit(&host, &foreign, current, &commits);
+            assert_eq!(receipt, SecretEnvelopeReceipt::Rejected);
+        }
+        assert!(!host.ledger().unwrap().is_offer_used("offer_1").unwrap());
+        assert_eq!(commits.load(Ordering::SeqCst), 0);
+        let receipt = submit(&host, &good, &approved, &commits);
+        assert_eq!(receipt, SecretEnvelopeReceipt::Accepted);
     }
 }
 
@@ -300,19 +352,28 @@ fn one_approval_is_used_by_one_device_only() {
     let dir = tempfile::tempdir().unwrap();
     let host = intake(dir.path());
     let (approved, route) = (binding("offer_1"), direct());
-    let first = answered(&host, &approved);
+    let own = BoundSender {
+        ingress: phone("phone_3"),
+        route: &route,
+    };
+    let offer = host.open_bound(&approve(&approved), &own, NOW).unwrap();
+    let first = sealed(&offer, &approved, "phone_3", &person(3));
+    let foreign = sealed(&offer, &approved, "phone_4", &person(4));
     let other = BoundSender {
         ingress: phone("phone_4"),
         route: &route,
     };
-    let offer = host.open_bound(&approved, None, &other, NOW).unwrap();
+    let offer = host.open_bound(&approve(&approved), &other, NOW).unwrap();
     let second = sealed(&offer, &approved, "phone_4", &person(4));
     let commits = AtomicUsize::new(0);
-    // The envelope of one device from the connection of another.
-    let stolen = host.submit_bound(&submission(&first, &approved), &other, NOW, |_| {
-        Commit::Stored
-    });
-    assert_eq!(stolen, SecretEnvelopeReceipt::Rejected);
+    // The envelope of one device from the connection of another, and one that another device signed for this offer.
+    for envelope in [&first, &foreign] {
+        let receipt = host.submit_bound(&submission(envelope, &approved), &other, NOW, |_| {
+            commits.fetch_add(1, Ordering::SeqCst);
+            Commit::Stored
+        });
+        assert_eq!(receipt, SecretEnvelopeReceipt::Rejected);
+    }
     let receipt = submit(&host, &first, &approved, &commits);
     assert_eq!(receipt, SecretEnvelopeReceipt::Accepted);
     let late = host.submit_bound(&submission(&second, &approved), &other, NOW, |_| {
@@ -329,35 +390,115 @@ fn a_commit_that_was_cut_off_is_unknown_and_never_repeated() {
     let dir = tempfile::tempdir().unwrap();
     let host = intake(dir.path());
     let (approved, route) = (binding("offer_1"), direct());
-    let envelope = answered(&host, &approved);
     let sender = BoundSender {
         ingress: phone("phone_3"),
         route: &route,
     };
+    let offer = host.open_bound(&approve(&approved), &sender, NOW).unwrap();
+    let envelope = sealed(&offer, &approved, "phone_3", &person(3));
+    // Another phone signs an envelope for the same offer.
+    let theirs = sealed(&offer, &approved, "phone_4", &person(4));
+    let other = BoundSender {
+        ingress: phone("phone_4"),
+        route: &route,
+    };
+    let web = self::route(Kind::HubWebRelayed, None);
+    let through_a_page = BoundSender {
+        route: &web,
+        ..sender
+    };
     let commits = AtomicUsize::new(0);
-    host.submit_bound(&submission(&envelope, &approved), &sender, NOW, |_| {
+    let stored = |_: &BoundValue<'_>| {
+        commits.fetch_add(1, Ordering::SeqCst);
+        Commit::Stored
+    };
+    // Judged outside, because a panic in here would only make the outcome unknown.
+    let mut seen = None;
+    let receipt = host.submit_bound(&submission(&envelope, &approved), &sender, NOW, |_| {
         let restarted = intake(dir.path());
-        for _ in 0..2 {
-            let receipt = submit(&restarted, &envelope, &approved, &commits);
-            assert_eq!(receipt, SecretEnvelopeReceipt::UnknownOutcome);
-        }
-        let again = restarted.open_bound(&approved, None, &sender, NOW);
-        assert_eq!(again.unwrap_err(), IntakeError::AlreadyUsed);
-        // Somebody else learns nothing about it.
-        let other = BoundSender {
-            ingress: phone("phone_4"),
-            route: &route,
+        let submit = |envelope, sender| {
+            restarted.submit_bound(&submission(envelope, &approved), sender, NOW, stored)
         };
-        let mut theirs = serde_json::to_value(&envelope).unwrap();
-        theirs["deviceId"] = json!("phone_4");
-        let theirs = serde_json::from_value(theirs).unwrap();
-        let receipt = restarted.submit_bound(&submission(&theirs, &approved), &other, NOW, |_| {
-            Commit::Stored
-        });
-        assert_eq!(receipt, SecretEnvelopeReceipt::Rejected);
+        seen = Some((
+            [
+                submit(&envelope, &sender),
+                submit(&envelope, &sender),
+                submit(&envelope, &through_a_page),
+            ],
+            submit(&theirs, &other),
+            restarted
+                .open_bound(&approve(&approved), &sender, NOW)
+                .map(|_| ()),
+        ));
         Commit::Stored
     });
+    assert_eq!(receipt, SecretEnvelopeReceipt::Accepted);
+    let (own, others, again) = seen.unwrap();
+    assert_eq!(own, [SecretEnvelopeReceipt::UnknownOutcome; 3]);
+    assert_eq!(others, SecretEnvelopeReceipt::Rejected, "learns nothing");
+    assert_eq!(again, Err(IntakeError::AlreadyUsed));
     assert_eq!(commits.load(Ordering::SeqCst), 0);
+}
+
+/// After a crash in a commit the record can be damaged, gone or impossible to open. None of them proves that nothing was
+/// stored, and none of them lets the approval be used again.
+#[test]
+fn a_cut_off_commit_stays_unknown_without_its_record() {
+    let ledger_of = crate::secret_intake::BurnLedger::path;
+    let ways: [(&str, fn(&Path)); 3] = [
+        ("damaged", |path| {
+            std::fs::write(path, b"no database").unwrap()
+        }),
+        ("gone", |_| {}),
+        ("not a file", |path| std::fs::create_dir(path).unwrap()),
+    ];
+    for (name, break_it) in ways {
+        let dir = tempfile::tempdir().unwrap();
+        let host = intake(dir.path());
+        let (approved, route) = (binding("offer_1"), direct());
+        let envelope = answered(&host, &approved);
+        let sender = BoundSender {
+            ingress: phone("phone_3"),
+            route: &route,
+        };
+        let first = host.submit_bound(&submission(&envelope, &approved), &sender, NOW, |_| {
+            Commit::Unknown
+        });
+        assert_eq!(first, SecretEnvelopeReceipt::UnknownOutcome);
+        drop(host);
+        remove_ledger(dir.path());
+        break_it(&ledger_of(dir.path()));
+
+        let host = intake(dir.path());
+        let commits = AtomicUsize::new(0);
+        let receipt = submit(&host, &envelope, &approved, &commits);
+        assert_eq!(receipt, SecretEnvelopeReceipt::UnknownOutcome, "{name}");
+        assert_eq!(commits.load(Ordering::SeqCst), 0, "{name}");
+        let again = host.open_bound(&approve(&approved), &sender, NOW);
+        let Ok(burn) = host.ledger() else {
+            assert_eq!(again.unwrap_err(), IntakeError::LedgerUnavailable);
+            continue;
+        };
+        assert_eq!(again.unwrap_err(), IntakeError::OutcomeUnknown, "{name}");
+        // What the person approves after the loss works.
+        let lost_at: i64 = burn
+            .read(|conn| conn.query_row("SELECT at FROM replaced", [], |row| row.get(0)))
+            .unwrap();
+        let next = binding("offer_2");
+        let approval = Approval {
+            approved_at: lost_at + 1,
+            ..approve(&next)
+        };
+        host.open_bound(&approval, &sender, NOW).unwrap();
+    }
+}
+
+fn remove_ledger(data_dir: &Path) {
+    for end in ["", "-wal", "-shm", "-journal"] {
+        let mut path = crate::secret_intake::BurnLedger::path(data_dir).into_os_string();
+        path.push(end);
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 #[test]
@@ -477,7 +618,7 @@ fn only_direct_or_pen_locked_routes_are_taken() {
                 ingress,
                 route: &route,
             };
-            match host.open_bound(&binding("offer_1"), None, &sender, NOW) {
+            match host.open_bound(&approve(&binding("offer_1")), &sender, NOW) {
                 Ok(_) => allowed.push(format!("{name} {text} {lock:?}")),
                 Err(error) => assert_eq!(error, IntakeError::RouteRefused),
             }
@@ -541,7 +682,7 @@ fn a_machine_that_speaks_for_itself_signs_with_its_own_key() {
             ingress,
             route: &route,
         };
-        host.open_bound(&binding("offer_1"), None, &sender, NOW)
+        host.open_bound(&approve(&binding("offer_1")), &sender, NOW)
             .map(|_| ())
     };
     assert_eq!(open(&other_key), Err(IntakeError::UnknownDevice));
@@ -558,18 +699,32 @@ fn only_the_clock_of_the_target_ends_an_offer() {
         route: &route,
     };
     let approved = binding("offer_1");
-    let open = |ends| host.open_bound(&approved, Some(ends), &sender, NOW);
+    let open = |ends| {
+        let approval = Approval {
+            expires_at: Some(ends),
+            ..approve(&approved)
+        };
+        host.open_bound(&approval, &sender, NOW)
+    };
     assert_eq!(open(NOW).unwrap_err(), IntakeError::Expired);
     let offer = open(NOW + 60_000).unwrap();
     assert_eq!(offer.meta.expires_at_ms, NOW + 60_000);
+    assert_eq!(open(NOW + 70_000).unwrap(), offer, "still the same offer");
+    let offer = open(NOW + 50_000).unwrap();
+    assert_eq!(
+        offer.meta.expires_at_ms,
+        NOW + 50_000,
+        "the approval got shorter"
+    );
+    let offer = open(NOW + 50_000).unwrap();
     let envelope = sealed(&offer, &approved, "phone_3", &person(3));
     let at = |now_ms| {
         host.submit_bound(&submission(&envelope, &approved), &sender, now_ms, |_| {
             Commit::Stored
         })
     };
-    assert_eq!(at(NOW + 60_000), SecretEnvelopeReceipt::Rejected);
-    assert_eq!(at(NOW + 59_999), SecretEnvelopeReceipt::Accepted);
+    assert_eq!(at(NOW + 50_000), SecretEnvelopeReceipt::Rejected);
+    assert_eq!(at(NOW + 49_999), SecretEnvelopeReceipt::Accepted);
 }
 
 #[test]
@@ -631,6 +786,9 @@ fn a_binding_that_nobody_could_check_is_not_offered() {
         callback("https://example.com"),
         callback("https://user@example.com/callback"),
         callback("https://example.com/callback#token"),
+        callback("https://example.com/a/../callback"),
+        callback("https://example.com/call\nback"),
+        callback("https://EXAMPLE.com/callback"),
         callback("http://localhost:1234/callback"),
         callback("goat://callback"),
         env(""),
@@ -638,7 +796,9 @@ fn a_binding_that_nobody_could_check_is_not_offered() {
         env("A=B"),
     ];
     for binding in refused {
-        let error = host.open_bound(&binding, None, &sender, NOW).unwrap_err();
+        let error = host
+            .open_bound(&approve(&binding), &sender, NOW)
+            .unwrap_err();
         assert_eq!(error, IntakeError::InvalidBinding);
     }
     let loopback = format!(
@@ -646,7 +806,8 @@ fn a_binding_that_nobody_could_check_is_not_offered() {
         goat2_contracts::MCP_OAUTH_CALLBACK_PATH
     );
     for uri in ["https://example.com/cb?a=b", &loopback] {
-        host.open_bound(&callback(uri), None, &sender, NOW).unwrap();
+        host.open_bound(&approve(&callback(uri)), &sender, NOW)
+            .unwrap();
     }
 }
 
@@ -697,7 +858,7 @@ fn a_lost_record_does_not_make_a_machine_look_new() {
     let ledger_of = crate::secret_intake::BurnLedger::path;
     let ways: [fn(&Path); 2] = [
         |path| std::fs::write(path, b"not a database").unwrap(),
-        |path| std::fs::remove_file(path).unwrap(),
+        |_| {},
     ];
     for lose in ways {
         let dir = tempfile::tempdir().unwrap();
@@ -713,17 +874,13 @@ fn a_lost_record_does_not_make_a_machine_look_new() {
         );
         std::fs::rename(dir.path().join("away"), ledger_of(dir.path())).unwrap();
         drop(host);
-        for end in ["-wal", "-shm"] {
-            let mut side = ledger_of(dir.path()).into_os_string();
-            side.push(end);
-            let _ = std::fs::remove_file(side);
-        }
+        remove_ledger(dir.path());
         lose(&ledger_of(dir.path()));
         let host = intake(dir.path());
         let lost_at: i64 = host
             .ledger()
             .unwrap()
-            .read(|conn| conn.query_row("SELECT at FROM peers_lost", [], |row| row.get(0)))
+            .read(|conn| conn.query_row("SELECT at FROM replaced", [], |row| row.get(0)))
             .unwrap();
         for now_ms in [lost_at, lost_at + 6 * DAY] {
             assert_eq!(
@@ -817,6 +974,37 @@ fn a_revoked_sender_loses_its_offers_and_its_values_stay_blocked_until_removed()
     assert!(!blocked(NOW));
 }
 
+/// The sink finds nothing to remove yet, and then the value arrives.
+#[test]
+fn a_removal_during_a_commit_does_not_free_the_value_that_follows() {
+    for (end, blocked) in [
+        (Commit::Stored, true),
+        (Commit::Unknown, true),
+        (Commit::Refused, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let host = intake(dir.path());
+        let (approved, route) = (binding("offer_1"), direct());
+        let envelope = answered(&host, &approved);
+        let sender = BoundSender {
+            ingress: phone("phone_3"),
+            route: &route,
+        };
+        let mut removed = None;
+        host.submit_bound(&submission(&envelope, &approved), &sender, NOW, |_| {
+            removed = Some((
+                host.revoke(RevokedSource::Device("phone_3"), NOW),
+                host.bound_value_removed("offer_1", NOW),
+            ));
+            end
+        });
+        assert_eq!(removed, Some((Ok(1), Ok(()))));
+        let burn = host.ledger().unwrap();
+        let now = burn.is_blocked("sink:codex-2", true, true, NOW);
+        assert_eq!(now, Ok(blocked), "{end:?}");
+    }
+}
+
 #[test]
 fn a_revoked_machine_loses_its_offers_too() {
     let dir = tempfile::tempdir().unwrap();
@@ -832,10 +1020,11 @@ fn a_revoked_machine_loses_its_offers_too() {
         },
         route: &route,
     };
-    let offer = host.open_bound(&approved, None, &sender, NOW).unwrap();
+    let offer = host.open_bound(&approve(&approved), &sender, NOW).unwrap();
     let envelope = sealed(&offer, &approved, "hub_phone", &person(9));
-    // The machine is no longer in the mesh.
+    // The machine leaves the mesh and comes back. Its offer does not.
     host.compare_nodes(&["other".to_owned()].into(), NOW);
+    host.compare_nodes(&["hub".to_owned(), "other".to_owned()].into(), NOW);
     let receipt = host.submit_bound(&submission(&envelope, &approved), &sender, NOW, |_| {
         Commit::Stored
     });
@@ -899,7 +1088,9 @@ fn the_value_appears_in_no_receipt_error_debug_text_log_or_file() {
                 );
                 seen += &format!("{text} {receipt:?}");
             }
-            let error = host.open_bound(&approved, None, &sender, NOW).unwrap_err();
+            let error = host
+                .open_bound(&approve(&approved), &sender, NOW)
+                .unwrap_err();
             let shown = crate::secret_intake::command::intake_error(error);
             seen += &format!("{error:?} {error} {shown:?}");
         }
