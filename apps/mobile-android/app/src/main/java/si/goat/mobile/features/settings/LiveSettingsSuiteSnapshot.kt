@@ -195,6 +195,7 @@ internal fun LiveSettingsSuiteService.buildSnapshotImpl(): SettingsSuiteSnapshot
         connectorGrants = targetEnvId?.let { cachedConnectorGrantsByEnv[it] }.orEmpty(),
         connectorBotId = targetEnvId?.let(::connectorBotIdImpl),
         connectorsReachable = targetEnvId == null || !isRelayedImpl(targetEnvId),
+        connectorsLoadFailed = targetEnvId == null || cachedConnectorsLoadFailedByEnv[targetEnvId] != false,
         scheduledTasks = targetEnvId?.let { cachedTasksByEnv[it] }.orEmpty(),
         providers = buildProviders(ws, targetEnvId),
         server = run {

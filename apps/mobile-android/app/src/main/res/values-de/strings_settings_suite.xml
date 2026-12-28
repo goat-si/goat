@@ -46,6 +46,7 @@
     <string name="settings_suite_route_goat_bot">GOAT Bot</string>
     <string name="settings_suite_route_channels">Kanäle</string>
     <string name="settings_suite_route_connectors">Connectors</string>
+    <string name="settings_suite_route_agent_approvals">Agent-Freigaben</string>
     <string name="settings_suite_route_decision_inbox">Entscheidungen</string>
     <string name="settings_suite_route_scheduled_tasks">Geplante Aufgaben</string>
     <string name="settings_suite_route_project_overview">Projektübersicht</string>

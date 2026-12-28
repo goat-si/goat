@@ -310,6 +310,96 @@ class Beta24SettingsConnectorsTest {
         assertFalse(ui.has("No connectors installed"))
     }
 
+    @Test
+    fun agentApprovalsRevokesBotAllowFromRustEnvelopeAndRejectsUnknownKey() = runTest {
+        val live = attachLive()
+        live.snapshot.put("connectors", JSONArray().put(connector("gmail", "connected")))
+            .put(
+                "botReadOnlyAllows",
+                JSONArray().put(
+                    JSONObject()
+                        .put("botId", "bot-1")
+                        .put("connectorId", "gmail")
+                        .put("accountId", "me@example.com")
+                        .put("toolName", "search_mail"),
+                ),
+            )
+        val loaded = live.load()
+        assertFalse(loaded.connectorsLoadFailed)
+        assertEquals(
+            si.goat.mobile.features.settings.agentapprovals.StandingApprovalsLoadStatus.READY,
+            si.goat.mobile.features.settings.agentapprovals.resolveStandingApprovalsStatus(loaded),
+        )
+        val rustId = si.goat.mobile.features.settings.agentapprovals.AgentApprovalsCore.botAllowGrantId(
+            "bot-1", "gmail", "me@example.com", "search_mail",
+        )
+        val envelope = JSONObject().put("ok", true).put(
+            "data",
+            JSONObject()
+                .put("waitingCount", 0)
+                .put("activeLeases", JSONArray())
+                .put(
+                    "standing",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("grantId", rustId)
+                            .put("app", "Gmail")
+                            .put("account", "me@example.com")
+                            .put("action", "search_mail")
+                            .put("bot", "Reviewer")
+                            .put("revokeKind", "bot_readonly_allow")
+                            .put(
+                                "revokeBotAllow",
+                                JSONObject()
+                                    .put("botId", "bot-1")
+                                    .put("connectorId", "gmail")
+                                    .put("accountId", "me@example.com")
+                                    .put("toolName", "search_mail"),
+                            )
+                            .put("canRevoke", true),
+                    ),
+                )
+                .put("receipts", JSONArray())
+                .put("defaultReceiptsShown", 5)
+                .put("isEmptyActive", false)
+                .put("isRemoteReadOnly", false),
+        ).toString()
+        val projected = si.goat.mobile.features.settings.agentapprovals.AgentApprovalsCore.decodeProjectionEnvelope(envelope)!!
+        val row = projected.standing.single()
+        assertEquals("bot-1/gmail/me@example.com/search_mail", row.localGrantKey)
+
+        // Unknown key must fail rather than report success.
+        assertFalse(live.viewModel.revokeConnectorGrantResult("missing-grant-key"))
+        assertTrue(live.posts("/api/connectors/bot-readonly-allows/revoke").isEmpty())
+
+        // Bot allow revoke sends the exact POST body to the bot-readonly-allows endpoint.
+        assertTrue(live.viewModel.revokeConnectorGrantResult(row.localGrantKey))
+        val body = live.posts("/api/connectors/bot-readonly-allows/revoke").single()
+        assertEquals("bot-1", body.getString("botId"))
+        assertEquals("gmail", body.getString("connectorId"))
+        assertEquals("me@example.com", body.getString("accountId"))
+        assertEquals("search_mail", body.getString("toolName"))
+    }
+
+    @Test
+    fun agentApprovalsOfflineComputerReportsErrorNotEmpty() = runTest {
+        val live = attachLive()
+        // Disconnect the paired host before loading Settings.
+        live.bridge.emitChange(
+            NativeClientChange(
+                revision = 2L, kind = NativeChangeKind.SOCKET_STATE_CHANGED, environmentId = ENV,
+                socketId = live.socketId, attachmentEpoch = 1L, connected = false,
+            ),
+        )
+        runCurrent()
+        val snapshot = live.load()
+        assertTrue("Offline computer must mark connectors unread/failed", snapshot.connectorsLoadFailed)
+        assertEquals(
+            si.goat.mobile.features.settings.agentapprovals.StandingApprovalsLoadStatus.ERROR,
+            si.goat.mobile.features.settings.agentapprovals.resolveStandingApprovalsStatus(snapshot),
+        )
+    }
+
     // ---- GP-03: held actions ----
 
     @Test

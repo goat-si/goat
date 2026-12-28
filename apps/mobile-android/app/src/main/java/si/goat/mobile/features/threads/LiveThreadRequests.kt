@@ -164,6 +164,7 @@ internal fun JSONObject.approvalDetails(id: String, prompt: String): PendingAppr
         } else responseCapability(),
         computerUseApp = optJSONObject("computerUseApp")?.optNonNullString("app")?.trim()?.ifEmpty { null },
         isSingleCall = optJSONObject("codeCellApproval") != null,
+        humanApproval = si.goat.mobile.features.settings.agentapprovals.AgentApprovalsCore.projectHumanApprovalCard(this.toString()),
     )
 }
 

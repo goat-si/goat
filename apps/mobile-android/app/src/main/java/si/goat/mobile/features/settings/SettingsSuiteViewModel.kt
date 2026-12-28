@@ -763,5 +763,32 @@ class SettingsSuiteViewModel(
     private fun runMemoryUndoOp(op: suspend (SettingsSuiteUiState) -> ((SettingsSuiteUiState) -> SettingsSuiteUiState)) =
         launchSettingsMemoryUndoOp(viewModelScope, writeMutex, state, { ++loadGeneration }, op)
 
+    /**
+     * Revokes one standing connector grant or bot read-only allow and returns whether the host confirmed it.
+     * Used by Settings -> Agent approvals so each row tracks its own pending/failed state accurately.
+     */
+    suspend fun revokeConnectorGrantResult(grantKey: String): Boolean {
+        state.update { it.copy(activeMutations = it.activeMutations + 1) }
+        return try {
+            writeMutex.withLock {
+                when (val result = service.apply(SettingsMutation.Act(SettingsControlIds.CONNECTOR_GRANT_REVOKE_PREFIX + grantKey))) {
+                    is M4CResult.Success -> {
+                        ++loadGeneration
+                        state.update { current ->
+                            current.copy(
+                                loadState = SettingsSuiteLoadState.Loaded(result.value),
+                                partial = null,
+                            ).withReconciledScope()
+                        }
+                        true
+                    }
+                    is M4CResult.Failure -> false
+                }
+            }
+        } finally {
+            state.update { it.copy(activeMutations = (it.activeMutations - 1).coerceAtLeast(0)) }
+        }
+    }
+
     override fun onCleared() { cachedProviderAuthController?.clearAllDrafts(); super.onCleared() }
 }

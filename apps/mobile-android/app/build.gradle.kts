@@ -408,11 +408,16 @@ val skillRankingRequiredUniFfiExports = listOf(
     "func_composer_rank_recent_mentions",
     "func_composer_record_mention_pick",
 )
+// Agent approvals & human_approval/1 projection (agent_approvals ffi).
+val agentApprovalsRequiredUniFfiExports = listOf(
+    "func_project_agent_approvals_json",
+    "func_project_human_approval_card_json",
+)
 val requiredUniFfiExports = wave20RequiredUniFfiExports + wave21RequiredUniFfiExports + wave22RequiredUniFfiExports +
     remoteBranchingRequiredUniFfiExports + botFaceRequiredUniFfiExports + crossThreadRequiredUniFfiExports +
     inboxRequiredUniFfiExports + botRosterRequiredUniFfiExports + cloudAgentsRequiredUniFfiExports + threadGroupsRequiredUniFfiExports +
     terminalErgonomicsRequiredUniFfiExports + approvalLinkRequiredUniFfiExports + quotedReplyRequiredUniFfiExports +
-    replyArtifactsRequiredUniFfiExports + skillRankingRequiredUniFfiExports
+    replyArtifactsRequiredUniFfiExports + skillRankingRequiredUniFfiExports + agentApprovalsRequiredUniFfiExports
 val wave20UniFfiSymbolRegex = Regex("""uniffi_goat2_client_ffi_fn_((?:func|method|constructor)_\w+)""")
 // The link rules of the supervisor and client-ping/1. Not required: bindings without them compile `src/linkHealthStub`.
 val linkHealthUniFfiExports = listOf(

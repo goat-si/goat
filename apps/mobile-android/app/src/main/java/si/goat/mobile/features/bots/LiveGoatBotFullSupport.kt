@@ -173,6 +173,7 @@ internal object LiveGoatBotFullSupport {
             isTextCut = request?.isTextCut == true,
             canLoadWhole = request?.canLoadWhole == true,
             codeCell = request?.codeCell,
+            humanApproval = request?.humanApproval,
         )
     }
 
@@ -220,6 +221,7 @@ internal object LiveGoatBotFullSupport {
             isTextCut = pending.isTextCut,
             canLoadWhole = pending.canLoadWhole,
             codeCell = pending.codeCell,
+            humanApproval = pending.humanApproval,
         )
     }
 

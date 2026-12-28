@@ -40,6 +40,7 @@ public enum SettingsRouteName: String, CaseIterable, Sendable, Hashable {
     case settingsGoatBot = "SettingsGoatBot"
     case settingsChannels = "SettingsChannels"
     case settingsConnectors = "SettingsConnectors"
+    case settingsAgentApprovals = "SettingsAgentApprovals"
     case settingsDecisionInbox = "SettingsDecisionInbox"
     case settingsScheduledTasks = "SettingsScheduledTasks"
     case settingsScheduledTaskNew = "SettingsScheduledTaskNew"
@@ -95,6 +96,7 @@ public enum SettingsRouteName: String, CaseIterable, Sendable, Hashable {
         case .settingsGoatBot: return "GOAT Bot"
         case .settingsChannels: return GoatL10n.sourceText("Channels", locale: effectiveLocale)
         case .settingsConnectors: return GoatL10n.sourceText("Connectors", locale: effectiveLocale)
+        case .settingsAgentApprovals: return GoatL10n.sourceText("Agent approvals", ko: "에이전트 승인", locale: effectiveLocale)
         case .settingsDecisionInbox: return GoatL10n.sourceText("Decision inbox", locale: effectiveLocale)
         case .settingsScheduledTasks: return GoatSupportedLocale.resolve(from: effectiveLocale) == .en ? "Scheduled Tasks" : l10n(.fleetScheduledTasks)
         case .settingsScheduledTaskNew: return GoatL10n.sourceText("New scheduled task", locale: effectiveLocale)
@@ -142,6 +144,7 @@ public enum SettingsRouteName: String, CaseIterable, Sendable, Hashable {
         case .settingsGoatBot: "settings/goat-bot"
         case .settingsChannels: "settings/channels"
         case .settingsConnectors: "settings/connectors"
+        case .settingsAgentApprovals: "settings/agent-approvals"
         case .settingsDecisionInbox: "settings/decision-inbox"
         case .settingsScheduledTasks: "settings/scheduled-tasks"
         case .settingsScheduledTaskNew: "settings/scheduled-tasks/new"

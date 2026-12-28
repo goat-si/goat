@@ -1,5 +1,6 @@
 package si.goat.mobile.features.bots.chat
 
+import si.goat.mobile.features.settings.agentapprovals.HumanApprovalCardView
 import si.goat.mobile.features.threads.CodeCellApproval
 
 enum class GoatBotApprovalKind(val title: String) {
@@ -40,6 +41,8 @@ data class GoatBotApprovalRequest(
     val canLoadWhole: Boolean = false,
     /** The call of a script that waits, when it is one. */
     val codeCell: CodeCellApproval? = null,
+    /** Structured `human_approval/1` signed display fields when present on the request. */
+    val humanApproval: HumanApprovalCardView? = null,
 ) {
     val presentation: GoatBotApprovalPresentation
         get() = GoatBotApprovalOptions.presentation(this)

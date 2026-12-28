@@ -625,6 +625,7 @@ private fun settingsIcon(route: SettingsRoute?, rowId: String = ""): ImageVector
     route == SettingsRoute.GOAT_BOT -> Icons.Outlined.ChatBubbleOutline
     route == SettingsRoute.CHANNELS -> Icons.Outlined.Forum
     route == SettingsRoute.CONNECTORS -> Icons.Outlined.GridView
+    route == SettingsRoute.AGENT_APPROVALS -> Icons.Outlined.VerifiedUser
     route == SettingsRoute.DECISION_INBOX -> Icons.AutoMirrored.Outlined.HelpOutline
     route == SettingsRoute.SCHEDULED_TASKS -> Icons.Outlined.Schedule
     route == SettingsRoute.PROJECT_OVERVIEW || route == SettingsRoute.PROJECT_GROUPING -> Icons.Outlined.Folder

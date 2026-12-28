@@ -15,6 +15,7 @@ import si.goat.mobile.features.inbox.InboxQuestion
 import si.goat.mobile.features.inbox.InboxQuestionOption
 import si.goat.mobile.features.inbox.InboxQueueItem
 import si.goat.mobile.features.inbox.InboxSecretKind
+import si.goat.mobile.features.settings.agentapprovals.AgentApprovalsCore
 
 /** The answer that an approval's `decision` stands for, or null for one this version does not know. */
 internal fun inboxActionOf(decision: String): InboxAction? = when (decision) {
@@ -64,6 +65,7 @@ internal fun InboxOpenRequest.fill(card: InboxQueueItem, heldTexts: List<String>
                 approvalAppName = body.computerUseApp?.let { "Computer use: ${it}" } ?: body.appName?.ifBlank { null } ?: card.approvalAppName,
                 approvalRequestKind = InboxApprovalRequestKind.valueOf(body.kind.name),
                 codeCell = line.codeCellApproval(),
+                humanApproval = body.humanApproval ?: AgentApprovalsCore.projectHumanApprovalCard(openedJson),
                 isTextCut = isApprovalTextCut(
                     line.raw("summary"), line.raw("context"), item?.raw("prompt").orEmpty(), item?.raw("reason").orEmpty(),
                     isItemMissing = item == null && line.text("itemId").isNotEmpty(),

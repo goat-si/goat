@@ -153,6 +153,7 @@ internal class LiveSettingsSuiteService(
     internal val cachedConnectorSurfaceHashByEnv = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
     internal val cachedBotConnectorBindingsByEnv = ConcurrentHashMap<String, Map<String, BotConnectorBindings>>()
     internal val cachedConnectorGrantsByEnv = ConcurrentHashMap<String, List<SettingsConnectorGrant>>()
+    internal val cachedConnectorsLoadFailedByEnv = ConcurrentHashMap<String, Boolean>()
     internal val selectedConnectorBotIdByEnv = ConcurrentHashMap<String, String>()
     internal val cachedConnectorOAuthUrlById = ConcurrentHashMap<String, String>()
     internal val cachedApprovalsByEnv = ConcurrentHashMap<String, List<SettingsConnectorApproval>>()

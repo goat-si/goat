@@ -104,6 +104,8 @@ public struct GoatBotApproval: Identifiable, Sendable, Equatable, Hashable {
     public let isCut: Bool
     /// Asks for one app on the computer, which can be allowed for this conversation until it is revoked.
     public let isAppGrant: Bool
+    /// Structured `human_approval/1` signed display fields when present on the request.
+    public let humanApproval: HumanApprovalCardView?
 
     public init(
         requestID: String,
@@ -118,7 +120,8 @@ public struct GoatBotApproval: Identifiable, Sendable, Equatable, Hashable {
         fullAccessOverride: GoatBotFullAccessOverride? = nil,
         mayOfferSession: Bool = true,
         isCut: Bool = false,
-        isAppGrant: Bool = false
+        isAppGrant: Bool = false,
+        humanApproval: HumanApprovalCardView? = nil
     ) {
         self.requestID = requestID
         self.threadTitle = threadTitle
@@ -133,6 +136,7 @@ public struct GoatBotApproval: Identifiable, Sendable, Equatable, Hashable {
         self.mayOfferSession = mayOfferSession
         self.isCut = isCut
         self.isAppGrant = isAppGrant
+        self.humanApproval = humanApproval
     }
 
     /// RN ChildThreadApprovals heading (ChildThreadApprovals.tsx:38-40); the own chat falls back to "this chat".

@@ -74,6 +74,7 @@ data class SettingsConnectorGrant(
     val target: String? = null,
     val grantId: String? = null,
     val botId: String? = null,
+    val createdAtMs: Long? = null,
 ) {
     val key: String get() = grantId ?: "$botId/$connectorId/$accountId/$action"
 }

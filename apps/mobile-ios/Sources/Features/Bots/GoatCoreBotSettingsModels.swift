@@ -234,22 +234,26 @@ public struct SettingsConnectorCatalog: Equatable, Sendable {
     public let botsAreKnown: Bool
     /// The computer says that signing out also deletes what it read from Google. Older computers send nothing, which means no.
     public let googleDisconnectPurgeSupported: Bool
+    /// Root `botReadOnlyAllows` list from `/api/connectors/snapshot`, including allows whose connector was uninstalled.
+    public let botReadOnlyAllows: [SettingsConnectorBotReadOnlyAllow]
     /// What this app can do, never what a computer sends. Only tests pass another value.
     let googleDisconnectPurgeConfirmationUIImplemented: Bool
-    public init(entries: [SettingsConnectorCatalogEntry], recommendedIDs: [String] = [], phoneCanInstall: Bool = false, reviewTools: [String: [String]] = [:], ownClientIDs: Set<String> = [], aiTransfer: SettingsGoogleAITransfer? = nil, aiTransferPerBot: [String: SettingsGoogleAITransfer] = [:], aiTransferUnlistedBot: SettingsGoogleAITransfer? = nil, aiTransferPerProvider: [String: SettingsGoogleAITransfer] = [:], botsAreKnown: Bool = true, googleDisconnectPurgeSupported: Bool = false) {
+    public init(entries: [SettingsConnectorCatalogEntry], recommendedIDs: [String] = [], phoneCanInstall: Bool = false, reviewTools: [String: [String]] = [:], ownClientIDs: Set<String> = [], aiTransfer: SettingsGoogleAITransfer? = nil, aiTransferPerBot: [String: SettingsGoogleAITransfer] = [:], aiTransferUnlistedBot: SettingsGoogleAITransfer? = nil, aiTransferPerProvider: [String: SettingsGoogleAITransfer] = [:], botsAreKnown: Bool = true, googleDisconnectPurgeSupported: Bool = false, botReadOnlyAllows: [SettingsConnectorBotReadOnlyAllow] = []) {
         self.init(
             entries: entries, recommendedIDs: recommendedIDs, phoneCanInstall: phoneCanInstall, reviewTools: reviewTools, ownClientIDs: ownClientIDs,
             aiTransfer: aiTransfer, aiTransferPerBot: aiTransferPerBot, aiTransferUnlistedBot: aiTransferUnlistedBot, aiTransferPerProvider: aiTransferPerProvider, botsAreKnown: botsAreKnown,
             googleDisconnectPurgeSupported: googleDisconnectPurgeSupported,
+            botReadOnlyAllows: botReadOnlyAllows,
             googleDisconnectPurgeConfirmationUIImplemented: ConnectAppsGoogle.googleDisconnectPurgeConfirmationUIImplemented
         )
     }
-    init(entries: [SettingsConnectorCatalogEntry], recommendedIDs: [String] = [], phoneCanInstall: Bool = false, reviewTools: [String: [String]] = [:], ownClientIDs: Set<String> = [], aiTransfer: SettingsGoogleAITransfer? = nil, aiTransferPerBot: [String: SettingsGoogleAITransfer] = [:], aiTransferUnlistedBot: SettingsGoogleAITransfer? = nil, aiTransferPerProvider: [String: SettingsGoogleAITransfer] = [:], botsAreKnown: Bool = true, googleDisconnectPurgeSupported: Bool = false, googleDisconnectPurgeConfirmationUIImplemented: Bool) {
+    init(entries: [SettingsConnectorCatalogEntry], recommendedIDs: [String] = [], phoneCanInstall: Bool = false, reviewTools: [String: [String]] = [:], ownClientIDs: Set<String> = [], aiTransfer: SettingsGoogleAITransfer? = nil, aiTransferPerBot: [String: SettingsGoogleAITransfer] = [:], aiTransferUnlistedBot: SettingsGoogleAITransfer? = nil, aiTransferPerProvider: [String: SettingsGoogleAITransfer] = [:], botsAreKnown: Bool = true, googleDisconnectPurgeSupported: Bool = false, botReadOnlyAllows: [SettingsConnectorBotReadOnlyAllow] = [], googleDisconnectPurgeConfirmationUIImplemented: Bool) {
         self.entries = entries; self.recommendedIDs = recommendedIDs; self.phoneCanInstall = phoneCanInstall
         self.reviewTools = reviewTools; self.ownClientIDs = ownClientIDs
         self.aiTransfer = aiTransfer; self.aiTransferPerBot = aiTransferPerBot; self.aiTransferUnlistedBot = aiTransferUnlistedBot; self.aiTransferPerProvider = aiTransferPerProvider
         self.botsAreKnown = botsAreKnown
         self.googleDisconnectPurgeSupported = googleDisconnectPurgeSupported
+        self.botReadOnlyAllows = botReadOnlyAllows
         self.googleDisconnectPurgeConfirmationUIImplemented = googleDisconnectPurgeConfirmationUIImplemented
     }
     public static let empty = SettingsConnectorCatalog(entries: [])
