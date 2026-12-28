@@ -55,7 +55,8 @@ worktrees (15 entries, each inside its window). Settings were at their defaults,
 - **F3** Changes D3 of the earlier entry, approved by the coordinating thread on 2026-12-28. Of any profile but debug only
   deps, build, .fingerprint and incremental go, after three idle days whatever the sizes. Finished programs and examples
   stay with what belongs to them: a folder with a .dSYM, .dwo or .dwp, or with debug info in its object files (Cargo's
-  default on macOS); a library a build script made; and deps/ when the project has a "dylib" library.
+  default on macOS); a library a build script made; and deps/ when some package is a "dylib", asks for debug info of single
+  packages, or has a manifest that cannot be read.
 - **F4** .build/out goes when Products holds debug builds only. Databases of the build system and of the source index are
   the tool's own. Any other database keeps the part. The 24 hours for tools without a known lock stay.
 - **F5** Whether an output is worth removing is decided by the blocks its files take up. The report still says what each
@@ -87,6 +88,17 @@ worktrees (15 entries, each inside its window). Settings were at their defaults,
 | P3-1 a manifest in a merge conflict counted three times (older code) | each manifest once |
 | P3-2, P3-3 a build during the reading, an unreadable database folder | change times are compared again after the rename; unreadable keeps it |
 | P3-4, P3-5 test gaps, a stale count | tests for a low disk, a live host and a thread that takes a conversation up; no counts here |
+
+## Code review round 2 (same reviewer, 5f68d738): PASS, 0 P0, 0 P1
+
+Its findings were fixed after that verdict, each with a test that failed before. No review ran after these last fixes.
+
+| Finding | Resolution |
+|---|---|
+| P2-1 an example built alone has debug info in examples/ and in deps/ | debug info in examples/ keeps deps/, and so does "debug" for single packages |
+| P3-1 a "dylib" outside the workspace, a manifest that cannot be read | every tracked manifest counts, and an unreadable one keeps deps/ |
+| P3-2 a manifest that is no member of the workspace | only members and what they take from folders count |
+| P3-3 the list of named conversations was not always saved | saved whenever the names were read. It is still lost with a restart, which only delays |
 
 ## Verification Proofs
 

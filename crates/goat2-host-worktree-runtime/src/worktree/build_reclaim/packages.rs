@@ -1,9 +1,9 @@
 //! What the packages of a project are built to: the file names Cargo gives their finished programs and
 //! libraries, read from the manifests git tracks.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use toml::{Table, Value};
 
@@ -26,8 +26,9 @@ pub(super) struct Made {
     /// A file of one of these names in a debug profile is Cargo's: the next build of that package
     /// writes over it, whoever made it.
     pub programs: BTreeSet<String>,
-    /// One is a library that the project's programs load when they start.
-    pub has_loaded_library: bool,
+    /// A finished release may need its "deps": it can load a library from there, or its debug info is
+    /// there. Also when a manifest cannot be read.
+    pub keeps_release_deps: bool,
 }
 
 fn read(manifest: &Path) -> Option<Table> {
@@ -47,44 +48,155 @@ fn is_plain(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\'])
 }
 
+/// Whether "name" is like "pattern", where "*" stands for anything. Other signs of a pattern are not known
+/// here, so such a member is not found and its programs stay.
+fn is_like(pattern: &str, name: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == name,
+        Some((start, rest)) => name.strip_prefix(start).is_some_and(|left| {
+            let mut ends = left.char_indices().map(|(at, _)| at).chain([left.len()]);
+            ends.any(|at| is_like(rest, &left[at..]))
+        }),
+    }
+}
+
+/// Whether "folder", relative to the workspace, is one "pattern" of its members names.
+fn is_member(pattern: &str, folder: &Path) -> bool {
+    let steps: Vec<&str> = pattern
+        .split('/')
+        .filter(|step| !matches!(*step, "" | "."))
+        .collect();
+    let names: Vec<_> = folder.iter().filter_map(|name| name.to_str()).collect();
+    steps.len() == names.len()
+        && steps
+            .iter()
+            .zip(names)
+            .all(|(step, name)| is_like(step, name))
+}
+
+/// "path" without "." and "..".
+fn plain(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for step in path.components() {
+        match step {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            step => out.push(step),
+        }
+    }
+    out
+}
+
+/// The folders "table" takes dependencies from.
+fn paths_in(table: Option<&Value>, folder: &Path) -> Vec<PathBuf> {
+    let listed = table.and_then(Value::as_table).into_iter().flatten();
+    listed
+        .filter_map(|(_, one)| Some(plain(&folder.join(text(one, "path")?))))
+        .collect()
+}
+
+/// The folders a package takes dependencies from.
+fn dependencies(manifest: &Table, folder: &Path) -> Vec<PathBuf> {
+    let platforms = manifest.get("target").and_then(Value::as_table);
+    let platforms = platforms
+        .into_iter()
+        .flatten()
+        .filter_map(|(_, one)| one.as_table());
+    std::iter::once(manifest)
+        .chain(platforms)
+        .flat_map(|table| {
+            ["dependencies", "dev-dependencies", "build-dependencies"]
+                .map(|kind| paths_in(table.get(kind), folder))
+        })
+        .flatten()
+        .collect()
+}
+
+/// Whether a profile asks for debug info of single packages. Then it can be inside the libraries in "deps"
+/// while the project's own object files have none.
+fn has_debug_for_some(root: &Table) -> bool {
+    let profiles = root.get("profile").and_then(Value::as_table);
+    profiles
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| !matches!(name.as_str(), "dev" | "test"))
+        .filter_map(|(_, profile)| profile.get("package")?.as_table())
+        .flatten()
+        .any(|(_, package)| package.get("debug").is_some())
+}
+
+/// Whether the library of a package is one that programs load when they start.
+fn is_loaded(manifest: &Table) -> bool {
+    let library = manifest.get("lib");
+    let kinds = library.and_then(|lib| lib.get("crate-type").or_else(|| lib.get("crate_type")));
+    let kinds = kinds.and_then(Value::as_array).into_iter().flatten();
+    kinds.filter_map(Value::as_str).any(|kind| kind == "dylib")
+}
+
 impl Project {
-    /// Packages in a folder of their own workspace, or left out of this one, build elsewhere; without a
-    /// workspace only the package itself builds here.
+    /// The members of the workspace and what they take from folders in it. Packages in a folder of their
+    /// own workspace, or left out of this one, build elsewhere; without a workspace only the package itself
+    /// builds here.
     pub fn made(&self) -> Made {
         let mut made = Made::default();
-        let Some(root) = read(&self.folder.join("Cargo.toml")) else {
+        let mut tables = BTreeMap::new();
+        for manifest in self
+            .manifests
+            .iter()
+            .filter(|path| path.ends_with("Cargo.toml"))
+        {
+            match (manifest.parent(), read(manifest)) {
+                (Some(folder), Some(table)) => {
+                    made.keeps_release_deps |= is_loaded(&table);
+                    tables.insert(folder.to_path_buf(), table);
+                }
+                // It may say anything.
+                _ => made.keeps_release_deps = true,
+            }
+        }
+        let Some(root) = tables.get(&self.folder) else {
+            made.keeps_release_deps = true;
             return made;
         };
-        add(&self.folder, &root, &mut made);
+        made.keeps_release_deps |= has_debug_for_some(root);
+        add(&self.folder, root, &mut made);
         let Some(workspace) = root.get("workspace") else {
             return made;
         };
-        let mut elsewhere: Vec<PathBuf> = workspace
-            .get("exclude")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|path| Some(self.folder.join(path.as_str()?)))
-            .collect();
-        let mut members = Vec::new();
-        for manifest in &self.manifests {
-            let Some(folder) = manifest.parent() else {
+        let list = |key: &str| {
+            let list = workspace.get(key).and_then(Value::as_array);
+            list.into_iter().flatten().filter_map(Value::as_str)
+        };
+        let mut elsewhere: Vec<PathBuf> =
+            list("exclude").map(|path| self.folder.join(path)).collect();
+        let mut wanted = dependencies(root, &self.folder);
+        wanted.extend(paths_in(workspace.get("dependencies"), &self.folder));
+        for (folder, table) in &tables {
+            let Ok(inside) = folder.strip_prefix(&self.folder) else {
                 continue;
             };
-            let is_below = folder != self.folder && folder.starts_with(&self.folder);
-            if !is_below || !manifest.ends_with("Cargo.toml") {
+            if inside.as_os_str().is_empty() {
                 continue;
             }
-            if let Some(table) = read(manifest) {
-                if table.contains_key("workspace") {
-                    elsewhere.push(folder.to_path_buf());
-                }
-                members.push((folder, table));
+            if table.contains_key("workspace") {
+                elsewhere.push(folder.clone());
+            }
+            if list("members").any(|pattern| is_member(pattern, inside)) {
+                wanted.push(folder.clone());
             }
         }
-        for (folder, table) in members {
-            if !elsewhere.iter().any(|other| folder.starts_with(other)) {
-                add(folder, &table, &mut made);
+        let mut seen = BTreeSet::from([self.folder.clone()]);
+        while let Some(folder) = wanted.pop() {
+            let is_here = folder.starts_with(&self.folder)
+                && !elsewhere.iter().any(|other| folder.starts_with(other));
+            if !is_here || !seen.insert(folder.clone()) {
+                continue;
+            }
+            if let Some(table) = tables.get(&folder) {
+                add(&folder, table, &mut made);
+                wanted.extend(dependencies(table, &folder));
             }
         }
         made
@@ -171,7 +283,6 @@ fn add_library(folder: &Path, manifest: &Table, package: &str, made: &mut Made) 
             "cdylib" | "dylib" | "proc-macro" => &["dylib", "so"],
             _ => &[],
         };
-        made.has_loaded_library |= kind == "dylib";
         made.programs
             .extend(endings.iter().map(|ending| format!("lib{name}.{ending}")));
     }

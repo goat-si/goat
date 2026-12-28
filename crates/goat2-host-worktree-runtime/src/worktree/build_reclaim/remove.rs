@@ -352,8 +352,22 @@ impl Contents {
         let folder = &output.folder;
         let mut parts = Vec::new();
         let mut kept = None;
+        // The debug info of a release example is there and in "deps" as well.
+        let examples = folder.join("examples");
+        let needs_deps =
+            if output.tool == Tool::CargoRelease && super::producers::is_real_dir(&examples) {
+                survey(&examples, output.tool, deadline).err()
+            } else {
+                None
+            };
         for name in output.parts.iter().chain(&output.leftovers) {
             let path = folder.join(name);
+            if name == "deps"
+                && let Some(why) = &needs_deps
+            {
+                kept = Some(why.clone());
+                continue;
+            }
             match survey(&path, output.tool, deadline) {
                 Ok(survey) => parts.push(Part {
                     aside: folder.join(format!("{ASIDE_PREFIX}{}", uuid::Uuid::new_v4().simple())),

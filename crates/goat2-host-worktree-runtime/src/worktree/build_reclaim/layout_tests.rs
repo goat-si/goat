@@ -472,3 +472,77 @@ fn a_change_while_it_was_read_puts_everything_back() {
         assert_eq!(asides(&found[0]), 0);
     }
 }
+
+/// An example built alone keeps its own debug info in "examples", and the rest of it in "deps".
+#[test]
+fn debug_info_of_a_release_example_keeps_deps() {
+    let object = b"\xcf\xfa\xed\xfe....__debug_info\0\0\0\0__DWARF\0\0";
+    let (_t, release) = release_with("examples/demo-1.demo.cgu.0.rcgu.o", object);
+    assert!(release.join("deps/my_app-0123456789abcdef").exists());
+    assert!(!release.join("build").exists());
+}
+
+/// Whether "deps" of a release stays when the project has these manifests.
+fn keeps_release_deps(manifests_of: &[(&str, &str)]) -> bool {
+    let t = project();
+    let mut listed = Vec::new();
+    for (folder, text) in manifests_of {
+        fs::create_dir_all(t.root.join(folder)).unwrap();
+        let name = format!("{folder}/Cargo.toml");
+        fs::write(t.root.join(&name), text).unwrap();
+        listed.push(name.trim_start_matches("./").to_owned());
+    }
+    let release = t.root.join("target/release");
+    parts(&release);
+    put(&release.join("build/my-app-1/out/big"), 2 * MIB);
+    let found = find(&t.root, &listed);
+    assert_eq!(found.len(), 1, "{found:?}");
+    remove(&t.root, &found[0]).unwrap();
+    assert!(!release.join("build").exists());
+    release.join("deps").exists()
+}
+
+#[test]
+fn what_a_manifest_says_or_does_not_say_can_keep_the_deps_of_a_release() {
+    let alone = "[package]\nname = \"alone\"\n";
+    assert!(!keeps_release_deps(&[(".", alone)]));
+    // A library of a package that is no member of a workspace, but may be a dependency.
+    let dynamic = "[package]\nname = \"helper\"\n[lib]\ncrate-type = [\"dylib\"]\n";
+    assert!(keeps_release_deps(&[(".", alone), ("helper", dynamic)]));
+    // With a merge conflict nobody can tell.
+    assert!(keeps_release_deps(&[
+        (".", alone),
+        ("helper", "<<<<<<< ours\n")
+    ]));
+    // Debug info for some packages only: their object files are inside the libraries in "deps".
+    let some = format!("{alone}[profile.release.package.serde]\ndebug = 1\n");
+    assert!(keeps_release_deps(&[(".", &some)]));
+    let dev = format!("{alone}[profile.dev.package.serde]\ndebug = 1\n");
+    assert!(!keeps_release_deps(&[(".", &dev)]));
+}
+
+/// A manifest in the worktree that no workspace has as a member, such as one a test reads.
+#[test]
+fn only_members_and_what_they_depend_on_count() {
+    let root = "[workspace]\nmembers = [\"crates/*\", \"tools/one\"]\n\
+                [workspace.dependencies]\nshared = { path = \"libs/shared\" }\n";
+    let package = |name: &str| format!("[package]\nname = \"{name}\"\n");
+    let member = format!(
+        "{}[dependencies]\nnear = {{ path = \"../../libs/near\" }}\nshared.workspace = true\n\
+         [target.'cfg(unix)'.dev-dependencies]\nfar = {{ path = \"../../libs/far\" }}\n",
+        package("a")
+    );
+    let names = ["a", "one", "near", "far", "shared", "report", "two"];
+    let texts = names.map(package);
+    let all = [
+        (".", root),
+        ("crates/a", member.as_str()),
+        ("tools/one", texts[1].as_str()),
+        ("libs/near", texts[2].as_str()),
+        ("libs/far", texts[3].as_str()),
+        ("libs/shared", texts[4].as_str()),
+        ("crates/a/tests/fixtures/demo", texts[5].as_str()),
+        ("tools/two", texts[6].as_str()),
+    ];
+    assert_eq!(left_with(&all, &names), ["report", "two"]);
+}

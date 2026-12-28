@@ -300,8 +300,8 @@ struct Scan {
     deferred: u64,
     /// Bytes of conversations proven `still_named` (protected; excluded from `over_high_mark`).
     still_named_bytes: u64,
-    /// Those conversations, each with its profile.
-    still_named: Vec<(PathBuf, String)>,
+    /// Those conversations, each with its profile; None when the names were not read.
+    still_named: Option<Vec<(PathBuf, String)>>,
     /// What was open last, read again after the look.
     open: in_use::OpenPaths,
     /// When `open` was last read from `self.in_use`.
@@ -637,18 +637,18 @@ impl Reclaimer {
             }
             // What stays because something names it gives back its tool output, as the conversation of a
             // thread does. A person approved conversations nothing names, not parts of others.
+            let mut still_named = lock(&self.still_named);
+            if let Some(names) = scan.still_named.take() {
+                *still_named = names;
+            }
+            let still_named = still_named.clone();
             if !how.asked {
-                let mut still_named = lock(&self.still_named);
-                if scan.at.is_some() && !scan.failed {
-                    *still_named = std::mem::take(&mut scan.still_named);
-                }
                 let output = still_named
                     .iter()
                     // One a thread runs in now is in the list of [Self::find] already.
                     .filter(|(_, id)| !areas::has_conversation(ctx, id))
                     .flat_map(|(profile, id)| areas::brain_ephemera(profile, id, ctx))
                     .collect();
-                drop(still_named);
                 let (output, _) = Self::read(output, area, &mut skipped, stop);
                 due.extend(output.into_iter().filter(|entry| {
                     now.duration_since(entry.last_used).unwrap_or_default() > rules.max_idle
@@ -886,6 +886,7 @@ impl Reclaimer {
         let mut tainted_ids: HashSet<String> = touched_ids.clone();
         let mut excluded_by_touch: u64 = 0;
         if let Ok(names) = &named {
+            scan.still_named = Some(Vec::new());
             for (at, family) in names.families.iter().enumerate() {
                 if family.iter().any(|id| touched_ids.contains(id)) {
                     excluded_by_touch += 1;
@@ -920,7 +921,9 @@ impl Reclaimer {
                 (Ok(_), None) if tainted_ids.contains(id) => "used_meanwhile",
                 (Ok(_), None) => {
                     scan.still_named_bytes += entry.bytes;
-                    scan.still_named.extend(entry.conversation());
+                    if let Some(names) = &mut scan.still_named {
+                        names.extend(entry.conversation());
+                    }
                     "still_named"
                 }
                 (Err(why), _) => why,

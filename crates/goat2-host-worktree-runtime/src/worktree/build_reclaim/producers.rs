@@ -167,10 +167,9 @@ fn cargo(root: &str, target: &Path, project: &Project) -> Vec<Output> {
         return Vec::new();
     }
     let made = project.made();
-    // A program linked with a library of its own project loads it from "deps".
     let release_parts: Vec<&str> = RELEASE_PARTS
         .into_iter()
-        .filter(|part| *part != "deps" || !made.has_loaded_library)
+        .filter(|part| *part != "deps" || !made.keeps_release_deps)
         .collect();
     let profiles = layouts(target).into_iter().flat_map(|layout| {
         folders(&layout)

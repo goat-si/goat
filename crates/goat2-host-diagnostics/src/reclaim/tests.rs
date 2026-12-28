@@ -1807,3 +1807,30 @@ fn a_named_conversation_a_thread_took_up_meanwhile_keeps_its_tool_output() {
         assert!(output.exists(), "{report:?}");
     }
 }
+
+/// The look for names a person's request made counts as the one of the day, so what it found must stay
+/// known: the automatic passes until the next look need it.
+#[test]
+fn the_look_a_person_asked_for_also_serves_the_automatic_passes() {
+    let home = Home::new();
+    home.conversation(LIVE, CHILD);
+    home.conversation(CHILD, "db");
+    let output = home.put(
+        &format!("{PROFILE}/brain/{CHILD}/.system_generated/steps/1/output.txt"),
+        "big",
+    );
+    let area = Area::AgentConversations;
+    let old = thread(LIVE, false, SystemTime::UNIX_EPOCH);
+    let reclaimer = home.start();
+    let asked = Pass {
+        asked: true,
+        ..Pass::default()
+    };
+    let budget = Duration::from_secs(60);
+    let report = reclaimer.pass(area, &old, asked, budget, days(9), &|| false);
+    assert_eq!(report.removed, 0, "{report:?}");
+    assert!(output.exists());
+    let next = run(&reclaimer, area, &old, days(9) + Duration::from_secs(600));
+    assert_eq!(next.removed, 1, "{next:?}");
+    assert!(!output.exists());
+}
