@@ -18668,8 +18668,20 @@
             "channelId": {
               "type": "string"
             },
+            "channelName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "connectionId": {
               "type": "string"
+            },
+            "isDirectMessage": {
+              "type": [
+                "boolean",
+                "null"
+              ]
             },
             "kind": {
               "const": "slack",
@@ -18684,6 +18696,12 @@
             "teamId": {
               "type": "string"
             },
+            "teamName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "threadTs": {
               "type": [
                 "string",
@@ -18692,6 +18710,12 @@
             },
             "userId": {
               "type": "string"
+            },
+            "userName": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -18711,12 +18735,30 @@
             "channelId": {
               "type": "string"
             },
+            "channelName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "connectionId": {
               "type": "string"
             },
             "guildId": {
               "type": [
                 "string",
+                "null"
+              ]
+            },
+            "guildName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "isDirectMessage": {
+              "type": [
+                "boolean",
                 "null"
               ]
             },
@@ -18735,6 +18777,12 @@
             },
             "userId": {
               "type": "string"
+            },
+            "userName": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -18752,8 +18800,20 @@
             "chatId": {
               "type": "string"
             },
+            "chatTitle": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "connectionId": {
               "type": "string"
+            },
+            "isDirectMessage": {
+              "type": [
+                "boolean",
+                "null"
+              ]
             },
             "kind": {
               "const": "telegram",
@@ -18770,6 +18830,12 @@
             },
             "userId": {
               "type": "string"
+            },
+            "userName": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -18795,15 +18861,45 @@
               "description": "The host's restart-durable dedup key of the event.",
               "type": "string"
             },
+            "isDirectMessage": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
             "kind": {
               "const": "sidecar",
               "type": "string"
             },
+            "platformName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "roomName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "senderId": {
               "type": "string"
             },
+            "senderName": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "slotId": {
               "type": "string"
+            },
+            "slotName": {
+              "type": [
+                "string",
+                "null"
+              ]
             }
           },
           "required": [
@@ -23998,6 +24094,30 @@
           "type": "string"
         }
       ]
+    },
+    "NotifiedWebhook": {
+      "description": "[UserNotified::webhook].",
+      "properties": {
+        "deliveryId": {
+          "type": "string"
+        },
+        "verifiedService": {
+          "description": "The service whose signature was verified on the delivery.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "webhookId": {
+          "description": "The webhook routine, which is also the id of its endpoint.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "webhookId",
+        "deliveryId"
+      ],
+      "type": "object"
     },
     "NotifiedWork": {
       "description": "[UserNotified::work]. The whole report of a worker is in its `child.reported` line and its thread.",
@@ -32742,6 +32862,13 @@
     "RotateWebhookTokenResult": {
       "description": "Outcome of `rotate_scheduled_task_webhook_token`: the signed webhook routine with its new signing\nsecret in place (its URL token unchanged).\n\n`webhook_secret_once` carries the new plaintext signing secret only in the live reply to the\nrequest that minted it. The host never stores it: the routine keeps a digest, and the\nclientRequestId receipt keeps this result with `webhook_secret_once: None` and\n`secret_already_revealed: true`, so a retry, a duplicate request or a crash recovery answers\nwithout the secret and never mints a second one.",
       "properties": {
+        "graceUntil": {
+          "description": "Until when (RFC 3339) the previous secret still works; absent when it stopped at once.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "secretAlreadyRevealed": {
           "type": "boolean"
         },
@@ -33271,6 +33398,17 @@
                 }
               ]
             },
+            "deliveryMode": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ScheduledTaskWebhookDeliveryMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`run` or `post` (to the bound thread). On update: omitted keeps the stored one, null means `run`.\nRead from the view's `deliveryMode`."
+            },
             "filters": {
               "items": {
                 "$ref": "#/$defs/ScheduledTaskWebhookFilter"
@@ -33289,6 +33427,26 @@
                 "integer",
                 "null"
               ]
+            },
+            "postTemplate": {
+              "description": "What `post` renders instead of the prompt. On update: omitted keeps the stored one, null goes back to\nthe prompt. Read from the view's `postTemplate`.",
+              "maxLength": 120000,
+              "minLength": 1,
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "semanticFilter": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ScheduledTaskSemanticFilter"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Checked by a model after `filters`. On update: omitted keeps the stored one, null removes it. Written\nhere and read from the view's `semanticFilter`: older clients refuse a schedule field they do not know."
             },
             "signature": {
               "anyOf": [
@@ -33444,6 +33602,36 @@
         }
       ]
     },
+    "ScheduledTaskSemanticFilter": {
+      "additionalProperties": false,
+      "description": "A plain-language condition a model checks for each event, after the JSON-path filters pass.",
+      "properties": {
+        "instruction": {
+          "description": "What the event must be about, such as \"a failed deploy of the api service\".",
+          "maxLength": 2000,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        },
+        "minConfidence": {
+          "description": "How sure the model must be (0 to 1). Omitted: 0.7.",
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "model": {
+          "description": "The model that checks events. Omitted: the host's background text model.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "instruction"
+      ],
+      "type": "object"
+    },
     "ScheduledTaskThreadEventFilter": {
       "additionalProperties": false,
       "description": "Optional narrowing of a thread event trigger: predicates over its safe_generic payload.",
@@ -33507,6 +33695,17 @@
             "null"
           ]
         },
+        "deliveryMode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScheduledTaskWebhookDeliveryMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Webhook routines: absent means `run`."
+        },
         "enabled": {
           "type": "boolean"
         },
@@ -33569,11 +33768,39 @@
         "notificationPolicy": {
           "$ref": "#/$defs/ScheduledTaskNotificationPolicy"
         },
+        "postTemplate": {
+          "description": "Webhook routines: what `post` renders instead of the prompt.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "previousSecretGraceUntil": {
+          "description": "Webhook routines: until when (RFC 3339) the signing secret or URL token before the last rotation still\nworks; absent when only the current one does.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "projectId": {
           "type": "string"
         },
         "prompt": {
           "type": "string"
+        },
+        "publicRouteActive": {
+          "description": "Webhook routines: whether a relay takes requests for this routine from the internet now.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "publicRouteStatus": {
+          "description": "Webhook routines: the state of the public route, `closed`, `active`, `held` (the serving machine is moving)\nor `offline` (no relay connection). Open set. Never an address or a token.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "recentRuns": {
           "items": {
@@ -33601,6 +33828,17 @@
         },
         "scheduledTaskId": {
           "type": "string"
+        },
+        "semanticFilter": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScheduledTaskSemanticFilter"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Webhook routines: the semantic filter in effect."
         },
         "title": {
           "type": "string"
@@ -33660,6 +33898,21 @@
       ],
       "type": "object"
     },
+    "ScheduledTaskWebhookCoalesceMode": {
+      "description": "What a coalescing window hands to its run.",
+      "oneOf": [
+        {
+          "const": "latest",
+          "description": "The newest event of the window.",
+          "type": "string"
+        },
+        {
+          "const": "batch",
+          "description": "Every event of the window, together.",
+          "type": "string"
+        }
+      ]
+    },
     "ScheduledTaskWebhookDedupe": {
       "additionalProperties": false,
       "description": "Deduplication and coalescing rules for webhook triggers.",
@@ -33671,6 +33924,10 @@
             "string",
             "null"
           ]
+        },
+        "coalesceMode": {
+          "$ref": "#/$defs/ScheduledTaskWebhookCoalesceMode",
+          "description": "Omitted: `latest`. Views leave `latest` out, because older clients refuse a field they do not know here."
         },
         "coalesceWindowSeconds": {
           "format": "uint32",
@@ -33725,6 +33982,13 @@
             "null"
           ]
         },
+        "filterReason": {
+          "description": "Why a filter held the request back. Never quotes the request.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "firingAccepted": {
           "type": [
             "boolean",
@@ -33740,8 +34004,25 @@
             "null"
           ]
         },
+        "httpStatus": {
+          "description": "The HTTP status the sender got.",
+          "format": "uint16",
+          "maximum": 599,
+          "minimum": 100,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
+        },
+        "ingressRejected": {
+          "description": "The ingress refused the request (signature, age, size, rate) before the routine saw it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "method": {
           "type": "string"
@@ -33777,6 +34058,13 @@
             "null"
           ]
         },
+        "replayOfDeliveryId": {
+          "description": "The recorded request this one replays.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "signatureVerified": {
           "type": "boolean"
         },
@@ -33796,8 +34084,66 @@
       ],
       "type": "object"
     },
+    "ScheduledTaskWebhookDeliveryMode": {
+      "description": "What an admitted webhook event does.",
+      "oneOf": [
+        {
+          "const": "run",
+          "description": "Start an agent turn with the rendered prompt.",
+          "type": "string"
+        },
+        {
+          "const": "post",
+          "description": "Post the rendered template to the routine's bound thread without a model call.",
+          "type": "string"
+        }
+      ]
+    },
     "ScheduledTaskWebhookFilter": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "contains",
+                  "notContains",
+                  "containsIgnoreCase",
+                  "regex"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "minLength": 1,
+                "type": "string"
+              }
+            },
+            "required": [
+              "value"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "regex"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "value": {
+                "maxLength": 256
+              }
+            }
+          }
+        }
+      ],
       "description": "Single JSON-path filter predicate for webhook triggers.",
       "properties": {
         "op": {
@@ -33818,17 +34164,41 @@
     },
     "ScheduledTaskWebhookFilterOp": {
       "description": "Predicate operators supported by webhook payload filters.",
-      "enum": [
-        "equals",
-        "notEquals",
-        "startsWith",
-        "in",
-        "exists"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "equals",
+            "notEquals",
+            "startsWith",
+            "in",
+            "exists"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "contains",
+          "description": "The text contains `value`.",
+          "type": "string"
+        },
+        {
+          "const": "notContains",
+          "description": "The text does not contain `value`; for a `[]` path, no item does.",
+          "type": "string"
+        },
+        {
+          "const": "containsIgnoreCase",
+          "description": "[Self::Contains] without regard to letter case.",
+          "type": "string"
+        },
+        {
+          "const": "regex",
+          "description": "The text matches `value`, a pattern in Rust `regex` syntax (linear time, no lookaround or backreferences).",
+          "type": "string"
+        }
+      ]
     },
     "ScheduledTaskWebhookScheme": {
-      "description": "How a signed webhook proves its sender: the HMAC flavour a routine verifies.",
+      "description": "How a signed webhook proves its sender: the signature or token a routine verifies.",
       "oneOf": [
         {
           "const": "hmac",
@@ -33848,6 +34218,26 @@
         {
           "const": "standard_webhooks",
           "description": "Standard Webhooks / Svix: `webhook-id`, `webhook-timestamp`, `webhook-signature`\n(or the `svix-*` names) and a `whsec_` base64 secret.",
+          "type": "string"
+        },
+        {
+          "const": "stripe",
+          "description": "Stripe `Stripe-Signature: t=<unix seconds>,v1=<hex>`: HMAC-SHA256 over `<t>.<raw body>`.",
+          "type": "string"
+        },
+        {
+          "const": "linear",
+          "description": "Linear `Linear-Signature: <hex>`: HMAC-SHA256 over the raw body.",
+          "type": "string"
+        },
+        {
+          "const": "gitlab_token",
+          "description": "GitLab `X-Gitlab-Token`: the secret itself, compared in constant time.",
+          "type": "string"
+        },
+        {
+          "const": "vercel_sha1",
+          "description": "Vercel `x-vercel-signature: <hex>`: HMAC-SHA1 over the raw body.",
           "type": "string"
         }
       ]
@@ -33889,8 +34279,7 @@
               "type": "null"
             }
           ],
-          "description": "Write-only. Omitted: `hmac`.",
-          "writeOnly": true
+          "description": "Write-only: a view leaves it out (older clients refuse it there) and carries `webhookAuth`. Omitted: `hmac`."
         },
         "secret": {
           "description": "Write-only signing secret (`whsec_...` for `standard_webhooks`). Omitted: keep the stored one.",
@@ -45231,6 +45620,17 @@
         "text": {
           "type": "string"
         },
+        "webhook": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotifiedWebhook"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The webhook delivery whose content this line posts. Its text is data from outside GOAT,\nnever the bot's own words."
+        },
         "work": {
           "anyOf": [
             {
@@ -49331,7 +49731,7 @@
       "type": "object"
     },
     {
-      "description": "The thread's next-prompt suggestion, or `null` when it has none any more. Live and\nnon-stored, latest only: the host sends it to the person's own UI sockets (never to a\npeer) when it changes, and after `thread_caught_up` when the thread has one. A client\nthat does not know this frame type ignores it.",
+      "description": "The thread's next-prompt suggestion, or `null` when it has none any more. Live and\nnon-stored, latest only: the host sends it to the person's own UI sockets, and to a\npeer that asked for it on its thread stream, when it changes, and after\n`thread_caught_up` when the thread has one. A subscription resumed after a cursor also\ngets `null` then when there is none. A client that does not know this frame type\nignores it.",
       "properties": {
         "machine": {
           "$ref": "#/$defs/MachineRef",

@@ -1891,11 +1891,19 @@ machine?: MachineRef, } | { "type": "create_scheduled_task", reqId: string, clie
 /**
  * Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
  */
-machine?: MachineRef, } | { "type": "update_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, title?: string, prompt?: string, schedule?: ScheduledTaskSchedule, notificationPolicy?: ScheduledTaskNotificationPolicy, enabled?: boolean, boundThreadId?: string | null, freshSession?: boolean, gateScript?: string | null, gateTimeoutMs?: number | null,
+machine?: MachineRef,
+/**
+ * When the routine ends: an RFC 3339 time with an offset. It then turns itself off.
+ */
+expiresAt?: string, } | { "type": "update_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, title?: string, prompt?: string, schedule?: ScheduledTaskSchedule, notificationPolicy?: ScheduledTaskNotificationPolicy, enabled?: boolean, boundThreadId?: string | null, freshSession?: boolean, gateScript?: string | null, gateTimeoutMs?: number | null,
 /**
  * Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
  */
-machine?: MachineRef, } | { "type": "delete_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string,
+machine?: MachineRef,
+/**
+ * A new end (RFC 3339 with an offset); null removes the end.
+ */
+expiresAt?: string | null, } | { "type": "delete_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string,
 /**
  * Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
  */
@@ -1903,7 +1911,12 @@ machine?: MachineRef, } | { "type": "run_scheduled_task", reqId: string, clientR
 /**
  * Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
  */
-machine?: MachineRef, } | { "type": "rotate_scheduled_task_webhook_token", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "list_webhook_deliveries", reqId: string, clientRequestId: string, scheduledTaskId: string, deliveryId?: string,
+machine?: MachineRef, } | { "type": "rotate_scheduled_task_webhook_token", reqId: string, clientRequestId: string, scheduledTaskId: string,
+/**
+ * How long the previous one keeps working, in seconds. Omitted or 0: it stops at once. Clients
+ * that offer a grace period suggest one day (86400).
+ */
+gracePeriodSeconds?: number, } | { "type": "list_webhook_deliveries", reqId: string, clientRequestId: string, scheduledTaskId: string, deliveryId?: string,
 /**
  * Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
  */
@@ -1919,7 +1932,16 @@ machine?: MachineRef, } | { "type": "pause_thread_automations", reqId: string, c
 /**
  * Routines on another computer (only sent when `host_status.remoteRoutines`): that computer answers.
  */
-machine?: MachineRef, } | { "type": "rotate_webhook_token", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "list_app_event_catalog", reqId: string, clientRequestId: string, } | { "type": "test_app_event_task", reqId: string, clientRequestId: string, scheduledTaskId: string, text?: string, } | { "type": "list_app_event_attempts", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "list_bot_waits", reqId: string, clientRequestId: string, botId?: BotId, } | { "type": "cancel_bot_wait", reqId: string, clientRequestId: string, waitId: string, } | { "type": "list_team_routines", reqId: string, clientRequestId: string, } | { "type": "ssh_host_prepare", reqId: string, clientRequestId: string, host: string, archive?: string, binary?: string, sha256?: string, baseUrl?: string, version?: string, dataDir?: string, joinCode?: string, port?: number, forceUpgrade?: boolean, } | { "type": "ssh_hosts_list", reqId: string, clientRequestId: string, } | { "type": "ssh_connect", reqId: string, clientRequestId: string, target: string, user?: string, port?: number,
+machine?: MachineRef,
+/**
+ * At most 65536 bytes of UTF-8 (the schema below can only count characters).
+ */
+payloadOverride?: string, } | { "type": "rotate_webhook_token", reqId: string, clientRequestId: string, scheduledTaskId: string,
+/**
+ * How long the previous one keeps working, in seconds. Omitted or 0: it stops at once. Clients
+ * that offer a grace period suggest one day (86400).
+ */
+gracePeriodSeconds?: number, } | { "type": "list_app_event_catalog", reqId: string, clientRequestId: string, } | { "type": "test_app_event_task", reqId: string, clientRequestId: string, scheduledTaskId: string, text?: string, } | { "type": "list_app_event_attempts", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "list_bot_waits", reqId: string, clientRequestId: string, botId?: BotId, } | { "type": "cancel_bot_wait", reqId: string, clientRequestId: string, waitId: string, } | { "type": "list_team_routines", reqId: string, clientRequestId: string, } | { "type": "ssh_host_prepare", reqId: string, clientRequestId: string, host: string, archive?: string, binary?: string, sha256?: string, baseUrl?: string, version?: string, dataDir?: string, joinCode?: string, port?: number, forceUpgrade?: boolean, } | { "type": "ssh_hosts_list", reqId: string, clientRequestId: string, } | { "type": "ssh_connect", reqId: string, clientRequestId: string, target: string, user?: string, port?: number,
 /**
  * The `trustToken` of the `needs_trust` result whose key the person approved.
  */

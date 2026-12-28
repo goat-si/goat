@@ -59,6 +59,7 @@ struct ThreadListPriorityHeader: View {
     let canClearRead: Bool
     let onMarkAllRead: () -> Void
     let onClearRead: () -> Void
+    var sort: Binding<ThreadListSort>?, byProject: Binding<Bool>?
 
     static func localizedHeaderTitle(count: Int, locale: Locale = GoatL10n.activeLocale) -> String {
         let base = MobileFeatureL10n.string(.threadsPriority, locale: locale)
@@ -82,6 +83,7 @@ struct ThreadListPriorityHeader: View {
                         .disabled(entry.disabled)
                     }
                 }
+                if let sort { ThreadListOrganizeChoices(locale: effectiveLocale, sort: sort, byProject: byProject) }
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.caption.weight(.semibold))
@@ -106,6 +108,8 @@ struct ThreadListShelfHeader: View {
     @Environment(\.locale) private var locale
     let shelf: ThreadListShelf
     let count: Int
+    /// More threads may belong here than the phone holds yet.
+    var isAtLeast = false
     let expanded: Bool
     let onToggle: () -> Void
 
@@ -113,12 +117,13 @@ struct ThreadListShelfHeader: View {
         let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         let title = shelf.localizedTitle(locale: effectiveLocale)
         Button(action: onToggle) {
-            ThreadListSectionLabel(label: expanded ? title : "\(title) (\(count))",
+            // Web shows this shelf's number open and closed.
+            ThreadListSectionLabel(label: shelf == .settled ? "\(title) \(count)\(isAtLeast ? "+" : "")" : expanded ? title : "\(title) (\(count))",
                                    snoozedTone: shelf == .snoozed, expanded: expanded)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(shelf.countLabel(count, locale: effectiveLocale))
+        .accessibilityLabel(shelf.countLabel(count, isAtLeast: isAtLeast, locale: effectiveLocale))
         .accessibilityHint(shelf.toggleHint(expanded: expanded, locale: effectiveLocale))
         .accessibilityAddTraits(.isButton)
     }
@@ -135,7 +140,7 @@ struct ThreadListPagingRow: View {
     var body: some View {
         VStack(spacing: 8) {
             if let label = paging.label {
-                button(label, busy: paging.loading, action: onMore)
+                button(label, trailing: paging.remainingLabel, busy: paging.loading, action: onMore)
                     .accessibilityHint(
                         paging.loading || paging.failed ? ""
                             : (paging.hidden > 0
@@ -143,17 +148,24 @@ struct ThreadListPagingRow: View {
                                 : GoatL10n.sourceText("Show more"))
                     )
             }
-            if paging.canShowLess { button(GoatL10n.sourceText("Show less"), busy: false, action: onLess) }
+            if paging.canShowLess { button(GoatL10n.sourceText("Show less"), trailing: nil, busy: false, action: onLess) }
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
     }
 
-    private func button(_ title: String, busy: Bool, action: @escaping () -> Void) -> some View {
+    private func button(_ title: String, trailing: String?, busy: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title)
+            HStack(spacing: 12) {
+                Text(title)
+                if let trailing {
+                    Spacer(minLength: 0)
+                    Text(trailing).monospacedDigit()
+                }
+            }
                 .font(.caption.weight(.medium))
                 .foregroundStyle(palette.foregroundMuted.color)
+                .padding(.horizontal, trailing == nil ? 0 : 14)
                 .frame(maxWidth: .infinity, minHeight: 48)
                 .overlay(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)

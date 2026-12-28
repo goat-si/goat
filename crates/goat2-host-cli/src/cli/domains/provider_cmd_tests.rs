@@ -27,6 +27,8 @@ struct Machine {
     drops_policy: bool,
     /// The machine never answers.
     silent: bool,
+    /// Optional auth state returned by `provider_auth_start`.
+    auth_start_state: Option<Value>,
 }
 
 impl Default for Machine {
@@ -41,6 +43,7 @@ impl Default for Machine {
             fails: None,
             drops_policy: false,
             silent: false,
+            auth_start_state: None,
         }
     }
 }
@@ -140,11 +143,15 @@ async fn socket(
     upgrade: WebSocketUpgrade,
 ) -> axum::response::Response {
     upgrade.on_upgrade(move |mut ws| async move {
+        let mut ws_sub_id: Option<String> = None;
         while let Some(Ok(message)) = ws.recv().await {
             let Message::Text(text) = message else {
                 continue;
             };
             let frame: Value = serde_json::from_str(&text).unwrap();
+            if frame["type"] == "subscribe_providers" {
+                ws_sub_id = frame["subId"].as_str().map(str::to_owned);
+            }
             script.seen.lock().unwrap().push(frame.clone());
             if let Some(answer) = script.answer(&frame) {
                 // The script says what a host can say: a frame that is not one is a broken test.
@@ -152,6 +159,26 @@ async fn socket(
                     .unwrap_or_else(|why| panic!("{why}: {answer}"));
                 if ws.send(Message::text(answer.to_string())).await.is_err() {
                     return;
+                }
+                // Mirror a real host pushing the updated providers snapshot after an auth response.
+                if frame["type"] == "provider_auth_respond"
+                    && let Some(sub_id) = ws_sub_id.as_deref()
+                {
+                    let providers = script
+                        .machines
+                        .lock()
+                        .unwrap()
+                        .get(frame["machine"]["nodeId"].as_str().unwrap_or(""))
+                        .map(|m| m.providers.clone())
+                        .unwrap_or_default();
+                    let push = json!({
+                        "type": "providers",
+                        "subId": sub_id,
+                        "providers": providers,
+                    });
+                    if ws.send(Message::text(push.to_string())).await.is_err() {
+                        return;
+                    }
                 }
             }
         }
@@ -226,6 +253,94 @@ impl Script {
                     }
                 }
                 Some(json!({"type": "command_result", "reqId": req, "ok": true}))
+            }
+            "set_provider_instance" => {
+                if machine.auth_start_state.is_some()
+                    && let (Some(id), Some(driver)) =
+                        (frame["instanceId"].as_str(), frame["driver"].as_str())
+                    && !machine
+                        .providers
+                        .iter()
+                        .any(|p| p["instanceId"].as_str() == Some(id))
+                {
+                    machine
+                        .providers
+                        .push(account(id, driver, frame["displayName"].as_str()));
+                }
+                Some(json!({"type": "command_result", "reqId": req, "ok": true}))
+            }
+            "provider_auth_start" => {
+                if let Some(state) = machine.auth_start_state.clone() {
+                    if let Some(id) = frame["instanceId"].as_str()
+                        && let Some(row) = machine
+                            .providers
+                            .iter_mut()
+                            .find(|p| p["instanceId"].as_str() == Some(id))
+                    {
+                        row["authFlow"] = state.clone();
+                    }
+                    Some(json!({
+                        "type": "command_result",
+                        "reqId": req,
+                        "ok": true,
+                        "value": {
+                            "authState": state,
+                            "authFlowCreated": true,
+                        }
+                    }))
+                } else {
+                    Some(json!({"type": "command_result", "reqId": req, "ok": true}))
+                }
+            }
+            "provider_auth_respond" => {
+                let id = frame["instanceId"].as_str().unwrap_or("");
+                let flow_id = frame["flowId"].as_str().unwrap_or("");
+                let done = json!({
+                    "instanceId": id,
+                    "phase": "succeeded",
+                    "flowId": flow_id,
+                    "authorizationUrl": null,
+                    "expiresAt": null,
+                    "message": null,
+                });
+                if let Some(row) = machine
+                    .providers
+                    .iter_mut()
+                    .find(|p| p["instanceId"].as_str() == Some(id))
+                {
+                    row["authFlow"] = done.clone();
+                }
+                Some(json!({
+                    "type": "command_result",
+                    "reqId": req,
+                    "ok": true,
+                    "value": { "authState": done }
+                }))
+            }
+            "provider_auth_cancel" => {
+                let id = frame["instanceId"].as_str().unwrap_or("");
+                let flow_id = frame["flowId"].as_str().unwrap_or("");
+                let cancelled = json!({
+                    "instanceId": id,
+                    "phase": "cancelled",
+                    "flowId": flow_id,
+                    "authorizationUrl": null,
+                    "expiresAt": null,
+                    "message": "The sign-in was cancelled.",
+                });
+                if let Some(row) = machine
+                    .providers
+                    .iter_mut()
+                    .find(|p| p["instanceId"].as_str() == Some(id))
+                {
+                    row["authFlow"] = cancelled.clone();
+                }
+                Some(json!({
+                    "type": "command_result",
+                    "reqId": req,
+                    "ok": true,
+                    "value": { "authState": cancelled }
+                }))
             }
             _ => Some(json!({"type": "command_result", "reqId": req, "ok": true})),
         }
@@ -772,5 +887,390 @@ fn use_says_what_the_threads_of_the_other_accounts_do() {
     assert!(
         stay.contains("3") && stay.contains("--move-threads"),
         "{stay}"
+    );
+}
+
+#[tokio::test]
+async fn login_resume_flag_parses_and_shows_in_help() {
+    let parsed_flow_only = args::parse(["provider", "login", "--resume", "flow-abc-123"])
+        .expect("provider login --resume <flow_id> must parse");
+    assert_eq!(
+        parsed_flow_only.command,
+        args::CliCommand::Provider(args::ProviderCommand::Login {
+            account: None,
+            resume: Some("flow-abc-123".into()),
+            handoff: None,
+            host: None,
+        })
+    );
+    let parsed_with_account = args::parse([
+        "provider",
+        "login",
+        "codex-2",
+        "--resume=flow-abc-123",
+        "--handoff",
+        "browser",
+        "--host",
+        "Mac Studio",
+    ])
+    .expect("provider login <account> --resume <flow_id> must parse");
+    assert_eq!(
+        parsed_with_account.command,
+        args::CliCommand::Provider(args::ProviderCommand::Login {
+            account: Some("codex-2".into()),
+            resume: Some("flow-abc-123".into()),
+            handoff: Some(args::SignInHandoff::Browser),
+            host: Some("Mac Studio".into()),
+        })
+    );
+    for bad in [
+        &["provider", "login", "--resume"][..],
+        &["provider", "login", "--resume="],
+        &["provider", "login", "--resume", "flow with space"],
+        &[
+            "provider", "login", "--resume", "flow-1", "--resume", "flow-2",
+        ],
+        &[
+            "provider", "login", "codex-2", "extra", "--resume", "flow-1",
+        ],
+    ] {
+        let err = args::parse(bad.iter().copied()).expect_err(&format!("{bad:?}"));
+        assert_eq!(err.code, "invalid_arguments", "{bad:?}");
+    }
+    let help = run_args(vec!["provider".into(), "login".into(), "--help".into()]).await;
+    assert_eq!(help.exit_code, 0);
+    assert!(
+        help.stdout.contains("--resume"),
+        "provider login --help must document --resume: {}",
+        help.stdout
+    );
+}
+
+#[tokio::test]
+async fn agent_thread_shell_preserves_flow_and_returns_needs_person_with_flow_id_and_origin() {
+    let machine = Machine {
+        auth_start_state: Some(json!({
+            "instanceId": "codex-2",
+            "phase": "waiting",
+            "flowId": "flow-agent-42",
+            "authorizationUrl": "https://auth.openai.com/oauth/authorize?client_id=goat&state=secret-state-xyz",
+            "expiresAt": null,
+            "message": null,
+            "interaction": {
+                "type": "credentials",
+                "id": "cred-1",
+                "fields": [{"name": "apiKey", "label": "API key", "secret": true}],
+            },
+        })),
+        ..Machine::default()
+    };
+    let host = fake_host(new_host_flags(), &[(HERE, "Laptop")], [("", machine)]).await;
+    let cmd = args::ProviderCommand::Login {
+        account: Some("codex-2".into()),
+        resume: None,
+        handoff: None,
+        host: None,
+    };
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let outcome = super::provider_cmd::execute_with_console(&host.script.data_dir, &cmd, &|| {
+        super::console::Console::for_test(false, true, Some(said.clone()), None)
+    })
+    .await;
+
+    // Must NOT cancel the active sign-in flow!
+    assert!(
+        host.sent("provider_auth_cancel").is_empty(),
+        "agent thread shell must preserve active sign-in flow: {:?}",
+        host.sent("provider_auth_cancel")
+    );
+    assert_eq!(outcome.exit_code(), crate::cli::EXIT_NEEDS_APPROVAL);
+
+    let cli_cmd = args::CliCommand::Provider(cmd.clone());
+    let json_out = crate::cli::output::format_outcome(&outcome, Some(&cli_cmd), true);
+    assert_eq!(json_out.exit_code, crate::cli::EXIT_NEEDS_APPROVAL);
+    let parsed: Value = serde_json::from_str(&json_out.stdout).unwrap();
+    assert_eq!(parsed["status"], "needs_person", "{parsed}");
+    assert_eq!(parsed["needs_person"], true, "{parsed}");
+    assert_eq!(parsed["signedIn"], false, "{parsed}");
+    assert_eq!(parsed["flowId"], "flow-agent-42", "{parsed}");
+    assert_eq!(parsed["origin"], "https://auth.openai.com", "{parsed}");
+    assert!(
+        parsed["resumeCommand"]
+            .as_str()
+            .unwrap_or("")
+            .contains("--resume flow-agent-42"),
+        "{parsed}"
+    );
+    assert!(
+        !json_out.stdout.contains("secret-state-xyz"),
+        "full OAuth URL must never leak into thread JSON output: {}",
+        json_out.stdout
+    );
+
+    let human_out = crate::cli::output::format_outcome(&outcome, Some(&cli_cmd), false);
+    assert_eq!(human_out.exit_code, crate::cli::EXIT_NEEDS_APPROVAL);
+    assert!(
+        human_out.stdout.contains("flow-agent-42"),
+        "{}",
+        human_out.stdout
+    );
+    assert!(
+        human_out.stdout.contains("https://auth.openai.com"),
+        "{}",
+        human_out.stdout
+    );
+    assert!(
+        human_out
+            .stdout
+            .contains("goat2 provider login codex-2 --resume flow-agent-42"),
+        "{}",
+        human_out.stdout
+    );
+    assert!(!human_out.stdout.contains("secret-state-xyz"));
+
+    // Outside an agent thread, a non-interactive terminal still cancels the flow and errors.
+    host.script.seen.lock().unwrap().clear();
+    let non_thread =
+        super::provider_cmd::execute_with_console(&host.script.data_dir, &cmd, &|| {
+            super::console::Console::for_test(false, false, Some(said.clone()), None)
+        })
+        .await;
+    assert_eq!(non_thread.exit_code(), crate::cli::EXIT_ERROR);
+    assert_eq!(host.sent("provider_auth_cancel").len(), 1);
+}
+
+#[tokio::test]
+async fn login_resume_attaches_to_existing_flow_without_restarting_and_completes() {
+    let mut machine = Machine::default();
+    machine.providers[1]["authFlow"] = json!({
+        "instanceId": "codex-2",
+        "phase": "waiting",
+        "flowId": "flow-resume-99",
+        "authorizationUrl": "https://auth.openai.com/oauth/authorize?state=s99",
+        "expiresAt": null,
+        "message": null,
+        "interaction": {
+            "type": "credentials",
+            "id": "cred-resume",
+            "fields": [{"name": "apiKey", "label": "API key", "secret": true}],
+        },
+    });
+    let host = fake_host(new_host_flags(), &[(HERE, "Laptop")], [("", machine)]).await;
+
+    // Missing flow id -> sign_in_flow_not_found without starting any new flow.
+    let missing = host
+        .json(&["provider", "login", "--resume", "flow-unknown"])
+        .await;
+    assert_eq!(missing["exit"], 1, "{missing}");
+    assert_eq!(missing["code"], "sign_in_flow_not_found", "{missing}");
+    assert!(host.sent("provider_auth_start").is_empty());
+
+    // Wrong account for the flow id -> sign_in_flow_not_found without starting any new flow.
+    let wrong_account = host
+        .json(&["provider", "login", "codex", "--resume", "flow-resume-99"])
+        .await;
+    assert_eq!(wrong_account["exit"], 1, "{wrong_account}");
+    assert_eq!(
+        wrong_account["code"], "sign_in_flow_not_found",
+        "{wrong_account}"
+    );
+    assert!(host.sent("provider_auth_start").is_empty());
+
+    // Resuming by flow_id alone resolves codex-2, skips provider_auth_start, sends credentials, and succeeds.
+    host.script.seen.lock().unwrap().clear();
+    let cmd = args::ProviderCommand::Login {
+        account: None,
+        resume: Some("flow-resume-99".into()),
+        handoff: None,
+        host: None,
+    };
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let outcome = super::provider_cmd::execute_with_console(&host.script.data_dir, &cmd, &|| {
+        super::console::Console::for_test(
+            true,
+            false,
+            Some(said.clone()),
+            Some(vec!["typed-resume-secret".into()]),
+        )
+    })
+    .await;
+    assert!(
+        host.sent("provider_auth_start").is_empty(),
+        "--resume must not start a brand-new flow"
+    );
+    let responds = host.sent("provider_auth_respond");
+    assert_eq!(responds.len(), 1, "{responds:?}");
+    assert_eq!(responds[0]["instanceId"], "codex-2");
+    assert_eq!(responds[0]["flowId"], "flow-resume-99");
+    assert_eq!(responds[0]["interactionId"], "cred-resume");
+
+    let cli_cmd = args::CliCommand::Provider(cmd);
+    let out = crate::cli::output::format_outcome(&outcome, Some(&cli_cmd), true);
+    assert_eq!(out.exit_code, crate::cli::EXIT_OK, "{}", out.stdout);
+    let parsed: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(parsed["status"], "ok", "{parsed}");
+    assert_eq!(parsed["signedIn"], true, "{parsed}");
+    assert_eq!(parsed["resumed"], true, "{parsed}");
+    assert_eq!(parsed["flowId"], "flow-resume-99", "{parsed}");
+    assert_eq!(parsed["account"]["instanceId"], "codex-2", "{parsed}");
+    assert!(!out.stdout.contains("typed-resume-secret"));
+}
+
+#[tokio::test]
+async fn login_resume_on_remote_host_forwards_machine_and_add_login_in_thread_preserves_flow() {
+    let mut studio = Machine::default();
+    studio.providers[1]["authFlow"] = json!({
+        "instanceId": "codex-2",
+        "phase": "waiting",
+        "flowId": "flow-remote-7",
+        "authorizationUrl": "https://auth.openai.com/oauth/authorize?state=rem-secret",
+        "expiresAt": null,
+        "message": null,
+        "interaction": {
+            "type": "credentials",
+            "id": "cred-remote",
+            "fields": [{"name": "apiKey", "label": "API key", "secret": true}],
+        },
+    });
+    let local_add = Machine {
+        auth_start_state: Some(json!({
+            "instanceId": "codex-3",
+            "phase": "waiting",
+            "flowId": "flow-add-thread-1",
+            "authorizationUrl": "https://auth.openai.com/oauth/authorize?state=add-secret",
+            "expiresAt": null,
+            "message": null,
+            "interaction": {
+                "type": "credentials",
+                "id": "cred-add",
+                "fields": [{"name": "apiKey", "label": "API key", "secret": true}],
+            },
+        })),
+        ..Machine::default()
+    };
+    let host = fake_host(
+        new_host_flags(),
+        &[(HERE, "Laptop"), (STUDIO, "Mac Studio")],
+        [("", local_add), (STUDIO, studio)],
+    )
+    .await;
+
+    // 1. Remote `--resume` forwards `machine` and completes without starting a new flow.
+    let remote_cmd = args::ProviderCommand::Login {
+        account: None,
+        resume: Some("flow-remote-7".into()),
+        handoff: None,
+        host: Some("Mac Studio".into()),
+    };
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let remote_outcome =
+        super::provider_cmd::execute_with_console(&host.script.data_dir, &remote_cmd, &|| {
+            super::console::Console::for_test(
+                true,
+                false,
+                Some(said.clone()),
+                Some(vec!["remote-secret-val".into()]),
+            )
+        })
+        .await;
+    assert!(host.sent("provider_auth_start").is_empty());
+    let responds = host.sent("provider_auth_respond");
+    assert_eq!(responds.len(), 1, "{responds:?}");
+    assert_eq!(responds[0]["machine"]["nodeId"], STUDIO);
+    assert_eq!(responds[0]["flowId"], "flow-remote-7");
+    let cli_cmd = args::CliCommand::Provider(remote_cmd);
+    let out = crate::cli::output::format_outcome(&remote_outcome, Some(&cli_cmd), true);
+    assert_eq!(out.exit_code, crate::cli::EXIT_OK, "{}", out.stdout);
+    let parsed: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(parsed["machine"]["nodeId"], STUDIO, "{parsed}");
+    assert_eq!(parsed["resumed"], true, "{parsed}");
+    assert_eq!(parsed["flowId"], "flow-remote-7", "{parsed}");
+
+    // 2. Remote `--resume` inside an agent thread shell emits `--host <nodeId>` in `resumeCommand`.
+    host.script.seen.lock().unwrap().clear();
+    host.script
+        .machines
+        .lock()
+        .unwrap()
+        .get_mut(STUDIO)
+        .unwrap()
+        .providers[1]["authFlow"] = json!({
+        "instanceId": "codex-2",
+        "phase": "waiting",
+        "flowId": "flow-remote-8",
+        "authorizationUrl": "https://auth.openai.com/oauth/authorize?state=rem-secret-8",
+        "expiresAt": null,
+        "message": null,
+        "interaction": {
+            "type": "credentials",
+            "id": "cred-remote-8",
+            "fields": [{"name": "apiKey", "label": "API key", "secret": true}],
+        },
+    });
+    let remote_thread_cmd = args::ProviderCommand::Login {
+        account: Some("codex-2".into()),
+        resume: Some("flow-remote-8".into()),
+        handoff: None,
+        host: Some("Mac Studio".into()),
+    };
+    let remote_handoff = super::provider_cmd::execute_with_console(
+        &host.script.data_dir,
+        &remote_thread_cmd,
+        &|| super::console::Console::for_test(false, true, Some(said.clone()), None),
+    )
+    .await;
+    assert!(host.sent("provider_auth_cancel").is_empty());
+    let cli_cmd = args::CliCommand::Provider(remote_thread_cmd);
+    let handoff_out = crate::cli::output::format_outcome(&remote_handoff, Some(&cli_cmd), true);
+    assert_eq!(handoff_out.exit_code, crate::cli::EXIT_NEEDS_APPROVAL);
+    let handoff_json: Value = serde_json::from_str(&handoff_out.stdout).unwrap();
+    assert_eq!(handoff_json["needs_person"], true, "{handoff_json}");
+    assert_eq!(handoff_json["flowId"], "flow-remote-8", "{handoff_json}");
+    assert_eq!(
+        handoff_json["origin"], "https://auth.openai.com",
+        "{handoff_json}"
+    );
+    assert_eq!(
+        handoff_json["resumeCommand"],
+        format!("goat2 provider login codex-2 --resume flow-remote-8 --host {STUDIO}"),
+        "{handoff_json}"
+    );
+    assert!(!handoff_out.stdout.contains("rem-secret-8"));
+
+    // 3. `provider add codex --login` inside an agent thread shell adds the account and hands off non-destructively.
+    host.script.seen.lock().unwrap().clear();
+    let add_cmd = args::ProviderCommand::Add {
+        driver: "codex".into(),
+        alias: Some("Added".into()),
+        login: true,
+        host: None,
+    };
+    let add_handoff =
+        super::provider_cmd::execute_with_console(&host.script.data_dir, &add_cmd, &|| {
+            super::console::Console::for_test(false, true, Some(said.clone()), None)
+        })
+        .await;
+    assert!(host.sent("provider_auth_cancel").is_empty());
+    let add_cli_cmd = args::CliCommand::Provider(add_cmd);
+    let add_json_out = crate::cli::output::format_outcome(&add_handoff, Some(&add_cli_cmd), true);
+    assert_eq!(add_json_out.exit_code, crate::cli::EXIT_NEEDS_APPROVAL);
+    let add_json: Value = serde_json::from_str(&add_json_out.stdout).unwrap();
+    assert_eq!(add_json["added"], true, "{add_json}");
+    assert_eq!(add_json["signedIn"], false, "{add_json}");
+    assert_eq!(add_json["needs_person"], true, "{add_json}");
+    assert_eq!(add_json["flowId"], "flow-add-thread-1", "{add_json}");
+    assert_eq!(add_json["origin"], "https://auth.openai.com", "{add_json}");
+    assert!(!add_json_out.stdout.contains("add-secret"));
+    let add_human_out = crate::cli::output::format_outcome(&add_handoff, Some(&add_cli_cmd), false);
+    assert_eq!(add_human_out.exit_code, crate::cli::EXIT_NEEDS_APPROVAL);
+    assert!(
+        add_human_out.stdout.contains("Added"),
+        "{}",
+        add_human_out.stdout
+    );
+    assert!(
+        add_human_out.stdout.contains("flow-add-thread-1"),
+        "{}",
+        add_human_out.stdout
     );
 }

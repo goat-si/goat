@@ -612,6 +612,9 @@ mod tests {
                     filters: None,
                     allow_checks_without_pull_request: None,
                     capture_mode: Some(true),
+                    semantic_filter: None,
+                    delivery_mode: None,
+                    post_template: None,
                 },
                 notification_policy: None,
                 enabled: Some(true),
@@ -620,6 +623,7 @@ mod tests {
                 gate_script: None,
                 gate_timeout_ms: None,
                 machine: None,
+                expires_at: None,
             })
             .await
             .unwrap()
@@ -641,6 +645,7 @@ mod tests {
                 req_id: "ws-wh-rotate".into(),
                 client_request_id: "ws-wh-rotate".into(),
                 scheduled_task_id: id.clone(),
+                grace_period_seconds: None,
             })
             .await
             .unwrap()
@@ -726,6 +731,9 @@ mod tests {
                         filters,
                         allow_checks_without_pull_request: None,
                         capture_mode: Some(true),
+                        semantic_filter: None,
+                        delivery_mode: None,
+                        post_template: None,
                     }),
                     notification_policy: None,
                     enabled: None,
@@ -734,6 +742,7 @@ mod tests {
                     gate_script: None,
                     gate_timeout_ms: None,
                     machine: None,
+                    expires_at: None,
                 }
             };
         rig.host.command(update("ws-keep", None)).await.unwrap();

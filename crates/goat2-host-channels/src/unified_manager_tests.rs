@@ -27,37 +27,19 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::sync::mpsc;
 
 fn channel_body(msg: &UnifiedInboundMessage) -> &str {
-    if msg.platform == ChannelPlatform::Slack {
-        return &msg.text;
-    }
-    let (body, frame) = msg
-        .text
-        .rsplit_once("\n\n<<<GOAT_UNTRUSTED_CHANNEL_IDENTITY\n")
-        .unwrap();
-    let json = frame
-        .strip_suffix("\nGOAT_UNTRUSTED_CHANNEL_IDENTITY>>>")
-        .unwrap();
-    let id: Value = serde_json::from_str(json).unwrap();
-    assert_eq!(id["connectionId"], msg.connection_id);
-    assert_eq!(id["platform"], msg.platform_key());
+    assert!(!msg.text.contains("GOAT_UNTRUSTED_CHANNEL_IDENTITY"));
     match &msg.input_source {
-        goat2_contracts::InputSource::Discord {
-            guild_id,
-            channel_id,
-            ..
-        } => {
-            assert_eq!(id["guildId"], json!(guild_id));
-            assert_eq!(id["channelId"], *channel_id);
-            assert!(id.get("guildName").is_some());
+        goat2_contracts::InputSource::Slack { connection_id, .. }
+        | goat2_contracts::InputSource::Discord { connection_id, .. }
+        | goat2_contracts::InputSource::Telegram { connection_id, .. } => {
+            assert_eq!(connection_id, &msg.connection_id);
         }
-        goat2_contracts::InputSource::Telegram { chat_id, .. } => {
-            assert_eq!(id["chatId"], *chat_id);
-            assert!(id.get("chatTitle").is_some());
-            assert!(id.get("botHandle").is_some());
+        goat2_contracts::InputSource::Sidecar { slot_id, .. } => {
+            assert_eq!(slot_id, &msg.connection_id);
         }
-        _ => panic!("expected a Discord or Telegram source"),
+        _ => panic!("expected an external channel source"),
     }
-    body
+    &msg.text
 }
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -1565,7 +1547,11 @@ async fn managed_outbound_envelopes_match_bridge_contract_and_auto_recover_from_
         setup_managed_outbound_pair(&mgr, sink.clone(), &test_ctx(), &mut inbound_rx).await;
 
     // Emit final replies once on each platform -> first attempt hits 429; ZERO extra card updates are sent.
-    sink.emit_bot_reply(&d_tid, 10, "hello @everyone discord");
+    sink.emit_bot_reply(
+        &d_tid,
+        10,
+        "hello @everyone **discord** [build](goat-thread://v1/x)",
+    );
     sink.emit_bot_reply(&tg_gen_tid, 20, "**bold** general");
     sink.emit_bot_reply(&s_tid, 30, "hello slack");
     assert!(
@@ -1616,7 +1602,10 @@ async fn managed_outbound_envelopes_match_bridge_contract_and_auto_recover_from_
         .unwrap()
         .unwrap();
     assert!(ok_d && body_d["guildId"] == "G_OUT" && body_d["channelId"] == "CH_OUT");
-    assert!(!body_d["content"].as_str().unwrap().contains("@everyone"));
+    assert_eq!(
+        body_d["content"],
+        "hello @\u{200b}everyone **discord** build"
+    );
 
     let (ok_t1, gen_b) = tokio::time::timeout(TEST_TIMEOUT, t_rx.recv())
         .await
@@ -3377,7 +3366,7 @@ async fn telegram_managed_new_unlinked_link_rejected_callback_and_400_fallback_e
     sink.emit_bot_reply(
         &ThreadId::new(received[1].suggested_thread_id.clone()),
         9,
-        "TRIGGER_HTML_400 **bold**",
+        "TRIGGER_HTML_400 **bold** [build](goat-thread://v1/x)",
     );
 
     let mut unlinked_dm_count = 0usize;
@@ -3426,7 +3415,9 @@ async fn telegram_managed_new_unlinked_link_rejected_callback_and_400_fallback_e
             if text.contains("Started a new GOAT conversation") {
                 saw_new_reset = true;
             }
-            if text == "TRIGGER_HTML_400 **bold**" && req["payload"].get("parse_mode").is_none() {
+            if text == "TRIGGER_HTML_400 **bold** build"
+                && req["payload"].get("parse_mode").is_none()
+            {
                 saw_plain_fallback = true;
             }
         }
@@ -3977,7 +3968,7 @@ async fn managed_slack_replies_on_unlinked_and_link_codes_and_handles_slash_new(
     assert_eq!(p1["channel"].as_str(), Some("C1GEN001"));
     assert_eq!(p1["thread_ts"].as_str(), Some("1700.100"));
     assert!(
-        p1["text"]
+        p1["blocks"][0]["text"]
             .as_str()
             .unwrap_or("")
             .contains("Settings > Channels > Slack"),
@@ -4632,8 +4623,40 @@ async fn channel_tools_route_managed_reads_and_writes_through_the_authenticated_
         })
         .unwrap();
     assert!(mgr.discord_tools().gate().connected && mgr.telegram_tools().gate().connected);
-    let rule = crate::agent_rule::session_rule(None, Some(&mgr), None).unwrap();
+    let rule = crate::agent_rule::workspace_session_rule(None, Some(&mgr)).unwrap();
     assert!(rule.contains("discord.*") && rule.contains("telegram.*"));
+    // The provenance note names a read tool only for a room this connection serves.
+    let room = |guild_id, thread_id| {
+        let room = crate::discord::tools::RoomRef {
+            connection_id: "discord-123456789012345678",
+            guild_id,
+            channel_id: "234567890123456789",
+            thread_id,
+        };
+        mgr.discord_tools().read_tools(&room, true)
+    };
+    let own = Some("123456789012345678");
+    assert_eq!(room(own, None), ["discord.history", "discord.channel_info"]);
+    assert_eq!(
+        room(own, Some("345678901234567891")),
+        [
+            "discord.thread_read",
+            "discord.history",
+            "discord.channel_info"
+        ]
+    );
+    assert!(room(Some("999999999999999999"), None).is_empty());
+    assert!(room(None, None).is_empty(), "a managed bot reads no DM");
+    let chat = |id, history| {
+        mgr.telegram_tools()
+            .read_tools("telegram--42", id, None, history)
+    };
+    assert_eq!(
+        chat("-42", true),
+        ["telegram.history", "telegram.chat_info"]
+    );
+    assert_eq!(chat("-42", false), ["telegram.chat_info"]);
+    assert!(chat("-43", true).is_empty());
     let discord = mgr
         .discord_tools()
         .run(true, "discord.guild_info", json!({}))

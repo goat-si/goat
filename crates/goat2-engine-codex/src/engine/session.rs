@@ -90,6 +90,8 @@ pub struct CodexSession {
     pub(super) force_stop: tokio::sync::watch::Sender<Option<String>>,
     pub(super) child: SharedChild,
     pub(super) answered_secrets: AnsweredSecrets,
+    /// None: a confined session, which gets no skills from GOAT and names none to Codex.
+    pub(super) native_skills: Option<native_skills::NativeSkills>,
 }
 
 /// How long [CodexSession]'s force_shutdown waits for the killed process to be reaped.
@@ -235,6 +237,16 @@ impl EngineSession for CodexSession {
             .expect("goal delivery")
             .recorded(&goal, recorded);
     }
+
+    async fn native_skill_snapshot(
+        &self,
+    ) -> Result<Option<Arc<goat2_engine_api::NativeSkillSnapshot>>, EngineError> {
+        match &self.native_skills {
+            Some(skills) => Ok(Some(Arc::new(skills.snapshot().await?))),
+            None => Ok(None),
+        }
+    }
+
     async fn start_turn(
         &self,
         inputs: Vec<EngineInput>,

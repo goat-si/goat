@@ -241,7 +241,8 @@ final class LiveFleetCardPagesStore: @unchecked Sendable {
         guard let subID = (root["subId"] as? String)?.trimmedFleetPageValue else { return nil }
         return lock.withLock {
             guard var s = statesByEnv[environmentID], let active = s.activeLiveCardsSubID,
-                  subID != active, s.activeOneShotReads[subID] == nil, !subID.hasPrefix("fleet-list-") else { return nil }
+                  subID != active, s.activeOneShotReads[subID] == nil, !subID.hasPrefix("fleet-list-"),
+                  !subID.hasPrefix(LiveMainListReads.subIDPrefix) else { return nil }
             let unsub = s.unsubscribedStaleSubIDs.insert(subID).inserted
             statesByEnv[environmentID] = s
             return StaleSubIDCheck(shouldIgnore: true, subIDToUnsubscribe: unsub ? subID : nil)

@@ -228,7 +228,10 @@ async fn matching_event_fires_routine_with_original_prompt_and_event_json() {
     assert_eq!(task.run_count, 1);
     let (thread, text) = accepted_input(&fixture.host, &task);
     assert!(fixture.host.store().card(&thread).is_some());
-    assert!(text.starts_with("Investigate the original prompt.\n\n<mcp-event-"));
+    assert!(text.starts_with(
+        "Investigate the original prompt.\n\n[GOAT: external trigger (not typed in this app) | platform: MCP event | connection: \"github\" | "
+    ));
+    assert!(text.contains("]\n<mcp-event-"));
     assert!(text.contains("untrusted data"));
     let event_line = text.lines().rev().nth(1).expect("event JSON line");
     let framed: Value = serde_json::from_str(event_line).unwrap();

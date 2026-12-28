@@ -588,6 +588,7 @@ async fn a_silent_run_never_marks_news_someone_else_wrote_during_it() {
         vec![LogEvent::UserNotified(UserNotified {
             work: None,
             stall: None,
+            webhook: None,
             run_id: None,
             kind: NotifyKind::Result,
             text: "Deploy finished".into(),

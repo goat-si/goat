@@ -429,6 +429,13 @@ async fn post_mode_notifies_the_bound_thread_and_redacts_credentials() {
     assert_eq!(notices[0].run_id, None);
     assert!(notices[0].stall.is_none());
     assert_eq!(notices[0].source, Some(NotificationSource::Fixed));
+    // The line says it is a webhook's text, so no brief or replay takes it for the bot's words.
+    let origin = notices[0].webhook.as_ref().expect("webhook origin");
+    assert_eq!(
+        (&origin.webhook_id, origin.delivery_id.as_str()),
+        (&task_id, "whdel-post")
+    );
+    assert_eq!(origin.verified_service, None);
     assert!(admits_input(&host, &thread).is_empty());
     assert_eq!(run_started(&host, &thread), 0);
     let row = delivery_row(&host, &task_id, "whdel-post");
@@ -964,6 +971,12 @@ async fn a_stale_post_snapshot_is_refused_at_the_claim() {
             .unwrap();
     };
 
+    let origin = |delivery_id: &str| goat2_contracts::NotifiedWebhook {
+        webhook_id: task_id.clone(),
+        delivery_id: delivery_id.into(),
+        verified_service: None,
+    };
+
     // Rebound to another thread while the bot checks awaited.
     intake("whdel-rebound");
     service
@@ -975,7 +988,13 @@ async fn a_stale_post_snapshot_is_refused_at_the_claim() {
         .unwrap();
     service
         .runner()
-        .deliver_webhook_post(&host, &stale, &stale_routing, "whdel-rebound", "hello")
+        .deliver_webhook_post(
+            &host,
+            &stale,
+            &stale_routing,
+            origin("whdel-rebound"),
+            "hello",
+        )
         .await
         .unwrap();
     assert_eq!(notices(&host, &first), 0);
@@ -1001,7 +1020,13 @@ async fn a_stale_post_snapshot_is_refused_at_the_claim() {
         .unwrap();
     service
         .runner()
-        .deliver_webhook_post(&host, &rebound, &rebound_routing, "whdel-switched", "hello")
+        .deliver_webhook_post(
+            &host,
+            &rebound,
+            &rebound_routing,
+            origin("whdel-switched"),
+            "hello",
+        )
         .await
         .unwrap();
     assert_eq!(notices(&host, &second), 0);
@@ -1020,7 +1045,13 @@ async fn a_stale_post_snapshot_is_refused_at_the_claim() {
     intake("whdel-fresh");
     service
         .runner()
-        .deliver_webhook_post(&host, &current, &post_routing(), "whdel-fresh", "hello")
+        .deliver_webhook_post(
+            &host,
+            &current,
+            &post_routing(),
+            origin("whdel-fresh"),
+            "hello",
+        )
         .await
         .unwrap();
     assert_eq!(notices(&host, &second), 1);

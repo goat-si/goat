@@ -188,7 +188,7 @@ class Beta27PerfUiTest {
             screen({ GoatBotTriggerPopover(sections(typed), onSelect = {}, onDismiss = {}) }) { assertTrue("$heading in ${texts()}", heading in texts()) }
         }
 
-        val headings = listOf("봇", "기능", "스킬", "앱", "스레드", "파일 및 폴더", "모델")
+        val headings = listOf("봇", "기능", "스킬", "앱", "창", "열린 탭", "스레드", "파일 및 폴더", "모델")
         val row = TriggerMenuRow("r", "row", null, "row")
         screen({ ComposerTriggerMenu(MentionKind.entries.map { TriggerMenuSection(it.sectionLabel, listOf(row)) }, null, onSelect = {}) }) {
             assertEquals(headings, texts().filter { it != "row" })

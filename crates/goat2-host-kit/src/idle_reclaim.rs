@@ -89,6 +89,7 @@ pub fn dropped_work_line(
             text,
             source: Some(goat2_contracts::NotificationSource::Fixed),
             stall: None,
+            webhook: None,
         },
     ))
 }

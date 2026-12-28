@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="threads_show_more">Show %1$d more</string>
+    <string name="threads_left">%1$s left</string>
+    <string name="threads_shelf_label">Threads: %1$s</string>
+    <string name="threads_shelf_open">Shows these threads</string>
+    <string name="threads_shelf_close">Hides these threads</string>
+    <string name="threads_view_menu">View and sort</string>
+    <string name="threads_group_by">Group By</string>
+    <string name="threads_group_default">GOAT default</string>
+    <string name="threads_group_project">Project</string>
+    <string name="threads_sort_by">Sort By</string>
+    <string name="threads_sort_activity">Last activity</string>
+    <string name="threads_sort_created">Created</string>
+</resources>

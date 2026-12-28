@@ -563,6 +563,7 @@ fn note(host: &Host, id: &ThreadId, text: &str) {
     let notice = LogEvent::UserNotified(UserNotified {
         work: None,
         stall: None,
+        webhook: None,
         run_id: None,
         kind: NotifyKind::Notice,
         text: text.to_owned(),

@@ -42,7 +42,6 @@ export async function seedCrossPlatformRepo(
   await mkdir(join(repoRoot, "apps", "desktop", "dist"), { recursive: true });
   await mkdir(join(repoRoot, "apps", "desktop", "scripts"), { recursive: true });
   await mkdir(join(repoRoot, "apps", "web", "dist"), { recursive: true });
-  await mkdir(join(repoRoot, "assets", "goat2"), { recursive: true });
   for (const helper of GOAT2_SERVER_HELPERS) {
     await mkdir(join(repoRoot, "build", `${helper}-deploy`, "dist"), { recursive: true });
     await mkdir(join(repoRoot, "build", `${helper}-deploy`, "node_modules"), { recursive: true });
@@ -65,8 +64,12 @@ export async function seedCrossPlatformRepo(
   await writeFile(join(repoRoot, "apps", "desktop", "dist", "main.js"), "console.log('ok');\n");
   await writeFile(join(repoRoot, "apps", "desktop", "scripts", "pack-app-asar.ts"), "// stub\n");
   await writeFile(join(repoRoot, "apps", "web", "dist", "index.html"), "<html></html>\n");
-  await writeFile(join(repoRoot, "assets", "goat2", "goat2-512.png"), "png");
-  await copyFile(new URL("../../assets/goat2/goat2-windows.ico", import.meta.url), join(repoRoot, "assets", "goat2", "goat2-windows.ico"));
+  for (const dir of ["assets/goat2", "assets/goat2/nightly"]) {
+    await mkdir(join(repoRoot, dir), { recursive: true });
+    for (const icon of ["goat2-512.png", "goat2-windows.ico"]) {
+      await copyFile(new URL(`../../${dir}/${icon}`, import.meta.url), join(repoRoot, dir, icon));
+    }
+  }
   await mkdir(join(repoRoot, "crates", "goat2-host"), { recursive: true });
   await writeFile(join(repoRoot, "crates", "goat2-host", "Cargo.toml"), '[package]\nname = "goat2-host"\nversion = "0.0.0"\n');
   await writeFile(join(electronDist, "resources", "default_app.asar"), "default");

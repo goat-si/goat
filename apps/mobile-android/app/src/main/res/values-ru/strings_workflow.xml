@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wf_queued">В очереди</string>
+    <string name="wf_running">Выполняется</string>
+    <string name="wf_completed">Завершено</string>
+    <string name="wf_failed">Ошибка</string>
+    <string name="wf_interrupted">Прервано</string>
+    <string name="wf_stopped">Остановлено</string>
+    <string name="wf_unknown">Неизвестно</string>
+    <string name="wf_workflow">Рабочий процесс</string>
+    <string name="wf_subagent">Субагент</string>
+    <string name="wf_background_work">фоновая работа</string>
+    <string name="wf_agents_done">Готово агентов: %1$d из %2$d</string>
+    <string name="wf_failed_count">Ошибок: %1$d</string>
+    <string name="wf_phase">Этап %1$d из %2$d</string>
+    <string name="wf_show_more">Показать ещё %1$d</string>
+    <string name="wf_show_less">Свернуть</string>
+    <string name="wf_not_listed">Агентов вне списка: %1$d</string>
+    <string name="wf_no_steps_yet">Записанных шагов пока нет.</string>
+    <string name="wf_other_tasks">Другие выполняющиеся задачи: %1$d</string>
+    <string name="wf_stop_named">Остановить %1$s</string>
+    <string name="wf_stop_all_title">Остановить работу всех агентов (%1$d)?</string>
+    <string name="wf_stop">Остановить</string>
+    <string name="wf_no_reason">Причина не указана</string>
+    <string name="wf_limit_resets">Сброс лимита: %1$s</string>
+    <string name="wf_not_started">Этот агент ещё не начал работу.</string>
+    <string name="wf_agent_place">Агент %1$d из %2$d в списке</string>
+    <string name="wf_previous">Предыдущий агент</string>
+    <string name="wf_next">Следующий агент</string>
+    <string name="wf_continued_after">Продолжено после: %1$s</string>
+    <string name="wf_fact_phase">Этап</string>
+    <string name="wf_fact_model">Модель</string>
+    <string name="wf_fact_tokens">Токены</string>
+    <string name="wf_fact_tool_calls">Вызовы инструментов</string>
+    <string name="wf_fact_time">Время</string>
+    <string name="wf_hours">%1$s ч</string>
+    <string name="wf_minutes">%1$s мин</string>
+    <string name="wf_seconds">%1$s с</string>
+    <string name="wf_milliseconds">%1$s мс</string>
+    <string name="wf_expanded">Развёрнуто</string>
+    <string name="wf_collapsed">Свёрнуто</string>
+</resources>

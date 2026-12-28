@@ -5,7 +5,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use goat2_contracts::{ServerProviderSlashCommand, ServerProviderSlashCommandInput, SkillSource};
 
@@ -66,7 +66,8 @@ struct Folder {
 
 /// The commands the harness of driver reads: the workspace's, nearest folder first, then the
 /// person's. The first of a name wins. A harness without Markdown commands has none, and an untrusted
-/// workspace gives none.
+/// workspace gives none. Codex has none either: its app-server, which GOAT runs, sends /prompts:name to
+/// the model as it is typed.
 pub fn list_static_commands(
     driver: &str,
     cwd: Option<&Path>,
@@ -79,49 +80,80 @@ pub fn list_static_commands(
     list_in(harness_id, cwd, places.as_ref())
 }
 
+/// The command folders of a harness in a project, and how it names what is in them.
+fn in_projects(harness_id: &str) -> Option<(&'static [&'static str], Names)> {
+    Some(match harness_id {
+        "claude" => (&[".claude/commands"], Names::Joined(':')),
+        "opencode" => (
+            &[".opencode/command", ".opencode/commands"],
+            Names::Joined('/'),
+        ),
+        "grok" => (&[".grok/commands"], Names::Top),
+        "pi" => (&[".pi/prompts"], Names::Top),
+        "omo" => (&[".omo/prompts"], Names::Top),
+        _ => return None,
+    })
+}
+
+/// The command folders of a harness for all projects.
+fn of_person(harness_id: &str, places: &Places) -> Vec<PathBuf> {
+    match harness_id {
+        "claude" => vec![places.claude().join("commands")],
+        "opencode" => {
+            let dirs = places.opencode().into_iter();
+            dirs.flat_map(|d| [d.join("command"), d.join("commands")])
+                .collect()
+        }
+        "grok" => vec![places.grok().join("commands")],
+        "pi" => vec![places.pi().join("prompts")],
+        "omo" => vec![places.omo().join("prompts")],
+        _ => Vec::new(),
+    }
+}
+
+/// Tells of a name whether one of the project's own files gives it to the harness of driver, as a command
+/// or as a skill it lists like one. No file is read and no folder listed, so it also serves a workspace
+/// the person does not trust.
+pub fn project_commands(driver: &str, cwd: &Path) -> impl Fn(&str) -> bool + use<> {
+    let harness_id = harness_id_for_driver(driver);
+    let (below, names) = harness_id
+        .and_then(in_projects)
+        .unwrap_or((&[], Names::Top));
+    let levels = workspace::levels_of_any_trust(cwd, None);
+    move |name| {
+        let parts: Vec<&str> = match names {
+            Names::Top => vec![name],
+            Names::Joined(join) => name.split(join).collect(),
+        };
+        let plain = |part: &&str| {
+            let mut found = Path::new(part).components();
+            matches!(found.next(), Some(Component::Normal(only)) if only == *part)
+                && found.next().is_none()
+        };
+        if !parts.iter().all(plain) {
+            return false;
+        }
+        let exists = |path: PathBuf| path.symlink_metadata().is_ok();
+        let command = format!("{}.md", parts.join("/"));
+        levels.iter().any(|level| {
+            let mut skills = workspace::folders_of(harness_id);
+            below
+                .iter()
+                .any(|dir| exists(level.join(dir).join(&command)))
+                || parts.len() == 1 && skills.any(|dir| exists(level.join(dir).join(name)))
+        })
+    }
+}
+
 fn list_in(
     harness_id: &'static str,
     cwd: Option<&Path>,
     places: Option<&Places>,
 ) -> Vec<StaticCommand> {
-    let of_person = |dirs: &dyn Fn(&Places) -> Vec<PathBuf>| places.map(dirs).unwrap_or_default();
-    let (below, person, names): (&[&str], Vec<PathBuf>, Names) = match harness_id {
-        "claude" => (
-            &[".claude/commands"],
-            of_person(&|p| vec![p.claude().join("commands")]),
-            Names::Joined(':'),
-        ),
-        "opencode" => (
-            &[".opencode/command", ".opencode/commands"],
-            of_person(&|p| {
-                let dirs = p.opencode().into_iter();
-                dirs.flat_map(|d| [d.join("command"), d.join("commands")])
-                    .collect()
-            }),
-            Names::Joined('/'),
-        ),
-        "codex" => (
-            &[],
-            of_person(&|p| vec![p.codex().join("prompts")]),
-            Names::Top,
-        ),
-        "grok" => (
-            &[".grok/commands"],
-            of_person(&|p| vec![p.grok().join("commands")]),
-            Names::Top,
-        ),
-        "pi" => (
-            &[".pi/prompts"],
-            of_person(&|p| vec![p.pi().join("prompts")]),
-            Names::Top,
-        ),
-        "omo" => (
-            &[".omo/prompts"],
-            of_person(&|p| vec![p.omo().join("prompts")]),
-            Names::Top,
-        ),
-        _ => return Vec::new(),
+    let Some((below, names)) = in_projects(harness_id) else {
+        return Vec::new();
     };
+    let person = places.map(|p| of_person(harness_id, p)).unwrap_or_default();
     let home = places.map(|p| p.home.as_path());
     let levels = effective_workspace_cwd(cwd.filter(|c| c.is_absolute()), home)
         .map(|cwd| workspace::levels(cwd, home))
@@ -144,11 +176,6 @@ fn list_in(
             if commands.len() >= MAX_COMMANDS {
                 return commands;
             }
-            // Codex keeps its prompts apart from its own commands.
-            let name = match harness_id {
-                "codex" => format!("prompts:{name}"),
-                _ => name,
-            };
             if taken.contains(&name.to_lowercase()) {
                 continue;
             }

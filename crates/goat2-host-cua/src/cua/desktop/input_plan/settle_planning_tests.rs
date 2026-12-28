@@ -71,13 +71,28 @@ fn hover_scope_and_foreground_grant() {
         args.as_object().unwrap(),
         true,
         false,
+        true,
     );
     assert!(!f.contains_key("delivery_mode"));
     let mut f = build_forwarded_input("click", args.as_object().unwrap(), &bound, None, None);
     assert!(requests_foreground_delivery(args.as_object().unwrap()));
-    apply_foreground_delivery("click", &mut f, args.as_object().unwrap(), false, false);
+    apply_foreground_delivery(
+        "click",
+        &mut f,
+        args.as_object().unwrap(),
+        false,
+        false,
+        true,
+    );
     assert_eq!(f["delivery_mode"], "background");
-    apply_foreground_delivery("click", &mut f, args.as_object().unwrap(), true, false);
+    apply_foreground_delivery(
+        "click",
+        &mut f,
+        args.as_object().unwrap(),
+        true,
+        false,
+        true,
+    );
     assert_eq!(f["delivery_mode"], "foreground");
 }
 
@@ -92,25 +107,32 @@ fn input_plan_promotes_modifier_click_under_active_foreground_lease() {
 
     // Without active foreground lease -> stays background.
     let mut f = build_forwarded_input("click", mod_obj, &bound, None, None);
-    apply_foreground_delivery("click", &mut f, mod_obj, true, false);
+    apply_foreground_delivery("click", &mut f, mod_obj, true, false, true);
     assert_eq!(f["delivery_mode"], "background");
 
     // With active lease but without foreground grant -> stays background.
-    apply_foreground_delivery("click", &mut f, mod_obj, false, true);
+    apply_foreground_delivery("click", &mut f, mod_obj, false, true, true);
     assert_eq!(f["delivery_mode"], "background");
 
     // With active lease + foreground grant -> promoted to foreground for click & right_click.
-    apply_foreground_delivery("click", &mut f, mod_obj, true, true);
+    apply_foreground_delivery("click", &mut f, mod_obj, true, true, true);
     assert_eq!(f["delivery_mode"], "foreground");
 
     let mut rc = build_forwarded_input("right_click", mod_obj, &bound, None, None);
-    apply_foreground_delivery("right_click", &mut rc, mod_obj, true, true);
+    apply_foreground_delivery("right_click", &mut rc, mod_obj, true, true, true);
     assert_eq!(rc["delivery_mode"], "foreground");
 
     // Plain click (no modifiers or empty modifiers) stays background even under active lease.
     let plain = json!({"x": 10, "y": 20});
     let mut pf = build_forwarded_input("click", plain.as_object().unwrap(), &bound, None, None);
-    apply_foreground_delivery("click", &mut pf, plain.as_object().unwrap(), true, true);
+    apply_foreground_delivery(
+        "click",
+        &mut pf,
+        plain.as_object().unwrap(),
+        true,
+        true,
+        true,
+    );
     assert_eq!(pf["delivery_mode"], "background");
 
     let empty_mods = json!({"x": 10, "y": 20, "modifiers": []});
@@ -120,6 +142,7 @@ fn input_plan_promotes_modifier_click_under_active_foreground_lease() {
         "click",
         &mut ef,
         empty_mods.as_object().unwrap(),
+        true,
         true,
         true,
     );
@@ -133,6 +156,7 @@ fn input_plan_promotes_modifier_click_under_active_foreground_lease() {
         "click",
         &mut sf,
         send_click.as_object().unwrap(),
+        true,
         true,
         true,
     );
@@ -163,31 +187,19 @@ fn bring_to_front_omits_target_and_set_value_preserves_foreground_delivery_mode(
     assert!(!plain_sv.contains_key("target"));
     assert!(!plain_sv.contains_key("delivery_mode"));
 
-    // set_value with foreground: true preserves delivery_mode: "foreground" on platforms whose
-    // cua-driver schema accepts it (Windows/Linux), and omits it on macOS where set_value has
-    // additionalProperties: false without delivery_mode (DF-207 / B4).
+    // With foreground: true it gets delivery_mode: "foreground" where the running driver's set_value lists the field.
+    // One that does not (macOS so far) refuses the call for it (DF-207 / B4).
     let fg_args = json!({"value": "hello", "foreground": true});
-    let mut fg_sv = build_forwarded_input(
-        "set_value",
-        fg_args.as_object().unwrap(),
-        &bound,
-        Some("tok-1"),
-        None,
-    );
-    apply_foreground_delivery(
-        "set_value",
-        &mut fg_sv,
-        fg_args.as_object().unwrap(),
-        true,
-        false,
-    );
-    if cfg!(target_os = "macos") {
-        assert!(
-            !fg_sv.contains_key("delivery_mode"),
-            "macOS set_value schema rejects delivery_mode: {fg_sv:?}"
-        );
-    } else {
-        assert_eq!(fg_sv["delivery_mode"], "foreground");
+    let fg_args = fg_args.as_object().unwrap();
+    for (granted, listed, expected) in [
+        (true, true, Some("foreground")),
+        (true, false, None),
+        (false, true, None),
+    ] {
+        let mut fg_sv = build_forwarded_input("set_value", fg_args, &bound, Some("tok-1"), None);
+        assert!(!fg_sv.contains_key("delivery_mode"));
+        apply_foreground_delivery("set_value", &mut fg_sv, fg_args, granted, false, listed);
+        assert_eq!(fg_sv.get("delivery_mode").and_then(Value::as_str), expected);
     }
 }
 
@@ -250,7 +262,7 @@ fn set_value_and_right_click_always_forward_window_id_with_element_token() {
 }
 
 #[test]
-fn supports_foreground_delivery_mode_matches_driver_schema_per_os() {
+fn supports_foreground_delivery_mode_matches_the_driver_schema() {
     for supported in [
         "click",
         "right_click",
@@ -260,19 +272,16 @@ fn supports_foreground_delivery_mode_matches_driver_schema_per_os() {
         "press_key",
     ] {
         assert!(
-            supports_foreground_delivery_mode(supported),
+            supports_foreground_delivery_mode(supported, false),
             "{supported} must support delivery_mode escalation"
         );
     }
     for unsupported in ["move_cursor", "bring_to_front", "launch_app", "invoke_menu"] {
         assert!(
-            !supports_foreground_delivery_mode(unsupported),
+            !supports_foreground_delivery_mode(unsupported, true),
             "{unsupported} must never carry delivery_mode"
         );
     }
-    assert_eq!(
-        supports_foreground_delivery_mode("set_value"),
-        !cfg!(target_os = "macos"),
-        "macOS set_value schema rejects delivery_mode; Windows/Linux accept it"
-    );
+    assert!(supports_foreground_delivery_mode("set_value", true));
+    assert!(!supports_foreground_delivery_mode("set_value", false));
 }

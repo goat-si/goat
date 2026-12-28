@@ -11,16 +11,17 @@ import { OfficePackGate } from "~/office-pack/OfficePackGate";
 import { officePackSession } from "~/office-pack/officePackSession";
 import { useWebT } from "~/timeline/webI18n";
 import { FilePasswordPrompt } from "./FilePasswordPrompt";
-import type { OfficeFileSource, OpenXmlKind } from "./officePreviewProtocol";
+import { isHangulKind, type DocumentKind, type OfficeFileSource } from "./officePreviewProtocol";
 import { createOpenXmlSession } from "./officeViewerSession";
 import { isPreviewError } from "./previewFailure";
 
 const WordDocument = lazy(() => import("./WordDocument"));
 const Spreadsheet = lazy(() => import("./Spreadsheet"));
+const HangulDocument = lazy(() => import("./HangulDocument"));
 const Presentation = lazy(() => import("./Presentation"));
 
 export default function OpenXmlOfficeViewer(
-  props: OfficeFileSource & { readonly kind: OpenXmlKind },
+  props: OfficeFileSource & { readonly kind: DocumentKind },
 ) {
   const t = useWebT();
   const [session] = useState(() =>
@@ -77,7 +78,7 @@ export default function OpenXmlOfficeViewer(
   }
 
   const prepared = snapshot.prepared;
-  const pack = officePackSession("office");
+  const pack = officePackSession(isHangulKind(props.kind) ? "hangul" : "office");
   const failRender = (cause: unknown) => {
     if (isPreviewError(cause) && cause.code === "office-pack-damaged") pack.reportDamaged();
     else session.failRender(cause);
@@ -105,6 +106,15 @@ export default function OpenXmlOfficeViewer(
                 pack={files}
                 view={prepared.view}
                 threadRef={props.threadRef}
+                onDetails={session.setDetails}
+                onError={failRender}
+              />
+            ) : isHangulKind(props.kind) ? (
+              <HangulDocument
+                bytes={prepared.bytes}
+                pack={files}
+                threadRef={props.threadRef}
+                onSave={props.onSave}
                 onDetails={session.setDetails}
                 onError={failRender}
               />

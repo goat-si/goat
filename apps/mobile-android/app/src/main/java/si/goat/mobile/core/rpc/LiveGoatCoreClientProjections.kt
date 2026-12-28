@@ -127,6 +127,7 @@ internal object LiveGoatCoreClientProjections {
             isOwnedByMe = card.owned,
             lastMessagePreview = plainLine(card.subtitle),
             updatedEpochMs = card.sortTsMs,
+            restsWhenIdle = true, // The saved list does not say who was kept active.
         )
     }
 
@@ -149,6 +150,7 @@ internal object LiveGoatCoreClientProjections {
             isOwnedByMe = true,
             lastMessagePreview = "",
             updatedEpochMs = card.updatedAtMs,
+            restsWhenIdle = true, // The saved list does not say who was kept active.
             parentThreadId = card.parentThreadId,
         )
     }

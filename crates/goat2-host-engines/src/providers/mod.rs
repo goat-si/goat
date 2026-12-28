@@ -169,6 +169,7 @@ fn short_secret(name: &str, value: &str) -> Option<String> {
 
 pub mod account_edit;
 pub mod account_health;
+pub mod account_identity;
 pub mod account_moves;
 mod account_name;
 mod account_select;
@@ -211,17 +212,17 @@ mod usage_account;
 pub mod usage_ledger;
 pub mod workspace;
 use auth::{idle_auth, valid_sign_in_url};
+use host_skills::{HostLists, row_skills, with_file_commands};
 use instances::{
     is_secret_config_storage_key, merged_config, partition_instance_secrets, prepare_home, save,
 };
 use launch::plan_mode_support;
 pub use lifecycle::SetupRefusal;
-use refresh::{is_timed_out_marker, row_skills, unknown_auth};
+use refresh::{is_timed_out_marker, unknown_auth};
 pub use registry_agents::{InstalledCommand, RegistryAgents};
 use usage::{forget_usage, wire_usage_in};
 use workspace::{WorkspaceInventory, merge_workspace};
 
-use crate::skills::provider::merge_provider_skills;
 pub(crate) use instances::secret_config_storage_key;
 pub use instances::valid_instance_id;
 pub use launch::{is_plan_mode_key, launch_args_is_plan_mode};
@@ -471,9 +472,9 @@ pub struct State {
     /// Bumped by every applied settings write; a writer checks it did not move between its
     /// read and its apply (all writers hold `Providers::writer`, so it never does).
     settings_version: u64,
-    /// Per instance, the host's machine-wide skill scan, kept apart from the driver's own list so
+    /// Per instance, what the host read from files machine-wide, kept apart from the driver's lists so
     /// a cwd snapshot inheriting the machine list never revives an older scan.
-    host_skills: HashMap<String, Vec<goat2_contracts::ServerProviderSkill>>,
+    host_lists: HashMap<String, HostLists>,
     /// Active auth-transition barrier counts per provider instance: while > 0, new and queued
     /// turns for that instance wait before starting a session.
     auth_barriers: HashMap<String, usize>,
@@ -703,7 +704,7 @@ impl Providers {
                 ready: false,
                 secrets,
                 settings_version: 0,
-                host_skills: HashMap::new(),
+                host_lists: HashMap::new(),
                 auth_barriers: HashMap::new(),
                 auth_flow_barriers: std::collections::HashSet::new(),
                 auth_completing: std::collections::HashSet::new(),

@@ -28,8 +28,16 @@ async function until(check: () => boolean, timeoutMs = 10_000): Promise<void> {
   }
 }
 
-/** An older host with work running, and a newer app attached to it with the replacement queued. */
-async function staleHost(hostEnv: Record<string, string> = {}, busy = "2", options: Partial<ConstructorParameters<typeof HostSupervisor>[0]> = {}) {
+/** What "Keep running in the background" sends: the host records owner "service" and keeps the rest of its record. */
+async function detach(dataDir: string): Promise<void> {
+  const { port, token } = readHostRecord(dataDir)!;
+  const response = await fetch(`http://127.0.0.1:${port}/lifecycle/detach`, { method: "POST", headers: { authorization: `Bearer ${token}` } });
+  assert.equal(response.status, 200);
+  assert.equal(readHostRecord(dataDir)!.owner, "service");
+}
+
+/** An older host with work running, and a newer app attached to it with the replacement queued. before: runs before that app starts. */
+async function staleHost(hostEnv: Record<string, string> = {}, busy = "2", options: Partial<ConstructorParameters<typeof HostSupervisor>[0]> = {}, before?: (dataDir: string) => Promise<void>) {
   const dataDir = mkdtempSync(join(tmpdir(), "goat2-replace-test-"));
   cleanups.push(() => rmSync(dataDir, { recursive: true, force: true }));
   const busyFile = join(dataDir, "busy");
@@ -46,6 +54,7 @@ async function staleHost(hostEnv: Record<string, string> = {}, busy = "2", optio
   const pid = old.pid!;
   cleanups.push(() => { if (alive(pid)) process.kill(pid, "SIGKILL"); });
   await until(() => readHostRecord(dataDir)?.pid === pid);
+  await before?.(dataDir);
   const app = () => new HostSupervisor({
     command: process.execPath, args: [FAKE_HOST], dataDir, expectedVersion: NEW, autoReplaceOwnerId: "install-a",
     env: cleanHostTestEnv({ GOAT2_DATA_DIR: dataDir, GOAT2_HOST_PORT: "0", GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_VERSION: NEW, FAKE_HOST_PIDS: pids }),
@@ -64,8 +73,9 @@ async function staleHost(hostEnv: Record<string, string> = {}, busy = "2", optio
     assert.equal(response.status, 200);
   };
   return {
-    supervisor, app, pid, busyFile, release,
+    supervisor, app, pid, busyFile, release, dataDir,
     stopped: () => existsSync(stopLog),
+    stops: () => (existsSync(stopLog) ? readFileSync(stopLog, "utf8").trim().split("\n") : []),
     spawned: () => (existsSync(pids) ? readFileSync(pids, "utf8").split("\n").filter((line) => line.startsWith("host ")).length : 0),
   };
 }
@@ -286,4 +296,124 @@ test("an update names a forward version on one channel and allows a channel swit
   assert.equal(updateReplacement("goat2-v1.0.0", "goat2-v1.1.0"), "goat2-v1.1.0");
   assert.equal(updateReplacement("goat2-v1.2.0", "goat2-v1.1.0"), null);
   assert.equal(updateReplacement("goat2-v1.0.0", "goat2-v1.1.0-nightly.20261224.1"), "goat2-v1.0.0");
+});
+
+// #7655: "Keep running in the background" makes the host owner "service". It stays this app's host: its ownerId, its owner log
+// line and /health still name the app that started it, which no installed service records.
+test("a host kept running in the background is replaced by the next app version once idle", async () => {
+  const { supervisor: first, dataDir, busyFile } = await ownedHost({ FAKE_HOST_EOF_STOPS: "1" }, "1");
+  first.start();
+  await until(() => first.state.phase === "ready");
+  const { pid } = readHostRecord(dataDir)!;
+  cleanups.push(() => { if (alive(pid)) process.kill(pid, "SIGKILL"); });
+  assert.equal(await first.detachAndRelease(), true);
+  await first.stop();
+  const reopen = (version: string) => {
+    const app = new HostSupervisor({
+      command: process.execPath, args: [FAKE_HOST], dataDir, expectedVersion: version, autoReplaceOwnerId: "install-a",
+      env: cleanHostTestEnv({ GOAT2_DATA_DIR: dataDir, GOAT2_HOST_PORT: "0", GOAT2_APP_OWNER_ID: "install-a", FAKE_HOST_VERSION: version }),
+      healthUrl: (announce) => `http://127.0.0.1:${announce.port}/health`,
+      healthIntervalMs: 20, stopGraceMs: 300, attachWatchMs: 50, blockedRetryMs: 50, idleRetryMs: 50,
+    });
+    cleanups.push(() => app.stop());
+    app.start();
+    return app;
+  };
+  // Reopened and quit again without an update: only disconnected, whether or not work runs.
+  for (const busy of ["1", "0"]) {
+    writeFileSync(busyFile, busy);
+    const same = reopen(OLD);
+    await until(() => same.state.mode === "attached" && same.state.phase === "ready");
+    assert.equal(same.state.stale, null);
+    await same.stop();
+    assert.equal(alive(pid), true);
+    assert.equal(readHostRecord(dataDir)!.owner, "service");
+  }
+  writeFileSync(busyFile, "1");
+  const next = reopen(NEW);
+  await until(() => next.state.mode === "attached" && next.state.replaceQueued);
+  assert.deepEqual(next.state.stale, { running: OLD, shipped: NEW });
+  assert.equal(next.state.announce?.serviceVersion, undefined, "no host service to update");
+  assert.equal(alive(pid), true, "work is never cut");
+  writeFileSync(busyFile, "0");
+  await until(() => next.state.mode === "owned" && next.state.phase === "ready");
+  assert.equal(alive(pid), false);
+  assert.equal(readHostRecord(dataDir)!.owner, "app");
+});
+
+test("Restart host now asks before it stops work on a host kept in the background, then replaces it", async () => {
+  const h = await staleHost({}, "2", {}, detach);
+  const asked = await h.supervisor.restartStaleHost(false);
+  assert.equal(asked.kind === "busy" && asked.busyThreads, 2, JSON.stringify(asked));
+  assert.equal(alive(h.pid), true);
+  assert.equal(h.stopped(), false);
+  assert.deepEqual(await h.supervisor.restartStaleHost(true), { kind: "replaced", previousPid: h.pid });
+  assert.equal(alive(h.pid), false);
+  await until(() => h.supervisor.state.mode === "owned" && h.supervisor.state.phase === "ready");
+  assert.equal(h.spawned(), 1);
+  assert.equal(h.supervisor.state.stale, null);
+});
+
+test("a full update takes a host kept in the background along, asking first while work runs", async () => {
+  const h = await staleHost({}, "2", {}, detach);
+  assert.deepEqual(await h.supervisor.stopForUpdate("1.3.0", false), { kind: "busy", busyThreads: 2 });
+  assert.equal(alive(h.pid), true);
+  assert.equal(h.stopped(), false);
+  h.supervisor.cancelReplaceWhenIdle();
+  writeFileSync(h.busyFile, "0");
+  assert.equal((await h.supervisor.stopForUpdate("1.3.0", false)).kind, "stopped");
+  assert.equal(alive(h.pid), false);
+  assert.deepEqual(h.stops(), ["explicit stop"], "the host itself decided idle");
+  const forced = await staleHost({}, "2", {}, detach);
+  assert.equal((await forced.supervisor.stopForUpdate("1.3.0", true)).kind, "stopped");
+  assert.equal(alive(forced.pid), false);
+});
+
+test("work that starts after the proof keeps a host kept in the background", async () => {
+  const h = await staleHost({ FAKE_HOST_STOP_IDLE_BUSY: "1" }, "0", {}, detach);
+  assert.deepEqual(await h.supervisor.stopForUpdate("1.3.0", false), { kind: "busy", busyThreads: 1 });
+  assert.equal(alive(h.pid), true);
+});
+
+for (const [name, env, reason] of [
+  ["another install's host", { GOAT2_APP_OWNER_ID: "install-b" }, /another GOAT 2 app started it/u],
+  ["a host without an owner log", { FAKE_HOST_OWNER_LOG: "skip" }, /owner log names another server start/u],
+  ["a host whose server reports another owner", { FAKE_HOST_HEALTH_OWNER: "app" }, /does not report the start/u],
+  ["a host with another process identity", { FAKE_HOST_IDENTITY: "Mon Jan  1 00:00:00 2001 bogus" }, /not running as recorded/u],
+] as const) {
+  test(`being kept in the background does not make ${name} this app's`, async () => {
+    let signals = 0;
+    const h = await staleHost(env, "0", { killGroup: async () => { signals += 1; return true; } }, detach);
+    for (const force of [false, true]) {
+      const outcome = await h.supervisor.restartStaleHost(force);
+      assert.match(outcome.kind === "refused" ? outcome.reason : outcome.kind, reason);
+    }
+    assert.equal((await h.supervisor.stopForUpdate("1.3.0", true)).kind, "none", "the app updates without it");
+    assert.equal(alive(h.pid), true);
+    assert.equal(h.stopped(), false);
+    assert.equal(signals, 0);
+    assert.equal(h.spawned(), 0);
+  });
+}
+
+test("a kept host too old for the explicit idle stop refuses it and keeps running", async () => {
+  let signals = 0;
+  const h = await staleHost({ FAKE_HOST_NO_EXPLICIT_STOP: "1" }, "0", { killGroup: async () => { signals += 1; return true; } }, detach);
+  const outcome = await h.supervisor.restartStaleHost(false);
+  assert.match(outcome.kind === "refused" ? outcome.reason : outcome.kind, /the host refused/u);
+  assert.equal(alive(h.pid), true);
+  assert.equal(signals, 0);
+});
+
+test("a forced stop sends nothing when the host changes owner after its proof", async () => {
+  // No automatic replacement: an attempt of it could hold the one under test back.
+  const h = await staleHost({}, "2", { autoReplaceOwnerId: "" });
+  const file = join(h.dataDir, "host.json");
+  const outcome = await h.supervisor.replaceAttached("install-a", () => {
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), owner: "service" }));
+    return true;
+  }, true);
+  assert.deepEqual(outcome, { kind: "refused", reason: "the host changed meanwhile." });
+  assert.equal(alive(h.pid), true);
+  assert.equal(h.stopped(), false);
 });

@@ -185,11 +185,23 @@ pub(crate) fn render_human(value: &Value, command: &ProviderCommand) -> Option<S
             let id = text(value.get("account")?, "instanceId")?;
             if is_true(value, "signedIn") {
                 format!("Added {account}{place} and signed it in.")
+            } else if is_true(value, "needs_person") {
+                format!(
+                    "Added {account}{place}.\n{}",
+                    render_needs_person(value, &account, &place)
+                )
             } else {
                 format!("Added {account}{place}. Sign it in with goat2 provider login {id}{there}.")
             }
         }
-        ProviderCommand::Login { .. } => format!("Signed in {}{place}.", account?),
+        ProviderCommand::Login { .. } => {
+            let account = account?;
+            if is_true(value, "needs_person") {
+                render_needs_person(value, &account, &place)
+            } else {
+                format!("Signed in {account}{place}.")
+            }
+        }
         ProviderCommand::Logout { .. } => {
             let mut said = format!("Signed out {}{place}.", account?);
             if is_true(value, "defaultMoved") {
@@ -252,6 +264,25 @@ pub(crate) fn render_human(value: &Value, command: &ProviderCommand) -> Option<S
         }
         ProviderCommand::Policy { .. } => render_policy(value.get("policy")?),
     })
+}
+
+/// Non-destructive human handoff text when `provider login` (or `add --login`) runs in an agent thread shell.
+fn render_needs_person(value: &Value, account: &str, place: &str) -> String {
+    let flow = text(value, "flowId")
+        .map(|id| format!(" (flow {id})"))
+        .unwrap_or_default();
+    let mut lines = vec![format!(
+        "Sign-in needs a person for {account}{place}{flow}."
+    )];
+    if let Some(origin) = text(value, "origin") {
+        lines.push(format!("Origin: {origin}"));
+    }
+    if let Some(instructions) = text(value, "instructions") {
+        lines.push(instructions.to_owned());
+    } else if let Some(cmd) = text(value, "resumeCommand") {
+        lines.push(format!("Resume in your own terminal: {cmd}"));
+    }
+    lines.join("\n")
 }
 
 /// What the threads that run or stopped at a limit do after the default changed.

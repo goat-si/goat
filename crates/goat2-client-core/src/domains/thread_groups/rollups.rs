@@ -2,7 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use super::wire::{GroupRollupsFrame, RollupRow};
+use super::wire::{GroupRollupsFrame, RollupKind, RollupRow};
+
+/// A linked machine tells the paired host only of this many groups, those that changed last (`PEER_ROWS_MAX` in
+/// `goat2-host-ws`).
+const LINKED_MACHINE_GROUPS_MAX: u64 = 5_000;
 
 /// A group as it is on screen. Whoever draws its counts keeps this with them, and a tap marks read up to here, so news that
 /// arrived after the counts were drawn stays unread.
@@ -20,7 +24,31 @@ struct MachineRollups {
     epoch: String,
     seq: u64,
     stale: bool,
+    group_count: u64,
+    omitted_count: u64,
+    /// The first rows went past the last top-level group ([has_rows_after_top_level]).
+    first_rows_had_top_level: bool,
     rows: BTreeMap<String, RollupRow>,
+}
+
+impl MachineRollups {
+    fn has_every_group(&self) -> bool {
+        self.omitted_count == 0 && self.rows.len() as u64 == self.group_count
+    }
+
+    fn has_all_top_level(&self, is_linked: bool) -> bool {
+        let host_knew_every_group = !is_linked || self.group_count <= LINKED_MACHINE_GROUPS_MAX;
+        self.has_every_group()
+            || (self.omitted_count == 0 && self.first_rows_had_top_level && host_knew_every_group)
+    }
+}
+
+/// A host cuts its first rows off at a limit. It sends the groups under active threads, then every top-level group, then
+/// other groups under threads, so one of the last kind shows that no top-level group was cut off.
+fn has_rows_after_top_level(rows: &[RollupRow]) -> bool {
+    rows.iter()
+        .skip_while(|row| !row.is_top_level())
+        .any(|row| row.kind == RollupKind::Thread)
 }
 
 /// Rows of one paired host and the machines linked to it.
@@ -43,6 +71,8 @@ impl GroupRollups {
             seq,
             reset,
             rows,
+            group_count,
+            omitted_count,
             stale,
         } = frame;
         if reset {
@@ -58,10 +88,15 @@ impl GroupRollups {
             epoch,
             seq,
             stale,
+            group_count,
+            omitted_count,
+            first_rows_had_top_level: reset && has_rows_after_top_level(&rows),
             rows: BTreeMap::new(),
         });
         held.seq = seq;
         held.stale = stale;
+        held.group_count = group_count;
+        held.omitted_count = omitted_count;
         for row in rows {
             if row.total == 0 {
                 held.rows.remove(&row.group_key);
@@ -90,6 +125,38 @@ impl GroupRollups {
         self.machine(node_id)
             .into_iter()
             .flat_map(|m| m.rows.values())
+    }
+
+    /// The machines that have reported their counts, None for the paired host.
+    pub fn machines(&self) -> impl Iterator<Item = Option<&str>> {
+        self.machines.keys().map(Option::as_deref)
+    }
+
+    /// The groups whose threads can have a row in the main list.
+    pub fn main_list(&self, node_id: Option<&str>) -> impl Iterator<Item = &RollupRow> {
+        self.rows(node_id).filter(|row| row.is_in_main_list())
+    }
+
+    /// Whether every group of the machine has a row here. A host leaves some out of a long first answer.
+    pub fn has_every_group(&self, node_id: Option<&str>) -> bool {
+        self.machine(node_id)
+            .is_some_and(MachineRollups::has_every_group)
+    }
+
+    /// The groups under no thread.
+    pub fn top_level(&self, node_id: Option<&str>) -> impl Iterator<Item = &RollupRow> {
+        self.rows(node_id).filter(|row| row.is_top_level())
+    }
+
+    /// Whether [Self::top_level] is known to hold every such group of the machine.
+    pub fn has_all_top_level(&self, node_id: Option<&str>) -> bool {
+        self.machine(node_id)
+            .is_some_and(|m| m.has_all_top_level(node_id.is_some()))
+    }
+
+    /// The store epoch the machine's rows belong to.
+    pub fn epoch(&self, node_id: Option<&str>) -> Option<&str> {
+        self.machine(node_id).map(|m| m.epoch.as_str())
     }
 
     /// Whether the machine has reported its counts.

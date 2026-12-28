@@ -71,9 +71,12 @@ impl RelayOffers {
         *self.hosts.lock().unwrap_or_else(|p| p.into_inner()) = hosts;
     }
 
-    fn first(&self) -> Option<(String, u32)> {
+    /// The relay for a new address: the one of the last address when it is there.
+    fn pick(&self, last: Option<&str>) -> Option<(String, u32)> {
         let hosts = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
-        hosts.iter().next().map(|(host, max)| (host.clone(), *max))
+        let same = last.and_then(|last| hosts.get_key_value(last));
+        let (host, max) = same.or_else(|| hosts.iter().next())?;
+        Some((host.clone(), *max))
     }
 
     /// Whether a relay may still serve this host: it is connected, or nothing is and it may come back.
@@ -230,6 +233,9 @@ impl GatewayStore {
             let max_payload =
                 max_payload.ok_or(GatewayStoreError::CorruptData("no such webhook"))?;
             let held = rows(&tx, Some(webhook_id))?.pop();
+            let last = held
+                .as_ref()
+                .map(|row| (row.route.host.clone(), row.route.hub_epoch));
             let hub_epoch = match held {
                 Some(row)
                     if !row.removed
@@ -244,7 +250,10 @@ impl GatewayStore {
                 Some(row) => row.route.hub_epoch + 1,
                 None => 1,
             };
-            let (host, relay_max) = self.relay_offers.first().ok_or(NO_RELAY)?;
+            let picked = self
+                .relay_offers
+                .pick(last.as_ref().map(|(host, _)| &host[..]));
+            let (host, relay_max) = picked.ok_or(NO_RELAY)?;
             let route = PublicWebhookRoute {
                 webhook_id: webhook_id.to_owned(),
                 token,
@@ -254,6 +263,17 @@ impl GatewayStore {
                 portable,
                 forward_bearer,
             };
+            if let Some((host, epoch)) = last {
+                sql(tx.execute(
+                    "INSERT OR REPLACE INTO webhook_public_routes_left (webhook_id, host, hub_epoch) VALUES (?1, ?2, ?3)",
+                    params![webhook_id, host, epoch as i64],
+                ))?;
+            }
+            // On the same relay the new record replaces the old one.
+            sql(tx.execute(
+                "DELETE FROM webhook_public_routes_left WHERE webhook_id = ?1 AND host = ?2",
+                params![webhook_id, route.host],
+            ))?;
             let old = put_route(&tx, &route, &token_ref)?;
             sql(tx.commit())?;
             Ok((route, old))
@@ -300,13 +320,29 @@ impl GatewayStore {
             .transpose()
     }
 
+    /// Whether a relay still has to be told that a webhook's address stopped.
+    pub fn public_route_removal_pending(
+        &self,
+        webhook_id: &str,
+    ) -> Result<bool, GatewayStoreError> {
+        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        if rows(&conn, Some(webhook_id))?.iter().any(|row| row.removed) {
+            return Ok(true);
+        }
+        sql(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM webhook_public_routes_left WHERE webhook_id = ?1)",
+            params![webhook_id],
+            |r| r.get(0),
+        ))
+    }
+
     /// What the relay behind host should be told. A webhook with any transfer fence (moving, importing or retired
     /// here) is left out, so an old Hub never claims a route that has moved on.
     pub fn public_route_tasks(
         &self,
         host: &str,
     ) -> Result<Vec<PublicRouteTask>, GatewayStoreError> {
-        let rows = {
+        let (rows, left) = {
             let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
             let mut open = Vec::new();
             for row in rows(&conn, None)? {
@@ -314,8 +350,9 @@ impl GatewayStore {
                     open.push(row);
                 }
             }
-            open
+            (open, left_at(&conn, host)?)
         };
+        let left = left.into_iter().map(|r| Ok(PublicRouteTask::Revoke(r)));
         rows.into_iter()
             .map(|row| {
                 let removed = row.removed;
@@ -326,6 +363,7 @@ impl GatewayStore {
                     PublicRouteTask::Register(route)
                 })
             })
+            .chain(left)
             .collect()
     }
 
@@ -336,6 +374,10 @@ impl GatewayStore {
     ) -> Result<(), GatewayStoreError> {
         let mut conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         let tx = sql(conn.transaction_with_behavior(TransactionBehavior::Immediate))?;
+        sql(tx.execute(
+            "DELETE FROM webhook_public_routes_left WHERE webhook_id = ?1 AND host = ?2 AND hub_epoch = ?3",
+            params![route.webhook_id, route.host, route.hub_epoch as i64],
+        ))?;
         let same = rows(&tx, Some(&route.webhook_id))?
             .pop()
             .is_some_and(|row| row.removed && row.route.hub_epoch == route.hub_epoch);
@@ -349,6 +391,26 @@ impl GatewayStore {
         self.remove_secret_refs(old);
         Ok(())
     }
+}
+
+/// Addresses this relay served before their webhook got one on another relay. Their tokens are gone, and a revocation does
+/// not name them. No transfer matters here: this Hub alone was bound to them.
+fn left_at(conn: &Connection, host: &str) -> Result<Vec<PublicWebhookRoute>, GatewayStoreError> {
+    let mut stmt = sql(conn.prepare(
+        "SELECT webhook_id, hub_epoch FROM webhook_public_routes_left WHERE host = ?1 ORDER BY webhook_id",
+    ))?;
+    let rows = sql(stmt.query_map(params![host], |r| {
+        Ok(PublicWebhookRoute {
+            webhook_id: r.get(0)?,
+            token: String::new(),
+            host: host.to_owned(),
+            hub_epoch: r.get::<_, i64>(1)? as u64,
+            max_body_bytes: 0,
+            portable: false,
+            forward_bearer: false,
+        })
+    }))?;
+    sql(rows.collect())
 }
 
 /// Whether a route another Hub handed over is one this Hub can serve.

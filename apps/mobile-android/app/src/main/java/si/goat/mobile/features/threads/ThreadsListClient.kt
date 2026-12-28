@@ -4,9 +4,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.core.auth.CoreActionResult
 import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.ffi.RustFillGroupId
 import si.goat.mobile.core.models.ThreadMessageSearchMatch
 import si.goat.mobile.core.models.ThreadSummary
 import si.goat.mobile.features.threads.launched.LaunchedThreadsClient
+import si.goat.mobile.features.threads.list.MainListFill
 import si.goat.mobile.features.threads.list.LaunchPageSourceSnapshot
 
 /**
@@ -47,6 +49,8 @@ data class ThreadListItemMetadata(
     val environmentId: String,
     val status: ThreadListStatus = ThreadListStatus.READY,
     val isSettled: Boolean = false,
+    /** The group that the thread's computer counts it in, as in a group_rollups frame. */
+    val groupKey: String = "",
     val isWorkingShelfCandidate: Boolean = false,
     val snoozedUntilEpochMs: Long? = null,
     val snoozedUntilLabel: String? = null,
@@ -126,6 +130,19 @@ data class ThreadListItemMetadata(
     val cardSequence: Long = 0L,
     val isWorkerKind: Boolean = false,
     val forkedFromThreadId: String? = null,
+    val place: ThreadPlace? = null,
+)
+
+/** Where a thread works, by its card. It decides the project or folder it is listed under. */
+data class ThreadPlace(
+    val workspaceRoot: String?,
+    val cwd: String,
+    /** The card says whether this is a git checkout. [mainRoot] is null when it is none. */
+    val hasCheckout: Boolean,
+    val mainRoot: String?,
+    val repositoryKey: String?,
+    val rootCommitSha: String?,
+    val latestUserMessageMs: Long?,
 )
 
 /**
@@ -196,6 +213,18 @@ interface ThreadsListClient {
     /** Groups of launched threads and external jobs. Null until a client that has them is ready. */
     val launchedThreads: StateFlow<LaunchedThreadsClient?> get() = NoLaunchedThreads
 
+    /** Moves when a computer sends its projects. */
+    val projectsVersion: StateFlow<Long> get() = NoProjects
+
+    /** How much of the main list is on this phone. */
+    val mainListFill: StateFlow<MainListFill> get() = NoFill
+
+    /** Asks for the next threads of these groups, or of the group with the newest ones when [groups] is empty. */
+    fun fillMore(groups: List<RustFillGroupId> = emptyList()) = Unit
+
+    /** Asks again for every page that did not come. */
+    fun retryFill() = Unit
+
     /** Live `launch_pages/1` & `launch_pages/2` snapshots from `card_page` frames, if available. */
     fun currentLaunchPageSources(): List<LaunchPageSourceSnapshot> = emptyList()
 
@@ -215,4 +244,6 @@ interface ThreadsListClient {
     suspend fun loadShellSummaryCounts(): CoreValueResult<Map<String, ThreadsShellMachineCounts>>
 }
 
+private val NoFill: StateFlow<MainListFill> = MutableStateFlow(MainListFill())
+private val NoProjects: StateFlow<Long> = MutableStateFlow(0L)
 private val NoLaunchedThreads: StateFlow<LaunchedThreadsClient?> = MutableStateFlow(null)

@@ -109,10 +109,14 @@ async fn open(owners: &[Owner]) -> (Value, Duration, usize) {
     // discipline-allow: test-fixed-sleep the clock is paused, so no real time passes
     tokio::time::sleep(DIAL * 2).await;
     let (queue, mut frames) = mpsc::unbounded_channel();
-    let frame = serde_json::from_value(
+    let frame: ClientFrame = serde_json::from_value(
         json!({"type":"subscribe_thread","subId":"s","threadId":"t","machine":machine()}),
     )
     .unwrap();
+    let suggestions = prompt_suggestion::Relayed::new(
+        tokio::sync::watch::channel(goat2_contracts::HostSettings::default()).1,
+        &frame,
+    );
     let start = Instant::now();
     let forward = tokio::spawn(forward_through(
         dialer.clone(),
@@ -122,6 +126,7 @@ async fn open(owners: &[Owner]) -> (Value, Duration, usize) {
         None,
         None,
         Vec::new(),
+        suggestions,
     ));
     let first = frames.recv().await.unwrap().into_text();
     let took = start.elapsed();

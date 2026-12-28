@@ -1,5 +1,6 @@
 use super::*;
 use crate::cua::driver_setup::DriverMissingCause;
+use crate::cua::manifest::capability_manifest;
 use crate::screen::app_port::{AppBinding, AppLimits};
 include!("../browser_surface_tests.rs");
 
@@ -69,3 +70,4 @@ include!("tests/foreground_mark_tests.rs");
 include!("tests/stage_placement_tests.rs");
 include!("tests/final_frame_tests.rs");
 include!("tests/hung_window_tests.rs");
+include!("tests/driver_087_tests.rs");

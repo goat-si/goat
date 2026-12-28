@@ -7,7 +7,8 @@
 use std::sync::Arc;
 
 use goat2_pen_proto::webhook::{
-    self, Answer, CAP, MAX_TO_RELAY_BYTES, MAX_UPLINK_BODY_BYTES, Refusal, Request, ToNode, ToRelay,
+    self, Answer, CAP, MAX_TO_RELAY_BYTES, MAX_UPLINK_BODY_BYTES, PROTOCOL_OFFLINE, Refusal,
+    Request, ToNode, ToRelay,
 };
 use goat2_pen_proto::wire::HEADER_LEN;
 use goat2_pen_proto::wire::close_code::{CAPS, RELAY_PROTOCOL};
@@ -16,7 +17,7 @@ use tokio::sync::OwnedSemaphorePermit;
 use super::sock::SockId;
 use super::state::{Member, Room, RoomState};
 use crate::webhook_ingress::link::{HubReply, Link};
-use crate::webhook_ingress::{Caller, Route, WebhookRelay};
+use crate::webhook_ingress::{Caller, Route, UplinkState, WebhookRelay};
 
 /// The delivery frame an uplink has not acknowledged yet.
 pub(super) struct InFlight {
@@ -114,17 +115,21 @@ impl Room {
                 let answer = match self.webhook_caller(st, k) {
                     None => ToNode::NotEntitled,
                     Some(caller) => {
+                        let offline = id >= PROTOCOL_OFFLINE;
                         if let Some(m) = st.members.get_mut(&k) {
-                            m.webhook.get_or_insert_with(Link::new);
+                            let link = m.webhook.get_or_insert_with(Link::new);
+                            link.set_takes_kept(offline);
                         }
                         ToNode::Welcome {
                             account_id: caller.account_id,
                             public_host: relay.public_host.clone(),
                             max_body_bytes: MAX_UPLINK_BODY_BYTES,
+                            offline: offline.then(|| relay.table.offline().offer()),
                         }
                     }
                 };
                 self.send_webhook(st, k, id, &answer);
+                relay.table.offline().hub_ready();
             }
             ToRelay::Ack { ack, reason } => {
                 if let Some(link) = st.members.get(&k).and_then(|m| m.webhook.as_ref()) {
@@ -146,13 +151,16 @@ impl Room {
                 };
                 // A change is saved to disk, so it runs off the room lock and off the async workers.
                 let (room, relay) = (Arc::clone(self), Arc::clone(relay));
+                let now = self.env.clock.now().duration_since(std::time::UNIX_EPOCH);
+                let now_ms = now.map_or(0, |d| d.as_millis() as u64);
                 tokio::spawn(async move {
-                    let answer =
-                        tokio::task::spawn_blocking(move || run_request(&relay, &caller, request))
-                            .await
-                            .unwrap_or(Answer::Refused {
-                                reason: Refusal::Storage,
-                            });
+                    let answer = tokio::task::spawn_blocking(move || {
+                        run_request(&relay, &caller, request, now_ms)
+                    })
+                    .await
+                    .unwrap_or(Answer::Refused {
+                        reason: Refusal::Storage,
+                    });
                     let mut st = room.lock();
                     if !st.closed(k) {
                         room.send_webhook(&mut st, k, id, &ToNode::Answer { answer });
@@ -173,6 +181,24 @@ impl Room {
             if m.out.offer_webhook(frame.into_boxed_slice()) {
                 m.sent += len;
             }
+        }
+    }
+
+    /// Whether a delivery for this route can be handed over now, and if not, whether its Hub is just away.
+    pub(crate) fn webhook_state(&self, route: &Route) -> UplinkState {
+        let st = self.lock();
+        let Some(k) = st.uplink else {
+            return UplinkState::Offline;
+        };
+        let Some(caller) = self.webhook_caller(&st, k) else {
+            return UplinkState::Refused;
+        };
+        if caller.account_id != route.account_id || caller.node_id != route.hub_node_id {
+            return UplinkState::Refused;
+        }
+        match st.members.get(&k).and_then(|m| m.webhook.as_ref()) {
+            Some(_) => UplinkState::Online,
+            None => UplinkState::Offline,
         }
     }
 
@@ -222,7 +248,7 @@ impl Room {
 }
 
 /// Carries a Hub's request out on the route table.
-fn run_request(relay: &WebhookRelay, caller: &Caller, request: Request) -> Answer {
+fn run_request(relay: &WebhookRelay, caller: &Caller, request: Request, now_ms: u64) -> Answer {
     let table = &relay.table;
     let done = match request {
         Request::Register { registration } => {
@@ -242,6 +268,27 @@ fn run_request(relay: &WebhookRelay, caller: &Caller, request: Request) -> Answe
             webhook_id,
             hub_epoch,
         } => table.revoke(caller, &webhook_id, hub_epoch),
+        Request::Rotate {
+            registration,
+            grace_secs,
+        } => table.rotate(
+            caller,
+            &registration,
+            &relay.public_host,
+            grace_secs,
+            now_ms,
+        ),
+        Request::Offline { webhook_id } => {
+            return match table.waiting(caller, &webhook_id) {
+                None => Answer::Unknown,
+                Some((ttl_secs, waiting)) => Answer::Offline {
+                    ttl_secs,
+                    items: u32::try_from(waiting.items).unwrap_or(u32::MAX),
+                    bytes: waiting.bytes,
+                    oldest_received_at_ms: waiting.oldest_received_at_ms,
+                },
+            };
+        }
         Request::Binding { webhook_id } => {
             return match table.binding(caller, &webhook_id) {
                 None => Answer::Unknown,
@@ -254,7 +301,11 @@ fn run_request(relay: &WebhookRelay, caller: &Caller, request: Request) -> Answe
         }
     };
     match done {
-        Ok(()) => Answer::Done,
+        Ok(()) => {
+            // A move or a new registration may be what kept deliveries waited for.
+            table.offline().hub_ready();
+            Answer::Done
+        }
         Err(reason) => Answer::Refused { reason },
     }
 }

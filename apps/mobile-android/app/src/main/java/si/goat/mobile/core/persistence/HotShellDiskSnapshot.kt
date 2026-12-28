@@ -98,6 +98,7 @@ internal data class HotShellCardRecord(
     val childrenFailed: Int,
     val threadStatus: String?,
     val isSettled: Boolean,
+    val restsWhenIdle: Boolean,
     val snoozedUntilEpochMs: Long?,
     val providerId: String?,
     val pullRequestState: String?,
@@ -126,6 +127,7 @@ internal data class HotShellCardRecord(
         if (childrenFailed > 0) put("childrenFailed", childrenFailed)
         threadStatus?.let { put("threadStatus", it) }
         if (isSettled) put("isSettled", true)
+        put("restsWhenIdle", restsWhenIdle)
         snoozedUntilEpochMs?.let { put("snoozedUntilEpochMs", it) }
         providerId?.let { put("providerId", it) }
         pullRequestState?.let { put("pullRequestState", it) }
@@ -166,6 +168,7 @@ internal data class HotShellCardRecord(
             childrenFailed = childrenFailed.coerceAtLeast(0),
             threadStatus = status,
             isSettled = isSettled,
+            restsWhenIdle = restsWhenIdle,
             snoozedUntilEpochMs = snoozedUntilEpochMs,
             providerId = providerId,
             externalJob = externalJob,
@@ -199,6 +202,7 @@ internal data class HotShellCardRecord(
                 childrenFailed = obj.optInt("childrenFailed", 0).coerceAtLeast(0),
                 threadStatus = obj.optString("threadStatus", "").takeIf { it.isNotBlank() && !obj.isNull("threadStatus") },
                 isSettled = obj.optBoolean("isSettled", false),
+                restsWhenIdle = obj.optBoolean("restsWhenIdle", true),
                 snoozedUntilEpochMs = obj.optLong("snoozedUntilEpochMs", 0L).takeIf { it > 0L },
                 providerId = obj.optString("providerId", "").takeIf { it.isNotBlank() && !obj.isNull("providerId") },
                 pullRequestState = obj.optString("pullRequestState", "").takeIf { it.isNotBlank() && !obj.isNull("pullRequestState") },
@@ -350,6 +354,7 @@ internal data class HotShellDiskSnapshot(
                         childrenFailed = t.childrenFailed.coerceAtLeast(0),
                         threadStatus = t.threadStatus?.name,
                         isSettled = t.isSettled,
+                        restsWhenIdle = t.restsWhenIdle,
                         snoozedUntilEpochMs = t.snoozedUntilEpochMs,
                         providerId = t.providerId,
                         pullRequestState = t.pullRequestState?.name,
@@ -502,6 +507,7 @@ internal class HotShellColdStartCoordinator(
     val hotShellWorkspace: StateFlow<WorkspaceSnapshot?> = _hotShellWorkspace.asStateFlow()
 
     private val preloadStarted = AtomicBoolean(false)
+    private val preloaded = Job()
     private val liveSuperseded = AtomicBoolean(false)
     private val stateLock = Any()
     private var collectorJob: Job? = null
@@ -523,9 +529,13 @@ internal class HotShellColdStartCoordinator(
     fun preloadAsync(scope: CoroutineScope, dispatcher: CoroutineDispatcher = Dispatchers.IO) {
         if (!preloadStarted.compareAndSet(false, true)) return
         scope.launch(dispatcher) {
-            val loaded = store.loadSync()?.toColdWorkspaceSnapshot(clockMs()) ?: return@launch
-            if (!liveSuperseded.get()) {
-                _hotShellWorkspace.value = loaded
+            try {
+                val loaded = store.loadSync()?.toColdWorkspaceSnapshot(clockMs()) ?: return@launch
+                if (!liveSuperseded.get()) {
+                    _hotShellWorkspace.value = loaded
+                }
+            } finally {
+                preloaded.complete()
             }
         }
     }
@@ -534,13 +544,17 @@ internal class HotShellColdStartCoordinator(
         client: GoatCoreClient,
         scope: CoroutineScope,
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        /** What the person sees, with the saved threads in it. Asked for once those were read. While the computers are read it also has the saved threads that have not come yet. */
+        shown: () -> StateFlow<WorkspaceSnapshot> = { client.workspace },
     ) {
         attachedScope = scope
         attachedDispatcher = dispatcher
         synchronized(stateLock) {
             collectorJob?.cancel()
             collectorJob = scope.launch(dispatcher) {
-                client.workspace.collect { ws ->
+                // Before the saved list is read, the live one can be a part of it, and must not take its place.
+                if (preloadStarted.get()) preloaded.join()
+                shown().collect { ws ->
                     onLiveWorkspaceSnapshot(ws, scope, dispatcher)
                 }
             }

@@ -1,5 +1,8 @@
 //! Webhook messages between this node's uplinks and the one host attached to it (goat2_pen_proto::webhook). The bridge
 //! only passes them on: it knows no route, checks no signature and stores nothing.
+//!
+//! The protocol version in a Ready is the host's ([HostCommand::hello]), never the daemon's own: a relay that offers more
+//! than the host understands would send it messages it refuses.
 
 use super::mux::Mux;
 use goat2_pen_proto::webhook::{
@@ -46,6 +49,8 @@ impl Entry {
 struct Host {
     events: mpsc::UnboundedSender<HostEvent>,
     waiting: Arc<AtomicUsize>,
+    /// The protocol version it speaks. 0 until it says so, which is also what an older host is.
+    version: u32,
 }
 
 /// Connects the uplinks of one node with its attached host.
@@ -89,6 +94,7 @@ impl WebhookBridge {
         st.host = Some(Host {
             events: tx,
             waiting: Arc::clone(&waiting),
+            version: 0,
         });
         drop(st);
         Some((
@@ -123,7 +129,7 @@ impl WebhookBridge {
                 link: id,
                 relay: entry.relay.clone(),
             });
-            entry.send(0, &ToRelay::Ready { ready: true });
+            entry.send(host.version, &ToRelay::Ready { ready: true });
         }
         st.links.insert(id, entry);
         drop(st);
@@ -213,7 +219,16 @@ impl HostCommands {
         if matches!(command.message, ToRelay::Ready { .. }) {
             return false;
         }
-        if let Some(entry) = self.bridge.lock().links.get(&command.link) {
+        let mut st = self.bridge.lock();
+        if command.link == 0 {
+            // The host's hello. Relays that already welcomed it do so again, with what this version adds.
+            if let Some(host) = &mut st.host {
+                host.version = command.id;
+            }
+            for entry in st.links.values() {
+                entry.send(command.id, &ToRelay::Ready { ready: true });
+            }
+        } else if let Some(entry) = st.links.get(&command.link) {
             entry.send(command.id, &command.message);
         }
         true

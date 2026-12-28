@@ -238,6 +238,9 @@ impl Goat2PhoneAdapter {
                 .await
             {
                 Ok(r) => {
+                    for step in &r.receipts {
+                        self.note_receipt_lock(&target.device_id, step);
+                    }
                     if has_effect && r.receipts.iter().any(|s| s.effect.is_tainting()) {
                         self.mark_adapter_tainted(&target.device_id);
                     }

@@ -5,6 +5,9 @@
 //!
 //! Binary fields are base64url text without padding. Their length is checked when a frame is read, and no error quotes
 //! what was sent.
+//!
+//! Version 2 (the types that end in V2) also names what the person approved: the approval offer, the destination and how
+//! the value may be used. The version 1 types and their bytes do not change.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -236,6 +239,164 @@ pub struct SecretIntakeReply {
     pub vault_skip: Option<VaultSkipReason>,
 }
 
+/// Capability of a machine that takes version 2 envelopes. A machine that has it also takes version 1.
+pub const SECRET_ENVELOPES_V2: &str = "ui_thread_control.secret_envelopes/2";
+
+/// Where a version 2 answer goes. An unknown kind is refused, because nobody could check it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum SecretSink {
+    ProviderCredential {
+        instance_id: String,
+        flow_id: String,
+        interaction_id: String,
+        field: String,
+        destination_origin: String,
+    },
+    McpEnvSecret {
+        server_id: String,
+        env_key: String,
+        #[serde(deserialize_with = "key")]
+        executable_sha256: String,
+        #[serde(deserialize_with = "key")]
+        argv_sha256: String,
+    },
+    #[serde(rename = "oauth_callback")]
+    OAuthCallback {
+        flow_id: String,
+        #[serde(deserialize_with = "key")]
+        state_hash: String,
+        redirect_uri: String,
+    },
+    ConnectorSecret {
+        connector_id: String,
+        field: String,
+        destination_origin: String,
+    },
+    BrowserFill {
+        origin: String,
+        field_hint: String,
+    },
+}
+
+/// How long the target may keep the value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretDurability {
+    #[default]
+    Once,
+    Run,
+    Keep,
+}
+
+/// Who may use the value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum SecretAllowedCallers {
+    /// Only work that a person started. The braces make serde refuse unknown fields here too.
+    PersonStarted {},
+    NamedBots {
+        bot_ids: Vec<String>,
+    },
+}
+
+/// What a version 2 offer or envelope is for. Both signatures, the key and the encryption cover every field.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", rename_all = "camelCase", deny_unknown_fields)]
+pub struct SecretEnvelopeMetaV2 {
+    pub version: u16,
+    pub suite: String,
+    /// Node id of the machine that asks, derived from its signing key.
+    pub host_id: String,
+    pub offer_id: String,
+    /// SHA-256 of the approval offer the person saw.
+    #[serde(deserialize_with = "key")]
+    pub approval_offer_hash: String,
+    pub sink: SecretSink,
+    pub config_revision: u64,
+    #[serde(default)]
+    pub durability: SecretDurability,
+    pub allowed_callers: SecretAllowedCallers,
+    /// 16 random bytes for each offer. It is not the nonce of the encryption.
+    #[serde(deserialize_with = "key_id")]
+    pub nonce: String,
+    /// 16 random bytes for each start of the target host.
+    #[serde(deserialize_with = "key_id")]
+    pub boot_id: String,
+    /// Unix milliseconds on the target's clock. Only the target judges it.
+    pub expires_at_ms: i64,
+    /// The machine's X25519 key for this offer.
+    #[serde(deserialize_with = "key")]
+    pub intake_pub: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", rename_all = "camelCase", deny_unknown_fields)]
+pub struct SecretIntakeOfferV2 {
+    pub meta: SecretEnvelopeMetaV2,
+    #[serde(deserialize_with = "key")]
+    pub host_sign_pub: String,
+    #[serde(deserialize_with = "signature")]
+    pub host_sig: String,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", rename_all = "camelCase", deny_unknown_fields)]
+pub struct SealedSecretEnvelopeV2 {
+    pub meta: SecretEnvelopeMetaV2,
+    pub device_id: String,
+    /// First 16 bytes of SHA-256 of the device's signing key.
+    #[serde(deserialize_with = "key_id")]
+    pub device_key_id: String,
+    #[serde(deserialize_with = "key")]
+    pub ephemeral_pub: String,
+    #[serde(deserialize_with = "nonce")]
+    pub nonce: String,
+    #[serde(deserialize_with = "ciphertext")]
+    pub ciphertext: String,
+    #[serde(deserialize_with = "signature")]
+    pub device_sig: String,
+}
+
+/// serde's own errors quote what was sent, so these types have one fixed text for all of them.
+macro_rules! fixed_error_text {
+    ($($name:ident)*) => {$(
+        impl Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                Self::serialize(self, s)
+            }
+        }
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                Self::deserialize(d).map_err(|_| serde::de::Error::custom("invalid secret envelope"))
+            }
+        }
+    )*};
+}
+fixed_error_text!(SecretEnvelopeMetaV2 SecretIntakeOfferV2 SealedSecretEnvelopeV2);
+
+/// All that a sender of a version 2 envelope learns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretEnvelopeReceipt {
+    /// The value reached its destination.
+    Accepted,
+    /// This submission stored nothing. It says nothing about an earlier one with the same envelope that ended.
+    Rejected,
+    /// The value may have reached its destination. Never send it again without asking the person.
+    UnknownOutcome,
+}
+
 impl std::fmt::Debug for SecretEnvelopeMeta {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SecretEnvelopeMeta")
@@ -256,6 +417,45 @@ impl std::fmt::Debug for SecretIntakeOffer {
 impl std::fmt::Debug for SealedSecretEnvelope {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SealedSecretEnvelope")
+            .field("meta", &self.meta)
+            .field("device_id", &self.device_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Only the kind: addresses and account ids stay out of logs.
+impl std::fmt::Debug for SecretSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::ProviderCredential { .. } => "provider_credential",
+            Self::McpEnvSecret { .. } => "mcp_env_secret",
+            Self::OAuthCallback { .. } => "oauth_callback",
+            Self::ConnectorSecret { .. } => "connector_secret",
+            Self::BrowserFill { .. } => "browser_fill",
+        })
+    }
+}
+
+impl std::fmt::Debug for SecretEnvelopeMetaV2 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretEnvelopeMetaV2")
+            .field("offer_id", &self.offer_id)
+            .field("sink", &self.sink)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for SecretIntakeOfferV2 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretIntakeOfferV2")
+            .field("meta", &self.meta)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for SealedSecretEnvelopeV2 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SealedSecretEnvelopeV2")
             .field("meta", &self.meta)
             .field("device_id", &self.device_id)
             .finish_non_exhaustive()
@@ -423,5 +623,137 @@ mod tests {
         let read: SecretRouteTrust = serde_json::from_value(trust.clone()).unwrap();
         assert!(!read.kind.is_known());
         assert_eq!(serde_json::to_value(read).unwrap(), trust);
+    }
+
+    fn envelope_v2() -> Value {
+        json!({
+            "meta": {
+                "version": 2, "suite": "s", "hostId": "h", "offerId": "offer_1",
+                "approvalOfferHash": "A".repeat(43),
+                "sink": {
+                    "type": "mcp_env_secret", "serverId": "github", "envKey": "GITHUB_TOKEN",
+                    "executableSha256": "A".repeat(43), "argvSha256": "A".repeat(43),
+                },
+                "configRevision": 41, "durability": "run",
+                "allowedCallers": {"type": "named_bots", "botIds": ["bot_1"]},
+                "nonce": "A".repeat(22), "bootId": "A".repeat(22), "expiresAtMs": 1,
+                "intakePub": "A".repeat(43),
+            },
+            "deviceId": "phone_1", "deviceKeyId": "A".repeat(22), "ephemeralPub": "A".repeat(43),
+            "nonce": "A".repeat(16), "ciphertext": "AAAA", "deviceSig": "A".repeat(86),
+        })
+    }
+
+    /// The JSON of version 1 as clients in use send it, field by field.
+    #[test]
+    fn version_1_json_did_not_change() {
+        let text = r#"{"meta":{"version":1,"suite":"s","hostId":"h","threadId":"t","requestId":"r","kind":"login","delivery":"file","canonicalOrigin":"https://example.com","expiresAt":1,"intakePub":"KEY"},"hostSignPub":"KEY","hostSig":"SIG"}"#
+            .replace("KEY", &"A".repeat(43))
+            .replace("SIG", &"A".repeat(86));
+        let offer: SecretIntakeOffer = serde_json::from_str(&text).unwrap();
+        assert_eq!(serde_json::to_string(&offer).unwrap(), text);
+    }
+
+    #[test]
+    fn every_version_2_sink_keeps_its_json() {
+        let hash = "A".repeat(43);
+        for sink in [
+            json!({
+                "type": "provider_credential", "instanceId": "i", "flowId": "f", "interactionId": "n",
+                "field": "api_key", "destinationOrigin": "https://example.com",
+            }),
+            json!({
+                "type": "mcp_env_secret", "serverId": "s", "envKey": "K", "executableSha256": hash,
+                "argvSha256": hash,
+            }),
+            json!({
+                "type": "oauth_callback", "flowId": "f", "stateHash": hash,
+                "redirectUri": "https://example.com/cb",
+            }),
+            json!({
+                "type": "connector_secret", "connectorId": "c", "field": "f",
+                "destinationOrigin": "https://example.com",
+            }),
+            json!({"type": "browser_fill", "origin": "https://example.com", "fieldHint": "password"}),
+        ] {
+            let mut value = envelope_v2();
+            value["meta"]["sink"] = sink;
+            let read: SealedSecretEnvelopeV2 = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(read).unwrap(), value);
+        }
+        let mut value = envelope_v2();
+        value["meta"].as_object_mut().unwrap().remove("durability");
+        let read: SealedSecretEnvelopeV2 = serde_json::from_value(value).unwrap();
+        assert_eq!(read.meta.durability, SecretDurability::Once);
+    }
+
+    #[test]
+    fn version_2_refuses_what_it_does_not_know_and_never_quotes_it() {
+        let mut cases = vec![json!(CANARY), json!([CANARY])];
+        for path in [
+            "/meta/version",
+            "/meta/approvalOfferHash",
+            "/meta/sink/type",
+            "/meta/sink/executableSha256",
+            "/meta/configRevision",
+            "/meta/durability",
+            "/meta/allowedCallers/type",
+            "/meta/nonce",
+            "/ciphertext",
+        ] {
+            let mut value = envelope_v2();
+            *value.pointer_mut(path).unwrap() = json!(format!("{CANARY}="));
+            cases.push(value);
+        }
+        for path in ["", "/meta", "/meta/sink", "/meta/allowedCallers"] {
+            let mut value = envelope_v2();
+            value.pointer_mut(path).unwrap()[CANARY] = json!(CANARY);
+            cases.push(value);
+        }
+        let mut value = envelope_v2();
+        value["meta"]["allowedCallers"] = json!({"type": "person_started", "botIds": ["bot_1"]});
+        cases.push(value);
+        for path in ["approvalOfferHash", "sink", "allowedCallers", "bootId"] {
+            let mut value = envelope_v2();
+            value["meta"].as_object_mut().unwrap().remove(path);
+            cases.push(value);
+        }
+        for case in cases {
+            let error = serde_json::from_value::<SealedSecretEnvelopeV2>(case)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(error, "invalid secret envelope");
+        }
+    }
+
+    #[test]
+    fn version_2_debug_shows_ids_and_the_kind_only() {
+        let mut value = envelope_v2();
+        for path in [
+            "/meta/suite",
+            "/meta/hostId",
+            "/meta/sink/serverId",
+            "/ciphertext",
+        ] {
+            *value.pointer_mut(path).unwrap() = json!(CANARY);
+        }
+        let sealed: SealedSecretEnvelopeV2 = serde_json::from_value(value).unwrap();
+        let printed = format!("{sealed:?}");
+        assert!(printed.contains("offer_1") && printed.contains("mcp_env_secret"));
+        assert!(
+            !printed.contains(CANARY) && !printed.contains("AAAA"),
+            "{printed}"
+        );
+    }
+
+    #[test]
+    fn a_receipt_is_one_of_three_words() {
+        for (receipt, text) in [
+            (SecretEnvelopeReceipt::Accepted, "\"accepted\""),
+            (SecretEnvelopeReceipt::Rejected, "\"rejected\""),
+            (SecretEnvelopeReceipt::UnknownOutcome, "\"unknown_outcome\""),
+        ] {
+            assert_eq!(serde_json::to_string(&receipt).unwrap(), text);
+        }
     }
 }

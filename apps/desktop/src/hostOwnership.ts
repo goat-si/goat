@@ -2,6 +2,10 @@
 // the app signals a host it did not start in this run only when the host is proven to be one this
 // app started (its id is kept per data dir), and only while no run is in flight. No Electron imports (node --test).
 //
+// "Keep running in the background" (POST /lifecycle/detach) changes only the owner in host.json, to "service". The app's
+// id stays there, in /health and in the owner log, so the host is still proven to be this app's (#7655). A host started
+// with owner "service" (an installed service, goat2-host serve, goat2 host restart) records no app id (config.rs) and is refused.
+//
 // Lifted from GOAT v1 @ 916b5ccc1b2, not a new heuristic:
 // - the owner generation log: apps/server/src/serverOwnerLockFile.ts:17-86 (every acquisition of the
 //   ownership lock records its owner; the last generation names the holder) and owner tags
@@ -116,11 +120,11 @@ export async function proveReplaceable(options: {
   const read = readHostRecordState(dataDir);
   if (read.kind !== "record") return unanswered("its host.json cannot be read, so nothing proves who started it.");
   const record = read.record;
-  if (record.owner === "service") return refused("it runs on its own as this machine's background host.");
+  if (record.owner === "service" && record.ownerId === null) return refused("it runs on its own as this machine's background host.");
   if (record.legacy || record.ownerId === null || record.startedAtMs === null) {
     return refused("it was started without an app owner record (by hand, or by an earlier GOAT 2 build).");
   }
-  if (record.owner !== "app") return refused("it runs on its own as this machine's background host.");
+  if (record.owner === null) return refused("it runs on its own as this machine's background host.");
   if (record.ownerId !== ownerId) return refused("another GOAT 2 app started it.");
   if (record.token === null) return refused("its host.json gives no token.");
   if (platform === "win32" || record.pgid === null || record.pgid !== record.pid) {
@@ -149,7 +153,7 @@ export async function proveReplaceable(options: {
     health === null ||
     health.version !== record.version ||
     health.ownerId !== ownerId ||
-    health.owner !== "app" ||
+    health.owner !== record.owner ||
     health.pgid !== record.pgid ||
     health.startedAtMs !== record.startedAtMs ||
     typeof health.dataDir !== "string" ||

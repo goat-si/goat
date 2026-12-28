@@ -92,6 +92,7 @@ async fn complete_history_stages_inert_and_activates_once() {
                             },
                             source: None,
                             stall: None,
+                            webhook: None,
                         })
                     })
                     .collect(),
@@ -150,6 +151,49 @@ async fn complete_history_stages_inert_and_activates_once() {
         .stops
         .iter()
         .any(|s| s.bot_id == id && s.work_key == "held")));
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+/// Work an older sender left queued is not released while its transfer is unfinished: a crash
+/// before the receipt leaves the bot registered, and the resumed activation must still match.
+#[tokio::test]
+async fn an_interrupted_activation_resumes_before_queued_work_is_released() {
+    use crate::bot::watchdog;
+    use crate::bot::work_ledger::{WorkOrigin, WorkRequest, WorkState};
+    let (_src, a) = desk().await;
+    let (_dst, b) = desk().await;
+    let request = WorkRequest {
+        bot_id: BotId::new("goat"),
+        work_key: "compare".into(),
+        target_machine: None,
+        task: "do compare".into(),
+        origin: WorkOrigin::Bot,
+        resume: false,
+        request_id: None,
+        remote: false,
+    };
+    work_ledger::change(&a, |l| {
+        l.request(request, 100);
+        l.entries[0].state = WorkState::Queued;
+    })
+    .unwrap();
+    let bytes = export(&a, &roster()).await.unwrap();
+    let map = stage(&b, "move", &bytes).await.unwrap();
+    activate(&b, "move").await.unwrap();
+    let id = BotId::new(&map["A/goat"]);
+    assert!(b.bot(&id).is_some());
+    let state = || work_ledger::with(&b, |l| l.entries[0].state);
+
+    let receipt = operation_dir(&b, "move", false).unwrap().join("active");
+    std::fs::remove_file(&receipt).unwrap();
+    watchdog::reconcile(&b, 200);
+    watchdog::tick(&b, 200);
+    assert_eq!(state(), WorkState::Queued);
+    activate(&b, "move").await.unwrap();
+    assert!(receipt.exists());
+    watchdog::tick(&b, 300);
+    assert_eq!(state(), WorkState::Running);
     a.shutdown().await;
     b.shutdown().await;
 }
@@ -539,6 +583,7 @@ async fn incidental_notifications_cannot_win_a_fleet_election() {
                     text: "Service notice".into(),
                     source: Some(source),
                     stall: None,
+                    webhook: None,
                 })],
             )
             .unwrap();
@@ -557,6 +602,7 @@ async fn incidental_notifications_cannot_win_a_fleet_election() {
                 text: "Session answer".into(),
                 source: Some(NotificationSource::Session),
                 stall: None,
+                webhook: None,
             })],
         )
         .unwrap();
@@ -577,6 +623,7 @@ async fn cleared_session_keeps_its_boundary_on_the_destination() {
             text: text.into(),
             source: Some(goat2_contracts::NotificationSource::Session),
             stall: None,
+            webhook: None,
         })
     };
     a.store()

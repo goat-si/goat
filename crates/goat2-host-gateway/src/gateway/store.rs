@@ -25,6 +25,7 @@ mod endpoint_rows;
 mod get_challenges;
 mod public_routes;
 mod rejections;
+pub(super) mod relay_seen;
 mod rotation;
 mod sqlite;
 mod url_secrets;
@@ -66,6 +67,10 @@ pub enum GatewayStoreError {
     /// The webhook is fenced by an Auto-Hub transfer: a retryable `503` until the transfer finishes or aborts.
     #[error("gateway webhook is fenced by a transfer")]
     TransferFenced,
+    /// A delivery a relay kept may be one that ran: what would tell was dropped for space (relay_seen.rs). A 503 that
+    /// asking again does not change.
+    #[error("a late webhook delivery may have run already")]
+    MayHaveRun,
 }
 
 impl GatewayStoreError {
@@ -78,9 +83,13 @@ impl GatewayStoreError {
             Self::CorruptData(_) => "corrupt_data",
             Self::OutboxFull => "outbox_full",
             Self::TransferFenced => "webhook_migrating",
+            Self::MayHaveRun => MAY_HAVE_RUN,
         }
     }
 }
+
+/// The [GatewayStoreError::kind] of [GatewayStoreError::MayHaveRun], and what a relay is told.
+pub(super) const MAY_HAVE_RUN: &str = "may_have_run";
 
 /// Upper bound on SQLite WAL file size after checkpoints (64 MiB, matching `thread-store`).
 pub const GATEWAY_JOURNAL_SIZE_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
@@ -129,11 +138,12 @@ impl GatewayStore {
         secrets: FileSecretStore,
     ) -> Result<Self, GatewayStoreError> {
         let path = path.as_ref().to_path_buf();
-        let conn = open_hardened_sqlite(&path)?;
+        let mut conn = open_hardened_sqlite(&path)?;
         init_schema(&conn).map_err(|_| GatewayStoreError::Sqlite)?;
         migrate_webhook_secrets(&conn, &secrets)?;
         migrate_webhook_auth_mode(&conn)?;
         migrate_secret_rotation(&conn)?;
+        relay_seen::adopt_replay_keys(&mut conn)?;
         for (name, default) in [
             ("headers_json", "'{}'"),
             ("request_path", "''"),
@@ -200,6 +210,7 @@ impl GatewayStore {
         keys: &[(String, u64)],
         now_ms: u64,
         signature_verified: bool,
+        seen: Option<&relay_seen::Seen<'_>>,
     ) -> Result<bool, GatewayStoreError> {
         let now = i64::try_from(now_ms)
             .map_err(|_| GatewayStoreError::CorruptData("timestamp overflow"))?;
@@ -224,10 +235,20 @@ impl GatewayStore {
             params![delivery.webhook_id, now],
         )
         .map_err(|_| GatewayStoreError::Sqlite)?;
+        if let Some(seen) = seen
+            && seen.is_repeat(&tx, &delivery.webhook_id, keys, now_ms)?
+        {
+            return Ok(false);
+        }
         for (key, _) in keys {
             let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM webhook_replay_nonces WHERE webhook_id = ?1 AND replay_key = ?2)", params![delivery.webhook_id, key], |r| r.get(0)).map_err(|_| GatewayStoreError::Sqlite)?;
             if exists {
-                return Ok(false);
+                // A replay key does not tell when its delivery arrived, and that may have been another one long after
+                // this one. Nothing else is known here.
+                return match seen {
+                    Some(seen) if seen.is_kept() => Err(GatewayStoreError::MayHaveRun),
+                    _ => Ok(false),
+                };
             }
         }
         let (count, bytes): (i64, i64) = tx
@@ -264,6 +285,9 @@ impl GatewayStore {
         .map_err(|_| GatewayStoreError::Sqlite)?;
         for ((key, _), expires) in keys.iter().zip(expirations) {
             tx.execute("INSERT INTO webhook_replay_nonces (webhook_id, replay_key, expires_at_ms) VALUES (?1, ?2, ?3)", params![delivery.webhook_id, key, expires]).map_err(|_| GatewayStoreError::Sqlite)?;
+        }
+        if let Some(seen) = seen {
+            seen.record(&tx, &delivery.webhook_id, now_ms)?;
         }
         tx.commit().map_err(|_| GatewayStoreError::Sqlite)?;
         self.webhook_enqueued.notify_one();

@@ -31,6 +31,7 @@ pub enum ComposerTriggerKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MentionPrefixKind {
+    Bot,
     Capability,
     Skill,
     App,
@@ -317,7 +318,7 @@ pub fn is_currency_amount_query(query: &str) -> bool {
     exp_end > amount_end + 1 && exp_end >= punct_start
 }
 
-/// Parses an `@` mention's raw query for an explicit category prefix (`@file:`, `@skill:`,
+/// Parses an `@` mention's raw query for an explicit category prefix (`@bot:`, `@file:`, `@skill:`,
 /// `@app:`, `@window:`, `@thread:`, `@tab:`, `@capability:`). A thread link, with or without `@thread:`, becomes a
 /// thread query for its id.
 pub fn parse_mention_query(raw_query: &str) -> ParsedMentionQuery {
@@ -327,6 +328,7 @@ pub fn parse_mention_query(raw_query: &str) -> ParsedMentionQuery {
         && head.bytes().all(|b| b.is_ascii_alphabetic())
     {
         let mapped = match head.to_ascii_lowercase().as_str() {
+            "bot" | "bots" => Some(MentionPrefixKind::Bot),
             "capability" | "capabilities" => Some(MentionPrefixKind::Capability),
             "skill" | "skills" => Some(MentionPrefixKind::Skill),
             "app" | "apps" => Some(MentionPrefixKind::App),

@@ -2,7 +2,7 @@
 //! what they need, with a fix for whatever is wrong. It works with the host running, stopped or hung, installs
 //! and repairs nothing, and shows no account name, key or token. Exit 0 when nothing failed, else 1.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use goat2_contracts::ServerProviderEntry;
@@ -146,10 +146,28 @@ fn host_checks(dir: &Path, host: &HostState) -> Vec<Check> {
     let mut checks = vec![data_dir::folder(dir, &shown(dir))];
     checks.extend(process(host));
     if let Some(record) = host.record.as_ref().filter(|_| host.answering) {
-        checks.extend(versions(
-            &record.version,
-            &goat2_host_kit::build_info::version(),
-        ));
+        let own = goat2_host_kit::build_info::version();
+        if !record.version.is_empty() && record.version != own {
+            let invoked = invoked_cli_path();
+            let host_exe = running_program(record.pid);
+            let home = goat2_engine_api::home::home_dir();
+            let local_app_data = std::env::var_os("LOCALAPPDATA")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from);
+            let bundled = discover_bundled_cli(
+                &record.version,
+                host_exe.as_deref(),
+                home.as_deref(),
+                local_app_data.as_deref(),
+                invoked.as_deref(),
+            );
+            checks.extend(versions_with_paths(
+                &record.version,
+                &own,
+                invoked.as_deref(),
+                bundled.as_deref(),
+            ));
+        }
     }
     checks.extend(space(goat2_host_store::artifacts::available_bytes(dir)));
     checks
@@ -236,17 +254,252 @@ fn process(host: &HostState) -> Vec<Check> {
     vec![found]
 }
 
+fn cli_bin_filename() -> &'static str {
+    if cfg!(windows) { "goat2.exe" } else { "goat2" }
+}
+
+#[cfg(target_os = "linux")]
+fn running_program(pid: u32) -> Option<PathBuf> {
+    let path = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    match path.to_str().and_then(|p| p.strip_suffix(" (deleted)")) {
+        Some(replaced) => Some(PathBuf::from(replaced)),
+        None => Some(path),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn running_program(pid: u32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let mut buf = vec![0u8; 4096];
+    let size = u32::try_from(buf.len()).ok()?;
+    // SAFETY: proc_pidpath writes at most `size` bytes into `buf` and returns how many it wrote.
+    let written = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), size) };
+    buf.truncate(usize::try_from(written).ok().filter(|n| *n > 0)?);
+    Some(PathBuf::from(std::ffi::OsString::from_vec(buf)))
+}
+
+#[cfg(windows)]
+fn running_program(pid: u32) -> Option<PathBuf> {
+    crate::service::windows_process::executable(pid).ok()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn running_program(_: u32) -> Option<PathBuf> {
+    None
+}
+
+fn invoked_cli_path() -> Option<PathBuf> {
+    let argv0 = std::env::args_os().next();
+    let path_env = std::env::var_os("PATH");
+    let current_exe = std::env::current_exe().ok();
+    invoked_cli_path_from(
+        argv0.as_deref(),
+        path_env.as_deref(),
+        current_exe.as_deref(),
+    )
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
+
+fn invoked_cli_path_from(
+    argv0: Option<&std::ffi::OsStr>,
+    path_env: Option<&std::ffi::OsStr>,
+    current_exe: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(raw) = argv0.filter(|s| !s.is_empty()) {
+        let candidate = PathBuf::from(raw);
+        let has_sep = candidate.components().count() > 1;
+        if has_sep {
+            return std::path::absolute(&candidate).ok().or(Some(candidate));
+        }
+        if let Some(path_env) = path_env {
+            let found = goat2_engine_api::path_env::executable_folders(path_env)
+                .flat_map(|dir| {
+                    let mut list = vec![dir.join(&candidate)];
+                    if cfg!(windows) && candidate.extension().is_none() {
+                        let mut with_exe = candidate.as_os_str().to_os_string();
+                        with_exe.push(".exe");
+                        list.push(dir.join(with_exe));
+                    }
+                    list
+                })
+                .find(|p| {
+                    is_executable_file(p) && current_exe.is_none_or(|exe| same_binary(p, exe))
+                });
+            if let Some(found) = found {
+                return Some(found);
+            }
+        }
+    }
+    current_exe.map(Path::to_path_buf)
+}
+
+fn same_binary(a: &Path, b: &Path) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    real(a) == real(b)
+}
+
+/// Finds the bundled `goat2` CLI matching the running host: first beside the running `goat2-host`
+/// binary, then in the server install prefix, then in standard desktop app install locations.
+fn discover_bundled_cli(
+    host_version: &str,
+    host_exe: Option<&Path>,
+    home: Option<&Path>,
+    local_app_data: Option<&Path>,
+    invoked_cli: Option<&Path>,
+) -> Option<PathBuf> {
+    let bin = cli_bin_filename();
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(exe) = host_exe {
+        candidates.push(exe.with_file_name(bin));
+    }
+    if cfg!(windows) {
+        if let Some(base) = local_app_data {
+            let server = base.join("goat2-host");
+            if !host_version.is_empty() {
+                candidates.push(server.join("versions").join(host_version).join(bin));
+            }
+            candidates.push(server.join("current").join(bin));
+            for app in ["GOAT 2", "GOAT 2 (Nightly)"] {
+                candidates.push(
+                    base.join("Programs")
+                        .join(app)
+                        .join("resources")
+                        .join("bin")
+                        .join(bin),
+                );
+            }
+        }
+    } else if let Some(home) = home {
+        let server = home.join(".local").join("share").join("goat2-host");
+        if !host_version.is_empty() {
+            candidates.push(server.join("versions").join(host_version).join(bin));
+        }
+        candidates.push(server.join("current").join(bin));
+        if cfg!(target_os = "macos") {
+            for root in [PathBuf::from("/Applications"), home.join("Applications")] {
+                for app in ["GOAT 2.app", "GOAT 2 (Nightly).app", "GOAT 2 (Dev).app"] {
+                    candidates.push(
+                        root.join(app)
+                            .join("Contents")
+                            .join("Resources")
+                            .join("bin")
+                            .join(bin),
+                    );
+                }
+            }
+        } else {
+            candidates.push(
+                home.join(".local")
+                    .join("share")
+                    .join("goat2-desktop")
+                    .join("resources")
+                    .join("bin")
+                    .join(bin),
+            );
+            for app in ["GOAT 2", "GOAT 2 (Nightly)"] {
+                candidates.push(
+                    PathBuf::from("/opt")
+                        .join(app)
+                        .join("resources")
+                        .join("bin")
+                        .join(bin),
+                );
+            }
+        }
+    }
+    let _ = local_app_data;
+    candidates
+        .into_iter()
+        .find(|path| path.is_file() && invoked_cli.is_none_or(|inv| !same_binary(path, inv)))
+}
+
 /// A CLI of another version than the host it talks to.
+#[cfg_attr(
+    not(test),
+    allow(dead_code, reason = "convenience wrapper used in unit tests")
+)]
 fn versions(host: &str, own: &str) -> Option<Check> {
-    (!host.is_empty() && host != own).then(|| {
-        Check::new(
-            Area::Host,
-            "host.version",
-            Status::Warn,
-            format!("This goat2 is {own}, and the running GOAT is {host}."),
-        )
-        .fix("Restart GOAT to finish an update. If they still differ, the goat2 on your PATH is from another install.")
-    })
+    versions_with_paths(host, own, invoked_cli_path().as_deref(), None)
+}
+
+/// Compares the running host version with this CLI's version and builds an actionable warning
+/// naming the invoked CLI path, the bundled binary path (when found), and the exact fix command.
+fn versions_with_paths(
+    host: &str,
+    own: &str,
+    invoked_cli: Option<&Path>,
+    bundled_cli: Option<&Path>,
+) -> Option<Check> {
+    if host.is_empty() || host == own {
+        return None;
+    }
+    let invoked_shown = invoked_cli.map(shown);
+    let bundled_shown = bundled_cli.map(shown);
+    let summary = match (&invoked_shown, &bundled_shown) {
+        (Some(inv), Some(bundled)) => format!(
+            "This goat2 ({inv}) is {own}, and the running GOAT is {host}. Bundled CLI: {bundled}."
+        ),
+        (None, Some(bundled)) => {
+            format!("This goat2 is {own}, and the running GOAT is {host}. Bundled CLI: {bundled}.")
+        }
+        (Some(inv), None) => {
+            format!("This goat2 ({inv}) is {own}, and the running GOAT is {host}.")
+        }
+        (None, None) => format!("This goat2 is {own}, and the running GOAT is {host}."),
+    };
+    let fix = if cfg!(windows) {
+        match (&bundled_shown, &invoked_shown) {
+            (Some(bundled), Some(inv)) => format!(
+                "Update the stale CLI on your PATH with the bundled binary: Copy-Item -Force '{}' '{}' (or restart GOAT if an update is in progress).",
+                bundled.replace('\'', "''"),
+                inv.replace('\'', "''")
+            ),
+            (Some(bundled), None) => format!(
+                "Put {bundled} ahead of the stale goat2.exe on your PATH, or restart GOAT to finish an update."
+            ),
+            (None, Some(inv)) => format!(
+                "Restart GOAT to finish an update. If they still differ, {inv} on your PATH is stale — replace it with the bundled goat2.exe (Copy-Item -Force '<bundled-goat2.exe>' '{}').",
+                inv.replace('\'', "''")
+            ),
+            (None, None) => {
+                "Restart GOAT to finish an update. If they still differ, replace the stale goat2.exe on your PATH with the bundled binary (Copy-Item -Force '<bundled-goat2.exe>' '<stale-goat2.exe>')."
+                    .to_owned()
+            }
+        }
+    } else {
+        match (&bundled_shown, &invoked_shown) {
+            (Some(bundled), Some(inv)) => format!(
+                "Update the stale CLI on your PATH to point to the bundled binary: ln -sfn {} {} (or restart GOAT if an update is in progress).",
+                data_dir::shell_word(bundled),
+                data_dir::shell_word(inv)
+            ),
+            (Some(bundled), None) => format!(
+                "Update the stale CLI on your PATH to point to the bundled binary: ln -sfn {} ~/.local/bin/goat2 (or restart GOAT if an update is in progress).",
+                data_dir::shell_word(bundled)
+            ),
+            (None, Some(inv)) => format!(
+                "Restart GOAT to finish an update. If they still differ, {inv} on your PATH is stale — point it to the bundled goat2 binary (ln -sfn <bundled-goat2> {}).",
+                data_dir::shell_word(inv)
+            ),
+            (None, None) => {
+                "Restart GOAT to finish an update. If they still differ, point the stale goat2 on your PATH to the bundled binary (ln -sfn <bundled-goat2> ~/.local/bin/goat2)."
+                    .to_owned()
+            }
+        }
+    };
+    Some(Check::new(Area::Host, "host.version", Status::Warn, summary).fix(fix))
 }
 
 fn space(free: Option<u64>) -> Option<Check> {

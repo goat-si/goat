@@ -85,9 +85,10 @@ describe("desktop boot bundle", async () => {
     }
   });
 
-  it("keeps the data folder's credential path guard in the boot chunk", () => {
-    // main.ts runs it before it creates the data folder, so it can wait for no other chunk and no package.
-    for (const guard of ["app/desktopDataDir.ts", "app/sensitivePath.ts"]) {
+  it("keeps the data folder's credential path guard and its startup error in the boot chunk", () => {
+    // main.ts runs it before it creates the data folder, so it can wait for no other chunk and no package. The same goes for
+    // the startup error a refused or unusable folder leads to (#5639).
+    for (const guard of ["app/desktopDataDir.ts", "app/sensitivePath.ts", "app/startupDiagnostics.ts", "app/fatalStartupDialog.ts"]) {
       assert.ok(boot.modules.has(guard), guard + " is not in the boot chunk");
     }
   });

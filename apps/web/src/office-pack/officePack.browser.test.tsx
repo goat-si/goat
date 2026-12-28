@@ -7,6 +7,7 @@ import "../app.css";
 import "../index.css";
 import { OfficeFilePreview } from "../components/files/OfficeFilePreview.tsx";
 import { V1I18n } from "../i18n.tsx";
+import { BLOCKED_WRITE, faultyOfficePackWorker } from "../test/faultyOfficePackWorker.ts";
 import { officePackFile, officePackFiles } from "./officePacks.ts";
 import { createOfficePackSession, officePackSession } from "./officePackSession.ts";
 import { verifiedPackBytes } from "./officePackStore.ts";
@@ -61,17 +62,6 @@ function open(src: string, name = "note.docx"): HTMLElement {
 }
 
 const realWorker = () => new Worker(new URL("./officePack.worker.ts", import.meta.url), { type: "module" });
-
-/** The real worker, with a fault put in before it starts. */
-function faultyWorker(fault: string): () => Worker {
-  const script = (source: string) => URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
-  // Not written as new URL("...", import.meta.url): Vite would turn that into a file address instead of the script.
-  const worker = import.meta.url.replace(/[^/]*$/, "officePack.worker.ts?worker_file&type=module");
-  // A script from a blob has no address of its own that a path could be resolved against.
-  const paths = `const { fetch } = self; self.fetch = (path, init) => fetch(new URL(path, "${location.origin}"), init);`;
-  const source = script(`import "${script(paths + fault)}"; import "${worker}";`);
-  return () => new Worker(source, { type: "module" });
-}
 
 const packFolder = async () => (await navigator.storage.getDirectory()).getDirectoryHandle("office-packs", { create: true });
 const text = (container: HTMLElement) => container.textContent ?? "";
@@ -164,13 +154,7 @@ describe("Office viewer pack in the browser", () => {
     await folder.removeEntry(file!.sha256).catch(() => undefined);
     // The real worker, in a write that leaves wrong bytes and never returns: it holds the lock and an open part file, and no timer of
     // its own can run any more.
-    const blocked = faultyWorker(`
-      const { write } = FileSystemSyncAccessHandle.prototype;
-      FileSystemSyncAccessHandle.prototype.write = function (bytes, options) {
-        if (bytes.length === 0) return write.call(this, bytes, options);
-        write.call(this, new Uint8Array(1000).fill(7), { at: 0 });
-        for (;;);
-      };`);
+    const blocked = faultyOfficePackWorker(BLOCKED_WRITE);
     let starts = 0;
     const first = createOfficePackSession("office", () => (starts++ === 0 ? blocked() : realWorker()), { working: 3_000, waiting: 5_000 });
     first.subscribe(() => undefined);

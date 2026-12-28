@@ -645,7 +645,7 @@ impl Actor {
                         .then(|| std::path::PathBuf::from(&spec.engine.cwd));
                     let folder = cwd_path.clone().unwrap_or_default();
                     let disabled_built_in = settings.disabled_built_in_skills.clone();
-                    let active_source = crate::skills::skill_source_for_driver(&driver);
+                    let active_source = host.inner.providers.harness_of(&instance);
                     let capability_fence = host.inner.secrets.memory().send_fence_read().await;
                     let policy_generation = host
                         .inner
@@ -819,19 +819,11 @@ impl Actor {
                         phone_use_skill_path: session_skills.phone_use_skill_path.clone(),
                         code_mode_listed,
                         code_mode_skill_path: session_skills.code_mode_skill_path.clone(),
-                        channel_tools: goat2_host_channels::agent_rule::session_rule(
-                            crate::channels::slack_runtime::runtime(&host)
-                                .as_ref()
-                                .map(|rt| rt.tools()),
-                            host.bot_channels()
-                                .as_deref()
-                                .filter(|_| host.bot_channels_enabled()),
-                            goat2_host_ports::core::slack_origin::resolve(
-                                host.store().as_ref(),
-                                &spec.thread_id,
-                            )
-                            .source(),
-                        ),
+                        channel_tools: goat2_host_ports::core::channel_provenance::session_rule(
+                            &host,
+                            &spec.thread_id,
+                        )
+                        .await,
                         artifacts: has_skill("artifacts"),
                         artifacts_skill_path: session_skills.artifacts_skill_path.clone(),
                         images: match image_tools {

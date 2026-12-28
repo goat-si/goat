@@ -19,12 +19,26 @@ struct ThreadsFilterRow: View {
     let onToggleTerminals: () -> Void
     let onSelectProject: (String?) -> Void
     let onReset: () -> Void
+    /// Nil while terminals are listed, which have an order of their own.
+    var sort: Binding<ThreadListSort>?, byProject: Binding<Bool>?
     @State private var projectSheetOpen = false
 
     /// RN `PROJECT_PICKER_SHEET_THRESHOLD`.
     static let projectSheetThreshold = 8
 
     var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            chips
+            if let sort { ThreadListOrganizeButton(sort: sort, byProject: byProject).padding(.trailing, 8) }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .sheet(isPresented: $projectSheetOpen) {
+            ThreadsProjectPickerSheet(projects: projects, selected: selectedProject, onSelect: onSelectProject)
+                .environment(\.goatPalette, palette)
+        }
+    }
+
+    private var chips: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: WorkspaceChipMetrics.spacing) {
                 WorkspaceMachinePill(machine: nil, machines: machines, selectedMachineName: selectedMachineName,
@@ -60,11 +74,6 @@ struct ThreadsFilterRow: View {
             .padding(.bottom, 10)
         }
         .workspaceChipStripShadows()
-        .fixedSize(horizontal: false, vertical: true)
-        .sheet(isPresented: $projectSheetOpen) {
-            ThreadsProjectPickerSheet(projects: projects, selected: selectedProject, onSelect: onSelectProject)
-                .environment(\.goatPalette, palette)
-        }
     }
 
     static func terminalsBadge(_ count: Int?) -> Int? { count.flatMap { $0 > 0 ? $0 : nil } }

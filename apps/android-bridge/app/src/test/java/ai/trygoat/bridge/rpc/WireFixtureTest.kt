@@ -6,6 +6,7 @@ import ai.trygoat.bridge.access.Bounds
 import ai.trygoat.bridge.pairing.BridgeProof
 import ai.trygoat.bridge.pairing.PairingLink
 import ai.trygoat.bridge.files.ShareInbox
+import ai.trygoat.bridge.result
 import ai.trygoat.bridge.window
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
@@ -44,7 +45,7 @@ class WireFixtureTest {
             val name = case.getString("name")
             val request = BridgeWire.parse(case.getJSONObject("request").toString().replace("\$file", shared))
             seen += request.op
-            val answer = JSONObject(rig.dispatcher.dispatch(request))
+            val answer = JSONObject(rig.dispatcher.dispatch(request, "s1"))
             assertEquals(name, request.id, answer.getString("id"))
             val error = case.optJSONObject("error")
             assertEquals("$name: $answer", error == null, answer.getBoolean("ok"))
@@ -68,6 +69,26 @@ class WireFixtureTest {
             }
         }
         assertEquals(16, seen.size)
+    }
+
+    @Test
+    fun anActionOfANotificationAnswersAsTheFixtureSays() = runTest {
+        val fixture = fixture("notification-actions.json")
+        val rig = Rig().apply { notifications.offer() }
+        val action = rig.call("notifications_list").result.getJSONArray("notifications").getJSONObject(0).getJSONArray("actions").getJSONObject(0)
+        checkKeys("action", action, fixture.getJSONArray("actionKeys"), null)
+        val cases = fixture.getJSONArray("cases")
+        for (index in 0 until cases.length()) {
+            val case = cases.getJSONObject(index)
+            val name = case.getString("name")
+            val wire = case.getJSONObject("request").toString().replace("\$actionKey", action.getString("actionKey"))
+            val answer = JSONObject(rig.dispatcher.dispatch(BridgeWire.parse(wire), "s1"))
+            case.optJSONObject("result")?.let { assertEquals(name, it.toString(), answer.getJSONObject("result").toString()) }
+            case.optJSONObject("error")?.let {
+                assertEquals(name, it.getString("code"), answer.getJSONObject("error").getString("code"))
+                assertEquals(name, it.getBoolean("retryable"), answer.getJSONObject("error").getBoolean("retryable"))
+            }
+        }
     }
 
     @Test

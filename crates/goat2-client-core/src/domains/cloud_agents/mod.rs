@@ -6,12 +6,16 @@
 mod actions;
 mod answer;
 mod badge;
+mod choice;
 mod preflight;
 mod request;
 mod session;
+mod start;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_start;
 
 pub use actions::{
     CloudActionConfirm, CloudActionReason, CloudActionView, CloudSessionAction, CloudSessionNotice,
@@ -20,11 +24,17 @@ pub use answer::{
     CloudStepOutcome, cloud_cost_limit_cents, cloud_refresh_settles, cloud_step_outcome,
 };
 pub use badge::{CloudBadge, CloudBadgeTone};
+pub use choice::{
+    CloudAccountRef, CloudAccountStanding, CloudChoiceProblem, CloudEffortState, CloudStartAccount,
+    CloudStartChange, CloudStartChoice, CloudStartEffort, CloudStartForm, CloudStartModel,
+};
 pub use preflight::{CloudPreflightState, CloudPreflightView, CloudRepoView};
 pub use request::cloud_agent_request;
 pub use session::{CloudAgentsProjection, CloudSessionView};
+pub use start::{CloudStartRefusal, CloudStartRetry, cloud_start_retry};
 
-use goat2_contracts::CloudAgentResult;
+use goat2_contracts::{CloudAgentProviderOverview, CloudAgentResult};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 /// Version of the JSON this module returns.
@@ -42,6 +52,8 @@ pub enum CloudAgentsError {
     /// The step can wake a machine and cost money, and nobody said that it may.
     #[error("this step can wake the machine and needs allowWake")]
     WouldWake,
+    #[error("nothing was started: {}", .0.code())]
+    StartRefused(CloudStartRefusal),
 }
 
 impl CloudAgentsError {
@@ -51,6 +63,7 @@ impl CloudAgentsError {
             Self::InvalidResult(_) => "invalid_result",
             Self::InvalidRequest(_) => "invalid_request",
             Self::WouldWake => "would_wake",
+            Self::StartRefused(refusal) => refusal.code(),
         }
     }
 }
@@ -82,14 +95,7 @@ pub fn project_cloud_agents(
     result_json: &str,
     overview_json: &str,
 ) -> Result<CloudAgentsProjection, CloudAgentsError> {
-    let providers = if overview_json.trim().is_empty() {
-        Vec::new()
-    } else {
-        match read_result("the overview", overview_json)? {
-            CloudAgentResult::Overview { providers } => providers,
-            _ => return Err(wrong_kind("the overview")),
-        }
-    };
+    let providers = read_overview(overview_json)?;
     match read_result("the answer", result_json)? {
         CloudAgentResult::Sessions {
             sessions,
@@ -104,12 +110,53 @@ pub fn project_cloud_agents(
     }
 }
 
+/// The providers of an `overview` answer. None when it was not loaded.
+fn read_overview(overview_json: &str) -> Result<Vec<CloudAgentProviderOverview>, CloudAgentsError> {
+    if overview_json.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    match read_result("the overview", overview_json)? {
+        CloudAgentResult::Overview { providers } => Ok(providers),
+        _ => Err(wrong_kind("the overview")),
+    }
+}
+
 /// What a `preflight` answer means for a start.
 pub fn project_cloud_preflight(result_json: &str) -> Result<CloudPreflightView, CloudAgentsError> {
     match read_result("the answer", result_json)? {
         CloudAgentResult::Preflight { preflight } => Ok(preflight::project(&preflight)),
         _ => Err(wrong_kind("the answer")),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FormInput {
+    #[serde(default)]
+    choice: CloudStartChoice,
+    #[serde(default)]
+    change: Option<CloudStartChange>,
+}
+
+/// The choices of a start after `change`, checked against the machine's `overview` answer as it is now. `input_json` is
+/// `{ choice?, change? }`, with the `choice` of the form before.
+pub fn cloud_start_form(
+    overview_json: &str,
+    input_json: &str,
+) -> Result<CloudStartForm, CloudAgentsError> {
+    let input: FormInput =
+        read("the choice", input_json).map_err(CloudAgentsError::InvalidRequest)?;
+    let providers = read_overview(overview_json)?;
+    Ok(choice::form(&providers, input.choice, input.change))
+}
+
+/// The request of a `check` or a `start`. `overview_json` has to be the machine's newest answer: a choice that is gone from it is refused
+/// with its code, and never replaced.
+pub fn cloud_start_request(
+    overview_json: &str,
+    step_json: &str,
+) -> Result<String, CloudAgentsError> {
+    start::start(step_json, &read_overview(overview_json)?)
 }
 
 fn wrong_kind(what: &str) -> CloudAgentsError {

@@ -260,7 +260,7 @@ public struct NativeShellCardRecord: Sendable, Equatable {
     public let lineageRelationship: String?
     public let sideChatOfThreadID: String?
     /// Who started the thread and what it started, with machines named as the host names them.
-    var fold: LiveThreadCardFoldMetadata?, externalJobID: String?
+    var fold: LiveThreadCardFoldMetadata?, externalJobID: String?, place: ThreadPlace?
 
     public init(
         environmentID: String,

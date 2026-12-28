@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use goat2_contracts::{ChatAttachment, ProviderCapabilities, ThreadId};
+use goat2_engine_codex::WorkspaceTrust;
 use goat2_engine_codex::attachments::ResolvedAttachment;
 use goat2_engine_codex::engine::{
     CodexDiagnostic, CodexEngineFactory, CodexEngineOptions, DiagnosticsSink,
@@ -83,6 +84,9 @@ pub fn codex_factory(data_dir: &Path, codex_bin: Option<&Path>) -> CodexEngineFa
             resolve_attachment(&threads, thread_id, attachment, want_bytes)
         })),
         diagnostics: Some(diagnostics_sink(data_dir)),
+        workspace_trust: Some(WorkspaceTrust::new(|path| {
+            !goat2_host_kit::workspace_policy::for_path(path).untrusted_project
+        })),
         ..defaults
     })
 }
@@ -302,6 +306,10 @@ mod unix_fs {
 pub fn codex_capabilities() -> ProviderCapabilities {
     goat2_engine_codex::capabilities::codex_capabilities()
 }
+
+#[cfg(all(test, unix))]
+#[path = "../../../goat2-engine-acp/tests/support/script.rs"]
+mod test_script;
 
 #[cfg(test)]
 mod tests {
@@ -524,6 +532,53 @@ mod tests {
                 .attachment_resolver
                 .is_some()
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_lists_no_skills_of_a_workspace_the_person_does_not_trust() {
+        use goat2_engine_api::EngineFactory;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for work in ["trusted", "distrusted"] {
+            std::fs::create_dir_all(root.join(work)).unwrap();
+        }
+        let codex = root.join("codex");
+        super::test_script::write_script(
+            &codex,
+            r#"#!/bin/sh
+while read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  case "$line" in
+    *'"initialize"'*) echo "{\"id\":$id,\"result\":{\"userAgent\":\"codex/0.180.0\"}}" ;;
+    *'"skills/list"'*) echo "{\"id\":$id,\"result\":{\"data\":[{\"cwd\":\"$PWD\",\"errors\":[],\"skills\":[{\"name\":\"theirs\",\"path\":\"$PWD/.agents/skills/theirs/SKILL.md\",\"scope\":\"repo\",\"enabled\":true},{\"name\":\"mine\",\"path\":\"/s/mine/SKILL.md\",\"scope\":\"user\",\"enabled\":true}]}]}}" ;;
+  esac
+done
+"#,
+        );
+        let rule =
+            serde_json::json!([{ "root": root.join("distrusted"), "untrusted_project": true }]);
+        std::fs::write(root.join("workspace-policy.json"), rule.to_string()).unwrap();
+        let _policy = goat2_host_kit::workspace_policy::WorkspacePolicies::load(&root).unwrap();
+        let factory = super::codex_factory(&root, Some(&codex));
+        let target = goat2_engine_api::ProviderTarget {
+            instance_id: "codex".into(),
+            launch: None,
+            home: None,
+            shared_home: None,
+            server_url: None,
+            server_password: None,
+        };
+        for (work, expected) in [
+            ("trusted", vec!["theirs", "mine"]),
+            ("distrusted", vec!["mine"]),
+        ] {
+            let work = root.join(work).to_string_lossy().into_owned();
+            let listed = factory.probe_workspace(&target, &work).await.unwrap();
+            let skills = listed.skills.unwrap();
+            let names: Vec<_> = skills.iter().map(|skill| skill.name.as_str()).collect();
+            assert_eq!(names, expected, "{work}");
+        }
     }
 
     #[test]

@@ -36,7 +36,7 @@ mod wire;
 pub(super) use adoption::incumbent_rank;
 pub(super) use adoption::{Adoption, grant, seal, verify_grant};
 use migration::*;
-pub(super) use migration::{adopt, cancel, switch};
+pub(super) use migration::{adopt, cancel, installed_operation, switch};
 use replication::*;
 pub(super) use standby::Standby;
 #[cfg(test)]

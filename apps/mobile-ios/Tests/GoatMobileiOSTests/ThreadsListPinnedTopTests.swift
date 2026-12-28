@@ -11,7 +11,7 @@ final class ThreadsListPinnedTopTests: XCTestCase {
 
     private func layout(
         _ threads: [ThreadSummary],
-        _ lifecycle: ThreadListLifecycleSnapshot = ThreadListFixtures.snapshot([:]),
+        _ lifecycle: ThreadListLifecycleSnapshot = ThreadListFixtures.snapshot(["active": F.kept, "a": F.kept, "b": F.kept]),
         configure: (inout ThreadListPartitionInput) -> Void = { _ in }
     ) -> ThreadListLayout {
         var input = ThreadListPartitionInput(threads: threads)
@@ -83,6 +83,7 @@ final class ThreadsListPinnedTopTests: XCTestCase {
         let result = layout(threads, F.snapshot([
             "snoozedPin": ThreadListLifecycle(snoozedUntil: F.now.addingTimeInterval(600)),
             "snoozedPinApproval": ThreadListLifecycle(snoozedUntil: F.now.addingTimeInterval(1200)),
+            "active": F.kept,
         ])) { $0.preferences = ThreadListShelfPreferences(snoozedShelfExpanded: true) }
         XCTAssertEqual(ids(result), [
             "pinned-header", "row:pinned",
@@ -195,7 +196,7 @@ final class ThreadsListPinnedTopTests: XCTestCase {
             "updatedAt": "2026-12-01T00:00:00Z",
         ],
         [
-            "id": "thr-idle", "title": "Idle", "status": "idle",
+            "settledOverride": "active", "id": "thr-idle", "title": "Idle", "status": "idle",
             "createdAt": "2026-12-10T00:00:00Z", "latestUserMessageAt": "2026-12-10T00:00:00Z",
             "updatedAt": "2026-12-10T00:00:00Z",
         ],

@@ -32,17 +32,11 @@ fn only_a_window_that_stays_silent_is_refused() {
 
 #[test]
 fn calls_that_do_not_touch_the_app_are_not_probed() {
-    let call = |tool: &str, expect: Value| {
-        target_of(tool, &json!({"pid": 1, "window_id": 7, "expect": expect}))
-    };
-    let window = json!([{"window": {"exists": false}}]);
-    let element = json!([{"element": {"exists": true}}]);
-    assert_eq!(call("click", Value::Null), Some(7));
-    assert_eq!(call("get_window_state", Value::Null), Some(7));
-    assert_eq!(call("verify_state", element), Some(7));
-    assert_eq!(call("verify_state", json!([])), Some(7));
-    assert_eq!(call("verify_state", window), None);
-    assert_eq!(call("zoom", Value::Null), None);
+    let call = |tool: &str| target_of(tool, &json!({"pid": 1, "window_id": 7}));
+    assert_eq!(call("click"), Some(7));
+    assert_eq!(call("get_window_state"), Some(7));
+    assert_eq!(call("zoom"), None);
+    // A wait for a window to close asks for the list: an app that hangs while it closes must not end that wait.
     assert_eq!(target_of("list_windows", &json!({"pid": 1})), None);
     // How inputs name their window.
     let target = json!({"target": {"kind": "window", "pid": 1, "window_id": 7}, "key": "a"});

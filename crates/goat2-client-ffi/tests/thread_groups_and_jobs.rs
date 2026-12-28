@@ -1,10 +1,11 @@
 //! Replays the vectors that also hold the Swift and Kotlin stand-ins for this library to the same rules.
 
 use goat2_client_ffi::{
-    ExternalJobsHandle, FfiGroupCounts, FfiGroupFilter, FfiGroupPageFilter, FfiGroupSummaryPart,
-    FfiJobStatus, FfiJobThreadPlace, FfiSheetThread, FfiSheetThreadKey, GroupSheetHandle,
-    JobSheetHandle, ThreadGroupsHandle, group_page_json, group_summary_parts,
-    initial_cards_page_json, mark_group_read_params_json,
+    ExternalJobsHandle, FfiFillGroup, FfiFillGroupId, FfiFillState, FfiGroupCounts, FfiGroupFilter,
+    FfiGroupPageFilter, FfiGroupSummaryPart, FfiJobStatus, FfiJobThreadPlace, FfiMainGroupKind,
+    FfiOrderedThread, FfiSheetThread, FfiSheetThreadKey, FfiThreadOrder, FillPlannerHandle,
+    GroupSheetHandle, JobSheetHandle, ThreadGroupsHandle, group_page_json, group_summary_parts,
+    initial_cards_page_json, mark_group_read_params_json, order_threads,
 };
 use serde_json::{Value, json};
 
@@ -237,4 +238,132 @@ fn job_sheets() {
             }
         }
     }
+}
+
+#[test]
+fn main_groups_of_every_machine() {
+    let held = ThreadGroupsHandle::new();
+    assert!(!held.main_groups(None).is_known);
+    let row = |key: &str, kind: &str, extra: Value| {
+        let mut row = json!({"groupKey": key, "kind": kind, "total": 5, "running": 1, "needsYou": 2, "failedUnread": 0,
+            "unread": 3, "latestActivityAt": "1970-01-01T00:00:02Z", "latestSeq": 8});
+        row.as_object_mut()
+            .expect("row")
+            .extend(extra.as_object().expect("fields").clone());
+        row
+    };
+    let frame = |node: Option<&str>, rows: Vec<Value>, count: u32| {
+        let mut frame = json!({"type": "group_rollups", "subId": "c", "epoch": "e", "seq": 9, "reset": true,
+            "rows": rows, "groupCount": count,
+            "totals": {"total": 0, "running": 0, "needsYou": 0, "failedUnread": 0, "unread": 0}});
+        if let Some(node) = node {
+            frame["nodeId"] = json!(node);
+            frame["stale"] = json!(true);
+        }
+        frame.to_string()
+    };
+    let bot = row("bot:b", "bot", json!({"botId": "b"}));
+    assert!(held.apply_frame_json(frame(Some("node-b"), vec![bot], 2)));
+    let local = vec![
+        row("project:p", "project", json!({"projectId": "p"})),
+        row("other", "other", json!({})),
+        row(
+            "thread:gone",
+            "thread",
+            json!({"ownerThreadId": "gone", "ownerMissing": true}),
+        ),
+        row("thread:here", "thread", json!({"ownerThreadId": "here"})),
+    ];
+    assert!(held.apply_frame_json(frame(None, local, 4)));
+    let all = held.all_main_groups();
+    assert_eq!(
+        all,
+        [
+            held.main_groups(None),
+            held.main_groups(Some("node-b".into()))
+        ]
+    );
+    let state = |at: usize| (all[at].is_known, all[at].is_stale, all[at].has_every_group);
+    assert_eq!(state(0), (true, false, true));
+    assert_eq!(state(1), (true, true, false));
+    assert_eq!(all[0].epoch.as_deref(), Some("e"));
+    let kinds: Vec<_> = all[0].groups.iter().map(|group| group.kind).collect();
+    use FfiMainGroupKind::{Bot, Other, OwnerMissing, Project};
+    assert_eq!(kinds, [Other, Project, OwnerMissing]);
+    let project = &all[0].groups[1];
+    assert_eq!(project.project_id.as_deref(), Some("p"));
+    assert_eq!(
+        (
+            project.latest_activity_ms,
+            project.counts.total,
+            project.latest_seq
+        ),
+        (Some(2_000), 5, 8)
+    );
+    assert_eq!(all[0].groups[2].owner_thread_id.as_deref(), Some("gone"));
+    assert_eq!(
+        (all[1].groups[0].kind, all[1].groups[0].bot_id.as_deref()),
+        (Bot, Some("b"))
+    );
+}
+
+#[test]
+fn a_fill_from_its_first_page_to_the_end() {
+    let planner = FillPlannerHandle::new();
+    let id = FfiFillGroupId {
+        host_id: "h".into(),
+        node_id: Some("b".into()),
+        group_key: "project:p".into(),
+    };
+    let group = FfiFillGroup {
+        id: id.clone(),
+        machine_id: "b".into(),
+        total: 101,
+        latest_activity_ms: Some(5),
+        is_owner_missing: false,
+        is_stale: false,
+    };
+    planner.set_groups(vec![group], true);
+    let read = planner.next_reads().remove(0);
+    assert_eq!(read.id, id);
+    let page = json!({"kind": "group", "groupKey": "project:p", "nodeId": "b", "filter": "all", "limit": 100, "before": null});
+    assert_eq!(parsed(&read.project_page_json), page);
+    assert_eq!(planner.group_states()[0].state, FfiFillState::Reading);
+    assert_eq!(
+        planner.finish_read(read.token, vec!["t1".into()], Some("c".into()), Some(4)),
+        None
+    );
+    let read = planner.next_reads().remove(0);
+    planner.fail_read(read.token);
+    assert!(planner.status().has_failed);
+    planner.retry();
+    let read = planner.next_reads().remove(0);
+    let filled = planner
+        .finish_read(read.token, vec!["t2".into()], None, None)
+        .expect("the end");
+    assert_eq!(
+        (filled.id, filled.thread_ids),
+        (id, vec!["t1".to_owned(), "t2".to_owned()])
+    );
+    assert!(planner.status().is_complete);
+    planner.restart_machine("h".into(), Some("b".into()));
+    planner.load_more(vec![]);
+    assert!(!planner.status().is_complete);
+    planner.restart_host("h".into());
+    assert_eq!(planner.next_reads().len(), 1);
+}
+
+#[test]
+fn order_of_threads() {
+    let thread = |id: &str, created: i64, updated: i64| FfiOrderedThread {
+        id: id.into(),
+        created_ms: Some(created),
+        updated_ms: Some(updated),
+    };
+    let threads = vec![thread("a", 1, 9), thread("b", 5, 6), thread("c", 3, 7)];
+    assert_eq!(
+        order_threads(threads.clone(), FfiThreadOrder::LastActivity),
+        [0, 2, 1]
+    );
+    assert_eq!(order_threads(threads, FfiThreadOrder::Created), [1, 2, 0]);
 }

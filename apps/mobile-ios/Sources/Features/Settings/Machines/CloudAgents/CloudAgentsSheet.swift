@@ -1,16 +1,25 @@
 import SwiftUI
 
+/// A page to start a session. With a session, the new one goes on from its branch.
+private struct CloudStartRoute: Hashable {
+    var sessionID: String?
+}
+
 /// The cloud sessions of one machine, and one session with its steps.
 struct CloudAgentsSheet: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.dismiss) private var dismiss
     @Bindable var model: CloudAgentsModel
+    @State private var path = NavigationPath()
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(palette.sheet.color.ignoresSafeArea())
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if model.loadState == .loaded { newSession }
+                }
                 .navigationTitle(CloudAgentsText.title())
                 #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
@@ -33,10 +42,27 @@ struct CloudAgentsSheet: View {
                             .disabled(model.loadState == .loading)
                     }
                 }
-                .navigationDestination(for: String.self) { CloudAgentSessionPage(model: model, sessionID: $0) }
+                .navigationDestination(for: String.self) { id in
+                    CloudAgentSessionPage(model: model, sessionID: id) { path.append(CloudStartRoute(sessionID: id)) }
+                }
+                .navigationDestination(for: CloudStartRoute.self) { route in
+                    CloudStartPage(model: model.startPage(handoffFrom: route.sessionID)) { session in
+                        model.add(session, handoffFrom: route.sessionID)
+                        path = NavigationPath([session.id])
+                        Task { await model.load() }
+                    }
+                }
                 .task { if model.loadState == .idle { await model.load() } }
         }
         .modifier(CloudAgentsPrompt(model: model))
+    }
+
+    private var newSession: some View {
+        GoatPrimaryButton(CloudStartText.newSession(), systemImage: "plus", isFullWidth: true) { path.append(CloudStartRoute()) }
+            .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+            .padding(.vertical, 10)
+            .background(palette.sheet.color.ignoresSafeArea())
+            .accessibilityIdentifier("cloud-new-session")
     }
 
     @ViewBuilder
@@ -145,6 +171,7 @@ struct CloudAgentSessionPage: View {
     @Environment(\.openURL) private var openURL
     let model: CloudAgentsModel
     let sessionID: String
+    var onHandOff: (() -> Void)?
 
     var body: some View {
         ScrollView {
@@ -216,6 +243,10 @@ struct CloudAgentSessionPage: View {
 
     private func steps(_ session: CloudAgentSession) -> some View {
         VStack(spacing: 10) {
+            if session.repository != nil, let onHandOff {
+                GoatSecondaryButton(CloudStartText.handOff(), isFullWidth: true, action: onHandOff)
+                    .accessibilityIdentifier("cloud-hand-off")
+            }
             ForEach(session.offered) { action in
                 if let title = CloudAgentsText.action(action.action) {
                     GoatSecondaryButton(title, isDestructive: action.confirm == "ends_session", isFullWidth: true) {

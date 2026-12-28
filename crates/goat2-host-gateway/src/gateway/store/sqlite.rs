@@ -186,6 +186,25 @@ pub(super) fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_webhook_replay_expires
             ON webhook_replay_nonces(webhook_id, expires_at_ms);
+        -- What a relay may bring again (relay_seen.rs).
+        CREATE TABLE IF NOT EXISTS webhook_relay_seen (
+            webhook_id TEXT NOT NULL,
+            seen_key TEXT NOT NULL,
+            at_ms INTEGER NOT NULL,
+            same_until_ms INTEGER NOT NULL,
+            expires_at_ms INTEGER NOT NULL,
+            PRIMARY KEY (webhook_id, seen_key),
+            FOREIGN KEY (webhook_id) REFERENCES webhook_endpoints(webhook_id) ON DELETE CASCADE
+        ) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS idx_webhook_relay_seen_expires
+            ON webhook_relay_seen(webhook_id, expires_at_ms);
+        CREATE TABLE IF NOT EXISTS webhook_relay_forgotten (
+            webhook_id TEXT PRIMARY KEY NOT NULL,
+            content_at_ms INTEGER,
+            sender_ids_at_ms INTEGER,
+            relay_ids_at_ms INTEGER,
+            FOREIGN KEY (webhook_id) REFERENCES webhook_endpoints(webhook_id) ON DELETE CASCADE
+        );
         CREATE TABLE IF NOT EXISTS webhook_outbox (
             delivery_id TEXT PRIMARY KEY NOT NULL, webhook_id TEXT NOT NULL,
             body BLOB NOT NULL, received_at_ms INTEGER NOT NULL
@@ -246,6 +265,13 @@ pub(super) fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             portable INTEGER NOT NULL,
             forward_bearer INTEGER NOT NULL,
             removed INTEGER NOT NULL DEFAULT 0
+        );
+        -- Addresses that were replaced by one on another relay, until their own relay confirmed that it dropped them.
+        CREATE TABLE IF NOT EXISTS webhook_public_routes_left (
+            webhook_id TEXT NOT NULL,
+            host TEXT NOT NULL,
+            hub_epoch INTEGER NOT NULL,
+            PRIMARY KEY (webhook_id, host)
         );
         CREATE TRIGGER IF NOT EXISTS webhook_public_route_removed AFTER DELETE ON webhook_endpoints BEGIN
             UPDATE webhook_public_routes SET removed = 1 WHERE webhook_id = OLD.webhook_id;

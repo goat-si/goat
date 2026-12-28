@@ -61,6 +61,12 @@ const PACK_SOURCES: Readonly<Record<string, readonly Source[]>> = {
     cjk("NotoSansTC-Regular"),
     cjk("NotoSerifSC-Regular"),
   ],
+  // A person who opens only .hwp and .hwpx files never downloads the engines above.
+  hangul: [
+    { package: "@rhwp/core", path: "rhwp_bg.wasm" },
+    { package: "@expo-google-fonts/nanum-myeongjo", path: "400Regular/NanumMyeongjo_400Regular.ttf" },
+    cjk("NotoSansKR-Regular"),
+  ],
 };
 
 const fileName = (source: Source): string => source.path.slice(source.path.lastIndexOf("/") + 1);

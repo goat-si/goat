@@ -72,6 +72,11 @@ macro_rules! client_frame_remote_access {
                 #[ts(optional)]
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
+                /// When the routine ends: an RFC 3339 time with an offset. It then turns itself off.
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "String", regex(pattern = crate::serde_util::RFC3339_PATTERN))]
+                expires_at: Option<String>,
             },
             /// Partially update an existing scheduled task on this host, or on `machine`.
             #[serde(deserialize_with = "closed_update_scheduled_task")]
@@ -134,6 +139,18 @@ macro_rules! client_frame_remote_access {
                 #[ts(optional)]
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
+                /// A new end (RFC 3339 with an offset); null removes the end.
+                #[serde(
+                    default,
+                    deserialize_with = "crate::serde_util::present_nullable",
+                    skip_serializing_if = "Option::is_none"
+                )]
+                #[ts(optional)]
+                #[schemars(
+                    with = "crate::serde_util::Nullable<String>",
+                    regex(pattern = crate::serde_util::RFC3339_PATTERN)
+                )]
+                expires_at: Option<Option<String>>,
             },
             /// Permanently delete a scheduled task on this host, or on `machine`.
             #[serde(deserialize_with = "closed_delete_scheduled_task")]
@@ -187,6 +204,12 @@ macro_rules! client_frame_remote_access {
                 client_request_id: String,
                 #[schemars(length(min = 1, max = 256))]
                 scheduled_task_id: String,
+                /// How long the previous one keeps working, in seconds. Omitted or 0: it stops at once. Clients
+                /// that offer a grace period suggest one day (86400).
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "u32", range(max = 604_800))]
+                grace_period_seconds: Option<u32>,
             },
             /// List a webhook routine's recorded requests (newest first). With `deliveryId`: that one
             /// request with its redacted headers, query, body and rendered prompt.
@@ -273,7 +296,8 @@ macro_rules! client_frame_remote_access {
                 client_request_id: String,
                 thread_id: ThreadId,
             },
-            /// Send a recorded request of a webhook routine again as a new request.
+            /// Send a recorded request of a webhook routine again as a new request. With
+            /// `payloadOverride` the new request carries that body instead of the recorded one.
             #[serde(deserialize_with = "closed_replay_webhook_delivery")]
             #[schemars(extend("additionalProperties" = false))]
             ReplayWebhookDelivery {
@@ -292,8 +316,14 @@ macro_rules! client_frame_remote_access {
                 #[ts(optional)]
                 #[schemars(with = "ClosedMachineRef")]
                 machine: Option<crate::MachineRef>,
+                /// At most 65536 bytes of UTF-8 (the schema below can only count characters).
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "String", length(max = 65536))]
+                payload_override: Option<String>,
             },
-            /// Give a webhook routine a new URL token; the old URL stops working at once.
+            /// Give a webhook routine a new URL token; the old URL stops working at once, or after
+            /// `gracePeriodSeconds`.
             #[serde(deserialize_with = "closed_rotate_webhook_token")]
             #[schemars(extend("additionalProperties" = false))]
             RotateWebhookToken {
@@ -305,6 +335,12 @@ macro_rules! client_frame_remote_access {
                 client_request_id: String,
                 #[schemars(length(min = 1, max = 256))]
                 scheduled_task_id: String,
+                /// How long the previous one keeps working, in seconds. Omitted or 0: it stops at once. Clients
+                /// that offer a grace period suggest one day (86400).
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(with = "u32", range(max = 604_800))]
+                grace_period_seconds: Option<u32>,
             },
             /// List the connections on this host that can trigger app event routines.
             #[serde(deserialize_with = "closed_list_app_event_catalog")]

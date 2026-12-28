@@ -25,6 +25,7 @@ public final class ThreadListPager {
 
     /// RN `RUST_SHELL_DEFAULT_PAGE_LIMIT`: host rows each Show more adds.
     public static let pageStep = 50
+    static let wholeLimit = 100_000
     /// RN asks for up to 512 needs-you and 512 running cards on the first browse page (`rustShellQueries.ts:728-741`).
     public static let activeLimit = 512
 
@@ -61,8 +62,9 @@ public final class ThreadListPager {
     }
 
     /// RN asks for `max(50, limit + 50)` rows plus the Show more budget (`useThreadListV2.ts:160-168`).
-    public func requestLimit(pageLimit: Int) -> Int {
-        max(Self.pageStep, pageLimit + Self.pageStep) + extra
+    /// A list that the background fill keeps whole comes whole, because a page of it would hide what the shelf counts.
+    public func requestLimit(pageLimit: Int, isWhole: Bool = false) -> Int {
+        isWhole ? Self.wholeLimit : max(Self.pageStep, pageLimit + Self.pageStep) + extra
     }
 
     public func growBudget() {
@@ -73,7 +75,7 @@ public final class ThreadListPager {
     /// a failed page shows none (RN `useRustShellThreadListQuery`, `useRustShellQueries.ts:443-450`).
     /// Returns `true` strictly when this load committed fresh rows without cancellation, supersession, or failure.
     @discardableResult
-    public func load(scope: Scope, pageLimit: Int, fetch: Fetch) async -> Bool {
+    public func load(scope: Scope, pageLimit: Int, isWhole: Bool = false, fetch: Fetch) async -> Bool {
         let sameScope = scope == self.scope
         if !sameScope {
             self.scope = scope
@@ -90,8 +92,8 @@ public final class ThreadListPager {
         }
         isPending = true
         failed = false
-        let limit = requestLimit(pageLimit: pageLimit)
         let isBrowse = scope.query.isEmpty
+        let limit = requestLimit(pageLimit: pageLimit, isWhole: isWhole && isBrowse)
         do {
             let page = try await fetchPage(scope: scope, runStates: nil, rootOnly: isBrowse, limit: limit, fetch: fetch)
             let active = isBrowse ? try await fetchActive(scope: scope, fetch: fetch) : []
@@ -181,6 +183,13 @@ public struct ThreadListPaging: Equatable, Sendable {
     public let canShowLess: Bool
     public let offersMore: Bool
     public let hasUnknownMore: Bool
+    /// The open shelf names its next step and what is left after the rows on screen, as web does.
+    var step: Int?
+    /// More may be left than the phone holds yet.
+    var isAtLeast = false
+    /// What is left of the number in the header of a project, also threads that are not on the phone yet. Else the hidden rows are left.
+    var remaining: Int?
+    private var left: Int { max(hidden, remaining ?? 0) }
 
     public init(
         hidden: Int,
@@ -202,8 +211,14 @@ public struct ThreadListPaging: Equatable, Sendable {
         guard offersMore else { return nil }
         if loading { return GoatL10n.sourceText("Loading") }
         if failed { return GoatL10n.sourceText("Load failed · Retry") }
+        if left > 0, let step { return GoatL10n.sourceText("Show \(min(left, step)) more") }
         if hidden > 0 { return GoatL10n.sourceText("Show more (\(hidden))") }
         if hasUnknownMore { return GoatL10n.sourceText("Show more") }
         return nil
+    }
+
+    var remainingLabel: String? {
+        guard offersMore, !loading, !failed, let step, left > step else { return nil }
+        return GoatL10n.sourceTextInContext("thread-list", "\("\(left)\(isAtLeast ? "+" : "")") left")
     }
 }

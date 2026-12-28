@@ -56,7 +56,7 @@ class ThreadsAwaitedTest {
     )
     private fun Beta26Computer.sendsCard() = emit(
         JSONObject().put("type", "cards_changed").put("subId", subId())
-            .put("cards", JSONArray().put(JSONObject().put("id", "t1").put("title", "Release checks").put("status", "idle").put("appliedSeq", 1))),
+            .put("cards", JSONArray().put(JSONObject().put("id", "t1").put("title", "Release checks").put("status", "idle").put("settledOverride", "active").put("appliedSeq", 1))),
     )
     private fun Beta26Computer.subId() = client.runtime.rpcCoordinator.subscriptionIdForScope(ENV, "ws:cards:$ENV")
     private fun Beta26Computer.caughtUp() = emit(

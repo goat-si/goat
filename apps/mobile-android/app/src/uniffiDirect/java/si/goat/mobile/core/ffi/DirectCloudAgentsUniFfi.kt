@@ -4,8 +4,12 @@ import expo.modules.goatpenrs.core.cloudAgentRequestJson as nativeCloudAgentRequ
 import expo.modules.goatpenrs.core.cloudAgentsAvailableJson as nativeCloudAgentsAvailableJson
 import expo.modules.goatpenrs.core.cloudAgentsCostLimitCents as nativeCloudAgentsCostLimitCents
 import expo.modules.goatpenrs.core.cloudAgentsRefreshSettles as nativeCloudAgentsRefreshSettles
+import expo.modules.goatpenrs.core.cloudAgentsStartRetry as nativeCloudAgentsStartRetry
 import expo.modules.goatpenrs.core.cloudAgentsStepOutcome as nativeCloudAgentsStepOutcome
+import expo.modules.goatpenrs.core.cloudStartFormJson as nativeCloudStartFormJson
+import expo.modules.goatpenrs.core.cloudStartRequestJson as nativeCloudStartRequestJson
 import expo.modules.goatpenrs.core.projectCloudAgentsJson as nativeProjectCloudAgentsJson
+import expo.modules.goatpenrs.core.projectCloudPreflightJson as nativeProjectCloudPreflightJson
 
 /** The cloud agents rules of the shared core (goat2-client-core domains/cloud_agents). */
 internal object DirectCloudAgentsUniFfi {
@@ -22,4 +26,12 @@ internal object DirectCloudAgentsUniFfi {
 
     fun limitCents(typed: String, currentCents: Int?): Int? =
         nativeCloudAgentsCostLimitCents(typed, currentCents?.coerceAtLeast(0)?.toUInt())?.toInt()
+
+    fun startForm(overviewJson: String, inputJson: String): String = nativeCloudStartFormJson(overviewJson, inputJson)
+
+    fun startRequest(overviewJson: String, stepJson: String): String = nativeCloudStartRequestJson(overviewJson, stepJson)
+
+    fun projectPreflight(answerJson: String): String = nativeProjectCloudPreflightJson(answerJson)
+
+    fun startRetry(held: String?, isSame: Boolean): String = nativeCloudAgentsStartRetry(held, isSame)
 }

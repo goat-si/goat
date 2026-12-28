@@ -13,6 +13,16 @@ data class PaletteProject(
     val workspaceRoot: String,
     val pinned: Boolean = false,
     val archived: Boolean = false,
+    val card: ProjectCard? = null,
+)
+
+/** The words of a project's own card, before the app shortened them. */
+data class ProjectCard(
+    val title: String,
+    val hasCustomTitle: Boolean,
+    val repository: si.goat.mobile.core.ffi.RustSectionRepository?,
+    val createdMs: Long?,
+    val updatedMs: Long?,
 )
 
 /**

@@ -2,11 +2,15 @@
 
 // discipline-allow: suppression-reason split out of slack/mod.rs, it shares that module's imports and private items
 #[allow(clippy::wildcard_imports)]
+use std::collections::VecDeque;
+
 use super::*;
+use crate::slack_native::format::{DEFAULT_SLACK_CHUNK_CHARS, chunk_slack_message, continued};
 
 impl SlackChannelManager {
     /// Fence-checked idempotent enqueue of an outbound Slack reply into the durable outbox ledger,
-    /// one row per chunk of at most [SLACK_CHUNK_UTF16_UNITS] (keys `<key>`, `<key>#1`, ...).
+    /// one row per message of at most [DEFAULT_SLACK_CHUNK_CHARS] UTF-16 units (keys `<key>`, `<key>#1`, ...):
+    /// each has its own delivery state, so a failure after the first never resends what landed.
     #[allow(clippy::too_many_arguments)] // reason: one call's fields, as its callers hold them (moved unchanged)
     pub fn enqueue_reply(
         &self,
@@ -24,23 +28,40 @@ impl SlackChannelManager {
         let key = idempotency_key.into();
         let text = text.into();
         let mut outcomes = Vec::new();
-        for (index, chunk) in chunk_slack_text(&text).into_iter().enumerate() {
-            let idempotency_key = if index == 0 {
-                key.clone()
-            } else {
-                format!("{key}#{index}")
+        if text.is_empty() {
+            return Ok(outcomes);
+        }
+        let cut = |text: &str| VecDeque::from(chunk_slack_message(text, DEFAULT_SLACK_CHUNK_CHARS));
+        let mut chunks = cut(&text);
+        let mut held = String::new();
+        while let Some(chunk) = chunks.pop_front() {
+            let idempotency_key = match outcomes.len() {
+                0 => key.clone(),
+                index => format!("{key}#{index}"),
             };
-            outcomes.push(self.outbox.enqueue(
+            let outcome = self.outbox.enqueue(
                 OutboxEnqueueRequest {
                     connection_id: connection_id.to_owned(),
                     idempotency_key,
                     lease_seq,
                     reply_address: reply_address.clone(),
-                    text: chunk,
+                    text: chunk.clone(),
                     max_attempts: None,
                 },
                 now_ms,
-            )?);
+            )?;
+            held.push_str(&outcome.entry.text);
+            // A row queued before an update may be cut elsewhere (plain slices of the text then): the rest starts
+            // where it ends, so nothing is posted twice.
+            if outcome.entry.text != chunk && text.starts_with(&held) {
+                let rest = continued(&text, held.len());
+                chunks = if rest.is_empty() {
+                    VecDeque::new()
+                } else {
+                    cut(&rest)
+                };
+            }
+            outcomes.push(outcome);
         }
         Ok(outcomes)
     }

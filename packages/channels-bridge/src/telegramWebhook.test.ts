@@ -247,6 +247,27 @@ describe("Telegram webhook UX, bot/edit filtering, and outbound 429 propagation"
     expect(ev?.type).toBe("inbound_event");
     if (ev?.type === "inbound_event") {
       expect(ev.event.chatTitle).toBe("Jun Kim");
+      expect(ev.event.senderName).toBe("jun");
+    }
+
+    // Without a username the person's own name goes along, also on a button press in a group.
+    const from = { id: 778899, is_bot: false, first_name: "Mina", last_name: "Park" };
+    const chat = { id: 667788, type: "group", title: "Release" };
+    await postTelegramWebhook(ctx, {
+      update_id: 9205,
+      message: { message_id: 14, chat, from, text: "hello" },
+    });
+    await postTelegramWebhook(ctx, {
+      update_id: 9206,
+      callback_query: { id: "cb_1", from, data: "yes", message: { message_id: 14, chat } },
+    });
+    const named = (ws?.receivedFrames ?? []).filter((f) => f.type === "inbound_event").slice(1);
+    expect(named).toHaveLength(2);
+    for (const frame of named) {
+      expect(frame.type === "inbound_event" && frame.event).toMatchObject({
+        chatTitle: "Release",
+        senderName: "Mina Park",
+      });
     }
   });
 

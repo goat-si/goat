@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="threads_show_more">Mostrar mais %1$d</string>
+    <string name="threads_left">Restam %1$s</string>
+    <string name="threads_shelf_label">Conversas: %1$s</string>
+    <string name="threads_shelf_open">Mostra estas conversas</string>
+    <string name="threads_shelf_close">Oculta estas conversas</string>
+    <string name="threads_view_menu">Exibição e ordem</string>
+    <string name="threads_group_by">Agrupar por</string>
+    <string name="threads_group_default">GOAT padrão</string>
+    <string name="threads_group_project">Projeto</string>
+    <string name="threads_sort_by">Ordenar por</string>
+    <string name="threads_sort_activity">Última atividade</string>
+    <string name="threads_sort_created">Criação</string>
+</resources>

@@ -389,6 +389,11 @@ pub fn dedupe_args(frame: &Command) -> Value {
                         ))
                 })
         }
+        // An edited replay body can hold customer data or credentials, as the request it stands for.
+        Command::ReplayWebhookDelivery {
+            payload_override: Some(_),
+            ..
+        } => true,
         // External MCP server upserts carry write-only env/header secrets: digest only.
         Command::UpsertMcpServer { .. } => true,
         // SSH host prepare may carry a Pen 2 join code secret: digest only.

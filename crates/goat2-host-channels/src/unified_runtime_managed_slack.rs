@@ -184,9 +184,16 @@ pub(super) async fn process_managed_slack_frame(
         event_id: jstr(v, "eventId").or_else(|| jstr(v, "dedupKey")),
         client_msg_id: jstr(v, "clientMsgId").or_else(|| jstr(v, "client_msg_id")),
         team_id: team_id.clone(),
+        team_name: jstr(v, "teamName")
+            .or_else(|| jstr(v, "team_name"))
+            .or_else(|| deps.slack.cached_team_name(&cid, &team_id)),
         is_direct_message,
         channel_id: channel_id.clone(),
+        channel_name: jstr(v, "channelName").or_else(|| jstr(v, "channel_name")),
         user_id: user_id.clone(),
+        user_name: jstr(v, "userName")
+            .or_else(|| jstr(v, "senderName"))
+            .or_else(|| jstr(v, "username")),
         bot_id: jstr(v, "botId").or_else(|| jstr(v, "bot_id")),
         app_id: jstr(v, "appId").or_else(|| jstr(v, "app_id")),
         thread_ts,
@@ -212,6 +219,7 @@ pub(super) async fn process_managed_slack_frame(
             outcome,
         );
     };
+    managed_slack::learn_names(deps, &ev);
     let mut inb = extract_slack_attachments(v);
     if inb.refs.is_empty()
         && let Some(arr) = v.get("attachments").and_then(Value::as_array)

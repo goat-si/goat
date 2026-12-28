@@ -6,6 +6,7 @@ import org.json.JSONObject
 import si.goat.mobile.features.threads.ThreadHistoryArchive
 import si.goat.mobile.features.threads.ThreadListItemMetadata
 import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.features.threads.ThreadPlace
 import si.goat.mobile.features.threads.ThreadPrLinkKind
 import si.goat.mobile.features.threads.list.ThreadHostAccessStore
 import si.goat.mobile.features.threads.list.ThreadHostRoute
@@ -178,6 +179,7 @@ internal object LiveGoatCoreClientCardMetadata {
             cardSequence = obj.optLong("appliedSeq", 0L),
             status = status,
             isSettled = isSettled,
+            groupKey = groupKeyOf(obj),
             isWorkingShelfCandidate = status == ThreadListStatus.WORKING || status == ThreadListStatus.WAITING,
             snoozedUntilEpochMs = snoozedUntilMs,
             snoozedUntilLabel = snoozedLabel,
@@ -249,7 +251,35 @@ internal object LiveGoatCoreClientCardMetadata {
             forkedFromThreadId = obj.optJSONObject("forkedFrom")?.optNonNullString("threadId")?.trim()?.ifEmpty { null },
             lineageRelationship = lineageRelationship,
             isWorkerKind = kindRaw == "worker",
+            place = placeOf(obj),
         )
+    }
+
+    private fun placeOf(card: JSONObject): ThreadPlace {
+        val checkout = card.optJSONObject("checkout")
+        return ThreadPlace(
+            workspaceRoot = card.optJSONObject("workspace")?.optNullableString("root"),
+            cwd = card.optJSONObject("engine")?.optNullableString("cwd").orEmpty(),
+            hasCheckout = checkout != null,
+            mainRoot = checkout?.optNullableString("mainRoot"),
+            repositoryKey = card.optNullableString("repositoryKey"),
+            rootCommitSha = card.optNullableString("rootCommitSha"),
+            latestUserMessageMs = LiveGoatCoreClientProjections.parseRfc3339Ms(card.optNonNullString("latestUserMessageAt")),
+        )
+    }
+
+    /** The group a host counts this card in (`GroupRef::of` in `crates/goat2-thread-store/src/rollups/group.rs`). */
+    internal fun groupKeyOf(card: JSONObject): String {
+        if (!card.isNull("organizedParentThreadId")) return "thread:" + card.optString("organizedParentThreadId")
+        if (!card.has("organizedParentThreadId")) {
+            card.optJSONObject("parent")?.let { return "thread:" + it.optNonNullString("threadId") }
+            card.optNullableString("sideChatOf")?.let { return "thread:$it" }
+            card.optJSONObject("launchedBy")?.let { launch ->
+                val node = launch.optNonNullString("environmentId").trim()
+                return "thread:" + launch.optNonNullString("threadId") + if (node.isEmpty()) "" else "@$node"
+            }
+        }
+        return card.optNullableString("botId")?.let { "bot:$it" } ?: card.optNullableString("projectId")?.let { "project:$it" } ?: "other"
     }
 
     /**

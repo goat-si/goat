@@ -3,6 +3,8 @@ import type { ScheduledTaskLastRun } from "./ScheduledTaskLastRun.ts";
 import type { ScheduledTaskLastRunStatus } from "./ScheduledTaskLastRunStatus.ts";
 import type { ScheduledTaskNotificationPolicy } from "./ScheduledTaskNotificationPolicy.ts";
 import type { ScheduledTaskSchedule } from "./ScheduledTaskSchedule.ts";
+import type { ScheduledTaskSemanticFilter } from "./ScheduledTaskSemanticFilter.ts";
+import type { ScheduledTaskWebhookDeliveryMode } from "./ScheduledTaskWebhookDeliveryMode.ts";
 
 /**
  * Public wire representation of a scheduled task.
@@ -25,4 +27,30 @@ captureMode?: boolean,
 /**
  * When the routine ends (RFC 3339); absent without an end. It then turns itself off.
  */
-expiresAt?: string, };
+expiresAt?: string,
+/**
+ * Webhook routines: the semantic filter in effect.
+ */
+semanticFilter?: ScheduledTaskSemanticFilter,
+/**
+ * Webhook routines: absent means `run`.
+ */
+deliveryMode?: ScheduledTaskWebhookDeliveryMode,
+/**
+ * Webhook routines: what `post` renders instead of the prompt.
+ */
+postTemplate?: string,
+/**
+ * Webhook routines: until when (RFC 3339) the signing secret or URL token before the last rotation still
+ * works; absent when only the current one does.
+ */
+previousSecretGraceUntil?: string,
+/**
+ * Webhook routines: whether a relay takes requests for this routine from the internet now.
+ */
+publicRouteActive?: boolean,
+/**
+ * Webhook routines: the state of the public route, `closed`, `active`, `held` (the serving machine is moving)
+ * or `offline` (no relay connection). Open set. Never an address or a token.
+ */
+publicRouteStatus?: string, };

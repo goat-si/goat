@@ -210,6 +210,8 @@ public final class ThreadFeedState {
     /// Inner scroll offset of each opened group, so an opened group comes back where the reader left it.
     /// Excluded from `@Observable` tracking so 120Hz work-log scrolling never invalidates SwiftUI feed rows.
     @ObservationIgnored public var groupScrollOffsets: [String: CGFloat] = [:]
+    /// What a person chose on each workflow card, by task id.
+    var workflowChoices: [String: ThreadWorkflowCardChoice] = [:]
 
     @ObservationIgnored private var inFlightInlineDiffItemIDs: Set<String> = []
 

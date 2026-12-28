@@ -4,6 +4,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+mod webhook_routing;
+pub use webhook_routing::*;
+
 /// Notification policy for a scheduled task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -23,7 +26,7 @@ pub enum ScheduledTaskLastRunStatus {
     Failed,
 }
 
-/// How a signed webhook proves its sender: the HMAC flavour a routine verifies.
+/// How a signed webhook proves its sender: the signature or token a routine verifies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ScheduledTaskWebhookScheme {
@@ -36,6 +39,14 @@ pub enum ScheduledTaskWebhookScheme {
     /// Standard Webhooks / Svix: `webhook-id`, `webhook-timestamp`, `webhook-signature`
     /// (or the `svix-*` names) and a `whsec_` base64 secret.
     StandardWebhooks,
+    /// Stripe `Stripe-Signature: t=<unix seconds>,v1=<hex>`: HMAC-SHA256 over `<t>.<raw body>`.
+    Stripe,
+    /// Linear `Linear-Signature: <hex>`: HMAC-SHA256 over the raw body.
+    Linear,
+    /// GitLab `X-Gitlab-Token`: the secret itself, compared in constant time.
+    GitlabToken,
+    /// Vercel `x-vercel-signature: <hex>`: HMAC-SHA1 over the raw body.
+    VercelSha1,
 }
 
 /// Webhook signature verification metadata. `scheme` and `secret` are write-only: a host reads
@@ -61,8 +72,8 @@ pub struct ScheduledTaskWebhookSignature {
     #[ts(optional)]
     #[schemars(length(min = 1, max = 256))]
     pub secret_ref: Option<String>,
-    /// Write-only. Omitted: `hmac`.
-    #[serde(default, skip_serializing)]
+    /// Write-only: a view leaves it out (older clients refuse it there) and carries `webhookAuth`. Omitted: `hmac`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub scheme: Option<ScheduledTaskWebhookScheme>,
     /// Write-only signing secret (`whsec_...` for `standard_webhooks`). Omitted: keep the stored one.
@@ -103,6 +114,15 @@ pub struct ScheduledTaskWebhookDedupe {
     #[ts(optional)]
     #[schemars(range(min = 10, max = 3600))]
     pub coalesce_window_seconds: Option<u32>,
+    /// Omitted: `latest`. Views leave `latest` out, because older clients refuse a field they do not know here.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::serde_util::present_nonnull"
+    )]
+    #[ts(optional)]
+    #[schemars(with = "ScheduledTaskWebhookCoalesceMode")]
+    pub coalesce_mode: Option<ScheduledTaskWebhookCoalesceMode>,
 }
 
 /// Predicate operators supported by webhook payload filters.
@@ -114,11 +134,27 @@ pub enum ScheduledTaskWebhookFilterOp {
     StartsWith,
     In,
     Exists,
+    /// The text contains `value`.
+    Contains,
+    /// The text does not contain `value`; for a `[]` path, no item does.
+    NotContains,
+    /// [Self::Contains] without regard to letter case.
+    ContainsIgnoreCase,
+    /// The text matches `value`, a pattern in Rust `regex` syntax (linear time, no lookaround or backreferences).
+    Regex,
 }
 
+/// Most characters of a `regex` filter pattern.
+pub const WEBHOOK_FILTER_REGEX_MAX_CHARS: usize = 256;
+
 /// Single JSON-path filter predicate for webhook triggers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(extend("allOf" = [
+    {"if": {"properties": {"op": {"enum": ["contains", "notContains", "containsIgnoreCase", "regex"]}}},
+     "then": {"required": ["value"], "properties": {"value": {"type": "string", "minLength": 1}}}},
+    {"if": {"properties": {"op": {"const": "regex"}}}, "then": {"properties": {"value": {"maxLength": 256}}}}
+]))]
 pub struct ScheduledTaskWebhookFilter {
     #[schemars(length(min = 1, max = 256))]
     pub path: String,
@@ -126,6 +162,47 @@ pub struct ScheduledTaskWebhookFilter {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "unknown")]
     pub value: Option<serde_json::Value>,
+}
+
+impl ScheduledTaskWebhookFilter {
+    /// Checks the value of a text or regex operator. The host checks the other operators when it saves a routine.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        use ScheduledTaskWebhookFilterOp as Op;
+        if !matches!(
+            self.op,
+            Op::Contains | Op::NotContains | Op::ContainsIgnoreCase | Op::Regex
+        ) {
+            return Ok(());
+        }
+        match &self.value {
+            Some(serde_json::Value::String(text)) if !text.is_empty() => {
+                if self.op == Op::Regex && text.chars().count() > WEBHOOK_FILTER_REGEX_MAX_CHARS {
+                    return Err("a regex filter pattern must be at most 256 characters");
+                }
+                Ok(())
+            }
+            _ => Err(
+                "a contains, notContains, containsIgnoreCase or regex filter needs a non-empty text value",
+            ),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ScheduledTaskWebhookFilter {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Raw {
+            path: String,
+            op: ScheduledTaskWebhookFilterOp,
+            #[serde(default)]
+            value: Option<serde_json::Value>,
+        }
+        let Raw { path, op, value } = Raw::deserialize(deserializer)?;
+        let filter = Self { path, op, value };
+        filter.validate().map_err(serde::de::Error::custom)?;
+        Ok(filter)
+    }
 }
 
 /// Category of an external MCP server event (`goat://mcp/events`) that can fire a scheduled task.
@@ -208,6 +285,34 @@ pub enum ScheduledTaskSchedule {
         #[serde(default, skip_serializing)]
         #[ts(optional)]
         capture_mode: Option<bool>,
+        /// Checked by a model after `filters`. On update: omitted keeps the stored one, null removes it. Written
+        /// here and read from the view's `semanticFilter`: older clients refuse a schedule field they do not know.
+        #[serde(
+            default,
+            deserialize_with = "crate::serde_util::present_nullable",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[ts(optional)]
+        semantic_filter: Option<Option<ScheduledTaskSemanticFilter>>,
+        /// `run` or `post` (to the bound thread). On update: omitted keeps the stored one, null means `run`.
+        /// Read from the view's `deliveryMode`.
+        #[serde(
+            default,
+            deserialize_with = "crate::serde_util::present_nullable",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[ts(optional)]
+        delivery_mode: Option<Option<ScheduledTaskWebhookDeliveryMode>>,
+        /// What `post` renders instead of the prompt. On update: omitted keeps the stored one, null goes back to
+        /// the prompt. Read from the view's `postTemplate`.
+        #[serde(
+            default,
+            deserialize_with = "present_post_template",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[ts(optional)]
+        #[schemars(length(min = 1, max = 120_000))]
+        post_template: Option<Option<String>>,
     },
     /// Runs when an event happens in a connected app (email, chat, repository, sidecar,
     /// connector). The event reaches the prompt only inside a nonce-delimited untrusted frame.
@@ -258,6 +363,21 @@ pub enum ScheduledTaskSchedule {
         #[ts(optional)]
         filter: Option<ScheduledTaskThreadEventFilter>,
     },
+}
+
+pub(crate) fn present_post_template<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    let text = Option::<String>::deserialize(d)?;
+    if text
+        .as_deref()
+        .is_some_and(|t| t.is_empty() || t.chars().count() > 120_000)
+    {
+        return Err(serde::de::Error::custom(
+            "postTemplate must be 1 to 120000 characters",
+        ));
+    }
+    Ok(Some(text))
 }
 
 /// Thread lifecycle event that can fire a `thread_event` scheduled task.
@@ -364,6 +484,32 @@ pub struct ScheduledTaskView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub expires_at: Option<String>,
+    /// Webhook routines: the semantic filter in effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub semantic_filter: Option<ScheduledTaskSemanticFilter>,
+    /// Webhook routines: absent means `run`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub delivery_mode: Option<ScheduledTaskWebhookDeliveryMode>,
+    /// Webhook routines: what `post` renders instead of the prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub post_template: Option<String>,
+    /// Webhook routines: until when (RFC 3339) the signing secret or URL token before the last rotation still
+    /// works; absent when only the current one does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub previous_secret_grace_until: Option<String>,
+    /// Webhook routines: whether a relay takes requests for this routine from the internet now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub public_route_active: Option<bool>,
+    /// Webhook routines: the state of the public route, `closed`, `active`, `held` (the serving machine is moving)
+    /// or `offline` (no relay connection). Open set. Never an address or a token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub public_route_status: Option<String>,
 }
 
 /// A recorded webhook request of a routine. The request fields (`query`, `headers`, `body`,
@@ -403,6 +549,23 @@ pub struct ScheduledTaskWebhookDelivery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub rendered_prompt: Option<String>,
+    /// Why a filter held the request back. Never quotes the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub filter_reason: Option<String>,
+    /// The ingress refused the request (signature, age, size, rate) before the routine saw it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ingress_rejected: Option<bool>,
+    /// The HTTP status the sender got.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(range(min = 100, max = 599))]
+    pub http_status: Option<u16>,
+    /// The recorded request this one replays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub replay_of_delivery_id: Option<String>,
 }
 
 /// What a routine's gate script decided.
@@ -463,6 +626,10 @@ pub struct RotateWebhookTokenResult {
     #[schemars(length(min = 1, max = 256))]
     pub webhook_secret_once: Option<String>,
     pub secret_already_revealed: bool,
+    /// Until when (RFC 3339) the previous secret still works; absent when it stopped at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub grace_until: Option<String>,
 }
 
 impl RotateWebhookTokenResult {
@@ -472,6 +639,7 @@ impl RotateWebhookTokenResult {
             task: self.task.clone(),
             webhook_secret_once: None,
             secret_already_revealed: true,
+            grace_until: self.grace_until.clone(),
         }
     }
 }
@@ -485,6 +653,7 @@ impl std::fmt::Debug for RotateWebhookTokenResult {
                 &self.webhook_secret_once.as_ref().map(|_| "<redacted>"),
             )
             .field("secret_already_revealed", &self.secret_already_revealed)
+            .field("grace_until", &self.grace_until)
             .finish()
     }
 }

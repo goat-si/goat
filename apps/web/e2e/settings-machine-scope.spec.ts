@@ -83,7 +83,7 @@ test("the frame leaves on pages and tabs that only change this device", async ({
   await expect(page.locator("[data-settings-scope-trigger]")).toHaveCount(0);
   for (const [section, own, other] of [
     ["/settings/memory-storage", ["memory", "storage"], ["archived"]],
-    ["/settings/security-system", ["secrets", "os-permissions"], ["developer", "about"]],
+    ["/settings/security-system", ["secrets", "agent-approvals", "os-permissions"], ["developer", "about"]],
   ] as const) {
     await page.locator('[data-settings-section="' + section + '"]').click();
     for (const tab of [...own, ...other]) {

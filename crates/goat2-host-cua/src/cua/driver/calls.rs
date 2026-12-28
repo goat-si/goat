@@ -42,7 +42,8 @@ impl CuaDriver {
         if !flags.allows_tool(tool, &args) {
             return Err(CuaError::NotAllowed { tool: tool.into() });
         }
-        if manifest::is_host_only_tool(tool) || !self.manifest_allows_tool(tool) {
+        let wire_tool = tool_names::wire_name(self.tool_set(), tool);
+        if manifest::is_host_only_tool(tool) || !self.manifest_allows_tool(wire_tool) {
             return Err(CuaError::NotAllowed { tool: tool.into() });
         }
         if tool == "menu_bar_extras" && !is_menu_bar_extras_read_only(&args) {
@@ -60,9 +61,11 @@ impl CuaDriver {
                 .or_insert(Value::Bool(true));
             arguments.insert("full_output".to_owned(), Value::Bool(false));
         }
+        let arguments = tool_names::wire_args(self.tool_set(), tool, arguments);
         match &self.backend {
             DriverBackend::McpStdio(client) => {
-                let params = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
+                let params =
+                    CallToolRequestParams::new(wire_tool.to_owned()).with_arguments(arguments);
                 let result =
                     match tokio::time::timeout(CALL_TIMEOUT, client.call_tool(params)).await {
                         Ok(Ok(result)) => result,
@@ -96,7 +99,7 @@ impl CuaDriver {
                     .unwrap_or_else(|| HOST_CURSOR_SESSION.to_owned());
                 let req = DaemonRequest {
                     method: "call".into(),
-                    name: Some(tool.to_owned()),
+                    name: Some(wire_tool.to_owned()),
                     args: Some(Value::Object(arguments)),
                     session_id: Some(session_id),
                     observation_origin: Some(DaemonObservationOrigin::Direct),
@@ -305,9 +308,10 @@ impl CuaDriver {
                 images: Vec::new(),
             };
         }
+        let wire_tool = tool_names::wire_name(self.tool_set(), tool);
         if !host_only_type_secret
             && (manifest::is_host_only_tool(tool)
-                || !(self.manifest_allows_tool(tool) || self.helper_answers(tool)))
+                || !(self.manifest_allows_tool(wire_tool) || self.helper_answers(tool)))
         {
             return refused(
                 "outside_manifest",
@@ -335,6 +339,7 @@ impl CuaDriver {
                 .or_insert(Value::Bool(true));
             arguments.insert("full_output".to_owned(), Value::Bool(false));
         }
+        let arguments = tool_names::wire_args(self.tool_set(), tool, arguments);
         let lost = |reason: String, transport_lost: bool, timed_out: bool| EnvelopeReply {
             envelope: serde_json::json!({
                 "status": "unknown_outcome",
@@ -366,7 +371,8 @@ impl CuaDriver {
 
         let (content, structured_content, is_error) = match &self.backend {
             DriverBackend::McpStdio(client) => {
-                let params = CallToolRequestParams::new(tool.to_owned()).with_arguments(arguments);
+                let params =
+                    CallToolRequestParams::new(wire_tool.to_owned()).with_arguments(arguments);
                 #[cfg(target_os = "macos")]
                 let mut eof_rx = self
                     .child_lifecycle
@@ -445,7 +451,7 @@ impl CuaDriver {
                     .unwrap_or_else(|| HOST_CURSOR_SESSION.to_owned());
                 let req = DaemonRequest {
                     method: "call".into(),
-                    name: Some(tool.to_owned()),
+                    name: Some(wire_tool.to_owned()),
                     args: Some(Value::Object(arguments)),
                     session_id: Some(session_id),
                     observation_origin: Some(DaemonObservationOrigin::Direct),
@@ -454,7 +460,7 @@ impl CuaDriver {
                 if *eof_rx.borrow() {
                     return lost(format!("{tool}: embedded daemon closed"), true, false);
                 }
-                let exchanged = if window_reads::is_control_tool(tool) {
+                let exchanged = if window_reads::is_control_tool(wire_tool) {
                     daemon
                         .exchange_control(&req, deadline, &mut abort_rx, &mut eof_rx)
                         .await

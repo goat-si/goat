@@ -430,6 +430,41 @@ fn operation_dir(host: &Host, op: &str, create: bool) -> ResultOf<PathBuf> {
     )
 }
 
+/// The bots of transfers staged here whose activation is not recorded as finished. A crash can
+/// leave such a bot's profile and ledger rows on disk before the receipt.
+pub(crate) fn unfinished_bots(host: &Host) -> BTreeSet<BotId> {
+    let Ok(operations) = std::fs::read_dir(host.options().data_dir.join("hub-archives")) else {
+        return BTreeSet::new();
+    };
+    operations
+        .flatten()
+        .map(|dir| dir.path())
+        .filter(|dir| !matches!(read(&dir.join("active"), MAX_BYTES), Ok(Some(_))))
+        .filter_map(|dir| read(&dir.join("mapping"), MAX_BYTES).ok().flatten())
+        .filter_map(|bytes| serde_json::from_slice::<(String, Mapping)>(&bytes).ok())
+        .flat_map(|(_, map)| map.bots.into_values())
+        .collect()
+}
+
+pub(super) fn portable_webhooks(
+    host: &Host,
+    gateway: &goat2_host_core::gateway::store::GatewayStore,
+) -> ResultOf<Vec<(String, ThreadId)>> {
+    routines::portable_webhooks(host, gateway)
+}
+
+/// The chats an activated operation installed, by the ids they had in its archive.
+pub(super) fn installed_chats(
+    host: &Host,
+    operation: &str,
+) -> ResultOf<BTreeMap<ThreadId, ThreadId>> {
+    let dir = operation_dir(host, operation, false)?;
+    let active = read(&dir.join("active"), MAX_BYTES)?.ok_or("Hub not installed here")?;
+    let (_, map): (String, Mapping) =
+        serde_json::from_slice(&active).map_err(|_| "invalid activation receipt")?;
+    Ok(map.threads)
+}
+
 fn decode(bytes: &[u8]) -> ResultOf<Manifest> {
     if bytes.is_empty() || bytes.len() > MAX_BYTES {
         return Err("invalid Hub manifest size".into());

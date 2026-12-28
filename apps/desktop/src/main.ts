@@ -74,7 +74,6 @@ import {
   resolveDesktopDataDir,
   resolveDesktopHostPort,
 } from "./app/desktopChannel.ts";
-import { prepareDesktopDataDir } from "./app/desktopDataDir.ts";
 import * as DesktopAppSettings from "./settings/DesktopAppSettings.ts";
 import { dropSshSessionEnvironment } from "./shell/sshSessionEnvironment.ts";
 import type { MainWindowContentsCommand, MainWindowZoomDirection } from "./window/DesktopApplicationMenu.ts";
@@ -187,9 +186,10 @@ const IS_DEV_CHANNEL = CHANNEL.channel === "dev";
 // Dev build identity (docs/structure/10_processes.md): own data dir and host port, nothing shared with GOAT v1.
 // Absolute once, here: the host's env, its cwd and the host.json look-up must name the same folder
 // (a relative GOAT2_DATA_DIR with cwd=DATA_DIR would put host.json one level deeper).
-const DATA_DIR = resolveDesktopDataDir(CHANNEL, process.env, homedir()); prepareDesktopDataDir(DATA_DIR);
+// A folder that is refused or cannot be used shows the #5639 dialog and never boots (app/startupDiagnostics.ts).
+const { dataDir: DATA_DIR, problem: dataDirProblem } = checkDataDir(resolveDesktopDataDir(CHANNEL, process.env, homedir()), { app, dialog, clipboard }, DISPLAY_NAME);
 const HOST_PORT = resolveDesktopHostPort(CHANNEL, process.env);
-const logsDir = join(DATA_DIR, "logs"), dataDirProblem = checkDataDir(DATA_DIR, logsDir, { app, dialog, clipboard }, DISPLAY_NAME); // #5639 (app/dataDirBootstrap.ts)
+const logsDir = join(DATA_DIR, "logs");
 // Before ready (v1 ElectronProtocol: registerSchemesAsPrivileged must run during bootstrap).
 registerDesktopSchemePrivilegesSync([LOCAL_PREVIEW_CUSTOM_SCHEME, DOC_VIEWER_CUSTOM_SCHEME]);
 configurePreReadyDesktopIdentity(RUNTIME_APP_NAME, CHANNEL);
@@ -296,7 +296,7 @@ const hostEnv: NodeJS.ProcessEnv = {
   GOAT2_APP_OWNER_ID: dataDirProblem === null ? appOwnerId() : "",
 };
 delete hostEnv.GOAT2_HOST_TOKEN;
-const bench = startMainBench(process.env, hostEnv, log); // Part 14 ademark bench mode (bench/mainBench.ts): null unless asked for
+const bench = dataDirProblem === null ? startMainBench(process.env, hostEnv, log) : null; // Part 14 ademark bench mode (bench/mainBench.ts): null unless asked for
 
 const powerGuard = new DesktopPowerGuard({ powerSaveBlocker, log });
 let syncTrayComputerUseFromSafety: (() => void) | undefined;

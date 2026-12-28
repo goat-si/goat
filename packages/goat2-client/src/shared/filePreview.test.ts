@@ -73,6 +73,8 @@ describe("workspace file previews", () => {
       "pptx",
       "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     ],
+    ["분기 보고서.HWP", "hwp", "application/x-hwp"],
+    ["minutes.hwpx", "hwpx", "application/hwp+zip"],
     ["notes.odt", "odt", "application/vnd.oasis.opendocument.text"],
     ["budget.ods", "ods", "application/vnd.oasis.opendocument.spreadsheet"],
     ["deck.odp", "odp", "application/vnd.oasis.opendocument.presentation"],

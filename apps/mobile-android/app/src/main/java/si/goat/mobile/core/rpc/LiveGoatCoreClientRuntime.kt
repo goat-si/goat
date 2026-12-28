@@ -194,6 +194,7 @@ internal class LiveGoatCoreClientRuntime(
 
     @Volatile internal var onPushSealKey: ((String, String, String) -> Unit)? = null
     internal val firstCards = LiveCardsFirstRequest(this)
+    internal val threadFill = LiveThreadFill(this)
 
     /** Restarts the card lists once "Clear caches" removed the saved ones. */
     internal val cardRestart = LiveGoatCoreClientCardRestart(
@@ -207,6 +208,7 @@ internal class LiveGoatCoreClientRuntime(
     init {
         outboxSync.onDeliveryRound = LiveOutboxRetryTimer(this)::arm
         frames.firstCards = firstCards; frames.sendFrame = ::sendFireAndForgetFrame
+        frames.groupsAndJobs.onGroupsChanged = threadFill::refresh; threadFill.followSettings()
         frames.onCardsCursorUpdated = { envId, cursorJson ->
             rpcCoordinator.updateSubscriptionCursor(envId, "ws:cards:$envId", cursorJson)
             persistCardsCursor(envId, cursorJson)

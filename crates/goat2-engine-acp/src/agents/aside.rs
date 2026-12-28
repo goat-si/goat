@@ -21,7 +21,7 @@ use crate::{
         runtime_set_mode,
     },
     policy::{self, Disposition, RuntimePolicy},
-    wire::{ModeState, SessionSetup, config_option_id},
+    wire::{InitializeInfo, ModeState, SessionSetup, config_option_id},
 };
 
 pub const ASIDE_ACP_BIN_ENV: &str = "GOAT2_ASIDE_ACP_BIN";
@@ -110,6 +110,15 @@ impl AcpFlavor for Aside {
 
     fn resume_method(&self) -> Option<ResumeMethod> {
         Some(ResumeMethod::Resume)
+    }
+
+    /// An `aside-acp` that takes a prompt into the running turn says so. An older one refuses it.
+    fn steers_with_prompt(&self, init: &InitializeInfo) -> bool {
+        init.capabilities_meta
+            .as_ref()
+            .and_then(|meta| meta.get("steerWithPrompt"))
+            .and_then(Value::as_bool)
+            == Some(true)
     }
 
     fn screen_approval_identity(&self) -> bool {

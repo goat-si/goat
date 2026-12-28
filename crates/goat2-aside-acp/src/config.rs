@@ -175,8 +175,8 @@ impl AsideAcpConfig {
             .is_none_or(|host| host.trim().eq_ignore_ascii_case("local"))
     }
 
-    /// Stable lock key identifying the account/profile pair for concurrency serialization.
-    pub fn profile_lock_key(&self) -> String {
+    /// Names the account and profile in the recovery journal.
+    pub fn profile_key(&self) -> String {
         let acct = self.account.as_deref().unwrap_or("default");
         match self.profile.as_deref() {
             Some(prof) => format!("{acct}__{prof}"),

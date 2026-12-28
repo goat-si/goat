@@ -184,6 +184,7 @@ async fn a_schedule_for_another_project_runs_in_that_projects_folder_like_the_ap
             gate_script: None,
             gate_timeout_ms: None,
             machine: None,
+            expires_at: None,
         })
         .await
         .unwrap()

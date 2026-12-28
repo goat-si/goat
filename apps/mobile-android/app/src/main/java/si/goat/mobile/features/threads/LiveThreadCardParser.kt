@@ -213,6 +213,7 @@ internal object LiveThreadCardParser {
             isOwnedByMe = obj.optNonNullString("kind").ifBlank { "user" }.lowercase() != "worker",
             lastMessagePreview = LiveGoatCoreClientProjections.plainLine(excerpt.orEmpty()),
             updatedEpochMs = updatedMs,
+            cardUpdatedAtMs = obj.string("updatedAt")?.let { if (it == updatedRaw) changedAtMs else LiveGoatCoreClientProjections.parseRfc3339Ms(it) },
             // A card with a creation time and no activity was never used (roster.rs parse_thread_card_summary).
             lastActivityAtMs = if (silent) null else changedAtMs.takeIf { obj.string("lastActivityAt") != null || createdAtMs == null },
             createdAtMs = createdAtMs,
@@ -226,6 +227,7 @@ internal object LiveThreadCardParser {
             threadStatus = threadStatus,
             workingDurationLabel = workingDurationLabel,
             isSettled = isSettled,
+            restsWhenIdle = settledOverride != "active" && settledOverride != "unsettled",
             snoozedUntilEpochMs = snoozedUntilMs,
             providerId = providerId,
             codexSessionId = CodexThreadLink.sessionOfEngine(obj.optJSONObject("engineRef")),

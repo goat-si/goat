@@ -47,8 +47,12 @@ pub struct WorkflowAgentView {
     pub index: u32,
     pub label: String,
     pub state: WorkflowAgentState,
+    /// `subagentId` of the item that recorded its work. None until the engine names the agent.
+    pub agent_id: Option<String>,
     pub phase_index: Option<u32>,
     pub model: Option<String>,
+    /// Why it failed, as [WorkflowFailureView::message].
+    pub error: Option<String>,
     pub last_tool_name: Option<String>,
     pub last_tool_summary: Option<String>,
     pub tokens: Option<u64>,
@@ -80,6 +84,9 @@ pub struct WorkflowRunViewModel {
     pub auto_open: bool,
     /// At most [VISIBLE_AGENTS]: failed, running, queued, then completed.
     pub visible_agents: Vec<WorkflowAgentView>,
+    /// The agents of the snapshot after the visible ones, in the same order. `hidden_count` also counts
+    /// the ones the snapshot left out.
+    pub more_agents: Vec<WorkflowAgentView>,
     pub hidden_count: u32,
     pub failure_count: u32,
     /// At most [INLINE_FAILURES].
@@ -110,12 +117,8 @@ pub fn project_workflow_run(
         .map(|(position, phase)| phase_view(phase, position, run.phases.len()))
         .collect();
     let counts = run.counts();
-    let visible_agents: Vec<_> = run
-        .agents
-        .iter()
-        .take(VISIBLE_AGENTS)
-        .map(agent_view)
-        .collect();
+    let mut visible_agents: Vec<_> = run.agents.iter().map(agent_view).collect();
+    let more_agents = visible_agents.split_off(visible_agents.len().min(VISIBLE_AGENTS));
     let shown = u32::try_from(visible_agents.len()).unwrap_or(u32::MAX);
     let inline_failures = run
         .agents
@@ -137,6 +140,7 @@ pub fn project_workflow_run(
         failure_count: counts.failed,
         counts,
         visible_agents,
+        more_agents,
         inline_failures,
         stop_target: stop.filter(|_| is_active),
         can_resume: !is_active
@@ -231,8 +235,10 @@ fn agent_view(agent: &WorkflowAgentSnapshot) -> WorkflowAgentView {
         index: agent.index,
         label: agent.label.clone(),
         state: agent.state.clone(),
+        agent_id: agent.agent_id.clone().filter(|id| !id.trim().is_empty()),
         phase_index: agent.phase_index,
         model: agent.model.clone(),
+        error: agent.error.as_deref().and_then(clean_failure),
         last_tool_name: agent.last_tool_name.clone(),
         last_tool_summary: agent.last_tool_summary.clone(),
         tokens: agent.tokens,

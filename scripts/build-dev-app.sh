@@ -114,6 +114,8 @@ if [[ -z "$SIGN_IDENTITY_ARG" && "$CHANNEL" == "dev" ]]; then
 fi
 
 # Channel identity: keep in step with apps/desktop/src/app/desktopChannel.ts and scripts/build-computer-use-helper.sh.
+# Nightly has its own icon colour (assets/goat2/README.md); Dev and Stable share one icon.
+ICON_DIR="assets/goat2"
 case "$CHANNEL" in
   dev)
     APP_NAME="GOAT 2 (Dev)"
@@ -126,6 +128,7 @@ case "$CHANNEL" in
     BUNDLE_ID="si.goat.goat2.nightly"
     APP_SCHEME="goat2-nightly"
     CU_HELPER_ID="si.goat.goat2.nightly.computer-use"
+    ICON_DIR="assets/goat2/nightly"
     # goat2-host pins nightly bundles to the GOAT Developer ID team (cua/permissions.rs) and the nightly
     # computer use helper refuses ad-hoc signing (build-computer-use-helper.sh).
     if [[ "$SIGN_IDENTITY_ARG" == "-" ]]; then
@@ -1123,7 +1126,7 @@ RES="$APP/Contents/Resources"
 rm -f "$RES/default_app.asar"
 mkdir -p "$RES/bin"
 # App icon: the GOAT bot head (assets/goat2, owner 2026-11-30), not Electron's default.
-cp assets/goat2/goat2.icns "$RES/goat2.icns"
+cp "$ICON_DIR/goat2.icns" "$RES/goat2.icns"
 rm -f "$RES/electron.icns"
 plist "Set :CFBundleIconFile goat2.icns" "$INFO"
 # Stage and pack the application into Resources/app.asar + stamp ElectronAsarIntegrity so
@@ -1131,7 +1134,7 @@ plist "Set :CFBundleIconFile goat2.icns" "$INFO"
 APP_STAGE="$OUT/app-stage"
 rm -rf "$APP_STAGE"
 mkdir -p "$APP_STAGE"
-cp assets/goat2/goat2-512.png "$APP_STAGE/icon.png"
+cp "$ICON_DIR/goat2-512.png" "$APP_STAGE/icon.png"
 cp -R apps/desktop/dist "$APP_STAGE/dist"
 cp -R apps/web/dist "$APP_STAGE/web"
 cat > "$APP_STAGE/package.json" <<EOF

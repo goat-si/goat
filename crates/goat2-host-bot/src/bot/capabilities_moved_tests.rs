@@ -221,10 +221,14 @@ async fn delegated_local_worker_history_predicate_is_strictly_fail_closed() {
         InputSource::Slack {
             connection_id: "c1".into(),
             team_id: "t1".into(),
+            team_name: None,
             channel_id: "ch1".into(),
+            channel_name: None,
             thread_ts: Some("1.0".into()),
             message_ts: "1.0".into(),
             user_id: "u1".into(),
+            user_name: None,
+            is_direct_message: Some(false),
             reply_address: goat2_contracts::slack::ReplyAddress {
                 channel_id: "ch1".into(),
                 thread_ts: Some("1.0".into()),
