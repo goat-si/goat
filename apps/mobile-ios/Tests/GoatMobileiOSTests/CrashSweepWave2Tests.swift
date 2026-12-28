@@ -208,6 +208,9 @@ final class CrashSweepWave2Tests: XCTestCase {
         var widths: [Int] = []
         for await case .frame(let frame) in events { widths.append(frame.width) }
         XCTAssertEqual(widths, [large])
+        // A tap on its far edge.
+        let corner = RemoteBrowserCoordinateMapper.viewportPoint(RemoteBrowserNormalizedPoint(x: 1, y: 1), viewportWidth: Double(Int.max), viewportHeight: 1e300)
+        XCTAssertEqual([corner?.x, corner?.y], [.max, .max])
     }
 
     func testTextOfNumbersWithoutAnEnd() {

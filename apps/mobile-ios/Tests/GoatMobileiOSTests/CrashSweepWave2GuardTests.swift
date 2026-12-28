@@ -115,12 +115,71 @@ final class CrashSweepWave2GuardTests: XCTestCase {
     }
 
     func testACallThatEndsLateLeavesTheSessionToTheNewerOne() {
+        struct Refused: Error {}
         let owner = LiveVoiceSessionOwner(), old = UUID(), new = UUID()
-        owner.take(old)
-        owner.take(new)
-        XCTAssertFalse(owner.release(old))
-        XCTAssertTrue(owner.release(new))
-        XCTAssertFalse(owner.release(new))
+        var changes: [String] = []
+        owner.take(old) { changes.append("old on") }
+        owner.take(new) { changes.append("new on") }
+        owner.release(old) { changes.append("old off") }
+        XCTAssertThrowsError(try owner.take(old) { throw Refused() })
+        owner.release(new) { changes.append("new off") }
+        owner.release(new) { changes.append("new off") }
+        XCTAssertEqual(changes, ["old on", "new on", "new off"])
+    }
+
+    /// AVFoundation raises an exception for a player that is not part of the engine.
+    private nonisolated static func takeThePlayerOut(of engine: AVAudioEngine) {
+        for case let player as AVAudioPlayerNode in engine.attachedNodes { engine.detach(player) }
+    }
+
+    func testAPlayerThatIsNotConnectedIsAnError() throws {
+        let graph = try LiveVoiceEngineGraph(sampleRateHz: 24_000, isLive: false, needsMicrophone: false, startEngine: nil, onInput: { _ in })
+        Self.takeThePlayerOut(of: graph.engine)
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16))
+        buffer.frameLength = 16
+        XCTAssertThrowsError(try graph.play(buffer, onPlayed: {})) { XCTAssertNotNil($0 as? LiveVoiceV2Error) }
+        XCTAssertThrowsError(try graph.switchPlayback(toSampleRateHz: 16_000)) { XCTAssertNotNil($0 as? LiveVoiceV2Error) }
+        graph.tearDown()
+    }
+
+    func testAnEngineThatRefusesTheSoundIsReplacedAndNotForever() async throws {
+        let isBroken = Build24Box(true), starts = Build24Box(0), events = Build24Box(0)
+        let audio = AVFoundationLiveVoiceAudioManager(hardwareMode: .headlessEngine, startEngine: { engine in
+            starts.value += 1
+            if isBroken.value { Self.takeThePlayerOut(of: engine) }
+        })
+        try await audio.activateFullDuplex(speakerEnabled: true, onEvent: { if $0 == .engineConfigurationChanged { events.value += 1 } })
+        let sound = Data(repeating: 1, count: 640)
+        // An answer that changes its rate each time, so that each engine has to be connected again.
+        for (index, rate) in [16_000, 24_000].enumerated() {
+            await audio.enqueueDownlinkPcm16(sound, sampleRateHz: rate)
+            XCTAssertEqual(events.value, index + 1)
+            let rateNow = await audio.audioDiagnosticsSnapshot().configuredDownlinkSampleRateHz
+            XCTAssertEqual(rateNow, rate, "the next engine starts with the rate that is wanted")
+            try await audio.recoverFromConfigurationChange()
+        }
+        isBroken.value = false
+        try await audio.recoverFromConfigurationChange()
+        await audio.enqueueDownlinkPcm16(sound, sampleRateHz: 16_000)
+        let state = await audio.audioDiagnosticsSnapshot()
+        XCTAssertEqual(state.pendingDownlinkBuffers, 1, "the answer is heard again")
+        XCTAssertEqual(events.value, 2)
+
+        isBroken.value = true
+        try await audio.recoverFromConfigurationChange()
+        for rate in [24_000, 16_000] {
+            await audio.enqueueDownlinkPcm16(sound, sampleRateHz: rate)
+            try await audio.recoverFromConfigurationChange()
+        }
+        await audio.enqueueDownlinkPcm16(sound, sampleRateHz: 24_000)
+        let before = starts.value
+        do {
+            try await audio.recoverFromConfigurationChange()
+            XCTFail("the third engine in a row was given up")
+        } catch { XCTAssertNotNil(error as? LiveVoiceV2Error) }
+        XCTAssertEqual(starts.value, before)
+        await audio.deactivateAndTeardown(reason: .sessionFailed)
     }
 
     // MARK: - Terminal
@@ -155,6 +214,14 @@ final class CrashSweepWave2GuardTests: XCTestCase {
             XCTAssertEqual(G.scrollSteps(points: points, step: step).steps, 0)
             XCTAssertEqual(G.scrollSteps(points: points, step: step).rest, 0)
         }
+    }
+
+    func testAShareThatEndsTwiceHasOneOutcome() async {
+        let outcome = await ThreadMediaSharePresenter.shareOutcome(URL(fileURLWithPath: "/unused"), present: { _, completion in
+            completion(.completed)
+            completion(.dismissed)
+        })
+        XCTAssertEqual(outcome, .completed)
     }
 
     // MARK: - Large files

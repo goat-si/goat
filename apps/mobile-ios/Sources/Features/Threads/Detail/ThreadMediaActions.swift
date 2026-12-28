@@ -167,7 +167,10 @@ enum ThreadMediaSharePresenter {
         #endif
     }
 
-    static func shareOutcome(_ file: URL) async -> ThreadMediaShareOutcome {
+    static func shareOutcome(
+        _ file: URL,
+        present: @MainActor (URL, @escaping @MainActor (ThreadMediaShareOutcome) -> Void) -> Void = { present($0, completion: $1) }
+    ) async -> ThreadMediaShareOutcome {
         await withCheckedContinuation { continuation in
             let answer = SingleAnswer<ThreadMediaShareOutcome> { continuation.resume(returning: $0) }
             present(file) { answer($0) }

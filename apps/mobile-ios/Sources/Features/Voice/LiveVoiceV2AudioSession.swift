@@ -119,6 +119,9 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
     private var needsEngine = false
     /// The call started with a microphone, so a restart without one is a failure.
     private var needsMicrophone = false
+    /// Engines given up since the last sound that one of them took.
+    private var lostGraphs = 0
+    private static let maxLostGraphs = 3
     private let startEngine: (@Sendable (AVAudioEngine) throws -> Void)?
     #endif
 
@@ -155,10 +158,11 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
     /// The app has one audio session. A call that ends late leaves it alone once a newer call has taken it.
     private static func endAudioSession(of sessionID: UUID) {
         #if os(iOS) && canImport(AVFoundation)
-        guard sessionOwner.release(sessionID) else { return }
-        let session = AVAudioSession.sharedInstance()
-        try? session.overrideOutputAudioPort(.none)
-        try? session.setActive(false, options: [.notifyOthersOnDeactivation])
+        sessionOwner.release(sessionID) {
+            let session = AVAudioSession.sharedInstance()
+            try? session.overrideOutputAudioPort(.none)
+            try? session.setActive(false, options: [.notifyOthersOnDeactivation])
+        }
         #endif
     }
 
@@ -221,6 +225,7 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
                 if withEngine {
                     let rate = stateLock.withLock { configuredDownlinkSampleRateHz }
                     needsMicrophone = false
+                    lostGraphs = 0
                     try prepareAndStartAudioEngineOnQueue(sampleRateHz: rate)
                     needsMicrophone = graph?.hasMicrophone == true
                     installEngineConfigurationObserverOnQueue()
@@ -294,15 +299,19 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
             do {
                 if stateLock.withLock({ configuredDownlinkSampleRateHz }) != safeRate {
                     // Flushed first, so the callbacks of buffers from before the switch are ignored.
-                    stateLock.withLock { _ = downlinkGate.flush() }
+                    // The rate is kept first too: an engine that takes the place of this one starts with it.
+                    stateLock.withLock {
+                        _ = downlinkGate.flush()
+                        configuredDownlinkSampleRateHz = safeRate
+                    }
                     try graph.switchPlayback(toSampleRateHz: safeRate)
-                    stateLock.withLock { configuredDownlinkSampleRateHz = safeRate }
                 }
-            } catch {
+                try graph.resume()
+            } catch let error as LiveVoiceV2Error {
                 loseGraphOnQueue(error)
                 return
-            }
-            do { try graph.resume() } catch {
+            } catch {
+                // The system does not let the engine start now. The next sound tries again.
                 GoatCoreLog.warning("Live voice audio engine did not start: \(error.localizedDescription)")
                 return
             }
@@ -319,12 +328,14 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
                     }
                 } catch {
                     loseGraphOnQueue(error)
+                    return
                 }
             } else {
                 // Headless macOS test mode: buffer decoded and accounted in `downlinkGate` without
                 // starting CoreAudio output hardware.
                 _ = boxedBuffer.value
             }
+            lostGraphs = 0
         }
         #endif
     }
@@ -368,6 +379,10 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
             guard snapshot.0, !snapshot.1 else { return }
             #if canImport(AVFoundation)
             guard needsEngine else { return }
+            // Each new engine starts and then refuses the sound. The call ends with a reason instead of going on like that.
+            guard lostGraphs < Self.maxLostGraphs else {
+                throw LiveVoiceV2Error.transportUnavailable("The audio engine keeps refusing the sound.")
+            }
             #endif
 
             stateLock.withLock { isPerformingSelfConfig = true }
@@ -500,6 +515,7 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
     private func loseGraphOnQueue(_ error: any Error) {
         GoatCoreLog.warning("Live voice gives up its audio engine: \(error.localizedDescription)")
         teardownEngineOnlyOnQueue()
+        lostGraphs += 1
         let handler = stateLock.withLock { eventHandler }
         handler?(.engineConfigurationChanged)
     }
@@ -598,8 +614,7 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
             try? session.setPreferredSampleRate(Double(LiveVoicePcmConstants.canonicalUplinkSampleRateHz))
             try? session.setPreferredIOBufferDuration(0.02)
         }
-        try session.setActive(true)
-        Self.sessionOwner.take(sessionID)
+        try Self.sessionOwner.take(sessionID) { try session.setActive(true) }
         stateLock.withLock { isAudioSessionActive = true }
         try? session.overrideOutputAudioPort(speakerEnabled ? .speaker : .none)
     }
@@ -664,19 +679,25 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
     #endif
 }
 
-/// Which call the app's one audio session belongs to.
+/// Which call the app's one audio session belongs to. The session changes with the lock held, so the end of one call and the start of the
+/// next cannot come between each other.
 final class LiveVoiceSessionOwner: @unchecked Sendable {
     private let lock = NSLock()
     private var owner: UUID?
 
-    func take(_ id: UUID) { lock.withLock { owner = id } }
+    func take(_ id: UUID, activate: () throws -> Void) rethrows {
+        try lock.withLock {
+            try activate()
+            owner = id
+        }
+    }
 
-    /// Whether `id` still had it.
-    func release(_ id: UUID) -> Bool {
+    /// Runs `deactivate` only when `id` still has the session.
+    func release(_ id: UUID, deactivate: () -> Void) {
         lock.withLock {
-            guard owner == id else { return false }
+            guard owner == id else { return }
             owner = nil
-            return true
+            deactivate()
         }
     }
 }
