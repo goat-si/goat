@@ -32,6 +32,7 @@ import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import si.goat.mobile.features.threads.composer.MentionPicksStore
 import si.goat.mobile.features.threads.detail.ComposerContextWireCodec
 import si.goat.mobile.features.threads.detail.ComposerContextWireRecord
+import si.goat.mobile.features.threads.detail.ComposerDesktopTargets
 import si.goat.mobile.features.threads.detail.ComposerPopoverRow
 import si.goat.mobile.features.threads.detail.ThreadViewModel
 import si.goat.mobile.features.usage.ProviderSlashCommandParser
@@ -125,6 +126,20 @@ class ComposerMentionTargetsTest {
         assertTrue(wire.text, "](https://goat.dev/a_%28b%29) now" in wire.text)
         assertEquals("t-1", (wire.contextRecords.single() as ComposerContextWireRecord.Tab).tabId)
         assertFalse("A tab without its record is a name", "goat-context://" in ComposerContextWireCodec.prepareForWire(row.insertText).text)
+    }
+
+    @Test
+    fun onlyTheLinkOfATabSendsItAndTwoTabsStayApart() {
+        val tabs = ComposerDesktopTargets.tabMentions(
+            listOf(Wave11FBrowserTab("a.b", title = "One", url = "https://one.example"), Wave11FBrowserTab("a_b", title = "Two", url = "https://two.example")),
+        )
+        val records = tabs.records.values.toList()
+        assertEquals(2, records.map { it.mentionId }.toSet().size)
+        val first = ComposerContextWireCodec.prepareForWire(tabs.suggestions.first().insertText, records)
+        assertEquals(listOf("a.b"), first.contextRecords.map { (it as ComposerContextWireRecord.Tab).tabId })
+        assertTrue(first.text, "https://one.example" in first.text)
+        val typed = records.joinToString(" ") { it.mentionId }
+        assertTrue("A mention that was deleted", ComposerContextWireCodec.prepareForWire("About $typed", records).contextRecords.isEmpty())
     }
 
     @Test

@@ -68,6 +68,12 @@ final class ComposerTabMentionRegistry: @unchecked Sendable {
         }
     }
 
+    /// Tab ids can repeat on another computer, and two can differ only in characters a mention cannot hold.
+    static func mentionID(tabID: String, scope: String) -> String {
+        let hash = "\(scope)\n\(tabID)".utf8.reduce(UInt64(0xcbf2_9ce4_8422_2325)) { ($0 ^ UInt64($1)) &* 0x100_0000_01b3 }
+        return ComposerContextWireSerializer.makeMentionID(prefix: "tab", seed: tabID) + "_" + String(hash, radix: 16)
+    }
+
     func lookup(_ mentionID: String) -> Entry? { lock.withLock { entries[mentionID] } }
 
     /// The address as a markdown link can hold it.
@@ -86,11 +92,11 @@ extension ComposerMentionSource {
         }
     }
 
-    /// The open tabs of an agent that have an address, as on the web.
-    static func tabCandidates(_ tabs: [RemoteBrowserTab], registry: ComposerTabMentionRegistry = .shared) -> [ComposerTriggerCandidate] {
+    /// The open tabs of an agent that have an address, as on the web. `scope` is the thread that has them open.
+    static func tabCandidates(_ tabs: [RemoteBrowserTab], scope: String, registry: ComposerTabMentionRegistry = .shared) -> [ComposerTriggerCandidate] {
         tabs.compactMap { tab in
             guard tab.owner == .agent, let url = tab.url, !url.isEmpty, url.count <= ComposerContextSerializer.maxContextFieldChars else { return nil }
-            let title = tab.title ?? url, mentionID = ComposerContextWireSerializer.makeMentionID(prefix: "tab", seed: tab.id)
+            let title = tab.title ?? url, mentionID = ComposerTabMentionRegistry.mentionID(tabID: tab.id, scope: scope)
             registry.register(.init(tabID: tab.id, title: title, url: url), mentionID: mentionID)
             let label = title.replacingOccurrences(of: "[", with: "(").replacingOccurrences(of: "]", with: ")").replacingOccurrences(of: "`", with: "'")
                 .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).prefix(ComposerContextSerializer.maxContextLabelChars)

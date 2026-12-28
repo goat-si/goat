@@ -325,7 +325,7 @@ struct ComposerMentionMenu: View {
                     computerUnavailableReason: effectiveComputerUnavailableReason
                 )
                 + skillCatalog.skills.map { $0.triggerCandidate(locale: locale) }
-                + ComposerMentionSource.tabCandidates(tabs)
+                + ComposerMentionSource.tabCandidates(tabs, scope: viewModel.threadID)
                 + search.candidates
                 + (isBare(trigger) ? ComposerMentionSource.recentThreadCandidates(
                     workspace?.threads ?? [], picks: .shared, excludingThreadID: viewModel.threadID

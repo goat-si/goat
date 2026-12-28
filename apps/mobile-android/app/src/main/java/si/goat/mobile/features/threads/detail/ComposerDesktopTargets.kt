@@ -7,6 +7,7 @@ import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.features.liveview.LiveViewHostRpc
 import si.goat.mobile.features.liveview.overlay.Wave11FBrowserTab
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserTabOwner
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.mapObjects
 import si.goat.mobile.features.settings.optNullableString
@@ -30,6 +31,9 @@ internal data class MentionTargets(
 )
 
 internal object ComposerDesktopTargets {
+    /** What a context record can hold. A cut address would open another page. */
+    private const val MAX_URL_CHARS = 2_048
+
     /** The apps used in this thread and the running and installed ones, or null when the computer answered neither. */
     suspend fun load(coreClient: GoatCoreClient, environmentId: String, rawThreadId: String): List<DesktopTarget>? {
         val used = coreClient.settingsSuite.listComputerUseApps(environmentId, rawThreadId) as? M4CResult.Success
@@ -92,10 +96,11 @@ internal object ComposerDesktopTargets {
 
     /** The open tabs of a thread that have an address, as on the web. The host leaves it out for a tab the person opened. */
     fun tabMentions(tabs: List<Wave11FBrowserTab>): MentionTargets {
-        val offered = tabs.mapIndexedNotNull { index, tab ->
-            val url = tab.url?.trim()?.ifEmpty { null } ?: return@mapIndexedNotNull null
+        val offered = tabs.mapNotNull { tab ->
+            if (tab.owner != RemoteBrowserTabOwner.AGENT) return@mapNotNull null
+            val url = tab.url?.trim()?.takeIf { it.length in 1..MAX_URL_CHARS } ?: return@mapNotNull null
             val title = tab.title?.trim()?.ifEmpty { null } ?: url
-            val mentionId = ComposerContextWireCodec.safeMentionId("tab", tab.tabId, index = index)
+            val mentionId = ComposerContextWireCodec.tabMentionId(tab.tabId)
             ComposerSuggestion("tab:${tab.tabId}", SuggestionTrigger.MENTION, ComposerContextWireCodec.formatTabMention(title, mentionId), title, url) to
                 ComposerContextWireRecord.Tab(mentionId, tab.tabId, title, url)
         }

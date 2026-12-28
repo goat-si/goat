@@ -292,6 +292,7 @@ object ComposerContextWireCodec {
             }
         }
 
+        val linkedTabs = TAB_LINK_REGEX.findAll(text).filterNot(::isExample).mapTo(HashSet()) { it.groupValues[2] }
         val nonCodeSegments = if (passthroughRecords.isEmpty()) emptyList() else collectOutsideCodeSegments(text)
         for (extra in passthroughRecords) {
             val key = when (extra) {
@@ -300,7 +301,8 @@ object ComposerContextWireCodec {
                 is ComposerContextWireRecord.Bot -> "bot:${extra.botId}"
                 else -> extra.mentionId
             }
-            if (nonCodeSegments.any { it.contains(extra.mentionId) }) {
+            val isMentioned = if (extra is ComposerContextWireRecord.Tab) extra.mentionId in linkedTabs else nonCodeSegments.any { it.contains(extra.mentionId) }
+            if (isMentioned) {
                 addIfValid(extra, key)
             }
         }
@@ -453,6 +455,9 @@ object ComposerContextWireCodec {
             suffix += 1
         }
     }
+
+    /** Ids that differ only in characters a mention cannot hold stay apart. */
+    internal fun tabMentionId(tabId: String): String = safeMentionId("tab", tabId) + "_" + Integer.toHexString(tabId.hashCode())
 
     internal fun safeMentionId(prefix: String, seed: String, usedIds: Set<String> = emptySet(), index: Int = 0): String {
         val cleaned = buildString {
