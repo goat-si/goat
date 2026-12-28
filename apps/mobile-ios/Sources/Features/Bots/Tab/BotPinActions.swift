@@ -25,9 +25,26 @@ extension BotRowActions.Pin {
     }
 }
 
-/// The system context menu of a bot and the same actions for VoiceOver. A bot without actions gets no menu.
-struct BotRowActionsModifier: ViewModifier {
+/// The menu items of a bot, the same for the long press and for VoiceOver.
+struct BotRowActionItems: View {
     @Environment(\.locale) private var locale
+    let actions: BotRowActions
+    let onPinChange: () -> Void
+    let onHide: () -> Void
+
+    var body: some View {
+        let locale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        if let pin = actions.pin {
+            Button(action: onPinChange) { Label(pin.label(locale), systemImage: pin.systemImage) }
+        }
+        if actions.canHide {
+            Button(action: onHide) { Label(GoatBotHomeL10n.hideBotAction(locale: locale), systemImage: "eye.slash") }
+        }
+    }
+}
+
+/// The system context menu of a bot's row and the same actions for VoiceOver. A bot without actions gets no menu.
+struct BotRowActionsModifier: ViewModifier {
     let actions: BotRowActions
     let onPinChange: () -> Void
     let onHide: () -> Void
@@ -36,20 +53,38 @@ struct BotRowActionsModifier: ViewModifier {
         if actions.isEmpty {
             content
         } else {
+            let items = BotRowActionItems(actions: actions, onPinChange: onPinChange, onHide: onHide)
             content
                 .contextMenu { items }
                 .accessibilityActions { items }
         }
     }
+}
 
-    @ViewBuilder
-    private var items: some View {
-        let locale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
-        if let pin = actions.pin {
-            Button(action: onPinChange) { Label(pin.label(locale), systemImage: pin.systemImage) }
-        }
-        if actions.canHide {
-            Button(action: onHide) { Label(GoatBotHomeL10n.hideBotAction(locale: locale), systemImage: "eye.slash") }
+/// A pinned face: a tap opens the bot, a long press opens its own menu. The faces share one row of the List, where iOS
+/// joins every `contextMenu` into one for the whole row, the main bot included. A Menu stays with its face.
+struct BotFaceButton<Face: View>: View {
+    /// Titles the menu, which opens over the face.
+    let name: String
+    let actions: BotRowActions
+    let onOpen: () -> Void
+    let onPinChange: () -> Void
+    let onHide: () -> Void
+    @ViewBuilder let face: Face
+
+    var body: some View {
+        if actions.isEmpty {
+            Button(action: onOpen) { face }.buttonStyle(.plain)
+        } else {
+            let items = BotRowActionItems(actions: actions, onPinChange: onPinChange, onHide: onHide)
+            #if os(iOS)
+            Menu { Section(name) { items } } label: { face } primaryAction: { onOpen() }
+                .buttonStyle(.plain)
+                .accessibilityActions { items }
+            #else
+            Button(action: onOpen) { face }.buttonStyle(.plain)
+                .accessibilityActions { items }
+            #endif
         }
     }
 }

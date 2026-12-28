@@ -72,6 +72,16 @@ final class BotPinActionsTests: XCTestCase {
 
     // MARK: - The strip
 
+    /// On an iPhone every contextMenu in one row of a List opens the same menu, so a long press on GOAT unpinned another
+    /// bot. Only a device shows it (the host of these tests is a Mac), so this keeps the modifier off the faces.
+    func testTheFacesShareNoContextMenu() throws {
+        let tab = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/Features/Bots/Tab/PinnedBotsStrip.swift")
+        let source = try String(contentsOf: tab, encoding: .utf8)
+        XCTAssertFalse(source.contains("contextMenu") || source.contains(".botRowActions("))
+        XCTAssertTrue(source.contains("BotFaceButton("))
+    }
+
     func testPinnedBotsFillBalancedRows() {
         XCTAssertEqual((0...6).map { PinnedBotsLayout.rowCounts($0, perRow: 3) }, [[], [1], [2], [3], [2, 2], [3, 2], [3, 3]])
         XCTAssertEqual(PinnedBotsLayout.rowCounts(5, perRow: 2), [2, 2, 1], "Very large text")
@@ -142,14 +152,15 @@ final class BotPinActionsTests: XCTestCase {
     // MARK: - On screen
 
     #if os(macOS)
-    private func face(_ unread: Int) -> CGFloat {
+    private func face(_ unread: Int, _ locale: Locale) -> CGFloat {
         let bot = bot("b", name: "Helper", unread: unread)
-        let status = BotStatusLine.resolve(bot, isMain: false, now: Date(), machineNamesByID: [:], locale: en)
-        return NSHostingView(rootView: PinnedBotFace(bot: bot, status: status, showsStatus: false, onOpen: {}).frame(width: 112)).fittingSize.height
+        let status = BotStatusLine.resolve(bot, isMain: false, now: Date(), machineNamesByID: [:], locale: locale)
+        let face = PinnedBotFace(bot: bot, status: status, showsStatus: false, onOpen: {}).frame(width: 112)
+        return NSHostingView(rootView: face.environment(\.locale, locale)).fittingSize.height
     }
 
     func testAnUnreadMessageMovesNoFaceOrName() {
-        XCTAssertEqual(face(1), face(0))
+        for locale in [en, Locale(identifier: "ko")] { XCTAssertEqual(face(1, locale), face(0, locale), locale.identifier) }
     }
 
     private func tab(_ bots: [BotRosterItem]) async -> (WorkspaceViewModel, Build25Screen) {

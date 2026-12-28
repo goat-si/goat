@@ -17,7 +17,9 @@ Baseline `404f735b81` (2026-12-29).
 
 ## Decisions
 - Remove the pills, pin icons and row arrows on both platforms (owner). Settings and Library keep arrows, which lead to pages.
-- iPhone: system context menu with Pin or Unpin, and Hide. Hide no longer asks first: Hidden bots brings the bot back.
+- iPhone rows: system context menu with Pin or Unpin, and Hide. Hide no longer asks first: Hidden bots brings the bot back.
+- iPhone faces: a system `Menu` with a primary action (tap opens the bot, a long press opens the menu) and the bot's name as its
+  title. The faces share one List row, where iOS joins every `contextMenu` into one. The menu opens over the face, so it names the bot.
 - iPhone: swipe right to pin. The tab became a `List`, because `swipeActions` outside a List needs iOS 27 and the app
   supports iOS 18.
 - Android: no swipe. A swipe to the right starts at the system Back edge, and rows of this app swipe to the left only.
@@ -37,8 +39,9 @@ Baseline `404f735b81` (2026-12-29).
 | `feat/mobile-bot-home-pin-ux` | MOBILE-BOT-HOME-PIN-UX | iPhone and Android Bots tab, bot Home sheet | not pushed (2026-12-29) |
 
 ## Review
-Independent Opus review of `f147c52cce`: no P0, two P1. Fixed: on Android a search said no bot could be pinned. Open until the
-iPhone run: whether each face in one List row opens its own menu. Also fixed: faces cut off or jumping while they move on Android,
+Independent Opus review of `f147c52cce`: no P0, two P1. Fixed: on Android a search said no bot could be pinned. The other
+one was confirmed on the Simulator: a long press on GOAT opened the menu of another bot and offered Unpin. Fixed with a `Menu` per
+face, not yet reviewed again. Also fixed: faces cut off or jumping while they move on Android,
 the switch matching a bot of another computer or missing before the Bots tab was opened on iPhone, and missing gesture tests.
 
 ## Verification Proofs
@@ -46,7 +49,18 @@ iPhone, `swift test` on macOS:
 - Whole suite without `Build26NewTaskListInboxTests`: 7,610 tests, 106 skipped, 1 failure
   (`testReplyAfterASilentMarkerAndLeakedEchoShowsOnlyTheAnswer`, thread message sync, BASECHECK). One test of the left out class
   hangs on this Mac in a Contacts service call.
-- `BotPinActionsTests` (13): what each bot offers, the switch, and on a rendered list the VoiceOver actions and the leading swipe.
+- After the menu fix, the bot test classes: 117 tests, 2 skipped (opt-in pictures), 0 failures. The whole suite was not run again.
+- `BotPinActionsTests` (14): what each bot offers, the switch, on a rendered list the VoiceOver actions and the leading swipe,
+  the unread line in English and Korean, and that the faces use no `contextMenu`.
+
+iPhone Simulator (`GOAT Dev iPhone`, iOS 27.3, Korean, paired to a scratch Dev host with five bots), through Phone Use:
+- The two pins of the baseline app were still there after the new app was installed over it.
+- With five pins, a long press on each face opened a menu with that bot's name. Unpin removed the last face, not the first.
+- A long press on GOAT opened no menu. Letting go opened its chat, as a tap does.
+- Row menu, short swipe with its button, and full swipe pinned the bot. The switch on the bot's page and the list agreed.
+- Pictures: before and after with two pins and five pins after, in Light and Dark. Zero, one, three and four pins, the row menu, the
+  swipe, the switch and text size accessibility-large in Light. The face menu in Light and Dark.
+- The unread line was rendered headless in Light and Dark: the scripted bot answered before its chat was left.
 
 Android, Robolectric:
 - `BotPinRenderTest` (8): menu pins and unpins, GOAT offers nothing, TalkBack action, full strip, names in line, no animation.
@@ -56,7 +70,7 @@ Android, Robolectric:
 
 ## Open Gaps
 - Pins do not sync between devices. That needs a host contract and is not part of this work.
-- NOT RUN: iPhone Simulator. Several faces with a menu each in one List row, the swipe, VoiceOver's action list and the pictures
-  before and after wait for the shared device.
+- NOT RUN: VoiceOver itself, haptics, Reduce Motion, iOS 18 and a real iPhone. Rows have both a swipe and an accessibility action for
+  Pin, so VoiceOver may offer Pin twice.
 - NOT RUN: Android emulator. A popup menu is not drawn in headless renders, so the open menu has a picture of its contents only.
 - NOT RUN: `pnpm check:ratchets` (no `node_modules` in this worktree). No TypeScript changed.

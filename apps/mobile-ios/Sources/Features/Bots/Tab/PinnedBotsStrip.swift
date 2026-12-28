@@ -20,9 +20,9 @@ struct PinnedBotsStrip: View {
                 let isMain = item.entry.kind == .main
                 PinnedBotFace(
                     bot: item.bot, isMain: isMain, status: status(item.bot, isMain), showsStatus: onlyBot,
-                    loadAvatar: loadAvatar, onOpen: { onOpen(item.entry) }
+                    loadAvatar: loadAvatar, actions: actions(item.entry), onOpen: { onOpen(item.entry) },
+                    onUnpin: { onUnpin(item.entry) }, onHide: { onHide(item.entry) }
                 )
-                .botRowActions(actions(item.entry), onPinChange: { onUnpin(item.entry) }, onHide: { onHide(item.entry) })
                 .transition(reduceMotion ? .identity : .scale(scale: 0.6).combined(with: .opacity))
             }
         }
@@ -83,10 +83,13 @@ struct PinnedBotFace: View {
     let status: BotStatusLine
     let showsStatus: Bool
     var loadAvatar: BotAvatarImageLoader? = nil
+    var actions = BotRowActions()
     let onOpen: () -> Void
+    var onUnpin: () -> Void = {}
+    var onHide: () -> Void = {}
 
     var body: some View {
-        Button(action: onOpen) {
+        BotFaceButton(name: bot.name, actions: actions, onOpen: onOpen, onPinChange: onUnpin, onHide: onHide) {
             VStack(spacing: 10) {
                 BotFaceMark(bot: bot, isMain: isMain, status: status, size: 66, dot: 12, loadAvatar: loadAvatar)
                 VStack(spacing: 3) {
@@ -103,11 +106,11 @@ struct PinnedBotFace: View {
                             .lineLimit(1)
                     } else {
                         // The line keeps its room when there is nothing to read, so a new message moves no face or name.
-                        Text(BotL10n.unread(effectiveLocale))
+                        let unread = Text(BotL10n.unread(effectiveLocale))
                             .font(.system(size: 12 * textScale, weight: .semibold))
                             .foregroundStyle(palette.foreground.color)
                             .lineLimit(1)
-                            .opacity(bot.showsUnread(status) ? 1 : 0)
+                        if bot.showsUnread(status) { unread } else { unread.hidden() }
                     }
                 }
             }
@@ -115,15 +118,11 @@ struct PinnedBotFace: View {
             // Every part of the face opens the bot, moving or still, and so does the space down to the name.
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .accessibilityLabel(openLabel)
         .accessibilityValue(isMain ? "" : GoatL10n.string(.threadsPinned, locale: effectiveLocale))
         .frame(minWidth: showsStatus ? nil : 96, maxWidth: showsStatus ? 320 : (typeSize.isAccessibilitySize ? 168 : 112))
         // Names stay readable next to each other. VoiceOver and the bot's own page have the full name.
         .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-        #if os(iOS)
-        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 20, style: .continuous))
-        #endif
     }
 
     private var effectiveLocale: Locale { GoatL10n.effectiveTypographyLocale(environmentLocale: locale) }
