@@ -231,6 +231,26 @@ describe("ensureOfficePack", () => {
     expect(await contents(result.files, "engine.wasm")).toEqual(wasm.raw);
   }, 2_000);
 
+  it("reports a step between reading a stored part back and asking the server, which each have a limit of their own", async () => {
+    const { storage, files } = memoryStorage();
+    files.set(wasm.spec.sha256 + ".part", wasm.packed.slice(0, 1_000));
+    const events: string[] = [];
+    const read: OfficePackStorage["read"] = async (name) => {
+      const blob = await storage.read(name);
+      if (!blob || !name.endsWith(".part")) return blob;
+      const bytes = await blob.arrayBuffer();
+      return Object.assign(blob, { arrayBuffer: async () => (events.push("read back"), bytes) });
+    };
+    const { fetch } = server([wasm, font]);
+    const deps: OfficePackDeps = {
+      storage: { ...storage, read },
+      fetch: (...request) => (events.push("ask"), fetch(...request)),
+      onStep: () => events.push("step"),
+    };
+    await ensureOfficePack(specs, keep, deps, live(), quiet);
+    expect(events.slice(events.indexOf("read back"), events.indexOf("ask") + 1)).toEqual(["read back", "step", "ask"]);
+  });
+
   it("reports a step after every storage call and unpacked chunk", async () => {
     const { storage } = memoryStorage();
     let calls = 0;

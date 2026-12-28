@@ -178,6 +178,7 @@ async function download(
     part && part.size > 0 && part.size <= limit
       ? await beforeStall(part.arrayBuffer(), deps.storageMs ?? OFFICE_PACK_STORAGE_MS).catch(() => undefined)
       : undefined;
+  deps.onStep?.();
   const prefix = resumed && new Uint8Array(resumed);
   let chunks: Uint8Array[] = prefix ? [prefix] : [];
   let size = prefix?.length ?? 0;
