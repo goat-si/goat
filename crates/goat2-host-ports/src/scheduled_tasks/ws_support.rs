@@ -116,6 +116,7 @@ mod tests {
     use crate::scheduled_tasks::{StoredSchedule, StoredWebhookFilter};
     use serde_json::{Value, json};
 
+    #[allow(clippy::result_large_err)] // reason: the error of [accept], as is
     fn check(kind: &str, extra: Value) -> Result<Command, CommandError> {
         let mut frame = json!({"type": kind, "reqId": "r", "clientRequestId": "c"});
         frame
