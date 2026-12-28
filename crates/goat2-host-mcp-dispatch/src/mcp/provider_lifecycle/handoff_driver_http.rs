@@ -440,7 +440,7 @@ impl LoopbackCallbackReceiver {
             }
             AcceptLoopResult::Unclaimed(outcome) => {
                 // Nobody listens any more, so the session does not stay armed.
-                self.driver.cancel_session(&self.flow_id);
+                self.driver.disarm(&self.flow_id, &self.cancel);
                 outcome
             }
         }
@@ -488,6 +488,12 @@ pub fn render_http_callback_response(outcome: HandoffOutcome) -> String {
         } => (
             "400 Bad Request",
             "Sign-in was cancelled or denied by the provider. Return to GOAT to try again.",
+        ),
+        HandoffOutcome::Rejected {
+            reason: HandoffRejectReason::HostUnreachable,
+        } => (
+            "503 Service Unavailable",
+            "GOAT could not reach the machine you are signing in. Return to GOAT and start again once it is back.",
         ),
         HandoffOutcome::Rejected { .. } => (
             "400 Bad Request",

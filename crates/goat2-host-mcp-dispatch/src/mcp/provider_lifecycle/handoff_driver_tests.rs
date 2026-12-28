@@ -172,8 +172,7 @@ async fn canary_secret_never_leaks_across_outcome_debug_display_json_logs_or_err
     assert_no_canary("HandoffSessionSpec Debug", &format!("{spec:?}"));
     assert_no_canary("HandoffSessionSpec PrettyDebug", &format!("{spec:#?}"));
 
-    let summary = driver.register_session(spec).expect("register succeeds");
-    assert_no_canary("HandoffSessionSummary Debug", &format!("{summary:?}"));
+    driver.register_session(spec).expect("register succeeds");
     assert_no_canary("Driver Debug", &format!("{driver:?}"));
 
     let callback_url = format!(

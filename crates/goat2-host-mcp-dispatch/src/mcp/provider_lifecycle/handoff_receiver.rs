@@ -77,16 +77,21 @@ impl Callback {
                 reason: HandoffRejectReason::Replayed,
             }) =>
                 "The callback of this sign-in was already used, so its page was not opened again. Look at the sign-in with action 'status', or cancel it and start a new one.",
+            Self::Ended(HandoffOutcome::Rejected {
+                reason: HandoffRejectReason::HostUnreachable,
+            }) =>
+                "The remote host could not be reached, so the callback was not sent. Cancel the sign-in and start a new one once the host is back.",
             Self::Ended(HandoffOutcome::Rejected { .. }) =>
                 "The callback of the sign-in page was not accepted. Cancel the sign-in and start a new one.",
         });
     }
 }
 
-/// The listener of one sign-in, open or over.
+/// The listener of one sign-in, open or over, or that it could not be opened.
 struct Run {
     flow_id: String,
-    outcome: watch::Receiver<Option<HandoffOutcome>>,
+    /// None if this machine could not listen.
+    outcome: Option<watch::Receiver<Option<HandoffOutcome>>>,
     /// It took over from a listener that still waited, so an earlier page of the sign-in can come back to it.
     earlier_page: bool,
     /// Ended by a cancel, a sign-out or a callback given by hand, so its outcome says nothing.
@@ -144,21 +149,32 @@ pub(super) fn use_clock(host: &Host, clock: super::handoff_driver::MonotonicCloc
     for_host_with(host, |sink| SignInHandoffDriver::with_clock(sink, clock));
 }
 
+/// Whether a sign-in is finished with the address its page comes back to.
+pub(super) fn takes_callback_url(state: &ProviderAuthState) -> bool {
+    matches!(
+        state.interaction.as_ref().and_then(Option::as_ref),
+        Some(
+            ProviderAuthInteraction::Browser {
+                accepts_callback: Some(true),
+                ..
+            } | ProviderAuthInteraction::Terminal {
+                accepts_callback: Some(true),
+                ..
+            }
+        )
+    )
+}
+
 /// What the callback of a sign-in is given to, None if it takes none. provider.auth_respond has the same rule.
 fn target(machine: &MachineRef, state: &ProviderAuthState) -> Option<HandoffDeliveryTarget> {
     let (instance_id, machine) = (state.instance_id.clone(), Some(machine.clone()));
-    match state.interaction.as_ref()?.as_ref()? {
-        ProviderAuthInteraction::Browser {
-            accepts_callback: Some(true),
-            ..
-        }
-        | ProviderAuthInteraction::Terminal {
-            accepts_callback: Some(true),
-            ..
-        } => Some(HandoffDeliveryTarget::CallbackUrl {
+    if takes_callback_url(state) {
+        return Some(HandoffDeliveryTarget::CallbackUrl {
             instance_id,
             machine,
-        }),
+        });
+    }
+    match state.interaction.as_ref()?.as_ref()? {
         ProviderAuthInteraction::Credentials { id, fields }
             if fields.len() == 1 && fields[0].name == "code" =>
         {
@@ -217,22 +233,22 @@ impl Receivers {
         });
         match registered {
             Ok(()) => {}
-            Err(HandoffRegisterError::DuplicateFlow) if self.knows(&account, &flow_id) => {
+            Err(HandoffRegisterError::DuplicateFlow) if self.driver.is_claimed(&flow_id) => {
                 return Some(Callback::Ended(HandoffOutcome::Rejected {
                     reason: HandoffRejectReason::Replayed,
                 }));
             }
-            Err(_) => return Some(Callback::Unavailable),
+            Err(_) => return Some(self.unavailable(account, flow_id)),
         }
         let at = SocketAddr::new(ip, back.port);
         let Ok(receiver) = self.driver.bind_loopback_receiver(&flow_id, at) else {
             self.driver.cancel_session(&flow_id);
-            return Some(Callback::Unavailable);
+            return Some(self.unavailable(account, flow_id));
         };
         let (ended, outcome) = watch::channel(None);
         let run = Run {
             flow_id,
-            outcome,
+            outcome: Some(outcome),
             earlier_page,
             stopped: false,
         };
@@ -259,17 +275,22 @@ impl Receivers {
         Some(Callback::Listening)
     }
 
-    fn knows(&self, account: &Account, flow_id: &str) -> bool {
-        lock(&self.runs)
-            .get(account)
-            .is_some_and(|run| run.flow_id == flow_id)
+    fn unavailable(&self, account: Account, flow_id: String) -> Callback {
+        let run = Run {
+            flow_id,
+            outcome: None,
+            earlier_page: false,
+            stopped: false,
+        };
+        lock(&self.runs).insert(account, run);
+        Callback::Unavailable
     }
 
     /// Ends the account's listener that still waits, and returns when its port is free. True if it waited for flow_id.
     async fn end_older(&self, account: &Account, flow_id: &str) -> bool {
         let older = lock(&self.runs)
             .get(account)
-            .map(|run| (run.flow_id.clone(), run.outcome.clone()));
+            .and_then(|run| Some((run.flow_id.clone(), run.outcome.clone()?)));
         let Some((older, mut outcome)) = older else {
             return false;
         };
@@ -303,7 +324,7 @@ impl Receivers {
         let mut runs = lock(&self.runs);
         if let Some(run) = runs.get_mut(&account(machine, instance_id))
             && flow_id.is_none_or(|id| id == run.flow_id)
-            && self.driver.cancel_session(&run.flow_id)
+            && (run.outcome.is_none() || self.driver.cancel_session(&run.flow_id))
         {
             run.stopped = true;
         }
@@ -316,11 +337,14 @@ impl Receivers {
         if run.stopped || state.flow_id.as_deref() != Some(run.flow_id.as_str()) {
             return None;
         }
-        let ended = *run.outcome.borrow();
+        let Some(outcome) = &run.outcome else {
+            return Some(Callback::Unavailable);
+        };
+        let ended = *outcome.borrow();
         Some(match ended {
             Some(outcome) => Callback::Ended(outcome),
-            None if self.driver.is_armed(&run.flow_id) => Callback::Listening,
-            None => Callback::Delivering,
+            None if self.driver.is_claimed(&run.flow_id) => Callback::Delivering,
+            None => Callback::Listening,
         })
     }
 }

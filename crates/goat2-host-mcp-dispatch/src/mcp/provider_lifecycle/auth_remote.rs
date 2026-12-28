@@ -129,7 +129,16 @@ pub(super) async fn handle_login(
                 false,
                 handoff,
             );
-            if let Some(callback) = handoff_receiver::for_host(host).seen(&actual_machine, flow) {
+            let receivers = handoff_receiver::for_host(host);
+            if !matches!(
+                flow.phase,
+                ProviderAuthPhase::Starting | ProviderAuthPhase::Waiting
+            ) && let Some(flow_id) = flow.flow_id.as_deref()
+            {
+                // The sign-in is over or being checked, also when it was ended in a window: no callback follows.
+                receivers.stop(&actual_machine, &args.instance_id, Some(flow_id));
+            }
+            if let Some(callback) = receivers.seen(&actual_machine, flow) {
                 callback.note(&mut answer);
             }
             return SurfaceResult::ok(answer);
@@ -202,8 +211,10 @@ pub(super) async fn handle_login(
     };
 
     let receivers = handoff_receiver::for_host(host);
-    if action == "cancel" {
-        receivers.stop(&actual_machine, &args.instance_id, args.flow_id.as_deref());
+    if action == "cancel"
+        && let Some(flow_id) = args.flow_id.as_deref()
+    {
+        receivers.stop(&actual_machine, &args.instance_id, Some(flow_id));
     }
     let (value, machine) =
         match crate::control::remote_settings::call_remote(host, &actual_machine, frame).await {
@@ -436,13 +447,7 @@ pub(super) async fn handle_auth_respond(
                     false,
                 );
             };
-            let accepts_callback = matches!(
-                active_flow.interaction.as_ref().and_then(Option::as_ref),
-                Some(ProviderAuthInteraction::Browser {
-                    accepts_callback: Some(true),
-                    ..
-                })
-            );
+            let accepts_callback = handoff_receiver::takes_callback_url(active_flow);
             let is_code_credentials = matches!(
                 active_flow.interaction.as_ref().and_then(Option::as_ref),
                 Some(ProviderAuthInteraction::Credentials { fields, .. })

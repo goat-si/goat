@@ -64,14 +64,20 @@ async fn opened(here: &Here, there: &There, flow: &str) -> (u16, Value) {
 
 /// The browser follows the page back to port. None if nothing listens there.
 async fn comes_back(port: u16) -> Option<String> {
+    comes_back_with(port, "").await
+}
+
+/// [comes_back] with a suffix that the page added to the state.
+async fn comes_back_with(port: u16, suffix: &str) -> Option<String> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.ok()?;
     let get = format!(
-        "GET /cb?code={CODE}&state={STATE}{port} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
+        "GET /cb?code={CODE}&state={STATE}{port}{suffix} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"
     );
-    stream.write_all(get.as_bytes()).await.unwrap();
+    // Another test can have the port by now. Its listener does not answer this.
+    stream.write_all(get.as_bytes()).await.ok()?;
     let mut page = String::new();
     let read = stream.read_to_string(&mut page);
-    tokio::time::timeout(PATIENCE, read).await.unwrap().unwrap();
+    tokio::time::timeout(PATIENCE, read).await.ok()?.ok()?;
     assert!(!page.contains("SECRET-STATE"), "{page}");
     Some(page)
 }
@@ -170,6 +176,74 @@ async fn a_dropped_call_a_cancel_and_the_end_of_the_run_do_not_stop_a_delivery()
 }
 
 #[tokio::test]
+async fn every_way_a_sign_in_takes_its_callback_is_served() {
+    let (here, there) = machines().await;
+    let terminal = json!({"type": "terminal", "id": "t", "output": "", "acceptsCallback": true});
+    let code = json!({"type": "credentials", "id": "c", "fields": [{"name": "code", "label": "Code", "secret": true}]});
+    for (flow, interaction, suffix) in [
+        ("t", terminal, ""),
+        ("c", code, ""),
+        ("s", Value::Null, "_ls"),
+    ] {
+        let mut listens = None;
+        for _ in 0..5 {
+            let port = free_port();
+            let mut state = waiting(flow, port);
+            if !interaction.is_null() {
+                state.interaction =
+                    Some(Some(serde_json::from_value(interaction.clone()).unwrap()));
+            }
+            there.shows(state);
+            let shown = ok(here.login(Some(THERE))).await;
+            if shown["callbackHandoff"]["outcome"] == "listening" {
+                listens = Some(port);
+                break;
+            }
+        }
+        let port = listens.expect("nothing listens");
+        let page = comes_back_with(port, suffix)
+            .await
+            .expect("nothing listens");
+        assert!(page.starts_with("HTTP/1.1 200 OK"), "{flow}: {page}");
+        let sent = there.callbacks.lock().unwrap().pop().unwrap();
+        assert_eq!(sent["flowId"], flow);
+        if flow == "c" {
+            assert_eq!(sent["interactionId"], "c");
+            assert_eq!(sent["response"]["values"], json!({"code": CODE}));
+        } else {
+            let url = sent["callbackUrl"].as_str().unwrap();
+            assert!(url.ends_with(&format!("{port}{suffix}")), "{flow}");
+        }
+    }
+    here.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_callback_for_a_machine_that_is_away_is_not_said_to_be_sent() {
+    let (here, there) = machines().await;
+    let (port, _) = opened(&here, &there, "f").await;
+    *there.away.lock().unwrap() = true;
+    let page = comes_back(port).await.expect("nothing listens");
+    assert!(page.starts_with("HTTP/1.1 503"), "{page}");
+    *there.away.lock().unwrap() = false;
+    let shown = status(&here).await;
+    let away = json!({"outcome": "rejected", "reason": "host_unreachable"});
+    assert_eq!(shown["callbackHandoff"], away, "{shown}");
+    assert!(there.callbacks.lock().unwrap().is_empty());
+    here.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_sign_in_that_ended_elsewhere_closes_the_listener() {
+    let (here, there) = machines().await;
+    let (port, _) = opened(&here, &there, "f").await;
+    there.shows(state("f", "cancelled", None));
+    assert!(status(&here).await.get("callbackHandoff").is_none());
+    until("the listener is closed", || is_free(port)).await;
+    here.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_lost_answer_is_an_unknown_outcome_and_the_callback_is_not_sent_again() {
     let (here, there) = machines().await;
     *there.lost.lock().unwrap() = true;
@@ -248,6 +322,10 @@ async fn a_taken_port_is_said_and_the_page_still_opens() {
     assert_eq!(shown["callbackHandoff"], json!({"outcome": "unavailable"}));
     assert_eq!(shown["browserOpened"], true, "{shown}");
     assert_eq!(here.aside.starts(), 1);
+    assert_eq!(
+        status(&here).await["callbackHandoff"]["outcome"],
+        "unavailable"
+    );
     drop(taken);
     // Nothing was used up, so the next start listens.
     opened(&here, &there, "f").await;

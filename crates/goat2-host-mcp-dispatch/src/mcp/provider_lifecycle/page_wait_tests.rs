@@ -413,6 +413,8 @@ pub(super) struct There {
     pub(super) answers: Arc<tokio::sync::Mutex<()>>,
     /// It goes away instead of answering a callback.
     pub(super) lost: Arc<Mutex<bool>>,
+    /// It cannot be reached.
+    pub(super) away: Arc<Mutex<bool>>,
 }
 
 impl There {
@@ -424,6 +426,7 @@ impl There {
             callbacks: Arc::default(),
             answers: Arc::default(),
             lost: Arc::default(),
+            away: Arc::default(),
         }
     }
 
@@ -480,6 +483,9 @@ impl PeerDialer for There {
     }
 
     async fn open_rpc_stream(&self, _host: &str) -> Result<OpenedPeerStream, RemoteDialError> {
+        if *self.away.lock().unwrap() {
+            return Err(RemoteDialError::Unreachable("away".into()));
+        }
         let (client, server) = tokio::io::duplex(1 << 16);
         let there = self.clone();
         tokio::spawn(async move {
@@ -507,7 +513,9 @@ impl PeerDialer for There {
             while let Some(Ok(Message::Text(text))) = ws.next().await {
                 let request: Value = serde_json::from_str(&text).unwrap();
                 let frame = &request["body"]["frame"];
-                if frame["type"] == "provider_auth_complete" {
+                if frame["type"] == "provider_auth_complete"
+                    || frame["type"] == "provider_auth_respond"
+                {
                     there.callbacks.lock().unwrap().push(frame.clone());
                     drop(there.answers.lock().await);
                     if *there.lost.lock().unwrap() {

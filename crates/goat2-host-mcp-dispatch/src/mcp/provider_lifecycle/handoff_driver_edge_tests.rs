@@ -55,13 +55,15 @@ enum Step {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_claim_that_wins_while_the_receiver_leaves_is_still_delivered() {
     let now = Arc::new(AtomicU64::new(1_000));
+    let reads = Arc::new(AtomicUsize::new(0));
     let gate = Arc::new((Mutex::new(Step::Free), Condvar::new()));
     let clock: MonotonicClock = {
-        let (now, gate) = (Arc::clone(&now), Arc::clone(&gate));
+        let (now, reads, gate) = (Arc::clone(&now), Arc::clone(&reads), Arc::clone(&gate));
         Arc::new(move || {
             let (step, changed) = &*gate;
             let mut step = step.lock().unwrap();
             let read = now.load(Ordering::SeqCst);
+            reads.fetch_add(1, Ordering::SeqCst);
             if *step == Step::HoldNext {
                 *step = Step::Held;
                 changed.notify_all();
@@ -92,8 +94,14 @@ async fn a_claim_that_wins_while_the_receiver_leaves_is_still_delivered() {
     let served = tokio::spawn(receiver.run_until_terminal());
 
     let mut browser = TcpStream::connect(at).await.unwrap();
-    // The receiver took the connection and went back to waiting before the request comes.
-    tokio::time::sleep(Duration::from_millis(200)).await; // discipline-allow: test-fixed-sleep the claim must be the next to read the time
+    // The time is read to register, to bind, before the first connection and after it. The claim is the next to read it.
+    let took_it = async {
+        while reads.load(Ordering::SeqCst) < 4 {
+            tokio::time::sleep(Duration::from_millis(5)).await; // discipline-allow: test-fixed-sleep polling step of a bounded wait
+        }
+    };
+    let took_it = tokio::time::timeout(PATIENCE, took_it).await;
+    assert!(took_it.is_ok(), "the receiver never took the connection");
     *gate.0.lock().unwrap() = Step::HoldNext;
     let get = format!("GET /cb?code=c&state=STATE HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     browser.write_all(get.as_bytes()).await.unwrap();

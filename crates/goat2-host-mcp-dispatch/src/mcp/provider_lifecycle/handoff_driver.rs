@@ -103,6 +103,7 @@ pub enum HandoffRejectReason {
     UnknownFlow,
     DisallowedRemoteCredential,
     SinkRejected,
+    HostUnreachable,
 }
 
 impl fmt::Display for HandoffRejectReason {
@@ -121,6 +122,7 @@ impl fmt::Display for HandoffRejectReason {
                 "callback payload is not permitted over the remote credential boundary"
             }
             Self::SinkRejected => "provider auth responder rejected the callback",
+            Self::HostUnreachable => "the machine of the sign-in could not be reached",
         };
         f.write_str(msg)
     }
@@ -189,6 +191,8 @@ impl std::error::Error for HandoffRegisterError {}
 pub enum SinkDeliveryError {
     /// Provider or host deterministically rejected the callback/code.
     Rejected,
+    /// The other machine could not be reached, so nothing was sent.
+    NotSent,
     /// Delivery timed out or the reply was lost after atomic single-use claim; never replay.
     Timeout,
     /// Indeterminate transport/host error after atomic single-use claim; never replay.
@@ -199,6 +203,7 @@ impl fmt::Display for SinkDeliveryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Rejected => f.write_str("provider auth sink rejected delivery"),
+            Self::NotSent => f.write_str("provider auth sink could not reach the other machine"),
             Self::Timeout => f.write_str("provider auth sink delivery timed out"),
             Self::Unknown => f.write_str("provider auth sink returned an indeterminate outcome"),
         }
@@ -436,6 +441,12 @@ impl ProviderAuthRespondSink for HostProviderAuthSink {
                             Some(state) => classify_auth_state(&state),
                             None => Err(SinkDeliveryError::Unknown),
                         },
+                        // call_remote gives a mutating request this reason only before it is sent.
+                        Err(SurfaceResult::Error { error })
+                            if error.reason == "peer_unreachable" =>
+                        {
+                            Err(SinkDeliveryError::NotSent)
+                        }
                         Err(SurfaceResult::Error { error }) => Err(classify_error_code(error.code)),
                         Err(_) => Err(SinkDeliveryError::Unknown),
                     }
@@ -682,6 +693,14 @@ impl SignInHandoffDriver {
         }
     }
 
+    /// Disarms `flow_id` when its receiver is over. A newer session of the same flow has another flag and stays.
+    pub(super) fn disarm(&self, flow_id: &str, cancel: &Arc<CancelFlag>) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if (state.armed.get(flow_id)).is_some_and(|s| Arc::ptr_eq(&s.cancel, cancel)) {
+            state.armed.remove(flow_id);
+        }
+    }
+
     /// Number of currently armed, unexpired sessions.
     #[cfg(test)]
     pub fn active_session_count(&self) -> usize {
@@ -691,12 +710,12 @@ impl SignInHandoffDriver {
         state.armed.len()
     }
 
-    /// Whether `flow_id` still waits for its callback.
-    pub fn is_armed(&self, flow_id: &str) -> bool {
+    /// Whether the callback of `flow_id` arrived within the last 2 minutes.
+    pub fn is_claimed(&self, flow_id: &str) -> bool {
         let now_ms = (self.clock)();
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         prune_state(&mut state, now_ms);
-        state.armed.contains_key(flow_id)
+        state.consumed.iter().any(|t| t.flow_id == flow_id)
     }
 
     /// Validate an incoming OAuth callback URL against the armed session for `flow_id`,
@@ -807,6 +826,9 @@ impl SignInHandoffDriver {
             Ok(Ok(())) => HandoffOutcome::Accepted,
             Ok(Err(SinkDeliveryError::Rejected)) => HandoffOutcome::Rejected {
                 reason: HandoffRejectReason::SinkRejected,
+            },
+            Ok(Err(SinkDeliveryError::NotSent)) => HandoffOutcome::Rejected {
+                reason: HandoffRejectReason::HostUnreachable,
             },
             Ok(Err(SinkDeliveryError::Timeout | SinkDeliveryError::Unknown)) | Err(_) => {
                 HandoffOutcome::UnknownOutcome
