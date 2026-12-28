@@ -310,14 +310,13 @@ fn status(id: &str, running: u32, waiting: u32, level: Option<&str>) -> PeerHost
 
 fn row(id: &str, state: &str, cached: Option<bool>) -> FleetMachine {
     let machine = json!({ "nodeId": id, "name": id });
-    let mut value = json!({
-        "status": { "machine": machine, "state": state },
-        "penNodeId": format!("pen-{id}")
-    });
+    let mut value = json!({ "status": { "machine": machine, "state": state } });
     if let Some(cached) = cached {
         value["cached"] = Value::Bool(cached);
     }
-    serde_json::from_value(value).expect("a fleet row")
+    let mut row: FleetMachine = serde_json::from_value(value).expect("a fleet row");
+    row.pen_node_id = Some(format!("pen-{id}"));
+    row
 }
 
 #[test]
