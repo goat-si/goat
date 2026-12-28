@@ -976,7 +976,11 @@ impl Actor {
         let personal_skills =
             crate::bot::capabilities::effective_thread_capabilities(&self.host, &self.id)
                 .personal_skills;
-        let snapshot = if let Some(session) = self.session.as_ref().filter(|_| personal_skills) {
+        // Listing them can start a process, so only a message that names a skill asks for them.
+        let names_a_skill =
+            (batch.iter()).any(|q| !goat2_engine_api::native_skill_mentions(&q.text).is_empty());
+        let asks = personal_skills && names_a_skill;
+        let snapshot = if let Some(session) = self.session.as_ref().filter(|_| asks) {
             // Discovery failing or stalling (a hung network folder) leaves the input as written,
             // with no native dispatch: the turn never waits on it past the deadline.
             tokio::time::timeout(

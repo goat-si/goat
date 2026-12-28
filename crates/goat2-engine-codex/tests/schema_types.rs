@@ -120,6 +120,10 @@ fn every_outbound_request_type_is_schema_valid() {
                     UserInput::Image {
                         url: "data:image/png;base64,iVBORw0KGgo=".into(),
                     },
+                    UserInput::Skill {
+                        name: "review".into(),
+                        path: PathBuf::from("/home/me/.codex/skills/review/SKILL.md"),
+                    },
                 ],
                 Some("goat-msg-1"),
                 Some("gpt-6-luna"),

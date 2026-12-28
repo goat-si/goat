@@ -1338,6 +1338,45 @@ async fn a_stalled_native_skill_discovery_does_not_hold_the_turn() {
     assert_eq!(start.authored_text.as_deref(), Some("hello $review"));
 }
 
+/// A name that the engine and a host folder both have goes to the engine's copy. The host asks the
+/// engine only for a message that names a skill.
+#[tokio::test]
+async fn the_engines_own_skill_wins_over_the_hosts_of_the_same_name() {
+    let home = tempfile::tempdir().unwrap();
+    for name in ["review", "host-only"] {
+        let folder = home.path().join(".agents/skills").join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let text = format!("---\nname: {name}\n---\nHOST COPY OF {name}\n");
+        std::fs::write(folder.join("SKILL.md"), text).unwrap();
+    }
+    let folder = home.path().to_path_buf();
+    let t = setup_with(manual(), |o| o.skills_home_dir = Some(folder)).await;
+    let own = goat2_engine_api::NativeSkill {
+        name: "review".into(),
+        path: "/engine/skills/review/SKILL.md".into(),
+        user_invocation_only: false,
+    };
+    t.fake.set_native_skills(vec![own.clone()]);
+
+    let id = start_user_thread(&t, "own-skill", Some("costs $5, no skill")).await;
+    eventually("first turn", || !t.fake.turn_inputs(&id).is_empty()).await;
+    assert_eq!(t.fake.native_skill_reads(), 0);
+
+    let text = "use $review and $host-only";
+    send(&t, &id, "own-skill-steer", text, InputMode::Steer).await;
+    eventually("steer", || !t.fake.steer_inputs(&id).is_empty()).await;
+    assert_eq!(t.fake.native_skill_reads(), 1);
+    let sent = &t.fake.steer_inputs(&id)[0][0];
+    assert!(!sent.text.contains("HOST COPY OF review"), "{}", sent.text);
+    assert!(
+        sent.text.contains("HOST COPY OF host-only"),
+        "{}",
+        sent.text
+    );
+    let snapshot = sent.native_skills.as_ref().unwrap();
+    assert!(snapshot.0 == [own]);
+}
+
 #[tokio::test]
 async fn authored_text_survives_skill_injection_on_start_and_steer() {
     let t = setup(manual()).await;

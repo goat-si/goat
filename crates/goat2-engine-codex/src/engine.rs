@@ -120,6 +120,9 @@ pub struct CodexEngineOptions {
     /// OAuth callback to Codex's loopback listener. Always `true` in production; tests using an
     /// in-process mock HTTP server may opt out explicitly.
     pub verify_callback_owner: bool,
+    /// The host's policy for the skills of a workspace: Codex lists them whatever its own trust
+    /// setting says. Without a policy no workspace is trusted.
+    pub workspace_trust: Option<crate::WorkspaceTrust>,
 }
 
 impl Default for CodexEngineOptions {
@@ -143,6 +146,7 @@ impl Default for CodexEngineOptions {
             diagnostics: None,
             terminal_recheck: terminal_watch::RECHECK,
             verify_callback_owner: true,
+            workspace_trust: None,
         }
     }
 }
@@ -153,6 +157,7 @@ mod events;
 mod factory;
 pub(crate) mod fence;
 mod fork;
+mod native_skills;
 mod prewarm;
 mod remove;
 mod session;

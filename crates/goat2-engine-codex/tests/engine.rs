@@ -9632,3 +9632,7 @@ exit 1
 
 #[path = "engine/session_fidelity.rs"]
 mod session_fidelity;
+
+#[cfg(unix)]
+#[path = "engine/native_skills.rs"]
+mod native_skills;
