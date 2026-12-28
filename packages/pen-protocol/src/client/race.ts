@@ -296,12 +296,15 @@ function isEntry(value: unknown): value is StandbyEntry {
   );
 }
 
+/** A store that never throws: a race goes on without its memory. */
 function asStore(store: StandbyBackoffStore | WebStorage): StandbyBackoffStore {
-  if (!("getItem" in store)) return store;
+  const web = "getItem" in store ? store : undefined;
+  const own = "load" in store ? store : undefined;
   return {
     load: () => {
       try {
-        const saved: unknown = JSON.parse(store.getItem(STANDBY_STORAGE_KEY) ?? "[]");
+        const saved: unknown =
+          own?.load() ?? JSON.parse(web?.getItem(STANDBY_STORAGE_KEY) ?? "[]");
         return Array.isArray(saved) ? saved.filter(isEntry) : [];
       } catch {
         // Damaged, or storage is blocked: nothing is remembered.
@@ -310,8 +313,9 @@ function asStore(store: StandbyBackoffStore | WebStorage): StandbyBackoffStore {
     },
     save: (entries) => {
       try {
-        if (entries.length === 0) store.removeItem(STANDBY_STORAGE_KEY);
-        else store.setItem(STANDBY_STORAGE_KEY, JSON.stringify(entries));
+        if (own !== undefined) return own.save(entries);
+        if (entries.length === 0) web?.removeItem(STANDBY_STORAGE_KEY);
+        else web?.setItem(STANDBY_STORAGE_KEY, JSON.stringify(entries));
         return true;
       } catch {
         return false;
@@ -481,6 +485,8 @@ interface StandbyContext {
   readonly dial: StandbyDial;
   /** Whether a primary relay answered 4404, in this race or in an earlier one of the same session. */
   primaryOffline: boolean;
+  /** Relays that failed in an earlier ping race of the session: no standby relay waits for one again. */
+  readonly failed: Set<string>;
 }
 
 interface Waiting {
@@ -491,29 +497,31 @@ interface Waiting {
 /** When a race may dial its standby relays: once every primary relay failed, or stayed silent too long. */
 class StandbyGate {
   readonly #context: StandbyContext;
-  #primariesLeft: number;
+  /** Primary relays that may still answer. */
+  readonly #primaries: Set<string>;
   #state: "waiting" | "open" | "over";
   #waiting: Array<Waiting> = [];
   #timer: Timer | undefined;
 
-  /** A race over `primaries` primary relays; with none the standby relays need not wait. */
-  constructor(clock: Clock, primaries: number, standbys: number, context: StandbyContext) {
+  /** With no primary relay that may still answer the standby relays need not wait. */
+  constructor(clock: Clock, relays: RelayRoles, context: StandbyContext) {
     this.#context = context;
-    this.#primariesLeft = primaries;
-    this.#state = primaries === 0 ? "open" : "waiting";
-    if (primaries > 0 && standbys > 0)
+    this.#primaries = new Set(relays.primary.filter((relay) => !context.failed.has(relay)));
+    this.#state = this.#primaries.size === 0 ? "open" : "waiting";
+    if (this.#state === "waiting" && relays.standby.length > 0)
       this.#timer = clock.setTimer(RACE_LIMITS.standbyFailoverMs, () => this.#open());
   }
 
   /** A relay of the race failed, with the close code `code` when it had one. */
-  failed(standby: boolean, code: number | undefined): void {
+  failed({ relay, standby }: RacedDial, code: number | undefined): void {
+    this.#context.failed.add(relay);
     if (standby) {
       if (code === 4404) this.#context.dial.offline();
       return;
     }
     if (code === 4404) this.#context.primaryOffline = true;
-    this.#primariesLeft -= 1;
-    if (this.#primariesLeft === 0) this.#open();
+    this.#primaries.delete(relay);
+    if (this.#primaries.size === 0) this.#open();
   }
 
   /** The race ended: no standby relay is dialed any more. */
@@ -623,6 +631,7 @@ export function openSession(options: SessionOptions): Promise<OpenedSession> {
       options.nodeId,
     ),
     primaryOffline: false,
+    failed: new Set(),
   };
   return raceFor(options.kind, options.payload) === "ping"
     ? pingRace(options, relays, context)
@@ -706,12 +715,7 @@ function handshakeRace(
     let remaining = relays.primary.length + relays.standby.length;
     const errors: Array<{ error: unknown; handshake: boolean }> = [];
     const live = new Set<RelayLink>();
-    const gate = new StandbyGate(
-      options.clock,
-      relays.primary.length,
-      relays.standby.length,
-      context,
-    );
+    const gate = new StandbyGate(options.clock, relays, context);
     const dials = dialAll(options, relays, gate);
     dialDeadline(options, dials);
     const decide = (keep: RelayLink | undefined) => {
@@ -719,17 +723,17 @@ function handshakeRace(
       gate.over();
       for (const link of live) if (link !== keep) link.close(1000);
     };
-    const settle = (error: unknown, handshakeError: boolean, standby: boolean) => {
+    const settle = (error: unknown, handshakeError: boolean, raced: RacedDial) => {
       errors.push({ error, handshake: handshakeError });
-      gate.failed(standby, isClose(error));
+      gate.failed(raced, isClose(error));
       remaining -= 1;
       if (remaining === 0 && !decided) {
         decide(undefined);
         reject(pickError(errors));
       }
     };
-    for (const { relay, standby, dial } of dials) {
-      dial.opened.then(
+    for (const raced of dials) {
+      raced.dial.opened.then(
         async (link) => {
           // Losers finish their dial, then close 1000 (an aborted WebSocket handshake reaches the node as 1006).
           if (decided) {
@@ -755,7 +759,7 @@ function handshakeRace(
               return;
             }
             link.close(1000);
-            settle(error, true, standby);
+            settle(error, true, raced);
             return;
           }
           if (decided) {
@@ -773,12 +777,12 @@ function handshakeRace(
           context.dial.reached();
           resolve({
             session: new SecureSession(link, result.keys),
-            relay,
+            relay: raced.relay,
             handshakeHash: result.keys.handshakeHash,
           });
         },
         (error: unknown) => {
-          if (!decided) settle(error, false, standby);
+          if (!decided) settle(error, false, raced);
         },
       );
     }
@@ -796,12 +800,7 @@ async function pingRace(
     let remaining = relays.primary.length + relays.standby.length;
     const errors: Array<{ error: unknown; handshake: boolean }> = [];
     const live = new Set<RelayLink>();
-    const gate = new StandbyGate(
-      options.clock,
-      relays.primary.length,
-      relays.standby.length,
-      context,
-    );
+    const gate = new StandbyGate(options.clock, relays, context);
     const dials = dialAll(options, relays, gate);
     dialDeadline(options, dials);
     // The race's own 15 s: it runs until a pong, every relay failing, or expiry, open sockets or not.
@@ -812,9 +811,9 @@ async function pingRace(
       for (const link of live) link.close(1000);
       reject(new PenError("dial-timeout", "no relay answered within 15 s"));
     });
-    const fail = (error: unknown, standby: boolean) => {
+    const fail = (error: unknown, raced: RacedDial) => {
       errors.push({ error, handshake: false });
-      gate.failed(standby, isClose(error));
+      gate.failed(raced, isClose(error));
       remaining -= 1;
       if (remaining === 0 && !decided) {
         decided = true;
@@ -822,8 +821,8 @@ async function pingRace(
         reject(pickError(errors));
       }
     };
-    for (const { relay, standby, dial } of dials) {
-      dial.opened.then(
+    for (const raced of dials) {
+      raced.dial.opened.then(
         (link) => {
           if (decided) {
             link.close(1000);
@@ -836,7 +835,7 @@ async function pingRace(
             // A relay whose ping cannot be sent has failed; the race goes on without it.
             live.delete(link);
             link.close(1000);
-            fail(error, standby);
+            fail(error, raced);
             return;
           }
           const closedEarly = link.closed.then((code) => {
@@ -852,16 +851,16 @@ async function pingRace(
               gate.over();
               deadline.cancel();
               for (const other of live) if (other !== link) other.close(1000);
-              resolve({ relay, standby, link });
+              resolve({ relay: raced.relay, standby: raced.standby, link });
             },
             (error: unknown) => {
               live.delete(link);
-              if (!decided) fail(error, standby);
+              if (!decided) fail(error, raced);
             },
           );
         },
         (error: unknown) => {
-          if (!decided) fail(error, standby);
+          if (!decided) fail(error, raced);
         },
       );
     }
@@ -873,7 +872,11 @@ async function pingRace(
     winner.link.close(1000);
     const badAnswer = error instanceof PenError && error.code === "bad-message-2";
     const without = (list: ReadonlyArray<string>) => list.filter((relay) => relay !== winner.relay);
-    const rest = { primary: without(relays.primary), standby: without(relays.standby) };
+    const rest = {
+      primary: without(relays.primary),
+      // A standby relay gets one dial a session.
+      standby: without(relays.standby).filter((relay) => !context.failed.has(relay)),
+    };
     if (isClose(error) === 4404) {
       if (winner.standby) context.dial.offline();
       else context.primaryOffline = true;

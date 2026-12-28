@@ -35,6 +35,8 @@ const ANSWER: Duration = Duration::from_millis(600);
 enum Path {
     /// The machine answers message 1 this long after the dial.
     Answer(Duration),
+    /// The same, but the socket is gone before the phone confirms.
+    AnswerAndDrop(Duration),
     /// The dial fails without a code (DNS, TCP, TLS, HTTP 5xx).
     Refused,
     /// The relay opens the socket and closes it with this code after message 1.
@@ -60,7 +62,7 @@ struct World {
 
 async fn link(path: Path, node: Arc<PenIdentity>) -> Result<OuterLink, PenClientError> {
     match path {
-        Path::Answer(after) => {
+        Path::Answer(after) | Path::AnswerAndDrop(after) => {
             // discipline-allow: test-fixed-sleep tokio's paused clock, which moves by itself while every task waits
             tokio::time::sleep(after).await;
         }
@@ -75,7 +77,7 @@ async fn link(path: Path, node: Arc<PenIdentity>) -> Result<OuterLink, PenClient
             return;
         };
         let answer = match path {
-            Path::Answer(_) => {
+            Path::Answer(_) | Path::AnswerAndDrop(_) => {
                 let id = node.node_id();
                 let hs = ResponderHandshake::read_message1(
                     ChannelTag::Release,
@@ -96,6 +98,9 @@ async fn link(path: Path, node: Arc<PenIdentity>) -> Result<OuterLink, PenClient
             _ => std::future::pending().await,
         };
         let _ = ws.send(answer).await;
+        if matches!(path, Path::AnswerAndDrop(_)) {
+            return;
+        }
         while let Some(Ok(_)) = ws.next().await {}
     });
     let ws = WebSocketStream::from_raw_socket(ours, Role::Client, None).await;
@@ -333,6 +338,16 @@ async fn a_primary_4404_does_not_wake_the_standby_during_its_wait_even_after_a_r
     let from = w.mark().await;
     w.dial(&[P, S]).await.unwrap_err();
     assert_eq!(w.dials(S, from).len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_retry_after_a_lost_direct_path_keeps_the_wait_its_first_race_started() {
+    let off = Path::Close(close_code::OFFLINE);
+    let w = World::new(&[(D, Path::AnswerAndDrop(ANSWER)), (P, off), (S, off)]);
+    let err = w.dial_all(&[D], &[P, S], &[]).await.err().expect("off");
+    assert!(matches!(err, PenClientError::Offline), "{err}");
+    assert_eq!(w.dials(P, NOW).len(), 2, "both races asked the primary");
+    assert_eq!(w.dials(S, NOW).len(), 1);
 }
 
 #[tokio::test(start_paused = true)]

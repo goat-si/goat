@@ -227,6 +227,24 @@ it("ping race: a primary that pongs and then ends the handshake 4404 counts as o
   expect(t.dials(S)).toHaveLength(0);
 });
 
+it("ping race: the race after a lost winner does not wait again for primaries that failed before it", async () => {
+  const p = browser(RACES[1].session);
+  const t = p.open({ relays: [P, Q] });
+  await offline(t.fake.socketFor(P));
+  const q = t.fake.socketFor(Q);
+  q.open();
+  await q.whenSent(1);
+  q.receive("pong");
+  await q.whenSent(2);
+  q.remoteClose(4404);
+  // P is asked once more and stays silent; the standby relay is dialed beside it.
+  const again = [await t.fake.whenSocket(3), await t.fake.whenSocket(4)];
+  expect(again.map((s) => s.url.split("/v1/")[0])).toEqual([P, S]);
+  expect(p.clock.now()).toBe(1_000_000_000);
+  await answer(t.fake.socketFor(S), "ping", Kind.Join);
+  expect((await t.result).relay).toBe(S);
+});
+
 /** One session to a node that is off: every relay dialed answers 4404. Whether that reached the standby relay. */
 async function seekNode(p: ReturnType<typeof browser>, overrides: Partial<SessionOptions> = {}) {
   const t = p.open(overrides);
@@ -349,6 +367,13 @@ describe("the wait for a node that was offline on a standby relay", () => {
       expect(b.items.size).toBe(0);
     }
     expect(held).toMatchObject([{ peer: NODE, waitSecs: 60 }]);
+
+    const broken = () => {
+      throw new Error("no store");
+    };
+    const t = browser().open({ standbyStore: { load: broken, save: broken } });
+    await answer(t.fake.socketFor(P), "handshake", Kind.Session);
+    expect((await t.result).relay).toBe(P);
   });
 });
 

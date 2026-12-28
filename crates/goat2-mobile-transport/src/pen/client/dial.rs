@@ -516,13 +516,14 @@ pub(super) async fn dial_session_inner(
     let dial_gate: WriteGate = Arc::new(move || {
         tokio::time::Instant::now() < deadline && live.as_ref().is_none_or(|g| g())
     });
-    let legs = RelayLegs {
+    let memory = || Arc::new(policy.dial(&opts.node_id, hs.kind == KIND_SESSION));
+    let mut legs = RelayLegs {
         dial_gate,
         tunnels: legs.tunnels.cloned(),
         base: Arc::new(relay_of.clone()),
         control: is_ctrl,
         generation,
-        memory: Arc::new(policy.dial(&opts.node_id, hs.kind == KIND_SESSION)),
+        memory: memory(),
     };
     let first_attempt = run_race_once(
         candidates,
@@ -538,7 +539,8 @@ pub(super) async fn dial_session_inner(
     let result = match first_attempt {
         Ok(res) => Ok(res),
         Err(RaceInternalError::DirectConfirmFailed) if !relay_urls.is_empty() => {
-            // Direct winner failed during Confirm(): retry relay-only.
+            // Direct winner failed during Confirm(): retry relay-only, with what the first race learned about the relays.
+            legs.memory = memory();
             let relay_only = plan_with_roles(&[], &relay_urls, &fallback_urls, &roles);
             run_race_once(
                 relay_only,
