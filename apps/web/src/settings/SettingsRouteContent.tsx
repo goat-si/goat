@@ -420,6 +420,7 @@ export function SettingsRouteContent({
             selectSettingsTab(SETTINGS_SECURITY_SYSTEM_PATH, tab, `#${tab}`);
           }}
           onOpenComputerUse={() => navigateSettings(SETTINGS_COMPUTER_USE_PATH)}
+          onOpenInbox={() => setUi({ mode: "inbox" })}
         />
       );
       break;
