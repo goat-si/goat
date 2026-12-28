@@ -128,6 +128,13 @@ pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
     let cfg = l.config;
     let mut out = Vec::new();
     let mut silent_remote: Vec<u64> = Vec::new();
+    // Released pieces ([release_queued]) whose notice the bot has not got yet.
+    let unannounced: Vec<u64> = (l.outbox.iter())
+        .filter_map(|o| match &o.notice {
+            Notice::Promoted { promotion } => Some(promotion.seq),
+            _ => None,
+        })
+        .collect();
     // A run that ended to wait on purpose is superseded once its worker went on: a run of it is
     // live, or a run that started after this one ended and is watched in its place. Run order
     // is by start time (entry seqs are allocation order, which a catch-up does not keep).
@@ -157,6 +164,15 @@ pub fn scan(l: &mut WorkLedger, now_ms: i64) -> Vec<WatchdogAlert> {
         .map(|e| e.seq)
         .collect();
     for e in &mut l.entries {
+        // The bot cannot start such a piece before its notice, which carries the stored task: its
+        // clocks start with the delivery, so it is neither expired nor called stalled before.
+        if e.state == WorkState::Running
+            && e.thread_id.is_none()
+            && e.request_id.is_none()
+            && unannounced.contains(&e.seq)
+        {
+            e.last_progress_at_ms = now_ms;
+        }
         match e.state {
             // No card here to show progress, asks or a run end: only the peer's reports do.
             WorkState::Running if e.remote.is_some() => {

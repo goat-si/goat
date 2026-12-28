@@ -436,6 +436,31 @@ fn only_the_persons_explicit_resume_lifts_a_stop_early() {
     ));
 }
 
+/// Released remote work whose notice cannot be delivered for hours is kept, with its stored task.
+/// The silence bound counts from the delivery.
+#[test]
+fn released_remote_work_does_not_expire_before_its_notice_is_delivered() {
+    let mut l = WorkLedger::default();
+    let silence = l.config.remote_silence_ms;
+    queued_by_an_earlier_version(&mut l, remote_req("Remote two", "r2"), T0);
+    assert!(watchdog::release_queued(&mut l, T0, |_| true));
+    let late = T0 + silence + HOUR;
+    assert!(scan(&mut l, late).is_empty());
+    let Notice::Promoted { promotion } = l.outbox[0].notice.clone() else {
+        panic!("{:?}", l.outbox);
+    };
+    assert!(watchdog::still_running(&l, &promotion), "still announced");
+    let id = l.outbox[0].id.clone();
+    watchdog::mark_sent(&mut l, id);
+    assert!(scan(&mut l, late + silence - 1).is_empty());
+    assert_eq!(
+        scan(&mut l, late + silence).len(),
+        1,
+        "never started: dropped"
+    );
+    assert!(l.entries.is_empty());
+}
+
 /// A stop also takes work an earlier version left queued: it is not released afterwards.
 #[test]
 fn stopped_work_of_an_earlier_versions_queue_is_not_released() {

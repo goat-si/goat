@@ -30,6 +30,7 @@ Remove the limit. No new number and no setting.
   compared with the ledger when it resumes.
 - A notice is dropped at delivery when its piece already ended, so a late one starts nothing again. While
   the piece runs the notice still goes: the stored task reaches the bot and its call joins the worker.
+- A released piece does not expire or stall before its notice is delivered.
 - The Hub transfer keeps its `lanes` field, always empty, because older machines require it.
 - The unused contract constant `MAX_CHILDREN_PER_BOT = 4` is deleted. Only tests read it.
 

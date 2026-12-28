@@ -13,10 +13,16 @@ pub(super) fn releasable_bots(host: &Host) -> BTreeSet<BotId> {
     }) {
         return BTreeSet::new();
     }
-    let installing = crate::bot::auto_hub::archive::unfinished_bots(host);
-    host.bots_snapshot()
+    // The registry first: a transfer records its mapping before it registers a bot, so a bot seen
+    // here has its mapping on disk by the time the unfinished transfers are read.
+    let mut bots: BTreeSet<BotId> = host
+        .bots_snapshot()
         .into_iter()
-        .filter(|b| b.archived_at.is_none() && !installing.contains(&b.bot_id))
+        .filter(|b| b.archived_at.is_none())
         .map(|b| b.bot_id)
-        .collect()
+        .collect();
+    for bot in crate::bot::auto_hub::archive::unfinished_bots(host) {
+        bots.remove(&bot);
+    }
+    bots
 }
