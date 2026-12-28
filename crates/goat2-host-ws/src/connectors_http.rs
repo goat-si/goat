@@ -2052,6 +2052,47 @@ mod tests {
         }
     }
 
+    /// The list is one person's state at this moment: no answer of it is stored, refusals included.
+    #[tokio::test]
+    async fn the_list_of_marked_chats_is_never_stored() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (lane_store, _) =
+            goat2_host_store::LaneAStore::open_unsynced(dir.path()).expect("store");
+        let host: Arc<dyn WsHost> = Arc::new(FakeConnectorsHost {
+            svc: ConnectorService::open(dir.path()).expect("open connector service"),
+            store: Arc::new(lane_store),
+            bots: std::sync::Mutex::new(Vec::new()),
+            upserted_mcp: std::sync::Mutex::new(Vec::new()),
+            patched_mcp: std::sync::Mutex::new(Vec::new()),
+            removed_mcp: std::sync::Mutex::new(Vec::new()),
+            settings: Default::default(),
+            oauth: None,
+            refuses_servers: false,
+        });
+        let guard = HttpGuard::new(HttpGuardConfig::base(Some(41234), false));
+        let data_dir = dir.path().to_path_buf();
+        let token = "tok-secret".to_owned();
+        let ui = serve(router(host.clone(), data_dir.clone(), token, guard)).await;
+        let phone = serve(phone_router(host.clone(), data_dir.clone())).await;
+        let peer = serve(peer_snapshot_router(host, data_dir)).await;
+        let path = goat2_contracts::GOOGLE_WORKSPACE_MARKS_PATH;
+        let far = "?machine=11111111-1111-4111-8111-111111111111";
+        for (base, query, token, status) in [
+            (&ui, "", "tok-secret", 200),
+            (&ui, "", "wrong", 401),
+            (&ui, far, "tok-secret", 403),
+            (&ui, "?machine=not%20an%20id", "tok-secret", 400),
+            (&phone, "", "", 200),
+        ] {
+            let request = reqwest::Client::new().get(format!("{base}{path}{query}"));
+            let answer = request.bearer_auth(token).send().await.unwrap();
+            assert_eq!(answer.status(), status, "{query}");
+            assert_no_store(&answer);
+        }
+        let from_peer = reqwest::get(format!("{peer}{path}")).await.unwrap();
+        assert_eq!(from_peer.status(), 404);
+    }
+
     /// The peer request does not say which model gets the answer.
     #[tokio::test]
     async fn another_machine_cannot_call_a_google_workspace_connector() {

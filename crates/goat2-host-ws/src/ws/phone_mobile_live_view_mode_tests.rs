@@ -275,6 +275,9 @@ fn phone_update_settings_allows_only_notification_fields_under_settings_write() 
             "machine":{"nodeId":"node-1","name":"Mac Studio"}}),
         json!({"type":"update_settings","reqId":"r","clientRequestId":"c","vaultFenceEnabled":true,
             "cuaStrictInputGuards":false}),
+        json!({"type":"update_settings","reqId":"r","clientRequestId":"c","enforceWorkspaceTransferInFullAccess":true}),
+        json!({"type":"update_settings","reqId":"r","clientRequestId":"c","enforceWorkspaceTransferInFullAccess":false,
+            "promptSuggestions":true}),
         json!({"type": "update_settings", "reqId": "r-e", "clientRequestId": "c-e"}),
         json!({
             "type": "update_settings",

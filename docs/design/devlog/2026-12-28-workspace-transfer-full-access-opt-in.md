@@ -73,6 +73,19 @@ itself after 50 ms. They, and an older one in workspace_relay_tests.rs, now keep
   again after the mark is written (is_free_once_marked), on every way into a chat in full access. The
   fix has a test that is red without it. No third round, by the two-round rule.
 
+## Review of the open pull request (Opus, c227a74bca9): 2 P1
+
+- P1 fixed: a linked machine, and a browser behind a proxy, could turn the check on and off. The fence
+  beside it refused both, the new setting did not, although this entry and the pull request said that
+  only the window of the computer can. Now the sending and the receiving side refuse it
+  (ws/remote_settings/own_device.rs, ws_remote/remote_settings.rs). A paired phone was refused before,
+  and tests hold that too.
+- P1 fixed: turning the check on, leaving full access or taking a consent back did not end a turn that
+  the engine had and had not reported as started, because there is no active run yet. Its start gate
+  now counts as well.
+- CI: the route that lists the marked chats had no wire class. It is NoStore, and a test reads the
+  header on answers and refusals. It was missed because only the library tests of goat2-host-ws ran.
+
 ## Not in this change
 
 - Connecting a Google app still needs an AI account that may have its data. That gate has no thread.

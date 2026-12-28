@@ -256,7 +256,9 @@ impl Host {
                 .collect();
             let live: Vec<ThreadId> = live;
             for id in live {
-                let running = host.runtime_of(&id).filter(|rt| rt.active_run.is_some());
+                // A turn on its way is no active run until the engine says that it started.
+                let running = (host.runtime_of(&id))
+                    .filter(|rt| rt.active_run.is_some() || rt.start_gate.is_some());
                 let refused = running
                     .and_then(|rt| rt.transfer_receiver)
                     .filter(|_| host.checks_workspace_transfer(&id))

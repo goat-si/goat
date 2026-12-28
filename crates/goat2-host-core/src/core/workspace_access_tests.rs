@@ -266,6 +266,49 @@ async fn leaving_full_access_ends_a_run_that_is_now_refused() {
     r.host.shutdown().await;
 }
 
+/// The engine took the turn and has not said yet that it started: there is no active run to see.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_that_has_not_started_yet_is_ended_as_well() {
+    for leaves in [false, true] {
+        let r = rig(None).await;
+        r.fake.set_script(crate::engine::fake::FakeScript {
+            auto_finish: false,
+            skip_turn_started: true,
+            ..Default::default()
+        });
+        let id = in_mode(&r, "thr_full", &["gmail"], RuntimeMode::FullAccess);
+        let plain = in_mode(&r, "thr_plain", &[], RuntimeMode::FullAccess);
+        let waits = |id: &ThreadId| {
+            (r.host.runtime_of(id)).is_some_and(|rt| {
+                rt.active_run.is_none() && rt.start_gate.is_some() && rt.pending_start.is_none()
+            })
+        };
+        for id in [&id, &plain] {
+            send(&r.host, id, id.as_str(), "followup").await;
+            until("the engine has the turn", || ran(&r, id) == 1 && waits(id)).await;
+        }
+        if leaves {
+            for id in [&id, &plain] {
+                let changed = ThreadChanged {
+                    runtime_mode: Some(RuntimeMode::ApprovalRequired),
+                    ..Default::default()
+                };
+                let line = LogEvent::ThreadChanged(Box::new(changed));
+                r.host.append(id, vec![line]).unwrap();
+            }
+        } else {
+            opt_in(&r, true).await;
+        }
+        let ended = |id: &ThreadId| {
+            let lines = r.host.inner.store.read_after(id, 0).unwrap();
+            (lines.iter()).any(|line| matches!(line.event, LogEvent::RunFinished(_)))
+        };
+        until("the refused turn is ended", || ended(&id)).await;
+        assert!(waits(&plain) && !ended(&plain), "an ordinary turn goes on");
+        r.host.shutdown().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn every_other_mode_keeps_the_check() {
     let r = rig(None).await;
