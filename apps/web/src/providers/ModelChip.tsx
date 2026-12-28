@@ -10,6 +10,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useClient } from "../host/HostProvider.tsx";
 import { commandKeepingUncertainKey } from "../host/uncertainWrites.ts";
 import { resolveModelShortName } from "@goat2/client/model-short-name";
+import { driverNamedByInstance } from "@goat2/client/subagents";
 import { modelSelectionsEqual } from "./modelTraits.ts";
 import { useProviderEntries, useProvidersMachine } from "./context.tsx";
 import { iconOf, title, titleParts } from "./view.ts";
@@ -301,7 +302,7 @@ export function ModelChip({ selection: selected, onChange, onSwitchNow = null, l
   const effort = effortLabel(selection, model);
   const speed = resolveSpeed(selection, model);
   const tierChoice = speed && speed.index > 0 ? speed.choices[speed.index] : undefined;
-  const driver = entry?.driver ?? (selection.instanceId.split("-")[0] ?? "codex");
+  const driver = entry?.driver ?? driverNamedByInstance(selection.instanceId) ?? (selection.instanceId.split(/[-_:]/)[0] || "codex");
   const composer = variant === "composer";
   const bg = composer
     ? (open ? "var(--goat2-selected-strong, #E8E8E8)" : "var(--goat2-surface-muted, #F3F3F3)")

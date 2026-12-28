@@ -22,6 +22,7 @@ import type { ThreadCard } from "../host/wire.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { cardsSubscribeOf } from "../lib/cardsSubscribe.ts";
 import { EMPTY_V2_ITEM_SUPPORT, type V2ItemSupport } from "@goat2/client/runtime/state/itemSupport";
+import { driverNamedByInstance } from "@goat2/client/subagents";
 import {
   useTimelineIsGitRepo,
   useTimelineProjectedItems,
@@ -143,39 +144,27 @@ const NON_FORKABLE_CAPABILITIES = Object.freeze(makeCapabilities(false, false));
 
 const VALID_DRIVER_SLUG_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/;
 
-const KNOWN_PROVIDER_DRIVERS: ReadonlyArray<readonly [string, string]> = [
-  ["claudeagent", "claudeAgent"],
-  ["claude", "claudeAgent"],
-  ["codex", "codex"],
-  ["antigravity", "antigravity"],
-  ["grok", "grok"],
-  ["cursor", "cursor"],
-  ["pi", "pi"],
-  ["opencode", "opencode"],
-  ["muse", "muse"],
-  ["omo", "omo"],
-  ["mhc", "mhc"],
-];
-
 /**
- * Resolves the canonical `ProviderDriverKind` for a thread card from its `providerInstanceId`,
- * avoiding misclassifying non-Codex providers as `"codex"`.
+ * Resolves the canonical `ProviderDriverKind` for a thread card from `engineRef.driver` (when present)
+ * or its `providerInstanceId`, avoiding misclassifying non-Codex providers as `"codex"`.
  */
 export function resolveProviderDriver(card: ThreadCard | null): ProviderDriverKind {
+  const refDriver = card?.engineRef?.driver;
+  if (typeof refDriver === "string") {
+    const trimmedRef = refDriver.trim();
+    if (trimmedRef.length > 0 && VALID_DRIVER_SLUG_RE.test(trimmedRef)) {
+      return ProviderDriverKind.make(trimmedRef);
+    }
+  } else if (refDriver !== null && typeof refDriver === "object" && "acpRegistry" in refDriver) {
+    return ProviderDriverKind.make("acpRegistry");
+  }
   const raw = card?.engine.providerInstanceId?.trim() ?? "";
   if (raw.length === 0) {
     return ProviderDriverKind.make("codex");
   }
-  const normalized = raw.toLowerCase();
-  for (const [prefix, canonical] of KNOWN_PROVIDER_DRIVERS) {
-    if (
-      normalized === prefix ||
-      normalized.startsWith(`${prefix}-`) ||
-      normalized.startsWith(`${prefix}_`) ||
-      normalized.startsWith(`${prefix}:`)
-    ) {
-      return ProviderDriverKind.make(canonical);
-    }
+  const inferred = driverNamedByInstance(raw);
+  if (inferred !== null) {
+    return ProviderDriverKind.make(inferred);
   }
   if (VALID_DRIVER_SLUG_RE.test(raw)) {
     return ProviderDriverKind.make(raw);
@@ -193,13 +182,13 @@ export function makeProviderSession(
 ): OrchestrationV2ProviderSession {
   const cardId = card?.id ?? "unknown";
   const instanceId = card?.engine.providerInstanceId?.trim() || "codex";
+  const driver = resolveProviderDriver(card);
   const cwd = effectiveThreadCwd(card) || "/";
   const model = card?.engine.modelSelection.model ?? null;
-  const cacheKey = `${cardId}\0${instanceId}\0${cwd}\0${model ?? ""}\0${canFork ? "1" : "0"}\0${canCheckpointFilesystem ? "1" : "0"}`;
+  const cacheKey = `${cardId}\0${instanceId}\0${driver}\0${cwd}\0${model ?? ""}\0${canFork ? "1" : "0"}\0${canCheckpointFilesystem ? "1" : "0"}`;
   const cached = providerSessionCache.get(cacheKey);
   if (cached) return cached;
 
-  const driver = resolveProviderDriver(card);
   const session: OrchestrationV2ProviderSession = Object.freeze({
     id: ProviderSessionId.make(`goat2-session:${cardId}`),
     driver,

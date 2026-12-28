@@ -8,6 +8,7 @@ import { addComposerFolders, notifyFileAttachmentsUnavailable } from "../../surf
 import { NewThreadHero, NewThreadToolbar, sideChat, useNewThreadTarget } from "../../surfaces.threadColumn.ts";
 import { useV1ProviderCommands } from "../../surfaces.ts";
 import { isStandaloneClearCommand } from "@goat2/client/composer-trigger";
+import { supportsAdditionalWorkspaceFolders, supportsProviderFork } from "@goat2/client";
 import { hasCompactableConversation, isPlainCompactCommand, trimComposerMessage } from "../compactAvailability.ts";
 import { setupApproveAvailable, setupApproveCommand, setupCancelAvailable, setupSkipCommand } from "../setupRetry.ts";
 import { ThreadReadError } from "../ThreadReadError.tsx";
@@ -662,7 +663,6 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   // v1 ChatComposer.tsx:3776-3785: a `/side …` draft in a main thread is a local command, so the composer shows its plain
   // Send (which opens the side chat) instead of the running turn's Stop (lifted composerSideChatPresentation.ts).
   const sideChatAvailable = card !== null && !card.sideChatOf && !editing && onSideCommand !== undefined;
-  const canFork = card !== null && !card.sideChatOf && !editing;
   const { nonce: modelPickerNonce, request: requestModelPicker } = useModelPickerRequests(({ inSideChat }) => {
     if (hidden) return false;
     if (splitPane) return Boolean(document.activeElement?.closest("[data-split-thread-pane]"));
@@ -673,12 +673,14 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const activeProvider = providerEntries?.find((p) => p.instanceId === displayedSelection?.instanceId);
   const activeProviderDriver = activeProvider?.driver ?? null;
   const hostSupportsAdditionalFolders = useHostCapability(isNewMainThread && !newTarget.machine ? client : null, "multiFolderThreads") === true;
-  const supportsAdditionalFolders = hostSupportsAdditionalFolders && (activeProviderDriver === "codex" || activeProviderDriver === "claudeAgent");
+  const supportsAdditionalFolders = hostSupportsAdditionalFolders && supportsAdditionalWorkspaceFolders(activeProvider);
   const providerCwd = card ? effectiveThreadCwd(card) : (newTarget.machine ? null : (newTarget.cwd ?? null));
   // Workspace provider commands are listed by this host for a folder; a remote thread's folder is on its machine.
   const workspaceCommands = useV1ProviderCommands(activeProvider, card?.machine ? null : providerCwd);
   const engineSelection = card?.engine.modelSelection ?? displayedSelection;
   const engineProvider = providerEntries?.find((p) => p.instanceId === engineSelection?.instanceId) ?? null;
+  const providerAllowsFork = engineProvider ? supportsProviderFork(engineProvider) : true;
+  const canFork = card !== null && !card.sideChatOf && !editing && providerAllowsFork;
   const contextFallbackMaxTokens = resolveContextWindowFallbackMaxTokens(engineSelection, providerEntries);
   const contextModelName = resolveContextWindowModelDisplayName(engineSelection, providerEntries);
   const modelPending = useModelChangePending(card?.id ?? null);
@@ -849,7 +851,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
             // A bot conversation (a bot's chat or one of its Slack conversations) beside the bot chat reads as the bot chat:
             // messages and decisions only. Its full trace stays one click away (the pane's Full button opens the thread view).
             {...(splitPane && card.kind === "bot" ? { rowsFilter: splitBotRowsFilter } : {})}
-            enableTurnFork={!card.sideChatOf && card.kind !== "bot" && !fenced}
+            enableTurnFork={!card.sideChatOf && card.kind !== "bot" && !fenced && providerAllowsFork}
             enableCheckpointRollback={!card.sideChatOf && card.kind !== "bot" && card.kind !== "worker" && !fenced && Boolean(effectiveThreadCwd(card))}
             onSetComposerDraft={setComposerDraftFromTimeline}
             onVisualFollowUp={fenced ? undefined : sendVisualFollowUp}

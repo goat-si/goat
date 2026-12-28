@@ -7,7 +7,11 @@ import { HostErrorText } from "../i18n/HostErrorText";
 import "./contextUsage.css";
 import { useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import type { MachineRef } from "@goat2/contracts-rs";
-import { summarizeComposerContextBudget, type ComposerContextBudgetTier } from "@goat2/client";
+import {
+  summarizeComposerContextBudget,
+  supportsAutoCompactWindow,
+  type ComposerContextBudgetTier,
+} from "@goat2/client";
 import {
   PRE_COMPACTION_CONTEXT_RATIO_THRESHOLD,
   isPreCompactionRecommended,
@@ -135,7 +139,7 @@ export function ContextUsageRing(props: {
   readonly modelName?: string | null | undefined;
   readonly unreportedMessage?: string | undefined;
   readonly fallbackMaxTokens?: number | null | undefined;
-  /** The account this chat runs on, from its own machine's provider list; a Claude account adds the auto-compact window. */
+  /** The account this chat runs on, from its own machine's provider list; when it supports auto-compact window config, the popover shows the preset control. */
   readonly provider?: ServerProviderEntry | null | undefined;
   /** The other machine this chat runs on; none for this machine. */
   readonly machine?: MachineRef | null | undefined;
@@ -176,8 +180,8 @@ export function ContextUsageRing(props: {
     props.preCompactionRecommended ??
     isPreCompactionRecommended(props.usage, props.fallbackMaxTokens);
   const showPreCompactFork = Boolean(props.onPreCompactFork && preCompactEligible);
-  const claude = props.provider?.driver === "claudeAgent" ? props.provider : null;
-  const interactivePopover = Boolean(props.onCompact || showPreCompactFork || claude);
+  const autoCompactProvider = supportsAutoCompactWindow(props.provider) ? (props.provider ?? null) : null;
+  const interactivePopover = Boolean(props.onCompact || showPreCompactFork || autoCompactProvider);
   const openAndFocus = () => {
     cancelClose();
     setOpen(true);
@@ -309,7 +313,7 @@ export function ContextUsageRing(props: {
       </button>
       {open || windowChange.busy ? (
         // The machine's connection outlives the popover while a change is on its way, so its answer still arrives.
-        <ContextProviderScope machine={claude ? props.machine : null}>
+        <ContextProviderScope machine={autoCompactProvider ? props.machine : null}>
         {open ? (
         // Gap G33: the shared popup root, so the chat column's overflow clip never cuts the popover off.
         <AnchoredPopup anchor={anchor} placement={RING_POPOVER_PLACEMENT} zIndex={50}>
@@ -370,9 +374,9 @@ export function ContextUsageRing(props: {
               {miss ? <div data-context-cache-miss=""><Detail label={t("contextUsage.cacheMiss")} value={cacheMissLabel(miss, t)} /></div> : null}
             </div>
           ) : null}
-          {claude ? (
+          {autoCompactProvider ? (
             <ContextAutoCompact
-              provider={claude}
+              provider={autoCompactProvider}
               machine={props.machine}
               hasRun={summary !== null}
               change={windowChange}

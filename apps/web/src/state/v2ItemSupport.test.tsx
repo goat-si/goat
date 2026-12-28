@@ -110,6 +110,14 @@ describe("v2ItemSupport provider driver classification & memoization", () => {
       ["claude-work", "claudeAgent"],
       ["codex", "codex"],
       ["codex-1", "codex"],
+      ["aside", "aside"],
+      ["aside-work", "aside"],
+      ["fx", "fx"],
+      ["fx-2", "fx"],
+      ["acpRegistry_kimi", "acpRegistry"],
+      ["claude-cloud-1", "claudeCloud"],
+      ["devinCloud", "devinCloud"],
+      ["devin-work", "devinCloud"],
       ["customEngine_v2", "customEngine_v2"],
     ];
 
@@ -120,6 +128,21 @@ describe("v2ItemSupport provider driver classification & memoization", () => {
       expect(session.driver, instanceId).toBe(expectedDriver);
       expect(session.providerInstanceId, instanceId).toBe(instanceId);
     }
+
+    // Prefer explicit card.engineRef.driver (string or ACP object) over providerInstanceId prefix heuristics,
+    // and ensure makeProviderSession cache refreshes when engineRef.driver arrives.
+    const beforeRefCard = makeCard("custom-alias-1");
+    expect(makeProviderSession(beforeRefCard, true, false).driver).toBe("custom-alias-1");
+    const explicitDriverCard = makeCard("custom-alias-1", {
+      engineRef: { driver: "aside", externalId: "ext-1" } as unknown as ThreadCard["engineRef"],
+    });
+    expect(resolveProviderDriver(explicitDriverCard)).toBe("aside");
+    expect(makeProviderSession(explicitDriverCard, true, false).driver).toBe("aside");
+    const acpObjDriverCard = makeCard("custom-alias-1", {
+      engineRef: { driver: { acpRegistry: { agentId: "kimi" } }, externalId: "ext-2" } as unknown as ThreadCard["engineRef"],
+    });
+    expect(resolveProviderDriver(acpObjDriverCard)).toBe("acpRegistry");
+    expect(makeProviderSession(acpObjDriverCard, true, false).driver).toBe("acpRegistry");
 
     // Only missing or invalid slug values fall back to "codex".
     expect(resolveProviderDriver(null)).toBe("codex");
