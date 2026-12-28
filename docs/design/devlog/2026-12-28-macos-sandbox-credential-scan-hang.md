@@ -20,6 +20,10 @@ was cancelled after 45 minutes.
 - Observed in the same CI log: four `egress_proxy` tests and one `bwrap` test failed on macOS before the hang. The
   cancelled job never listed them.
 
+- Observed on this branch: with a long writable path, `workspace_protection_rules` made a regex past the 1024 bytes the
+  profile reader takes, and the launch was refused. `tests/sandbox_exec.rs` failed on it. CI runs only `--lib` on
+  macOS and did not show it.
+
 ## Decisions
 
 - macOS: the content folders are never opened to make a policy. The Seatbelt profile denies the credential names with
@@ -29,7 +33,8 @@ was cancelled after 45 minutes.
   its end is hidden whole.
 - A container has no Seatbelt rules. On macOS its source folder, which the check has opened already, is searched, on a
   thread with a deadline. No complete answer means refused.
-- One string in a Seatbelt profile has to stay under 1024 bytes, so the name rule is several short conditions.
+- One string in a Seatbelt profile has to stay under 1024 bytes, so the name rule is several short conditions,
+  and the workspace rule is split when its names do not fit into one.
 
 ## Known limits
 

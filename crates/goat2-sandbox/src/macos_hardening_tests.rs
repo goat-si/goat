@@ -320,3 +320,20 @@ fn seatbelt_denies_credential_names_after_every_allow() {
     let longest = rule.split('"').map(str::len).max();
     assert!(longest < Some(1024), "{longest:?}");
 }
+
+/// A writable path under several names, as the temporary folder of macOS has them.
+#[test]
+fn rules_for_long_workspace_names_stay_readable() {
+    let root = format!("/var/folders/{}", "long-name/".repeat(7));
+    let policy = SandboxPolicy {
+        write_paths: vec![PathBuf::from(&root)],
+        ..Default::default()
+    };
+    let profile = compile_seatbelt_profile_for_homes(&policy, &[]).unwrap();
+    let longest = profile.split('"').map(str::len).max();
+    assert!(longest < Some(1024), "{longest:?}");
+    for prefix in ["", "/private", "/System/Volumes/Data"] {
+        let name = workspace::regex_text(&format!("{prefix}{root}.goat2"), true).unwrap();
+        assert_caseless_deny(&profile, &name);
+    }
+}
