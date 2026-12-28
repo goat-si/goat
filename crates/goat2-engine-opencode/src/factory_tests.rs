@@ -137,15 +137,15 @@ fn static_answers_match_the_helper_factory() {
         probe.version = Some(version.into());
         probe
     };
-    assert!(factory.supports_plan_mode(&probe("2.0.28")));
-    assert!(factory.supports_plan_mode(&probe("v2.1.0")));
-    assert!(factory.supports_plan_mode(&probe("1.15.13")));
-    assert!(factory.supports_plan_mode(&probe("v1.19.6")));
-    assert!(!factory.supports_plan_mode(&probe("0.9.0")));
-    assert!(!factory.supports_plan_mode(&probe("unknown")));
+    assert!(factory.supports_plan_mode("opencode", &probe("2.0.28")));
+    assert!(factory.supports_plan_mode("opencode", &probe("v2.1.0")));
+    assert!(factory.supports_plan_mode("opencode", &probe("1.15.13")));
+    assert!(factory.supports_plan_mode("opencode", &probe("v1.19.6")));
+    assert!(!factory.supports_plan_mode("opencode", &probe("0.9.0")));
+    assert!(!factory.supports_plan_mode("opencode", &probe("unknown")));
     let mut unread = probe("1.19.6");
     unread.version = None;
-    assert!(!factory.supports_plan_mode(&unread));
+    assert!(!factory.supports_plan_mode("opencode", &unread));
 }
 
 #[tokio::test]

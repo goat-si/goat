@@ -22,5 +22,7 @@
   "hostError.unexpectedResponse": "ホストが予期しない {operation} 応答を返しました。",
   "hostError.updateDelete": "{machine} のスレッドを削除またはアーカイブする前に、このアプリが接続している GOAT 2 ホストを更新してください。",
   "hostError.updateRemote": "このホストの GOAT 2 は古いバージョンです。{machine} のリモートファイル、ターミナル、Git を使うには更新してください。",
+  "hostError.workspaceBlocked": "このチャットには Google Workspace のデータ（{apps}）があり、{name} はこれを受け取れません。このチャットで使う別の AI アカウントを選んでください。",
+  "hostError.workspaceConsent": "このチャットには Google Workspace のデータ（{apps}）があり、{name} に送るには許可が必要です。",
   "hostError.wrongFrame": "ホストが不正なフレームで応答しました。"
 }

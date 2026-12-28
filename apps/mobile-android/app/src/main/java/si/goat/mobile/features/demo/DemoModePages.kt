@@ -29,11 +29,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
@@ -45,6 +43,7 @@ import si.goat.mobile.designsystem.components.GoatPrimaryButton
 import si.goat.mobile.designsystem.components.GoatProviderGlyph
 import si.goat.mobile.designsystem.components.GoatSwitchRow
 import si.goat.mobile.designsystem.components.GoatTextField
+import si.goat.mobile.designsystem.components.rememberBoundedClipboard
 import si.goat.mobile.designsystem.theme.GoatTheme
 import si.goat.mobile.designsystem.theme.GoatType
 import si.goat.mobile.features.threads.ProviderApprovalDecision
@@ -142,8 +141,8 @@ private fun DemoMessageRow(message: DemoMessage) {
 
 @Composable
 private fun DemoMarkdown(text: String) {
-    val clipboard = LocalClipboardManager.current
-    MarkdownMessageBody(markdown = text, onCopyCode = { clipboard.setText(AnnotatedString(it)) })
+    val clipboard = rememberBoundedClipboard()
+    MarkdownMessageBody(markdown = text, onCopyCode = { clipboard.copy(it) })
 }
 
 @Composable

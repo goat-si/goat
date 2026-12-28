@@ -231,9 +231,11 @@ impl TelegramChannelManager {
         external_user_id: &str,
     ) -> Result<TelegramUnlinkResult, TelegramManagerError> {
         self.ensure_exists(connection_id)?;
-        let (unlinked, purged_outbox_count) = self
-            .store
-            .unlink_user_and_purge_outbox(connection_id, external_user_id)?;
+        let (unlinked, purged_outbox_count) = self.store.unlink_user_and_purge_outbox(
+            connection_id,
+            external_user_id,
+            crate::unified_manager::now_ms(),
+        )?;
         Ok(TelegramUnlinkResult {
             unlinked,
             purged_outbox_count,

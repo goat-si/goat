@@ -25,7 +25,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -64,6 +63,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.theme.GoatLayout
 import si.goat.mobile.designsystem.theme.GoatRadius
 import si.goat.mobile.designsystem.theme.GoatTheme
@@ -334,7 +334,7 @@ fun SettingsLicenseScreen(
                                 .fillMaxWidth()
                                 .border(GoatLayout.BorderWidth, colors.border, RoundedCornerShape(GoatRadius.InsetSection)),
                         ) {
-                            SelectionContainer {
+                            GoatSelectionContainer {
                                 Text(
                                     text = entry.noticeText,
                                     style = GoatTokens.MonoStyle.copy(fontSize = 14.sp, lineHeight = 20.sp),

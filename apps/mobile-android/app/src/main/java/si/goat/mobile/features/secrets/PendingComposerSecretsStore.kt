@@ -493,7 +493,7 @@ class PendingComposerSecretsStore internal constructor(
     override fun toString() = "PendingComposerSecretsStore([redacted])"
 
     companion object {
-        /** The app's store. The first use, on the main thread, starts following the app's visibility. */
+        /** The app's store. The first use starts following the app's visibility. */
         val shared: PendingComposerSecretsStore get() = sharedStore.value
 
         /** Null while no secret surface has been on screen, so nothing can be waiting. */
@@ -502,12 +502,16 @@ class PendingComposerSecretsStore internal constructor(
         private val sharedStore = lazy {
             val handler = Handler(Looper.getMainLooper())
             PendingComposerSecretsStore(SystemClock::elapsedRealtime) { delay, action -> handler.postDelayed(action, delay) }.also { store ->
-                ProcessLifecycleOwner.get().lifecycle.addObserver(
-                    LifecycleEventObserver { _, event ->
-                        if (event == Lifecycle.Event.ON_START) store.onAppVisible(true)
-                        if (event == Lifecycle.Event.ON_STOP) store.onAppVisible(false)
-                    },
-                )
+                val follow = Runnable {
+                    ProcessLifecycleOwner.get().lifecycle.addObserver(
+                        LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_START) store.onAppVisible(true)
+                            if (event == Lifecycle.Event.ON_STOP) store.onAppVisible(false)
+                        },
+                    )
+                }
+                // The lifecycle throws on any other thread.
+                if (Looper.myLooper() == Looper.getMainLooper()) follow.run() else handler.post(follow)
             }
         }
     }

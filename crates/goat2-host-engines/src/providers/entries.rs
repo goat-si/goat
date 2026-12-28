@@ -348,7 +348,7 @@ impl Providers {
                 Some(format!("{:x}", Sha256::digest(inventory)))
             };
             let plan_mode = plan_mode_support(
-                &instance.driver,
+                &instance.instance_id,
                 factory.as_ref(),
                 &probe,
                 host.plan_mode_enabled(),

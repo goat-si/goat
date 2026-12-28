@@ -641,6 +641,12 @@ pub fn render_typescript() -> Result<Files, String> {
         export::<GoogleAiTransferPolicyState>(&cfg)?;
         export::<GoogleAiTransferConsentRequest>(&cfg)?;
         export::<GoogleAiTransferPaidKeyRequest>(&cfg)?;
+        export::<GoogleWorkspaceMark>(&cfg)?;
+        export::<GoogleWorkspaceMarkBasis>(&cfg)?;
+        export::<GoogleWorkspaceMarkFinding>(&cfg)?;
+        export::<GoogleWorkspaceMarks>(&cfg)?;
+        export::<GoogleWorkspaceMarkReview>(&cfg)?;
+        export::<GoogleWorkspaceMarkReviewRequest>(&cfg)?;
         export::<BotReadOnlyAllowRecord>(&cfg)?;
         export::<ApprovalOrigin>(&cfg)?;
         export::<BoardEvent>(&cfg)?;

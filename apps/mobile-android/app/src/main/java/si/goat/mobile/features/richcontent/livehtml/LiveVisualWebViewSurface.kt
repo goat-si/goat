@@ -1,5 +1,6 @@
 package si.goat.mobile.features.richcontent.livehtml
 
+import si.goat.mobile.designsystem.components.leaveAfterRendererLoss
 import si.goat.mobile.features.richcontent.RichContentWebLinks
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import android.annotation.SuppressLint
@@ -304,8 +305,9 @@ internal fun LiveVisualWebViewSurface(
 
     var ready by remember { mutableStateOf(false) }
     var overflowX by remember { mutableStateOf(false) }
+    // The renderer ended too often. The page stays away, and the caller shows why.
+    var isStopped by remember { mutableStateOf(false) }
     val webViewHolder = remember { arrayOfNulls<LiveVisualPlatformWebView>(1) }
-    val rendererGone = remember { booleanArrayOf(false) }
     val webViewPaused = remember { booleanArrayOf(false) }
     val lifecycleOwner = LocalLifecycleOwner.current
     var lifecycleResumed by remember(lifecycleOwner) {
@@ -314,7 +316,6 @@ internal fun LiveVisualWebViewSurface(
 
     fun syncWebViewActive(active: Boolean) {
         val view = webViewHolder[0] ?: return
-        if (rendererGone[0]) return
         if (!active && !webViewPaused[0]) {
             webViewPaused[0] = true
             runCatching { view.onPause() }
@@ -387,14 +388,14 @@ internal fun LiveVisualWebViewSurface(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        key(generation) {
+        if (!isStopped) key(generation) {
             val pendingRevealCancelled = remember(generation) { booleanArrayOf(false) }
             val localWebViewHolder = remember(generation) { arrayOfNulls<LiveVisualPlatformWebView>(1) }
-            val localRendererGone = remember(generation) { booleanArrayOf(false) }
 
             DisposableEffect(generation) {
                 onDispose {
                     pendingRevealCancelled[0] = true
+                    // A page that lost its renderer is already destroyed and no longer held.
                     val existing = localWebViewHolder[0]
                     localWebViewHolder[0] = null
                     if (existing != null && webViewHolder[0] === existing) {
@@ -403,9 +404,7 @@ internal fun LiveVisualWebViewSurface(
                     }
                     if (existing != null) {
                         runCatching {
-                            if (!localRendererGone[0]) {
-                                existing.onPause()
-                            }
+                            existing.onPause()
                             existing.removeJavascriptInterface(LIVE_VISUAL_ANDROID_BRIDGE_NAME)
                             existing.stopLoading()
                             existing.loadUrl(LIVE_VISUAL_BASE_URL)
@@ -450,6 +449,7 @@ internal fun LiveVisualWebViewSurface(
 
                     val defaultErrorMessage = viewContext.getString(R.string.rich_live_visual_render_error)
                     val bridge = LiveVisualJsBridge(mainHandler) { raw ->
+                        if (pendingRevealCancelled[0]) return@LiveVisualJsBridge
                         val message = parseLiveVisualBridgeMessage(raw, bridgeSecret, defaultErrorMessage)
                             ?: return@LiveVisualJsBridge
                         when (message) {
@@ -581,25 +581,27 @@ internal fun LiveVisualWebViewSurface(
                             view: WebView,
                             detail: RenderProcessGoneDetail,
                         ): Boolean {
-                            localRendererGone[0] = true
+                            if (localWebViewHolder[0] !== view) return true
+                            pendingRevealCancelled[0] = true
+                            localWebViewHolder[0] = null
                             if (webViewHolder[0] === view) {
-                                rendererGone[0] = true
+                                webViewHolder[0] = null
+                                webViewPaused[0] = false
                             }
+                            view.leaveAfterRendererLoss()
+                            ready = false
+                            overflowX = false
                             val fatalError = patchController.onRenderProcessGone()
                             if (fatalError != null) {
+                                isStopped = true
                                 latestOnError?.invoke(fatalError)
                             } else {
-                                pendingRevealCancelled[0] = true
-                                ready = false
-                                overflowX = false
                                 generation = patchController.generation
                             }
                             return true
                         }
                     }
 
-                    localRendererGone[0] = false
-                    rendererGone[0] = false
                     localWebViewHolder[0] = webView
                     webViewHolder[0] = webView
                     val shouldPause = !latestVisible || !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
@@ -615,14 +617,16 @@ internal fun LiveVisualWebViewSurface(
                             val document = withContext(Dispatchers.Default) {
                                 buildLiveVisualPage(html, bridgeSecret) { loadOfflineChartRuntimeAsset(viewContext) }
                             }
-                            if (!pendingRevealCancelled[0] && !localRendererGone[0]) load(document)
+                            if (!pendingRevealCancelled[0]) load(document)
                         }
                     } else {
                         load(shellHtml)
                     }
                     webView
                 },
-                update = { view ->
+                update = update@{ view ->
+                    // Can run once more for a page that has just lost its renderer.
+                    if (localWebViewHolder[0] !== view) return@update
                     view.fullscreenMode = fullscreen
                     view.overflowX = overflowX
                     view.isHorizontalScrollBarEnabled = fullscreen || overflowX
@@ -632,7 +636,7 @@ internal fun LiveVisualWebViewSurface(
             )
         }
 
-        if (!ready) {
+        if (!ready && !isStopped) {
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center,

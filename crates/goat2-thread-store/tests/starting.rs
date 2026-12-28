@@ -2,7 +2,7 @@ mod common;
 
 use common::*;
 use goat2_thread_store::contract::*;
-use goat2_thread_store::{Store, StoreError, testing};
+use goat2_thread_store::{Faults, StartupReport, Store, StoreError, StoreOptions, testing};
 
 fn starting_ids(store: &Store, t: &ThreadId) -> Vec<String> {
     store
@@ -109,6 +109,141 @@ fn restart_withdraws_starting_inputs_in_the_same_append_as_the_settled_run() {
             .iter()
             .any(|q| q.input_id.as_str() == "i2")
     );
+}
+
+/// What a dead host leaves open: a start on "stopped", and a run with its message on "cut-off".
+fn left_open(dir: &std::path::Path) -> (ThreadId, ThreadId) {
+    let (stopped, cut_off) = (tid("stopped"), tid("cut-off"));
+    let (store, _) = open(dir);
+    for t in [&stopped, &cut_off] {
+        store
+            .create_thread(Some(t.clone()), created("s", "/w"))
+            .unwrap();
+    }
+    store.append(&stopped, vec![starting("i1", "x")]).unwrap();
+    store
+        .append(&cut_off, vec![input("i1", "x"), started("r1", &["i1"])])
+        .unwrap();
+    testing::crash(store);
+    (stopped, cut_off)
+}
+
+/// Opens the store while no log's identity can be read.
+fn open_unread(dir: &std::path::Path) -> (Store, StartupReport) {
+    let options = StoreOptions {
+        faults: Faults {
+            fail_file_id: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    Store::open(dir, options).unwrap()
+}
+
+/// [open_unread] after [left_open]: both threads stay as the dead host left them.
+fn open_unsettled(dir: &std::path::Path) -> Store {
+    let (store, report) = open_unread(dir);
+    assert!(report.settled.is_empty());
+    assert_eq!(report.untouched.len(), 2, "{:?}", report.untouched);
+    store
+}
+
+/// What a start could not settle is settled by the first touch that can, before any new line, and
+/// nobody reads the thread before that.
+#[test]
+fn what_a_start_could_not_settle_is_settled_before_the_next_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let (stopped, cut_off) = left_open(dir.path());
+    let store = open_unsettled(dir.path());
+    for t in [&stopped, &cut_off] {
+        let refused = store.append(t, vec![input("i2", "y")]);
+        assert!(matches!(refused, Err(StoreError::CorruptLog { .. })));
+        assert!(store.subscribe_thread(t, None).is_err());
+    }
+    testing::set_faults(&store, Faults::default());
+
+    let next = store.append(&stopped, vec![input("i2", "y")]).unwrap();
+    assert_eq!(next.lines.len(), 1, "a caller gets only its own lines");
+    let lines = store.read_after(&stopped, 2).unwrap();
+    assert_eq!(lines[0].event, withdrawn("i1"));
+    assert!(matches!(&lines[1].event, LogEvent::InputAccepted(i) if i.input_id.as_str() == "i2"));
+    assert!(starting_ids(&store, &stopped).is_empty());
+
+    store.append(&cut_off, vec![input("i2", "y")]).unwrap();
+    let fold = store.fold(&cut_off).unwrap().unwrap();
+    assert!(fold.active_run_id.is_none(), "the dead run is over");
+    assert_eq!(fold.last_run_outcome, Some(RunOutcome::KnownUnknown));
+    assert_eq!(
+        fold.held_inputs.len(),
+        1,
+        "its message waits for the person"
+    );
+    drop(store);
+    let (_store, report) = open(dir.path());
+    assert!(report.settled.is_empty(), "nothing is settled twice");
+}
+
+/// That settlement fails on a read: the next touch tries again, with nobody to recover the thread.
+#[test]
+fn a_failed_late_settlement_is_tried_again_by_the_next_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, t) = left_open(dir.path());
+    let store = open_unsettled(dir.path());
+    let faults = Faults {
+        fail_log_syncs: true,
+        ..Default::default()
+    };
+    testing::set_faults(&store, faults);
+    assert!(store.card(&t).is_err());
+    assert!(store.card(&t).is_err());
+    testing::set_faults(&store, Faults::default());
+    let card = store.card(&t).unwrap().unwrap();
+    assert!(card.active_run_id.is_none());
+    assert_eq!(count(dir.path(), "cut-off", "\"run.finished\""), 1);
+    store.append(&t, vec![input("i2", "y")]).unwrap();
+}
+
+/// A refused cancellation of a message that was not in the queue is forgotten by the first touch:
+/// it never takes out a message queued under that id later.
+#[test]
+fn a_refused_cancellation_of_nothing_takes_no_later_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, t) = left_open(dir.path());
+    drop(open(dir.path()));
+    let (store, _) = open_unread(dir.path());
+    let mut cancel = withdrawn("x");
+    if let LogEvent::InputChanged(e) = &mut cancel {
+        e.starts_run = None;
+        e.cancelled = Some(true);
+    }
+    assert!(store.append(&t, vec![cancel]).is_err());
+    testing::set_faults(&store, Faults::default());
+    store.card(&t).unwrap();
+    // The dead run holds its message; this thread only needs a queue that takes one.
+    store.append(&t, vec![input("x", "real")]).unwrap();
+    let faults = Faults {
+        fail_log_syncs: true,
+        ..Default::default()
+    };
+    testing::set_faults(&store, faults);
+    assert!(store.append(&t, vec![input("lost", "y")]).is_err());
+    testing::set_faults(&store, Faults::default());
+    store.recover_thread(&t).unwrap();
+    let fold = store.fold(&t).unwrap().unwrap();
+    let queued: Vec<_> = fold.queued_inputs.iter().map(|q| q.text.as_str()).collect();
+    assert_eq!(queued, ["real"]);
+}
+
+/// [Store::recover_thread] returns the lines it caused, so the host publishes them.
+#[test]
+fn a_recovery_returns_what_the_first_touch_settled() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, t) = left_open(dir.path());
+    let store = open_unsettled(dir.path());
+    testing::set_faults(&store, Faults::default());
+    let settled = store.recover_thread(&t).unwrap().settled.unwrap();
+    let ends = |l: &LogLine| matches!(l.event, LogEvent::RunFinished(_));
+    assert!(settled.lines.iter().any(ends), "{:?}", settled.lines);
 }
 
 #[test]

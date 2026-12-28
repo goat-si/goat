@@ -87,5 +87,8 @@
         <item>모델 검색 지우기</item>
         <item>모델 필터링</item>
         <item>실행 {0}이(가) 엔진에 전달되지 않았을 수 있어요. 다시 보내거나 버리세요.</item>
+        <item>{0} 모델 소스</item>
+        <item>{0} 소스: {1}</item>
+        <item>{0}% 남음</item>
     </string-array>
 </resources>

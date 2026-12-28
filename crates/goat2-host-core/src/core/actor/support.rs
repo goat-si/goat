@@ -1,6 +1,7 @@
 //! Shared constants and helpers for the actor's runs, sessions and wakes.
 
 use super::*;
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 
 /// The persisted `request.opened` summary of a sign-in. It is constant: an engine message can
 /// carry codes or tokens in forms no redaction reliably finds (URL paths, `mailto:`, brackets in

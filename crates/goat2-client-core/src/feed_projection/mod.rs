@@ -5,12 +5,14 @@
 //! `P0-06`, `P0-07`, `P0-09`, `P0-10`, `P0-11`, `P0-12`, `P1-06`, `P1-07`, `P1-08`, `P1-10`,
 //! and `P1-11`.
 
+pub mod approval_options;
 pub mod board;
 pub mod log_lines;
 pub mod pagination;
 pub mod replay_gap;
 pub mod requests;
 pub mod steer_attempts;
+pub mod todo_list;
 pub mod turn_items;
 pub mod usage_limit;
 
@@ -20,6 +22,8 @@ mod tests;
 mod tests_replay_gap;
 #[cfg(test)]
 mod tests_steer_attempts;
+#[cfg(test)]
+mod tests_track_c;
 #[cfg(test)]
 mod tests_typed_items;
 #[cfg(test)]
@@ -49,6 +53,9 @@ pub fn is_assistant_markdown_stream(stream_kind: Option<&str>) -> bool {
     }
 }
 
+pub use approval_options::{
+    normalize_approval_decision, project_thread_approval_options, supports_accept_always,
+};
 pub use board::{
     ProjectedBoardChannel, ProjectedBoardEvent, ProjectedBoardMember, ProjectedBoardOutcome,
     ProjectedBoardPlan, ProjectedBoardPrincipal, ProjectedBoardReadResult, ProjectedBoardReceipt,
@@ -79,10 +86,12 @@ pub use requests::{
     ProjectedRequestSecret, project_inbox_item, project_request_opened, project_request_resolved,
 };
 pub use steer_attempts::{ProjectedSteerCutAttempt, project_steer_cut_attempts};
+pub use todo_list::{ProjectedTodoListSnapshot, project_latest_todo_list};
 pub use turn_items::{
-    InheritedInputRole, ProjectedCommandAction, ProjectedFileChangeDetail,
-    ProjectedFileSearchResult, ProjectedMessageRole, ProjectedToolOutputMeta, ProjectedTurnItem,
-    ProjectedWebSearchResult, is_human_input_source_kind, is_placeholder_reply,
+    InheritedInputRole, ProjectedAutoReviewDecision, ProjectedCommandAction,
+    ProjectedFileChangeDetail, ProjectedFileSearchResult, ProjectedMessageRole, ProjectedPlanStep,
+    ProjectedPlanStepStatus, ProjectedToolOutputMeta, ProjectedTurnItem, ProjectedWebSearchResult,
+    is_human_input_source_kind, is_placeholder_reply,
 };
 pub use usage_limit::{
     ProjectedUsageLimitRecovery, USAGE_LIMIT_UNKNOWN_RESET_CONTEXT, project_usage_limit_recovery,

@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -64,6 +63,7 @@ import si.goat.mobile.R
 import si.goat.mobile.designsystem.components.DomainButton
 import si.goat.mobile.designsystem.components.DomainButtonTone
 import si.goat.mobile.designsystem.components.DomainKit
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
@@ -128,7 +128,7 @@ internal fun GitActionFailureCard(
                 color = colors.danger,
             )
             if (!description.isNullOrBlank()) {
-                SelectionContainer {
+                GoatSelectionContainer {
                     Text(
                         text = description,
                         style = MaterialTheme.typography.bodyMedium,

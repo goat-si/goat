@@ -215,12 +215,17 @@ fn activate(
         .map_err(|(_, e)| format!("{installed} Service status failed: {e}"))?;
     if status["installed"] != true {
         let server = &status["server"];
-        let restarts =
-            options.restart_unmanaged && server["running"] == true && server["owner"] == "service";
+        let current = server["version"].as_str().map(str::trim) == Some(version.trim());
+        let restarts = restarts_unmanaged(options.restart_unmanaged, &status) && !current;
         // Before the launchers switch (#4763): a server this updater would start must not die
         // with it, else nothing is changed.
+        let exe = target.join(if cfg!(windows) {
+            "goat2-host.exe"
+        } else {
+            "goat2-host"
+        });
         if restarts {
-            crate::service::windows_detached::breakaway_preflight()
+            crate::service::windows_detached::server_start_preflight(&exe)
                 .map_err(|e| format!("{installed} Not restarting the running server: {e}."))?;
         }
         // Until the server runs the new version, a crash or a failed restart brings the previous
@@ -239,12 +244,8 @@ fn activate(
                     format!("{installed} The running server has no pid."),
                 ));
             };
-            let exe = target.join(if cfg!(windows) {
-                "goat2-host.exe"
-            } else {
-                "goat2-host"
-            });
             let live = LiveUnmanaged {
+                exe: exe.clone(),
                 data_dir: options.data_dir.clone(),
                 port: crate::host_process::read_host_json(&options.data_dir.join("host.json"))
                     .map(|record| record.port),
@@ -280,8 +281,9 @@ fn activate(
         switched.commit();
         *activated = true;
         return Ok(format!(
-            "Installed {version} at {}; launchers updated. No service is installed for this data directory.",
-            target.display()
+            "Installed {version} at {}; launchers updated. No service is installed for this data directory.{}",
+            target.display(),
+            still_running(server, version)
         ));
     }
     if service_is_current(&status, &options.prefix, target, version) {
@@ -408,6 +410,44 @@ fn activate(
         "Installed {version} at {}; service restarted and launchers updated.{warnings}",
         target.display()
     ))
+}
+
+/// What to add when the update left a server of another version running: "installed" alone reads as if that
+/// server were updated too.
+pub(super) fn still_running(server: &serde_json::Value, version: &str) -> String {
+    match server["version"].as_str() {
+        Some(now) if server["running"] == true && now.trim() == version.trim() => {
+            format!(" The running server is already {version}.")
+        }
+        Some(old)
+            if server["running"] == true
+                && old.trim() != version.trim()
+                && (server["owner"] == "app" || app_owned(server)) =>
+        {
+            format!(
+                " The running server is still {old}: the GOAT app runs it and updates it with itself."
+            )
+        }
+        Some(old) if server["running"] == true && old.trim() != version.trim() => format!(
+            " The running server is still {old}; run 'goat2 host restart' to move it to {version}."
+        ),
+        _ => String::new(),
+    }
+}
+
+/// Whether the GOAT app owns the server a status names, also while that server runs on without the app ("Keep
+/// Running in Background" changes `owner` to `service` and keeps `ownerId`). The app replaces it with the server it
+/// ships; one started from here has no owner id, so the app could not take it over again.
+fn app_owned(server: &serde_json::Value) -> bool {
+    server["ownerId"].as_str().is_some_and(|id| !id.is_empty())
+}
+
+/// Whether an update may restart the server status ([crate::service::status_for_update]) names: one that runs
+/// without a service manager and without the GOAT app, when the caller allows it.
+#[must_use]
+pub fn restarts_unmanaged(allowed: bool, status: &serde_json::Value) -> bool {
+    let server = &status["server"];
+    allowed && server["running"] == true && server["owner"] == "service" && !app_owned(server)
 }
 
 pub(super) fn service_is_current(
@@ -563,6 +603,23 @@ pub(super) fn wait_for_go(
 /// How long a restarted server without a service manager has to answer on its new version.
 pub const UNMANAGED_COME_BACK: std::time::Duration = std::time::Duration::from_secs(90);
 
+/// How long a server whose stop was not confirmed may still take to end: it closes its engines, Pen and computer use
+/// one after the other.
+const UNMANAGED_STOP_ENDS: std::time::Duration = std::time::Duration::from_secs(180);
+/// How many looks in a row must find that server not stopping: a busy one can take up a stop it already got later.
+const UNMANAGED_STOP_REFUSED: u32 = 5;
+
+/// What became of a server whose stop reported an error ([UnmanagedHost::after_failed_stop]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailedStop {
+    /// It runs on and is not stopping: nothing changed.
+    Running,
+    /// It is stopping, or does not say.
+    Ending,
+    /// No server holds the data folder.
+    Gone,
+}
+
 /// What restarting a service-owned server that no service manager runs needs; tests fake it.
 pub trait UnmanagedHost {
     /// Whether a server [UnmanagedHost::start] starts outlives this process; checked before
@@ -574,6 +631,8 @@ pub trait UnmanagedHost {
     fn busy_threads(&self) -> Result<u64, String>;
     /// Stops the server this data dir records as `pid`, through its authenticated stop path.
     fn stop(&self, pid: u32) -> Result<(), String>;
+    /// Where the server `pid` is after [UnmanagedHost::stop] failed: it may have accepted the stop and end later.
+    fn after_failed_stop(&self, pid: u32) -> FailedStop;
     /// Starts `exe serve` for this data dir, detached from this process.
     fn start(&self, exe: &Path) -> Result<(), String>;
     /// The version of the service-owned server answering for this data dir now, if one does.
@@ -627,6 +686,10 @@ pub fn restart_unmanaged_with(
             waited += step;
         }
     };
+    // Already there. Stopping it could not be told from its replacement: both answer on this version.
+    if on(host, version) {
+        return Ok(());
+    }
     // A server started here must outlive this updater; refused before the old one stops (#4763).
     host.preflight()
         .map_err(|e| format!("Not restarting the running server: {e}."))?;
@@ -641,8 +704,25 @@ pub fn restart_unmanaged_with(
         }
         Err(e) => return Err(format!("Not restarting the running server: {e}.")),
     }
-    host.stop(pid)
-        .map_err(|e| format!("Could not stop the running server: {e}"))?;
+    if let Err(e) = host.stop(pid) {
+        // An error is no proof that it runs on: a slow shutdown and a lost answer read the same. Leaving now would
+        // leave nobody to start the next server once it ends.
+        let step = std::time::Duration::from_secs(2);
+        let mut waited = std::time::Duration::ZERO;
+        let mut not_stopping = 0;
+        while !on(host, version) {
+            not_stopping = match host.after_failed_stop(pid) {
+                FailedStop::Gone => break,
+                FailedStop::Ending => 0,
+                FailedStop::Running => not_stopping + 1,
+            };
+            if not_stopping >= UNMANAGED_STOP_REFUSED || waited >= UNMANAGED_STOP_ENDS {
+                return Err(format!("Could not stop the running server: {e}"));
+            }
+            host.pause(step);
+            waited += step;
+        }
+    }
     let started = if on(host, version) {
         Ok(())
     } else {
@@ -680,16 +760,59 @@ pub fn restart_unmanaged_with(
     Err(format!("Stopped the old server but {why}.{fallback}"))
 }
 
+/// A server [spawn_server] started.
+pub(crate) enum SpawnedServer {
+    Child(std::process::Child),
+    /// The one-shot Windows task that runs it ([crate::service::windows_detached::start_server_task]).
+    Task(String),
+}
+
+impl SpawnedServer {
+    /// Its process, where this process started it.
+    pub(crate) fn pid(&self) -> Option<u32> {
+        match self {
+            Self::Child(child) => Some(child.id()),
+            Self::Task(_) => None,
+        }
+    }
+
+    /// How it ended, once it did.
+    pub(crate) fn ended(&mut self) -> Option<String> {
+        use crate::service::windows_detached::{TaskEnd, task_end};
+        match self {
+            Self::Child(child) => child
+                .try_wait()
+                .ok()
+                .flatten()
+                .map(|status| status.to_string()),
+            Self::Task(name) => matches!(
+                task_end(&crate::service::task::ProcessRunner, name),
+                Ok(TaskEnd::Ended | TaskEnd::Absent)
+            )
+            .then(|| format!("task {name}")),
+        }
+    }
+}
+
 /// Starts `exe serve` for `data_dir`, detached from this process, its output appended to `service.log`. With
-/// `scrub` it gets none of the host identity variables this process may have inherited.
+/// `scrub` it gets none of the host identity variables this process may have inherited. Where a Windows job
+/// keeps every process started from here, it runs as a one-shot task instead (#5892).
 pub(crate) fn spawn_server(
     exe: &Path,
     data_dir: &Path,
     port: Option<u16>,
     scrub: bool,
-) -> Result<std::process::Child, String> {
+) -> Result<SpawnedServer, String> {
+    use crate::service::windows_detached as detached;
     use std::process::{Command, Stdio};
     let log = data_dir.join("service.log");
+    if detached::breakaway_preflight().is_err() {
+        let runner = crate::service::task::ProcessRunner;
+        let pause = std::time::Duration::from_secs(2);
+        return detached::start_server_task(&runner, exe, data_dir, port, &log, pause)
+            .map(|task| SpawnedServer::Task(task.name))
+            .map_err(|e| format!("could not start {}: {e}", exe.display()));
+    }
     let out = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -720,20 +843,24 @@ pub(crate) fn spawn_server(
     // this process's Job Object when the job allows it (see
     // crate::service::windows_detached::spawn_with_breakaway_fallback).
     #[cfg(windows)]
-    let spawned = crate::service::windows_detached::spawn_detached_checked(&mut cmd);
+    let spawned = detached::spawn_detached_checked(&mut cmd);
     #[cfg(not(windows))]
     let spawned = goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn());
-    spawned.map_err(|e| format!("could not start {}: {e}", exe.display()))
+    spawned
+        .map(SpawnedServer::Child)
+        .map_err(|e| format!("could not start {}: {e}", exe.display()))
 }
 
 pub(super) struct LiveUnmanaged {
+    /// The new version's program.
+    exe: PathBuf,
     data_dir: PathBuf,
     port: Option<u16>,
 }
 
 impl UnmanagedHost for LiveUnmanaged {
     fn preflight(&self) -> Result<(), String> {
-        crate::service::windows_detached::breakaway_preflight()
+        crate::service::windows_detached::server_start_preflight(&self.exe)
     }
     fn busy_threads(&self) -> Result<u64, String> {
         crate::host_process::service_busy_threads(&self.data_dir)
@@ -746,6 +873,26 @@ impl UnmanagedHost for LiveUnmanaged {
             std::time::Duration::from_secs(30),
         )
         .map(|_| ())
+    }
+
+    fn after_failed_stop(&self, pid: u32) -> FailedStop {
+        if crate::host_process::ensure_host_absent(&self.data_dir).is_ok() {
+            return FailedStop::Gone;
+        }
+        let two = std::time::Duration::from_secs(2);
+        let same = crate::host_process::read_host_json(&self.data_dir.join("host.json"))
+            .is_none_or(|record| record.pid == pid);
+        let runs_on = if same {
+            crate::host_process::service_stopping(&self.data_dir, pid, two) == Ok(false)
+        } else {
+            // Another server took the folder.
+            self.running_version().is_some()
+        };
+        if runs_on {
+            FailedStop::Running
+        } else {
+            FailedStop::Ending
+        }
     }
 
     fn start(&self, exe: &Path) -> Result<(), String> {

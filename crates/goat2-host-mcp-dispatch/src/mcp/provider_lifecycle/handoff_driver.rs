@@ -19,13 +19,12 @@
 //! - Every HTTP callback response page (2xx, 4xx, 5xx) sets `Cache-Control: no-store`,
 //!   `Pragma: no-cache`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`,
 //!   `X-Frame-Options: DENY`, and a zero-script CSP with static copy only.
-
-// Standalone PR-7 module; wired into `auth_local.rs` / `auth_remote.rs` after sibling PR-1 lands.
-#![allow(dead_code)]
+//!
+//! [`super::handoff_receiver`] arms it for a sign-in page that Aside opens for another machine.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -40,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 
 use crate::api::{ErrorCode, SurfaceResult, WsHost};
-use crate::core::Host;
+use crate::core::{Host, WeakHost};
 
 #[path = "handoff_driver_http.rs"]
 mod http;
@@ -54,13 +53,12 @@ use validate::{
 };
 
 /// Render a complete HTTP/1.1 callback response page for `outcome` with `Cache-Control: no-store`.
+#[cfg(test)]
 pub fn render_http_callback_response(outcome: HandoffOutcome) -> String {
     http::render_http_callback_response(outcome)
 }
 
-/// Strict lifetime of a single-use OAuth callback handoff session (2 minutes).
-pub const HANDOFF_SESSION_TTL: Duration = Duration::from_secs(120);
-/// Strict TTL in milliseconds.
+/// Strict lifetime of a single-use OAuth callback handoff session (2 minutes) in milliseconds.
 pub const HANDOFF_SESSION_TTL_MS: u64 = 120_000;
 /// Maximum simultaneously armed handoff sessions per driver instance (memory DoS cap).
 pub const MAX_ACTIVE_SESSIONS: usize = 16;
@@ -105,6 +103,7 @@ pub enum HandoffRejectReason {
     UnknownFlow,
     DisallowedRemoteCredential,
     SinkRejected,
+    HostUnreachable,
 }
 
 impl fmt::Display for HandoffRejectReason {
@@ -123,6 +122,7 @@ impl fmt::Display for HandoffRejectReason {
                 "callback payload is not permitted over the remote credential boundary"
             }
             Self::SinkRejected => "provider auth responder rejected the callback",
+            Self::HostUnreachable => "the machine of the sign-in could not be reached",
         };
         f.write_str(msg)
     }
@@ -191,6 +191,8 @@ impl std::error::Error for HandoffRegisterError {}
 pub enum SinkDeliveryError {
     /// Provider or host deterministically rejected the callback/code.
     Rejected,
+    /// The other machine could not be reached, so nothing was sent.
+    NotSent,
     /// Delivery timed out or the reply was lost after atomic single-use claim; never replay.
     Timeout,
     /// Indeterminate transport/host error after atomic single-use claim; never replay.
@@ -201,6 +203,7 @@ impl fmt::Display for SinkDeliveryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Rejected => f.write_str("provider auth sink rejected delivery"),
+            Self::NotSent => f.write_str("provider auth sink could not reach the other machine"),
             Self::Timeout => f.write_str("provider auth sink delivery timed out"),
             Self::Unknown => f.write_str("provider auth sink returned an indeterminate outcome"),
         }
@@ -325,14 +328,17 @@ pub trait ProviderAuthRespondSink: Send + Sync {
 
 /// Production callback sink wiring [`SignInHandoffDriver`] directly into GOAT's local
 /// (`WsHost::command`) or remote (`call_remote`) `ProviderAuthRespond` / `ProviderAuthComplete`.
+/// It does not keep the host alive.
 #[derive(Clone)]
 pub struct HostProviderAuthSink {
-    host: Host,
+    host: WeakHost,
 }
 
 impl HostProviderAuthSink {
-    pub fn new(host: Host) -> Self {
-        Self { host }
+    pub fn new(host: &Host) -> Self {
+        Self {
+            host: host.downgrade(),
+        }
     }
 }
 
@@ -368,6 +374,13 @@ fn classify_auth_state(state: &ProviderAuthState) -> Result<(), SinkDeliveryErro
 #[async_trait]
 impl ProviderAuthRespondSink for HostProviderAuthSink {
     async fn deliver(&self, delivery: HandoffDelivery) -> Result<(), SinkDeliveryError> {
+        let Some(host) = self.host.upgrade() else {
+            return Err(SinkDeliveryError::Rejected);
+        };
+        // An agent signs no account in behind the Vault fence, also when the fence came on after the page was opened.
+        if super::refused_by_fence().is_some() {
+            return Err(SinkDeliveryError::Rejected);
+        }
         let HandoffDelivery {
             instance_id,
             flow_id,
@@ -412,7 +425,7 @@ impl ProviderAuthRespondSink for HostProviderAuthSink {
 
         let fut = async {
             match machine {
-                None => match WsHost::command(&self.host, frame).await {
+                None => match WsHost::command(&host, frame).await {
                     Ok(value) => match value.auth_state {
                         Some(state) => classify_auth_state(&state),
                         None => Err(SinkDeliveryError::Unknown),
@@ -420,8 +433,7 @@ impl ProviderAuthRespondSink for HostProviderAuthSink {
                     Err(err) => Err(classify_error_code(err.code)),
                 },
                 Some(remote) => {
-                    match crate::control::remote_settings::call_remote(&self.host, &remote, frame)
-                        .await
+                    match crate::control::remote_settings::call_remote(&host, &remote, frame).await
                     {
                         Ok((value, _)) => match value.get("authState").and_then(|v| {
                             serde_json::from_value::<ProviderAuthState>(v.clone()).ok()
@@ -429,6 +441,12 @@ impl ProviderAuthRespondSink for HostProviderAuthSink {
                             Some(state) => classify_auth_state(&state),
                             None => Err(SinkDeliveryError::Unknown),
                         },
+                        // call_remote gives a mutating request this reason only before it is sent.
+                        Err(SurfaceResult::Error { error })
+                            if error.reason == "peer_unreachable" =>
+                        {
+                            Err(SinkDeliveryError::NotSent)
+                        }
                         Err(SurfaceResult::Error { error }) => Err(classify_error_code(error.code)),
                         Err(_) => Err(SinkDeliveryError::Unknown),
                     }
@@ -449,6 +467,8 @@ impl ProviderAuthRespondSink for HostProviderAuthSink {
 pub struct HandoffSessionSpec {
     pub flow_id: String,
     pub expected_state: ZeroizingString,
+    /// The provider's page may add a short suffix to the state it was given (ChatGPT onboarding).
+    pub allow_state_suffix: bool,
     pub expected_origin: String,
     pub expected_path: String,
     pub target: HandoffDeliveryTarget,
@@ -459,20 +479,12 @@ impl fmt::Debug for HandoffSessionSpec {
         f.debug_struct("HandoffSessionSpec")
             .field("flow_id", &self.flow_id)
             .field("expected_state", &"<redacted>")
+            .field("allow_state_suffix", &self.allow_state_suffix)
             .field("expected_origin", &self.expected_origin)
             .field("expected_path", &self.expected_path)
             .field("target", &self.target)
             .finish()
     }
-}
-
-/// Non-secret metadata returned when a handoff session is armed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HandoffSessionSummary {
-    pub flow_id: String,
-    pub expected_origin: String,
-    pub expected_path: String,
-    pub expires_at_ms: u64,
 }
 
 /// Stored-state cancellation flag so a cancel occurring between `bind_loopback_receiver` and
@@ -514,6 +526,8 @@ impl CancelFlag {
 pub(super) struct ArmedSession {
     pub(super) flow_id: String,
     pub(super) expected_state_hash: [u8; 32],
+    /// Bytes of the expected state when its page may add a suffix to it, else None.
+    pub(super) suffixed_state_len: Option<usize>,
     pub(super) expected_origin: String,
     pub(super) expected_path: String,
     pub(super) target: HandoffDeliveryTarget,
@@ -595,13 +609,11 @@ impl SignInHandoffDriver {
     ///
     /// Plaintext `expected_state` is immediately hashed with a domain-separated SHA-256 digest
     /// and is never stored in memory.
-    pub fn register_session(
-        &self,
-        spec: HandoffSessionSpec,
-    ) -> Result<HandoffSessionSummary, HandoffRegisterError> {
+    pub fn register_session(&self, spec: HandoffSessionSpec) -> Result<(), HandoffRegisterError> {
         let HandoffSessionSpec {
             flow_id,
             expected_state,
+            allow_state_suffix,
             expected_origin,
             expected_path,
             target,
@@ -623,6 +635,7 @@ impl SignInHandoffDriver {
         }
 
         let expected_state_hash = hash_state(expected_state.as_str());
+        let suffixed_state_len = allow_state_suffix.then_some(expected_state.as_str().len());
         drop(expected_state);
 
         let now_ms = (self.clock)();
@@ -648,10 +661,11 @@ impl SignInHandoffDriver {
         state.armed.insert(
             flow_id.clone(),
             ArmedSession {
-                flow_id: flow_id.clone(),
+                flow_id,
                 expected_state_hash,
-                expected_origin: canonical_origin.clone(),
-                expected_path: expected_path.clone(),
+                suffixed_state_len,
+                expected_origin: canonical_origin,
+                expected_path,
                 target,
                 expires_at_ms,
                 failed_attempts: 0,
@@ -659,12 +673,7 @@ impl SignInHandoffDriver {
             },
         );
 
-        Ok(HandoffSessionSummary {
-            flow_id,
-            expected_origin: canonical_origin,
-            expected_path,
-            expires_at_ms,
-        })
+        Ok(())
     }
 
     /// Cancel an armed handoff session explicitly (e.g., on user cancel or sign-out) and wake
@@ -684,7 +693,16 @@ impl SignInHandoffDriver {
         }
     }
 
+    /// Disarms `flow_id` when its receiver is over. A newer session of the same flow has another flag and stays.
+    pub(super) fn disarm(&self, flow_id: &str, cancel: &Arc<CancelFlag>) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if (state.armed.get(flow_id)).is_some_and(|s| Arc::ptr_eq(&s.cancel, cancel)) {
+            state.armed.remove(flow_id);
+        }
+    }
+
     /// Number of currently armed, unexpired sessions.
+    #[cfg(test)]
     pub fn active_session_count(&self) -> usize {
         let now_ms = (self.clock)();
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -692,11 +710,20 @@ impl SignInHandoffDriver {
         state.armed.len()
     }
 
+    /// Whether the callback of `flow_id` arrived within the last 2 minutes.
+    pub fn is_claimed(&self, flow_id: &str) -> bool {
+        let now_ms = (self.clock)();
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        prune_state(&mut state, now_ms);
+        state.consumed.iter().any(|t| t.flow_id == flow_id)
+    }
+
     /// Validate an incoming OAuth callback URL against the armed session for `flow_id`,
     /// atomically claim the single-use session, extract the callback code/payload directly into
     /// [`ZeroizingString`], and forward directly to the [`ProviderAuthRespondSink`].
     ///
     /// Returns ONLY a fixed zero-secret [`HandoffOutcome`].
+    #[cfg(test)]
     pub async fn handle_callback(&self, flow_id: &str, raw_callback_url: &str) -> HandoffOutcome {
         match self.try_claim_callback(flow_id, raw_callback_url) {
             Ok(claimed) => self.deliver_claimed(claimed).await,
@@ -799,6 +826,9 @@ impl SignInHandoffDriver {
             Ok(Ok(())) => HandoffOutcome::Accepted,
             Ok(Err(SinkDeliveryError::Rejected)) => HandoffOutcome::Rejected {
                 reason: HandoffRejectReason::SinkRejected,
+            },
+            Ok(Err(SinkDeliveryError::NotSent)) => HandoffOutcome::Rejected {
+                reason: HandoffRejectReason::HostUnreachable,
             },
             Ok(Err(SinkDeliveryError::Timeout | SinkDeliveryError::Unknown)) | Err(_) => {
                 HandoffOutcome::UnknownOutcome
@@ -911,11 +941,10 @@ fn record_failed_attempt(armed: &mut HashMap<String, ArmedSession>, flow_id: &st
     }
 }
 
-/// Helper for callers checking whether a socket address is strictly loopback before binding.
-pub fn is_loopback_ip(ip: IpAddr) -> bool {
-    ip.is_loopback()
-}
-
 #[cfg(test)]
 #[path = "handoff_driver_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "handoff_driver_edge_tests.rs"]
+mod edge_tests;

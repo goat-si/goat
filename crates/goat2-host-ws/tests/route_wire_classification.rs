@@ -108,6 +108,7 @@ const ROUTES: &[(&str, Wire)] = &[
     ),
     ("/api/connectors/bots", Wire::NoStore),
     ("/api/connectors/templates", Wire::NoStore),
+    ("/api/connectors/google-workspace-marks", Wire::NoStore),
     ("/peer/connectors/snapshot", Wire::NoStore),
     (
         "/api/threads/{thread_id}/code-cell-scripts/{blob_id}",

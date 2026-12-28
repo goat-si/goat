@@ -22,6 +22,7 @@ import { desktopChannelIdentity } from "../../apps/desktop/src/app/desktopChanne
 import { stampWindowsExeIdentity, windowsExeIdentityIssues } from "../../apps/desktop/scripts/windows-exe-identity.ts";
 import { readHostCrateVersion, resolveHostVersion, serializeBuildInfo } from "../../apps/desktop/scripts/write-build-info.ts";
 import * as rt from "./release-types.ts";
+import { assertUpdateHelperKnowsPrograms } from "./windows-update-programs.ts";
 import type { CommandRunner, CrossArch, CrossPlatform, ReleaseChannel, RuntimeManifest } from "./release-types.ts";
 import { LINUX_TAR_OWNER_ARGS } from "./linux-tar-owner.ts";
 import { assertDesktopFuses, fuseDesktopExecutable } from "./desktop-fuses.ts";
@@ -842,6 +843,7 @@ export async function packagePlatformRelease(
         "utf8",
       );
       const uninstallInventory = await collectWindowsUninstallInventory(appDir);
+      assertUpdateHelperKnowsPrograms(windowsInstalledPrograms(uninstallInventory), winExe);
       const nsiPath = join(keptStageRoot ?? workDir, "installer.nsi");
       await writeFile(
         nsiPath,

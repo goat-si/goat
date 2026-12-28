@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::{checkpoint::PreviousRun, core::settle};
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 
 #[path = "begin_run_helpers.rs"]
 mod helpers;
@@ -616,7 +617,10 @@ impl Actor {
                                     .is_some() =>
                         {
                             TurnStartResult::Declined {
-                                reason: crate::core::google_ai_transfer::REFUSED_AT_SEND.into(),
+                                reason: self
+                                    .host
+                                    .thread_transfer_refusal(&self.id, &settings.model_selection)
+                                    .map_or(reason, |refusal| refusal.message()),
                             }
                         }
                         // Only this turn's memory (recall, brief notes) was withdrawn: send the

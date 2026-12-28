@@ -284,7 +284,7 @@ internal class LiveGoatCoreClientRuntime(
         frames.onEnvironmentDisconnected(environmentId)
         rpcCoordinator.onSocketClosed(environmentId, attached?.socketId.orEmpty(), closeCode = 1000)
         rpcCoordinator.clearEnvironmentSubscriptions(environmentId)
-        pendingSockets.remove(environmentId)?.let { bridge.closePenSocket(it, 1000, "user_disconnect") }
+        pendingSockets.remove(environmentId)?.let { runCatching { bridge.closePenSocket(it, 1000, "user_disconnect") } }
         attached
     }
 

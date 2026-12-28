@@ -1,3 +1,4 @@
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -440,6 +441,11 @@ async fn proactive_checks_never_read_a_chat_with_google_workspace_data() {
 
     host.note_workspace_data(&id, &["gmail".to_owned()].into())
         .expect("mark");
+    // Full access reads it, until a person turns the check on.
+    assert_eq!(snapshot_recent_open_threads(&host, &settings).len(), 1);
+    host.settings_store()
+        .update(|s| s.enforce_workspace_transfer_in_full_access = true)
+        .expect("setting");
     let batch = harvest_sources(&host, &store, &settings, scope, false, now_ms()).await;
     assert!(batch.items.is_empty());
     assert!(batch.project_memory_updates.is_empty());

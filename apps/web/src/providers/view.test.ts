@@ -236,3 +236,23 @@ describe("isNonReinstallableFailure (#6803)", () => {
     expect(isNonReinstallableFailure(undefined)).toBe(false);
   });
 });
+
+describe("capability-driven cloud exclusion in local lists", () => {
+  it("excludes providers whose capabilities.sessions.executionLocation is cloud from local catalog, detected, and unchecked", () => {
+    const base = byId(demo(), "codex");
+    const cloudEntry = {
+      ...base,
+      instanceId: "grokCloud",
+      driver: "grokCloud",
+      enabled: false,
+      capabilities: {
+        ...base.capabilities,
+        sessions: { ...base.capabilities.sessions, executionLocation: "cloud" as const },
+      },
+    };
+    const entries = [...demo(), cloudEntry];
+    expect(detected(entries, []).some((e) => e.instanceId === "grokCloud")).toBe(false);
+    expect(unchecked(entries, []).some((e) => e.instanceId === "grokCloud")).toBe(false);
+    expect(catalog(entries, [], [], "all", "").some((item) => item.key === "grokCloud")).toBe(false);
+  });
+});

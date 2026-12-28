@@ -808,6 +808,14 @@ pub(crate) async fn execute_peer_settings_frame(
                 Reason::NotAllowed,
                 "the Vault fence can only be turned on or off in GOAT on that computer or on a phone paired with it",
             )),
+            // The same for the check that keeps Google Workspace data from AI accounts in full access.
+            ClientFrame::UpdateSettings {
+                enforce_workspace_transfer_in_full_access: Some(_),
+                ..
+            } => Err(command_error(
+                Reason::NotAllowed,
+                "whether full access checks Google Workspace data can only be changed in GOAT on that computer",
+            )),
             ClientFrame::UpdateSettings { .. }
             | ClientFrame::SetProviderInstance { .. }
             | ClientFrame::DeleteProviderInstance { .. } => {

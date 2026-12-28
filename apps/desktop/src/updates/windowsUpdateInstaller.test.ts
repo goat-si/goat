@@ -17,9 +17,11 @@ import {
   resolveWindowsInstallIdentity,
   resolveWindowsPowerShell,
   startIndependentWindowsHelper,
+  startWindowsHelperOutsideJob,
   startWindowsUpdateInstall,
   WINDOWS_HELPER_RESULT_FILENAME,
   WINDOWS_HELPER_LAUNCHER_SCRIPT,
+  WINDOWS_HELPER_OUTSIDE_JOB_SCRIPT,
   WINDOWS_HELPER_SPAWNER_SOURCE,
   WINDOWS_INSTALL_HELPER_SCRIPT,
   WINDOWS_JOB_LIMIT_KILL_ON_JOB_CLOSE,
@@ -275,7 +277,7 @@ describe("startWindowsUpdateInstall", () => {
     const helper = fakeHelper("ready", 4711, "0x00002000 0");
     await assert.rejects(
       startWindowsUpdateInstall(req, helper),
-      /could not start the update helper: Windows keeps the update helper in a job GOAT's own processes made, so it would end with GOAT; quit GOAT and run the new installer from the release page instead \(job 4711 0x00002000 0\)$/u,
+      /Error: GOAT could not start the update: Windows keeps the update helper in a job GOAT's own processes made, so it would end with GOAT \(job 4711 0x00002000 0\); quit GOAT and run the new installer from the release page instead\. Your installed version was not changed\.$/u,
     );
     assert.deepEqual(helper.kills, [4711]);
     assert.deepEqual(helper.go, [], "never let go on");
@@ -302,6 +304,63 @@ describe("startWindowsUpdateInstall", () => {
       assert.deepEqual(helper.kills, [4711]);
       assert.deepEqual(helper.go, []);
     }
+  });
+
+  it("a helper GOAT's job would end is replaced by one started outside that job", async () => {
+    for (const facts of ["0x00002000 1", "0x00002000 0", "unreadable"]) {
+      const req = await request();
+      const inside = fakeHelper("ready", 4711, facts);
+      const outside = fakeHelper("ready", 4712, "none");
+      const started = await startWindowsUpdateInstall(req, { ...inside, spawnOutsideJob: outside.spawnDetached });
+      assert.equal(started.helperPid, 4712, facts);
+      assert.deepEqual(inside.kills, [4711], "the first helper is ended, never let go on");
+      assert.deepEqual(inside.go, []);
+      assert.deepEqual(outside.go, ["go 4712"]);
+      assert.notEqual(valueAfter(inside.spawns[0]!.args, "-File"), valueAfter(outside.spawns[0]!.args, "-File"));
+      assert.equal(started.cancelPath, valueAfter(outside.spawns[0]!.args, "-ReadyPath") + ".cancel");
+      assert.deepEqual((await readdir(req.updatesDir)).filter((name) => /\.(ready|ps1|go)$/u.test(name)), []);
+    }
+  });
+
+  it("a helper that may stay is never started a second time", async () => {
+    const outside = fakeHelper("ready", 4712, "none");
+    const helper = fakeHelper("ready", 4711, "0x00000800 1");
+    assert.equal((await startWindowsUpdateInstall(await request(), { ...helper, spawnOutsideJob: outside.spawnDetached })).helperPid, 4711);
+    assert.equal(outside.spawns.length, 0);
+  });
+
+  it("says why both starts failed, keeps GOAT open and leaves nothing that blocks a retry", async () => {
+    const req = await request();
+    const inside = fakeHelper("ready", 4711, "0x00002000 1");
+    // The real launcher, so its own wording is what the person reads.
+    const { EventEmitter } = await import("node:events");
+    const { PassThrough } = await import("node:stream");
+    const refusing = (() => {
+      const child = Object.assign(new EventEmitter(), { stdout: new PassThrough() });
+      setImmediate(() => { child.stdout.write("error Access denied\r\n"); child.emit("close", 1); });
+      return child;
+    }) as unknown as Parameters<typeof startWindowsHelperOutsideJob>[3];
+    const outside = { spawnOutsideJob: (file: string, args: readonly string[], env: NodeJS.ProcessEnv) => startWindowsHelperOutsideJob(file, args, env, refusing) };
+    await assert.rejects(startWindowsUpdateInstall(req, { ...inside, ...outside }), (error: Error) => {
+      assert.match(error.message, /ends every process in it when the job closes/u);
+      assert.match(error.message, /outside that job failed too: .*Access denied/u);
+      assert.match(error.message, /quit GOAT and run the new installer from the release page/u);
+      assert.equal(error.message.split("run the new installer").length, 2, "the advice is said once");
+      assert.equal(error.message.split("was not changed").length, 2);
+      assert.doesNotMatch(error.message, /Failed to open verified desktop update installer/u);
+      return true;
+    });
+    assert.deepEqual((await readdir(req.updatesDir)).filter((name) => /\.(ready|ps1|go)$/u.test(name)), []);
+    assert.equal((await startWindowsUpdateInstall(req, fakeHelper("ready", 4713, "none"))).helperPid, 4713);
+  });
+
+  it("another update found by the second start is reported as that", async () => {
+    const inside = fakeHelper("ready", 4711, "0x00002000 1");
+    const outside = fakeHelper("busy", 4712, "none");
+    await assert.rejects(
+      startWindowsUpdateInstall(await request(), { ...inside, spawnOutsideJob: outside.spawnDetached }),
+      /Error: GOAT could not start the update: another update is already being installed/u,
+    );
   });
 
   it("#4764: two starts never share or rewrite a helper script", async () => {
@@ -368,7 +427,7 @@ describe("startWindowsUpdateInstall", () => {
 
   it("reports a helper that cannot be spawned", async () => {
     const helper = fakeHelper("spawn-fails");
-    await assert.rejects(startWindowsUpdateInstall(await request(), helper), /could not start the update helper: spawn EACCES/u);
+    await assert.rejects(startWindowsUpdateInstall(await request(), helper), /could not start the update: spawn EACCES/u);
     assert.deepEqual(helper.kills, []);
   });
 
@@ -693,6 +752,7 @@ describe("WINDOWS_INSTALL_HELPER_SCRIPT", () => {
     // starts, herdr-core (hc.exe: its core and every holder run that file) and the console host its holders start. The
     // CLI a person runs (goat2.exe) is not GOAT's to end.
     assert.deepEqual(owned, [
+      "resources\\bin\\aside-acp.exe",
       "resources\\bin\\conpty\\x64\\OpenConsole.exe",
       "resources\\bin\\cua-cursor-theme.exe",
       "resources\\bin\\cua-driver-uia.exe",
@@ -805,6 +865,29 @@ describe("the Windows helper launcher (#4764)", () => {
       /could not start the update helper: Windows keeps the update helper in the job GOAT runs in/u,
     );
     await assert.rejects(startIndependentWindowsHelper("C:\\p.exe", [], env, fakeSpawn("")), /without reporting an update helper PID/u);
+  });
+
+  it("the start outside the job goes through Windows' process service, with GOAT's environment and no window", async () => {
+    const { EventEmitter } = await import("node:events");
+    const { PassThrough } = await import("node:stream");
+    const calls: Array<{ args: readonly string[]; env: NodeJS.ProcessEnv }> = [];
+    const spawnFake = ((_file: string, args: readonly string[], options: { env: NodeJS.ProcessEnv }) => {
+      const child = Object.assign(new EventEmitter(), { stdout: new PassThrough() });
+      calls.push({ args, env: options.env });
+      setImmediate(() => { child.stdout.write("pid 91\r\n"); child.emit("close", 0); });
+      return child;
+    }) as unknown as Parameters<typeof startWindowsHelperOutsideJob>[3];
+    assert.equal(await startWindowsHelperOutsideJob("C:\\p s.exe", ["-File", "C:\\x y.ps1"], { SystemRoot: "C:\\Windows" }, spawnFake), 91);
+    assert.deepEqual(calls[0]!.args, ["-NoProfile", "-NonInteractive", "-Command", WINDOWS_HELPER_OUTSIDE_JOB_SCRIPT]);
+    assert.equal(calls[0]!.env["GOAT_UPDATE_PROGRAM"], "C:\\p s.exe");
+    assert.equal(calls[0]!.env["GOAT_UPDATE_ARGUMENTS"], '"-File" "C:\\x y.ps1"');
+    const script = WINDOWS_HELPER_OUTSIDE_JOB_SCRIPT;
+    assert.doesNotMatch(script, /"/u, "PowerShell 5.1 parses quotes in -Command again");
+    assert.match(script, /Win32_Process -MethodName Create/u);
+    assert.match(script, /ShowWindow=\[uint16\]0/u);
+    assert.match(script, /EnvironmentVariables=/u);
+    assert.ok(script.indexOf("Remove-Item Env:GOAT_UPDATE_PROGRAM") < script.indexOf("Get-ChildItem Env:"), "the helper gets none of the launcher's own variables");
+    assert.match(script, /ReturnValue -ne 0/u);
   });
 
   it("joins split stdout chunks before parsing the helper pid and handles EOF without a trailing newline", async () => {

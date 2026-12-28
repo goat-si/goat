@@ -212,6 +212,7 @@ fn every_event_type_is_written_and_reencodes_byte_for_byte() {
         let event = LogEvent::GoogleWorkspaceData(goat2_contracts::GoogleWorkspaceData {
             connectors: connectors.iter().map(|c| (*c).to_owned()).collect(),
             history_checked,
+            ..Default::default()
         });
         store.append(&p, vec![event]).unwrap();
         store.fold(&p).unwrap().unwrap().google_workspace_connectors
@@ -223,6 +224,18 @@ fn every_event_type_is_written_and_reencodes_byte_for_byte() {
     );
     assert_eq!(
         data(&["gmail", "google-drive"], false),
+        Some(vec!["gmail".to_owned(), "google-drive".to_owned()])
+    );
+    // A person takes one off. Data that comes in later marks the thread again.
+    let clear = LogEvent::GoogleWorkspaceData(goat2_contracts::GoogleWorkspaceData {
+        cleared: vec!["google-drive".into()],
+        ..Default::default()
+    });
+    store.append(&p, vec![clear]).unwrap();
+    let held = || store.fold(&p).unwrap().unwrap().google_workspace_connectors;
+    assert_eq!(held(), Some(vec!["gmail".to_owned()]));
+    assert_eq!(
+        data(&["google-drive"], false),
         Some(vec!["gmail".to_owned(), "google-drive".to_owned()])
     );
     // Lists sort and page by this time, and looking through an old thread is not activity in it.

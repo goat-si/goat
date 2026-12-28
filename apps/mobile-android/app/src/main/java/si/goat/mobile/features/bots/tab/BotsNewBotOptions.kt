@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import kotlinx.coroutines.CancellationException
+import si.goat.mobile.core.ffi.LivePenHttp
 import si.goat.mobile.features.bots.BOT_NEUTRAL_COLOR
 import si.goat.mobile.features.bots.BotFaceContractBridge
 import si.goat.mobile.features.bots.BotPaletteColor
@@ -33,6 +34,7 @@ import si.goat.mobile.features.bots.BotCreationCapabilities
 import si.goat.mobile.features.bots.GoatBotRosterClient
 import si.goat.mobile.designsystem.components.GoatRosterTextInput
 import si.goat.mobile.designsystem.components.GoatProfileColorSwatch
+import si.goat.mobile.features.devtools.diff.ReviewCommentPasteLogic
 
 /** RN MobileBotProfileSheet.tsx:359-381. */
 @Composable
@@ -66,10 +68,11 @@ internal fun BotsNewBotOptions(service: GoatBotRosterClient, environment: String
             scope.launch {
                 error = null
                 try {
-                    val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException("Could not read the selected photo.") }
+                    val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { ReviewCommentPasteLogic.readBoundedBytes(it, LivePenHttp.MAX_AVATAR_BYTES + 1) } ?: throw IllegalStateException("Could not read the selected photo.") }
                     onImage(service.uploadBotAvatar(environment, bytes, context.contentResolver.getType(uri) ?: "image/jpeg"))
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { error = e.message ?: "Could not upload image." }
+                catch (_: OutOfMemoryError) { error = "Could not upload image." }
                 finally { pending = false }
             }
         }

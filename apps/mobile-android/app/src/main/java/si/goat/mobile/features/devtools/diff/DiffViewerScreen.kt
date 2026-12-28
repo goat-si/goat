@@ -1,5 +1,6 @@
 package si.goat.mobile.features.devtools.diff
 
+import si.goat.mobile.designsystem.components.rememberBoundedClipboard
 import si.goat.mobile.designsystem.theme.GoatLayout
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
@@ -55,12 +56,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -120,7 +119,7 @@ fun DiffViewerScreen(
     turnRunId: String? = null,
 ) {
     val colors = GoatTheme.colors
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberBoundedClipboard()
     val storeHolder: DiffViewerDestinationStoreHolder = viewModel()
     val openedRunId = turnRunId?.trim()?.takeIf { it.isNotEmpty() }
     val openedScope = if (openedRunId != null) DiffScope.TURN else initialScope
@@ -525,7 +524,7 @@ fun DiffViewerScreen(
                                             OutlinedButton(
                                                 onClick = {
                                                     viewModel.copySelectedFileDiff()?.let { text ->
-                                                        clipboard.setText(AnnotatedString(text))
+                                                        clipboard.copy(text)
                                                     }
                                                 },
                                                 enabled = hasInteractiveHunks,
@@ -607,7 +606,7 @@ fun DiffViewerScreen(
                                                             onToggleCollapse = { viewModel.toggleHunkExpanded(item.hunk.id) },
                                                             onCopyHunk = {
                                                                 val copied = viewModel.copyHunk(item.hunk)
-                                                                clipboard.setText(AnnotatedString(copied))
+                                                                clipboard.copy(copied)
                                                             },
                                                         )
                                                         val actions = hunkActionsFor(loadedSnap.scope, detail)

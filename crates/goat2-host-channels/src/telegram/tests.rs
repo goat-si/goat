@@ -404,9 +404,37 @@ async fn start_deeplink_pairing_five_attempt_lockout_and_unlink_outbox_purge() {
         )
         .unwrap();
     }
+    let early = mgr
+        .issue_link_code("tg-pair", "acct-owner", 11_500)
+        .unwrap();
     let unlink = mgr.unlink_user("tg-pair", "42").unwrap();
     assert!(unlink.unlinked);
     assert_eq!(unlink.purged_outbox_count, 2);
+    // Neither a code from before the unlink nor a new one links this person again.
+    let late = mgr
+        .issue_link_code("tg-pair", "acct-owner", 11_600)
+        .unwrap();
+    for (update_id, code) in [(301, &early.code), (302, &late.code)] {
+        let mut start = sample_event(
+            "tg-pair",
+            lease.lease_seq,
+            "42",
+            "42",
+            &format!("/start {code}"),
+        );
+        start.update_id = Some(update_id);
+        assert!(matches!(
+            mgr.admit_event(start, 11_700).unwrap(),
+            TelegramIngestOutcome::LinkCodeLockedOut { .. }
+        ));
+    }
+    assert!(mgr.store().list_linked_users("tg-pair").unwrap().is_empty());
+    // The refused code is not used up: another person can redeem it.
+    assert!(matches!(
+        mgr.redeem_link_code("tg-pair", "77", None, &early.code, 11_800)
+            .unwrap(),
+        RedeemTelegramLinkOutcome::Linked { .. }
+    ));
     let remaining = mgr.store().list_outbox("tg-pair").unwrap();
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0].target_external_user_id.as_deref(), Some("88"));

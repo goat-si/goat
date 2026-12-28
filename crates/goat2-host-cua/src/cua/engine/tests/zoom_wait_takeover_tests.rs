@@ -485,11 +485,20 @@ async fn check_owner_refusal(
         .await
         .expect("same lease, explicit effect wins over status");
 
+    engine.self_ui_leases().turn_on(FakeWindows::isolated("offer-1"));
+    accept_lease(&engine);
     let err = hub.send_input(77, &tid, text(terminal)).await.unwrap_err();
     assert_eq!(err.code, expected_code, "{terminal}: {terminal_code}");
     assert!(!err.message.contains("raw detail"));
     assert!(revoked.load(Ordering::SeqCst));
     assert!(!engine.live_control_state.has_thread_lease(&tid));
+    // A person's stop or a locked screen that the driver reports ends the lease on GOAT's own window too.
+    let args = json!({});
+    let click = crate::cua::self_ui_lease::SelfUiCall {
+        thread: &tid, window_id: 7, method: AppMethod::Click, args: &args,
+    };
+    let ended = engine.self_ui_leases().judge(&click, self_ui_now()).unwrap().is_err();
+    assert_eq!(ended, matches!(expected_code, "paused" | "stopped"), "{terminal_code}");
     let calls: Vec<Value> = std::fs::read_to_string(&log)
         .unwrap()
         .lines()

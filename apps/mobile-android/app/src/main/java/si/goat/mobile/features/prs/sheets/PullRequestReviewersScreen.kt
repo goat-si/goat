@@ -1,6 +1,7 @@
 package si.goat.mobile.features.prs.sheets
 
 import androidx.compose.foundation.clickable
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.features.prs.ui.rememberRetained
 import si.goat.mobile.features.prs.ui.retainedKey
 import androidx.compose.foundation.layout.Arrangement
@@ -16,7 +17,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -133,7 +133,7 @@ internal fun PullRequestReviewersBody(
                             )
                         }
                         state.actionError?.let { err ->
-                            SelectionContainer {
+                            GoatSelectionContainer {
                                 Text(
                                     text = tr.message(err),
                                     style = MaterialTheme.typography.bodyMedium,
@@ -357,7 +357,7 @@ private fun ManualReviewerFallback(
                 )
             }
             state.actionError?.let { err ->
-                SelectionContainer {
+                GoatSelectionContainer {
                     Text(
                         text = tr.message(err),
                         style = MaterialTheme.typography.bodyMedium,

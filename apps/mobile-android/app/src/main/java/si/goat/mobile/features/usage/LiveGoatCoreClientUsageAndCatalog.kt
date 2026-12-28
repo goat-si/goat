@@ -17,6 +17,7 @@ import si.goat.mobile.features.threads.ComposerModelBlock
 import si.goat.mobile.features.threads.ComposerModelDetails
 import si.goat.mobile.features.threads.ComposerModelOption
 import si.goat.mobile.features.threads.ComposerOptionValue
+import si.goat.mobile.features.threads.ComposerProviderSourceResolver
 import si.goat.mobile.features.threads.ComposerRuntimeMode
 import si.goat.mobile.features.threads.ComposerSelection
 import si.goat.mobile.features.threads.ProviderAccountLook
@@ -49,6 +50,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
     private val descriptorsByEnv = HashMap<String, HashMap<Pair<String, String>, ModelDescriptorsRecord>>()
     private val modelsByEnv = HashMap<String, List<ComposerModelOption>>()
     private val configuredWidgetProvidersByEnv = HashMap<String, Set<UsageProviderKind>>()
+    private val providerDriversByEnv = HashMap<String, Map<String, String>>()
     private val limitGroupsByEnv = HashMap<String, List<UsageLimitGroup>>()
     private val usageLedgerByEnv = HashMap<String, JSONObject>()
     private val _providersVersion = MutableStateFlow(0L)
@@ -62,6 +64,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             instanceByEnvAndModel.remove(environmentId); instancesByEnvAndModel.remove(environmentId)
             descriptorsByEnv.remove(environmentId); modelsByEnv.remove(environmentId)
             configuredWidgetProvidersByEnv.remove(environmentId); limitGroupsByEnv.remove(environmentId)
+            providerDriversByEnv.remove(environmentId)
             usageLedgerByEnv.remove(environmentId)
             accountSeedsByEnv.remove(environmentId)
         }
@@ -81,6 +84,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         val modelOptions = ArrayList<ComposerModelOption>()
         val seenModels = HashSet<String>()
         val configuredProviders = LinkedHashSet<UsageProviderKind>()
+        val driverMap = LinkedHashMap<String, String>()
         val limitGroups = ArrayList<UsageLimitGroup>()
         val nowMs = clockMs()
         val seeds = accountSeeds(environmentId.takeIf { root.isNull("machine") } ?: synchronized(lock) { accountSeedsByEnv[targetEnv]?.pickEnvironmentId }, providersArr)
@@ -89,9 +93,17 @@ internal class LiveGoatCoreClientUsageAndCatalog(
         root.optJSONArray("usage").forEachObj { usageLabels[it.optNonNullString("providerInstanceId").trim()] = it.optNonNullString("accountLabel") }
 
         providersArr.forEachObj { provider ->
-            if (provider.has("enabled") && !provider.optBoolean("enabled", true)) return@forEachObj
             val instanceId = provider.optNonNullString("instanceId").trim()
-            val driver = provider.optNonNullString("driver").trim().ifEmpty { instanceId }
+            val rawDriver = provider.optNonNullString("driver").trim()
+            if (instanceId.isNotEmpty() && rawDriver.isNotEmpty()) {
+                driverMap[instanceId] = if (rawDriver == "acpRegistry" || rawDriver == "acp") {
+                    provider.optNonNullString("acpAgentId").trim().ifEmpty { rawDriver }
+                } else {
+                    rawDriver
+                }
+            }
+            if (provider.has("enabled") && !provider.optBoolean("enabled", true)) return@forEachObj
+            val driver = rawDriver.ifEmpty { instanceId }
             // A person can call an account by its address. This name is only shown, so the address in it is masked too.
             val accountName = provider.optNonNullString("accountName").trim().ifEmpty { null }
             val providerLabel = providerInstanceDisplayName(driver, instanceId, provider.optNonNullString("displayName"), accountName)
@@ -103,6 +115,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             val usageKind = UsageProviderKind.fromId(driver) ?: UsageProviderKind.fromId(instanceId)
             if (usageKind != null) configuredProviders.add(usageKind)
             val block = modelBlock(provider)
+            val providerSources = ComposerProviderSourceResolver.parse(provider.optJSONObject("probe")?.optJSONArray("providerSources"))
             (provider.optJSONObject("probe")?.optJSONArray("models") ?: provider.optJSONArray("models")).forEachObj { rawModel ->
                 val slug = rawModel.optNonNullString("slug").trim().ifEmpty { rawModel.optNonNullString("id").trim() }
                 if (slug.isEmpty() || instanceId.isEmpty()) return@forEachObj
@@ -114,10 +127,11 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                 if (seenModels.add("$instanceId\u0000$slug")) {
                     val label = rawModel.optNonNullString("name").trim().ifEmpty { rawModel.optNonNullString("displayName").trim() }
                         .ifEmpty { rawModel.optNonNullString("label").trim() }.ifEmpty { slug }
+                    val subProvider = rawModel.optNonNullString("subProvider").trim().ifEmpty { null }
                     modelOptions.add(ComposerModelOption(
                         id = slug, label = label, provider = providerLabel, providerInstanceId = instanceId, efforts = desc.uiEffortLabels(), modes = desc.uiModes(),
                         isDefault = rawModel.optBoolean("isDefault", false), isLegacy = rawModel.optBoolean("isLegacy", false),
-                        subtitle = rawModel.optNonNullString("subProvider").trim().ifEmpty { null }, isUnavailable = block != null,
+                        subtitle = subProvider, subProvider = subProvider, providerSources = providerSources, isUnavailable = block != null,
                         defaultEffort = desc.defaultEffortLabel(), details = ComposerModelDetails(desc.traits(), block),
                         providerDriver = driver, providerAccountLabel = accountLabel,
                         providerMaskedEmail = maskedEmail, providerHasSiblings = look.hasSiblings,
@@ -140,6 +154,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
                 instanceByEnvAndModel[env] = instanceMap; instancesByEnvAndModel[env] = instancesMap
                 descriptorsByEnv[env] = descriptorMap; modelsByEnv[env] = coloured
                 accountSeedsByEnv[env] = seeds
+                if (driverMap.isNotEmpty()) providerDriversByEnv[env] = driverMap
             }
             configuredWidgetProvidersByEnv[targetEnv] = configuredProviders
             limitGroupsByEnv[targetEnv] = limitGroups
@@ -197,6 +212,10 @@ internal class LiveGoatCoreClientUsageAndCatalog(
 
     fun availableModels(environmentId: String): List<ComposerModelOption> =
         synchronized(lock) { modelsByEnv[environmentId].orEmpty() }
+
+    /** Maps `providerInstanceId -> driver` for [environmentId] from the machine's latest `providers` frame. */
+    fun providerDriversFor(environmentId: String): Map<String, String> =
+        synchronized(lock) { providerDriversByEnv[environmentId].orEmpty() }
 
     fun providerInstanceId(environmentId: String, modelId: String, preferredInstanceId: String? = null): String? = synchronized(lock) {
         val m = modelId.trim()

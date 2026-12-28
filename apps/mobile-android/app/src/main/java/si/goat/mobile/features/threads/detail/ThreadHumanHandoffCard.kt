@@ -1,6 +1,8 @@
 package si.goat.mobile.features.threads.detail
 
 import androidx.compose.ui.platform.LocalContext
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
+import si.goat.mobile.designsystem.components.rememberBoundedClipboard
 import si.goat.mobile.features.richcontent.RichContentWebLinks
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -12,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Devices
@@ -24,7 +25,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -32,7 +32,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -70,7 +69,7 @@ fun ThreadHumanHandoffCard(
     val colors = GoatTheme.colors
     val uriHandler = LocalUriHandler.current
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberBoundedClipboard()
     val canRespond = request.responseCapability == RequestResponseCapability.LIVE
     val enabled = canOperateThread && canRespond && !isOffline && !responding
     val icon = when (request.targetKind) {
@@ -155,7 +154,7 @@ fun ThreadHumanHandoffCard(
                             style = PendingNoteStyle,
                             color = colors.foregroundMuted,
                         )
-                        SelectionContainer {
+                        GoatSelectionContainer {
                             Text(
                                 text = fp,
                                 style = PendingNoteStyle.copy(fontFamily = FontFamily.Monospace),
@@ -201,7 +200,7 @@ fun ThreadHumanHandoffCard(
                                 text = stringResource(R.string.action_copy),
                                 icon = Icons.Outlined.ContentCopy,
                                 enabled = enabled,
-                                onClick = { clipboard.setText(AnnotatedString(code)) },
+                                onClick = { clipboard.copy(code) },
                             )
                         }
                     }
@@ -211,7 +210,7 @@ fun ThreadHumanHandoffCard(
                             style = PendingNoteStyle,
                             color = colors.foregroundMuted,
                         )
-                        SelectionContainer {
+                        GoatSelectionContainer {
                             Text(
                                 text = cmd,
                                 style = PendingNoteStyle.copy(fontFamily = FontFamily.Monospace),

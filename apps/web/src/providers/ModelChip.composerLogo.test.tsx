@@ -83,4 +83,36 @@ describe("ModelChip composer provider logo sizing", () => {
     expect(Number(svg?.getAttribute("width"))).toBe(16);
     expect(Number(svg?.getAttribute("height"))).toBe(16);
   });
+
+  it("derives the acpRegistry and aside fallback driver glyphs from underscored/hyphenated instanceIds before entries load", () => {
+    render(
+      <ProvidersProvider port={makePort([])}>
+        <ModelChip
+          selection={{ instanceId: "acpRegistry_kimi_code", model: "default" }}
+          onChange={vi.fn()}
+          label="ACP Thread"
+        />
+      </ProvidersProvider>,
+    );
+    const acpLogo = document.querySelector("[data-model-chip-logo] svg");
+    expect(acpLogo).not.toBeNull();
+    expect(acpLogo?.getAttribute("viewBox")).toBe("0 0 24 24");
+    expect(acpLogo?.querySelector("rect")).not.toBeNull();
+
+    cleanup?.();
+    cleanup = null;
+
+    render(
+      <ProvidersProvider port={makePort([])}>
+        <ModelChip
+          selection={{ instanceId: "aside-work", model: "aside-default" }}
+          onChange={vi.fn()}
+          label="Aside Thread"
+        />
+      </ProvidersProvider>,
+    );
+    const asideLogo = document.querySelector("[data-model-chip-logo] svg");
+    expect(asideLogo).not.toBeNull();
+    expect(asideLogo?.querySelector("path")).not.toBeNull();
+  });
 });

@@ -4,7 +4,10 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 
-use goat2_secret_redaction::{FieldAttributes, Pseudonyms, is_sensitive_field, redact_diagnostic};
+use goat2_secret_redaction::identifiers::singular;
+use goat2_secret_redaction::{
+    FieldAttributes, Pseudonyms, is_sensitive_field, redact_live_values, replacement,
+};
 use serde_json::{Map, Value};
 
 use crate::problem_report::{PrivateLiterals, ProblemReportInput, RedactionSummary};
@@ -76,8 +79,8 @@ impl Scrubber {
         }
     }
 
-    pub(crate) fn scrub_text(&self, input: &str, counts: &mut RedactionSummary) -> String {
-        // 1. Exact private literals (paths with both '/' and '\' variants, then identifiers).
+    /// Replaces the exact private literals (paths with both '/' and '\' variants, then identifiers).
+    fn scrub_literals(&self, input: &str, counts: &mut RedactionSummary) -> String {
         let mut text = input.to_owned();
         for needle in &self.path_needles {
             let replaced = replace_exact(&text, needle, REDACTED_PATH);
@@ -93,8 +96,14 @@ impl Scrubber {
                 text = replaced.0;
             }
         }
-        // 2. Shared secret-redaction ruleset (diagnostic profile).
-        let secret_scrubbed = redact_diagnostic(&text);
+        text
+    }
+
+    pub(crate) fn scrub_text(&self, input: &str, counts: &mut RedactionSummary) -> String {
+        // 1. Exact private literals.
+        let mut text = self.scrub_literals(input, counts);
+        // 2. Shared secret-redaction ruleset (diagnostic profile). Commit ids stay, and old UDIDs wait for step 4.
+        let secret_scrubbed = self.identifiers.borrow_mut().redact_diagnostic(&text);
         if secret_scrubbed != text {
             counts.secrets += 1;
             text = secret_scrubbed;
@@ -152,17 +161,38 @@ impl Scrubber {
                     let clean_val = if sensitive {
                         counts.secrets += 1;
                         Value::String(REDACTED_SECRET.to_owned())
-                    } else if let Some(marker) = self.scrub_id_field(&raw_key, &raw_val) {
-                        counts.private_context += 1;
-                        Value::String(marker)
                     } else {
-                        self.scrub_json(raw_val, counts)
+                        self.scrub_named(&raw_key, raw_val, counts)
                     };
                     out.insert(clean_key, clean_val);
                 }
                 Value::Object(out)
             }
         }
+    }
+
+    /// The value of a field, whose name says what an id or a commit is. Items of a list go by the name of the list.
+    fn scrub_named(&self, name: &str, value: Value, counts: &mut RedactionSummary) -> Value {
+        if let Value::Array(items) = value {
+            let items = items.into_iter();
+            return Value::Array(
+                items
+                    .map(|item| self.scrub_named(singular(name), item, counts))
+                    .collect(),
+            );
+        }
+        if let Value::String(text) = &value {
+            let known = self.scrub_literals(text, &mut RedactionSummary::default());
+            let unchanged = redact_live_values(&known, replacement()) == *text;
+            if unchanged && self.identifiers.borrow_mut().keeps(name, text) {
+                return value;
+            }
+        }
+        if let Some(marker) = self.scrub_id_field(name, &value) {
+            counts.private_context += 1;
+            return Value::String(marker);
+        }
+        self.scrub_json(value, counts)
     }
 }
 

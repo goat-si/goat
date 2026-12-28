@@ -68,8 +68,7 @@ function PaidKey({ provider, fingerprint, disabled }: { readonly provider: strin
   );
 }
 
-interface GoogleConsentProps {
-  readonly entry: AppEntry;
+type GoogleConsentProps = {
   readonly ai: AiTransfer;
   readonly disabled: boolean;
   /** The words on the agreeing button. */
@@ -79,14 +78,18 @@ interface GoogleConsentProps {
   readonly onSwitchAi: () => void;
   /** Fields the person fills before agreeing (their own Google client). */
   readonly children?: ReactNode;
-}
+} & (
+  | { readonly entry: AppEntry }
+  /** What is sent, for a chat that holds data of several apps. */
+  | { readonly content: string }
+);
 
 /** A new AI, account or plan is a new question: the tick given for the last one does not carry over. */
 export function GoogleConsent(props: GoogleConsentProps) {
   return <Question key={[props.ai.rule, props.ai.fingerprint, props.ai.name].join("|")} {...props} />;
 }
 
-function Question({ entry, ai, disabled, agreeLabel, onAgree, onCancel, onSwitchAi, children }: GoogleConsentProps) {
+function Question({ ai, disabled, agreeLabel, onAgree, onCancel, onSwitchAi, children, ...about }: GoogleConsentProps) {
   const t = useWebT();
   const locale = useWebLocale();
   const boxId = useId();
@@ -105,7 +108,8 @@ function Question({ entry, ai, disabled, agreeLabel, onAgree, onCancel, onSwitch
   }
   const name = ai.name ?? t("appConnections.google.yourAi");
   const company = ai.company ?? name;
-  const vars = { content: t(CONTENT[googleAppId(entry)] ?? "appConnections.google.contentFiles"), company: locale === "ko" ? KOREAN_TO[company] ?? company + "(으)로" : company };
+  const content = "content" in about ? about.content : t(CONTENT[googleAppId(about.entry)] ?? "appConnections.google.contentFiles");
+  const vars = { content, company: locale === "ko" ? KOREAN_TO[company] ?? company + "(으)로" : company };
   return (
     <>
       {children}

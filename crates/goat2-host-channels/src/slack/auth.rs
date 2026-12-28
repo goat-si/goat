@@ -25,6 +25,8 @@ use rand::Rng;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
+use crate::link_revocation::{self, CodeTable, LinkScope};
+
 const LINK_CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const LINK_CODE_LEN: usize = 12;
 
@@ -314,7 +316,8 @@ impl SlackAuthGuard {
     }
 
     /// Links `(connection_id, team_id, slack_user_id)` to `goat_account_id` with the default
-    /// runtime mode ceiling (`full-access`).
+    /// runtime mode ceiling (`full-access`). False when the owner unlinked this person a moment
+    /// ago ([crate::link_revocation]): nothing is linked then.
     pub fn link_user(
         &self,
         connection_id: &str,
@@ -322,7 +325,7 @@ impl SlackAuthGuard {
         slack_user_id: &str,
         goat_account_id: &str,
         linked_at_ms: u64,
-    ) -> Result<(), SlackAuthStoreError> {
+    ) -> Result<bool, SlackAuthStoreError> {
         self.link_user_with_ceiling(
             connection_id,
             team_id,
@@ -334,7 +337,8 @@ impl SlackAuthGuard {
     }
 
     /// Links `(connection_id, team_id, slack_user_id)` to `goat_account_id` with an explicit
-    /// per-link runtime mode ceiling (unknown modes fail closed to `approval-required`).
+    /// per-link runtime mode ceiling (unknown modes fail closed to `approval-required`). Returns
+    /// what [Self::link_user] returns.
     pub fn link_user_with_ceiling(
         &self,
         connection_id: &str,
@@ -343,7 +347,7 @@ impl SlackAuthGuard {
         goat_account_id: &str,
         runtime_mode_ceiling: RuntimeMode,
         linked_at_ms: u64,
-    ) -> Result<(), SlackAuthStoreError> {
+    ) -> Result<bool, SlackAuthStoreError> {
         let connection_id = connection_id.trim();
         let team_id = team_id.trim();
         let slack_user_id = slack_user_id.trim();
@@ -363,6 +367,14 @@ impl SlackAuthGuard {
             .conn
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let who = LinkScope {
+            connection_id,
+            scope_id: team_id,
+            external_user_id: slack_user_id,
+        };
+        if link_revocation::refuses_link(&conn, who, linked_at_ms)? {
+            return Ok(false);
+        }
         conn.execute(
             "INSERT OR REPLACE INTO slack_user_links
                 (connection_id, team_id, slack_user_id, goat_account_id, runtime_mode_ceiling, linked_at_ms)
@@ -377,48 +389,61 @@ impl SlackAuthGuard {
             ],
         )?;
         self.maybe_maintain_locked(&conn, Some(linked_at_ms));
-        Ok(())
+        Ok(true)
     }
 
-    /// Removes an existing identity link. Returns `true` if a row was removed.
+    /// Removes an existing identity link and refuses new ones for this person for a while
+    /// ([crate::link_revocation]). Returns `true` if a row was removed.
     pub fn unlink_user(
         &self,
         connection_id: &str,
         team_id: &str,
         slack_user_id: &str,
+        now_ms: u64,
     ) -> Result<bool, SlackAuthStoreError> {
-        let conn = self
+        let who = LinkScope {
+            connection_id: connection_id.trim(),
+            scope_id: team_id.trim(),
+            external_user_id: slack_user_id.trim(),
+        };
+        let mut conn = self
             .conn
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let removed = conn.execute(
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let removed = tx.execute(
             "DELETE FROM slack_user_links
              WHERE connection_id = ?1 AND team_id = ?2 AND slack_user_id = ?3",
-            params![connection_id.trim(), team_id.trim(), slack_user_id.trim()],
+            params![who.connection_id, who.scope_id, who.external_user_id],
         )?;
+        link_revocation::revoke(&tx, CodeTable::Slack, who, now_ms)?;
+        tx.commit()?;
         if removed > 0 {
             self.maybe_maintain_locked(&conn, None);
         }
         Ok(removed > 0)
     }
 
-    /// Removes every one-time link code issued for a connection. Returns the number removed.
-    pub fn delete_link_codes_for_connection(
+    /// Removes the links and one-time link codes of a connection that goes away. Its people were not
+    /// unlinked one by one, so no marker is written ([crate::link_revocation]).
+    pub fn delete_links_for_connection(
         &self,
         connection_id: &str,
-    ) -> Result<usize, SlackAuthStoreError> {
-        let conn = self
+    ) -> Result<(), SlackAuthStoreError> {
+        let mut conn = self
             .conn
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let removed = conn.execute(
-            "DELETE FROM slack_link_codes WHERE connection_id = ?1",
-            params![connection_id.trim()],
-        )?;
-        if removed > 0 {
-            self.maybe_maintain_locked(&conn, None);
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        for table in ["slack_user_links", "slack_link_codes"] {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE connection_id = ?1"),
+                params![connection_id.trim()],
+            )?;
         }
-        Ok(removed)
+        tx.commit()?;
+        self.maybe_maintain_locked(&conn, None);
+        Ok(())
     }
 
     /// Looks up the GOAT account linked to `(connection_id, team_id, slack_user_id)`.
@@ -590,7 +615,8 @@ impl SlackAuthGuard {
     ///
     /// Verifies the SHA-256 hash matches an unconsumed, unexpired code for `connection_id`, marks
     /// it consumed, and links `(connection_id, team_id, slack_user_id)` to the issued
-    /// `goat_account_id` with the code's persisted runtime mode ceiling.
+    /// `goat_account_id` with the code's persisted runtime mode ceiling. A person unlinked a
+    /// moment ago is refused without using up the code.
     pub fn redeem_link_code(
         &self,
         connection_id: &str,
@@ -620,6 +646,14 @@ impl SlackAuthGuard {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let who = LinkScope {
+            connection_id,
+            scope_id: team_id,
+            external_user_id: slack_user_id,
+        };
+        if link_revocation::revoked_until(&tx, who, now_ms)?.is_some() {
+            return Ok(RedeemLinkOutcome::InvalidOrExpired);
+        }
         let row: Option<(String, String, i64, Option<i64>)> = tx
             .query_row(
                 "SELECT goat_account_id, runtime_mode_ceiling, expires_at_ms, consumed_at_ms
@@ -834,6 +868,7 @@ fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
         "runtime_mode_ceiling",
         "TEXT NOT NULL DEFAULT 'full-access'",
     )?;
+    link_revocation::init_schema(conn)?;
     promote_default_link_ceilings(conn)
 }
 

@@ -271,6 +271,7 @@ pub(super) async fn handle_login(
         && let Some(ref valid_url) = validated
     {
         if handoff == "aside" {
+            // No callback listener here: the provider's own program has it (see handoff_receiver).
             if let Err(res) = launch_aside_human_handoff(valid_url).await {
                 return res;
             }

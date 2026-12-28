@@ -31,6 +31,8 @@ impl Store {
             log_gen: 0,
             log_file_id: None,
             swap_uncertain: false,
+            unconfirmed_cancels: Vec::new(),
+            unsettled: false,
             durable_dirty: false,
             stale: false,
             cache_error: None,

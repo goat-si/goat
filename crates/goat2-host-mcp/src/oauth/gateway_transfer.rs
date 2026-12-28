@@ -404,7 +404,7 @@ impl From<goat2_host_ports::core::google_ai_transfer::TransferRefusal> for Trans
                 message,
                 reason: None,
             },
-            TransferRefusal::Blocked { reason } => Self {
+            TransferRefusal::Blocked { reason, .. } => Self {
                 status: axum::http::StatusCode::FORBIDDEN,
                 code,
                 message,

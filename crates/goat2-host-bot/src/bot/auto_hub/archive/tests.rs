@@ -4,6 +4,7 @@ use crate::core::HostOptions;
 use crate::engine::fake::{FakeEngine, FakeScript};
 use crate::stall::StallRecorder;
 use goat2_contracts::{BotChatTabAction, BotId, BotRole, LogEvent, NotifyKind, UserNotified};
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 use std::sync::Arc;
 
 pub(super) async fn desk() -> (tempfile::TempDir, Host) {

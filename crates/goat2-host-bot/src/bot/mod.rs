@@ -35,6 +35,7 @@ pub mod pool_view;
 pub mod proactive;
 pub mod proposals;
 pub mod receipt_lang;
+mod report_boundary;
 pub mod runtime;
 #[cfg(test)]
 mod runtime_mode_tests;
@@ -510,10 +511,9 @@ fn apply_bot_message_mapping(
     formatted: String,
     message_range: std::ops::Range<usize>,
 ) {
-    input.authored_range = input
-        .authored_range
-        .take()
-        .and_then(|range| brief::map_message_range(&input.text, message_range, range));
+    let mapped = |range| brief::map_message_range(&input.text, message_range.clone(), range);
+    input.source_range = input.source_range.take().and_then(mapped);
+    input.authored_range = input.authored_range.take().and_then(mapped);
     input.authored_text = input
         .authored_range
         .as_ref()
@@ -568,7 +568,8 @@ fn prior_run_used_tools(lines: &[goat2_contracts::LogLine], has_more: bool, run:
 /// Hook (a bot run's start, after any brief): a fast-tier message ([fast_tier]) carries the
 /// quick-reply hint in its engine text. Only a run that carries one person's message and no
 /// brief is looked at (a brief's standing rules already say the same, and its frozen text stays
-/// as built). The model and its options are never touched (S5c-C1a).
+/// as built). The model and its options are never touched (S5c-C1a). Before that, every worker
+/// report in the turn gets its boundary ([report_boundary]), in a briefed turn too.
 pub(crate) fn frame_turn(
     host: &Host,
     card: &ThreadCard,
@@ -581,6 +582,9 @@ pub(crate) fn frame_turn(
     if card.kind != ThreadKind::Bot {
         return standard;
     }
+    report_boundary::frame_reports(batch, inputs, briefed, |q| {
+        report_boundary::is_retried_report(host, &card.id, q)
+    });
     if briefed {
         proactive::continuity::mark_seen(host, &card.id);
     } else if let Some(context) = proactive::continuity::unseen(host, &card.id, run)

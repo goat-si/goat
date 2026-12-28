@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.l10n.firstLocale
 import si.goat.mobile.features.git.GitInitPatchStrings
 import si.goat.mobile.features.threads.AttachmentKind
 import si.goat.mobile.features.threads.ComposerAttachment
@@ -296,8 +297,8 @@ object ShareIntentIntake {
 
         val warnings = ArrayList<ComposerAttachText>()
 
-        val subject = sanitizeSharedText(intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString())
-        val body = sanitizeSharedText(intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
+        val subject = sanitizeSharedText(readExtra { intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString() })
+        val body = sanitizeSharedText(readExtra { intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString() })
         val rawCombined = when {
             subject.isNotEmpty() && body.isNotEmpty() && !body.contains(subject) -> "$subject\n$body"
             body.isNotEmpty() -> body
@@ -382,7 +383,7 @@ object ShareIntentIntake {
     }
 
     private fun textCutMessage(context: Context): String =
-        if (GitInitPatchStrings.isKorean(context.resources.configuration.locales[0])) "공유한 텍스트가 길어서 앞의 ${MAX_TEXT_CHARS}자만 추가했어요."
+        if (GitInitPatchStrings.isKorean(context.resources.configuration.firstLocale)) "공유한 텍스트가 길어서 앞의 ${MAX_TEXT_CHARS}자만 추가했어요."
         else "The shared text was too long, so only its first $MAX_TEXT_CHARS characters were added."
 
     fun routeShareIntent(
@@ -590,20 +591,30 @@ object ShareIntentIntake {
     }
 
     @Suppress("DEPRECATION")
-    private fun extractParcelableUri(intent: Intent, key: String): Uri? =
+    private fun extractParcelableUri(intent: Intent, key: String): Uri? = readExtra {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             intent.getParcelableExtra(key, Uri::class.java)
         } else {
             intent.getParcelableExtra(key)
         }
+    }
 
     @Suppress("DEPRECATION")
-    private fun extractParcelableUriList(intent: Intent, key: String): List<Uri> =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            intent.getParcelableArrayListExtra(key, Uri::class.java).orEmpty()
+    private fun extractParcelableUriList(intent: Intent, key: String): List<Uri> = readExtra {
+        val shared: List<Any?>? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableArrayListExtra(key, Uri::class.java)
         } else {
-            intent.getParcelableArrayListExtra<Uri>(key).orEmpty()
+            intent.getParcelableArrayListExtra<android.os.Parcelable>(key)
         }
+        shared?.filterIsInstance<Uri>()
+    }.orEmpty()
+
+    /** Another app fills these. Reading them throws for a class this app does not have (BadParcelableException) or a value of another type. */
+    private inline fun <T : Any> readExtra(read: () -> T?): T? = try {
+        read()
+    } catch (_: RuntimeException) {
+        null
+    }
 
     private fun queryUriNameAndSize(context: Context, uri: Uri): Pair<String, Long> {
         var displayName: String? = null

@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
@@ -30,10 +29,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -43,6 +40,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
+import si.goat.mobile.designsystem.components.rememberBoundedClipboard
 import si.goat.mobile.features.richcontent.RichContentWebLinks
 import si.goat.mobile.features.devtools.CoreValueResult
 import si.goat.mobile.core.models.GoatCoreClient
@@ -287,7 +286,7 @@ fun GitOverviewDestination(
 
     val colors = GoatTheme.colors
     val uriHandler = LocalUriHandler.current
-    val clipboard = LocalClipboardManager.current
+    val clipboard = rememberBoundedClipboard()
 
     var optionsMenuOpen by remember { mutableStateOf(false) }
     var linkDialogOpen by remember { mutableStateOf(false) }
@@ -582,7 +581,7 @@ fun GitOverviewDestination(
                             onOpen = { openPullRequest(line.link.url, terminology.shortLabel, terminology.singular) },
                             onSelectMenu = { item ->
                                 when (item.id) {
-                                    ThreadPullRequestsStateHolder.ACTION_COPY -> clipboard.setText(AnnotatedString(line.link.url))
+                                    ThreadPullRequestsStateHolder.ACTION_COPY -> clipboard.copy(line.link.url)
                                     ThreadPullRequestsStateHolder.ACTION_BROWSER ->
                                         openExternalUrl(line.link.url, terminology.shortLabel, terminology.singular)
                                     ThreadPullRequestsStateHolder.ACTION_WATCH -> linkedPrs.toggleWatch(line.link)
@@ -598,7 +597,7 @@ fun GitOverviewDestination(
                 GitWorktreesSection(route.ref, coreClient, statusRevision)
             } else if (!status?.worktreePath.isNullOrBlank()) {
                 GitOverviewSectionCard(title = stringResource(R.string.a8_git_worktree)) {
-                    SelectionContainer {
+                    GoatSelectionContainer {
                         Text(
                             text = status!!.worktreePath!!,
                             style = MaterialTheme.typography.bodySmall,

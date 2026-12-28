@@ -14769,6 +14769,10 @@
           "description": "Sets [crate::HostSettings::enable_computer_screen_capture]. Absent leaves it; null\nis invalid. A person's setting: when false, computer use never captures pixels.",
           "type": "boolean"
         },
+        "enforceWorkspaceTransferInFullAccess": {
+          "description": "Sets [crate::HostSettings::enforce_workspace_transfer_in_full_access]. Absent leaves it;\nnull is invalid. A person's setting: no agent tool writes it.",
+          "type": "boolean"
+        },
         "excludeApiKeysFromAutoSwitch": {
           "description": "Sets [crate::HostSettings::exclude_api_keys_from_auto_switch].",
           "type": "boolean"

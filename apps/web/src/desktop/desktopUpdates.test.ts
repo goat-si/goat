@@ -42,7 +42,8 @@ describe("describeDesktopUpdateStatus", () => {
     );
     expect(failed(8, "D:\\Tools")).toContain("custom folder that an update cannot replace: D:\\Tools.");
     expect(failed(7, "C:\\P\\GOAT 2.update-old")).toContain("It now runs from C:\\P\\GOAT 2.update-old;");
-    expect(failed(4, null)).toBe("Update v1.1.0 did not install because a GOAT file was still in use. Install the update again once GOAT has fully quit.");
+    const inUse = "Update v1.1.0 did not install because a program was still using the GOAT folder, such as a terminal opened there. Close it, then install the update again.";
+    expect(failed(4, null)).toBe(inUse);
     expect(failed(3, null)).toBe("Update v1.1.0 did not install (installer exit code 3). Your installed version was not changed.");
     expect(failed(6, null)).toContain("installer exit code 6");
     expect(describeLastInstallFailure(makeState(), "en")).toBeNull();
@@ -53,6 +54,11 @@ describe("describeDesktopUpdateStatus", () => {
     expect(summary.failureNotice).toBe("Update v1.1.0 did not install (installer exit code 5). Your installed version was not changed.");
     expect(summary.actionKind).toBe("check");
     expect(describeDesktopUpdateStatus(makeState({ status: "up-to-date" }), "en").failureNotice).toBeUndefined();
+    // Whatever the updater does now, the person can install that version by hand.
+    expect(summary.manualDownload).toEqual({
+      version: "1.1.0",
+      url: "https://github.com/goat-si/goat2-releases/releases/tag/goat2-v1.1.0",
+    });
   });
 
   it("words the update helper's own reason: the process that kept GOAT's folder busy, a missing file, or its error", () => {
@@ -64,7 +70,7 @@ describe("describeDesktopUpdateStatus", () => {
     expect(helper(2, "blocked", { blocker: "goat2-host (pid 4242)" })).toBe(
       "Update v1.1.0 did not install because goat2-host (pid 4242) was still running from the GOAT folder. Quit it, or end it in Task Manager, then install the update again.",
     );
-    expect(helper(2, "blocked")).toBe("Update v1.1.0 did not install because a GOAT file was still in use. Install the update again once GOAT has fully quit.");
+    expect(helper(2, "blocked")).toBe("Update v1.1.0 did not install because a program was still using the GOAT folder, such as a terminal opened there. Close it, then install the update again.");
     expect(helper(3, "setup-missing")).toBe("Update v1.1.0 did not install because its downloaded installer was missing. Download the update again, then install it.");
     expect(helper(6, "installed-missing")).toContain("could not find the installed app afterwards");
     expect(helper(9, "helper-error", { detail: "Access to the path is denied." })).toBe(

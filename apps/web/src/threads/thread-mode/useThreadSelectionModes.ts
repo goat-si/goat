@@ -1,5 +1,6 @@
 // Model selection, runtime mode and plan mode of a thread column (split from ThreadMode.tsx).
 import { withoutPersistence } from "@goat2/client/persistence";
+import { supportsProviderPlanMode } from "@goat2/client";
 import { useWelcomeDefault } from "../../onboarding/useWelcomeDefault.ts";
 import { createElement, useEffect, useEffectEvent, useState, type ComponentProps } from "react";
 import { firstHealthyProviderSelection, useLastUsedModelSelection, writePersistedLastUsedModel } from "../../surfaces.ts";
@@ -131,7 +132,7 @@ export function useThreadModes({ card, newTarget, setNewSelection, run, threadMa
   const planModeEnabled = interactionModeAvailable({
     bot: card?.kind === "bot",
     remote: Boolean(card ? card.machine : newTarget.machine),
-    supported: providerEntries?.find((p) => p.instanceId === displayedSelection?.instanceId)?.planMode?.supported === true,
+    supported: supportsProviderPlanMode(providerEntries?.find((p) => p.instanceId === displayedSelection?.instanceId)),
   });
   const interactionMode = !planModeEnabled ? "default" : card
     ? (interactionPending?.threadId === card.id ? interactionPending.mode : effectiveCardMode)

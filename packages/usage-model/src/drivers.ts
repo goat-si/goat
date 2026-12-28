@@ -1,5 +1,6 @@
+import { knownProviderDisplayLabel } from "@goat2/client";
+import { driverNamedByInstance } from "@goat2/client/subagents";
 import {
-  PROVIDER_DISPLAY_NAMES,
   ProviderDriverKind,
   type ServerProvider,
   type UsageProviderKind,
@@ -76,18 +77,18 @@ export function driverToUsageProviderKind(driver: string): UsageProviderKind | n
 }
 
 export function inferDriverFromInstanceId(instanceId: string): string {
+  const canonical = driverNamedByInstance(instanceId);
+  if (canonical !== null) return canonical;
   const lower = instanceId.toLowerCase();
-  if (lower === "codex" || lower.startsWith("codex-") || lower.startsWith("codex:")) return "codex";
-  if (lower === "claudeagent" || lower.startsWith("claude")) return "claudeAgent";
-  if (lower === "antigravity" || lower.startsWith("antigravity")) return "antigravity";
-  if (lower === "cursor" || lower.startsWith("cursor")) return "cursor";
-  if (lower === "grok" || lower.startsWith("grok")) return "grok";
-  if (lower === "opencode" || lower.startsWith("opencode")) return "opencode";
-  if (lower === "pi" || lower.startsWith("pi-") || lower.startsWith("pi:")) return "pi";
-  if (lower === "muse" || lower.startsWith("muse")) return "muse";
-  if (lower === "omo" || lower.startsWith("omo")) return "omo";
-  if (lower === "mhc" || lower.startsWith("mhc")) return "mhc";
   if (lower.startsWith("acp")) return "acpRegistry";
+  if (lower.startsWith("claude")) return "claudeAgent";
+  if (lower.startsWith("antigravity")) return "antigravity";
+  if (lower.startsWith("cursor")) return "cursor";
+  if (lower.startsWith("grok")) return "grok";
+  if (lower.startsWith("opencode")) return "opencode";
+  if (lower.startsWith("muse")) return "muse";
+  if (lower.startsWith("omo")) return "omo";
+  if (lower.startsWith("mhc")) return "mhc";
   return instanceId;
 }
 
@@ -107,9 +108,7 @@ export function providerOrderRank(driver: string): number {
 export function driverDisplayLabel(driver: string): string {
   const kind = driverToUsageProviderKind(driver);
   if (kind !== null) return PROVIDER_LABELS[kind];
-  if (Object.hasOwn(PROVIDER_DISPLAY_NAMES, driver)) {
-    const label = PROVIDER_DISPLAY_NAMES[driver as ServerProvider["driver"]];
-    if (typeof label === "string" && label.length > 0) return label;
-  }
+  const known = knownProviderDisplayLabel(driver);
+  if (known !== null) return known;
   return driver;
 }

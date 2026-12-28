@@ -4,7 +4,9 @@
 //! - `GET /remote/hosts`
 //! - `GET /billing/v2/subscription`
 //! - `POST /remote/hosts/:hostId/trpc/<allowlistedProcedure>`
-//! - `WS /remote/hosts/:hostId/bayside/sessions/:sessionId?token=...` (in `remote_stream.rs`)
+//! - `WS /remote/hosts/:hostId/bayside/sessions/:sessionId` (in `remote_stream.rs`)
+//!
+//! Every request, the WebSocket upgrade too, carries the token in its `Authorization` header.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -13,6 +15,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::handshake::client::Request;
+use tokio_tungstenite::tungstenite::http::{HeaderValue, header::AUTHORIZATION};
 use url::Url;
 
 use crate::catalog::{
@@ -655,11 +660,13 @@ impl RemoteControlClient {
             .map(|_| ())
     }
 
-    pub(crate) fn bayside_ws_url(
+    /// The upgrade request of a session's stream. The token stays out of its address, which proxies and
+    /// errors can repeat.
+    pub(crate) fn bayside_ws_request(
         &self,
         host_id: &str,
         session_id: &str,
-    ) -> Result<String, AsideError> {
+    ) -> Result<Request, AsideError> {
         let host_id = validate_path_segment("host_id", host_id)?;
         let session_id = validate_path_segment("session_id", session_id)?;
         let mut parsed = self.build_api_url(&[
@@ -674,10 +681,19 @@ impl RemoteControlClient {
         parsed
             .set_scheme(&ws_scheme)
             .map_err(|_| AsideError::internal("failed converting ASIDE_API_URL scheme to ws"))?;
-        parsed
-            .query_pairs_mut()
-            .append_pair("token", self.token.as_str());
-        Ok(parsed.to_string())
+        let mut request = parsed
+            .as_str()
+            .into_client_request()
+            .map_err(|e| AsideError::internal(format!("invalid Aside stream address: {e}")))?;
+        let mut bearer = HeaderValue::try_from(format!("Bearer {}", self.token))
+            .ok()
+            .filter(|bearer| bearer.to_str().is_ok())
+            .ok_or_else(|| {
+                AsideError::auth("The Aside API token has characters no header can carry.")
+            })?;
+        bearer.set_sensitive(true);
+        request.headers_mut().insert(AUTHORIZATION, bearer);
+        Ok(request)
     }
 }
 

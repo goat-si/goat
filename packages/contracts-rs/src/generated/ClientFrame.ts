@@ -472,6 +472,11 @@ finalConfirm?: boolean,
  */
 vaultFenceEnabled?: boolean,
 /**
+ * Sets [crate::HostSettings::enforce_workspace_transfer_in_full_access]. Absent leaves it;
+ * null is invalid. A person's setting: no agent tool writes it.
+ */
+enforceWorkspaceTransferInFullAccess?: boolean,
+/**
  * Sets [crate::HostSettings::prompt_suggestions]. Absent leaves it; null is invalid.
  * A person's setting: whether the composer offers a predicted next prompt.
  */

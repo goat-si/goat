@@ -1125,6 +1125,7 @@ async fn remote_settings_caps_subs_handles_duplicate_unsubscribe_and_live_role_d
             enable_computer_screen_capture: None,
             final_confirm: None,
             vault_fence_enabled: None,
+            enforce_workspace_transfer_in_full_access: None,
             default_execution_machine: None,
             prompt_suggestions: None,
             enable_agent_browser_access: None,
@@ -1815,5 +1816,67 @@ async fn a_browser_that_the_host_cannot_place_cannot_change_the_vault_fence() {
     })
     .await;
     assert_eq!(other["ok"], true, "{other}");
+    mesh.close().await;
+}
+
+fn workspace_check(host: &goat2_host::core::Host) -> bool {
+    (host.settings_store().get()).enforce_workspace_transfer_in_full_access
+}
+
+async fn set_workspace_check(
+    ws: &mut UiSocket,
+    req_id: &str,
+    on: bool,
+    machine: Option<Value>,
+) -> Value {
+    let mut frame = json!({"type": "update_settings", "reqId": req_id, "clientRequestId": req_id, "enforceWorkspaceTransferInFullAccess": on});
+    if let Some(machine) = machine {
+        frame["machine"] = machine;
+    }
+    send_json(ws, frame).await;
+    read_until(ws, |v| {
+        v["type"] == "command_result" && v["reqId"] == req_id
+    })
+    .await
+}
+
+/// The window decides for its own machine whether full access checks Google Workspace data. The change for a
+/// linked machine is not even sent: an older build there would ignore the field and answer ok.
+#[tokio::test]
+async fn the_window_changes_the_workspace_transfer_check_for_its_own_machine_only() {
+    let mesh = Mesh::new().await;
+    let mut ws = mesh.connect().await;
+    for on in [true, false] {
+        let key = format!("far-{on}");
+        let far = set_workspace_check(&mut ws, &key, on, Some(remote_machine())).await;
+        assert_eq!(far["ok"], false, "{far}");
+        assert_eq!(far["error"]["reason"], "not_allowed", "{far}");
+        assert!(!workspace_check(&mesh.b.host));
+        let own = set_workspace_check(&mut ws, &format!("own-{on}"), on, None).await;
+        assert_eq!(own["ok"], true, "{own}");
+        assert_eq!(workspace_check(&mesh.a.host), on);
+    }
+    mesh.close().await;
+}
+
+/// Behind a proxy the host cannot tell whose browser it is.
+#[tokio::test]
+async fn a_browser_that_the_host_cannot_place_cannot_change_the_workspace_transfer_check() {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+    let mesh = Mesh::new().await;
+    (mesh.a.host.settings_store())
+        .update(|s| s.enforce_workspace_transfer_in_full_access = true)
+        .unwrap();
+    let mut request = format!("{}?token=ui-token", mesh.url)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("x-forwarded-for", "203.0.113.7".parse().unwrap());
+    let mut ws = tokio_tungstenite::connect_async(request).await.unwrap().0;
+    let reply = set_workspace_check(&mut ws, "browser", false, None).await;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"]["reason"], "not_allowed", "{reply}");
+    assert!(workspace_check(&mesh.a.host));
     mesh.close().await;
 }

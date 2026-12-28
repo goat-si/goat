@@ -376,7 +376,7 @@ internal object LiveSettingsSuiteParsers {
                 unavailable = rules[id]?.unavailable == true,
                 signOutOnComputer = rules[id]?.disconnectOnComputer == true,
             )
-        }
+        }.distinctBy { it.id }
         val approvals = (root.optJSONArray("pendingApprovals") ?: root.optJSONArray("approvals")).mapObjects { a ->
             val id = a.optNonBlank("approvalId", "id").ifBlank { return@mapObjects null }
             val connectorId = a.optString("connectorId")
@@ -421,7 +421,7 @@ internal object LiveSettingsSuiteParsers {
                 expiresAtMs = a.optLong("expiresAtMs", 0L).takeIf { it > 0L },
                 canApprove = kind != SettingsConnectorApprovalKind.INSTALL || !isGoogle || apps.googleConnectionsOpen,
             )
-        }
+        }.distinctBy { it.id }
         return ConnectorsSnapshot(connectors, approvals, parseConnectorGrants(root), surfaceHashes, apps.copy(approvals = approvals))
     }
 

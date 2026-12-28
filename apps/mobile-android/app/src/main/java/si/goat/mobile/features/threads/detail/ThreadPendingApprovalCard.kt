@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Shield
@@ -38,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import si.goat.mobile.R
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.l10n.appCopy
 import si.goat.mobile.features.threads.ApprovalPresentation
 import si.goat.mobile.features.threads.PendingApproval
@@ -149,7 +149,7 @@ internal fun ThreadPendingApprovalCard(
                 verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
             ) {
                 approval.detail?.takeIf { it.isNotBlank() }?.let { detail ->
-                    SelectionContainer { Text(detail, style = PendingBodyStyle, color = colors.foregroundMuted) }
+                    GoatSelectionContainer { Text(detail, style = PendingBodyStyle, color = colors.foregroundMuted) }
                 }
                 approval.codeCell?.let { ThreadCodeCellApprovalDetails(it) }
                 approval.reason?.takeIf { it.isNotBlank() }?.let { Text(it, style = PendingNoteStyle, color = colors.warning) }
@@ -179,8 +179,9 @@ internal fun ThreadPendingApprovalCard(
             } else {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     presentation.options.forEach { option ->
+                        val canonicalLabel = if (option.label == "Allow always") "Always allow" else option.label
                         PendingActionButton(
-                            label = tr.phrase(option.label),
+                            label = tr.phrase(canonicalLabel),
                             primary = option.decision == ProviderApprovalDecision.ACCEPT,
                             enabled = !disabled,
                             onClick = { onRespond(option.decision) },

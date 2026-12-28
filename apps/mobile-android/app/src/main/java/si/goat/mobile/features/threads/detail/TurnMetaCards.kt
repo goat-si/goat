@@ -1,6 +1,7 @@
 package si.goat.mobile.features.threads.detail
 
 import android.net.Uri
+import si.goat.mobile.designsystem.components.GoatSelectionContainer
 import si.goat.mobile.designsystem.l10n.threadCopy
 import si.goat.mobile.features.richcontent.rememberMessageLinkHandler
 import androidx.compose.foundation.BorderStroke
@@ -18,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -158,7 +158,7 @@ internal fun StandingInstructionsRow(
             )
         }
         if (expanded) {
-            SelectionContainer {
+            GoatSelectionContainer {
                 Text(
                     text = block.text,
                     style = ThreadWorkLogMetrics.ProseNoteStyle,

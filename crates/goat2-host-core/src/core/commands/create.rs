@@ -1,6 +1,7 @@
 //! Thread creation: child admission, new threads, start runtime mode and engine config.
 
 use super::*;
+use goat2_host_ports::core::workspace_data::WorkspaceData as _;
 
 pub(in crate::core) fn admit_child(
     host: &Host,

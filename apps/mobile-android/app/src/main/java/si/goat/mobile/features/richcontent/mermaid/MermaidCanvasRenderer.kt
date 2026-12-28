@@ -14,6 +14,35 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import java.io.ByteArrayOutputStream
+
+/** Whether there is a size to draw. A diagram with numbers far out of range has none, and a view or a bitmap of that size throws. */
+internal val MermaidLayout.hasSize: Boolean get() = width.isFinite() && height.isFinite() && width > 0f && height > 0f
+
+/** [renderMermaidToBitmap] for the full screen, at half or a quarter of the size when the memory does not hold it. Null when nothing fits. */
+internal fun renderMermaidThatFits(
+    layout: MermaidLayout,
+    theme: MermaidThemePalette,
+    longestSidePx: Int,
+    render: (MermaidLayout, MermaidThemePalette, Int) -> Bitmap = ::renderMermaidToBitmap,
+): Bitmap? {
+    if (!layout.hasSize) return null
+    for (side in listOf(longestSidePx, longestSidePx / 2, longestSidePx / 4)) {
+        try {
+            return render(layout, theme, side)
+        } catch (_: OutOfMemoryError) {
+            continue
+        }
+    }
+    return null
+}
+
+/** [bitmap] as a PNG, or null when the memory does not hold it. */
+internal fun mermaidPng(bitmap: Bitmap): ByteArray? = try {
+    ByteArrayOutputStream().takeIf { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }?.toByteArray()
+} catch (_: OutOfMemoryError) {
+    null
+}
 
 /**
  * Renders a laid-out [MermaidLayout] into an Android [Bitmap] whose longest side is
