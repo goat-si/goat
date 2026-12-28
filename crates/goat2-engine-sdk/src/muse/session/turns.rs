@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 
 use super::Inner;
 use super::compact;
+use super::goal_command;
 use super::mode::{ConfigGuard, ModeError, sync_mode, sync_model};
 use super::state::{State, Turn, Wake};
 use crate::jsonl::WriteCancel;
@@ -126,6 +127,8 @@ pub(super) async fn start_turn(
     };
     let result = if compact::is_compact_command(&inputs) {
         compact::start(inner, settings.run_id.clone()).await
+    } else if let Some(command) = goal_command::parse(&inputs) {
+        goal_command::start(inner, command, settings, gate, epoch).await
     } else {
         admit(inner, &inputs, settings, gate, preamble, epoch).await
     };
@@ -202,6 +205,43 @@ async fn hold_settings<'a>(
     Ok(config)
 }
 
+/// Holds the settings with the thread's mode and model in effect. The turn never runs in a looser mode than
+/// the thread's.
+pub(super) async fn prepare<'a>(
+    inner: &'a Arc<Inner>,
+    settings: &TurnSettings,
+    epoch: u64,
+) -> Result<ConfigGuard<'a>, TurnStartResult> {
+    if inner.lock().closed {
+        return Err(declined("Muse host is closed"));
+    }
+    let config = hold_settings(inner, settings, epoch).await?;
+    let cancel = start_cancel(inner);
+    let synced = tokio::select! {
+        biased;
+        () = cancel.cancelled() => Err(MspError::Cancelled),
+        synced = sync_model(inner, &settings.model_selection, &config) => synced,
+    };
+    match synced {
+        Ok(()) => Ok(config),
+        Err(error) => Err(admission_failed(inner, &error, false)),
+    }
+}
+
+impl Inner {
+    /// The turn a start waits to be admitted. It takes over a wake turn that is still held.
+    pub(super) fn begin_turn(&self, state: &mut State, id: &str) {
+        let mut turn = Turn::new(id.to_owned(), id.to_owned(), false);
+        if let Some(wake) = state.wake.take() {
+            self.emit(json!({ "type": "continuation_withdrawn", "key": wake.offer }));
+            turn.adopted_wake = Some(wake.id.clone());
+            turn.joined.insert(wake.id);
+            turn.queue.extend(wake.events);
+        }
+        state.active = Some(turn);
+    }
+}
+
 /// The body of `startTurn` between `starting = true` and `finally`.
 async fn admit(
     inner: &Arc<Inner>,
@@ -215,23 +255,10 @@ async fn admit(
         Ok(parts) => parts,
         Err(reason) => return declined(&reason),
     };
-    if inner.lock().closed {
-        return declined("Muse host is closed");
-    }
-    // The turn never runs in a looser mode than the thread's.
-    let config = match hold_settings(inner, settings, epoch).await {
+    let config = match prepare(inner, settings, epoch).await {
         Ok(config) => config,
         Err(refused) => return refused,
     };
-    let cancel = start_cancel(inner);
-    let synced = tokio::select! {
-        biased;
-        () = cancel.cancelled() => Err(MspError::Cancelled),
-        synced = sync_model(inner, &settings.model_selection, &config) => synced,
-    };
-    if let Err(error) = synced {
-        return admission_failed(inner, &error, false);
-    }
     let id = mint_command_id();
     {
         let mut state = inner.lock();
@@ -239,14 +266,7 @@ async fn admit(
         if state.start_stopped {
             return declined(STOPPED_EARLY);
         }
-        let mut turn = Turn::new(id.clone(), id.clone(), false);
-        if let Some(wake) = state.wake.take() {
-            inner.emit(json!({ "type": "continuation_withdrawn", "key": wake.offer }));
-            turn.adopted_wake = Some(wake.id.clone());
-            turn.joined.insert(wake.id);
-            turn.queue.extend(wake.events);
-        }
-        state.active = Some(turn);
+        inner.begin_turn(&mut state, &id);
     }
     let effort = settings
         .model_selection
@@ -330,7 +350,7 @@ async fn apply_mode(
 }
 
 /// Interrupt an admitted turn in the background (an unnamed interrupt answers at once).
-fn stop_admitted(inner: &Arc<Inner>, turn_id: &str) {
+pub(super) fn stop_admitted(inner: &Arc<Inner>, turn_id: &str) {
     let inner = Arc::clone(inner);
     let turn_id = turn_id.to_string();
     tokio::spawn(async move {

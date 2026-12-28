@@ -157,6 +157,9 @@ impl Inner {
         if method == "session/goalChanged" {
             return self.on_goal_changed(state, &p);
         }
+        if matches!(method, "skill/changed" | "plugin/changed") {
+            return self.on_skills_changed(state);
+        }
         // Once per notification, before a turn's buffer (a replay comes through `replay`).
         state.background.observe(method, &p);
         self.replay(state, method, p);

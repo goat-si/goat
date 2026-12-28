@@ -1,6 +1,7 @@
 //! [EngineFactory] for the native Muse driver: what the former helper did for the
 //! Muse driver, without the Node engine helper.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -8,17 +9,19 @@ use goat2_contracts::{EngineRef, ProviderCapabilities, ProviderProbeResult, Prov
 use goat2_engine_api::{
     EngineError, EngineFactory, EngineHandle, NativeForkSpec, ProbeOptions, ProbeOutcome,
     ProbeUsageUpdate, ProviderTarget, SEND_REFUSED_MEMORY_WITHDRAWN, SendGate, SessionSpec,
-    TerminalLaunch, TextGenerationRequest,
+    TerminalLaunch, TextGenerationRequest, WorkspaceProbeResult,
 };
 use serde_json::Value;
 
 use super::launch::MuseLaunch;
 use crate::attachments::AttachmentResolver;
+use crate::workspace_trust::WorkspaceTrust;
 
 /// Starts, probes and asks native Muse sessions (`muse serve` over MSP), one process per thread.
 #[derive(Clone, Default)]
 pub struct MuseFactory {
     attachments: Option<AttachmentResolver>,
+    workspace_trust: Option<WorkspaceTrust>,
 }
 
 impl MuseFactory {
@@ -29,6 +32,12 @@ impl MuseFactory {
     /// Where a thread's saved attachment files are (the host's saved-blob rule).
     pub fn with_attachment_resolver(mut self, resolver: AttachmentResolver) -> Self {
         self.attachments = Some(resolver);
+        self
+    }
+
+    /// The host's workspace policy. Without it, no project skill is listed.
+    pub fn with_workspace_trust(mut self, trust: WorkspaceTrust) -> Self {
+        self.workspace_trust = Some(trust);
         self
     }
 }
@@ -59,7 +68,13 @@ impl EngineFactory for MuseFactory {
                     })?,
             );
         }
-        super::session::start_session(spec, gate, self.attachments.clone()).await
+        super::session::start_session(
+            spec,
+            gate,
+            self.attachments.clone(),
+            self.workspace_trust.clone(),
+        )
+        .await
     }
 
     async fn fork(&self, spec: NativeForkSpec) -> Result<EngineRef, EngineError> {
@@ -95,6 +110,23 @@ impl EngineFactory for MuseFactory {
         target: &ProviderTarget,
     ) -> Result<ProviderProbeResult, EngineError> {
         Ok(super::probe::probe(&MuseLaunch::from_spec(target.launch.as_ref())).await)
+    }
+
+    /// The folder's skills. Its commands are the machine's.
+    async fn probe_workspace(
+        &self,
+        target: &ProviderTarget,
+        cwd: &str,
+    ) -> Result<WorkspaceProbeResult, EngineError> {
+        let launch = MuseLaunch::from_spec(target.launch.as_ref());
+        let trust = self.workspace_trust.as_ref();
+        let skills = super::skills::discover_in(&launch, Path::new(cwd), trust).await;
+        Ok(WorkspaceProbeResult {
+            slash_commands: None,
+            slash_commands_pending: false,
+            skills,
+            checked_at: goat2_engine_api::now_rfc3339(),
+        })
     }
 
     /// The probe's host also reads the subscription usage (`usage/read`). A host that observed nothing keeps

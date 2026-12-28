@@ -76,7 +76,7 @@ impl Inner {
     }
 
     /// The goal from the session's folded state.
-    async fn read_goal(&self) -> Result<Option<ProviderGoal>, EngineError> {
+    pub(super) async fn read_goal(&self) -> Result<Option<ProviderGoal>, EngineError> {
         let failed = || EngineError::Transport("Muse did not report the goal".into());
         let mut changes = self.lock().goal.subscribe();
         let params = json!({ "sessionId": self.engine_ref, "excludeItems": false });
