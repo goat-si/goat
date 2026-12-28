@@ -162,7 +162,8 @@ export class Room extends DurableObject<Env> {
 
     const uplink = this.uplink();
     if (!uplink) {
-      server.accept();
+      // Through the Hibernation API: a peer that never finishes the close must not hold the Room in memory.
+      this.ctx.acceptWebSocket(server);
       server.close(CloseCode.Offline, "node offline");
       return new Response(null, { status: 101, webSocket: peer });
     }
