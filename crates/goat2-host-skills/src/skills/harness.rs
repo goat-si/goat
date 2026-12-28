@@ -121,6 +121,8 @@ pub fn moves_home(name: &str) -> bool {
 pub(crate) struct Places {
     pub(crate) home: PathBuf,
     moved: BTreeMap<&'static str, PathBuf>,
+    /// Configured Aside account selector (e.g. `ASIDE_ACCOUNT` or `asideAccount` setting).
+    aside_account: Option<String>,
     /// The operating system whose machine-wide folders count, None to leave them out.
     system: Option<&'static str>,
 }
@@ -133,7 +135,12 @@ impl Places {
             return Self::with(home, |_| None, None);
         }
         let read = |name: &str| std::env::var_os(name).map(PathBuf::from);
-        Self::with(home, read, Some(std::env::consts::OS))
+        let mut places = Self::with(home, read, Some(std::env::consts::OS));
+        places.aside_account = std::env::var("ASIDE_ACCOUNT")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        places
     }
 
     pub(super) fn with(
@@ -153,8 +160,19 @@ impl Places {
         Self {
             home: home.to_path_buf(),
             moved: moved.collect(),
+            aside_account: None,
             system,
         }
+    }
+
+    pub(super) fn set_aside_account(&mut self, account: Option<String>) {
+        self.aside_account = account
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+    }
+
+    pub(super) fn aside_account(&self) -> Option<&str> {
+        self.aside_account.as_deref()
     }
 
     fn moved(&self, name: &str) -> Option<PathBuf> {
@@ -257,7 +275,7 @@ pub(super) fn home_roots(harness_id: &'static str, places: &Places) -> Vec<Disco
             folders.extend(places.claude_managed().map(|dir| (dir, flat)));
             folders.push((places.claude().join("skills"), flat));
         }
-        "aside" => return aside::roots(&places.aside()),
+        "aside" => return aside::roots(&places.aside(), places.aside_account()),
         "grok" => folders.push((places.grok().join("skills"), flat)),
         "opencode" => {
             for dir in places.opencode() {

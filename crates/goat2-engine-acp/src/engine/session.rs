@@ -43,6 +43,74 @@ impl AcpSession {
         self.shared.state().available_commands.clone()
     }
 
+    /// Live advertised Aside-native skills so the host skips redundant `<goat_skill>` body
+    /// injection for them while still injecting non-Aside skills normally.
+    pub(super) async fn native_skill_snapshot(
+        &self,
+    ) -> Result<Option<Arc<goat2_engine_api::NativeSkillSnapshot>>, EngineError> {
+        const ASIDE_NATIVE_SKILL_WAIT: Duration = Duration::from_secs(2);
+        if self.shared.flavor.engine_driver() != goat2_contracts::EngineDriver::Aside
+            || self.shared.strict_mcp_only_tools.is_some()
+        {
+            return Ok(None);
+        }
+        if self.shared.state().available_commands.is_none()
+            && !self.shared.exited.load(Ordering::SeqCst)
+            && !self.shared.closing.load(Ordering::SeqCst)
+            && self.shared.conn.get().is_some()
+        {
+            let mut advertised = self.shared.advertised.subscribe();
+            let mut teardown = self.shared.teardown_done.subscribe();
+            let _ = tokio::time::timeout(ASIDE_NATIVE_SKILL_WAIT, async {
+                loop {
+                    if self.shared.state().available_commands.is_some()
+                        || *teardown.borrow()
+                        || self.shared.exited.load(Ordering::SeqCst)
+                        || self.shared.closing.load(Ordering::SeqCst)
+                    {
+                        break;
+                    }
+                    tokio::select! {
+                        changed = advertised.changed() => {
+                            if changed.is_err() {
+                                break;
+                            }
+                        }
+                        done = teardown.changed() => {
+                            if done.is_err() || *teardown.borrow() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            })
+            .await;
+        }
+        let Some(commands) = self.available_commands() else {
+            return Ok(None);
+        };
+        let advertised = crate::probe::registry::normalize_registry_commands(&commands);
+        let mut seen = HashSet::new();
+        let skills = advertised
+            .skills
+            .into_iter()
+            .filter(|skill| {
+                !skill
+                    .name
+                    .starts_with(goat2_contracts::GOAT_SKILL_NAME_PREFIX)
+                    && seen.insert(skill.name.clone())
+            })
+            .map(|skill| goat2_engine_api::NativeSkill {
+                name: skill.name,
+                path: PathBuf::from(skill.path),
+                user_invocation_only: false,
+            })
+            .collect();
+        Ok(Some(Arc::new(goat2_engine_api::NativeSkillSnapshot(
+            skills,
+        ))))
+    }
+
     /// Wait up to `models_grace` for a model catalog (when setup had none) and up to
     /// `commands_grace` for the command list, concurrently (v1 probe.ts:500-516).
     pub async fn wait_for_advertisements(&self, models_grace: Duration, commands_grace: Duration) {
