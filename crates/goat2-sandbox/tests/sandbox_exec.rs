@@ -902,3 +902,99 @@ fn rejects_home_dir_and_symlink_to_home_in_write_paths_even_without_home_env() {
     #[cfg(not(target_os = "linux"))]
     assert_eq!(String::from_utf8_lossy(&out_ok.stdout), "ok");
 }
+
+/// The profile has rules for the names of credential files, so it holds for files at any depth, for files made after the
+/// launch and for every way to a file.
+#[cfg(target_os = "macos")]
+#[test]
+fn credential_names_in_a_home_stay_closed_at_any_depth_and_after_the_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(dir.path()).unwrap();
+    let home = base.join("home");
+    let disk = base.join("disk");
+    let deep = "Documents/project/a/b/c/d/e/f";
+    for folder in [home.join(deep), home.join("Library/한글"), disk.clone()] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::os::unix::fs::symlink(&disk, home.join("Downloads")).unwrap();
+    let closed = [
+        format!("{deep}/service.macaroon"),
+        "Documents/project/.npmrc".into(),
+        "Documents/project/svc-firebase-adminsdk-1.json".into(),
+        "Documents/account-recovery-codes.txt".into(),
+        "Library/한글/비밀.psafe3".into(),
+        "Downloads/login.keychain-db".into(),
+        "work.npmrc".into(),
+        "_netrc".into(),
+    ];
+    let open = [
+        "Documents/project/notes.txt",
+        "Documents/project/my-npmrc",
+        "Downloads/readme",
+        "Library/plain",
+    ];
+    let files = closed.iter().map(String::as_str).chain(open);
+    for file in files {
+        std::fs::write(home.join(file), "content").unwrap();
+    }
+    std::os::unix::fs::symlink(
+        home.join("Documents/project/.npmrc"),
+        home.join("Documents/project/alias"),
+    )
+    .unwrap();
+
+    let mut policy = base_shell_policy();
+    policy.allow_fork = true;
+    policy.read_paths.push(home.clone());
+    policy.write_paths = vec![home.join("Documents/project"), disk.clone()];
+    policy
+        .env
+        .set
+        .insert("HOME".into(), home.to_str().unwrap().into());
+    let run = |script: String| {
+        let payload = serde_json::to_vec(&policy).unwrap();
+        let args = ["--policy-fd", "9", "--", "/bin/sh", "-c", &script];
+        let output = run_with_payload_fd(9, &payload, &args, &[], None);
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let at = |file: &str| format!("'{}'", home.join(file).display());
+    for file in open {
+        let (ok, stderr) = run(format!("/bin/cat {}", at(file)));
+        assert!(ok, "{file}: {stderr}");
+    }
+    let mut refused: Vec<String> = closed
+        .iter()
+        .map(|file| format!("/bin/cat {}", at(file)))
+        .collect();
+    refused.extend([
+        format!("/bin/cat {}", at("Documents/project/alias")),
+        format!("/bin/cat {}", at("Documents/project/.NPMRC")),
+        format!("/bin/cat '{}/login.keychain-db'", disk.display()),
+        format!("echo x > {}", at("Documents/project/new.macaroon")),
+        format!("echo x > '{}/new.macaroon'", disk.display()),
+        format!(
+            "/bin/mv {} {}",
+            at("Documents/project/.npmrc"),
+            at("Documents/project/plain")
+        ),
+        format!(
+            "/bin/ln {} {}",
+            at("Documents/project/.npmrc"),
+            at("Documents/project/plain")
+        ),
+    ]);
+    for script in refused {
+        let (ok, stderr) = run(script.clone());
+        assert!(!ok, "allowed: {script}");
+        assert!(
+            stderr.contains("Operation not permitted"),
+            "{script}: {stderr}"
+        );
+    }
+    // Writing next to them still works.
+    let (ok, stderr) = run(format!("echo x > {}", at("Documents/project/new.txt")));
+    assert!(ok, "{stderr}");
+}

@@ -86,8 +86,9 @@ pub fn build_windows_restricted_token_plan(
     if policy.mask_credentials
         && let Some(profile) = user_profile
     {
+        let granted = [policy.read_paths.as_slice(), &policy.write_paths].concat();
         deny_read_paths.extend(
-            windows_credential_targets_for_profile(profile)
+            windows_credential_targets_for_profile(profile, &granted)
                 .into_iter()
                 .map(|t| t.path),
         );

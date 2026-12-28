@@ -151,8 +151,9 @@ async fn only_the_paired_phone_that_used_the_code_connects_and_removing_it_hangs
     let hello = socket.next().await.unwrap().unwrap().into_text().unwrap();
     let hello: Value = serde_json::from_str(&hello).unwrap();
     assert_eq!(hello["op"], "health");
+    // The host refuses a phone that does not tell its pause epoch.
     let health = json!({ "id": hello["id"], "ok": true, "result": {
-        "protocol": "goat2-android-bridge/v1", "paused": false, "revoked": false, "locked": false,
+        "protocol": "goat2-android-bridge/v1", "pauseEpoch": 0, "paused": false, "revoked": false, "locked": false,
     }});
     socket
         .send(WsMessage::text(health.to_string()))

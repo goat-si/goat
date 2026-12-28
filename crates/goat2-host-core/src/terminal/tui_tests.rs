@@ -473,7 +473,7 @@ async fn claude_tui_hands_off_a_private_instance_and_releases_it_on_exit() {
         EngineDriver::ClaudeAgent,
         "/opt/test/claude",
         // stream-json only: --output-format and --verbose; config: --mcp-config and the prompt.
-        r#"--output-format text --mcp-config /opt/test/mcp.json --settings '{"env":{"ANTHROPIC_AUTH_TOKEN":"SECRET_PROBE_123"}}' --append-system-prompt 'Be brief.' --verbose"#,
+        r#"--output-format text --mcp-config '{"mcpServers":{}}' --settings '{"env":{"ANTHROPIC_AUTH_TOKEN":"SECRET_PROBE_123"}}' --append-system-prompt 'Be brief.' --verbose"#,
         |root, native| {
             [
                 "--model",
@@ -484,7 +484,7 @@ async fn claude_tui_hands_off_a_private_instance_and_releases_it_on_exit() {
                 "--add-dir",
                 &root.display().to_string(),
                 "--mcp-config",
-                "/opt/test/mcp.json",
+                r#"{"mcpServers":{}}"#,
                 "--settings",
                 r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"SECRET_PROBE_123"},"showThinkingSummaries":true}"#,
                 "--append-system-prompt",
