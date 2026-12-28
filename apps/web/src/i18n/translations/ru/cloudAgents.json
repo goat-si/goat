@@ -97,6 +97,7 @@
   "cloudAgents.openStart.another": "Запустить ещё один",
   "cloudAgents.openStart.help": "Возможно, он уже работает и стоит денег. Сначала посмотрите список «Облако» или страницу провайдера.",
   "cloudAgents.openStart.title": "Результат предыдущего запуска неизвестен.",
+  "cloudAgents.option.choiceGone": "{provider} больше не предлагает этому аккаунту выбранную модель или уровень рассуждений, поэтому ничего не запущено. Выберите снова или отправьте с текущими настройками.",
   "cloudAgents.option.default": "По умолчанию",
   "cloudAgents.option.defaultModel": "Модель {provider} по умолчанию",
   "cloudAgents.option.disk": "Диск {gb} ГБ",

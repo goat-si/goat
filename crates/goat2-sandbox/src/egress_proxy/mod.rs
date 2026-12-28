@@ -14,6 +14,7 @@ mod dial;
 mod http;
 mod relay;
 mod rules;
+mod tls;
 
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, TcpListener, TcpStream};
@@ -185,6 +186,16 @@ impl ProxyServer {
         });
     }
 
+    /// The launch owns one immutable allowlist. Revoke it before draining
+    /// existing connections so no further requests can use that grant.
+    pub(crate) fn revoke(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+    }
+
+    fn permits(&self, target: &Target) -> bool {
+        !self.stopped.load(Ordering::SeqCst) && self.rules.allows(target)
+    }
+
     fn answer(&self, client: TcpStream, waiting: Slot) {
         let refuse = |status: &str, extra: &str| {
             let _ = write!(
@@ -218,7 +229,7 @@ impl ProxyServer {
         };
         let (Request::Connect(target) | Request::Forward { target, .. }) = &request;
         // Host and port, before anything is looked up.
-        if !self.rules.allows(target) {
+        if !self.permits(target) {
             return refuse("403 Forbidden", "");
         }
         let until = Instant::now() + PLACE_DEADLINE;
@@ -237,11 +248,13 @@ impl ProxyServer {
             Err(DialError::Refused) => return refuse("403 Forbidden", ""),
             Err(DialError::Unreachable) => return refuse("502 Bad Gateway", ""),
         };
+        if !self.permits(target) {
+            return refuse("403 Forbidden", "");
+        }
         let sent = match &request {
             Request::Connect(_) => (&client)
                 .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
-                .and_then(|()| (&upstream).write_all(&early))
-                .map(|()| Upload::Tunnel),
+                .map(|()| Upload::Inspect(self, target, &early)),
             Request::Forward { head, body, .. } => {
                 let first = &early[..early
                     .len()
@@ -262,7 +275,15 @@ impl ProxyServer {
 pub(crate) fn accept_loop(listener: &TcpListener, stopped: &AtomicBool, take: impl Fn(TcpStream)) {
     while !stopped.load(Ordering::SeqCst) {
         match listener.accept() {
-            Ok((client, _)) if !stopped.load(Ordering::SeqCst) => take(client),
+            Ok((client, _)) if !stopped.load(Ordering::SeqCst) => {
+                // Windows can inherit nonblocking mode from the listener.
+                if client.set_nonblocking(false).is_ok() {
+                    take(client);
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::park_timeout(Duration::from_millis(10));
+            }
             Ok(_) => return,
             Err(_) => std::thread::sleep(Duration::from_millis(50)),
         }
@@ -326,7 +347,7 @@ pub(crate) fn no_ipv6(error: &io::Error) -> bool {
 pub struct EgressProxy {
     server: Arc<ProxyServer>,
     port: u16,
-    addresses: Vec<std::net::SocketAddr>,
+    accepts: Vec<std::thread::JoinHandle<()>>,
 }
 
 impl EgressProxy {
@@ -336,24 +357,44 @@ impl EgressProxy {
     }
 
     fn run(server: Arc<ProxyServer>) -> Result<Self, SandboxError> {
+        let listeners = bind_loopback_pair().map_err(|source| SandboxError::Io {
+            stage: "egress_proxy_start",
+            source,
+        })?;
+        Self::with_listeners(server, listeners)
+    }
+
+    /// Own each accepting thread as soon as it starts. A later startup
+    /// error drops this same guard and revokes even a partially started proxy.
+    pub(crate) fn with_listeners(
+        server: Arc<ProxyServer>,
+        listeners: Vec<TcpListener>,
+    ) -> Result<Self, SandboxError> {
         let failed = |source| SandboxError::Io {
             stage: "egress_proxy_start",
             source,
         };
-        let listeners = bind_loopback_pair().map_err(failed)?;
+        let port = listeners
+            .first()
+            .ok_or_else(|| failed(io::Error::other("no proxy listener")))?
+            .local_addr()
+            .map_err(failed)?
+            .port();
         let mut proxy = Self {
             server,
-            port: listeners[0].local_addr().map_err(failed)?.port(),
-            addresses: Vec::new(),
+            port,
+            accepts: Vec::new(),
         };
         for listener in listeners {
-            let address = listener.local_addr().map_err(failed)?;
+            // Waking an AppContainer listener by connecting from outside
+            // the container is not reliable. Park only between accept calls.
+            listener.set_nonblocking(true).map_err(failed)?;
             let server = Arc::clone(&proxy.server);
-            std::thread::Builder::new()
+            let handle = std::thread::Builder::new()
                 .name("egress-proxy-accept".to_owned())
                 .spawn(move || server.serve(&listener))
                 .map_err(failed)?;
-            proxy.addresses.push(address);
+            proxy.accepts.push(handle);
         }
         Ok(proxy)
     }
@@ -371,10 +412,13 @@ impl EgressProxy {
 
 impl Drop for EgressProxy {
     fn drop(&mut self) {
-        self.server.stopped.store(true, Ordering::SeqCst);
-        // Wake the accepting threads, so they see it.
-        for address in &self.addresses {
-            let _ = TcpStream::connect_timeout(address, Duration::from_millis(200));
+        self.server.revoke();
+        for handle in &self.accepts {
+            handle.thread().unpark();
+        }
+        for handle in self.accepts.drain(..) {
+            // A listener thread that already panicked has released its socket.
+            let _ = handle.join();
         }
     }
 }

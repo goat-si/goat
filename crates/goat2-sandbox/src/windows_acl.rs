@@ -453,7 +453,7 @@ fn write_acl(path: &Path, list: *const ACL, protect: bool) -> Result<(), Sandbox
         what |= PROTECTED_DACL_SECURITY_INFORMATION;
     }
     // SAFETY: a NUL-terminated name and a valid list.
-    let code = unsafe {
+    let code = crate::windows_paths::retry_acl(|| unsafe {
         SetNamedSecurityInfoW(
             name.as_ptr(),
             SE_FILE_OBJECT,
@@ -463,7 +463,7 @@ fn write_acl(path: &Path, list: *const ACL, protect: bool) -> Result<(), Sandbox
             list,
             null(),
         )
-    };
+    });
     if code == ERROR_SUCCESS {
         Ok(())
     } else {
@@ -489,7 +489,13 @@ fn write_acl_here(path: &Path, list: &LocalAcl, control: u16) -> Result<(), Sand
                 SE_DACL_PROTECTED | SE_DACL_AUTO_INHERITED | SE_DACL_AUTO_INHERIT_REQ,
                 keep,
             ) != 0
-            && SetFileSecurityW(name.as_ptr(), DACL_SECURITY_INFORMATION, at) != 0
+            && crate::windows_paths::retry_acl(|| {
+                if SetFileSecurityW(name.as_ptr(), DACL_SECURITY_INFORMATION, at) != 0 {
+                    ERROR_SUCCESS
+                } else {
+                    windows_sys::Win32::Foundation::GetLastError()
+                }
+            }) == ERROR_SUCCESS
     };
     if done {
         return Ok(());

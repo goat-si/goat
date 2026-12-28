@@ -33,6 +33,7 @@ use super::hub::{AdmitError, Hub, HubState, Line, Live, LiveKey, Seen};
 use super::options::{Clock, ControlLimits, LogSink, Options};
 use super::ports::Ports;
 use super::relays::RelayBoard;
+use crate::standby::StandbyPolicy;
 
 /// This node's public keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +76,7 @@ pub struct Core {
     settings: Settings,
     pid: i64,
     config: Mutex<Config>,
+    standby: StandbyPolicy,
     /// The single mesh writer's state (Go's `mesh.Store`); see [`Core::commit_mesh`].
     pub(crate) mesh: Mutex<MeshFile>,
     pub(crate) save_error: Mutex<String>,
@@ -140,6 +142,7 @@ impl Core {
             },
             pid: i64::from(std::process::id()),
             config: Mutex::new(config),
+            standby: StandbyPolicy::open(&opts.home, Arc::clone(&opts.now), &*opts.log),
             mesh: Mutex::new(mesh),
             save_error: Mutex::new(String::new()),
             hub: Hub::new(view, records),
@@ -204,6 +207,28 @@ impl Core {
     /// Changes the held config (P2-C's relay ops); the caller saves it and restarts the uplinks.
     pub fn update_config<R>(&self, f: impl FnOnce(&mut Config) -> R) -> R {
         f(&mut lock(&self.config))
+    }
+
+    /// The relay roles and the standby backoff this node dials with.
+    pub fn standby(&self) -> &StandbyPolicy {
+        &self.standby
+    }
+
+    /// Whether `url` is a standby relay this node holds back for its configured primaries.
+    pub fn stands_by(&self, url: &str) -> bool {
+        self.standby
+            .roles()
+            .stands_by(&self.config().relay_list(), url)
+    }
+
+    /// The node's primary relay: the first configured one that does not stand by ("" without relays).
+    pub fn primary_relay(&self) -> String {
+        let list = self.config().relay_list();
+        let roles = self.standby.roles();
+        list.iter()
+            .find(|u| !roles.stands_by(&list, u))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The published view (`d.view()`): an `Arc`, so no lock outlives this call.

@@ -4913,3 +4913,19 @@ The per-repository fetch queue, bounded backoff and transaction barrier test are
 |---|---|---|
 | `apps/desktop/src/preview/screenshotClip.ts`, `crates/goat2-host-screen/src/direct_cdp/ops_screenshot.rs` | `apps/server/src/preview/fullPageScreenshot.ts:20-39` | Adapted the CDP document clip. GOAT 2 verifies masks before and after capture and refuses oversized documents without silently clipping or lowering resolution. |
 | `crates/goat2-host-screen/src/screen/{screenshot_save.rs,tabs/images.rs}` | `apps/server/src/mcp/toolkits/preview/snapshotResult.ts:29-64`, `apps/server/src/mcp/previewScreenshotFile.ts:19-36` | Separate file and inline delivery. New caller-selected workspace and scratch paths use GOAT 2's guarded create. |
+
+## goat2-usage (F-03, 2026-12-27)
+
+`crates/goat2-usage` is shared 1:1 with OpenCodex (`lidge-jun/opencodex`, MIT, a sibling repository). The code was moved inside GOAT 2 at
+`0635d14af2`, and two tests of the new parameters were added. Nothing was taken from OpenCodex. The GOAT 1 sources of each file are the ones recorded above for its old path.
+
+| `crates/goat2-usage/src/` | From, at `0635d14af2` | Treatment |
+|---|---|---|
+| `usage.rs` | `crates/goat2-contracts/src/usage.rs` | Types, deserializers and `sanitize_usage_status_detail` verbatim. The ts-rs and schemars attributes are wrapped in `cfg_attr(goat2_contract_schema, ..)`, and `ProviderUsageSnapshot` and `ProviderWireUsage` take the provider instance id as a type parameter. `usage_account_identity` (SHA-256) and the machine reports (`MachineRef`) stay in goat2-contracts. |
+| `time.rs` | `crates/goat2-engine-api/src/time.rs` | Formatting and parsing verbatim. `now_ms`, `now_rfc3339` and `rfc3339_after` read the clock and stay. |
+| `claude/{usage,models,launch}.rs` | crates/goat2-engine-claude/src/usage.rs, models.rs (two model id helpers), launch/parse.rs (`valid_auto_compact_window`) | Verbatim, generic over the provider instance id, except that the model catalog text and the settings file reader are parameters. The engine passes its bundled catalog and reads the files. |
+| `codex/usage.rs` | `crates/goat2-engine-codex/src/usage.rs, usage_credits_tests.rs` | Verbatim, generic over the provider instance id. |
+| `usage_grok.rs` | `crates/goat2-engine-acp/src/usage_grok.rs` | `grok_usage_response_to_snapshot` verbatim. The credential gates and the billing request stay. |
+| `usage_antigravity.rs` | `crates/goat2-engine-acp/src/usage_antigravity.rs` | The parsing of the `/usage` answer verbatim. Running `agy` stays. |
+| `muse/usage.rs` | `crates/goat2-engine-sdk/src/muse/usage.rs` | Verbatim. |
+| `serde_util.rs, limits.rs, open_enum.rs` | the same files in crates/goat2-contracts/src | Only the parts the usage types need. goat2-contracts re-exports the field rules and the limit. The `open_enum!` copy has no schema traits. |

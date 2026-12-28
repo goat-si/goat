@@ -7,6 +7,7 @@ use goat2_contracts::{
     CloudAgentInvalidateReasonKnown as Reason, CloudAgentProviderIdKnown as Provider,
     CloudAgentRepoAccess as Access, CloudAgentRepoTarget, CloudAgentRepoVisibility,
 };
+use serde_json::json;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -296,4 +297,28 @@ async fn the_cache_stays_bounded() {
             .await;
     }
     assert_eq!(lab.cache.sizes().len(), 64);
+}
+
+/// A start runs without holding its slot, so other accounts can push it out. The slot that comes back belongs to a later sign-in.
+#[tokio::test(start_paused = true)]
+async fn models_of_a_call_are_not_kept_in_a_slot_that_was_made_anew() {
+    let lab = Lab::default();
+    let key = |n: usize| key("m", &format!("a{n}"));
+    let models = || {
+        let model = json!({ "id": "old", "efforts": [] });
+        vec![serde_json::from_value::<goat2_contracts::CloudAgentModel>(model).unwrap()]
+    };
+    let kept = lab.cache.mark(&key(0), None);
+    lab.cache.learn(&key(0), kept, models());
+    assert_eq!(lab.cache.models(&key(0), None), models());
+
+    let mark = lab.cache.mark(&key(0), None);
+    for n in 1..=64 {
+        tokio::time::advance(Duration::from_millis(1)).await;
+        lab.cache.mark(&key(n), None);
+    }
+    lab.cache.invalidate(Reason::SignedIn, None, None);
+    lab.cache.mark(&key(0), None);
+    lab.cache.learn(&key(0), mark, models());
+    assert_eq!(lab.cache.models(&key(0), None), []);
 }

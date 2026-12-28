@@ -14,15 +14,17 @@ use std::time::Duration;
 use async_trait::async_trait;
 use goat2_contracts::{
     CloudAgentCapabilities, CloudAgentControl, CloudAgentGithubAccess, CloudAgentLifecycle,
-    CloudAgentProviderIdKnown, CloudAgentSpawnRequest, CloudAgentVmPreset,
+    CloudAgentModel, CloudAgentProviderIdKnown, CloudAgentSpawnRequest, CloudAgentVmPreset,
 };
+use goat2_engine_api::ProviderTarget;
 use goat2_host_engines::providers::cloud_accounts::CloudAccountRule;
 
 use self::access::{Tools, default_branch_only, may_cost, only_linux, only_one};
 use self::cli::Scratch;
 use self::follow::{End, Seen, Start};
 use super::{
-    CloudAgentDriver, CloudWakePolicy, DriverCall, DriverError, ProbedRepo, SessionUpdate,
+    CloudAgentDriver, CloudWakePolicy, DriverCall, DriverError, KnownModels, ProbedRepo,
+    SessionUpdate,
 };
 use crate::cloud::repos::Repository;
 use crate::cloud::sessions::SessionRow;
@@ -32,6 +34,22 @@ const RULE: CloudAccountRule = CloudAccountRule {
     registry_agent: None,
     secret_setting: None,
 };
+
+/// The reasoning levels codex exec --cloud --effort takes. It turns -c model_reasoning_effort down there.
+const EFFORTS: [&str; 8] = [
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+];
+/// The current models of Codex 0.180.0 and the last level each takes, offered until the account's own list is known.
+const MODELS: [(&str, &str, &str); 8] = [
+    ("gpt-6.3-astra", "GPT-6.3-Astra", "ultra"),
+    ("gpt-6.2-sol", "GPT-6.2-Sol", "ultra"),
+    ("gpt-6.2-astra", "GPT-6.2-Astra", "ultra"),
+    ("gpt-6-astra", "GPT-6-Astra", "ultra"),
+    ("gpt-6.1-sol", "GPT-6.1-Sol", "ultra"),
+    ("gpt-6.1-terra", "GPT-6.1 Terra", "ultra"),
+    ("gpt-6-sol", "GPT-6-Sol", "ultra"),
+    ("gpt-6-luna", "GPT-6-Luna", "max"),
+];
 
 /// The machine choice without a saved environment. Also kept with a session that runs on it.
 const READ_ONLY: &str = "read-only";
@@ -63,6 +81,36 @@ pub(super) fn model_of(input: &CloudAgentSpawnRequest) -> Result<Option<String>,
         ));
     }
     Ok(Some(model.to_owned()))
+}
+
+/// An effort level that is passed on as one argument: one of the levels the program takes.
+pub(super) fn effort_of(
+    input: &CloudAgentSpawnRequest,
+    levels: &[&str],
+) -> Result<Option<String>, DriverError> {
+    let Some(effort) = input.effort.as_deref().map(str::trim) else {
+        return Ok(None);
+    };
+    if levels.contains(&effort) {
+        return Ok(Some(effort.to_owned()));
+    }
+    Err(DriverError::Refused(format!(
+        "This is not an effort level the program takes ({}), so nothing was started.",
+        levels.join(", ")
+    )))
+}
+
+/// The models with only the effort levels the program's option takes.
+pub(super) fn with_levels(
+    mut models: Vec<CloudAgentModel>,
+    levels: &[&str],
+) -> Vec<CloudAgentModel> {
+    for model in &mut models {
+        model
+            .efforts
+            .retain(|effort| levels.contains(&effort.as_str()));
+    }
+    models
 }
 
 pub(super) fn not_offered() -> DriverError {
@@ -124,17 +172,13 @@ pub(super) async fn spawn_with(
 ) -> Result<SessionUpdate, DriverError> {
     may_cost(call, &RULE)?;
     only_linux(input)?;
-    if input.effort.is_some() {
-        return Err(DriverError::Refused(
-            "Codex Cloud takes no effort level from here, so nothing was started.".into(),
-        ));
-    }
     let repo = only_one(repos)?;
     let environment = environment(input)?;
     let mut args: Vec<String> = ["exec", "--cloud", "--json", "--skip-git-repo-check"]
         .map(str::to_owned)
         .into();
     args.extend(model_of(input)?.map(|model| format!("--model={model}")));
+    args.extend(effort_of(input, &EFFORTS)?.map(|effort| format!("--effort={effort}")));
     args.extend(environment.map(|id| format!("--env={id}")));
     args.push("-".into());
     let facts = tools.look(repo).await?;
@@ -236,6 +280,18 @@ async fn stop(call: &DriverCall<'_>, known: &SessionRow) -> Result<SessionUpdate
     }
 }
 
+fn bundled((id, label, last): (&str, &str, &str)) -> CloudAgentModel {
+    let levels = EFFORTS.iter().skip_while(|level| **level != "low");
+    let end = levels.clone().position(|level| *level == last);
+    CloudAgentModel {
+        id: id.to_owned(),
+        label: Some(label.to_owned()),
+        efforts: (levels.take(end.map_or(0, |end| end + 1)))
+            .map(|level| (*level).to_owned())
+            .collect(),
+    }
+}
+
 #[async_trait]
 impl CloudAgentDriver for CodexCloud {
     fn provider(&self) -> CloudAgentProviderIdKnown {
@@ -258,8 +314,7 @@ impl CloudAgentDriver for CodexCloud {
                 disk_gb: None,
                 gpu: None,
             }],
-            // The program checks the name and lists none for its cloud.
-            models: Vec::new(),
+            models: MODELS.into_iter().map(bundled).collect(),
             github_access: CloudAgentGithubAccess::ProviderApp,
             steer: false,
             sleep: false,
@@ -269,6 +324,11 @@ impl CloudAgentDriver for CodexCloud {
             send: None,
             stop: None,
         })
+    }
+
+    /// The same program starts cloud sessions, so its list is the account's.
+    fn models_of(&self, _: Option<&ProviderTarget>, known: KnownModels) -> Vec<CloudAgentModel> {
+        with_levels(known.program, &EFFORTS)
     }
 
     async fn probe_repos(

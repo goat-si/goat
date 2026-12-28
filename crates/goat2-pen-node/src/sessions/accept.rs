@@ -126,6 +126,7 @@ async fn hold(
             let relay = session.relay();
             let remote = session.remote_b64();
             sx.offline_memory().forget_peer(&remote);
+            core.standby().backoff().clear(&remote);
             core.mark_seen(&remote, true, &relay);
             for s in sx.signals() {
                 s.member_session_on(&relay);

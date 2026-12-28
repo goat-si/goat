@@ -74,13 +74,16 @@ pub(crate) fn rendezvous_identity(label: &str) -> Result<PenIdentity, String> {
 }
 
 /// `rendezvousRelays`: this node's relays (configured, learned) and, when it is eligible for recovery, the list's
-/// others, each origin once, at most 8.
+/// others, each origin once, at most 8. A standby relay is among them only while the node itself is on it.
 pub(crate) fn rendezvous_relays(acct: &Account) -> Vec<String> {
     let all = match acct.hooks().links() {
         Some(l) => {
             let p = l.relay_plan(&acct.core);
             let mut v = p.mesh();
             v.extend(p.fallback);
+            if !l.standby_open() {
+                v.retain(|u| !acct.core.stands_by(u));
+            }
             v
         }
         None => acct.core.config().relay_list(),

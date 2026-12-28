@@ -99,7 +99,7 @@ pub fn base_status(core: &Core) -> Status {
             .get(&core.keys().sign_pub)
             .map(|m| m.name.clone())
             .unwrap_or_default(),
-        relay: cfg.relay_list().first().cloned().unwrap_or_default(),
+        relay: core.primary_relay(),
         relays: core.relays().states(&cfg.relay_list()),
         uplink: core.relays().uplink_state(),
         mesh_id: v.mesh_id.clone(),
@@ -174,7 +174,6 @@ fn fingerprint_of(noise_pub: &str) -> String {
 pub fn ls(core: &Core) -> LsReply<MemberJson> {
     let v = core.view();
     let uplink = core.relays().uplink_state();
-    let cfg = core.config();
     let extras = core.ls_extras();
     let traffic = core.ports().traffic.map(|t| t.totals()).unwrap_or_default();
     let me = &core.keys().node_id;
@@ -221,7 +220,7 @@ pub fn ls(core: &Core) -> LsReply<MemberJson> {
     LsReply {
         self_id: me.clone(),
         mesh_id: v.mesh_id.clone(),
-        relay: cfg.relay_list().first().cloned().unwrap_or_default(),
+        relay: core.primary_relay(),
         uplink,
         members,
         revoked,

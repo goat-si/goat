@@ -25,7 +25,7 @@ use goat2_pen_store::offers::Offers;
 use super::Core;
 use super::bus::StopSignal;
 use super::ports::{ReachPolicy, RelayPlan, RelayStartDecision};
-use super::relays::{Slot, halt};
+use super::relays::{Slot, UPLINK_STANDBY, halt};
 
 /// How long a gate change that halts the uplinks waits for the close frames of the sessions the same view change
 /// closed (see [`super::closes`]).
@@ -145,7 +145,11 @@ impl Core {
                         .iter()
                         .map(|u| Slot {
                             url: u.clone(),
-                            uplink: "connecting".into(),
+                            uplink: if self.stands_by(u) {
+                                UPLINK_STANDBY.into()
+                            } else {
+                                "connecting".into()
+                            },
                             ..Slot::default()
                         })
                         .collect();

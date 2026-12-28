@@ -6,7 +6,7 @@ import type { HostClient } from "../host/client.ts";
 import { useWebT } from "../i18n/index.ts";
 import { openExternalUrl } from "../surfaces.shell.ts";
 import { askAfterVisit } from "./cloudVisit.ts";
-import { checkKey, runCloudCheck, type CloudCheck, type CloudCheckout } from "./cloudCheck.ts";
+import { checkCloudTarget, checkKey, type CloudCheck, type CloudCheckout } from "./cloudCheck.ts";
 import { changeCloudDraft, pickCloudTarget, useCloudDraft } from "./cloudDraftStore.ts";
 import type { GateAction } from "./cloudGate.ts";
 import { cloudProviderMeta } from "./cloudProviders.ts";
@@ -37,7 +37,7 @@ export function CloudGateNote({ client, target, checkout, accounts, check, check
   const t = useWebT();
   const draft = useCloudDraft();
   const provider = cloudProviderMeta(target.providerId).label;
-  const again = (refresh: boolean) => { if (checkout) void runCloudCheck(client, target, checkout, refresh); };
+  const again = (refresh: boolean) => { if (checkout) void checkCloudTarget(client, target, checkout, refresh); };
   if (draft.openStart) {
     return <Note state="open-start" title={t("cloudAgents.openStart.title")} help={t("cloudAgents.openStart.help")}>
       <Button size="xs" variant="outline" data-cloud-start-another="" onClick={() => { forgetOpenStarts(); changeCloudDraft({ openStart: false }); }}>{t("cloudAgents.openStart.another")}</Button>
