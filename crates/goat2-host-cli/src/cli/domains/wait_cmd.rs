@@ -328,6 +328,10 @@ fn finish_outcome<W: Write>(
                     "message": message,
                     "details": details,
                 }),
+                CliOutcome::NeedsPerson(v) => json!({
+                    "type": "wait_needs_person",
+                    "result": v,
+                }),
                 CliOutcome::Error { code, message } => json!({
                     "type": "wait_error",
                     "code": code,

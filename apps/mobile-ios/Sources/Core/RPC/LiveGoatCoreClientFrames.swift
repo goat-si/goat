@@ -136,6 +136,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     let rpcSession = LiveHostRpcSessionCoordinator()
     let cardCursorStore: LiveCardCursorStore
     let fleetPages = LiveFleetCardPagesStore(), groupsAndJobs = LiveGroupsAndJobsStore()
+    let mainListFills = LiveMainListFills()
     let catalog = LiveHostCatalogStore()
     let botSettings = LiveGoatCoreClientBotSettingsStore()
     let memory = LiveMemoryStore()
@@ -186,6 +187,10 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     var shouldNotifyCardThreadChanged: (@Sendable (_ environmentID: String, _ rawThreadID: String) -> Bool)?
     var onThreadChanged: (@Sendable (_ environmentID: String, _ rawThreadID: String) -> Void)?
     var onCardsCaughtUp: (@Sendable (_ environmentID: String) -> Void)?
+    /// A thread is gone, also one that only the saved list has.
+    var onCardsRemoved: (@Sendable (_ scopedIDs: Set<String>) -> Void)?
+    /// The main list may have more to read: a first answer is complete (`isAnswer`), or the counts of the groups changed.
+    var onMainListDue: (@Sendable (_ environmentID: String, _ isAnswer: Bool) -> Void)?
     var onHostStatusPoolOwnerUpdated: (@Sendable (_ environmentID: String, _ owner: LivePoolOwnerRecord?) -> Void)?
     var onProvidersUpdated: (@Sendable (_ targetEnvironmentID: String) -> Void)?
     var onPushTargetUpdated: (@Sendable (_ environmentID: String, _ target: HostPushTarget) -> Void)?
@@ -650,7 +655,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         for item in survivingLifecycles { threadList.recordLifecycle(item.record, forScopedID: item.scopedID) }
         rpcSession.clearEnvironment(environmentID)
         cardCursorStore.clear(environmentID: environmentID)
-        fleetPages.clearEnvironment(environmentID); groupsAndJobs.clearEnvironment(environmentID, catalog: catalog); groupCountsChanged()
+        fleetPages.clearEnvironment(environmentID); groupsAndJobs.clearEnvironment(environmentID, catalog: catalog); mainListFills.stop(environmentID: environmentID); mainListFills.forgetMachine(environmentID); groupCountsChanged(); onMainListDue?(environmentID, false)
         catalog.clearEnvironment(environmentID)
         botSettings.clearEnvironment(environmentID)
         memory.clear(environmentID)

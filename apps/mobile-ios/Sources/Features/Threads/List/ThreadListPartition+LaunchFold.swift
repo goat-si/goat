@@ -619,18 +619,20 @@ extension ThreadListPartition {
         return ancestors
     }
 
-    /// RN `projectThreadWindow`: ordinary idle roots (unread Priority rows and active rows) and, with the Settled
-    /// shelf open, ordinary settled roots share `limit` rows in host order; the selected row always shows.
+    /// Which rows wait behind Show more. Web `ThreadSidebarList.tsx`: the open Settled shelf shows `limit` rows of its own, and the
+    /// rows above it are all listed. A machine that cannot settle threads has no shelf, so there `limit` ordinary rows show, as in RN
+    /// `projectThreadWindow`. The selected row always shows.
     static func window(
         unread: [ThreadSummary], active: [ThreadSummary], settled: [ThreadSummary], expanded: Bool, limit: Int,
-        order: [ThreadSummary], isSelected: (ThreadSummary) -> Bool, isOrdinary: (ThreadSummary) -> Bool
+        order: [ThreadSummary], isSelected: (ThreadSummary) -> Bool, isOrdinary: (ThreadSummary) -> Bool,
+        canSettle: (ThreadSummary) -> Bool
     ) -> (hidden: Set<String>, hiddenIdle: Int, idleCount: Int) {
         let position = Dictionary(order.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        func beyondLimit(_ threads: [ThreadSummary]) -> [String] { threads.dropFirst(max(0, limit)).filter { !isSelected($0) }.map(\.id) }
         let idle = (unread + active).filter(isOrdinary)
-        let candidates = (expanded ? idle + settled.filter(isOrdinary) : idle)
-            .sorted { (position[$0.id] ?? .max) < (position[$1.id] ?? .max) }
-        let hidden = Set(candidates.dropFirst(max(0, limit)).filter { !isSelected($0) }.map(\.id))
-        return (hidden, idle.filter { hidden.contains($0.id) }.count, idle.count)
+        let hiddenIdle = beyondLimit(idle.filter { !canSettle($0) }.sorted { (position[$0.id] ?? .max) < (position[$1.id] ?? .max) })
+        let hiddenSettled = expanded ? beyondLimit(settled.filter(isOrdinary)) : []
+        return (Set(hiddenIdle + hiddenSettled), hiddenIdle.count, idle.count)
     }
 
     /// Searching lists every match flat, each row keeping its shelf's look (`threadListV2.ts:567-610`).

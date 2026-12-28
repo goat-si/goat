@@ -37,9 +37,16 @@ enum ThreadAssistantReplyFallback {
 
     /// Where the answer starts in a reply that opens with a silent marker and a leaked echo; the start otherwise.
     private static func echoAnswerStart(_ text: Scalars) -> Int {
-        guard let (first, rest) = firstUnitAndRest(text), isWholePlaceholder(first),
+        guard let (first, rest) = firstUnitAndRest(text), isWholePlaceholder(withoutMarks(first)),
               let at = answerAfterEcho(rest, streaming: true) else { return text.startIndex }
         return at
+    }
+
+    /// `:mark[NO_REPLY]{rank=1}` reads as its text (`strip_inline_marks`).
+    private static func withoutMarks(_ text: Scalars) -> Scalars {
+        let bytes = Array(text.string.utf8)
+        guard let pieces = InlineMarkScanner.pieces(bytes) else { return text }
+        return Scalars(Array(String(decoding: pieces.flatMap { bytes[$0.range] }, as: UTF8.self).unicodeScalars))
     }
 
     /// The opening placeholder candidate (first line, or a whole fenced block) and what follows it.

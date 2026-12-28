@@ -78,8 +78,8 @@ extension PreviewGoatCoreClient: ThreadListActionsClient {
         }
     }
 
-    public func settleThread(threadID: String) async throws { try update(threadID) { $0.settled = true } }
-    public func unsettleThread(threadID: String) async throws { try update(threadID) { $0.settled = false } }
+    public func settleThread(threadID: String) async throws { try update(threadID) { ($0.settled, $0.isKeptActive) = (true, false) } }
+    public func unsettleThread(threadID: String) async throws { try update(threadID) { ($0.settled, $0.isKeptActive) = (false, true) } }
     public func snoozeThread(threadID: String, until: Date) async throws { try update(threadID) { $0.snoozedUntil = until } }
     public func unsnoozeThread(threadID: String) async throws { try update(threadID) { $0.snoozedUntil = nil } }
     public func markThreadUnread(threadID: String) async throws { try update(threadID) { $0.canMarkUnread = false } }
