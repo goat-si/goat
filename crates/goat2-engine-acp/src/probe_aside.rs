@@ -114,11 +114,22 @@ fn usage_field<'a>(usage: &'a Value, names: &[&str]) -> Option<&'a Value> {
         .find_map(|name| usage.get(*name).filter(|v| !v.is_null()))
 }
 
+fn is_hidden_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
 fn aside_usage_plan_label(usage: &Value) -> Option<String> {
     let raw = usage_field(usage, &["planName", "plan_name"])?.as_str()?;
     let cleaned: String = raw
         .chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !c.is_control() && !is_hidden_format_char(*c))
         .take(MAX_PLAN_LABEL_CHARS)
         .collect();
     let name = cleaned.trim();
@@ -145,12 +156,15 @@ fn aside_usage_credits(usage: &Value) -> Option<ProviderCreditsSnapshot> {
     if shown.is_empty() || shown.len() > MAX_CREDIT_BALANCE_CHARS {
         return None;
     }
-    let amount = shown
-        .trim_start_matches('$')
+    let numeric = shown.strip_prefix('$').unwrap_or(&shown);
+    if numeric.starts_with('-') || numeric.starts_with('+') {
+        return None;
+    }
+    let amount = numeric
         .replace(',', "")
         .parse::<f64>()
         .ok()
-        .filter(|v| v.is_finite() && *v >= 0.0)?;
+        .filter(|v| v.is_finite() && !v.is_sign_negative())?;
     Some(ProviderCreditsSnapshot {
         has_credits: amount > 0.0,
         unlimited: false,
@@ -242,7 +256,7 @@ pub async fn check_aside_provider_status_with_usage(
     if !config.enabled {
         return ProbeOutcome {
             probe: empty_probe(
-                true,
+                false,
                 ServerProviderState::Disabled,
                 auth_status(ServerProviderAuthStatus::Unknown),
                 Some("Disabled in settings.".to_owned()),
@@ -966,6 +980,9 @@ done"#,
             serde_json::json!({"usage": null}),
             serde_json::json!({"usage": {"planName": "Free"}}),
             serde_json::json!({"usage": {"addOnCredits": 0}}),
+            serde_json::json!({"usage": {"addOnCredits": "-0"}}),
+            serde_json::json!({"usage": {"addOnCredits": "+5"}}),
+            serde_json::json!({"usage": {"addOnCredits": "$$12.50"}}),
             serde_json::json!({"usage": {"addOnCredits": -5}}),
             serde_json::json!({"usage": {"addOnCredits": "not-a-number"}}),
         ] {
@@ -975,6 +992,18 @@ done"#,
                 "{meta}"
             );
         }
+
+        // Bidi/zero-width format characters in planName are stripped, and "-0" credits dropped.
+        let sanitized = serde_json::json!({
+            "usage": {
+                "planName": "\u{202E}Pro\u{200B}",
+                "usedPercent": 10,
+                "addOnCredits": "-0"
+            }
+        });
+        let snap4 = aside_usage_meta_to_snapshot(id.clone(), Some(&sanitized), checked_at).unwrap();
+        assert_eq!(snap4.windows[0].label, "Pro · Weekly");
+        assert_eq!(snap4.credits, None);
     }
 
     #[cfg(unix)]

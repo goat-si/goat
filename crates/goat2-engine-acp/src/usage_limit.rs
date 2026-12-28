@@ -245,10 +245,8 @@ pub fn is_rate_limit_or_quota(code: i32, lower: &str) -> bool {
         "insufficient credits",
         "insufficient-credits",
         "out of credits",
-        "weekly credits",
-        "fast mode requires usage credits",
-        "payment_required",
-        "payment required",
+        "weekly credits exhausted",
+        "out of weekly credits",
         "too_many_requests",
         "fast request limit",
         "premium request limit",
@@ -312,67 +310,93 @@ fn aside_error_kind(data: Option<&Value>) -> Option<&str> {
     data.and_then(|v| v.get("kind")).and_then(Value::as_str)
 }
 
-fn normalized_aside_error_text(error: &PromptError, extra_secrets: &[String]) -> String {
-    let safe_msg =
-        sanitize_error_text(bounded_slice(&error.message, MAX_SCAN_BYTES), extra_secrets);
-    let mut data_strings = Vec::new();
-    if let Some(data) = error.data.as_ref() {
-        let mut budget = MAX_JSON_NODES;
-        collect_json_strings(data, 0, &mut budget, &mut data_strings);
-    }
-    let combined = if data_strings.is_empty() {
-        safe_msg
-    } else {
-        let joined = sanitize_error_text(
-            bounded_slice(&data_strings.join(" "), MAX_SCAN_BYTES),
-            extra_secrets,
-        );
-        format!("{safe_msg} {joined}")
-    };
-    combined.to_ascii_lowercase().replace('\u{2019}', "'")
+fn normalized_aside_message(error: &PromptError, extra_secrets: &[String]) -> String {
+    sanitize_error_text(bounded_slice(&error.message, MAX_SCAN_BYTES), extra_secrets)
+        .to_ascii_lowercase()
+        .replace('\u{2019}', "'")
 }
 
-fn is_aside_browser_closed(kind: Option<&str>, lower: &str) -> bool {
+fn is_aside_browser_closed(kind: Option<&str>, msg_lower: &str) -> bool {
     kind == Some("browser_closed")
-        || lower.contains("aside isn't running")
-        || lower.contains("aside is not running")
-        || lower.contains("aside browser isn't running")
-        || lower.contains("aside browser is not running")
-        || lower.contains("aside is closed")
-        || lower.contains("aside browser is closed")
+        || msg_lower.contains("aside isn't running")
+        || msg_lower.contains("aside is not running")
+        || msg_lower.contains("aside browser isn't running")
+        || msg_lower.contains("aside browser is not running")
+        || msg_lower.contains("aside is closed")
+        || msg_lower.contains("aside browser is closed")
 }
 
-fn is_aside_signed_out_text(lower: &str) -> bool {
-    lower.contains("sign in first")
-        || lower.contains("not signed in")
-        || lower.contains("signed out of aside")
-        || lower.contains("aside login")
+fn is_aside_non_account_kind(kind: Option<&str>) -> bool {
+    matches!(
+        kind,
+        Some("invalid_selection" | "aside_offline" | "cancelled")
+    )
 }
 
-fn is_aside_auth_text(error: &PromptError, lower: &str) -> bool {
+fn first_sentence_lower(msg_lower: &str) -> &str {
+    msg_lower
+        .split(['.', ',', '\n'])
+        .next()
+        .unwrap_or_default()
+        .trim()
+}
+
+fn is_aside_signed_out_message(msg_lower: &str) -> bool {
+    matches!(
+        first_sentence_lower(msg_lower),
+        "sign in first" | "not signed in" | "signed out"
+    ) || msg_lower.contains("signed out of aside")
+        || msg_lower.contains("aside login")
+}
+
+fn is_aside_auth_message(error: &PromptError, msg_lower: &str) -> bool {
     states_refused_sign_in(&error.message)
-        || is_aside_signed_out_text(lower)
-        || lower.contains("sign-in has expired")
-        || lower.contains("auth-expired")
-        || lower.contains("aside remote control token")
-        || lower.contains("invalid aside api token")
+        || is_aside_signed_out_message(msg_lower)
+        || msg_lower.contains("sign-in has expired")
+        || msg_lower.contains("auth-expired")
+        || msg_lower.contains("aside remote control token")
+        || msg_lower.contains("invalid aside api token")
 }
 
-fn is_aside_billing_required(lower: &str) -> bool {
-    lower.contains("payment_required")
-        || lower.contains("payment required")
-        || lower.contains("pro plan required")
-        || lower.contains("upgrade to pro")
+fn is_aside_billing_required(error: &PromptError, kind: Option<&str>, msg_lower: &str) -> bool {
+    if error.code == 402 {
+        return true;
+    }
+    let billing_text = msg_lower.contains("payment_required")
+        || msg_lower.contains("payment required")
+        || msg_lower.contains("pro plan required")
+        || msg_lower.contains("upgrade to pro");
+    if !billing_text {
+        return false;
+    }
+    matches!(kind, Some("remote_unavailable" | "rate_limited"))
+        || msg_lower.starts_with("payment_required")
+        || msg_lower.starts_with("payment required")
+        || msg_lower.starts_with("pro plan required")
 }
 
-fn is_aside_credits_depleted(lower: &str) -> bool {
-    lower.contains("weekly credits")
-        || lower.contains("credit limit")
-        || lower.contains("insufficient-credits")
-        || lower.contains("insufficient credits")
-        || lower.contains("out of credits")
-        || lower.contains("credits exhausted")
-        || lower.contains("fast mode requires usage credits")
+fn is_aside_credits_depleted(error: &PromptError, kind: Option<&str>, msg_lower: &str) -> bool {
+    if msg_lower.contains("credit limit")
+        || msg_lower.contains("insufficient-credits")
+        || msg_lower.contains("insufficient credits")
+        || msg_lower.contains("out of credits")
+        || msg_lower.contains("credits exhausted")
+        || msg_lower.contains("fast mode requires usage credits")
+    {
+        return true;
+    }
+    msg_lower.contains("weekly credits")
+        && (kind == Some("rate_limited")
+            || error.code == ASIDE_RATE_LIMITED_CODE
+            || msg_lower.contains("exhaust")
+            || msg_lower.contains("exceed")
+            || msg_lower.contains("limit")
+            || msg_lower.contains("out of")
+            || msg_lower.contains("deplet")
+            || msg_lower.contains("reach")
+            || msg_lower.contains("insufficient")
+            || msg_lower.contains("used up")
+            || msg_lower.contains("no weekly credits"))
 }
 
 /// Classify an Aside `session/prompt` JSON-RPC error as an authentication/sign-in failure,
@@ -381,15 +405,13 @@ fn is_aside_credits_depleted(lower: &str) -> bool {
 /// Recognizes `goat2-aside-acp`'s `ERR_AUTH_REQUIRED` (`-32000`, `data.kind = "signed_out" | "auth_required"`),
 /// HTTP `401`, Aside-specific sign-in expiry phrasing, and `-32002` when paired with explicit
 /// signed-out/auth-expired text (never misclassifying `browser_closed`, `-32002` rate limits,
-/// or a tool/MCP server's own HTTP 401 refusal).
+/// or a tool/MCP server's own refusal).
 pub fn classify_aside_prompt_auth_error(error: &PromptError) -> Option<String> {
     let kind = aside_error_kind(error.data.as_ref());
-    let lower = normalized_aside_error_text(error, &[]);
-    if is_aside_browser_closed(kind, &lower)
-        || matches!(
-            kind,
-            Some("rate_limited" | "invalid_selection" | "aside_offline" | "cancelled")
-        )
+    let msg_lower = normalized_aside_message(error, &[]);
+    if is_aside_browser_closed(kind, &msg_lower)
+        || kind == Some("rate_limited")
+        || is_aside_non_account_kind(kind)
     {
         return None;
     }
@@ -403,19 +425,19 @@ pub fn classify_aside_prompt_auth_error(error: &PromptError) -> Option<String> {
         return Some(AUTH_EXPIRED_MSG.to_owned());
     }
     if error.code == ASIDE_AUTH_REQUIRED_CODE || error.code == 401 {
-        return Some(if is_aside_signed_out_text(&lower) {
+        return Some(if is_aside_signed_out_message(&msg_lower) {
             SIGNED_OUT_MSG.to_owned()
         } else {
             AUTH_EXPIRED_MSG.to_owned()
         });
     }
     if error.code == ASIDE_RATE_LIMITED_CODE {
-        if is_aside_auth_text(error, &lower)
-            && !is_rate_limit_or_quota(0, &lower)
-            && !is_aside_billing_required(&lower)
-            && !is_aside_credits_depleted(&lower)
+        if is_aside_auth_message(error, &msg_lower)
+            && !is_rate_limit_or_quota(0, &msg_lower)
+            && !is_aside_billing_required(error, kind, &msg_lower)
+            && !is_aside_credits_depleted(error, kind, &msg_lower)
         {
-            return Some(if is_aside_signed_out_text(&lower) {
+            return Some(if is_aside_signed_out_message(&msg_lower) {
                 SIGNED_OUT_MSG.to_owned()
             } else {
                 AUTH_EXPIRED_MSG.to_owned()
@@ -423,8 +445,8 @@ pub fn classify_aside_prompt_auth_error(error: &PromptError) -> Option<String> {
         }
         return None;
     }
-    if is_aside_auth_text(error, &lower) {
-        return Some(if is_aside_signed_out_text(&lower) {
+    if is_aside_auth_message(error, &msg_lower) {
+        return Some(if is_aside_signed_out_message(&msg_lower) {
             SIGNED_OUT_MSG.to_owned()
         } else {
             AUTH_EXPIRED_MSG.to_owned()
@@ -443,21 +465,21 @@ pub fn classify_aside_prompt_usage_limit(
         return None;
     }
     let kind = aside_error_kind(error.data.as_ref());
-    let lower = normalized_aside_error_text(error, extra_secrets);
-    if is_aside_browser_closed(kind, &lower)
-        || matches!(
-            kind,
-            Some("invalid_selection" | "aside_offline" | "cancelled")
-        )
-    {
+    let msg_lower = normalized_aside_message(error, extra_secrets);
+    if is_aside_browser_closed(kind, &msg_lower) || is_aside_non_account_kind(kind) {
         return None;
+    }
+    if is_aside_billing_required(error, kind, &msg_lower) {
+        return Some((
+            "Aside plan or billing upgrade required. Check your Aside subscription and credits."
+                .to_owned(),
+            None,
+        ));
     }
     let is_limit = kind == Some("rate_limited")
         || error.code == ASIDE_RATE_LIMITED_CODE
-        || error.code == 402
-        || is_rate_limit_or_quota(error.code, &lower)
-        || is_aside_billing_required(&lower)
-        || is_aside_credits_depleted(&lower);
+        || is_rate_limit_or_quota(error.code, &msg_lower)
+        || is_aside_credits_depleted(error, kind, &msg_lower);
     if !is_limit {
         return None;
     }
@@ -548,25 +570,33 @@ pub(crate) fn prompt_account_signal(
     let auth = auth && (error.code == AUTH_REQUIRED_CODE || states_refused_sign_in(&error.message));
     if driver == "aside" {
         let kind = aside_error_kind(error.data.as_ref());
-        let lower = normalized_aside_error_text(error, &[]);
-        if is_aside_browser_closed(kind, &lower) {
+        let msg_lower = normalized_aside_message(error, &[]);
+        if is_aside_browser_closed(kind, &msg_lower) || is_aside_non_account_kind(kind) {
             return None;
         }
-        let aside_auth = classify_aside_prompt_auth_error(error).is_some();
-        if aside_auth {
-            if read
-                .as_ref()
-                .is_none_or(|s| s.code.is_none() && s.http_status.is_none())
+        if classify_aside_prompt_auth_error(error).is_some() {
+            // Preserve stronger terminal account/auth codes (<= AccessRefused); otherwise a
+            // confirmed Aside auth error supersedes weaker rate/usage limit signals.
+            if let Some(existing) = read.as_ref()
+                && existing
+                    .code
+                    .is_some_and(|c| c as u8 <= AccountErrorCode::AccessRefused as u8)
             {
-                read.get_or_insert_default().http_status = Some(401);
+                return read;
             }
-            return read;
+            return Some(AccountSignal {
+                http_status: Some(401),
+                ..AccountSignal::default()
+            });
         }
-        let aside_code = if is_aside_billing_required(&lower) || error.code == 402 {
+        let aside_code = if is_aside_billing_required(error, kind, &msg_lower) {
             Some(AccountErrorCode::BillingRequired)
-        } else if is_aside_credits_depleted(&lower) {
+        } else if is_aside_credits_depleted(error, kind, &msg_lower) {
             Some(AccountErrorCode::CreditsDepleted)
-        } else if kind == Some("rate_limited") || error.code == ASIDE_RATE_LIMITED_CODE {
+        } else if kind == Some("rate_limited")
+            || error.code == ASIDE_RATE_LIMITED_CODE
+            || msg_lower.contains("too_many_requests")
+        {
             Some(AccountErrorCode::RateLimit)
         } else {
             None
@@ -920,11 +950,17 @@ mod tests {
         use goat2_engine_api::AccountErrorCode as C;
         assert!(is_rate_limit_or_quota(-32603, "weekly credits exhausted"));
         assert!(is_rate_limit_or_quota(-32603, "credit limit reached"));
-        assert!(is_rate_limit_or_quota(
+        assert!(is_rate_limit_or_quota(-32603, "insufficient-credits"));
+        assert!(is_rate_limit_or_quota(-32603, "too_many_requests"));
+        // Shared rate-limit detector must not false-positive on tool 402 or bare "weekly credits".
+        assert!(!is_rate_limit_or_quota(
             -32603,
-            "fast mode requires usage credits"
+            "mcp server stripe failed: http 402 payment required"
         ));
-        assert!(is_rate_limit_or_quota(-32603, "payment_required"));
+        assert!(!is_rate_limit_or_quota(
+            -32603,
+            "how do weekly credits work?"
+        ));
 
         let rate_err = PromptError {
             code: -32002,
@@ -1028,6 +1064,7 @@ mod tests {
                 C::CreditsDepleted,
             ),
             (-32603, "quota exhausted", None, C::UsageLimit),
+            (-32603, "TOO_MANY_REQUESTS", None, C::RateLimit),
             (
                 -32603,
                 "PAYMENT_REQUIRED: upgrade to Pro",
@@ -1043,12 +1080,33 @@ mod tests {
             assert_eq!(classify_aside_prompt_auth_error(&err), None, "{message}");
             let limit = classify_aside_prompt_usage_limit(&err, &[]);
             assert!(limit.is_some(), "expected usage limit for {message}");
+            if want_code == C::BillingRequired {
+                assert!(
+                    limit.as_ref().unwrap().0.contains("billing"),
+                    "billing refusal should not tell user to try again later: {:?}",
+                    limit
+                );
+            }
             let sig = prompt_account_signal("aside", &err, false, limit.as_ref(), 0).unwrap();
             assert_eq!(sig.code, Some(want_code), "{message}");
+            if want_code == C::RateLimit {
+                let sig_no_limit = prompt_account_signal("aside", &err, false, None, 0).unwrap();
+                assert_eq!(sig_no_limit.code, Some(C::RateLimit), "{message}");
+            }
         }
 
-        // Negative cases: closed browser (ASCII & curly apostrophe), tool 401/403 refusals,
-        // invalid selection, offline, and benign errors must NOT trigger auth or usage limits.
+        // Confirmed Aside auth error (-32000) supersedes weaker rate/usage limit text.
+        let auth_with_429 = PromptError {
+            code: ASIDE_AUTH_REQUIRED_CODE,
+            message: "HTTP 429 quota exceeded while verifying sign-in".into(),
+            data: Some(json!({"kind": "auth_required"})),
+        };
+        let auth_429_sig = prompt_account_signal("aside", &auth_with_429, false, None, 0).unwrap();
+        assert_eq!(auth_429_sig.http_status, Some(401));
+        assert_eq!(auth_429_sig.code, None);
+
+        // Negative cases: closed browser (ASCII & curly apostrophe), tool 401/402/403 refusals,
+        // non-account kinds carrying limit keywords, and benign errors must NOT trigger auth or usage limits.
         for err in [
             PromptError {
                 code: -32603,
@@ -1067,18 +1125,43 @@ mod tests {
             },
             PromptError {
                 code: -32603,
+                message: "MCP server linear failed: user is not signed in".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "Tool browser failed: please sign in first".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "MCP server stripe failed: HTTP 402 Payment Required".into(),
+                data: None,
+            },
+            PromptError {
+                code: -32603,
+                message: "Internal error".into(),
+                data: Some(json!({"toolOutput": "PAYMENT_REQUIRED: upgrade to Pro"})),
+            },
+            PromptError {
+                code: -32603,
                 message: "Internal error: gh is not logged in".into(),
                 data: None,
             },
             PromptError {
                 code: -32602,
-                message: "Model foo/bar is not available for this account.".into(),
+                message: "Model foo/bar is not available for this account (upgrade to Pro).".into(),
                 data: Some(json!({"kind": "invalid_selection"})),
             },
             PromptError {
                 code: -32603,
-                message: "The remote host is offline".into(),
+                message: "The remote host is offline (HTTP 429)".into(),
                 data: Some(json!({"kind": "aside_offline"})),
+            },
+            PromptError {
+                code: -32603,
+                message: "How do weekly credits work?".into(),
+                data: None,
             },
         ] {
             assert_eq!(
