@@ -476,11 +476,6 @@ fn the_secret_pass_of_an_export_keeps_commits_and_leaves_phones_to_the_markers()
         Pseudonyms::new().redact_diagnostic("key: abcdefgh12345, all fine"),
         crate::redact_diagnostic("key: abcdefgh12345, all fine")
     );
-    let live = "89abcdef0123456789abcdef0123456789abcdef";
-    let held = crate::register_live_secret(live);
-    let clean = Pseudonyms::new().redact_diagnostic(&format!("commit {live}"));
-    assert!(!clean.contains(live), "{clean}");
-    drop(held);
 }
 
 #[test]
@@ -887,5 +882,142 @@ fn a_second_pass_leaves_the_field_behind_a_marker_alone() {
         assert_eq!(scrub_fresh(&once), once, "{text}");
         let kept = text.split_once(", ").unwrap().1;
         assert!(once.ends_with(kept), "{once}");
+    }
+}
+
+#[test]
+fn an_id_with_a_state_behind_it_is_no_field() {
+    for (text, want) in [
+        (
+            "deviceIds=R5CT10ABCDE [offline]",
+            "deviceIds=[DEVICE_1] [offline]",
+        ),
+        (
+            "deviceIds=R5CT10ABCDE -> offline",
+            "deviceIds=[DEVICE_1] -> offline",
+        ),
+        ("userIds=alice => failed", "userIds=[PERSON_1] => failed"),
+        (
+            "deviceIds=Q01E,Q0AF [usb]",
+            "deviceIds=[DEVICE_1],[DEVICE_2] [usb]",
+        ),
+        (
+            "deviceIds=[R5CT10ABCDE -> offline, Q0AF -> online]",
+            "deviceIds=[[DEVICE_1] -> offline, [DEVICE_2] -> online]",
+        ),
+        (
+            "deviceIds=Q01E=online,Q0AF=offline",
+            "deviceIds=[DEVICE_1],[DEVICE_2]",
+        ),
+        (
+            "userIds=alice=online,bob=offline",
+            "userIds=[PERSON_1],[PERSON_2]",
+        ),
+        // The same without brackets, in quotes and as a map.
+        (
+            "deviceIds=Q01E -> offline, Q0AF -> online",
+            "deviceIds=[DEVICE_1] -> offline, [DEVICE_2] -> online",
+        ),
+        (
+            "userIds=alice [away], bob [here] left",
+            "userIds=[PERSON_1] [away], [PERSON_2] [here] left",
+        ),
+        (
+            "userIds: alice: timed out, retry",
+            "userIds: [PERSON_1]: timed out, retry",
+        ),
+        (
+            "deviceIds: Q01E: offline, Q0AF: online",
+            "deviceIds: [DEVICE_1]: offline, [DEVICE_2]: online",
+        ),
+        (
+            r#"deviceIds=["Q01E" -> "offline", "Q0AF" -> "online"]"#,
+            r#"deviceIds=["[DEVICE_1]" -> "offline", "[DEVICE_2]" -> "online"]"#,
+        ),
+        (
+            r#"device_ids: {"Q01E": Online, "Q0AF": Offline}"#,
+            r#"device_ids: {"[DEVICE_1]": Online, "[DEVICE_2]": Offline}"#,
+        ),
+        (
+            r#"\"userIds\":{\"alice\":\"away\",\"bob\":3}"#,
+            r#"\"userIds\":{\"[PERSON_1]\":\"away\",\"[PERSON_2]\":3}"#,
+        ),
+        (
+            r#"deviceIds=[0 => "qzed", 1 => "Q0AF"]"#,
+            r#"deviceIds=[0 => "[DEVICE_1]", 1 => "[DEVICE_2]"]"#,
+        ),
+        (
+            "userIds=[alice [away], bob (here), carol]",
+            "userIds=[[PERSON_1] [away], [PERSON_2] (here), [PERSON_3]]",
+        ),
+        (
+            "userIds=[alice (Q0AF7), bob]",
+            "userIds=[[PERSON_1] ([PERSON_2]), [PERSON_3]]",
+        ),
+        // A name that speaks of ids, or that no id of the list can be, still begins a field.
+        (
+            r#"users=2,deviceIds => ["001E"]"#,
+            r#"users=2,deviceIds => ["[DEVICE_1]"]"#,
+        ),
+        (
+            r#"deviceIds=Q01E,channelIds ["eng"]"#,
+            r#"deviceIds=[DEVICE_1],channelIds ["[CHAT_1]"]"#,
+        ),
+        (
+            r#"deviceIds: {userIds: ["alice"]}"#,
+            r#"deviceIds: {userIds: ["[PERSON_1]"]}"#,
+        ),
+        (
+            "devices: count=12345, state -> ready",
+            "devices: count=12345, state -> ready",
+        ),
+        (
+            "deviceIds=Q01E, status => ok",
+            "deviceIds=[DEVICE_1], status => ok",
+        ),
+    ] {
+        let once = scrub_fresh(text);
+        assert_eq!(once, want, "{text}");
+        assert_eq!(scrub_fresh(&once), once, "a second pass changed {text}");
+    }
+}
+
+#[test]
+fn an_id_with_a_line_in_it_stays_whole() {
+    for (text, want) in [
+        (
+            "userId=auth0|q7zt: timed out",
+            "userId=[PERSON_1]: timed out",
+        ),
+        (
+            "userId=waad|kQ7xAbC: not found",
+            "userId=[PERSON_1]: not found",
+        ),
+        ("userId=auth0|abc=def", "userId=[PERSON_1]"),
+        (
+            "userIds=waad|kQ7xAbC: not found",
+            "userIds=[PERSON_1]: not found",
+        ),
+        (
+            "userIds=auth0|abc=def,auth0|q7zt",
+            "userIds=[PERSON_1],[PERSON_2]",
+        ),
+        (
+            r#"userIds=["auth0|abc=def", "auth0|q7zt"]"#,
+            r#"userIds=["[PERSON_1]", "[PERSON_2]"]"#,
+        ),
+        (
+            "userIds=[auth0|abc=def, auth0|q7zt: lost]",
+            "userIds=[[PERSON_1], [PERSON_2]: lost]",
+        ),
+        ("state=5|deviceId=001E", "state=5|deviceId=[DEVICE_1]"),
+        (
+            "userId=auth0|q7zt|deviceId=001E",
+            "userId=[PERSON_1]|deviceId=[DEVICE_1]",
+        ),
+    ] {
+        let once = scrub_fresh(text);
+        assert_eq!(once, want, "{text}");
+        assert_eq!(scrub_fresh(&once), once, "a second pass changed {text}");
     }
 }

@@ -583,6 +583,12 @@ fn ids_in_a_list_inside_a_text_never_leave_in_any_file() {
         "deviceIds=[QX98, Q01E] counts=[123456789, 5]",
         r#"devices=2, deviceIds=["Q01E", "Q0AF"]"#,
         r#"{devices:2,channelIds:["ops-hidden"]}"#,
+        "deviceIds=Q7ZT [offline]",
+        "deviceIds=[Q01E -> offline, Q0AF -> online]",
+        "deviceIds=Q01E=online,Q0AF=offline",
+        "userIds=eng-private => failed",
+        "userId=auth0|ops-hidden: timed out",
+        "userIds=auth0|QX98: not found",
     ];
     for list in lists {
         // The check of a share finds each of them by itself.

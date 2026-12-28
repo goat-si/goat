@@ -89,11 +89,11 @@ pattern!(LABELLED, r#"([A-Za-z][A-Za-z0-9_-]{1,40})(\\{0,7}["']?[ \t]{0,4}(?:=|:
 // The name and separator in front of a list. [lists::items] reads on from there.
 #[rustfmt::skip]
 pattern!(LISTED, r#"([A-Za-z][A-Za-z0-9_-]{1,40})\\{0,7}["']?(?:[ \t]{0,4}(?:=>|->|=|:)[ \t]{0,4}(?:\\{0,7}["'])?|([ \t]{1,4})[\[{])"#);
-// The start of a field behind another one without a comma. The last group is a colon with the value right behind it, as in the id
-// "auth0|a:b".
+// What can be the start of a field behind another one without a comma. After "|" it is one only when the name speaks of ids,
+// because "auth0|a=b" can be one id.
 pattern!(
     NEXT_FIELD,
-    r#"([|&])\\{0,7}["']?([A-Za-z][A-Za-z0-9_.-]{0,63})\\{0,7}["']?(?:=[^=|&\s]|[ \t]{1,4}=|:[ \t"'\\\[]|(:))"#
+    r#"([|&])\\{0,7}["']?([A-Za-z][A-Za-z0-9_.-]{0,63})\\{0,7}["']?[ \t]{0,4}[=:]"#
 );
 // The same without a separator, for a value that is a number: "chat 123456789".
 pattern!(
@@ -510,7 +510,8 @@ impl Pseudonyms {
         out: &mut String,
     ) -> usize {
         let one = singular(name);
-        let (items, end) = lists::items(text, start, many, is_no_value);
+        let is_id = |value: &str| judged(one, value).is_some();
+        let (items, end) = lists::items(text, start, many, &is_id);
         let mut copied = start;
         for item in items {
             let value = &text[item.clone()];
@@ -624,7 +625,7 @@ impl Pseudonyms {
                 continue;
             };
             let name = found[2].rsplit('.').next().unwrap_or("");
-            if found.get(3).is_none() || &found[1] == "&" || named(name).is_some() {
+            if &found[1] == "&" || named(singular(name)).is_some() {
                 out.push_str(&self.scrub_labelled(&listed[at..start]));
                 at = start;
             }
