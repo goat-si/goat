@@ -27,6 +27,9 @@ use crate::usage::AsideUsageSummary;
 /// (goat2-engine-acp probe_aside.rs) waits longer than this and the Remote Control probe together.
 const USAGE_TIMEOUT_SECS: u64 = 19;
 
+/// Longest wait for `aside skills list`.
+const SKILLS_TIMEOUT_SECS: u64 = 5;
+
 /// Longest stderr line read; the rest of a longer one is dropped.
 const MAX_STDERR_LINE_BYTES: u64 = 1024 * 1024;
 
@@ -194,6 +197,18 @@ pub async fn delete_session(cfg: &AsideAcpConfig, session_id: &str) -> Result<()
     run_short_command(cfg, &args, 10).await.map(|_| ())
 }
 
+/// `aside skills list --json`, the skills Aside itself reports.
+pub(crate) async fn list_skills(cfg: &AsideAcpConfig) -> Result<Value, AsideError> {
+    let mut args = ["skills", "list", "--json"].map(str::to_owned).to_vec();
+    push_account_flag(cfg, &mut args);
+    let mut cmd = build_aside_command(cfg, None)?;
+    // It only reads, so a slow one is stopped.
+    cmd.args(args).kill_on_drop(true);
+    let output = finish_short_command(cfg, cmd, SKILLS_TIMEOUT_SECS).await?;
+    serde_json::from_str(output.trim())
+        .map_err(|_| AsideError::internal("aside skills list did not answer with JSON"))
+}
+
 async fn run_short_command(
     cfg: &AsideAcpConfig,
     args: &[String],
@@ -201,6 +216,14 @@ async fn run_short_command(
 ) -> Result<String, AsideError> {
     let mut cmd = build_aside_command(cfg, None)?;
     cmd.args(args);
+    finish_short_command(cfg, cmd, timeout_secs).await
+}
+
+async fn finish_short_command(
+    cfg: &AsideAcpConfig,
+    mut cmd: Command,
+    timeout_secs: u64,
+) -> Result<String, AsideError> {
     let child = spawn_locked(|| cmd.spawn())
         .map_err(|e| AsideError::internal(format!("failed to spawn aside CLI: {e}")))?;
     let output = tokio::time::timeout(

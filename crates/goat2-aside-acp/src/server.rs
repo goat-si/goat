@@ -6,10 +6,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{Mutex, mpsc, oneshot, watch};
+use tokio::sync::{Mutex, OnceCell, mpsc, oneshot, watch};
 
-use crate::catalog::{AsideCatalog, MODE_FULL_ACCESS, MODE_GUARD, SessionSelection, TransportMode};
+use crate::catalog::{
+    AsideCatalog, EFFORT_ULTRABROWSE, MODE_FULL_ACCESS, MODE_GUARD, SessionSelection, TransportMode,
+};
 use crate::cli;
+use crate::commands::{self, AsideSkill};
 use crate::config::{AsideAcpConfig, load_user_models_file};
 use crate::errors::{AsideDiagnostic, AsideError, ERR_INVALID_PARAMS};
 use crate::local_models::load_local_models;
@@ -31,9 +34,20 @@ pub(crate) struct LiveSession {
     pub(crate) working_dirs: Vec<String>,
     pub(crate) selection: SessionSelection,
     pub(crate) committed_selection: Option<SessionSelection>,
+    /// The effort the session had when Ultrabrowse was switched on.
+    pub(crate) effort_before_proactive: Option<String>,
     pub(crate) transport: TransportMode,
     pub(crate) remote_host_id: Option<String>,
     pub(crate) recent_summary: Vec<String>,
+}
+
+impl LiveSession {
+    pub(crate) fn set_effort(&mut self, effort: &str) {
+        let before = std::mem::replace(&mut self.selection.effort, effort.to_owned());
+        if effort == EFFORT_ULTRABROWSE && before != EFFORT_ULTRABROWSE {
+            self.effort_before_proactive = Some(before);
+        }
+    }
 }
 
 pub(crate) struct ActiveTurnHandle {
@@ -46,6 +60,7 @@ pub(crate) struct ServerContext {
     pub(crate) state: StateStore,
     pub(crate) remote: Option<RemoteControlClient>,
     pub(crate) catalog: Mutex<Option<(Option<String>, AsideCatalog)>>,
+    pub(crate) skills: Arc<OnceCell<Vec<AsideSkill>>>,
     pub(crate) sessions: Mutex<HashMap<String, LiveSession>>,
     pub(crate) active_turns: Mutex<HashMap<String, ActiveTurnHandle>>,
     pub(crate) deleting_sessions: Mutex<HashSet<String>>,
@@ -184,6 +199,7 @@ impl ServerContext {
             speed: sess.selection.speed.clone(),
             mode: sess.selection.mode.clone(),
             committed_selection: sess.committed_selection.clone(),
+            effort_before_proactive: sess.effort_before_proactive.clone(),
             recent_summary: sess.recent_summary.clone(),
         };
         self.state
@@ -215,6 +231,37 @@ impl ServerContext {
             sess.aside_session_id = Some(aside_session_id.to_owned());
         }
         self.persist_session(acp_session_id).await
+    }
+
+    /// Applies the session's options to its running Aside session over Remote Control. A refused change
+    /// goes out again with the next turn.
+    pub(crate) async fn push_selection(&self, session: &LiveSession) {
+        if session.transport == TransportMode::RemoteControl
+            && let (Some(remote), Some(host_id), Some(aside_sid)) = (
+                &self.remote,
+                session.remote_host_id.as_deref(),
+                session.aside_session_id.as_deref(),
+            )
+        {
+            let accepted = remote
+                .update_session(
+                    host_id,
+                    aside_sid,
+                    &session.selection,
+                    Some(&session.working_dirs),
+                )
+                .await;
+            if accepted.is_err() {
+                return;
+            }
+            // The next turn compares with what Aside has now, not with what its last turn ran on.
+            if let Some(live) = self.sessions.lock().await.get_mut(&session.acp_session_id)
+                && let Some(committed) = live.committed_selection.as_mut()
+            {
+                committed.clone_from(&session.selection);
+            }
+            let _ = self.persist_session(&session.acp_session_id).await;
+        }
     }
 
     pub(crate) async fn stop_journal_entry(&self, entry: &ActiveSessionJournalEntry) -> bool {
@@ -290,6 +337,7 @@ where
         state,
         remote,
         catalog: Mutex::new(None),
+        skills: Arc::default(),
         sessions: Mutex::new(HashMap::new()),
         active_turns: Mutex::new(HashMap::new()),
         deleting_sessions: Mutex::new(HashSet::new()),
@@ -505,6 +553,7 @@ async fn handle_control_message(
 }
 
 async fn handle_session_new(ctx: &Arc<ServerContext>, id: Option<Value>, params: Value) {
+    let skills = commands::find_skills(ctx);
     let cwd = params
         .get("cwd")
         .and_then(Value::as_str)
@@ -542,6 +591,7 @@ async fn handle_session_new(ctx: &Arc<ServerContext>, id: Option<Value>, params:
         working_dirs,
         selection: selection.clone(),
         committed_selection: None,
+        effort_before_proactive: None,
         transport: catalog.transport_mode,
         remote_host_id: host_id,
         recent_summary: Vec::new(),
@@ -563,6 +613,7 @@ async fn handle_session_new(ctx: &Arc<ServerContext>, id: Option<Value>, params:
     if let Some(req_id) = id {
         ctx.send_response(req_id, result);
     }
+    commands::advertise(ctx, session_id, skills);
 }
 
 async fn handle_session_resume(ctx: &Arc<ServerContext>, id: Option<Value>, params: Value) {
@@ -582,6 +633,7 @@ async fn handle_session_resume(ctx: &Arc<ServerContext>, id: Option<Value>, para
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    let skills = commands::find_skills(ctx);
     let (_, catalog) = ctx.resolve_catalog(false).await;
 
     let restored: Result<LiveSession, AsideError> = {
@@ -643,6 +695,7 @@ async fn handle_session_resume(ctx: &Arc<ServerContext>, id: Option<Value>, para
                 working_dirs,
                 selection: sel,
                 committed_selection: committed,
+                effort_before_proactive: rec.effort_before_proactive,
                 transport: bound_transport,
                 remote_host_id: rec.remote_host_id,
                 recent_summary: rec.recent_summary,
@@ -686,6 +739,7 @@ async fn handle_session_resume(ctx: &Arc<ServerContext>, id: Option<Value>, para
     if let Some(req_id) = id {
         ctx.send_response(req_id, result);
     }
+    commands::advertise(ctx, session_id, skills);
 }
 
 async fn handle_set_config_option(ctx: &Arc<ServerContext>, id: Option<Value>, params: Value) {
@@ -721,7 +775,7 @@ async fn handle_set_config_option(ctx: &Arc<ServerContext>, id: Option<Value>, p
         match config_id {
             "model" if !value_str.is_empty() => sess.selection.model = value_str.to_owned(),
             "thought_level" | "effort" if !value_str.is_empty() => {
-                sess.selection.effort = value_str.to_owned();
+                sess.set_effort(value_str);
             }
             "serviceTier" | "speed" if !value_str.is_empty() => {
                 sess.selection.speed = value_str.to_owned();
@@ -753,22 +807,7 @@ async fn handle_set_config_option(ctx: &Arc<ServerContext>, id: Option<Value>, p
         return;
     }
 
-    if updated_sess.transport == TransportMode::RemoteControl
-        && let (Some(remote), Some(host_id), Some(aside_sid)) = (
-            &ctx.remote,
-            updated_sess.remote_host_id.as_deref(),
-            updated_sess.aside_session_id.as_deref(),
-        )
-    {
-        let _ = remote
-            .update_session(
-                host_id,
-                aside_sid,
-                &updated_sess.selection,
-                Some(&updated_sess.working_dirs),
-            )
-            .await;
-    }
+    ctx.push_selection(&updated_sess).await;
 
     let config_options = catalog.build_config_options(&updated_sess.selection);
     ctx.send_session_update(

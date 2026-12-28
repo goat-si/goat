@@ -660,3 +660,75 @@ async fn remote_control_cancel_during_suspension_and_premature_close_error() {
     client.shutdown().await;
     srv.abort();
 }
+
+/// Remote Control takes `/proactive` as the session's proactive mode, never as a message.
+#[tokio::test]
+async fn proactive_sets_the_remote_control_sessions_mode() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = Arc::new(MockRemoteState::default());
+    let app = Router::new()
+        .route("/remote/hosts", get(mock_hosts))
+        .route("/billing/v2/subscription", get(mock_subscription))
+        .route("/remote/hosts/{host_id}/trpc/{proc}", post(mock_trpc))
+        .route(
+            "/remote/hosts/{host_id}/bayside/sessions/{session_id}",
+            get(mock_bayside_ws),
+        )
+        .with_state(Arc::clone(&state));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    let mut client = TestClient::start(AsideAcpConfig {
+        aside_bin: PathBuf::from("nonexistent-aside-cli"),
+        api_token: Some("test-rc-token".to_owned()),
+        api_url: format!("http://{addr}"),
+        account: None,
+        profile: None,
+        host: None,
+        caller_agent: "other".to_owned(),
+        state_dir: dir.path().join("state"),
+        models_config_path: dir.path().join("missing-models.toml"),
+        aside_home: None,
+    });
+    let (new, _) = client.call("session/new", json!({ "cwd": "" })).await;
+    let sid = new["result"]["sessionId"].as_str().expect("sid").to_owned();
+    let prompt =
+        |text: &str| json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": text }] });
+    let allow = |_: &str, _: &Value| json!({ "outcome": { "outcome": "selected", "optionId": "allow_once" } });
+
+    let (on, _) = client.call("session/prompt", prompt("/proactive")).await;
+    assert_eq!(on["result"]["stopReason"], "end_turn", "{on}");
+    assert!(
+        state.created_payloads.lock().await.is_empty(),
+        "no turn ran"
+    );
+
+    let (ran, _) = client
+        .call_with_handler("session/prompt", prompt("Run check"), allow)
+        .await;
+    assert_eq!(ran["result"]["stopReason"], "end_turn", "{ran}");
+    let created = state.created_payloads.lock().await.clone();
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0]["runtimeConfig"]["proactiveMode"], true);
+
+    client
+        .call("session/prompt", prompt("/proactive off"))
+        .await;
+    let modes = |updates: &[Value]| -> Vec<Value> {
+        let mode = |update: &Value| update["runtimeConfig"]["proactiveMode"].clone();
+        updates.iter().map(mode).collect()
+    };
+    let updated = state.updated_payloads.lock().await.clone();
+    assert_eq!(modes(&updated), [json!(false)]);
+
+    let (ran, _) = client
+        .call_with_handler("session/prompt", prompt("/proactive Run check"), allow)
+        .await;
+    assert_eq!(ran["result"]["stopReason"], "end_turn", "{ran}");
+    let updated = state.updated_payloads.lock().await.clone();
+    assert_eq!(modes(&updated), [json!(false), json!(true)]);
+    client.shutdown().await;
+    srv.abort();
+}

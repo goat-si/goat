@@ -250,7 +250,9 @@ esac"#,
             .expect("delete");
         let _ = new_session_model_meta(cfg).await;
         let calls = std::fs::read_to_string(&log).expect("argv log");
-        assert_eq!(calls.lines().count(), 3, "{calls}");
+        // The skill list is asked for beside the usage and may come later.
+        let needed = calls.lines().filter(|call| !call.starts_with("skills"));
+        assert_eq!(needed.count(), 3, "{calls}");
         for call in calls.lines() {
             assert_eq!(call.contains("--account u0"), selected, "{token:?}: {call}");
         }

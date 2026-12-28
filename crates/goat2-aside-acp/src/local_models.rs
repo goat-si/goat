@@ -165,7 +165,7 @@ fn read_metadata<T: DeserializeOwned>(home: &Path, below: &[&str]) -> Option<T> 
 /// Opens a file below the home folder, following no symbolic link there. Every step starts from the
 /// folder already open, so a folder swapped for a link meanwhile is refused too.
 #[cfg(unix)]
-fn open_below(home: &Path, below: &[&str]) -> Option<File> {
+pub(crate) fn open_below(home: &Path, below: &[&str]) -> Option<File> {
     use std::os::fd::{AsRawFd, FromRawFd};
     let mut open = File::open(home).ok()?;
     for (index, name) in below.iter().enumerate() {
@@ -189,7 +189,7 @@ fn open_below(home: &Path, below: &[&str]) -> Option<File> {
 }
 
 #[cfg(not(unix))]
-fn open_below(home: &Path, below: &[&str]) -> Option<File> {
+pub(crate) fn open_below(home: &Path, below: &[&str]) -> Option<File> {
     let mut path = home.to_path_buf();
     for name in below {
         path.push(name);

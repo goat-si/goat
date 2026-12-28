@@ -78,6 +78,22 @@ pub(crate) async fn handle_session_prompt(
         return;
     }
 
+    let prompt = match crate::proactive::run_command(&ctx, &session_id, prompt).await {
+        Ok(Some(prompt)) => prompt,
+        Ok(None) => {
+            if let Some(req_id) = id {
+                ctx.send_response(req_id, json!({ "stopReason": "end_turn" }));
+            }
+            return;
+        }
+        Err(err) => {
+            if let Some(req_id) = id {
+                ctx.send_error(req_id, &err);
+            }
+            return;
+        }
+    };
+
     // Serialize concurrent turns per Aside account/profile via OS advisory file lock, racing
     // against cancellation so a cancelled queued prompt never executes.
     let profile_key = ctx.config.profile_lock_key();

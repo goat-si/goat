@@ -3,12 +3,14 @@
 pub mod catalog;
 pub mod cli;
 mod cli_stderr;
+mod commands;
 pub mod config;
 pub mod errors;
 mod jsonc;
 mod local_media;
 pub mod local_models;
 mod media;
+mod proactive;
 mod prompt;
 pub mod remote;
 mod remote_media;
